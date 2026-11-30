@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtemp,rm } from "node:fs/promises";
+import { mkdtemp,readdir,rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -123,3 +123,23 @@ for(const engine of ["pi","claude","codex"] as const) {
     assert.deepEqual(usage,[row(read,2),row(effect,2),row(afterRotation,1)]);
   });
 }
+
+test("Claude admission snapshots the profile used by the native worker", { timeout: 20_000 }, async t => {
+  const pool = new Pool({ connectionString: database }); t.after(() => pool.end());
+  const members = new MemberStore(pool); await members.migrate();
+  const ownerId = randomUUID(), member = await members.spawn({ ownerId, requestId: randomUUID(), engine: "claude", profile: "snapshot-fixture" });
+  const key = { ownerId, conversationId: randomUUID() }; await members.openConversation({ ...key, memberId: member.memberId });
+  const provider = await providerFixture("claude"); t.after(provider.close);
+  const stateDir = await mkdtemp(join(tmpdir(), "claude-profile-snapshot-")); t.after(() => rm(stateDir, { recursive: true, force: true }));
+  const profile = { engine: "claude" as const, profile: { ownerId, memberId: member.memberId, stateDir, model: "claude-sonnet-4-6", baseUrl: provider.url, apiKey: "fixture" } };
+  let armed = false;
+  const store = new TrustedContextStore(pool, { id: "snapshot-fixture", tools: [], authorize: async authority => {
+    if (armed && authority.phase === "dispatch") { profile.profile.memberId = randomUUID(); armed = false; }
+    return true;
+  } });
+  await store.open(key, { scope: "fixture", version: "v1", text: "fixture" });
+  await store.submit(key, randomUUID(), "recall"); armed = true;
+  await runTrustedRequest(store, key, profile, t.signal, null);
+  assert.notEqual(profile.profile.memberId, member.memberId);
+  assert.deepEqual(await readdir(join(stateDir, "trusted-claude", createHash("sha256").update(ownerId).digest("hex"))), [member.memberId]);
+});

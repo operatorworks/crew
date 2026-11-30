@@ -331,3 +331,11 @@ test("Codex snapshots direct callers' tool limits before native execution", { ti
   });
   await assert.rejects(f.run({ tools: [declaration], text: "choose" }), /result exceeds bound/);
 });
+
+test("a synchronous account abort and throw is handled without an unhandled rejection", async t => {
+  const f = await fixture(t), controller = new AbortController();
+  f.profile.profile.authorize = () => { controller.abort(); throw new Error("fixture-account-refusal"); };
+  await assert.rejects(f.run({ signal: controller.signal }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(f.provider.requests, []);
+});

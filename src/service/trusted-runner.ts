@@ -17,6 +17,8 @@ import { checkedPrices, operatorPrices, type PriceTable } from "./usage-prices.t
 export async function runTrustedRequest(store: TrustedContextStore, key: TrustedKey, profile: TrustedNativeProfile, signal: AbortSignal,
   prices: PriceTable | null = operatorPrices()) {
   const table = checkedPrices(prices);
+  if (profile.engine === "claude") profile = { engine: "claude", profile: { ...profile.profile } };
+  else if (profile.engine === "pi") profile = { engine: "pi", profile: { ...profile.profile } };
   if (profile.engine === "codex") {
     profile = { engine: "codex", profile: { ...profile.profile } };
     requireCodexRouteModel(profile.profile.model);
@@ -32,7 +34,7 @@ export async function runTrustedRequest(store: TrustedContextStore, key: Trusted
       context:start.context,binding:start.binding,checkpoint:start.checkpoint,signal:admitted,
       tools:store.manifest.map(({kind:_,...tool}) => tool),
       dispatch:call => store.dispatch(start.claim,call.nativeCallId,call.toolName,call.args,call.signal,engine === "codex" ? "deferred" : "immediate"),
-      withNativeWrite: engine === "codex" ? (send, signal) => store.writeNative(start.claim, send, signal) : undefined,
+      withNativeWrite: engine === "codex" ? (send, signal, calls) => store.writeNative(start.claim, send, signal, calls) : undefined,
       beforeToolResults:(calls, signal) => store.recheckRelease(start.claim, calls, signal),
       onToolDelivered:call => store.acknowledge(start.claim,call.nativeCallId,call.toolName),
     },profile);

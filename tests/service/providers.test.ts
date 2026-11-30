@@ -242,3 +242,17 @@ test("Codex retired or malformed account routes refuse the complete setting", as
     await assert.rejects(loadLiveProfiles({ ...live({ codex: { provider: "openai-api", account: "fixture", model } }), BIRBCREW_CODEX_API_KEY: "fixture" }));
   }
 });
+
+test("Codex route labels cannot collide with tool variants or generated hash labels", async () => {
+  const profiles = (model: string) => loadLiveProfiles({ ...live({ codex: { provider: "openai-api", account: "fixture", model } }), BIRBCREW_CODEX_API_KEY: "fixture" });
+  const base = await profiles("gpt-6.2-sol");
+  for (const suffix of ["approval", "next-step", "crew"]) {
+    const other = await profiles("gpt-6.2-sol." + suffix);
+    assert.ok([...other.keys()].every(key => !base.has(key)), suffix);
+  }
+  const alias = await profiles("provider/route");
+  const label = [...alias.keys()].find(key => key.endsWith(".v1") && !key.endsWith(".approval.v1") && !key.endsWith(".next-step.v1")); assert.ok(label);
+  const literal = label.slice("openai-".length, -".v1".length);
+  const other = await profiles(literal);
+  assert.ok([...other.keys()].every(key => !alias.has(key)));
+});

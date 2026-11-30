@@ -304,6 +304,8 @@ test("Codex rotation between release admission and local native handoff withhold
   await f.store.submit(f.key, randomUUID(), "choose");
   await assert.rejects(f.run());
   assert.ok(!f.provider.requests.flat().some(item => item.type === "function_call_output"), "old generation sent its result after rotation");
+  assert.deepEqual((await f.receipts()).map(({ outcome, released, acknowledged }) => ({ outcome, released, acknowledged })),
+    [{ outcome: "completed", released: true, acknowledged: false }], "release authorization is historical knowledge, never a native handoff attestation");
 });
 
 test("Codex deferred release retains the registered tool deadline", { timeout: 20_000 }, async t => {
@@ -349,4 +351,56 @@ test("Codex transports the full context bound with quotes, backslashes and newli
   const content = f.provider.requests.flat().filter(item => item.role === "developer" || item.role === "system")
     .flatMap(item => z.array(z.object({ text: z.string() })).safeParse(item.content).data ?? []);
   assert.ok(content.some(part => part.text.includes(context)));
+});
+
+test("Codex sequential calls each retain their own execution deadline", { timeout: 15_000 }, async t => {
+  const declaration = { description: "Read fixture", kind: "read" as const, inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    maxArgumentBytes: 512, maxResultBytes: 1024, deadlineMs: 1000, execute: async () => { await delay(600); return "ok"; } };
+  const application: TrustedApplication = { id: "independent-deadlines", authorize: async () => true,
+    tools: [{ ...declaration, name: "read_one" }, { ...declaration, name: "read_two" }] };
+  const f = await setup(t, { application, script: () => ({ kind: "calls", calls: ["read_one", "read_two"].map(name => ({ name, namespace: "application", arguments: {}, callId: name })) }) });
+  await f.store.submit(f.key, randomUUID(), "choose"); await f.run();
+  assert.deepEqual((await f.receipts()).map(({ outcome, released }) => ({ outcome, released })), [0, 1].map(() => ({ outcome: "completed", released: true })));
+});
+
+for (const fault of ["deadline", "revocation"] as const) test(`Codex rechecks ${fault} at the local result write`, { timeout: 15_000 }, async t => {
+  let revoked = false, released = false;
+  const application: TrustedApplication = { id: "handoff-" + fault, authorize: async authority => authority.phase !== "release" || !revoked,
+    tools: [{ name: "read_fixture", description: "Read fixture", kind: "read", inputSchema: { type: "object", properties: {}, additionalProperties: false },
+      maxArgumentBytes: 512, maxResultBytes: 1024, deadlineMs: 200, execute: async () => "private" }] };
+  const f = await setup(t, { application, script: () => ({ kind: "call", name: "read_fixture", namespace: "application", arguments: {}, callId: "read" }) });
+  const check = f.store.recheckRelease.bind(f.store); f.store.recheckRelease = async (...args) => { await check(...args); released = true; };
+  const write = f.store.writeNative.bind(f.store); f.store.writeNative = async (...args) => {
+    if (released) { if (fault === "deadline") await delay(300); else revoked = true; }
+    return write(...args);
+  };
+  await f.store.submit(f.key, randomUUID(), "choose"); await assert.rejects(f.run());
+  assert.ok(released); assert.ok(!f.provider.requests.flat().some(item => item.type === "function_call_output"));
+});
+
+test("Codex tool release budget does not bound the following model response", { timeout: 15_000 }, async t => {
+  const application: TrustedApplication = { id: "model-after-release", authorize: async () => true,
+    tools: [{ name: "read_fixture", description: "Read fixture", kind: "read", inputSchema: { type: "object", properties: {}, additionalProperties: false },
+      maxArgumentBytes: 512, maxResultBytes: 1024, deadlineMs: 200, execute: async () => "private" }] };
+  const f = await setup(t, { application, script: () => ({ kind: "call", name: "read_fixture", namespace: "application", arguments: {}, callId: "read", replyDelayMs: 400 }) });
+  const requestId = randomUUID(); await f.store.submit(f.key, requestId, "choose"); await f.run();
+  assert.equal((await f.store.result(f.key, requestId)).phase, "completed");
+});
+
+test("Codex batch release budget interrupts a stalled policy callback", { timeout: 10_000 }, async t => {
+  let releases = 0, entered!: () => void, release!: () => void;
+  const reached = new Promise<void>(resolve => { entered = resolve; });
+  const stalled = new Promise<void>(resolve => { release = resolve; });
+  const application: TrustedApplication = { id: "stalled-release-policy", authorize: async authority => {
+    if (authority.phase === "release" && ++releases === 2) { entered(); await stalled; }
+    return true;
+  }, tools: [{ name: "read_fixture", description: "Read fixture", kind: "read", inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    maxArgumentBytes: 512, maxResultBytes: 1024, deadlineMs: 200, execute: async () => "private" }] };
+  const f = await setup(t, { application, script: () => ({ kind: "call", name: "read_fixture", namespace: "application", arguments: {}, callId: "read" }) });
+  await f.store.submit(f.key, randomUUID(), "choose"); const failed = assert.rejects(f.run());
+  try { await reached; const started = performance.now(); await failed;
+    assert.ok(performance.now() - started < 2000, "release waited for a stalled policy beyond its budget");
+    assert.ok(await f.store.recover(f.key));
+    assert.ok(!f.provider.requests.flat().some(item => item.type === "function_call_output"));
+  } finally { release(); await failed; }
 });

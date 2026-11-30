@@ -77,4 +77,15 @@ Usage keeps exact model attribution and existing prices.get behavior: known oper
 
 ## Verified correctness-review corrections
 
-Tool declarations use canonical nested JSON Schema order before reaching Switchboard; direct callers’ manifests are snapshotted for limits as well as checkpoints. Each deferred result retains its original deadline through the final release check. Store-owned generation checks now fence every bounded local native channel write under the session lock, releasing before waiting for a model segment. This closes the interval between release admission and local handoff without a second native protocol or a provider-delivery promise. Prelaunch account authorization/subscription waits are abortable; late credential results cannot start native work. The retired-family predicate includes all identifier boundaries, and OpenAPI carries the exact retired-family array bounds.
+Tool declarations use canonical nested JSON Schema order before reaching Switchboard; direct callers’ manifests are snapshotted for limits as well as checkpoints. Each tool has an independent execution deadline; a fresh finite batch-release budget covers final authorization and local handoff, as clarified below. Store-owned generation checks now fence every bounded local native channel write under the session lock, releasing before waiting for a model segment. This closes the interval between release admission and local handoff without a second native protocol or a provider-delivery promise. Prelaunch account authorization/subscription waits are abortable; late credential results cannot start native work. The retired-family predicate includes all identifier boundaries, and OpenAPI carries the exact retired-family array bounds.
+
+Second correctness-round clarification: per-invocation execution budgets finish
+when each call returns; never charge earlier calls for later sequential siblings.
+Final batch release starts a fresh finite budget (minimum registered deadline),
+which applies to permission checks and guarded local writes, not model response
+waiting. A scoped batch guard exists only around adapter.continue; its signal is
+used by the outbound channel, not the turn lifetime. Store-owned write fencing
+rechecks release authority/arguments under the session lock immediately before
+sending. Aborted backpressured writes close stdin, kill and reap the reader before
+the fence releases. Snapshot all native profile wrappers before admission; hash
+reserved role-suffix/hash-namespace model labels to keep profile names distinct.

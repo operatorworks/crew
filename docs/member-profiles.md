@@ -81,9 +81,10 @@ can revoke a key, and a Codex sign-in must stay current.
 4. For an OpenAI API-key Codex member, add a `codex` entry with provider
    `openai-api`, an `account` label and the configured model route. Provide the key in
    `BIRBCREW_CODEX_API_KEY`. Spawn with engine `codex` and profile
-   `openai-<label>.v1`. The label equals the model for names of at most90
-   bytes containing only ASCII letters, digits, `.`, `_` and `-`. For longer names
-   or aliases containing other characters, use `model-` followed by the lowercase
+   `openai-<label>.v1`. The label equals the model for names of at most 90
+   bytes containing only ASCII letters, digits, `.`, `_` and `-`. Names ending in `.approval`, `.next-step` or `.crew`, and names matching
+   `model-` plus 64 lowercase hex characters are reserved. For those names, longer
+   names or aliases containing other characters, use `model-` followed by the lowercase
    SHA-256 hex digest of the exact configured model string. The model itself is
    sent unchanged. For example, compute an alias label with:
 
@@ -112,7 +113,7 @@ can revoke a key, and a Codex sign-in must stay current.
      console.log(accountId);'
    ```
 
-   Derive `<label>` with the same rule as step4. Spawn engine `codex` with `chatgpt-<label>.v1` for chat,
+   Derive `<label>` with the same rule as step 4. Spawn engine `codex` with `chatgpt-<label>.v1` for chat,
    `chatgpt-<label>.approval.v1` for protected writes, or
    `chatgpt-<label>.next-step.v1` for human input. Each turn reads the sign-in
    and stops unless it is current and belongs to `account_id`. The native

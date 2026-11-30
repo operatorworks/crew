@@ -75,7 +75,8 @@ The runner does not forward speculative text to observers: it buffers output,
 rechecks authorization and generation at commit, then returns only a request ID.
 `result()` checks current output authorization again before returning a reply.
 
-Read `GET /v1/capabilities` before selecting an engine. `trustedContext.engines`
+Read `GET /v1/capabilities` before selecting an engine. Use `trustedContext.engines`
+only after confirming `trustedContext.version === 1`; other versions are opaque. `trustedContext.engines`
 lists the supported engines. Its `codex` object describes the
 `trusted-codex-host-v2` checkpoint format, required native storage, legacy
 checkpoint refusal, and unknown tool-result delivery. The same declaration
@@ -134,6 +135,15 @@ Tool schemas/handlers are snapshotted at registration. Changing the deployment I
 or manifest against an existing session fails closed; migrate/reconcile such a
 session deliberately rather than hot-mutating its capabilities.
 
+For Codex, `deadlineMs` bounds each individual tool invocation. Sequential sibling
+calls keep independent budgets. Once the batch is complete, final release checks
+start a separate budget equal to the shortest registered deadline in that batch.
+That budget also covers the local handoff under the generation lock. The native
+write has an additional ten-second ceiling; the following model response uses the
+turn deadline. An aborted queued write closes stdin and reaps the native reader
+before releasing the lock. Delivery remains unknown for bytes already handed off.
+
+
 ## Invalidation and one serialization order
 
 1. `invalidate(key, expectedGeneration, nextSnapshot, cancelCallback)` commits the
@@ -168,7 +178,11 @@ application before deciding what subsequent work is safe.
 ## Crashes, receipts and acknowledgements
 
 Effect admission, observed outcome, result release and native acknowledgement are
-separate durable fields. A duplicate native call with different arguments
+separate durable fields. `released` records successful authorization to make a
+completed result available to the native continuation. It is an authorization
+record, not proof of a completed pipe write or provider receipt. Later cancellation
+or rotation can prevent the write after that authorization; retain the historical
+`released: true` record and treat native delivery as unknown. A duplicate native call with different arguments
 conflicts. A completed duplicate can return its stored receipt after fresh
 authorization, without invoking the handler again. An orphaned admission returns
 explicit uncertainty, never an automatic retry of the effect.

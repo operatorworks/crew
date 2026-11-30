@@ -15,7 +15,7 @@ const providerInput = z.object({ tools: nativeTools.default([]), input: z.array(
 const textParts = z.array(z.object({ type: z.literal("input_text"), text: z.string() }));
 type InputItem = z.infer<typeof providerInput>["input"][number];
 export type ProviderScript = (prompt: string) =>
-  | { kind: "call"; name: string; namespace?: string; arguments: Record<string, unknown>; callId: string }
+  | { kind: "call"; name: string; namespace?: string; arguments: Record<string, unknown>; callId: string; replyDelayMs?: number }
   | { kind: "calls"; calls: { name: string; namespace?: string; arguments: Record<string, unknown>; callId: string }[] }
   | { kind: "custom-call"; namespace?: string; name: string; input: string; callId: string }
   | { kind: "oversized-reply" }
@@ -88,6 +88,7 @@ export async function startProvider(onFailure = () => {},
       const gate = streamGate(prompt);
       const echoCall = prompt?.startsWith("review ") === true;
       const scripted = script?.(prompt ?? "");
+      if (output && scripted?.kind === "call" && scripted.replyDelayMs) await new Promise(resolve => setTimeout(resolve, scripted.replyDelayMs));
       let messageIndex = 0;
       const commentary = (text: string, phase: "commentary" | "final_answer") =>
         assistantMessage(response, text, phase, messageIndex++);

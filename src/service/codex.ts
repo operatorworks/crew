@@ -68,8 +68,8 @@ export interface CodexApplicationInput extends Pick<CodexInput, "threadId" | "ru
   binding: string;
   tools: NonNullable<Parameters<typeof codexHostAdapter.open>[0]["tools"]>;
   dispatch(call: { nativeCallId: string; toolName: string; args: unknown; signal: AbortSignal }): Promise<{ text: string; isError: boolean }>;
-  withNativeWrite?: (send: (signal: AbortSignal) => Promise<void>, signal: AbortSignal) => Promise<void>;
-  beforeToolResults?: (calls: readonly { nativeCallId: string; toolName: string; args: unknown }[], signal: AbortSignal) => Promise<void>;
+  withNativeWrite?: (send: (signal: AbortSignal) => Promise<void>, signal: AbortSignal, calls?: readonly { nativeCallId: string; toolName: string; args: unknown }[]) => Promise<void>;
+  beforeToolResults?: (calls: readonly { nativeCallId: string; toolName: string; args: unknown }[], signal: AbortSignal) => Promise<AbortSignal | void>;
   onToolDelivered?: (call: { nativeCallId: string; toolName: string }) => void | Promise<void>;
 }
 function applicationPolicy(input: CodexApplicationInput, catalog: CodexModelPolicy) {
@@ -327,6 +327,7 @@ async function executeCodexTurn(execution: CodexExecution, profile: CodexProfile
   let adapter: OpenedAdapter | undefined;
   let subscriptionHandle: ReturnType<OpenedAdapter["events"]["subscribe"]> | undefined;
   let executionFailed = false;
+  let releasing: { calls: readonly { nativeCallId: string; toolName: string; args: unknown }[]; signal: AbortSignal } | undefined;
   const stopLaunched = async () => {
     const starts = launched.splice(0);
     for (const start of starts) start.child.kill("SIGKILL");
@@ -345,7 +346,8 @@ async function executeCodexTurn(execution: CodexExecution, profile: CodexProfile
         const channel = observeCodexItemCompletions(started.channel, id => itemCompleted.note(id));
         const withWrite = execution.lane === "application" ? execution.input.withNativeWrite : undefined;
         return { processExit: started.processExit, channel: withWrite ? { ...channel,
-          write: (frame, signal) => withWrite(guarded => channel.write(frame, guarded), signal),
+          write: (frame, signal) => withWrite(guarded => channel.write(frame, guarded),
+            releasing ? AbortSignal.any([signal,releasing.signal]) : signal, releasing?.calls),
         } : channel };
       } },
       environment: {
@@ -450,10 +452,13 @@ async function executeCodexTurn(execution: CodexExecution, profile: CodexProfile
         } else throw new Error("Unexpected native Codex tool");
       }
       failedObserver();
-      if (execution.lane === "application") await execution.input.beforeToolResults?.(segment.calls.map(call => ({
-        nativeCallId: call.pending.target.nativeToolCallId, toolName: call.name, args: call.arguments,
-      })), turnSignal);
-      segment = await adapter.continue({ hostOperationId: requestId, answers, recordIntent, signal: turnSignal });
+      if (execution.lane === "application") {
+        const calls = segment.calls.map(call => ({ nativeCallId: call.pending.target.nativeToolCallId, toolName: call.name, args: call.arguments }));
+        const signal = await execution.input.beforeToolResults?.(calls, turnSignal);
+        releasing = { calls, signal: signal ?? turnSignal };
+      }
+      try { segment = await adapter.continue({ hostOperationId: requestId, answers, recordIntent, signal: turnSignal }); }
+      finally { releasing = undefined; }
     }
     // finish runs on the subscriber chain. A delta still awaiting onText cannot clear the tail first.
     await whenIdle();
@@ -545,7 +550,7 @@ async function abortableAccountRead<T>(read: () => Promise<T>, signal: AbortSign
     stop = () => reject(signal.reason);
     signal.addEventListener("abort", stop, { once: true });
   });
-  try { return await Promise.race([read(), cancelled]); }
+  try { return await Promise.race([Promise.resolve().then(() => { signal.throwIfAborted(); return read(); }), cancelled]); }
   finally { signal.removeEventListener("abort", stop); }
 }
 
@@ -648,6 +653,7 @@ export function codexProcessChannel(child: ChildProcess) {
   const stdin = child.stdin, stdout = child.stdout, stderr = child.stderr;
   if (!stdin || !stdout || !stderr) throw new Error("The host launcher returned no channel");
   for (const stream of [stdin, stdout, stderr]) stream.on("error", () => {});
+  const processClosed = new Promise<void>(resolve => child.once("close", () => resolve()));
   let reported = false;
   let grace: ReturnType<typeof setTimeout> | undefined;
   let markReported: () => void = () => {};
@@ -697,7 +703,7 @@ export function codexProcessChannel(child: ChildProcess) {
     write(frame: Uint8Array, writeSignal: AbortSignal) {
       if (writeSignal.aborted) return Promise.reject(writeSignal.reason);
       return new Promise<void>((resolve, reject) => {
-        let settled = false;
+        let settled = false, aborting = false;
         const settle = (failed: boolean, error?: unknown) => {
           if (settled) return;
           settled = true;
@@ -706,6 +712,7 @@ export function codexProcessChannel(child: ChildProcess) {
         };
         // Rejecting before process-exit makes the transport close the reader and drop frames still in the pipe.
         const afterExit = (failed: boolean, error?: unknown) => {
+          if (aborting) return;
           if (failed && exited() && !reported) {
             armGrace();
             void whenReported.then(() => settle(true, error));
@@ -713,7 +720,14 @@ export function codexProcessChannel(child: ChildProcess) {
           }
           settle(failed, error);
         };
-        const abort = () => afterExit(true, writeSignal.reason);
+        const abort = () => {
+          if (aborting || settled) return;
+          aborting = true;
+          stdin.destroy();
+          child.kill("SIGKILL");
+          // The generation fence must outlive queued bytes and their native reader.
+          void processClosed.then(() => settle(true, writeSignal.reason));
+        };
         writeSignal.addEventListener("abort", abort, { once: true });
         if (!stdin.writable) {
           afterExit(true, new Error("Codex launcher stdin is closed"));

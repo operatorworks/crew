@@ -10,7 +10,8 @@ import { z } from "zod";
 import type { MemberProfile } from "./profiles.ts";
 
 function codexProfileLabel(model: string) {
-  return /^[A-Za-z0-9._-]+$/.test(model) && Buffer.byteLength(model) <= 90 ? model :
+  return /^[A-Za-z0-9._-]+$/.test(model) && Buffer.byteLength(model) <= 90 &&
+    !/\.(?:approval|next-step|crew)$/.test(model) && !/^model-[0-9a-f]{64}$/.test(model) ? model :
     `model-${createHash("sha256").update(model).digest("hex")}`;
 }
 

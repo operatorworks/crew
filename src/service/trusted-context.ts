@@ -101,13 +101,19 @@ export class TrustedContextStore {
   private authority(s: SessionRow, phase: AuthorizationPhase, requestId?: string, toolName?: string): Authorization {
     return { ownerId: s.owner_id, conversationId: s.conversation_id, scope:s.scope, version:s.context_version, phase, requestId, toolName };
   }
-  private async allowed(input: Authorization) {
+  private async allowed(input: Authorization, signal?: AbortSignal) {
     // A policy service hanging must not hold a durable admission lock indefinitely.
-    const timeout = AbortSignal.timeout(5_000);
-    const approved = await Promise.race([Promise.resolve().then(() => this.application.authorize(input)).catch(() => false), new Promise<boolean>((_,reject) => {
-      timeout.addEventListener("abort", () => reject(new TrustedContextError("denied")), {once:true});
-    })]);
-    if (approved !== true) throw new TrustedContextError("denied");
+    const timeout = AbortSignal.any([AbortSignal.timeout(5_000),...(signal ? [signal] : [])]);
+    timeout.throwIfAborted();
+    let stop: () => void = () => {};
+    const denied = new Promise<boolean>((_,reject) => {
+      stop = () => reject(new TrustedContextError("denied"));
+      timeout.addEventListener("abort",stop,{once:true});
+    });
+    try {
+      const approved = await Promise.race([Promise.resolve().then(() => this.application.authorize(input)).catch(() => false),denied]);
+      if (approved !== true) throw new TrustedContextError("denied");
+    } finally { timeout.removeEventListener("abort",stop); }
   }
   async open(input: TrustedKey, value: ContextSnapshot): Promise<void> {
     const key = keySchema.parse(input), snapshot = snapshotSchema.parse(value);
@@ -331,10 +337,12 @@ export class TrustedContextStore {
     });
   }
   /** Fence only the bounded local pipe handoff, never the following model segment. */
-  async writeNative(claim: TrustedClaim, send: (signal: AbortSignal) => Promise<void>, signal: AbortSignal) {
+  async writeNative(claim: TrustedClaim, send: (signal: AbortSignal) => Promise<void>, signal: AbortSignal,
+    calls: readonly {nativeCallId:string;toolName:string;args:unknown}[] = []) {
     const bounded = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
     await this.transaction(async db => {
-      await this.current(db,claim,true);
+      const s = await this.current(db,claim,true);
+      await this.checkRelease(db,s,claim,calls,bounded);
       bounded.throwIfAborted();
       await send(bounded);
       bounded.throwIfAborted();
@@ -344,20 +352,24 @@ export class TrustedContextStore {
   async recheckRelease(claim: TrustedClaim, calls: readonly {nativeCallId:string;toolName:string;args:unknown}[], signal: AbortSignal) {
     await this.transaction(async db => {
       const s = await this.current(db,claim,true);
-      for (const call of calls) {
-        const tool = this.application.tools.find(tool => tool.name === call.toolName);
-        if (!tool) throw new TrustedContextError("denied");
-        const args = z.fromJSONSchema(tool.inputSchema).parse(call.args);
-        const {rows:[receipt]} = await db.query<{argument_digest:string}>(`SELECT argument_digest FROM birbcrew_ts.trusted_tool_calls
-          WHERE conversation_id=$1 AND request_id=$2 AND native_call_id=$3 AND tool_name=$4 AND generation=$5 AND outcome='completed'`,
-          [claim.conversationId,claim.requestId,call.nativeCallId,call.toolName,claim.generation]);
-        if (!receipt || receipt.argument_digest !== digest({toolName:call.toolName,args})) throw new TrustedContextError("conflict");
-        await this.allowed({...this.authority(s,"release",claim.requestId,call.toolName),arguments:args});
-        signal.throwIfAborted();
-      }
+      await this.checkRelease(db,s,claim,calls,signal);
       await db.query(`UPDATE birbcrew_ts.trusted_tool_calls SET released=true WHERE conversation_id=$1
         AND request_id=$2 AND native_call_id=ANY($3::text[])`,[claim.conversationId,claim.requestId,calls.map(call => call.nativeCallId)]);
     });
+  }
+  private async checkRelease(db: PoolClient, s: SessionRow, claim: TrustedClaim,
+    calls: readonly {nativeCallId:string;toolName:string;args:unknown}[], signal: AbortSignal) {
+    for (const call of calls) {
+      const tool = this.application.tools.find(tool => tool.name === call.toolName);
+      if (!tool) throw new TrustedContextError("denied");
+      const args = z.fromJSONSchema(tool.inputSchema).parse(call.args);
+      const {rows:[receipt]} = await db.query<{argument_digest:string}>(`SELECT argument_digest FROM birbcrew_ts.trusted_tool_calls
+        WHERE conversation_id=$1 AND request_id=$2 AND native_call_id=$3 AND tool_name=$4 AND generation=$5 AND outcome='completed'`,
+        [claim.conversationId,claim.requestId,call.nativeCallId,call.toolName,claim.generation]);
+      if (!receipt || receipt.argument_digest !== digest({toolName:call.toolName,args})) throw new TrustedContextError("conflict");
+      await this.allowed({...this.authority(s,"release",claim.requestId,call.toolName),arguments:args},signal);
+      signal.throwIfAborted();
+    }
   }
   async acknowledge(claim: TrustedClaim, nativeCallId: string, toolName: string) {
     await this.transaction(async db => {

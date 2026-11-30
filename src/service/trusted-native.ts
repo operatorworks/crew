@@ -32,7 +32,7 @@ export async function runTrustedNativeTurn(input: TrustedNativeInput, profile: T
       previous.binding !== input.binding || previous.capabilities !== capabilities)) throw new Error("Trusted checkpoint scope or capabilities changed");
   if (previous?.engine === "codex" && previous.state === null) throw new Error("Unsupported trusted Codex checkpoint state");
   let calls = 0;
-  const delivered = new Map<string,{name:string;signal:AbortSignal}>();
+  const delivered = new Map<string,{name:string;deadlineMs:number}>();
   const bounded: TrustedNativeInput = {...input,checkpoint:previous?.state ?? null,
     async dispatch(call) {
       const tool = input.tools.find(t => t.name === call.toolName);
@@ -52,19 +52,22 @@ export async function runTrustedNativeTurn(input: TrustedNativeInput, profile: T
       } finally { if(abort)signal.removeEventListener("abort",abort); }
       signal.throwIfAborted();
       if (typeof result.text !== "string" || typeof result.isError !== "boolean" || Buffer.byteLength(result.text) > tool.maxResultBytes) throw new Error("Trusted tool result exceeds bound");
-      delivered.set(call.nativeCallId,{name:call.toolName,signal});
+      delivered.set(call.nativeCallId,{name:call.toolName,deadlineMs:tool.deadlineMs});
       return result;
     },
     async beforeToolResults(calls, signal) {
       input.signal.throwIfAborted(); signal.throwIfAborted();
-      if (calls.some(call => delivered.get(call.nativeCallId)?.name !== call.toolName)) throw new Error("Unpaired native tool result");
-      const bounded = AbortSignal.any([signal,input.signal,...calls.flatMap(call => {
+      const budgets = calls.map(call => {
         const result = delivered.get(call.nativeCallId);
-        return result ? [result.signal] : [];
-      })]);
+        if (!result || result.name !== call.toolName) throw new Error("Unpaired native tool result");
+        return result.deadlineMs;
+      });
+      // Execution budgets finish with each call. Batch release has its own finite budget.
+      const bounded = AbortSignal.any([signal,input.signal,AbortSignal.timeout(Math.min(120_000,...budgets))]);
       bounded.throwIfAborted();
       await input.beforeToolResults?.(calls, bounded);
       bounded.throwIfAborted();
+      return bounded;
     },
     async onToolDelivered(call) {
       input.signal.throwIfAborted();
