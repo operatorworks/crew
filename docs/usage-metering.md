@@ -289,7 +289,7 @@ The [trusted-context lane](trusted-application-context.md) recorded no usage bef
 change, for three reasons:
 
 - Its drivers returned only text and a checkpoint (`trusted-native.ts`, `trusted-pi.ts`,
-  `trusted-claude.ts`). The Codex trusted lane has been removed.
+  `trusted-claude.ts`).
 - Its runner, `runTrustedRequest`, runs in the embedding backend's process, not the
   supervisor host, which was the one place rows were written.
 - A ledger row needed a `native_launches` row (migration 31's foreign key), which
@@ -299,7 +299,9 @@ change, for three reasons:
 Each trusted driver now returns what its SDK reported, through the same capture
 functions as the member lane: Pi the replies the host relayed to its confined worker for
 the request; Claude the sum of the request's queries, one per tool round trip, and
-`unknown` if any query reported nothing usable. `runTrustedRequest` writes one row per trusted
+`unknown` if any query reported nothing usable. Codex uses the shared Switchboard
+driver's cumulative counters and checkpoint baseline to capture this request's
+usage, including its tool round trips. `runTrustedRequest` writes one row per trusted
 request with the same writer, after the native turn returns and before the reply
 commits, priced from the operator's table like any other row. It reads
 `BIRBCREW_USAGE_PRICES_PATH` in the embedding process, once; pass a table as its fifth
@@ -315,8 +317,8 @@ The unit is coarser than the member lane's: there each segment of a request has 
 row, while a trusted request is one row, written only when its whole native turn
 returns. A trusted request that fails, is cancelled or loses its lease to a rotation
 records nothing, including the model calls it had already finished (a Claude tool round
-trip or a Pi tool call), so the lane undercounts more on failure. Codex has no trusted
-lane. One whose commit then finds the generation stale keeps its row, because the tokens
+trip, a Pi tool call, or a Codex continuation), so the lane undercounts more on failure.
+One whose commit then finds the generation stale keeps its row, because the tokens
 were spent.
 
 The lane's guarantees do not change. The row holds counts and a model name, never the

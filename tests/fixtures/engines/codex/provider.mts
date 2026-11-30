@@ -14,6 +14,11 @@ const providerInput = z.object({ tools: nativeTools.default([]), input: z.array(
 })) });
 const textParts = z.array(z.object({ type: z.literal("input_text"), text: z.string() }));
 type InputItem = z.infer<typeof providerInput>["input"][number];
+export type ProviderScript = (prompt: string) =>
+  | { kind: "call"; name: string; namespace?: string; arguments: Record<string, unknown>; callId: string }
+  | { kind: "custom-call"; name: string; input: string; callId: string }
+  | { kind: "oversized-reply" }
+  | undefined;
 
 function send(response: ServerResponse, type: string, value: Record<string, unknown>) {
   response.write("event: " + type + "\ndata: " + JSON.stringify({ type, ...value }) + "\n\n");
@@ -30,7 +35,7 @@ function assistantMessage(response: ServerResponse, text: string, phase: "commen
 
 export async function startProvider(onFailure = () => {},
   onRequest?: (prompt:string, instructions:string, messages:string, continuation:boolean) => void,
-  dynamicNamespace?: string, usage?: (request: number) => Record<string, unknown>) {
+  dynamicNamespace?: string, usage?: (request: number) => Record<string, unknown>, script?: ProviderScript) {
   const toolSurfaces: z.infer<typeof providerInput>["tools"][] = [];
   const requests: InputItem[][] = [];
   let cancelled = 0;
@@ -66,7 +71,7 @@ export async function startProvider(onFailure = () => {},
         response.end(); return;
       }
       const lastUser = input.findLastIndex(i => i.role === "user");
-      const output = input.slice(lastUser + 1).findLast(i => i.type === "function_call_output") ??
+      const output = input.slice(lastUser + 1).findLast(i => i.type === "function_call_output" || i.type === "custom_tool_call_output") ??
         (prompt === "continue" ? input.findLast(i => i.type === "function_call_output") : undefined);
       if (output && process.env.BIRBCREW_PROOF_CODEX_REQUESTS) {
         // Record only fixture UUIDs and fixed outcome markers, never provider requests.
@@ -77,10 +82,23 @@ export async function startProvider(onFailure = () => {},
       }
       const gate = streamGate(prompt);
       const echoCall = prompt?.startsWith("review ") === true;
+      const scripted = script?.(prompt ?? "");
       let messageIndex = 0;
       const commentary = (text: string, phase: "commentary" | "final_answer") =>
         assistantMessage(response, text, phase, messageIndex++);
-      if (gate) {
+      if (scripted?.kind === "oversized-reply") {
+        const itemId = "msg_" + randomUUID();
+        send(response, "response.output_item.added", { output_index: 0,
+          item: { type: "message", id: itemId, role: "assistant", content: [] } });
+        send(response, "response.output_text.delta", { output_index: 0, item_id: itemId, content_index: 0, delta: "x".repeat(65_537) });
+        return;
+      } else if ((scripted?.kind === "call" || scripted?.kind === "custom-call") && !output) {
+        send(response, "response.output_item.done", { item: scripted.kind === "call" ? {
+          type: "function_call", call_id: scripted.callId, name: scripted.name,
+          ...(scripted.namespace !== undefined && { namespace: scripted.namespace }),
+          arguments: JSON.stringify(scripted.arguments),
+        } : { type: "custom_tool_call", call_id: scripted.callId, name: scripted.name, input: scripted.input } });
+      } else if (gate) {
         for (const [index,text] of ["first"," second"].entries()) {
           const item = {type:"message",id:"msg_" + randomUUID(),role:"assistant",
             phase:index ? "final_answer" : "commentary",content:[{type:"output_text",text}]};

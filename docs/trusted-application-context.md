@@ -15,13 +15,15 @@ The existing observer gateway continues to reject those inputs.
   eight registered tools per application. Tool schemas are explicit JSON object
   schemas with `additionalProperties: false`; argument/result limits and a
   deadline are mandatory. Unregistered tools and missing authorization deny.
-- Claude and Pi SDK adapters expose only the registered catalog.
-  Native built-ins remain disabled. Both engines run through the isolated
+- Claude, Pi, and the Switchboard-backed Codex adapter expose only the registered catalog.
+  Native built-ins remain disabled, including when the catalog is empty. All three engines use the isolated
   launcher. Pi's SDK runs in a confined worker with no network; the backend
   process still runs each registered tool handler and the model request (see
   [native confinement](verification.md#native-confinement)).
-  A Codex profile is refused: `runTrustedRequest` throws
-  "Codex trusted lane was removed" before it claims the request.
+  Codex uses app-server dynamic tools in the `application` namespace. It disables
+  native shell, image, plan, user-input, web, plugin, and subagent capabilities.
+  A native unsupported-tool refusal may finish as a harmless reply without
+  invoking an application handler.
 - Native checkpoints bind engine, owner/conversation scope, version, generation,
   context and tool manifest. Rotation creates a fresh engine-native session;
   old transcripts are **not** summarized into the new context. Cold restoration
@@ -65,13 +67,34 @@ await runTrustedRequest(trusted, key, nativeProfile, abortSignal);
 const result = await trusted.result(key, requestId);
 ```
 
-`nativeProfile` is `{engine: "pi" | "claude", profile: ...}` using the
+`nativeProfile` is `{engine: "pi" | "claude" | "codex", profile: ...}` using the
 existing native profile options, including the proxy profiles from PR #29.
-A Codex profile is not a supported trusted engine. Claude owner and member
+Claude and Codex owner and member
 identities must match the database conversation.
 The runner does not forward speculative text to observers: it buffers output,
 rechecks authorization and generation at commit, then returns only a request ID.
 `result()` checks current output authorization again before returning a reply.
+
+Read `GET /v1/capabilities` before selecting an engine. `trustedContext.engines`
+lists the supported engines. Its `codex` object describes the
+`trusted-codex-host-v1` checkpoint format, required native storage, legacy
+checkpoint refusal, and unknown tool-result delivery. The same declaration
+controls backend admission. Cursor and OpenCode cannot open a trusted session.
+An absent engine list does not establish support. Profiles and credentials
+still require operator configuration.
+
+Codex trusted execution is currently qualified for `gpt-5.4`, also listed in
+`trustedContext.codex.models`. Other model profiles fail explicitly before the
+runner claims queued work or starts a native process. There is no model fallback.
+The locked runtime gives newer models additional built-ins, such as code
+execution or patching, despite the ordinary disabling settings. Extending this
+list requires real empty-catalog, registered-tool, and forced-native-call
+qualification with the pinned runtime. Ordinary member profiles are unchanged.
+
+Codex uses the existing `CodexProfile`: scoped proxy transport, approved API
+credentials, or the approved subscription resolver. Proxy transport and a
+subscription cannot be combined. These credentials remain in the operator
+profile, native environment, and route resolver.
 
 The runner meters each request in the [usage ledger](usage-metering.md#the-trusted-context-lane):
 one row of token counts and the model, written after the native turn returns and before
@@ -173,6 +196,46 @@ result. It is **not** proof of remote provider durability, user delivery or an
 external effect's exactly-once execution. Claude parallel pending application
 calls are deliberately unsupported and fail explicitly.
 
+The pinned Switchboard Codex adapter reports delivery as `unknown`, including
+after successful tool round trips. Codex receipts therefore retain
+`acknowledged: false` even when their effect is completed and their result is
+released. Codex continuations report unknown effect and delivery knowledge.
+The trusted store's receipt remains the record of the application's observed
+effect. Reconcile it by `operationId` rather than rerunning the handler.
+
+## Recover a refused or missing Codex checkpoint
+
+Codex checkpoints bind the trusted context and catalog to fixed native policy,
+owner, member, model, native session, and a segment-end history fingerprint.
+Cold continuation requires the matching checkpoint and the same private
+`stateDir`. Legacy pre-adapter checkpoints, altered policy or identity, missing
+native history, and changed history fail explicitly. No replacement session
+opens automatically. The lower-level native helper treats `checkpoint: null`
+as an explicit fresh-session request; backend continuation uses the store.
+
+Recovery requires current output authorization and historical receipt
+authorization for every retained operation. A denial rolls back the recovery
+transition. Restore the appropriate authority before retrying.
+
+1. If a request is still running after failure or cancellation, stop its worker
+   and call `recover(key)`. Surviving native or effect leases return `busy`.
+   Recovery classifies the interrupted request as uncertain, holds later work,
+   clears the checkpoint, and enters a new draining generation.
+2. Reconcile its receipts. `recover(key, requestId)` repeats authorized readback
+   without advancing the generation again.
+3. Call `finishRotation(key)` after leases drain. Explicitly release or cancel
+   held requests with `releaseHeld`, preserving durable order. The next request
+   opens a fresh native session.
+
+If `begin` reports "Trusted Codex checkpoint is missing for an established
+generation", it has left the next request queued. This also detects simultaneous
+checkpoint and private-volume loss. With no running request, `recover` returns
+`null`. Use `invalidate(key, expectedGeneration, nextSnapshot)` with a changed
+scope or version, then `finishRotation` and `releaseHeld`. Use this idle-session
+path for otherwise unusable stored state too. Do not delete receipt or request
+fences, substitute an old checkpoint over newer native history, or requeue an
+uncertain effect automatically.
+
 ## Retention and deletion contract
 
 Credentials belong in the proxy resolver/profile, never snapshot text, prompts,
@@ -234,10 +297,12 @@ docker run --rm --name birbcrew-trusted-pg \
 `trusted-context.test.ts` covers real PostgreSQL races, actual SIGKILL around a
 committed fixture effect, lease disconnects, late settlement after erasure,
 rotation/order preservation and registry immutability. Native tests cover the
-Pi and Claude tool catalogs, result correlation, cold restore and fresh-scope
-rotation. The Codex cases assert that the trusted lane throws before a request
-is claimed. Runner tests compose the native SDK with the durable store. A kernel
-without Landlock fails closed for Pi and Claude; do not bypass that isolation or
+Pi, Claude, and Codex tool catalogs, result correlation, cold restore and fresh-scope
+rotation. Codex tests also force undeclared and native calls, inspect their
+explicit refusals, bound unfinished reply streaming, and exercise checkpoint
+loss, a separate backend process, revoked authorization, cancellation, and
+lost acknowledgement. Runner tests compose the native SDK with the durable store. A kernel
+without Landlock fails closed for all three engines; do not bypass that isolation or
 report those tests as passing locally.
 
 This is offline fixture qualification. Live application policy/provider

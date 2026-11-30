@@ -1,5 +1,6 @@
 /** Call only from a trusted backend worker, never with observer-supplied authority. */
 import { engineTraits } from "./domain.ts";
+import { requireTrustedCodexModel } from "./codex.ts";
 import { TrustedContextStore, type TrustedKey } from "./trusted-context.ts";
 import { runTrustedNativeTurn, type TrustedNativeProfile } from "./trusted-native.ts";
 import { recordTrustedUsage } from "./usage.ts";
@@ -15,8 +16,8 @@ import { checkedPrices, operatorPrices, type PriceTable } from "./usage-prices.t
  */
 export async function runTrustedRequest(store: TrustedContextStore, key: TrustedKey, profile: TrustedNativeProfile, signal: AbortSignal,
   prices: PriceTable | null = operatorPrices()) {
-  if (profile.engine === "codex") throw new Error("Codex trusted lane was removed");
   const table = checkedPrices(prices);
+  if (profile.engine === "codex") requireTrustedCodexModel(profile.profile.model);
   const start = await store.begin(key);
   if (!start) return null;
   const engine = start.engine;

@@ -12,7 +12,7 @@ import { MemberStore } from "../../src/service/store.ts";
 import { TrustedContextStore,type TrustedApplication } from "../../src/service/trusted-context.ts";
 import { runTrustedRequest } from "../../src/service/trusted-runner.ts";
 import { createProxyProfile } from "../../src/service/proxy-profiles.ts";
-import { runTrustedNativeTurn, type TrustedNativeInput, type TrustedNativeProfile } from "../../src/service/trusted-native.ts";
+import { type TrustedNativeProfile } from "../../src/service/trusted-native.ts";
 import { startProvider } from "../fixtures/engines/codex/provider.mts";
 import type { PriceTable } from "../../src/service/usage-prices.ts";
 
@@ -60,14 +60,7 @@ async function providerFixture(engine:"pi"|"claude"|"codex") {
   return {seen,url:`http://127.0.0.1:${address.port}`,async close(){server.closeAllConnections();await new Promise<void>(r=>server.close(()=>r()));}};
 }
 
-test("codex: trusted lane was removed", async () => {
-  await assert.rejects(runTrustedNativeTurn(
-    { engine: "codex" } as TrustedNativeInput,
-    { engine: "codex" } as TrustedNativeProfile,
-  ), /Codex trusted lane was removed/);
-});
-
-for(const engine of ["pi","claude"] as const) {
+for(const engine of ["pi","claude","codex"] as const) {
   test(`${engine}: real SDK and PostgreSQL runner preserve receipts, queue and conversation through context rotation`,{timeout:150000},async t=>{
     const scopeA="PRIVATE-A-"+randomUUID(),scopeB="CHANNEL-B-"+randomUUID();
     const pool=new Pool({connectionString:database,max:12});t.after(()=>pool.end());
@@ -102,7 +95,7 @@ for(const engine of ["pi","claude"] as const) {
     assert.ok((await store.result(key,effect)).reply?.includes("receipt"));
     const calls=(await pool.query("SELECT tool_name,kind,outcome,released,acknowledged FROM birbcrew_ts.trusted_tool_calls WHERE conversation_id=$1",[key.conversationId])).rows;
     assert.equal(calls.length,2);assert.deepEqual(calls.map(c=>c.tool_name).sort(),["choose_next_step","record_work_item"]);
-    for(const call of calls)assert.deepEqual({outcome:call.outcome,released:call.released,acknowledged:call.acknowledged},{outcome:"completed",released:true,acknowledged:true});
+    for(const call of calls)assert.deepEqual({outcome:call.outcome,released:call.released,acknowledged:call.acknowledged},{outcome:"completed",released:true,acknowledged:engine!=="codex"});
     assert.equal((await pool.query("SELECT 1 FROM birbcrew_ts.test_runner_effects WHERE scope=$1",[scopeA])).rowCount,1);
     const old=(await pool.query("SELECT native_thread_id FROM birbcrew_ts.trusted_sessions WHERE conversation_id=$1",[key.conversationId])).rows[0];
     assert.equal(await store.submit(key,afterRotation,"recall"),3);

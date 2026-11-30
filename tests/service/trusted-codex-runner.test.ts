@@ -1,0 +1,248 @@
+import assert from "node:assert/strict";
+import { fork } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test, { type TestContext } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
+import { Pool } from "pg";
+import { z } from "zod";
+import { capabilitiesSchema, trustedContextEngineSchema } from "@birbcrew/client/contract";
+import { integrationCapabilities } from "../../src/service/integration-api.ts";
+import { MemberStore } from "../../src/service/store.ts";
+import { TrustedContextStore, type TrustedApplication, type TrustedClaim, type AuthorizationPhase } from "../../src/service/trusted-context.ts";
+import { runTrustedRequest } from "../../src/service/trusted-runner.ts";
+import { startProvider } from "../fixtures/engines/codex/provider.mts";
+import { coldApplication } from "./trusted-codex-restart-child.ts";
+
+const database = process.env.BIRBCREW_TEST_DATABASE_URL;
+if (!database) throw new Error("Set BIRBCREW_TEST_DATABASE_URL to a disposable PostgreSQL database.");
+const denied = (code: string) => (error: unknown) => error instanceof Error && "code" in error && error.code === code;
+
+async function setup(t: TestContext, options: { empty?: boolean; afterEffect?: () => Promise<void> } = {}) {
+  const pool = new Pool({ connectionString: database, max: 12 });
+  t.after(() => pool.end());
+  const members = new MemberStore(pool); await members.migrate();
+  await pool.query("CREATE TABLE IF NOT EXISTS birbcrew_ts.test_codex_trusted_effects (operation_id uuid PRIMARY KEY,owner_id text NOT NULL)");
+  const ownerId = randomUUID();
+  const member = await members.spawn({ ownerId, requestId: randomUUID(), engine: "codex", profile: "trusted-codex-fixture" });
+  const key = { ownerId, conversationId: randomUUID() };
+  await members.openConversation({ ...key, memberId: member.memberId });
+  let executions = 0, deny: AuthorizationPhase | null = null;
+  const app: TrustedApplication = options.empty ? coldApplication : {
+    id: "codex-recovery-fixture-v1", authorize: async input => input.ownerId === ownerId &&
+      !(input.phase === deny && (deny !== "dispatch" || input.toolName !== undefined)),
+    tools: [{ name: "record_effect", description: "Record an application receipt.", kind: "effect",
+      inputSchema: { type: "object", additionalProperties: false, properties: { note: { type: "string", maxLength: 64 } } },
+      maxArgumentBytes: 512, maxResultBytes: 1024, deadlineMs: 5000,
+      async execute({ operationId, authority }) {
+        executions++;
+        await pool.query("INSERT INTO birbcrew_ts.test_codex_trusted_effects VALUES ($1,$2)", [operationId, authority.ownerId]);
+        await options.afterEffect?.();
+        return { receipt: operationId, scope: authority.scope };
+      } }],
+  };
+  const store = new TrustedContextStore(pool, app);
+  await store.open(key, { scope: "scope-A", version: "v1", text: "PRIVATE-SCOPE-A" });
+  const requests: { prompt: string; instructions: string; messages: string }[] = [];
+  const provider = await startProvider(undefined, (prompt, instructions, messages) => requests.push({ prompt, instructions, messages }), "application", undefined,
+    prompt => prompt === "choose" ? { kind: "call", namespace: "application", name: "record_effect", arguments: { note: "fixture" }, callId: "effect_" + randomUUID() } : undefined);
+  t.after(provider.close);
+  const stateDir = await mkdtemp(join(tmpdir(), "crew-codex-runner-"));
+  t.after(() => rm(stateDir, { recursive: true, force: true }));
+  const profile = { engine: "codex" as const, profile: { stateDir, ownerId, memberId: member.memberId, model: "gpt-5.4", baseUrl: provider.url } };
+  const run = (signal = t.signal) => runTrustedRequest(store, key, profile, signal, null);
+  const receipts = async () => (await pool.query("SELECT native_call_id,outcome,released,acknowledged FROM birbcrew_ts.trusted_tool_calls WHERE conversation_id=$1", [key.conversationId])).rows;
+  const session = async () => (await pool.query("SELECT * FROM birbcrew_ts.trusted_sessions WHERE conversation_id=$1", [key.conversationId])).rows[0];
+  return { pool, members, store, key, profile, provider, requests, stateDir, run, receipts, session,
+    executions: () => executions, deny: (phase: AuthorizationPhase | null) => { deny = phase; } };
+}
+
+async function finish(store: TrustedContextStore, key: { ownerId: string; conversationId: string }) {
+  for (let attempt = 0; attempt < 500; attempt++) {
+    try { await store.finishRotation(key); return; }
+    catch (error) { if (!denied("busy")(error)) throw error; }
+    await delay(10);
+  }
+  throw new Error("Expected native/effect leases to drain");
+}
+
+test("Codex cold backend restores checkpoint from PostgreSQL with the same private volume", { timeout: 30_000 }, async t => {
+  const f = await setup(t, { empty: true });
+  const first = randomUUID(), next = randomUUID();
+  await f.store.submit(f.key, first, "remember cold-private"); await f.run();
+  const before = await f.session();
+  await f.store.submit(f.key, next, "recall");
+  const child = fork(new URL("./trusted-codex-restart-child.ts", import.meta.url), [JSON.stringify({
+    ...f.key, memberId: f.profile.profile.memberId, stateDir: f.stateDir, baseUrl: f.provider.url,
+  })], { execArgv: [], env: { PATH: process.env.PATH, BIRBCREW_TEST_DATABASE_URL: database }, stdio: ["ignore", "ignore", "inherit", "ipc"] });
+  t.after(() => child.kill("SIGKILL"));
+  const messages: unknown[] = []; child.on("message", message => messages.push(message));
+  const [code] = await once(child, "exit");
+  assert.equal(code, 0, JSON.stringify(messages));
+  assert.deepEqual(z.object({ result: z.object({ requestId: z.string() }) }).parse(messages[0]), { result: { requestId: next } });
+  assert.match((await f.store.result(f.key, next)).reply ?? "", /cold-private/);
+  const after = await f.session();
+  assert.equal(after.native_thread_id, before.native_thread_id);
+  const binding = z.object({ state: z.object({ native: z.object({ state: z.object({ nativeId: z.string() }) }) }) });
+  assert.equal(binding.parse(after.checkpoint).state.native.state.nativeId, binding.parse(before.checkpoint).state.native.state.nativeId);
+});
+
+test("Codex combined checkpoint and native volume loss refuses before claim", { timeout: 30_000 }, async t => {
+  const f = await setup(t, { empty: true });
+  await f.store.submit(f.key, randomUUID(), "remember established"); await f.run();
+  await rm(f.stateDir, { recursive: true });
+  await f.pool.query("UPDATE birbcrew_ts.trusted_sessions SET checkpoint=NULL WHERE conversation_id=$1", [f.key.conversationId]);
+  const next = randomUUID(); await f.store.submit(f.key, next, "recall");
+  const before = f.provider.requests.length;
+  await assert.rejects(f.run(), error => denied("conflict")(error) && error instanceof Error && /checkpoint is missing/.test(error.message));
+  assert.deepEqual(await f.store.result(f.key, next), { phase: "queued", reply: null });
+  assert.equal(f.provider.requests.length, before);
+  assert.equal(await f.store.recover(f.key), null);
+  await f.store.invalidate(f.key, 1, { scope: "scope-A", version: "v2", text: "fresh after volume loss" });
+  await finish(f.store, f.key); await f.store.releaseHeld(f.key, next, "run"); await f.run();
+  assert.equal((await f.store.result(f.key, next)).phase, "completed");
+});
+
+test("Codex unqualified models leave queued requests unclaimed", async t => {
+  const f = await setup(t, { empty: true });
+  const id = randomUUID(); await f.store.submit(f.key, id, "recall");
+  for (const model of ["gpt-6.1-sol", "gpt-5.5", "future-unknown-model"]) {
+    await assert.rejects(runTrustedRequest(f.store, f.key, { engine: "codex", profile: { ...f.profile.profile, model } }, t.signal, null), /Unsupported trusted Codex model/);
+    assert.deepEqual(await f.store.result(f.key, id), { phase: "queued", reply: null });
+  }
+  assert.deepEqual(f.provider.requests, []);
+});
+
+for (const phase of ["dispatch", "release", "output"] as const) {
+  test(`Codex current ${phase} authorization retains receipt and recovery semantics`, { timeout: 30_000 }, async t => {
+    let revoke = () => {};
+    const f = await setup(t, { afterEffect: async () => revoke() }); const id = randomUUID();
+    revoke = () => f.deny(phase);
+    assert.equal(await f.store.submit(f.key, id, "choose"), 1);
+    assert.equal(await f.store.submit(f.key, id, "choose"), 1);
+    if (phase === "dispatch") f.deny(phase);
+    await assert.rejects(f.run());
+    assert.equal(f.executions(), phase === "dispatch" ? 0 : 1);
+    const receipts = await f.receipts();
+    assert.equal(receipts.length, phase === "dispatch" ? 0 : 1);
+    if (phase !== "dispatch") {
+      assert.equal(receipts[0].outcome, "completed");
+      assert.equal(receipts[0].released, phase === "output");
+      assert.equal(receipts[0].acknowledged, false);
+    }
+    f.deny(null);
+    assert.deepEqual(await f.store.result(f.key, id), { phase: "running", reply: null });
+    if (phase === "output") {
+      const row = (await f.pool.query("SELECT token,generation FROM birbcrew_ts.trusted_requests WHERE conversation_id=$1 AND request_id=$2", [f.key.conversationId, id])).rows[0];
+      const claim: TrustedClaim = { ...f.key, requestId: id, token: row.token, generation: row.generation };
+      f.deny("dispatch");
+      await assert.rejects(f.store.dispatch(claim, receipts[0].native_call_id, "record_effect", { note: "fixture" }, t.signal), denied("denied"));
+      f.deny(null);
+      assert.equal((await f.store.dispatch(claim, receipts[0].native_call_id, "record_effect", { note: "fixture" }, t.signal)).isError, false);
+      await assert.rejects(f.store.dispatch(claim, receipts[0].native_call_id, "record_effect", { note: "changed" }, t.signal), denied("conflict"));
+      assert.equal(f.executions(), 1);
+    }
+    const recovered = await f.store.recover(f.key); assert.ok(recovered);
+    assert.equal(recovered.outcome, "uncertain"); assert.equal(f.executions(), phase === "dispatch" ? 0 : 1);
+    assert.deepEqual(await f.store.recover(f.key, id), recovered);
+    await finish(f.store, f.key);
+    const next = randomUUID(); await f.store.submit(f.key, next, "recall"); await f.run();
+    assert.equal((await f.store.result(f.key, next)).phase, "completed");
+  });
+}
+
+test("Codex uncertain persisted call identity never re-executes the effect", { timeout: 30_000 }, async t => {
+  const f = await setup(t, { afterEffect: async () => { throw new Error("Fixture effect outcome was lost"); } });
+  const id = randomUUID(); await f.store.submit(f.key, id, "choose");
+  await assert.rejects(f.run());
+  const [receipt] = await f.receipts(); assert.equal(receipt.outcome, "uncertain");
+  const row = (await f.pool.query("SELECT token,generation FROM birbcrew_ts.trusted_requests WHERE conversation_id=$1 AND request_id=$2", [f.key.conversationId, id])).rows[0];
+  const claim: TrustedClaim = { ...f.key, requestId: id, token: row.token, generation: row.generation };
+  await assert.rejects(f.store.dispatch(claim, receipt.native_call_id, "record_effect", { note: "fixture" }, t.signal), denied("uncertain"));
+  assert.equal(f.executions(), 1);
+  const recovered = await f.store.recover(f.key); assert.ok(recovered);
+  assert.equal(recovered.receipts[0].outcome, "uncertain");
+  assert.equal(recovered.receipts[0].released, false);
+  await finish(f.store, f.key);
+  const next = randomUUID(); await f.store.submit(f.key, next, "recall"); await f.run();
+  assert.equal((await f.store.result(f.key, next)).phase, "completed");
+  assert.equal(f.executions(), 1);
+});
+
+test("Codex context invalidation fences an in-flight effect and next session sees only replacement context", { timeout: 30_000 }, async t => {
+  let entered!: () => void, release!: () => void;
+  const reached = new Promise<void>(r => { entered = r; });
+  const blocked = new Promise<void>(r => { release = r; });
+  t.after(() => release());
+  const f = await setup(t, { afterEffect: async () => { entered(); await blocked; } });
+  const id = randomUUID(), next = randomUUID();
+  await f.store.submit(f.key, id, "choose"); await f.store.submit(f.key, next, "recall");
+  const outcome = assert.rejects(f.run()); await reached;
+  const old = await f.session();
+  await f.store.invalidate(f.key, 1, { scope: "scope-B", version: "v2", text: "PRIVATE-SCOPE-B" });
+  await assert.rejects(f.store.finishRotation(f.key), denied("busy"));
+  release(); await outcome; await finish(f.store, f.key);
+  const before = f.requests.length;
+  await f.store.releaseHeld(f.key, next, "run"); await f.run();
+  assert.equal(f.executions(), 1);
+  assert.equal((await f.store.result(f.key, id)).phase, "cancelled");
+  const requests = f.requests.slice(before); assert.ok(requests.length);
+  assert.ok(requests.every(row => !JSON.stringify(row).includes("PRIVATE-SCOPE-A")));
+  assert.ok(requests.some(row => row.instructions.includes("PRIVATE-SCOPE-B")));
+  const current = await f.session(); assert.notEqual(current.native_thread_id, old.native_thread_id);
+  await f.store.invalidate(f.key, 2, { scope: "scope-B", version: "v3", text: "erase" });
+  const locations = await f.store.nativeStateForDeletion(f.key);
+  assert.ok(locations.generations.some(g => g.threadId === old.native_thread_id));
+  assert.ok(locations.generations.some(g => g.threadId === current.native_thread_id));
+  await finish(f.store, f.key);
+  await f.store.invalidate(f.key, 3, { scope: "scope-B", version: "v4", text: "erase" });
+  await f.store.erase(f.key);
+  await assert.rejects(f.store.submit(f.key, randomUUID(), "recall"), denied("stale"));
+  await assert.rejects(f.store.begin(f.key), denied("stale"));
+});
+
+test("Codex cancellation recovers an interrupted native turn and releases held work without replay", { timeout: 30_000 }, async t => {
+  const controller = new AbortController(); t.after(() => controller.abort());
+  const f = await setup(t, { empty: true });
+  const id = randomUUID(), next = randomUUID();
+  await f.store.submit(f.key, id, "wait"); await f.store.submit(f.key, next, "recall");
+  const outcome = assert.rejects(f.run(AbortSignal.any([t.signal, controller.signal])));
+  for (let attempt = 0; !f.requests.some(r => r.prompt === "wait"); attempt++) {
+    if (attempt > 500) throw new Error("Native turn did not start"); await delay(10);
+  }
+  controller.abort(); await outcome;
+  await assert.rejects(f.store.begin(f.key), denied("busy"));
+  const recovered = await f.store.recover(f.key); assert.ok(recovered);
+  assert.deepEqual(recovered.receipts, []);
+  await finish(f.store, f.key); await f.store.releaseHeld(f.key, next, "run"); await f.run();
+  assert.equal((await f.store.result(f.key, next)).phase, "completed");
+  assert.equal(f.executions(), 0);
+});
+
+test("Codex real app-server accepts the public 64-KiB context bound", { timeout: 30_000 }, async t => {
+  const f = await setup(t, { empty: true });
+  const marker = "CONTEXT-BOUNDARY!";
+  const text = "X".repeat(65_536 - Buffer.byteLength(marker)) + marker;
+  assert.equal(Buffer.byteLength(text), 65_536);
+  await f.store.invalidate(f.key, 1, { scope: "scope-A", version: "v2", text }); await finish(f.store, f.key);
+  await f.store.submit(f.key, randomUUID(), "recall"); await f.run();
+  assert.ok(f.requests.some(row => row.instructions.includes(text)));
+});
+
+test("trusted engine reporting agrees with admission before any durable request", { timeout: 15_000 }, async t => {
+  const f = await setup(t, { empty: true });
+  const report = capabilitiesSchema.parse(integrationCapabilities).trustedContext; assert.ok(report);
+  assert.deepEqual(report.engines, trustedContextEngineSchema.options);
+  assert.equal(report.codex.toolResultDelivery, "unknown");
+  for (const engine of ["cursor", "opencode"] as const) {
+    const member = await f.members.spawn({ ownerId: f.key.ownerId, requestId: randomUUID(), engine, profile: "unsupported-trusted" });
+    const key = { ownerId: f.key.ownerId, conversationId: randomUUID() };
+    await f.members.openConversation({ ...key, memberId: member.memberId });
+    await assert.rejects(f.store.open(key, { scope: "scope", version: "v1", text: "private" }), denied("denied"));
+    assert.equal((await f.pool.query("SELECT 1 FROM birbcrew_ts.trusted_sessions WHERE conversation_id=$1", [key.conversationId])).rowCount, 0);
+    assert.equal((await f.pool.query("SELECT 1 FROM birbcrew_ts.trusted_requests WHERE conversation_id=$1", [key.conversationId])).rowCount, 0);
+  }
+});

@@ -2,6 +2,26 @@ import { z } from "zod";
 
 /** Shared validation source for the portable client and the Crew server. */
 export const engineSchema = z.enum(["pi", "claude", "codex", "cursor", "opencode"]);
+export const trustedContextEngineSchema = engineSchema.extract(["pi", "claude", "codex"]);
+/** Models qualified with the locked native runtime for catalog-only trusted execution. */
+export const trustedCodexModelSchema = z.enum(["gpt-5.4"]);
+export const trustedContextCapabilityV1Schema = z.looseObject({
+  version: z.literal(1), transport: z.literal("operator-configured-local-runtime"),
+  httpSubmission: z.literal(false), engines: z.array(trustedContextEngineSchema),
+  codex: z.strictObject({
+    checkpointFormat: z.literal("trusted-codex-host-v1"),
+    legacyCheckpoints: z.literal("refused-recover-and-rotate"),
+    requiresNativeState: z.literal(true), toolResultDelivery: z.literal("unknown"),
+    models: z.array(z.string().min(1)).min(1), modelPolicy: z.literal("qualified-models-only"),
+  }),
+});
+export const trustedContextCapabilityV1 = trustedContextCapabilityV1Schema.parse({
+  version: 1, transport: "operator-configured-local-runtime", httpSubmission: false,
+  engines: trustedContextEngineSchema.options,
+  codex: { checkpointFormat: "trusted-codex-host-v1", legacyCheckpoints: "refused-recover-and-rotate",
+    requiresNativeState: true, toolResultDelivery: "unknown",
+    models: trustedCodexModelSchema.options, modelPolicy: "qualified-models-only" },
+});
 /** Child destinations and delegation targets stay on the original three engines. */
 export const childEngineSchema = z.enum(["pi", "claude", "codex"]);
 export const validRequestTextSchema = z.string().min(1).refine(
@@ -521,6 +541,7 @@ export const capabilitiesSchema = z.looseObject({
   handoffs: handoffsCapabilitySchema.optional(),
   decisionReceipts: decisionReceiptsCapabilitySchema.optional(),
   contentErasure: contentErasureCapabilitySchema.optional(),
+  trustedContext: trustedContextCapabilityV1Schema.optional(),
 });
 const dependencyStatus = z.enum(["ready", "unavailable"]);
 export const healthSchema = z.object({

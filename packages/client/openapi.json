@@ -667,6 +667,84 @@
           },
           "contentErasure": {
             "$ref": "#/components/schemas/ContentErasureCapability"
+          },
+          "trustedContext": {
+            "type": "object",
+            "properties": {
+              "version": {
+                "type": "number",
+                "const": 1
+              },
+              "transport": {
+                "type": "string",
+                "const": "operator-configured-local-runtime"
+              },
+              "httpSubmission": {
+                "type": "boolean",
+                "const": false
+              },
+              "engines": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "pi",
+                    "claude",
+                    "codex"
+                  ]
+                }
+              },
+              "codex": {
+                "type": "object",
+                "properties": {
+                  "checkpointFormat": {
+                    "type": "string",
+                    "const": "trusted-codex-host-v1"
+                  },
+                  "legacyCheckpoints": {
+                    "type": "string",
+                    "const": "refused-recover-and-rotate"
+                  },
+                  "requiresNativeState": {
+                    "type": "boolean",
+                    "const": true
+                  },
+                  "toolResultDelivery": {
+                    "type": "string",
+                    "const": "unknown"
+                  },
+                  "models": {
+                    "minItems": 1,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "modelPolicy": {
+                    "type": "string",
+                    "const": "qualified-models-only"
+                  }
+                },
+                "required": [
+                  "checkpointFormat",
+                  "legacyCheckpoints",
+                  "requiresNativeState",
+                  "toolResultDelivery",
+                  "models",
+                  "modelPolicy"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "version",
+              "transport",
+              "httpSubmission",
+              "engines",
+              "codex"
+            ],
+            "additionalProperties": {}
           }
         },
         "required": [

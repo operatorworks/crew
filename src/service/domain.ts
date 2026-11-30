@@ -4,7 +4,7 @@ import type { Approval } from "./approvals.ts";
 import { z } from "zod";
 import type { TextAdmissionFailureType } from "./failure-type.ts";
 
-import { engineSchema, childEngineSchema, boundedText, ownerText, instructionsBytes, instructionPacksPerMember, promptBytes, approvalDeadline, approvalDeadlineSeconds,
+import { engineSchema, childEngineSchema, trustedContextEngineSchema, boundedText, ownerText, instructionsBytes, instructionPacksPerMember, promptBytes, approvalDeadline, approvalDeadlineSeconds,
   requestTextCeilingBytes, createMemberSchema, conversationIdentitySchema, openConversationSchema, requestIdentitySchema, submitRequestSchema, memberSubmitEnvelopeSchema as publicMemberSubmitEnvelopeSchema,
   requestInitiator, type RequestInitiator } from "@birbcrew/client/contract";
 export { engineSchema, childEngineSchema, ownerText, instructionsBytes, instructionPacksPerMember, promptBytes, approvalDeadline, approvalDeadlineSeconds, requestInitiator, type RequestInitiator };
@@ -19,7 +19,7 @@ export function isTextEngine(engine: Engine): engine is TextEngine {
   return (textEngines as readonly string[]).includes(engine);
 }
 /** What each engine supports beyond a plain turn, derived from isTextEngine. Gates read the trait they
- * mean, so each says why it refuses; today every trait is "not a text engine". */
+ * mean, so each says why it refuses. Trusted execution has an explicit public engine set. */
 export interface EngineTraits {
   /** Hands a conversation to, or receives one from, another member. */
   readonly handoff: boolean;
@@ -34,7 +34,7 @@ export interface EngineTraits {
 }
 function traitsOf(engine: Engine): EngineTraits {
   const native = !isTextEngine(engine);
-  return { handoff: native, trustedContext: native, memories: native, instructions: native, meteredUsage: native };
+  return { handoff: native, trustedContext: trustedContextEngineSchema.safeParse(engine).success, memories: native, instructions: native, meteredUsage: native };
 }
 export const engineTraits = Object.fromEntries(engineSchema.options.map((engine) => [engine, traitsOf(engine)])) as Readonly<Record<Engine, EngineTraits>>;
 /** True when `value` holds a C0 control (0-31), or a C1 control or DEL (127-159) unless `c1` is false,

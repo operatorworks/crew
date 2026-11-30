@@ -5,9 +5,11 @@ import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { codexHostAdapter } from "@operatorworks/switchboard/host/codex";
 import { z } from "zod";
+import { trustedCodexModelSchema } from "@birbcrew/client/contract";
 import { codexSubscriptionEndpoint } from "./accounts.ts";
 import { exitGraceMs } from "./codex-subscription.ts";
 import { codexExecutable } from "./codex-executable.ts";
+import { canonicalDigest } from "./canonical-json.ts";
 import { redact } from "./diagnostics.ts";
 import { turnTextBytes } from "./domain.ts";
 import { codexAdapterTotal, codexUsage, modelName, type SegmentUsage } from "./usage-capture.ts";
@@ -37,6 +39,11 @@ const checkpointSchema = z.strictObject({
   }),
 });
 export type CodexCheckpoint = z.infer<typeof checkpointSchema>;
+const applicationCheckpointSchema = z.strictObject({
+  kind: z.literal("trusted-codex-host"), formatVersion: z.literal(1),
+  policyDigest: z.hash("sha256"),
+  native: checkpointSchema.refine(value => value.state.fingerprint !== null),
+});
 type OpenedAdapter = Extract<Awaited<ReturnType<typeof codexHostAdapter.open>>, { kind: "ok" }>["value"];
 type CodexSegment = Awaited<ReturnType<OpenedAdapter["run"]>>;
 export type CodexToolCall = Extract<CodexSegment, { kind: "pending" }>["calls"][number];
@@ -53,6 +60,24 @@ interface CodexInput {
   onToolDelivered?: (nativeCallId: string, text: string) => void | Promise<void>;
   hold?: CodexHold;
 }
+export interface CodexApplicationInput extends Pick<CodexInput, "threadId" | "runId" | "text" | "checkpoint" | "signal"> {
+  context: string;
+  binding: string;
+  tools: NonNullable<Parameters<typeof codexHostAdapter.open>[0]["tools"]>;
+  dispatch(call: { nativeCallId: string; toolName: string; args: unknown; signal: AbortSignal }): Promise<{ text: string; isError: boolean }>;
+  onToolDelivered?: (call: { nativeCallId: string; toolName: string }) => void | Promise<void>;
+}
+function applicationPolicy(input: CodexApplicationInput) {
+  return {
+    instructions: "You are a trusted application assistant. Use only the registered application tools.\n" + input.context,
+    tools: structuredClone(input.tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema }))),
+    builtInTools: [], subagents: "off" as const, sandbox: "read-only" as const,
+    configArgs: codexTrustedConfigArgs,
+  };
+}
+type CodexExecution =
+  | { lane: "member"; input: CodexInput }
+  | { lane: "application"; input: CodexApplicationInput; policy: ReturnType<typeof applicationPolicy> };
 export interface CodexProfile {
   ownerId: string; memberId: string; stateDir: string; model: string; apiKey?: string; baseUrl?: string;
   authorize?: () => Promise<void>;
@@ -75,6 +100,12 @@ export function codexToolContinuation(target: CodexToolCall["pending"]["target"]
       delivery: { kind: "unknown" as const },
     },
   };
+}
+
+/** Application effects and provider durability remain the trusted store's responsibility. */
+export function codexApplicationToolContinuation(target: CodexToolCall["pending"]["target"], text: string, isError: boolean) {
+  const answer = codexToolContinuation(target, text, isError);
+  return { ...answer, outcome: { ...answer.outcome, effect: { kind: "unknown" as const } } };
 }
 
 /** The host lane declines `request_user_input`. A payload that is not a list of identified questions is refused. */
@@ -124,11 +155,46 @@ function toolSchema(tool: CodexHold["tool"]): Readonly<Record<string, unknown>> 
 }
 
 export async function runCodexTurn(input: CodexInput, profile: CodexProfile): Promise<{ text: string; checkpoint: CodexCheckpoint; usage: SegmentUsage }> {
-  if (!profile.proxyTransport) return executeCodexTurn(input, profile);
-  if (profile.subscription) throw new Error("Proxy transport cannot use a subscription");
-  const transport = await profile.proxyTransport(input.signal);
+  return runCodexExecution({ lane: "member", input }, profile);
+}
+
+/** Backend-only application execution; no member holds or speculative text observer. */
+export async function runCodexApplicationTurn(input: CodexApplicationInput, profile: CodexProfile) {
+  requireTrustedCodexModel(profile.model);
+  const policy = applicationPolicy(input);
+  const policyDigest = canonicalDigest({
+    formatVersion: 1, binding: input.binding, ...policy, pinnedConfigArgs: codexPinnedConfigArgs,
+    tools: policy.tools.map(tool => ({ namespace: "application", ...tool })),
+  });
+  const previous = input.checkpoint === null ? null : applicationCheckpointSchema.safeParse(input.checkpoint);
+  if (previous && !previous.success) throw new Error("Unsupported trusted Codex checkpoint; recover and rotate");
+  const prior = previous?.success ? previous.data : null;
+  if (prior && prior.policyDigest !== policyDigest) throw new Error("Trusted Codex checkpoint scope or policy changed");
   try {
-    return await executeCodexTurn(input, { ...profile, baseUrl: transport.baseUrl, apiKey: transport.apiKey, authorize: profile.authorize ?? (async () => {}) });
+    const result = await runCodexExecution({ lane: "application", policy, input: { ...input, checkpoint: prior?.native ?? null } }, profile);
+    return { ...result, checkpoint: applicationCheckpointSchema.parse({
+      kind: "trusted-codex-host", formatVersion: 1, policyDigest, native: result.checkpoint,
+    }) };
+  } catch (error) {
+    if (error instanceof Error && "code" in error && (error.code === "EEXIST" || error.code === "ENOENT")) {
+      throw new Error("Trusted Codex checkpoint storage is missing or already exists; recover and rotate");
+    }
+    throw error;
+  }
+}
+
+export function requireTrustedCodexModel(model: unknown) {
+  if (!trustedCodexModelSchema.safeParse(model).success) {
+    throw new Error("Unsupported trusted Codex model; catalog-only execution is qualified for gpt-5.4");
+  }
+}
+
+async function runCodexExecution(execution: CodexExecution, profile: CodexProfile) {
+  if (!profile.proxyTransport) return executeCodexTurn(execution, profile);
+  if (profile.subscription) throw new Error("Proxy transport cannot use a subscription");
+  const transport = await profile.proxyTransport(execution.input.signal);
+  try {
+    return await executeCodexTurn(execution, { ...profile, baseUrl: transport.baseUrl, apiKey: transport.apiKey, authorize: profile.authorize ?? (async () => {}) });
   } finally { await transport.close(); }
 }
 
@@ -153,6 +219,7 @@ function codexTranscript(onText?: (text: string) => void | Promise<void>) {
       if (closed) throw new Error("Codex text arrived after the transcript closed");
       if (itemId && id !== itemId) await flush();
       itemId = id;
+      if (Buffer.byteLength(transcript + pending + text) > 65_536) throw new Error("Codex reply exceeds limit");
       pending += text;
       if (completed.has(id)) await flush();
     },
@@ -169,7 +236,9 @@ function codexTranscript(onText?: (text: string) => void | Promise<void>) {
   };
 }
 
-async function executeCodexTurn(input: CodexInput, profile: CodexProfile): Promise<{ text: string; checkpoint: CodexCheckpoint; usage: SegmentUsage }> {
+async function executeCodexTurn(execution: CodexExecution, profile: CodexProfile): Promise<{ text: string; checkpoint: CodexCheckpoint; usage: SegmentUsage }> {
+  const input = execution.input;
+  const member = execution.lane === "member" ? execution.input : undefined;
   input.signal.throwIfAborted();
   const threadId = uuid.parse(input.threadId), requestId = uuid.parse(input.runId), memberId = uuid.parse(profile.memberId);
   const ownerDigest = hash(profile.ownerId);
@@ -189,7 +258,7 @@ async function executeCodexTurn(input: CodexInput, profile: CodexProfile): Promi
   if (credentialCount !== Number(approved) || profile.apiKey === "" || (!approved && !profile.baseUrl)) {
     throw new Error("Approved Codex account required");
   }
-  if (input.hold && input.hold.tool !== "record_work_item" && input.hold.tool !== "choose_next_step") throw new Error("Invalid Codex tool binding");
+  if (member?.hold && member.hold.tool !== "record_work_item" && member.hold.tool !== "choose_next_step") throw new Error("Invalid Codex tool binding");
   if (!prior) await mkdir(profile.stateDir, { mode: 0o700, recursive: true });
   let parent = await realpath(profile.stateDir);
   for (const part of ["codex", ownerDigest, memberId]) {
@@ -205,6 +274,7 @@ async function executeCodexTurn(input: CodexInput, profile: CodexProfile): Promi
   if (await realpath(home) !== home || await realpath(scratch) !== scratch ||
       await realpath(sqliteHome) !== sqliteHome || await realpath(logDir) !== logDir) throw new Error("Invalid Codex storage");
   const ambient = ["auth.json", "config.toml", "mcp.json", "hooks.json", "AGENTS.md", "AGENTS.override.md", "plugins", "rules", "agents", ".codex", ".agents"];
+  if (execution.lane === "application") ambient.push("models_cache.json");
   if ((await readdir(home)).some((name) => ambient.includes(name)) || (await readdir(scratch)).some((name) => ambient.includes(name))) {
     throw new Error("Unexpected Codex configuration in native storage");
   }
@@ -245,7 +315,8 @@ async function executeCodexTurn(input: CodexInput, profile: CodexProfile): Promi
   try {
     const opened = await codexHostAdapter.open({
       launch: { kind: "spawn", spawn: (request, signal) => {
-        const started = borrowLauncher(launcher, request, signal, port, sqliteHome, logDir);
+        const started = borrowLauncher(launcher, request, signal, port, sqliteHome, logDir,
+          execution.lane === "application" ? execution.policy.configArgs : []);
         launched.push(started);
         return { processExit: started.processExit, channel: observeCodexItemCompletions(started.channel, (id) => itemCompleted.note(id)) };
       } },
@@ -253,27 +324,28 @@ async function executeCodexTurn(input: CodexInput, profile: CodexProfile): Promi
         variables,
         nativeConfig: {
           home, cwd: scratch, executable: codexExecutable(), sqliteHome, logDir, providerId: "crew",
-          loopbackRelay, sandbox: "read-only",
+          loopbackRelay, sandbox: execution.lane === "application" ? execution.policy.sandbox : "read-only",
           ...(form === "bearer" && { envKey, ...(subscription && { headerEnv: { "ChatGPT-Account-Id": "BIRBCREW_CODEX_ACCOUNT" } }) }),
         },
       },
-      instructions: "You are a BirbCrew coworker." + (input.projectContext ? "\n" + input.projectContext : ""),
-      ...(input.hold && { tools: [{
-        name: input.hold.tool,
-        description: input.hold.tool === "record_work_item" ? "Ask the owner to record a work item." : "Ask the owner to choose the next step.",
-        inputSchema: toolSchema(input.hold.tool),
-      }] }),
-      builtInTools: ["view_image", "request_user_input"],
-      subagents: "off",
+      instructions: execution.lane === "application" ? execution.policy.instructions :
+        "You are a BirbCrew coworker." + (member?.projectContext ? "\n" + member.projectContext : ""),
+      ...(execution.lane === "application" ? { tools: execution.policy.tools } : member?.hold ? { tools: [{
+        name: member.hold.tool,
+        description: member.hold.tool === "record_work_item" ? "Ask the owner to record a work item." : "Ask the owner to choose the next step.",
+        inputSchema: toolSchema(member.hold.tool),
+      }] } : {}),
+      builtInTools: execution.lane === "application" ? execution.policy.builtInTools : ["view_image", "request_user_input"],
+      subagents: execution.lane === "application" ? execution.policy.subagents : "off",
       route,
       ...(prior && { resume: { session: prior.session, ...(prior.fingerprint && { expectedHistory: prior.fingerprint }) } }),
     }, input.signal);
     if (opened.kind === "error") throw codexTurnFailure(opened.error.code, opened.error.message);
     adapter = opened.value;
-    const answered = new Map<string, string>();
+    const answered = new Map<string, { text: string; name: string }>();
     const observerStop = new AbortController();
     const turnSignal = AbortSignal.any([input.signal, observerStop.signal]);
-    const reply = codexTranscript(input.onText);
+    const reply = codexTranscript(member?.onText);
     let observerError: unknown, observed = Promise.resolve();
     itemCompleted.note = (id) => { observed = observed.then(() => reply.complete(id)); };
     // The host stream holds 64 events and awaits this callback. onText waits on SQL, so the
@@ -282,10 +354,16 @@ async function executeCodexTurn(input: CodexInput, profile: CodexProfile): Promi
       observed = observed.then(async () => {
         if (event.kind === "text-delta" && event.text) await reply.delta(event.nativeItemId, event.text);
         if (event.kind !== "tool-delivery") return;
-        const text = answered.get(event.target.nativeToolCallId);
-        if (text === undefined) return;
-        await input.onToolDelivered?.(event.target.nativeToolCallId, text);
-        await input.hold?.delivered?.(event.target.nativeToolCallId, text);
+        const answer = answered.get(event.target.nativeToolCallId);
+        if (!answer) return;
+        if (execution.lane === "application") {
+          if (event.delivery.kind === "confirmed") await execution.input.onToolDelivered?.({
+            nativeCallId: event.target.nativeToolCallId, toolName: answer.name,
+          });
+        } else {
+          await member?.onToolDelivered?.(event.target.nativeToolCallId, answer.text);
+          await member?.hold?.delivered?.(event.target.nativeToolCallId, answer.text);
+        }
       }).catch((error: unknown) => { observerError ??= error; observerStop.abort(); });
     });
     const recordIntent = (_identity: unknown, signal: AbortSignal) => { signal.throwIfAborted(); };
@@ -313,9 +391,13 @@ async function executeCodexTurn(input: CodexInput, profile: CodexProfile): Promi
       if (!announced && (segment.kind === "pending" || segment.kind === "complete")) {
         announced = true;
         if (prior && segment.session.opaque !== prior.nativeId) throw new Error("Unexpected Codex thread identity");
-        await input.onThreadStarted?.(segment.session.opaque);
+        await member?.onThreadStarted?.(segment.session.opaque);
       }
       if (segment.kind !== "pending") break;
+      if (execution.lane === "application" && (segment.approvals.length ||
+          segment.calls.some(call => !execution.policy.tools.some(tool => tool.name === call.name)))) {
+        throw new Error("Undeclared trusted Codex interaction");
+      }
       // The preamble is one completed item once the model asks for a tool. Publish it on the
       // subscriber chain, as finish does, so a delta that arrives during onText stays in this item.
       await whenIdle();
@@ -324,12 +406,17 @@ async function executeCodexTurn(input: CodexInput, profile: CodexProfile): Promi
       const answers = [];
       for (const call of segment.calls) {
         failedObserver();
-        if (call.name === "request_user_input") answers.push(declineUserInput(call));
-        else if (input.hold && call.name === input.hold.tool) {
-          const answer = await input.hold.answer(call, turnSignal);
+        if (execution.lane === "application") {
+          const result = await execution.input.dispatch({ nativeCallId: call.pending.target.nativeToolCallId,
+            toolName: call.name, args: call.arguments, signal: turnSignal });
+          answered.set(call.pending.target.nativeToolCallId, { text: result.text, name: call.name });
+          answers.push(codexApplicationToolContinuation(call.pending.target, result.text, result.isError));
+        } else if (call.name === "request_user_input") answers.push(declineUserInput(call));
+        else if (member?.hold && call.name === member.hold.tool) {
+          const answer = await member.hold.answer(call, turnSignal);
           const data = answer.outcome.result.kind === "ok" ? answer.outcome.result.value.data : answer.outcome.result.error.data;
           const text = data && typeof data === "object" && "text" in data && typeof data.text === "string" ? data.text : undefined;
-          if (text !== undefined) answered.set(call.pending.target.nativeToolCallId, text);
+          if (text !== undefined) answered.set(call.pending.target.nativeToolCallId, { text, name: call.name });
           answers.push(answer);
         } else throw new Error("Unexpected native Codex tool");
       }
@@ -384,13 +471,23 @@ export const codexPinnedConfigArgs = [
   "-c", "web_search=\"disabled\"",
 ] as const;
 
+export const codexTrustedConfigArgs = [
+  "-c", "tools.experimental_request_user_input.enabled=false",
+  "-c", "tools.update_plan.enabled=false",
+  "-c", "agents.enabled=false",
+  "-c", "features.sleep_tool=false",
+  "-c", "features.code_mode_host=false",
+  "-c", "features.code_mode={enabled=false}",
+  "-c", "features.api_key_model_discovery=false",
+] as const;
+
 function borrowLauncher(launcher: string, request: { executable: string; args: readonly string[]; cwd: string; env: Readonly<Record<string, string>> },
-  signal: AbortSignal, port: string, sqliteHome: string, logDir: string) {
+  signal: AbortSignal, port: string, sqliteHome: string, logDir: string, configArgs: readonly string[]) {
   if (signal.aborted) throw signal.reason;
   if (request.args[0] !== request.executable || request.args[1] !== "app-server" || request.args[2] !== "--stdio") {
     throw new Error("Unexpected Codex launcher arguments");
   }
-  const child = spawn(launcher, [...request.args.slice(1), ...codexPinnedConfigArgs], {
+  const child = spawn(launcher, [...request.args.slice(1), ...codexPinnedConfigArgs, ...configArgs], {
     cwd: request.cwd, stdio: ["pipe", "pipe", "pipe"],
     env: {
       ...request.env, BIRBCREW_NATIVE_BINARY: request.executable, BIRBCREW_NATIVE_PARENT: String(process.pid),

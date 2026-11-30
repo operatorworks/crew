@@ -136,6 +136,7 @@ export class TrustedContextStore {
     const key = keySchema.parse(input); z.uuid().parse(requestId); text(16_384).parse(prompt);
     return this.transaction(async db => {
       const s = await this.session(db,key,true);
+      if (!engineTraits[s.engine].trustedContext) throw new TrustedContextError("denied");
       await this.allowed(this.authority(s,"submit",requestId));
       const prior = (await db.query<{position:number;prompt_digest:string}>("SELECT position,prompt_digest FROM birbcrew_ts.trusted_requests WHERE conversation_id=$1 AND request_id=$2",[key.conversationId,requestId])).rows[0];
       if (prior) { if (prior.prompt_digest !== digest(prompt)) throw new TrustedContextError("conflict"); return prior.position; }
@@ -157,6 +158,13 @@ export class TrustedContextStore {
       if (!r) return null;
       if (r.phase !== "queued") throw new TrustedContextError("busy");
       if (r.generation !== s.generation) throw new TrustedContextError("stale");
+      if (s.engine === "codex" && s.checkpoint === null && (await db.query(
+        "SELECT 1 FROM birbcrew_ts.trusted_requests WHERE conversation_id=$1 AND generation=$2 AND phase='completed' LIMIT 1",
+        [key.conversationId,s.generation])).rowCount) {
+        const error = new TrustedContextError("conflict");
+        error.message = "Trusted Codex checkpoint is missing for an established generation";
+        throw error;
+      }
       await this.allowed(this.authority(s,"dispatch",r.request_id));
       const token = randomUUID();
       await db.query("UPDATE birbcrew_ts.trusted_requests SET phase='running',token=$3 WHERE conversation_id=$1 AND request_id=$2",[key.conversationId,r.request_id,token]);

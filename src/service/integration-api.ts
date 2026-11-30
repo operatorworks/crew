@@ -1,7 +1,7 @@
 import { assertContentWritable, contentErasureState, receiptContentState } from "./content-erasure-store.ts";
 import { eraseConversationContent, type TextErasureLifecycle } from "./content-erasure.ts";
 import { isTerminalRequestStatus, requestStatusFromRow } from "./request-status.ts";
-import { contentErasureCapabilityV1Schema, contentErasureCapabilityV1 } from "@birbcrew/client/contract";
+import { contentErasureCapabilityV1Schema, contentErasureCapabilityV1, trustedContextCapabilityV1 } from "@birbcrew/client/contract";
 
 import { effectiveRequestTextBytes } from "./text-profile-validation.ts";
 import { memberSubagents } from "./child-target.ts";
@@ -37,7 +37,7 @@ export const integrationCapabilities = {
   contentErasure: contentErasureCapabilityV1Schema.parse(contentErasureCapabilityV1),
   rollover: { version: 1, maximumTurns: conversationTurnLimit, generationTurns: workflowGenerationTurnLimit },
   proxy: { version: 1, protocols: ["anthropic-messages", "openai-responses", "openai-chat-completions"] },
-  trustedContext: { version: 1, transport: "operator-configured-local-runtime", httpSubmission: false },
+  trustedContext: trustedContextCapabilityV1,
   initiatorKinds,
   observation: { version: 1, protocol: "AG-UI", mode: "snapshot-and-bounded-tail", cursorExpiry: "reconnect-for-snapshot" },
   health: { version: 1, dependencies: ["database", "temporal"] },
