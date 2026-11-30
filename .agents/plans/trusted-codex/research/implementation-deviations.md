@@ -1,3 +1,13 @@
+# Current scope supersedes the interim qualification below
+
+The user explicitly rejected5.4-only support: remove5.4 and prefer the same configured Codex models as ~/git/switchboard (target6.2–5.6). No further model-scope approval is pending. Existing307940e implementation and its interrupted correctness approval round are superseded for this constraint; no merge or fulfillment may use them as completion evidence. The earlier safety corrections remain valid.
+
+The current public Switchboard host adapter accepts an operator-configured model string, rather than an engine-owned model enum. Its old SDK wrapper6.1-sol restriction is not the adopted host seam. New native probes use documented startup model_catalog_json, retaining bundled metadata except tool_mode=direct, apply_patch_tool_type=null and experimental_supported_tools=[] in the private trusted catalog. Actual5.6,6.1,6.2 and other native catalog model profiles complete registered calls, restore and refuse forced native exec. This is planning evidence, not a completed production loader or exhaustive qualification. Pinned native source confirms those model metadata fields drive forced native tool registration; ordinary feature settings do not override them.
+
+Selection is reopened with all three subscription CLI proposals, followed by constructive refinement. Artifacts are under the local evidence archive model-scope-replan directory. Proposed work covers bounded offline catalog loading, immutable native policy bytes/checkpoint binding and tamper refusal, configured-model capability semantics, explicit5.4 retirement and updated defaults/fixtures. Final gauntlet phases restart on the revised implementation.
+
+# Historical interim evidence (superseded model scope)
+
 # Implementation evidence and model qualification
 
 The reviewed plan required strict native catalog qualification before advertising support. The default documented Crew profile uses gpt-5.4, and its empty/nonempty catalogs, arbitrary application names, restore, and forced built-in refusals pass against actual Codex 0.169.0.
@@ -11,7 +21,7 @@ An additional model-specific test found the premise "native feature settings sup
 
 The working implementation therefore enforces an explicit shared qualified-model schema containing gpt-5.4 only. Public capability metadata lists models and modelPolicy=qualified-models-only. Both the native application entrypoint and runTrustedRequest refuse any other model before native/credential dispatch and before claiming queued work. This preserves the request's isolation requirement and the current documented profile, without changing ordinary member behavior. Adding a model requires qualifying it with the locked runtime; model aliases and unknown future models fail closed.
 
-A user clarification is pending: whether qualified gpt-5.4 support is sufficient, or newer-model support is required before merge. Do not mark the hub request fulfilled or merge while that required product choice is unanswered. Implementation, tests, draft publication and technical review can continue independently. If newer models are required, expand the native runtime/adapter work rather than weaken catalog assertions.
+Historical clarification (now answered as described above): whether qualified gpt-5.4 support is sufficient, or newer-model support is required before merge. The user required the broader model scope. Implementation, tests, draft publication and technical review can continue independently. If newer models are required, expand the native runtime/adapter work rather than weaken catalog assertions.
 
 The original plan and its three-seat review packet remain an immutable planning snapshot. This file records new implementation evidence; it does not claim the original reviewers saw these later experiments. The review gauntlet must include the final qualification policy and accurate scope.
 

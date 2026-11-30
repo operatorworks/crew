@@ -1,19 +1,21 @@
 # W2 — Qualification and request coverage
 
+Current model-policy specification: [05-model-policy.md](05-model-policy.md) supersedes interim5.4-only examples and the old checkpoint/capability shape.
+
 Prerequisite: W1 implementation. Tests use Node 24.22.3, actual locked Codex 0.169.0 app-server, the real Landlock member launcher, scripted local provider and disposable PostgreSQL 17. No personal account or paid inference is required. Existing CI .github/workflows/trusted-context.yml already runs the trusted test glob, build, member store and proxy regressions.
 
 Extend tests/service/trusted-native-members.test.ts and trusted-runner.test.ts to execute Codex, removing refusal-only expectations. Keep Pi/Claude cases. Add proposed tests/service/trusted-codex.test.ts for native restrictions/checkpoints and proposed trusted-codex-runner.test.ts for durable failure cases if the existing file becomes unwieldy. Both match test:trusted. Extend tests/fixtures/engines/codex/provider.mts only with bounded synthetic scenarios and observability needed by these tests.
 
-Inspect provider top-level tools, nested namespace tools, and input additional_tools; some model profiles place declarations in developer catalog text. Assert the complete effective catalog is exactly the registered application namespace or truly empty. Exercise both ordinary gpt-5.4 and the fixture's alternate declaration shape where meaningful.
+Inspect provider top-level tools, nested namespace tools, and input additional_tools; some model profiles place declarations in developer catalog text. Assert the complete effective catalog is exactly the registered application namespace or truly empty. Exercise the modern model and sealed-descriptor matrix in05, with6.2-sol as the active default; preserve alternate ordinary-member declaration coverage on6.1 where meaningful.
 
 | Request | Required observable evidence |
 | --- | --- |
-| 1 | Fresh and cold-restored empty catalogs have zero tools; nonempty arbitrary registered names are the only model-invocable tools. Successful read/effect tool round trips. An undeclared application call and attempted built-in never reach the handler. Also force native shell/plan/input/image calls through the synthetic provider and require an explicit unsupported/refused native tool result, with no successful canary output or native action. Use read-observable shell/plan/input/image attempts, not a write canary defeated only by read-only sandbox; inspect provider function_call_output for the exact call id and require native-router unsupported/refusal, not sandbox or exec failure. Stop if any builtin executes rather than filtering its result in Crew. Zero application dispatch alone is insufficient. Cover empty/nonempty and restored catalogs. |
+| 1 | Fresh and cold-restored empty catalogs have zero tools; nonempty arbitrary registered names are the only model-invocable tools. Successful read/effect tool round trips. An undeclared application call and attempted built-in never reach the handler. Also force the real native item forms from research/native-tool-policy-audit.md (including CUSTOM functions.exec, function wait/clock and patch), and native shell/plan/input/image calls through the synthetic provider and require an explicit unsupported/refused native tool result, with no successful canary output or native action. Use read-observable shell/plan/input/image attempts, not a write canary defeated only by read-only sandbox; inspect provider function_call_output for the exact call id and require native-router unsupported/refusal, not sandbox or exec failure. Stop if any builtin executes rather than filtering its result in Crew. Zero application dispatch alone is insufficient. Cover empty/nonempty and restored catalogs. |
 | 2 | Invalid schema/oversized args, result limit, streaming reply limit before item completion, deadline and call budget fail through existing validation. Denied dispatch has zero effects. Revoked release preserves a completed effect but releases no result. Persist adapter opaque identity unchanged. |
 | 3 | Output revocation prevents reply commit/result disclosure. Use invalidate with a changed scope/version while the tool handler is blocked; rotation during native/tool work prevents stale release/commit. Fresh generation sees new context and no old transcript. |
 | 4 | Cold process continuation with matching checkpoint preserves catalog/context and native ID; the child uses the same operator stateDir and loads checkpoint from PostgreSQL through its own fresh pool. Missing checkpoint on existing storage, combined checkpoint and private-volume loss after a completed request in the same generation, missing native history, changed binding/context/catalog/model, null fingerprint, legacy/cross-lane state and tampered history fail explicitly. |
 | 5 | Duplicate submit returns one queue position/row. A completed persisted identity returns its stored result after fresh authorization with handler count one; changed args conflict; orphaned admission reports uncertainty. Cancellation and lost acknowledgement retain completed/released/unacknowledged distinctions, and recover performs zero handler executions. |
-| 6 | A real trusted request uses the shared scoped proxy transport; existing profile/API/subscription routing and exclusion remain covered; unsupported credentials/profile combinations refuse. Synthetic bearer sentinel absent from instructions/checkpoint/tool payload/reply. First and restored requests retain correctly priced per-request usage rows. |
+| 6 | A real trusted request uses the shared scoped proxy transport; existing profile/API/subscription routing and exclusion remain covered; unsupported credentials/profile combinations refuse. Synthetic bearer sentinel absent from instructions/checkpoint/tool payload/reply. First/restored requests retain exact model attribution and per-request usage: priced with a known operator table entry, otherwise unpriced/null estimate without fallback. |
 | 7 | Actual native app-server plus PostgreSQL exercised; Claude/Pi trusted and ordinary Codex member/proxy/usage tests remain green. |
 | 8 | Typed client and server report the same trusted engine list and Codex checkpoint/delivery limitations. Cursor/OpenCode refuse before trusted session/request insert. Generated OpenAPI agrees. |
 
@@ -37,6 +39,9 @@ npm run test:proxy
 node --test tests/service/store.test.ts
 npm run test:usage:capture
 npm run test:client
+npm run test:memories
+node --test tests/service/providers.test.ts tests/service/codex-subscription.test.ts
+npm run test:telemetry
 npm run test:api
 npm run check:openapi
 git diff --check

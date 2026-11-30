@@ -1,6 +1,6 @@
 # Trusted Codex application context and registered tools
 
-Status: Blocked — model support scope awaits user confirmation. Implementation had not occurred at this planning snapshot.
+Status: Ready — all refreshed proposals and constructive refinements completed; bounded corrections/source audit are recorded. Production model-policy changes have not begun. Existing branch307940e is an interim implementation and does not satisfy the user's revised model scope.
 
 ## Application context
 
@@ -16,43 +16,38 @@ Status: Blocked — model support scope awaits user confirmation. Implementation
 }
 ```
 
-The user confirmed no active users, no backward compatibility requirement, and no feature flags. The confirmation was recorded at the timestamp above. Preserve ordinary member and Claude/Pi behavior; reject old trusted Codex checkpoints explicitly rather than introducing migration scaffolding.
+The user confirmed no active users, no backward compatibility requirement and no feature flags. Preserve historical records and ordinary member behavior except the explicit5.4 retirement; reject old trusted checkpoints rather than migrating them.
 
-## Outcome and scope
+## Required result
 
-Implement hub request [crew-r-gzqm](https://github.com/mattsp1290/hub/blob/main/projects/crew/requests/crew-r-gzqm-support-codex-in-the-trusted-application-context-and.md), owned by Crew and tracked by execution issue crew-3v97. Change type: backend integration plus qualification and public capability documentation. No external dependency blocks the selected design: vendored Switchboard 55e04a1 already exposes the required public interface. No new repository, service, observer authority, provider fallback, database migration or live-account deployment is proposed.
+Implement hub request crew-r-gzqm, tracked by crew-3v97: a Codex backend request with authenticated versioned context and zero or more registered application tools, using the maintained public Switchboard host adapter. Only that catalog is model-invocable. Preserve existing authorization, bounds, durable effect receipts/replay/uncertainty, private output, generation fencing, cancellation/recovery, credential routes and usage accounting. No observer authority or HTTP trusted submission is added.
 
-Success means a Codex backend request with zero or more registered tools preserves the existing trusted store's authorization, generation, effect receipt and recovery guarantees. Real locked 0.169.0 app-server tests must prove only the registered catalog is visible on fresh/restored sessions, and retained Claude/Pi and ordinary Codex tests must pass. All eight request criteria map to [qualification](02-qualification.md).
+The user explicitly rejected5.4-only support: remove5.4 support and prefer the configured Codex model set accepted by ~/git/switchboard, including6.2–5.6. The current public host adapter accepts a configured model string; its old SDK wrapper's6.1-only restriction is not this seam. Accept bounded configured names/aliases, preserve the actual model and delegate provider availability to the operator. No stale allowlist or silent model fallback. Shared validation retires identifiable5.4 names in member and trusted paths; historical usage/evidence remains readable.
 
-## Repository facts and target design
+## Source facts and chosen architecture
 
-At origin/main 72bcd1f, both trusted runners refuse Codex although engineTraits.codex.trustedContext is true. The member driver already owns the Switchboard adapter, isolated launcher, private storage, scoped credential routes, transcripts, checkpoints and usage baseline. Reuse that executor through separate member/application entrypoints and an internal discriminated lane input. Do not expose arbitrary launcher policy through the public member input.
+Base origin/main72bcd1f; branch codex/trusted-codex. Implementation307940e already has separate member/application entrypoints over one private discriminated executor, strict trusted checkpoint/policy binding, bounded private transcripts, store-owned receipts/authorization, transactional worker identity before claim, canonical Codex declarations, null-state refusal, batch release recheck and settled-history verification. Its old5.4-only model guard and public contract are superseded. The interim branch passed61 trusted tests and relevant local gates plus fresh API29; that does not qualify the revised policy.
 
-The real empty-catalog probe found builtInTools:[] alone still exposes request_user_input. A second disposable probe with tools.experimental_request_user_input.enabled=false and tools.update_plan.enabled=false passed fresh/restored empty catalogs. These are trusted-only native restriction settings, not rollout feature flags. Keep the member settings intact.
+Locked native0.169.0 model metadata overrides ordinary disabling flags: code_mode_only registers native functions.exec/wait, and patch metadata registers apply_patch. The selected supported control is startup model_catalog_json. Derive the bundled catalog offline from the locked executable in a clean environment, require its raw digest, preserve all metadata except direct tool mode/no native patch/no experimental native tools, and bind exact resulting bytes to trusted policy/checkpoints.
 
-Switchboard reports tool delivery as unknown even after a completed native item. Trusted Codex continuations report unknown effect and delivery knowledge. Store receipts may be completed and released while acknowledged=false. Do not infer provider durability from local reply writes or a successful final model response.
+Native consumes the immutable catalog through descriptor3 after the existing launcher copies the host pipe into a sealed memory file. No catalog data artifact or durable per-thread catalog file is introduced. Filesystem/network permissions and the native protocol stay unchanged. The same catalog snapshot accompanies every application launch, including fingerprint verification. Keep all fixed trusted feature restrictions, and add explicit code_mode_only=false for unknown-model fallback. Member tools stay unchanged.
 
-Flow: authenticated backend → TrustedContextStore open/submit/begin/admitted → shared bounded trusted-native boundary → trusted-codex mapping → one Codex executor/host adapter → bounded dispatch → existing store validation/current authorization/receipt/release → private final text and usage → existing usage write → generation/authorization-checked store commit/result. No speculative text goes to observers.
+The selected lifecycle is the bounded Opus alternative, using runtime derivation from its first proposal and immutable descriptor ideas from Sol. All three revised independent proposals completed through subscription CLIs. They converged on the supported native catalog mechanism; do not claim three different fundamental mechanisms. One bounded divergence compared lifecycle/state ownership. Selection criteria and evidence are in research/decision.md. All three fresh constructive refinements completed on packet a3f88b450e0ff2f81c2afadaf5c1bc42e391547c367239961321e839c4a933c5; bounded details were clarified without changing the selected architecture. See research/refinement/model-policy-dispositions.md.
 
-Keep the existing codex/<ownerDigest>/<memberId>/<nativeThreadId> storage layout: trusted generations already receive distinct UUIDs and refuse legacy member turns. Distinguish application checkpoint state with a strict tagged envelope and policy digest; require a native fingerprint. Missing, mismatched, unsupported or absent-on-existing-storage state must fail, with no retry that creates a replacement thread.
+The trusted store remains the authority. Dispatch validates and admits effects; Codex buffers result release until every batch result passes the current release/generation check, then marks the batch released atomically. Delivery/effects toward the provider remain unknown, acknowledged=false. Post-turn ambient configuration checks prevent returning an unusable checkpoint. No exactly-once effect promise, private rollout parser or automatic native replay is added.
 
-See [decision record](research/decision.md) for independent approaches, scoring, convergence and adopted ideas. Opus, Sol and Grok completed the current proposals and final constructive refinement via their subscription CLIs. Grok's first refinement timed out; the documented longer-timeout retry completed. No native substitutions. Final reviewed packet SHA-256: 4107212eb2fc7cb06a966261f4f6d3cce4a537a3cf9cbdfde978f8bfda3f89fa. Later local changes only record readiness and clarify accepted test sequencing/proxy/retention details; they do not change the reviewed architecture or boundaries. Full reports and immutable packets are preserved in the local evidence archive identified by research/evidence-index.md. Baseline build and 30 trusted tests passed; these baseline tests include Codex refusal and do not prove support. Two disposable native probes were run; all production qualification remains proposed.
+## Feasibility evidence and gates
 
-## Risks, gates and rollback
+Actual native startup-catalog probes pass eleven configured model strings, including6.2Sol/Astra,6.1Sol/Terra,5.6Sol/Terra/Luna. Registered calls restore and forced native exec is refused. A separate sealed-descriptor prototype passes5.6/6.1/6.2 with the real confined native executable. The clean raw dump is745260bytes, SHA2569e01cd50ec8c4ba6d782413d1154cb2dbe1da63e014d622631b0603bc19659d6, and creates no files. These are disposable planning experiments; full empty/registered/builtin/error/alias/retirement/C-descriptor qualification remains mandatory.
 
-Original planning gates passed: three current proposals, bounded alternative exploration and three final constructive refinements completed. During implementation, newer models failed the native isolation gate. The user must choose qualified gpt-5.4-only support or require broader runtime/adapter work before merge. This is the only current product blocker; technical work and draft review can continue. See [implementation evidence](research/implementation-deviations.md). Native catalog isolation is a hard integration gate. The refined plan also bounds pending native text per delta and rejects combined checkpoint/volume loss using existing same-generation completed-request history before claim. The driver change touches order-sensitive transcript and teardown code; preserve their structure and run member regressions. Recovery is conservative about effects and delivery. No exactly-once promise is added.
+No upstream repository change or new service is necessary. If production startup/fallback/error qualification fails, stop and resolve the native boundary rather than weakening isolation. See05 for exact ownership, bounds, cleanup and proposed work;02 maps all request criteria and checks. Both final gauntlet phases restart on the revised implementation. Correctness approval and complete maintainability, all required gates, verified commits/pushes and then merge/main push are already authorized. No additional product approval is pending.
 
-No rollout flag or data conversion. Roll back the branch deployment to the earlier service revision; that revision refuses trusted Codex. Stop trusted workers and reconcile/rotate native state before retrying, retaining receipts and request fences. Do not restore an older checkpoint over advanced native history.
+## Documents and completion
 
-Existing unrelated .agents/plans/typescript-pi-ag-ui content is untracked user work and must remain intact and excluded. Use an isolated checkout for implementation/review if necessary to meet the gauntlet clean-worktree requirement. The user authorized branch, commits, pushes, both review phases, correctness approval and merge/push main. Merge and request fulfillment remain blocked on the pending model-scope clarification in implementation-deviations.md.
+- [01 — Native executor and authority](01-native-execution.md): shared integration and durable boundaries, largely implemented at307940e.
+- [02 — Qualification](02-qualification.md): original acceptance mapping plus05's current model/descriptor matrix.
+- [03 — Public contract and recovery](03-public-contract.md): discovery, privacy and recovery.
+- [04 — Execution handoff](04-execution-handoff.md): remaining ordered work and completion conditions.
+- [05 — Model policy](05-model-policy.md): current normative model/descriptor specification.
 
-## Document map
-
-1. [01 — Native execution and authority](01-native-execution.md): lane types, checkpoint contract and durable boundary.
-2. [02 — Qualification](02-qualification.md): exact request coverage, fixture cases and regression gates.
-3. [03 — Public contract and recovery](03-public-contract.md): capability schema, documentation and operator recovery.
-4. [04 — Execution handoff](04-execution-handoff.md): implementation order and review/merge completion.
-
-## Verified evidence and first action
-
-Baseline build and 30 trusted tests passed. Disposable real-native probes proved empty and nonempty catalogs on fresh/restored sessions, arbitrary lookup_context mapping with an 86-byte opaque identity, and explicit unsupported results for forced shell/plan/image/user-input calls. These are planning experiments, not production implementation qualification. Implement [W1](01-native-execution.md), then run the production matrix in W2 before publishing Codex support.
+Full independent proposal/refinement/probe artifacts are outside git under ~/.codex/artifacts/crew-trusted-codex-01a22df7. research/evidence-index.md identifies historical and current snapshots. Preserve unrelated untracked typescript-pi-ag-ui plans in the original checkout. The managed worktree is /home/punk1290/.codex/worktrees/trusted-codex/crew; original checkout and other jobs are not task scratch space.

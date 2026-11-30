@@ -1,54 +1,38 @@
-# Selection criteria (declared before proposals)
-Hard constraints: backend-only authority; registered tools only including zero tools; no second Codex protocol; preserve durable current authorization, effects/release/delivery separation, privacy and uncertainty; real native synthetic-provider qualification; no credential content; explicit restoration refusal.
+# Selected revised design
 
-Score 1-5 per criterion with evidence:
-1. One clear owner for durable authority and receipts (weight 3).
-2. Small coherent reuse of isolated Codex host driver with typed boundaries and unchanged member behavior (weight 3).
-3. Strict empty/nonempty catalog, binding/fingerprint and restart safety (weight 3).
-4. Observable test coverage of all eight request criteria (weight 2).
-5. Fewer layers, interfaces and storage migrations, executable work order (weight 2).
+Source307940e on codex/trusted-codex; user scope changed after the earlier plan/implementation, so selection was reopened. The user requires5.4 retirement and prefers the current Switchboard configured Codex model set (6.2–5.6 included). Original application context remains user-confirmed: no active users/backcompat, no feature flags. Earlier scope-specific proposals/refinement/gauntlet are superseded; historical source safety evidence remains useful, not approval for the new scope.
 
-Selection pending independent proposals and current application-context confirmation. No preferred design disclosed to seats.
+## Criteria declared before proposals
 
-Initial proposals/pass-1 and divergence-opus superseded before selection: user supplied application-context answers and real isolation probe found an additional required native config pin. All three seats are regenerated against proposal-packet-v2.md. No selection based on superseded constraints.
+Hard constraints: modern configured model support and5.4 retirement; registered-only invocable catalog; durable authorization/receipts/generation/privacy/checkpoint safety; one maintained public native adapter; no silent model fallback/provider filtering/API billing or observer authority. Score1–5: supported seams/evidence, clear ownership/types, smallest runtime/deployment mechanism, configured model coverage without fake metadata/stale enums, and concrete bounds/recovery/native verification.
 
-## Final selection before refinement
+## Independent proposals and comparison
 
-Source HEAD and origin/main rechecked at 72bcd1fdf81500998a09ea1d45b60cf404c061dd. Current application context is false/false/not-appropriate, user-confirmed. The confirmation record timestamp was corrected locally to its actual recording time 2026-11-30T19:50:55Z; this metadata correction changes no constraint. No tracked source changed. All three pass-2 proposals use identical packet SHA256 4e5f0d1eaf1b06f37b7eb9e752793d1ce5fa2ac1a70a25b8ab2279482b397acd. Initial pass-1 and initial divergence artifacts remain superseded.
+| Candidate | Seams | Ownership | Simplicity | Models | Verification | Result |
+|---|---:|---:|---:|---:|---:|---|
+| Opus initial: runtime-derived pinned catalog in each private home |5|4|4|3|4|20; reject writable per-thread catalog and narrow regex, keep offline derivation/pin |
+| Sol: generated packaged artifact plus persistent file and sealed launcher descriptor |5|5|2|5|5|22; retain immutable-consumed-bytes and global retirement, reject extra release/durable file state |
+| Grok: runtime catalog/file, synthesize absent model entry |3|4|3|2|3|15; retain configured-route ownership, reject invented metadata, narrow128char regex and member-retirement omission |
+| Opus bounded alternative: runtime-derived immutable policy and sealed descriptor, no catalog file/artifact |5|5|5|5|4|24; selected with refinements below |
 
-All current proposals meet the ownership/backend/no-second-protocol hard constraints. Each relies on the real native restriction qualification, not the adapter allowlist alone. All retain unknown effect/delivery and private publication. Checkpoint/cleanup organization and public contract ownership differ.
+All three independent revised proposals completed through their subscription CLIs and were read end-to-end. They converged on model_catalog_json as the supported mechanism; do not claim three fundamental mechanisms. One bounded divergence asked for a viable lifecycle without persistent catalog or release artifact, not a contrived alternative. The result removes durable state while preserving Sol's immutable delivery guarantee. Final source does not combine incompatible runtime/build artifact architectures.
 
-Scores use the declared criteria in order (1-5; weights 3/3/3/2/2):
+## Adopted refinements and rejections
 
-| Approach | Durable owner | Small typed reuse | Catalog/checkpoint safety | Behavioral tests | Simplicity/order | Weighted total |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Sol pass-2: explicit lane input, application entrypoint/checkpoint | 5 | 5 | 5 | 5 | 4 | 63 |
-| Opus pass-2: generic session policy, new storage namespace | 5 | 3 | 4 | 4 | 3 | 50 |
-| Grok pass-2: extracted session option sets, existing inner checkpoint | 5 | 4 | 3 | 4 | 4 | 52 |
-| Opus bounded divergence-v2: exported mechanism spec beneath lane drivers | 5 | 3 | 4 | 4 | 3 | 50 |
+Choose the bounded Opus lifecycle as base. Loader owns bounded clean-env offline read/pinned source metadata and immutable string; shared public route-model schema owns new model admission; executor owns snapshot/checkpoint and launch; existing C launcher owns bounded exact-length stream to sealed memfd; trusted store owns authorization, deferred/atomic batch release and receipts. No new file namespace, release artifact, generic session-policy API or dependency fork.
 
-Select Sol pass-2 as base. Explicit member/application entrypoints with a private discriminated lane union require fewer public interfaces than the generic session-policy alternatives; application settings cannot be omitted or inherited from catalog length. A tagged policy-bound inner checkpoint prevents raw member state from crossing the public backend seam. Preserve the existing private directory layout because trusted native generation UUIDs are already distinct and deletion inventory expects codex/. Do not create codex-trusted/ without a demonstrated need and full deletion-path work.
+Use actual Switchboard route semantics, allowing aliases/slashes and rejecting surrounding whitespace rather than trimming silently. Bound256UTF8bytes for Crew usage attribution. Reject identifiable5.4 family in account/member/trusted paths, retain historical reads. Unknown names keep native fallback metadata; pinned source proves no patch/experimental tool metadata and optional tool_mode. Explicit code_mode_only=false plus existing code_mode=false makes fallback Direct. Do not fabricate a partial/full model entry or copy another model's context limits.
 
-Proposals necessarily converge on store-owned authority, the current public host adapter, private text, trusted-only config restrictions, unknown effects/delivery and no SQL migration. They do not constitute three distinct observable architectures. The bounded divergence pass explicitly evaluated extraction below lane entrypoints against mode branching; it offers a genuine organization alternative, but moving the order-sensitive observer/teardown body and exporting a broad generic policy interface costs more than the small typed branch here. No deliberately inferior design was requested.
+Use immutable strings instead of test-only mutation hooks/private mutable Buffers/brands and per-launch rehash APIs. One expected-byte-count environment field selects the Codex-only descriptor mode; do not create an independently inconsistent enable/length pair. Parent-death binding precedes reads; exact length and all four seals precede exec. Every application launch uses the same snapshot, including history verification. Failed stream writes clean up the child before caller registration. No filesystem/network permission broadening.
 
-Adopt useful ideas: validate all pending names before first dispatch; keep the member API/defaults literal; test catalog surfaces across top-level, namespace and additional_tools; reject missing fingerprint and unsupported checkpoint before launch; use exact adapter opaque call identity; document released-but-unacknowledged receipts and distinct recovery paths; correct stale usage/capability documentation; verify opaque ID length from real calls. Do not add new reserved application names beyond existing contract rules merely because a native tool shares a bare name: namespace and disabled native policy own that distinction.
+Bind catalog policy/native version/exact SHA to existing policyDigest in strict inner checkpointv2; avoid redundant duplicate snapshot/digest fields and new error-code taxonomy. Keep normal member checkpoint format. Cache only successful immutable policy values; do not memoize failed/aborted promises or add a process-wide availability state machine. Public engine capabilities describe implemented support, not credential/runtime readiness, as before; policy-loading failure refuses before claim. No eager global catalog load needed for unrelated engines.
 
-Reject: general exported session/launcher configuration; new storage namespace/extra erasure surface; second native protocol; synthetic acknowledgement from unknown delivery; known-none effect for arbitrary application effects; local native result cache; unconditional handler retries; new SQL storage; compatibility/feature-flag scaffolding. Keep existing common duplicate native-identity refusal and prove receipt replay directly under a Codex claim, with uncertainty after lost pending callback. This preserves native bounds without changing Claude/Pi wrapper behavior.
+Native sealed-catalog startup and matching restore are measured for5.6/6.1/6.2. A plain startup-catalog probe passes11 configured profiles. Raw clean-env dump pin is9e01cd50ec8c4ba6d782413d1154cb2dbe1da63e014d622631b0603bc19659d6,745260bytes, no files. Full production loader, negative descriptor cases, empty/native/alias matrix and cross-architecture CI remain required. No personal account, paid inference or provider-side metadata/config was changed.
 
-Reviewed every successful initial/current proposal and both bounded divergence reports end to end. CLI route: stored Claude claude.ai, Codex ChatGPT, Cursor access-token subscription logins; no API billing/provider substitution. Opus returned claude-opus-5-5; Grok returned Grok 4.7 256K High. Sol requested gpt-6.1-sol but returned no independent serving-model identity; do not claim it was independently verified. No exhausted seats or native replacements.
+## Existing review corrections retained
 
-## Verified implementation questions
+All307940e safety fixes remain. Add the supported partial-review corrections: a Codex buffered result's released marker is deferred until all batch release checks pass transactionally; ambient native configuration is checked after writers stop before checkpoint return/verification. Conservative refusal of changed history remains intentional, avoiding private native history parsing or silent acceptance. Known invalid profile/model/catalog failures should refuse before claim where validated at the host boundary. A claimed native failure still uses explicit conservative recovery; no new retry protocol is introduced.
 
-- Real empty-catalog probe failed without native tools settings, then passed both fresh/restored requests with both pins.
-- Real nonempty-catalog probe passed one registered choose_next_step round trip and restored request; all three provider requests contained only application.choose_next_step.
-- ToolEffect unknown exists. Pinned NativeDelivery remains unknown. finishRotation does not require acknowledged=true (trusted-context.ts:220-230), so conservative receipts do not stall rotation.
-- recover on a running active request already increments generation and enters draining; do not invalidate again. invalidate on an idle active session requires a changed scope/version. W3 specifies both paths.
-- Baseline build and 30 trusted tests passed. Production/new behavior tests remain proposed.
+## Closure
 
-## Refinement
-
-All three seats receive the same selected numbered-plan snapshot plus confirmed context, request and current source evidence. Packet SHA256 is in refinement-packet.sha256. No reviewer sees the other reports or selected provider identity. Final readiness waits for valid reports and evidence-backed dispositions, with one bounded focused follow-up if needed for material changes.
-
-## Final readiness
-
-All three current proposal seats and all three final constructive refinement seats completed through their subscription CLIs. The first Grok refinement timed out and remains explicitly incomplete; focused-closure Grok is its successful documented longer-timeout retry on the revised all-seat packet. No substitution or self-review fills a seat. Final packet SHA256 4107212eb2fc7cb06a966261f4f6d3cce4a537a3cf9cbdfde978f8bfda3f89fa. All final findings have dispositions in refinement/dispositions.md. Subsequent local edits only clarify accepted test sequencing, exact proxy handling, retention and readiness; architecture and confirmed context remain unchanged. Plan Ready; implementation has not occurred at this snapshot.
+The user supplied the model decision; no further product approval is pending. All three fresh constructive refinements completed on snapshot a3f88b450e0ff2f81c2afadaf5c1bc42e391547c367239961321e839c4a933c5. Bounded decisions were clarified and source-audited without changing the architecture; see research/refinement/model-policy-dispositions.md. Plan Ready. If a material architecture correction remains, one focused follow-up to all3; otherwise Ready then implement05, full gates, fresh gauntlet sizing/both phases, correctness approval and authorized merge/main push. Current full artifacts: ~/.codex/artifacts/crew-trusted-codex-01a22df7/model-scope-replan. Initial source-proposal prompt SHA2569be5f172ec09370caf91e4e50845878afad199a1bc8ab574079d3750f980076e. Current selected refinement hash recorded with its immutable packet on launch.
