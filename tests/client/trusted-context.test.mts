@@ -3,7 +3,7 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import test from "node:test";
 import { CrewClient, CrewProtocolError } from "@birbcrew/client";
-import { trustedContextCapabilityV1 } from "@birbcrew/client/contract";
+import { trustedContextCapabilityV1, trustedContextCapabilityV1Schema } from "@birbcrew/client/contract";
 
 test("client discovers trusted engines and refuses false Codex delivery guarantees", async t => {
   let trustedContext: unknown = trustedContextCapabilityV1;
@@ -18,7 +18,10 @@ test("client discovers trusted engines and refuses false Codex delivery guarante
   const address = server.address(); assert.ok(address && typeof address !== "string");
   const client = new CrewClient({ baseUrl: `http://127.0.0.1:${address.port}`, token: "fixture-only" });
   const report = (await client.capabilities()).trustedContext; assert.ok(report);
-  assert.deepEqual(report.engines, ["pi", "claude", "codex"]);
+  const parsed = trustedContextCapabilityV1Schema.safeParse(report);
+  assert.ok(parsed.success);
+  assert.equal(parsed.data.engines.includes("codex"), true);
+  assert.deepEqual(parsed.data.engines, ["pi", "claude", "codex"]);
   assert.equal(report.httpSubmission, false);
   assert.deepEqual(report.codex, { checkpointFormat: "trusted-codex-host-v2", legacyCheckpoints: "refused-recover-and-rotate",
     requiresNativeState: true, toolResultDelivery: "unknown", modelPolicy: "configured-host-route", retiredModelFamilies: ["gpt-5.4"],

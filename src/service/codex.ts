@@ -345,9 +345,11 @@ async function executeCodexTurn(execution: CodexExecution, profile: CodexProfile
         await started.ready;
         const channel = observeCodexItemCompletions(started.channel, id => itemCompleted.note(id));
         const withWrite = execution.lane === "application" ? execution.input.withNativeWrite : undefined;
-        return { processExit: started.processExit, channel: withWrite ? { ...channel,
-          write: (frame, signal) => withWrite(guarded => channel.write(frame, guarded),
-            releasing ? AbortSignal.any([signal,releasing.signal]) : signal, releasing?.calls),
+        return { processExit: started.processExit, channel: execution.lane === "application" ? { ...channel,
+          write: (frame, signal) => {
+            const guarded = releasing ? AbortSignal.any([signal,releasing.signal]) : signal;
+            return withWrite ? withWrite(bounded => channel.write(frame,bounded),guarded,releasing?.calls) : channel.write(frame,guarded);
+          },
         } : channel };
       } },
       environment: {

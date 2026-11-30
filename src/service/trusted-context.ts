@@ -82,11 +82,47 @@ export class TrustedContextStore {
     this.manifest = freezeJson(toolManifest(this.application));
     this.applicationDigest = digest({ id: application.id, tools: this.manifest });
   }
-  async transaction<T>(fn: (db: PoolClient) => Promise<T>): Promise<T> {
-    const db = await this.pool.connect();
-    try { await db.query("BEGIN"); const result = await fn(db); await db.query("COMMIT"); return result; }
-    catch (error) { await db.query("ROLLBACK"); throw error; }
-    finally { db.release(); }
+  async transaction<T>(fn: (db: PoolClient, keepLockUntilSettled: (write: (signal: AbortSignal) => Promise<void>) => Promise<void>, control: AbortSignal) => Promise<T>, signal?: AbortSignal): Promise<T> {
+    signal?.throwIfAborted();
+    const db = signal ? await new Promise<PoolClient>((resolve,reject) => {
+      const pending = this.pool.connect();
+      let settled = false;
+      const stop = () => { if (!settled) { settled = true; reject(signal.reason); } };
+      signal.addEventListener("abort",stop,{once:true});
+      pending.then(client => {
+        signal.removeEventListener("abort",stop);
+        if (settled) client.release();
+        else { settled = true; resolve(client); }
+      },error => {
+        signal.removeEventListener("abort",stop);
+        if (!settled) { settled = true; reject(error); }
+      });
+    }) : await this.pool.connect();
+    const lost = new AbortController();
+    const control = signal ? AbortSignal.any([signal,lost.signal]) : lost.signal;
+    const disconnected = () => lost.abort(new Error("Trusted application control connection lost"));
+    db.on("error",disconnected); db.on("end",disconnected);
+    let clientReleased = false;
+    const cancel = () => { if (!clientReleased) { clientReleased = true; db.release(true); } };
+    const keepLockUntilSettled = async (write: (signal: AbortSignal) => Promise<void>) => {
+      control.removeEventListener("abort",cancel);
+      try { await write(control); }
+      finally {
+        control.addEventListener("abort",cancel,{once:true});
+        if (control.aborted) cancel();
+      }
+    };
+    control.addEventListener("abort",cancel,{once:true});
+    try {
+      if (control.aborted) { cancel(); control.throwIfAborted(); }
+      await db.query("BEGIN");
+      const result = await fn(db,keepLockUntilSettled,control);
+      await db.query("COMMIT");
+      return result;
+    } catch (error) {
+      if (!clientReleased) await db.query("ROLLBACK");
+      throw error;
+    } finally { control.removeEventListener("abort",cancel); db.off("error",disconnected); db.off("end",disconnected); if (!clientReleased) db.release(); }
   }
   private async session(db: Pool | PoolClient | Client, input: TrustedKey, lock = false): Promise<SessionRow> {
     const key = keySchema.parse(input);
@@ -269,7 +305,7 @@ export class TrustedContextStore {
     let authority!: Authorization;
     const admission = await this.transaction(async db => {
       const s = await this.current(db,claim,true); authority = {...this.authority(s,"dispatch",claim.requestId,toolName),arguments:parsed};
-      await this.allowed(authority); signal.throwIfAborted();
+      await this.allowed(authority,signal); signal.throwIfAborted();
       const {rows:[prior]} = await db.query<{argument_digest:string;outcome:string;result:unknown;operation_id:string}>(`SELECT * FROM birbcrew_ts.trusted_tool_calls
         WHERE conversation_id=$1 AND request_id=$2 AND native_call_id=$3`,[claim.conversationId,claim.requestId,nativeCallId]);
       if (prior) {
@@ -283,7 +319,7 @@ export class TrustedContextStore {
       await db.query(`INSERT INTO birbcrew_ts.trusted_tool_calls (conversation_id,request_id,native_call_id,generation,tool_name,argument_digest,operation_id,kind,scope,context_version)
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,[claim.conversationId,claim.requestId,nativeCallId,claim.generation,toolName,fingerprint,operationId,tool.kind,s.scope,s.context_version]);
       return {existing:false,operationId,result:undefined};
-    });
+    },signal);
     let result = admission.result;
     if (!admission.existing) {
       try {
@@ -331,31 +367,32 @@ export class TrustedContextStore {
     }
     return this.transaction(async db => {
       const s = await this.current(db,claim,true);
-      await this.allowed({...this.authority(s,"release",claim.requestId,toolName),arguments:parsed}); signal.throwIfAborted();
+      await this.allowed({...this.authority(s,"release",claim.requestId,toolName),arguments:parsed},signal); signal.throwIfAborted();
       if (releaseMode === "immediate") await db.query("UPDATE birbcrew_ts.trusted_tool_calls SET released=true WHERE conversation_id=$1 AND request_id=$2 AND native_call_id=$3",[claim.conversationId,claim.requestId,nativeCallId]);
       return {text:canonical(result),isError:false};
-    });
+    },signal);
   }
   /** Fence only the bounded local pipe handoff, never the following model segment. */
   async writeNative(claim: TrustedClaim, send: (signal: AbortSignal) => Promise<void>, signal: AbortSignal,
     calls: readonly {nativeCallId:string;toolName:string;args:unknown}[] = []) {
     const bounded = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
-    await this.transaction(async db => {
+    await this.transaction(async (db,keepLockUntilSettled,control) => {
       const s = await this.current(db,claim,true);
-      await this.checkRelease(db,s,claim,calls,bounded);
-      bounded.throwIfAborted();
-      await send(bounded);
-      bounded.throwIfAborted();
-    });
+      await this.checkRelease(db,s,claim,calls,control);
+      control.throwIfAborted();
+      // Entered writes own their cleanup; retain the DB fence until their reader stops.
+      await keepLockUntilSettled(send);
+      control.throwIfAborted();
+    },bounded);
   }
   /** A later tool in the same native batch may revoke an earlier result before transmission. */
   async recheckRelease(claim: TrustedClaim, calls: readonly {nativeCallId:string;toolName:string;args:unknown}[], signal: AbortSignal) {
-    await this.transaction(async db => {
+    await this.transaction(async (db,_,control) => {
       const s = await this.current(db,claim,true);
-      await this.checkRelease(db,s,claim,calls,signal);
+      await this.checkRelease(db,s,claim,calls,control);
       await db.query(`UPDATE birbcrew_ts.trusted_tool_calls SET released=true WHERE conversation_id=$1
         AND request_id=$2 AND native_call_id=ANY($3::text[])`,[claim.conversationId,claim.requestId,calls.map(call => call.nativeCallId)]);
-    });
+    },signal);
   }
   private async checkRelease(db: PoolClient, s: SessionRow, claim: TrustedClaim,
     calls: readonly {nativeCallId:string;toolName:string;args:unknown}[], signal: AbortSignal) {

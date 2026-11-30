@@ -16,6 +16,7 @@ const textParts = z.array(z.object({ type: z.literal("input_text"), text: z.stri
 type InputItem = z.infer<typeof providerInput>["input"][number];
 export type ProviderScript = (prompt: string) =>
   | { kind: "call"; name: string; namespace?: string; arguments: Record<string, unknown>; callId: string; replyDelayMs?: number }
+  | { kind: "forced-call"; name: string; namespace?: string; arguments: Record<string, unknown>; callId: string; delayMs: number }
   | { kind: "calls"; calls: { name: string; namespace?: string; arguments: Record<string, unknown>; callId: string }[] }
   | { kind: "custom-call"; namespace?: string; name: string; input: string; callId: string }
   | { kind: "oversized-reply" }
@@ -98,6 +99,10 @@ export async function startProvider(onFailure = () => {},
           item: { type: "message", id: itemId, role: "assistant", content: [] } });
         send(response, "response.output_text.delta", { output_index: 0, item_id: itemId, content_index: 0, delta: "x".repeat(65_537) });
         return;
+      } else if (scripted?.kind === "forced-call") {
+        await new Promise(resolve => setTimeout(resolve, scripted.delayMs));
+        send(response, "response.output_item.done", { item: { type: "function_call", call_id: scripted.callId,
+          name: scripted.name, namespace: scripted.namespace, arguments: JSON.stringify(scripted.arguments) } });
       } else if (scripted?.kind === "calls" && !output) {
         for (const [output_index, call] of scripted.calls.entries()) send(response, "response.output_item.done", { output_index, item: {
           type: "function_call", call_id: call.callId, name: call.name, namespace: call.namespace, arguments: JSON.stringify(call.arguments),

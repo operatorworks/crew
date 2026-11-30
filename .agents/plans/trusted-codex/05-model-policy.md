@@ -89,3 +89,12 @@ rechecks release authority/arguments under the session lock immediately before
 sending. Aborted backpressured writes close stdin, kill and reap the reader before
 the fence releases. Snapshot all native profile wrappers before admission; hash
 reserved role-suffix/hash-namespace model labels to keep profile names distinct.
+
+Control waits also honor the same budget: an aborted pool checkout releases any
+late-arriving client, and an aborted pre-write SQL operation discards its client.
+Once a native write enters, the transaction retains its lock until writer cleanup
+settles; only then may cancellation discard the control connection. Connection
+failure signals the write and prevents entry after an asynchronous policy lookup.
+A failed connection or cancellation never attests provider delivery or rollback
+of already-admitted work. Authorization decisions remain point-in-time; publish
+policy changes through versioned invalidation for generation serialization.

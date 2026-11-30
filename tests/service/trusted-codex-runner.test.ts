@@ -21,8 +21,8 @@ const database = process.env.BIRBCREW_TEST_DATABASE_URL;
 if (!database) throw new Error("Set BIRBCREW_TEST_DATABASE_URL to a disposable PostgreSQL database.");
 const denied = (code: string) => (error: unknown) => error instanceof Error && "code" in error && error.code === code;
 
-async function setup(t: TestContext, options: { empty?: boolean; afterEffect?: () => Promise<void>; application?: TrustedApplication; script?: ProviderScript } = {}) {
-  const pool = new Pool({ connectionString: database, max: 12 });
+async function setup(t: TestContext, options: { empty?: boolean; afterEffect?: () => Promise<void>; application?: TrustedApplication; script?: ProviderScript; poolMax?: number } = {}) {
+  const pool = new Pool({ connectionString: database, max: options.poolMax ?? 12 });
   t.after(() => pool.end());
   const members = new MemberStore(pool); await members.migrate();
   await pool.query("CREATE TABLE IF NOT EXISTS birbcrew_ts.test_codex_trusted_effects (operation_id uuid PRIMARY KEY,owner_id text NOT NULL)");
@@ -402,5 +402,90 @@ test("Codex batch release budget interrupts a stalled policy callback", { timeou
     assert.ok(performance.now() - started < 2000, "release waited for a stalled policy beyond its budget");
     assert.ok(await f.store.recover(f.key));
     assert.ok(!f.provider.requests.flat().some(item => item.type === "function_call_output"));
+  } finally { release(); await failed; }
+});
+
+for (const stage of ["release", "write"] as const) test(`Codex ${stage} budget cancels waiting for the generation row lock`, { timeout: 10_000 }, async t => {
+  const application: TrustedApplication = { id: "row-lock-" + stage, authorize: async () => true,
+    tools: [{ name: "read_fixture", description: "Read fixture", kind: "read", inputSchema: { type: "object", properties: {}, additionalProperties: false },
+      maxArgumentBytes: 512, maxResultBytes: 1024, deadlineMs: 200, execute: async () => "private" }] };
+  const f = await setup(t, { application, script: () => ({ kind: "call", name: "read_fixture", namespace: "application", arguments: {}, callId: "read" }) });
+  const blocker = await f.pool.connect(); let reached!: () => void, ready = false;
+  const blocked = new Promise<void>(resolve => { reached = resolve; });
+  const lock = async () => { await blocker.query("BEGIN"); await blocker.query("SELECT 1 FROM birbcrew_ts.trusted_sessions WHERE conversation_id=$1 FOR UPDATE", [f.key.conversationId]); reached(); };
+  const check = f.store.recheckRelease.bind(f.store); f.store.recheckRelease = async (...args) => { if (stage === "release") await lock(); await check(...args); ready = true; };
+  const write = f.store.writeNative.bind(f.store); f.store.writeNative = async (...args) => { if (stage === "write" && ready) await lock(); return write(...args); };
+  await f.store.submit(f.key, randomUUID(), "choose"); const failed = assert.rejects(f.run());
+  try { await blocked; await Promise.race([failed, delay(1500).then(() => { throw new Error("native lease stayed blocked after release deadline"); })]);
+    assert.ok(!f.provider.requests.flat().some(item => item.type === "function_call_output"));
+  } finally { await blocker.query("ROLLBACK"); blocker.release(); await failed; }
+});
+
+test("Codex release cancellation does not wait for a full control pool", { timeout: 5000 }, async t => {
+  const f = await setup(t, { empty: true, poolMax: 1 });
+  await f.store.submit(f.key, randomUUID(), "recall"); const start = await f.store.begin(f.key); assert.ok(start);
+  const blocker = await f.pool.connect(); const failed = assert.rejects(f.store.recheckRelease(start.claim, [], AbortSignal.timeout(50)));
+  try { await Promise.race([failed, delay(500).then(() => { throw new Error("cancelled release still waits for pool admission"); })]); }
+  finally { blocker.release(); await failed; }
+});
+
+for (const followup of ["registered", "undeclared"] as const) test(`a late ${followup} model tool uses the native router after release`, { timeout: 15_000 }, async t => {
+  let turn = 0;
+  const application: TrustedApplication = { id: "late-undeclared", authorize: async () => true,
+    tools: [{ name: "read_fixture", description: "Read fixture", kind: "read", inputSchema: { type: "object", properties: {}, additionalProperties: false },
+      maxArgumentBytes: 512, maxResultBytes: 1024, deadlineMs: 200, execute: async () => "private" }] };
+  const f = await setup(t, { application, script: () => {
+    turn++;
+    return turn === 1 ? { kind: "call", name: "read_fixture", namespace: "application", arguments: {}, callId: "read" } :
+      turn === 2 ? { kind: "forced-call", name: followup === "registered" ? "read_fixture" : "undeclared_late", namespace: "application", arguments: {}, callId: "late", delayMs: 400 } : undefined;
+  } });
+  let guardedWrites = 0; const write = f.store.writeNative.bind(f.store);
+  f.store.writeNative = (...args) => { if (args[3]?.length) guardedWrites++; return write(...args); };
+  const requestId = randomUUID(); await f.store.submit(f.key, requestId, "choose"); await f.run();
+  const result = await f.store.result(f.key, requestId);
+  assert.equal(result.phase, "completed"); assert.match(result.reply ?? "", followup === "registered" ? /private/ : /unsupported call/);
+  assert.equal(guardedWrites, followup === "registered" ? 2 : 1, "only registered result frames used the guard");
+});
+
+test("a cancelled local write retains its generation lock until cleanup settles", { timeout: 5000 }, async t => {
+  const f = await setup(t, { empty: true });
+  await f.store.submit(f.key, randomUUID(), "recall"); const start = await f.store.begin(f.key); assert.ok(start);
+  let entered!: () => void, aborted!: () => void, finish!: () => void;
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  const stopping = new Promise<void>(resolve => { aborted = resolve; });
+  const cleanup = new Promise<void>(resolve => { finish = resolve; });
+  const controller = new AbortController();
+  const failed = assert.rejects(f.store.writeNative(start.claim, async signal => {
+    entered(); await new Promise<void>(resolve => signal.addEventListener("abort", () => { aborted(); resolve(); }, { once: true }));
+    await cleanup; throw signal.reason;
+  }, controller.signal));
+  try { await started; controller.abort(); await stopping;
+    await assert.rejects(f.pool.query("SELECT 1 FROM birbcrew_ts.trusted_sessions WHERE conversation_id=$1 FOR UPDATE NOWAIT", [f.key.conversationId]),
+      (error: unknown) => error instanceof Error && "code" in error && error.code === "55P03");
+  } finally { finish(); await failed; }
+});
+
+test("control connection loss stops a queued native reader without crashing the worker", { timeout: 10_000 }, async t => {
+  const child = fork(new URL("./trusted-control-loss-child.ts", import.meta.url), [], { execArgv: [], stdio: ["ignore", "ignore", "ignore", "ipc"] });
+  t.after(() => child.kill("SIGKILL"));
+  const messages: unknown[] = []; child.on("message", message => messages.push(message));
+  const [code] = await once(child, "exit");
+  assert.equal(code, 0); assert.deepEqual(messages, [{ kind: "control-loss", readerReaped: true }]);
+});
+
+test("the execution deadline releases an in-dispatch policy lock before invalidation", { timeout: 10_000 }, async t => {
+  let entered!: () => void, release!: () => void;
+  const reached = new Promise<void>(resolve => { entered = resolve; });
+  const blocked = new Promise<void>(resolve => { release = resolve; });
+  const application: TrustedApplication = { id: "dispatch-release-budget", authorize: async authority => {
+    if (authority.phase === "release") { entered(); await blocked; }
+    return true;
+  }, tools: [{ name: "read_fixture", description: "Read fixture", kind: "read", inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    maxArgumentBytes: 512, maxResultBytes: 1024, deadlineMs: 200, execute: async () => "private" }] };
+  const f = await setup(t, { application, script: () => ({ kind: "call", name: "read_fixture", namespace: "application", arguments: {}, callId: "read" }) });
+  await f.store.submit(f.key, randomUUID(), "choose"); const failed = assert.rejects(f.run());
+  try { await reached; await failed;
+    await Promise.race([f.store.invalidate(f.key, 1, { scope: "scope-B", version: "v2", text: "rotated" }),
+      delay(500).then(() => { throw new Error("expired release policy retained the generation lock"); })]);
   } finally { release(); await failed; }
 });

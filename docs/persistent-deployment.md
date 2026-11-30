@@ -374,7 +374,8 @@ message a member sees does not carry the cause.
 Releases before this setting read dated attestation files through
 `BIRBCREW_PI_ATTESTATION` and `BIRBCREW_CODEX_ATTESTATION`. Those variables are
 no longer read. To upgrade, set `account` to the file's `account_path`, copy
-`account_id` and `model`, and remove the variables, the files and their volume.
+`account_id`, choose a current configured model route (identifiable `gpt-5.4`
+routes are retired), and remove the variables, the files and their volume.
 A different `account` or `account_id` stops the worker with `Profile registered
 for another account`. [Member profiles](member-profiles.md#what-replaced-provider-attestations)
 lists what each field became.

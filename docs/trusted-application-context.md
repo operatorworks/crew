@@ -39,6 +39,12 @@ The existing observer gateway continues to reject those inputs.
   and 64 KiB final replies.
   It does not implement the separate unlimited-conversation/rollover request.
 
+Authorization
+decisions are point-in-time. Publish a new context version with `invalidate` when
+a policy change must fence already-admitted work. The generation lock serializes
+those changes; it does not make independent external policy lookups one atomic
+transaction or retract traffic already authorized for a continuation.
+
 ## Backend integration
 
 Import `TrustedContextStore` and `RegisteredTool` from
@@ -76,7 +82,17 @@ rechecks authorization and generation at commit, then returns only a request ID.
 `result()` checks current output authorization again before returning a reply.
 
 Read `GET /v1/capabilities` before selecting an engine. Use `trustedContext.engines`
-only after confirming `trustedContext.version === 1`; other versions are opaque. `trustedContext.engines`
+only after confirming `trustedContext.version === 1`; other versions are opaque.
+TypeScript consumers can narrow the opaque future-version union with the exported
+schema before reading v1 fields:
+
+```ts
+import { trustedContextCapabilityV1Schema } from "@birbcrew/client/contract";
+const capabilities = await client.capabilities();
+const parsed = trustedContextCapabilityV1Schema.safeParse(capabilities.trustedContext);
+const supportsCodex = parsed.success && parsed.data.engines.includes("codex");
+```
+ `trustedContext.engines`
 lists the supported engines. Its `codex` object describes the
 `trusted-codex-host-v2` checkpoint format, required native storage, legacy
 checkpoint refusal, and unknown tool-result delivery. The same declaration
@@ -139,8 +155,12 @@ For Codex, `deadlineMs` bounds each individual tool invocation. Sequential sibli
 calls keep independent budgets. Once the batch is complete, final release checks
 start a separate budget equal to the shortest registered deadline in that batch.
 That budget also covers the local handoff under the generation lock. The native
-write has an additional ten-second ceiling; the following model response uses the
-turn deadline. An aborted queued write closes stdin and reaps the native reader
+write has an additional ten-second ceiling. Every application authorization
+lookup also retains its five-second ceiling and fails closed on timeout; a
+longer tool budget does not extend that policy limit. Waiting for the following model
+response uses the turn deadline. Outbound native protocol writes retain the batch
+guard until the next segment settles; a late protocol fault can end the turn
+conservatively. Normal undeclared model tools are refused by the native router. An aborted queued write closes stdin and reaps the native reader
 before releasing the lock. Delivery remains unknown for bytes already handed off.
 
 
