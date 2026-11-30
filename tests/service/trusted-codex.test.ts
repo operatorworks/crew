@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import test, { type TestContext } from "node:test";
 import { z } from "zod";
-import { codexApplicationToolContinuation } from "../../src/service/codex.ts";
+import { codexApplicationToolContinuation, runCodexTurn } from "../../src/service/codex.ts";
 import { runTrustedNativeTurn, type TrustedNativeInput, type TrustedNativeTool } from "../../src/service/trusted-native.ts";
 import { startProvider, type ProviderScript } from "../fixtures/engines/codex/provider.mts";
 
@@ -205,4 +205,61 @@ test("Codex application continuation makes no effect or delivery attestation", a
   assert.deepEqual(answer.outcome.effect, { kind: "unknown" });
   assert.deepEqual(answer.outcome.delivery, { kind: "unknown" });
   assert.match((await f.run({ text: "choose" })).text, /application-result/);
+});
+
+test("Codex refuses a present checkpoint with null inner state after volume loss", { timeout: 20_000 }, async t => {
+  const f = await fixture(t);
+  const first = await f.run();
+  const checkpoint = { ...z.object({ state: z.unknown() }).passthrough().parse(first.checkpoint), state: null };
+  await rm(f.profile.profile.stateDir, { recursive: true });
+  const before = f.provider.requests.length;
+  await assert.rejects(f.run({ runId: randomUUID(), text: "recall", checkpoint }), /checkpoint/i);
+  assert.equal(f.provider.requests.length, before);
+});
+
+test("Codex snapshots the qualified profile before awaiting authorization", { timeout: 20_000 }, async t => {
+  const f = await fixture(t);
+  f.profile.profile.authorize = async () => { f.profile.profile.model = "gpt-5.5"; };
+  const result = await f.run({ tools: [] });
+  for (const surface of f.provider.toolSurfaces) assert.deepEqual(catalog.parse(surface), []);
+  const checkpoint = z.object({ state: z.object({ native: z.object({ state: z.object({ model: z.string() }) }) }) }).parse(result.checkpoint);
+  assert.equal(checkpoint.state.native.state.model, "gpt-5.4");
+});
+
+test("Codex continuation accepts equivalent tool declarations with different property order", { timeout: 20_000 }, async t => {
+  const f = await fixture(t);
+  const first = await f.run();
+  const { name, description, ...rest } = tool;
+  const result = await f.run({ runId: randomUUID(), text: "recall", checkpoint: first.checkpoint,
+    tools: [{ description, name, ...rest }] });
+  assert.match(result.text, /private-context/);
+});
+
+test("Codex subscription resolver uses the scoped host route and restores without a model cache", { timeout: 20_000 }, async t => {
+  const f = await fixture(t);
+  let resolutions = 0;
+  const profile = { engine: "codex" as const, profile: { ...f.profile.profile, apiKey: undefined,
+    subscription: async () => { resolutions++; return { accessToken: "SUBSCRIPTION-FIXTURE-SECRET", accountId: "fixture-account" }; } } };
+  const first = await runTrustedNativeTurn(f.input, profile);
+  const result = await runTrustedNativeTurn({ ...f.input, runId: randomUUID(), text: "recall", checkpoint: first.checkpoint }, profile);
+  assert.match(result.text, /private-context/);
+  assert.equal(resolutions, 2);
+  for (const surface of f.provider.toolSurfaces) assert.deepEqual(catalog.parse(surface).flatMap(ns => ns.tools.map(t => t.name)), [tool.name]);
+  assert.ok(!JSON.stringify({ first, result, requests: f.provider.requests }).includes("SUBSCRIPTION-FIXTURE-SECRET"));
+});
+
+
+test("Codex ordinary member context keeps its original instruction prefix", { timeout: 20_000 }, async t => {
+  const f = await fixture(t);
+  const instructions: string[] = [];
+  const provider = await startProvider(undefined, (_prompt, context) => instructions.push(context));
+  t.after(provider.close);
+  const result = await runCodexTurn({ threadId: f.input.threadId, runId: f.input.runId,
+    text: f.input.text, projectContext: "MEMBER-CONTEXT-SENTINEL", checkpoint: null, signal: t.signal },
+    { ...f.profile.profile, baseUrl: provider.url });
+  assert.match(result.text, /private-context/);
+  const context = provider.requests.flatMap(items => items.filter(item => item.role === "developer" || item.role === "system")
+    .flatMap(item => z.array(z.object({ text: z.string() })).parse(item.content).map(part => part.text)));
+  assert.ok([...instructions, ...context].some(text => text.includes("You are a BirbCrew coworker.\nMEMBER-CONTEXT-SENTINEL")));
+  assert.ok(instructions.every(text => !text.includes("trusted application assistant")));
 });

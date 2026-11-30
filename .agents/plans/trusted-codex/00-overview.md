@@ -44,7 +44,7 @@ Original planning gates passed: three current proposals, bounded alternative exp
 
 No rollout flag or data conversion. Roll back the branch deployment to the earlier service revision; that revision refuses trusted Codex. Stop trusted workers and reconcile/rotate native state before retrying, retaining receipts and request fences. Do not restore an older checkpoint over advanced native history.
 
-Existing unrelated .agents/plans/typescript-pi-ag-ui content is untracked user work and must remain intact and excluded. Use an isolated checkout for implementation/review if necessary to meet the gauntlet clean-worktree requirement. No permission/merge stop remains: user explicitly authorized branch, commits, pushes, both review phases, correctness approval and merge/push main.
+Existing unrelated .agents/plans/typescript-pi-ag-ui content is untracked user work and must remain intact and excluded. Use an isolated checkout for implementation/review if necessary to meet the gauntlet clean-worktree requirement. The user authorized branch, commits, pushes, both review phases, correctness approval and merge/push main. Merge and request fulfillment remain blocked on the pending model-scope clarification in implementation-deviations.md.
 
 ## Document map
 

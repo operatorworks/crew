@@ -207,7 +207,9 @@ effect. Reconcile it by `operationId` rather than rerunning the handler.
 
 Codex checkpoints bind the trusted context and catalog to fixed native policy,
 owner, member, model, native session, and a segment-end history fingerprint.
-Cold continuation requires the matching checkpoint and the same private
+Before returning a trusted checkpoint, Crew stops the turn writer and verifies
+its settled history through the public adapter’s expected-history resume check.
+That verification does not run the model. Cold continuation requires the matching checkpoint and the same private
 `stateDir`. Legacy pre-adapter checkpoints, altered policy or identity, missing
 native history, and changed history fail explicitly. No replacement session
 opens automatically. The lower-level native helper treats `checkpoint: null`
@@ -229,10 +231,12 @@ transition. Restore the appropriate authority before retrying.
 
 If `begin` reports "Trusted Codex checkpoint is missing for an established
 generation", it has left the next request queued. This also detects simultaneous
-checkpoint and private-volume loss. With no running request, `recover` returns
-`null`. Use `invalidate(key, expectedGeneration, nextSnapshot)` with a changed
+checkpoint and private-volume loss. Use the idle-session path directly:
+`invalidate(key, expectedGeneration, nextSnapshot)` with a changed
 scope or version, then `finishRotation` and `releaseHeld`. Use this idle-session
-path for otherwise unusable stored state too. Do not delete receipt or request
+path for otherwise unusable stored state too. `recover(key)` may return older
+uncertain/cancelled request receipts (and require their authorization); that
+historical readback does not advance the generation. Do not delete receipt or request
 fences, substitute an old checkpoint over newer native history, or requeue an
 uncertain effect automatically.
 
@@ -241,6 +245,10 @@ uncertain effect automatically.
 Credentials belong in the proxy resolver/profile, never snapshot text, prompts,
 arguments or tool results. The application is responsible for excluding them;
 this service cannot reliably identify every possible secret in arbitrary text.
+Codex rechecks current generation and release permission for every result after
+all tools in a native batch settle, before sending the batch to the model. A
+later tool cannot revoke an earlier result and still have that result sent.
+
 No credential callback/value is serialized by the trusted-context integration.
 
 The trusted lane stores snapshots, pending prompts, current checkpoints and

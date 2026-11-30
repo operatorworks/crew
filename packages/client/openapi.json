@@ -669,82 +669,103 @@
             "$ref": "#/components/schemas/ContentErasureCapability"
           },
           "trustedContext": {
-            "type": "object",
-            "properties": {
-              "version": {
-                "type": "number",
-                "const": 1
-              },
-              "transport": {
-                "type": "string",
-                "const": "operator-configured-local-runtime"
-              },
-              "httpSubmission": {
-                "type": "boolean",
-                "const": false
-              },
-              "engines": {
-                "type": "array",
-                "items": {
-                  "type": "string",
-                  "enum": [
-                    "pi",
-                    "claude",
-                    "codex"
-                  ]
-                }
-              },
-              "codex": {
+            "anyOf": [
+              {
                 "type": "object",
                 "properties": {
-                  "checkpointFormat": {
-                    "type": "string",
-                    "const": "trusted-codex-host-v1"
+                  "version": {
+                    "type": "number",
+                    "const": 1
                   },
-                  "legacyCheckpoints": {
+                  "transport": {
                     "type": "string",
-                    "const": "refused-recover-and-rotate"
+                    "const": "operator-configured-local-runtime"
                   },
-                  "requiresNativeState": {
+                  "httpSubmission": {
                     "type": "boolean",
-                    "const": true
+                    "const": false
                   },
-                  "toolResultDelivery": {
-                    "type": "string",
-                    "const": "unknown"
-                  },
-                  "models": {
-                    "minItems": 1,
+                  "engines": {
                     "type": "array",
                     "items": {
                       "type": "string",
-                      "minLength": 1
+                      "enum": [
+                        "pi",
+                        "claude",
+                        "codex"
+                      ]
                     }
                   },
-                  "modelPolicy": {
-                    "type": "string",
-                    "const": "qualified-models-only"
+                  "codex": {
+                    "type": "object",
+                    "properties": {
+                      "checkpointFormat": {
+                        "type": "string",
+                        "const": "trusted-codex-host-v1"
+                      },
+                      "legacyCheckpoints": {
+                        "type": "string",
+                        "const": "refused-recover-and-rotate"
+                      },
+                      "requiresNativeState": {
+                        "type": "boolean",
+                        "const": true
+                      },
+                      "toolResultDelivery": {
+                        "type": "string",
+                        "const": "unknown"
+                      },
+                      "models": {
+                        "minItems": 1,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
+                      "modelPolicy": {
+                        "type": "string",
+                        "const": "qualified-models-only"
+                      }
+                    },
+                    "required": [
+                      "checkpointFormat",
+                      "legacyCheckpoints",
+                      "requiresNativeState",
+                      "toolResultDelivery",
+                      "models",
+                      "modelPolicy"
+                    ],
+                    "additionalProperties": {}
                   }
                 },
                 "required": [
-                  "checkpointFormat",
-                  "legacyCheckpoints",
-                  "requiresNativeState",
-                  "toolResultDelivery",
-                  "models",
-                  "modelPolicy"
+                  "version",
+                  "transport",
+                  "httpSubmission",
+                  "engines",
+                  "codex"
                 ],
-                "additionalProperties": false
+                "additionalProperties": {}
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "version": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991,
+                    "not": {
+                      "const": 1
+                    }
+                  }
+                },
+                "required": [
+                  "version"
+                ],
+                "additionalProperties": {}
               }
-            },
-            "required": [
-              "version",
-              "transport",
-              "httpSubmission",
-              "engines",
-              "codex"
-            ],
-            "additionalProperties": {}
+            ]
           }
         },
         "required": [

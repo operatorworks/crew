@@ -1,5 +1,7 @@
 # W3 — Public capability contract and recovery
 
+Implementation update: [research/implementation-deviations.md](research/implementation-deviations.md) supersedes this planning snapshot for qualified models, native settings and capability fields.
+
 Prerequisite: implemented and qualified W1/W2. Existing change points are packages/client/src/contract.ts capabilitiesSchema, src/service/domain.ts engineTraits, src/service/integration-api.ts integrationCapabilities.trustedContext, docs/trusted-application-context.md, packages/client/openapi.json and scripts/generate-openapi.mjs. Also correct explicit removal claims in docs/usage-metering.md and the trusted-lane evidence row in docs/member-capabilities.md. Update README/integration documentation only where existing engine claims become inaccurate.
 
 ## One supported-engine declaration

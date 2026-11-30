@@ -8,13 +8,17 @@ export const trustedCodexModelSchema = z.enum(["gpt-5.4"]);
 export const trustedContextCapabilityV1Schema = z.looseObject({
   version: z.literal(1), transport: z.literal("operator-configured-local-runtime"),
   httpSubmission: z.literal(false), engines: z.array(trustedContextEngineSchema),
-  codex: z.strictObject({
+  codex: z.looseObject({
     checkpointFormat: z.literal("trusted-codex-host-v1"),
     legacyCheckpoints: z.literal("refused-recover-and-rotate"),
     requiresNativeState: z.literal(true), toolResultDelivery: z.literal("unknown"),
     models: z.array(z.string().min(1)).min(1), modelPolicy: z.literal("qualified-models-only"),
   }),
 });
+export const trustedContextCapabilitySchema = z.union([
+  trustedContextCapabilityV1Schema,
+  z.looseObject({ version: z.int().positive().refine(version => version !== 1).meta({ not: { const: 1 } }) }),
+]);
 export const trustedContextCapabilityV1 = trustedContextCapabilityV1Schema.parse({
   version: 1, transport: "operator-configured-local-runtime", httpSubmission: false,
   engines: trustedContextEngineSchema.options,
@@ -541,7 +545,7 @@ export const capabilitiesSchema = z.looseObject({
   handoffs: handoffsCapabilitySchema.optional(),
   decisionReceipts: decisionReceiptsCapabilitySchema.optional(),
   contentErasure: contentErasureCapabilitySchema.optional(),
-  trustedContext: trustedContextCapabilityV1Schema.optional(),
+  trustedContext: trustedContextCapabilitySchema.optional(),
 });
 const dependencyStatus = z.enum(["ready", "unavailable"]);
 export const healthSchema = z.object({

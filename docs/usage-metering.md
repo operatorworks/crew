@@ -678,9 +678,10 @@ limit and the earlier total, unchanged by resume, and admits the request the sou
 refused.
 
 `trusted-runner.test.ts` (`npm run test:trusted`) runs `runTrustedRequest` with the real
-Pi and Claude SDKs against fixtures that report usage, through a tool round trip and a
+Pi, Claude and Codex SDKs against fixtures that report usage, through a tool round trip and a
 context rotation, and checks one priced row per trusted request with the counts of
-every model call it made. A Codex profile is refused before a request is claimed.
+every model call it made. Codex uses qualified gpt-5.4 profiles; an unsupported
+Codex model is refused before a request is claimed.
 
 `npm run test:api:service` (the integration API workflow's `actual-service` job, with
 Temporal) gives its worker a price table and reads `/v1/usage` back over HTTP: each of

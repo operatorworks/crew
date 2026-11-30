@@ -5,6 +5,6 @@ export function runTrustedCodex(input: TrustedNativeInput, profile: CodexProfile
   return runCodexApplicationTurn({
     threadId: input.threadId, runId: input.runId, text: input.text, context: input.context,
     binding: input.binding, checkpoint: input.checkpoint, signal: input.signal, tools: input.tools,
-    dispatch: input.dispatch, onToolDelivered: input.onToolDelivered,
+    dispatch: input.dispatch, beforeToolResults: input.beforeToolResults, onToolDelivered: input.onToolDelivered,
   }, profile);
 }

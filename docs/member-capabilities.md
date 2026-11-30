@@ -741,10 +741,10 @@ Three answers change the design's reasons, not its direction:
   and each result reaches the next model request once. Two deferred calls in
   one message lose the first. The earlier statement that any sibling blocks
   deferral does not hold.
-- A dynamic tool call needs the Codex app-server. Member turns use that
+- A dynamic tool call needs the Codex app-server. Member and trusted turns use that
   app-server through the Switchboard host adapter (`src/service/codex.ts`).
-  The trusted lane does not: `runTrustedRequest` throws before it claims the
-  request.
+  Trusted turns expose only the registered application catalog with qualified
+  gpt-5.4 profiles; see [trusted context](trusted-application-context.md).
 
 Switchboard's host-tool probes (pull request 69,
 `docs/qualification/host-tool-probes.md`; linux/arm64, one run per scenario,

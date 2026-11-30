@@ -1,5 +1,7 @@
 # W1 — Native execution and durable authority
 
+Implementation update: [research/implementation-deviations.md](research/implementation-deviations.md) supersedes this planning snapshot for qualified models, native settings and capability fields.
+
 Prerequisite: Ready plan; locked dependencies and native launcher built. Existing paths: src/service/codex.ts, trusted-native.ts, trusted-native-types.ts, trusted-runner.ts, trusted-context.ts. Proposed new file src/service/trusted-codex.ts lives beside trusted-pi.ts and trusted-claude.ts.
 
 ## Interfaces before logic

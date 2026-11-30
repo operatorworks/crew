@@ -9,19 +9,19 @@ import test, { type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { Pool } from "pg";
 import { z } from "zod";
-import { capabilitiesSchema, trustedContextEngineSchema } from "@birbcrew/client/contract";
+import { capabilitiesSchema, trustedContextCapabilityV1Schema, trustedContextEngineSchema } from "@birbcrew/client/contract";
 import { integrationCapabilities } from "../../src/service/integration-api.ts";
 import { MemberStore } from "../../src/service/store.ts";
 import { TrustedContextStore, type TrustedApplication, type TrustedClaim, type AuthorizationPhase } from "../../src/service/trusted-context.ts";
 import { runTrustedRequest } from "../../src/service/trusted-runner.ts";
-import { startProvider } from "../fixtures/engines/codex/provider.mts";
+import { startProvider, type ProviderScript } from "../fixtures/engines/codex/provider.mts";
 import { coldApplication } from "./trusted-codex-restart-child.ts";
 
 const database = process.env.BIRBCREW_TEST_DATABASE_URL;
 if (!database) throw new Error("Set BIRBCREW_TEST_DATABASE_URL to a disposable PostgreSQL database.");
 const denied = (code: string) => (error: unknown) => error instanceof Error && "code" in error && error.code === code;
 
-async function setup(t: TestContext, options: { empty?: boolean; afterEffect?: () => Promise<void> } = {}) {
+async function setup(t: TestContext, options: { empty?: boolean; afterEffect?: () => Promise<void>; application?: TrustedApplication; script?: ProviderScript } = {}) {
   const pool = new Pool({ connectionString: database, max: 12 });
   t.after(() => pool.end());
   const members = new MemberStore(pool); await members.migrate();
@@ -31,7 +31,7 @@ async function setup(t: TestContext, options: { empty?: boolean; afterEffect?: (
   const key = { ownerId, conversationId: randomUUID() };
   await members.openConversation({ ...key, memberId: member.memberId });
   let executions = 0, deny: AuthorizationPhase | null = null;
-  const app: TrustedApplication = options.empty ? coldApplication : {
+  const app: TrustedApplication = options.application ?? (options.empty ? coldApplication : {
     id: "codex-recovery-fixture-v1", authorize: async input => input.ownerId === ownerId &&
       !(input.phase === deny && (deny !== "dispatch" || input.toolName !== undefined)),
     tools: [{ name: "record_effect", description: "Record an application receipt.", kind: "effect",
@@ -43,12 +43,12 @@ async function setup(t: TestContext, options: { empty?: boolean; afterEffect?: (
         await options.afterEffect?.();
         return { receipt: operationId, scope: authority.scope };
       } }],
-  };
+  });
   const store = new TrustedContextStore(pool, app);
   await store.open(key, { scope: "scope-A", version: "v1", text: "PRIVATE-SCOPE-A" });
   const requests: { prompt: string; instructions: string; messages: string }[] = [];
   const provider = await startProvider(undefined, (prompt, instructions, messages) => requests.push({ prompt, instructions, messages }), "application", undefined,
-    prompt => prompt === "choose" ? { kind: "call", namespace: "application", name: "record_effect", arguments: { note: "fixture" }, callId: "effect_" + randomUUID() } : undefined);
+    options.script ?? (prompt => prompt === "choose" ? { kind: "call", namespace: "application", name: "record_effect", arguments: { note: "fixture" }, callId: "effect_" + randomUUID() } : undefined));
   t.after(provider.close);
   const stateDir = await mkdtemp(join(tmpdir(), "crew-codex-runner-"));
   t.after(() => rm(stateDir, { recursive: true, force: true }));
@@ -234,7 +234,7 @@ test("Codex real app-server accepts the public 64-KiB context bound", { timeout:
 
 test("trusted engine reporting agrees with admission before any durable request", { timeout: 15_000 }, async t => {
   const f = await setup(t, { empty: true });
-  const report = capabilitiesSchema.parse(integrationCapabilities).trustedContext; assert.ok(report);
+  const report = trustedContextCapabilityV1Schema.parse(capabilitiesSchema.parse(integrationCapabilities).trustedContext);
   assert.deepEqual(report.engines, trustedContextEngineSchema.options);
   assert.equal(report.codex.toolResultDelivery, "unknown");
   for (const engine of ["cursor", "opencode"] as const) {
@@ -245,4 +245,39 @@ test("trusted engine reporting agrees with admission before any durable request"
     assert.equal((await f.pool.query("SELECT 1 FROM birbcrew_ts.trusted_sessions WHERE conversation_id=$1", [key.conversationId])).rowCount, 0);
     assert.equal((await f.pool.query("SELECT 1 FROM birbcrew_ts.trusted_requests WHERE conversation_id=$1", [key.conversationId])).rowCount, 0);
   }
+});
+
+test("Codex wrong-member profile cannot claim or rotate an established conversation", { timeout: 20_000 }, async t => {
+  const f = await setup(t, { empty: true });
+  await f.store.submit(f.key, randomUUID(), "remember original-thread"); await f.run();
+  const before = await f.session();
+  const next = randomUUID(); await f.store.submit(f.key, next, "recall");
+  await assert.rejects(runTrustedRequest(f.store, f.key, { engine: "codex", profile: { ...f.profile.profile, memberId: randomUUID() } }, t.signal, null));
+  assert.deepEqual(await f.store.result(f.key, next), { phase: "queued", reply: null });
+  await f.run();
+  assert.match((await f.store.result(f.key, next)).reply ?? "", /original-thread/);
+  assert.equal((await f.session()).native_thread_id, before.native_thread_id);
+});
+
+test("Codex batch continuation rechecks release after a later tool revokes an earlier result", { timeout: 20_000 }, async t => {
+  let revoked = false;
+  const declaration = { description: "Fixture application read.", kind: "read" as const,
+    inputSchema: { type: "object", additionalProperties: false, properties: {} },
+    maxArgumentBytes: 512, maxResultBytes: 1024, deadlineMs: 5000 };
+  const application: TrustedApplication = {
+    id: "codex-batch-release-v1",
+    authorize: async input => !(revoked && input.phase === "release" && input.toolName === "read_secret"),
+    tools: [
+      { ...declaration, name: "read_secret", execute: async () => "PRIVATE-BATCH-RESULT" },
+      { ...declaration, name: "revoke_secret", execute: async () => { revoked = true; return "revoked"; } },
+    ],
+  };
+  const f = await setup(t, { application, script: prompt => prompt === "choose" ? { kind: "calls", calls: [
+    { name: "read_secret", namespace: "application", arguments: {}, callId: "first" },
+    { name: "revoke_secret", namespace: "application", arguments: {}, callId: "second" },
+  ] } : undefined });
+  await f.store.submit(f.key, randomUUID(), "choose");
+  await assert.rejects(f.run());
+  assert.equal(revoked, true);
+  assert.ok(!JSON.stringify(f.provider.requests).includes("PRIVATE-BATCH-RESULT"));
 });

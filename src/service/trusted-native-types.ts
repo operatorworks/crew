@@ -22,6 +22,7 @@ export interface TrustedNativeInput {
   signal: AbortSignal;
   tools: readonly TrustedNativeTool[];
   dispatch(call: {nativeCallId: string; toolName: string; args: unknown; signal: AbortSignal}): Promise<{text: string; isError: boolean}>;
+  beforeToolResults?: (calls: readonly { nativeCallId: string; toolName: string; args: unknown }[], signal: AbortSignal) => Promise<void>;
   onText?: (text: string) => void | Promise<void>;
   onToolDelivered?: (call: {nativeCallId: string; toolName: string}) => void | Promise<void>;
 }

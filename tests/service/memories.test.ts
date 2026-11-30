@@ -445,9 +445,7 @@ test("member memory and project notes fit each engine, and an open that would no
   // The constant is Linux's: one argument string of 131,072 bytes with its NUL is refused.
   assert.equal(spawnSync("/bin/true", ["x".repeat(argumentBytes - 1)]).error, undefined);
   assert.equal((spawnSync("/bin/true", ["x".repeat(argumentBytes)]).error as NodeJS.ErrnoException | undefined)?.code, "E2BIG");
-  // codexArgument models codex.ts, which prefixes the context with this line.
-  assert.match(await readFile(new URL("../../src/service/codex.ts", import.meta.url), "utf8"),
-    /instructions: "You are a BirbCrew coworker\." \+ \(input\.projectContext \? "\\n" \+ input\.projectContext : ""\),/);
+  // The native member-context assertion lives in trusted-codex.test.ts.
 
   // The largest memory block: every entry full and every byte escaped. No other character costs more.
   const full = (text: string) => Array.from({ length: memoryLimits.activePerMember }, () => ({ memoryId: randomUUID(), text }));

@@ -147,11 +147,13 @@ export class TrustedContextStore {
       return count.n;
     });
   }
-  async begin(input: TrustedKey): Promise<TrustedStart | null> {
+  async begin(input: TrustedKey, worker?: { engine: "pi" } | { engine: "claude" | "codex"; ownerId: string; memberId: string }): Promise<TrustedStart | null> {
     const key = keySchema.parse(input);
     return this.transaction(async db => {
       const s = await this.session(db,key,true);
       if (!engineTraits[s.engine].trustedContext) throw new TrustedContextError("denied");
+      if (worker && (worker.engine !== s.engine || (worker.engine !== "pi" &&
+          (worker.ownerId !== s.owner_id || worker.memberId !== s.member_id)))) throw new TrustedContextError("denied");
       if (s.phase !== "active") throw new TrustedContextError("busy");
       const {rows:[r]} = await db.query<{request_id:string;phase:string;prompt:string;generation:number}>(`SELECT * FROM birbcrew_ts.trusted_requests
         WHERE conversation_id=$1 AND phase IN ('queued','held','running') ORDER BY position LIMIT 1 FOR UPDATE`,[key.conversationId]);
@@ -326,6 +328,23 @@ export class TrustedContextStore {
       await this.allowed({...this.authority(s,"release",claim.requestId,toolName),arguments:parsed}); signal.throwIfAborted();
       await db.query("UPDATE birbcrew_ts.trusted_tool_calls SET released=true WHERE conversation_id=$1 AND request_id=$2 AND native_call_id=$3",[claim.conversationId,claim.requestId,nativeCallId]);
       return {text:canonical(result),isError:false};
+    });
+  }
+  /** A later tool in the same native batch may revoke an earlier result before transmission. */
+  async recheckRelease(claim: TrustedClaim, calls: readonly {nativeCallId:string;toolName:string;args:unknown}[], signal: AbortSignal) {
+    await this.transaction(async db => {
+      const s = await this.current(db,claim,true);
+      for (const call of calls) {
+        const tool = this.application.tools.find(tool => tool.name === call.toolName);
+        if (!tool) throw new TrustedContextError("denied");
+        const args = z.fromJSONSchema(tool.inputSchema).parse(call.args);
+        const {rows:[receipt]} = await db.query<{argument_digest:string}>(`SELECT argument_digest FROM birbcrew_ts.trusted_tool_calls
+          WHERE conversation_id=$1 AND request_id=$2 AND native_call_id=$3 AND tool_name=$4 AND released AND outcome='completed'`,
+          [claim.conversationId,claim.requestId,call.nativeCallId,call.toolName]);
+        if (!receipt || receipt.argument_digest !== digest({toolName:call.toolName,args})) throw new TrustedContextError("conflict");
+        await this.allowed({...this.authority(s,"release",claim.requestId,call.toolName),arguments:args});
+        signal.throwIfAborted();
+      }
     });
   }
   async acknowledge(claim: TrustedClaim, nativeCallId: string, toolName: string) {

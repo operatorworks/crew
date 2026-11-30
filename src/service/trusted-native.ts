@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { canonicalDigest } from "./canonical-json.ts";
 import { z } from "zod";
 import { runTrustedPi } from "./trusted-pi.ts";
 import { runTrustedClaude } from "./trusted-claude.ts";
@@ -25,10 +26,11 @@ export async function runTrustedNativeTurn(input: TrustedNativeInput, profile: T
         !Number.isSafeInteger(tool.maxResultBytes) || tool.maxResultBytes < 1 || tool.maxResultBytes > 65536 ||
         !Number.isSafeInteger(tool.deadlineMs) || tool.deadlineMs < 1 || tool.deadlineMs > 120000) throw new Error("Invalid trusted tool definition");
   }
-  const capabilities = hash({context:input.context,tools:input.tools});
+  const capabilities = (input.engine === "codex" ? canonicalDigest : hash)({context:input.context,tools:input.tools});
   const previous = input.checkpoint === null ? null : envelope.parse(input.checkpoint);
   if (previous && (previous.engine !== input.engine || previous.threadId !== input.threadId ||
       previous.binding !== input.binding || previous.capabilities !== capabilities)) throw new Error("Trusted checkpoint scope or capabilities changed");
+  if (previous?.engine === "codex" && previous.state === null) throw new Error("Unsupported trusted Codex checkpoint state");
   let calls = 0;
   const delivered = new Map<string,string>();
   const bounded: TrustedNativeInput = {...input,checkpoint:previous?.state ?? null,
@@ -52,6 +54,11 @@ export async function runTrustedNativeTurn(input: TrustedNativeInput, profile: T
       if (typeof result.text !== "string" || typeof result.isError !== "boolean" || Buffer.byteLength(result.text) > tool.maxResultBytes) throw new Error("Trusted tool result exceeds bound");
       delivered.set(call.nativeCallId,call.toolName);
       return result;
+    },
+    async beforeToolResults(calls, signal) {
+      input.signal.throwIfAborted(); signal.throwIfAborted();
+      if (calls.some(call => delivered.get(call.nativeCallId) !== call.toolName)) throw new Error("Unpaired native tool result");
+      await input.beforeToolResults?.(calls, signal);
     },
     async onToolDelivered(call) {
       input.signal.throwIfAborted();

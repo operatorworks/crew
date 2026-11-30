@@ -16,3 +16,14 @@ A user clarification is pending: whether qualified gpt-5.4 support is sufficient
 The original plan and its three-seat review packet remain an immutable planning snapshot. This file records new implementation evidence; it does not claim the original reviewers saw these later experiments. The review gauntlet must include the final qualification policy and accurate scope.
 
 Qualification also disables native API-key model discovery and refuses an ambient models_cache.json on the trusted lane. This prevents persisted model metadata from changing tool policy on restoration. The final build and all 54 trusted tests passed after this addition, including poisoned-cache refusal. Ordinary member behavior is unchanged.
+
+
+## Verified review corrections
+
+The first correctness review produced executable reproductions for null inner checkpoint state, model mutation during asynchronous profile setup, property-order-only capability digests, wrong-member claim admission, batch release revocation, and rollout growth during fingerprint capture. The implementation rejects null Codex state, snapshots the qualified profile, canonicalizes new Codex capability digests, validates worker identity inside the claim transaction, and rechecks release authority for the completed batch. Existing Pi/Claude checkpoint hashing stays unchanged.
+
+The history-growth fault probe appends a benign native record during the adapter's prefix fingerprint read in a disposable copy of the locked dependency. Before correction, a returned checkpoint failed immediately on restore. Trusted Codex now stops the original writer and uses the public adapter's stable expected-history resume check before returning the checkpoint. This opens a verification adapter without a model turn; it makes no additional model requests. A mismatch refuses before Crew commits output/checkpoint. No private dependency imports or second protocol implementation are introduced.
+
+A subscription-resolver round trip and restore passed against the scoped local native route, with no model cache and no credential in retained payloads. This route supplies credentials through the host adapter's custom provider; it does not import a native ChatGPT login home. The final seven-setting model probe still reports empty catalogs for gpt-5.4 and native tools for gpt-5.5/gpt-6.1-sol.
+
+Public capability parsing now follows existing versioned-discovery conventions for unknown versions and additive Codex metadata, while refusing false version-1 delivery guarantees. Stale member/usage statements and idle recovery guidance are corrected. The original source-text memory assertion failed CI after the lane refactor; its behavior is now checked through the actual native member instructions rather than a source spelling match.

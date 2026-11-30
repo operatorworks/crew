@@ -65,6 +65,7 @@ export interface CodexApplicationInput extends Pick<CodexInput, "threadId" | "ru
   binding: string;
   tools: NonNullable<Parameters<typeof codexHostAdapter.open>[0]["tools"]>;
   dispatch(call: { nativeCallId: string; toolName: string; args: unknown; signal: AbortSignal }): Promise<{ text: string; isError: boolean }>;
+  beforeToolResults?: (calls: readonly { nativeCallId: string; toolName: string; args: unknown }[], signal: AbortSignal) => Promise<void>;
   onToolDelivered?: (call: { nativeCallId: string; toolName: string }) => void | Promise<void>;
 }
 function applicationPolicy(input: CodexApplicationInput) {
@@ -160,6 +161,7 @@ export async function runCodexTurn(input: CodexInput, profile: CodexProfile): Pr
 
 /** Backend-only application execution; no member holds or speculative text observer. */
 export async function runCodexApplicationTurn(input: CodexApplicationInput, profile: CodexProfile) {
+  profile = { ...profile };
   requireTrustedCodexModel(profile.model);
   const policy = applicationPolicy(input);
   const policyDigest = canonicalDigest({
@@ -312,8 +314,14 @@ async function executeCodexTurn(execution: CodexExecution, profile: CodexProfile
   const port = url.port || (url.protocol === "https:" ? "443" : "80");
   let adapter: OpenedAdapter | undefined;
   let subscriptionHandle: ReturnType<OpenedAdapter["events"]["subscribe"]> | undefined;
+  const stopLaunched = async () => {
+    for (const start of launched) start.child.kill("SIGKILL");
+    await Promise.all(launched.map(start => start.processExit));
+    // Let the process channel report its exit before reader.close().
+    if (launched.length > 0) await new Promise(resolve => setTimeout(resolve, exitGraceMs));
+  };
   try {
-    const opened = await codexHostAdapter.open({
+    const options: Parameters<typeof codexHostAdapter.open>[0] = {
       launch: { kind: "spawn", spawn: (request, signal) => {
         const started = borrowLauncher(launcher, request, signal, port, sqliteHome, logDir,
           execution.lane === "application" ? execution.policy.configArgs : []);
@@ -339,7 +347,8 @@ async function executeCodexTurn(execution: CodexExecution, profile: CodexProfile
       subagents: execution.lane === "application" ? execution.policy.subagents : "off",
       route,
       ...(prior && { resume: { session: prior.session, ...(prior.fingerprint && { expectedHistory: prior.fingerprint }) } }),
-    }, input.signal);
+    };
+    const opened = await codexHostAdapter.open(options, input.signal);
     if (opened.kind === "error") throw codexTurnFailure(opened.error.code, opened.error.message);
     adapter = opened.value;
     const answered = new Map<string, { text: string; name: string }>();
@@ -421,6 +430,9 @@ async function executeCodexTurn(execution: CodexExecution, profile: CodexProfile
         } else throw new Error("Unexpected native Codex tool");
       }
       failedObserver();
+      if (execution.lane === "application") await execution.input.beforeToolResults?.(segment.calls.map(call => ({
+        nativeCallId: call.pending.target.nativeToolCallId, toolName: call.name, args: call.arguments,
+      })), turnSignal);
       segment = await adapter.continue({ hostOperationId: requestId, answers, recordIntent, signal: turnSignal });
     }
     // finish runs on the subscriber chain. A delta still awaiting onText cannot clear the tail first.
@@ -433,11 +445,25 @@ async function executeCodexTurn(execution: CodexExecution, profile: CodexProfile
     // `segment.text` is the last segment only. The preamble is already in `text`.
     // `text === segment.text` would fail every tool turn.
     if (!text || !text.endsWith(segment.text) || Buffer.byteLength(text) > 65_536) throw new Error("Incomplete native Codex turn");
+    const adapterUsage = adapter.capabilities.usage;
     const fingerprintApi = adapter.capabilities.fingerprint;
     if (fingerprintApi.kind !== "supported" || fingerprintApi.api.validity !== "segment-end") throw new Error("Codex history fingerprint is unavailable");
     const fingerprint = await fingerprintApi.api.read(turnSignal);
     if (fingerprint.kind === "error") throw codexTurnFailure(fingerprint.error.code, fingerprint.error.message);
-    const cumulative = segment.usage.scope === "cumulative" && adapter.capabilities.usage === "cumulative";
+    if (execution.lane === "application") {
+      if (subscriptionHandle.kind === "ok") subscriptionHandle.value.dispose();
+      await stopLaunched();
+      await adapter.close();
+      adapter = undefined;
+      // Resume checks the complete settled history. The segment-end fingerprint can be
+      // a prefix while native writes drain; never commit a checkpoint that cannot resume.
+      const verified = await codexHostAdapter.open({ ...options,
+        resume: { session: segment.session, expectedHistory: fingerprint.value },
+      }, input.signal);
+      if (verified.kind === "error") throw codexTurnFailure(verified.error.code, verified.error.message);
+      adapter = verified.value;
+    }
+    const cumulative = segment.usage.scope === "cumulative" && adapterUsage === "cumulative";
     const total = cumulative ? codexAdapterTotal(segment.usage.native.data) : null;
     const baseline = prior && cumulative ? codexAdapterTotal(prior.priorTotal) : null;
     const priorUsage = prior ? (prior.priorTotal === null || baseline === null ? undefined : baseline) : null;
@@ -453,10 +479,7 @@ async function executeCodexTurn(execution: CodexExecution, profile: CodexProfile
     try {
       if (subscriptionHandle?.kind === "ok") subscriptionHandle.value.dispose();
     } finally {
-      for (const start of launched) start.child.kill("SIGKILL");
-      await Promise.all(launched.map((start) => start.processExit));
-      // finish('caller-close') runs reader.close(). The channel grace has to report first.
-      if (launched.length > 0) await new Promise((resolve) => setTimeout(resolve, exitGraceMs));
+      await stopLaunched();
       await adapter?.close();
     }
   }

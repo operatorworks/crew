@@ -24,6 +24,10 @@ test("client discovers trusted engines and refuses false Codex delivery guarante
     requiresNativeState: true, toolResultDelivery: "unknown", models: ["gpt-5.4"], modelPolicy: "qualified-models-only" });
   trustedContext = { ...trustedContextCapabilityV1, codex: { ...trustedContextCapabilityV1.codex, toolResultDelivery: "confirmed" } };
   await assert.rejects(client.capabilities(), CrewProtocolError);
+  trustedContext = { ...trustedContextCapabilityV1, codex: { ...trustedContextCapabilityV1.codex, additionalQualification: "future" } };
+  assert.equal((await client.capabilities()).apiVersion, "1");
+  trustedContext = { version: 2, futureContract: "opaque" };
+  assert.deepEqual((await client.capabilities()).trustedContext, trustedContext);
   trustedContext = undefined;
   assert.equal((await client.capabilities()).trustedContext, undefined);
 });
