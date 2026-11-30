@@ -238,7 +238,7 @@ test("Codex configured routes preserve aliases with bounded deterministic profil
 });
 
 test("Codex retired or malformed account routes refuse the complete setting", async () => {
-  for (const model of ["gpt-5.4", "GPT-5.4-mini", "gpt-5.4o", "gpt-5.4.1", "openai/gpt-5.4", "x:gpt-5.4:latest", " gpt-6.2-sol", "bad\nmodel", "x".repeat(257), "é".repeat(129), "\ud800"]) {
+  for (const model of ["openai.gpt-5.4", "azure/openai.gpt-5.4", "openai@gpt-5.4", "deployment gpt-5.4", "gpt-5.4", "GPT-5.4-mini", "gpt-5.4o", "gpt-5.4.1", "openai/gpt-5.4", "x:gpt-5.4:latest", " gpt-6.2-sol", "bad\nmodel", "x".repeat(257), "é".repeat(129), "\ud800"]) {
     await assert.rejects(loadLiveProfiles({ ...live({ codex: { provider: "openai-api", account: "fixture", model } }), BIRBCREW_CODEX_API_KEY: "fixture" }));
   }
 });

@@ -330,6 +330,16 @@ export class TrustedContextStore {
       return {text:canonical(result),isError:false};
     });
   }
+  /** Fence only the bounded local pipe handoff, never the following model segment. */
+  async writeNative(claim: TrustedClaim, send: (signal: AbortSignal) => Promise<void>, signal: AbortSignal) {
+    const bounded = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
+    await this.transaction(async db => {
+      await this.current(db,claim,true);
+      bounded.throwIfAborted();
+      await send(bounded);
+      bounded.throwIfAborted();
+    });
+  }
   /** A later tool in the same native batch may revoke an earlier result before transmission. */
   async recheckRelease(claim: TrustedClaim, calls: readonly {nativeCallId:string;toolName:string;args:unknown}[], signal: AbortSignal) {
     await this.transaction(async db => {

@@ -32,6 +32,7 @@ export async function runTrustedRequest(store: TrustedContextStore, key: Trusted
       context:start.context,binding:start.binding,checkpoint:start.checkpoint,signal:admitted,
       tools:store.manifest.map(({kind:_,...tool}) => tool),
       dispatch:call => store.dispatch(start.claim,call.nativeCallId,call.toolName,call.args,call.signal,engine === "codex" ? "deferred" : "immediate"),
+      withNativeWrite: engine === "codex" ? (send, signal) => store.writeNative(start.claim, send, signal) : undefined,
       beforeToolResults:(calls, signal) => store.recheckRelease(start.claim, calls, signal),
       onToolDelivered:call => store.acknowledge(start.claim,call.nativeCallId,call.toolName),
     },profile);

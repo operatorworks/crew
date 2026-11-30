@@ -92,7 +92,7 @@ const nativeAttempts: { name: string; namespace?: string; arguments: Record<stri
 for (const empty of [true, false]) {
   test(`Codex refuses forced native calls with ${empty ? "empty" : "nonempty"} catalog, including restore`, { timeout: 60_000 }, async t => {
     let attempt = nativeAttempts[0];
-    const f = await fixture(t, prompt => prompt === "choose" ? { kind: "call", ...attempt, callId: "native_" + randomUUID() } : undefined);
+    const f = await fixture(t, prompt => prompt === "choose" ? { kind: "call", ...attempt, callId: "native_" + (attempt.namespace ?? "") + "_" + attempt.name } : undefined);
     let checkpoint: unknown = null;
     for (const candidate of nativeAttempts) {
       attempt = candidate;
@@ -109,8 +109,8 @@ for (const empty of [true, false]) {
       assert.deepEqual(catalog.parse(surface).flatMap(ns => ns.tools.map(t => t.name)), empty ? [] : [tool.name]);
     }
     const outputs = f.provider.requests.flatMap(items => items.filter(i => i.type === "function_call_output"));
-    for (const attempt of nativeAttempts) assert.ok(outputs.some(i => i.output === "unsupported call: " + attempt.name ||
-      i.output === "unsupported call: " + (attempt.namespace ?? "") + attempt.name));
+    for (const attempt of nativeAttempts) assert.ok(outputs.some(i => i.call_id === "native_" + (attempt.namespace ?? "") + "_" + attempt.name &&
+      (i.output === "unsupported call: " + attempt.name || i.output === "unsupported call: " + (attempt.namespace ?? "") + attempt.name)));
   });
 }
 
@@ -170,7 +170,7 @@ test("Codex refuses changed, unsupported, missing and tampered checkpoints", { t
 test("Codex retired or invalid model profiles fail before native launch or credential resolution", async t => {
   const f = await fixture(t);
   let authorized = 0;
-  for (const model of ["gpt-5.4", "GPT-5.4-mini", "openai/gpt-5.4", "x:gpt-5.4:latest", " gpt-6.2-sol", "bad\nmodel"]) {
+  for (const model of ["openai.gpt-5.4", "azure/openai.gpt-5.4", "openai@gpt-5.4", "deployment gpt-5.4", "gpt-5.4", "GPT-5.4-mini", "openai/gpt-5.4", "x:gpt-5.4:latest", " gpt-6.2-sol", "bad\nmodel"]) {
     await assert.rejects(runTrustedNativeTurn(f.input, { engine: "codex", profile: {
       ...f.profile.profile, model, authorize: async () => { authorized++; },
     } }), /Invalid Codex model route/);
@@ -267,7 +267,7 @@ test("Codex ordinary member context keeps its original instruction prefix", { ti
   assert.ok(instructions.every(text => !text.includes("trusted application assistant")));
 });
 
-for (const model of ["gpt-5.5", "gpt-5.6-sol", "gpt-5.6-luna", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-astra", "openai/gpt-5.6-sol", "opaque/provider:route"]) {
+for (const model of ["gpt-5.5", "gpt-5.6-sol", "gpt-5.6-luna", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-astra", "openai/gpt-5.6-sol", "opaque/provider:route", 'provider:route "quoted"\\backslash', "路径/模型"]) {
   test(`Codex configured model ${model} preserves identity and application-only tools`, { timeout: 25_000 }, async t => {
     let native = false;
     const f = await fixture(t, prompt => prompt === "choose" ? native ?
@@ -278,6 +278,7 @@ for (const model of ["gpt-5.5", "gpt-5.6-sol", "gpt-5.6-luna", "gpt-6.1-sol", "g
     const next = await f.run({ runId: randomUUID(), text: "choose", checkpoint: first.checkpoint });
     assert.match(next.text, /application-result/);
     assert.deepEqual(f.provider.models, [model, model, model]);
+    assert.deepEqual(f.provider.otherRequests, []);
     native = true;
     const refused = await f.run({ runId: randomUUID(), text: "choose", checkpoint: next.checkpoint });
     assert.match(refused.text, /unsupported custom tool call:/);
@@ -312,4 +313,21 @@ test("Codex refuses a forbidden native file created during application dispatch"
     await writeFile(join(home, "models_cache.json"), "{}");
     return { text: "result", isError: false };
   } }), /Unexpected Codex configuration/);
+});
+
+test("Codex equivalent nested schema order resumes the same checkpoint", { timeout: 20_000 }, async t => {
+  const f = await fixture(t);
+  const first = await f.run({ tools: [{ ...tool, inputSchema: { type: "object", properties: { a: { type: "string" }, b: { type: "integer" } }, additionalProperties: false } }] });
+  const result = await f.run({ runId: randomUUID(), text: "recall", checkpoint: first.checkpoint,
+    tools: [{ ...tool, inputSchema: { additionalProperties: false, properties: { b: { type: "integer" }, a: { type: "string" } }, type: "object" } }] });
+  assert.match(result.text, /private-context/);
+});
+
+test("Codex snapshots direct callers' tool limits before native execution", { timeout: 20_000 }, async t => {
+  const declaration = { ...tool, maxResultBytes: 1 };
+  const f = await fixture(t, () => {
+    declaration.maxResultBytes = 4096;
+    return { kind: "call", namespace: "application", name: tool.name, arguments: {}, callId: "mutation" };
+  });
+  await assert.rejects(f.run({ tools: [declaration], text: "choose" }), /result exceeds bound/);
 });

@@ -726,7 +726,9 @@
                             "type": "string",
                             "const": "gpt-5.4"
                           }
-                        ]
+                        ],
+                        "minItems": 1,
+                        "maxItems": 1
                       },
                       "nativeToolPolicy": {
                         "type": "string",

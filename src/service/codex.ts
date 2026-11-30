@@ -12,7 +12,7 @@ import { codexRouteModelSchema } from "@birbcrew/client/contract";
 import { codexSubscriptionEndpoint } from "./accounts.ts";
 import { exitGraceMs } from "./codex-subscription.ts";
 import { codexExecutable } from "./codex-executable.ts";
-import { canonicalDigest } from "./canonical-json.ts";
+import { canonical, canonicalDigest } from "./canonical-json.ts";
 import { redact, warn } from "./diagnostics.ts";
 import { turnTextBytes } from "./domain.ts";
 import { codexAdapterTotal, codexUsage, modelName, type SegmentUsage } from "./usage-capture.ts";
@@ -68,13 +68,14 @@ export interface CodexApplicationInput extends Pick<CodexInput, "threadId" | "ru
   binding: string;
   tools: NonNullable<Parameters<typeof codexHostAdapter.open>[0]["tools"]>;
   dispatch(call: { nativeCallId: string; toolName: string; args: unknown; signal: AbortSignal }): Promise<{ text: string; isError: boolean }>;
+  withNativeWrite?: (send: (signal: AbortSignal) => Promise<void>, signal: AbortSignal) => Promise<void>;
   beforeToolResults?: (calls: readonly { nativeCallId: string; toolName: string; args: unknown }[], signal: AbortSignal) => Promise<void>;
   onToolDelivered?: (call: { nativeCallId: string; toolName: string }) => void | Promise<void>;
 }
 function applicationPolicy(input: CodexApplicationInput, catalog: CodexModelPolicy) {
   return {
     instructions: "You are a trusted application assistant. Use only the registered application tools.\n" + input.context,
-    tools: structuredClone(input.tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema }))),
+    tools: structuredClone(input.tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema: z.record(z.string(),z.unknown()).parse(JSON.parse(canonical(inputSchema))) }))),
     builtInTools: [], subagents: "off" as const, sandbox: "read-only" as const,
     configArgs: codexTrustedConfigArgs, catalog,
   };
@@ -291,8 +292,8 @@ async function executeCodexTurn(execution: CodexExecution, profile: CodexProfile
     }
   };
   await guardAmbient();
-  await profile.authorize?.();
-  const subscription = await profile.subscription?.();
+  await abortableAccountRead(() => profile.authorize?.() ?? Promise.resolve(), input.signal);
+  const subscription = await abortableAccountRead(() => profile.subscription?.() ?? Promise.resolve(undefined), input.signal);
   if (profile.subscription && (!subscription?.accessToken || !subscription.accountId)) throw new Error("Missing Codex subscription identity");
   input.signal.throwIfAborted();
   const endpoint = canonicalEndpoint(profile.baseUrl ?? (profile.apiKey ? "https://api.openai.com/v1" : codexSubscriptionEndpoint));
@@ -341,7 +342,11 @@ async function executeCodexTurn(execution: CodexExecution, profile: CodexProfile
           execution.lane === "application" ? execution.policy.catalog : undefined);
         launched.push(started);
         await started.ready;
-        return { processExit: started.processExit, channel: observeCodexItemCompletions(started.channel, (id) => itemCompleted.note(id)) };
+        const channel = observeCodexItemCompletions(started.channel, id => itemCompleted.note(id));
+        const withWrite = execution.lane === "application" ? execution.input.withNativeWrite : undefined;
+        return { processExit: started.processExit, channel: withWrite ? { ...channel,
+          write: (frame, signal) => withWrite(guarded => channel.write(frame, guarded), signal),
+        } : channel };
       } },
       environment: {
         variables,
@@ -532,6 +537,17 @@ export const codexTrustedConfigArgs = [
   "-c", "features.api_key_model_discovery=false",
   "-c", "features.code_mode_only=false",
 ] as const;
+
+async function abortableAccountRead<T>(read: () => Promise<T>, signal: AbortSignal): Promise<T> {
+  signal.throwIfAborted();
+  let stop: () => void = () => {};
+  const cancelled = new Promise<never>((_, reject) => {
+    stop = () => reject(signal.reason);
+    signal.addEventListener("abort", stop, { once: true });
+  });
+  try { return await Promise.race([read(), cancelled]); }
+  finally { signal.removeEventListener("abort", stop); }
+}
 
 async function openAdapter(options: Parameters<typeof codexHostAdapter.open>[0], signal: AbortSignal, bounded: boolean) {
   if (!bounded) return codexHostAdapter.open(options, signal);

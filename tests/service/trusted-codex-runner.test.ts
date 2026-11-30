@@ -293,3 +293,60 @@ test("configured Codex alias retains usage attribution without an operator price
   const { rows } = await f.pool.query("SELECT model,estimated_cost_usd FROM birbcrew_ts.usage_ledger WHERE conversation_id=$1", [f.key.conversationId]);
   assert.deepEqual(rows, [{ model, estimated_cost_usd: null }]);
 });
+
+test("Codex rotation between release admission and local native handoff withholds results", { timeout: 20_000 }, async t => {
+  const f = await setup(t);
+  const release = f.store.recheckRelease.bind(f.store);
+  f.store.recheckRelease = async (...args) => {
+    await release(...args);
+    await f.store.invalidate(f.key, 1, { scope: "scope-B", version: "v2", text: "rotated" });
+  };
+  await f.store.submit(f.key, randomUUID(), "choose");
+  await assert.rejects(f.run());
+  assert.ok(!f.provider.requests.flat().some(item => item.type === "function_call_output"), "old generation sent its result after rotation");
+});
+
+test("Codex deferred release retains the registered tool deadline", { timeout: 20_000 }, async t => {
+  let releases = 0;
+  const application: TrustedApplication = { id: "deadline-release", authorize: async authority => {
+    if (authority.phase === "release" && ++releases === 2) await delay(100);
+    return true;
+  }, tools: [{ name: "read_fixture", description: "Read fixture", kind: "read",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false }, maxArgumentBytes: 512, maxResultBytes: 1024, deadlineMs: 50,
+    execute: async () => "private" }] };
+  const f = await setup(t, { application, script: () => ({ kind: "call", namespace: "application", name: "read_fixture", arguments: {}, callId: "deadline" }) });
+  await f.store.submit(f.key, randomUUID(), "choose");
+  await assert.rejects(f.run());
+  assert.equal(releases, 2);
+  assert.deepEqual(await f.receipts().then(rows => rows.map(({ outcome, released, acknowledged }) => ({ outcome, released, acknowledged }))),
+    [{ outcome: "completed", released: false, acknowledged: false }]);
+  assert.ok(!f.provider.requests.flat().some(item => item.type === "function_call_output"));
+});
+
+test("Codex cancellation releases the native lease while account authorization is stalled", { timeout: 10_000 }, async t => {
+  const f = await setup(t, { empty: true });
+  let entered!: () => void, release!: () => void;
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  const stalled = new Promise<void>(resolve => { release = resolve; });
+  const controller = new AbortController();
+  await f.store.submit(f.key, randomUUID(), "recall");
+  const running = runTrustedRequest(f.store, f.key, { engine: "codex", profile: { ...f.profile.profile, apiKey: "fixture", authorize: async () => { entered(); await stalled; } } }, controller.signal, null);
+  const failed = assert.rejects(running);
+  try {
+    await started; controller.abort();
+    await Promise.race([failed, delay(500).then(() => { throw new Error("authorization held the cancelled native lease"); })]);
+    assert.ok(await f.store.recover(f.key));
+    assert.deepEqual(f.provider.requests, []);
+  } finally { release(); await failed; }
+});
+
+test("Codex transports the full context bound with quotes, backslashes and newlines", { timeout: 20_000 }, async t => {
+  const f = await setup(t, { empty: true });
+  const context = '"\\\n'.repeat(21845) + "!";
+  assert.equal(Buffer.byteLength(context), 65536);
+  await f.store.invalidate(f.key, 1, { scope: "scope-A", version: "escaped", text: context }); await finish(f.store, f.key);
+  await f.store.submit(f.key, randomUUID(), "recall"); await f.run();
+  const content = f.provider.requests.flat().filter(item => item.role === "developer" || item.role === "system")
+    .flatMap(item => z.array(z.object({ text: z.string() })).safeParse(item.content).data ?? []);
+  assert.ok(content.some(part => part.text.includes(context)));
+});

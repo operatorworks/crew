@@ -40,11 +40,13 @@ export async function startProvider(onFailure = () => {},
   const toolSurfaces: z.infer<typeof providerInput>["tools"][] = [];
   const requests: InputItem[][] = [];
   const models: string[] = [];
+  const otherRequests: string[] = [];
   let cancelled = 0;
   const server = createServer(async (request, response) => {
     response.once("close", () => { if (!response.writableEnded) cancelled++; });
     try {
       if (request.method !== "POST" || (request.url !== "/responses" && request.url !== "/v1/responses")) {
+        otherRequests.push(request.method + " " + request.url);
         response.writeHead(404).end(); return;
       }
       const body = await json(request);
@@ -157,7 +159,7 @@ export async function startProvider(onFailure = () => {},
   await once(server, "listening");
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("Local provider failed to bind");
-  return {url:"http://127.0.0.1:" + address.port, requests, models, toolSurfaces, cancelled:()=>cancelled, async close() {
+  return {url:"http://127.0.0.1:" + address.port, requests, models, otherRequests, toolSurfaces, cancelled:()=>cancelled, async close() {
     const closed = once(server, "close");
     server.close(); server.closeAllConnections(); await closed;
   }};

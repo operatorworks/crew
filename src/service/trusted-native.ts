@@ -13,7 +13,7 @@ const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(valu
 
 /** Host-only seam. Never construct this input from AG-UI tools/context or client labels. */
 export async function runTrustedNativeTurn(input: TrustedNativeInput, profile: TrustedNativeProfile) {
-  input = {...input,signal:AbortSignal.any([input.signal,AbortSignal.timeout(170_000)])};
+  input = {...input,tools:structuredClone(input.tools),signal:AbortSignal.any([input.signal,AbortSignal.timeout(170_000)])};
   input.signal.throwIfAborted();
   z.uuid().parse(input.threadId); z.uuid().parse(input.runId);
   if (profile.engine !== input.engine || !input.binding || Buffer.byteLength(input.binding) > 4096 ||
@@ -32,7 +32,7 @@ export async function runTrustedNativeTurn(input: TrustedNativeInput, profile: T
       previous.binding !== input.binding || previous.capabilities !== capabilities)) throw new Error("Trusted checkpoint scope or capabilities changed");
   if (previous?.engine === "codex" && previous.state === null) throw new Error("Unsupported trusted Codex checkpoint state");
   let calls = 0;
-  const delivered = new Map<string,string>();
+  const delivered = new Map<string,{name:string;signal:AbortSignal}>();
   const bounded: TrustedNativeInput = {...input,checkpoint:previous?.state ?? null,
     async dispatch(call) {
       const tool = input.tools.find(t => t.name === call.toolName);
@@ -52,17 +52,23 @@ export async function runTrustedNativeTurn(input: TrustedNativeInput, profile: T
       } finally { if(abort)signal.removeEventListener("abort",abort); }
       signal.throwIfAborted();
       if (typeof result.text !== "string" || typeof result.isError !== "boolean" || Buffer.byteLength(result.text) > tool.maxResultBytes) throw new Error("Trusted tool result exceeds bound");
-      delivered.set(call.nativeCallId,call.toolName);
+      delivered.set(call.nativeCallId,{name:call.toolName,signal});
       return result;
     },
     async beforeToolResults(calls, signal) {
       input.signal.throwIfAborted(); signal.throwIfAborted();
-      if (calls.some(call => delivered.get(call.nativeCallId) !== call.toolName)) throw new Error("Unpaired native tool result");
-      await input.beforeToolResults?.(calls, signal);
+      if (calls.some(call => delivered.get(call.nativeCallId)?.name !== call.toolName)) throw new Error("Unpaired native tool result");
+      const bounded = AbortSignal.any([signal,input.signal,...calls.flatMap(call => {
+        const result = delivered.get(call.nativeCallId);
+        return result ? [result.signal] : [];
+      })]);
+      bounded.throwIfAborted();
+      await input.beforeToolResults?.(calls, bounded);
+      bounded.throwIfAborted();
     },
     async onToolDelivered(call) {
       input.signal.throwIfAborted();
-      if (delivered.get(call.nativeCallId) !== call.toolName) throw new Error("Unpaired native tool result");
+      if (delivered.get(call.nativeCallId)?.name !== call.toolName) throw new Error("Unpaired native tool result");
       await input.onToolDelivered?.(call);
     },
   };

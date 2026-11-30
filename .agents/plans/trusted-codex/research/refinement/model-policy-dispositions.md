@@ -23,3 +23,5 @@ All three fresh subscription CLI refinements completed on identical95547-byte pa
 | Gate model at trusted submit (Grok3) | Rejected as an architectural coupling. Store submit has no operator profile/model input; it gates engine as criterion8 requires. Account loading/entrypoints/runner gate models before execution/claim. A manually queued request with a retired profile remains queued with a clear diagnostic; caller may select a modern profile or explicitly idle-rotate as needed. No observer/profile authority is added to the store. |
 
 No unresolved architecture blocker remains. Native/C/error/fallback/full regression qualification remains implementation work and cannot be inferred from disposable probes. Both final review phases restart on the completed modern implementation. No further product approval question is pending.
+
+Post-implementation correctness review expanded the retirement predicate from slash/colon segments to all identifier boundaries (including dot, @ and whitespace).05 records the current rule and verified native-write/deadline/cancellation corrections; the table above preserves the original refinement dispositions.
