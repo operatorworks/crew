@@ -78,7 +78,7 @@ for(const engine of ["pi","claude","codex"] as const) {
     ]};
     const store=new TrustedContextStore(pool,app);await store.open(key,{scope:scopeA,version:"v1",text:"Authorized context "+scopeA});
     const native=await providerFixture(engine);t.after(native.close);
-    const model=engine === "pi"?"fixture-chat":engine === "claude"?"claude-sonnet-4-6":"gpt-5.4";
+    const model=engine === "pi"?"fixture-chat":engine === "claude"?"claude-sonnet-4-6":"gpt-6.2-sol";
     const prices:PriceTable=new Map([[model,{input:"1",cachedInput:"0.5",cacheWrite:"1",output:"2"}]]);
     const proxy=await createProxyProfile({engine,model,protocol:engine === "pi"?"openai-chat-completions":engine === "claude"?"anthropic-messages":"openai-responses",
       accountId:"fixture",endpoint:native.url+(engine === "pi"?"/chat/completions":engine === "claude"?"/v1/messages":"/responses"),allowHttpLoopback:true,

@@ -20,8 +20,9 @@ test("client discovers trusted engines and refuses false Codex delivery guarante
   const report = (await client.capabilities()).trustedContext; assert.ok(report);
   assert.deepEqual(report.engines, ["pi", "claude", "codex"]);
   assert.equal(report.httpSubmission, false);
-  assert.deepEqual(report.codex, { checkpointFormat: "trusted-codex-host-v1", legacyCheckpoints: "refused-recover-and-rotate",
-    requiresNativeState: true, toolResultDelivery: "unknown", models: ["gpt-5.4"], modelPolicy: "qualified-models-only" });
+  assert.deepEqual(report.codex, { checkpointFormat: "trusted-codex-host-v2", legacyCheckpoints: "refused-recover-and-rotate",
+    requiresNativeState: true, toolResultDelivery: "unknown", modelPolicy: "configured-host-route", retiredModelFamilies: ["gpt-5.4"],
+    nativeToolPolicy: "registered-application-only" });
   trustedContext = { ...trustedContextCapabilityV1, codex: { ...trustedContextCapabilityV1.codex, toolResultDelivery: "confirmed" } };
   await assert.rejects(client.capabilities(), CrewProtocolError);
   trustedContext = { ...trustedContextCapabilityV1, codex: { ...trustedContextCapabilityV1.codex, additionalQualification: "future" } };

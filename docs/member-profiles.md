@@ -19,7 +19,7 @@ missing, expired or belongs to another account.
 {
   "pi": {"provider": "opencode-go", "account": "ACCOUNT LABEL"},
   "claude": {"provider": "anthropic-api", "account": "ACCOUNT LABEL", "model": "claude-sonnet-4-6"},
-  "codex": {"provider": "chatgpt-subscription", "account_id": "CHATGPT_ACCOUNT_ID", "model": "gpt-5.4"},
+  "codex": {"provider": "chatgpt-subscription", "account_id": "CHATGPT_ACCOUNT_ID", "model": "gpt-6.2-sol"},
   "cursor": {"account": "ACCOUNT LABEL", "model": "grok-4.7", "cwd": "/legacy/profile-metadata", "requestTextBytes": 65536},
   "opencode": {
     "account": "ACCOUNT LABEL",

@@ -1,6 +1,6 @@
 # Trusted Codex application context and registered tools
 
-Status: Ready — all refreshed proposals and constructive refinements completed; bounded corrections/source audit are recorded. Production model-policy changes have not begun. Existing branch307940e is an interim implementation and does not satisfy the user's revised model scope.
+Status: Ready — all refreshed proposals and constructive refinements completed; bounded corrections/source audit are recorded. The modern model-policy implementation is complete locally; final qualification and both review phases precede merge. Commit307940e is historical interim work and does not describe the final model scope.
 
 ## Application context
 

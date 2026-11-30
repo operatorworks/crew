@@ -70,7 +70,7 @@ async function localhost(t: TestContext) {
 
 test("Codex subscription members bind the configured ChatGPT account and reread the sign-in across turns", async () => {
   const id = randomUUID();
-  const env = { ...live({ codex: { provider: "chatgpt-subscription", model: "gpt-5.4", account_id: id } }),
+  const env = { ...live({ codex: { provider: "chatgpt-subscription", model: "gpt-6.2-sol", account_id: id } }),
     BIRBCREW_CODEX_AUTH_HOME: "/trusted/codex", BIRBCREW_CODEX_API_KEY: "unused-api-key" };
   let accesses = 0;
   const members = await loadLiveProfiles(env, fetch, async (home, expected) => {
@@ -78,7 +78,7 @@ test("Codex subscription members bind the configured ChatGPT account and reread 
     assert.equal(expected, id);
     return { accountId: id, accessToken: "synthetic-" + ++accesses };
   });
-  const name = "chatgpt-gpt-5.4";
+  const name = "chatgpt-gpt-6.2-sol";
   assert.deepEqual([...members.keys()].sort(), [name + ".approval.v1", name + ".next-step.v1", name + ".v1"]);
   const member = members.get(name + ".approval.v1");
   assert.equal(member?.accountId, id);
@@ -104,8 +104,8 @@ test("live profiles come only from the explicit setting and each engine's own cr
     JSON.stringify({ pi: { provider: "opencode-go" } }), JSON.stringify({ pi: { ...go, account: " " } }),
     JSON.stringify({ pi: claude }), JSON.stringify({ pi: formerAttestation() }), JSON.stringify(formerAttestation()),
     JSON.stringify({ pi: { ...go, extra_usage_disabled: true } }), JSON.stringify({ pi: { ...go, checked_at: hoursAgo(13) } }),
-    JSON.stringify({ claude: { ...claude, model: "gpt-5.4" } }), JSON.stringify({ codex: { provider: "chatgpt-subscription", model: "gpt-5.4" } }),
-    JSON.stringify({ codex: { provider: "chatgpt-subscription", model: "gpt-5.4", account_id: "not an id" } })]) {
+    JSON.stringify({ claude: { ...claude, model: "gpt-6.2-sol" } }), JSON.stringify({ codex: { provider: "chatgpt-subscription", model: "gpt-6.2-sol" } }),
+    JSON.stringify({ codex: { provider: "chatgpt-subscription", model: "gpt-6.2-sol", account_id: "not an id" } })]) {
     await assert.rejects(loadLiveProfiles({ ...keys, BIRBCREW_LIVE_PROFILES: invalid }), /BIRBCREW_LIVE_PROFILES/, invalid);
   }
   await assert.rejects(loadLiveProfiles({ ...keys, BIRBCREW_LIVE_PROFILES: "{}" }), /Configure at least one engine/);
@@ -117,17 +117,17 @@ test("live profiles come only from the explicit setting and each engine's own cr
   await assert.rejects(loadLiveProfiles({ ...live({ pi: go }), OPENCODE_API_KEY: "alternate" }), /OPENCODE_GO_API_KEY/);
   await assert.rejects(loadLiveProfiles({ ...live({ pi: go }), OPENCODE_GO_API_KEY: " " }), /OPENCODE_GO_API_KEY/);
   await assert.rejects(loadLiveProfiles({ ...live({ claude }), ANTHROPIC_API_KEY: "other" }), /BIRBCREW_CLAUDE_API_KEY/);
-  await assert.rejects(loadLiveProfiles({ ...live({ codex: { provider: "openai-api", account: "fixture owner", model: "gpt-5.4" } }), OPENAI_API_KEY: "other" }), /BIRBCREW_CODEX_API_KEY/);
+  await assert.rejects(loadLiveProfiles({ ...live({ codex: { provider: "openai-api", account: "fixture owner", model: "gpt-6.2-sol" } }), OPENAI_API_KEY: "other" }), /BIRBCREW_CODEX_API_KEY/);
   await assert.rejects(loadLiveProfiles({ ...live({ pi: go, claude }), OPENCODE_GO_API_KEY: "synthetic-go" }), /BIRBCREW_CLAUDE_API_KEY/);
 
-  const profiles = await loadLiveProfiles({ ...keys, ...live({ pi: go, claude, codex: { provider: "openai-api", account: "api owner", model: "gpt-5.4" } }) });
-  assert.deepEqual([...profiles.keys()].filter((name) => name.endsWith("4.v1") || name.endsWith("6.v1") || name.endsWith("flash.v1")).sort(),
-    ["anthropic-claude-sonnet-4-6.v1", "openai-gpt-5.4.v1", "pi-go-glm-5.3-flash.v1"]);
+  const profiles = await loadLiveProfiles({ ...keys, ...live({ pi: go, claude, codex: { provider: "openai-api", account: "api owner", model: "gpt-6.2-sol" } }) });
+  assert.deepEqual([...profiles].filter(([, profile]) => !profile.humanTool && !profile.protectedTool).map(([name]) => name).sort(),
+    ["anthropic-claude-sonnet-4-6.v1", "openai-gpt-6.2-sol.v1", "pi-go-glm-5.3-flash.v1"]);
   assert.equal(profiles.get("pi-go-glm-5.3-flash.v1")?.accountId, "fixture owner");
   const config = profiles.get("anthropic-claude-sonnet-4-6.v1")?.claude;
   assert.equal(config?.baseUrl, "https://api.anthropic.com");
   assert.equal(config?.apiKey, "synthetic-claude");
-  const codex = profiles.get("openai-gpt-5.4.v1");
+  const codex = profiles.get("openai-gpt-6.2-sol.v1");
   assert.equal(codex?.accountId, "api owner");
   assert.equal(codex?.codex?.apiKey, "synthetic-codex");
   assert.ok(codex?.codex?.authorize && !codex.codex.subscription);
@@ -222,4 +222,23 @@ test("cursor and opencode live profiles are not cloned into tool profiles", asyn
   assert.equal(profiles.get("cursor.v1")?.cursor?.apiKey, "cursor-secret");
   assert.deepEqual(profiles.get("opencode.v1")?.opencode?.env, { OPENCODE_TEST_TOKEN: "oc-secret" });
   await assert.rejects(loadLiveProfiles({ BIRBCREW_LIVE_PROFILES: JSON.stringify({ cursor: document.cursor }) }), /BIRBCREW_CURSOR_API_KEY/);
+});
+
+test("Codex configured routes preserve aliases with bounded deterministic profile names", async () => {
+  for (const model of ["gpt-6.2-sol", "gpt-5.6-sol", "gpt-5.40", "openai/gpt-6.2-sol", 'route:with "quotes" and \\slashes', "x".repeat(256)]) {
+    const env = { ...live({ codex: { provider: "openai-api", account: "fixture", model } }), BIRBCREW_CODEX_API_KEY: "fixture" };
+    const profiles = await loadLiveProfiles(env);
+    const again = await loadLiveProfiles(env);
+    assert.deepEqual([...profiles.keys()], [...again.keys()]);
+    for (const [name, profile] of profiles) {
+      assert.ok(Buffer.byteLength(name) <= 128, name);
+      assert.equal(profile.codex?.model, model);
+    }
+  }
+});
+
+test("Codex retired or malformed account routes refuse the complete setting", async () => {
+  for (const model of ["gpt-5.4", "GPT-5.4-mini", "gpt-5.4o", "gpt-5.4.1", "openai/gpt-5.4", "x:gpt-5.4:latest", " gpt-6.2-sol", "bad\nmodel", "x".repeat(257), "é".repeat(129), "\ud800"]) {
+    await assert.rejects(loadLiveProfiles({ ...live({ codex: { provider: "openai-api", account: "fixture", model } }), BIRBCREW_CODEX_API_KEY: "fixture" }));
+  }
 });

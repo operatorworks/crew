@@ -227,7 +227,7 @@ test("a Codex sign-in failure reaches the worker's stderr through the turn runne
   const reader = new URL("../../src/service/codex-subscription.ts", import.meta.url).href;
   // The closed loopback endpoint keeps a turn off the network if the sign-in check ever lets this login through.
   const { stderr, logged, scratch, turn } = await hostTurn(t, dir, (profile) => `import { readCodexSubscription } from ${JSON.stringify(reader)};
-export const profiles = new Map([[${JSON.stringify(profile)}, { accountId: ${JSON.stringify(accountId)}, codex: { model: "gpt-5.4",
+export const profiles = new Map([[${JSON.stringify(profile)}, { accountId: ${JSON.stringify(accountId)}, codex: { model: "gpt-6.2-sol",
   baseUrl: "http://127.0.0.1:1/closed", authorize: async () => {},
   subscription: () => readCodexSubscription(${JSON.stringify(home)}, ${JSON.stringify(accountId)}) } }]]);\n`);
   const signInRequired = "A current ChatGPT Codex sign-in for the approved account is required";

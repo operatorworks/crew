@@ -15,6 +15,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/prctl.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -46,6 +48,57 @@ static unsigned long number(const char *text, unsigned long max) {
     unsigned long n = strtoul(text, &end, 10);
     if (*end || n == 0 || n > max) fail();
     return n;
+}
+
+#ifndef MFD_NOEXEC_SEAL
+#define MFD_NOEXEC_SEAL 0x0008U
+#endif
+
+static int seal_catalog(const char *length) {
+    if (!length) return 0;
+    for (const char *p = length; *p; p++) if (*p < '0' || *p > '9') fail();
+    unsigned long expected = number(length, 2097152);
+    struct stat source;
+    checked(fstat(3, &source));
+    if (S_ISSOCK(source.st_mode)) {
+        int type; socklen_t size = sizeof(type);
+        checked(getsockopt(3, SOL_SOCKET, SO_TYPE, &type, &size));
+        if (type != SOCK_STREAM) fail();
+    } else if (!S_ISFIFO(source.st_mode)) fail();
+    int flags = fcntl(3, F_GETFL);
+    checked(flags);
+    checked(fcntl(3, F_SETFL, flags & ~O_NONBLOCK));
+    int sealed = memfd_create("crew-model-policy", MFD_CLOEXEC | MFD_NOEXEC_SEAL);
+    checked(sealed);
+    char bytes[16384];
+    unsigned long copied = 0;
+    while (copied < expected) {
+        size_t wanted = expected - copied;
+        if (wanted > sizeof(bytes)) wanted = sizeof(bytes);
+        ssize_t got = read(3, bytes, wanted);
+        if (got < 0 && errno == EINTR) continue;
+        if (got <= 0) fail();
+        ssize_t written = 0;
+        while (written < got) {
+            ssize_t count = write(sealed, bytes + written, (size_t)(got - written));
+            if (count < 0 && errno == EINTR) continue;
+            if (count <= 0) fail();
+            written += count;
+        }
+        copied += (unsigned long)got;
+    }
+    ssize_t extra;
+    do { extra = read(3, bytes, 1); } while (extra < 0 && errno == EINTR);
+    if (extra != 0) fail();
+    struct stat output;
+    checked(fstat(sealed, &output));
+    if (output.st_size != (off_t)expected) fail();
+    checked(fcntl(sealed, F_ADD_SEALS, F_SEAL_WRITE | F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL));
+    checked(lseek(sealed, 0, SEEK_SET));
+    checked(dup2(sealed, 3));
+    checked(close(sealed));
+    checked(unsetenv("BIRBCREW_NATIVE_CATALOG_BYTES"));
+    return 1;
 }
 
 static int private_tree(const char *path) {
@@ -245,6 +298,9 @@ int main(int argc, char **argv) {
     pid_t parent = number(codex ? getenv("BIRBCREW_NATIVE_PARENT") : argv[1], INT_MAX);
     checked(prctl(PR_SET_PDEATHSIG, SIGKILL));
     if (getppid() != parent) return 126;
+    const char *catalog_length = getenv("BIRBCREW_NATIVE_CATALOG_BYTES");
+    if (catalog_length && !codex) return 126;
+    const int catalog = seal_catalog(catalog_length);
     char executable[PATH_MAX];
     if (!realpath(codex ? codex : argv[2], executable)) fail();
     int abi = syscall(SYS_landlock_create_ruleset, NULL, 0, LANDLOCK_CREATE_RULESET_VERSION);
@@ -320,7 +376,7 @@ int main(int argc, char **argv) {
     checked(syscall(SYS_landlock_restrict_self, rules, 0));
     umask(0077);
     if ((source || claude_worker) && channel_fd > 3) checked(syscall(SYS_close_range, 3, (unsigned)channel_fd - 1, 0));
-    checked(syscall(SYS_close_range, (source || claude_worker) ? (unsigned)channel_fd + 1 : 3, UINT_MAX, 0));
+    checked(syscall(SYS_close_range, (source || claude_worker) ? (unsigned)channel_fd + 1 : catalog ? 4 : 3, UINT_MAX, 0));
     execv(executable, argv);
     fail();
 }

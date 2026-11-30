@@ -219,7 +219,7 @@ JSON file:
   "unit": "usd-per-million-tokens",
   "models": {
     "claude-sonnet-4-6": { "input": "3", "output": "15", "cachedInput": "0.3", "cacheWrite": "3.75" },
-    "gpt-5.4": { "input": "1.25", "output": "10", "cachedInput": "0.125" }
+    "operator-priced-route": { "input": "1.25", "output": "10", "cachedInput": "0.125" }
   }
 }
 ```
@@ -680,8 +680,10 @@ refused.
 `trusted-runner.test.ts` (`npm run test:trusted`) runs `runTrustedRequest` with the real
 Pi, Claude and Codex SDKs against fixtures that report usage, through a tool round trip and a
 context rotation, and checks one priced row per trusted request with the counts of
-every model call it made. Codex uses qualified gpt-5.4 profiles; an unsupported
-Codex model is refused before a request is claimed.
+every model call it made. Codex preserves configured model routes; an invalid or retired
+Codex model is refused before a request is claimed. The rates above are illustrative
+operator configuration, not published prices for any model. Unpriced aliases retain
+token attribution with a null cost estimate.
 
 `npm run test:api:service` (the integration API workflow's `actual-service` job, with
 Temporal) gives its worker a price table and reads `/v1/usage` back over HTTP: each of

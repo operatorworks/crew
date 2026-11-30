@@ -35,13 +35,13 @@ test("Codex reports a native thread's running total; each turn records only its 
     input_tokens_details: { cached_tokens: 10 * n }, output_tokens: 7 * n, output_tokens_details: { reasoning_tokens: 2 * n },
     total_tokens: 107 * n }));
   t.after(provider.close);
-  const profile = { ownerId: randomUUID(), memberId: randomUUID(), model: "gpt-5.4", baseUrl: provider.url, stateDir };
+  const profile = { ownerId: randomUUID(), memberId: randomUUID(), model: "gpt-6.2-sol", baseUrl: provider.url, stateDir };
   const input = { threadId: randomUUID(), runId: randomUUID(), text: "remember usage", signal: t.signal, checkpoint: null };
   const first = await runCodexTurn(input, profile);
   const second = await runCodexTurn({ ...input, runId: randomUUID(), text: "recall", checkpoint: first.checkpoint }, profile);
   const third = await runCodexTurn({ ...input, runId: randomUUID(), text: "recall", checkpoint: second.checkpoint }, profile);
   // The host adapter does not name the answering model, so the segment records the profile model.
-  const share = (n: number) => ({ ...reported, model: "gpt-5.4", inputTokens: 100 * n, outputTokens: 7 * n, cachedInputTokens: 10 * n,
+  const share = (n: number) => ({ ...reported, model: "gpt-6.2-sol", inputTokens: 100 * n, outputTokens: 7 * n, cachedInputTokens: 10 * n,
     cacheWriteTokens: 0, reasoningTokens: 2 * n });
   assert.deepEqual([first.usage, second.usage, third.usage], [share(1), share(2), share(3)]);
   assert.equal(provider.requests.length, 3);
@@ -50,7 +50,7 @@ test("Codex reports a native thread's running total; each turn records only its 
   const silent = await startProvider();
   t.after(silent.close);
   const quiet = await runCodexTurn({ ...input, threadId: randomUUID() }, { ...profile, baseUrl: silent.url });
-  assert.deepEqual(quiet.usage, { state: "unknown", model: "gpt-5.4" });
+  assert.deepEqual(quiet.usage, { state: "unknown", model: "gpt-6.2-sol" });
 });
 
 test("a Codex rollout names its last turn's model only when that turn's entries agree", () => {
@@ -59,17 +59,17 @@ test("a Codex rollout names its last turn's model only when that turn's entries 
   const context = (model: unknown) => line({ type: "turn_context", payload: { turn_id: randomUUID(), model } });
   const done = line({ type: "event_msg", payload: { type: "task_complete" } });
   const earlier = [line({ type: "session_meta" }), started, context("gpt-old"), done];
-  assert.equal(codexRolloutModel([...earlier, started, context("gpt-5.4"), done]), "gpt-5.4", "the last turn, not an earlier one");
-  assert.equal(codexRolloutModel([...earlier, started, context("gpt-5.4"), context("gpt-5.4"), done]), "gpt-5.4");
-  assert.equal(codexRolloutModel([...earlier, started, context("gpt-5.4"), context("gpt-5.5"), done]), null, "two models in one turn");
+  assert.equal(codexRolloutModel([...earlier, started, context("gpt-6.2-sol"), done]), "gpt-6.2-sol", "the last turn, not an earlier one");
+  assert.equal(codexRolloutModel([...earlier, started, context("gpt-6.2-sol"), context("gpt-6.2-sol"), done]), "gpt-6.2-sol");
+  assert.equal(codexRolloutModel([...earlier, started, context("gpt-6.2-sol"), context("gpt-5.5"), done]), null, "two models in one turn");
   assert.equal(codexRolloutModel([...earlier, started, done]), null, "a turn with no turn_context");
   assert.equal(codexRolloutModel([...earlier, started, context(7), done]), null);
   assert.equal(codexRolloutModel([...earlier, started, context("x".repeat(257)), done]), null, "longer than the ledger keeps");
-  assert.equal(codexRolloutModel([context("gpt-5.4"), done]), null, "no task_started");
+  assert.equal(codexRolloutModel([context("gpt-6.2-sol"), done]), null, "no task_started");
   assert.equal(codexRolloutModel([...earlier, started, "{not json", done]), null);
-  assert.deepEqual(codexUsage({ input_tokens: 9, output_tokens: 1 }, null, "gpt-5.4"), { ...reported, model: "gpt-5.4", inputTokens: 9,
+  assert.deepEqual(codexUsage({ input_tokens: 9, output_tokens: 1 }, null, "gpt-6.2-sol"), { ...reported, model: "gpt-6.2-sol", inputTokens: 9,
     outputTokens: 1, cachedInputTokens: null, cacheWriteTokens: null, reasoningTokens: null });
-  assert.deepEqual(codexUsage({ input_tokens: 0, output_tokens: 0 }, null, "gpt-5.4"), { state: "unknown", model: "gpt-5.4" });
+  assert.deepEqual(codexUsage({ input_tokens: 0, output_tokens: 0 }, null, "gpt-6.2-sol"), { state: "unknown", model: "gpt-6.2-sol" });
 });
 
 test("a Codex rollout that cannot be read, or a total that went backwards, is unknown", () => {
@@ -221,7 +221,7 @@ test("the supervisor records one ledger row per launch for each engine, and a re
   process.env.BIRBCREW_DATABASE_URL = url;
   const traces = join(dir, "trace.jsonl"), prices = join(dir, "prices.json");
   await writeFile(prices, JSON.stringify({ version: 1, unit: "usd-per-million-tokens", models: {
-    "claude-sonnet-4-6": { input: "3", output: "15" }, "gpt-5.4": { input: "1.25", output: "10" } } }));
+    "claude-sonnet-4-6": { input: "3", output: "15" }, "gpt-6.2-sol": { input: "1.25", output: "10" } } }));
   process.env.BIRBCREW_TRACE_FILE = traces;
   process.env.BIRBCREW_USAGE_PRICES_PATH = prices;
   t.after(() => { delete process.env.BIRBCREW_TRACE_FILE; delete process.env.BIRBCREW_USAGE_PRICES_PATH; });
@@ -251,7 +251,7 @@ test("the supervisor records one ledger row per launch for each engine, and a re
     pi: [{ token: true, engine: "pi", state: "unknown", model: "faux-1", input: null, output: null, estimate: null, price: null }],
     claude: [{ token: true, engine: "claude", state: "reported", model: "claude-sonnet-4-6", input: 10, output: 10,
       estimate: "0.000180000000", price: { input: "3", cachedInput: "3", cacheWrite: "3", output: "15" } }],
-    codex: [{ token: true, engine: "codex", state: "unknown", model: "gpt-5.4", input: null, output: null, estimate: null, price: null }],
+    codex: [{ token: true, engine: "codex", state: "unknown", model: "gpt-6.2-sol", input: null, output: null, estimate: null, price: null }],
   });
   // Each model.invoke span carries the segment's usage state and, when reported, its two counts.
   const spans = (await readFile(traces, "utf8")).trim().split("\n").map(line => JSON.parse(line))
@@ -321,21 +321,21 @@ test("an estimate prices each part of the input at its own rate, exactly, and on
   const file = join(dir, "prices.json");
   await writeFile(file, JSON.stringify({ version: 1, unit: "usd-per-million-tokens", models: {
     "claude-sonnet-4-6": { input: "3.00", output: "15", cachedInput: "0.30", cacheWrite: "3.75" },
-    "gpt-5.4": { input: "1.25", output: "10", cachedInput: "0.125" },
+    "gpt-6.2-sol": { input: "1.25", output: "10", cachedInput: "0.125" },
     "flat": { input: "999999.999999", output: "0.000001" },
   } }));
   const prices = readPrices(file)!;
   // Canonical decimal strings; a part without its own rate costs the input rate.
   assert.deepEqual(prices.get("claude-sonnet-4-6"), { input: "3", cachedInput: "0.3", cacheWrite: "3.75", output: "15" });
-  assert.deepEqual(prices.get("gpt-5.4"), { input: "1.25", cachedInput: "0.125", cacheWrite: "1.25", output: "10" });
+  assert.deepEqual(prices.get("gpt-6.2-sol"), { input: "1.25", cachedInput: "0.125", cacheWrite: "1.25", output: "10" });
   const usage = (model: string | null, more: object = {}): SegmentUsage => ({ ...reported, model, inputTokens: 1_000_000,
     outputTokens: 100_000, cachedInputTokens: 600_000, cacheWriteTokens: 100_000, reasoningTokens: 5_000, ...more });
   // 300k fresh × $3 + 600k cached × $0.30 + 100k written × $3.75 + 100k out × $15, per million.
   assert.deepEqual(estimateCost(usage("claude-sonnet-4-6"), prices), { costUsd: "2.955", price: prices.get("claude-sonnet-4-6") });
   // Codex reports no cache writes: 400k fresh × $1.25 + 600k cached × $0.125 + 100k out × $10.
-  assert.equal(estimateCost(usage("gpt-5.4", { cacheWriteTokens: null }), prices)?.costUsd, "1.575");
+  assert.equal(estimateCost(usage("gpt-6.2-sol", { cacheWriteTokens: null }), prices)?.costUsd, "1.575");
   // An unreported part is not guessed: all of the input is then fresh.
-  assert.equal(estimateCost(usage("gpt-5.4", { cachedInputTokens: null, cacheWriteTokens: null }), prices)?.costUsd, "2.25");
+  assert.equal(estimateCost(usage("gpt-6.2-sol", { cachedInputTokens: null, cacheWriteTokens: null }), prices)?.costUsd, "2.25");
   // Exact at the extremes the table and the ledger accept, where a float would round.
   const largest = estimateCost(usage("flat", { inputTokens: 2_147_483_647, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 1 }), prices);
   // 2147483647 × (10^12 − 1) + 1 picodollars.
@@ -343,11 +343,11 @@ test("an estimate prices each part of the input at its own rate, exactly, and on
   assert.equal(estimateCost(usage("claude-sonnet-4-6", { inputTokens: 1, cachedInputTokens: 0, cacheWriteTokens: 0, outputTokens: 0 }),
     prices)?.costUsd, "0.000003");
   for (const [why, segment] of [["no price for the model", usage("claude-opus-4-7")], ["no model", usage(null)],
-    ["a provider-billed cost", usage("claude-sonnet-4-6", { costUsd: 0.5 })], ["nothing reported", { state: "unknown", model: "gpt-5.4" }],
-    ["parts larger than the input", usage("gpt-5.4", { cachedInputTokens: 950_000 })]] as const) {
+    ["a provider-billed cost", usage("claude-sonnet-4-6", { costUsd: 0.5 })], ["nothing reported", { state: "unknown", model: "gpt-6.2-sol" }],
+    ["parts larger than the input", usage("gpt-6.2-sol", { cachedInputTokens: 950_000 })]] as const) {
     assert.equal(estimateCost(segment as SegmentUsage, prices), null, why);
   }
-  assert.equal(estimateCost(usage("gpt-5.4"), null), null, "no table");
+  assert.equal(estimateCost(usage("gpt-6.2-sol"), null), null, "no table");
   // A table that skipped checkedPrices prices nothing with a rate it would refuse, whatever the total.
   for (const bad of ["-1.5", "0.0000005", "1e-6", "-0.5"]) {
     const unchecked = new Map([["m", { input: bad, cachedInput: "0.5", cacheWrite: "1", output: "15" }]]);

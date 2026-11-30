@@ -42,7 +42,7 @@ for(const engine of ["pi","claude","codex"] as const) {
     const observed:string[][]=[];
     const provider=engine==="pi"?await piProvider():engine==="claude"?await startClaudeFixtureProvider(()=>{},value=>{observed.push(value.tools);}):await startProvider(undefined,undefined,"application");
     t.after(provider.close);
-    const model=engine==="pi"?"fixture-chat":engine==="claude"?"claude-sonnet-4-6":"gpt-5.4";
+    const model=engine==="pi"?"fixture-chat":engine==="claude"?"claude-sonnet-4-6":"gpt-6.2-sol";
     const profile=await createProxyProfile({engine,model,protocol:engine==="pi"?"openai-chat-completions":engine==="claude"?"anthropic-messages":"openai-responses",
       accountId:"trusted-fixture",endpoint:provider.url+(engine==="pi"?"/chat/completions":engine==="claude"?"/v1/messages":"/responses"),
       allowHttpLoopback:true,resolveCredential:async()=>({headers:{Authorization:"Bearer fixture-only"},expiresAt:Date.now()+60000})});

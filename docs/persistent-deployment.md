@@ -337,7 +337,7 @@ expire. The value names accounts, so supply it from a Secret.
 
 ```json
 {"pi": {"provider": "opencode-go", "account": "ACCOUNT LABEL"},
- "codex": {"provider": "chatgpt-subscription", "account_id": "CHATGPT_ACCOUNT_ID", "model": "gpt-5.4"}}
+ "codex": {"provider": "chatgpt-subscription", "account_id": "CHATGPT_ACCOUNT_ID", "model": "gpt-6.2-sol"}}
 ```
 
 - **Pi (OpenCode Go):** add the `pi` entry and set `OPENCODE_GO_API_KEY` to the

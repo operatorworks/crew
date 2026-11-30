@@ -23,7 +23,7 @@ async function fixture(t: TestContext, script?: ProviderScript) {
   const stateDir = await mkdtemp(join(tmpdir(), "crew-trusted-codex-"));
   t.after(() => rm(stateDir, { recursive: true, force: true }));
   const profile = { engine: "codex" as const, profile: {
-    stateDir, ownerId: "fixture-owner", memberId: randomUUID(), model: "gpt-5.4", baseUrl: provider.url,
+    stateDir, ownerId: "fixture-owner", memberId: randomUUID(), model: "gpt-6.2-sol", baseUrl: provider.url,
     apiKey: "FIXTURE-CREDENTIAL-SENTINEL", authorize: async () => {},
   } };
   const calls: { id: string; name: string; args: unknown }[] = [];
@@ -83,7 +83,9 @@ const nativeAttempts: { name: string; namespace?: string; arguments: Record<stri
   { name: "view_image", arguments: { path: "/no-such-CREW_NATIVE_CANARY.png" } },
   { name: "request_user_input", arguments: { questions: [{ id: "q", header: "Canary", question: "CREW_NATIVE_CANARY?",
     options: [{ label: "Yes", description: "Yes" }, { label: "No", description: "No" }] }] } },
-  { namespace: "functions", name: "exec", arguments: { code: "console.log('CREW_NATIVE_CANARY')" } },
+  { namespace: "functions", name: "wait", arguments: { cell_id: "fixture", yield_time_ms: 1 } },
+  { namespace: "clock", name: "curr_time", arguments: {} },
+  { name: "write_stdin", arguments: { session_id: 1, chars: "", yield_time_ms: 1 } },
   { namespace: "clock", name: "sleep", arguments: { duration_ms: 1 } },
   { namespace: "collaboration", name: "spawn_agent", arguments: { task_name: "canary", message: "CREW_NATIVE_CANARY" } },
 ];
@@ -165,13 +167,14 @@ test("Codex refuses changed, unsupported, missing and tampered checkpoints", { t
   await assert.rejects(f.run({ checkpoint: first.checkpoint, runId: randomUUID() }), /storage is missing or already exists/);
 });
 
-test("Codex unqualified model profiles fail before native launch or credential resolution", async t => {
+test("Codex retired or invalid model profiles fail before native launch or credential resolution", async t => {
   const f = await fixture(t);
   let authorized = 0;
-  for (const model of ["gpt-6.1-sol", "gpt-5.5", "future-unknown-model"]) {
+  for (const model of ["gpt-5.4", "GPT-5.4-mini", "openai/gpt-5.4", "x:gpt-5.4:latest", " gpt-6.2-sol", "bad\nmodel"]) {
     await assert.rejects(runTrustedNativeTurn(f.input, { engine: "codex", profile: {
       ...f.profile.profile, model, authorize: async () => { authorized++; },
-    } }), /Unsupported trusted Codex model/);
+    } }), /Invalid Codex model route/);
+    await assert.rejects(runCodexTurn({ threadId: f.input.threadId, runId: f.input.runId, text: f.input.text, checkpoint: null, signal: t.signal }, { ...f.profile.profile, model, authorize: async () => { authorized++; } }), /Invalid Codex model route/);
   }
   assert.equal(authorized, 0);
   assert.deepEqual(f.provider.requests, []);
@@ -217,13 +220,13 @@ test("Codex refuses a present checkpoint with null inner state after volume loss
   assert.equal(f.provider.requests.length, before);
 });
 
-test("Codex snapshots the qualified profile before awaiting authorization", { timeout: 20_000 }, async t => {
+test("Codex snapshots the configured profile before awaiting authorization", { timeout: 20_000 }, async t => {
   const f = await fixture(t);
   f.profile.profile.authorize = async () => { f.profile.profile.model = "gpt-5.5"; };
   const result = await f.run({ tools: [] });
   for (const surface of f.provider.toolSurfaces) assert.deepEqual(catalog.parse(surface), []);
   const checkpoint = z.object({ state: z.object({ native: z.object({ state: z.object({ model: z.string() }) }) }) }).parse(result.checkpoint);
-  assert.equal(checkpoint.state.native.state.model, "gpt-5.4");
+  assert.equal(checkpoint.state.native.state.model, "gpt-6.2-sol");
 });
 
 test("Codex continuation accepts equivalent tool declarations with different property order", { timeout: 20_000 }, async t => {
@@ -262,4 +265,51 @@ test("Codex ordinary member context keeps its original instruction prefix", { ti
     .flatMap(item => z.array(z.object({ text: z.string() })).parse(item.content).map(part => part.text)));
   assert.ok([...instructions, ...context].some(text => text.includes("You are a BirbCrew coworker.\nMEMBER-CONTEXT-SENTINEL")));
   assert.ok(instructions.every(text => !text.includes("trusted application assistant")));
+});
+
+for (const model of ["gpt-5.5", "gpt-5.6-sol", "gpt-5.6-luna", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-astra", "openai/gpt-5.6-sol", "opaque/provider:route"]) {
+  test(`Codex configured model ${model} preserves identity and application-only tools`, { timeout: 25_000 }, async t => {
+    let native = false;
+    const f = await fixture(t, prompt => prompt === "choose" ? native ?
+      { kind: "custom-call", namespace: "functions", name: "exec", callId: "forced", input: "text('CREW_NATIVE_EXEC_CANARY')" } :
+      { kind: "call", namespace: "application", name: tool.name, arguments: {}, callId: "registered" } : undefined);
+    f.profile.profile.model = model;
+    const first = await f.run();
+    const next = await f.run({ runId: randomUUID(), text: "choose", checkpoint: first.checkpoint });
+    assert.match(next.text, /application-result/);
+    assert.deepEqual(f.provider.models, [model, model, model]);
+    native = true;
+    const refused = await f.run({ runId: randomUUID(), text: "choose", checkpoint: next.checkpoint });
+    assert.match(refused.text, /unsupported custom tool call:/);
+    assert.ok(!refused.text.includes("CREW_NATIVE_EXEC_CANARY"));
+    assert.equal(f.calls.length, 1);
+    for (const surface of f.provider.toolSurfaces) assert.deepEqual(catalog.parse(surface).flatMap(ns => ns.tools.map(t => t.name)), [tool.name]);
+  });
+}
+
+for (const empty of [true, false]) test(`Codex refuses namespaced native custom exec with ${empty ? "empty" : "registered"} application tools`, { timeout: 25_000 }, async t => {
+  const id = "native_custom_exec";
+  const f = await fixture(t, () => ({ kind: "custom-call", namespace: "functions", name: "exec", callId: id, input: "text('CREW_NATIVE_EXEC_CANARY')" }));
+  const result = await f.run({ text: "choose", tools: empty ? [] : [tool] });
+  assert.match(result.text, /unsupported custom tool call:/);
+  assert.ok(!result.text.includes("CREW_NATIVE_EXEC_CANARY"));
+  assert.ok(f.provider.requests.flat().some(item => item.type === "custom_tool_call_output" && item.call_id === id && typeof item.output === "string" && item.output.includes("unsupported custom tool call:")));
+  assert.deepEqual(f.calls, []);
+});
+
+test("Codex refuses a v1 application checkpoint", { timeout: 20_000 }, async t => {
+  const f = await fixture(t); const first = await f.run();
+  const before = f.provider.requests.length;
+  const state = z.object({ formatVersion: z.number() }).passthrough().parse(first.checkpoint.state);
+  await assert.rejects(f.run({ runId: randomUUID(), checkpoint: { ...first.checkpoint, state: { ...state, formatVersion: 1 } } }), /Unsupported trusted Codex checkpoint/);
+  assert.equal(f.provider.requests.length, before);
+});
+
+test("Codex refuses a forbidden native file created during application dispatch", { timeout: 20_000 }, async t => {
+  const f = await fixture(t, () => ({ kind: "call", namespace: "application", name: tool.name, arguments: {}, callId: "poison" }));
+  const home = join(f.profile.profile.stateDir, "codex", createHash("sha256").update(f.profile.profile.ownerId).digest("hex"), f.profile.profile.memberId, f.input.threadId, "home");
+  await assert.rejects(f.run({ text: "choose", async dispatch() {
+    await writeFile(join(home, "models_cache.json"), "{}");
+    return { text: "result", isError: false };
+  } }), /Unexpected Codex configuration/);
 });

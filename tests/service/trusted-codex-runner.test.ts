@@ -52,7 +52,7 @@ async function setup(t: TestContext, options: { empty?: boolean; afterEffect?: (
   t.after(provider.close);
   const stateDir = await mkdtemp(join(tmpdir(), "crew-codex-runner-"));
   t.after(() => rm(stateDir, { recursive: true, force: true }));
-  const profile = { engine: "codex" as const, profile: { stateDir, ownerId, memberId: member.memberId, model: "gpt-5.4", baseUrl: provider.url } };
+  const profile = { engine: "codex" as const, profile: { stateDir, ownerId, memberId: member.memberId, model: "gpt-6.2-sol", baseUrl: provider.url } };
   const run = (signal = t.signal) => runTrustedRequest(store, key, profile, signal, null);
   const receipts = async () => (await pool.query("SELECT native_call_id,outcome,released,acknowledged FROM birbcrew_ts.trusted_tool_calls WHERE conversation_id=$1", [key.conversationId])).rows;
   const session = async () => (await pool.query("SELECT * FROM birbcrew_ts.trusted_sessions WHERE conversation_id=$1", [key.conversationId])).rows[0];
@@ -106,11 +106,11 @@ test("Codex combined checkpoint and native volume loss refuses before claim", { 
   assert.equal((await f.store.result(f.key, next)).phase, "completed");
 });
 
-test("Codex unqualified models leave queued requests unclaimed", async t => {
+test("Codex retired models leave queued requests unclaimed", async t => {
   const f = await setup(t, { empty: true });
   const id = randomUUID(); await f.store.submit(f.key, id, "recall");
-  for (const model of ["gpt-6.1-sol", "gpt-5.5", "future-unknown-model"]) {
-    await assert.rejects(runTrustedRequest(f.store, f.key, { engine: "codex", profile: { ...f.profile.profile, model } }, t.signal, null), /Unsupported trusted Codex model/);
+  for (const model of ["gpt-5.4", "GPT-5.4o", "openai/gpt-5.4"]) {
+    await assert.rejects(runTrustedRequest(f.store, f.key, { engine: "codex", profile: { ...f.profile.profile, model } }, t.signal, null), /Invalid Codex model route/);
     assert.deepEqual(await f.store.result(f.key, id), { phase: "queued", reply: null });
   }
   assert.deepEqual(f.provider.requests, []);
@@ -279,5 +279,17 @@ test("Codex batch continuation rechecks release after a later tool revokes an ea
   await f.store.submit(f.key, randomUUID(), "choose");
   await assert.rejects(f.run());
   assert.equal(revoked, true);
+  const receipts = (await f.pool.query("SELECT outcome,released,acknowledged FROM birbcrew_ts.trusted_tool_calls WHERE conversation_id=$1 ORDER BY native_call_id", [f.key.conversationId])).rows;
+  assert.deepEqual(receipts, [0, 1].map(() => ({ outcome: "completed", released: false, acknowledged: false })));
   assert.ok(!JSON.stringify(f.provider.requests).includes("PRIVATE-BATCH-RESULT"));
+});
+
+test("configured Codex alias retains usage attribution without an operator price", { timeout: 20_000 }, async t => {
+  const f = await setup(t, { empty: true });
+  const model = "opaque/provider:usage-route";
+  const requestId = randomUUID();
+  await f.store.submit(f.key, requestId, "recall");
+  await runTrustedRequest(f.store, f.key, { engine: "codex", profile: { ...f.profile.profile, model } }, t.signal, new Map());
+  const { rows } = await f.pool.query("SELECT model,estimated_cost_usd FROM birbcrew_ts.usage_ledger WHERE conversation_id=$1", [f.key.conversationId]);
+  assert.deepEqual(rows, [{ model, estimated_cost_usd: null }]);
 });

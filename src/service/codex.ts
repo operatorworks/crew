@@ -1,16 +1,19 @@
 import { createHash } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
+import { finished } from "node:stream/promises";
+import { Writable } from "node:stream";
+import { codexModelPolicy, type CodexModelPolicy } from "./codex-model-policy.ts";
 import { mkdir, readdir, realpath } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { codexHostAdapter } from "@operatorworks/switchboard/host/codex";
 import { z } from "zod";
-import { trustedCodexModelSchema } from "@birbcrew/client/contract";
+import { codexRouteModelSchema } from "@birbcrew/client/contract";
 import { codexSubscriptionEndpoint } from "./accounts.ts";
 import { exitGraceMs } from "./codex-subscription.ts";
 import { codexExecutable } from "./codex-executable.ts";
 import { canonicalDigest } from "./canonical-json.ts";
-import { redact } from "./diagnostics.ts";
+import { redact, warn } from "./diagnostics.ts";
 import { turnTextBytes } from "./domain.ts";
 import { codexAdapterTotal, codexUsage, modelName, type SegmentUsage } from "./usage-capture.ts";
 
@@ -40,7 +43,7 @@ const checkpointSchema = z.strictObject({
 });
 export type CodexCheckpoint = z.infer<typeof checkpointSchema>;
 const applicationCheckpointSchema = z.strictObject({
-  kind: z.literal("trusted-codex-host"), formatVersion: z.literal(1),
+  kind: z.literal("trusted-codex-host"), formatVersion: z.literal(2),
   policyDigest: z.hash("sha256"),
   native: checkpointSchema.refine(value => value.state.fingerprint !== null),
 });
@@ -68,12 +71,12 @@ export interface CodexApplicationInput extends Pick<CodexInput, "threadId" | "ru
   beforeToolResults?: (calls: readonly { nativeCallId: string; toolName: string; args: unknown }[], signal: AbortSignal) => Promise<void>;
   onToolDelivered?: (call: { nativeCallId: string; toolName: string }) => void | Promise<void>;
 }
-function applicationPolicy(input: CodexApplicationInput) {
+function applicationPolicy(input: CodexApplicationInput, catalog: CodexModelPolicy) {
   return {
     instructions: "You are a trusted application assistant. Use only the registered application tools.\n" + input.context,
     tools: structuredClone(input.tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema }))),
     builtInTools: [], subagents: "off" as const, sandbox: "read-only" as const,
-    configArgs: codexTrustedConfigArgs,
+    configArgs: codexTrustedConfigArgs, catalog,
   };
 }
 type CodexExecution =
@@ -156,16 +159,21 @@ function toolSchema(tool: CodexHold["tool"]): Readonly<Record<string, unknown>> 
 }
 
 export async function runCodexTurn(input: CodexInput, profile: CodexProfile): Promise<{ text: string; checkpoint: CodexCheckpoint; usage: SegmentUsage }> {
+  profile = { ...profile };
+  requireCodexRouteModel(profile.model);
   return runCodexExecution({ lane: "member", input }, profile);
 }
 
 /** Backend-only application execution; no member holds or speculative text observer. */
 export async function runCodexApplicationTurn(input: CodexApplicationInput, profile: CodexProfile) {
   profile = { ...profile };
-  requireTrustedCodexModel(profile.model);
-  const policy = applicationPolicy(input);
+  input = { ...input, tools: structuredClone(input.tools) };
+  requireCodexRouteModel(profile.model);
+  const policy = applicationPolicy(input, await codexModelPolicy(input.signal));
   const policyDigest = canonicalDigest({
-    formatVersion: 1, binding: input.binding, ...policy, pinnedConfigArgs: codexPinnedConfigArgs,
+    formatVersion: 2, binding: input.binding, model: profile.model,
+    ...policy, catalog: { policyVersion: policy.catalog.policyVersion, nativeVersion: policy.catalog.nativeVersion, sha256: policy.catalog.sha256 },
+    pinnedConfigArgs: codexPinnedConfigArgs,
     tools: policy.tools.map(tool => ({ namespace: "application", ...tool })),
   });
   const previous = input.checkpoint === null ? null : applicationCheckpointSchema.safeParse(input.checkpoint);
@@ -175,7 +183,7 @@ export async function runCodexApplicationTurn(input: CodexApplicationInput, prof
   try {
     const result = await runCodexExecution({ lane: "application", policy, input: { ...input, checkpoint: prior?.native ?? null } }, profile);
     return { ...result, checkpoint: applicationCheckpointSchema.parse({
-      kind: "trusted-codex-host", formatVersion: 1, policyDigest, native: result.checkpoint,
+      kind: "trusted-codex-host", formatVersion: 2, policyDigest, native: result.checkpoint,
     }) };
   } catch (error) {
     if (error instanceof Error && "code" in error && (error.code === "EEXIST" || error.code === "ENOENT")) {
@@ -185,9 +193,9 @@ export async function runCodexApplicationTurn(input: CodexApplicationInput, prof
   }
 }
 
-export function requireTrustedCodexModel(model: unknown) {
-  if (!trustedCodexModelSchema.safeParse(model).success) {
-    throw new Error("Unsupported trusted Codex model; catalog-only execution is qualified for gpt-5.4");
+export function requireCodexRouteModel(model: unknown) {
+  if (!codexRouteModelSchema.safeParse(model).success) {
+    throw new Error("Invalid Codex model route; gpt-5.4 is retired");
   }
 }
 
@@ -277,9 +285,12 @@ async function executeCodexTurn(execution: CodexExecution, profile: CodexProfile
       await realpath(sqliteHome) !== sqliteHome || await realpath(logDir) !== logDir) throw new Error("Invalid Codex storage");
   const ambient = ["auth.json", "config.toml", "mcp.json", "hooks.json", "AGENTS.md", "AGENTS.override.md", "plugins", "rules", "agents", ".codex", ".agents"];
   if (execution.lane === "application") ambient.push("models_cache.json");
-  if ((await readdir(home)).some((name) => ambient.includes(name)) || (await readdir(scratch)).some((name) => ambient.includes(name))) {
-    throw new Error("Unexpected Codex configuration in native storage");
-  }
+  const guardAmbient = async () => {
+    if ((await readdir(home)).some((name) => ambient.includes(name)) || (await readdir(scratch)).some((name) => ambient.includes(name))) {
+      throw new Error("Unexpected Codex configuration in native storage");
+    }
+  };
+  await guardAmbient();
   await profile.authorize?.();
   const subscription = await profile.subscription?.();
   if (profile.subscription && (!subscription?.accessToken || !subscription.accountId)) throw new Error("Missing Codex subscription identity");
@@ -314,18 +325,22 @@ async function executeCodexTurn(execution: CodexExecution, profile: CodexProfile
   const port = url.port || (url.protocol === "https:" ? "443" : "80");
   let adapter: OpenedAdapter | undefined;
   let subscriptionHandle: ReturnType<OpenedAdapter["events"]["subscribe"]> | undefined;
+  let executionFailed = false;
   const stopLaunched = async () => {
-    for (const start of launched) start.child.kill("SIGKILL");
-    await Promise.all(launched.map(start => start.processExit));
+    const starts = launched.splice(0);
+    for (const start of starts) start.child.kill("SIGKILL");
+    await Promise.all(starts.map(start => start.processExit));
     // Let the process channel report its exit before reader.close().
-    if (launched.length > 0) await new Promise(resolve => setTimeout(resolve, exitGraceMs));
+    if (starts.length > 0) await new Promise(resolve => setTimeout(resolve, exitGraceMs));
   };
   try {
     const options: Parameters<typeof codexHostAdapter.open>[0] = {
-      launch: { kind: "spawn", spawn: (request, signal) => {
+      launch: { kind: "spawn", spawn: async (request, signal) => {
         const started = borrowLauncher(launcher, request, signal, port, sqliteHome, logDir,
-          execution.lane === "application" ? execution.policy.configArgs : []);
+          execution.lane === "application" ? execution.policy.configArgs : [],
+          execution.lane === "application" ? execution.policy.catalog : undefined);
         launched.push(started);
+        await started.ready;
         return { processExit: started.processExit, channel: observeCodexItemCompletions(started.channel, (id) => itemCompleted.note(id)) };
       } },
       environment: {
@@ -348,7 +363,7 @@ async function executeCodexTurn(execution: CodexExecution, profile: CodexProfile
       route,
       ...(prior && { resume: { session: prior.session, ...(prior.fingerprint && { expectedHistory: prior.fingerprint }) } }),
     };
-    const opened = await codexHostAdapter.open(options, input.signal);
+    const opened = await openAdapter(options, input.signal, execution.lane === "application");
     if (opened.kind === "error") throw codexTurnFailure(opened.error.code, opened.error.message);
     adapter = opened.value;
     const answered = new Map<string, { text: string; name: string }>();
@@ -455,13 +470,18 @@ async function executeCodexTurn(execution: CodexExecution, profile: CodexProfile
       await stopLaunched();
       await adapter.close();
       adapter = undefined;
+      await guardAmbient();
       // Resume checks the complete settled history. The segment-end fingerprint can be
       // a prefix while native writes drain; never commit a checkpoint that cannot resume.
-      const verified = await codexHostAdapter.open({ ...options,
+      const verified = await openAdapter({ ...options,
         resume: { session: segment.session, expectedHistory: fingerprint.value },
-      }, input.signal);
+      }, input.signal, true);
       if (verified.kind === "error") throw codexTurnFailure(verified.error.code, verified.error.message);
       adapter = verified.value;
+      await stopLaunched();
+      await adapter.close();
+      adapter = undefined;
+      await guardAmbient();
     }
     const cumulative = segment.usage.scope === "cumulative" && adapterUsage === "cumulative";
     const total = cumulative ? codexAdapterTotal(segment.usage.native.data) : null;
@@ -475,12 +495,20 @@ async function executeCodexTurn(execution: CodexExecution, profile: CodexProfile
       } },
       usage: codexUsage(cumulative ? total : undefined, cumulative ? priorUsage : undefined, modelName.safeParse(profile.model).data ?? null),
     };
+  } catch (error) {
+    executionFailed = true;
+    throw error;
   } finally {
     try {
-      if (subscriptionHandle?.kind === "ok") subscriptionHandle.value.dispose();
-    } finally {
-      await stopLaunched();
-      await adapter?.close();
+      try {
+        if (subscriptionHandle?.kind === "ok") subscriptionHandle.value.dispose();
+      } finally {
+        await stopLaunched();
+        await adapter?.close();
+      }
+    } catch (error) {
+      if (!executionFailed) throw error;
+      warn("codex_cleanup_failed");
     }
   }
 }
@@ -502,31 +530,55 @@ export const codexTrustedConfigArgs = [
   "-c", "features.code_mode_host=false",
   "-c", "features.code_mode={enabled=false}",
   "-c", "features.api_key_model_discovery=false",
+  "-c", "features.code_mode_only=false",
 ] as const;
 
+async function openAdapter(options: Parameters<typeof codexHostAdapter.open>[0], signal: AbortSignal, bounded: boolean) {
+  if (!bounded) return codexHostAdapter.open(options, signal);
+  const deadline = new AbortController();
+  const timer = setTimeout(() => deadline.abort(new Error("Codex native startup deadline exceeded")), 10_000);
+  try { return await codexHostAdapter.open(options, AbortSignal.any([signal, deadline.signal])); }
+  finally { clearTimeout(timer); }
+}
+
 function borrowLauncher(launcher: string, request: { executable: string; args: readonly string[]; cwd: string; env: Readonly<Record<string, string>> },
-  signal: AbortSignal, port: string, sqliteHome: string, logDir: string, configArgs: readonly string[]) {
+  signal: AbortSignal, port: string, sqliteHome: string, logDir: string, configArgs: readonly string[], catalog?: CodexModelPolicy) {
   if (signal.aborted) throw signal.reason;
   if (request.args[0] !== request.executable || request.args[1] !== "app-server" || request.args[2] !== "--stdio") {
     throw new Error("Unexpected Codex launcher arguments");
   }
-  const child = spawn(launcher, [...request.args.slice(1), ...codexPinnedConfigArgs, ...configArgs], {
-    cwd: request.cwd, stdio: ["pipe", "pipe", "pipe"],
+  if (Object.hasOwn(request.env, "BIRBCREW_NATIVE_CATALOG_BYTES")) throw new Error("Reserved Codex launcher environment");
+  const child = spawn(launcher, [...request.args.slice(1), ...codexPinnedConfigArgs, ...configArgs,
+    ...(catalog ? ["-c", 'model_catalog_json="/proc/self/fd/3"'] : [])], {
+    cwd: request.cwd, stdio: catalog ? ["pipe", "pipe", "pipe", "pipe"] : ["pipe", "pipe", "pipe"],
     env: {
-      ...request.env, BIRBCREW_NATIVE_BINARY: request.executable, BIRBCREW_NATIVE_PARENT: String(process.pid),
+      ...request.env, ...(catalog && { BIRBCREW_NATIVE_CATALOG_BYTES: String(Buffer.byteLength(catalog.contents)) }),
+      BIRBCREW_NATIVE_BINARY: request.executable, BIRBCREW_NATIVE_PARENT: String(process.pid),
       BIRBCREW_NATIVE_WORKSPACE: request.cwd, BIRBCREW_NATIVE_PROVIDER_PORT: port,
       BIRBCREW_NATIVE_SQLITE_HOME: sqliteHome, BIRBCREW_NATIVE_LOG_DIR: logDir,
     },
   });
+  child.on("error", () => {});
   const channel = codexProcessChannel(child);
   const stopChild = () => { child.kill("SIGKILL"); };
   const onAbort = () => stopChild();
   signal.addEventListener("abort", onAbort, { once: true });
   if (signal.aborted) onAbort();
-  child.once("exit", () => signal.removeEventListener("abort", onAbort));
+  child.once("close", () => signal.removeEventListener("abort", onAbort));
+  const pipe = child.stdio[3];
+  if (pipe) pipe.on("error", () => {});
+  const ready = catalog ? Promise.resolve().then(async () => {
+    if (!(pipe instanceof Writable)) throw new Error("Missing Codex policy pipe");
+    signal.throwIfAborted();
+    const written = finished(pipe, { readable: false, cleanup: true });
+    pipe.end(catalog.contents, "utf8");
+    await written;
+    signal.throwIfAborted();
+  }) : Promise.resolve();
   return {
     child,
-    processExit: new Promise((resolve) => { child.once("exit", resolve); child.once("error", resolve); }),
+    processExit: new Promise((resolve) => { child.once("close", resolve); }),
+    ready,
     channel,
   };
 }

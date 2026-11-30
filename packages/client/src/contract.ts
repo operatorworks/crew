@@ -3,16 +3,22 @@ import { z } from "zod";
 /** Shared validation source for the portable client and the Crew server. */
 export const engineSchema = z.enum(["pi", "claude", "codex", "cursor", "opencode"]);
 export const trustedContextEngineSchema = engineSchema.extract(["pi", "claude", "codex"]);
-/** Models qualified with the locked native runtime for catalog-only trusted execution. */
-export const trustedCodexModelSchema = z.enum(["gpt-5.4"]);
+/** Configured host routes, with the retired 5.4 family refused at admission. */
+export const codexRouteModelSchema = z.string().min(1).max(256).refine(model =>
+  model === model.trim() && model.isWellFormed() && !/\p{Cc}/u.test(model) &&
+  new TextEncoder().encode(model).length <= 256 &&
+  !model.split(/[/:]/).some(segment => /^gpt-5\.4(?![0-9])/i.test(segment)),
+  { message: "Expected a configured Codex route of at most 256 UTF-8 bytes; gpt-5.4 is retired" });
 export const trustedContextCapabilityV1Schema = z.looseObject({
   version: z.literal(1), transport: z.literal("operator-configured-local-runtime"),
   httpSubmission: z.literal(false), engines: z.array(trustedContextEngineSchema),
   codex: z.looseObject({
-    checkpointFormat: z.literal("trusted-codex-host-v1"),
+    checkpointFormat: z.literal("trusted-codex-host-v2"),
     legacyCheckpoints: z.literal("refused-recover-and-rotate"),
     requiresNativeState: z.literal(true), toolResultDelivery: z.literal("unknown"),
-    models: z.array(z.string().min(1)).min(1), modelPolicy: z.literal("qualified-models-only"),
+    modelPolicy: z.literal("configured-host-route"),
+    retiredModelFamilies: z.tuple([z.literal("gpt-5.4")]),
+    nativeToolPolicy: z.literal("registered-application-only"),
   }),
 });
 export const trustedContextCapabilitySchema = z.union([
@@ -22,9 +28,10 @@ export const trustedContextCapabilitySchema = z.union([
 export const trustedContextCapabilityV1 = trustedContextCapabilityV1Schema.parse({
   version: 1, transport: "operator-configured-local-runtime", httpSubmission: false,
   engines: trustedContextEngineSchema.options,
-  codex: { checkpointFormat: "trusted-codex-host-v1", legacyCheckpoints: "refused-recover-and-rotate",
+  codex: { checkpointFormat: "trusted-codex-host-v2", legacyCheckpoints: "refused-recover-and-rotate",
     requiresNativeState: true, toolResultDelivery: "unknown",
-    models: trustedCodexModelSchema.options, modelPolicy: "qualified-models-only" },
+    modelPolicy: "configured-host-route", retiredModelFamilies: ["gpt-5.4"],
+    nativeToolPolicy: "registered-application-only" },
 });
 /** Child destinations and delegation targets stay on the original three engines. */
 export const childEngineSchema = z.enum(["pi", "claude", "codex"]);

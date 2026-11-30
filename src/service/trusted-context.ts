@@ -252,7 +252,7 @@ export class TrustedContextStore {
       if (!changed.rowCount) throw new TrustedContextError("conflict");
     });
   }
-  async dispatch(claim: TrustedClaim, nativeCallId: string, toolName: string, args: unknown, signal: AbortSignal): Promise<{text:string;isError:boolean}> {
+  async dispatch(claim: TrustedClaim, nativeCallId: string, toolName: string, args: unknown, signal: AbortSignal, releaseMode: "immediate" | "deferred" = "immediate"): Promise<{text:string;isError:boolean}> {
     text(256).parse(nativeCallId);
     const tool = this.application.tools.find(t => t.name === toolName);
     if (!tool) throw new TrustedContextError("denied");
@@ -326,7 +326,7 @@ export class TrustedContextStore {
     return this.transaction(async db => {
       const s = await this.current(db,claim,true);
       await this.allowed({...this.authority(s,"release",claim.requestId,toolName),arguments:parsed}); signal.throwIfAborted();
-      await db.query("UPDATE birbcrew_ts.trusted_tool_calls SET released=true WHERE conversation_id=$1 AND request_id=$2 AND native_call_id=$3",[claim.conversationId,claim.requestId,nativeCallId]);
+      if (releaseMode === "immediate") await db.query("UPDATE birbcrew_ts.trusted_tool_calls SET released=true WHERE conversation_id=$1 AND request_id=$2 AND native_call_id=$3",[claim.conversationId,claim.requestId,nativeCallId]);
       return {text:canonical(result),isError:false};
     });
   }
@@ -339,12 +339,14 @@ export class TrustedContextStore {
         if (!tool) throw new TrustedContextError("denied");
         const args = z.fromJSONSchema(tool.inputSchema).parse(call.args);
         const {rows:[receipt]} = await db.query<{argument_digest:string}>(`SELECT argument_digest FROM birbcrew_ts.trusted_tool_calls
-          WHERE conversation_id=$1 AND request_id=$2 AND native_call_id=$3 AND tool_name=$4 AND released AND outcome='completed'`,
-          [claim.conversationId,claim.requestId,call.nativeCallId,call.toolName]);
+          WHERE conversation_id=$1 AND request_id=$2 AND native_call_id=$3 AND tool_name=$4 AND generation=$5 AND outcome='completed'`,
+          [claim.conversationId,claim.requestId,call.nativeCallId,call.toolName,claim.generation]);
         if (!receipt || receipt.argument_digest !== digest({toolName:call.toolName,args})) throw new TrustedContextError("conflict");
         await this.allowed({...this.authority(s,"release",claim.requestId,call.toolName),arguments:args});
         signal.throwIfAborted();
       }
+      await db.query(`UPDATE birbcrew_ts.trusted_tool_calls SET released=true WHERE conversation_id=$1
+        AND request_id=$2 AND native_call_id=ANY($3::text[])`,[claim.conversationId,claim.requestId,calls.map(call => call.nativeCallId)]);
     });
   }
   async acknowledge(claim: TrustedClaim, nativeCallId: string, toolName: string) {

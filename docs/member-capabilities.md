@@ -743,8 +743,8 @@ Three answers change the design's reasons, not its direction:
   deferral does not hold.
 - A dynamic tool call needs the Codex app-server. Member and trusted turns use that
   app-server through the Switchboard host adapter (`src/service/codex.ts`).
-  Trusted turns expose only the registered application catalog with qualified
-  gpt-5.4 profiles; see [trusted context](trusted-application-context.md).
+  Trusted turns expose only the registered application catalog across configured
+  modern Codex routes; see [trusted context](trusted-application-context.md).
 
 Switchboard's host-tool probes (pull request 69,
 `docs/qualification/host-tool-probes.md`; linux/arm64, one run per scenario,

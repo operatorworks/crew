@@ -14,7 +14,7 @@ if (import.meta.main) {
     const store = new TrustedContextStore(pool, coldApplication);
     // No checkpoint comes from the parent: begin loads it from PostgreSQL in this new process.
     const result = await runTrustedRequest(store, { ownerId: input.ownerId, conversationId: input.conversationId }, { engine: "codex", profile: {
-      ownerId: input.ownerId, memberId: input.memberId, stateDir: input.stateDir, model: "gpt-5.4", baseUrl: input.baseUrl,
+      ownerId: input.ownerId, memberId: input.memberId, stateDir: input.stateDir, model: "gpt-6.2-sol", baseUrl: input.baseUrl,
     } }, AbortSignal.timeout(20_000), null);
     process.send?.({ result });
   } catch (error) {

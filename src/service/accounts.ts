@@ -2,7 +2,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 
-import { requestTextBytesSchema } from "@birbcrew/client/contract";
+import { requestTextBytesSchema, codexRouteModelSchema } from "@birbcrew/client/contract";
 import { textModelSchema, textPathSchema, textIdentifierSchema, textEnvNameSchema } from "./text-profile-validation.ts";
 
 export const goEndpoint = "https://opencode.ai/inference/go/openai/v1";
@@ -13,7 +13,7 @@ export const codexSubscriptionEndpoint = "https://chatgpt.com/backend-api/codex"
 // A label the operator chooses for the account. Its digest binds registered profiles and native state to that account.
 // Trimmed and non-empty, exactly as the label was read before, so an existing registration keeps its digest.
 const account = z.string().trim().min(1);
-const codexModel = z.string().regex(/^gpt-[a-z0-9.-]+$/).max(90);
+const codexModel = codexRouteModelSchema;
 export const goAccount = z.strictObject({ provider: z.literal("opencode-go"), account });
 export const claudeAccount = z.strictObject({
   provider: z.literal("anthropic-api"), account,

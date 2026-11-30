@@ -385,7 +385,7 @@ test("a native Codex turn runs on a read-only sign-in home without writing it", 
   const address = server.address();
   assert.ok(address && typeof address === "object");
   const turn = await runCodexTurn({ threadId: randomUUID(), runId: randomUUID(), text: "Say the marker", checkpoint: null, signal: t.signal }, {
-    ownerId: randomUUID(), memberId: randomUUID(), stateDir, model: "gpt-5.4", baseUrl: `http://127.0.0.1:${address.port}/scoped`,
+    ownerId: randomUUID(), memberId: randomUUID(), stateDir, model: "gpt-6.2-sol", baseUrl: `http://127.0.0.1:${address.port}/scoped`,
     authorize: async () => {}, subscription: () => readCodexSubscription(home, accountId),
   });
   assert.equal(turn.text, marker);

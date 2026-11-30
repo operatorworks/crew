@@ -17,7 +17,7 @@ type InputItem = z.infer<typeof providerInput>["input"][number];
 export type ProviderScript = (prompt: string) =>
   | { kind: "call"; name: string; namespace?: string; arguments: Record<string, unknown>; callId: string }
   | { kind: "calls"; calls: { name: string; namespace?: string; arguments: Record<string, unknown>; callId: string }[] }
-  | { kind: "custom-call"; name: string; input: string; callId: string }
+  | { kind: "custom-call"; namespace?: string; name: string; input: string; callId: string }
   | { kind: "oversized-reply" }
   | undefined;
 
@@ -39,6 +39,7 @@ export async function startProvider(onFailure = () => {},
   dynamicNamespace?: string, usage?: (request: number) => Record<string, unknown>, script?: ProviderScript) {
   const toolSurfaces: z.infer<typeof providerInput>["tools"][] = [];
   const requests: InputItem[][] = [];
+  const models: string[] = [];
   let cancelled = 0;
   const server = createServer(async (request, response) => {
     response.once("close", () => { if (!response.writableEnded) cancelled++; });
@@ -48,6 +49,7 @@ export async function startProvider(onFailure = () => {},
       }
       const body = await json(request);
       const {input,tools} = providerInput.parse(body);
+      models.push(z.object({ model: z.string() }).parse(body).model);
       const additional = input.filter(i => i.type === "additional_tools").flatMap(i => nativeTools.parse(i.tools));
       toolSurfaces.push([...tools, ...additional]);
       requests.push(input);
@@ -102,7 +104,7 @@ export async function startProvider(onFailure = () => {},
           type: "function_call", call_id: scripted.callId, name: scripted.name,
           ...(scripted.namespace !== undefined && { namespace: scripted.namespace }),
           arguments: JSON.stringify(scripted.arguments),
-        } : { type: "custom_tool_call", call_id: scripted.callId, name: scripted.name, input: scripted.input } });
+        } : { type: "custom_tool_call", call_id: scripted.callId, name: scripted.name, namespace: scripted.namespace, input: scripted.input } });
       } else if (gate) {
         for (const [index,text] of ["first"," second"].entries()) {
           const item = {type:"message",id:"msg_" + randomUUID(),role:"assistant",
@@ -155,7 +157,7 @@ export async function startProvider(onFailure = () => {},
   await once(server, "listening");
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("Local provider failed to bind");
-  return {url:"http://127.0.0.1:" + address.port, requests, toolSurfaces, cancelled:()=>cancelled, async close() {
+  return {url:"http://127.0.0.1:" + address.port, requests, models, toolSurfaces, cancelled:()=>cancelled, async close() {
     const closed = once(server, "close");
     server.close(); server.closeAllConnections(); await closed;
   }};

@@ -701,7 +701,7 @@
                     "properties": {
                       "checkpointFormat": {
                         "type": "string",
-                        "const": "trusted-codex-host-v1"
+                        "const": "trusted-codex-host-v2"
                       },
                       "legacyCheckpoints": {
                         "type": "string",
@@ -715,17 +715,22 @@
                         "type": "string",
                         "const": "unknown"
                       },
-                      "models": {
-                        "minItems": 1,
-                        "type": "array",
-                        "items": {
-                          "type": "string",
-                          "minLength": 1
-                        }
-                      },
                       "modelPolicy": {
                         "type": "string",
-                        "const": "qualified-models-only"
+                        "const": "configured-host-route"
+                      },
+                      "retiredModelFamilies": {
+                        "type": "array",
+                        "prefixItems": [
+                          {
+                            "type": "string",
+                            "const": "gpt-5.4"
+                          }
+                        ]
+                      },
+                      "nativeToolPolicy": {
+                        "type": "string",
+                        "const": "registered-application-only"
                       }
                     },
                     "required": [
@@ -733,8 +738,9 @@
                       "legacyCheckpoints",
                       "requiresNativeState",
                       "toolResultDelivery",
-                      "models",
-                      "modelPolicy"
+                      "modelPolicy",
+                      "retiredModelFamilies",
+                      "nativeToolPolicy"
                     ],
                     "additionalProperties": {}
                   }

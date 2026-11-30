@@ -8,7 +8,7 @@ import { startProvider } from "../fixtures/engines/codex/provider.mts";
 type Engine = "claude" | "codex" | "pi";
 type Evidence = Record<Engine, { requests: number; credentialDigests: string[] }>;
 const routes: Record<Engine, string> = { claude: "/v1/messages", codex: "/responses", pi: "/chat/completions" };
-const models: Record<Engine, string> = { claude: "claude-sonnet-4-6", codex: "gpt-5.4", pi: "fixture-chat" };
+const models: Record<Engine, string> = { claude: "claude-sonnet-4-6", codex: "gpt-6.2-sol", pi: "fixture-chat" };
 const bodySchema = z.looseObject({ model: z.string(), messages: z.unknown().optional() });
 const piMessages = z.array(z.looseObject({
   role: z.string(),

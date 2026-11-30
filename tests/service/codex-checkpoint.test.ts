@@ -25,7 +25,7 @@ test("a pre-switch Codex checkpoint closes before the host adapter opens", async
     await assert.rejects(runCodexTurn({
       threadId: randomUUID(), runId: randomUUID(), text: "hello", checkpoint, signal: AbortSignal.timeout(1000),
     }, {
-      ownerId: "owner", memberId: randomUUID(), stateDir, model: "gpt-5.4", baseUrl: "http://127.0.0.1:9/",
+      ownerId: "owner", memberId: randomUUID(), stateDir, model: "gpt-6.2-sol", baseUrl: "http://127.0.0.1:9/",
     }), (error) => {
       assert.equal(error instanceof Error && error.message, "Codex checkpoint predates the host adapter");
       return true;

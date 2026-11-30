@@ -77,19 +77,25 @@ rechecks authorization and generation at commit, then returns only a request ID.
 
 Read `GET /v1/capabilities` before selecting an engine. `trustedContext.engines`
 lists the supported engines. Its `codex` object describes the
-`trusted-codex-host-v1` checkpoint format, required native storage, legacy
+`trusted-codex-host-v2` checkpoint format, required native storage, legacy
 checkpoint refusal, and unknown tool-result delivery. The same declaration
 controls backend admission. Cursor and OpenCode cannot open a trusted session.
 An absent engine list does not establish support. Profiles and credentials
 still require operator configuration.
 
-Codex trusted execution is currently qualified for `gpt-5.4`, also listed in
-`trustedContext.codex.models`. Other model profiles fail explicitly before the
-runner claims queued work or starts a native process. There is no model fallback.
-The locked runtime gives newer models additional built-ins, such as code
-execution or patching, despite the ordinary disabling settings. Extending this
-list requires real empty-catalog, registered-tool, and forced-native-call
-qualification with the pinned runtime. Ordinary member profiles are unchanged.
+Codex accepts the configured model routes supported by the Switchboard host adapter,
+including 6.2–5.6 names and provider aliases. It preserves the model string in requests,
+checkpoints and usage; provider availability depends on the operator's route. The
+identifiable `gpt-5.4` family is retired in both member and trusted profiles. An invalid
+or retired model refuses before credentials or queued-work claims. There is no model fallback.
+
+Each trusted native launch consumes a pinned model catalog through a sealed, non-executable
+memory descriptor. Crew preserves model metadata while disabling native code mode, patching
+and experimental tools. Fixed startup restrictions leave only registered application tools.
+The same policy applies to restored sessions and binds the v2 checkpoint. Capability discovery
+reports `configured-host-route`, the retired family, and `registered-application-only`;
+it does not enumerate models or query providers. Native pin changes require requalification.
+Old trusted v1 checkpoints require recovery and rotation.
 
 Codex uses the existing `CodexProfile`: scoped proxy transport, approved API
 credentials, or the approved subscription resolver. Proxy transport and a
