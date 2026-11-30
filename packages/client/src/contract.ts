@@ -7,7 +7,7 @@ export const trustedContextEngineSchema = engineSchema.extract(["pi", "claude", 
 export const codexRouteModelSchema = z.string().min(1).max(256).refine(model =>
   model === model.trim() && model.isWellFormed() && !/\p{Cc}/u.test(model) &&
   new TextEncoder().encode(model).length <= 256 &&
-  !/(?:^|[^a-z0-9])gpt-5\.4(?![0-9])/i.test(model),
+  !/(?:^|[^a-z0-9])(?:chat)?gpt-5\.4(?![0-9])/i.test(model),
   { message: "Expected a configured Codex route of at most 256 UTF-8 bytes; gpt-5.4 is retired" });
 export const trustedContextCapabilityV1Schema = z.looseObject({
   version: z.literal(1), transport: z.literal("operator-configured-local-runtime"),

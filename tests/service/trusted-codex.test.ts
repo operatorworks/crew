@@ -170,7 +170,7 @@ test("Codex refuses changed, unsupported, missing and tampered checkpoints", { t
 test("Codex retired or invalid model profiles fail before native launch or credential resolution", async t => {
   const f = await fixture(t);
   let authorized = 0;
-  for (const model of ["openai.gpt-5.4", "azure/openai.gpt-5.4", "openai@gpt-5.4", "deployment gpt-5.4", "gpt-5.4", "GPT-5.4-mini", "openai/gpt-5.4", "x:gpt-5.4:latest", " gpt-6.2-sol", "bad\nmodel"]) {
+  for (const model of ["chatgpt-5.4", "openai/chatgpt-5.4", "openai.gpt-5.4", "azure/openai.gpt-5.4", "openai@gpt-5.4", "deployment gpt-5.4", "gpt-5.4", "GPT-5.4-mini", "openai/gpt-5.4", "x:gpt-5.4:latest", " gpt-6.2-sol", "bad\nmodel"]) {
     await assert.rejects(runTrustedNativeTurn(f.input, { engine: "codex", profile: {
       ...f.profile.profile, model, authorize: async () => { authorized++; },
     } }), /Invalid Codex model route/);
@@ -338,4 +338,13 @@ test("a synchronous account abort and throw is handled without an unhandled reje
   await assert.rejects(f.run({ signal: controller.signal }));
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(f.provider.requests, []);
+});
+
+test("a stalled direct release hook obeys the batch budget",{timeout:10000},async t=>{
+  const f=await fixture(t,()=>({kind:"call",namespace:"application",name:tool.name,arguments:{},callId:"hook"}));
+  let entered!:()=>void,finish!:()=>void;const started=new Promise<void>(r=>{entered=r}),pending=new Promise<void>(r=>{finish=r});
+  const failed=assert.rejects(f.run({tools:[{...tool,deadlineMs:100}],text:"choose",beforeToolResults:async()=>{entered();await pending;}}));
+  try {await started;await Promise.race([failed,new Promise<never>((_,reject)=>setTimeout(()=>reject(new Error("stalled release hook ignored budget")),700))]);
+    assert.ok(!f.provider.requests.flat().some(item=>item.type==="function_call_output"));
+  } finally {finish();await failed;}
 });

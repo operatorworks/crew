@@ -116,7 +116,10 @@ export class TrustedContextStore {
     try {
       if (control.aborted) { cancel(); control.throwIfAborted(); }
       await db.query("BEGIN");
+      // Detect a cancelled client even while PostgreSQL is blocked behind another row lock.
+      if (signal) await db.query("SET LOCAL client_connection_check_interval = '100ms'");
       const result = await fn(db,keepLockUntilSettled,control);
+      control.throwIfAborted();
       await db.query("COMMIT");
       return result;
     } catch (error) {
@@ -189,9 +192,9 @@ export class TrustedContextStore {
       return count.n;
     });
   }
-  async begin(input: TrustedKey, worker?: { engine: "pi" } | { engine: "claude" | "codex"; ownerId: string; memberId: string }): Promise<TrustedStart | null> {
+  async begin(input: TrustedKey, worker?: { engine: "pi" } | { engine: "claude" | "codex"; ownerId: string; memberId: string }, signal?: AbortSignal): Promise<TrustedStart | null> {
     const key = keySchema.parse(input);
-    return this.transaction(async db => {
+    return this.transaction(async (db,_,control) => {
       const s = await this.session(db,key,true);
       if (!engineTraits[s.engine].trustedContext) throw new TrustedContextError("denied");
       if (worker && (worker.engine !== s.engine || (worker.engine !== "pi" &&
@@ -209,13 +212,14 @@ export class TrustedContextStore {
         error.message = "Trusted Codex checkpoint is missing for an established generation";
         throw error;
       }
-      await this.allowed(this.authority(s,"dispatch",r.request_id));
+      await this.allowed(this.authority(s,"dispatch",r.request_id),control);
+      control.throwIfAborted();
       const token = randomUUID();
       await db.query("UPDATE birbcrew_ts.trusted_requests SET phase='running',token=$3 WHERE conversation_id=$1 AND request_id=$2",[key.conversationId,r.request_id,token]);
       return { claim:{...key,requestId:r.request_id,generation:s.generation,token},engine:s.engine,memberId:s.member_id,threadId:s.native_thread_id,
         text:r.prompt,context:s.context_text!,checkpoint:s.checkpoint,
         binding:digest({ownerId:key.ownerId,conversationId:key.conversationId,scope:s.scope,version:s.context_version,generation:s.generation,application:s.application_digest}) };
-    });
+    },signal);
   }
   private async current(db: Pool | PoolClient | Client, claim: TrustedClaim, lock = false) {
     await requireRecoveryActive(db);
@@ -230,18 +234,24 @@ export class TrustedContextStore {
   async admitted<T>(claim: TrustedClaim, signal: AbortSignal, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
     // Native leases use a dedicated connection so long-running SDKs cannot exhaust
     // the control/query pool required for invalidation and receipt settlement.
-    const db = new Client({...this.pool.options, application_name:"birbcrew-trusted-native-lease"}); await db.connect();
+    const db = new Client({...this.pool.options, application_name:"birbcrew-trusted-native-lease"});
     const controller = new AbortController();
     const bounded = AbortSignal.any([signal,controller.signal]);
-    let checking = false;
+    let checking = false, connected = false;
     const stop = () => controller.abort();
     let timer: ReturnType<typeof setInterval> | undefined;
+    db.on("error",stop); db.on("end",stop);
+    const cancelAdmission = () => { void db.end().catch(() => {}); };
+    bounded.addEventListener("abort",cancelAdmission,{once:true});
     try {
+      bounded.throwIfAborted();
+      await db.connect(); connected = true;
       await db.query("BEGIN");
+      await db.query("SET LOCAL client_connection_check_interval = '100ms'");
       await acquireRecoveryNativeLease(db);
       await db.query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1,71))",[claim.conversationId]);
       await this.current(db,claim);
-      db.on("error",stop); db.on("end",stop);
+      bounded.removeEventListener("abort",cancelAdmission);
       timer = setInterval(async () => {
         if (checking || bounded.aborted) return; checking = true;
         try { await this.current(this.pool,claim); } catch { stop(); } finally { checking = false; }
@@ -249,8 +259,10 @@ export class TrustedContextStore {
       bounded.throwIfAborted();
       return await run(bounded);
     } finally {
-      if (timer) clearInterval(timer); db.off("error",stop); db.off("end",stop);
-      try { await db.query("ROLLBACK"); } finally { await db.end(); }
+      if (timer) clearInterval(timer); bounded.removeEventListener("abort",cancelAdmission);
+      try { if (connected) await db.query("ROLLBACK"); } finally {
+        try { await db.end(); } finally { db.off("error",stop); db.off("end",stop); }
+      }
     }
   }
   /** Commits the generation fence before any native cancellation notification. */
@@ -416,14 +428,15 @@ export class TrustedContextStore {
       if (!changed.rowCount) throw new TrustedContextError("conflict");
     });
   }
-  async commit(claim: TrustedClaim, reply: string, checkpoint: unknown) {
+  async commit(claim: TrustedClaim, reply: string, checkpoint: unknown, signal?: AbortSignal) {
     text(65_536).parse(reply); z.json().parse(checkpoint);
     if (Buffer.byteLength(canonical(checkpoint)) > 4*1024*1024) throw new TrustedContextError("limit");
-    await this.transaction(async db => {
-      const s = await this.current(db,claim,true); await this.allowed(this.authority(s,"output",claim.requestId));
+    await this.transaction(async (db,_,control) => {
+      const s = await this.current(db,claim,true); await this.allowed(this.authority(s,"output",claim.requestId),control);
+      control.throwIfAborted();
       await db.query("UPDATE birbcrew_ts.trusted_sessions SET checkpoint=$2 WHERE conversation_id=$1",[claim.conversationId,JSON.stringify(checkpoint)]);
       await db.query("UPDATE birbcrew_ts.trusted_requests SET phase='completed',reply=$3,prompt=NULL WHERE conversation_id=$1 AND request_id=$2",[claim.conversationId,claim.requestId,reply]);
-    });
+    },signal);
   }
   async result(input: TrustedKey, requestId: string) {
     return this.transaction(async db => {

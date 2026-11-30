@@ -25,7 +25,7 @@ export async function runTrustedRequest(store: TrustedContextStore, key: Trusted
     await codexModelPolicy(signal);
   }
   const start = await store.begin(key, profile.engine === "pi" ? { engine: "pi" } :
-    { engine: profile.engine, ownerId: profile.profile.ownerId, memberId: profile.profile.memberId });
+    { engine: profile.engine, ownerId: profile.profile.ownerId, memberId: profile.profile.memberId },signal);
   if (!start) return null;
   const engine = profile.engine;
   await store.admitted(start.claim, signal, async admitted => {
@@ -42,7 +42,8 @@ export async function runTrustedRequest(store: TrustedContextStore, key: Trusted
     // Before the reply commits, as the member lane's supervisor does: the model work happened even
     // if a rotation makes the commit stale. Counts and a model only; no content enters the ledger.
     await recordTrustedUsage(store.pool,start.claim,result.usage,table);
-    await store.commit(start.claim,result.text,result.checkpoint);
+    admitted.throwIfAborted();
+    await store.commit(start.claim,result.text,result.checkpoint,admitted);
   });
   return {requestId:start.claim.requestId};
 }

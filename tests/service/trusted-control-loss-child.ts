@@ -19,6 +19,21 @@ try {
   const store = new TrustedContextStore(pool, { id: "control-loss", tools: [], authorize: async () => true });
   await store.open(key, { scope: "fixture", version: "v1", text: "fixture" });
   await store.submit(key, randomUUID(), "fixture"); const start = await store.begin(key); assert.ok(start);
+  if (process.argv[2] === "lease") {
+    const blocker = await pool.connect(); await blocker.query("BEGIN");
+    await blocker.query("SELECT pg_advisory_xact_lock(hashtextextended($1,71))",[key.conversationId]);
+    const prior = new Set((await pool.query<{pid:number}>("SELECT pid FROM pg_stat_activity WHERE application_name='birbcrew-trusted-native-lease'")).rows.map(row=>row.pid));
+    const failed = assert.rejects(store.admitted(start.claim,AbortSignal.timeout(5000),async()=>{throw new Error("blocked lease must not execute");}));
+    try {
+      let pid: number | undefined;
+      for (let attempt=0;attempt<100 && !pid;attempt++) {
+        pid=(await pool.query<{pid:number}>("SELECT pid FROM pg_stat_activity WHERE application_name='birbcrew-trusted-native-lease' AND wait_event_type='Lock'")).rows.find(row=>!prior.has(row.pid))?.pid;
+        if(!pid) await delay(10);
+      }
+      assert.ok(pid);await pool.query("SELECT pg_terminate_backend($1)",[pid]);await failed;
+      process.send?.({kind:"lease-loss",workerSurvived:true});
+    } finally {await blocker.query("ROLLBACK");blocker.release();await failed;}
+  } else {
   // The fixture also exits if its test parent crashes, so a failed regression cannot orphan it.
   const child = spawn(process.execPath, ["-e", "process.stdin.pause();const parent=+process.argv[1];setInterval(()=>{if(process.ppid!==parent)process.exit()},10)", String(process.pid)],
     { stdio: ["pipe", "pipe", "pipe"] });
@@ -36,4 +51,5 @@ try {
     assert.ok(child.exitCode !== null || child.signalCode !== null);
     process.send?.({ kind: "control-loss", readerReaped: true });
   } finally { child.kill("SIGKILL"); await failed; }
+  }
 } finally { await pool.end(); process.disconnect?.(); }

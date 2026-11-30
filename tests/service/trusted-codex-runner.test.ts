@@ -465,12 +465,12 @@ test("a cancelled local write retains its generation lock until cleanup settles"
   } finally { finish(); await failed; }
 });
 
-test("control connection loss stops a queued native reader without crashing the worker", { timeout: 10_000 }, async t => {
-  const child = fork(new URL("./trusted-control-loss-child.ts", import.meta.url), [], { execArgv: [], stdio: ["ignore", "ignore", "ignore", "ipc"] });
+for (const mode of ["control", "lease"] as const) test(`${mode} connection loss does not crash the worker`, { timeout: 10_000 }, async t => {
+  const child = fork(new URL("./trusted-control-loss-child.ts", import.meta.url), [mode], { execArgv: [], stdio: ["ignore", "ignore", "ignore", "ipc"] });
   t.after(() => child.kill("SIGKILL"));
   const messages: unknown[] = []; child.on("message", message => messages.push(message));
   const [code] = await once(child, "exit");
-  assert.equal(code, 0); assert.deepEqual(messages, [{ kind: "control-loss", readerReaped: true }]);
+  assert.equal(code, 0); assert.deepEqual(messages, [mode === "lease" ? {kind:"lease-loss",workerSurvived:true} : { kind: "control-loss", readerReaped: true }]);
 });
 
 test("the execution deadline releases an in-dispatch policy lock before invalidation", { timeout: 10_000 }, async t => {
@@ -488,4 +488,28 @@ test("the execution deadline releases an in-dispatch policy lock before invalida
     await Promise.race([f.store.invalidate(f.key, 1, { scope: "scope-B", version: "v2", text: "rotated" }),
       delay(500).then(() => { throw new Error("expired release policy retained the generation lock"); })]);
   } finally { release(); await failed; }
+});
+
+for (const stage of ["claim", "commit"] as const) test(`cancellation interrupts ${stage} authorization before publication`, {timeout:15000}, async t => {
+  let reached!:()=>void, finish!:()=>void, block=false;
+  const entered=new Promise<void>(resolve=>{reached=resolve}), pending=new Promise<void>(resolve=>{finish=resolve});
+  const application:TrustedApplication={id:"cancel-"+stage,tools:[],authorize:async authority=>{
+    if(block && authority.phase===(stage==="claim"?"dispatch":"output")){reached();await pending;} return true;
+  }};
+  const f=await setup(t,{application});const requestId=randomUUID();await f.store.submit(f.key,requestId,"remember private");block=true;
+  const controller=new AbortController();const failed=assert.rejects(f.run(controller.signal));
+  try {await entered;controller.abort();await Promise.race([failed,delay(1000).then(()=>{throw new Error("cancelled authorization stayed pending")})]);
+    const {rows:[request]}=await f.pool.query("SELECT phase,reply FROM birbcrew_ts.trusted_requests WHERE conversation_id=$1 AND request_id=$2",[f.key.conversationId,requestId]);
+    assert.equal(request.phase,stage==="claim"?"queued":"running");assert.equal(request.reply,null);
+  } finally {finish();await failed;}
+});
+
+test("cancelled receipt update releases an already-held generation lock",{timeout:10000},async t=>{
+  const f=await setup(t);await f.store.submit(f.key,randomUUID(),"choose");const start=await f.store.begin(f.key);assert.ok(start);
+  await f.store.dispatch(start.claim,"receipt","record_effect",{note:"fixture"},t.signal,"deferred");
+  const blocker=await f.pool.connect();await blocker.query("BEGIN");await blocker.query("SELECT 1 FROM birbcrew_ts.trusted_tool_calls WHERE conversation_id=$1 FOR UPDATE",[f.key.conversationId]);
+  try {await assert.rejects(f.store.recheckRelease(start.claim,[{nativeCallId:"receipt",toolName:"record_effect",args:{note:"fixture"}}],AbortSignal.timeout(100)));
+    const limit=Date.now()+1000;while(true){try {await f.pool.query("SELECT 1 FROM birbcrew_ts.trusted_sessions WHERE conversation_id=$1 FOR UPDATE NOWAIT",[f.key.conversationId]);break;}
+      catch(error){if(!denied("55P03")(error)||Date.now()>limit)throw error;await delay(20);}}
+  } finally {await blocker.query("ROLLBACK");blocker.release();}
 });
