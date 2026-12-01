@@ -101,8 +101,11 @@ can revoke a key, and a Codex sign-in must stay current.
    the login must keep it current. [OpenAI sign-in documentation](https://developers.openai.com/codex/auth/)
 
    Add a `codex` entry with provider `chatgpt-subscription`, `account_id` set to
-   the signed-in ChatGPT workspace ID, and `model` set to a model listed in the
-   Codex CLI’s `/model` picker. To display just the workspace ID with the
+   the signed-in ChatGPT workspace ID, and `model` set to a configured model
+   name available to that account. Crew accepts modern names such as
+   `gpt-6.2-sol`, 5.6 models and non-retired route aliases unchanged; the pinned
+   CLI's picker is not a complete list. Identifiable `gpt-5.4` and
+   `chatgpt-5.4` names reject the entire live-profile setting. To display just the workspace ID with the
    repository's pinned Node and dependencies installed, run
 
    ```sh

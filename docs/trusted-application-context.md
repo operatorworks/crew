@@ -160,8 +160,12 @@ lookup also retains its five-second ceiling and fails closed on timeout; a
 longer tool budget does not extend that policy limit. Waiting for the following model
 response uses the turn deadline. Outbound native protocol writes retain the batch
 guard until the next segment settles; a late protocol fault can end the turn
-conservatively. Normal undeclared model tools are refused by the native router. An aborted queued write closes stdin and reaps the native reader
-before releasing the lock. Delivery remains unknown for bytes already handed off.
+conservatively. Normal undeclared model tools are refused by the native router.
+Cancellation on a live control connection closes stdin and reaps the native
+reader before releasing the lock. Connection loss can release that lock first;
+the worker stops the reader when it observes the loss. A committed invalidation
+does not attest that an earlier reader has stopped. Delivery remains unknown
+for an already-entered handoff.
 
 
 ## Invalidation and one serialization order
@@ -273,8 +277,11 @@ If `begin` reports "Trusted Codex checkpoint is missing for an established
 generation", it has left the next request queued. This also detects simultaneous
 checkpoint and private-volume loss. Use the idle-session path directly:
 `invalidate(key, expectedGeneration, nextSnapshot)` with a changed
-scope or version, then `finishRotation` and `releaseHeld`. Use this idle-session
-path for otherwise unusable stored state too. `recover(key)` may return older
+scope or version, then `finishRotation` and `releaseHeld`. This idle-session
+path also applies to other unusable state when the session is active and no
+request is running. If a request is running, use `recover` as described above.
+Do not call `invalidate` on a generation already draining after recovery.
+`recover(key)` may return older
 uncertain/cancelled request receipts (and require their authorization); that
 historical readback does not advance the generation. Do not delete receipt or request
 fences, substitute an old checkpoint over newer native history, or requeue an
@@ -298,7 +305,9 @@ Claude/Codex transcripts remain in private volumes; Pi history is in its bounded
 checkpoint. Old generation locations are retained as opaque identifiers for
 operator cleanup. Context versions and scope IDs should be opaque, not content.
 
-To erase: invalidate first, stop the worker/native processes, and use
+To erase an active session, invalidate first. If recovery has already entered
+draining, continue from that state without another invalidation. Stop the
+worker/native processes and use
 `nativeStateForDeletion(key)` while draining to obtain the exact member and native
 thread IDs. `erase(key)` requires the drain lease and clears database snapshot,
 checkpoint, prompt, reply, tool-result and legacy note contents. It leaves a
