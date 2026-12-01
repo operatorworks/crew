@@ -219,7 +219,7 @@ JSON file:
   "unit": "usd-per-million-tokens",
   "models": {
     "claude-sonnet-4-6": { "input": "3", "output": "15", "cachedInput": "0.3", "cacheWrite": "3.75" },
-    "gpt-5.4": { "input": "1.25", "output": "10", "cachedInput": "0.125" }
+    "operator-priced-route": { "input": "1.25", "output": "10", "cachedInput": "0.125" }
   }
 }
 ```
@@ -289,7 +289,7 @@ The [trusted-context lane](trusted-application-context.md) recorded no usage bef
 change, for three reasons:
 
 - Its drivers returned only text and a checkpoint (`trusted-native.ts`, `trusted-pi.ts`,
-  `trusted-claude.ts`). The Codex trusted lane has been removed.
+  `trusted-claude.ts`).
 - Its runner, `runTrustedRequest`, runs in the embedding backend's process, not the
   supervisor host, which was the one place rows were written.
 - A ledger row needed a `native_launches` row (migration 31's foreign key), which
@@ -299,7 +299,9 @@ change, for three reasons:
 Each trusted driver now returns what its SDK reported, through the same capture
 functions as the member lane: Pi the replies the host relayed to its confined worker for
 the request; Claude the sum of the request's queries, one per tool round trip, and
-`unknown` if any query reported nothing usable. `runTrustedRequest` writes one row per trusted
+`unknown` if any query reported nothing usable. Codex uses the shared Switchboard
+driver's cumulative counters and checkpoint baseline to capture this request's
+usage, including its tool round trips. `runTrustedRequest` writes one row per trusted
 request with the same writer, after the native turn returns and before the reply
 commits, priced from the operator's table like any other row. It reads
 `BIRBCREW_USAGE_PRICES_PATH` in the embedding process, once; pass a table as its fifth
@@ -313,11 +315,10 @@ request. A trusted request runs at most once, under one token, so its ID identif
 model work as a launch generation does, and a unique index keeps one row per request.
 The unit is coarser than the member lane's: there each segment of a request has its own
 row, while a trusted request is one row, written only when its whole native turn
-returns. A trusted request that fails, is cancelled or loses its lease to a rotation
-records nothing, including the model calls it had already finished (a Claude tool round
-trip or a Pi tool call), so the lane undercounts more on failure. Codex has no trusted
-lane. One whose commit then finds the generation stale keeps its row, because the tokens
-were spent.
+returns. A request that fails or is cancelled before its usage write records nothing,
+including model calls it had already finished, so the lane undercounts on failure.
+Once the usage row is written it survives subsequent cancellation, lease loss or
+reply-commit refusal, because the tokens were spent.
 
 The lane's guarantees do not change. The row holds counts and a model name, never the
 context, prompt, reply or tool data; nothing enters Temporal. `erase()` leaves the row,
@@ -676,9 +677,12 @@ limit and the earlier total, unchanged by resume, and admits the request the sou
 refused.
 
 `trusted-runner.test.ts` (`npm run test:trusted`) runs `runTrustedRequest` with the real
-Pi and Claude SDKs against fixtures that report usage, through a tool round trip and a
+Pi, Claude and Codex SDKs against fixtures that report usage, through a tool round trip and a
 context rotation, and checks one priced row per trusted request with the counts of
-every model call it made. A Codex profile is refused before a request is claimed.
+every model call it made. Codex preserves configured model routes; an invalid or retired
+Codex model is refused before a request is claimed. The rates above are illustrative
+operator configuration, not published prices for any model. Unpriced aliases retain
+token attribution with a null cost estimate.
 
 `npm run test:api:service` (the integration API workflow's `actual-service` job, with
 Temporal) gives its worker a price table and reads `/v1/usage` back over HTTP: each of

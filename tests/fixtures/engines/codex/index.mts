@@ -32,7 +32,7 @@ export async function createFixture(onFailure: () => void) {
               }
               subscriber.next({ type: E.TEXT_MESSAGE_CONTENT, messageId, delta });
             },
-          }, { ownerId: "fixture-owner", memberId, stateDir: root, model: "gpt-5.4", baseUrl: provider.url });
+          }, { ownerId: "fixture-owner", memberId, stateDir: root, model: "gpt-6.2-sol", baseUrl: provider.url });
           sessions.set(threadId, result.checkpoint);
           if (started) subscriber.next({ type: E.TEXT_MESSAGE_END, messageId });
           subscriber.next({ type: E.RUN_FINISHED, threadId, runId });

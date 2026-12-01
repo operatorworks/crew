@@ -7,7 +7,7 @@ import type { MemberProfile } from "../../src/service/profiles.ts";
 const endpoints = z.strictObject({ claude: z.url(), codex: z.url(), pi: z.url() })
   .parse(JSON.parse(process.env.BIRBCREW_PROXY_FIXTURE_ENDPOINTS ?? "null"));
 const engines = ["claude", "codex", "pi"] as const;
-const models = { claude: "claude-sonnet-4-6", codex: "gpt-5.4", pi: "fixture-chat" } as const;
+const models = { claude: "claude-sonnet-4-6", codex: "gpt-6.2-sol", pi: "fixture-chat" } as const;
 const protocols = { claude: "anthropic-messages", codex: "openai-responses", pi: "openai-chat-completions" } as const;
 const configured: Awaited<ReturnType<typeof createProxyProfile>>[] = [];
 const profile: MemberProfile = { accountId: "synthetic-restart-account" };

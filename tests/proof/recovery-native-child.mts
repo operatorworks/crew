@@ -20,7 +20,7 @@ const probe=spawnSync('/app/.proof/bin/member-launch',[String(process.pid),proce
 assert.equal(probe.status,0,`Native isolation prerequisite failed: status=${probe.status}, signal=${probe.signal}, stderr=${probe.stderr}`);
 assert.equal(probe.stdout,'native-isolation-ready');
 const checkpointFile='/native/checkpoints.json';
-const models={claude:'claude-sonnet-4-6',codex:'gpt-5.4',pi:'fixture-chat'} as const;
+const models={claude:'claude-sonnet-4-6',codex:'gpt-6.2-sol',pi:'fixture-chat'} as const;
 const protocols={claude:'anthropic-messages',codex:'openai-responses',pi:'openai-chat-completions'} as const;
 type Saved={engine:'claude'|'codex'|'pi';threadId:string;memberId:string;nonce:string;checkpoint:Checkpoint};
 const saved:Saved[]=mode==='source'?[]:JSON.parse(await readFile(checkpointFile,'utf8'));

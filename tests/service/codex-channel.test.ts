@@ -77,3 +77,13 @@ test("item completion is noted after the adapter sees the same bytes, including 
   assert.deepEqual(noted, ["msg_wait"]);
   assert.equal(Buffer.concat(forwarded).equals(line), true);
 });
+
+test("aborting a queued native write stops its reader before rejecting the handoff", { timeout: 5000 }, async t => {
+  const child = spawn(process.execPath, ["-e", "process.stdin.pause(); setInterval(() => {},1000)"], { stdio: ["pipe", "pipe", "pipe"] });
+  t.after(() => child.kill("SIGKILL"));
+  const channel = codexProcessChannel(child);
+  channel.listen({ data() {}, diagnostic() {}, ended() {} });
+  await assert.rejects(channel.write(Buffer.alloc(2_097_152, 32), AbortSignal.timeout(50)));
+  assert.ok(child.exitCode !== null || child.signalCode !== null, "handoff rejected while old reader could still consume queued bytes");
+  assert.equal(child.stdin?.destroyed, true);
+});

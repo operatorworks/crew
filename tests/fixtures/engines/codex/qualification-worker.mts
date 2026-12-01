@@ -15,7 +15,7 @@ await runCodexTurn({
       process.send?.({
         kind: "call", threadId: call.pending.target.session.opaque, arguments: call.arguments,
         resume: { version: 1, engine: "codex", state: {
-          threadId, nativeId: call.pending.target.session.opaque, memberId, ownerDigest, model: "gpt-5.4", requestId: runId,
+          threadId, nativeId: call.pending.target.session.opaque, memberId, ownerDigest, model: "gpt-6.2-sol", requestId: runId,
           session: call.pending.target.session, fingerprint: null, priorTotal: null,
         } },
       });
@@ -29,5 +29,5 @@ await runCodexTurn({
       return answered.promise.then(({ text, isError }) => codexToolContinuation(call.pending.target, text, isError));
     },
   },
-}, { ownerId, memberId, stateDir, model: "gpt-5.4", baseUrl: provider });
+}, { ownerId, memberId, stateDir, model: "gpt-6.2-sol", baseUrl: provider });
 process.send?.({ kind: "done" });

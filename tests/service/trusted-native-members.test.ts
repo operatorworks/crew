@@ -42,7 +42,7 @@ for(const engine of ["pi","claude","codex"] as const) {
     const observed:string[][]=[];
     const provider=engine==="pi"?await piProvider():engine==="claude"?await startClaudeFixtureProvider(()=>{},value=>{observed.push(value.tools);}):await startProvider(undefined,undefined,"application");
     t.after(provider.close);
-    const model=engine==="pi"?"fixture-chat":engine==="claude"?"claude-sonnet-4-6":"gpt-5.4";
+    const model=engine==="pi"?"fixture-chat":engine==="claude"?"claude-sonnet-4-6":"gpt-6.2-sol";
     const profile=await createProxyProfile({engine,model,protocol:engine==="pi"?"openai-chat-completions":engine==="claude"?"anthropic-messages":"openai-responses",
       accountId:"trusted-fixture",endpoint:provider.url+(engine==="pi"?"/chat/completions":engine==="claude"?"/v1/messages":"/responses"),
       allowHttpLoopback:true,resolveCredential:async()=>({headers:{Authorization:"Bearer fixture-only"},expiresAt:Date.now()+60000})});
@@ -55,17 +55,13 @@ for(const engine of ["pi","claude","codex"] as const) {
       async dispatch(call){calls.push({nativeCallId:call.nativeCallId,toolName:call.toolName});
         return {text:call.toolName==="choose_next_step"?"inspect":JSON.stringify({kind:"recorded",nativeCallId:call.nativeCallId,receipt:{receiptId:"receipt-fixture",operationId:(call.args as any).operation_id}}),isError:false};},
       onToolDelivered(call){acks.push(call);}};
-    if (engine === "codex") {
-      await assert.rejects(runTrustedNativeTurn(input, selected), /Codex trusted lane was removed/);
-      return;
-    }
     const first=await runTrustedNativeTurn(input,selected);assert.ok(first.text.includes("private-A"));
     const restored=await runTrustedNativeTurn({...input,runId:randomUUID(),text:"recall",checkpoint:first.checkpoint},selected);assert.ok(restored.text.includes("private-A"));
     await assert.rejects(runTrustedNativeTurn({...input,runId:randomUUID(),binding:"owner/B/v1/g1",checkpoint:restored.checkpoint},selected),/scope or capabilities/);
     const rotated=await runTrustedNativeTurn({...input,threadId:randomUUID(),runId:randomUUID(),text:"recall",context:"Scope B",binding:"owner/B/v1/g2"},selected);assert.ok(rotated.text.includes("none"));
     const read=await runTrustedNativeTurn({...input,threadId:randomUUID(),runId:randomUUID(),text:engine==="claude"?"next step":"choose"},selected);assert.ok(read.text.includes("inspect"));
     const operation=randomUUID();const effect=await runTrustedNativeTurn({...input,threadId:randomUUID(),runId:operation,text:"record "+operation},selected);assert.ok(effect.text.includes("receipt-fixture"));
-    assert.equal(calls.length,2);assert.deepEqual(acks,calls);
+    assert.equal(calls.length,2);assert.deepEqual(acks,engine==="codex"?[]:calls);
     if(engine==="pi" && "catalogs" in provider)for(const names of provider.catalogs as string[][])assert.deepEqual([...names].sort(),tools.map(t=>t.name).sort());
     if(engine==="claude")for(const names of observed)assert.deepEqual([...names].sort(),tools.map(t=>"mcp__ag_ui__"+t.name).sort());
   });

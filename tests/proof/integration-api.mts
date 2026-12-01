@@ -20,7 +20,7 @@ await withServices({ label: "integration-api" }, async s => {
   } }), { mode: 0o600 });
   const prices = join(s.directory, "prices.json");
   await writeFile(prices, JSON.stringify({ version: 1, unit: "usd-per-million-tokens", models: {
-    "claude-sonnet-4-6": { input: "3", output: "15" }, "gpt-5.4": { input: "1.25", cachedInput: "0.125", output: "10" },
+    "claude-sonnet-4-6": { input: "3", output: "15" }, "gpt-6.2-sol": { input: "1.25", cachedInput: "0.125", output: "10" },
   } }), { mode: 0o600 });
   s.env.BIRBCREW_USAGE_PRICES_PATH = prices;
   let endpoint = "";
@@ -114,7 +114,7 @@ await withServices({ label: "integration-api" }, async s => {
           // so (600 × $1.25 + 400 × $0.125 + 50 × $10); Pi's provider reports nothing.
           const usage = await (await rawRequest(`/v1/usage/records?conversationId=${conversationId}`)).json();
           const metered = { claude: { state: "reported", model: "claude-sonnet-4-6", inputTokens: 10, outputTokens: 10, estimatedCostUsd: "0.00018" },
-            codex: { state: "reported", model: "gpt-5.4", inputTokens: 1000, outputTokens: 50, estimatedCostUsd: "0.0013" },
+            codex: { state: "reported", model: "gpt-6.2-sol", inputTokens: 1000, outputTokens: 50, estimatedCostUsd: "0.0013" },
             pi: { state: "unknown", model: "fixture-chat", inputTokens: null, outputTokens: null, estimatedCostUsd: null } }[engine];
           assert.deepEqual(usage.records.map((r: Record<string, unknown>) => ({ lane: r.lane, state: r.state, model: r.model,
             inputTokens: r.inputTokens, outputTokens: r.outputTokens, costUsd: r.costUsd, estimatedCostUsd: r.estimatedCostUsd })),

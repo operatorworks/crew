@@ -93,7 +93,7 @@ async function proxyFixture(engine: "claude" | "codex" | "pi", model: string) {
 
 for (const engine of ["claude", "codex", "pi"] as const) {
   test(`${engine}: proxy signs every native request, preserves tools and cold profiles, and cancels streaming`, { timeout: 240_000 }, async t => {
-    const model = engine === "claude" ? "claude-sonnet-4-6" : engine === "codex" ? "gpt-5.4" : "fixture-chat";
+    const model = engine === "claude" ? "claude-sonnet-4-6" : engine === "codex" ? "gpt-6.2-sol" : "fixture-chat";
     const protocol = engine === "claude" ? "anthropic-messages" : engine === "codex" ? "openai-responses" : "openai-chat-completions";
     const fixture = await proxyFixture(engine, model);
     t.after(fixture.close);

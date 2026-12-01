@@ -14,6 +14,13 @@ const providerInput = z.object({ tools: nativeTools.default([]), input: z.array(
 })) });
 const textParts = z.array(z.object({ type: z.literal("input_text"), text: z.string() }));
 type InputItem = z.infer<typeof providerInput>["input"][number];
+export type ProviderScript = (prompt: string) =>
+  | { kind: "call"; name: string; namespace?: string; arguments: Record<string, unknown>; callId: string; replyDelayMs?: number }
+  | { kind: "forced-call"; name: string; namespace?: string; arguments: Record<string, unknown>; callId: string; delayMs: number }
+  | { kind: "calls"; calls: { name: string; namespace?: string; arguments: Record<string, unknown>; callId: string }[] }
+  | { kind: "custom-call"; namespace?: string; name: string; input: string; callId: string }
+  | { kind: "oversized-reply" }
+  | undefined;
 
 function send(response: ServerResponse, type: string, value: Record<string, unknown>) {
   response.write("event: " + type + "\ndata: " + JSON.stringify({ type, ...value }) + "\n\n");
@@ -30,18 +37,22 @@ function assistantMessage(response: ServerResponse, text: string, phase: "commen
 
 export async function startProvider(onFailure = () => {},
   onRequest?: (prompt:string, instructions:string, messages:string, continuation:boolean) => void,
-  dynamicNamespace?: string, usage?: (request: number) => Record<string, unknown>) {
+  dynamicNamespace?: string, usage?: (request: number) => Record<string, unknown>, script?: ProviderScript) {
   const toolSurfaces: z.infer<typeof providerInput>["tools"][] = [];
   const requests: InputItem[][] = [];
+  const models: string[] = [];
+  const otherRequests: string[] = [];
   let cancelled = 0;
   const server = createServer(async (request, response) => {
     response.once("close", () => { if (!response.writableEnded) cancelled++; });
     try {
       if (request.method !== "POST" || (request.url !== "/responses" && request.url !== "/v1/responses")) {
+        otherRequests.push(request.method + " " + request.url);
         response.writeHead(404).end(); return;
       }
       const body = await json(request);
       const {input,tools} = providerInput.parse(body);
+      models.push(z.object({ model: z.string() }).parse(body).model);
       const additional = input.filter(i => i.type === "additional_tools").flatMap(i => nativeTools.parse(i.tools));
       toolSurfaces.push([...tools, ...additional]);
       requests.push(input);
@@ -66,7 +77,7 @@ export async function startProvider(onFailure = () => {},
         response.end(); return;
       }
       const lastUser = input.findLastIndex(i => i.role === "user");
-      const output = input.slice(lastUser + 1).findLast(i => i.type === "function_call_output") ??
+      const output = input.slice(lastUser + 1).findLast(i => i.type === "function_call_output" || i.type === "custom_tool_call_output") ??
         (prompt === "continue" ? input.findLast(i => i.type === "function_call_output") : undefined);
       if (output && process.env.BIRBCREW_PROOF_CODEX_REQUESTS) {
         // Record only fixture UUIDs and fixed outcome markers, never provider requests.
@@ -77,10 +88,32 @@ export async function startProvider(onFailure = () => {},
       }
       const gate = streamGate(prompt);
       const echoCall = prompt?.startsWith("review ") === true;
+      const scripted = script?.(prompt ?? "");
+      if (output && scripted?.kind === "call" && scripted.replyDelayMs) await new Promise(resolve => setTimeout(resolve, scripted.replyDelayMs));
       let messageIndex = 0;
       const commentary = (text: string, phase: "commentary" | "final_answer") =>
         assistantMessage(response, text, phase, messageIndex++);
-      if (gate) {
+      if (scripted?.kind === "oversized-reply") {
+        const itemId = "msg_" + randomUUID();
+        send(response, "response.output_item.added", { output_index: 0,
+          item: { type: "message", id: itemId, role: "assistant", content: [] } });
+        send(response, "response.output_text.delta", { output_index: 0, item_id: itemId, content_index: 0, delta: "x".repeat(65_537) });
+        return;
+      } else if (scripted?.kind === "forced-call") {
+        await new Promise(resolve => setTimeout(resolve, scripted.delayMs));
+        send(response, "response.output_item.done", { item: { type: "function_call", call_id: scripted.callId,
+          name: scripted.name, namespace: scripted.namespace, arguments: JSON.stringify(scripted.arguments) } });
+      } else if (scripted?.kind === "calls" && !output) {
+        for (const [output_index, call] of scripted.calls.entries()) send(response, "response.output_item.done", { output_index, item: {
+          type: "function_call", call_id: call.callId, name: call.name, namespace: call.namespace, arguments: JSON.stringify(call.arguments),
+        } });
+      } else if ((scripted?.kind === "call" || scripted?.kind === "custom-call") && !output) {
+        send(response, "response.output_item.done", { item: scripted.kind === "call" ? {
+          type: "function_call", call_id: scripted.callId, name: scripted.name,
+          ...(scripted.namespace !== undefined && { namespace: scripted.namespace }),
+          arguments: JSON.stringify(scripted.arguments),
+        } : { type: "custom_tool_call", call_id: scripted.callId, name: scripted.name, namespace: scripted.namespace, input: scripted.input } });
+      } else if (gate) {
         for (const [index,text] of ["first"," second"].entries()) {
           const item = {type:"message",id:"msg_" + randomUUID(),role:"assistant",
             phase:index ? "final_answer" : "commentary",content:[{type:"output_text",text}]};
@@ -132,7 +165,7 @@ export async function startProvider(onFailure = () => {},
   await once(server, "listening");
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("Local provider failed to bind");
-  return {url:"http://127.0.0.1:" + address.port, requests, toolSurfaces, cancelled:()=>cancelled, async close() {
+  return {url:"http://127.0.0.1:" + address.port, requests, models, otherRequests, toolSurfaces, cancelled:()=>cancelled, async close() {
     const closed = once(server, "close");
     server.close(); server.closeAllConnections(); await closed;
   }};

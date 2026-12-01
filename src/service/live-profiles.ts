@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readCodexSubscription } from "./codex-subscription.ts";
 import { codexSubscriptionHome, credential, goEndpoint, goModel, readLiveProfiles, userAgent } from "./accounts.ts";
 import { createProvider, InMemoryCredentialStore, InMemoryModelsStore, type StreamOptions } from "@earendil-works/pi-ai";
@@ -7,6 +8,18 @@ import { withOpenCodeSessionHeader } from "@earendil-works/pi-ai/providers/openc
 import { ModelRuntime, type ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { z } from "zod";
 import type { MemberProfile } from "./profiles.ts";
+
+const profileVariants = {
+  crew: {delegateTask:true,protectedTool:"record_work_item"},
+  "next-step": {humanTool:"choose_next_step"},
+  approval: {protectedTool:"record_work_item"},
+} as const;
+
+function codexProfileLabel(model: string) {
+  return /^[A-Za-z0-9._-]+$/.test(model) && Buffer.byteLength(model) <= 90 &&
+    !Object.keys(profileVariants).some(suffix => model.endsWith("." + suffix)) && !/^model-[0-9a-f]{64}$/.test(model) ? model :
+    `model-${createHash("sha256").update(model).digest("hex")}`;
+}
 
 const modelsResponse = z.object({ data: z.array(z.object({ id: z.string() })) });
 
@@ -105,20 +118,20 @@ export async function loadLiveProfiles(env: NodeJS.ProcessEnv, transport: typeof
   if (accounts.codex?.provider === "chatgpt-subscription") {
     const { model, account_id } = accounts.codex;
     const home = codexSubscriptionHome(env);
-    configured.set(`chatgpt-${model}.v1`, {
+    configured.set(`chatgpt-${codexProfileLabel(model)}.v1`, {
       accountId: account_id,
       codex: { model, authorize: configuredAccount, subscription: () => subscriptionCredential(home, account_id) },
     });
   } else if (accounts.codex) {
     const { model, account } = accounts.codex;
-    configured.set(`openai-${model}.v1`, { accountId: account,
+    configured.set(`openai-${codexProfileLabel(model)}.v1`, { accountId: account,
       codex: { model, authorize: configuredAccount, apiKey: credential(env.BIRBCREW_CODEX_API_KEY, "BIRBCREW_CODEX_API_KEY") } });
   }
   for (const [name, profile] of [...configured]) {
-    if (profile.pi) configured.set(name.replace(/\.v1$/, ".crew.v1"), { ...profile, delegateTask: true, protectedTool: "record_work_item" });
-
-    configured.set(name.replace(/\.v1$/, ".next-step.v1"), { ...profile, humanTool: "choose_next_step" });
-    configured.set(name.replace(/\.v1$/, ".approval.v1"), { ...profile, protectedTool: "record_work_item" });
+    for (const [suffix,variant] of Object.entries(profileVariants)) {
+      if (suffix === "crew" && !profile.pi) continue;
+      configured.set(name.replace(/\.v1$/, `.${suffix}.v1`), {...profile,...variant});
+    }
   }
   if (accounts.cursor) {
     configured.set("cursor.v1", {

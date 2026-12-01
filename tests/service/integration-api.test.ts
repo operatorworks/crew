@@ -4,7 +4,7 @@ import { ajv, gatewayFixture, openApi, responseValidator, validateResponse } fro
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { routes } from "@birbcrew/client/contract";
+import { routes, capabilitiesSchema } from "@birbcrew/client/contract";
 import { once } from "node:events";
 import { connect as connectTcp, createServer as createTcpServer, type Socket } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
@@ -710,7 +710,13 @@ test("published OpenAPI accepts real core gateway responses and keeps request bo
     checked.add(operation);
     return validateResponse(operation, response);
   }
-  await check("capabilities", "/v1/capabilities");
+  const capabilities = await check("capabilities", "/v1/capabilities");
+  const capabilityValidator = responseValidator("capabilities",200);
+  for (const retiredModelFamilies of [[],["gpt-5.4"],["gpt-5.4","gpt-5.5"]]) {
+    const payload = {...capabilities,trustedContext:{...capabilities.trustedContext,codex:{...capabilities.trustedContext.codex,retiredModelFamilies}}};
+    assert.equal(capabilityValidator(payload),retiredModelFamilies.length===1);
+    assert.equal(capabilitiesSchema.safeParse(payload).success,retiredModelFamilies.length===1);
+  }
   await validateResponse("health", await f.api("/v1/health"));
   checked.add("health");
   const profile = "openapi-" + randomUUID();

@@ -33,7 +33,7 @@ export const profiles = new Map<string, MemberProfile>([["fixture.v1", {
     if (last?.role === "user") observed("pi", contentText(last.content));
   }) : undefined,
   claude: provider && { model: "claude-sonnet-4-6", apiKey: "synthetic", baseUrl: provider.url },
-  codex: codexProvider && { model: "gpt-5.4", baseUrl: codexProvider.url },
+  codex: codexProvider && { model: "gpt-6.2-sol", baseUrl: codexProvider.url },
 }]]);
 const chat = profiles.get("fixture.v1")!;
 profiles.set("fixture.next-step.v1", { ...chat, humanTool: "choose_next_step" });

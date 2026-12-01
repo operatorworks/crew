@@ -34,7 +34,7 @@ test("Codex resumes the pinned rollout, rejects damaged or untrusted native stor
   const prompts: string[] = [];
   const provider = await startProvider(undefined, (prompt) => { prompts.push(prompt); });
   t.after(provider.close);
-  const profile = { ownerId: randomUUID(), memberId: randomUUID(), model: "gpt-5.4", baseUrl: provider.url, stateDir };
+  const profile = { ownerId: randomUUID(), memberId: randomUUID(), model: "gpt-6.2-sol", baseUrl: provider.url, stateDir };
   const threadId = randomUUID(), fact = randomUUID();
   const seen: string[] = [], text: string[] = [];
   const input = { threadId, runId: randomUUID(), text: "remember " + fact, signal: t.signal, checkpoint: null,
@@ -133,7 +133,7 @@ test("Codex uses per-turn subscription credentials for the same native thread wi
         assert.ok(tokens.every(token => !codexPinnedConfigArgs.some(arg => arg.includes(token))));
       }
       const body = z.object({
-        store: z.literal(false), stream: z.literal(true), model: z.literal("gpt-5.4"), input: z.array(z.unknown()).min(1),
+        store: z.literal(false), stream: z.literal(true), model: z.literal("gpt-6.2-sol"), input: z.array(z.unknown()).min(1),
       }).parse(await json(req));
       assert.ok(JSON.stringify(body.input).includes(marker));
       assert.ok(JSON.stringify(body.input).includes("You are a BirbCrew coworker."));
@@ -151,7 +151,7 @@ test("Codex uses per-turn subscription credentials for the same native thread wi
   const address = server.address();
   assert.ok(address && typeof address === "object");
   let tokenIndex = 0;
-  const profile = { ownerId: randomUUID(), memberId: randomUUID(), stateDir, model: "gpt-5.4",
+  const profile = { ownerId: randomUUID(), memberId: randomUUID(), stateDir, model: "gpt-6.2-sol",
     baseUrl: "http://127.0.0.1:" + address.port + "/scoped", authorize: async () => {},
     subscription: async () => ({ accessToken: tokens[tokenIndex++], accountId: account }) };
   const input = { threadId: randomUUID(), runId: randomUUID(), text: "Remember " + marker, checkpoint: null, signal: t.signal };
@@ -212,7 +212,7 @@ test("actual Codex image reads are confined to the conversation on first invocat
   t.after(() => { server.closeAllConnections(); return new Promise<void>((resolve) => server.close(() => resolve())); });
   const addr = server.address();
   assert.ok(addr && typeof addr === "object");
-  const profile = { ownerId, memberId, stateDir, model: "gpt-5.4", baseUrl: "http://127.0.0.1:" + addr.port };
+  const profile = { ownerId, memberId, stateDir, model: "gpt-6.2-sol", baseUrl: "http://127.0.0.1:" + addr.port };
   const saved = process.env.OPENAI_API_KEY;
   process.env.OPENAI_API_KEY = ambient;
   t.after(() => { if (saved === undefined) delete process.env.OPENAI_API_KEY; else process.env.OPENAI_API_KEY = saved; });
@@ -235,7 +235,7 @@ test("actual Codex image reads are confined to the conversation on first invocat
   assert.ok(auth.every((header) => header === undefined));
 });
 
-for (const model of ["gpt-5.4", "gpt-6.1-sol"]) test(`${model} receives each host tool response on its original live call`, { timeout: 45_000 }, async t => {
+for (const model of ["gpt-6.2-sol", "gpt-6.1-sol"]) test(`${model} receives each host tool response on its original live call`, { timeout: 45_000 }, async t => {
   const stateDir = await mkdtemp(join(tmpdir(), "birb-codex-host-"));
   t.after(() => rm(stateDir, { recursive: true, force: true }));
   const receipt = randomUUID(), denied = "denied-" + randomUUID();
@@ -317,9 +317,9 @@ for (const model of ["gpt-5.4", "gpt-6.1-sol"]) test(`${model} receives each hos
   assert.equal(calls[0]!.thread, calls[1]!.thread);
   assert.deepEqual(confirmation, [receipt, denied]);
   assert.equal(shapes.length, 4);
-  // gpt-5.4 puts the host namespace on the Responses tools list. gpt-6.1-sol keeps the
+  // gpt-6.2-sol puts the host namespace on the Responses tools list. gpt-6.1-sol keeps the
   // same declaration at thread start and omits that namespace from the model call.
-  if (model === "gpt-5.4") {
+  if (model === "gpt-6.2-sol") {
     assert.ok(namespaces >= 1);
     assert.equal(schemas.length, namespaces);
   }
@@ -364,7 +364,7 @@ test("request_user_input is declined when no person is attached", { timeout: 40_
   assert.ok(addr && typeof addr === "object");
   const result = await runCodexTurn({
     threadId: randomUUID(), runId: randomUUID(), text: "ask a person", checkpoint: null, signal: t.signal,
-  }, { ownerId: randomUUID(), memberId: randomUUID(), stateDir, model: "gpt-5.4", baseUrl: "http://127.0.0.1:" + addr.port });
+  }, { ownerId: randomUUID(), memberId: randomUUID(), stateDir, model: "gpt-6.2-sol", baseUrl: "http://127.0.0.1:" + addr.port });
   assert.equal(result.text, "declined");
 });
 
@@ -376,7 +376,7 @@ test("hard killing the host stops its Codex CLI and preserves unrelated conversa
   t.after(() => rm(stateDir, { force: true, recursive: true }));
   const provider = await startProvider();
   t.after(provider.close);
-  const profile = { ownerId: randomUUID(), memberId: randomUUID(), model: "gpt-5.4", baseUrl: provider.url, stateDir };
+  const profile = { ownerId: randomUUID(), memberId: randomUUID(), model: "gpt-6.2-sol", baseUrl: provider.url, stateDir };
   const threadId = randomUUID(), runId = randomUUID();
   const module = new URL("../../../../src/service/codex.ts", import.meta.url).href;
   const host = spawn(process.execPath, ["--input-type=module", "-e", `

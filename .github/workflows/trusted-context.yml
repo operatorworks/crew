@@ -5,9 +5,13 @@ on:
       - 'src/service/**'
       - 'native/**'
       - 'tests/service/**'
+      - 'tests/client/**'
       - 'tests/fixtures/engines/**'
       - 'package*.json'
       - 'vendor/**'
+      - 'packages/client/**'
+      - 'scripts/generate-openapi.mjs'
+      - 'docs/trusted-application-context.md'
       - '.github/workflows/trusted-context.yml'
   workflow_dispatch:
 permissions:
@@ -41,7 +45,12 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm run test:trusted
+      - run: npm run test:codex
       - name: Existing member store and proxy regression
         run: |
           node --test tests/service/store.test.ts
           npm run test:proxy
+      - name: Public trusted capability contract
+        run: |
+          npm run test:client
+          npm run check:openapi
