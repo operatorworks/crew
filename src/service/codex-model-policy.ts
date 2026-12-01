@@ -25,9 +25,10 @@ export async function codexModelPolicy(signal: AbortSignal): Promise<CodexModelP
   signal.throwIfAborted();
   if (cached) return cached;
   const home = await mkdtemp(join(tmpdir(), "crew-codex-models-"));
+  let result: CodexModelPolicy;
   try {
     const raw = await new Promise<Buffer>((resolve, reject) => {
-      const child = spawn(codexExecutable(), ["-c", "analytics.enabled=false", "-c", "feedback.enabled=false", "debug", "models", "--bundled"], {
+      const child = spawn(codexExecutable("0.169.0"), ["-c", "analytics.enabled=false", "-c", "feedback.enabled=false", "debug", "models", "--bundled"], {
         cwd: home, env: { HOME: home, CODEX_HOME: home, TMPDIR: home, PATH: "" }, stdio: ["ignore", "pipe", "pipe"],
       });
       const chunks: Buffer[] = [];
@@ -57,9 +58,10 @@ export async function codexModelPolicy(signal: AbortSignal): Promise<CodexModelP
       ...model, tool_mode: "direct", apply_patch_tool_type: null, experimental_supported_tools: [],
     })) });
     if (Buffer.byteLength(contents) !== 744_955 || digest(contents) !== restrictedDigest) throw new Error("Codex restricted model policy pin mismatch");
-    const result = Object.freeze({ contents, sha256: restrictedDigest, policyVersion: 1 as const, nativeVersion: "0.169.0" as const });
+    result = Object.freeze({ contents, sha256: restrictedDigest, policyVersion: 1 as const, nativeVersion: "0.169.0" as const });
     signal.throwIfAborted();
-    cached = result;
-    return result;
   } finally { await rm(home, { recursive: true, force: true }); }
+  signal.throwIfAborted();
+  cached = result;
+  return result;
 }

@@ -315,9 +315,9 @@ export class TrustedContextStore {
     const parsed = z.fromJSONSchema(tool.inputSchema).parse(args);
     const fingerprint = digest({toolName,args:parsed});
     let authority!: Authorization;
-    const admission = await this.transaction(async db => {
+    const admission = await this.transaction(async (db,_,control) => {
       const s = await this.current(db,claim,true); authority = {...this.authority(s,"dispatch",claim.requestId,toolName),arguments:parsed};
-      await this.allowed(authority,signal); signal.throwIfAborted();
+      await this.allowed(authority,control); control.throwIfAborted();
       const {rows:[prior]} = await db.query<{argument_digest:string;outcome:string;result:unknown;operation_id:string}>(`SELECT * FROM birbcrew_ts.trusted_tool_calls
         WHERE conversation_id=$1 AND request_id=$2 AND native_call_id=$3`,[claim.conversationId,claim.requestId,nativeCallId]);
       if (prior) {
@@ -377,9 +377,9 @@ export class TrustedContextStore {
         throw error instanceof TrustedContextError ? error : new TrustedContextError("uncertain");
       }
     }
-    return this.transaction(async db => {
+    return this.transaction(async (db,_,control) => {
       const s = await this.current(db,claim,true);
-      await this.allowed({...this.authority(s,"release",claim.requestId,toolName),arguments:parsed},signal); signal.throwIfAborted();
+      await this.allowed({...this.authority(s,"release",claim.requestId,toolName),arguments:parsed},control); control.throwIfAborted();
       if (releaseMode === "immediate") await db.query("UPDATE birbcrew_ts.trusted_tool_calls SET released=true WHERE conversation_id=$1 AND request_id=$2 AND native_call_id=$3",[claim.conversationId,claim.requestId,nativeCallId]);
       return {text:canonical(result),isError:false};
     },signal);

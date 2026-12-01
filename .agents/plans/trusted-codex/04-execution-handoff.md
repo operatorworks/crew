@@ -2,7 +2,7 @@
 
 Read00–05 and research/decision.md. Base is72bcd1f; historical interim implementation307940e had the executor and verified durable safety corrections, but its5.4-only scope is superseded. The user requires configured Switchboard Codex models and removal of5.4. User context is confirmed; no additional approval question remains.
 
-## Execution sequence (steps1–5 implemented; gates/review/merge ongoing)
+## Execution sequence and completion conditions
 
 1. Complete all refreshed constructive refinements; resolve material findings, align documents and mark Ready. Preserve immutable source/prompt hashes and earlier superseded artifacts.
 2. Add shared configured-route model validation and runtime offline pinned catalog derivation from05. Validate the policy before claim; retire5.4 at account/member/trusted boundaries.

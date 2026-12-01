@@ -9,9 +9,15 @@ import { ModelRuntime, type ExtensionFactory } from "@earendil-works/pi-coding-a
 import { z } from "zod";
 import type { MemberProfile } from "./profiles.ts";
 
+const profileVariants = {
+  crew: {delegateTask:true,protectedTool:"record_work_item"},
+  "next-step": {humanTool:"choose_next_step"},
+  approval: {protectedTool:"record_work_item"},
+} as const;
+
 function codexProfileLabel(model: string) {
   return /^[A-Za-z0-9._-]+$/.test(model) && Buffer.byteLength(model) <= 90 &&
-    !/\.(?:approval|next-step|crew)$/.test(model) && !/^model-[0-9a-f]{64}$/.test(model) ? model :
+    !Object.keys(profileVariants).some(suffix => model.endsWith("." + suffix)) && !/^model-[0-9a-f]{64}$/.test(model) ? model :
     `model-${createHash("sha256").update(model).digest("hex")}`;
 }
 
@@ -122,10 +128,10 @@ export async function loadLiveProfiles(env: NodeJS.ProcessEnv, transport: typeof
       codex: { model, authorize: configuredAccount, apiKey: credential(env.BIRBCREW_CODEX_API_KEY, "BIRBCREW_CODEX_API_KEY") } });
   }
   for (const [name, profile] of [...configured]) {
-    if (profile.pi) configured.set(name.replace(/\.v1$/, ".crew.v1"), { ...profile, delegateTask: true, protectedTool: "record_work_item" });
-
-    configured.set(name.replace(/\.v1$/, ".next-step.v1"), { ...profile, humanTool: "choose_next_step" });
-    configured.set(name.replace(/\.v1$/, ".approval.v1"), { ...profile, protectedTool: "record_work_item" });
+    for (const [suffix,variant] of Object.entries(profileVariants)) {
+      if (suffix === "crew" && !profile.pi) continue;
+      configured.set(name.replace(/\.v1$/, `.${suffix}.v1`), {...profile,...variant});
+    }
   }
   if (accounts.cursor) {
     configured.set("cursor.v1", {

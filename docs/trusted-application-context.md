@@ -92,8 +92,7 @@ const capabilities = await client.capabilities();
 const parsed = trustedContextCapabilityV1Schema.safeParse(capabilities.trustedContext);
 const supportsCodex = parsed.success && parsed.data.engines.includes("codex");
 ```
- `trustedContext.engines`
-lists the supported engines. Its `codex` object describes the
+The `codex` object describes the
 `trusted-codex-host-v2` checkpoint format, required native storage, legacy
 checkpoint refusal, and unknown tool-result delivery. The same declaration
 controls backend admission. Cursor and OpenCode cannot open a trusted session.
@@ -152,7 +151,8 @@ or manifest against an existing session fails closed; migrate/reconcile such a
 session deliberately rather than hot-mutating its capabilities.
 
 For Codex, `deadlineMs` bounds each individual tool invocation. Sequential sibling
-calls keep independent budgets. Once the batch is complete, final release checks
+calls keep independent budgets. Authorization may run repeatedly for individual
+results, the completed batch, and the guarded write; each checks current policy. Once the batch is complete, final release checks
 start a separate budget equal to the shortest registered deadline in that batch.
 That budget also covers the local handoff under the generation lock. The native
 write has an additional ten-second ceiling. Every application authorization
@@ -211,17 +211,20 @@ conflicts. A completed duplicate can return its stored receipt after fresh
 authorization, without invoking the handler again. An orphaned admission returns
 explicit uncertainty, never an automatic retry of the effect.
 
-After a worker disappears, call `recover(key)`. A live lease makes it busy. With
-no live lease it classifies the interrupted request as uncertain, returns receipt
-operation IDs/outcomes/result-release/acknowledgement status, and holds later queued work behind
-a generation barrier. Finish that barrier and explicitly release or cancel held
-requests. Recovery never calls an effect handler. If its acknowledgement is lost,
-`recover(key, requestId)` reconstructs the persisted uncertain outcome and receipt
-status without advancing the generation again. The same explicit request lookup
-works after context rotation has marked that interrupted request `cancelled`:
-request cancellation does not imply its effect was rolled back. Receipt outcomes
-remain `completed` when known, or `uncertain` when admitted without a recorded
-outcome. Readback never re-executes a tool or revives a cancelled request.
+For an active session whose worker disappeared with a running request, call
+`recover(key)`. A live lease makes it busy. With no live lease it classifies the
+interrupted request as uncertain, clears the checkpoint, creates a draining
+generation, returns receipt status, and holds later queued work. Reconcile the
+receipts, then call `finishRotation(key)` and explicitly `releaseHeld` in durable
+order. If invalidation already put the session into draining, wait for its leases
+to stop and use `finishRotation`; do not call `recover` or `invalidate` again.
+
+Recovery never calls an effect handler. If its acknowledgement is lost,
+`recover(key, requestId)` reads the persisted uncertain outcome and receipt status
+without advancing the generation again. The same lookup works after rotation
+classified the request as cancelled. Cancellation does not imply effect rollback;
+known outcomes remain completed and orphaned admissions remain uncertain.
+Readback never re-executes a tool or revives a cancelled request.
 
 Recovery requires current `output` permission and a fresh `receipt` authorization
 for **each original operation**. The policy input contains the historical `scope`
@@ -259,19 +262,9 @@ native history, and changed history fail explicitly. No replacement session
 opens automatically. The lower-level native helper treats `checkpoint: null`
 as an explicit fresh-session request; backend continuation uses the store.
 
-Recovery requires current output authorization and historical receipt
-authorization for every retained operation. A denial rolls back the recovery
-transition. Restore the appropriate authority before retrying.
-
-1. If a request is still running after failure or cancellation, stop its worker
-   and call `recover(key)`. Surviving native or effect leases return `busy`.
-   Recovery classifies the interrupted request as uncertain, holds later work,
-   clears the checkpoint, and enters a new draining generation.
-2. Reconcile its receipts. `recover(key, requestId)` repeats authorized readback
-   without advancing the generation again.
-3. Call `finishRotation(key)` after leases drain. Explicitly release or cancel
-   held requests with `releaseHeld`, preserving durable order. The next request
-   opens a fresh native session.
+For a refused checkpoint after the request was claimed, follow the
+[shared recovery procedure](#crashes-receipts-and-acknowledgements), using both
+the session phase and request phase to choose the next step.
 
 If `begin` reports "Trusted Codex checkpoint is missing for an established
 generation", it has left the next request queued. This also detects simultaneous
@@ -279,7 +272,8 @@ checkpoint and private-volume loss. Use the idle-session path directly:
 `invalidate(key, expectedGeneration, nextSnapshot)` with a changed
 scope or version, then `finishRotation` and `releaseHeld`. This idle-session
 path also applies to other unusable state when the session is active and no
-request is running. If a request is running, use `recover` as described above.
+request is running. For an active session with a running request, use the shared recovery procedure.
+For a session already draining, wait for leases and call `finishRotation`.
 Do not call `invalidate` on a generation already draining after recovery.
 `recover(key)` may return older
 uncertain/cancelled request receipts (and require their authorization); that
@@ -292,9 +286,6 @@ uncertain effect automatically.
 Credentials belong in the proxy resolver/profile, never snapshot text, prompts,
 arguments or tool results. The application is responsible for excluding them;
 this service cannot reliably identify every possible secret in arbitrary text.
-Codex rechecks current generation and release permission for every result after
-all tools in a native batch settle, before sending the batch to the model. A
-later tool cannot revoke an earlier result and still have that result sent.
 
 No credential callback/value is serialized by the trusted-context integration.
 

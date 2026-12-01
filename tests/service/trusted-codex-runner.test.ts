@@ -513,3 +513,24 @@ test("cancelled receipt update releases an already-held generation lock",{timeou
       catch(error){if(!denied("55P03")(error)||Date.now()>limit)throw error;await delay(20);}}
   } finally {await blocker.query("ROLLBACK");blocker.release();}
 });
+
+for (const phase of ["dispatch","release"] as const) test(`control loss cancels stalled ${phase} authorization`,{timeout:10000},async t=>{
+  let entered!:()=>void,finish!:()=>void;
+  const reached=new Promise<void>(r=>{entered=r}),pending=new Promise<void>(r=>{finish=r});
+  const application:TrustedApplication={id:"lost-policy-"+phase,authorize:async authority=>{if(authority.phase===phase&&authority.toolName){entered();await pending;}return true;},
+    tools:[{name:"read_fixture",description:"Read fixture",kind:"read",inputSchema:{type:"object",properties:{},additionalProperties:false},maxArgumentBytes:512,maxResultBytes:1024,deadlineMs:5000,execute:async()=>"fixture"}]};
+  const f=await setup(t,{application});await f.store.submit(f.key,randomUUID(),"choose");const start=await f.store.begin(f.key);assert.ok(start);
+  const failed=assert.rejects(f.store.dispatch(start.claim,"lost-policy","read_fixture",{},AbortSignal.timeout(5000),"deferred"));
+  try {await reached;
+    const observer=await f.pool.connect();await observer.query("BEGIN");
+    const {rows:[{pid:observerPid}]}=await observer.query<{pid:number}>("SELECT pg_backend_pid() AS pid");
+    const waiting=observer.query("SELECT 1 FROM birbcrew_ts.trusted_sessions WHERE conversation_id=$1 FOR UPDATE",[f.key.conversationId]);
+    try {
+      let owner:number|undefined;
+      for(let attempt=0;attempt<100&&!owner;attempt++){owner=(await f.pool.query<{pid:number}>("SELECT unnest(pg_blocking_pids($1)) AS pid",[observerPid])).rows[0]?.pid;if(!owner)await delay(10);}
+      assert.ok(owner);await f.pool.query("SELECT pg_terminate_backend($1)",[owner]);
+      await Promise.race([failed,delay(1000).then(()=>{throw new Error("control loss waited for policy timeout");})]);
+    } finally {finish();await waiting;await observer.query("ROLLBACK");observer.release();}
+
+  } finally {finish();await failed;}
+});

@@ -20,6 +20,11 @@ test("locked native catalog produces immutable restricted bytes", async t => {
   await assert.rejects(codexModelPolicy(stopped));
 });
 
+test("trusted native package version requires explicit requalification", () => {
+  assert.equal(codexExecutable("0.169.0"),codexExecutable());
+  assert.throws(() => codexExecutable("0.170.0"),/requires policy requalification/);
+});
+
 test("native launcher enforces exact sealed bytes and preserves ordinary descriptor closure", { timeout: 20_000 }, async t => {
   const directory = await mkdtemp(join(tmpdir(), "crew-catalog-fixture-"));
   t.after(() => rm(directory, { recursive: true, force: true }));

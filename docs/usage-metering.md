@@ -315,11 +315,10 @@ request. A trusted request runs at most once, under one token, so its ID identif
 model work as a launch generation does, and a unique index keeps one row per request.
 The unit is coarser than the member lane's: there each segment of a request has its own
 row, while a trusted request is one row, written only when its whole native turn
-returns. A trusted request that fails, is cancelled or loses its lease to a rotation
-records nothing, including the model calls it had already finished (a Claude tool round
-trip, a Pi tool call, or a Codex continuation), so the lane undercounts more on failure.
-One whose commit then finds the generation stale keeps its row, because the tokens
-were spent.
+returns. A request that fails or is cancelled before its usage write records nothing,
+including model calls it had already finished, so the lane undercounts on failure.
+Once the usage row is written it survives subsequent cancellation, lease loss or
+reply-commit refusal, because the tokens were spent.
 
 The lane's guarantees do not change. The row holds counts and a model name, never the
 context, prompt, reply or tool data; nothing enters Temporal. `erase()` leaves the row,

@@ -1,6 +1,10 @@
 # Trusted Codex application context and registered tools
 
-Status: Ready — all refreshed proposals and constructive refinements completed; bounded corrections/source audit are recorded. The modern model-policy implementation is complete locally; final qualification and both review phases precede merge. Commit307940e is historical interim work and does not describe the final model scope.
+Status: Design accepted after independent proposals and refinement. This plan
+records decisions and qualification requirements; Git and the review artifacts
+record execution results. Historical research retains its original evidence and
+pins. Use05 and its native-tool audit for the selected model policy. Commit307940e
+is an interim implementation whose5.4-only model scope is superseded.
 
 ## Application context
 

@@ -22,15 +22,17 @@ try {
   if (process.argv[2] === "lease") {
     const blocker = await pool.connect(); await blocker.query("BEGIN");
     await blocker.query("SELECT pg_advisory_xact_lock(hashtextextended($1,71))",[key.conversationId]);
-    const prior = new Set((await pool.query<{pid:number}>("SELECT pid FROM pg_stat_activity WHERE application_name='birbcrew-trusted-native-lease'")).rows.map(row=>row.pid));
-    const failed = assert.rejects(store.admitted(start.claim,AbortSignal.timeout(5000),async()=>{throw new Error("blocked lease must not execute");}));
+    const {rows:[owner]} = await blocker.query<{pid:number}>("SELECT pg_backend_pid() AS pid");
+    let executed = false;
+    const failed = assert.rejects(store.admitted(start.claim,AbortSignal.timeout(5000),async()=>{executed=true;}));
     try {
       let pid: number | undefined;
       for (let attempt=0;attempt<100 && !pid;attempt++) {
-        pid=(await pool.query<{pid:number}>("SELECT pid FROM pg_stat_activity WHERE application_name='birbcrew-trusted-native-lease' AND wait_event_type='Lock'")).rows.find(row=>!prior.has(row.pid))?.pid;
+        pid=(await pool.query<{pid:number}>("SELECT pid FROM pg_stat_activity WHERE application_name='birbcrew-trusted-native-lease' AND $1=ANY(pg_blocking_pids(pid))",[owner.pid])).rows[0]?.pid;
         if(!pid) await delay(10);
       }
-      assert.ok(pid);await pool.query("SELECT pg_terminate_backend($1)",[pid]);await failed;
+      assert.ok(pid);await pool.query("SELECT pg_terminate_backend($1)",[pid]);
+      await Promise.race([failed,delay(1500).then(()=>{throw new Error("lease termination waited for fallback timeout");})]);assert.equal(executed,false);
       process.send?.({kind:"lease-loss",workerSurvived:true});
     } finally {await blocker.query("ROLLBACK");blocker.release();await failed;}
   } else {

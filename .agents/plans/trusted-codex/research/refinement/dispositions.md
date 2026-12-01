@@ -1,6 +1,9 @@
 # Refinement dispositions
 
-Source evidence checked against 72bcd1f. First three-seat pass is pending Grok completion; no implementation started.
+Historical refinement snapshot, checked against72bcd1f before implementation.
+The dispositions below preserve that planning evidence; current model-policy
+decisions are in[05-model-policy.md](../../05-model-policy.md) and
+[decision.md](../decision.md).
 
 ## Sol
 

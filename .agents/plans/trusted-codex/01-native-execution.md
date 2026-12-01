@@ -4,13 +4,13 @@ Current model-policy specification: [05-model-policy.md](05-model-policy.md) sup
 
 Historical implementation evidence is in research/implementation-deviations.md;05 is the single normative model/descriptor/checkpoint specification.
 
-Prerequisite: Ready plan; locked dependencies and native launcher built. Existing paths: src/service/codex.ts, trusted-native.ts, trusted-native-types.ts, trusted-runner.ts, trusted-context.ts. Proposed new file src/service/trusted-codex.ts lives beside trusted-pi.ts and trusted-claude.ts.
+Prerequisite: Ready plan; locked dependencies and native launcher built. Existing paths: src/service/codex.ts, trusted-native.ts, trusted-native-types.ts, trusted-runner.ts, trusted-context.ts. The final native boundary calls runCodexApplicationTurn directly; no forwarding-only Codex bridge is needed.
 
 ## Interfaces before logic
 
 Keep the runCodexTurn/CodexProfile interface shape for member callers; shared route-model validation now retires5.4 as specified in05. Add proposed CodexApplicationInput and runCodexApplicationTurn in codex.ts. Derive common fields from the existing member input; application input requires context, binding, declarations, dispatch and checkpoint, and exposes no onText or fixture hold. Add a private discriminated execution union with lane member or trusted-application. Both entrypoints call one private proxy transport wrapper, preserving the existing proxy/subscription exclusion and finally-close. Shared internal proxy/execution helpers consume that union; lane selection fixes all native policy and cannot be selected by model output.
 
-Add proposed runTrustedCodex in trusted-codex.ts to translate bounded TrustedNativeInput to the application entrypoint. It forwards the exact adapter target.nativeToolCallId, tool name, original arguments and signal. This is backend code, never observer-provided authority. Keep native protocol, credential routes and process lifetime in codex.ts, with the vendored codexHostAdapter as the single protocol owner.
+Build a bounded TrustedDriverInput in trusted-native.ts and call the application entrypoint directly. Its required releaseBudget is distinct from the application authorization hook. Preserve the exact adapter target.nativeToolCallId, tool name, original arguments and signal. This is backend code, never observer-provided authority. Keep native protocol, credential routes and process lifetime in codex.ts, with the vendored codexHostAdapter as the single protocol owner.
 
 ## Policy and native lifecycle
 

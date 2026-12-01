@@ -98,3 +98,11 @@ failure signals the write and prevents entry after an asynchronous policy lookup
 A failed connection or cancellation never attests provider delivery or rollback
 of already-admitted work. Authorization decisions remain point-in-time; publish
 policy changes through versioned invalidation for generation serialization.
+
+The final maintenance pass separates the application's void `beforeToolResults`
+authorization hook from the driver's required `releaseBudget` signal. The native
+boundary calls the Codex application entrypoint directly, without a forwarding
+module. The catalog loader verifies the installed platform package's audited
+version before reading metadata and publishes its success cache only after
+private temporary-directory cleanup. The package lock still owns executable
+provenance; this version gate is not a binary-integrity attestation.

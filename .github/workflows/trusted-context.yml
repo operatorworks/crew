@@ -45,7 +45,7 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm run test:trusted
-      - run: node --test tests/service/codex-channel.test.ts tests/service/providers.test.ts
+      - run: npm run test:codex
       - name: Existing member store and proxy regression
         run: |
           node --test tests/service/store.test.ts

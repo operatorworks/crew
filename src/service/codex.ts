@@ -1,3 +1,4 @@
+import type { TrustedDriverInput } from "./trusted-native-types.ts";
 import { createHash } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
 import { finished } from "node:stream/promises";
@@ -63,20 +64,18 @@ interface CodexInput {
   onToolDelivered?: (nativeCallId: string, text: string) => void | Promise<void>;
   hold?: CodexHold;
 }
-export interface CodexApplicationInput extends Pick<CodexInput, "threadId" | "runId" | "text" | "checkpoint" | "signal"> {
-  context: string;
-  binding: string;
-  tools: NonNullable<Parameters<typeof codexHostAdapter.open>[0]["tools"]>;
-  dispatch(call: { nativeCallId: string; toolName: string; args: unknown; signal: AbortSignal }): Promise<{ text: string; isError: boolean }>;
-  withNativeWrite?: (send: (signal: AbortSignal) => Promise<void>, signal: AbortSignal, calls?: readonly { nativeCallId: string; toolName: string; args: unknown }[]) => Promise<void>;
-  beforeToolResults?: (calls: readonly { nativeCallId: string; toolName: string; args: unknown }[], signal: AbortSignal) => Promise<AbortSignal | void>;
-  onToolDelivered?: (call: { nativeCallId: string; toolName: string }) => void | Promise<void>;
-}
+export type CodexApplicationInput = Pick<TrustedDriverInput,
+  "threadId" | "runId" | "text" | "context" | "binding" | "checkpoint" | "signal" | "tools" |
+  "dispatch" | "withNativeWrite" | "releaseBudget" | "onToolDelivered">;
+
+const codexSandbox = "read-only" as const;
+const codexSubagents = "off" as const;
+
 function applicationPolicy(input: CodexApplicationInput, catalog: CodexModelPolicy) {
   return {
     instructions: "You are a trusted application assistant. Use only the registered application tools.\n" + input.context,
-    tools: structuredClone(input.tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema: z.record(z.string(),z.unknown()).parse(JSON.parse(canonical(inputSchema))) }))),
-    builtInTools: [], subagents: "off" as const, sandbox: "read-only" as const,
+    tools: input.tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema: z.record(z.string(),z.unknown()).parse(JSON.parse(canonical(inputSchema))) })),
+    builtInTools: [], sandbox: codexSandbox, subagents: codexSubagents,
     configArgs: codexTrustedConfigArgs, catalog,
   };
 }
@@ -356,7 +355,7 @@ async function executeCodexTurn(execution: CodexExecution, profile: CodexProfile
         variables,
         nativeConfig: {
           home, cwd: scratch, executable: codexExecutable(), sqliteHome, logDir, providerId: "crew",
-          loopbackRelay, sandbox: execution.lane === "application" ? execution.policy.sandbox : "read-only",
+          loopbackRelay, sandbox: codexSandbox,
           ...(form === "bearer" && { envKey, ...(subscription && { headerEnv: { "ChatGPT-Account-Id": "BIRBCREW_CODEX_ACCOUNT" } }) }),
         },
       },
@@ -368,7 +367,7 @@ async function executeCodexTurn(execution: CodexExecution, profile: CodexProfile
         inputSchema: toolSchema(member.hold.tool),
       }] } : {}),
       builtInTools: execution.lane === "application" ? execution.policy.builtInTools : ["view_image", "request_user_input"],
-      subagents: execution.lane === "application" ? execution.policy.subagents : "off",
+      subagents: codexSubagents,
       route,
       ...(prior && { resume: { session: prior.session, ...(prior.fingerprint && { expectedHistory: prior.fingerprint }) } }),
     };
@@ -456,8 +455,8 @@ async function executeCodexTurn(execution: CodexExecution, profile: CodexProfile
       failedObserver();
       if (execution.lane === "application") {
         const calls = segment.calls.map(call => ({ nativeCallId: call.pending.target.nativeToolCallId, toolName: call.name, args: call.arguments }));
-        const signal = await execution.input.beforeToolResults?.(calls, turnSignal);
-        releasing = { calls, signal: signal ?? turnSignal };
+        const signal = await execution.input.releaseBudget(calls, turnSignal);
+        releasing = { calls, signal };
       }
       try { segment = await adapter.continue({ hostOperationId: requestId, answers, recordIntent, signal: turnSignal }); }
       finally { releasing = undefined; }

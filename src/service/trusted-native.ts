@@ -3,8 +3,8 @@ import { canonicalDigest } from "./canonical-json.ts";
 import { z } from "zod";
 import { runTrustedPi } from "./trusted-pi.ts";
 import { runTrustedClaude } from "./trusted-claude.ts";
-import { runTrustedCodex } from "./trusted-codex.ts";
-import type { TrustedNativeInput, TrustedNativeProfile, TrustedNativeResult } from "./trusted-native-types.ts";
+import { runCodexApplicationTurn } from "./codex.ts";
+import type { TrustedDriverInput, TrustedNativeInput, TrustedNativeProfile, TrustedNativeResult } from "./trusted-native-types.ts";
 export type { TrustedNativeInput, TrustedNativeTool, TrustedNativeProfile } from "./trusted-native-types.ts";
 
 const envelope = z.strictObject({version:z.literal(1),engine:z.enum(["pi","claude","codex"]),
@@ -45,7 +45,8 @@ export async function runTrustedNativeTurn(input: TrustedNativeInput, profile: T
   if (previous?.engine === "codex" && previous.state === null) throw new Error("Unsupported trusted Codex checkpoint state");
   let calls = 0;
   const delivered = new Map<string,{name:string;deadlineMs:number}>();
-  const bounded: TrustedNativeInput = {...input,checkpoint:previous?.state ?? null,
+  const {beforeToolResults,...driverInput} = input;
+  const bounded: TrustedDriverInput = {...driverInput,checkpoint:previous?.state ?? null,
     async dispatch(call) {
       const tool = input.tools.find(t => t.name === call.toolName);
       if (!tool || ++calls > 16 || !call.nativeCallId || call.nativeCallId.length > 256 ||
@@ -59,7 +60,7 @@ export async function runTrustedNativeTurn(input: TrustedNativeInput, profile: T
       delivered.set(call.nativeCallId,{name:call.toolName,deadlineMs:tool.deadlineMs});
       return result;
     },
-    async beforeToolResults(calls, signal) {
+    async releaseBudget(calls, signal) {
       input.signal.throwIfAborted(); signal.throwIfAborted();
       const budgets = calls.map(call => {
         const result = delivered.get(call.nativeCallId);
@@ -69,7 +70,7 @@ export async function runTrustedNativeTurn(input: TrustedNativeInput, profile: T
       // Execution budgets finish with each call. Batch release has its own finite budget.
       const bounded = AbortSignal.any([signal,input.signal,AbortSignal.timeout(Math.min(120_000,...budgets))]);
       bounded.throwIfAborted();
-      await abortable(bounded,async () => { await input.beforeToolResults?.(calls, bounded); });
+      await abortable(bounded,async () => { await beforeToolResults?.(calls, bounded); });
       bounded.throwIfAborted();
       return bounded;
     },
@@ -80,7 +81,7 @@ export async function runTrustedNativeTurn(input: TrustedNativeInput, profile: T
     },
   };
   const result: TrustedNativeResult = profile.engine === "pi" ? await runTrustedPi(bounded,profile.profile) :
-    profile.engine === "claude" ? await runTrustedClaude(bounded,profile.profile) : await runTrustedCodex(bounded,profile.profile);
+    profile.engine === "claude" ? await runTrustedClaude(bounded,profile.profile) : await runCodexApplicationTurn(bounded,profile.profile);
   input.signal.throwIfAborted();
   const checkpoint = envelope.parse({version:1,engine:input.engine,threadId:input.threadId,binding:input.binding,capabilities,state:result.checkpoint});
   if (Buffer.byteLength(JSON.stringify(checkpoint)) > 4 * 1024 * 1024) throw new Error("Trusted checkpoint exceeds 4 MiB");

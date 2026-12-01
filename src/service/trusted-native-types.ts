@@ -23,10 +23,14 @@ export interface TrustedNativeInput {
   tools: readonly TrustedNativeTool[];
   dispatch(call: {nativeCallId: string; toolName: string; args: unknown; signal: AbortSignal}): Promise<{text: string; isError: boolean}>;
   withNativeWrite?: (send: (signal: AbortSignal) => Promise<void>, signal: AbortSignal, calls?: readonly { nativeCallId: string; toolName: string; args: unknown }[]) => Promise<void>;
-  beforeToolResults?: (calls: readonly { nativeCallId: string; toolName: string; args: unknown }[], signal: AbortSignal) => Promise<AbortSignal | void>;
+  beforeToolResults?: (calls: readonly { nativeCallId: string; toolName: string; args: unknown }[], signal: AbortSignal) => Promise<void>;
   onText?: (text: string) => void | Promise<void>;
   onToolDelivered?: (call: {nativeCallId: string; toolName: string}) => void | Promise<void>;
 }
+/** The native boundary owns the release budget; application hooks only authorize. */
+export type TrustedDriverInput = Omit<TrustedNativeInput, "beforeToolResults"> & {
+  releaseBudget(calls: readonly {nativeCallId:string;toolName:string;args:unknown}[], signal: AbortSignal): Promise<AbortSignal>;
+};
 /** What every trusted driver returns: its reply, its native checkpoint state and what its SDK
  * reported, built by the usage-capture functions, which return `unknown` for anything unusable. */
 export interface TrustedNativeResult {
