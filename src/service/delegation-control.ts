@@ -225,7 +225,11 @@ async function readDrainSnapshot(db: PoolClient, commandId: string) {
     j.conversation_id AS "conversationId",j.request_id AS "requestId",j.child_id AS "childId",j.workflow_run_id AS "workflowRunId",
     m.retire,j.phase,j.outcome IS NOT NULL AS terminal,birbcrew_ts.delegation_child_scope(j.conversation_id,j.role_profile) AS target,
     j.approval_id AS "approvalId",(j.approval_id IS NULL OR EXISTS(SELECT 1 FROM birbcrew_ts.public_publications o
-      WHERE o.conversation_id=j.conversation_id AND o.logical_key='result/'||j.approval_id::text)) AS "cardClosed"
+      WHERE o.conversation_id=j.conversation_id AND o.logical_key='result/'||j.approval_id::text)
+      -- A terminal projection may have removed all cards before the approval result could be published.
+      OR (m.retire AND c.content_erasure_id IS NULL AND EXISTS(SELECT 1 FROM birbcrew_ts.public_snapshots s
+        WHERE s.conversation_id=j.conversation_id AND s.history_complete IS TRUE
+          AND s.state->>'phase' IN ('failed','cancelled') AND s.state->'pendingApprovals'='[]'::jsonb))) AS "cardClosed"
     FROM birbcrew_ts.delegation_control_children m JOIN birbcrew_ts.pi_children j USING(child_id)
     JOIN birbcrew_ts.conversations c USING(conversation_id) WHERE m.command_id=$1 ORDER BY j.child_id`, [commandId])).rows);
   const parents = z.array(parentEvidenceSnapshotSchema).parse((await db.query(`SELECT DISTINCT c.member_id AS "memberId",
