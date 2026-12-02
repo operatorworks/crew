@@ -138,8 +138,8 @@ export class JobController {
           await worker.release({ ...key, generation: saved.execution.generation, workerId: saved.execution.workerId }, this.runtime);
           return this.finish(key);
         }
-        if (saved.job.desired === "stopped" && saved.execution) {
-          // Stop is still attempted when its outcome cannot be proved. Neither
+        if ((saved.job.desired === "stopped" || saved.pending.some(row => row.payload.kind === "interrupt")) && saved.execution) {
+          // Urgent termination is attempted even while its outcome is unknown. Neither
           // a transport failure nor this request can release the retained slot.
           const claim = saved.execution, scope = { ...key, generation: claim.generation, workerId: claim.workerId };
           try {
@@ -155,7 +155,7 @@ export class JobController {
               await this.store.transaction(db => this.recovery.confirmStop(db, scope));
             }
           }
-          catch { console.error(JSON.stringify({ event: "coding_job_recovery_stop_pending", jobId: key.jobId })); }
+          catch { console.error(JSON.stringify({ event: "coding_job_recovery_termination_pending", jobId: key.jobId })); }
         }
         return this.result(key);
       }

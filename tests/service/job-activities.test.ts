@@ -260,6 +260,34 @@ test("a recovery Stop receipt commits before an unreachable runtime and never cl
   assert.equal(JSON.stringify(diagnostics).includes("synthetic-private-data"), false);
 });
 
+test("Interrupt admitted during recovery still requests termination without clearing unknown work", async t => {
+  for (const lostReply of [false, true]) await t.test(lostReply ? "unreachable runtime" : "controlled termination acknowledgment", async t => {
+    const f = await fixture(t), operations = new JobOperations(), checkpoint = await f.readCheckpoint();
+    const operation = await f.store.transaction(db => operations.reserve(db, { ...f.key, generation: f.scope.generation,
+      episodeId: f.input.episodeId, nativeCallId: "unknown-before-interrupt", kind: "command", input: { kind: "command", command: "printf fixture", purpose: "test" } }));
+    const target = { ...f.key, generation: f.scope.generation, operationId: operation.operationId, attemptId: operation.attemptId };
+    await f.store.transaction(db => operations.claimStart(db, target));
+    const unknown = await f.store.transaction(db => operations.markUncertain(db, { ...target, reason: "lost_reply" }));
+    await f.store.transaction(db => f.jobs.transition(db, f.key.ownerId, f.key.jobId, { desired: "running", work: "blocked", execution: { kind: "recovery_required", operationId: operationIdSchema.parse(operation.operationId) } }));
+    const receipt = await f.admit("interrupt"); let terminations = 0;
+    const diagnostics: unknown[] = []; t.mock.method(console, "error", (value: unknown) => diagnostics.push(value));
+    const controller = f.controller(f.profile, { ...f.runtime, async terminate(input) {
+      runtimeScope.parse(input); terminations++;
+      if (lostReply) throw new Error("Private runtime transport diagnostic");
+      return [];
+    } });
+    for (let count = 1; count <= 2; count++) {
+      assert.equal((await controller.tick(f.key, f.context)).kind, "waiting"); assert.equal(terminations, count);
+      assert.equal((await f.job()).execution.kind, "recovery_required"); assert.equal((await f.job()).desired, "running");
+      assert.equal((await f.store.transaction(db => f.executions.get(db, f.key)))?.state.kind, "active");
+      assert.deepEqual(await f.store.transaction(db => operations.get(db, { ownerId: f.key.ownerId, operationId: operation.operationId })), unknown);
+      assert.deepEqual(await f.readCheckpoint(), checkpoint);
+      assert.deepEqual(await f.store.transaction(db => f.jobs.receipt(db, f.key.ownerId, f.key.jobId, receipt.commandId)), receipt);
+    }
+    assert.equal(f.requests(), 0); assert.ok(!JSON.stringify(diagnostics).includes("Private runtime transport diagnostic"));
+  });
+});
+
 test("an unavailable profile releases a recovered claim that never started a model", async t => {
   const f = await fixture(t), controller = new JobController(f.config, { store: f.store, runtime: f.runtime,
     async profile() { throw new Error("Selected fixture model unavailable"); } });
