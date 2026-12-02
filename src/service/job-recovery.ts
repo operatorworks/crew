@@ -7,12 +7,61 @@ import { JobStore } from "./job-store.ts";
 import { JobOperations, OperationRefused } from "./job-operations.ts";
 import { JobModelSegments } from "./job-model-segments.ts";
 import { codingJobKey } from "./job-workflow-protocol.ts";
+import { JobStopProofs } from "./job-stop-proofs.ts";
+import { JobExecutions } from "./job-executions.ts";
+import { codingCalls, parseCodingCheckpoint, readyCodingCheckpoint } from "./pi-coding-state.ts";
+import { parseCodingProposal } from "./pi-coding-tools.ts";
+import { deliverCodingResult } from "./job-coding-results.ts";
+import { stopOwnerInteractions } from "./job-owner-stop.ts";
+
+const executionScope = codingJobKey.extend({ generation: z.int().positive().max(Number.MAX_SAFE_INTEGER), workerId: z.uuid() });
 
 /** SQL evidence cannot certify a container or missing model process dead. Until
  * a physical reconciliation supplies that proof, the only offered disposition
  * retains the unknown operation and stops all new automation. */
 export class JobRecovery {
   private readonly jobs = new JobStore();
+  async settleStoppedGeneration(db: PoolClient, input: unknown) {
+    const scope = executionScope.parse(input), key = { ownerId: scope.ownerId, jobId: scope.jobId };
+    const job = await this.jobs.get(db, key.ownerId, key.jobId, true), proofs = new JobStopProofs();
+    const saved = await proofs.get(db, scope), commandId = await proofs.consent(db, key);
+    if (!saved || saved.commandId !== commandId) throw new OperationRefused("recovery_required");
+    const { rows: [episode] } = await db.query("SELECT checkpoint FROM birbcrew_ts.job_episodes WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3", [key.ownerId, key.jobId, job.activeEpisode]);
+    if (!episode) throw new OperationRefused("recovery_required");
+    let checkpoint = episode.checkpoint === null ? null : parseCodingCheckpoint(episode.checkpoint);
+    const operations = new JobOperations();
+    for (const call of checkpoint?.pending ? codingCalls(checkpoint.pending.proposal) : []) {
+      const slot = checkpoint?.pending?.slots.find(slot => slot.nativeCallId === call.id);
+      if (slot?.kind !== "proposed" || slot.toolName === "ask_owner") continue;
+      const request = parseCodingProposal({ name: call.name, arguments: call.arguments });
+      if (request.kind === "ask_owner") throw new OperationRefused("operation_conflict");
+      let operation = await operations.cancelProposal(db, { ...key, generation: scope.generation, episodeId: job.activeEpisode,
+        nativeCallId: call.id, kind: request.kind, input: request, reason: "owner_control" });
+      if (operation.state.kind === "dispatched") operation = await operations.markUncertain(db, { ...key, generation: scope.generation,
+        operationId: operation.operationId, attemptId: operation.attemptId, reason: "result_unproven" });
+      checkpoint = await deliverCodingResult(db, { ...key, generation: scope.generation, operationId: operation.operationId, attemptId: operation.attemptId });
+    }
+    checkpoint = await stopOwnerInteractions(db, key, checkpoint);
+    if (checkpoint && !checkpoint.pending?.slots.some(slot => slot.kind === "proposed")) checkpoint = readyCodingCheckpoint(checkpoint);
+    if (checkpoint) await db.query("UPDATE birbcrew_ts.job_episodes SET checkpoint=$4 WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3", [key.ownerId, key.jobId, job.activeEpisode, JSON.stringify(checkpoint)]);
+  }
+  async confirmStop(db: PoolClient, input: unknown) {
+    const scope = executionScope.parse(input), key = { ownerId: scope.ownerId, jobId: scope.jobId };
+    const job = await this.jobs.get(db, key.ownerId, key.jobId, true), execution = await new JobExecutions().get(db, key);
+    if (!execution || execution.generation !== scope.generation || execution.workerId !== scope.workerId || execution.state.kind !== "released") throw new OperationRefused("recovery_required");
+    if (job.desired === "stopped" && job.execution.kind === "stopped") return job;
+    const proofs = new JobStopProofs(), commandId = await proofs.consent(db, key), saved = await proofs.get(db, scope);
+    if (!commandId || (saved && saved.commandId !== commandId)) throw new OperationRefused("recovery_required");
+    if (!saved) {
+      // A model-only failure may already have completed scoped cleanup before
+      // the owner chooses Stop. A released claim proves both prior boundaries;
+      // it cannot stand in for a missing proof while any effect stays unknown.
+      const { rowCount } = await db.query(`SELECT 1 FROM birbcrew_ts.job_operations WHERE job_id=$1 AND state->>'kind' IN ('reserved','dispatched','uncertain')
+        UNION ALL SELECT 1 FROM birbcrew_ts.job_model_segments WHERE job_id=$1 AND state->>'kind' IN ('reserved','started') LIMIT 1`, [key.jobId]);
+      if (rowCount) throw new OperationRefused("recovery_required");
+    }
+    return this.jobs.transition(db, key.ownerId, key.jobId, { desired: "stopped", work: job.work, execution: { kind: "stopped" } });
+  }
   async open(db: PoolClient, input: unknown) {
     const key = codingJobKey.parse(input), job = await this.jobs.get(db, key.ownerId, key.jobId, true);
     if (job.execution.kind !== "recovery_required") return null;

@@ -12,6 +12,7 @@ import { JobExecutions } from "./job-executions.ts";
 import { JobCommands } from "./job-commands.ts";
 import { JobQuestions } from "./job-questions.ts";
 import { JobRecovery } from "./job-recovery.ts";
+import { JobStopProofs } from "./job-stop-proofs.ts";
 import { JobOperations, OperationRefused, type JobOperation } from "./job-operations.ts";
 import { JobToolRelay } from "./job-tool-relay.ts";
 import { deliverCodingResult } from "./job-coding-results.ts";
@@ -112,10 +113,23 @@ export class JobController {
       let profile: PiProfile | undefined;
       if (saved.job.execution.kind === "recovery_required") {
         await this.apply(key); saved = await this.read(key);
-        if (saved.job.desired === "stopped" && saved.execution?.state.kind === "active") {
+        if (saved.job.desired === "stopped" && saved.execution) {
           // Stop is still attempted when its outcome cannot be proved. Neither
           // a transport failure nor this request can release the retained slot.
-          try { await this.runtime.terminate({ jobId: key.jobId, generation: saved.execution.generation }); }
+          const claim = saved.execution, scope = { ...key, generation: claim.generation, workerId: claim.workerId };
+          try {
+            const proofs = new JobStopProofs(), commandId = await this.store.transaction(db => proofs.consent(db, key));
+            if (claim.state.kind === "active") {
+              const attempts = await this.runtime.terminate({ jobId: key.jobId, generation: claim.generation });
+              if (!commandId) return this.result(key);
+              await this.store.transaction(db => proofs.record(db, { ...scope, commandId, installationId: this.config.installationId, noDescendants: true, attempts }));
+              await this.store.transaction(db => this.recovery.settleStoppedGeneration(db, scope));
+            }
+            if (commandId) {
+              if (claim.state.kind !== "released") await worker.release(scope, this.runtime);
+              await this.store.transaction(db => this.recovery.confirmStop(db, scope));
+            }
+          }
           catch { console.error(JSON.stringify({ event: "coding_job_recovery_stop_pending", jobId: key.jobId })); }
         }
         return this.result(key);

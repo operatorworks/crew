@@ -5,6 +5,7 @@ import { jobSchema } from "@birbcrew/client/contract";
 import { canonical, canonicalDigest, hasProtoKey } from "./canonical-json.ts";
 import { codingCalls, parseCodingCheckpoint } from "./pi-coding-state.ts";
 import { parseCodingProposal } from "./pi-coding-tools.ts";
+import { codingToolKind } from "./job-tools.ts";
 
 const uuid = z.uuid();
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
@@ -103,7 +104,12 @@ export class JobOperations {
       if (canonicalDigest(current.termination) !== canonicalDigest(value.termination)) throw new OperationRefused("operation_conflict");
       return;
     }
-    await this.requireSettled(db, value.jobId);
+    const { rowCount } = await db.query(`SELECT 1 FROM birbcrew_ts.job_operations op WHERE op.job_id=$1
+      AND op.state->>'kind' IN ('reserved','dispatched','uncertain')
+      AND NOT(op.state->>'kind'='uncertain' AND op.generation=$2 AND op.kind IN ('read','list','search','write','patch','command')
+        AND birbcrew_ts.repository_stopped_for_owner(op.job_id,op.generation))
+      UNION ALL SELECT 1 FROM birbcrew_ts.job_model_segments WHERE job_id=$1 AND state->>'kind' IN ('reserved','started') LIMIT 1`, [value.jobId, value.generation]);
+    if (rowCount) throw new OperationRefused("recovery_required");
     await db.query(`UPDATE birbcrew_ts.job_execution_authority SET phase='quiesced',termination=$3 WHERE owner_id=$1 AND job_id=$2`,
       [value.ownerId, value.jobId, JSON.stringify(value.termination)]);
   }
@@ -205,6 +211,7 @@ export class JobOperations {
   async markUncertain(db: PoolClient, input: unknown) {
     const value = target.extend({ reason: uncertainReason }).parse(input), saved = await this.forAttempt(db, value);
     if (saved.state.kind === "completed" || saved.state.kind === "cancelled") return saved;
+    if (saved.state.kind === "uncertain" && saved.delivered) return saved;
     if (saved.state.kind === "reserved") throw new OperationRefused("operation_conflict");
     return this.setState(db, saved, { kind: "uncertain", reason: value.reason });
   }
@@ -215,6 +222,9 @@ export class JobOperations {
       if (canonical(saved.state) !== canonical(next)) throw new OperationRefused("operation_conflict");
       return saved;
     }
+    // Delivered uncertainty is an explicit retained owner disposition. A late
+    // activity reply cannot rewrite its native delivery or original receipt.
+    if (saved.state.kind === "uncertain" && saved.delivered) return saved;
     if (saved.state.kind !== "dispatched" && saved.state.kind !== "uncertain") throw new OperationRefused("operation_conflict");
     return this.setState(db, saved, next);
   }
@@ -226,7 +236,10 @@ export class JobOperations {
   }
   async delivered(db: PoolClient, input: unknown) {
     const value = target.parse(input), saved = await this.forAttempt(db, value);
-    if (saved.state.kind !== "completed" && saved.state.kind !== "cancelled") throw new OperationRefused("recovery_required");
+    if (saved.state.kind !== "completed" && saved.state.kind !== "cancelled") {
+      const { rows: [row] } = await db.query("SELECT birbcrew_ts.repository_stopped_for_owner($1,$2) AS permitted", [saved.jobId, saved.generation]);
+      if (saved.state.kind !== "uncertain" || !codingToolKind.safeParse(saved.kind).success || row?.permitted !== true) throw new OperationRefused("recovery_required");
+    }
     await db.query(`UPDATE birbcrew_ts.job_operations SET delivered_at=COALESCE(delivered_at,clock_timestamp()) WHERE operation_id=$1`, [saved.operationId]);
     return { ...saved, delivered: true };
   }

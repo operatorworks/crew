@@ -189,3 +189,45 @@ test("cleanup of a committed model does not require an available profile", async
   assert.equal(lookups, 0); assert.equal(f.requests(), 1);
   assert.equal((await f.store.transaction(db => f.executions.get(db, f.key)))?.state.kind, "released");
 });
+
+test("explicit retained uncertainty stops at the physical boundary and preserves unknown native outcomes", async t => {
+  for (const lostReply of [false, true]) await t.test(lostReply ? "lost quiescence reply" : "controlled runtime acknowledgment", async t => {
+    const f = await fixture(t, () => fauxAssistantMessage([
+      fauxToolCall("run_command", { command: "printf fixture", purpose: "test" }, { id: "unknown-command" }),
+      fauxToolCall("ask_owner", { question: "Which next step?" }, { id: "pending-question" }),
+      fauxToolCall("write_file", { path: "never-written", text: "Must not run", expectedDigest: null }, { id: "cancelled-write" }),
+    ], { stopReason: "toolUse" }));
+    let lose = lostReply;
+    const controller = f.controller(f.profile, { ...f.runtime, async quiesce(input) {
+      await f.runtime.quiesce(input);
+      if (lose) { lose = false; throw new Error("Lost quiescence reply"); }
+    } });
+    // The actual confined model proposes tools. The controlled runtime adapter
+    // refuses local dispatch, so no repository command or write runs here.
+    assert.equal((await controller.tick(f.key, f.context)).kind, "waiting");
+    const card = recoveryCardSchema.parse((await f.pool.query("SELECT body FROM birbcrew_ts.job_cards WHERE closed_at IS NULL")).rows[0].body);
+    const commandId = randomUUID();
+    await f.auth.within(f.actor.header, (db, actor) => f.jobs.admit(db, actor, f.key.jobId, { commandId, action: { kind: "resolveRecovery", disposition: "retain_uncertainty_and_stop",
+      acknowledgePossibleDuplication: false, cardId: card.cardId, version: card.version, operationId: card.operationId, evidenceDigest: card.evidenceDigest, jobRevision: card.jobRevision } }));
+    const diagnostics: unknown[] = []; t.mock.method(console, "error", (value: unknown) => diagnostics.push(value));
+    const first = await controller.tick(f.key, f.context);
+    const receipt = await f.store.transaction(db => f.jobs.receipt(db, f.key.ownerId, f.key.jobId, commandId)); assert.equal(receipt.outcome.kind, "applied");
+    if (lostReply) {
+      assert.equal(first.kind, "waiting"); assert.equal((await f.job()).execution.kind, "recovery_required");
+      assert.equal((await f.store.transaction(db => f.executions.get(db, f.key)))?.state.kind, "releasing");
+      assert.equal((await controller.tick(f.key, f.context)).kind, "terminal");
+    } else assert.equal(first.kind, "terminal");
+    assert.equal(f.requests(), 1); assert.equal((await f.job()).execution.kind, "stopped");
+    assert.equal((await f.store.transaction(db => f.executions.get(db, f.key)))?.state.kind, "released");
+    assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_execution_slots WHERE job_id IS NOT NULL")).rows[0].n, 0);
+    const { rows: [unknown] } = await f.pool.query("SELECT state,delivered_at FROM birbcrew_ts.job_operations WHERE native_call_id='unknown-command'");
+    assert.equal(unknown.state.kind, "uncertain"); assert.equal("exit" in unknown.state, false); assert.equal("result" in unknown.state, false); assert.ok(unknown.delivered_at);
+    const checkpoint = parseCodingCheckpoint(await f.readCheckpoint()); assert.equal(checkpoint.pending, null);
+    const results = checkpoint.messages.filter(message => message.role === "toolResult"); assert.equal(results.length, 3);
+    assert.ok(results.every(result => result.isError)); assert.match(results[0].content[0].text, /unknown command outcome/);
+    await assert.rejects(f.store.transaction(db => new JobOperations().adopt(db, { ...f.key, previousGeneration: f.scope.generation, adoptionId: randomUUID() })), { code: "recovery_required" });
+    assert.equal((await controller.tick(f.key, f.context)).kind, "terminal"); assert.equal(f.requests(), 1);
+    assert.deepEqual(await f.store.transaction(db => f.jobs.receipt(db, f.key.ownerId, f.key.jobId, commandId)), receipt);
+    if (receipt.outcome.kind === "applied") assert.ok(receipt.outcome.eventSequence < (await f.job()).latestEventSequence);
+  });
+});

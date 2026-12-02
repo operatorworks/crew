@@ -1,11 +1,12 @@
 import type { PoolClient } from "pg";
 import { z } from "zod";
-import { commandReceiptSchema, createJobSchema, jobActionSchema, jobCardSchema } from "@birbcrew/client/contract";
+import { commandReceiptSchema, createJobSchema, jobActionSchema } from "@birbcrew/client/contract";
 import { JobStore } from "./job-store.ts";
 import { OperationRefused } from "./job-operations.ts";
-import { appendCodingOwnerMessage, createCodingCheckpoint, parseCodingCheckpoint, readyCodingCheckpoint, settleCodingTool,
+import { appendCodingOwnerMessage, createCodingCheckpoint, parseCodingCheckpoint, readyCodingCheckpoint,
   type CodingCheckpoint } from "./pi-coding-state.ts";
 import { canonicalDigest } from "./canonical-json.ts";
+import { stopOwnerInteractions } from "./job-owner-stop.ts";
 
 const scope = z.strictObject({ ownerId: z.string().min(1).max(256), jobId: z.uuid() });
 const target = scope.extend({ commandId: z.uuid() });
@@ -112,19 +113,7 @@ export class JobCommands {
     let checkpoint = await this.checkpoint(db, value, saved.job.activeEpisode);
     if (checkpoint?.pending?.slots.some(slot => slot.kind === "proposed" && slot.toolName !== "ask_owner")) throw busy();
     if (kind === "stop") {
-      for (const slot of checkpoint?.pending?.slots ?? []) {
-        if (slot.kind !== "proposed") continue;
-        checkpoint = settleCodingTool(checkpoint, { role: "toolResult", toolCallId: slot.nativeCallId, toolName: slot.toolName, timestamp: Date.now(),
-          content: [{ type: "text", text: "Job stopped before the owner answered." }], isError: true });
-      }
-      const { rows } = await db.query(`SELECT card_id,version,body FROM birbcrew_ts.job_cards WHERE owner_id=$1 AND job_id=$2 AND closed_at IS NULL ORDER BY card_id FOR UPDATE`, [value.ownerId, value.jobId]);
-      for (const row of rows) {
-        const card = jobCardSchema.parse(row.body);
-        if (card.cardId !== row.card_id || card.version !== row.version) throw new OperationRefused("operation_conflict");
-        await db.query("UPDATE birbcrew_ts.job_cards SET closed_at=clock_timestamp() WHERE owner_id=$1 AND job_id=$2 AND card_id=$3 AND version=$4",
-          [value.ownerId, value.jobId, card.cardId, card.version]);
-        await this.jobs.append(db, value.ownerId, value.jobId, "system", { kind: "card_closed", cardId: card.cardId, version: card.version, resolution: "stopped" });
-      }
+      checkpoint = await stopOwnerInteractions(db, { ownerId: value.ownerId, jobId: value.jobId }, checkpoint);
     }
     if (checkpoint && !checkpoint.pending?.slots.some(slot => slot.kind === "proposed")) await this.saveCheckpoint(db, value, readyCodingCheckpoint(checkpoint));
     let execution = saved.job.execution;

@@ -227,6 +227,9 @@ try {
   if (killed.phase.kind === "uncertain") { assert.equal(killed.phase.termination?.noDescendants, true); assert.equal("exitCode" in (killed.phase.termination ?? {}), false); }
   assert.equal(await invoke("adopt", successorAdoption), 2, "Adoption replay cannot reactivate a terminated generation");
   assert.deepEqual(await manager.call("dispatch", { ...target(jobB, 2), request: command("false") }), { code: "stale_generation" });
+  await invoke("quiesce", { jobId: jobB, generation: 2 });
+  assert.deepEqual(await manager.call("adopt", { jobId: jobB, previousGeneration: 2, adoptionId: randomUUID() }), { code: "runtime_recovery_required" },
+    "Proved local quiescence never authorizes repeating an unknown effect");
   await invoke("terminate", { jobId: jobA, generation: 4 });
   assert.deepEqual(await invoke("terminate", { jobId: jobB, generation: 2 }), terminated);
   const sentinel = docker("run", "--rm", "--network", "none", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", "65534:65534", "--memory", "128m", "--memory-swap", "128m", "--cpus", "1", "--pids-limit", "32",
@@ -239,7 +242,7 @@ try {
     staleNewOperationRefused: true, globalTwoContainerLimit: true, wholeContainerTerminationAndHeartbeatStopped: true, unknownResultPreservedAfterControl: true,
     actualRootAllocatorAndAssignedUid: true, repositoryDirectoryModeChangesAccepted: true, completionObservedWithoutWorkerPolling: true, actualPrivateUnixApiClient: true,
     separateWorkerAccountVerified: true, productionRuntimeEntrypoint: true, productionEgressIntegration: "passed-live-dns-canaries-rebind-redirect-sibling", failedShellIsError: true,
-    lostTerminationReplyAndRestartRecovered: true, adoptionReplayAfterTerminationAndQuiescence: true,
+    lostTerminationReplyAndRestartRecovered: true, adoptionReplayAfterTerminationAndQuiescence: true, quiescedUnknownStillRefusesSuccessor: true,
     ipv6ProxyAndLiteralBoundaryCases: true, sqlPiToolDeliveryIntegration: "passed", temporalWorkflowIntegration: "passed" }));
 } catch (error) {
   failed = true;

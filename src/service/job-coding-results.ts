@@ -5,6 +5,8 @@ import { canonicalDigest } from "./canonical-json.ts";
 import { codingCalls, parseCodingCheckpoint, settleCodingTool } from "./pi-coding-state.ts";
 import { parseCodingProposal } from "./pi-coding-tools.ts";
 import { runtimeScope } from "./job-runtime-state.ts";
+import { jobStopProof } from "./job-stop-proofs.ts";
+import { codingToolKind } from "./job-tools.ts";
 
 const delivery = runtimeScope.extend({ ownerId: z.string().min(1).max(256), operationId: z.uuid(), attemptId: z.uuid() });
 const cancellationText = {
@@ -18,7 +20,13 @@ const cancellationText = {
 export async function deliverCodingResult(db: PoolClient, input: unknown) {
   const value = delivery.parse(input), journal = new JobOperations();
   const saved = await journal.currentAttempt(db, value);
-  if (saved.state.kind !== "completed" && saved.state.kind !== "cancelled") throw new OperationRefused("recovery_required");
+  let retainedAt: number | undefined;
+  if (saved.state.kind !== "completed" && saved.state.kind !== "cancelled") {
+    const { rows: [row] } = await db.query(`SELECT record FROM birbcrew_ts.job_stop_proofs WHERE owner_id=$1 AND job_id=$2 AND generation=$3
+      AND birbcrew_ts.repository_stopped_for_owner(job_id,generation)`, [saved.ownerId, saved.jobId, saved.generation]);
+    if (saved.state.kind !== "uncertain" || !codingToolKind.safeParse(saved.kind).success || !row) throw new OperationRefused("recovery_required");
+    retainedAt = Date.parse(jobStopProof.parse(row.record).observedAt);
+  }
   const { rows: [row] } = await db.query(`SELECT checkpoint FROM birbcrew_ts.job_episodes WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3`,
     [value.ownerId, value.jobId, saved.episodeId]);
   if (!row?.checkpoint) throw new OperationRefused("recovery_required");
@@ -30,10 +38,11 @@ export async function deliverCodingResult(db: PoolClient, input: unknown) {
   if (!call || canonicalDigest(parseCodingProposal({ name: call.name, arguments: call.arguments })) !== saved.inputDigest) throw new OperationRefused("operation_conflict");
   const slot = checkpoint.pending?.slots.find(slot => slot.nativeCallId === saved.nativeCallId);
   const prior = slot?.kind === "settled" ? slot.result : checkpoint.messages.find(message => message.role === "toolResult" && message.toolCallId === saved.nativeCallId);
-  const text = saved.state.kind === "completed" ? saved.state.result.text : cancellationText[saved.state.reason];
+  const text = saved.state.kind === "completed" ? saved.state.result.text : saved.state.kind === "cancelled" ? cancellationText[saved.state.reason] :
+    "The owner retained the unknown command outcome and stopped this job. No command result is available.";
   const result = { role: "toolResult", toolCallId: saved.nativeCallId, toolName: call.name,
-    timestamp: saved.state.kind === "completed" ? Date.parse(saved.state.exit.finishedAt) : saved.delivered ? prior?.timestamp : Date.now(),
-    content: [{ type: "text", text }], isError: saved.state.kind === "cancelled" || saved.state.result.isError } as const;
+    timestamp: saved.state.kind === "completed" ? Date.parse(saved.state.exit.finishedAt) : retainedAt ?? (saved.delivered ? prior?.timestamp : Date.now()),
+    content: [{ type: "text", text }], isError: saved.state.kind !== "completed" || saved.state.result.isError } as const;
   if (saved.delivered) {
     if (!prior || canonicalDigest(prior) !== canonicalDigest(result)) throw new OperationRefused("operation_conflict");
     return checkpoint;

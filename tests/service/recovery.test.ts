@@ -3,6 +3,10 @@ import { enrolled } from "./native-fixtures.ts";
 import { JobStore } from "../../src/service/job-store.ts";
 import { JobExecutions } from "../../src/service/job-executions.ts";
 import { JobModelSegments } from "../../src/service/job-model-segments.ts";
+import { JobOperations } from "../../src/service/job-operations.ts";
+import { JobRecovery } from "../../src/service/job-recovery.ts";
+import { JobStopProofs } from "../../src/service/job-stop-proofs.ts";
+import { operationIdSchema } from "@birbcrew/client/contract";
 import { appendCodingOwnerMessage, createCodingCheckpoint } from "../../src/service/pi-coding-state.ts";
 import { testDatabaseName } from "./database-fixtures.ts";
 import assert from 'node:assert/strict';
@@ -224,8 +228,6 @@ test('real archive preserves occupied coding slots and worker identities while r
    await db.query('UPDATE birbcrew_ts.job_episodes SET checkpoint=$2 WHERE episode_id=$1',[job.activeEpisode,JSON.stringify(checkpoint)]);
    await db.query("UPDATE birbcrew_ts.job_commands SET receipt=jsonb_set(receipt,'{outcome}',$2::jsonb) WHERE command_id=$1",[commandId,JSON.stringify({kind:'applied',eventSequence:job.latestEventSequence})]);
    if(i===0) await models.reserve(db,{ownerId:actor.ownerId,jobId,generation:claimed.execution.generation,workerId:claimed.execution.workerId,episodeId:job.activeEpisode});
-   else await executions.prepareRelease(db,{ownerId:actor.ownerId,jobId,generation:claimed.execution.generation,workerId:claimed.execution.workerId,
-    termination:{workerId:claimed.execution.workerId,terminatedAt:new Date().toISOString(),evidenceDigest:'d'.repeat(64)}});
    // Seed native-card bindings for archive/freeze coverage, independently of a
    // live question journey (which the job-questions suite exercises with Pi).
    const cardId=randomUUID(),nativeCallId=`archive-question-${i}`;
@@ -233,6 +235,27 @@ test('real archive preserves occupied coding slots and worker identities while r
    await db.query('INSERT INTO birbcrew_ts.job_cards(owner_id,job_id,card_id,version,body,episode_id,native_call_id) VALUES($1,$2,$3,1,$4,$5,$6)',
     [actor.ownerId,jobId,cardId,JSON.stringify(card),job.activeEpisode,nativeCallId]);
   });
+  if(i===1){
+   const operations=new JobOperations(), recovery=new JobRecovery(), proofs=new JobStopProofs();
+   const key={ownerId:actor.ownerId,jobId}, scope={...key,generation:claimed.execution.generation,workerId:claimed.execution.workerId};
+   const operation=await t.store.transaction(db=>operations.reserve(db,{...key,generation:scope.generation,episodeId:job.activeEpisode,
+    nativeCallId:'archive-unknown-command',kind:'command',input:{kind:'command',command:'printf archive-only',purpose:'test'}}));
+   const target={...key,generation:scope.generation,operationId:operation.operationId,attemptId:operation.attemptId};
+   await t.store.transaction(db=>operations.claimStart(db,target));
+   await t.store.transaction(db=>operations.markUncertain(db,{...target,reason:'lost_reply'}));
+   await t.store.transaction(db=>jobs.transition(db,key.ownerId,key.jobId,{desired:'running',work:'blocked',execution:{kind:'recovery_required',operationId:operationIdSchema.parse(operation.operationId)}}));
+   const card=await t.store.transaction(db=>recovery.open(db,key));assert.ok(card);
+   const decision=randomUUID();
+   await auth.within(actor.header,(db,device)=>jobs.admit(db,device,jobId,{commandId:decision,action:{kind:'resolveRecovery',disposition:'retain_uncertainty_and_stop',
+    acknowledgePossibleDuplication:false,cardId:card.cardId,version:card.version,operationId:card.operationId,evidenceDigest:card.evidenceDigest,jobRevision:card.jobRevision}}));
+   await t.store.transaction(db=>recovery.resolve(db,{...key,commandId:decision}));
+   // SQL archive fixture only: no process starts and the acknowledgment is
+   // controlled. The privileged runtime journey qualifies physical evidence.
+   await t.store.transaction(db=>proofs.record(db,{...scope,commandId:decision,installationId:randomUUID(),noDescendants:true,attempts:[]}));
+   await t.store.transaction(db=>recovery.settleStoppedGeneration(db,scope));
+   await t.store.transaction(db=>executions.prepareRelease(db,{...scope,
+    termination:{workerId:scope.workerId,terminatedAt:new Date().toISOString(),evidenceDigest:'d'.repeat(64)}}));
+  }
  }
  const sourceUrl=new URL(url!);sourceUrl.pathname='/'+t.name;
  await t.recovery.capture(t.bundle,pins,{...t.hooks,snapshot:async directory=>{
@@ -241,8 +264,8 @@ test('real archive preserves occupied coding slots and worker identities while r
  }});
  const restored=await restoreBundle(t), recovery=new InstallationRecovery(restored,t.fence), store=new MemberStore(restored);
  await recovery.acceptRestore(t.bundle,pins,randomUUID());
- for(const table of ['job_executions','job_execution_slots','job_execution_authority','job_model_segments','job_cards']){
-  const order=table==='job_execution_slots'?'slot':'job_id';
+ for(const table of ['job_executions','job_execution_slots','job_execution_authority','job_model_segments','job_cards','job_stop_proofs','job_operations']){
+  const order=table==='job_execution_slots'?'slot':table==='job_cards'?'job_id,card_id':'job_id';
   const query=`SELECT * FROM birbcrew_ts.${table} ORDER BY ${order}`;
   assert.deepEqual((await restored.query(query)).rows,(await t.pool.query(query)).rows);
  }
@@ -252,6 +275,9 @@ test('real archive preserves occupied coding slots and worker identities while r
  await assert.rejects(store.transaction(db=>executions.heartbeat(db,{ownerId:model.ownerId,jobId:model.jobId,generation:model.generation,workerId:model.workerId})),{code:'55000'});
  await assert.rejects(store.transaction(db=>models.claimStart(db,model)),{code:'55000'});
  await assert.rejects(restored.query("UPDATE birbcrew_ts.job_cards SET closed_at=clock_timestamp()"),{code:'55000'});
+ await assert.rejects(restored.query("UPDATE birbcrew_ts.job_stop_proofs SET record=record"),{code:'55000'});
+ assert.equal((await restored.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_stop_proofs")).rows[0].n,1);
+ assert.equal((await restored.query("SELECT state->>'kind' AS kind FROM birbcrew_ts.job_operations")).rows[0].kind,'uncertain');
  const releasing=(await restored.query(`SELECT owner_id AS "ownerId",job_id AS "jobId",generation::float8 AS generation,worker_id AS "workerId",state->'termination' AS termination
   FROM birbcrew_ts.job_executions WHERE state->>'kind'='releasing'`)).rows[0];
  assert.ok(releasing);

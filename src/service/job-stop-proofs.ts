@@ -1,0 +1,58 @@
+import type { PoolClient } from "pg";
+import { z } from "zod";
+import { jobActionSchema } from "@birbcrew/client/contract";
+import { canonicalDigest } from "./canonical-json.ts";
+import { codingJobKey } from "./job-workflow-protocol.ts";
+import { JobStore } from "./job-store.ts";
+import { OperationRefused } from "./job-operations.ts";
+import { runtimeAttempt } from "./job-runtime-state.ts";
+
+const scope = codingJobKey.extend({ generation: z.int().positive().max(Number.MAX_SAFE_INTEGER), workerId: z.uuid() });
+export const jobStopProof = scope.extend({ commandId: z.uuid(), installationId: z.uuid(), observedAt: z.iso.datetime(), noDescendants: z.literal(true), runtimeDigest: z.string().regex(/^[a-f0-9]{64}$/) });
+export type JobStopProof = z.infer<typeof jobStopProof>;
+
+/** The caller holds the model worker's kernel scope and supplies a successful
+ * runtime terminate acknowledgment. Container death never proves model death;
+ * the existing scoped release still has to establish that independently. */
+export class JobStopProofs {
+  private readonly jobs = new JobStore();
+  async consent(db: PoolClient, input: unknown) {
+    const key = codingJobKey.parse(input), job = await this.jobs.get(db, key.ownerId, key.jobId, true);
+    if (job.desired !== "stopped" || job.execution.kind !== "recovery_required") return null;
+    const { rows: [row] } = await db.query(`SELECT payload,command_id FROM birbcrew_ts.job_commands WHERE owner_id=$1 AND job_id=$2
+      AND payload->>'kind'='resolveRecovery' AND payload->>'disposition'='retain_uncertainty_and_stop'
+      AND payload->>'operationId'=$3 AND receipt->'outcome'->>'kind'='applied' ORDER BY admission_sequence DESC LIMIT 1`, [key.ownerId, key.jobId, job.execution.operationId]);
+    if (!row) return null;
+    const action = jobActionSchema.parse(row.payload);
+    if (action.kind !== "resolveRecovery" || action.disposition !== "retain_uncertainty_and_stop" || action.operationId !== job.execution.operationId) throw new OperationRefused("operation_conflict");
+    return z.uuid().parse(row.command_id);
+  }
+  async get(db: PoolClient, input: unknown) {
+    const value = scope.parse(input); await this.jobs.get(db, value.ownerId, value.jobId);
+    const { rows: [row] } = await db.query("SELECT record FROM birbcrew_ts.job_stop_proofs WHERE owner_id=$1 AND job_id=$2 AND generation=$3 AND worker_id=$4", [value.ownerId, value.jobId, value.generation, value.workerId]);
+    return row ? jobStopProof.parse(row.record) : null;
+  }
+  async record(db: PoolClient, input: unknown) {
+    const { attempts, ...value } = scope.extend({ commandId: z.uuid(), installationId: z.uuid(), noDescendants: z.literal(true), attempts: z.array(runtimeAttempt).max(24) }).parse(input);
+    await this.jobs.get(db, value.ownerId, value.jobId, true);
+    const commandId = await this.consent(db, { ownerId: value.ownerId, jobId: value.jobId });
+    if (commandId !== value.commandId) throw new OperationRefused("operation_conflict");
+    for (const attempt of attempts) {
+      const phase = attempt.phase;
+      if (attempt.jobId !== value.jobId || attempt.generation > value.generation ||
+          !(phase.kind === "completed" || phase.kind === "retired" || phase.kind === "cancelled" || (phase.kind === "uncertain" && phase.termination))) throw new OperationRefused("recovery_required");
+    }
+    const prior = await this.get(db, { ownerId: value.ownerId, jobId: value.jobId, generation: value.generation, workerId: value.workerId });
+    if (prior) {
+      if (prior.installationId !== value.installationId || prior.commandId !== value.commandId) throw new OperationRefused("operation_conflict");
+      return prior;
+    }
+    const { rows: [execution] } = await db.query(`SELECT generation::float8 AS generation,worker_id,state->>'kind' AS phase
+      FROM birbcrew_ts.job_executions WHERE owner_id=$1 AND job_id=$2 ORDER BY generation DESC LIMIT 1 FOR UPDATE`, [value.ownerId, value.jobId]);
+    if (!execution || execution.generation !== value.generation || execution.worker_id !== value.workerId || execution.phase !== "active") throw new OperationRefused("stale_generation");
+    const saved = jobStopProof.parse({ ...value, observedAt: new Date().toISOString(), runtimeDigest: canonicalDigest({ scope: value, attempts }) });
+    await db.query("INSERT INTO birbcrew_ts.job_stop_proofs(owner_id,job_id,generation,worker_id,resolution_command_id,record) VALUES($1,$2,$3,$4,$5,$6)",
+      [value.ownerId, value.jobId, value.generation, value.workerId, value.commandId, JSON.stringify(saved)]);
+    return saved;
+  }
+}
