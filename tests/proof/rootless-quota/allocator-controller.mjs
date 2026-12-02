@@ -4,6 +4,7 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync, chmodSync, chownSyn
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { request } from 'node:http';
+import { startDnsCapture } from './dns-capture.mjs';
 
 assert.equal(process.getuid(), 0); assert.equal(process.env.CREW_EPHEMERAL_ROOTLESS_PROBE, '1');
 const base = process.env.CREW_ALLOCATOR_PROOF_ROOT, output = process.env.CREW_ALLOCATOR_PROOF_OUTPUT;
@@ -16,7 +17,7 @@ const jobs = join(config.stateDirectory, 'jobs');
 const childScript = '/opt/crew/current/tests/proof/rootless-quota/allocator-child.mts', control = '/etc/crew/test-request.json';
 const pauseMode = join(base, 'pause-mode'), observed = join(base, 'pause-observed');
 const original = readFileSync(configPath);
-const children = new Map(); let unitStarted = false, evidence, childSequence = 0;
+const children = new Map(); let unitStarted = false, evidence, childSequence = 0, dnsCapture;
 const command = (file, args, options = {}) => execFileSync(file, args, { encoding: 'utf8', timeout: 30000, maxBuffer: 1024 * 1024, ...options });
 function configured(helper = realHelper) { writeFileSync(configPath, JSON.stringify({ ...config, helper }), { mode: 0o600 }); }
 function begin(kind, jobId) {
@@ -143,13 +144,14 @@ try {
       policyDigest: registry().policyDigest, executionGid: config.execution.gid, writableUid: config.execution.writableUid, writableGid: config.execution.writableGid },
     jobs: [jobA, jobB], output: join(runtimeRoot, 'output') };
   runtimeConfig.egress = { namespace: runtimeConfig.namespace, imageId: readFileSync(join(output, '..', 'crew-rootless-egress/proxy-image-id.txt'), 'utf8').trim(),
-    ipv4Prefix: '10.240', ipv6Prefix: 'fd69:7:6372', dns: '127.0.0.11', controls: ['8.8.8.8', '2606:4700:4700::1111'] };
+    ipv4Prefix: '10.240', ipv6Prefix: 'fd69:7:6372', dns: '10.240.255.12', controls: ['8.8.8.8', '2606:4700:4700::1111'] };
   const productionConfig = { version: 1, installationId: runtimeConfig.installationId, directory: runtimeConfig.directory, docker: runtimeConfig.docker,
     workspaces: runtimeConfig.workspaces, egress: runtimeConfig.egress, api: runtimeConfig.api };
   runtimeConfig.policyDigest = (await import('./app/src/service/job-runtime-service.ts')).jobRuntimePolicyDigest(productionConfig);
   runtimeConfig.runtimeConfigurationPath = join(runtimeRoot, 'runtime.json');
   writeFileSync(runtimeConfig.runtimeConfigurationPath, JSON.stringify(productionConfig), { mode: 0o640 }); chownSync(runtimeConfig.runtimeConfigurationPath, 0, config.execution.gid);
   const runtimeConfigPath = join(runtimeRoot, 'config.json'); writeFileSync(runtimeConfigPath, JSON.stringify(runtimeConfig), { mode: 0o600 }); chownSync(runtimeConfigPath, config.execution.uid, config.execution.gid);
+  dnsCapture = await startDnsCapture(output);
   const runtimeProbe = spawn('/usr/sbin/runuser', ['--user', 'crew-rootless-probe', '--', '/usr/bin/env', '-i', node, join(base, 'app/tests/proof/job-runtime/controller.mts'), runtimeConfigPath], { detached: true, env: {}, stdio: ['ignore', 'pipe', 'pipe'] });
   let runtimeStdout = '', runtimeStderr = '';
   runtimeProbe.stdout.on('data', bytes => { runtimeStdout += bytes.toString(); }); runtimeProbe.stderr.on('data', bytes => { runtimeStderr += bytes.toString(); });
@@ -188,6 +190,7 @@ try {
   writeFileSync(join(output, 'coding-runtime-controller.json'), JSON.stringify(runtimeResult));
   assert.equal(runtimeResult.code, 0, runtimeResult.stderr);
   assert.equal(JSON.parse(readFileSync(join(output, 'coding-runtime/result.json'))).codingRuntime, 'passed');
+  await dnsCapture.finish();
   evidence = { privilegedWorkspaceAllocator: 'passed', actualKernelPoolLock: true, competingOwnerRefused: true, beforeAndAfterPhysicalSetupCrashRecovered: true, stableProjectIds: true, unusedByteReservationsEnforced: true, noCapacityOvercommitOnRetry: true, actualRootlessWritesUnderAssignedUid: true, actualProjectEDQUOT: true, siblingWritableAtQuota: true, unknownPhysicalDirectoryHeld: true, lostRegistryHeld: true, incompleteAtomicWritesDiscarded: true, actualSystemdUnitAndPrivateUnixApi: true, productionHostQualification: 'unrun', runtimeOperationIntegration: 'passed-offline' };
 } finally {
   if (unitStarted) command('/usr/bin/systemctl', ['stop', 'crew-workspace-allocator.service']);
@@ -195,6 +198,7 @@ try {
   const pending = [...children];
   for (const [child] of pending) { if (child.pid) try { process.kill(-child.pid, 'SIGKILL'); } catch (error) { if (error.code !== 'ESRCH') throw error; } }
   await Promise.all(pending.map(([, done]) => done));
+  await dnsCapture?.close();
   const runtimeOutput = '/home/crew-rootless-probe/runtime-operation-proof/output';
   if (existsSync(runtimeOutput) && !existsSync(join(output, 'coding-runtime'))) command('/usr/bin/cp', ['-a', runtimeOutput, join(output, 'coding-runtime')]);
   for (const id of containers) docker('rm', '--force', id);

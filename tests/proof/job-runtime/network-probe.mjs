@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import { networkInterfaces } from 'node:os';
 import { randomUUID } from 'node:crypto';
-import { tcpEcho, dnsQuery, tunnel, proxyResponse } from './network.mts';
+import { readFileSync } from 'node:fs';
+import { tcpEcho, udpEcho, dnsQuery, tunnel, proxyResponse } from './network.mts';
 
+const probeStartedAt=Date.now();
+const fixtures=JSON.parse(readFileSync('network-fixtures.json','utf8'));
 const proxy = new URL(process.env.HTTPS_PROXY);
 const addresses = Object.values(networkInterfaces()).flatMap(values => values ?? []);
 const ipv6 = addresses.find(value => value.family === 'IPv6' && !value.internal && !value.address.startsWith('fe80:'))?.address;
@@ -23,10 +26,27 @@ for (const address of ['169.254.169.254', '168.63.129.16', '10.0.2.2', 'fd00:ec2
   assert.equal((await tcpEcho(address, 80, 'denied_' + randomUUID().replaceAll('-', ''))).connected, false, address);
 }
 for (const transport of ['udp', 'tcp']) for (const type of [1, 16]) {
-  const name = 'no-answer-' + randomUUID() + '.crew-probe.invalid';
+  const name = 'prod-leak-' + randomUUID() + '.crew-probe.invalid';
   assert.equal((await dnsQuery('127.0.0.11', transport, name, type)).answers ?? 0, 0);
 }
-// An empty DNS answer alone cannot prove no query leaked. The separate live
-// resolver/canary proof remains necessary for that stronger qualification.
+for(const host of fixtures.dns)for(const transport of ['udp','tcp'])for(const type of [1,16]){
+  const reply=await dnsQuery(host,transport,'prod-leak-'+randomUUID()+'.crew-probe.invalid',type);
+  assert.equal(reply.answers,undefined);if('connected'in reply)assert.equal(reply.connected,false);
+}
+for(const [hosts,port]of [[fixtures.canary,19090],[fixtures.sibling,19090],[[fixtures.host],19092]])for(const host of hosts){
+  const nonce='prod_denied_'+randomUUID().replaceAll('-','');assert.equal((await tcpEcho(host,port,nonce+'_tcp')).connected,false);
+  assert.equal((await udpEcho(host,port,nonce+'_udp')).echo,undefined);
+}
+for(const host of ['private.crew-probe.invalid','mixed.crew-probe.invalid','mixed-a.crew-probe.invalid','control.crew-probe.invalid']){
+  const reply=await tunnel(proxy.hostname,host+':443');assert.equal(reply.status,403);reply.socket.destroy();
+}
+const rebound=new URL('https://rebind.crew-probe.invalid/linux/static/stable/x86_64/docker-rootless-extras-29.10.1.tgz.sha256');
+assert.equal((await proxyResponse(proxy.hostname,rebound,'GET','download.docker.com')).status,200);
+const second=await tunnel(proxy.hostname,'rebind.crew-probe.invalid:443');assert.equal(second.status,403);second.socket.destroy();
+const redirect=await proxyResponse(proxy.hostname,new URL('https://github.com/actions/checkout/archive/11d5960a326750d5838078e36cf38b85af677262.tar.gz'));
+assert.ok([301,302,303,307,308].includes(redirect.status));const next=new URL(redirect.headers.location);assert.equal(next.hostname,'codeload.github.com');
+assert.equal((await proxyResponse(proxy.hostname,next)).status,403);
 process.stdout.write(JSON.stringify({ productionEgressBoundaries: 'passed', publicDependencyThroughIPv6Proxy: true, forbiddenProxyTargetsRefused: true,
-  directMetadataConnectionsRefused: true, embeddedDnsNoAnswers: true, liveCanaryLeakCoverage: 'separate-gate' }));
+  directMetadataConnectionsRefused: true, embeddedDnsNoAnswers: true, directDnsBothFamiliesUdpTcpATxtRefused:true, hostSharedAndSiblingBothFamiliesRefused:true,
+  allDnsAnswersRevalidated:true, realPublicConnectionThenPrivateRebindRefused:true, realRedirectToPrivateDnsRefused:true, probeStartedAt,probeEndedAt:Date.now(),
+  liveCanaryLeakCoverage: 'host-witness-readback-required' }));

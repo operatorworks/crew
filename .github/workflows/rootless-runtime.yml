@@ -89,7 +89,7 @@ jobs:
           test "$RUNNER_ENVIRONMENT" = github-hosted
           test "$ImageOS" = ubuntu24
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends e2fsprogs quota util-linux postgresql-16
+          sudo apt-get install -y --no-install-recommends e2fsprogs quota util-linux postgresql-16 tcpdump
       - name: Start a separate local database outside the coding runtime
         run: |
           sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin \

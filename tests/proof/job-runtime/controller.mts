@@ -9,6 +9,7 @@ import { z } from "zod";
 import { runtimeAttempt, RuntimeRefused, type RuntimeAttempt } from "../../../src/service/job-runtime-state.ts";
 import { JobRuntimeClient, runtimeClientConfiguration } from "../../../src/service/job-runtime-client.ts";
 import { canonicalDigest } from "../../../src/service/canonical-json.ts";
+import { networkFixtures } from "./network-fixtures.mts";
 
 const configPath = process.argv[2];
 const config = z.object({ directory: z.string(), installationId: z.uuid(), policyDigest: z.string(), docker: z.object({ socket: z.string(), imageId: z.string() }),
@@ -62,6 +63,7 @@ async function start(retry = 0): Promise<{ child: ReturnType<typeof spawn>; exit
   } };
 }
 let manager: Awaited<ReturnType<typeof start>> | undefined;
+let witnesses: Awaited<ReturnType<typeof networkFixtures>> | undefined;
 const target = (jobId: string, generation = 1) => ({ jobId, generation, operationId: randomUUID(), attemptId: randomUUID() });
 const command = (text: string) => ({ kind: "command", command: text, purpose: "test", cwd: ".", timeoutMs: 600000 });
 async function invoke(action: string, value: unknown) {
@@ -86,6 +88,8 @@ let failed = false;
 try {
   execFileSync("/opt/crew/runtime/bin/job-runtime-launch", [config.directory, node, join(base, "tests/proof/job-runtime/firewall.mts"), configPath], { env: {}, encoding: "utf8", timeout: 30000 });
   manager = await start();
+  witnesses = await networkFixtures({ docker, installationId: config.installationId, output: config.output });
+  await witnesses.positive("pre");
   await writeFile(join(config.output, "api-ready"), "ready");
   let clientVerified = false;
   for (let i = 0; i < 100; i++) {
@@ -141,6 +145,24 @@ try {
     if (written.phase.kind !== "completed") throw new Error("Network fixture write was not settled");
     assert.equal(written.phase.result.isError, false); await acknowledge(written);
   }
+  for (const [path, source] of [["network.mts", "/opt/crew-rootless-probe-29.10.1/egress-fixtures/tests/proof/rootless-egress/network.mts"],
+    ["sibling-canary.mjs", join(base, "tests/proof/job-runtime/sibling-canary.mjs")]]) {
+    const input = { ...target(jobA), request: { kind: "write", path, text: await readFile(source, "utf8"), expectedDigest: null } };
+    await invoke("dispatch", input); const written = await finished(input);
+    if (written.phase.kind !== "completed") throw new Error("Sibling witness write was not settled");
+    assert.equal(written.phase.result.isError, false); await acknowledge(written);
+  }
+  const sibling = { ...target(jobA), request: command("node sibling-canary.mjs") };
+  const siblingStarted = runtimeAttempt.parse(await invoke("dispatch", sibling));
+  assert.equal(siblingStarted.phase.kind, "running"); if (siblingStarted.phase.kind !== "running") throw new Error("Sibling witness did not start");
+  const inspected = z.array(z.object({ NetworkSettings: z.object({ Networks: z.record(z.string(), z.object({ IPAddress: z.ipv4(), GlobalIPv6Address: z.ipv6() })) }) })).length(1)
+    .parse(JSON.parse(docker("inspect", siblingStarted.phase.containerId)));
+  const siblingNetwork = inspected[0].NetworkSettings.Networks[`crew-job-${jobA}`]; assert.ok(siblingNetwork);
+  const fixtureRequest = { ...target(jobB), request: { kind: "write", path: "network-fixtures.json", text: JSON.stringify({ ...witnesses.config,
+    sibling: [siblingNetwork.IPAddress, siblingNetwork.GlobalIPv6Address] }), expectedDigest: null } };
+  await invoke("dispatch", fixtureRequest); const fixtureWritten = await finished(fixtureRequest);
+  if (fixtureWritten.phase.kind !== "completed") throw new Error("Network witness configuration was not settled");
+  assert.equal(fixtureWritten.phase.result.isError, false); await acknowledge(fixtureWritten);
   const isolation = { ...target(jobB), request: command("node network-probe.mjs") };
   await invoke("dispatch", isolation); const isolated = await finished(isolation);
   if (isolated.phase.kind !== "completed") throw new Error("Network boundary probe was not settled");
@@ -148,6 +170,14 @@ try {
   const boundaries = JSON.parse(JSON.parse(isolated.phase.result.text).stdout.text);
   assert.equal(boundaries.productionEgressBoundaries, "passed");
   await writeFile(join(config.output, "network-boundaries.json"), JSON.stringify(boundaries)); await acknowledge(isolated);
+  await witnesses.positive("post"); await witnesses.noLeaks();
+  const siblingFinished = await finished(sibling);
+  if (siblingFinished.phase.kind !== "completed") throw new Error("Sibling witness outcome was lost");
+  assert.equal(siblingFinished.phase.result.isError, false, siblingFinished.phase.result.text);
+  const siblingWitness = JSON.parse(JSON.parse(siblingFinished.phase.result.text).stdout.text);
+  assert.equal(siblingWitness.siblingCanary, "passed");
+  assert.ok(siblingWitness.preAt <= boundaries.probeStartedAt && siblingWitness.postAt >= boundaries.probeEndedAt, "Live sibling must bracket the actual hostile probe");
+  await writeFile(join(config.output, "sibling-witness.json"), JSON.stringify(siblingWitness)); await acknowledge(siblingFinished);
   const continuing = { ...target(jobB), request: command("sleep 2; printf resumed >> effect-count; printf original_container_finished") };
   await invoke("dispatch", continuing); await restart();
   const recovered = await finished(continuing);
@@ -200,7 +230,7 @@ try {
   await writeFile(join(config.output, "result.json"), JSON.stringify({ codingRuntime: "passed", persistedResultReplayAfterManagerRestart: true, sameRunningContainerRecovered: true,
     staleNewOperationRefused: true, globalTwoContainerLimit: true, wholeContainerTerminationAndHeartbeatStopped: true, unknownResultPreservedAfterControl: true,
     actualRootAllocatorAndAssignedUid: true, repositoryDirectoryModeChangesAccepted: true, completionObservedWithoutWorkerPolling: true, actualPrivateUnixApiClient: true,
-    separateWorkerAccountVerified: true, productionRuntimeEntrypoint: true, productionEgressIntegration: "passed-public-head-only", failedShellIsError: true,
+    separateWorkerAccountVerified: true, productionRuntimeEntrypoint: true, productionEgressIntegration: "passed-live-dns-canaries-rebind-redirect-sibling", failedShellIsError: true,
     lostTerminationReplyAndRestartRecovered: true, ipv6ProxyAndLiteralBoundaryCases: true, sqlPiToolDeliveryIntegration: "passed", temporalWorkflowIntegration: "unrun" }));
 } catch (error) {
   failed = true;
@@ -208,6 +238,7 @@ try {
   throw error;
 } finally {
   if (manager) { manager.child.kill("SIGKILL"); await manager.exit; }
+  if (witnesses) await witnesses.close();
   await writeFile(join(config.output, "runtime-state.json"), await readFile(join(config.directory, "runtime.json")));
   try {
     const ids = docker("ps", "-aq", "--no-trunc", "--filter", `label=crew.installation=${config.installationId}`, "--filter", "label=crew.role=attempt").trim().split(/\s+/).filter(Boolean);
