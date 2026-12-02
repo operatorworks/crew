@@ -51,9 +51,11 @@ as_exec docker image inspect "$crew_image" > "$crew_out/image.json"
 # Run only this fixed trusted controller on the host. Repository commands remain
 # inside its rootless containers. Copy Node from the already pinned base image.
 crew_copy=crew-coding-copy-node
-crew_copy_id=$(as_exec docker create --name "$crew_copy" --network none "$crew_base" node --version)
+crew_copy_id=$(as_exec docker create --name "$crew_copy" --network none --entrypoint /usr/local/bin/node "$crew_image" --version)
 [[ $crew_copy_id =~ ^[a-f0-9]{64}$ ]] || fail 'copy handle missing'
 as_exec docker cp "$crew_copy_id:/usr/local/bin/node" - | tar -xOf - > "$crew_programs/node"
+as_exec docker cp "$crew_copy_id:/opt/crew-tool.mjs" - | tar -xOf - > "$crew_programs/image-tool.mjs"
+[[ $(sha256sum "$crew_programs/image-tool.mjs" | cut -d' ' -f1) == $(sha256sum "$crew_programs/image/tool.mjs" | cut -d' ' -f1) ]] || fail 'image tool bytes differ from source'
 chmod 0555 "$crew_programs/node"
 as_exec docker rm "$crew_copy_id" >/dev/null
 crew_copy_id=''
