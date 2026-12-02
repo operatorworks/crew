@@ -33,9 +33,10 @@ const configuration = z.strictObject({ directory: z.string().startsWith("/"), he
 const request = z.strictObject({ ownerId: z.string().min(1).max(256), jobId: z.uuid(), generation: z.int().positive().max(Number.MAX_SAFE_INTEGER), workerId: z.uuid(), episodeId: z.uuid() });
 const executionScope = request.omit({ episodeId: true });
 type SegmentOptions = { profile: PiProfile; signal: AbortSignal; onText?: (text: string) => void | Promise<void> };
+type ReleaseRuntime = Pick<JobRuntimeClient, "adopt" | "quiesce">;
 type ScopedWorker = {
   advance(input: unknown, options: SegmentOptions): Promise<JobModelSegment>;
-  release(input: unknown, runtime: Pick<JobRuntimeClient, "quiesce">): Promise<JobExecution>;
+  release(input: unknown, runtime: ReleaseRuntime): Promise<JobExecution>;
 };
 const hold = () => new OperationRefused("recovery_required");
 const missing = (error: unknown) => error instanceof Error && "code" in error && error.code === "ENOENT";
@@ -197,7 +198,7 @@ export async function withJobModelWorker<T>(input: unknown, store: Pick<MemberSt
       const output = saved.phase.outcome, termination = saved.phase.termination;
       return store.transaction(db => models.complete(db, { ...target, checkpoint: output.checkpoint, text: output.text, usage: output.usage, termination }));
     }
-    async function release(input: unknown, runtime: Pick<JobRuntimeClient, "quiesce">) {
+    async function release(input: unknown, runtime: ReleaseRuntime) {
       assertActive(); const value = executionScope.parse(input), owner = { ownerId: value.ownerId, jobId: value.jobId };
       if (value.jobId !== config.jobId) throw new OperationRefused("operation_conflict");
       const prior = await store.transaction(async db => {
@@ -211,6 +212,10 @@ export async function withJobModelWorker<T>(input: unknown, store: Pick<MemberSt
       if (phase === "open") phase = "sealed";
       if (prior.state.kind === "released") return prior;
       stopping.abort(); await Promise.allSettled(pending);
+      if (prior.state.kind === "active") {
+        const adopted = await runtime.adopt({ jobId: value.jobId, previousGeneration: value.generation - 1, adoptionId: prior.adoptionId });
+        if (adopted !== value.generation) throw new OperationRefused("operation_conflict");
+      }
       const prepared = prior.state.kind === "releasing" ? prior : await store.transaction(async db => {
         await executions.heartbeat(db, value);
         const job = await jobs.get(db, value.ownerId, value.jobId, true);

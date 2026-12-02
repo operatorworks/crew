@@ -99,7 +99,8 @@ try {
   }
   assert.equal(clientVerified, true, "Separate worker account must reach only the runtime API");
   const [jobA, jobB] = config.jobs;
-  assert.equal(await invoke("adopt", { jobId: jobB, previousGeneration: 0, adoptionId: randomUUID() }), 1);
+  const originalAdoption = { jobId: jobB, previousGeneration: 0, adoptionId: randomUUID() };
+  assert.equal(await invoke("adopt", originalAdoption), 1);
   await writeFile(join(config.output, "relay-ready"), "ready");
   let relayVerified = false;
   for (let i = 0; i < 1200; i++) {
@@ -185,7 +186,10 @@ try {
   if (recovered.phase.kind === "completed") assert.equal(JSON.parse(recovered.phase.result.text).stdout.text, "original_container_finished");
   await acknowledge(recovered);
   await invoke("quiesce", { jobId: jobB, generation: 1 });
-  assert.equal(await invoke("adopt", { jobId: jobB, previousGeneration: 1, adoptionId: randomUUID() }), 2);
+  assert.equal(await invoke("adopt", originalAdoption), 1, "A lost adoption reply replays its receipt after quiescence");
+  assert.deepEqual(await manager.call("dispatch", { ...target(jobB), request: command("printf replay_must_not_reactivate") }), { code: "stale_generation" });
+  const successorAdoption = { jobId: jobB, previousGeneration: 1, adoptionId: randomUUID() };
+  assert.equal(await invoke("adopt", successorAdoption), 2);
   assert.deepEqual(await manager.call("dispatch", { ...target(jobB), request: command("printf stale_worker_must_not_run") }), { code: "stale_generation" });
   assert.equal(runtimeAttempt.parse(await invoke("dispatch", { ...once, generation: 2 })).phase.kind, "retired");
   const longA = { ...target(jobA), request: command("trap '' TERM; while :; do sleep 1; done") };
@@ -218,6 +222,7 @@ try {
   const killed = terminated.find(value => value.attemptId === longB.attemptId); assert.ok(killed);
   assert.equal(killed.phase.kind, "uncertain");
   if (killed.phase.kind === "uncertain") { assert.equal(killed.phase.termination?.noDescendants, true); assert.equal("exitCode" in (killed.phase.termination ?? {}), false); }
+  assert.equal(await invoke("adopt", successorAdoption), 2, "Adoption replay cannot reactivate a terminated generation");
   assert.deepEqual(await manager.call("dispatch", { ...target(jobB, 2), request: command("false") }), { code: "stale_generation" });
   await invoke("terminate", { jobId: jobA, generation: 1 });
   assert.deepEqual(await invoke("terminate", { jobId: jobB, generation: 2 }), terminated);
@@ -231,7 +236,8 @@ try {
     staleNewOperationRefused: true, globalTwoContainerLimit: true, wholeContainerTerminationAndHeartbeatStopped: true, unknownResultPreservedAfterControl: true,
     actualRootAllocatorAndAssignedUid: true, repositoryDirectoryModeChangesAccepted: true, completionObservedWithoutWorkerPolling: true, actualPrivateUnixApiClient: true,
     separateWorkerAccountVerified: true, productionRuntimeEntrypoint: true, productionEgressIntegration: "passed-live-dns-canaries-rebind-redirect-sibling", failedShellIsError: true,
-    lostTerminationReplyAndRestartRecovered: true, ipv6ProxyAndLiteralBoundaryCases: true, sqlPiToolDeliveryIntegration: "passed", temporalWorkflowIntegration: "unrun" }));
+    lostTerminationReplyAndRestartRecovered: true, adoptionReplayAfterTerminationAndQuiescence: true,
+    ipv6ProxyAndLiteralBoundaryCases: true, sqlPiToolDeliveryIntegration: "passed", temporalWorkflowIntegration: "unrun" }));
 } catch (error) {
   failed = true;
   await writeFile(join(config.output, "failure.json"), JSON.stringify(error instanceof Error ? { message: error.message, stack: error.stack } : { message: "unknown" }));

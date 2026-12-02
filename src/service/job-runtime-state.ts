@@ -132,7 +132,9 @@ export class RuntimeState {
   async adopt(input: unknown) {
     const value = runtimeAdoption.parse(input);
     const previous = this.value.jobs.find(job => job.jobId === value.jobId);
-    if (previous?.generation === value.previousGeneration + 1 && previous.adoptionId === value.adoptionId && previous.phase === "active") return previous.generation;
+    // Replay the immutable adoption receipt after termination too. This never
+    // reactivates it: reserve still requires the current active generation.
+    if (previous?.generation === value.previousGeneration + 1 && previous.adoptionId === value.adoptionId) return previous.generation;
     if ((previous?.generation ?? 0) !== value.previousGeneration) throw new RuntimeRefused("stale_generation");
     if ((previous && previous.phase !== "quiesced") || this.value.attempts.some(attempt => attempt.jobId === value.jobId && !settled(attempt))) throw hold();
     const next = authority.parse({ jobId: value.jobId, generation: value.previousGeneration + 1, adoptionId: value.adoptionId, phase: "active" });

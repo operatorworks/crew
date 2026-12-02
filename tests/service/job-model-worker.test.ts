@@ -10,9 +10,13 @@ import test, { type TestContext } from "node:test";
 import { withJobModelWorker } from "../../src/service/job-model-worker.ts";
 import { withJobWorkerLock } from "../../src/service/job-worker-lock.ts";
 import { OperationRefused } from "../../src/service/job-operations.ts";
+import { runtimeAdoption } from "../../src/service/job-runtime-state.ts";
 import { modelFixture } from "./job-model-fixtures.ts";
 
 const refused = (code: OperationRefused["code"]) => (error: unknown) => error instanceof OperationRefused && error.code === code;
+const runtimeAcknowledgment = (generation: number) => ({ async adopt(input: unknown) {
+  const value = runtimeAdoption.parse(input); assert.equal(value.previousGeneration + 1, generation); return generation;
+} });
 async function fixture(t: TestContext) {
   const f = await modelFixture(t), directory = await mkdtemp(join(tmpdir(), "crew-model-worker-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -160,7 +164,7 @@ test("an explicit urgent control aborts inference without turning normal cancell
 test("an owned scope proves no model started and seals its authority before releasing the SQL slot", async t => {
   const f = await fixture(t); let quiesced = 0;
   const released = await withJobModelWorker(f.config, f.store, async worker => {
-    const result = await worker.release(f.scope, { async quiesce() {
+    const result = await worker.release(f.scope, { ...runtimeAcknowledgment(f.scope.generation), async quiesce() {
       quiesced++;
       assert.equal((await f.pool.query("SELECT state->>'kind' AS kind FROM birbcrew_ts.job_executions")).rows[0].kind, "releasing");
       assert.equal((await f.pool.query("SELECT phase FROM birbcrew_ts.job_execution_authority")).rows[0].phase, "quiesced");
@@ -170,21 +174,21 @@ test("an owned scope proves no model started and seals its authority before rele
   });
   assert.equal(released.state.kind, "released"); assert.equal(f.requests(), 0); assert.equal(quiesced, 1);
   assert.deepEqual(await withJobModelWorker(f.config, f.store, worker => worker.release(f.scope,
-    { async quiesce() { throw new Error("A saved release must not contact the runtime"); } })), released);
+    { ...runtimeAcknowledgment(f.scope.generation), async quiesce() { throw new Error("A saved release must not contact the runtime"); } })), released);
 });
 
 test("a lost runtime quiesce reply leaves a resumable intent that cannot start another model", async t => {
   const f = await fixture(t); await f.advance(); assert.equal(f.requests(), 1);
-  await assert.rejects(withJobModelWorker(f.config, f.store, worker => worker.release(f.scope, {
+  await assert.rejects(withJobModelWorker(f.config, f.store, worker => worker.release(f.scope, { ...runtimeAcknowledgment(f.scope.generation),
     async quiesce() { throw new Error("Runtime quiesced but its reply was lost"); },
   })), /reply was lost/);
   const intent = await f.store.transaction(db => f.executions.acquire(db, { ownerId: f.scope.ownerId, jobId: f.scope.jobId })); assert.equal(intent.kind, "releasing");
   await assert.rejects(f.advance(), refused("stale_generation")); assert.equal(f.requests(), 1);
   await f.pool.query("UPDATE birbcrew_ts.recovery_control SET phase='frozen',generation=$1", [randomUUID()]);
   await assert.rejects(withJobModelWorker(f.config, f.store, worker => worker.release(f.scope,
-    { async quiesce() { throw new Error("A restored hold must refuse runtime mutations"); } })), refused("recovery_required"));
+    { ...runtimeAcknowledgment(f.scope.generation), async quiesce() { throw new Error("A restored hold must refuse runtime mutations"); } })), refused("recovery_required"));
   await f.pool.query("UPDATE birbcrew_ts.recovery_control SET phase='active',generation=NULL");
-  const released = await withJobModelWorker(f.config, f.store, worker => worker.release(f.scope, { async quiesce() {} }));
+  const released = await withJobModelWorker(f.config, f.store, worker => worker.release(f.scope, { ...runtimeAcknowledgment(f.scope.generation), async quiesce() {} }));
   assert.equal(released.state.kind, "released");
   if (intent.execution.state.kind === "releasing" && released.state.kind === "released") assert.deepEqual(released.state.termination, intent.execution.state.termination);
 });
@@ -192,7 +196,7 @@ test("a lost runtime quiesce reply leaves a resumable intent that cannot start a
 test("a reserved cycle is known never started when Pause arrives before launch", async t => {
   const f = await fixture(t), segment = await f.store.transaction(db => f.models.reserve(db, f.input));
   await f.auth.within(f.actor.header, (db, actor) => f.jobs.admit(db, actor, f.scope.jobId, { commandId: randomUUID(), action: { kind: "pause" } }));
-  await withJobModelWorker(f.config, f.store, worker => worker.release(f.scope, { async quiesce() {} }));
+  await withJobModelWorker(f.config, f.store, worker => worker.release(f.scope, { ...runtimeAcknowledgment(f.scope.generation), async quiesce() {} }));
   const saved = await f.store.transaction(db => f.models.get(db, { ownerId: f.scope.ownerId, segmentId: segment.segmentId }));
   assert.equal(saved.state.kind, "abandoned");
   if (saved.state.kind === "abandoned") { assert.equal(saved.state.wasStarted, false); assert.equal(saved.state.reason, "paused"); }
@@ -203,20 +207,20 @@ test("a valid saved model result must commit before ordinary release can fence i
   const f = await fixture(t); let quiesced = 0;
   await f.pool.query("ALTER TABLE birbcrew_ts.job_model_segments ADD CONSTRAINT refuse_completed CHECK(state->>'kind'<>'completed')");
   await assert.rejects(f.advance(), { code: "23514" });
-  await assert.rejects(withJobModelWorker(f.config, f.store, worker => worker.release(f.scope, { async quiesce() { quiesced++; } })), refused("operation_busy"));
+  await assert.rejects(withJobModelWorker(f.config, f.store, worker => worker.release(f.scope, { ...runtimeAcknowledgment(f.scope.generation), async quiesce() { quiesced++; } })), refused("operation_busy"));
   assert.equal(quiesced, 0); assert.equal((await f.store.transaction(db => f.executions.get(db, { ownerId: f.scope.ownerId, jobId: f.scope.jobId })))?.state.kind, "active");
   await f.pool.query("ALTER TABLE birbcrew_ts.job_model_segments DROP CONSTRAINT refuse_completed");
-  await withJobModelWorker(f.config, f.store, async worker => { await worker.advance(f.input, f.options); await worker.release(f.scope, { async quiesce() { quiesced++; } }); });
+  await withJobModelWorker(f.config, f.store, async worker => { await worker.advance(f.input, f.options); await worker.release(f.scope, { ...runtimeAcknowledgment(f.scope.generation), async quiesce() { quiesced++; } }); });
   assert.equal(quiesced, 1); assert.equal(f.requests(), 1);
 });
 
 test("SQL failure after runtime quiescence retains the intent and original proof for completion", async t => {
   const f = await fixture(t); await f.advance(); let quiesced = 0;
   await f.pool.query("ALTER TABLE birbcrew_ts.job_executions ADD CONSTRAINT refuse_released CHECK(state->>'kind'<>'released')");
-  await assert.rejects(withJobModelWorker(f.config, f.store, worker => worker.release(f.scope, { async quiesce() { quiesced++; } })), { code: "23514" });
+  await assert.rejects(withJobModelWorker(f.config, f.store, worker => worker.release(f.scope, { ...runtimeAcknowledgment(f.scope.generation), async quiesce() { quiesced++; } })), { code: "23514" });
   const saved = await f.store.transaction(db => f.executions.get(db, { ownerId: f.scope.ownerId, jobId: f.scope.jobId })); assert.equal(saved?.state.kind, "releasing");
   await f.pool.query("ALTER TABLE birbcrew_ts.job_executions DROP CONSTRAINT refuse_released");
-  const released = await withJobModelWorker(f.config, f.store, worker => worker.release(f.scope, { async quiesce() { quiesced++; } }));
+  const released = await withJobModelWorker(f.config, f.store, worker => worker.release(f.scope, { ...runtimeAcknowledgment(f.scope.generation), async quiesce() { quiesced++; } }));
   assert.equal(released.state.kind, "released"); assert.equal(quiesced, 2); assert.equal(f.requests(), 1);
   if (saved?.state.kind === "releasing" && released.state.kind === "released") assert.deepEqual(released.state.termination, saved.state.termination);
 });
@@ -226,8 +230,8 @@ test("unawaited cleanup drains before the kernel scope closes and rejects later 
   const entered = Promise.withResolvers<void>(), acknowledgment = Promise.withResolvers<void>();
   let cleanup: Promise<unknown> | undefined, late: (() => Promise<unknown>) | undefined;
   const running = withJobModelWorker(f.config, f.store, async worker => {
-    cleanup = worker.release(f.scope, { async quiesce() { entered.resolve(); await acknowledgment.promise; } });
-    late = () => worker.release(f.scope, { async quiesce() { throw new Error("Late runtime call"); } });
+    cleanup = worker.release(f.scope, { ...runtimeAcknowledgment(f.scope.generation), async quiesce() { entered.resolve(); await acknowledgment.promise; } });
+    late = () => worker.release(f.scope, { ...runtimeAcknowledgment(f.scope.generation), async quiesce() { throw new Error("Late runtime call"); } });
     await entered.promise;
   });
   await entered.promise;
@@ -235,4 +239,17 @@ test("unawaited cleanup drains before the kernel scope closes and rejects later 
   acknowledgment.resolve(); await running; await cleanup; assert.ok(late);
   await assert.rejects(late(), refused("recovery_required"));
   assert.equal((await f.store.transaction(db => f.executions.get(db, { ownerId: f.scope.ownerId, jobId: f.scope.jobId })))?.state.kind, "released");
+});
+
+test("cleanup establishes the same runtime adoption before fencing SQL, including after a lost adoption reply", async t => {
+  const f = await fixture(t), adoptions: unknown[] = []; let quiesced = 0;
+  await assert.rejects(withJobModelWorker(f.config, f.store, worker => worker.release(f.scope, {
+    async adopt(input) { adoptions.push(input); throw new Error("Adoption reply lost"); }, async quiesce() { quiesced++; },
+  })), /Adoption reply lost/);
+  assert.equal((await f.store.transaction(db => f.executions.get(db, { ownerId: f.scope.ownerId, jobId: f.scope.jobId })))?.state.kind, "active");
+  assert.equal(quiesced, 0); assert.equal(f.requests(), 0);
+  await withJobModelWorker(f.config, f.store, worker => worker.release(f.scope, {
+    async adopt(input) { adoptions.push(input); return f.scope.generation; }, async quiesce() { quiesced++; },
+  }));
+  assert.deepEqual(adoptions[1], adoptions[0]); assert.equal(quiesced, 1); assert.equal(f.requests(), 0);
 });
