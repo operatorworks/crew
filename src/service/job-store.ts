@@ -1,0 +1,111 @@
+import { randomUUID } from "node:crypto";
+import { z } from "zod";
+import { createJobSchema, jobCommandSchema, jobSchema, commandReceiptSchema, jobEventSchema,
+  jobPageQuerySchema, historyQuerySchema, jobIdSchema, commandIdSchema, type JobEvent } from "@birbcrew/client/contract";
+import type { PoolClient } from "pg";
+import { canonicalDigest, hasProtoKey } from "./canonical-json.ts";
+import { NativeApiError, type DeviceActor } from "./device-auth.ts";
+import { memberFixedContext } from "./instructions.ts";
+
+/** Core persistence only. Callers authenticate/lock their device in the same transaction.
+ * No workflow, slot acquisition or effect dispatch is implemented here. */
+export class JobStore {
+  async create(db: PoolClient, actor: DeviceActor, memberId: string, input: unknown) {
+    const member = z.uuid().parse(memberId);
+    if (hasProtoKey(input)) throw new NativeApiError(400,"invalid_input");
+    const value = createJobSchema.parse(input);
+    const payload = {kind:"create",memberId:member,...value};
+    await this.lockCommand(db,actor.ownerId,value.commandId);
+    const previous = await this.replay(db,actor.ownerId,value.jobId,value.commandId,payload);
+    if (previous) return previous;
+    const {rows:[agent]} = await db.query<{profile:string}>(`SELECT profile FROM birbcrew_ts.members
+      WHERE owner_id=$1 AND member_id=$2 AND engine='pi' FOR SHARE`,[actor.ownerId,member]);
+    if (!agent) throw new NativeApiError(404,"not_found");
+    const instructions = await memberFixedContext(db,{ownerId:actor.ownerId,memberId:member});
+    const {rows:memories} = await db.query<{memory_id:string;body:string}>(`SELECT memory_id,body FROM birbcrew_ts.member_memories
+      WHERE owner_id=$1 AND member_id=$2 AND state='active' ORDER BY created_at,memory_id FOR SHARE`,[actor.ownerId,member]);
+    const episodeId = randomUUID();
+    const state = jobSchema.parse({jobId:value.jobId,memberId:member,title:value.title,revision:0,desired:"running",
+      execution:{kind:"idle"},work:"blocked",activeEpisode:episodeId,latestEventSequence:0,repository:null,branch:null,pullRequest:null});
+    const inserted = await db.query(`INSERT INTO birbcrew_ts.coding_jobs(owner_id,job_id,member_id,state,instructions,memory_snapshot,profile)
+      VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(job_id) DO NOTHING`,[actor.ownerId,value.jobId,member,JSON.stringify(state),instructions ?? null,JSON.stringify(memories),agent.profile]);
+    if (!inserted.rowCount) throw new NativeApiError(409,"command_conflict");
+    await db.query(`INSERT INTO birbcrew_ts.job_episodes(owner_id,job_id,episode_id,manifest)
+      VALUES($1,$2,$3,$4)`,[actor.ownerId,value.jobId,episodeId,JSON.stringify({version:1,sourceStart:0,sourceEnd:0,runtime:"unqualified"})]);
+    const receipt = await this.insertCommand(db,actor,value.jobId,value.commandId,payload);
+    await this.append(db,actor.ownerId,value.jobId,"owner",{kind:"message",commandId:value.commandId,text:value.text});
+    return receipt;
+  }
+
+  async admit(db: PoolClient, actor: DeviceActor, jobId: string, input: unknown) {
+    const id = jobIdSchema.parse(jobId);
+    if (hasProtoKey(input)) throw new NativeApiError(400,"invalid_input");
+    const command = jobCommandSchema.parse(input);
+    await this.lockCommand(db,actor.ownerId,command.commandId);
+    const previous = await this.replay(db,actor.ownerId,id,command.commandId,command.action);
+    if (previous) return previous;
+    const job = await this.get(db,actor.ownerId,id,true);
+    if (job.desired === "stopped" || job.work === "merged" || job.work === "closed_unmerged") throw new NativeApiError(409,"job_terminal");
+    const {rows:[count]} = await db.query<{count:number}>(`SELECT count(*)::int AS count FROM birbcrew_ts.job_commands
+      WHERE job_id=$1 AND receipt->'outcome'->>'kind'='admitted'`,[id]);
+    if (count.count >= 256 && command.action.kind !== "stop" && command.action.kind !== "interrupt") throw new NativeApiError(429,"job_queue_full");
+    const receipt = await this.insertCommand(db,actor,id,command.commandId,command.action);
+    if (command.action.kind === "message") await this.append(db,actor.ownerId,id,"owner",{kind:"message",commandId:command.commandId,text:command.action.text});
+    return receipt;
+  }
+  private async lockCommand(db: PoolClient, ownerId: string, commandId: string) {
+    await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",["job-command:"+ownerId+":"+commandId]);
+  }
+  private async replay(db: PoolClient, ownerId: string, jobId: string, commandId: string, payload: unknown) {
+    const {rows:[row]} = await db.query<{receipt:unknown}>(`SELECT receipt FROM birbcrew_ts.job_commands WHERE owner_id=$1 AND command_id=$2`,[ownerId,commandId]);
+    if (!row) return undefined;
+    const receipt = commandReceiptSchema.parse(row.receipt);
+    if (receipt.jobId !== jobId || receipt.payloadDigest !== canonicalDigest(payload)) throw new NativeApiError(409,"command_conflict");
+    return receipt;
+  }
+  private async insertCommand(db: PoolClient, actor: DeviceActor, jobId: string, commandId: string, payload: unknown) {
+    const {rows:[row]} = await db.query<{sequence:string}>(`UPDATE birbcrew_ts.coding_jobs SET last_admission=last_admission+1
+      WHERE owner_id=$1 AND job_id=$2 RETURNING last_admission AS sequence`,[actor.ownerId,jobId]);
+    if (!row) throw new NativeApiError(404,"not_found");
+    const receipt = commandReceiptSchema.parse({jobId,commandId,deviceId:actor.deviceId,admissionSequence:Number(row.sequence),payloadDigest:canonicalDigest(payload),outcome:{kind:"admitted"}});
+    await db.query(`INSERT INTO birbcrew_ts.job_commands(owner_id,command_id,job_id,device_id,admission_sequence,payload,receipt)
+      VALUES($1,$2,$3,$4,$5,$6,$7)`,[actor.ownerId,commandId,jobId,actor.deviceId,receipt.admissionSequence,JSON.stringify(payload),JSON.stringify(receipt)]);
+    await db.query(`INSERT INTO birbcrew_ts.job_wakeups(owner_id,job_id,revision) VALUES($1,$2,$3)
+      ON CONFLICT(job_id) DO UPDATE SET revision=excluded.revision`,[actor.ownerId,jobId,receipt.admissionSequence]);
+    return receipt;
+  }
+  async get(db: PoolClient, ownerId: string, jobId: string, lock = false) {
+    const {rows:[row]} = await db.query<{state:unknown}>(`SELECT state FROM birbcrew_ts.coding_jobs
+      WHERE owner_id=$1 AND job_id=$2 ${lock ? "FOR UPDATE" : ""}`,[ownerId,jobIdSchema.parse(jobId)]);
+    if (!row) throw new NativeApiError(404,"not_found");
+    return jobSchema.parse(row.state);
+  }
+  async receipt(db: PoolClient, ownerId: string, jobId: string, commandId: string) {
+    const {rows:[row]} = await db.query<{receipt:unknown}>(`SELECT receipt FROM birbcrew_ts.job_commands WHERE owner_id=$1 AND job_id=$2 AND command_id=$3`,
+      [ownerId,jobIdSchema.parse(jobId),commandIdSchema.parse(commandId)]);
+    if (!row) throw new NativeApiError(404,"not_found");
+    return commandReceiptSchema.parse(row.receipt);
+  }
+  async list(db: PoolClient, ownerId: string, query: unknown) {
+    const {limit=100,after} = jobPageQuerySchema.parse(query);
+    const {rows} = await db.query<{state:unknown}>(`SELECT state FROM birbcrew_ts.coding_jobs
+      WHERE owner_id=$1 AND ($2::uuid IS NULL OR job_id>$2) ORDER BY job_id LIMIT $3`,[ownerId,after ?? null,limit+1]);
+    const jobs = rows.slice(0,limit).map(row => jobSchema.parse(row.state));
+    return {jobs,next:rows.length>limit ? jobs.at(-1)?.jobId ?? null : null};
+  }
+  async append(db: PoolClient, ownerId: string, jobId: string, provenance: JobEvent["provenance"], payload: JobEvent["payload"]) {
+    const state = await this.get(db,ownerId,jobId,true);
+    const event = jobEventSchema.parse({jobId,sequence:state.latestEventSequence+1,at:new Date().toISOString(),provenance,payload});
+    await db.query(`INSERT INTO birbcrew_ts.job_events VALUES($1,$2,$3,$4)`,[ownerId,jobId,event.sequence,JSON.stringify(event)]);
+    const next = jobSchema.parse({...state,latestEventSequence:event.sequence,revision:state.revision+1});
+    await db.query(`UPDATE birbcrew_ts.coding_jobs SET state=$3 WHERE owner_id=$1 AND job_id=$2`,[ownerId,jobId,JSON.stringify(next)]);
+    return event;
+  }
+  async history(db: PoolClient, ownerId: string, jobId: string, query: unknown) {
+    const {limit=100,after=0} = historyQuerySchema.parse(query);
+    await this.get(db,ownerId,jobId);
+    const {rows} = await db.query<{event:unknown}>(`SELECT event FROM birbcrew_ts.job_events WHERE owner_id=$1 AND job_id=$2 AND sequence>$3 ORDER BY sequence LIMIT $4`,[ownerId,jobId,after,limit+1]);
+    const events = rows.slice(0,limit).map(row => jobEventSchema.parse(row.event));
+    return {events,next:rows.length>limit ? events.at(-1)?.sequence ?? null : null};
+  }
+}

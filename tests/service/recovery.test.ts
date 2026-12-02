@@ -1,3 +1,5 @@
+import { DeviceAuth } from "../../src/service/device-auth.ts";
+import { enrolled } from "./native-fixtures.ts";
 import { testDatabaseName } from "./database-fixtures.ts";
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
@@ -133,7 +135,11 @@ test('restore rejects version mismatch and leaves matching restore held until ex
 async function postgresTool(tool:string,args:string[],input?:Buffer) {
  const container=process.env.BIRBCREW_RECOVERY_POSTGRES_CONTAINER;
  const command=container?'docker':join(process.env.BIRBCREW_PG_BIN??'/usr/bin',tool);
- const callArgs=container?['exec','-i',container,tool,...args]:args;
+ const containerArgs=args.map(arg=>{
+  if(!container||!process.env.BIRBCREW_RECOVERY_POSTGRES_PORT||!arg.startsWith('postgres://')) return arg;
+  const connection=new URL(arg);connection.hostname='127.0.0.1';connection.port=process.env.BIRBCREW_RECOVERY_POSTGRES_PORT;return connection.toString();
+ });
+ const callArgs=container?['exec','-i',container,tool,...containerArgs]:args;
  return new Promise<Buffer>((resolve,reject)=>{
   const child=import('node:child_process').then(({spawn})=>{
    const proc=spawn(command,callArgs,{stdio:['pipe','pipe','pipe']});const chunks:Buffer[]=[];let error='';
@@ -151,6 +157,7 @@ async function restoreBundle(t:Fixture,bundle=t.bundle) {
 
 test('real PostgreSQL archive restores mappings, checkpoint, committed replay and observation to isolated database; pending remains held',async context=>{
  const t=await setup(context);
+ const device=await enrolled(new DeviceAuth(t.store),'owner');
  const member=await t.store.spawn({ownerId:'owner',requestId:randomUUID(),engine:'pi',profile:'fixture'});
  const key={ownerId:'owner',conversationId:randomUUID()};await t.store.openConversation({...key,memberId:member.memberId});
  const request={...key,requestId:randomUUID(),text:'remember fixture'};
@@ -188,6 +195,8 @@ test('real PostgreSQL archive restores mappings, checkpoint, committed replay an
  const manifest=await readRecoveryManifest(relocated);
  assert.equal(manifest.inventory.audit_events,audit.length);
  await recovery.resume(t.hooks,manifest);
+ assert.equal(await new DeviceAuth(store).validForStream(device.header),false,'restore never reactivates a captured bearer');
+ assert.equal((await restored.query('SELECT count(*)::int AS n FROM birbcrew_ts.device_pairings')).rows[0].n,0);
  await store.spawn({ownerId:'owner',requestId:randomUUID(),engine:'pi',profile:'fixture'});
  const {rows:[next]}=await restored.query("SELECT max(event_id)::text AS id FROM birbcrew_ts.audit_events WHERE event_type='member.spawned'");
  assert.ok(BigInt(next.id)>BigInt(audit.at(-1)!.event_id),'restored identity continues after the restored rows');

@@ -46,28 +46,31 @@ export const workerFrame = z.union([
   z.strictObject({ error: z.string().max(1024) }),
 ]);
 
-// A frame holds at most one model context: a 4 MiB checkpoint's turns, the instructions and context, and
-// the tool schemas. The limit counts characters.
-const frameLimit = 16 * 1024 * 1024;
+// Count UTF-8 bytes before allocating or parsing a complete line, including fragmented frames.
+export const piFrameByteLimit = 16 * 1024 * 1024;
 
 export function readFrames(stream: Duplex, onFrame: (value: unknown) => void, onError: (error: Error) => void) {
-  let pending: string[] = [], size = 0, failed = false;
-  const fail = (error: Error) => { failed = true; pending = []; onError(error); };
-  stream.setEncoding("utf8");
-  stream.on("data", (chunk: string) => {
-    let start = 0;
-    for (let end = chunk.indexOf("\n"); end >= 0 && !failed; end = chunk.indexOf("\n", start)) {
-      const line = pending.join("") + chunk.slice(start, end);
-      pending = []; size = 0; start = end + 1;
-      let value: unknown;
-      try { value = JSON.parse(line); } catch { return fail(new Error("Malformed Pi channel frame")); }
-      onFrame(value);
-    }
+  let pending: Buffer[] = [], size = 0, failed = false;
+  const fail = (error: Error) => { failed = true; pending = []; size = 0; onError(error); };
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  stream.on("data", (chunk: Buffer | string) => {
     if (failed) return;
-    size += chunk.length - start;
-    if (size > frameLimit) return fail(new Error("Oversized Pi channel frame"));
-    if (start < chunk.length) pending.push(chunk.slice(start));
+    const bytes = typeof chunk === "string" ? Buffer.from(chunk,"utf8") : chunk;
+    let start = 0;
+    for (let end = bytes.indexOf(10); end >= 0; end = bytes.indexOf(10,start)) {
+      if (size + end - start > piFrameByteLimit) return fail(new Error("Oversized Pi channel frame"));
+      const line = Buffer.concat([...pending,bytes.subarray(start,end)],size+end-start);
+      pending=[]; size=0; start=end+1;
+      let value: unknown;
+      try { value=JSON.parse(decoder.decode(line)); } catch { return fail(new Error("Malformed Pi channel frame")); }
+      onFrame(value);
+      if (failed) return;
+    }
+    size+=bytes.length-start;
+    if (size > piFrameByteLimit) return fail(new Error("Oversized Pi channel frame"));
+    if (start < bytes.length) pending.push(bytes.subarray(start));
   });
+  stream.on("end", () => { if (!failed && size) fail(new Error("Incomplete Pi channel frame")); });
 }
 
 export function writeFrame(stream: Duplex, value: unknown, done?: (error?: Error | null) => void) {

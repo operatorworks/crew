@@ -71,6 +71,11 @@ for (const [id, value] of Object.entries({
   Decide: routes.decide.body,
 }))
   registry.add(value, { id });
+for (const [name, route] of Object.entries(routes)) {
+  for (const field of ["body", "response"]) {
+    if (route[field] && !registry.has(route[field])) registry.add(route[field], { id: name + "_" + field });
+  }
+}
 const observationInput = RunAgentInputSchema.extend({
   messages: z.tuple([]),
   tools: z.tuple([]),
@@ -130,6 +135,13 @@ for (const [operationId, route] of Object.entries(routes)) {
       ),
     },
   };
+  const nativeStatus = {
+    pairDevice:"implemented",createPairing:"implemented",listDevices:"implemented",revokeDevice:"implemented",listModels:"implemented",
+    createJob:"contract-only",listJobs:"contract-only",job:"contract-only",jobCommand:"contract-only",jobCommandStatus:"contract-only",
+    jobHistory:"contract-only",jobArtifact:"contract-only",registerPush:"contract-only",unregisterPush:"contract-only",
+  };
+  if (nativeStatus[operationId]) operation["x-native-implementation"] = nativeStatus[operationId];
+  if (operationId === "pairDevice") operation.security = [];
   if (route.body)
     operation.requestBody = { required: true, content: content(route.body) };
   if (route.unknownOutcomeErrors) {
@@ -213,6 +225,13 @@ paths[observerPath] = {
     },
   },
 };
+paths["/v1/jobs/{jobId}/events"] = structuredClone(paths[observerPath]);
+paths["/v1/jobs/{jobId}/events"].post.operationId = "observeJob";
+paths["/v1/jobs/{jobId}/events"].post["x-native-implementation"] = "contract-only";
+paths["/v1/jobs/{jobId}/events"].post.parameters = [
+  ...parameters("/v1/jobs/{jobId}/events"),
+  { name: "Last-Event-ID", in: "header", required: false, schema: { type: "string", pattern: "^[0-9]+$" } },
+];
 // The wire contract describes values received by the parser, before the SDK strips additive fields.
 const { schemas } = z.toJSONSchema(registry, { io: "input", uri: reference });
 const schemaDefinitions = Object.fromEntries(

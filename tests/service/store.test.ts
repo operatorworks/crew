@@ -27,8 +27,8 @@ test("spawn and open preserve the member choice across races, reconnects and ten
   const spawn = { ownerId, requestId: randomUUID(), engine: "pi" as const, profile: "fixture-v1" };
   const [a, b] = await Promise.all([store.spawn(spawn), store.spawn(spawn)]);
   assert.deepEqual(a, b);
-  await assert.rejects(store.spawn({ ...spawn, engine: "claude" }), { code: "conflict" });
-  await assert.rejects(store.spawn({ ...spawn, profile: "fixture-v2" }), { code: "conflict" });
+  await assert.rejects(store.spawn({ ...spawn, engine: "claude" }), { code: "command_conflict" });
+  await assert.rejects(store.spawn({ ...spawn, profile: "fixture-v2" }), { code: "command_conflict" });
   const other = await store.spawn({ ...spawn, ownerId: randomUUID(), engine: "claude" });
   assert.notEqual(other.memberId, a.memberId);
   const open = { ownerId, memberId: a.memberId, conversationId: randomUUID() };

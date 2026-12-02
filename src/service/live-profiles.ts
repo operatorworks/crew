@@ -1,9 +1,9 @@
+import { qualifiedGoDescriptor, type GoModelId } from "./go-models.ts";
 import { createHash } from "node:crypto";
 import { readCodexSubscription } from "./codex-subscription.ts";
 import { codexSubscriptionHome, credential, goEndpoint, goModel, readLiveProfiles, userAgent } from "./accounts.ts";
 import { createProvider, InMemoryCredentialStore, InMemoryModelsStore, type StreamOptions } from "@earendil-works/pi-ai";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
-import { OPENCODE_GO_MODELS } from "@earendil-works/pi-ai/providers/opencode-go.models";
 import { withOpenCodeSessionHeader } from "@earendil-works/pi-ai/providers/opencode-headers";
 import { ModelRuntime, type ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { z } from "zod";
@@ -23,13 +23,15 @@ function codexProfileLabel(model: string) {
 
 const modelsResponse = z.object({ data: z.array(z.object({ id: z.string() })) });
 
-async function configureGo(key: string, transport: typeof fetch) {
-  const model = OPENCODE_GO_MODELS[goModel];
+export async function configureGo(key: string, transport: typeof fetch, selectedModel: GoModelId = goModel, stableSession?: string) {
+  const goModel = selectedModel;
+  const { model } = qualifiedGoDescriptor(goModel);
   if (model.provider !== "opencode-go" || model.api !== "openai-completions" ||
       model.id !== goModel || model.baseUrl !== goEndpoint) throw new Error("Pi's Go model route changed");
 
   const guardedFetch: typeof fetch = async (input, init) => {
     const req = new Request(input, init);
+    if (stableSession) req.headers.set("x-opencode-session", stableSession);
     if (req.url !== goEndpoint + "/chat/completions" || req.method !== "POST") {
       throw new Error("Unexpected OpenCode Go request destination");
     }

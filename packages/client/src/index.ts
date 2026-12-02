@@ -13,6 +13,9 @@ import {
   openConversationSchema,
   requestIdentitySchema,
   routes,
+  jobIdSchema, commandIdSchema, deviceIdSchema, artifactIdSchema,
+  createJobSchema, jobCommandSchema, pairDeviceSchema, pushRegistrationSchema,
+  jobPageQuerySchema, historyQuerySchema,
   memberSubmitEnvelopeSchema,
   type ApprovalDetailIdentity,
   type OwnerApprovalDetail,
@@ -70,6 +73,7 @@ export type {
   RevokeGrant,
   RevokeGrantResponse,
 } from "./contract.js";
+export type { Job, JobCommand, CreateJob, CommandReceipt, JobEvent, Device, PairDevice, QualifiedModel } from "./contract.js";
 export interface CrewClientOptions extends ConnectionOptions {
   readonly fetch?: typeof globalThis.fetch;
 }
@@ -80,6 +84,11 @@ export type HandoffCommandIdentity = Readonly<
   { kind: "handoff" } & z.output<typeof createHandoffSchema>
 >;
 export type CommandIdentity =
+  | { readonly kind: "job_creation"; readonly memberId: string; readonly jobId: string; readonly commandId: string }
+  | { readonly kind: "job_command"; readonly jobId: string; readonly commandId: string }
+  | { readonly kind: "device"; readonly deviceId: string }
+  | { readonly kind: "pairing" }
+  | { readonly kind: "push_registration" }
   | HandoffCommandIdentity
   | { readonly kind: "member"; readonly requestId: string }
   | { readonly kind: "conversation"; readonly conversationId: string }
@@ -266,6 +275,63 @@ export class CrewClient {
         );
       throw error;
     }
+  }
+  async listModels(options: CallOptions = {}) { return this.#call(routes.listModels, options); }
+  async listDevices(options: CallOptions = {}) { return this.#call(routes.listDevices, options); }
+  async createPairing(options: CallOptions = {}) {
+    return this.#call(routes.createPairing, { ...options, body: {}, command: { kind: "pairing" } });
+  }
+  async pairDevice(input: z.input<typeof pairDeviceSchema>, options: CallOptions = {}) {
+    const body = pairDeviceSchema.parse(input);
+    return this.#call(routes.pairDevice, { ...options, body, command: { kind: "device", deviceId: body.deviceId },
+      expect: device => device.deviceId === body.deviceId });
+  }
+  async revokeDevice(deviceId: string, options: CallOptions = {}) {
+    const id = deviceIdSchema.parse(deviceId);
+    return this.#call(routes.revokeDevice, { ...options, params: { deviceId: id }, body: {},
+      command: { kind: "device", deviceId: id }, expect: device => device.deviceId === id });
+  }
+  async registerPush(input: z.input<typeof pushRegistrationSchema>, options: CallOptions = {}) {
+    return this.#call(routes.registerPush, { ...options, body: pushRegistrationSchema.parse(input), command: { kind: "push_registration" } });
+  }
+  async unregisterPush(options: CallOptions = {}) {
+    return this.#call(routes.unregisterPush, { ...options, command: { kind: "push_registration" } });
+  }
+  async createJob(memberId: string, input: z.input<typeof createJobSchema>, options: CallOptions = {}) {
+    const body = createJobSchema.parse(input), member = z.uuid().parse(memberId);
+    return this.#call(routes.createJob, { ...options, params: { memberId: member }, body,
+      command: { kind: "job_creation", memberId: member, jobId: body.jobId, commandId: body.commandId },
+      expect: receipt => receipt.jobId === body.jobId && receipt.commandId === body.commandId });
+  }
+  async jobCommand(jobId: string, input: z.input<typeof jobCommandSchema>, options: CallOptions = {}) {
+    const id = jobIdSchema.parse(jobId), body = jobCommandSchema.parse(input);
+    return this.#call(routes.jobCommand, { ...options, params: { jobId: id }, body,
+      command: { kind: "job_command", jobId: id, commandId: body.commandId },
+      expect: receipt => receipt.jobId === id && receipt.commandId === body.commandId });
+  }
+  async jobCommandStatus(jobId: string, commandId: string, options: CallOptions = {}) {
+    const params = { jobId: jobIdSchema.parse(jobId), commandId: commandIdSchema.parse(commandId) };
+    return this.#call(routes.jobCommandStatus, { ...options, params,
+      expect: receipt => receipt.jobId === params.jobId && receipt.commandId === params.commandId });
+  }
+  async job(jobId: string, options: CallOptions = {}) {
+    const id = jobIdSchema.parse(jobId);
+    return this.#call(routes.job, { ...options, params: { jobId: id }, expect: job => job.jobId === id });
+  }
+  async listJobs(input: z.input<typeof jobPageQuerySchema> = {}, options: CallOptions = {}) {
+    const query = new URLSearchParams(Object.entries(jobPageQuerySchema.parse(input)).map(([k,v]) => [k,String(v)]));
+    return this.#call(routes.listJobs, { ...options, query: query.toString() });
+  }
+  async jobHistory(jobId: string, input: z.input<typeof historyQuerySchema> = {}, options: CallOptions = {}) {
+    const id = jobIdSchema.parse(jobId);
+    const query = new URLSearchParams(Object.entries(historyQuerySchema.parse(input)).map(([k,v]) => [k,String(v)]));
+    return this.#call(routes.jobHistory, { ...options, params: { jobId: id }, query: query.toString(),
+      expect: page => page.events.every(event => event.jobId === id) });
+  }
+  async jobArtifact(jobId: string, artifactId: string, options: CallOptions = {}) {
+    const params = { jobId: jobIdSchema.parse(jobId), artifactId: artifactIdSchema.parse(artifactId) };
+    return this.#call(routes.jobArtifact, { ...options, params,
+      expect: artifact => artifact.jobId === params.jobId && artifact.artifactId === params.artifactId });
   }
   async capabilities(options: CallOptions = {}) {
     return this.#call(routes.capabilities, options);
