@@ -5,6 +5,7 @@ on:
       - 'scripts/probe-rootless-ci'
       - 'tests/proof/rootless-runtime/**'
       - 'tests/proof/rootless-egress/**'
+      - 'tests/proof/rootless-quota/**'
       - 'src/service/webhook-target.ts'
       - '.github/workflows/rootless-runtime.yml'
   workflow_dispatch:
@@ -47,6 +48,20 @@ jobs:
             RUNNER_TEMP="$RUNNER_TEMP" GITHUB_RUN_ID="$GITHUB_RUN_ID" \
             GITHUB_WORKSPACE="$GITHUB_WORKSPACE" \
             /bin/bash "$GITHUB_WORKSPACE/tests/proof/rootless-egress/probe.sh"
+      - name: Install quota tools only on the owned ephemeral fixture VM
+        run: |
+          test "$GITHUB_ACTIONS" = true
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$ImageOS" = ubuntu24
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends e2fsprogs quota util-linux
+      - name: Attempt persistent project quota enforcement
+        run: |
+          sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin \
+            CREW_EPHEMERAL_ROOTLESS_PROBE=1 GITHUB_ACTIONS=true \
+            RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" ImageOS="$ImageOS" \
+            RUNNER_TEMP="$RUNNER_TEMP" GITHUB_RUN_ID="$GITHUB_RUN_ID" \
+            /bin/bash "$GITHUB_WORKSPACE/tests/proof/rootless-quota/probe.sh"
       - name: Read bounded prerequisite result
         run: cat "$RUNNER_TEMP/crew-rootless-prerequisites/result.json"
       - name: Preserve daemon diagnostics before teardown
@@ -76,3 +91,4 @@ jobs:
             ${{ runner.temp }}/crew-rootless-prerequisites/
             ${{ runner.temp }}/crew-rootless-adverse/
             ${{ runner.temp }}/crew-rootless-egress/
+            ${{ runner.temp }}/crew-rootless-quota/
