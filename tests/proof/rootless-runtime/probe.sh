@@ -34,7 +34,7 @@ install -d -m 0700 -o "$crew_exec_user" -g "$crew_exec_user" "$crew_work"
 for job in job-a job-b landlock termination; do
   install -d -m 0777 "$crew_work/$job"
 done
-for source in memory.mjs cpu.mjs pids.mjs filesystem-network.mjs termination-parent.mjs landlock-abi.c; do
+for source in memory.mjs memory-child.mjs cpu.mjs pids.mjs filesystem-network.mjs termination-parent.mjs landlock-abi.c; do
   install -m 0644 "$crew_source/$source" "$crew_programs/$source"
 done
 install -m 0755 "$crew_source/process-proof.py" "$crew_programs/process-proof.py"
@@ -93,9 +93,9 @@ finish() {
 crew_phase=memory
 create crew-adverse-memory --memory 128m --memory-swap 128m "$crew_image" node /probe/memory.mjs
 start crew-adverse-memory
-finish crew-adverse-memory 137
+finish crew-adverse-memory 0
 grep -q '^Confirmed 128MiB memory cgroup and no swap;' "$crew_out/crew-adverse-memory.log" || fail 'allocation phase did not start'
-jq -e '.[0].State.OOMKilled==true' "$crew_out/crew-adverse-memory.inspect.json" >/dev/null || fail 'exit137 was not attributed to actual cgroup OOM'
+tail -n 1 "$crew_out/crew-adverse-memory.log" | jq -e '.kernelOomKillConfirmed==true and .childSignal=="SIGKILL" and .after.oom_kill>.before.oom_kill and .after.oom>.before.oom' >/dev/null || fail 'kernel OOM kill was not confirmed'
 
 crew_phase=cpu
 create crew-adverse-cpu --cpus 0.25 "$crew_image" node /probe/cpu.mjs
