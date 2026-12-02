@@ -899,8 +899,6 @@ for (const phase of ["failed", "cancelled"] as const) {
     const read = () => readSnapshot(pool, key.ownerId, key.conversationId);
     assert.deepEqual((await read()).state.pendingApprovals.map(card => card.approvalId), [approval.approvalId]);
     const { commandId } = await change(targetScope(f.profile));
-    // In the cancelled case a different conversation already has a qualifying
-    // failed projection. It must not close this still-pending card.
     const pending = await drainDelegation(worker, commandId);
     assert.ok(pending.blockers.some(b => b.kind === "card_open" && b.childId === key.childId
       && b.approvalId === approval.approvalId));
@@ -954,6 +952,15 @@ for (const phase of ["failed", "cancelled"] as const) {
     assert.deepEqual(await durableCard(), initial);
 
     if (phase === "failed") {
+      // This conversation's terminal snapshot cannot close a different recorder's pending card.
+      const other = await delegation({ roles: ["recorder"] }), [otherKey] = other.keys;
+      const { approval: otherApproval } = await waiting(otherKey);
+      const otherCommand = await change(targetScope(other.profile));
+      const otherReport = await drainDelegation(workflowFixture(), otherCommand.commandId);
+      assert.ok(otherReport.blockers.some(b => b.kind === "card_open" && b.childId === otherKey.childId
+        && b.approvalId === otherApproval.approvalId), "Another conversation cannot close this card");
+      await flushChild(workflowFixture(), otherKey.childId);
+
       // Malformed / stale observation states cannot be emitted by the terminal writer.
       // Force them only as negative controls, then restore the actual projection.
       const { rows: [persisted] } = await pool.query(
