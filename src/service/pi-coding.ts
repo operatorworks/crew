@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
-import { contentText } from "@earendil-works/pi-ai";
+import { clampThinkingLevel, contentText } from "@earendil-works/pi-ai";
 import { runPiWorker, type PiHost } from "./pi-launch.ts";
 import { sdkSystemEntries, type PiProfile } from "./pi.ts";
 import { codingSessionTools, parseCodingProposal } from "./pi-coding-tools.ts";
@@ -18,9 +18,9 @@ export async function runCodingPiSegment(input: { checkpoint: unknown; segmentId
     input: { checkpoint: prior, segmentId } }, { profile, signal, modelRequests: 1, translatedText: true, onText: input.onText, onWorkerStarted: input.onWorkerStarted });
   const next = parseCodingCheckpoint(result);
   if (observed.length !== 1 || delivered.length) throw new Error("Coding model cycle mismatch");
-  // Pi records the session's configured thinking level on the native message
-  // after provider delivery. It is fixed to off in the confined coding session.
-  const observedMessage: unknown = JSON.parse(JSON.stringify({ ...observed[0], thinkingLevel: "off" }));
+  // Pi records the effective level after provider delivery. Models that cannot
+  // disable reasoning clamp "off" to their lowest supported descriptor level.
+  const observedMessage: unknown = JSON.parse(JSON.stringify({ ...observed[0], thinkingLevel: clampThinkingLevel(profile.model, "off") }));
   const assistant = next.pending?.proposal ?? next.messages.at(-1);
   const appended = next.messages.slice(prior.messages.length), systems = next.pending ? appended : appended.slice(0, -1);
   const sdkWritten = sdkSystemEntries({ instructions: profile.instructions, directory, sessionPrefix: codingSessionPrefix, tools: codingSessionTools });

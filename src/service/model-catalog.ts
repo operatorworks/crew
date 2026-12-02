@@ -28,8 +28,7 @@ export class ModelCatalog {
         const response = await this.transport(goEndpoint + "/models", { redirect:"error", signal:AbortSignal.timeout(20_000),
           headers:{Authorization:"Bearer " + key,"User-Agent":userAgent} });
         if (response.status === 200) {
-          const bytes = await boundedCatalog(response);
-          available = new Set(catalog.parse(JSON.parse(bytes)).data.map(model => model.id));
+          available = new Set((await readGoCatalog(response)).data.map(model => model.id));
           reason = "model_removed";
         } else { await response.body?.cancel(); }
       } catch { /* Retain a bounded readiness code, never provider bodies or credential errors. */ }
@@ -51,7 +50,8 @@ export class ModelCatalog {
     return models;
   }
 }
-async function boundedCatalog(response: Response) {
+export async function readGoCatalog(response: Response) {
+  if (response.status !== 200) { await response.body?.cancel().catch(() => {}); throw new Error("Go catalog unavailable"); }
   const reader = response.body?.getReader();
   if (!reader) throw new Error("Missing catalog");
   let size = 0;
@@ -64,7 +64,8 @@ async function boundedCatalog(response: Response) {
       if (size > 1_048_576) throw new Error("Oversized catalog");
       chunks.push(value);
     }
-    return new TextDecoder("utf-8",{fatal:true}).decode(Buffer.concat(chunks));
+    return catalog.parse(JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(Buffer.concat(chunks))));
+  } catch { throw new Error("Go catalog invalid or unavailable");
   } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
 }
 export async function readModelCatalog(db: Pick<PoolClient,"query">) {

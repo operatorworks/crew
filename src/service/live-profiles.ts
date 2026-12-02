@@ -8,6 +8,7 @@ import { withOpenCodeSessionHeader } from "@earendil-works/pi-ai/providers/openc
 import { ModelRuntime, type ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { z } from "zod";
 import type { MemberProfile } from "./profiles.ts";
+import { readGoCatalog } from "./model-catalog.ts";
 
 const profileVariants = {
   crew: {delegateTask:true,protectedTool:"record_work_item"},
@@ -20,8 +21,6 @@ function codexProfileLabel(model: string) {
     !Object.keys(profileVariants).some(suffix => model.endsWith("." + suffix)) && !/^model-[0-9a-f]{64}$/.test(model) ? model :
     `model-${createHash("sha256").update(model).digest("hex")}`;
 }
-
-const modelsResponse = z.object({ data: z.array(z.object({ id: z.string() })) });
 
 export async function configureGo(key: string, transport: typeof fetch, selectedModel: GoModelId = goModel, stableSession?: string) {
   const goModel = selectedModel;
@@ -70,7 +69,7 @@ export async function configureGo(key: string, transport: typeof fetch, selected
       headers: { Authorization: "Bearer " + key, "User-Agent": userAgent },
       redirect: "error", signal: AbortSignal.timeout(20_000),
     });
-    if (response.status !== 200 || !modelsResponse.parse(await response.json()).data.some(({ id }) => id === goModel)) {
+    if (!(await readGoCatalog(response)).data.some(({ id }) => id === goModel)) {
       throw new Error("Go preflight did not confirm the approved model");
     }
     let confirmed = false;
