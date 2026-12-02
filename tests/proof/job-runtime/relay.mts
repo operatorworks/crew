@@ -27,11 +27,15 @@ import { JobController, codingJobActivities } from "../../../src/service/job-act
 import { JobReconciler, temporalJobWake } from "../../../src/service/job-reconciliation.ts";
 import { codingJobQueue, codingJobWorkflowId } from "../../../src/service/job-workflow-protocol.ts";
 import { ownedProcess, temporalDevServer, until } from "../delegation-control-fixture.mts";
+import { recoveryCardSchema } from "@birbcrew/client/contract";
+import { RuntimeRefused } from "../../../src/service/job-runtime-state.ts";
 
 assert.equal(process.getuid?.(), 61001); assert.equal(process.getgid?.(), 61002);
 const mode = z.enum(["start", "resume", "finish"]).parse(process.argv[3]);
-const config = z.strictObject({ database: z.string().url(), ownerId: z.uuid(), jobId: z.uuid(), api: runtimeClientConfiguration,
-  installationId: z.uuid(), directory: z.string().startsWith("/") }).parse(JSON.parse(await readFile(process.argv[2], "utf8")));
+const commonConfiguration = z.strictObject({ database: z.string().url(), ownerId: z.uuid(), jobId: z.uuid(), api: runtimeClientConfiguration,
+  installationId: z.uuid(), directory: z.string().startsWith("/") });
+const config = z.discriminatedUnion("scenario", [commonConfiguration.extend({ scenario: z.literal("baseline") }),
+  commonConfiguration.extend({ scenario: z.literal("retained-stop"), secondaryJobId: z.uuid() })]).parse(JSON.parse(await readFile(process.argv[2], "utf8")));
 const pool = new Pool({ connectionString: config.database }), store = new MemberStore(pool), journal = new JobOperations(), client = new JobRuntimeClient(config.api);
 const jobs = new JobStore(), executions = new JobExecutions(), commands = new JobCommands(), key = { ownerId: config.ownerId, jobId: config.jobId };
 const workerConfig = { installationId: config.installationId, directory: join(config.directory, config.jobId), helper: resolve(".proof/bin/job-worker-lock"), jobId: config.jobId };
@@ -40,10 +44,23 @@ const scope = { ownerId: config.ownerId, jobId: config.jobId, generation: 1 };
 const model = fauxProvider({ api: "crew-runtime-relay-fixture" }).getModel();
 const modelRuntime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsStore: new InMemoryModelsStore(), modelsPath: null, refreshOnCreate: false, allowModelNetwork: false });
 let requests = 0;
+const retainedPrompt = "fixture: run a long command for explicit retained recovery";
+const capacityPrompt = "fixture: verify released capacity in a second job";
 const stream = (_model: unknown, context: Context) => {
-  requests++; assert.ok(requests <= (mode === "finish" ? 2 : 1));
+  requests++; assert.ok(requests <= (mode === "finish" ? config.scenario === "retained-stop" ? 5 : 2 : 1));
   let message;
-  if (mode === "start") {
+  const owner = context.messages.findLast(message => message.role === "user");
+  const text = owner ? contentText(owner.content) : "";
+  if (config.scenario === "retained-stop" && text === retainedPrompt) {
+    message = fauxAssistantMessage([fauxToolCall("run_command", { command: "trap '' TERM; while :; do sleep 1; done", purpose: "test" }, { id: "retained-unknown-command" })], { stopReason: "toolUse" });
+  } else if (config.scenario === "retained-stop" && text === capacityPrompt) {
+    const results = context.messages.filter(message => message.role === "toolResult");
+    if (!results.length) message = fauxAssistantMessage([fauxToolCall("list_files", { path: "." }, { id: "capacity-files" })], { stopReason: "toolUse" });
+    else {
+      assert.equal(results.length, 1); assert.equal(results[0].toolCallId, "capacity-files"); assert.equal(results[0].isError, false);
+      assert.equal(JSON.parse(contentText(results[0].content)).kind, "list"); message = fauxAssistantMessage("The second job used the released slot.");
+    }
+  } else if (mode === "start") {
     assert.equal(context.messages.filter(message => message.role === "toolResult").length, 0);
     message = fauxAssistantMessage([fauxToolCall("run_command", { command: "printf relay_once >> relay-effects; sleep 2; printf native_completion", purpose: "test" }, { id: "relay-native-command" })], { stopReason: "toolUse" });
   } else {
@@ -66,6 +83,57 @@ const profile = { model, modelRuntime, instructions: "Propose tools only. The ho
 async function checkpoint() {
   const { rows: [row] } = await pool.query("SELECT checkpoint FROM birbcrew_ts.job_episodes WHERE owner_id=$1 AND job_id=$2", [config.ownerId, config.jobId]);
   return parseCodingCheckpoint(row?.checkpoint);
+}
+async function retainedStopJourney(auth: DeviceAuth, bearer: string, temporal: Client, reconciler: JobReconciler) {
+  if (config.scenario !== "retained-stop") throw new Error("Wrong fixture scenario");
+  const agentJob = await store.transaction(db => jobs.get(db, config.ownerId, config.jobId));
+  await auth.within(`Bearer ${bearer}`, (db, actor) => jobs.admit(db, actor, config.jobId, { commandId: randomUUID(), action: { kind: "message", text: retainedPrompt } }));
+  assert.equal((await reconciler.flush()).acknowledged, 1);
+  const target = await until(async () => {
+    const { rows: [row] } = await pool.query(`SELECT operation_id,attempt_id,generation::float8 AS generation FROM birbcrew_ts.job_operations
+      WHERE owner_id=$1 AND job_id=$2 AND native_call_id='retained-unknown-command'`, [config.ownerId, config.jobId]);
+    if (!row) return undefined;
+    const value = { jobId: config.jobId, generation: z.literal(4).parse(row.generation), operationId: z.uuid().parse(row.operation_id), attemptId: z.uuid().parse(row.attempt_id) };
+    try { return (await client.status(value)).phase.kind === "running" ? value : undefined; }
+    catch (error) { if (error instanceof RuntimeRefused && error.code === "attempt_not_found") return undefined; throw error; }
+  }, "Actual container running before Interrupt", 60_000);
+  await auth.within(`Bearer ${bearer}`, (db, actor) => jobs.admit(db, actor, config.jobId, { commandId: randomUUID(), action: { kind: "interrupt" } }));
+  assert.equal((await reconciler.flush()).acknowledged, 1);
+  const card = await until(async () => {
+    const { rows: [row] } = await pool.query(`SELECT body FROM birbcrew_ts.job_cards WHERE owner_id=$1 AND job_id=$2 AND closed_at IS NULL AND body->>'kind'='recovery'`, [config.ownerId, config.jobId]);
+    return row ? recoveryCardSchema.parse(row.body) : undefined;
+  }, "Recovery card for actually terminated command", 45_000);
+  assert.equal(card.operationId, target.operationId);
+  const commandId = randomUUID();
+  await auth.within(`Bearer ${bearer}`, (db, actor) => jobs.admit(db, actor, config.jobId, { commandId, action: { kind: "resolveRecovery", disposition: "retain_uncertainty_and_stop",
+    acknowledgePossibleDuplication: false, cardId: card.cardId, version: card.version, operationId: card.operationId, evidenceDigest: card.evidenceDigest, jobRevision: card.jobRevision } }));
+  assert.equal((await reconciler.flush()).acknowledged, 1);
+  await temporal.workflow.getHandle(codingJobWorkflowId(config.jobId)).result();
+  assert.equal(requests, 3);
+  const receipt = await store.transaction(db => jobs.receipt(db, config.ownerId, config.jobId, commandId)); assert.equal(receipt.outcome.kind, "applied");
+  const unknown = await store.transaction(db => journal.get(db, { ownerId: config.ownerId, operationId: target.operationId }));
+  assert.equal(unknown.state.kind, "uncertain"); assert.equal("exit" in unknown.state, false); assert.equal("result" in unknown.state, false); assert.equal(unknown.delivered, true);
+  const runtime = await client.status(target); assert.equal(runtime.phase.kind, "uncertain");
+  if (runtime.phase.kind !== "uncertain") throw new Error("Missing unknown runtime outcome"); assert.equal(runtime.phase.termination?.noDescendants, true);
+  const result = (await checkpoint()).messages.find(message => message.role === "toolResult" && message.toolCallId === "retained-unknown-command");
+  assert.ok(result && result.role === "toolResult"); assert.equal(result.isError, true); assert.match(result.content[0].text, /unknown command outcome/);
+  assert.equal((await store.transaction(db => executions.get(db, key)))?.state.kind, "released");
+  assert.equal((await pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_stop_proofs WHERE job_id=$1 AND generation=4", [config.jobId])).rows[0].n, 1);
+  await assert.rejects(client.adopt({ jobId: config.jobId, previousGeneration: 4, adoptionId: randomUUID() }), error => error instanceof RuntimeRefused && error.code === "runtime_recovery_required");
+  const second = config.secondaryJobId;
+  await auth.within(`Bearer ${bearer}`, (db, actor) => jobs.create(db, actor, agentJob.memberId, { jobId: second, commandId: randomUUID(), title: "Released capacity", text: capacityPrompt }));
+  assert.equal((await reconciler.flush()).acknowledged, 1);
+  await until(async () => {
+    const claim = await store.transaction(db => executions.get(db, { ownerId: config.ownerId, jobId: second }));
+    return claim?.generation === 2 && claim.state.kind === "released" || undefined;
+  }, "Second job executes a real tool after retained Stop", 45_000);
+  assert.equal(requests, 5);
+  const { rows: [read] } = await pool.query(`SELECT state FROM birbcrew_ts.job_operations WHERE owner_id=$1 AND job_id=$2 AND native_call_id='capacity-files'`, [config.ownerId, second]);
+  assert.equal(read.state.kind, "completed"); assert.equal(read.state.result.isError, false); assert.equal(read.state.exit.noDescendants, true);
+  await auth.within(`Bearer ${bearer}`, (db, actor) => jobs.admit(db, actor, second, { commandId: randomUUID(), action: { kind: "stop" } }));
+  assert.equal((await reconciler.flush()).acknowledged, 1); await temporal.workflow.getHandle(codingJobWorkflowId(second)).result();
+  assert.deepEqual(await store.transaction(db => jobs.receipt(db, config.ownerId, config.jobId, commandId)), receipt);
+  return { kind: "passed", ownerRetainedUnknownAfterActualTermination: true, containerRunningBeforeInterrupt: true, secondJobUsedReleasedCapacity: true };
 }
 try {
   if (mode === "start") {
@@ -129,21 +197,22 @@ try {
   let server: ReturnType<typeof ownedProcess> | undefined;
   let connection: Connection | undefined, native: NativeConnection | undefined, worker: Worker | undefined, running: Promise<void> | undefined;
   let lostAcknowledgment = false;
+  let retainedStop: Awaited<ReturnType<typeof retainedStopJourney>> | { kind: "not_requested" } = { kind: "not_requested" };
   try {
-  const { address } = await temporalDevServer(cli, temporalDirectory, args => {
-    server = ownedProcess({ scope: "job-runtime-temporal", program: cli, args, env: process.env, shutdown: "group", logPath: join(temporalDirectory, "server.log"), async afterStop() {} }); return server;
-  });
-  connection = await Connection.connect({ address }); native = await NativeConnection.connect({ address });
-  const temporal = new Client({ connection }), reconciler = new JobReconciler(store, temporalJobWake(temporal));
-  const controller = new JobController({ directory: config.directory, helper: workerConfig.helper, installationId: config.installationId }, { store, profile: async () => profile,
-    runtime: { adopt: value => client.adopt(value), quiesce: value => client.quiesce(value), terminate: value => client.terminate(value),
-      dispatch: value => client.dispatch(value), status: value => client.status(value), async acknowledge(value) {
-        const result = await client.acknowledge(value);
-        if (!lostAcknowledgment) { lostAcknowledgment = true; throw new Error("Fixture lost acknowledgment reply after native delivery committed"); }
-        return result;
-      } } });
-  worker = await Worker.create({ connection: native, namespace: "default", taskQueue: codingJobQueue, workflowsPath: fileURLToPath(new URL("../../../src/service/job-workflow.ts", import.meta.url)), activities: codingJobActivities(controller) });
-  running = worker.run(); void running.catch(() => {});
+    const { address } = await temporalDevServer(cli, temporalDirectory, args => {
+      server = ownedProcess({ scope: "job-runtime-temporal", program: cli, args, env: process.env, shutdown: "group", logPath: join(temporalDirectory, "server.log"), async afterStop() {} }); return server;
+    });
+    connection = await Connection.connect({ address }); native = await NativeConnection.connect({ address });
+    const temporal = new Client({ connection }), reconciler = new JobReconciler(store, temporalJobWake(temporal));
+    const controller = new JobController({ directory: config.directory, helper: workerConfig.helper, installationId: config.installationId }, { store, profile: async () => profile,
+      runtime: { adopt: value => client.adopt(value), quiesce: value => client.quiesce(value), terminate: value => client.terminate(value),
+        dispatch: value => client.dispatch(value), status: value => client.status(value), async acknowledge(value) {
+          const result = await client.acknowledge(value);
+          if (!lostAcknowledgment) { lostAcknowledgment = true; throw new Error("Fixture lost acknowledgment reply after native delivery committed"); }
+          return result;
+        } } });
+    worker = await Worker.create({ connection: native, namespace: "default", taskQueue: codingJobQueue, workflowsPath: fileURLToPath(new URL("../../../src/service/job-workflow.ts", import.meta.url)), activities: codingJobActivities(controller) });
+    running = worker.run(); void running.catch(() => {});
     assert.equal((await reconciler.flush()).acknowledged, 1);
     await until(async () => {
       const claim = await store.transaction(db => executions.get(db, key));
@@ -152,10 +221,14 @@ try {
     assert.equal(requests, 2); assert.equal(lostAcknowledgment, true);
     const saved = await checkpoint(); assert.equal(saved.messages.at(-1)?.role, "assistant");
     const { bearer } = z.strictObject({ bearer: z.string() }).parse(JSON.parse(await readFile(join(config.directory, "fixture-bearer.json"), "utf8")));
-    const auth = new DeviceAuth(store), commandId = randomUUID();
-    await auth.within(`Bearer ${bearer}`, (db, actor) => jobs.admit(db, actor, config.jobId, { commandId, action: { kind: "stop" } }));
-    assert.equal((await reconciler.flush()).acknowledged, 1); await temporal.workflow.getHandle(codingJobWorkflowId(config.jobId)).result();
-    assert.equal((await store.transaction(db => jobs.receipt(db, config.ownerId, config.jobId, commandId))).outcome.kind, "applied");
+    const auth = new DeviceAuth(store);
+    if (config.scenario === "retained-stop") retainedStop = await retainedStopJourney(auth, bearer, temporal, reconciler);
+    else {
+      const commandId = randomUUID();
+      await auth.within(`Bearer ${bearer}`, (db, actor) => jobs.admit(db, actor, config.jobId, { commandId, action: { kind: "stop" } }));
+      assert.equal((await reconciler.flush()).acknowledged, 1); await temporal.workflow.getHandle(codingJobWorkflowId(config.jobId)).result();
+      assert.equal((await store.transaction(db => jobs.receipt(db, config.ownerId, config.jobId, commandId))).outcome.kind, "applied");
+    }
     assert.equal((await store.transaction(db => jobs.get(db, config.ownerId, config.jobId))).execution.kind, "stopped");
     assert.equal((await pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_execution_slots WHERE job_id IS NOT NULL")).rows[0].n, 0);
     assert.equal((await pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_operations WHERE native_call_id='relay-native-command'")).rows[0].n, 1);
@@ -166,10 +239,10 @@ try {
     }
   }
   const serverVersion = (await pool.query("SHOW server_version")).rows[0].server_version;
-  process.stdout.write(JSON.stringify({ codingRuntimeRelay: "passed", postgresqlVersion: serverVersion, workerUid: process.getuid?.(), workerPrimaryGid: process.getgid?.(),
+  process.stdout.write(JSON.stringify({ codingRuntimeRelay: "passed", scenario: config.scenario, retainedStop, postgresqlVersion: serverVersion, workerUid: process.getuid?.(), workerPrimaryGid: process.getgid?.(),
     actualConfinedPiWorker: true, committedSqlBeforeRuntime: true, workerDeathAfterDispatchRecovered: true, oneLogicalAttempt: true,
     actualWorkspaceEffectCount: 1, completionSurvivedNativeDeliveryLoss: true, deliveryRollbackAtomic: true, storedResultReachedFreshPiWorker: true,
     modelRequestsInFinishProcess: requests, operationId: saved.operationId, attemptId: saved.attemptId,
     actualModelProcessReceiptAndScopedCleanup: true, temporalWorkflowIntegration: "passed", temporalRuntimeRead: true,
-    lostRuntimeAcknowledgmentAfterNativeDeliveryRecovered: true, releasedGenerations: [1, 2, 3], stoppedWorkflowAndFreedSlots: true }));
+    lostRuntimeAcknowledgmentAfterNativeDeliveryRecovered: true, releasedGenerations: config.scenario === "retained-stop" ? [1, 2, 3, 4] : [1, 2, 3], stoppedWorkflowAndFreedSlots: true }));
 } finally { await pool.end(); }

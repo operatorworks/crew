@@ -15,7 +15,7 @@ const configPath = process.argv[2];
 const config = z.object({ directory: z.string(), installationId: z.uuid(), policyDigest: z.string(), docker: z.object({ socket: z.string(), imageId: z.string() }),
   api: runtimeClientConfiguration,
   runtimeConfigurationPath: z.string(),
-  workspaces: z.object({ poolPath: z.string() }), jobs: z.tuple([z.uuid(), z.uuid()]), output: z.string() }).parse(JSON.parse(await readFile(configPath, "utf8")));
+  workspaces: z.object({ poolPath: z.string() }), jobs: z.tuple([z.uuid(), z.uuid()]), output: z.string(), scenario: z.enum(["baseline", "retained-stop"]) }).parse(JSON.parse(await readFile(configPath, "utf8")));
 assert.equal(process.versions.node, "24.22.3"); assert.ok((process.getuid?.() ?? 0) >= 1000);
 const base = "/opt/crew-rootless-probe-29.10.1/quota-fixtures/app", node = "/opt/crew/runtime/bin/node";
 const docker = (...args: string[]) => execFileSync("/opt/crew-rootless-probe-29.10.1/bin/docker", args, {
@@ -100,7 +100,7 @@ try {
   assert.equal(clientVerified, true, "Separate worker account must reach only the runtime API");
   const [jobA, jobB] = config.jobs;
   const originalAdoption = { jobId: jobB, previousGeneration: 0, adoptionId: randomUUID() };
-  assert.equal(await invoke("adopt", originalAdoption), 1);
+  if (config.scenario === "baseline") assert.equal(await invoke("adopt", originalAdoption), 1);
   await writeFile(join(config.output, "relay-ready"), "ready");
   let relayVerified = false;
   for (let i = 0; i < 2400; i++) {
@@ -109,141 +109,150 @@ try {
     await delay(100);
   }
   assert.equal(relayVerified, true, "Actual SQL/Pi/runtime delivery gate must finish before the remaining runtime journey");
-  // The combined SQL/Temporal fixture ended and quiesced its three generations.
-  // The remaining direct runtime adversarial journey owns a fresh generation.
-  assert.equal(await invoke("adopt", { jobId: jobA, previousGeneration: 3, adoptionId: randomUUID() }), 4);
-  const once = { ...target(jobB), request: command("chmod 0755 .; printf once >> effect-count; printf finished") };
-  const dispatched = runtimeAttempt.parse(await invoke("dispatch", once)); assert.equal(dispatched.phase.kind, "running");
-  // Stop making runtime calls: the manager must enforce deadlines and retain a
-  // completion even when the requesting worker no longer polls it.
-  let observedWithoutPolling = false;
-  for (let i = 0; i < 50; i++) {
-    const saved = z.object({ attempts: z.array(runtimeAttempt) }).parse(JSON.parse(await readFile(join(config.directory, "runtime.json"), "utf8")));
-    if (saved.attempts.find(attempt => attempt.attemptId === once.attemptId)?.phase.kind === "completed") { observedWithoutPolling = true; break; }
-    await delay(100);
-  }
-  assert.equal(observedWithoutPolling, true, "Manager must observe completion without worker polling");
-  const first = await finished(once);
-  assert.equal(first.phase.kind, "completed");
-  await restart();
-  assert.deepEqual(await invoke("dispatch", once), first);
-  const retired = await acknowledge(first); assert.equal(retired.phase.kind, "retired");
-  const read = { ...target(jobB), request: { kind: "read", path: "effect-count" } };
-  await invoke("dispatch", read); const readBack = await finished(read);
-  assert.equal(readBack.phase.kind, "completed");
-  if (readBack.phase.kind === "completed") assert.equal(JSON.parse(readBack.phase.result.text).text, "once");
-  await acknowledge(readBack);
-  const failing = { ...target(jobB), request: command("printf intentional_failure >&2; exit 42") };
-  await invoke("dispatch", failing); const failedCommand = await finished(failing);
-  if (failedCommand.phase.kind !== "completed") throw new Error("Failed command outcome was lost");
-  assert.equal(failedCommand.phase.result.isError, true); assert.equal(JSON.parse(failedCommand.phase.result.text).exitCode, 42); await acknowledge(failedCommand);
-  const dependency = { ...target(jobB), request: command("curl --disable --fail --silent --show-error --max-time 30 --head https://download.docker.com/linux/static/stable/x86_64/docker-29.10.1.tgz") };
-  await invoke("dispatch", dependency); const downloaded = await finished(dependency);
-  if (downloaded.phase.kind !== "completed") throw new Error("Dependency request outcome was lost");
-  assert.equal(downloaded.phase.result.isError, false, downloaded.phase.result.text);
-  assert.match(JSON.parse(downloaded.phase.result.text).stdout.text, /HTTP\/.*200/); await acknowledge(downloaded);
-  for (const [path, source] of [["network.mts", "/opt/crew-rootless-probe-29.10.1/egress-fixtures/tests/proof/rootless-egress/network.mts"],
-    ["network-probe.mjs", join(base, "tests/proof/job-runtime/network-probe.mjs")]]) {
-    const input = { ...target(jobB), request: { kind: "write", path, text: await readFile(source, "utf8"), expectedDigest: null } };
-    await invoke("dispatch", input); const written = await finished(input);
-    if (written.phase.kind !== "completed") throw new Error("Network fixture write was not settled");
-    assert.equal(written.phase.result.isError, false); await acknowledge(written);
-  }
-  for (const [path, source] of [["network.mts", "/opt/crew-rootless-probe-29.10.1/egress-fixtures/tests/proof/rootless-egress/network.mts"],
-    ["sibling-canary.mjs", join(base, "tests/proof/job-runtime/sibling-canary.mjs")]]) {
-    const input = { ...target(jobA), request: { kind: "write", path, text: await readFile(source, "utf8"), expectedDigest: null } };
-    await invoke("dispatch", input); const written = await finished(input);
-    if (written.phase.kind !== "completed") throw new Error("Sibling witness write was not settled");
-    assert.equal(written.phase.result.isError, false); await acknowledge(written);
-  }
-  const sibling = { ...target(jobA), request: command("node sibling-canary.mjs") };
-  const siblingStarted = runtimeAttempt.parse(await invoke("dispatch", sibling));
-  assert.equal(siblingStarted.phase.kind, "running"); if (siblingStarted.phase.kind !== "running") throw new Error("Sibling witness did not start");
-  const inspected = z.array(z.object({ NetworkSettings: z.object({ Networks: z.record(z.string(), z.object({ IPAddress: z.ipv4(), GlobalIPv6Address: z.ipv6() })) }) })).length(1)
-    .parse(JSON.parse(docker("inspect", siblingStarted.phase.containerId)));
-  const siblingNetwork = inspected[0].NetworkSettings.Networks[`crew-job-${jobA}`]; assert.ok(siblingNetwork);
-  const fixtureRequest = { ...target(jobB), request: { kind: "write", path: "network-fixtures.json", text: JSON.stringify({ ...witnesses.config,
-    sibling: [siblingNetwork.IPAddress, siblingNetwork.GlobalIPv6Address] }), expectedDigest: null } };
-  await invoke("dispatch", fixtureRequest); const fixtureWritten = await finished(fixtureRequest);
-  if (fixtureWritten.phase.kind !== "completed") throw new Error("Network witness configuration was not settled");
-  assert.equal(fixtureWritten.phase.result.isError, false); await acknowledge(fixtureWritten);
-  const isolation = { ...target(jobB), request: command("node network-probe.mjs") };
-  await invoke("dispatch", isolation); const isolated = await finished(isolation);
-  if (isolated.phase.kind !== "completed") throw new Error("Network boundary probe was not settled");
-  assert.equal(isolated.phase.result.isError, false, isolated.phase.result.text);
-  const boundaries = JSON.parse(JSON.parse(isolated.phase.result.text).stdout.text);
-  assert.equal(boundaries.productionEgressBoundaries, "passed");
-  await writeFile(join(config.output, "network-boundaries.json"), JSON.stringify(boundaries)); await acknowledge(isolated);
-  await witnesses.positive("post"); await witnesses.noLeaks();
-  const siblingFinished = await finished(sibling);
-  if (siblingFinished.phase.kind !== "completed") throw new Error("Sibling witness outcome was lost");
-  assert.equal(siblingFinished.phase.result.isError, false, siblingFinished.phase.result.text);
-  const siblingWitness = JSON.parse(JSON.parse(siblingFinished.phase.result.text).stdout.text);
-  assert.equal(siblingWitness.siblingCanary, "passed");
-  assert.ok(siblingWitness.preAt <= boundaries.probeStartedAt && siblingWitness.postAt >= boundaries.probeEndedAt, "Live sibling must bracket the actual hostile probe");
-  await writeFile(join(config.output, "sibling-witness.json"), JSON.stringify(siblingWitness)); await acknowledge(siblingFinished);
-  const continuing = { ...target(jobB), request: command("sleep 2; printf resumed >> effect-count; printf original_container_finished") };
-  await invoke("dispatch", continuing); await restart();
-  const recovered = await finished(continuing);
-  assert.equal(recovered.phase.kind, "completed");
-  if (recovered.phase.kind === "completed") assert.equal(JSON.parse(recovered.phase.result.text).stdout.text, "original_container_finished");
-  await acknowledge(recovered);
-  await invoke("quiesce", { jobId: jobB, generation: 1 });
-  assert.equal(await invoke("adopt", originalAdoption), 1, "A lost adoption reply replays its receipt after quiescence");
-  assert.deepEqual(await manager.call("dispatch", { ...target(jobB), request: command("printf replay_must_not_reactivate") }), { code: "stale_generation" });
-  const successorAdoption = { jobId: jobB, previousGeneration: 1, adoptionId: randomUUID() };
-  assert.equal(await invoke("adopt", successorAdoption), 2);
-  assert.deepEqual(await manager.call("dispatch", { ...target(jobB), request: command("printf stale_worker_must_not_run") }), { code: "stale_generation" });
-  assert.equal(runtimeAttempt.parse(await invoke("dispatch", { ...once, generation: 2 })).phase.kind, "retired");
-  const longA = { ...target(jobA), request: command("trap '' TERM; while :; do sleep 1; done") };
-  const heartbeatScript = `const {spawn}=require('node:child_process');spawn(process.execPath,['-e','setInterval(()=>require("node:fs").appendFileSync("heartbeat","x"),20)'],{detached:true,stdio:'ignore'}).unref();setInterval(()=>{},1000)`;
-  const quotedHeartbeat = "'" + heartbeatScript.replaceAll("'", "'\\''") + "'";
-  const longB = { ...target(jobB, 2), request: command(`node -e ${quotedHeartbeat}`) };
-  const activeA = runtimeAttempt.parse(await invoke("dispatch", longA)), activeB = runtimeAttempt.parse(await invoke("dispatch", longB));
-  assert.equal(activeA.phase.kind, "running"); assert.equal(activeB.phase.kind, "running");
-  const thirdJob = randomUUID(); await invoke("adopt", { jobId: thirdJob, previousGeneration: 0, adoptionId: randomUUID() });
-  assert.deepEqual(await manager.call("dispatch", { ...target(thirdJob), request: command("false") }), { code: "runtime_busy" });
-  await delay(500);
-  const stopping = httpRequest({ socketPath: config.api.socket, path: "/v1/terminate", method: "POST", headers: { "content-type": "application/json" } }, response => response.resume());
-  stopping.on("error", () => {});
-  stopping.end(JSON.stringify({ jobId: jobB, generation: 2 }));
-  let unconfirmedTerminationObserved = false;
-  for (let count = 0; count < 300; count++) {
-    const saved = z.object({ jobs: z.array(z.object({ jobId: z.string(), phase: z.string() })), attempts: z.array(runtimeAttempt) })
-      .parse(JSON.parse(await readFile(join(config.directory, "runtime.json"), "utf8")));
-    if (saved.jobs.find(job => job.jobId === jobB)?.phase === "quiescing") {
-      const attempt = saved.attempts.find(attempt => attempt.attemptId === longB.attemptId);
-      unconfirmedTerminationObserved = attempt?.phase.kind === "running";
-      break;
+  if (config.scenario === "retained-stop") {
+    assert.deepEqual(await manager.call("adopt", { jobId: jobA, previousGeneration: 4, adoptionId: randomUUID() }), { code: "runtime_recovery_required" });
+    await witnesses.positive("post"); await witnesses.noLeaks();
+    await writeFile(join(config.output, "result.json"), JSON.stringify({ codingRuntime: "passed", scenario: config.scenario,
+      temporalWorkflowIntegration: "passed", actualOwnerRetainedCommandStop: true, unknownSuccessorRefused: true,
+      separateWorkerAccountVerified: true, productionRuntimeEntrypoint: true, secondJobUsedReleasedCapacity: true,
+      baselineAdversarialJourney: "separate-baseline-VM" }));
+  } else {
+    // The combined SQL/Temporal fixture ended and quiesced its three generations.
+    // The remaining direct runtime adversarial journey owns a fresh generation.
+    assert.equal(await invoke("adopt", { jobId: jobA, previousGeneration: 3, adoptionId: randomUUID() }), 4);
+    const once = { ...target(jobB), request: command("chmod 0755 .; printf once >> effect-count; printf finished") };
+    const dispatched = runtimeAttempt.parse(await invoke("dispatch", once)); assert.equal(dispatched.phase.kind, "running");
+    // Stop making runtime calls: the manager must enforce deadlines and retain a
+    // completion even when the requesting worker no longer polls it.
+    let observedWithoutPolling = false;
+    for (let i = 0; i < 50; i++) {
+      const saved = z.object({ attempts: z.array(runtimeAttempt) }).parse(JSON.parse(await readFile(join(config.directory, "runtime.json"), "utf8")));
+      if (saved.attempts.find(attempt => attempt.attemptId === once.attemptId)?.phase.kind === "completed") { observedWithoutPolling = true; break; }
+      await delay(100);
     }
-    await delay(10);
+    assert.equal(observedWithoutPolling, true, "Manager must observe completion without worker polling");
+    const first = await finished(once);
+    assert.equal(first.phase.kind, "completed");
+    await restart();
+    assert.deepEqual(await invoke("dispatch", once), first);
+    const retired = await acknowledge(first); assert.equal(retired.phase.kind, "retired");
+    const read = { ...target(jobB), request: { kind: "read", path: "effect-count" } };
+    await invoke("dispatch", read); const readBack = await finished(read);
+    assert.equal(readBack.phase.kind, "completed");
+    if (readBack.phase.kind === "completed") assert.equal(JSON.parse(readBack.phase.result.text).text, "once");
+    await acknowledge(readBack);
+    const failing = { ...target(jobB), request: command("printf intentional_failure >&2; exit 42") };
+    await invoke("dispatch", failing); const failedCommand = await finished(failing);
+    if (failedCommand.phase.kind !== "completed") throw new Error("Failed command outcome was lost");
+    assert.equal(failedCommand.phase.result.isError, true); assert.equal(JSON.parse(failedCommand.phase.result.text).exitCode, 42); await acknowledge(failedCommand);
+    const dependency = { ...target(jobB), request: command("curl --disable --fail --silent --show-error --max-time 30 --head https://download.docker.com/linux/static/stable/x86_64/docker-29.10.1.tgz") };
+    await invoke("dispatch", dependency); const downloaded = await finished(dependency);
+    if (downloaded.phase.kind !== "completed") throw new Error("Dependency request outcome was lost");
+    assert.equal(downloaded.phase.result.isError, false, downloaded.phase.result.text);
+    assert.match(JSON.parse(downloaded.phase.result.text).stdout.text, /HTTP\/.*200/); await acknowledge(downloaded);
+    for (const [path, source] of [["network.mts", "/opt/crew-rootless-probe-29.10.1/egress-fixtures/tests/proof/rootless-egress/network.mts"],
+      ["network-probe.mjs", join(base, "tests/proof/job-runtime/network-probe.mjs")]]) {
+      const input = { ...target(jobB), request: { kind: "write", path, text: await readFile(source, "utf8"), expectedDigest: null } };
+      await invoke("dispatch", input); const written = await finished(input);
+      if (written.phase.kind !== "completed") throw new Error("Network fixture write was not settled");
+      assert.equal(written.phase.result.isError, false); await acknowledge(written);
+    }
+    for (const [path, source] of [["network.mts", "/opt/crew-rootless-probe-29.10.1/egress-fixtures/tests/proof/rootless-egress/network.mts"],
+      ["sibling-canary.mjs", join(base, "tests/proof/job-runtime/sibling-canary.mjs")]]) {
+      const input = { ...target(jobA), request: { kind: "write", path, text: await readFile(source, "utf8"), expectedDigest: null } };
+      await invoke("dispatch", input); const written = await finished(input);
+      if (written.phase.kind !== "completed") throw new Error("Sibling witness write was not settled");
+      assert.equal(written.phase.result.isError, false); await acknowledge(written);
+    }
+    const sibling = { ...target(jobA), request: command("node sibling-canary.mjs") };
+    const siblingStarted = runtimeAttempt.parse(await invoke("dispatch", sibling));
+    assert.equal(siblingStarted.phase.kind, "running"); if (siblingStarted.phase.kind !== "running") throw new Error("Sibling witness did not start");
+    const inspected = z.array(z.object({ NetworkSettings: z.object({ Networks: z.record(z.string(), z.object({ IPAddress: z.ipv4(), GlobalIPv6Address: z.ipv6() })) }) })).length(1)
+      .parse(JSON.parse(docker("inspect", siblingStarted.phase.containerId)));
+    const siblingNetwork = inspected[0].NetworkSettings.Networks[`crew-job-${jobA}`]; assert.ok(siblingNetwork);
+    const fixtureRequest = { ...target(jobB), request: { kind: "write", path: "network-fixtures.json", text: JSON.stringify({ ...witnesses.config,
+      sibling: [siblingNetwork.IPAddress, siblingNetwork.GlobalIPv6Address] }), expectedDigest: null } };
+    await invoke("dispatch", fixtureRequest); const fixtureWritten = await finished(fixtureRequest);
+    if (fixtureWritten.phase.kind !== "completed") throw new Error("Network witness configuration was not settled");
+    assert.equal(fixtureWritten.phase.result.isError, false); await acknowledge(fixtureWritten);
+    const isolation = { ...target(jobB), request: command("node network-probe.mjs") };
+    await invoke("dispatch", isolation); const isolated = await finished(isolation);
+    if (isolated.phase.kind !== "completed") throw new Error("Network boundary probe was not settled");
+    assert.equal(isolated.phase.result.isError, false, isolated.phase.result.text);
+    const boundaries = JSON.parse(JSON.parse(isolated.phase.result.text).stdout.text);
+    assert.equal(boundaries.productionEgressBoundaries, "passed");
+    await writeFile(join(config.output, "network-boundaries.json"), JSON.stringify(boundaries)); await acknowledge(isolated);
+    await witnesses.positive("post"); await witnesses.noLeaks();
+    const siblingFinished = await finished(sibling);
+    if (siblingFinished.phase.kind !== "completed") throw new Error("Sibling witness outcome was lost");
+    assert.equal(siblingFinished.phase.result.isError, false, siblingFinished.phase.result.text);
+    const siblingWitness = JSON.parse(JSON.parse(siblingFinished.phase.result.text).stdout.text);
+    assert.equal(siblingWitness.siblingCanary, "passed");
+    assert.ok(siblingWitness.preAt <= boundaries.probeStartedAt && siblingWitness.postAt >= boundaries.probeEndedAt, "Live sibling must bracket the actual hostile probe");
+    await writeFile(join(config.output, "sibling-witness.json"), JSON.stringify(siblingWitness)); await acknowledge(siblingFinished);
+    const continuing = { ...target(jobB), request: command("sleep 2; printf resumed >> effect-count; printf original_container_finished") };
+    await invoke("dispatch", continuing); await restart();
+    const recovered = await finished(continuing);
+    assert.equal(recovered.phase.kind, "completed");
+    if (recovered.phase.kind === "completed") assert.equal(JSON.parse(recovered.phase.result.text).stdout.text, "original_container_finished");
+    await acknowledge(recovered);
+    await invoke("quiesce", { jobId: jobB, generation: 1 });
+    assert.equal(await invoke("adopt", originalAdoption), 1, "A lost adoption reply replays its receipt after quiescence");
+    assert.deepEqual(await manager.call("dispatch", { ...target(jobB), request: command("printf replay_must_not_reactivate") }), { code: "stale_generation" });
+    const successorAdoption = { jobId: jobB, previousGeneration: 1, adoptionId: randomUUID() };
+    assert.equal(await invoke("adopt", successorAdoption), 2);
+    assert.deepEqual(await manager.call("dispatch", { ...target(jobB), request: command("printf stale_worker_must_not_run") }), { code: "stale_generation" });
+    assert.equal(runtimeAttempt.parse(await invoke("dispatch", { ...once, generation: 2 })).phase.kind, "retired");
+    const longA = { ...target(jobA), request: command("trap '' TERM; while :; do sleep 1; done") };
+    const heartbeatScript = `const {spawn}=require('node:child_process');spawn(process.execPath,['-e','setInterval(()=>require("node:fs").appendFileSync("heartbeat","x"),20)'],{detached:true,stdio:'ignore'}).unref();setInterval(()=>{},1000)`;
+    const quotedHeartbeat = "'" + heartbeatScript.replaceAll("'", "'\\''") + "'";
+    const longB = { ...target(jobB, 2), request: command(`node -e ${quotedHeartbeat}`) };
+    const activeA = runtimeAttempt.parse(await invoke("dispatch", longA)), activeB = runtimeAttempt.parse(await invoke("dispatch", longB));
+    assert.equal(activeA.phase.kind, "running"); assert.equal(activeB.phase.kind, "running");
+    const thirdJob = randomUUID(); await invoke("adopt", { jobId: thirdJob, previousGeneration: 0, adoptionId: randomUUID() });
+    assert.deepEqual(await manager.call("dispatch", { ...target(thirdJob), request: command("false") }), { code: "runtime_busy" });
+    await delay(500);
+    const stopping = httpRequest({ socketPath: config.api.socket, path: "/v1/terminate", method: "POST", headers: { "content-type": "application/json" } }, response => response.resume());
+    stopping.on("error", () => {});
+    stopping.end(JSON.stringify({ jobId: jobB, generation: 2 }));
+    let unconfirmedTerminationObserved = false;
+    for (let count = 0; count < 300; count++) {
+      const saved = z.object({ jobs: z.array(z.object({ jobId: z.string(), phase: z.string() })), attempts: z.array(runtimeAttempt) })
+        .parse(JSON.parse(await readFile(join(config.directory, "runtime.json"), "utf8")));
+      if (saved.jobs.find(job => job.jobId === jobB)?.phase === "quiescing") {
+        const attempt = saved.attempts.find(attempt => attempt.attemptId === longB.attemptId);
+        unconfirmedTerminationObserved = attempt?.phase.kind === "running";
+        break;
+      }
+      await delay(10);
+    }
+    stopping.destroy();
+    assert.equal(unconfirmedTerminationObserved, true, "Fault must occur before persisted termination confirmation");
+    await restart();
+    const terminated = z.array(runtimeAttempt).parse(await invoke("terminate", { jobId: jobB, generation: 2 }));
+    const killed = terminated.find(value => value.attemptId === longB.attemptId); assert.ok(killed);
+    assert.equal(killed.phase.kind, "uncertain");
+    if (killed.phase.kind === "uncertain") { assert.equal(killed.phase.termination?.noDescendants, true); assert.equal("exitCode" in (killed.phase.termination ?? {}), false); }
+    assert.equal(await invoke("adopt", successorAdoption), 2, "Adoption replay cannot reactivate a terminated generation");
+    assert.deepEqual(await manager.call("dispatch", { ...target(jobB, 2), request: command("false") }), { code: "stale_generation" });
+    await invoke("quiesce", { jobId: jobB, generation: 2 });
+    assert.deepEqual(await manager.call("adopt", { jobId: jobB, previousGeneration: 2, adoptionId: randomUUID() }), { code: "runtime_recovery_required" },
+      "Proved local quiescence never authorizes repeating an unknown effect");
+    await invoke("terminate", { jobId: jobA, generation: 4 });
+    assert.deepEqual(await invoke("terminate", { jobId: jobB, generation: 2 }), terminated);
+    const sentinel = docker("run", "--rm", "--network", "none", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", "65534:65534", "--memory", "128m", "--memory-swap", "128m", "--cpus", "1", "--pids-limit", "32",
+      "--mount", `type=bind,source=${config.workspaces.poolPath}/${jobB}/workspace,target=/workspace,readonly`, "--entrypoint", "/usr/local/bin/node", config.docker.imageId,
+      "-e", 'const fs=require("node:fs");const first=fs.statSync("/workspace/heartbeat").size;if(!first)process.exit(42);setTimeout(()=>{if(fs.statSync("/workspace/heartbeat").size!==first)process.exit(43);process.stdout.write(JSON.stringify({heartbeatStopped:true,bytes:first,effect:fs.readFileSync("/workspace/effect-count","utf8")}))},500)');
+    const proof = JSON.parse(sentinel); assert.equal(proof.heartbeatStopped, true); assert.equal(proof.effect, "onceresumed");
+    await writeFile(join(config.output, "heartbeat.json"), sentinel);
+    await writeFile(join(config.output, "runtime-state.json"), await readFile(join(config.directory, "runtime.json")));
+    await writeFile(join(config.output, "result.json"), JSON.stringify({ codingRuntime: "passed", scenario: config.scenario, persistedResultReplayAfterManagerRestart: true, sameRunningContainerRecovered: true,
+      staleNewOperationRefused: true, globalTwoContainerLimit: true, wholeContainerTerminationAndHeartbeatStopped: true, unknownResultPreservedAfterControl: true,
+      actualRootAllocatorAndAssignedUid: true, repositoryDirectoryModeChangesAccepted: true, completionObservedWithoutWorkerPolling: true, actualPrivateUnixApiClient: true,
+      separateWorkerAccountVerified: true, productionRuntimeEntrypoint: true, productionEgressIntegration: "passed-live-dns-canaries-rebind-redirect-sibling", failedShellIsError: true,
+      lostTerminationReplyAndRestartRecovered: true, adoptionReplayAfterTerminationAndQuiescence: true, quiescedUnknownStillRefusesSuccessor: true,
+      ipv6ProxyAndLiteralBoundaryCases: true, sqlPiToolDeliveryIntegration: "passed", temporalWorkflowIntegration: "passed" }));
   }
-  stopping.destroy();
-  assert.equal(unconfirmedTerminationObserved, true, "Fault must occur before persisted termination confirmation");
-  await restart();
-  const terminated = z.array(runtimeAttempt).parse(await invoke("terminate", { jobId: jobB, generation: 2 }));
-  const killed = terminated.find(value => value.attemptId === longB.attemptId); assert.ok(killed);
-  assert.equal(killed.phase.kind, "uncertain");
-  if (killed.phase.kind === "uncertain") { assert.equal(killed.phase.termination?.noDescendants, true); assert.equal("exitCode" in (killed.phase.termination ?? {}), false); }
-  assert.equal(await invoke("adopt", successorAdoption), 2, "Adoption replay cannot reactivate a terminated generation");
-  assert.deepEqual(await manager.call("dispatch", { ...target(jobB, 2), request: command("false") }), { code: "stale_generation" });
-  await invoke("quiesce", { jobId: jobB, generation: 2 });
-  assert.deepEqual(await manager.call("adopt", { jobId: jobB, previousGeneration: 2, adoptionId: randomUUID() }), { code: "runtime_recovery_required" },
-    "Proved local quiescence never authorizes repeating an unknown effect");
-  await invoke("terminate", { jobId: jobA, generation: 4 });
-  assert.deepEqual(await invoke("terminate", { jobId: jobB, generation: 2 }), terminated);
-  const sentinel = docker("run", "--rm", "--network", "none", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", "65534:65534", "--memory", "128m", "--memory-swap", "128m", "--cpus", "1", "--pids-limit", "32",
-    "--mount", `type=bind,source=${config.workspaces.poolPath}/${jobB}/workspace,target=/workspace,readonly`, "--entrypoint", "/usr/local/bin/node", config.docker.imageId,
-    "-e", 'const fs=require("node:fs");const first=fs.statSync("/workspace/heartbeat").size;if(!first)process.exit(42);setTimeout(()=>{if(fs.statSync("/workspace/heartbeat").size!==first)process.exit(43);process.stdout.write(JSON.stringify({heartbeatStopped:true,bytes:first,effect:fs.readFileSync("/workspace/effect-count","utf8")}))},500)');
-  const proof = JSON.parse(sentinel); assert.equal(proof.heartbeatStopped, true); assert.equal(proof.effect, "onceresumed");
-  await writeFile(join(config.output, "heartbeat.json"), sentinel);
-  await writeFile(join(config.output, "runtime-state.json"), await readFile(join(config.directory, "runtime.json")));
-  await writeFile(join(config.output, "result.json"), JSON.stringify({ codingRuntime: "passed", persistedResultReplayAfterManagerRestart: true, sameRunningContainerRecovered: true,
-    staleNewOperationRefused: true, globalTwoContainerLimit: true, wholeContainerTerminationAndHeartbeatStopped: true, unknownResultPreservedAfterControl: true,
-    actualRootAllocatorAndAssignedUid: true, repositoryDirectoryModeChangesAccepted: true, completionObservedWithoutWorkerPolling: true, actualPrivateUnixApiClient: true,
-    separateWorkerAccountVerified: true, productionRuntimeEntrypoint: true, productionEgressIntegration: "passed-live-dns-canaries-rebind-redirect-sibling", failedShellIsError: true,
-    lostTerminationReplyAndRestartRecovered: true, adoptionReplayAfterTerminationAndQuiescence: true, quiescedUnknownStillRefusesSuccessor: true,
-    ipv6ProxyAndLiteralBoundaryCases: true, sqlPiToolDeliveryIntegration: "passed", temporalWorkflowIntegration: "passed" }));
 } catch (error) {
   failed = true;
   await writeFile(join(config.output, "failure.json"), JSON.stringify(error instanceof Error ? { message: error.message, stack: error.stack } : { message: "unknown" }));

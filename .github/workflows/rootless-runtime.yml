@@ -90,6 +90,10 @@ jobs:
   rootless-prerequisites:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        runtime-scenario: [baseline, retained-stop]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -164,6 +168,7 @@ jobs:
       - name: Attempt persistent project quota enforcement
         env:
           CREW_RELAY_DATABASE_URL: postgres://postgres:fixture-only@127.0.0.1:54321/postgres
+          CREW_RUNTIME_SCENARIO: ${{ matrix.runtime-scenario }}
         run: |
           sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin \
             CREW_EPHEMERAL_ROOTLESS_PROBE=1 GITHUB_ACTIONS=true \
@@ -171,6 +176,7 @@ jobs:
             RUNNER_TEMP="$RUNNER_TEMP" GITHUB_RUN_ID="$GITHUB_RUN_ID" \
             GITHUB_WORKSPACE="$GITHUB_WORKSPACE" \
             CREW_RELAY_DATABASE_URL="$CREW_RELAY_DATABASE_URL" \
+            CREW_RUNTIME_SCENARIO="$CREW_RUNTIME_SCENARIO" \
             /bin/bash "$GITHUB_WORKSPACE/tests/proof/rootless-quota/probe.sh"
       - name: Read bounded prerequisite result
         run: cat "$RUNNER_TEMP/crew-rootless-prerequisites/result.json"
@@ -204,7 +210,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: rootless-prerequisites-${{ github.run_id }}
+          name: rootless-prerequisites-${{ github.run_id }}-${{ matrix.runtime-scenario }}
           path: |
             ${{ runner.temp }}/crew-rootless-prerequisites/
             ${{ runner.temp }}/crew-rootless-adverse/

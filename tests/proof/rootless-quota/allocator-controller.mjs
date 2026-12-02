@@ -13,6 +13,8 @@ assert.ok(output.endsWith('/crew-workspace-allocator'));
 const configPath = '/etc/crew/workspaces.json', config = JSON.parse(readFileSync(configPath, 'utf8'));
 const realHelper = '/opt/crew/runtime/bin/job-workspace', node = '/opt/crew/runtime/bin/node';
 const jobA = randomUUID(), jobB = randomUUID(), deniedJob = randomUUID();
+const scenario = process.env.CREW_RUNTIME_SCENARIO ?? 'baseline';
+assert.ok(['baseline', 'retained-stop'].includes(scenario));
 const jobs = join(config.stateDirectory, 'jobs');
 const childScript = '/opt/crew/current/tests/proof/rootless-quota/allocator-child.mts', control = '/etc/crew/test-request.json';
 const pauseMode = join(base, 'pause-mode'), observed = join(base, 'pause-observed');
@@ -142,7 +144,7 @@ try {
     docker: { socket: `/run/user/${config.execution.uid}/docker.sock`, imageId: readFileSync('/home/crew-rootless-probe/crew-coding-tools/image-id.txt', 'utf8').trim() },
     workspaces: { socket: '/run/crew-workspace/allocator.sock', poolPath: config.pool.path, poolUuid: config.pool.uuid, device: config.pool.device,
       policyDigest: registry().policyDigest, executionGid: config.execution.gid, writableUid: config.execution.writableUid, writableGid: config.execution.writableGid },
-    jobs: [jobA, jobB], output: join(runtimeRoot, 'output') };
+    jobs: [jobA, jobB], output: join(runtimeRoot, 'output'), scenario };
   runtimeConfig.egress = { namespace: runtimeConfig.namespace, imageId: readFileSync(join(output, '..', 'crew-rootless-egress/proxy-image-id.txt'), 'utf8').trim(),
     ipv4Prefix: '10.240', ipv6Prefix: 'fd69:7:6372', dns: '10.240.255.12', controls: ['8.8.8.8', '2606:4700:4700::1111'] };
   const productionConfig = { version: 1, installationId: runtimeConfig.installationId, directory: runtimeConfig.directory, docker: runtimeConfig.docker,
@@ -170,7 +172,8 @@ try {
   const relayDirectory = '/run/crew-job-runtime-proof/worker/models';
   mkdirSync(relayDirectory, { mode: 0o700 }); chownSync(relayDirectory, 61001, 61002);
   writeFileSync(relayConfigPath, JSON.stringify({ database: process.env.CREW_RELAY_DATABASE_URL, ownerId: randomUUID(), jobId: jobA, api: runtimeConfig.api,
-    installationId: config.installationId, directory: relayDirectory }), { mode: 0o600 });
+    installationId: config.installationId, directory: relayDirectory, scenario,
+    ...(scenario === 'retained-stop' ? { secondaryJobId: jobB } : {}) }), { mode: 0o600 });
   chownSync(relayConfigPath, 61001, 61002);
   command('/usr/sbin/runuser', ['--user', 'crew-rootless-probe', '--', node, '-e', `require('node:assert/strict').throws(()=>require('node:fs').readFileSync('${relayConfigPath}'),e=>e.code==='EACCES')`]);
   function relayRun(mode, expectedStatus) {
@@ -187,6 +190,12 @@ try {
   relayRun('start', 73); relayRun('resume', 74);
   const relayResult = JSON.parse(relayRun('finish', 0)); assert.equal(relayResult.codingRuntimeRelay, 'passed');
   assert.equal(relayResult.temporalWorkflowIntegration, 'passed'); assert.equal(relayResult.actualModelProcessReceiptAndScopedCleanup, true);
+  assert.equal(relayResult.scenario, scenario);
+  if (scenario === 'retained-stop') {
+    assert.equal(relayResult.retainedStop.kind, 'passed');
+    assert.equal(relayResult.retainedStop.ownerRetainedUnknownAfterActualTermination, true);
+    assert.equal(relayResult.retainedStop.secondJobUsedReleasedCapacity, true);
+  }
   writeFileSync(join(runtimeRoot, 'output/relay-result.json'), JSON.stringify({ ...relayResult, workerDatabaseConfigDeniedToExecutionAccount: true }));
   writeFileSync(join(runtimeRoot, 'output/relay-verified'), 'verified');
   const runtimeResult = await runtimeDone;
