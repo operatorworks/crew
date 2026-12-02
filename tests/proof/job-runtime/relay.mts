@@ -101,7 +101,8 @@ try {
   assert.equal(read.state.kind, "completed"); if (read.state.kind !== "completed") throw new Error("Missing count readback");
   assert.equal(JSON.parse(read.state.result.text).text, "relay_once");
   await relay.releaseResult({ ...scope, operationId: read.operationId });
-  process.stdout.write(JSON.stringify({ codingRuntimeRelay: "passed", workerUid: process.getuid?.(), workerPrimaryGid: process.getgid?.(),
+  const serverVersion = (await pool.query("SHOW server_version")).rows[0].server_version;
+  process.stdout.write(JSON.stringify({ codingRuntimeRelay: "passed", postgresqlVersion: serverVersion, workerUid: process.getuid?.(), workerPrimaryGid: process.getgid?.(),
     actualConfinedPiWorker: true, committedSqlBeforeRuntime: true, workerDeathAfterDispatchRecovered: true, oneLogicalAttempt: true,
     actualWorkspaceEffectCount: 1, completionSurvivedNativeDeliveryLoss: true, deliveryRollbackAtomic: true, storedResultReachedFreshPiWorker: true,
     modelRequestsInFinishProcess: requests, operationId: saved.operationId, attemptId: saved.attemptId }));

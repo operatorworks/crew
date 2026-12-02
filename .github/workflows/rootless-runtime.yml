@@ -41,16 +41,6 @@ jobs:
   rootless-prerequisites:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    services:
-      postgres:
-        image: postgres@sha256:ef257d85f76e48da1c64832459b59fcaba1a4dac97bf5d7450c77753542eee94
-        env:
-          POSTGRES_PASSWORD: fixture-only
-        ports:
-          - 5432/tcp
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 2s --health-timeout 2s --health-retries 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -99,10 +89,16 @@ jobs:
           test "$RUNNER_ENVIRONMENT" = github-hosted
           test "$ImageOS" = ubuntu24
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends e2fsprogs quota util-linux
+          sudo apt-get install -y --no-install-recommends e2fsprogs quota util-linux postgresql-16
+      - name: Start a separate local database outside the coding runtime
+        run: |
+          sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin \
+            CREW_EPHEMERAL_ROOTLESS_PROBE=1 GITHUB_ACTIONS=true \
+            RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" ImageOS="$ImageOS" \
+            /bin/bash "$GITHUB_WORKSPACE/tests/proof/job-runtime/postgres.sh" start
       - name: Attempt persistent project quota enforcement
         env:
-          CREW_RELAY_DATABASE_URL: postgres://postgres:fixture-only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/postgres
+          CREW_RELAY_DATABASE_URL: postgres://postgres:fixture-only@127.0.0.1:54321/postgres
         run: |
           sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin \
             CREW_EPHEMERAL_ROOTLESS_PROBE=1 GITHUB_ACTIONS=true \
@@ -113,6 +109,14 @@ jobs:
             /bin/bash "$GITHUB_WORKSPACE/tests/proof/rootless-quota/probe.sh"
       - name: Read bounded prerequisite result
         run: cat "$RUNNER_TEMP/crew-rootless-prerequisites/result.json"
+      - name: Stop the owned fixture database and preserve its diagnostics
+        if: always()
+        run: |
+          sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin \
+            CREW_EPHEMERAL_ROOTLESS_PROBE=1 GITHUB_ACTIONS=true \
+            RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" ImageOS="$ImageOS" \
+            RUNNER_TEMP="$RUNNER_TEMP" \
+            /bin/bash "$GITHUB_WORKSPACE/tests/proof/job-runtime/postgres.sh" stop
       - name: Preserve daemon diagnostics before teardown
         if: always()
         run: |
