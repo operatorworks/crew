@@ -36,6 +36,7 @@ install -d -m 0700 -o "$crew_user" -g "$crew_user" "$crew_work"
 install -d -m 0755 -o "$crew_user" -g "$crew_user" "$crew_mount"
 install -d -m 0777 "$crew_work/build"
 for source in project-boundary.c quota-accounting.c loop-identity.c quota-fixture.mjs;do install -m 0644 "$crew_source/$source" "$crew_programs/$source";done
+install -m 0644 "$GITHUB_WORKSPACE/native/job-workspace.c" "$crew_programs/job-workspace.c"
 sha256sum "$crew_programs/"* > "$crew_out/source-inputs.sha256"
 dpkg-query -W -f='${Package}\t${Version}\n' e2fsprogs quota util-linux libc6 linux-image-generic > "$crew_out/os-tools.txt" 2>&1 || true
 uname -a > "$crew_out/kernel.txt"
@@ -107,7 +108,7 @@ PY
   printf '%s\n' '{"knownContainersRemoved":true,"ownedMountRemoved":true,"ownedLoopAssociationRemoved":true,"ownedImageRemoved":true}' > "$crew_out/cleanup.json"
  fi
  if [[ $status == 0 && $uncertain == 0 && $crew_complete == 1 ]];then
-  printf '%s\n' '{"hostedWorkspaceQuotaExperiment":"passed","ext4ProjectByteEDQUOT":true,"inodeEDQUOT":true,"independentSiblingWrites":true,"persistentWorkspaceAcrossOperations":true,"inheritedProjectMetadata":true,"projectAndInheritanceMutationDenied":true,"actualKernelQuotaAccounting":true,"productionPrivilegedAllocatorAuthority":"unrun","globalDiskAdmissionAndReservation":"unrun","crashRecoveryAndIDReuse":"unrun","fullWP4Qualification":"unrun"}' > "$crew_out/result.json"
+  printf '%s\n' '{"hostedWorkspaceQuotaExperiment":"passed","ext4ProjectByteEDQUOT":true,"inodeEDQUOT":true,"independentSiblingWrites":true,"persistentWorkspaceAcrossOperations":true,"inheritedProjectMetadata":true,"projectAndInheritanceMutationDenied":true,"actualKernelQuotaAccounting":true,"hostedPrivilegedAllocatorAuthority":"passed","hostedGlobalDiskAdmissionAndReservation":"passed","hostedAllocatorCrashRecoveryAndIDReuse":"passed","productionHostQualification":"unrun","fullWP4Qualification":"unrun"}' > "$crew_out/result.json"
  else printf '{"hostedWorkspaceQuotaExperiment":"failed","phase":"%s","cleanupUncertain":%s,"fullWP4Qualification":"unrun"}\n' "$crew_phase" "$([[ $uncertain == 0 ]]&&printf false||printf true)" > "$crew_out/result.json";status=1;fi
  exit "$status"
 }
@@ -129,7 +130,7 @@ settle(){
  [[ $code == 0 ]] || fail "fixture $name failed"
  jq -e '.[0].State|.Running==false and .Pid==0 and .ExitCode==0 and .OOMKilled==false' "$crew_out/$name.inspect.json" >/dev/null || fail 'uncertain container outcome'
 }
-for program in project-boundary quota-accounting loop-identity;do
+for program in project-boundary quota-accounting loop-identity job-workspace;do
  create "crew-quota-build-$program" --mount "type=bind,source=$crew_work/build,target=/build" "$crew_image" cc -static -O2 -Wall -Wextra -Werror -o "/build/$program" "/probe/$program.c"
  settle "crew-quota-build-$program"
  install -m 0555 "$crew_work/build/$program" "$crew_programs/$program"
@@ -171,6 +172,9 @@ else crew_print_status=$?; fi
 printf '%s\n' "$crew_print_status" > "$crew_out/quota-state-command-status.txt"
 crew_fs_dev=$(stat -c %d "$crew_mount")
 crew_marker="crew-quota-$(printf '%s' "${GITHUB_RUN_ID:-fixture}:$$" | sha256sum | cut -c1-8)"
+crew_phase=privileged-allocator
+/bin/bash "$crew_source/allocator-probe.sh" "$crew_mount" "$crew_loop" "$crew_disk" "$crew_uuid" "$crew_fs_dev"
+crew_phase=owned-loop-filesystem
 for role in a b;do
  if [[ $role == a ]];then project=10001;hard=32768;else project=10002;hard=16384;fi
  install -d -m 0777 "$crew_mount/job-$role"

@@ -1,0 +1,197 @@
+import { constants, fstatSync, readFileSync } from "node:fs";
+import { open, readdir, rename, lstat, realpath, unlink, stat, statfs } from "node:fs/promises";
+import { join, isAbsolute } from "node:path";
+import { randomUUID } from "node:crypto";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { z } from "zod";
+import { canonicalDigest } from "./canonical-json.ts";
+
+const execute = promisify(execFile);
+const absolute = z.string().refine(value => isAbsolute(value) && !value.includes("\0"));
+const device = z.string().regex(/^[1-9][0-9]{0,19}$/);
+const safeInteger = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
+const uuid = z.uuid().overwrite(value => value.toLowerCase());
+export const workspaceAllocatorConfig = z.strictObject({
+  version: z.literal(1), installationId: uuid,
+  pool: z.strictObject({ path: absolute, device, uuid }),
+  backing: z.strictObject({ path: absolute, loopDevice: absolute, bytes: z.int().min(256 * 1024 ** 2).max(1024 ** 4) }),
+  stateDirectory: absolute, helper: absolute,
+  serviceDataPath: absolute,
+  execution: z.strictObject({ uid: z.int().min(1000).max(60000), gid: z.int().min(1000).max(60000), writableUid: z.int().min(65536).max(4294967294), writableGid: z.int().min(65536).max(4294967294) }),
+  limits: z.strictObject({ bytes: z.int().min(1048576).max(5 * 1024 ** 3).refine(value => value % 4096 === 0), inodes: z.int().min(8).max(1000000),
+    reserveBytes: z.int().min(64 * 1024 ** 2), reserveInodes: z.int().min(32), maxJobs: z.int().min(1).max(1024), serviceReserveBytes: z.int().min(64 * 1024 ** 2).default(2 * 1024 ** 3) }),
+});
+type Configuration = z.infer<typeof workspaceAllocatorConfig>;
+const registrySchema = z.strictObject({ version: z.literal(1), installationId: uuid, stateId: uuid, poolUuid: uuid, poolDevice: device,
+  initialAvailableBytes: safeInteger, initialFreeInodes: safeInteger, nextProjectId: z.int().min(1000000).max(2147483647), policyDigest: z.string().regex(/^[a-f0-9]{64}$/) });
+const reservationSchema = z.strictObject({ jobId: uuid, projectId: z.int().min(1000000).max(2147483647), phase: z.enum(["intent", "ready"]),
+  policyDigest: z.string().regex(/^[a-f0-9]{64}$/), bytes: safeInteger, inodes: safeInteger });
+const poolObservation = z.strictObject({ device: safeInteger, rootInode: z.literal(2), projectQuotas: z.literal(true), availableBytes: safeInteger, freeInodes: safeInteger, totalInodes: safeInteger });
+const usageObservation = z.strictObject({ projectId: z.int().positive(), exists: z.boolean(), spaceBytes: safeInteger, inodes: safeInteger, hardBytes: safeInteger, hardInodes: safeInteger });
+const markerSchema = z.strictObject({ version: z.literal(1), phase: z.enum(["initializing", "active"]), initial: registrySchema });
+
+export class WorkspaceAllocationRefused extends Error {
+  readonly code: "host_unqualified" | "allocator_recovery_required" | "workspace_capacity" | "workspace_not_found";
+  constructor(code: WorkspaceAllocationRefused["code"]) { super(code); this.name = "WorkspaceAllocationRefused"; this.code = code; }
+}
+const refused = () => new WorkspaceAllocationRefused("allocator_recovery_required");
+const missing = (error: unknown) => error instanceof Error && "code" in error && error.code === "ENOENT";
+async function privateJson(path: string): Promise<unknown> {
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    const metadata = await file.stat();
+    if (!metadata.isFile() || metadata.uid !== 0 || metadata.nlink !== 1 || (metadata.mode & 0o077) || metadata.size > 1024 * 1024) throw refused();
+    return JSON.parse(await file.readFile("utf8"));
+  } finally { await file.close(); }
+}
+async function persist(directory: string, name: string, value: unknown) {
+  const temporary = join(directory, `.allocator-${randomUUID()}`);
+  const file = await open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+  try {
+    try { await file.writeFile(JSON.stringify(value)); await file.sync(); } finally { await file.close(); }
+    await rename(temporary, join(directory, name));
+    const parent = await open(directory, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    try { await parent.sync(); } finally { await parent.close(); }
+  } finally { await unlink(temporary).catch(error => { if (!missing(error)) throw error; }); }
+}
+async function discardUncommittedWrites(directory: string) {
+  for (const name of await readdir(directory)) if (/^\.allocator-[a-f0-9-]{36}$/.test(name)) {
+    const path = join(directory, name), metadata = await lstat(path);
+    if (!metadata.isFile() || metadata.uid !== 0 || metadata.nlink !== 1 || (metadata.mode & 0o077) || metadata.size > 1024 * 1024) throw refused();
+    await unlink(path);
+  }
+}
+
+/** Privileged, narrow allocator. The service unit holds an exclusive kernel lock
+ * in the pool for its lifetime. Callers can request only a job UUID; every path,
+ * UID, limit, project ID, and executable comes from root-owned policy/state.
+ * The pool is a dedicated, fully preallocated filesystem, not the service data
+ * filesystem. Reservations use its initial capacity, so concurrent job writes
+ * cannot race a sum of free space and changing quota usage. */
+export class WorkspaceAllocator {
+  readonly config: Configuration;
+  private static tail = Promise.resolve();
+  constructor(input: unknown) {
+    if (process.getuid?.() !== 0 || process.geteuid?.() !== 0) throw new WorkspaceAllocationRefused("host_unqualified");
+    this.config = workspaceAllocatorConfig.parse(input);
+    if (process.versions.node !== "24.22.3") throw new WorkspaceAllocationRefused("host_unqualified");
+    const descriptor = Number(process.env.CREW_WORKSPACE_POOL_FD);
+    if (!Number.isInteger(descriptor) || descriptor < 3 || descriptor > 64) throw new WorkspaceAllocationRefused("host_unqualified");
+    const locked = fstatSync(descriptor), info = readFileSync(`/proc/self/fdinfo/${descriptor}`, "utf8");
+    const lock = /^lock:\s+\d+:\s+FLOCK\s+ADVISORY\s+WRITE\s+(\d+)\s+\S+:2\s+0\s+EOF$/m.exec(info);
+    if (!locked.isDirectory() || locked.uid !== 0 || locked.ino !== 2 || String(locked.dev) !== this.config.pool.device || !lock || Number(lock[1]) !== process.pid) throw new WorkspaceAllocationRefused("host_unqualified");
+  }
+  static async fromFile(path: string) {
+    if (process.getuid?.() !== 0 || process.geteuid?.() !== 0) throw new WorkspaceAllocationRefused("host_unqualified");
+    return new WorkspaceAllocator(await privateJson(absolute.parse(path)));
+  }
+  preflight() { return this.serial(async () => { const { reservations } = await this.state(); return { reservedWorkspaces: reservations.length }; }); }
+  private serial<T>(run: () => Promise<T>) {
+    const result = WorkspaceAllocator.tail.then(run);
+    WorkspaceAllocator.tail = result.then(() => {}, () => {});
+    return result;
+  }
+  private get policyDigest() { return canonicalDigest({ installationId: this.config.installationId, pool: this.config.pool, backing: this.config.backing, serviceDataPath: this.config.serviceDataPath, execution: this.config.execution, limits: this.config.limits }); }
+  private async helper(operation: string, args: string[] = []) {
+    const metadata = await lstat(this.config.helper);
+    if (!metadata.isFile() || metadata.uid !== 0 || metadata.nlink !== 1 || (metadata.mode & 0o022) || await realpath(this.config.helper) !== this.config.helper) throw new WorkspaceAllocationRefused("host_unqualified");
+    try {
+      const { stdout } = await execute(this.config.helper, [operation, this.config.pool.path, this.config.pool.device, ...args],
+        { env: { PATH: "/usr/sbin:/usr/bin:/sbin:/bin" }, timeout: 10000, killSignal: "SIGKILL", maxBuffer: 16384 });
+      return JSON.parse(stdout);
+    } catch { throw new WorkspaceAllocationRefused("host_unqualified"); }
+  }
+  private async inspect() {
+    if (await realpath(this.config.pool.path) !== this.config.pool.path) throw new WorkspaceAllocationRefused("host_unqualified");
+    const actual = poolObservation.parse(await this.helper("inspect"));
+    if (String(actual.device) !== this.config.pool.device) throw new WorkspaceAllocationRefused("host_unqualified");
+    const backing = z.strictObject({ backingFullyReserved: z.literal(true), bytes: safeInteger }).parse(await this.helper("backing", [this.config.backing.path, this.config.backing.loopDevice, String(this.config.backing.bytes)]));
+    if (backing.bytes !== this.config.backing.bytes) throw new WorkspaceAllocationRefused("host_unqualified");
+    // The helper binds this block device to the opened filesystem and owned
+    // backing inode. Probe its UUID without relying on stacked mount listings.
+    const { stdout } = await execute("/usr/sbin/blkid", ["-p", "-s", "UUID", "-o", "value", this.config.backing.loopDevice],
+      { env: { PATH: "/usr/sbin:/usr/bin:/sbin:/bin" }, timeout: 5000, maxBuffer: 16384 });
+    if (uuid.parse(stdout.trim()) !== this.config.pool.uuid) throw new WorkspaceAllocationRefused("host_unqualified");
+    return actual;
+  }
+  private async state() {
+    for (const directory of [this.config.stateDirectory, join(this.config.stateDirectory, "jobs")]) {
+      const metadata = await lstat(directory);
+      if (!metadata.isDirectory() || metadata.uid !== 0 || (metadata.mode & 0o077) || await realpath(directory) !== directory || String(metadata.dev) === this.config.pool.device) throw refused();
+    }
+    const observation = await this.inspect();
+    const service = await stat(this.config.serviceDataPath, { bigint: true }), free = await statfs(this.config.serviceDataPath, { bigint: true });
+    if (!service.isDirectory() || service.dev === BigInt(this.config.pool.device) || await realpath(this.config.serviceDataPath) !== this.config.serviceDataPath) throw new WorkspaceAllocationRefused("host_unqualified");
+    if (free.bavail * free.bsize < BigInt(this.config.limits.serviceReserveBytes)) throw new WorkspaceAllocationRefused("workspace_capacity");
+    for (const directory of [this.config.stateDirectory, join(this.config.stateDirectory, "jobs"), this.config.pool.path]) await discardUncommittedWrites(directory);
+    const readRegistry = async () => { try { return registrySchema.parse(await privateJson(join(this.config.stateDirectory, "registry.json"))); } catch (error) { if (missing(error)) return null; throw error; } };
+    let registry = await readRegistry();
+    let marker: z.infer<typeof markerSchema> | null;
+    try { marker = markerSchema.parse(await privateJson(join(this.config.pool.path, ".crew-workspace-pool.json"))); } catch (error) { if (!missing(error)) throw error; marker = null; }
+    const pristine = async () => (await readdir(this.config.pool.path)).every(name => ["lost+found", ".crew-workspace-pool.json"].includes(name)) && (await readdir(join(this.config.stateDirectory, "jobs"))).length === 0;
+    const matchesPolicy = (value: z.infer<typeof registrySchema>) => value.installationId === this.config.installationId && value.poolUuid === this.config.pool.uuid && value.poolDevice === this.config.pool.device && value.policyDigest === this.policyDigest &&
+      value.initialAvailableBytes <= this.config.backing.bytes && value.initialFreeInodes <= observation.totalInodes;
+    if (!registry) {
+      if (!await pristine() || marker?.phase === "active") throw refused();
+      if (!marker) {
+        const initial = registrySchema.parse({ version: 1, installationId: this.config.installationId, stateId: randomUUID(), poolUuid: this.config.pool.uuid, poolDevice: this.config.pool.device,
+          initialAvailableBytes: Math.max(0, observation.availableBytes - 1024 * 1024), initialFreeInodes: Math.max(0, observation.freeInodes - 8), nextProjectId: 1000000, policyDigest: this.policyDigest });
+        marker = { version: 1, phase: "initializing", initial };
+        await persist(this.config.pool.path, ".crew-workspace-pool.json", marker);
+      }
+      if (!matchesPolicy(marker.initial) || marker.initial.nextProjectId !== 1000000) throw refused();
+      registry = marker.initial;
+      await persist(this.config.stateDirectory, "registry.json", registry);
+    }
+    if (!marker || !matchesPolicy(registry) || !matchesPolicy(marker.initial) || marker.initial.stateId !== registry.stateId ||
+        marker.initial.initialAvailableBytes !== registry.initialAvailableBytes || marker.initial.initialFreeInodes !== registry.initialFreeInodes) throw refused();
+    if (marker.phase === "initializing") {
+      if (!await pristine() || registry.nextProjectId !== 1000000) throw refused();
+      await persist(this.config.pool.path, ".crew-workspace-pool.json", { ...marker, phase: "active" });
+    }
+    const reservations: z.infer<typeof reservationSchema>[] = [];
+    const files = await readdir(join(this.config.stateDirectory, "jobs"));
+    if (files.length > this.config.limits.maxJobs) throw refused();
+    for (const name of files) {
+      if (!/^[a-f0-9-]{36}\.json$/.test(name)) throw refused();
+      const reservation = reservationSchema.parse(await privateJson(join(this.config.stateDirectory, "jobs", name)));
+      if (name !== reservation.jobId + ".json" || reservation.policyDigest !== registry.policyDigest || reservation.bytes !== this.config.limits.bytes || reservation.inodes !== this.config.limits.inodes || reservation.projectId >= registry.nextProjectId) throw refused();
+      reservations.push(reservation);
+    }
+    if (new Set(reservations.map(item => item.projectId)).size !== reservations.length) throw refused();
+    for (const name of await readdir(this.config.pool.path)) {
+      if (["lost+found", ".crew-workspace-pool.json"].includes(name)) continue;
+      if (!reservations.some(item => item.jobId === name)) throw refused();
+    }
+    return { registry, reservations, observation };
+  }
+  allocate(input: unknown) {
+    const jobId = uuid.parse(input);
+    return this.serial(async () => {
+      const { registry, reservations, observation } = await this.state();
+      let reservation = reservations.find(item => item.jobId === jobId);
+      if (!reservation) {
+        const bytes = reservations.reduce((sum, item) => sum + item.bytes + 1024 * 1024, this.config.limits.bytes + 1024 * 1024);
+        const inodes = reservations.reduce((sum, item) => sum + item.inodes + 2, this.config.limits.inodes + 2);
+        if (reservations.length >= this.config.limits.maxJobs || bytes + this.config.limits.reserveBytes > registry.initialAvailableBytes ||
+            inodes + this.config.limits.reserveInodes > registry.initialFreeInodes || observation.availableBytes < this.config.limits.reserveBytes || observation.freeInodes < this.config.limits.reserveInodes) throw new WorkspaceAllocationRefused("workspace_capacity");
+        const candidate = usageObservation.parse(await this.helper("usage", [String(registry.nextProjectId)]));
+        if (candidate.spaceBytes || candidate.inodes || candidate.hardBytes || candidate.hardInodes) throw refused();
+        reservation = reservationSchema.parse({ jobId, projectId: registry.nextProjectId, phase: "intent", policyDigest: this.policyDigest, bytes: this.config.limits.bytes, inodes: this.config.limits.inodes });
+        const next = registrySchema.parse({ ...registry, nextProjectId: registry.nextProjectId + 1 });
+        await persist(this.config.stateDirectory, "registry.json", next);
+        await persist(join(this.config.stateDirectory, "jobs"), jobId + ".json", reservation);
+      }
+      const { execution } = this.config;
+      const observed = usageObservation.parse(await this.helper(reservation.phase === "ready" ? "verify" : "prepare", [jobId, String(reservation.projectId), String(reservation.bytes), String(reservation.inodes),
+        String(execution.uid), String(execution.gid), String(execution.writableUid), String(execution.writableGid)]));
+      if (observed.projectId !== reservation.projectId || observed.hardBytes !== reservation.bytes || observed.hardInodes !== reservation.inodes) throw refused();
+      if (reservation.phase === "intent") {
+        reservation = reservationSchema.parse({ ...reservation, phase: "ready" });
+        await persist(join(this.config.stateDirectory, "jobs"), jobId + ".json", reservation);
+      }
+      return { ...reservation, poolUuid: this.config.pool.uuid, device: this.config.pool.device, root: join(this.config.pool.path, jobId) };
+    });
+  }
+}

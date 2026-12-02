@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+fail(){ printf 'Workspace allocator proof: %s\n' "$1" >&2;exit 1; }
+[[ ${CREW_EPHEMERAL_ROOTLESS_PROBE:-} == 1 && ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && ${ImageOS:-} == ubuntu24 && $(id -u) == 0 && $# == 5 ]] || fail 'explicit owned ephemeral VM and loop identity required'
+crew_mount=$1;crew_loop=$2;crew_backing=$3;crew_uuid=$4;crew_dev=$5
+crew_runtime=/opt/crew-rootless-probe-29.10.1
+crew_programs=$crew_runtime/quota-fixtures
+crew_source=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+crew_out=${RUNNER_TEMP:?}/crew-workspace-allocator
+crew_user=crew-rootless-probe
+crew_uid=$(id -u "$crew_user");crew_gid=$(id -g "$crew_user")
+[[ $crew_mount == /home/crew-rootless-probe/quota-work/mount && $crew_backing == "$crew_runtime/quota-backing/backing.img" && $crew_loop =~ ^/dev/loop[0-9]+$ ]] || fail 'unexpected owned fixture paths'
+[[ ! -e /opt/crew && ! -e /etc/crew && ! -e /var/lib/crew && ! -e /run/crew-workspace && ! -e /etc/systemd/system/crew-workspace-allocator.service && ! -e $crew_out ]] || fail 'allocator installation paths already exist'
+"$crew_programs/loop-identity" "$crew_loop" "$crew_backing" > /dev/null
+[[ $(blkid -p -s UUID -o value "$crew_loop") == "$crew_uuid" && $(stat -c %d "$crew_mount") == "$crew_dev" ]] || fail 'owned loop identity changed'
+install -d -m 0755 "$crew_out" /opt/crew/runtime/bin "$crew_programs/app/src/service" "$crew_programs/app/node_modules/zod" "$crew_programs/app/tests/proof/rootless-quota" /etc/crew /var/lib/crew
+install -d -m 0700 /var/lib/crew/runtime-state /var/lib/crew/runtime-state/jobs
+install -d -m 0711 /var/lib/crew/workspaces
+crew_bound=0;crew_complete=0
+cleanup(){
+  local status=$?
+  trap - EXIT
+  systemctl stop crew-workspace-allocator.service >/dev/null 2>&1 || status=1
+  journalctl --no-pager --unit crew-workspace-allocator.service --lines=150 > "$crew_out/allocator-unit-journal.log" 2>&1 || status=1
+  if [[ $crew_bound == 1 ]]; then
+    [[ $(stat -c %d /var/lib/crew/workspaces) == "$crew_dev" ]] && umount /var/lib/crew/workspaces || status=1
+  fi
+  if [[ $status == 0 && $crew_complete == 1 ]]; then
+    jq '. + {ownedPoolBindRemoved:true}' "$crew_out/result.json" > "$crew_out/result-final.json"
+    mv "$crew_out/result-final.json" "$crew_out/result.json"
+  else printf '{"privilegedWorkspaceAllocator":"failed","cleanupConfirmed":false,"productionHostQualification":"unrun"}\n' > "$crew_out/result.json";status=1;fi
+  chmod -R a+rX "$crew_out"
+  exit "$status"
+}
+trap cleanup EXIT
+chmod 0711 "$crew_mount"
+mount --bind "$crew_mount" /var/lib/crew/workspaces
+crew_bound=1
+install -m 0555 "$crew_programs/job-workspace" /opt/crew/runtime/bin/job-workspace
+install -m 0555 "$crew_runtime/coding-tools/node" /opt/crew/runtime/bin/node
+[[ $(/opt/crew/runtime/bin/node --version) == v24.22.3 ]] || fail 'wrong pinned Node'
+for source in job-workspace-allocation.ts job-workspace-service.ts canonical-json.ts;do
+  install -m 0644 "$GITHUB_WORKSPACE/src/service/$source" "$crew_programs/app/src/service/$source"
+done
+install -m 0644 "$crew_source/allocator-child.mts" "$crew_programs/app/tests/proof/rootless-quota/allocator-child.mts"
+install -m 0644 "$crew_source/allocator-controller.mjs" "$crew_programs/allocator-controller.mjs"
+printf '%s\n' '{"type":"module","private":true}' > "$crew_programs/app/package.json"
+crew_zod_url=$(jq -r '.packages["node_modules/zod"].resolved' "$GITHUB_WORKSPACE/package-lock.json")
+crew_zod_integrity=$(jq -r '.packages["node_modules/zod"].integrity' "$GITHUB_WORKSPACE/package-lock.json")
+[[ $crew_zod_url =~ ^https://registry\.npmjs\.org/zod/-/zod-[0-9.]+\.tgz$ && $crew_zod_integrity == sha512-* ]] || fail 'unexpected pinned schema package'
+curl --fail --silent --show-error --max-time 30 "$crew_zod_url" -o "$crew_programs/zod.tgz"
+[[ sha512-$(openssl dgst -sha512 -binary "$crew_programs/zod.tgz" | openssl base64 -A) == "$crew_zod_integrity" ]] || fail 'schema package integrity mismatch'
+python3 - "$crew_programs/zod.tgz" "$crew_programs/app/node_modules/zod" <<'PY'
+import tarfile,pathlib,sys
+with tarfile.open(sys.argv[1]) as archive:
+ members=archive.getmembers();assert len(members)<10000 and sum(item.size for item in members)<32*1024*1024
+ for item in members:
+  parts=pathlib.PurePosixPath(item.name).parts
+  assert parts[0]=='package' and '..'not in parts and not item.name.startswith('/') and (item.isfile()or item.isdir())
+  item.name='/'.join(parts[1:])
+ archive.extractall(sys.argv[2],members=[item for item in members if item.name],filter='data')
+PY
+ln -s "$crew_programs/app" /opt/crew/current
+install -m 0644 "$GITHUB_WORKSPACE/deploy/vm/crew-workspace-allocator.service" /etc/systemd/system/crew-workspace-allocator.service
+crew_child_pid=$(cat "/run/user/$crew_uid/dockerd-rootless/child_pid")
+[[ $crew_child_pid =~ ^[0-9]+$ && $(stat -c %u "/proc/$crew_child_pid") == "$crew_uid" ]] || fail 'rootless namespace owner mismatch'
+crew_write_uid=$(awk '$1<=65534&&65534<$1+$3{print $2+65534-$1}' "/proc/$crew_child_pid/uid_map")
+crew_write_gid=$(awk '$1<=65534&&65534<$1+$3{print $2+65534-$1}' "/proc/$crew_child_pid/gid_map")
+cp "/proc/$crew_child_pid/uid_map" "$crew_out/actual-uid-map.txt"
+cp "/proc/$crew_child_pid/gid_map" "$crew_out/actual-gid-map.txt"
+/opt/crew/runtime/bin/job-workspace inspect /var/lib/crew/workspaces "$crew_dev" > "$crew_out/initial-pool.json"
+python3 - "$crew_dev" "$crew_uuid" "$crew_backing" "$crew_loop" "$crew_uid" "$crew_gid" "$crew_write_uid" "$crew_write_gid" "$crew_out/initial-pool.json" <<'PY'
+import json,os,sys,uuid
+actual=json.load(open(sys.argv[9]));MiB=1024**2
+config={'version':1,'installationId':str(uuid.uuid4()),'pool':{'path':'/var/lib/crew/workspaces','device':sys.argv[1],'uuid':sys.argv[2]},
+ 'backing':{'path':sys.argv[3],'loopDevice':sys.argv[4],'bytes':256*MiB},'stateDirectory':'/var/lib/crew/runtime-state','helper':'/opt/crew/runtime/bin/job-workspace',
+ 'serviceDataPath':'/opt/crew-rootless-probe-29.10.1/quota-backing',
+ 'execution':dict(zip(['uid','gid','writableUid','writableGid'],map(int,sys.argv[5:9]))),
+ 'limits':{'bytes':32*MiB,'inodes':128,'reserveBytes':actual['availableBytes']-80*MiB,'reserveInodes':32,'maxJobs':16}}
+assert config['limits']['reserveBytes']>=64*MiB
+fd=os.open('/etc/crew/workspaces.json',os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+with os.fdopen(fd,'w')as file:json.dump(config,file);file.flush();os.fsync(file.fileno())
+PY
+cat > "$crew_programs/pause-helper" <<'SH'
+#!/bin/sh
+set -eu
+root=/opt/crew-rootless-probe-29.10.1/quota-fixtures
+if [ "$1" = prepare ];then
+ mode=$(cat "$root/pause-mode")
+ if [ "$mode" = after ];then /opt/crew/runtime/bin/job-workspace "$@" > "$root/paused-result.json";fi
+ printf '%s\n' "$mode" > "$root/pause-observed"
+ while :;do sleep 1;done
+fi
+exec /opt/crew/runtime/bin/job-workspace "$@"
+SH
+chmod 0555 "$crew_programs/pause-helper"
+sha256sum /opt/crew/runtime/bin/job-workspace /opt/crew/runtime/bin/node "$crew_programs/app/src/service/"* "$crew_programs/allocator-controller.mjs" > "$crew_out/source-and-binary-hashes.txt"
+CREW_ALLOCATOR_PROOF_ROOT="$crew_programs" CREW_ALLOCATOR_PROOF_OUTPUT="$crew_out" \
+  /opt/crew/runtime/bin/node "$crew_programs/allocator-controller.mjs"
+jq -e '.privilegedWorkspaceAllocator=="passed" and .allocatorUnitStopped==true and .allKnownContainersRemoved==true' "$crew_out/result.json" >/dev/null || fail 'allocator proof incomplete'
+cp -a /var/lib/crew/runtime-state "$crew_out/allocator-state"
+crew_complete=1

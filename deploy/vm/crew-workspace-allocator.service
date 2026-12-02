@@ -1,0 +1,28 @@
+[Unit]
+Description=Crew workspace quota allocator
+RequiresMountsFor=/var/lib/crew/workspaces
+After=local-fs.target
+
+[Service]
+Type=simple
+User=root
+Group=root
+UMask=0077
+RuntimeDirectory=crew-workspace
+RuntimeDirectoryMode=0700
+ExecStart=/opt/crew/runtime/bin/job-workspace serve /var/lib/crew/workspaces /opt/crew/runtime/bin/node /opt/crew/current/src/service/job-workspace-service.ts /etc/crew/workspaces.json
+Restart=on-failure
+RestartSec=5s
+KillMode=control-group
+TimeoutStopSec=15s
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX
+ReadWritePaths=/var/lib/crew/workspaces /var/lib/crew/runtime-state /run/crew-workspace
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER CAP_SYS_ADMIN
+
+[Install]
+WantedBy=multi-user.target

@@ -9,6 +9,10 @@ on:
       - 'tests/proof/coding-tools/**'
       - 'packaging/coding-tools/**'
       - 'src/service/webhook-target.ts'
+      - 'src/service/job-workspace*.ts'
+      - 'src/service/canonical-json.ts'
+      - 'native/job-workspace.c'
+      - 'deploy/vm/crew-workspace-allocator.service'
       - '.github/workflows/rootless-runtime.yml'
   workflow_dispatch:
 concurrency:
@@ -70,6 +74,7 @@ jobs:
             CREW_EPHEMERAL_ROOTLESS_PROBE=1 GITHUB_ACTIONS=true \
             RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" ImageOS="$ImageOS" \
             RUNNER_TEMP="$RUNNER_TEMP" GITHUB_RUN_ID="$GITHUB_RUN_ID" \
+            GITHUB_WORKSPACE="$GITHUB_WORKSPACE" \
             /bin/bash "$GITHUB_WORKSPACE/tests/proof/rootless-quota/probe.sh"
       - name: Read bounded prerequisite result
         run: cat "$RUNNER_TEMP/crew-rootless-prerequisites/result.json"
@@ -102,3 +107,4 @@ jobs:
             ${{ runner.temp }}/crew-rootless-egress/
             ${{ runner.temp }}/crew-rootless-quota/
             ${{ runner.temp }}/crew-coding-tools/
+            ${{ runner.temp }}/crew-workspace-allocator/

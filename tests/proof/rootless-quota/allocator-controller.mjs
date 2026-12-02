@@ -1,0 +1,133 @@
+import assert from 'node:assert/strict';
+import { spawn, execFileSync } from 'node:child_process';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, chmodSync, renameSync, rmdirSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { request } from 'node:http';
+
+assert.equal(process.getuid(), 0); assert.equal(process.env.CREW_EPHEMERAL_ROOTLESS_PROBE, '1');
+const base = process.env.CREW_ALLOCATOR_PROOF_ROOT, output = process.env.CREW_ALLOCATOR_PROOF_OUTPUT;
+assert.equal(base, '/opt/crew-rootless-probe-29.10.1/quota-fixtures');
+assert.ok(output.endsWith('/crew-workspace-allocator'));
+const configPath = '/etc/crew/workspaces.json', config = JSON.parse(readFileSync(configPath, 'utf8'));
+const realHelper = '/opt/crew/runtime/bin/job-workspace', node = '/opt/crew/runtime/bin/node';
+const jobA = randomUUID(), jobB = randomUUID(), deniedJob = randomUUID();
+const jobs = join(config.stateDirectory, 'jobs');
+const childScript = '/opt/crew/current/tests/proof/rootless-quota/allocator-child.mts', control = '/etc/crew/test-request.json';
+const pauseMode = join(base, 'pause-mode'), observed = join(base, 'pause-observed');
+const original = readFileSync(configPath);
+const children = new Map(); let unitStarted = false, evidence;
+const command = (file, args, options = {}) => execFileSync(file, args, { encoding: 'utf8', timeout: 30000, maxBuffer: 1024 * 1024, ...options });
+function configured(helper = realHelper) { writeFileSync(configPath, JSON.stringify({ ...config, helper }), { mode: 0o600 }); }
+function begin(kind, jobId) {
+  writeFileSync(control, JSON.stringify({ kind, jobId }), { mode: 0o600 });
+  const child = spawn(realHelper, ['serve', config.pool.path, node, childScript, configPath], { detached: true, env: {}, stdio: ['ignore', 'pipe', 'pipe'] });
+  let stdout = '', stderr = ''; child.stdout.on('data', value => { stdout += value; }); child.stderr.on('data', value => { stderr += value; });
+  const done = new Promise((resolveDone, reject) => { child.once('error', reject); child.once('close', (code, signal) => { children.delete(child); resolveDone({ code, signal, stdout, stderr }); }); });
+  children.set(child, done); return { child, done };
+}
+async function call(kind, jobId, expected = 0) {
+  const { done } = begin(kind, jobId); const result = await done;
+  assert.equal(result.code, expected, result.stderr + result.stdout);
+  return JSON.parse(result.stdout.trim());
+}
+async function until(check) { const end = Date.now() + 10000; while (Date.now() < end) { if (check()) return; await new Promise(resolveDone => setTimeout(resolveDone, 30)); } throw new Error('allocator fixture deadline'); }
+function usage(projectId) { return JSON.parse(command(realHelper, ['usage', config.pool.path, config.pool.device, String(projectId)])); }
+function registry() { return JSON.parse(readFileSync(join(config.stateDirectory, 'registry.json'), 'utf8')); }
+function reservation(jobId) { return JSON.parse(readFileSync(join(jobs, jobId + '.json'), 'utf8')); }
+function kernelGroupGone(pid) { try { process.kill(-pid, 0); return false; } catch (error) { if (error.code === 'ESRCH') return true; throw error; } }
+async function crash(jobId, mode) {
+  writeFileSync(pauseMode, mode);
+  configured(join(base, 'pause-helper'));
+  const { child, done } = begin('allocate', jobId);
+  await until(() => existsSync(observed) && readFileSync(observed, 'utf8').trim() === mode);
+  const saved = reservation(jobId); assert.equal(saved.phase, 'intent');
+  const before = usage(saved.projectId);
+  if (mode === 'before') assert.equal(before.hardBytes, 0); else { assert.equal(before.hardBytes, config.limits.bytes); assert.ok(existsSync(join(config.pool.path, jobId, 'workspace'))); }
+  // While this real owner is alive, another process cannot acquire the pool lock.
+  const collision = spawn(realHelper, ['serve', config.pool.path, node, childScript, configPath], { env: {}, stdio: ['ignore', 'ignore', 'pipe'] });
+  let collisionError = ''; collision.stderr.on('data', value => { collisionError += value; });
+  const collisionCode = await new Promise((resolveDone, reject) => { collision.once('error', reject); collision.once('close', resolveDone); });
+  assert.equal(collisionCode, 1); assert.match(collisionError, /allocator_already_running/);
+  process.kill(-child.pid, 'SIGKILL'); const stopped = await done; assert.equal(stopped.signal, 'SIGKILL');
+  await until(() => kernelGroupGone(child.pid));
+  configured();
+  const resumed = (await call('allocate', jobId)).result;
+  assert.equal(resumed.projectId, saved.projectId); assert.equal(resumed.phase, 'ready');
+  writeFileSync(join(output, `${mode}-crash.json`), JSON.stringify({ jobId, projectId: saved.projectId, intent: saved, kernelBefore: before, resumed, killedGroupGone: true, competingOwnerRefused: true }, null, 2));
+  return resumed;
+}
+const containers = [];
+function docker(...args) {
+  return command('/usr/sbin/runuser', ['--user', 'crew-rootless-probe', '--', '/usr/bin/env', '-i',
+    'HOME=/home/crew-rootless-probe', 'PATH=/opt/crew-rootless-probe-29.10.1/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+    `XDG_RUNTIME_DIR=/run/user/${config.execution.uid}`, `DOCKER_HOST=unix:///run/user/${config.execution.uid}/docker.sock`,
+    '/opt/crew-rootless-probe-29.10.1/bin/docker', ...args]);
+}
+function container(lease, fill) {
+  const script = `import assert from 'node:assert/strict';import fs from 'node:fs';import {constants} from 'node:os';
+assert.equal(process.getuid(),65534);for(const path of ['/workspace','/home/job','/cache'])assert.equal(fs.statSync(path).uid,65534);
+assert.equal(fs.existsSync('/run/crew-workspace/allocator.sock'),false);assert.equal(fs.existsSync('${config.backing.path}'),false);
+fs.writeFileSync('/workspace/identity','${lease.jobId}');let count=0,quota=false;const block=Buffer.alloc(1048576,0x73);
+for(let i=0;i<${fill ? 64 : 1};i++){const dir=['/workspace','/home/job','/cache'][i%3];const fd=fs.openSync(dir+'/fill','a');try{fs.writeSync(fd,block);fs.fsyncSync(fd);count++;}catch(error){if(error.errno!==-constants.errno.EDQUOT)throw error;quota=true;break;}finally{fs.closeSync(fd);}}
+assert.equal(quota,${fill});console.log(JSON.stringify({writes:count,quota,uid:process.getuid(),privateSocketAbsent:true,backingAbsent:true}));`;
+  const id = docker('create', '--name', `crew-allocator-${fill ? 'a' : 'b'}`, '--network', 'none', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
+    '--user', '65534:65534', '--memory', '256m', '--memory-swap', '256m', '--cpus', '1', '--pids-limit', '64', '--tmpfs', '/tmp:rw,nosuid,nodev,size=64m',
+    '--env', 'HOME=/home/job', '--env', 'NODE_OPTIONS=', '--env', 'NODE_PATH=',
+    '--mount', `type=bind,source=${lease.root}/workspace,target=/workspace`, '--mount', `type=bind,source=${lease.root}/home,target=/home/job`, '--mount', `type=bind,source=${lease.root}/cache,target=/cache`,
+    'node@sha256:9d266751ca3d7fdbe651c878ffd5ad0a42fed49a18c283509267c97f025b7496', 'node', '--input-type=module', '-e', script).trim();
+  assert.match(id, /^[a-f0-9]{64}$/); containers.push(id); docker('start', id);
+  assert.equal(docker('wait', id).trim(), '0');
+  const inspect = JSON.parse(docker('inspect', id))[0]; assert.equal(inspect.State.Running, false); assert.equal(inspect.State.Pid, 0);
+  writeFileSync(join(output, `${fill ? 'a' : 'b'}-container.json`), JSON.stringify(inspect));
+  return JSON.parse(docker('logs', id));
+}
+function socketCall(jobId, body = '{}') {
+  return new Promise((resolveDone, reject) => {
+    const req = request({ socketPath: '/run/crew-workspace/allocator.sock', path: `/v1/workspaces/${jobId}`, method: 'POST', headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) } }, response => {
+      let text = ''; response.on('data', bytes => { text += bytes; }); response.on('end', () => resolveDone({ status: response.statusCode, body: JSON.parse(text) }));
+    }); req.on('error', reject); req.setTimeout(10000, () => req.destroy(new Error('Unix API deadline'))); req.end(body);
+  });
+}
+try {
+  const a = await crash(jobA, 'before'), b = await crash(jobB, 'after');
+  assert.notEqual(a.projectId, b.projectId); assert.equal(registry().nextProjectId, b.projectId + 1);
+  const repeated = (await call('parallel', jobA)).result; assert.equal(repeated.length, 6); assert.ok(repeated.every(item => item.projectId === a.projectId));
+  const beforeCapacity = readFileSync(join(config.stateDirectory, 'registry.json'));
+  assert.equal((await call('allocate', deniedJob, 1)).code, 'workspace_capacity');
+  assert.deepEqual(readFileSync(join(config.stateDirectory, 'registry.json')), beforeCapacity); assert.equal(existsSync(join(jobs, deniedJob + '.json')), false);
+  const fillA = container(a, true), siblingB = container(b, false); assert.equal(fillA.quota, true); assert.equal(siblingB.quota, false);
+  const quotaA = usage(a.projectId), quotaB = usage(b.projectId); assert.equal(quotaA.hardBytes, config.limits.bytes); assert.ok(quotaA.spaceBytes <= quotaA.hardBytes); assert.ok(quotaB.spaceBytes < quotaB.hardBytes);
+  for (const directory of [config.stateDirectory, jobs, config.pool.path]) writeFileSync(join(directory, '.allocator-' + randomUUID()), '{incomplete', { mode: 0o600 });
+  await call('allocate', jobA); assert.equal(registry().nextProjectId, b.projectId + 1);
+  const unknown = join(config.pool.path, 'unknown-workspace'); mkdirSync(unknown, { mode: 0o700 });
+  assert.equal((await call('preflight', undefined, 1)).code, 'allocator_recovery_required'); rmdirSync(unknown);
+  const savedRegistry = join(config.stateDirectory, 'registry.saved'); renameSync(join(config.stateDirectory, 'registry.json'), savedRegistry);
+  assert.equal((await call('preflight', undefined, 1)).code, 'allocator_recovery_required'); renameSync(savedRegistry, join(config.stateDirectory, 'registry.json'));
+  assert.deepEqual(readFileSync(join(config.stateDirectory, 'registry.json')), beforeCapacity);
+  configured();
+  command('/usr/bin/systemctl', ['daemon-reload']); unitStarted = true; command('/usr/bin/systemctl', ['start', 'crew-workspace-allocator.service']);
+  await until(() => existsSync('/run/crew-workspace/allocator.sock'));
+  const api = await socketCall(jobA); assert.equal(api.status, 200); assert.equal(api.body.projectId, a.projectId);
+  assert.equal((await socketCall(jobA, '{"bytes":1}')).status, 400);
+  assert.equal((await socketCall(deniedJob)).status, 429);
+  const socket = statSync('/run/crew-workspace/allocator.sock'); assert.equal(socket.uid, 0); assert.equal(socket.gid, config.execution.gid); assert.equal(socket.mode & 0o777, 0o660);
+  const allowed = JSON.parse(command('/usr/sbin/runuser', ['--user', 'crew-rootless-probe', '--', '/usr/bin/env', '-i', node, '-e',
+    `require('node:http').request({socketPath:'/run/crew-workspace/allocator.sock',path:'/v1/workspaces/${jobA}',method:'POST'},r=>{let text='';r.on('data',b=>text+=b);r.on('end',()=>{if(r.statusCode!==200)process.exit(44);console.log(text)})}).on('error',()=>process.exit(45)).end('{}')`]));
+  assert.equal(allowed.projectId, a.projectId);
+  const rejected = command('/usr/sbin/runuser', ['--user', 'nobody', '--', node, '-e', `require('node:net').createConnection('/run/crew-workspace/allocator.sock').on('connect',()=>process.exit(42)).on('error',e=>{if(e.code!=='EACCES')process.exit(43);console.log('private socket denied')})`]); assert.match(rejected, /private socket denied/);
+  writeFileSync(join(output, 'unit-security.txt'), command('/usr/bin/systemctl', ['show', 'crew-workspace-allocator.service', '-p', 'NoNewPrivileges', '-p', 'ProtectSystem', '-p', 'ProtectHome', '-p', 'CapabilityBoundingSet', '-p', 'RestrictAddressFamilies']));
+  writeFileSync(join(output, 'api.json'), JSON.stringify(api));
+  writeFileSync(join(output, 'quota-observations.json'), JSON.stringify({ quotaA, quotaB, fillA, siblingB }));
+  evidence = { privilegedWorkspaceAllocator: 'passed', actualKernelPoolLock: true, competingOwnerRefused: true, beforeAndAfterPhysicalSetupCrashRecovered: true, stableProjectIds: true, unusedByteReservationsEnforced: true, noCapacityOvercommitOnRetry: true, actualRootlessWritesUnderAssignedUid: true, actualProjectEDQUOT: true, siblingWritableAtQuota: true, unknownPhysicalDirectoryHeld: true, lostRegistryHeld: true, incompleteAtomicWritesDiscarded: true, actualSystemdUnitAndPrivateUnixApi: true, productionHostQualification: 'unrun', runtimeOperationIntegration: 'unrun' };
+} finally {
+  if (unitStarted) command('/usr/bin/systemctl', ['stop', 'crew-workspace-allocator.service']);
+  writeFileSync(join(output, 'allocator-unit-journal.log'), command('/usr/bin/journalctl', ['--no-pager', '--unit', 'crew-workspace-allocator.service', '--lines', '120']));
+  const pending = [...children];
+  for (const [child] of pending) { if (child.pid) try { process.kill(-child.pid, 'SIGKILL'); } catch (error) { if (error.code !== 'ESRCH') throw error; } }
+  await Promise.all(pending.map(([, done]) => done));
+  for (const id of containers) docker('rm', '--force', id);
+  writeFileSync(configPath, original, { mode: 0o600 });
+}
+assert.ok(evidence);
+writeFileSync(join(output, 'result.json'), JSON.stringify({ ...evidence, allKnownContainersRemoved: true, allocatorUnitStopped: true, helperChildrenReaped: true }));
