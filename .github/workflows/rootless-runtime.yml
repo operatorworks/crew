@@ -48,6 +48,9 @@ on:
       - 'tests/service/recovery.test.ts'
       - 'tests/service/native-fixtures.ts'
       - 'tests/service/job-worker-lock.test.ts'
+      - 'tests/service/job-runtime-state.test.ts'
+      - 'tests/service/job-runtime-configuration.test.ts'
+      - 'tests/fixtures/job-runtime-state.mts'
       - 'tests/service/job-model-segments.test.ts'
       - 'tests/service/job-model-worker.test.ts'
       - 'tests/service/job-model-fixtures.ts'
@@ -109,7 +112,7 @@ jobs:
           npm run build:client
           scripts/build-native
           npm run typecheck
-          node --test tests/service/job-worker-lock.test.ts
+          node --test tests/service/job-worker-lock.test.ts tests/service/job-runtime-state.test.ts tests/service/job-runtime-configuration.test.ts
           node --test tests/service/pi-coding.test.ts
       - name: Provision only the owned ephemeral fixture VM and probe prerequisites
         shell: bash

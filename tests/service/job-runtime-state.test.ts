@@ -8,6 +8,7 @@ import { createInterface } from "node:readline";
 import test from "node:test";
 import { z } from "zod";
 import { runtimeAttempt } from "../../src/service/job-runtime-state.ts";
+import { canonicalDigest } from "../../src/service/canonical-json.ts";
 
 const executable = new URL("../../.proof/bin/job-runtime-launch", import.meta.url).pathname;
 const script = new URL("../fixtures/job-runtime-state.mts", import.meta.url).pathname;
@@ -104,6 +105,50 @@ test("two unsettled jobs consume global capacity, including an attempt with an u
     assert.deepEqual(await connection.call("reserve", { ...target(jobs[2]), request }), { code: "runtime_busy" });
     const state = JSON.parse(await readFile(join(directory, "state", "runtime.json"), "utf8"));
     assert.equal(state.attempts.length, 2);
+  } finally { await stop(connection.child, connection.exit); await rm(directory, { recursive: true, force: true }); }
+});
+
+test("explicit runtime linking preserves uncertainty and permits only the named same-scope successor after termination", { timeout: 15000 }, async () => {
+  const directory = await fixture(); let connection = ready(await connect(directory));
+  try {
+    const jobId = randomUUID(), input = { ...target(jobId), request };
+    await connection.call("adopt", { jobId, previousGeneration: 0, adoptionId: randomUUID() });
+    const reserved = await connection.call("reserve", input); assert.ok("result" in reserved);
+    const { attempt } = z.strictObject({ fresh: z.boolean(), attempt: runtimeAttempt }).parse(reserved.result);
+    const termination = { containerId: "b".repeat(64), terminatedAt: new Date().toISOString(), noDescendants: true, evidenceDigest: "c".repeat(64) };
+    const link = { jobId, generation: 1, operationId: input.operationId, attemptId: input.attemptId, inputDigest: attempt.inputDigest,
+      commandId: randomUUID(), newOperationId: randomUUID(), newAttemptId: randomUUID(), terminationDigest: canonicalDigest(termination) };
+    assert.deepEqual(await connection.call("authorize-linked-operation", link), { code: "runtime_recovery_required" });
+    // Registry test only: no repository process runs. The VM proof supplies
+    // real container death; these controlled receipts test durable authority.
+    const unknown = { ...attempt, phase: { kind: "uncertain", reason: "result_unproven", containerId: termination.containerId, termination } };
+    await connection.call("replace", unknown);
+    assert.deepEqual(await connection.call("authorize-linked-operation", link), { code: "runtime_recovery_required" });
+    await connection.call("replace", { ...unknown, phase: { ...unknown.phase, termination: null } });
+    await connection.call("terminate", { jobId, generation: 1 });
+    assert.deepEqual(await connection.call("authorize-linked-operation", link), { code: "runtime_recovery_required" });
+    await connection.call("replace", unknown);
+    assert.deepEqual(await connection.call("authorize-linked-operation", { ...link, terminationDigest: "d".repeat(64) }), { code: "runtime_conflict" });
+    assert.deepEqual(await connection.call("authorize-linked-operation", { ...link, inputDigest: "d".repeat(64) }), { code: "runtime_conflict" });
+    assert.deepEqual(await connection.call("authorize-linked-operation", link), { result: link });
+    assert.deepEqual(await connection.call("authorize-linked-operation", link), { result: link });
+    assert.deepEqual(await connection.call("authorize-linked-operation", { ...link, commandId: randomUUID() }), { code: "runtime_conflict" });
+    await connection.call("quiesce", { jobId, generation: 1 });
+    await stop(connection.child, connection.exit); connection = ready(await connect(directory));
+    assert.deepEqual(await connection.call("authorize-linked-operation", link), { result: link });
+    assert.deepEqual(await connection.call("adopt", { jobId, previousGeneration: 1, adoptionId: randomUUID() }), { result: 2 });
+    assert.deepEqual(await connection.call("reserve", { ...target(jobId, 2), request }), { code: "runtime_conflict" });
+    const successor = { jobId, generation: 2, operationId: link.newOperationId, attemptId: link.newAttemptId, request };
+    assert.deepEqual(await connection.call("reserve", { ...successor, request: { ...request, command: "printf changed" } }), { code: "runtime_conflict" });
+    const next = await connection.call("reserve", successor); assert.ok("result" in next);
+    const created = z.strictObject({ fresh: z.literal(true), attempt: runtimeAttempt }).parse(next.result);
+    assert.equal(created.attempt.operationId, link.newOperationId); assert.equal(created.attempt.attemptId, link.newAttemptId);
+    assert.deepEqual(await connection.call("authorize-linked-operation", link), { result: link });
+    await stop(connection.child, connection.exit); connection = ready(await connect(directory));
+    assert.deepEqual(await connection.call("reserve", successor), { result: { fresh: false, attempt: created.attempt } });
+    const saved = JSON.parse(await readFile(join(directory, "state", "runtime.json"), "utf8"));
+    assert.deepEqual(saved.attempts.find((value: { operationId: string }) => value.operationId === input.operationId), unknown);
+    assert.deepEqual(saved.linkedOperations, [link]); assert.equal(saved.attempts.length, 2);
   } finally { await stop(connection.child, connection.exit); await rm(directory, { recursive: true, force: true }); }
 });
 

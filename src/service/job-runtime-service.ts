@@ -76,6 +76,7 @@ export async function jobRuntimeServer(runtime: JobRuntime, input: { socketPath:
       const body: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
       switch (request.url) {
         case "/v1/adopt": send(200, { generation: await runtime.adopt(body) }); return;
+        case "/v1/authorize-linked-operation": send(200, await runtime.authorizeLinkedOperation(body)); return;
         case "/v1/dispatch": send(200, await runtime.dispatch(body)); return;
         case "/v1/status": send(200, await runtime.status(body)); return;
         case "/v1/terminate": send(200, { attempts: await runtime.terminate(body), noDescendants: true }); return;

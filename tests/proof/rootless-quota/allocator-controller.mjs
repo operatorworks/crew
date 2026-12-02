@@ -203,7 +203,12 @@ try {
   command('/usr/bin/cp', ['-a', join(runtimeRoot, 'output'), join(output, 'coding-runtime')]);
   writeFileSync(join(output, 'coding-runtime-controller.json'), JSON.stringify(runtimeResult));
   assert.equal(runtimeResult.code, 0, runtimeResult.stderr);
-  assert.equal(JSON.parse(readFileSync(join(output, 'coding-runtime/result.json'))).codingRuntime, 'passed');
+  const runtimeEvidence = JSON.parse(readFileSync(join(output, 'coding-runtime/result.json')));
+  assert.equal(runtimeEvidence.codingRuntime, 'passed');
+  if (scenario === 'baseline') {
+    assert.equal(runtimeEvidence.explicitLinkedRuntimeScope, true); assert.equal(runtimeEvidence.originalUnknownPreservedAfterLinkedAttempt, true);
+    assert.equal(runtimeEvidence.linkedAttemptCannotAuthorizeFurtherRetry, true);
+  }
   await dnsCapture.finish();
   evidence = { privilegedWorkspaceAllocator: 'passed', actualKernelPoolLock: true, competingOwnerRefused: true, beforeAndAfterPhysicalSetupCrashRecovered: true, stableProjectIds: true, unusedByteReservationsEnforced: true, noCapacityOvercommitOnRetry: true, actualRootlessWritesUnderAssignedUid: true, actualProjectEDQUOT: true, siblingWritableAtQuota: true, unknownPhysicalDirectoryHeld: true, lostRegistryHeld: true, incompleteAtomicWritesDiscarded: true, actualSystemdUnitAndPrivateUnixApi: true, productionHostQualification: 'unrun', runtimeOperationIntegration: 'passed-offline' };
 } finally {

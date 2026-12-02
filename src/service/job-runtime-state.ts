@@ -16,6 +16,8 @@ export const runtimeTarget = runtimeScope.extend({ operationId: uuid, attemptId:
 export const runtimeDispatch = runtimeTarget.extend({ request: codingToolRequest });
 export const runtimeAdoption = z.strictObject({ jobId: uuid, previousGeneration: generation.or(z.literal(0)), adoptionId: uuid });
 export const runtimeAcknowledgment = runtimeTarget.extend({ resultDigest: digest });
+export const runtimeLinkedOperation = runtimeTarget.extend({ commandId: uuid, newOperationId: uuid, newAttemptId: uuid,
+  inputDigest: digest, terminationDigest: digest });
 export const runtimeExit = z.strictObject({ containerId, finishedAt: z.iso.datetime(), exitCode: z.int().min(0).max(255),
   noDescendants: z.literal(true), evidenceDigest: digest });
 export const runtimeTermination = runtimeExit.omit({ finishedAt: true, exitCode: true }).extend({ terminatedAt: z.iso.datetime() });
@@ -36,7 +38,8 @@ export const runtimeAttempt = runtimeTarget.extend({ inputDigest: digest, toolKi
 export type RuntimeAttempt = z.infer<typeof runtimeAttempt>;
 const authority = runtimeScope.extend({ adoptionId: uuid, phase: z.enum(["active", "quiescing", "quiesced"]) });
 const registry = z.strictObject({ version: z.literal(2), installationId: uuid, policyDigest: digest,
-  jobs: z.array(authority).max(1024), attempts: z.array(runtimeAttempt).max(4096), network: egressState.nullable() });
+  jobs: z.array(authority).max(1024), attempts: z.array(runtimeAttempt).max(4096),
+  linkedOperations: z.array(runtimeLinkedOperation).max(4096).default([]), network: egressState.nullable() });
 type Registry = z.infer<typeof registry>;
 const missing = (error: unknown) => error instanceof Error && "code" in error && error.code === "ENOENT";
 
@@ -94,6 +97,19 @@ export class RuntimeState {
         new Set(saved.attempts.map(attempt => attempt.attemptId)).size !== saved.attempts.length ||
         new Set(saved.attempts.map(attempt => attempt.operationId)).size !== saved.attempts.length ||
         saved.attempts.some(attempt => attempt.containerName !== `crew-attempt-${attempt.attemptId}` || !saved.jobs.some(job => job.jobId === attempt.jobId && job.generation >= attempt.generation))) throw hold();
+    if (new Set(saved.linkedOperations.map(link => link.operationId)).size !== saved.linkedOperations.length ||
+        new Set(saved.linkedOperations.map(link => link.commandId)).size !== saved.linkedOperations.length ||
+        new Set(saved.linkedOperations.map(link => link.newOperationId)).size !== saved.linkedOperations.length ||
+        new Set(saved.linkedOperations.map(link => link.newAttemptId)).size !== saved.linkedOperations.length) throw hold();
+    for (const link of saved.linkedOperations) {
+      const original = saved.attempts.find(attempt => attempt.operationId === link.operationId);
+      const successor = saved.attempts.find(attempt => attempt.operationId === link.newOperationId || attempt.attemptId === link.newAttemptId);
+      if (!original || original.jobId !== link.jobId || original.generation !== link.generation || original.attemptId !== link.attemptId ||
+          original.inputDigest !== link.inputDigest || original.phase.kind !== "uncertain" || !original.phase.termination ||
+          canonicalDigest(original.phase.termination) !== link.terminationDigest || link.operationId === link.newOperationId || link.attemptId === link.newAttemptId ||
+          (successor && (successor.jobId !== link.jobId || successor.operationId !== link.newOperationId || successor.attemptId !== link.newAttemptId ||
+            successor.inputDigest !== link.inputDigest || successor.generation <= link.generation))) throw hold();
+    }
     const state = new RuntimeState(input.directory, saved, descriptor);
     await state.persist(saved);
     return state;
@@ -137,10 +153,41 @@ export class RuntimeState {
     // reactivates it: reserve still requires the current active generation.
     if (previous?.generation === value.previousGeneration + 1 && previous.adoptionId === value.adoptionId) return previous.generation;
     if ((previous?.generation ?? 0) !== value.previousGeneration) throw new RuntimeRefused("stale_generation");
-    if ((previous && previous.phase !== "quiesced") || this.value.attempts.some(attempt => attempt.jobId === value.jobId && !settled(attempt))) throw hold();
+    if ((previous && previous.phase !== "quiesced") || this.value.attempts.some(attempt => attempt.jobId === value.jobId && this.holds(attempt))) throw hold();
     const next = authority.parse({ jobId: value.jobId, generation: value.previousGeneration + 1, adoptionId: value.adoptionId, phase: "active" });
     await this.persist({ ...this.value, jobs: [...this.value.jobs.filter(job => job.jobId !== value.jobId), next] });
     return next.generation;
+  }
+  private holds(attempt: RuntimeAttempt) {
+    if (settled(attempt)) return false;
+    const phase = attempt.phase;
+    if (phase.kind !== "uncertain" || !phase.termination) return true;
+    const terminationDigest = canonicalDigest(phase.termination);
+    return !this.value.linkedOperations.some(link =>
+      link.operationId === attempt.operationId && link.attemptId === attempt.attemptId && link.jobId === attempt.jobId &&
+      link.generation === attempt.generation && link.inputDigest === attempt.inputDigest &&
+      link.terminationDigest === terminationDigest);
+  }
+  /** The trusted SQL broker calls this only after committing explicit owner
+   * consent. This receipt permits one named, same-scope successor; it neither
+   * changes the old unknown outcome nor dispatches a container. */
+  async authorizeLinkedOperation(input: unknown) {
+    const value = runtimeLinkedOperation.parse(input);
+    const prior = this.value.linkedOperations.find(link => link.operationId === value.operationId || link.commandId === value.commandId ||
+      link.newOperationId === value.newOperationId || link.newAttemptId === value.newAttemptId);
+    if (prior) {
+      if (canonicalDigest(prior) !== canonicalDigest(value)) throw new RuntimeRefused("runtime_conflict");
+      return structuredClone(prior);
+    }
+    const authority = this.readScope(value), original = this.value.attempts.find(attempt => attempt.operationId === value.operationId);
+    if (!original || original.jobId !== value.jobId || original.generation !== value.generation || original.attemptId !== value.attemptId ||
+        original.inputDigest !== value.inputDigest || value.operationId === value.newOperationId || value.attemptId === value.newAttemptId ||
+        this.value.attempts.some(attempt => attempt.operationId === value.newOperationId || attempt.attemptId === value.newAttemptId)) throw new RuntimeRefused("runtime_conflict");
+    if (authority.phase === "active" || original.phase.kind !== "uncertain" || !original.phase.termination ||
+        this.value.attempts.some(attempt => attempt.jobId === value.jobId && attempt.operationId !== value.operationId && this.holds(attempt))) throw hold();
+    if (canonicalDigest(original.phase.termination) !== value.terminationDigest) throw new RuntimeRefused("runtime_conflict");
+    await this.persist({ ...this.value, linkedOperations: [...this.value.linkedOperations, value] });
+    return structuredClone(value);
   }
   async reserve(input: unknown) {
     const value = runtimeDispatch.parse(input); this.current(value);
@@ -150,7 +197,10 @@ export class RuntimeState {
       if (saved.attemptId !== value.attemptId || saved.operationId !== value.operationId || saved.jobId !== value.jobId || saved.inputDigest !== inputDigest) throw new RuntimeRefused("runtime_conflict");
       return { fresh: false, attempt: structuredClone(saved) };
     }
-    if (this.value.attempts.some(attempt => attempt.jobId === value.jobId && !settled(attempt))) throw new RuntimeRefused("runtime_busy");
+    if (this.value.attempts.some(attempt => attempt.jobId === value.jobId && this.holds(attempt))) throw new RuntimeRefused("runtime_busy");
+    const pending = this.value.linkedOperations.filter(link => link.jobId === value.jobId && !this.value.attempts.some(attempt => attempt.operationId === link.newOperationId));
+    if (pending.length && (pending.length !== 1 || pending[0].newOperationId !== value.operationId || pending[0].newAttemptId !== value.attemptId ||
+        pending[0].inputDigest !== inputDigest || value.generation <= pending[0].generation)) throw new RuntimeRefused("runtime_conflict");
     if (this.value.attempts.filter(occupiesRuntime).length >= 2) throw new RuntimeRefused("runtime_busy");
     const attempt = runtimeAttempt.parse({ jobId: value.jobId, generation: value.generation, operationId: value.operationId, attemptId: value.attemptId,
       inputDigest, toolKind: value.request.kind, containerName: `crew-attempt-${value.attemptId}`, phase: { kind: "intent" } });

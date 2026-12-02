@@ -69,6 +69,7 @@ export class JobRuntime {
       attemptId: attempt?.attemptId, code: error instanceof RuntimeRefused ? error.code : "runtime_recovery_required" }) + "\n");
   }
   adopt(input: unknown) { return this.options.state.serial(() => this.options.state.adopt(input)); }
+  authorizeLinkedOperation(input: unknown) { return this.options.state.serial(() => this.options.state.authorizeLinkedOperation(input)); }
   status(input: unknown) {
     const value = runtimeTarget.parse(input);
     return this.options.state.serial(async () => this.observe(this.options.state.get(value)));
