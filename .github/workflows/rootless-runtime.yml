@@ -20,7 +20,13 @@ on:
       - 'src/service/job-operations.ts'
       - 'src/service/job-tool-relay.ts'
       - 'src/service/job-coding-results.ts'
+      - 'src/service/job-executions.ts'
+      - 'src/service/sql/**'
       - 'src/service/pi-coding*.ts'
+      - 'tests/service/job-executions.test.ts'
+      - 'tests/service/job-operations.test.ts'
+      - 'tests/service/job-tool-relay.test.ts'
+      - 'tests/service/recovery.test.ts'
       - 'tests/proof/job-runtime/**'
       - 'src/service/canonical-json.ts'
       - 'native/job-workspace.c'
@@ -53,6 +59,7 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund
           npm run build:client
           scripts/build-native
+          npm run typecheck
       - name: Provision only the owned ephemeral fixture VM and probe prerequisites
         shell: bash
         run: |
@@ -96,6 +103,13 @@ jobs:
             CREW_EPHEMERAL_ROOTLESS_PROBE=1 GITHUB_ACTIONS=true \
             RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" ImageOS="$ImageOS" \
             /bin/bash "$GITHUB_WORKSPACE/tests/proof/job-runtime/postgres.sh" start
+      - name: Verify shared execution admission and tool delivery in PostgreSQL
+        env:
+          BIRBCREW_TEST_DATABASE_URL: postgres://postgres:fixture-only@127.0.0.1:54321/postgres
+          BIRBCREW_PG_BIN: /usr/lib/postgresql/16/bin
+        run: |
+          node --test tests/service/job-executions.test.ts tests/service/job-operations.test.ts tests/service/job-tool-relay.test.ts
+          node --test --test-name-pattern='real archive preserves occupied coding' tests/service/recovery.test.ts
       - name: Attempt persistent project quota enforcement
         env:
           CREW_RELAY_DATABASE_URL: postgres://postgres:fixture-only@127.0.0.1:54321/postgres

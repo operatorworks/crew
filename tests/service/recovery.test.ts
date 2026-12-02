@@ -1,5 +1,7 @@
 import { DeviceAuth } from "../../src/service/device-auth.ts";
 import { enrolled } from "./native-fixtures.ts";
+import { JobStore } from "../../src/service/job-store.ts";
+import { JobExecutions } from "../../src/service/job-executions.ts";
 import { testDatabaseName } from "./database-fixtures.ts";
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
@@ -202,6 +204,34 @@ test('real PostgreSQL archive restores mappings, checkpoint, committed replay an
  assert.ok(BigInt(next.id)>BigInt(audit.at(-1)!.event_id),'restored identity continues after the restored rows');
  assert.deepEqual(await store.beginTurn(request),{kind:'replay',reply:'recorded'});
  assert.equal((await restored.query('SELECT phase FROM birbcrew_ts.turns WHERE request_id=$1',[pending.requestId])).rows[0].phase,'started');
+});
+
+test('real archive preserves occupied coding slots and worker identities while restored execution remains held',async context=>{
+ const t=await setup(context), auth=new DeviceAuth(t.store), actor=await enrolled(auth);
+ const member=await t.store.spawn({ownerId:actor.ownerId,requestId:randomUUID(),engine:'pi',profile:'fixture.v1'});
+ const jobs=new JobStore(), executions=new JobExecutions();
+ for(let i=0;i<2;i++){
+  const jobId=randomUUID();
+  await auth.within(actor.header,(db,device)=>jobs.create(db,device,member.memberId,{jobId,commandId:randomUUID(),title:'Occupied slot',text:'Preserve this claim'}));
+  assert.equal((await t.store.transaction(db=>executions.acquire(db,{ownerId:actor.ownerId,jobId}))).kind,'acquired');
+ }
+ const sourceUrl=new URL(url!);sourceUrl.pathname='/'+t.name;
+ await t.recovery.capture(t.bundle,pins,{...t.hooks,snapshot:async directory=>{
+  const artifacts=await t.hooks.snapshot(directory);
+  await writeFile(join(directory,'application-postgres.fixture'),await postgresTool('pg_dump',['--dbname',sourceUrl.toString(),'--format=custom','--no-owner']));return artifacts;
+ }});
+ const restored=await restoreBundle(t), recovery=new InstallationRecovery(restored,t.fence), store=new MemberStore(restored);
+ await recovery.acceptRestore(t.bundle,pins,randomUUID());
+ for(const table of ['job_executions','job_execution_slots','job_execution_authority']){
+  const order=table==='job_execution_slots'?'slot':'job_id';
+  const query=`SELECT * FROM birbcrew_ts.${table} ORDER BY ${order}`;
+  assert.deepEqual((await restored.query(query)).rows,(await t.pool.query(query)).rows);
+ }
+ const rows=(await restored.query('SELECT owner_id AS "ownerId",job_id AS "jobId",generation::float8 AS generation,worker_id AS "workerId" FROM birbcrew_ts.job_executions')).rows;
+ assert.equal(rows.length,2);
+ await assert.rejects(store.transaction(db=>executions.heartbeat(db,rows[0])),{code:'55000'});
+ assert.equal((await restored.query('SELECT count(*)::int AS n FROM birbcrew_ts.job_execution_slots WHERE job_id IS NOT NULL AND NOT termination_proven')).rows[0].n,2);
+ assert.equal((await recovery.status()).control.phase,'restored');
 });
 
 test('capture accepts the routine tables, and a firing claimed at capture is re-driven after restore with its stored identity',async context=>{

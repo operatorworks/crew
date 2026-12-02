@@ -18,7 +18,7 @@ const exitEvidence = z.strictObject({
   finishedAt: z.iso.datetime(), exitCode: z.int().min(0).max(255),
   noDescendants: z.literal(true), evidenceDigest: digest,
 });
-const workerTermination = z.strictObject({ workerId: uuid, terminatedAt: z.iso.datetime(), evidenceDigest: digest });
+export const workerTermination = z.strictObject({ workerId: uuid, terminatedAt: z.iso.datetime(), evidenceDigest: digest });
 const uncertainReason = z.enum(["lost_reply", "handle_unproven", "termination_unproven", "result_unproven"]);
 const state = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("reserved") }),
@@ -58,6 +58,9 @@ export class JobOperations {
     const current = authority.parse(row);
     if (current.generation !== input.generation || current.phase !== "active") throw new OperationRefused("stale_generation");
     return current;
+  }
+  async currentGeneration(db: PoolClient, input: unknown) {
+    return (await this.authority(db, scope.parse(input))).generation;
   }
   async adopt(db: PoolClient, input: unknown) {
     const value = z.strictObject({ ownerId, jobId: uuid, previousGeneration: generation.or(z.literal(0)), adoptionId: uuid }).parse(input);

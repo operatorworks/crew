@@ -1,0 +1,82 @@
+import { randomUUID } from "node:crypto";
+import type { PoolClient } from "pg";
+import { z } from "zod";
+import { JobStore } from "./job-store.ts";
+import { JobOperations, OperationRefused, workerTermination } from "./job-operations.ts";
+import { canonicalDigest } from "./canonical-json.ts";
+
+const scope = z.strictObject({ ownerId: z.string().min(1).max(256), jobId: z.uuid() });
+const target = scope.extend({ generation: z.int().positive().max(Number.MAX_SAFE_INTEGER), workerId: z.uuid() });
+const execution = target.extend({ slot: z.int().positive(), adoptionId: z.uuid(), state: z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("active") }),
+  z.strictObject({ kind: z.literal("released"), termination: workerTermination }),
+]) }).refine(value => value.state.kind !== "released" || value.state.termination.workerId === value.workerId);
+export type JobExecution = z.infer<typeof execution>;
+const columns = `owner_id AS "ownerId",job_id AS "jobId",generation::float8 AS generation,worker_id AS "workerId",adoption_id AS "adoptionId",slot,state`;
+
+/** SQL admission only. An existing claim names the same supervised worker; it
+ * never authorizes another process launch. Heartbeat expiry cannot free a slot.
+ * The supervisor supplies physical worker termination and runtime reconciliation
+ * before release; this journal does not manufacture either observation. */
+export class JobExecutions {
+  private readonly jobs = new JobStore();
+  private readonly operations = new JobOperations();
+  private async latest(db: PoolClient, value: z.infer<typeof scope>) {
+    const { rows: [row] } = await db.query(`SELECT ${columns} FROM birbcrew_ts.job_executions WHERE owner_id=$1 AND job_id=$2 ORDER BY generation DESC LIMIT 1`,
+      [value.ownerId, value.jobId]);
+    return row ? execution.parse(row) : null;
+  }
+  private async assigned(db: PoolClient, saved: JobExecution) {
+    const { rowCount } = await db.query(`SELECT 1 FROM birbcrew_ts.job_execution_slots WHERE slot=$1 AND job_id=$2 AND generation=$3 AND worker_id=$4
+      AND NOT termination_proven FOR UPDATE`, [saved.slot, saved.jobId, saved.generation, saved.workerId]);
+    if (!rowCount) throw new OperationRefused("recovery_required");
+  }
+  async acquire(db: PoolClient, input: unknown) {
+    const value = scope.parse(input), job = await this.jobs.get(db, value.ownerId, value.jobId, true), prior = await this.latest(db, value);
+    if (prior?.state.kind === "active") {
+      await this.operations.currentGeneration(db, { ...value, generation: prior.generation }); await this.assigned(db, prior);
+      return { kind: "existing", execution: prior } as const;
+    }
+    if (job.desired !== "running" || ["waiting_owner", "watching_pr", "merged", "closed_unmerged"].includes(job.work) ||
+        ["interrupted", "stopped", "recovery_required"].includes(job.execution.kind)) return { kind: "parked" } as const;
+    const { rows: [slot] } = await db.query(`SELECT slot FROM birbcrew_ts.job_execution_slots WHERE job_id IS NULL AND termination_proven ORDER BY slot FOR UPDATE SKIP LOCKED LIMIT 1`);
+    if (!slot) return { kind: "waiting_capacity" } as const;
+    const workerId = randomUUID(), adoptionId = randomUUID();
+    const generation = await this.operations.adopt(db, { ...value, previousGeneration: prior?.generation ?? 0, adoptionId });
+    const saved = execution.parse({ ...value, generation, workerId, adoptionId, slot: slot.slot, state: { kind: "active" } });
+    await db.query(`INSERT INTO birbcrew_ts.job_executions(owner_id,job_id,generation,worker_id,adoption_id,slot,state) VALUES($1,$2,$3,$4,$5,$6,$7)`,
+      [saved.ownerId, saved.jobId, saved.generation, saved.workerId, saved.adoptionId, saved.slot, JSON.stringify(saved.state)]);
+    const assigned = await db.query(`UPDATE birbcrew_ts.job_execution_slots SET job_id=$2,generation=$3,worker_id=$4,heartbeat_at=clock_timestamp(),termination_proven=false
+      WHERE slot=$1 AND job_id IS NULL AND termination_proven`, [saved.slot, saved.jobId, saved.generation, saved.workerId]);
+    if (assigned.rowCount !== 1) throw new OperationRefused("recovery_required");
+    return { kind: "acquired", execution: saved } as const;
+  }
+  private async current(db: PoolClient, value: z.infer<typeof target>) {
+    await this.jobs.get(db, value.ownerId, value.jobId, true);
+    const saved = await this.latest(db, value);
+    if (!saved || saved.generation !== value.generation || saved.workerId !== value.workerId) throw new OperationRefused("stale_generation");
+    return saved;
+  }
+  async heartbeat(db: PoolClient, input: unknown) {
+    const value = target.parse(input), saved = await this.current(db, value);
+    if (saved.state.kind !== "active") throw new OperationRefused("stale_generation");
+    await this.operations.currentGeneration(db, { ownerId: value.ownerId, jobId: value.jobId, generation: value.generation });
+    await this.assigned(db, saved);
+    await db.query(`UPDATE birbcrew_ts.job_execution_slots SET heartbeat_at=clock_timestamp() WHERE slot=$1`, [saved.slot]);
+    return saved;
+  }
+  async release(db: PoolClient, input: unknown) {
+    const value = target.extend({ termination: workerTermination }).parse(input), saved = await this.current(db, value);
+    if (value.termination.workerId !== value.workerId) throw new OperationRefused("operation_conflict");
+    if (saved.state.kind === "released") {
+      if (canonicalDigest(saved.state.termination) !== canonicalDigest(value.termination)) throw new OperationRefused("operation_conflict");
+      return saved;
+    }
+    await this.assigned(db, saved);
+    await this.operations.quiesce(db, { ownerId: value.ownerId, jobId: value.jobId, generation: value.generation, termination: value.termination });
+    const next = execution.parse({ ...saved, state: { kind: "released", termination: value.termination } });
+    await db.query(`UPDATE birbcrew_ts.job_execution_slots SET job_id=NULL,worker_id=NULL,heartbeat_at=NULL,termination_proven=true WHERE slot=$1`, [saved.slot]);
+    await db.query(`UPDATE birbcrew_ts.job_executions SET state=$3 WHERE job_id=$1 AND generation=$2`, [saved.jobId, saved.generation, JSON.stringify(next.state)]);
+    return next;
+  }
+}
