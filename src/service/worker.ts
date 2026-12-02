@@ -20,10 +20,42 @@ import { expiryActivity, memberActivities } from "./activities.ts";
 import { memberTaskQueue, activityQueue } from "./queues.ts";
 import { ownerAdmissionActivity, MemberStore } from "./store.ts";
 import { temporalConnectionOptions, type TemporalSettings } from "./temporal-config.ts";
+import { JobReconciler, startJobReconciliation, temporalJobWake } from "./job-reconciliation.ts";
+import { codingJobQueue, type CodingJobActivities } from "./job-workflow-protocol.ts";
 
 async function touch(path: string) {
   const file = await open(path, "a");
   try { const now = new Date(); await file.utimes(now, now); } finally { await file.close(); }
+}
+
+/** Coding jobs have their own queue and activities. Ordinary member workflows
+ * retain their existing workers and their own native checkpoint contract. */
+export async function runCodingWorker({ store, temporal, activities, heartbeat }: {
+  store: MemberStore; temporal: TemporalSettings; activities: CodingJobActivities; heartbeat?: string;
+}) {
+  const connection = await NativeConnection.connect(await temporalConnectionOptions(temporal));
+  let clientConnection: Connection | undefined, worker: Worker | undefined;
+  let reconciler: ReturnType<typeof startJobReconciliation> | undefined, beats: ReturnType<typeof setInterval> | undefined;
+  let running: Promise<void> | undefined;
+  try {
+    clientConnection = await Connection.connect(await temporalConnectionOptions(temporal));
+    worker = await Worker.create({ connection, namespace: temporal.namespace, taskQueue: codingJobQueue, activities,
+      workflowsPath: fileURLToPath(new URL("./job-workflow.ts", import.meta.url)), maxConcurrentActivityTaskExecutions: 4 });
+    running = worker.run(); void running.catch(() => {});
+    reconciler = startJobReconciliation(new JobReconciler(store, temporalJobWake(new Client({ connection: clientConnection, namespace: temporal.namespace }))));
+    if (heartbeat !== undefined) beats = setInterval(() => {
+      if (worker?.getState() === "RUNNING" && reconciler?.healthy()) void touch(heartbeat).catch(() => {
+        console.error(JSON.stringify({ event: "coding_worker_heartbeat_failed" }));
+      });
+    }, 5_000);
+    await running;
+  } finally {
+    clearInterval(beats);
+    try {
+      if (worker?.getState() === "RUNNING") worker.shutdown();
+      await reconciler?.stop(); await running;
+    } finally { try { await clientConnection?.close(); } finally { await connection.close(); } }
+  }
 }
 
 /** The activities the member task queue serves beside the conversation workflows. */

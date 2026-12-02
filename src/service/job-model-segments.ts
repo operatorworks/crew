@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { PoolClient } from "pg";
 import { z } from "zod";
 import { contentText } from "@earendil-works/pi-ai";
-import { utf8Text } from "@birbcrew/client/contract";
+import { operationIdSchema, utf8Text } from "@birbcrew/client/contract";
 import { JobExecutions } from "./job-executions.ts";
 import { JobStore } from "./job-store.ts";
 import { OperationRefused, workerTermination } from "./job-operations.ts";
@@ -86,6 +86,9 @@ export class JobModelSegments {
     if (saved.state.kind === "started") return { kind: "reconcile", segment: saved } as const;
     await this.eligible(db, value);
     if (canonicalDigest(await this.checkpoint(db, saved)) !== saved.inputDigest) throw new OperationRefused("operation_conflict");
+    const job = await this.jobs.get(db, value.ownerId, value.jobId);
+    await this.jobs.transition(db, value.ownerId, value.jobId, { desired: job.desired, work: "implementing",
+      execution: { kind: "running", operationId: operationIdSchema.parse(saved.segmentId), generation: value.generation } });
     return { kind: "start", segment: await this.setState(db, saved, { kind: "started" }) } as const;
   }
   async complete(db: PoolClient, input: unknown) {

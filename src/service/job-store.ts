@@ -5,6 +5,7 @@ import type { PoolClient } from "pg";
 import { canonicalDigest, hasProtoKey } from "./canonical-json.ts";
 import { NativeApiError, type DeviceActor } from "./device-auth.ts";
 import { memberFixedContext } from "./instructions.ts";
+import { jobWakeRevision } from "./job-workflow-protocol.ts";
 
 /** Core persistence only. Callers authenticate/lock their device in the same transaction.
  * No workflow, slot acquisition or effect dispatch is implemented here. */
@@ -67,15 +68,22 @@ export class JobStore {
     return receipt;
   }
   private async insertCommand(db: PoolClient, actor: DeviceActor, jobId: string, commandId: string, payload: unknown) {
-    const {rows:[row]} = await db.query<{sequence:string}>(`UPDATE birbcrew_ts.coding_jobs SET last_admission=last_admission+1
-      WHERE owner_id=$1 AND job_id=$2 RETURNING last_admission AS sequence`,[actor.ownerId,jobId]);
-    if (!row) throw new NativeApiError(404,"not_found");
-    const receipt = commandReceiptSchema.parse({jobId,commandId,deviceId:actor.deviceId,admissionSequence:Number(row.sequence),payloadDigest:canonicalDigest(payload),outcome:{kind:"admitted"}});
+    const sequence = await this.wake(db, actor.ownerId, jobId);
+    const receipt = commandReceiptSchema.parse({jobId,commandId,deviceId:actor.deviceId,admissionSequence:sequence,payloadDigest:canonicalDigest(payload),outcome:{kind:"admitted"}});
     await db.query(`INSERT INTO birbcrew_ts.job_commands(owner_id,command_id,job_id,device_id,admission_sequence,payload,receipt)
       VALUES($1,$2,$3,$4,$5,$6,$7)`,[actor.ownerId,commandId,jobId,actor.deviceId,receipt.admissionSequence,JSON.stringify(payload),JSON.stringify(receipt)]);
-    await db.query(`INSERT INTO birbcrew_ts.job_wakeups(owner_id,job_id,revision) VALUES($1,$2,$3)
-      ON CONFLICT(job_id) DO UPDATE SET revision=excluded.revision`,[actor.ownerId,jobId,receipt.admissionSequence]);
     return receipt;
+  }
+  /** The caller commits its intent and this monotonic wake in one transaction.
+   * Automatic findings share the clock, leaving harmless gaps in command order. */
+  async wake(db: PoolClient, ownerId: string, jobId: string) {
+    const {rows:[row]} = await db.query<{sequence:string}>(`UPDATE birbcrew_ts.coding_jobs SET last_admission=last_admission+1
+      WHERE owner_id=$1 AND job_id=$2 RETURNING last_admission AS sequence`,[ownerId,jobIdSchema.parse(jobId)]);
+    if (!row) throw new NativeApiError(404,"not_found");
+    const sequence = jobWakeRevision.parse(Number(row.sequence));
+    await db.query(`INSERT INTO birbcrew_ts.job_wakeups(owner_id,job_id,revision) VALUES($1,$2,$3)
+      ON CONFLICT(job_id) DO UPDATE SET revision=excluded.revision`,[ownerId,jobId,sequence]);
+    return sequence;
   }
   async get(db: PoolClient, ownerId: string, jobId: string, lock = false) {
     const {rows:[row]} = await db.query<{state:unknown}>(`SELECT state FROM birbcrew_ts.coding_jobs

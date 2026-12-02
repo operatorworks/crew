@@ -1,0 +1,132 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import test, { type TestContext } from "node:test";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
+import { JobController } from "../../src/service/job-activities.ts";
+import { runtimeAdoption, runtimeScope } from "../../src/service/job-runtime-state.ts";
+import { parseCodingCheckpoint } from "../../src/service/pi-coding-state.ts";
+import { modelFixture } from "./job-model-fixtures.ts";
+
+async function fixture(t: TestContext, tools?: Parameters<typeof modelFixture>[1]) {
+  const f = await modelFixture(t, tools), directory = await mkdtemp(join(tmpdir(), "crew-job-controller-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const config = { directory, helper: resolve(".proof/bin/job-worker-lock"), installationId: randomUUID() }, events: string[] = [];
+  // These local tests run actual SQL and confined Pi. External runtime replies
+  // are controlled here; the privileged rootless fixture qualifies real tools.
+  const runtime = {
+    async adopt(input: unknown) { const value = runtimeAdoption.parse(input); assert.equal(value.jobId, f.scope.jobId); events.push("adopt"); return value.previousGeneration + 1; },
+    async quiesce(input: unknown) {
+      runtimeScope.parse(input); events.push("quiesce");
+      assert.equal((await f.pool.query("SELECT state->>'kind' AS kind FROM birbcrew_ts.job_executions ORDER BY generation DESC LIMIT 1")).rows[0].kind, "releasing");
+    },
+    async terminate(input: unknown) { runtimeScope.parse(input); events.push("terminate"); return []; },
+    async dispatch(): Promise<never> { throw new Error("No local repository dispatch authorized"); },
+    async status(): Promise<never> { throw new Error("No local runtime attempt exists"); },
+    async acknowledge(): Promise<never> { throw new Error("No local runtime result exists"); },
+  };
+  const key = { ownerId: f.scope.ownerId, jobId: f.scope.jobId }, context = { signal: new AbortController().signal, heartbeat() {} };
+  const controller = (profile = f.profile, root = runtime) => new JobController(config, { store: f.store, runtime: root, profile: async () => profile });
+  return { ...f, config, runtime, events, key, context, controller,
+    admit: (kind: "pause" | "resume" | "interrupt" | "stop") => f.auth.within(f.actor.header, (db, actor) => f.jobs.admit(db, actor, key.jobId, { commandId: randomUUID(), action: { kind } })),
+    job: () => f.store.transaction(db => f.jobs.get(db, key.ownerId, key.jobId)) };
+}
+
+test("the controller commits one actual model cycle, releases capacity, and only runs again for new owner input", async t => {
+  const f = await fixture(t), controller = f.controller();
+  assert.equal((await controller.tick(f.key, f.context)).kind, "waiting");
+  assert.equal(f.requests(), 1);
+  assert.equal((await f.store.transaction(db => f.executions.get(db, f.key)))?.state.kind, "released");
+  assert.equal((await controller.tick(f.key, f.context)).kind, "waiting"); assert.equal(f.requests(), 1);
+  const text = "  Verbatim follow-up e\u0301\n";
+  await f.auth.within(f.actor.header, (db, actor) => f.jobs.admit(db, actor, f.key.jobId, { commandId: randomUUID(), action: { kind: "message", text } }));
+  assert.equal((await controller.tick(f.key, f.context)).kind, "waiting"); assert.equal(f.requests(), 2);
+  const execution = await f.store.transaction(db => f.executions.get(db, f.key)); assert.equal(execution?.generation, 2); assert.equal(execution?.state.kind, "released");
+  const checkpoint = parseCodingCheckpoint(await f.readCheckpoint()); assert.equal(checkpoint.messages.filter(message => message.role === "user").at(-1)?.content, text);
+});
+
+test("a lost cleanup reply retries the existing release without another model", async t => {
+  const f = await fixture(t), controller = f.controller(f.profile, { ...f.runtime, async quiesce() { throw new Error("Lost cleanup reply"); } });
+  await assert.rejects(controller.tick(f.key, f.context), /Lost cleanup/); assert.equal(f.requests(), 1);
+  assert.equal((await f.store.transaction(db => f.executions.get(db, f.key)))?.state.kind, "releasing");
+  assert.equal((await f.controller().tick(f.key, f.context)).kind, "waiting"); assert.equal(f.requests(), 1);
+  assert.equal((await f.store.transaction(db => f.executions.get(db, f.key)))?.state.kind, "released");
+});
+
+test("an unanswered native question parks without capacity, retains Pause, and resumes with its real answer", async t => {
+  const f = await fixture(t, (_context, ordinal) => ordinal === 1 ? fauxAssistantMessage([fauxToolCall("ask_owner", { question: "Which file?" }, { id: "question-1" })], { stopReason: "toolUse" }) : fauxAssistantMessage("Answer received."));
+  const controller = f.controller();
+  assert.equal((await controller.tick(f.key, f.context)).kind, "waiting"); assert.equal(f.requests(), 1);
+  assert.equal((await f.job()).work, "waiting_owner");
+  assert.equal((await f.store.transaction(db => f.executions.get(db, f.key)))?.state.kind, "released");
+  await f.admit("pause"); await controller.tick(f.key, f.context);
+  const card = (await f.pool.query("SELECT card_id,version FROM birbcrew_ts.job_cards WHERE closed_at IS NULL")).rows[0]; assert.ok(card);
+  const text = "Choose source.ts. Keep this exact text.\n";
+  await f.auth.within(f.actor.header, (db, actor) => f.jobs.admit(db, actor, f.key.jobId, { commandId: randomUUID(), action: { kind: "answer", cardId: card.card_id, version: card.version, text } }));
+  await controller.tick(f.key, f.context); assert.equal(f.requests(), 1); assert.equal((await f.job()).desired, "paused");
+  await f.admit("resume"); await controller.tick(f.key, f.context); assert.equal(f.requests(), 2);
+  assert.ok(parseCodingCheckpoint(await f.readCheckpoint()).messages.some(message => message.role === "toolResult" && message.toolName === "ask_owner" && message.content[0].text === text));
+});
+
+test("urgent controls abort actual confined inference before confirming their receipts", async t => {
+  for (const kind of ["interrupt", "stop"] as const) await t.test(kind, async t => {
+    const f = await fixture(t), entered = Promise.withResolvers<void>(), prepared = Promise.withResolvers<void>();
+    const profile = { ...f.profile, async prepare() { entered.resolve(); await prepared.promise; return { extension() {}, verify() {} }; } };
+    const running = f.controller(profile).tick(f.key, f.context); await entered.promise;
+    const receipt = await f.admit(kind); assert.equal(receipt.outcome.kind, "admitted");
+    const result = await running; prepared.resolve();
+    assert.equal(result.kind, kind === "stop" ? "terminal" : "waiting"); assert.equal(f.requests(), 0);
+    assert.equal((await f.job()).execution.kind, kind === "stop" ? "stopped" : "interrupted");
+    assert.ok(f.events.indexOf("terminate") < f.events.indexOf("quiesce"));
+    assert.equal((await f.store.transaction(db => f.jobs.receipt(db, f.key.ownerId, f.key.jobId, receipt.commandId))).outcome.kind, "applied");
+  });
+});
+
+test("Pause waits for inference to commit and Message joins at its next boundary", async t => {
+  const f = await fixture(t), entered = Promise.withResolvers<void>(), prepared = Promise.withResolvers<void>();
+  const profile = { ...f.profile, async prepare() { entered.resolve(); await prepared.promise; return { extension() {}, verify() {} }; } };
+  const running = f.controller(profile).tick(f.key, f.context); await entered.promise;
+  await f.admit("pause"); assert.equal((await f.job()).desired, "paused");
+  const text = "Steering remains verbatim while paused.\n";
+  await f.auth.within(f.actor.header, (db, actor) => f.jobs.admit(db, actor, f.key.jobId, { commandId: randomUUID(), action: { kind: "message", text } }));
+  prepared.resolve(); await running;
+  assert.equal(f.requests(), 1); assert.equal((await f.job()).execution.kind, "paused"); assert.equal(f.events.includes("terminate"), false);
+  assert.equal(parseCodingCheckpoint(await f.readCheckpoint()).messages.at(-1)?.content, text);
+  await f.admit("resume"); await f.controller().tick(f.key, f.context); assert.equal(f.requests(), 2);
+});
+
+test("two jobs of one agent hold the global slots while a third waits without stealing an old heartbeat", async t => {
+  const f = await fixture(t), original = await f.job();
+  const ids: string[] = [f.key.jobId, randomUUID(), randomUUID()];
+  for (const jobId of ids.slice(1)) await f.auth.within(f.actor.header, (db, actor) => f.jobs.create(db, actor, original.memberId,
+    { jobId, commandId: randomUUID(), title: "Independent job", text: "Run independently." }));
+  const entered = [Promise.withResolvers<void>(), Promise.withResolvers<void>()], release = Promise.withResolvers<void>();
+  const runtime = { ...f.runtime, async adopt(input: unknown) { return runtimeAdoption.parse(input).previousGeneration + 1; }, async quiesce() {} };
+  const controller = new JobController(f.config, { store: f.store, runtime, profile: async key => ({ ...f.profile, async prepare() {
+    const index = ids.indexOf(key.jobId);
+    if (index < 2) { entered[index].resolve(); await release.promise; }
+    return { extension() {}, verify() {} };
+  } }) });
+  const first = controller.tick(f.key, f.context), second = controller.tick({ ...f.key, jobId: ids[1] }, f.context);
+  void first.catch(() => {}); void second.catch(() => {});
+  try {
+    await Promise.all(entered.map(value => value.promise));
+    await f.pool.query("UPDATE birbcrew_ts.job_execution_slots SET heartbeat_at=clock_timestamp()-interval '1 day' WHERE job_id IS NOT NULL");
+    const waiting = await controller.tick({ ...f.key, jobId: ids[2] }, f.context); assert.equal(waiting.kind, "waiting");
+    assert.equal((await f.store.transaction(db => f.jobs.get(db, f.key.ownerId, ids[2]))).execution.kind, "waiting_capacity");
+    assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_execution_slots WHERE job_id IS NOT NULL")).rows[0].n, 2);
+    assert.equal(f.requests(), 0);
+    release.resolve(); await Promise.all([first, second]); assert.equal(f.requests(), 2);
+    await controller.tick({ ...f.key, jobId: ids[2] }, f.context); assert.equal(f.requests(), 3);
+    assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_execution_slots WHERE job_id IS NOT NULL")).rows[0].n, 0);
+  } finally { release.resolve(); await Promise.allSettled([first, second]); }
+});
+
+test("a restored installation hold refuses runtime mutations even for an existing execution", async t => {
+  const f = await fixture(t);
+  await f.pool.query("UPDATE birbcrew_ts.recovery_control SET phase='frozen',generation=$1", [randomUUID()]);
+  await assert.rejects(f.controller().tick(f.key, f.context), { code: "recovery_required" });
+  assert.deepEqual(f.events, []); assert.equal(f.requests(), 0);
+});
