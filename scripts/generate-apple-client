@@ -28,12 +28,41 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def normalized_contract():
+    return json.dumps(normalize(json.loads((ROOT / "packages/client/openapi.json").read_text())), indent=2, ensure_ascii=False) + "\n"
+
+
+def check_inputs(parser):
+    if not MANIFEST.is_file():
+        parser.error("Generated Swift file manifest is absent")
+    manifest = json.loads(MANIFEST.read_text())
+    expected = {"contractSha256": digest(ROOT / "packages/client/openapi.json"), "pinsSha256": digest(CONFIG / "pins.json"),
+                "generatorCommit": PINS["generatorCommit"], "generatorLockSha256": digest(CONFIG / "generator-Package.resolved"),
+                "configSha256": digest(CONFIG / "generator-config.yaml"), "normalizerSha256": digest(CONFIG / "normalize_openapi.py"),
+                "normalizedContractSha256": hashlib.sha256(normalized_contract().encode()).hexdigest()}
+    if not isinstance(manifest, dict) or set(manifest) != set(expected) | {"files"} or any(manifest[name] != value for name, value in expected.items()):
+        parser.error("Generated Swift inputs are stale; run scripts/generate-apple-client")
+    files = manifest["files"]
+    if not isinstance(files, dict) or "Client.swift" not in files or set(files) != {path.name for path in TARGET.glob("*.swift")}:
+        parser.error("Generated Swift file ownership differs from the manifest")
+    for name, checksum in files.items():
+        path = TARGET / name
+        if Path(name).name != name or (name != "Client.swift" and not name.startswith("Types")) or not name.endswith(".swift") or path.is_symlink() or not path.is_file() or digest(path) != checksum:
+            parser.error("Generated Swift owned files are stale; run scripts/generate-apple-client")
+    print("Swift generated inputs and owned files are current")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--check", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check", action="store_true")
+    mode.add_argument("--check-inputs", action="store_true", help="Check input and owned-file hashes without invoking the generator")
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--generator-dir", type=Path, default=ROOT / ".proof/apple/generator")
     args = parser.parse_args()
+    if args.check_inputs:
+        check_inputs(parser)
+        return
     cache = args.generator_dir.resolve()
     lock = CONFIG / "generator-Package.resolved"
     if not cache.exists():
@@ -83,7 +112,7 @@ def main():
         output = staging / "output"
         output.mkdir()
         normalized = staging / "openapi.json"
-        normalized.write_text(json.dumps(normalize(json.loads((ROOT / "packages/client/openapi.json").read_text())),indent=2,ensure_ascii=False)+"\n")
+        normalized.write_text(normalized_contract())
         if swift:
             run([binary, "generate", "--config", CONFIG / "generator-config.yaml", "--output-directory", output, normalized])
         else:

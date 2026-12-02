@@ -56,6 +56,7 @@ source_sha=$(git -C "$repo_root" rev-parse HEAD)
 source_status=$(git -C "$repo_root" status --porcelain)
 printf '%s\n' "$source_sha" > "$derived_data/source-sha.txt"
 shasum -a 256 "$repo_root/packages/client/openapi.json" "$repo_root/tools/apple/generated-files.json" "$apple_root/CrewKit/Package.resolved" > "$derived_data/input-digests.txt"
+python3 "$repo_root/scripts/generate-apple-client" --check-inputs
 xcrun swift test --package-path "$apple_root/CrewKit" --disable-automatic-resolution
 (
   cd "$apple_root"

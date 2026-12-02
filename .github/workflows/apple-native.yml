@@ -5,6 +5,9 @@ on:
       - 'apps/apple/**'
       - 'tools/apple/**'
       - 'scripts/verify-apple'
+      - 'scripts/generate-apple-client'
+      - 'packages/client/openapi.json'
+      - 'packages/client/src/**'
       - 'tests/fixtures/jobs/**'
       - '.github/workflows/apple-native.yml'
   pull_request:
@@ -12,6 +15,9 @@ on:
       - 'apps/apple/**'
       - 'tools/apple/**'
       - 'scripts/verify-apple'
+      - 'scripts/generate-apple-client'
+      - 'packages/client/openapi.json'
+      - 'packages/client/src/**'
       - 'tests/fixtures/jobs/**'
       - '.github/workflows/apple-native.yml'
   workflow_dispatch:
@@ -24,7 +30,30 @@ concurrency:
   group: apple-native-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 jobs:
+  generated-contract:
+    name: Regenerate the pinned Swift API client
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Verify generator inputs and actual output
+        run: |
+          mkdir -p .proof/apple
+          scripts/generate-apple-client --check-inputs
+          scripts/generate-apple-client --check 2>&1 | tee .proof/apple/generation.log
+          test -z "$(git status --porcelain)"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: apple-generated-contract-${{ github.run_id }}
+          path: .proof/apple/generation.log
   native:
+    needs: generated-contract
     name: Xcode 26.2 (${{ matrix.destination }})
     runs-on: macos-26
     timeout-minutes: 45
