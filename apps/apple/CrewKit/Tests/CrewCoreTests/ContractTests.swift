@@ -1,0 +1,129 @@
+import AGUICore
+import CrewAPI
+import Foundation
+import Testing
+@testable import CrewCore
+
+struct NativeFixtures: Decodable, Sendable {
+    struct Snapshot: Decodable, Sendable { let name: String; let value: Components.Schemas.JobSnapshot }
+    struct Command: Decodable, Sendable { let name: String; let bodyCanonical: String; let payloadCanonical: String; let payloadDigest: String }
+    let version: Int
+    let ids: [String: String]
+    let snapshots: [Snapshot]
+    let events: [Components.Schemas.JobEvent]
+    let commands: [Command]
+    let artifacts: [Components.Schemas.JobArtifact]
+    static func load() throws -> Self {
+        let url = try #require(Bundle.module.url(forResource: "native", withExtension: "json", subdirectory: "Fixtures"))
+        return try CrewJSON.decoder().decode(Self.self, from: Data(contentsOf: url))
+    }
+    func id(_ name: String) throws -> String { try #require(ids[name]) }
+    func command(_ name: String) throws -> Command { try #require(commands.first { $0.name == name }) }
+    var digest: CommandJournal.Digest {
+        let values = Dictionary(uniqueKeysWithValues: commands.map { (Data($0.payloadCanonical.utf8), $0.payloadDigest) })
+        return { data in
+            guard let digest = values[data] else { throw CrewFailure.invalidInput }
+            return digest
+        }
+    }
+}
+
+@Test func sharedContractSnapshotsDecodeAndValidate() throws {
+    let fixture = try NativeFixtures.load()
+    #expect(fixture.version == 1)
+    #expect(fixture.snapshots.count == 8)
+    for snapshot in fixture.snapshots {
+        try ContractValidation.snapshot(snapshot.value, jobID: fixture.id("job"))
+        let roundtrip = try CrewJSON.decoder().decode(Components.Schemas.JobSnapshot.self, from: CrewJSON.encoder().encode(snapshot.value))
+        #expect(roundtrip == snapshot.value)
+    }
+    #expect(fixture.events.count == 2)
+    #expect(fixture.artifacts.count == 2)
+}
+
+@Test func publishedAGUIDecoderReadsRecordedSnapshotFrame() throws {
+    let url = try #require(Bundle.module.url(forResource: "snapshot", withExtension: "sse", subdirectory: "Fixtures"))
+    let frame = try String(contentsOf: url, encoding: .utf8)
+    let dataLine = try #require(frame.split(separator: "\n").first { $0.hasPrefix("data: ") })
+    let event = try AGUIEventDecoder().decode(Data(dataLine.dropFirst(6).utf8))
+    let snapshot = try #require(event as? StateSnapshotEvent)
+    let value = try CrewJSON.decoder().decode(Components.Schemas.JobSnapshot.self, from: snapshot.snapshot)
+    #expect(value.cursor == 40)
+    try ContractValidation.snapshot(value, jobID: value.job.jobId)
+}
+
+@Test func canonicalEncodingMatchesTypeScriptAndPreservesExactText() throws {
+    let fixture = try NativeFixtures.load()
+    for command in fixture.commands {
+        #expect(try CanonicalCommandJSON.normalize(Data(command.bodyCanonical.utf8)) == Data(command.bodyCanonical.utf8))
+    }
+    let command = try CrewJSON.decoder().decode(Components.Schemas.JobCommand.self, from: Data(fixture.command("message").bodyCanonical.utf8))
+    #expect(try CanonicalCommandJSON.encode(command) == Data(fixture.command("message").bodyCanonical.utf8))
+    let composed = try CanonicalCommandJSON.normalize(Data("{\"text\":\"é\"}".utf8))
+    let decomposed = try CanonicalCommandJSON.normalize(Data("{\"text\":\"e\u{301}\"}".utf8))
+    #expect(composed != decomposed)
+    for invalid in ["9007199254740991.1", "9007199254740992", "1.5", "{\"é\":1}"] {
+        #expect(throws: CrewFailure.invalidInput) { try CanonicalCommandJSON.normalize(Data(invalid.utf8)) }
+    }
+    #expect(try CanonicalCommandJSON.normalize(Data("1.20e2".utf8)) == Data("120".utf8))
+    #expect(try CanonicalCommandJSON.normalize(Data("-0".utf8)) == Data("0".utf8))
+    #if canImport(CryptoKit)
+    for command in fixture.commands { #expect(try CommandDigest.sha256(Data(command.payloadCanonical.utf8)) == command.payloadDigest) }
+    #endif
+}
+
+@Test func recoveryCannotOfferDuplicateWorkWithoutTerminationProof() throws {
+    let fixture = try NativeFixtures.load()
+    var snapshot = try #require(fixture.snapshots.first { $0.name == "recovery" }).value
+    guard case .RecoveryCard(let card) = snapshot.cards[0] else { Issue.record("Missing recovery card"); return }
+    let fields = RecoveryFields(card)
+    #expect(!fields.terminationProven)
+    #expect(fields.dispositions == [RecoveryChoice.retainUncertaintyAndStop.rawValue])
+    let raw = try CrewJSON.encoder().encode(snapshot)
+    let text = try #require(String(data: raw, encoding: .utf8))
+    let unsafe = text.replacingOccurrences(of: "retain_uncertainty_and_stop", with: "authorize_linked_operation")
+    snapshot = try CrewJSON.decoder().decode(Components.Schemas.JobSnapshot.self, from: Data(unsafe.utf8))
+    #expect(throws: CrewFailure.invalidResponse) { try ContractValidation.snapshot(snapshot, jobID: fixture.id("job")) }
+}
+
+@Test func projectionAndIdentityBoundsAreEnforced() throws {
+    let fixture = try NativeFixtures.load()
+    var snapshot = fixture.snapshots[0].value
+    snapshot.cursor += 1
+    #expect(throws: CrewFailure.invalidResponse) { try ContractValidation.snapshot(snapshot, jobID: fixture.id("job")) }
+    snapshot = fixture.snapshots[0].value
+    snapshot.messages.append(snapshot.messages[0])
+    #expect(throws: CrewFailure.invalidResponse) { try ContractValidation.snapshot(snapshot, jobID: fixture.id("job")) }
+    snapshot = fixture.snapshots[0].value
+    snapshot.messages = (0..<100).map { n in .init(messageId: String(n), role: .model, text: String(repeating: "x", count: 65_536), phase: .committed, truncated: false) }
+    #expect(throws: CrewFailure.invalidResponse) { try ContractValidation.snapshot(snapshot, jobID: fixture.id("job")) }
+}
+
+@Test func endpointRequiresTLSAndExplicitLocalFixtures() throws {
+    for url in ["http://crew.example", "http://127.0.0.1", "https://name:secret@crew.example", "https://crew.example/prefix", "https://crew.example?secret=x"] {
+        #expect(throws: CrewFailure.invalidEndpoint) { try CrewEndpoint(url) }
+    }
+    #expect(try CrewEndpoint("http://127.0.0.1:8080", allowLoopbackFixture: true).url.scheme == "http")
+    #expect(throws: CrewFailure.invalidEndpoint) { try CrewEndpoint("http://crew.example", allowLoopbackFixture: true) }
+}
+
+@Test func nativeWireRequiresNullableFieldsAndBoundsInput() throws {
+    let fixture = try NativeFixtures.load()
+    let snapshot = fixture.snapshots[0].value
+    let encoded = try CrewJSON.encoder().encode(snapshot)
+    // Generated Encodable omits nils; a server response must still include required nulls.
+    #expect(throws: CrewFailure.invalidResponse) { try NativeWire.snapshot(encoded, jobID: snapshot.job.jobId) }
+    let url = try #require(Bundle.module.url(forResource: "native", withExtension: "json", subdirectory: "Fixtures"))
+    let root = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+    let snapshots = try #require(root["snapshots"] as? [[String: Any]])
+    let wire = try JSONSerialization.data(withJSONObject: #require(snapshots.first?["value"]))
+    #expect(try NativeWire.snapshot(wire, jobID: snapshot.job.jobId) == snapshot)
+    #expect(throws: CrewFailure.capacity) { try NativeWire.snapshot(Data(repeating: 32, count: 8 * 1024 * 1024 + 1), jobID: snapshot.job.jobId) }
+}
+
+@Test func identifiersFollowTheSharedUUIDContract() throws {
+    #expect(try ContractValidation.identifier("FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF") == "ffffffff-ffff-ffff-ffff-ffffffffffff")
+    #expect(try ContractValidation.identifier("00000000-0000-0000-0000-000000000000") == "00000000-0000-0000-0000-000000000000")
+    #expect(throws: CrewFailure.invalidResponse) { try ContractValidation.identifier("10000000-0000-9000-8000-000000000001") }
+    #expect(throws: CrewFailure.invalidResponse) { try ContractValidation.identifier("10000000-0000-4000-0000-000000000001") }
+}

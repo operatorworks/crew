@@ -73,7 +73,7 @@ export type {
   RevokeGrant,
   RevokeGrantResponse,
 } from "./contract.js";
-export type { Job, JobCommand, CreateJob, CommandReceipt, JobEvent, Device, PairDevice, QualifiedModel } from "./contract.js";
+export type { Job, JobCommand, CreateJob, CommandReceipt, JobEvent, JobSnapshot, JobCard, JobMessage, JobTool, JobArtifact, Device, PairDevice, QualifiedModel } from "./contract.js";
 export interface CrewClientOptions extends ConnectionOptions {
   readonly fetch?: typeof globalThis.fetch;
 }
@@ -326,7 +326,7 @@ export class CrewClient {
   }
   async job(jobId: string, options: CallOptions = {}) {
     const id = jobIdSchema.parse(jobId);
-    return this.#call(routes.job, { ...options, params: { jobId: id }, expect: job => job.jobId === id });
+    return this.#call(routes.job, { ...options, params: { jobId: id }, expect: snapshot => snapshot.job.jobId === id });
   }
   async listJobs(input: z.input<typeof jobPageQuerySchema> = {}, options: CallOptions = {}) {
     const query = new URLSearchParams(Object.entries(jobPageQuerySchema.parse(input)).filter(([,v]) => v !== undefined).map(([k,v]) => [k,String(v)]));

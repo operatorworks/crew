@@ -1,0 +1,166 @@
+import CrewAPI
+import Foundation
+
+public enum ContractValidation {
+    public static let maximumSequence = 9_007_199_254_740_991
+
+    public static func identifier(_ text: String) throws -> String {
+        guard let value = UUID(uuidString: text) else { throw CrewFailure.invalidResponse }
+        let canonical = value.uuidString.lowercased()
+        let sentinel = canonical == "00000000-0000-0000-0000-000000000000" || canonical == "ffffffff-ffff-ffff-ffff-ffffffffffff"
+        guard sentinel || canonical.range(of: "^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$", options: .regularExpression) != nil else { throw CrewFailure.invalidResponse }
+        return canonical
+    }
+    public static func sequence(_ value: Int) throws {
+        guard (0...maximumSequence).contains(value) else { throw CrewFailure.invalidResponse }
+    }
+    public static func text(_ value: String, bytes: Int, nonempty: Bool = false) throws {
+        guard (!nonempty || !value.isEmpty), !value.utf8.contains(0), value.utf8.count <= bytes else { throw CrewFailure.invalidResponse }
+    }
+    public static func digest(_ value: String) throws {
+        guard value.utf8.count == 64, value.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { throw CrewFailure.invalidResponse }
+    }
+    public static func job(_ value: Components.Schemas.Job, jobID: String) throws {
+        guard try identifier(value.jobId) == identifier(jobID) else { throw CrewFailure.invalidResponse }
+        _ = try identifier(value.memberId); _ = try identifier(value.activeEpisode)
+        try sequence(value.revision); try sequence(value.latestEventSequence)
+        try text(value.title, bytes: 200)
+        if let branch = value.branch { try text(branch, bytes: 256) }
+        if let repository = value.repository {
+            guard repository.range(of: "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", options: .regularExpression) != nil else { throw CrewFailure.invalidResponse }
+        }
+        if let link = value.pullRequest {
+            guard link.utf8.count <= 2048, let url = URL(string: link), url.scheme != nil else { throw CrewFailure.invalidResponse }
+        }
+        switch value.execution {
+        case .case1: break
+        case .case2(let running): _ = try identifier(running.operationId); try sequence(running.generation)
+        case .case3(let stopping): _ = try identifier(stopping.operationId); try sequence(stopping.generation)
+        case .case4(let recovery): _ = try identifier(recovery.operationId)
+        }
+    }
+    public static func snapshot(_ value: Components.Schemas.JobSnapshot, jobID: String) throws {
+        guard try identifier(value.job.jobId) == identifier(jobID), value.cursor == value.job.latestEventSequence,
+              value.messages.count <= 100, value.activeTools.count <= 24, value.cards.count <= 32 else { throw CrewFailure.invalidResponse }
+        try job(value.job, jobID: jobID)
+        try sequence(value.cursor); try sequence(value.omittedMessages)
+        let projection = try CrewJSON.encoder().encode(Projection(messages: value.messages, tools: value.activeTools, cards: value.cards))
+        guard projection.count <= 1_048_576 else { throw CrewFailure.invalidResponse }
+        var messageIDs = Set<Data>()
+        for message in value.messages {
+            try text(message.messageId, bytes: 256, nonempty: true); try text(message.text, bytes: 65_536)
+            guard messageIDs.insert(Data(message.messageId.utf8)).inserted else { throw CrewFailure.invalidResponse }
+        }
+        for tool in value.activeTools {
+            _ = try identifier(tool.operationId); try sequence(tool.generation); try sequence(tool.originalBytes)
+            try text(tool.name, bytes: 200, nonempty: true); try text(tool.text, bytes: 32_768)
+        }
+        var cardIDs = Set<String>()
+        for card in value.cards {
+            let id = try self.card(card)
+            guard cardIDs.insert(id).inserted else { throw CrewFailure.invalidResponse }
+        }
+    }
+    @discardableResult public static func card(_ value: Components.Schemas.JobCard) throws -> String {
+        switch value {
+        case .case1(let question):
+            try sequence(question.version); guard question.version > 0 else { throw CrewFailure.invalidResponse }
+            _ = try identifier(question.operationId); try text(question.nativeCallId, bytes: 256, nonempty: true)
+            try text(question.question, bytes: 4096, nonempty: true)
+            return try identifier(question.cardId)
+        case .case2(let approval):
+            try sequence(approval.version); guard approval.version > 0 else { throw CrewFailure.invalidResponse }
+            _ = try identifier(approval.operationId); try digest(approval.scopeDigest)
+            try text(approval.nativeCallId, bytes: 256, nonempty: true); try text(approval.title, bytes: 200, nonempty: true)
+            try text(approval.detail, bytes: 8192, nonempty: true)
+            return try identifier(approval.cardId)
+        case .RecoveryCard(let recovery):
+            let fields = RecoveryFields(recovery)
+            _ = try identifier(fields.operationID); try sequence(fields.revision); try sequence(fields.version)
+            guard fields.version > 0, fields.attempts.count <= 24, (1...3).contains(fields.dispositions.count),
+                  fields.dispositions.allSatisfy({ RecoveryChoice(rawValue: $0) != nil }),
+                  fields.terminationProven || fields.dispositions == [RecoveryChoice.retainUncertaintyAndStop.rawValue] else { throw CrewFailure.invalidResponse }
+            for handle in fields.attempts { try text(handle, bytes: 256) }
+            try digest(fields.evidenceDigest); try text(fields.partialEffect, bytes: 4096)
+            return try identifier(fields.cardID)
+        }
+    }
+    public static func receipt(_ value: Components.Schemas.CommandReceipt) throws {
+        _ = try identifier(value.jobId); _ = try identifier(value.commandId); _ = try identifier(value.deviceId)
+        try sequence(value.admissionSequence); try digest(value.payloadDigest)
+        switch value.outcome {
+        case .case1: break
+        case .case2(let applied): try sequence(applied.eventSequence)
+        case .case3(let rejected): try text(rejected.reason, bytes: 128)
+        case .case4(let uncertain): _ = try identifier(uncertain.operationId)
+        }
+    }
+    public static func command(_ value: Components.Schemas.JobCommand) throws {
+        try canonicalIdentifier(value.commandId)
+        switch value.action {
+        case .case1(let message): try text(message.text, bytes: 65_536, nonempty: true)
+        case .case2: break
+        case .case3(let decision):
+            try canonicalIdentifier(decision.cardId); try sequence(decision.version)
+            guard decision.version > 0 else { throw CrewFailure.invalidInput }
+        case .case4(let answer):
+            try canonicalIdentifier(answer.cardId); try sequence(answer.version); try text(answer.text, bytes: 65_536, nonempty: true)
+            guard answer.version > 0 else { throw CrewFailure.invalidInput }
+        case .RecoveryResolution(let resolution):
+            switch resolution {
+            case .case1(let linked):
+                guard linked.acknowledgePossibleDuplication else { throw CrewFailure.invalidInput }
+                try canonicalIdentifier(linked.cardId); try canonicalIdentifier(linked.operationId)
+                try digest(linked.evidenceDigest); try sequence(linked.jobRevision); try sequence(linked.version)
+                guard linked.version > 0 else { throw CrewFailure.invalidInput }
+            case .case2(let other):
+                try canonicalIdentifier(other.cardId); try canonicalIdentifier(other.operationId)
+                try digest(other.evidenceDigest); try sequence(other.jobRevision); try sequence(other.version)
+                guard other.version > 0 else { throw CrewFailure.invalidInput }
+            }
+        }
+    }
+    private static func canonicalIdentifier(_ value: String) throws {
+        guard try identifier(value) == value else { throw CrewFailure.invalidInput }
+    }
+    private struct Projection: Encodable {
+        let messages: [Components.Schemas.JobMessage]
+        let tools: [Components.Schemas.JobTool]
+        let cards: [Components.Schemas.JobCard]
+        func encode(to encoder: any Encoder) throws {
+            var container = encoder.unkeyedContainer()
+            try container.encode(messages); try container.encode(tools); try container.encode(cards)
+        }
+    }
+}
+
+public enum RecoveryChoice: String, Codable, CaseIterable, Sendable {
+    case adoptVerifiedResult = "adopt_verified_result"
+    case retainUncertaintyAndStop = "retain_uncertainty_and_stop"
+    case authorizeLinkedOperation = "authorize_linked_operation"
+}
+
+public struct RecoveryFields: Sendable {
+    public let cardID: String
+    public let version: Int
+    public let revision: Int
+    public let operationID: String
+    public let evidenceDigest: String
+    public let partialEffect: String
+    public let attempts: [String]
+    public let terminationProven: Bool
+    public let dispositions: [String]
+
+    public init(_ card: Components.Schemas.RecoveryCard) {
+        switch card {
+        case .case1(let value):
+            cardID=value.cardId; version=value.version; revision=value.jobRevision; operationID=value.operationId
+            evidenceDigest=value.evidenceDigest; partialEffect=value.partialEffect; attempts=value.attemptHandles
+            terminationProven=value.terminationProven; dispositions=value.dispositions.map(\.rawValue)
+        case .case2(let value):
+            cardID=value.cardId; version=value.version; revision=value.jobRevision; operationID=value.operationId
+            evidenceDigest=value.evidenceDigest; partialEffect=value.partialEffect; attempts=value.attemptHandles
+            terminationProven=value.terminationProven; dispositions=value.dispositions.map(\.rawValue)
+        }
+    }
+}

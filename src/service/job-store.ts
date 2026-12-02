@@ -32,7 +32,7 @@ export class JobStore {
     await db.query(`INSERT INTO birbcrew_ts.job_episodes(owner_id,job_id,episode_id,manifest)
       VALUES($1,$2,$3,$4)`,[actor.ownerId,value.jobId,episodeId,JSON.stringify({version:1,sourceStart:0,sourceEnd:0,runtime:"unqualified"})]);
     const receipt = await this.insertCommand(db,actor,value.jobId,value.commandId,payload);
-    await this.append(db,actor.ownerId,value.jobId,"owner",{kind:"message",commandId:value.commandId,text:value.text});
+    await this.append(db,actor.ownerId,value.jobId,"owner",{kind:"message",messageId:value.commandId,commandId:value.commandId,text:value.text});
     return receipt;
   }
 
@@ -49,7 +49,7 @@ export class JobStore {
       WHERE job_id=$1 AND receipt->'outcome'->>'kind'='admitted'`,[id]);
     if (count.count >= 256 && command.action.kind !== "stop" && command.action.kind !== "interrupt") throw new NativeApiError(429,"job_queue_full");
     const receipt = await this.insertCommand(db,actor,id,command.commandId,command.action);
-    if (command.action.kind === "message") await this.append(db,actor.ownerId,id,"owner",{kind:"message",commandId:command.commandId,text:command.action.text});
+    if (command.action.kind === "message") await this.append(db,actor.ownerId,id,"owner",{kind:"message",messageId:command.commandId,commandId:command.commandId,text:command.action.text});
     return receipt;
   }
   private async lockCommand(db: PoolClient, ownerId: string, commandId: string) {

@@ -3,6 +3,9 @@ import { z } from "zod";
 import { RunAgentInputSchema } from "@ag-ui/core/schemas";
 import {
   routes,
+  jobSchema,jobSnapshotSchema,jobEventSchema,jobCardSchema,jobMessageSchema,jobToolSchema,jobArtifactSchema,
+  commandReceiptSchema,createJobSchema,jobCommandSchema,recoveryCardSchema,recoveryResolutionSchema,
+  qualifiedModelSchema,deviceSchema,pairDeviceSchema,revokedDeviceSchema,
   observerPath, jobObserverPath,
   errorSchema,
   jsonValueSchema,
@@ -30,6 +33,11 @@ const content = (value) => {
   return { "application/json": { schema: { $ref: reference(entry.id) } } };
 };
 for (const [id, value] of Object.entries({
+  Job:jobSchema, JobSnapshot:jobSnapshotSchema, JobEvent:jobEventSchema, JobCard:jobCardSchema,
+  JobMessage:jobMessageSchema, JobTool:jobToolSchema, JobArtifact:jobArtifactSchema,
+  CommandReceipt:commandReceiptSchema, CreateJob:createJobSchema, JobCommand:jobCommandSchema,
+  RecoveryCard:recoveryCardSchema, RecoveryResolution:recoveryResolutionSchema,
+  QualifiedModel:qualifiedModelSchema, Device:deviceSchema, PairDevice:pairDeviceSchema, RevokedDevice:revokedDeviceSchema,
   ConversationContentTombstone: routes.eraseConversationContent.response,
   ConversationClosure: routes.closeConversation.response,
   CloseConversation: routes.closeConversation.body,

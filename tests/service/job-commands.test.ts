@@ -31,7 +31,7 @@ test("job admission retries preserve one job, exact text, immutable memory snaps
   assert.equal(row.state.memberId,member.memberId);assert.equal(row.state.work,"blocked");assert.equal(row.state.execution.kind,"idle");
   for(const table of ["coding_jobs","job_episodes","job_commands","job_events","job_wakeups"]) assert.equal((await pool.query(`SELECT count(*)::int AS n FROM birbcrew_ts.${table}`)).rows[0].n,1,table);
   const page=await store.transaction(db => jobs.history(db,a.ownerId,input.jobId,{}));assert.equal(page.events[0].payload.kind,"message");
-  assert.deepEqual(page.events[0].payload,{kind:"message",commandId:input.commandId,text:input.text});
+  assert.deepEqual(page.events[0].payload,{kind:"message",messageId:input.commandId,commandId:input.commandId,text:input.text});
   await assert.rejects(auth.within(a.header,(db,actor) => jobs.create(db,actor,member.memberId,{...input,text:input.text.trim()})),conflict);
   await assert.rejects(auth.within(a.header,(db,actor) => jobs.create(db,actor,member.memberId,{...input,jobId:randomUUID()})),conflict);
   assert.deepEqual(await store.transaction(db => jobs.receipt(db,a.ownerId,input.jobId,input.commandId)),receipts[0]);
@@ -58,9 +58,9 @@ test("delayed event commit prevents another writer from committing a later seque
   const jobId=randomUUID();await auth.within(a.header,(db,actor)=>jobs.create(db,actor,member.memberId,{jobId,commandId:randomUUID(),title:"t",text:"initial"}));
   const db=await pool.connect();await db.query("BEGIN");
   try {
-    await jobs.append(db,a.ownerId,jobId,"system",{kind:"message",commandId:null,text:"first"});
+    await jobs.append(db,a.ownerId,jobId,"system",{kind:"message",messageId:"first",commandId:null,text:"first"});
     let settled=false;
-    const second=store.transaction(async other=>{await jobs.append(other,a.ownerId,jobId,"system",{kind:"message",commandId:null,text:"second"});settled=true;});
+    const second=store.transaction(async other=>{await jobs.append(other,a.ownerId,jobId,"system",{kind:"message",messageId:"second",commandId:null,text:"second"});settled=true;});
     await new Promise(resolve=>setTimeout(resolve,50));assert.equal(settled,false);
     assert.equal((await store.transaction(other=>jobs.history(other,a.ownerId,jobId,{}))).events.length,1);
     await db.query("COMMIT");await second;

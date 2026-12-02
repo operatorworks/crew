@@ -1,0 +1,24 @@
+generate:
+  - types
+  - client
+accessModifier: public
+namingStrategy: idiomatic
+filter:
+  operations:
+    - createJob
+    - listJobs
+    - job
+    - jobCommand
+    - jobCommandStatus
+    - jobHistory
+    - jobArtifact
+    - pairDevice
+    - createPairing
+    - listDevices
+    - revokeDevice
+    - registerPush
+    - unregisterPush
+    - listModels
+    - createMember
+    - listMembers
+    - observeJob

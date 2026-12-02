@@ -44,7 +44,7 @@ test('undefined pagination is omitted while a zero history cursor is retained',a
  assert.equal(urls[0],'https://crew.example/v1/jobs');assert.equal(urls[1],`https://crew.example/v1/jobs/${jobId}/history?after=0`);
 });
 test('a maximally escaped valid history page fits the documented client wire budget',async()=>{
- const events=Array.from({length:100},(_,n)=>({jobId,sequence:n+1,at:new Date().toISOString(),provenance:'owner',payload:{kind:'message',commandId:randomUUID(),text:'\x01'.repeat(65536)}}));
+ const events=Array.from({length:100},(_,n)=>({jobId,sequence:n+1,at:new Date().toISOString(),provenance:'owner',payload:{kind:'message',messageId:String(n),commandId:randomUUID(),text:'\x01'.repeat(65536)}}));
  const page={events,next:null};assert.equal(jobRoutes.jobHistory.response.safeParse(page).success,true);
  const wire=JSON.stringify(page);assert.ok(Buffer.byteLength(wire)>8*1024*1024);
  const client=new CrewClient({baseUrl:'https://crew.example',token:bearer,fetch:async()=>new Response(wire,{headers:{'Content-Type':'application/json'}})});
@@ -67,7 +67,7 @@ test('generated observation input is valid JSON Schema and rejects nonempty subm
  test('canonical invitation encodings and NUL restrictions are represented in generated pairing schemas',async()=>{
   assert.equal(pairingSecretSchema.safeParse('A'.repeat(42)+'B').success,false);
   const doc=JSON.parse(await readFile(new URL('../../packages/client/openapi.json',import.meta.url),'utf8'));
-  const validate=new Ajv2020({strict:false,formats:{uuid:true,'date-time':true}}).compile(doc.components.schemas.pairDevice_body);
+  const validate=new Ajv2020({strict:false,formats:{uuid:true,'date-time':true}}).compile(doc.components.schemas.PairDevice);
   assert.equal(validate(pair),true);
   assert.equal(validate({...pair,name:'Desk\0Mac'}),false);
   assert.equal(validate({...pair,invitation:'A'.repeat(42)+'B'}),false);

@@ -1,0 +1,25 @@
+#!/bin/sh
+# Portable core proof only. Xcode, SwiftUI, simulators and signed devices are separate gates.
+set -eu
+cd "$(dirname "$0")/.."
+case "$(uname -s)" in
+  Darwin)
+    swift --version | head -1 | grep -E 'Swift version 6\.2([. ]|$)' >/dev/null || {
+      echo 'Select the Swift 6.2 toolchain before testing CrewKit.' >&2; exit 1;
+    }
+    swift test --package-path apps/apple/CrewKit --disable-automatic-resolution
+    ;;
+  Linux)
+    image=$(python3 -c 'import json; print(json.load(open("tools/apple/pins.json"))["linuxToolchainImage"])')
+    if [ "${1:-}" = '--offline' ]; then
+      docker run --rm --network none --user "$(id -u):$(id -g)" \
+        -v "$PWD/apps/apple/CrewKit:/package" -w /package "$image" \
+        swift test --cache-path /package/.build/cache --disable-automatic-resolution
+    else
+      docker run --rm --user "$(id -u):$(id -g)" \
+        -v "$PWD/apps/apple/CrewKit:/package" -w /package "$image" \
+        swift test --cache-path /package/.build/cache --disable-automatic-resolution
+    fi
+    ;;
+  *) echo 'Run CrewKit tests on macOS with Swift 6.2, or Linux with the pinned container.' >&2; exit 1 ;;
+esac

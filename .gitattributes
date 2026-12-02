@@ -1,2 +1,5 @@
 tests/proof/member-report.mts export-subst
 vendor/opentelemetry/otlp-exporter-base-0.208.0-crew.1/source.patch -whitespace
+# SSE records end with a blank line by protocol.
+/tests/fixtures/jobs/*.sse whitespace=-blank-at-eof
+/apps/apple/CrewKit/Tests/CrewCoreTests/Fixtures/*.sse whitespace=-blank-at-eof
