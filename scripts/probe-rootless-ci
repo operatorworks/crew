@@ -92,20 +92,29 @@ as_exec() {
 # Prevent accidental rootful fallback on this single-purpose disposable VM.
 systemctl stop docker.socket docker.service
 as_exec test ! -w /var/run/docker.sock || fail 'rootful socket accessible to execution account'
-as_exec systemctl --user show-environment >/dev/null
+# The hosted image seeds user-manager environment with runner paths. Override
+# only this dedicated manager before it starts the daemon; never use those paths.
+as_exec systemctl --user set-environment \
+  HOME="$crew_exec_home" USER="$crew_exec_user" LOGNAME="$crew_exec_user" \
+  XDG_RUNTIME_DIR="$crew_runtime_dir" XDG_CONFIG_HOME="$crew_exec_home/.config" \
+  XDG_CACHE_HOME="$crew_exec_home/.cache" XDG_DATA_HOME="$crew_exec_home/.local/share" \
+  DBUS_SESSION_BUS_ADDRESS="unix:path=$crew_runtime_dir/bus"
+install -d -o "$crew_exec_user" -g "$crew_exec_user" -m 0700 "$crew_exec_home/.config/systemd/user/docker.service.d"
+cat > "$crew_exec_home/.config/systemd/user/docker.service.d/crew-fixture.conf" <<UNIT
+[Service]
+Environment=HOME=$crew_exec_home
+Environment=XDG_RUNTIME_DIR=$crew_runtime_dir
+Environment=XDG_CONFIG_HOME=$crew_exec_home/.config
+Environment=XDG_CACHE_HOME=$crew_exec_home/.cache
+Environment=XDG_DATA_HOME=$crew_exec_home/.local/share
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=$crew_runtime_dir/bus
+Environment=DOCKERD_ROOTLESS_ROOTLESSKIT_NET=slirp4netns
+UNIT
+chown "$crew_exec_user:$crew_exec_user" "$crew_exec_home/.config/systemd/user/docker.service.d/crew-fixture.conf"
 as_exec "$crew_runtime_root/bin/rootlesskit" --net=slirp4netns --disable-host-loopback /usr/bin/true
 as_exec "$crew_runtime_root/bin/dockerd-rootless-setuptool.sh" check > "$crew_out/setup-check.log" 2>&1
 as_exec "$crew_runtime_root/bin/dockerd-rootless-setuptool.sh" install > "$crew_out/setup-install.log" 2>&1
 
-# Force an explicit network backend instead of inheriting an image-dependent default.
-install -d -o "$crew_exec_user" -g "$crew_exec_user" -m 0700 "$crew_exec_home/.config/systemd/user/docker.service.d"
-cat > "$crew_exec_home/.config/systemd/user/docker.service.d/crew-fixture.conf" <<'UNIT'
-[Service]
-Environment=DOCKERD_ROOTLESS_ROOTLESSKIT_NET=slirp4netns
-UNIT
-chown "$crew_exec_user:$crew_exec_user" "$crew_exec_home/.config/systemd/user/docker.service.d/crew-fixture.conf"
-as_exec systemctl --user daemon-reload
-as_exec systemctl --user restart docker.service
 for _ in {1..100}; do
   if as_exec docker info --format '{{json .}}' > "$crew_out/docker-info.json" 2> "$crew_out/docker-info-error.log"; then break; fi
   sleep 0.2
