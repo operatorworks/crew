@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import {execFileSync} from 'node:child_process';
+import {constants as osConstants} from 'node:os';
+assert.ok(Number.isInteger(osConstants.errno.EDQUOT)&&osConstants.errno.EDQUOT>0);
+function quotaError(error){
+ assert.ok(error instanceof Error);
+ assert.equal(error.errno,-osConstants.errno.EDQUOT);
+ return {code:'EDQUOT',errno:error.errno,nodeCode:error.code};
+}
 const project=Number(process.env.CREW_PROJECT);
 const phase=process.env.CREW_PHASE;
 const marker=process.env.CREW_MARKER;
@@ -24,7 +31,7 @@ if(phase==='metadata'){
  fs.mkdirSync('/workspace/cache/inode-probe');let count=0;let quota=false;
  for(;count<256;count++){
   try{const fd=fs.openSync(`/workspace/cache/inode-probe/inode-${String(count).padStart(3,'0')}`,'wx',0o600);try{fs.fsyncSync(fd);}finally{fs.closeSync(fd);}}
-  catch(error){assert.equal(error?.code,'EDQUOT');quota=true;break;}
+  catch(error){output.inodeError=quotaError(error);quota=true;break;}
  }
  assert.ok(quota&&count>0&&count<256);syncDir('/workspace/cache/inode-probe');output.inodeEDQUOT=true;output.created=count;
 }else if(phase==='inode-reclaim'){
@@ -42,12 +49,12 @@ if(phase==='metadata'){
    const current=opened[i%opened.length];let offset=0;
    while(offset<chunk.length){
     try{const n=fs.writeSync(current.fd,chunk,offset,chunk.length-offset,null);assert.ok(n>0);offset+=n;written+=n;}
-    catch(error){assert.equal(error?.code,'EDQUOT');quota={code:'EDQUOT',at:'write'};break outer;}
+    catch(error){quota={...quotaError(error),at:'write'};break outer;}
    }
    try{fs.fsyncSync(current.fd);durable=written;syncs++;}
-   catch(error){assert.equal(error?.code,'EDQUOT');quota={code:'EDQUOT',at:'fsync'};break;}
+   catch(error){quota={...quotaError(error),at:'fsync'};break;}
   }
-  for(const item of opened){try{fs.fsyncSync(item.fd);}catch(error){assert.equal(error?.code,'EDQUOT');assert.ok(expectQuota);quota??={code:'EDQUOT',at:'final-fsync'};}}
+  for(const item of opened){try{fs.fsyncSync(item.fd);}catch(error){const failure=quotaError(error);assert.ok(expectQuota);quota??={...failure,at:'final-fsync'};}}
  }finally{for(const item of opened)fs.closeSync(item.fd);}
  assert.ok(syncs>0||phase==='retry');assert.equal(Boolean(quota),expectQuota);
  if(expectQuota)assert.ok(written<chunks*chunk.length);else assert.equal(written,chunks*chunk.length);
