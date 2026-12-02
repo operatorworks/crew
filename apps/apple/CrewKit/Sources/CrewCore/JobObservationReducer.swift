@@ -116,7 +116,7 @@ public struct JobObservationReducer: Sendable {
         var merged = history
         var expected = after
         for event in page.events {
-            try validate(event)
+            try ContractValidation.event(event, jobID: jobID)
             guard expected < ContractValidation.maximumSequence, event.sequence == expected + 1 else {
                 throw CrewFailure.cursorExpired
             }
@@ -155,29 +155,6 @@ public struct JobObservationReducer: Sendable {
             if let message = Self.message(event), seen.insert(Data(message.messageId.utf8)).inserted { result.append(message) }
         }
         return result
-    }
-
-    private func validate(_ event: Components.Schemas.JobEvent) throws {
-        guard try ContractValidation.identifier(event.jobId) == jobID else { throw CrewFailure.invalidResponse }
-        try ContractValidation.sequence(event.sequence)
-        switch event.payload {
-        case .case1(let message):
-            try ContractValidation.text(message.messageId, bytes: 256, nonempty: true)
-            try ContractValidation.text(message.text, bytes: 65_536)
-            if let command = message.commandId { _ = try ContractValidation.identifier(command) }
-        case .case2(let state):
-            guard try ContractValidation.identifier(state.job.jobId) == jobID else { throw CrewFailure.invalidResponse }
-            try ContractValidation.job(state.job, jobID: jobID)
-        case .case3(let tool):
-            _ = try ContractValidation.identifier(tool.operationId)
-            try ContractValidation.text(tool.text, bytes: 32_768)
-        case .case4(let card): _ = try ContractValidation.card(card.card)
-        case .case5(let closed):
-            _ = try ContractValidation.identifier(closed.cardId)
-            try ContractValidation.sequence(closed.version)
-            guard closed.version > 0 else { throw CrewFailure.invalidResponse }
-        case .case6(let artifact): _ = try ContractValidation.identifier(artifact.artifactId)
-        }
     }
 
     private static func message(_ event: Components.Schemas.JobEvent) -> Components.Schemas.JobMessage? {

@@ -85,6 +85,91 @@ public enum ContractValidation {
             return try identifier(fields.cardID)
         }
     }
+    public static func artifact(_ value: Components.Schemas.JobArtifact, jobID: String, artifactID: String) throws {
+        func common(id: String, owner: String, content: String, originalBytes: Int, tree: String?) throws {
+            guard try identifier(id) == identifier(artifactID), try identifier(owner) == identifier(jobID) else { throw CrewFailure.invalidResponse }
+            try text(content, bytes: 1_048_576); try sequence(originalBytes)
+            if let tree { try digest(tree) }
+        }
+        switch value {
+        case .case1(let diff):
+            try common(id: diff.artifactId, owner: diff.jobId, content: diff.content, originalBytes: diff.originalBytes, tree: diff.treeDigest)
+            guard diff.files.count <= 200 else { throw CrewFailure.invalidResponse }
+            for file in diff.files { try text(file, bytes: 1024, nonempty: true) }
+        case .case2(let test):
+            try common(id: test.artifactId, owner: test.jobId, content: test.content, originalBytes: test.originalBytes, tree: test.treeDigest)
+            try text(test.name, bytes: 200, nonempty: true)
+            if let code = test.exitCode, !(-maximumSequence...maximumSequence).contains(code) { throw CrewFailure.invalidResponse }
+            if let duration = test.durationMillis { try sequence(duration) }
+        case .case3(let log):
+            try common(id: log.artifactId, owner: log.jobId, content: log.content, originalBytes: log.originalBytes, tree: log.treeDigest)
+            _ = try identifier(log.operationId)
+        case .case4(let summary):
+            try common(id: summary.artifactId, owner: summary.jobId, content: summary.content, originalBytes: summary.originalBytes, tree: summary.treeDigest)
+        }
+    }
+    public static func member(_ value: Components.Schemas.Member) throws {
+        _ = try identifier(value.memberId)
+        try text(value.profile, bytes: 128, nonempty: true)
+        if let name = value.displayName { try text(name, bytes: 200, nonempty: true) }
+        if let summary = value.instructions {
+            guard (1...16_384).contains(summary.bytes) else { throw CrewFailure.invalidResponse }
+            try digest(summary.digest)
+        }
+        if let count = value.requestTextBytes, !(16_384...65_536).contains(count) { throw CrewFailure.invalidResponse }
+    }
+    public static func model(_ value: Components.Schemas.QualifiedModel) throws {
+        try text(value.profileId, bytes: 128, nonempty: true); try digest(value.descriptorDigest)
+    }
+    public static func agentCreation(_ value: Components.Schemas.CreateMember) throws {
+        try canonicalIdentifier(value.requestId)
+        guard value.engine == .pi, value.instructionPacks == nil else { throw CrewFailure.invalidInput }
+        try text(value.profile, bytes: 128, nonempty: true)
+        if let name = value.displayName { try text(name, bytes: 200, nonempty: true) }
+        if let instructions = value.instructions {
+            try text(instructions, bytes: 16_384, nonempty: true)
+            guard instructions.unicodeScalars.allSatisfy({ $0.properties.generalCategory != .control || $0.value == 9 || $0.value == 10 }) else { throw CrewFailure.invalidInput }
+        }
+    }
+    public static func createdAgent(_ value: Components.Schemas.Member, body: Components.Schemas.CreateMember) throws {
+        try member(value)
+        guard value.engine == .pi, value.profile.utf8.elementsEqual(body.profile.utf8),
+              value.displayName.map({ Data($0.utf8) }) == body.displayName.map({ Data($0.utf8) }) else { throw CrewFailure.invalidResponse }
+        if let text = body.instructions {
+            guard value.instructions?.bytes == text.utf8.count else { throw CrewFailure.invalidResponse }
+            if let digest = value.instructions?.digest {
+                try self.digest(digest)
+                #if canImport(CryptoKit)
+                guard try CommandDigest.sha256(Data(text.utf8)) == digest else { throw CrewFailure.invalidResponse }
+                #endif
+            } else { throw CrewFailure.invalidResponse }
+        } else if value.instructions != nil { throw CrewFailure.invalidResponse }
+    }
+    public static func event(_ event: Components.Schemas.JobEvent, jobID: String) throws {
+        guard try identifier(event.jobId) == identifier(jobID) else { throw CrewFailure.invalidResponse }
+        try sequence(event.sequence)
+        switch event.payload {
+        case .case1(let message):
+            try text(message.messageId, bytes: 256, nonempty: true); try text(message.text, bytes: 65_536)
+            if let command = message.commandId { _ = try identifier(command) }
+        case .case2(let state): try job(state.job, jobID: jobID)
+        case .case3(let tool): _ = try identifier(tool.operationId); try text(tool.text, bytes: 32_768)
+        case .case4(let card): _ = try self.card(card.card)
+        case .case5(let closed):
+            _ = try identifier(closed.cardId); try sequence(closed.version)
+            guard closed.version > 0 else { throw CrewFailure.invalidResponse }
+        case .case6(let artifact): _ = try identifier(artifact.artifactId)
+        }
+    }
+    public static func enrollmentResponse(_ value: Components.Schemas.Device, request: Components.Schemas.PairDevice) throws {
+        try device(value)
+        guard value.deviceId == request.deviceId, value.platform.rawValue == request.platform.rawValue,
+              value.name.utf8.elementsEqual(request.name.utf8), value.revokedAt == nil else { throw CrewFailure.invalidResponse }
+    }
+    public static func device(_ value: Components.Schemas.Device) throws {
+        guard try identifier(value.deviceId) == value.deviceId else { throw CrewFailure.invalidResponse }
+        try text(value.name, bytes: 200, nonempty: true)
+    }
     public static func receipt(_ value: Components.Schemas.CommandReceipt) throws {
         _ = try identifier(value.jobId); _ = try identifier(value.commandId); _ = try identifier(value.deviceId)
         try sequence(value.admissionSequence); try digest(value.payloadDigest)

@@ -1,5 +1,5 @@
 {
-  "originHash" : "419aaaff9dead262386d65571549ff633555097c3d2e33747f61792a3f4a321d",
+  "originHash" : "002bc9a44ea27dc7597e4e6ecb8e1d2ddd6e74e3d1252e60845312eef0d175f6",
   "pins" : [
     {
       "identity" : "ag-ui-swift",
@@ -31,8 +31,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/apple/swift-http-types",
       "state" : {
-        "revision" : "bff4b6903cdc99dda49649dd52f46c11cfd3ed50",
-        "version" : "1.8.0"
+        "revision" : "bff4b6903cdc99dda49649dd52f46c11cfd3ed50"
       }
     },
     {

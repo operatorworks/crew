@@ -475,6 +475,13 @@
   ],
   "commands": [
     {
+      "name": "agent",
+      "bodyCanonical": "{\"displayName\":\"Fixture agent\",\"engine\":\"pi\",\"instructions\":\"  Keep é and é distinct.\\n\\tPreserve whitespace.  \",\"profile\":\"go-dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\",\"requestId\":\"10000000-0000-4000-8000-000000000006\"}",
+      "payloadCanonical": "{\"displayName\":\"Fixture agent\",\"engine\":\"pi\",\"instructions\":\"  Keep é and é distinct.\\n\\tPreserve whitespace.  \",\"profile\":\"go-dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\",\"requestId\":\"10000000-0000-4000-8000-000000000006\"}",
+      "payloadDigest": "de82123301c764fe4cfebf3ec0e14a65454ad9399acf75297834b2f45aac900d",
+      "instructionDigest": "e68340226a8627be065a6db2dba4738399bfadf27571cb77f6530be8cf44d309"
+    },
+    {
       "name": "message",
       "bodyCanonical": "{\"action\":{\"kind\":\"message\",\"text\":\"  Fix https://github.com/example/fixture/issues/42\\r\\nKeep é and é distinct. 🐦\\n  \"},\"commandId\":\"10000000-0000-4000-8000-000000000006\"}",
       "payloadCanonical": "{\"kind\":\"message\",\"text\":\"  Fix https://github.com/example/fixture/issues/42\\r\\nKeep é and é distinct. 🐦\\n  \"}",

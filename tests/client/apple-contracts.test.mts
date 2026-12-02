@@ -8,7 +8,7 @@ import {jobSnapshotSchema,jobEventSchema,jobArtifactSchema} from '../../packages
 import {canonical,canonicalDigest} from '../../src/service/canonical-json.ts';
 const fixtures=z.strictObject({version:z.literal(1),ids:z.record(z.string(),z.string()),
  snapshots:z.array(z.strictObject({name:z.string(),value:jobSnapshotSchema})),events:z.array(jobEventSchema),
- commands:z.array(z.strictObject({name:z.string(),bodyCanonical:z.string(),payloadCanonical:z.string(),payloadDigest:z.string()})),artifacts:z.array(jobArtifactSchema)});
+ commands:z.array(z.strictObject({name:z.string(),bodyCanonical:z.string(),payloadCanonical:z.string(),payloadDigest:z.string(),instructionDigest:z.string().optional()})),artifacts:z.array(jobArtifactSchema)});
 
 test('committed synthetic fixtures match both wire validators and exact command digests',async()=>{
  const value=fixtures.parse(JSON.parse(await readFile(new URL('../fixtures/jobs/native.json',import.meta.url),'utf8')));

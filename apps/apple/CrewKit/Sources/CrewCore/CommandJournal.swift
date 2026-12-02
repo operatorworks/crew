@@ -22,10 +22,16 @@ public enum CommandDigest {
 public enum JournalTarget: Codable, Hashable, Sendable {
     case createJob(memberID: String, jobID: String)
     case command(jobID: String)
+    case createAgent
 
-    public var jobID: String {
-        switch self { case .createJob(_, let id), .command(let id): id }
+    public var jobID: String? {
+        switch self { case .createJob(_, let id), .command(let id): id; case .createAgent: nil }
     }
+}
+
+public enum JournalAcknowledgement: Sendable {
+    case job(Components.Schemas.CommandReceipt)
+    case agent(Components.Schemas.Member)
 }
 
 public struct JournalEntry: Codable, Sendable, Identifiable {
@@ -37,7 +43,40 @@ public struct JournalEntry: Codable, Sendable, Identifiable {
     public let payloadDigest: String
     public let createdAt: Date
     public fileprivate(set) var phase: Phase
-    public fileprivate(set) var receipt: Components.Schemas.CommandReceipt?
+    public fileprivate(set) var acknowledgement: JournalAcknowledgement?
+    public var receipt: Components.Schemas.CommandReceipt? {
+        if case .job(let value) = acknowledgement { value } else { nil }
+    }
+    public var member: Components.Schemas.Member? {
+        if case .agent(let value) = acknowledgement { value } else { nil }
+    }
+    init(commandID: String, target: JournalTarget, exactBody: Data, payloadDigest: String, createdAt: Date, phase: Phase, acknowledgement: JournalAcknowledgement?) {
+        self.commandID = commandID; self.target = target; self.exactBody = exactBody; self.payloadDigest = payloadDigest
+        self.createdAt = createdAt; self.phase = phase; self.acknowledgement = acknowledgement
+    }
+    private enum CodingKeys: String, CodingKey { case commandID, target, exactBody, payloadDigest, createdAt, phase, receipt, member }
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        commandID = try values.decode(String.self, forKey: .commandID)
+        target = try values.decode(JournalTarget.self, forKey: .target)
+        exactBody = try values.decode(Data.self, forKey: .exactBody)
+        payloadDigest = try values.decode(String.self, forKey: .payloadDigest)
+        createdAt = try values.decode(Date.self, forKey: .createdAt)
+        phase = try values.decode(Phase.self, forKey: .phase)
+        let receipt = try values.decodeIfPresent(Components.Schemas.CommandReceipt.self, forKey: .receipt)
+        let member = try values.decodeIfPresent(Components.Schemas.Member.self, forKey: .member)
+        guard receipt == nil || member == nil else { throw CrewFailure.invalidResponse }
+        if let receipt { acknowledgement = .job(receipt) }
+        else if let member { acknowledgement = .agent(member) }
+        else { acknowledgement = nil }
+    }
+    public func encode(to encoder: any Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(commandID, forKey: .commandID); try values.encode(target, forKey: .target)
+        try values.encode(exactBody, forKey: .exactBody); try values.encode(payloadDigest, forKey: .payloadDigest)
+        try values.encode(createdAt, forKey: .createdAt); try values.encode(phase, forKey: .phase)
+        try values.encodeIfPresent(receipt, forKey: .receipt); try values.encodeIfPresent(member, forKey: .member)
+    }
 }
 
 /// Stores intent before dispatch. Reading or reopening this actor never sends a request.
@@ -76,8 +115,9 @@ public actor CommandJournal {
                       try digest(Self.receiptPayload(entry.exactBody, target: entry.target)) == entry.payloadDigest else { throw CrewFailure.invalidResponse }
                 try Self.validateBody(entry)
                 try ContractValidation.digest(entry.payloadDigest)
-                guard (entry.phase == .acknowledged) == (entry.receipt != nil) else { throw CrewFailure.invalidResponse }
+                guard (entry.phase == .acknowledged) == (entry.acknowledgement != nil) else { throw CrewFailure.invalidResponse }
                 if let receipt = entry.receipt { try Self.matches(receipt, entry: entry, deviceID: self.deviceID) }
+                if let member = entry.member { try Self.matches(member, entry: entry) }
             }
             entries = document.entries
         } else { entries = [] }
@@ -93,6 +133,7 @@ public actor CommandJournal {
     }
     public func forgetSettled() throws {
         try replace(entries.filter { entry in
+            if entry.member != nil { return false }
             guard let receipt = entry.receipt else { return true }
             switch receipt.outcome { case .case2, .case3: return false; default: return true }
         })
@@ -109,6 +150,13 @@ public actor CommandJournal {
         try ContractValidation.text(command.text, bytes: 65_536, nonempty: true)
         return try prepare(commandID: command.commandId, target: .createJob(memberID: ContractValidation.identifier(memberID), jobID: jobID), body: CanonicalCommandJSON.encode(command))
     }
+    @discardableResult public func prepareAgent(requestID: String, displayName: String, instructions: String?, model: Components.Schemas.QualifiedModel) throws -> JournalEntry {
+        try ContractValidation.model(model)
+        guard model.readiness == .ready else { throw CrewFailure.unavailable }
+        let body = Components.Schemas.CreateMember(displayName: displayName, requestId: try ContractValidation.identifier(requestID), engine: .pi, profile: model.profileId, instructions: instructions)
+        try ContractValidation.agentCreation(body)
+        return try prepare(commandID: body.requestId, target: .createAgent, body: CanonicalCommandJSON.encode(body))
+    }
     private func prepare(commandID: String, target: JournalTarget, body: Data) throws -> JournalEntry {
         let id = try ContractValidation.identifier(commandID)
         if let previous = entries.first(where: { $0.commandID == id }) {
@@ -119,7 +167,7 @@ public actor CommandJournal {
         let hash = try digest(Self.receiptPayload(body, target: target))
         try ContractValidation.digest(hash)
         let entry = JournalEntry(commandID: id, target: target, exactBody: body, payloadDigest: hash,
-                                 createdAt: Date(), phase: .draft, receipt: nil)
+                                 createdAt: Date(), phase: .draft, acknowledgement: nil)
         try replace(entries + [entry])
         return entry
     }
@@ -149,10 +197,28 @@ public actor CommandJournal {
             }
         }
         var next = entries
-        next[index].phase = .acknowledged; next[index].receipt = receipt
+        next[index].phase = .acknowledged; next[index].acknowledgement = .job(receipt)
         try replace(next)
     }
 
+    public func acknowledge(_ result: JournalAcknowledgement, commandID: String) throws {
+        switch result {
+        case .job(let receipt):
+            guard receipt.commandId == commandID else { throw CrewFailure.conflict }
+            try acknowledge(receipt)
+        case .agent(let member):
+            guard let index = entries.firstIndex(where: { $0.commandID == commandID }) else { throw CrewFailure.notFound }
+            try Self.matches(member, entry: entries[index])
+            guard entries[index].phase != .draft else { throw CrewFailure.conflict }
+            if let previous = entries[index].member {
+                guard previous.memberId == member.memberId else { throw CrewFailure.conflict }
+                return
+            }
+            var next = entries
+            next[index].phase = .acknowledged; next[index].acknowledgement = .agent(member)
+            try replace(next)
+        }
+    }
     public func discardUnsent(commandID: String) throws {
         guard let entry = entries.first(where: { $0.commandID == commandID }) else { return }
         guard entry.phase == .draft else { throw CrewFailure.conflict }
@@ -174,6 +240,7 @@ public actor CommandJournal {
     }
     private static func receiptPayload(_ body: Data, target: JournalTarget) throws -> Data {
         switch target {
+        case .createAgent: return body
         case .command:
             let command = try CrewJSON.decoder().decode(Components.Schemas.JobCommand.self, from: body)
             return try CanonicalCommandJSON.encode(command.action)
@@ -188,9 +255,18 @@ public actor CommandJournal {
               receipt.deviceId == deviceID, receipt.payloadDigest == entry.payloadDigest else { throw CrewFailure.conflict }
         try ContractValidation.receipt(receipt)
     }
+    private static func matches(_ member: Components.Schemas.Member, entry: JournalEntry) throws {
+        guard case .createAgent = entry.target else { throw CrewFailure.conflict }
+        let body = try CrewJSON.decoder().decode(Components.Schemas.CreateMember.self, from: entry.exactBody)
+        try ContractValidation.createdAgent(member, body: body)
+    }
     private static func validateBody(_ entry: JournalEntry) throws {
-        _ = try ContractValidation.identifier(entry.target.jobID)
+        if let jobID = entry.target.jobID { _ = try ContractValidation.identifier(jobID) }
         switch entry.target {
+        case .createAgent:
+            let body = try CrewJSON.decoder().decode(Components.Schemas.CreateMember.self, from: entry.exactBody)
+            guard body.requestId == entry.commandID else { throw CrewFailure.invalidResponse }
+            try ContractValidation.agentCreation(body)
         case .createJob(let memberID, let jobID):
             _ = try ContractValidation.identifier(memberID)
             let body = try CrewJSON.decoder().decode(Components.Schemas.CreateJob.self, from: entry.exactBody)

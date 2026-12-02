@@ -1,0 +1,223 @@
+import CrewAPI
+import Foundation
+import OpenAPIRuntime
+
+/// All failures leaving this actor are bounded CrewFailure values or read cancellation.
+public actor NativeREST {
+    public let session: CredentialSession
+    private let transport: any ClientTransport
+    public init(session: CredentialSession, transport: any ClientTransport = LiveRESTTransport()) {
+        self.session = session; self.transport = transport
+    }
+    private func client(exactBody: Data? = nil) -> Client {
+        Client(serverURL: session.endpoint.url,
+               configuration: .init(dateTranscoder: CrewDateTranscoder(), jsonEncodingOptions: [.sortedKeys, .withoutEscapingSlashes]),
+               transport: NativeTransport(endpoint: session.endpoint, session: session, underlying: transport, exactRequestBody: exactBody))
+    }
+    private func perform<T: Sendable>(mutation: Bool = false, exactBody: Data? = nil,
+                                      _ operation: @Sendable (Client) async throws -> T) async throws -> T {
+        do { return try await operation(client(exactBody: exactBody)) }
+        catch {
+            var cause = error
+            for _ in 0..<4 {
+                guard let wrapper = cause as? OpenAPIRuntime.ClientError else { break }
+                cause = wrapper.underlyingError
+            }
+            if cause is CancellationError {
+                if mutation { throw CrewFailure.unknownOutcome }
+                throw CancellationError()
+            }
+            let bounded = (cause as? CrewFailure) ?? (cause is DecodingError ? .invalidResponse : .unavailable)
+            if mutation && (bounded == .unavailable || bounded == .invalidResponse) {
+                throw CrewFailure.unknownOutcome
+            }
+            throw bounded
+        }
+    }
+
+    private func decodedBody<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
+        do { return try CrewJSON.decoder().decode(type, from: data) }
+        catch { throw CrewFailure.invalidInput }
+    }
+
+    /// Uses only the pending request already persisted by CredentialSession.
+    public func redeemPreparedPairing() async throws -> Components.Schemas.Device {
+        guard case .pending(let pending) = try await session.enrollment() else { throw CrewFailure.conflict }
+        let session = session
+        return try await perform(mutation: true) { client in
+            let device = try await client.pairDevice(.init(body: .json(pending.request))).created.body.json
+            try ContractValidation.enrollmentResponse(device, request: pending.request)
+            try await session.finishPairing(device)
+            return device
+        }
+    }
+    public func devices() async throws -> [Components.Schemas.Device] {
+        try await perform { client in
+            let values = try await client.listDevices(.init()).ok.body.json.devices
+            guard values.count <= 32, Set(values.map(\.deviceId)).count == values.count else { throw CrewFailure.invalidResponse }
+            for value in values { try ContractValidation.device(value) }
+            return values
+        }
+    }
+    public func createInvitation() async throws -> Components.Schemas.CreatePairingResponse {
+        do {
+            return try await perform(mutation: true) { client in
+                let value = try await client.createPairing(.init(body: .json(.init()))).created.body.json
+                guard (try? EnrollmentSecret.validate(value.invitation)) != nil else { throw CrewFailure.invalidResponse }
+                return value
+            }
+        } catch CrewFailure.unknownOutcome { throw CrewFailure.invitationOutcomeUnknown }
+    }
+    public func revokeDevice(_ deviceID: String) async throws -> Components.Schemas.RevokedDevice {
+        let id = try ContractValidation.identifier(deviceID)
+        let ownID = try await session.deviceID()
+        let value = try await perform(mutation: true) { client in
+            let value = try await client.revokeDevice(.init(path: .init(deviceId: id), body: .json(.init()))).ok.body.json
+            guard value.deviceId == id else { throw CrewFailure.invalidResponse }
+            try ContractValidation.text(value.name, bytes: 200, nonempty: true)
+            return value
+        }
+        if id == ownID { await session.invalidate() }
+        return value
+    }
+    public func models() async throws -> [Components.Schemas.QualifiedModel] {
+        try await perform { client in
+            let values = try await client.listModels(.init()).ok.body.json.models
+            guard values.count <= 2, Set(values.map(\.profileId)).count == values.count,
+                  Set(values.map(\.modelId)).count == values.count else { throw CrewFailure.invalidResponse }
+            for value in values { try ContractValidation.model(value) }
+            return values
+        }
+    }
+    public func jobs(after: String? = nil, limit: Int = 100) async throws -> Components.Schemas.ListJobsResponse {
+        guard (1...100).contains(limit) else { throw CrewFailure.invalidInput }
+        let after = try after.map(ContractValidation.identifier)
+        return try await perform { client in
+            let value = try await client.listJobs(.init(query: .init(limit: limit, after: after))).ok.body.json
+            guard value.jobs.count <= limit, Set(value.jobs.map(\.jobId)).count == value.jobs.count else { throw CrewFailure.invalidResponse }
+            for job in value.jobs { try ContractValidation.job(job, jobID: job.jobId) }
+            if let next = value.next {
+                guard next == value.jobs.last?.jobId else { throw CrewFailure.invalidResponse }
+                _ = try ContractValidation.identifier(next)
+            }
+            return value
+        }
+    }
+    public func snapshot(jobID: String) async throws -> Components.Schemas.JobSnapshot {
+        let id = try ContractValidation.identifier(jobID)
+        return try await perform { client in
+            let value = try await client.job(.init(path: .init(jobId: id))).ok.body.json
+            try ContractValidation.snapshot(value, jobID: id)
+            return value
+        }
+    }
+    public func history(jobID: String, after: Int = 0, limit: Int = 100) async throws -> Components.Schemas.JobHistoryResponse {
+        let id = try ContractValidation.identifier(jobID)
+        try ContractValidation.sequence(after)
+        guard (1...100).contains(limit) else { throw CrewFailure.invalidInput }
+        return try await perform { client in
+            let value = try await client.jobHistory(.init(path: .init(jobId: id), query: .init(limit: limit, after: after))).ok.body.json
+            guard value.events.count <= limit else { throw CrewFailure.invalidResponse }
+            var sequence = after
+            for event in value.events {
+                try ContractValidation.event(event, jobID: id)
+                guard sequence < ContractValidation.maximumSequence, event.sequence == sequence + 1 else { throw CrewFailure.cursorExpired }
+                sequence = event.sequence
+            }
+            if let next = value.next {
+                guard !value.events.isEmpty, next == sequence else { throw CrewFailure.invalidResponse }
+            }
+            return value
+        }
+    }
+
+    public func artifact(jobID: String, artifactID: String) async throws -> Components.Schemas.JobArtifact {
+        let jobID = try ContractValidation.identifier(jobID), artifactID = try ContractValidation.identifier(artifactID)
+        return try await perform { client in
+            let value = try await client.jobArtifact(.init(path: .init(jobId: jobID, artifactId: artifactID))).ok.body.json
+            try ContractValidation.artifact(value, jobID: jobID, artifactID: artifactID)
+            return value
+        }
+    }
+    public func members(after: String? = nil, limit: Int = 100) async throws -> Components.Schemas.MemberPage {
+        guard (1...100).contains(limit) else { throw CrewFailure.invalidInput }
+        let after = try after.map(ContractValidation.identifier)
+        return try await perform { client in
+            let value = try await client.listMembers(.init(query: .init(limit: limit, after: after))).ok.body.json
+            guard value.members.count <= limit, Set(value.members.map(\.memberId)).count == value.members.count else { throw CrewFailure.invalidResponse }
+            for member in value.members { try ContractValidation.member(member) }
+            if let next = value.next {
+                guard next == value.members.last?.memberId else { throw CrewFailure.invalidResponse }
+                _ = try ContractValidation.identifier(next)
+            }
+            return value
+        }
+    }
+    public func registerPush(_ value: Components.Schemas.RegisterPushBody) async throws {
+        guard (64...200).contains(value.token.utf8.count), value.token.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { throw CrewFailure.invalidInput }
+        try await perform(mutation: true) { client in
+            let result = try await client.registerPush(.init(body: .json(value))).ok.body.json
+            guard result.registered else { throw CrewFailure.invalidResponse }
+        }
+    }
+    public func unregisterPush() async throws {
+        try await perform(mutation: true) { client in
+            let result = try await client.unregisterPush(.init()).ok.body.json
+            guard !result.registered else { throw CrewFailure.invalidResponse }
+        }
+    }
+
+    /// A 404 receipt leaves the original outcome unknown. This method never posts.
+    public func receipt(for entry: JournalEntry) async throws -> Components.Schemas.CommandReceipt? {
+        guard let jobID = entry.target.jobID else { return nil }
+        do {
+            return try await perform { client in
+                let value = try await client.jobCommandStatus(.init(path: .init(jobId: jobID, commandId: entry.commandID))).ok.body.json
+                try Self.matches(value, entry: entry)
+                return value
+            }
+        } catch CrewFailure.notFound { return nil }
+    }
+    /// The caller must persist dispatchedUnknown with beginExplicitDispatch first.
+    public func dispatch(_ entry: JournalEntry) async throws -> JournalAcknowledgement {
+        guard entry.phase == .dispatchedUnknown, try CanonicalCommandJSON.normalize(entry.exactBody) == entry.exactBody else { throw CrewFailure.invalidInput }
+        let deviceID = try await session.deviceID()
+        switch entry.target {
+        case .createAgent:
+            let body = try decodedBody(Components.Schemas.CreateMember.self, from: entry.exactBody)
+            try ContractValidation.agentCreation(body)
+            guard body.requestId == entry.commandID else { throw CrewFailure.conflict }
+            return try await perform(mutation: true, exactBody: entry.exactBody) { client in
+                let value = try await client.createMember(.init(body: .json(body))).created.body.json
+                try ContractValidation.createdAgent(value, body: body)
+                return .agent(value)
+            }
+        case .command(let jobID):
+            let body = try decodedBody(Components.Schemas.JobCommand.self, from: entry.exactBody)
+            try ContractValidation.command(body)
+            guard body.commandId == entry.commandID else { throw CrewFailure.conflict }
+            return try await perform(mutation: true, exactBody: entry.exactBody) { client in
+                let value = try await client.jobCommand(.init(path: .init(jobId: jobID), body: .json(body))).accepted.body.json
+                try Self.matches(value, entry: entry)
+                guard value.deviceId == deviceID else { throw CrewFailure.invalidResponse }
+                return .job(value)
+            }
+        case .createJob(let memberID, let jobID):
+            let body = try decodedBody(Components.Schemas.CreateJob.self, from: entry.exactBody)
+            guard body.commandId == entry.commandID, body.jobId == jobID else { throw CrewFailure.conflict }
+            try ContractValidation.text(body.title, bytes: 200, nonempty: true)
+            try ContractValidation.text(body.text, bytes: 65_536, nonempty: true)
+            return try await perform(mutation: true, exactBody: entry.exactBody) { client in
+                let value = try await client.createJob(.init(path: .init(memberId: memberID), body: .json(body))).accepted.body.json
+                try Self.matches(value, entry: entry)
+                guard value.deviceId == deviceID else { throw CrewFailure.invalidResponse }
+                return .job(value)
+            }
+        }
+    }
+    private static func matches(_ value: Components.Schemas.CommandReceipt, entry: JournalEntry) throws {
+        try ContractValidation.receipt(value)
+        guard value.jobId == entry.target.jobID, value.commandId == entry.commandID,
+              value.payloadDigest == entry.payloadDigest else { throw CrewFailure.invalidResponse }
+    }
+}

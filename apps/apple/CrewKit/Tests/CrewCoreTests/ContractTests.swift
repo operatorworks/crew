@@ -6,7 +6,7 @@ import Testing
 
 struct NativeFixtures: Decodable, Sendable {
     struct Snapshot: Decodable, Sendable { let name: String; let value: Components.Schemas.JobSnapshot }
-    struct Command: Decodable, Sendable { let name: String; let bodyCanonical: String; let payloadCanonical: String; let payloadDigest: String }
+    struct Command: Decodable, Sendable { let name: String; let bodyCanonical: String; let payloadCanonical: String; let payloadDigest: String; let instructionDigest: String? }
     let version: Int
     let ids: [String: String]
     let snapshots: [Snapshot]

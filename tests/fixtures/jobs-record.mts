@@ -5,6 +5,8 @@ import {fileURLToPath} from 'node:url';
 import {EventEncoder} from '@ag-ui/encoder';
 import {EventType} from '@ag-ui/core';
 import {jobSnapshotSchema,jobEventSchema,jobCommandSchema,createJobSchema,jobArtifactSchema} from '../../packages/client/src/jobs.ts';
+import {createMemberSchema} from '../../packages/client/src/contract.ts';
+import {createHash} from 'node:crypto';
 import {canonical,canonicalDigest} from '../../src/service/canonical-json.ts';
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'../..');
 const ids={job:'10000000-0000-4000-8000-000000000001',member:'10000000-0000-4000-8000-000000000002',episode:'10000000-0000-4000-8000-000000000003',operation:'10000000-0000-4000-8000-000000000004',card:'10000000-0000-4000-8000-000000000005',command:'10000000-0000-4000-8000-000000000006',device:'10000000-0000-4000-8000-000000000007'};
@@ -22,7 +24,8 @@ snapshots.push({name:'recovery',value:jobSnapshotSchema.parse({...base,job:{...j
 const events=[jobEventSchema.parse({jobId:ids.job,sequence:1,provenance:'owner',at,payload:{kind:'message',messageId:ids.command,commandId:ids.command,text}}),jobEventSchema.parse({jobId:ids.job,sequence:41,provenance:'model',at,payload:{kind:'message',messageId:'model-1',commandId:null,text:'I’m checking the fixture.'}})];
 const body=jobCommandSchema.parse({commandId:ids.command,action:{kind:'message',text}});
 const creation=createJobSchema.parse({jobId:ids.job,commandId:ids.command,title:'Fixture issue',text});
-const commands=[{name:'message',bodyCanonical:canonical(body),payloadCanonical:canonical(body.action),payloadDigest:canonicalDigest(body.action)},{name:'create',bodyCanonical:canonical(creation),payloadCanonical:canonical({kind:'create',memberId:ids.member,...creation}),payloadDigest:canonicalDigest({kind:'create',memberId:ids.member,...creation})}];
+const agent=createMemberSchema.parse({requestId:ids.command,displayName:'Fixture agent',engine:'pi',profile:'go-'+ 'd'.repeat(64),instructions:'  Keep e\u0301 and é distinct.\n\tPreserve whitespace.  '});
+const commands=[{name:'agent',bodyCanonical:canonical(agent),payloadCanonical:canonical(agent),payloadDigest:canonicalDigest(agent),instructionDigest:createHash('sha256').update(agent.instructions ?? '').digest('hex')},{name:'message',bodyCanonical:canonical(body),payloadCanonical:canonical(body.action),payloadDigest:canonicalDigest(body.action)},{name:'create',bodyCanonical:canonical(creation),payloadCanonical:canonical({kind:'create',memberId:ids.member,...creation}),payloadDigest:canonicalDigest({kind:'create',memberId:ids.member,...creation})}];
 const artifacts=[jobArtifactSchema.parse({kind:'test',artifactId:'10000000-0000-4000-8000-000000000008',jobId:ids.job,content:'2 fixture tests passed.',originalBytes:23,truncated:false,treeDigest:'c'.repeat(64),name:'Fixture tests',status:'passed',exitCode:0,durationMillis:121}),jobArtifactSchema.parse({kind:'diff',artifactId:'10000000-0000-4000-8000-000000000009',jobId:ids.job,content:'--- a/example.txt\n+++ b/example.txt\n@@ -1 +1 @@\n-old\n+new\n',originalBytes:59,truncated:false,treeDigest:'c'.repeat(64),files:['example.txt']})];
 const document=JSON.stringify({version:1,ids,snapshots,events,commands,artifacts},null,2)+'\n';
 const encoder=new EventEncoder();
