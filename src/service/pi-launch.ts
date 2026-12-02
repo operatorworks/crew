@@ -151,11 +151,11 @@ function supervise(directory: string, command: PiCommand, host: PiHost) {
       try { process.kill(target, "SIGKILL"); }
       catch (error) { if (!(error instanceof Error && "code" in error && error.code === "ESRCH")) record(error); }
     };
-    // A worker in its own group is killed with the group, which lives while any process in it does.
+    // A reaped worker's PID and process-group ID can be reused.
     const stop = () => {
-      if (!child.pid) return;
+      if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
       if (!profile.invocationGroup) kill(-child.pid);
-      else if (child.exitCode === null && child.signalCode === null) kill(child.pid);
+      else kill(child.pid);
     };
     // After a failure nothing the worker sent is acted on, and every request made for it is cancelled.
     const fail = (error: unknown) => { record(error); stop(); };
@@ -274,7 +274,6 @@ function supervise(directory: string, command: PiCommand, host: PiHost) {
     });
     child.once("exit", () => {
       exited.abort();
-      if (!profile.invocationGroup) stop();
       // Settle even if something still holds the channel open.
       const grace = setTimeout(() => { fail(new Error("Pi worker left its channel open")); channel?.destroy(); }, 5_000);
       grace.unref();

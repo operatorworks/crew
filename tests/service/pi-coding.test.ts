@@ -113,3 +113,21 @@ test("owner question waits across a fresh worker and redelivers the exact saved 
   const second = await runCodingPiSegment({ checkpoint: saved, segmentId: randomUUID(), signal: new AbortController().signal }, f.profile);
   assert.equal(second.text, "Owner answer received."); assert.equal(f.requests(), 2);
 });
+
+test("a finished worker ignores late preflight failure without signaling a reusable process group", async () => {
+  const f = await fixture(() => fauxAssistantMessage("Must never be requested"));
+  const entered = Promise.withResolvers<void>(), prepared = Promise.withResolvers<void>(), controller = new AbortController();
+  const originalKill = process.kill, lateSignals: number[] = []; let closed = false;
+  // Intercept forbidden late signals so this regression can never kill a process
+  // that reused the dead worker's identifier. Real cancellation is delegated.
+  process.kill = (pid, signal) => { if (closed && signal === "SIGKILL") { lateSignals.push(pid); return true; } return originalKill(pid, signal); };
+  try {
+    const running = runCodingPiSegment({ checkpoint: f.checkpoint, segmentId: randomUUID(), signal: controller.signal }, {
+      ...f.profile, async prepare() { entered.resolve(); await prepared.promise; return { extension: () => {}, verify() {} }; },
+    });
+    await entered.promise; controller.abort(); await assert.rejects(running); closed = true;
+    prepared.reject(new Error("Provider preflight failed after cancellation")); await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(f.requests(), 0, "A dead worker must not start a provider request after its preflight returns");
+    assert.deepEqual(lateSignals, [], "An exited worker's process group must never be signaled by a late callback");
+  } finally { process.kill = originalKill; }
+});
