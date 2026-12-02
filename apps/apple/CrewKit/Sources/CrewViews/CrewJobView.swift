@@ -97,7 +97,7 @@ struct CrewJobView: View {
     }
     private func composer(disabled: Bool) -> some View {
         VStack(alignment: .leading) {
-            if !model.draft.isEmpty { Text(model.draftIsSaved ? "Draft saved" : "Saving draft").font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("draft-state") }
+            if !model.draft.isEmpty { Text(model.draftIsSaved ? "Draft saved" : model.draftSaveFailed ? "Draft not saved. Copy your message before closing." : "Saving draft").font(.caption).foregroundStyle(model.draftSaveFailed ? Color.red : Color.secondary).accessibilityIdentifier("draft-state") }
             HStack(alignment: .bottom) {
             TextEditor(text: Binding(get: { model.draft }, set: { model.editDraft($0) }))
                 .frame(minHeight: 64, maxHeight: 130).autocorrectionDisabled().accessibilityLabel("Message").accessibilityIdentifier("job-composer")

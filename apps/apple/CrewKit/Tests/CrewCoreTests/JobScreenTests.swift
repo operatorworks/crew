@@ -160,3 +160,22 @@ private func snapshotData(_ name: String) throws -> Data {
     #expect(workspace.phase == .setup)
     #expect(workspace.jobs.isEmpty)
 }
+
+@Test @MainActor func aFullJournalCannotMakeAnUnpersistedDraftLookSaved() async throws {
+    let directory = FileManager.default.temporaryDirectory.appending(path: "crew-screen-unsaved-" + UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let (model, store, http, _) = try screen(directory)
+    let otherJob = UUID().uuidString.lowercased()
+    for _ in 0..<100 {
+        _ = try await store.prepare(.init(commandId: UUID().uuidString.lowercased(), action: .case1(.init(kind: .message, text: "Unsent elsewhere"))), jobID: otherJob)
+    }
+    await model.restore()
+    let exact = "  keep this unsaved text\n  "
+    model.editDraft(exact)
+    await model.flushDraft()
+    #expect(model.draft == exact)
+    #expect(!model.draftIsSaved)
+    #expect(model.draftSaveFailed)
+    #expect(model.requests.isEmpty)
+    #expect(await http.calls.isEmpty)
+}

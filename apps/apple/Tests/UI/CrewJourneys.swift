@@ -14,6 +14,10 @@ import XCTest
         XCTAssertTrue(job.waitForExistence(timeout: 20))
         job.tap()
         XCTAssertTrue(app.staticTexts["execution-state"].waitForExistence(timeout: 20))
+        capture("Initial " + scenario)
+    }
+    private func text(_ element: XCUIElement) -> String {
+        element.label.isEmpty ? (element.value as? String ?? "") : element.label
     }
     private func capture(_ name: String) {
         let attachment = XCTAttachment(screenshot: app.screenshot())
@@ -22,7 +26,7 @@ import XCTest
     }
     func testRecoveryWithoutTerminationProofCannotOfferLinkedAttempt() {
         launch("recovery")
-        XCTAssertEqual(app.staticTexts["execution-state"].label, "Recovery required")
+        XCTAssertEqual(text(app.staticTexts["execution-state"]), "Recovery required")
         let stop = app.buttons["recovery-retain_uncertainty_and_stop"]
         for _ in 0..<6 where !stop.exists {
             #if os(macOS)
@@ -38,7 +42,7 @@ import XCTest
     }
     func testStoppedStateDisablesSending() {
         launch("stopped")
-        XCTAssertEqual(app.staticTexts["execution-state"].label, "Stopped")
+        XCTAssertEqual(text(app.staticTexts["execution-state"]), "Stopped")
         XCTAssertFalse(app.buttons["send-message"].isEnabled)
         XCTAssertFalse(app.buttons["control-resume"].isEnabled)
         capture("Stopped job")
@@ -49,7 +53,7 @@ import XCTest
         let editor = app.textViews["job-composer"]
         editor.tap(); editor.typeText(text)
         let saved = app.staticTexts["draft-state"]
-        let predicate = NSPredicate(format: "label == %@", "Draft saved")
+        let predicate = NSPredicate(format: "label == %@ OR value == %@", "Draft saved", "Draft saved")
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: predicate, object: saved)], timeout: 20), .completed)
         app.terminate()
         launch("running")
@@ -60,10 +64,10 @@ import XCTest
     func testLostStopReplyCannotAppearStopped() {
         launch("running")
         app.buttons["control-stop"].tap()
-        let confirm = app.buttons["Stop automatic work"]
+        let confirm = app.buttons["confirm-stop"]
         XCTAssertTrue(confirm.waitForExistence(timeout: 5)); confirm.tap()
         XCTAssertTrue(app.staticTexts["job-error"].waitForExistence(timeout: 20))
-        XCTAssertNotEqual(app.staticTexts["execution-state"].label, "Stopped")
+        XCTAssertNotEqual(text(app.staticTexts["execution-state"]), "Stopped")
         XCTAssertFalse(app.buttons["control-stop"].isEnabled)
     }
 }

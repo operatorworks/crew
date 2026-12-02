@@ -6,6 +6,7 @@ import Observation
     public let jobID: String
     public private(set) var observation: JobObservationReducer
     public private(set) var draft = ""
+    public private(set) var draftSaveFailed = false
     public private(set) var requests: [JournalEntry] = []
     public private(set) var artifacts: [Components.Schemas.JobArtifact] = []
     public private(set) var error: String?
@@ -64,17 +65,22 @@ import Observation
         guard !busy else { return }
         do { try ContractValidation.text(text, bytes: 65_536) }
         catch { self.error = "Your message is too long or contains unsupported text."; return }
-        draft = text; draftRevision += 1
+        draft = text; draftRevision += 1; draftSaveFailed = false
         let revision = draftRevision
         if draftID == nil { draftID = UUID().uuidString.lowercased() }
         guard let id = draftID else { return }
+        let previousSave = draftSave
         draftSave = Task { [weak self] in
+            await previousSave?.value
             guard let self, revision == self.draftRevision else { return }
             do {
                 if text.isEmpty { try await self.journal.discardUnsent(commandID: id) }
                 else { _ = try await self.journal.saveDraft(.init(commandId: id, action: .case1(.init(kind: .message, text: text))), jobID: self.jobID) }
                 await self.reloadRequests()
-            } catch { self.report(error) }
+            } catch {
+                guard revision == self.draftRevision else { return }
+                self.draftSaveFailed = true; self.report(error)
+            }
         }
     }
     public func flushDraft() async { await draftSave?.value }
