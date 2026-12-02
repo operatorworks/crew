@@ -1,0 +1,109 @@
+name: Crew
+options:
+  minimumXcodeGenVersion: 2.44.1
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    CODE_SIGNING_ALLOWED: "NO"
+    GENERATE_INFOPLIST_FILE: "YES"
+packages:
+  CrewKit:
+    path: CrewKit
+targets:
+  CrewMac:
+    type: application
+    platform: macOS
+    deploymentTarget: "26.0"
+    sources:
+      - Mac
+      - Shared
+      - path: ../../tests/fixtures/jobs/native.json
+        buildPhase: resources
+    info:
+      path: .generated/CrewMac-Info.plist
+      properties:
+        CFBundleDisplayName: Crew
+        LSApplicationCategoryType: public.app-category.developer-tools
+        NSLocalNetworkUsageDescription: Connect to your Crew server on your network.
+    entitlements:
+      path: .generated/CrewMac.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        com.apple.security.network.client: true
+    dependencies:
+      - package: CrewKit
+        product: CrewCore
+      - package: CrewKit
+        product: CrewViews
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.birbcrew.CrewMac
+  CrewIOS:
+    type: application
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - iOS
+      - Shared
+      - path: ../../tests/fixtures/jobs/native.json
+        buildPhase: resources
+    info:
+      path: .generated/CrewIOS-Info.plist
+      properties:
+        CFBundleDisplayName: Crew
+        UILaunchScreen: {}
+        NSLocalNetworkUsageDescription: Connect to your Crew server on your network.
+    dependencies:
+      - package: CrewKit
+        product: CrewCore
+      - package: CrewKit
+        product: CrewViews
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.birbcrew.CrewIOS
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SUPPORTS_MACCATALYST: "NO"
+  CrewMacUITests:
+    type: bundle.ui-testing
+    platform: macOS
+    deploymentTarget: "26.0"
+    sources: [Tests/UI]
+    dependencies:
+      - target: CrewMac
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.birbcrew.CrewMacUITests
+        TEST_TARGET_NAME: CrewMac
+  CrewIOSUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources: [Tests/UI]
+    dependencies:
+      - target: CrewIOS
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.birbcrew.CrewIOSUITests
+        TEST_TARGET_NAME: CrewIOS
+        TARGETED_DEVICE_FAMILY: "1,2"
+schemes:
+  CrewMac:
+    build:
+      targets:
+        CrewMac: all
+    run:
+      config: Debug
+    test:
+      targets:
+        - CrewMacUITests
+  CrewIOS:
+    build:
+      targets:
+        CrewIOS: all
+    run:
+      config: Debug
+    test:
+      targets:
+        - CrewIOSUITests

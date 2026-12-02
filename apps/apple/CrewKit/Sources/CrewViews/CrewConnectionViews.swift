@@ -1,0 +1,122 @@
+#if canImport(SwiftUI)
+import CrewAPI
+import CrewCore
+import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
+
+struct CrewPairingView: View {
+    @Bindable var workspace: CrewWorkspace
+    let preferences: UserDefaults
+    @State private var address = ""
+    @State private var invitation = ""
+    @State private var name = ""
+    private var platform: Components.Schemas.PairDevice.PlatformPayload {
+        #if os(macOS)
+        .macos
+        #else
+        UIDevice.current.userInterfaceIdiom == .pad ? .ipados : .ios
+        #endif
+    }
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Text("Your coding agents, wherever you are.").font(.title2)
+                    Text("Connect to your Crew server. Jobs continue on the server when you close the app.").foregroundStyle(.secondary)
+                }
+                if workspace.phase == .setup {
+                    Section("Server") {
+                        TextField("HTTPS server address", text: $address).autocorrectionDisabled().accessibilityIdentifier("server-address")
+                        Button("Connect") {
+                            Task {
+                                await workspace.connect(address)
+                                if workspace.phase != .setup { preferences.set(workspace.server, forKey: "crew.server") }
+                            }
+                        }.disabled(workspace.busy || address.isEmpty).accessibilityIdentifier("connect-server")
+                    }
+                } else if let pending = workspace.pendingDeviceName {
+                    Section("Enrollment awaiting confirmation") {
+                        Text(verbatim: pending)
+                        Text("The saved enrollment can be retried without creating another device.")
+                        Button("Retry saved enrollment") { Task { await workspace.retryPairing() } }.disabled(workspace.busy).accessibilityIdentifier("retry-pairing")
+                    }
+                } else {
+                    Section("Pair this device") {
+                        Text(verbatim: workspace.server).font(.caption)
+                        TextField("Device name", text: $name).accessibilityIdentifier("device-name")
+                        SecureField("Invitation", text: $invitation).autocorrectionDisabled().accessibilityIdentifier("pairing-invitation")
+                        Button("Pair device") {
+                            Task { await workspace.pair(invitation: invitation, name: name, platform: platform); if workspace.pendingDeviceName != nil || workspace.phase == .connected { invitation = "" } }
+                        }.disabled(workspace.busy || name.isEmpty || invitation.isEmpty).accessibilityIdentifier("pair-device")
+                    }
+                }
+                if let error = workspace.error { Section { Text(verbatim: error).foregroundStyle(.red).accessibilityIdentifier("connection-error") } }
+                if workspace.phase != .setup {
+                    Button("Forget this connection", role: .destructive) { Task { await workspace.signOut(); preferences.removeObject(forKey: "crew.server") } }
+                }
+                if workspace.busy { ProgressView("Connecting") }
+            }
+            .formStyle(.grouped).navigationTitle("Connect to Crew")
+            .frame(idealWidth: 480)
+            .task {
+                #if os(macOS)
+                name = "Mac"
+                #else
+                name = UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone"
+                #endif
+                address = preferences.string(forKey: "crew.server") ?? ""
+            }
+        }
+    }
+}
+
+struct CrewSettingsView: View {
+    @Bindable var workspace: CrewWorkspace
+    let preferences: UserDefaults
+    @Environment(\.dismiss) private var dismiss
+    @State private var revoke: String?
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Connected server") {
+                    Text(verbatim: workspace.server).textSelection(.enabled)
+                    Button("Refresh") { Task { await workspace.refresh() } }
+                }
+                Section("Devices") {
+                    ForEach(workspace.devices, id: \.deviceId) { device in
+                        HStack {
+                            VStack(alignment: .leading) {
+                                Text(verbatim: device.name)
+                                Text(device.revokedAt == nil ? "Connected" : "Revoked").font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if device.revokedAt == nil { Button("Revoke", role: .destructive) { revoke = device.deviceId } }
+                        }
+                    }
+                }
+                Section("Pair another device") {
+                    if let invitation = workspace.invitation {
+                        Text(verbatim: invitation).font(.system(.body, design: .monospaced)).textSelection(.enabled).privacySensitive()
+                        Text("This invitation expires after ten minutes. Share it only with your other device.").font(.caption)
+                        Button("Hide invitation") { workspace.hideInvitation() }
+                    } else { Button("Create invitation") { Task { await workspace.createInvitation() } }.disabled(workspace.busy) }
+                }
+                if let error = workspace.error { Text(verbatim: error).foregroundStyle(.red) }
+                Section {
+                    Button("Sign out on this device", role: .destructive) {
+                        Task { await workspace.signOut(); preferences.removeObject(forKey: "crew.server"); dismiss() }
+                    }
+                    Text("Signing out disconnects this app. Your jobs continue on the server.").font(.caption)
+                }
+            }
+            .formStyle(.grouped).navigationTitle("Devices and connection")
+            .toolbar { Button("Done") { dismiss() } }
+            .confirmationDialog("Revoke this device's access? Its jobs will keep running.", isPresented: Binding(get: { revoke != nil }, set: { if !$0 { revoke = nil } })) {
+                Button("Revoke access", role: .destructive) { if let revoke { Task { await workspace.revoke(revoke) } }; revoke = nil }
+            }
+        }.frame(idealWidth: 520, idealHeight: 620).onDisappear { workspace.hideInvitation() }
+    }
+}
+#endif

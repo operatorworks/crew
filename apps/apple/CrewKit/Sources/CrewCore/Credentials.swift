@@ -46,6 +46,12 @@ public protocol CrewCredentialVault: Sendable {
     func write(_ enrollment: StoredEnrollment, endpoint: CrewEndpoint) async throws
     func remove(endpoint: CrewEndpoint) async throws
 }
+struct DeviceAuthorization: Sendable {
+    let bearer: String
+    let deviceID: String
+    fileprivate let epoch: Int
+    fileprivate let sessionID: UUID
+}
 
 public enum EnrollmentSecret {
     public static func validate(_ secret: String) throws {
@@ -76,6 +82,7 @@ public actor CredentialSession {
     private var epoch = 0
     private var invalidated = false
     private var mutationActive = false
+    private let sessionID = UUID()
 
     public init(endpoint: CrewEndpoint, vault: any CrewCredentialVault,
                 digest: @escaping CommandJournal.Digest = CommandDigest.sha256,
@@ -96,6 +103,17 @@ public actor CredentialSession {
     public func bearer() async throws -> String {
         guard case .active(let value) = try await enrollment() else { throw CrewFailure.unauthenticated }
         return value.bearer
+    }
+    func authorization() async throws -> DeviceAuthorization {
+        let expected = epoch
+        guard case .active(let value) = try await enrollment() else { throw CrewFailure.unauthenticated }
+        try current(expected)
+        return .init(bearer: value.bearer, deviceID: value.deviceID, epoch: expected, sessionID: sessionID)
+    }
+    @discardableResult func invalidate(ifCurrent authorization: DeviceAuthorization) async -> Bool {
+        guard authorization.epoch == epoch, authorization.sessionID == sessionID else { return false }
+        await invalidate()
+        return true
     }
     public func deviceID() async throws -> String {
         guard case .active(let value) = try await enrollment() else { throw CrewFailure.unauthenticated }

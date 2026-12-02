@@ -90,8 +90,8 @@ public actor CommandJournal {
     }
     private let lock: JournalFile.Lock
     private let directory: URL
-    private let server: String
-    private let deviceID: String
+    public let server: String
+    public let deviceID: String
     private let digest: Digest
     private var entries: [JournalEntry]
 
@@ -142,6 +142,22 @@ public actor CommandJournal {
     @discardableResult public func prepare(_ command: Components.Schemas.JobCommand, jobID: String) throws -> JournalEntry {
         try ContractValidation.command(command)
         return try prepare(commandID: command.commandId, target: .command(jobID: ContractValidation.identifier(jobID)), body: CanonicalCommandJSON.encode(command))
+    }
+    @discardableResult public func saveDraft(_ command: Components.Schemas.JobCommand, jobID: String) throws -> JournalEntry {
+        try ContractValidation.command(command)
+        let target = JournalTarget.command(jobID: try ContractValidation.identifier(jobID))
+        guard let index = entries.firstIndex(where: { $0.commandID == command.commandId }) else {
+            return try prepare(command, jobID: jobID)
+        }
+        guard entries[index].phase == .draft, entries[index].target == target else { throw CrewFailure.conflict }
+        let body = try CanonicalCommandJSON.encode(command)
+        let hash = try digest(Self.receiptPayload(body, target: target))
+        try ContractValidation.digest(hash)
+        let entry = JournalEntry(commandID: command.commandId, target: target, exactBody: body,
+            payloadDigest: hash, createdAt: entries[index].createdAt, phase: .draft, acknowledgement: nil)
+        var next = entries; next[index] = entry
+        try replace(next)
+        return entry
     }
     @discardableResult public func prepare(_ command: Components.Schemas.CreateJob, memberID: String) throws -> JournalEntry {
         let jobID = try ContractValidation.identifier(command.jobId)

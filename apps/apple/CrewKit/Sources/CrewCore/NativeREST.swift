@@ -6,17 +6,18 @@ import OpenAPIRuntime
 public actor NativeREST {
     public let session: CredentialSession
     private let transport: any ClientTransport
-    public init(session: CredentialSession, transport: any ClientTransport = LiveRESTTransport()) {
-        self.session = session; self.transport = transport
+    private let deviceID: String?
+    public init(session: CredentialSession, transport: any ClientTransport = LiveRESTTransport(), deviceID: String? = nil) {
+        self.session = session; self.transport = transport; self.deviceID = deviceID
     }
-    private func client(exactBody: Data? = nil) -> Client {
+    private func client(exactBody: Data? = nil, deviceID: String? = nil) -> Client {
         Client(serverURL: session.endpoint.url,
                configuration: .init(dateTranscoder: CrewDateTranscoder(), jsonEncodingOptions: [.sortedKeys, .withoutEscapingSlashes]),
-               transport: NativeTransport(endpoint: session.endpoint, session: session, underlying: transport, exactRequestBody: exactBody))
+               transport: NativeTransport(endpoint: session.endpoint, session: session, underlying: transport, exactRequestBody: exactBody, requiredDeviceID: deviceID ?? self.deviceID))
     }
-    private func perform<T: Sendable>(mutation: Bool = false, exactBody: Data? = nil,
+    private func perform<T: Sendable>(mutation: Bool = false, exactBody: Data? = nil, deviceID: String? = nil,
                                       _ operation: @Sendable (Client) async throws -> T) async throws -> T {
-        do { return try await operation(client(exactBody: exactBody)) }
+        do { return try await operation(client(exactBody: exactBody, deviceID: deviceID)) }
         catch {
             var cause = error
             for _ in 0..<4 {
@@ -168,26 +169,27 @@ public actor NativeREST {
     }
 
     /// A 404 receipt leaves the original outcome unknown. This method never posts.
-    public func receipt(for entry: JournalEntry) async throws -> Components.Schemas.CommandReceipt? {
+    public func receipt(for entry: JournalEntry, deviceID: String) async throws -> Components.Schemas.CommandReceipt? {
         guard let jobID = entry.target.jobID else { return nil }
         do {
-            return try await perform { client in
+            return try await perform(deviceID: deviceID) { client in
                 let value = try await client.jobCommandStatus(.init(path: .init(jobId: jobID, commandId: entry.commandID))).ok.body.json
                 try Self.matches(value, entry: entry)
+                guard value.deviceId == deviceID else { throw CrewFailure.invalidResponse }
                 return value
             }
         } catch CrewFailure.notFound { return nil }
     }
     /// The caller must persist dispatchedUnknown with beginExplicitDispatch first.
-    public func dispatch(_ entry: JournalEntry) async throws -> JournalAcknowledgement {
+    public func dispatch(_ entry: JournalEntry, deviceID: String) async throws -> JournalAcknowledgement {
         guard entry.phase == .dispatchedUnknown, try CanonicalCommandJSON.normalize(entry.exactBody) == entry.exactBody else { throw CrewFailure.invalidInput }
-        let deviceID = try await session.deviceID()
+        guard try await session.deviceID() == deviceID else { throw CrewFailure.conflict }
         switch entry.target {
         case .createAgent:
             let body = try decodedBody(Components.Schemas.CreateMember.self, from: entry.exactBody)
             try ContractValidation.agentCreation(body)
             guard body.requestId == entry.commandID else { throw CrewFailure.conflict }
-            return try await perform(mutation: true, exactBody: entry.exactBody) { client in
+            return try await perform(mutation: true, exactBody: entry.exactBody, deviceID: deviceID) { client in
                 let value = try await client.createMember(.init(body: .json(body))).created.body.json
                 try ContractValidation.createdAgent(value, body: body)
                 return .agent(value)
@@ -196,7 +198,7 @@ public actor NativeREST {
             let body = try decodedBody(Components.Schemas.JobCommand.self, from: entry.exactBody)
             try ContractValidation.command(body)
             guard body.commandId == entry.commandID else { throw CrewFailure.conflict }
-            return try await perform(mutation: true, exactBody: entry.exactBody) { client in
+            return try await perform(mutation: true, exactBody: entry.exactBody, deviceID: deviceID) { client in
                 let value = try await client.jobCommand(.init(path: .init(jobId: jobID), body: .json(body))).accepted.body.json
                 try Self.matches(value, entry: entry)
                 guard value.deviceId == deviceID else { throw CrewFailure.invalidResponse }
@@ -207,7 +209,7 @@ public actor NativeREST {
             guard body.commandId == entry.commandID, body.jobId == jobID else { throw CrewFailure.conflict }
             try ContractValidation.text(body.title, bytes: 200, nonempty: true)
             try ContractValidation.text(body.text, bytes: 65_536, nonempty: true)
-            return try await perform(mutation: true, exactBody: entry.exactBody) { client in
+            return try await perform(mutation: true, exactBody: entry.exactBody, deviceID: deviceID) { client in
                 let value = try await client.createJob(.init(path: .init(memberId: memberID), body: .json(body))).accepted.body.json
                 try Self.matches(value, entry: entry)
                 guard value.deviceId == deviceID else { throw CrewFailure.invalidResponse }

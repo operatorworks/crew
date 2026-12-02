@@ -1,5 +1,5 @@
 {
-  "originHash" : "002bc9a44ea27dc7597e4e6ecb8e1d2ddd6e74e3d1252e60845312eef0d175f6",
+  "originHash" : "cec46574c38726e41e25ae4610fbc9790b6d50678fd44da9fe4f79e1419dde07",
   "pins" : [
     {
       "identity" : "ag-ui-swift",
@@ -14,8 +14,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/apple/swift-collections",
       "state" : {
-        "revision" : "98ef3c98609a1e31b7e157b5b619579001a789d6",
-        "version" : "1.7.1"
+        "revision" : "98ef3c98609a1e31b7e157b5b619579001a789d6"
       }
     },
     {

@@ -1,0 +1,85 @@
+#if canImport(SwiftUI)
+import CrewAPI
+import CrewCore
+import SwiftUI
+
+struct CrewAgentForm: View {
+    @Bindable var workspace: CrewWorkspace
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var instructions = ""
+    @State private var profile = ""
+    var body: some View {
+        NavigationStack {
+            Form {
+                TextField("Agent name", text: $name).accessibilityIdentifier("agent-name")
+                Text("Pi").foregroundStyle(.secondary)
+                Picker("Model", selection: $profile) {
+                    Text("Choose a model").tag("")
+                    ForEach(workspace.models.filter { $0.readiness == .ready }, id: \.profileId) { model in
+                        Text(model.modelId == .glm5_3 ? "GLM 5.3" : "GLM 5.3 Flash").tag(model.profileId)
+                    }
+                }
+                if workspace.models.allSatisfy({ $0.readiness != .ready }) { Text("No coding model is ready on this server.").foregroundStyle(.secondary) }
+                Section("Instructions") {
+                    TextEditor(text: $instructions).frame(minHeight: 150).autocorrectionDisabled().accessibilityIdentifier("agent-instructions")
+                    Text("Saved with the agent. Each job keeps the instructions it started with.").font(.caption).foregroundStyle(.secondary)
+                }
+                if let error = workspace.error { Text(verbatim: error).foregroundStyle(.red) }
+            }
+            .navigationTitle("Create agent")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Create") { Task {
+                        let result = await workspace.createAgent(name: name, instructions: instructions, profile: profile)
+                        if result != .invalid { dismiss() }
+                    } }
+                        .disabled(workspace.busy || name.isEmpty || !workspace.models.contains { $0.profileId == profile && $0.readiness == .ready }).accessibilityIdentifier("confirm-create-agent")
+                }
+            }
+            .task { profile = workspace.models.first(where: { $0.readiness == .ready })?.profileId ?? "" }
+        }.frame(idealWidth: 520, idealHeight: 600)
+    }
+}
+struct CrewJobForm: View {
+    @Bindable var workspace: CrewWorkspace
+    let open: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var member = ""
+    @State private var text = ""
+    private var available: [Components.Schemas.Member] {
+        workspace.members.filter { member in member.engine == .pi && workspace.models.contains { $0.profileId == member.profile && $0.readiness == .ready } }
+    }
+    var body: some View {
+        NavigationStack {
+            Form {
+                Picker("Agent", selection: $member) {
+                    Text("Choose an agent").tag("")
+                    ForEach(available, id: \.memberId) { agent in Text(verbatim: agent.displayName ?? "Agent").tag(agent.memberId) }
+                }
+                if available.isEmpty { Text("Create an agent with a ready coding model first.") }
+                Section("What should your agent work on?") {
+                    Text("Paste a GitHub issue URL or describe the change.").foregroundStyle(.secondary)
+                    TextEditor(text: $text).frame(minHeight: 200).autocorrectionDisabled().accessibilityIdentifier("new-job-message")
+                }
+                if let error = workspace.error { Text(verbatim: error).foregroundStyle(.red) }
+            }
+            .navigationTitle("New job")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Start job") { Task {
+                        switch await workspace.createJob(memberID: member, text: text) {
+                        case .confirmed(let id): open(id); dismiss()
+                        case .saved: dismiss()
+                        case .invalid: break
+                        }
+                    } }
+                        .disabled(workspace.busy || !available.contains { $0.memberId == member } || text.isEmpty).accessibilityIdentifier("start-job")
+                }
+            }.task { member = available.first?.memberId ?? "" }
+        }.frame(idealWidth: 560, idealHeight: 600)
+    }
+}
+#endif

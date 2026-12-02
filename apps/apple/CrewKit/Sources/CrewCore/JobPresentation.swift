@@ -1,0 +1,99 @@
+import AgentPresentation
+import CrewAPI
+import Foundation
+
+public enum JobPresentation {
+    public static func execution(_ job: Components.Schemas.Job) -> String {
+        switch job.execution {
+        case .case1(let state):
+            switch state.kind {
+            case .idle: return job.desired == .stopped ? "Stop requested" : "Ready"
+            case .waitingCapacity: return job.desired == .stopped ? "Stop requested" : "Waiting for capacity"
+            case .paused: return job.desired == .running ? "Resume requested" : "Paused"
+            case .interrupted: return "Interrupted"
+            case .stopped: return "Stopped"
+            }
+        case .case2:
+            switch job.desired { case .paused: return "Pause requested"; case .stopped: return "Stop requested"; case .running: return "Working" }
+        case .case3: return "Stopping"
+        case .case4: return "Recovery required"
+        }
+    }
+    public static func work(_ job: Components.Schemas.Job) -> String {
+        switch job.work {
+        case .implementing: "Implementing"
+        case .waitingOwner: "Waiting for you"
+        case .watchingPr: "Watching pull request"
+        case .merged: "Pull request merged"
+        case .closedUnmerged: "Pull request closed"
+        case .blocked: "Blocked"
+        }
+    }
+    public static func status(_ observation: JobObservationReducer) -> AgentConversationStatus {
+        .init(connection: observation.isStale ? .disconnected : .connected, run: .idle,
+              transcript: observation.isStale ? .stale : .live,
+              omittedMessageCount: observation.snapshot?.omittedMessages ?? 0)
+    }
+    public static func transcript(_ message: Components.Schemas.JobMessage) -> AgentTranscriptMessage? {
+        switch message.role {
+        case .owner: .init(id: message.messageId, role: .user, text: message.text)
+        case .model: .init(id: message.messageId, role: .assistant, text: message.text)
+        case .system: nil
+        }
+    }
+    public static func request(_ entry: JournalEntry) -> String {
+        switch entry.phase {
+        case .draft: return "Unsent"
+        case .dispatchedUnknown: return "Outcome unknown"
+        case .acknowledged:
+            if entry.member != nil { return "Agent created" }
+            switch entry.receipt?.outcome {
+            case .case1: return "Sent · awaiting application"
+            case .case2: return "Applied"
+            case .case3: return "Not applied"
+            case .case4: return "Needs recovery"
+            case nil: return "Awaiting confirmation"
+            }
+        }
+    }
+    public static func failure(_ error: any Error) -> String {
+        guard let error = error as? CrewFailure else { return "Unable to complete this action. Try again when connected." }
+        switch error {
+        case .invalidEndpoint: return "Enter your server's HTTPS address."
+        case .invalidInput: return "Check your message or settings before trying again."
+        case .invalidResponse: return "The server returned an unreadable response. Refresh to reconnect."
+        case .unsupportedPlatform: return "This connection requires an Apple device."
+        case .unauthenticated: return "This device is no longer connected. Pair it again to continue."
+        case .unavailable: return "The server is unavailable. Your saved requests have been kept."
+        case .unknownOutcome: return "The reply was lost. Check its status or retry the saved request."
+        case .invitationOutcomeUnknown: return "An invitation may have been created, but its reply was lost. Wait ten minutes or explicitly create another."
+        case .conflict: return "The state changed. Refresh before trying again."
+        case .capacity: return "The server is busy. Try again later."
+        case .notFound: return "This item or action is unavailable on your server."
+        case .cursorExpired: return "Live history expired. Refresh to get the latest state."
+        }
+    }
+}
+
+extension JobPresentation {
+    public static func requestTitle(_ entry: JournalEntry) -> String {
+        switch entry.target {
+        case .createAgent: return "Create agent"
+        case .createJob: return "Create job"
+        case .command:
+            guard let body = try? CrewJSON.decoder().decode(Components.Schemas.JobCommand.self, from: entry.exactBody) else { return "Saved request" }
+            switch body.action {
+            case .case1: return "Message"
+            case .case2(let value): return value.kind.rawValue.capitalized
+            case .case3: return "Approval decision"
+            case .case4: return "Answer"
+            case .RecoveryResolution: return "Recovery decision"
+            }
+        }
+    }
+    public static func requestText(_ entry: JournalEntry) -> String? {
+        if case .createJob = entry.target { return try? CrewJSON.decoder().decode(Components.Schemas.CreateJob.self, from: entry.exactBody).text }
+        guard case .command = entry.target, let body = try? CrewJSON.decoder().decode(Components.Schemas.JobCommand.self, from: entry.exactBody) else { return nil }
+        switch body.action { case .case1(let value): return value.text; case .case4(let value): return value.text; default: return nil }
+    }
+}

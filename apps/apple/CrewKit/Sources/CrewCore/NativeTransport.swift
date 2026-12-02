@@ -8,6 +8,7 @@ struct NativeTransport: ClientTransport {
     let session: CredentialSession
     let underlying: any ClientTransport
     var exactRequestBody: Data?
+    var requiredDeviceID: String?
     private static let success: [String: Int] = [
         "createJob": 202, "listJobs": 200, "job": 200, "jobCommand": 202,
         "jobCommandStatus": 200, "jobHistory": 200, "jobArtifact": 200,
@@ -40,8 +41,13 @@ struct NativeTransport: ClientTransport {
             requestData = nil
         }
         request.headerFields[.contentLength] = requestData.map { String($0.count) }
-        if operationID == "pairDevice" { request.headerFields[.authorization] = nil }
-        else { request.headerFields[.authorization] = "Bearer " + (try await session.bearer()) }
+        let authorization: DeviceAuthorization?
+        if operationID == "pairDevice" { authorization = nil; request.headerFields[.authorization] = nil }
+        else {
+            let value = try await session.authorization(); authorization = value
+            if let requiredDeviceID, value.deviceID != requiredDeviceID { throw CrewFailure.conflict }
+            request.headerFields[.authorization] = "Bearer " + value.bearer
+        }
         let (response, responseBody): (HTTPResponse, HTTPBody?)
         do {
             (response, responseBody) = try await underlying.send(request, body: requestData.map { HTTPBody($0) }, baseURL: endpoint.url, operationID: operationID)
@@ -52,7 +58,7 @@ struct NativeTransport: ClientTransport {
             throw CrewFailure.unavailable
         }
         if response.status.code == 401 {
-            if operationID != "pairDevice" { await session.invalidate() }
+            if let authorization, !(await session.invalidate(ifCurrent: authorization)) { throw CrewFailure.conflict }
             throw CrewFailure.unauthenticated
         }
         guard response.status.code == success else {

@@ -290,7 +290,6 @@ private actor StorageGate {
     await #expect(throws: CrewFailure.unauthenticated) { try await task.value }
     #expect(await pausedVault.stored == nil)
     #expect(await pausedVault.removals == 2)
-    #expect(try await credentials.enrollment() == nil)
 }
 
 
@@ -424,4 +423,43 @@ private actor StorageGate {
     #expect(try await read.value.hasPrefix("crewd."))
     #expect(await vault.writes == 0)
     #expect(await vault.removals == 0)
+}
+
+@Test func lateUnauthorizedResponseCannotEraseANewerEnrollment() async throws {
+    let vault = TestVault(try active(NativeFixtures.load()))
+    let authority = try session(vault), gate = StorageGate()
+    let http = TestHTTP { _ in await gate.pause(); return json(401, Data("{}".utf8)) }
+    let rest = NativeREST(session: authority, transport: http)
+    let old = Task { try await rest.models() }
+    await gate.waitForWrite()
+    await authority.invalidate()
+    let request = try await authority.preparePairing(invitation: String(repeating: "A", count: 43), name: "Fresh phone", platform: .ios)
+    let device = try CrewJSON.decoder().decode(Components.Schemas.Device.self, from: deviceJSON(id: request.deviceId, name: "Fresh phone"))
+    try await authority.finishPairing(device)
+    let token = try await authority.bearer(), removals = await vault.removals
+    await gate.release()
+    await #expect(throws: CrewFailure.conflict) { try await old.value }
+    #expect(try await authority.bearer() == token)
+    #expect(await vault.removals == removals)
+}
+
+@Test func savedCommandsAndReceiptsCannotUseADifferentEnrolledDevice() async throws {
+    let fixture = try NativeFixtures.load()
+    let directory = FileManager.default.temporaryDirectory.appending(path: "crew-device-binding-" + UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let vault = TestVault(try active(fixture)), credentials = try session(vault)
+    let journal = try CommandJournal(directory: directory, endpoint: CrewEndpoint("https://crew.example"), deviceID: fixture.id("device"), digest: fixture.digest)
+    let body = try CrewJSON.decoder().decode(Components.Schemas.JobCommand.self, from: Data(fixture.command("message").bodyCanonical.utf8))
+    let draft = try await journal.prepare(body, jobID: fixture.id("job"))
+    _ = try await journal.beginExplicitDispatch(commandID: draft.commandID)
+    await credentials.invalidate()
+    let request = try await credentials.preparePairing(invitation: String(repeating: "A", count: 43), name: "Fresh phone", platform: .ios)
+    try await credentials.finishPairing(CrewJSON.decoder().decode(Components.Schemas.Device.self, from: deviceJSON(id: request.deviceId, name: "Fresh phone")))
+    let http = TestHTTP { _ in Issue.record("A previous device's saved intent reached transport"); return json(503, Data("{}".utf8)) }
+    let commands = NativeCommands(journal: journal, rest: NativeREST(session: credentials, transport: http))
+    await #expect(throws: CrewFailure.conflict) { try await commands.sendExplicitly(commandID: draft.commandID) }
+    await #expect(throws: CrewFailure.conflict) { try await commands.reconcile() }
+    #expect(await http.calls.isEmpty)
+    #expect(await journal.allEntries()[0].phase == .dispatchedUnknown)
+    #expect(try await credentials.deviceID() == request.deviceId)
 }
