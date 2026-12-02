@@ -40,15 +40,20 @@ for role in ['a','b']:(p/f'config-proxy-{role}'/'proxy.json').write_text(json.du
 (p/'config-client'/'client.json').write_text(json.dumps({'token':token,'proxy':proxy,'proxyEgress':['172.29.253.2','172.29.253.3','fd42:6372:6577:fe::2','fd42:6372:6577:fe::3'],'dns':['172.29.253.53','fd42:6372:6577:fe::53'],'egressCanary':['172.29.253.90','fd42:6372:6577:fe::90'],'siblingCanary':['172.29.252.90','fd42:6372:6577:fb::90'],'hostControl':host,'daemonGateway':{'a':['172.29.251.1','fd42:6372:6577:fa::1'],'b':['172.29.252.1','fd42:6372:6577:fb::1'],'egress':['172.29.253.1','fd42:6372:6577:fe::1']},'controls':controls}))
 PY
 crew_containers=();crew_networks=();crew_host_pid=0;crew_host_launcher=0;crew_gateway_pid=0;crew_gateway_launcher=0;crew_firewall=();crew_complete=0;crew_phase=setup
-# The official pinned tool enters only the dedicated daemon's rootless namespaces.
-# Confirm its netns identity before allowing any namespaced firewall operation.
-ns_launch(){ as_exec sh -c 'cd "$HOME"; exec dockerd-rootless-setuptool.sh -- nsenter "$@"' crew-rootless-namespace "$@"; }
+# Docker29 defaults to detached networking: the daemon child retains the host netns.
+# Enter its user/mount context with the pinned tool, then its explicit networking
+# namespace file. Refuse all firewall operations until the private identity matches.
+rootless_context(){ as_exec sh -c 'cd "$HOME"; exec dockerd-rootless-setuptool.sh -- nsenter "$@"' crew-rootless-context "$@"; }
+ns_launch(){ rootless_context nsenter "--net=$crew_run/dockerd-rootless/netns" -- "$@"; }
 ns(){ ns_launch timeout --kill-after=2s 10s "$@"; }
 crew_vm_net=$(readlink /proc/self/ns/net)
-crew_ns_net=$(ns readlink /proc/self/ns/net)
 crew_child_pid=$(cat "$crew_run/dockerd-rootless/child_pid")
 [[ $crew_child_pid =~ ^[0-9]+$ && $(stat -c %u "/proc/$crew_child_pid") == "$crew_uid" ]] || fail 'wrong rootless namespace owner'
-[[ $crew_ns_net != "$crew_vm_net" && $crew_ns_net == "$(readlink "/proc/$crew_child_pid/ns/net")" ]] || fail 'wrong or global network namespace'
+crew_net_inode=$(rootless_context stat -Lc %i "$crew_run/dockerd-rootless/netns")
+[[ $crew_net_inode =~ ^[0-9]+$ ]] || fail 'missing detached networking namespace'
+crew_ns_net=$(ns readlink /proc/self/ns/net)
+printf '{"vmNetworkNamespace":"%s","rootlessNetworkNamespace":"%s","detachedNamespaceInode":%s,"ownerUID":%s}\n' "$crew_vm_net" "$crew_ns_net" "$crew_net_inode" "$crew_uid" > "$crew_out/namespace.json"
+[[ $crew_ns_net != "$crew_vm_net" && $crew_ns_net == "net:[$crew_net_inode]" ]] || fail 'wrong or global network namespace'
 kill_fixture(){
  local pid=$1 launcher=$2
  if [[ $pid != 0 ]];then
@@ -113,7 +118,6 @@ network crew-egress-out --subnet 172.29.253.0/24 --subnet fd42:6372:6577:fe::/64
 network crew-job-a --internal --opt "com.docker.network.bridge.name=ce${crew_token}a" --subnet 172.29.251.0/24 --subnet fd42:6372:6577:fa::/64
 network crew-job-b --internal --opt "com.docker.network.bridge.name=ce${crew_token}b" --subnet 172.29.252.0/24 --subnet fd42:6372:6577:fb::/64
 as_exec docker network inspect "${crew_networks[@]}" > "$crew_out/network-topology.json"
-printf '{"vmNetworkNamespace":"%s","rootlessNetworkNamespace":"%s","ownerUID":%s}\n' "$crew_vm_net" "$crew_ns_net" "$crew_uid" > "$crew_out/namespace.json"
 for role in a b;do
  bridge="ce${crew_token}${role}"
  chain="CEG${crew_token}${role}"
