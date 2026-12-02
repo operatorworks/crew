@@ -4,6 +4,8 @@ on:
     paths:
       - 'scripts/probe-rootless-ci'
       - 'tests/proof/rootless-runtime/**'
+      - 'tests/proof/rootless-egress/**'
+      - 'src/service/webhook-target.ts'
       - '.github/workflows/rootless-runtime.yml'
   workflow_dispatch:
 concurrency:
@@ -37,6 +39,14 @@ jobs:
             RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" ImageOS="$ImageOS" \
             RUNNER_TEMP="$RUNNER_TEMP" GITHUB_RUN_ID="$GITHUB_RUN_ID" \
             /bin/bash "$GITHUB_WORKSPACE/tests/proof/rootless-runtime/probe.sh"
+      - name: Attempt public-only proxy egress and actual bypasses
+        run: |
+          sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin \
+            CREW_EPHEMERAL_ROOTLESS_PROBE=1 GITHUB_ACTIONS=true \
+            RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" ImageOS="$ImageOS" \
+            RUNNER_TEMP="$RUNNER_TEMP" GITHUB_RUN_ID="$GITHUB_RUN_ID" \
+            GITHUB_WORKSPACE="$GITHUB_WORKSPACE" \
+            /bin/bash "$GITHUB_WORKSPACE/tests/proof/rootless-egress/probe.sh"
       - name: Read bounded prerequisite result
         run: cat "$RUNNER_TEMP/crew-rootless-prerequisites/result.json"
       - name: Preserve daemon diagnostics before teardown
@@ -65,3 +75,4 @@ jobs:
           path: |
             ${{ runner.temp }}/crew-rootless-prerequisites/
             ${{ runner.temp }}/crew-rootless-adverse/
+            ${{ runner.temp }}/crew-rootless-egress/
