@@ -18,17 +18,18 @@ install -d -m 0700 /var/lib/crew/runtime-state /var/lib/crew/runtime-state/jobs
 install -d -m 0711 /var/lib/crew/workspaces
 crew_bound=0;crew_complete=0
 cleanup(){
-  local status=$?
+  local status=$? uncertain=0
   trap - EXIT
-  systemctl stop crew-workspace-allocator.service >/dev/null 2>&1 || status=1
-  journalctl --no-pager --unit crew-workspace-allocator.service --lines=150 > "$crew_out/allocator-unit-journal.log" 2>&1 || status=1
+  if [[ -f /etc/systemd/system/crew-workspace-allocator.service ]];then systemctl stop crew-workspace-allocator.service >/dev/null 2>&1 || uncertain=1;fi
+  journalctl --no-pager --unit crew-workspace-allocator.service --lines=150 > "$crew_out/allocator-unit-journal.log" 2>&1 || uncertain=1
+  for trace in helper-call-trace helper-error-trace;do if [[ -f $crew_programs/$trace ]];then cp "$crew_programs/$trace" "$crew_out/$trace";fi;done
   if [[ $crew_bound == 1 ]]; then
-    [[ $(stat -c %d /var/lib/crew/workspaces) == "$crew_dev" ]] && umount /var/lib/crew/workspaces || status=1
+    [[ $(stat -c %d /var/lib/crew/workspaces) == "$crew_dev" ]] && umount /var/lib/crew/workspaces || uncertain=1
   fi
-  if [[ $status == 0 && $crew_complete == 1 ]]; then
+  if [[ $status == 0 && $crew_complete == 1 && $uncertain == 0 ]]; then
     jq '. + {ownedPoolBindRemoved:true}' "$crew_out/result.json" > "$crew_out/result-final.json"
     mv "$crew_out/result-final.json" "$crew_out/result.json"
-  else printf '{"privilegedWorkspaceAllocator":"failed","cleanupConfirmed":false,"productionHostQualification":"unrun"}\n' > "$crew_out/result.json";status=1;fi
+  else printf '{"privilegedWorkspaceAllocator":"failed","cleanupConfirmed":%s,"productionHostQualification":"unrun"}\n' "$([[ $uncertain == 0 ]]&&printf true||printf false)" > "$crew_out/result.json";status=1;fi
   chmod -R a+rX "$crew_out"
   exit "$status"
 }
@@ -69,6 +70,7 @@ crew_write_gid=$(awk '$1<=65534&&65534<$1+$3{print $2+65534-$1}' "/proc/$crew_ch
 cp "/proc/$crew_child_pid/uid_map" "$crew_out/actual-uid-map.txt"
 cp "/proc/$crew_child_pid/gid_map" "$crew_out/actual-gid-map.txt"
 /opt/crew/runtime/bin/job-workspace inspect /var/lib/crew/workspaces "$crew_dev" > "$crew_out/initial-pool.json"
+/opt/crew/runtime/bin/job-workspace backing /var/lib/crew/workspaces "$crew_dev" "$crew_backing" "$crew_loop" 268435456 > "$crew_out/backing-reservation.json"
 python3 - "$crew_dev" "$crew_uuid" "$crew_backing" "$crew_loop" "$crew_uid" "$crew_gid" "$crew_write_uid" "$crew_write_gid" "$crew_out/initial-pool.json" <<'PY'
 import json,os,sys,uuid
 actual=json.load(open(sys.argv[9]));MiB=1024**2
@@ -85,13 +87,14 @@ cat > "$crew_programs/pause-helper" <<'SH'
 #!/bin/sh
 set -eu
 root=/opt/crew-rootless-probe-29.10.1/quota-fixtures
+printf '%s\n' "$1" >> "$root/helper-call-trace"
 if [ "$1" = prepare ];then
  mode=$(cat "$root/pause-mode")
- if [ "$mode" = after ];then /opt/crew/runtime/bin/job-workspace "$@" > "$root/paused-result.json";fi
+ if [ "$mode" = after ];then /opt/crew/runtime/bin/job-workspace "$@" > "$root/paused-result.json" 2>> "$root/helper-error-trace";fi
  printf '%s\n' "$mode" > "$root/pause-observed"
  while :;do sleep 1;done
 fi
-exec /opt/crew/runtime/bin/job-workspace "$@"
+exec /opt/crew/runtime/bin/job-workspace "$@" 2>> "$root/helper-error-trace"
 SH
 chmod 0555 "$crew_programs/pause-helper"
 sha256sum /opt/crew/runtime/bin/job-workspace /opt/crew/runtime/bin/node "$crew_programs/app/src/service/"* "$crew_programs/allocator-controller.mjs" > "$crew_out/source-and-binary-hashes.txt"

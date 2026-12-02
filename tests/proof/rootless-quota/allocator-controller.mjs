@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
-import { readFileSync, writeFileSync, existsSync, mkdirSync, chmodSync, renameSync, rmdirSync, statSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, chmodSync, renameSync, rmdirSync, statSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { request } from 'node:http';
@@ -16,14 +16,22 @@ const jobs = join(config.stateDirectory, 'jobs');
 const childScript = '/opt/crew/current/tests/proof/rootless-quota/allocator-child.mts', control = '/etc/crew/test-request.json';
 const pauseMode = join(base, 'pause-mode'), observed = join(base, 'pause-observed');
 const original = readFileSync(configPath);
-const children = new Map(); let unitStarted = false, evidence;
+const children = new Map(); let unitStarted = false, evidence, childSequence = 0;
 const command = (file, args, options = {}) => execFileSync(file, args, { encoding: 'utf8', timeout: 30000, maxBuffer: 1024 * 1024, ...options });
 function configured(helper = realHelper) { writeFileSync(configPath, JSON.stringify({ ...config, helper }), { mode: 0o600 }); }
 function begin(kind, jobId) {
+  const sequence = ++childSequence;
+  if (existsSync('/etc/crew/child-diagnostic.json')) unlinkSync('/etc/crew/child-diagnostic.json');
   writeFileSync(control, JSON.stringify({ kind, jobId }), { mode: 0o600 });
   const child = spawn(realHelper, ['serve', config.pool.path, node, childScript, configPath], { detached: true, env: {}, stdio: ['ignore', 'pipe', 'pipe'] });
   let stdout = '', stderr = ''; child.stdout.on('data', value => { stdout += value; }); child.stderr.on('data', value => { stderr += value; });
-  const done = new Promise((resolveDone, reject) => { child.once('error', reject); child.once('close', (code, signal) => { children.delete(child); resolveDone({ code, signal, stdout, stderr }); }); });
+  const done = new Promise((resolveDone, reject) => { child.once('error', reject); child.once('close', (code, signal) => {
+    children.delete(child); const result = { code, signal, stdout, stderr };
+    writeFileSync(join(output, `child-${sequence}.json`), JSON.stringify(result));
+    const diagnostic = '/etc/crew/child-diagnostic.json';
+    if (existsSync(diagnostic)) writeFileSync(join(output, `child-${sequence}-descriptor.json`), readFileSync(diagnostic));
+    resolveDone(result);
+  }); });
   children.set(child, done); return { child, done };
 }
 async function call(kind, jobId, expected = 0) {
@@ -40,7 +48,8 @@ async function crash(jobId, mode) {
   writeFileSync(pauseMode, mode);
   configured(join(base, 'pause-helper'));
   const { child, done } = begin('allocate', jobId);
-  await until(() => existsSync(observed) && readFileSync(observed, 'utf8').trim() === mode);
+  await Promise.race([until(() => existsSync(observed) && readFileSync(observed, 'utf8').trim() === mode),
+    done.then(result => { throw new Error(`Allocator child exited before ${mode} pause: ${JSON.stringify(result)}`); })]);
   const saved = reservation(jobId); assert.equal(saved.phase, 'intent');
   const before = usage(saved.projectId);
   if (mode === 'before') assert.equal(before.hardBytes, 0); else { assert.equal(before.hardBytes, config.limits.bytes); assert.ok(existsSync(join(config.pool.path, jobId, 'workspace'))); }
