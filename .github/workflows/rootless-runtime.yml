@@ -3,6 +3,7 @@ on:
   push:
     paths:
       - 'scripts/probe-rootless-ci'
+      - 'tests/proof/rootless-runtime/**'
       - '.github/workflows/rootless-runtime.yml'
   workflow_dispatch:
 concurrency:
@@ -29,6 +30,13 @@ jobs:
             RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" ImageOS="$ImageOS" \
             ImageVersion="$ImageVersion" RUNNER_TEMP="$RUNNER_TEMP" \
             /bin/bash "$GITHUB_WORKSPACE/scripts/probe-rootless-ci"
+      - name: Attempt adverse limits, isolation and process termination
+        run: |
+          sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin \
+            CREW_EPHEMERAL_ROOTLESS_PROBE=1 GITHUB_ACTIONS=true \
+            RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" ImageOS="$ImageOS" \
+            RUNNER_TEMP="$RUNNER_TEMP" GITHUB_RUN_ID="$GITHUB_RUN_ID" \
+            /bin/bash "$GITHUB_WORKSPACE/tests/proof/rootless-runtime/probe.sh"
       - name: Read bounded prerequisite result
         run: cat "$RUNNER_TEMP/crew-rootless-prerequisites/result.json"
       - name: Preserve daemon diagnostics before teardown
@@ -54,4 +62,6 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: rootless-prerequisites-${{ github.run_id }}
-          path: ${{ runner.temp }}/crew-rootless-prerequisites/
+          path: |
+            ${{ runner.temp }}/crew-rootless-prerequisites/
+            ${{ runner.temp }}/crew-rootless-adverse/
