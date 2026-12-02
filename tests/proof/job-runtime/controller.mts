@@ -9,6 +9,7 @@ import { z } from "zod";
 import { runtimeAttempt, RuntimeRefused, type RuntimeAttempt } from "../../../src/service/job-runtime-state.ts";
 import { JobRuntimeClient, runtimeClientConfiguration } from "../../../src/service/job-runtime-client.ts";
 import { canonicalDigest } from "../../../src/service/canonical-json.ts";
+import { jobFirewallIdentity } from "../../../src/service/job-egress-firewall.ts";
 
 const configPath = process.argv[2];
 const config = z.object({ directory: z.string(), installationId: z.uuid(), policyDigest: z.string(), docker: z.object({ socket: z.string(), imageId: z.string() }),
@@ -75,7 +76,8 @@ let failed = false;
 try {
   for (let index = 0; index < config.jobs.length; index++) {
     const name = `crew-job-${config.jobs[index]}`;
-    docker("network", "create", "--internal", "--ipv6", "--subnet", `10.240.${index + 1}.0/24`, "--subnet", `fd69:7:${index + 1}::/64`, "--label", `crew.runtime-fixture=${config.installationId}`, name); networks.push(name);
+    const identity = jobFirewallIdentity({ installationId: config.installationId, jobId: config.jobs[index] });
+    docker("network", "create", "--internal", "--ipv6", "--opt", `com.docker.network.bridge.name=${identity.bridge}`, "--subnet", `10.240.${index + 1}.0/24`, "--subnet", `fd69:7:${index + 1}::/64`, "--label", `crew.runtime-fixture=${config.installationId}`, name); networks.push(name);
   }
   manager = await start();
   await writeFile(join(config.output, "api-ready"), "ready");
@@ -160,6 +162,7 @@ try {
       await writeFile(join(config.output, `container-${id}-logs.txt`), docker("logs", id));
       docker("rm", "--force", id);
     }
+    execFileSync("/opt/crew/runtime/bin/job-runtime-launch", [config.directory, node, join(base, "tests/proof/job-runtime/cleanup.mts"), configPath], { env: {}, encoding: "utf8", timeout: 30000 });
     for (const name of networks) docker("network", "rm", name);
     await writeFile(join(config.output, "cleanup.json"), JSON.stringify({ managerReaped: true, knownAttemptContainersRemoved: true, fixtureNetworksRemoved: true }));
   } catch (error) {

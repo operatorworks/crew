@@ -164,3 +164,7 @@ namespace once, enters that descriptor, and verifies it again before executing
 a utility. Replacing the namespace path cannot redirect a checked operation.
 The native parent retains the inherited manager lock until the utility exits,
 so a replacement manager cannot overtake an unfinished firewall change.
+`JobFirewall` derives bridge and chain identities from the installation/job IDs.
+It checks existing chain contents and references before using an atomic restore
+transaction. Retried setup/removal converges; an unexpected reference holds
+without flushing the chain.
