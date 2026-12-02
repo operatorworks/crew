@@ -15,6 +15,9 @@ on:
       - 'tests/fixtures/jobs/**'
       - '.github/workflows/apple-native.yml'
   workflow_dispatch:
+defaults:
+  run:
+    shell: bash
 permissions:
   contents: read
 concurrency:

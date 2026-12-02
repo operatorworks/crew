@@ -99,7 +99,7 @@ struct CrewJobView: View {
         VStack(alignment: .leading) {
             if !model.draft.isEmpty { Text(model.draftIsSaved ? "Draft saved" : "Saving draft").font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("draft-state") }
             HStack(alignment: .bottom) {
-            TextEditor(text: Binding(get: { model.draft }, set: model.editDraft))
+            TextEditor(text: Binding(get: { model.draft }, set: { model.editDraft($0) }))
                 .frame(minHeight: 64, maxHeight: 130).autocorrectionDisabled().accessibilityLabel("Message").accessibilityIdentifier("job-composer")
                 .disabled(disabled || model.busy)
             Button("Send", systemImage: "arrow.up") { Task { await model.sendMessage() } }

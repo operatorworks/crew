@@ -8,6 +8,9 @@ on:
 concurrency:
   group: rootless-prerequisites-${{ github.ref }}
   cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
 permissions:
   contents: read
 jobs:
@@ -28,6 +31,17 @@ jobs:
             /bin/bash "$GITHUB_WORKSPACE/scripts/probe-rootless-ci"
       - name: Read bounded prerequisite result
         run: cat "$RUNNER_TEMP/crew-rootless-prerequisites/result.json"
+      - name: Preserve daemon diagnostics before teardown
+        if: always()
+        run: |
+          if id crew-rootless-probe >/dev/null 2>&1; then
+            result_dir="$RUNNER_TEMP/crew-rootless-prerequisites"
+            mkdir -p "$result_dir"
+            execution_uid=$(id -u crew-rootless-probe)
+            sudo journalctl --no-pager --lines=250 "_UID=$execution_uid" > "$result_dir/execution-account-journal.log"
+            sudo systemctl status --no-pager "user@$execution_uid.service" > "$result_dir/user-manager-status.log" || true
+            sudo cat /home/crew-rootless-probe/.config/systemd/user/docker.service > "$result_dir/docker-service.txt" || true
+          fi
       - name: Stop the isolated execution account
         if: always()
         run: |

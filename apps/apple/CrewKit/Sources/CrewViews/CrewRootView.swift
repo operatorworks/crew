@@ -37,7 +37,7 @@ public struct CrewRootView: View {
         if sizeClass == .compact {
             NavigationStack {
                 sidebar
-                    .navigationDestination(item: $selectedJob) { id in CrewJobLoader(workspace: workspace, jobID: id) }
+                    .navigationDestination(item: $selectedJob) { id in CrewJobLoader(workspace: workspace, jobID: id).id(id) }
             }
         } else { split }
         #endif
@@ -46,7 +46,7 @@ public struct CrewRootView: View {
         NavigationSplitView {
             sidebar.navigationSplitViewColumnWidth(min: 240, ideal: 280)
         } detail: {
-            if let selectedJob { CrewJobLoader(workspace: workspace, jobID: selectedJob) }
+            if let selectedJob { CrewJobLoader(workspace: workspace, jobID: selectedJob).id(selectedJob) }
             else { ContentUnavailableView("Select a job", systemImage: "bubble.left.and.bubble.right", description: Text("Your agents keep working when you close a window.")) }
         }
     }
