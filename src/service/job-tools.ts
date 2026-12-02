@@ -25,14 +25,14 @@ const tools = {
   patch_file: { schema: requests.patch.omit({ kind: true }), kind: "patch", description: "Replace exactly one matching text fragment in a workspace file, guarded by its current SHA-256." },
   run_command: { schema: requests.command.omit({ kind: true }), kind: "command", description: "Run a shell command inside this job's isolated container. Mark test and build commands with their purpose. Output and execution time are bounded." },
 } as const;
-const toolName = z.enum(["read_file", "list_files", "search_files", "write_file", "patch_file", "run_command"]);
+export const codingToolName = z.enum(["read_file", "list_files", "search_files", "write_file", "patch_file", "run_command"]);
 export function parseCodingTool(input: unknown): CodingToolRequest {
-  const call = z.strictObject({ name: toolName, arguments: z.unknown() }).parse(input);
+  const call = z.strictObject({ name: codingToolName, arguments: z.unknown() }).parse(input);
   const tool = tools[call.name];
   return codingToolRequest.parse({ ...tool.schema.parse(call.arguments), kind: tool.kind });
 }
 /** Inline schemas only. No ambient extensions, skills, or executable host callbacks. */
 export const codingToolDefinitions = Object.entries(tools).map(([name, tool]) => {
-  const { $schema: _dialect, ...parameters } = z.toJSONSchema(tool.schema);
+  const { $schema: _dialect, ...parameters } = z.toJSONSchema(tool.schema, { io: "input" });
   return { name, description: tool.description, parameters };
 });

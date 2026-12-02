@@ -1,0 +1,115 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import test from "node:test";
+import { createAssistantMessageEventStream, createProvider, fauxAssistantMessage, fauxProvider, fauxToolCall, getCurrentTools, contentText,
+  InMemoryCredentialStore, InMemoryModelsStore, type Context, type AssistantMessage } from "@earendil-works/pi-ai";
+import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { appendCodingOwnerMessage, createCodingCheckpoint, parseCodingCheckpoint, readyCodingCheckpoint, settleCodingTool, codingAcknowledgement } from "../../src/service/pi-coding-state.ts";
+import { runCodingPiSegment } from "../../src/service/pi-coding.ts";
+
+async function fixture(script: (context: Context, ordinal: number) => AssistantMessage) {
+  const model = fauxProvider({ api: "crew-coding-test" }).getModel();
+  const modelRuntime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsStore: new InMemoryModelsStore(), modelsPath: null, refreshOnCreate: false, allowModelNetwork: false });
+  let requests = 0;
+  const stream = (_model: unknown, context: Context) => {
+    const out = createAssistantMessageEventStream();
+    const message = { ...script(context, ++requests), api: model.api, provider: model.provider, model: model.id };
+    out.push({ type: "start", partial: fauxAssistantMessage("") });
+    assert.ok(message.stopReason === "stop" || message.stopReason === "toolUse");
+    out.push({ type: "done", reason: message.stopReason, message });
+    return out;
+  };
+  modelRuntime.registerNativeProvider(createProvider({ id: model.provider, models: [model], auth: { apiKey: { name: "Offline fixture", resolve: async () => ({ auth: {} }) } }, api: { stream, streamSimple: stream } }));
+  const profile = { model, modelRuntime, instructions: "Use the explicit coding tools. Never execute a tool in the model process." };
+  const initial = createCodingCheckpoint({ jobId: randomUUID(), episodeId: randomUUID(), model: { api: model.api, provider: model.provider, id: model.id } });
+  const command = { commandId: randomUUID(), text: "  Inspect e\u0301 exactly.\n", timestamp: Date.now() };
+  return { profile, checkpoint: appendCodingOwnerMessage(initial, command), command, requests: () => requests };
+}
+const proposed = () => fauxAssistantMessage([
+  fauxToolCall("read_file", { path: "source.txt" }, { id: "native-read" }),
+  fauxToolCall("run_command", { command: "printf would-run-only-in-a-container", purpose: "test" }, { id: "native-command" }),
+], { stopReason: "toolUse" });
+
+test("confined coding worker returns one native batch with no effects or SDK acknowledgement in its checkpoint", async () => {
+  const f = await fixture(context => {
+    assert.deepEqual(getCurrentTools(context.messages).map(tool => tool.name).sort(), ["ask_owner", "list_files", "patch_file", "read_file", "run_command", "search_files", "write_file"]);
+    const owner = context.messages.findLast(message => message.role === "user"); assert.ok(owner);
+    assert.equal(contentText(owner.content), "  Inspect e\u0301 exactly.\n");
+    return proposed();
+  });
+  const segmentId = randomUUID();
+  const result = await runCodingPiSegment({ checkpoint: f.checkpoint, segmentId, signal: new AbortController().signal }, f.profile);
+  assert.equal(result.kind, "proposed"); if (result.kind !== "proposed") return;
+  assert.deepEqual(result.proposals.map(call => call.nativeCallId), ["native-read", "native-command"]);
+  assert.deepEqual(result.proposals.map(call => call.request.kind), ["read", "command"]);
+  assert.ok(!JSON.stringify(result.checkpoint).includes(codingAcknowledgement));
+  assert.equal(f.requests(), 1); assert.equal(result.checkpoint.pending?.slots.length, 2);
+  const first = { role: "toolResult", toolCallId: "native-read", toolName: "read_file", timestamp: Date.now(), content: [{ type: "text", text: "exact host file result" }], isError: false };
+  const partiallySettled = settleCodingTool(JSON.parse(JSON.stringify(result.checkpoint)), first);
+  assert.deepEqual(settleCodingTool(partiallySettled, first), partiallySettled);
+  assert.throws(() => settleCodingTool(partiallySettled, { ...first, content: [{ type: "text", text: "changed" }] }), /conflict/);
+  await assert.rejects(runCodingPiSegment({ checkpoint: partiallySettled, segmentId: randomUUID(), signal: new AbortController().signal }, f.profile), /awaits a result/);
+  assert.equal(f.requests(), 1, "an unresolved batch cannot ask the model to continue");
+});
+
+test("fresh confined worker resumes only stored real results, followed by verbatim owner steering", async () => {
+  const steer = "\tKeep e\u0301 and /path exactly.\n  Cancel the second proposal before dispatch.  \n";
+  const f = await fixture((context, ordinal) => {
+    if (ordinal === 1) return proposed();
+    const calls = context.messages.filter(message => message.role === "assistant").flatMap(message => message.content.filter(part => part.type === "toolCall"));
+    assert.deepEqual(calls.map(call => call.id), ["native-read", "native-command"]);
+    const results = context.messages.filter(message => message.role === "toolResult");
+    assert.equal(results.length, 2); assert.deepEqual(results.map(result => result.toolCallId), ["native-read", "native-command"]);
+    assert.equal(contentText(results[0].content), "real persisted result\n"); assert.equal(results[1].isError, true);
+    const owner = context.messages.findLast(message => message.role === "user"); assert.ok(owner); assert.equal(contentText(owner.content), steer);
+    assert.ok(context.messages.findLastIndex(message => message.role === "toolResult") < context.messages.lastIndexOf(owner));
+    assert.ok(!JSON.stringify(context.messages).includes(codingAcknowledgement));
+    return fauxAssistantMessage("Continued after actual host results and owner steering.");
+  });
+  const first = await runCodingPiSegment({ checkpoint: f.checkpoint, segmentId: randomUUID(), signal: new AbortController().signal }, f.profile);
+  assert.equal(first.kind, "proposed");
+  let checkpoint = parseCodingCheckpoint(JSON.parse(JSON.stringify(first.checkpoint)));
+  for (const [toolCallId, toolName, value, isError] of [["native-read", "read_file", "real persisted result\n", false], ["native-command", "run_command", "Superseded by owner steering before dispatch.", true]] as const) {
+    checkpoint = settleCodingTool(checkpoint, { role: "toolResult", toolCallId, toolName, timestamp: Date.now(), content: [{ type: "text", text: value }], isError });
+  }
+  checkpoint = appendCodingOwnerMessage(checkpoint, { commandId: randomUUID(), text: steer, timestamp: Date.now() });
+  const result = await runCodingPiSegment({ checkpoint, segmentId: randomUUID(), signal: new AbortController().signal }, f.profile);
+  assert.equal(result.kind, "complete"); assert.equal(result.text, "Continued after actual host results and owner steering.");
+  assert.equal(result.checkpoint.pending, null); assert.equal(f.requests(), 2);
+  assert.equal(readyCodingCheckpoint(result.checkpoint).messages.filter(message => message.role === "toolResult").length, 2);
+});
+
+test("coding lane rejects duplicate native IDs and forbidden paths without authorizing effects", async () => {
+  for (const proposal of [fauxAssistantMessage([fauxToolCall("read_file", { path: "a" }, { id: "duplicate" }), fauxToolCall("read_file", { path: "b" }, { id: "duplicate" })], { stopReason: "toolUse" }),
+    fauxAssistantMessage([fauxToolCall("read_file", { path: "/etc/passwd" }, { id: "outside" })], { stopReason: "toolUse" })]) {
+    const f = await fixture(() => proposal);
+    await assert.rejects(runCodingPiSegment({ checkpoint: f.checkpoint, segmentId: randomUUID(), signal: new AbortController().signal }, f.profile));
+    assert.equal(f.requests(), 1);
+  }
+});
+
+test("owner admission replays exact text once and coding model identity cannot silently change", async () => {
+  const f = await fixture(() => fauxAssistantMessage("done"));
+  assert.deepEqual(appendCodingOwnerMessage(f.checkpoint, { ...f.command, timestamp: f.command.timestamp + 1 }), f.checkpoint);
+  assert.throws(() => appendCodingOwnerMessage(f.checkpoint, { ...f.command, text: f.command.text.trim() }), /conflict/);
+  await assert.rejects(runCodingPiSegment({ checkpoint: { ...f.checkpoint, model: { ...f.checkpoint.model, id: "replacement" } }, segmentId: randomUUID(), signal: new AbortController().signal }, f.profile), /mismatch/);
+  assert.equal(f.requests(), 0);
+});
+
+test("owner question waits across a fresh worker and redelivers the exact saved answer", async () => {
+  const answer = "  Inspect e\u0301 without running tests.\n";
+  const f = await fixture((context, ordinal) => {
+    if (ordinal === 1) return fauxAssistantMessage([fauxToolCall("ask_owner", { question: "Which check should run next?" }, { id: "native-question" })], { stopReason: "toolUse" });
+    const result = context.messages.findLast(message => message.role === "toolResult"); assert.ok(result);
+    assert.equal(result.toolName, "ask_owner"); assert.equal(result.toolCallId, "native-question"); assert.equal(contentText(result.content), answer);
+    return fauxAssistantMessage("Owner answer received.");
+  });
+  const first = await runCodingPiSegment({ checkpoint: f.checkpoint, segmentId: randomUUID(), signal: new AbortController().signal }, f.profile);
+  assert.equal(first.kind, "proposed"); if (first.kind !== "proposed") return;
+  assert.deepEqual(first.proposals[0].request, { kind: "ask_owner", question: "Which check should run next?" });
+  await assert.rejects(runCodingPiSegment({ checkpoint: first.checkpoint, segmentId: randomUUID(), signal: new AbortController().signal }, f.profile), /awaits a result/);
+  assert.equal(f.requests(), 1);
+  const saved = settleCodingTool(JSON.parse(JSON.stringify(first.checkpoint)), { role: "toolResult", toolCallId: "native-question", toolName: "ask_owner", timestamp: Date.now(), content: [{ type: "text", text: answer }], isError: false });
+  const second = await runCodingPiSegment({ checkpoint: saved, segmentId: randomUUID(), signal: new AbortController().signal }, f.profile);
+  assert.equal(second.text, "Owner answer received."); assert.equal(f.requests(), 2);
+});

@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { DriverInput } from "./activities.ts";
 import type { PiMode } from "./pi-state.ts";
 import type { TrustedNativeInput } from "./trusted-native-types.ts";
+import type { CodingCheckpoint } from "./pi-coding-state.ts";
 
 // The host and its confined Pi worker exchange newline-delimited JSON over descriptor 3, and this module is
 // the only definition of what crosses it. Node's own IPC channel is not used: one malformed line from the
@@ -13,9 +14,11 @@ import type { TrustedNativeInput } from "./trusted-native-types.ts";
 export type MemberInput = Pick<DriverInput, "threadId" | "runId" | "text" | "checkpoint" | "projectContext" | "childResults" | "continuation">;
 /** The JSON fields of a trusted application turn's input; the registered tools run on the host. */
 export type TrustedInput = Pick<TrustedNativeInput, "text" | "context" | "checkpoint" | "tools">;
+export type CodingInput = { checkpoint: CodingCheckpoint; segmentId: string };
 export type PiCommand =
   | { kind: "member"; mode: PiMode; instructions?: string; allowRecordWorkItem?: boolean; input: MemberInput }
-  | { kind: "trusted"; instructions?: string; input: TrustedInput };
+  | { kind: "trusted"; instructions?: string; input: TrustedInput }
+  | { kind: "coding"; instructions?: string; input: CodingInput };
 /** Host to worker, the first frame. The profile's headers never cross. */
 export type PiStart = PiCommand & { model: Omit<Model<Api>, "headers"> };
 /** Host to worker, every later frame. A failed dispatch kills the worker, so no frame reports one. */

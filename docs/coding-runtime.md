@@ -62,3 +62,38 @@ Pi SDK's pause and continuation behavior across fresh processes. Hosted
 `rootless-runtime.yml` probes resource limits, descendant termination, isolated
 public egress, and project quotas on an owned disposable VM. Those probes do
 not qualify a production host or complete the coding runtime.
+
+## Confined Pi cycles
+
+`pi-coding.ts` checks each worker result against the model response observed
+by the host. `pi-coding-session.ts` runs in the existing credential-free Pi
+worker. It registers six explicit coding tools and `ask_owner`, with no ambient
+extensions or operator configuration. Tool callbacks acknowledge proposals
+without running effects. The SDK ends after one model cycle.
+
+The checkpoint retains original native call IDs and arguments. Pending slots
+hold proposed calls or authoritative stored tool results. An unresolved batch
+cannot invoke the model. Once every slot is settled, a fresh worker restores
+the original proposal and real results. SDK acknowledgements never enter that
+checkpoint. Owner steering follows the results and retains its exact text.
+
+The host validates the history prefix, job, episode, session, model, owner
+receipts, new segment ID, SDK system changes, and complete model response.
+Pi's own recorded `thinkingLevel: off` annotation is accounted for explicitly.
+The host supplies usage from its observed response. It permits one request
+per invocation and imposes a ten-minute deadline. A checkpoint holds at most
+24 pending calls and 2 MiB of encoded JSON. Episode rollover and durable
+cross-segment budget admission still require workflow integration.
+
+The production coding lane tests use the actual confined worker:
+
+```sh
+	node --test tests/service/pi-coding.test.ts tests/service/pi-channel.test.ts tests/service/job-tools.test.ts
+```
+
+Repository tools are packaged separately in `packaging/coding-tools/`. Their
+image starts as user 65534 and consumes one JSON request. The runtime must add
+the resource, mount, network, quota, and termination controls before dispatch.
+The hosted tool proof supplies those container controls with networking
+disabled. Production manager, journal, workflow, egress, and quota allocation
+still need to be connected. No public job endpoint enables execution yet.
