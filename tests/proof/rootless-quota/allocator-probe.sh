@@ -11,6 +11,13 @@ crew_user=crew-rootless-probe
 crew_uid=$(id -u "$crew_user");crew_gid=$(id -g "$crew_user")
 [[ $crew_mount == /home/crew-rootless-probe/quota-work/mount && $crew_backing == "$crew_runtime/quota-backing/backing.img" && $crew_loop =~ ^/dev/loop[0-9]+$ ]] || fail 'unexpected owned fixture paths'
 [[ ! -e /opt/crew && ! -e /etc/crew && ! -e /var/lib/crew && ! -e /run/crew-workspace && ! -e /etc/systemd/system/crew-workspace-allocator.service && ! -e $crew_out ]] || fail 'allocator installation paths already exist'
+[[ ! -e /run/crew-job-runtime-proof ]] || fail 'runtime API fixture paths already exist'
+if getent passwd 61001 >/dev/null || getent group 61001 >/dev/null || getent passwd crew-runtime-proof-client >/dev/null || getent group crew-runtime-proof-clients >/dev/null;then fail 'runtime API client identity already exists';fi
+groupadd --gid 61001 crew-runtime-proof-clients
+useradd --uid 61001 --gid 61001 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin crew-runtime-proof-client
+usermod --append --groups crew-runtime-proof-clients "$crew_user"
+install -d -m 0755 /run/crew-job-runtime-proof
+install -d -m 0750 -o "$crew_user" -g crew-runtime-proof-clients /run/crew-job-runtime-proof/api
 "$crew_programs/loop-identity" "$crew_loop" "$crew_backing" > /dev/null
 [[ $(blkid -p -s UUID -o value "$crew_loop") == "$crew_uuid" && $(stat -c %d "$crew_mount") == "$crew_dev" ]] || fail 'owned loop identity changed'
 install -d -m 0755 "$crew_out" /opt/crew/runtime/bin "$crew_programs/app/src/service" "$crew_programs/app/node_modules/zod" "$crew_programs/app/tests/proof/rootless-quota" "$crew_programs/app/tests/proof/job-runtime" /etc/crew /var/lib/crew
@@ -40,7 +47,7 @@ crew_bound=1
 install -m 0555 "$crew_programs/job-workspace" /opt/crew/runtime/bin/job-workspace
 install -m 0555 "$crew_runtime/coding-tools/node" /opt/crew/runtime/bin/node
 [[ $(/opt/crew/runtime/bin/node --version) == v24.22.3 ]] || fail 'wrong pinned Node'
-for source in job-workspace-allocation.ts job-workspace-service.ts canonical-json.ts job-runtime-state.ts job-runtime.ts job-docker.ts job-tools.ts job-workspace-client.ts;do
+for source in job-workspace-allocation.ts job-workspace-service.ts canonical-json.ts job-runtime-state.ts job-runtime.ts job-runtime-service.ts job-runtime-client.ts job-docker.ts job-tools.ts job-workspace-client.ts;do
   install -m 0644 "$GITHUB_WORKSPACE/src/service/$source" "$crew_programs/app/src/service/$source"
 done
 install -m 0644 "$crew_source/allocator-child.mts" "$crew_programs/app/tests/proof/rootless-quota/allocator-child.mts"

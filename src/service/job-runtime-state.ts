@@ -13,6 +13,8 @@ const containerId = z.string().regex(/^[a-f0-9]{64}$/);
 export const runtimeScope = z.strictObject({ jobId: uuid, generation });
 export const runtimeTarget = runtimeScope.extend({ operationId: uuid, attemptId: uuid });
 export const runtimeDispatch = runtimeTarget.extend({ request: codingToolRequest });
+export const runtimeAdoption = z.strictObject({ jobId: uuid, previousGeneration: generation.or(z.literal(0)), adoptionId: uuid });
+export const runtimeAcknowledgment = runtimeTarget.extend({ resultDigest: digest });
 export const runtimeExit = z.strictObject({ containerId, finishedAt: z.iso.datetime(), exitCode: z.int().min(0).max(255),
   noDescendants: z.literal(true), evidenceDigest: digest });
 export const runtimeTermination = runtimeExit.omit({ finishedAt: true, exitCode: true }).extend({ terminatedAt: z.iso.datetime() });
@@ -36,8 +38,9 @@ const registry = z.strictObject({ version: z.literal(1), installationId: uuid, p
 type Registry = z.infer<typeof registry>;
 const missing = (error: unknown) => error instanceof Error && "code" in error && error.code === "ENOENT";
 
+export const runtimeRefusalCode = z.enum(["host_unqualified", "runtime_recovery_required", "stale_generation", "runtime_conflict", "runtime_busy", "runtime_capacity", "attempt_not_found"]);
 export class RuntimeRefused extends Error {
-  readonly code: "host_unqualified" | "runtime_recovery_required" | "stale_generation" | "runtime_conflict" | "runtime_busy" | "runtime_capacity" | "attempt_not_found";
+  readonly code: z.infer<typeof runtimeRefusalCode>;
   constructor(code: RuntimeRefused["code"]) {
     super(code); this.name = "RuntimeRefused"; this.code = code;
   }
@@ -118,7 +121,7 @@ export class RuntimeState {
     return structuredClone(saved);
   }
   async adopt(input: unknown) {
-    const value = z.strictObject({ jobId: uuid, previousGeneration: generation.or(z.literal(0)), adoptionId: uuid }).parse(input);
+    const value = runtimeAdoption.parse(input);
     const previous = this.value.jobs.find(job => job.jobId === value.jobId);
     if (previous?.generation === value.previousGeneration + 1 && previous.adoptionId === value.adoptionId && previous.phase === "active") return previous.generation;
     if ((previous?.generation ?? 0) !== value.previousGeneration) throw new RuntimeRefused("stale_generation");

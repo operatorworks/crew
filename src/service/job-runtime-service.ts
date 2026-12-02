@@ -1,5 +1,6 @@
 import { createServer } from "node:http";
-import { chmod, chown, lstat, realpath } from "node:fs/promises";
+import { chmod, chown, lstat, realpath, unlink } from "node:fs/promises";
+import { createConnection } from "node:net";
 import { dirname } from "node:path";
 import { z } from "zod";
 import { JobRuntime } from "./job-runtime.ts";
@@ -12,8 +13,19 @@ export async function jobRuntimeServer(runtime: JobRuntime, input: { socketPath:
   const uid = process.getuid?.(), directory = dirname(config.socketPath), metadata = await lstat(directory);
   if (uid === undefined || uid < 1000 || config.clientGid === process.getgid?.() || !process.getgroups?.().includes(config.clientGid) ||
       !metadata.isDirectory() || metadata.uid !== uid || (metadata.mode & 0o027) || await realpath(directory) !== directory) throw new RuntimeRefused("host_unqualified");
-  await runtime.preflight();
   await chown(directory, uid, config.clientGid); await chmod(directory, 0o750);
+  try {
+    const socket = await lstat(config.socketPath);
+    if (!socket.isSocket() || socket.uid !== uid || socket.gid !== config.clientGid || (socket.mode & 0o7777) !== 0o660) throw new RuntimeRefused("host_unqualified");
+    await new Promise<void>((resolve, reject) => {
+      const peer = createConnection(config.socketPath);
+      const timer = setTimeout(() => { peer.destroy(); reject(new RuntimeRefused("runtime_recovery_required")); }, 1000);
+      peer.once("connect", () => { peer.destroy(); clearTimeout(timer); reject(new RuntimeRefused("runtime_busy")); });
+      peer.once("error", error => { clearTimeout(timer); if ("code" in error && error.code === "ECONNREFUSED") resolve(); else reject(new RuntimeRefused("runtime_recovery_required")); });
+    });
+    await unlink(config.socketPath);
+  } catch (error) { if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error; }
+  await runtime.preflight();
   const server = createServer({ maxHeaderSize: 4096 }, async (request, response) => {
     const send = (status: number, body: unknown) => {
       if (response.destroyed) return;
@@ -46,7 +58,8 @@ export async function jobRuntimeServer(runtime: JobRuntime, input: { socketPath:
   server.maxConnections = 32; server.maxRequestsPerSocket = 1;
   server.once("close", () => runtime.close());
   server.requestTimeout = 5000; server.headersTimeout = 5000; server.keepAliveTimeout = 1000;
-  await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(config.socketPath, () => { server.off("error", reject); resolve(); }); });
+  try { await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(config.socketPath, () => { server.off("error", reject); resolve(); }); }); }
+  catch (error) { runtime.close(); throw error; }
   try { await chown(config.socketPath, uid, config.clientGid); await chmod(config.socketPath, 0o660); }
   catch (error) { server.close(); throw error; }
   return server;

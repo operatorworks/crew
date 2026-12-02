@@ -132,6 +132,7 @@ try {
   mkdirSync(runtimeRoot, { mode: 0o700 }); chownSync(runtimeRoot, config.execution.uid, config.execution.gid);
   for (const directory of ['state', 'output']) { mkdirSync(join(runtimeRoot, directory), { mode: 0o700 }); chownSync(join(runtimeRoot, directory), config.execution.uid, config.execution.gid); }
   const runtimeConfig = { directory: join(runtimeRoot, 'state'), installationId: config.installationId, policyDigest: registry().policyDigest,
+    api: { socket: '/run/crew-job-runtime-proof/api/runtime.sock', executionUid: config.execution.uid, executionGid: config.execution.gid, clientGid: 61001 },
     networkPolicyDigest: (await import('./app/src/service/canonical-json.ts')).canonicalDigest({ kind: 'isolated-fixture-bridges', jobs: [jobA, jobB] }),
     docker: { socket: `/run/user/${config.execution.uid}/docker.sock`, imageId: readFileSync('/home/crew-rootless-probe/crew-coding-tools/image-id.txt', 'utf8').trim() },
     workspaces: { socket: '/run/crew-workspace/allocator.sock', poolPath: config.pool.path, poolUuid: config.pool.uuid, device: config.pool.device,
@@ -142,7 +143,14 @@ try {
   const runtimeProbe = spawn('/usr/sbin/runuser', ['--user', 'crew-rootless-probe', '--', '/usr/bin/env', '-i', node, join(base, 'app/tests/proof/job-runtime/controller.mts'), runtimeConfigPath], { env: {}, stdio: ['ignore', 'pipe', 'pipe'] });
   let runtimeStdout = '', runtimeStderr = '';
   runtimeProbe.stdout.on('data', bytes => { runtimeStdout += bytes.toString(); }); runtimeProbe.stderr.on('data', bytes => { runtimeStderr += bytes.toString(); });
-  const runtimeResult = await new Promise((resolveDone, reject) => { runtimeProbe.once('error', reject); runtimeProbe.once('close', (code, signal) => resolveDone({ code, signal, stdout: runtimeStdout, stderr: runtimeStderr })); });
+  const runtimeDone = new Promise((resolveDone, reject) => { runtimeProbe.once('error', reject); runtimeProbe.once('close', (code, signal) => resolveDone({ code, signal, stdout: runtimeStdout, stderr: runtimeStderr })); });
+  await Promise.race([until(() => existsSync(join(runtimeRoot, 'output/api-ready'))), runtimeDone.then(result => { throw new Error(`Runtime exited before API ready: ${JSON.stringify(result)}`); })]);
+  const clientAccess = command('/usr/sbin/runuser', ['--user', 'crew-runtime-proof-client', '--', '/usr/bin/env', '-i', node, '-e',
+    `const assert=require('node:assert/strict');const fs=require('node:fs');const net=require('node:net');assert.throws(()=>fs.readFileSync('${runtimeConfig.directory}/runtime.json'),e=>e.code==='EACCES');const denied=path=>new Promise((ok,bad)=>{const s=net.createConnection(path);s.once('connect',()=>{s.destroy();bad(new Error('private control socket reachable'))});s.once('error',e=>e.code==='EACCES'?ok():bad(e))});Promise.all([denied('${runtimeConfig.docker.socket}'),denied('/run/crew-workspace/allocator.sock')]).then(()=>{require('node:http').request({socketPath:'${runtimeConfig.api.socket}',path:'/v1/fixture-no-effects',method:'POST'},r=>{r.resume();r.once('end',()=>{assert.equal(r.statusCode,404);process.stdout.write('worker_api_only')})}).on('error',e=>{throw e}).end('{}')})`]);
+  assert.equal(clientAccess, 'worker_api_only');
+  writeFileSync(join(runtimeRoot, 'output/client-access.json'), JSON.stringify({ runtimeApiReachable: true, runtimeStateDenied: true, dockerSocketDenied: true, rootAllocatorSocketDenied: true, clientUid: 61001 }));
+  writeFileSync(join(runtimeRoot, 'output/client-verified'), 'verified');
+  const runtimeResult = await runtimeDone;
   command('/usr/bin/cp', ['-a', join(runtimeRoot, 'output'), join(output, 'coding-runtime')]);
   writeFileSync(join(output, 'coding-runtime-controller.json'), JSON.stringify(runtimeResult));
   assert.equal(runtimeResult.code, 0, runtimeResult.stderr);

@@ -6,7 +6,7 @@ import { z } from "zod";
 import { canonicalDigest } from "./canonical-json.ts";
 import { JobDocker, type ContainerObservation } from "./job-docker.ts";
 import { JobWorkspaces } from "./job-workspace-client.ts";
-import { RuntimeState, RuntimeRefused, runtimeDispatch, runtimeTarget, runtimeScope, runtimeExit, runtimeTermination, type RuntimeAttempt } from "./job-runtime-state.ts";
+import { RuntimeState, RuntimeRefused, runtimeDispatch, runtimeTarget, runtimeScope, runtimeExit, runtimeTermination, runtimeAcknowledgment, type RuntimeAttempt } from "./job-runtime-state.ts";
 
 export const jobNetworkLease = z.strictObject({ jobId: z.uuid(), name: z.string().regex(/^crew-job-[a-f0-9-]{36}$/),
   proxy: z.string().url().refine(value => /^http:\/\/[0-9.]+:8080$/.test(value)) });
@@ -155,7 +155,7 @@ export class JobRuntime {
   }
   quiesce(input: unknown) { return this.options.state.serial(() => this.options.state.quiesce(input)); }
   async acknowledge(input: unknown) {
-    const value = runtimeTarget.extend({ resultDigest: z.string().regex(/^[a-f0-9]{64}$/) }).parse(input), { state, docker } = this.options;
+    const value = runtimeAcknowledgment.parse(input), { state, docker } = this.options;
     return state.serial(async () => {
       const attempt = state.get({ jobId: value.jobId, generation: value.generation, operationId: value.operationId, attemptId: value.attemptId });
       if (attempt.phase.kind === "retired") {

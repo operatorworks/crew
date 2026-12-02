@@ -104,6 +104,9 @@ disabled. No public job endpoint enables execution yet.
 `job-runtime.ts` connects the physical tool image to the privileged quota
 allocator. The execution account owns its rootless Docker socket. Its private
 API uses a separate client group, which must not grant access to that socket.
+`JobRuntimeClient` checks the API directory and socket ownership and permissions
+on each call, bounds responses, and performs no automatic mutation retries.
+After a crash the service replaces only its verified, inactive Unix socket.
 `job-runtime-launch` refuses root and holds an exclusive kernel lock on the
 private state directory across exec. It supplies a cleared environment.
 

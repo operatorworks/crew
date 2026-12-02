@@ -6,17 +6,19 @@ import { createInterface } from "node:readline";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
-import { runtimeAttempt, type RuntimeAttempt } from "../../../src/service/job-runtime-state.ts";
+import { runtimeAttempt, RuntimeRefused, type RuntimeAttempt } from "../../../src/service/job-runtime-state.ts";
+import { JobRuntimeClient, runtimeClientConfiguration } from "../../../src/service/job-runtime-client.ts";
 import { canonicalDigest } from "../../../src/service/canonical-json.ts";
 
 const configPath = process.argv[2];
 const config = z.object({ directory: z.string(), installationId: z.uuid(), policyDigest: z.string(), docker: z.object({ socket: z.string(), imageId: z.string() }),
+  api: runtimeClientConfiguration,
   workspaces: z.object({ poolPath: z.string() }), jobs: z.tuple([z.uuid(), z.uuid()]), output: z.string() }).parse(JSON.parse(await readFile(configPath, "utf8")));
 assert.equal(process.versions.node, "24.22.3"); assert.ok((process.getuid?.() ?? 0) >= 1000);
 const base = "/opt/crew-rootless-probe-29.10.1/quota-fixtures/app", node = "/opt/crew/runtime/bin/node";
 const docker = (...args: string[]) => execFileSync("/opt/crew-rootless-probe-29.10.1/bin/docker", args, {
   encoding: "utf8", timeout: 30000, maxBuffer: 1024 ** 2, env: { PATH: "/usr/sbin:/usr/bin:/sbin:/bin", DOCKER_HOST: `unix://${config.docker.socket}` } });
-const response = z.union([z.strictObject({ result: z.unknown() }), z.strictObject({ code: z.string() })]);
+const client = new JobRuntimeClient(config.api);
 let sequence = 0, managerSequence = 0;
 async function start() {
   const child = spawn("/opt/crew/runtime/bin/job-runtime-launch", [config.directory, node, join(base, "tests/proof/job-runtime/child.mts"), configPath], { stdio: ["pipe", "pipe", "pipe"] });
@@ -27,12 +29,22 @@ async function start() {
   }); });
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
   const first = await lines.next(); assert.equal(first.done, false, stderr); assert.deepEqual(JSON.parse(first.value), { ready: true });
+  child.stdin.end();
   return { child, exit, async call(action: string, value: unknown) {
-    child.stdin.write(JSON.stringify({ action, value }) + "\n");
     const timer = setTimeout(() => child.kill("SIGKILL"), 30000);
     try {
-      const line = await lines.next(); assert.equal(line.done, false, stderr);
-      const result = response.parse(JSON.parse(line.value));
+      let result: { result: unknown } | { code: string };
+      try {
+        switch (action) {
+          case "adopt": result = { result: await client.adopt(value) }; break;
+          case "dispatch": result = { result: await client.dispatch(value) }; break;
+          case "status": result = { result: await client.status(value) }; break;
+          case "acknowledge": result = { result: await client.acknowledge(value) }; break;
+          case "terminate": result = { result: await client.terminate(value) }; break;
+          case "quiesce": await client.quiesce(value); result = { result: null }; break;
+          default: throw new Error("Unknown fixture action");
+        }
+      } catch (error) { if (!(error instanceof RuntimeRefused)) throw error; result = { code: error.code }; }
       await writeFile(join(config.output, `${++sequence}-${action}.json`), JSON.stringify(result)); return result;
     } finally { clearTimeout(timer); }
   } };
@@ -66,6 +78,14 @@ try {
     docker("network", "create", "--internal", "--ipv6", "--subnet", `10.240.${index + 1}.0/24`, "--subnet", `fd69:7:${index + 1}::/64`, "--label", `crew.runtime-fixture=${config.installationId}`, name); networks.push(name);
   }
   manager = await start();
+  await writeFile(join(config.output, "api-ready"), "ready");
+  let clientVerified = false;
+  for (let i = 0; i < 100; i++) {
+    try { if ((await readFile(join(config.output, "client-verified"), "utf8")) === "verified") { clientVerified = true; break; } }
+    catch (error) { if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error; }
+    await delay(100);
+  }
+  assert.equal(clientVerified, true, "Separate worker account must reach only the runtime API");
   const [jobA, jobB] = config.jobs;
   for (const jobId of config.jobs) assert.equal(await invoke("adopt", { jobId, previousGeneration: 0, adoptionId: randomUUID() }), 1);
   const once = { ...target(jobB), request: command("chmod 0755 .; printf once >> effect-count; printf finished") };
@@ -123,7 +143,8 @@ try {
   await writeFile(join(config.output, "runtime-state.json"), await readFile(join(config.directory, "runtime.json")));
   await writeFile(join(config.output, "result.json"), JSON.stringify({ codingRuntime: "passed", persistedResultReplayAfterManagerRestart: true, sameRunningContainerRecovered: true,
     staleNewOperationRefused: true, globalTwoContainerLimit: true, wholeContainerTerminationAndHeartbeatStopped: true, unknownResultPreservedAfterControl: true,
-    actualRootAllocatorAndAssignedUid: true, repositoryDirectoryModeChangesAccepted: true, completionObservedWithoutWorkerPolling: true, productionEgressIntegration: "unrun", workflowSqlIntegration: "unrun" }));
+    actualRootAllocatorAndAssignedUid: true, repositoryDirectoryModeChangesAccepted: true, completionObservedWithoutWorkerPolling: true, actualPrivateUnixApiClient: true,
+    separateWorkerAccountVerified: true, productionEgressIntegration: "unrun", workflowSqlIntegration: "unrun" }));
 } catch (error) {
   failed = true;
   await writeFile(join(config.output, "failure.json"), JSON.stringify(error instanceof Error ? { message: error.message, stack: error.stack } : { message: "unknown" }));
