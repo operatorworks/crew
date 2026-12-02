@@ -20,7 +20,7 @@ install -d -m 0755 /run/crew-job-runtime-proof
 install -d -m 0750 -o "$crew_user" -g crew-runtime-proof-clients /run/crew-job-runtime-proof/api
 "$crew_programs/loop-identity" "$crew_loop" "$crew_backing" > /dev/null
 [[ $(blkid -p -s UUID -o value "$crew_loop") == "$crew_uuid" && $(stat -c %d "$crew_mount") == "$crew_dev" ]] || fail 'owned loop identity changed'
-install -d -m 0755 "$crew_out" /opt/crew/runtime/bin "$crew_programs/app/src/service" "$crew_programs/app/node_modules/zod" "$crew_programs/app/tests/proof/rootless-quota" "$crew_programs/app/tests/proof/job-runtime" /etc/crew /var/lib/crew
+install -d -m 0755 "$crew_out" /opt/crew/runtime/bin "$crew_programs/app/src/service" "$crew_programs/app/node_modules" "$crew_programs/app/tests/proof/rootless-quota" "$crew_programs/app/tests/proof/job-runtime" /etc/crew /var/lib/crew
 install -d -m 0700 /var/lib/crew/runtime-state /var/lib/crew/runtime-state/jobs
 install -d -m 0711 /var/lib/crew/workspaces
 crew_bound=0;crew_complete=0
@@ -58,21 +58,7 @@ done
 /usr/bin/cc -std=c11 -O2 -Wall -Wextra -Werror -Wl,-z,relro,-z,now "$GITHUB_WORKSPACE/native/job-runtime-launch.c" -o /opt/crew/runtime/bin/job-runtime-launch
 chmod 0555 /opt/crew/runtime/bin/job-runtime-launch
 printf '%s\n' '{"type":"module","private":true}' > "$crew_programs/app/package.json"
-crew_zod_url=$(jq -r '.packages["node_modules/zod"].resolved' "$GITHUB_WORKSPACE/package-lock.json")
-crew_zod_integrity=$(jq -r '.packages["node_modules/zod"].integrity' "$GITHUB_WORKSPACE/package-lock.json")
-[[ $crew_zod_url =~ ^https://registry\.npmjs\.org/zod/-/zod-[0-9.]+\.tgz$ && $crew_zod_integrity == sha512-* ]] || fail 'unexpected pinned schema package'
-curl --fail --silent --show-error --max-time 30 "$crew_zod_url" -o "$crew_programs/zod.tgz"
-[[ sha512-$(openssl dgst -sha512 -binary "$crew_programs/zod.tgz" | openssl base64 -A) == "$crew_zod_integrity" ]] || fail 'schema package integrity mismatch'
-python3 - "$crew_programs/zod.tgz" "$crew_programs/app/node_modules/zod" <<'PY'
-import tarfile,pathlib,sys
-with tarfile.open(sys.argv[1]) as archive:
- members=archive.getmembers();assert len(members)<10000 and sum(item.size for item in members)<32*1024*1024
- for item in members:
-  parts=pathlib.PurePosixPath(item.name).parts
-  assert parts[0]=='package' and '..'not in parts and not item.name.startswith('/') and (item.isfile()or item.isdir())
-  item.name='/'.join(parts[1:])
- archive.extractall(sys.argv[2],members=[item for item in members if item.name],filter='data')
-PY
+/bin/bash "$GITHUB_WORKSPACE/scripts/stage-zod" "$crew_programs/app/node_modules/zod"
 ln -s "$crew_programs/app" /opt/crew/current
 install -m 0644 "$GITHUB_WORKSPACE/deploy/vm/crew-workspace-allocator.service" /etc/systemd/system/crew-workspace-allocator.service
 crew_child_pid=$(cat "/run/user/$crew_uid/dockerd-rootless/child_pid")

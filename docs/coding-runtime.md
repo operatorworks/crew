@@ -140,3 +140,16 @@ Repository commands may change permissions on their own workspace, home, and
 cache roots. The allocator checks their owner, device, project inheritance, and
 quota on reuse. The enclosing execution-owned directory remains private and is
 never mounted into the job.
+
+The egress proxy is packaged in `packaging/coding-egress/` with the same pinned
+Node base as the coding tools. Its address policy is `job-egress-policy.ts`,
+which reuses the webhook destination validator. The proxy validates a bounded
+configuration, binds both job-facing addresses, refuses kernel forwarding, and
+pins every upstream connection to checked DNS answers. Its image health check
+connects to both listeners. `scripts/stage-zod` stages only the lockfile-pinned
+schema package after checking archive integrity and safe extraction.
+
+The hosted egress proof builds this image, reads its source files back to
+compare their hashes, and then exercises public downloads and bypass attempts.
+The production network allocator and firewall lifecycle still need to connect
+this image to `JobRuntime`; packaging alone does not qualify that integration.

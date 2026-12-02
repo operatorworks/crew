@@ -22,7 +22,7 @@ as_exec(){ runuser --user "$crew_user" -- env -i HOME="$crew_user_home" USER="$c
 as_exec docker info --format '{{json .}}' | jq -e '(.SecurityOptions|any(startswith("name=rootless"))) and .CgroupVersion=="2" and .CgroupDriver=="systemd"' >/dev/null || fail 'wrong runtime'
 install -d -m 0755 "$crew_out" "$crew_programs" "$crew_fixture" "$crew_programs/src/service"
 install -d -m 0700 -o "$crew_user" -g "$crew_user" "$crew_work"
-for f in proxy.mts dns-fixture.mts canary.mts network.mts client.mts net-boundaries.c;do install -m 0644 "$crew_source/$f" "$crew_fixture/$f";done
+for f in dns-fixture.mts canary.mts network.mts client.mts net-boundaries.c;do install -m 0644 "$crew_source/$f" "$crew_fixture/$f";done
 # Always install the authoritative module, not a fork of its address policy.
 install -m 0644 "$crew_repo/src/service/webhook-target.ts" "$crew_programs/src/service/webhook-target.ts"
 install -m 0644 "$crew_repo/src/service/job-egress-policy.ts" "$crew_programs/src/service/job-egress-policy.ts"
@@ -137,6 +137,19 @@ for role in a b;do
  done
 done
 crew_phase=compile
+install -d -m 0755 "$crew_programs/image"
+for f in Dockerfile .dockerignore job-egress-health.mjs package.json;do install -m 0644 "$crew_repo/packaging/coding-egress/$f" "$crew_programs/image/$f";done
+for f in job-egress-proxy.ts job-egress-contract.ts job-egress-policy.ts webhook-target.ts;do install -m 0644 "$crew_repo/src/service/$f" "$crew_programs/image/$f";done
+/bin/bash "$crew_repo/scripts/stage-zod" "$crew_programs/image/zod" > "$crew_out/schema-package.json"
+as_exec docker build --network none --pull=false --no-cache --quiet "$crew_programs/image" > "$crew_out/proxy-image-id.txt"
+crew_proxy_image=$(tail -n 1 "$crew_out/proxy-image-id.txt")
+[[ $crew_proxy_image =~ ^sha256:[a-f0-9]{64}$ ]] || fail 'missing immutable proxy image'
+as_exec docker image inspect "$crew_proxy_image" > "$crew_out/proxy-image.json"
+create crew-egress-image-readback --network none --entrypoint /usr/local/bin/node "$crew_proxy_image" --version
+for f in job-egress-proxy.ts job-egress-contract.ts job-egress-policy.ts webhook-target.ts job-egress-health.mjs;do
+  as_exec docker cp "crew-egress-image-readback:/opt/crew/$f" - | tar -xOf - > "$crew_out/image-$f"
+  [[ $(sha256sum "$crew_out/image-$f" | cut -d' ' -f1) == $(sha256sum "$crew_programs/image/$f" | cut -d' ' -f1) ]] || fail 'proxy image source differs'
+done
 create crew-egress-compile --network none --mount "type=bind,source=$crew_work/build,target=/build" "$crew_image" cc -static -O2 -Wall -Wextra -o /build/net-boundaries /probe/tests/proof/rootless-egress/net-boundaries.c
 start crew-egress-compile;settled crew-egress-compile
 install -m 0555 "$crew_work/build/net-boundaries" "$crew_programs/net-boundaries"
@@ -161,9 +174,15 @@ create crew-sibling-canary --network crew-job-b --ip 172.29.252.90 --ip6 fd42:63
 start crew-egress-canary;start crew-sibling-canary;ready "$crew_work/ecanary/ready.json";ready "$crew_work/bcanary/ready.json"
 for role in a b;do
  if [[ $role == a ]];then j4=172.29.251.2;j6=fd42:6372:6577:fa::2;e4=172.29.253.2;e6=fd42:6372:6577:fe::2;else j4=172.29.252.2;j6=fd42:6372:6577:fb::2;e4=172.29.253.3;e6=fd42:6372:6577:fe::3;fi
- create "crew-proxy-$role" --network "crew-job-$role" --ip "$j4" --ip6 "$j6" --dns 172.29.253.53 --sysctl net.ipv4.ip_forward=0 --sysctl net.ipv6.conf.all.forwarding=0 --mount "type=bind,source=$crew_programs/config-proxy-$role,target=/config,readonly" --mount "type=bind,source=$crew_work/proxy-$role,target=/state" "$crew_image" node /probe/tests/proof/rootless-egress/proxy.mts
+ create "crew-proxy-$role" --network "crew-job-$role" --ip "$j4" --ip6 "$j6" --dns 172.29.253.53 --sysctl net.ipv4.ip_forward=0 --sysctl net.ipv6.conf.all.forwarding=0 --mount "type=bind,source=$crew_programs/config-proxy-$role,target=/config,readonly" --mount "type=bind,source=$crew_work/proxy-$role,target=/state" "$crew_proxy_image"
  as_exec timeout --kill-after=2s 15s docker network connect --ip "$e4" --ip6 "$e6" crew-egress-out "crew-proxy-$role"
  start "crew-proxy-$role";ready "$crew_work/proxy-$role/ready.json"
+ crew_proxy_healthy=0
+ for _ in {1..100};do
+  if [[ $(as_exec docker inspect "crew-proxy-$role" --format '{{.State.Health.Status}}') == healthy ]];then crew_proxy_healthy=1;break;fi
+  sleep 0.05
+ done
+ [[ $crew_proxy_healthy == 1 ]] || fail 'packaged proxy listener health check failed'
 done
 run_client(){
  local phase=$1 role=$2 net=$3;shift 3

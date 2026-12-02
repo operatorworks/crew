@@ -1,16 +1,23 @@
-/** Fixture prototype, not an installed production broker. No credential or request-body logging. */
+/** Credential-free public egress proxy. Runs only inside its dedicated container. */
 import {createServer,request as httpRequest} from 'node:http';
 import {connect,isIP} from 'node:net';
 import {Resolver} from 'node:dns/promises';
-import {readFileSync,writeFileSync} from 'node:fs';
+import {constants,openSync,closeSync,fstatSync,readFileSync,writeFileSync} from 'node:fs';
 import {networkInterfaces} from 'node:os';
 import {once} from 'node:events';
-import {choose,connectTarget,httpTarget,sameAddress,Denied} from '../../../src/service/job-egress-policy.ts';
-import {TargetRefusedError,type ResolvedAddress} from '../../../src/service/webhook-target.ts';
-const config=JSON.parse(readFileSync('/config/proxy.json','utf8'));
-if(!Array.isArray(config.bind)||config.bind.length!==2||config.bind.some((ip:unknown)=>typeof ip!=='string'||!isIP(ip))||typeof config.dns!=='string'||!isIP(config.dns)||!Array.isArray(config.controls)||config.controls.some((ip:unknown)=>typeof ip!=='string'||!isIP(ip)))throw new Error('invalid trusted fixture configuration');
+import {choose,connectTarget,httpTarget,sameAddress,Denied} from './job-egress-policy.ts';
+import {TargetRefusedError,type ResolvedAddress} from './webhook-target.ts';
+import {egressProxyConfig} from './job-egress-contract.ts';
+if(process.getuid?.()!==65534||process.env.CREW_EGRESS_PROXY!=='1')throw new Error('dedicated proxy container required');
+const descriptor=openSync('/config/proxy.json',constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+let input:unknown;
+try{
+ const metadata=fstatSync(descriptor);if(!metadata.isFile()||metadata.size>16384)throw new Error('invalid proxy configuration file');
+ input=JSON.parse(readFileSync(descriptor,'utf8'));
+}finally{closeSync(descriptor);}
+const config=egressProxyConfig.parse(input);
 for(const path of ['/proc/sys/net/ipv4/ip_forward','/proc/sys/net/ipv6/conf/all/forwarding'])if(readFileSync(path,'utf8').trim()!=='0')throw new Error('proxy kernel forwarding must be disabled');
-const own=Object.values(networkInterfaces()).flat().filter(Boolean).map(address=>address!.address);
+const own=Object.values(networkInterfaces()).flatMap(addresses=>addresses?.map(address=>address.address)??[]);
 if(config.bind.some((ip:string)=>!own.some(candidate=>sameAddress(ip,candidate))))throw new Error('listener is not a job-facing interface');
 const sockets=new Set<import('node:net').Socket>();
 const limit=32*1024*1024;
@@ -24,7 +31,7 @@ const lookup=async(host:string,signal:AbortSignal):Promise<ResolvedAddress[]>=>{
  return [...(a.status==='fulfilled'?a.value.map(address=>({address,family:4 as const})):[]),...(aaaa.status==='fulfilled'?aaaa.value.map(address=>({address,family:6 as const})):[])];
 };
 function code(error:unknown){return error instanceof Denied||error instanceof TargetRefusedError&&error.reason!=='resolution'?403:502;}
-function safeLog(kind:string){console.log(JSON.stringify({kind}));}
+function safeLog(kind:string){process.stderr.write(JSON.stringify({event:kind})+'\n');}
 function makeServer(bind:string){
  const server=createServer({maxHeaderSize:16*1024,requestTimeout:5000,headersTimeout:5000},async(req,res)=>{
   let upstream:ReturnType<typeof httpRequest>|undefined;
