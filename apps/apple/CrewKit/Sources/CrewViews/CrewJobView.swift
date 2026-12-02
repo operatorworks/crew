@@ -7,6 +7,9 @@ import SwiftUI
 struct CrewJobView: View {
     @Bindable var model: JobScreenModel
     @State private var confirmStop = false
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    #endif
     var body: some View {
         VStack(spacing: 0) {
             if let snapshot = model.observation.snapshot {
@@ -82,6 +85,9 @@ struct CrewJobView: View {
             Button("Stop automatic work", role: .destructive) { Task { await model.send(JobActions.control(.stop)) } }.accessibilityIdentifier("confirm-stop")
         }
         .navigationTitle("Job")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
     }
     private func controls(_ job: Components.Schemas.Job) -> some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 100))]) {
@@ -100,7 +106,12 @@ struct CrewJobView: View {
             if !model.draft.isEmpty { Text(model.draftIsSaved ? "Draft saved" : model.draftSaveFailed ? "Draft not saved. Copy your message before closing." : "Saving draft").font(.caption).foregroundStyle(model.draftSaveFailed ? Color.red : Color.secondary).accessibilityIdentifier("draft-state") }
             HStack(alignment: .bottom) {
             TextEditor(text: Binding(get: { model.draft }, set: { model.editDraft($0) }))
-                .frame(minHeight: 64, maxHeight: 130).autocorrectionDisabled().accessibilityLabel("Message").accessibilityIdentifier("job-composer")
+                #if os(iOS)
+                .frame(minHeight: 64, maxHeight: sizeClass == .compact ? 88 : 130)
+                #else
+                .frame(minHeight: 64, maxHeight: 130)
+                #endif
+                .autocorrectionDisabled().accessibilityLabel("Message").accessibilityIdentifier("job-composer")
                 .disabled(disabled || model.busy)
             Button("Send", systemImage: "arrow.up") { Task { await model.sendMessage() } }
                 .keyboardShortcut(.return, modifiers: .command).buttonStyle(.borderedProminent)

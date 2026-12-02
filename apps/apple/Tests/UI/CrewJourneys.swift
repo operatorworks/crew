@@ -32,7 +32,7 @@ import XCTest
             #if os(macOS)
             app.scrollViews["job-transcript"].scroll(byDeltaX: 0, deltaY: -500)
             #else
-            app.swipeUp()
+            app.scrollViews["job-transcript"].swipeUp()
             #endif
         }
         XCTAssertTrue(stop.waitForExistence(timeout: 5)); XCTAssertTrue(stop.isHittable)
