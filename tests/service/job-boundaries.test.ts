@@ -1,3 +1,4 @@
+import { releaseSqlFixture } from "./job-execution-fixtures.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -146,7 +147,7 @@ test("a merge arriving after admission rejects queued Resume and steering withou
 test("a finished reply cannot trigger another model request until new owner input is applied", async t => {
   const f = await modelFixture(t), started = await f.start(), commands = new JobCommands();
   await f.store.transaction(db => f.models.complete(db, started.completion));
-  await f.store.transaction(db => f.executions.release(db, { ...f.scope, termination: f.proof }));
+  await f.store.transaction(db => releaseSqlFixture(db, f.executions, { ...f.scope, termination: f.proof }));
   const acquired = await f.store.transaction(db => f.executions.acquire(db, { ownerId: f.scope.ownerId, jobId: f.scope.jobId }));
   assert.equal(acquired.kind, "acquired"); if (acquired.kind !== "acquired") throw new Error("Expected successor claim");
   const input = { ownerId: f.scope.ownerId, jobId: f.scope.jobId, generation: acquired.execution.generation,

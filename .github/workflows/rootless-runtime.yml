@@ -31,6 +31,7 @@ on:
       - 'src/service/sql/**'
       - 'src/service/pi-coding*.ts'
       - 'tests/service/job-executions.test.ts'
+      - 'tests/service/job-execution-fixtures.ts'
       - 'tests/service/job-operations.test.ts'
       - 'tests/service/job-tool-relay.test.ts'
       - 'tests/service/recovery.test.ts'

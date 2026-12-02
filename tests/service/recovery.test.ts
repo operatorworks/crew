@@ -223,7 +223,9 @@ test('real archive preserves occupied coding slots and worker identities while r
   await t.store.transaction(async db=>{
    await db.query('UPDATE birbcrew_ts.job_episodes SET checkpoint=$2 WHERE episode_id=$1',[job.activeEpisode,JSON.stringify(checkpoint)]);
    await db.query("UPDATE birbcrew_ts.job_commands SET receipt=jsonb_set(receipt,'{outcome}',$2::jsonb) WHERE command_id=$1",[commandId,JSON.stringify({kind:'applied',eventSequence:job.latestEventSequence})]);
-   await models.reserve(db,{ownerId:actor.ownerId,jobId,generation:claimed.execution.generation,workerId:claimed.execution.workerId,episodeId:job.activeEpisode});
+   if(i===0) await models.reserve(db,{ownerId:actor.ownerId,jobId,generation:claimed.execution.generation,workerId:claimed.execution.workerId,episodeId:job.activeEpisode});
+   else await executions.prepareRelease(db,{ownerId:actor.ownerId,jobId,generation:claimed.execution.generation,workerId:claimed.execution.workerId,
+    termination:{workerId:claimed.execution.workerId,terminatedAt:new Date().toISOString(),evidenceDigest:'d'.repeat(64)}});
    // Seed native-card bindings for archive/freeze coverage, independently of a
    // live question journey (which the job-questions suite exercises with Pi).
    const cardId=randomUUID(),nativeCallId=`archive-question-${i}`;
@@ -246,10 +248,14 @@ test('real archive preserves occupied coding slots and worker identities while r
  }
  const rows=(await restored.query('SELECT owner_id AS "ownerId",job_id AS "jobId",generation::float8 AS generation,worker_id AS "workerId" FROM birbcrew_ts.job_executions')).rows;
  assert.equal(rows.length,2);
- await assert.rejects(store.transaction(db=>executions.heartbeat(db,rows[0])),{code:'55000'});
  const model=(await restored.query('SELECT owner_id AS "ownerId",job_id AS "jobId",generation::float8 AS generation,worker_id AS "workerId",segment_id AS "segmentId" FROM birbcrew_ts.job_model_segments LIMIT 1')).rows[0];
+ await assert.rejects(store.transaction(db=>executions.heartbeat(db,{ownerId:model.ownerId,jobId:model.jobId,generation:model.generation,workerId:model.workerId})),{code:'55000'});
  await assert.rejects(store.transaction(db=>models.claimStart(db,model)),{code:'55000'});
  await assert.rejects(restored.query("UPDATE birbcrew_ts.job_cards SET closed_at=clock_timestamp()"),{code:'55000'});
+ const releasing=(await restored.query(`SELECT owner_id AS "ownerId",job_id AS "jobId",generation::float8 AS generation,worker_id AS "workerId",state->'termination' AS termination
+  FROM birbcrew_ts.job_executions WHERE state->>'kind'='releasing'`)).rows[0];
+ assert.ok(releasing);
+ await assert.rejects(store.transaction(db=>executions.release(db,releasing)),{code:'55000'});
  assert.equal((await restored.query('SELECT count(*)::int AS n FROM birbcrew_ts.job_execution_slots WHERE job_id IS NOT NULL AND NOT termination_proven')).rows[0].n,2);
  assert.equal((await recovery.status()).control.phase,'restored');
 });

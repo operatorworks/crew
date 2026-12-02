@@ -1,3 +1,4 @@
+import { releaseSqlFixture } from "./job-execution-fixtures.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
@@ -18,7 +19,7 @@ test("concurrent model retries share one cycle identity and exactly one committe
   const claims = await Promise.all(Array.from({ length: 10 }, () => f.store.transaction(db => f.models.claimStart(db, target))));
   assert.equal(claims.filter(claim => claim.kind === "start").length, 1); assert.equal(claims.filter(claim => claim.kind === "reconcile").length, 9);
   assert.equal(f.requests(), 0);
-  await assert.rejects(f.store.transaction(db => f.executions.release(db, { ...f.scope, termination: f.proof })), refused("recovery_required"));
+  await assert.rejects(f.store.transaction(db => releaseSqlFixture(db, f.executions, { ...f.scope, termination: f.proof })), refused("recovery_required"));
   await assert.rejects(f.store.transaction(db => new JobOperations().reserve(db, { ownerId: f.scope.ownerId, jobId: f.scope.jobId, generation: f.scope.generation,
     episodeId: f.input.episodeId, nativeCallId: "uncommitted-model-proposal", kind: "command", input: {} })), refused("operation_busy"));
 });
@@ -46,7 +47,7 @@ test("actual confined Pi output, native checkpoint and visible message commit on
   assert.deepEqual(await f.store.transaction(db => f.models.reserve(db, f.input)), saved);
   assert.equal((await f.store.transaction(db => f.models.claimStart(db, started.target))).kind, "settled");
   assert.equal(f.requests(), 1); assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_events WHERE event->>'provenance'='model'")).rows[0].n, 1);
-  await f.store.transaction(db => f.executions.release(db, { ...f.scope, termination: f.proof }));
+  await f.store.transaction(db => releaseSqlFixture(db, f.executions, { ...f.scope, termination: f.proof }));
   await assert.rejects(f.store.transaction(db => f.models.claimStart(db, started.target)), refused("stale_generation"));
 });
 
@@ -68,7 +69,7 @@ test("urgent control wins over uncommitted inference while preserving the prior 
   const abandoned = await f.store.transaction(db => f.models.abandon(db, { ...started.target, reason: "interrupted", termination: f.proof }));
   assert.equal(abandoned.state.kind, "abandoned");
   if (abandoned.state.kind === "abandoned") { assert.equal(abandoned.state.wasStarted, true); assert.equal(abandoned.state.usage.state, "unknown"); }
-  await f.store.transaction(db => f.executions.release(db, { ...f.scope, termination: f.proof }));
+  await f.store.transaction(db => releaseSqlFixture(db, f.executions, { ...f.scope, termination: f.proof }));
 });
 
 test("ordinary owner messages do not discard an uncommitted inference result", async t => {

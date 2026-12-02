@@ -8,6 +8,7 @@ import { appendCodingOwnerMessage, parseCodingCheckpoint, readyCodingCheckpoint 
 import { parseCodingProposal } from "../../src/service/pi-coding-tools.ts";
 import { runCodingPiSegment } from "../../src/service/pi-coding.ts";
 import { modelFixture } from "./job-model-fixtures.ts";
+import { releaseSqlFixture } from "./job-execution-fixtures.ts";
 
 const refused = (code: OperationRefused["code"]) => (error: unknown) => error instanceof OperationRefused && error.code === code;
 
@@ -72,10 +73,12 @@ test("cancellation-only admission refuses invented or changed native proposals a
   await f.pool.query("UPDATE birbcrew_ts.recovery_control SET phase='active',generation=NULL");
   assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_operations")).rows[0].n, 0);
   const saved = await f.store.transaction(db => journal.cancelProposal(db, proposal));
-  await f.store.transaction(db => journal.quiesce(db, { ownerId: f.scope.ownerId, jobId: f.scope.jobId, generation: f.scope.generation, termination: f.proof }));
-  await f.store.transaction(db => journal.adopt(db, { ownerId: f.scope.ownerId, jobId: f.scope.jobId, previousGeneration: f.scope.generation, adoptionId: randomUUID() }));
+  await f.store.transaction(db => deliverCodingResult(db, { ownerId: f.scope.ownerId, jobId: f.scope.jobId, generation: f.scope.generation, operationId: saved.operationId, attemptId: saved.attemptId }));
+  const delivered = await f.store.transaction(db => journal.get(db, { ownerId: f.scope.ownerId, operationId: saved.operationId }));
+  await f.store.transaction(db => releaseSqlFixture(db, f.executions, { ...f.scope, termination: f.proof }));
+  await f.store.transaction(db => f.executions.acquire(db, { ownerId: f.scope.ownerId, jobId: f.scope.jobId }));
   await assert.rejects(f.store.transaction(db => journal.cancelProposal(db, proposal)), refused("stale_generation"));
-  assert.deepEqual(await f.store.transaction(db => journal.cancelProposal(db, { ...proposal, generation: f.scope.generation + 1 })), saved);
+  assert.deepEqual(await f.store.transaction(db => journal.cancelProposal(db, { ...proposal, generation: f.scope.generation + 1 })), delivered);
 });
 
 test("a committed dispatch is reconciled rather than fabricated as a never-started cancellation", async t => {

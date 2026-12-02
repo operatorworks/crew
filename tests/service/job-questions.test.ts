@@ -1,3 +1,4 @@
+import { releaseSqlFixture } from "./job-execution-fixtures.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
@@ -71,7 +72,7 @@ test("answering while paused closes the question and retains the execution hold"
   await f.store.transaction(db => commands.applyControl(db, { ownerId: f.scope.ownerId, jobId: f.scope.jobId, commandId }));
   const target = await f.answer("Keep paused", f.card.cardId); await f.store.transaction(db => f.questions.answer(db, target));
   const job = await f.store.transaction(db => f.jobs.get(db, f.scope.ownerId, f.scope.jobId)); assert.equal(job.desired, "paused"); assert.equal(job.execution.kind, "paused");
-  await f.store.transaction(db => f.executions.release(db, { ...f.scope, termination: f.proof }));
+  await f.store.transaction(db => releaseSqlFixture(db, f.executions, { ...f.scope, termination: f.proof }));
   assert.equal((await f.store.transaction(db => f.executions.acquire(db, { ownerId: f.scope.ownerId, jobId: f.scope.jobId }))).kind, "parked");
   assert.equal(f.requests(), 1);
 });
@@ -136,7 +137,7 @@ test("a question ends its tool batch and releases capacity only after later repo
   const started = await f.start(); await f.store.transaction(db => f.models.complete(db, started.completion));
   const questions = new JobQuestions(), source = { ownerId: f.scope.ownerId, jobId: f.scope.jobId, episodeId: f.input.episodeId, nativeCallId: "question" };
   await assert.rejects(f.store.transaction(db => questions.open(db, source)), refused("operation_busy"));
-  await assert.rejects(f.store.transaction(db => f.executions.release(db, { ...f.scope, termination: f.proof })), refused("operation_busy"));
+  await assert.rejects(f.store.transaction(db => releaseSqlFixture(db, f.executions, { ...f.scope, termination: f.proof })), refused("operation_busy"));
   const journal = new JobOperations(), input = parseCodingProposal({ name: "read_file", arguments: { path: "must-not-read.txt" } });
   const cancelled = await f.store.transaction(db => journal.cancelProposal(db, { ownerId: f.scope.ownerId, jobId: f.scope.jobId, generation: f.scope.generation,
     episodeId: f.input.episodeId, nativeCallId: "later-read", kind: "read", input, reason: "owner_question" }));
@@ -144,7 +145,7 @@ test("a question ends its tool batch and releases capacity only after later repo
   await f.store.transaction(db => deliverCodingResult(db, { ownerId: f.scope.ownerId, jobId: f.scope.jobId, generation: f.scope.generation,
     operationId: cancelled.operationId, attemptId: cancelled.attemptId }));
   const card = await f.store.transaction(db => questions.open(db, source));
-  await f.store.transaction(db => f.executions.release(db, { ...f.scope, termination: f.proof }));
+  await f.store.transaction(db => releaseSqlFixture(db, f.executions, { ...f.scope, termination: f.proof }));
   assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_execution_slots WHERE job_id IS NOT NULL")).rows[0].n, 0);
   const commandId = randomUUID();
   await f.auth.within(f.actor.header, (db, actor) => f.jobs.admit(db, actor, f.scope.jobId, { commandId, action: { kind: "answer", cardId: card.cardId, version: card.version, text: answer } }));

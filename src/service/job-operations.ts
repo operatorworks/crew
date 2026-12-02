@@ -75,6 +75,8 @@ export class JobOperations {
     if (previous?.generation === value.previousGeneration + 1 && previous.adoptionId === value.adoptionId && previous.phase === "active") return previous.generation;
     if ((previous?.generation ?? 0) !== value.previousGeneration) throw new OperationRefused("stale_generation");
     if (previous && (previous.phase !== "quiesced" || !previous.termination)) throw new OperationRefused("recovery_required");
+    if (previous && (await db.query(`SELECT 1 FROM birbcrew_ts.job_executions WHERE job_id=$1 AND generation=$2 AND state->>'kind'<>'released' LIMIT 1`,
+      [value.jobId, previous.generation])).rowCount) throw new OperationRefused("recovery_required");
     const next = generation.parse(value.previousGeneration + 1);
     // No time-based stealing. quiesce also checks this, but a successor verifies it again.
     await this.requireSettled(db, value.jobId);

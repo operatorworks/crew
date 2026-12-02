@@ -8,9 +8,10 @@ import type { PiProfile } from "./pi.ts";
 import { runCodingPiSegment } from "./pi-coding.ts";
 import { parseCodingCheckpoint } from "./pi-coding-state.ts";
 import { JobModelSegments, type JobModelSegment } from "./job-model-segments.ts";
-import { JobExecutions } from "./job-executions.ts";
+import { JobExecutions, type JobExecution } from "./job-executions.ts";
 import { JobStore } from "./job-store.ts";
 import { OperationRefused, workerTermination } from "./job-operations.ts";
+import type { JobRuntimeClient } from "./job-runtime-client.ts";
 import { withJobWorkerLock } from "./job-worker-lock.ts";
 import { canonicalDigest } from "./canonical-json.ts";
 import { segmentUsage } from "./usage-capture.ts";
@@ -30,6 +31,12 @@ const record = z.strictObject({ version: z.literal(1), installationId: z.uuid(),
 type Record = z.infer<typeof record>;
 const configuration = z.strictObject({ directory: z.string().startsWith("/"), helper: z.string().startsWith("/"), installationId: z.uuid(), jobId: z.uuid() });
 const request = z.strictObject({ ownerId: z.string().min(1).max(256), jobId: z.uuid(), generation: z.int().positive().max(Number.MAX_SAFE_INTEGER), workerId: z.uuid(), episodeId: z.uuid() });
+const executionScope = request.omit({ episodeId: true });
+type SegmentOptions = { profile: PiProfile; signal: AbortSignal; onText?: (text: string) => void | Promise<void> };
+type ScopedWorker = {
+  advance(input: unknown, options: SegmentOptions): Promise<JobModelSegment>;
+  release(input: unknown, runtime: Pick<JobRuntimeClient, "quiesce">): Promise<JobExecution>;
+};
 const hold = () => new OperationRefused("recovery_required");
 const missing = (error: unknown) => error instanceof Error && "code" in error && error.code === "ENOENT";
 
@@ -69,15 +76,20 @@ function processGone(child: z.infer<typeof identity>) {
  * process receipt is persisted synchronously before Pi receives its first input.
  * SQL retries consume a saved result, or retain an honest recovery hold. */
 export async function withJobModelWorker<T>(input: unknown, store: Pick<MemberStore, "transaction">,
-  run: (worker: { advance: (input: unknown, options: { profile: PiProfile; signal: AbortSignal; onText?: (text: string) => void | Promise<void> }) => Promise<JobModelSegment> }) => Promise<T>) {
+  run: (worker: ScopedWorker) => Promise<T>) {
   const config = configuration.parse(input);
   return withJobWorkerLock({ directory: config.directory, helper: config.helper }, async () => {
-    const host = hostIdentity(), models = new JobModelSegments(), jobs = new JobStore();
+    const host = hostIdentity(), models = new JobModelSegments(), jobs = new JobStore(), executions = new JobExecutions();
     const fd = openSync(config.directory, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
     const pinned = `/proc/self/fd/${fd}`, stopping = new AbortController();
     const pending = new Set<Promise<JobModelSegment>>();
-    let active = true, accepting = true;
-    const assertActive = () => { if (!active) throw hold(); };
+    const owned = new Set<Promise<unknown>>();
+    let releasing: Promise<JobExecution> | undefined;
+    let phase: "open" | "sealed" | "closing" | "closed" = "open";
+    const assertActive = () => { if (phase === "closed") throw hold(); };
+    function track<R>(work: Promise<R>) {
+      owned.add(work); void work.then(() => owned.delete(work), () => owned.delete(work)); return work;
+    }
     const path = (segment: JobModelSegment) => join(pinned, `${segment.segmentId}.json`);
     function read(segment: JobModelSegment): Record | null {
       assertActive(); let file: number;
@@ -110,7 +122,7 @@ export async function withJobModelWorker<T>(input: unknown, store: Pick<MemberSt
       const next: Record = { ...saved, phase: { kind: "settled", process, termination, outcome: output } };
       persist(segment, next); return next;
     }
-    async function launch(segment: JobModelSegment, checkpoint: unknown, options: { profile: PiProfile; signal: AbortSignal; onText?: (text: string) => void | Promise<void> }) {
+    async function launch(segment: JobModelSegment, checkpoint: unknown, options: SegmentOptions) {
       if (read(segment)) throw hold();
       let saved: Record = { version: 1, installationId: config.installationId, jobId: segment.jobId, generation: segment.generation,
         workerId: segment.workerId, segmentId: segment.segmentId, inputDigest: segment.inputDigest, phase: { kind: "launching" } };
@@ -141,7 +153,7 @@ export async function withJobModelWorker<T>(input: unknown, store: Pick<MemberSt
       if (!processGone(child)) throw hold();
       return settle(segment, saved, child, { kind: "failed" }, "recorded_process_absent_or_replaced");
     }
-    async function advance(input: unknown, options: { profile: PiProfile; signal: AbortSignal; onText?: (text: string) => void | Promise<void> }): Promise<JobModelSegment> {
+    async function advance(input: unknown, options: SegmentOptions): Promise<JobModelSegment> {
       assertActive(); const value = request.parse(input);
       if (options.profile.invocationGroup !== undefined) throw new OperationRefused("operation_conflict");
       if (value.jobId !== config.jobId) throw new OperationRefused("operation_conflict");
@@ -155,7 +167,7 @@ export async function withJobModelWorker<T>(input: unknown, store: Pick<MemberSt
       if (claim.kind === "settled") return claim.segment;
       const operationId = operationIdSchema.parse(claim.segment.segmentId);
       const markRecovery = async () => store.transaction(async db => {
-        await new JobExecutions().heartbeat(db, scope);
+          await executions.heartbeat(db, scope);
         const job = await jobs.get(db, value.ownerId, value.jobId, true);
         if (job.execution.kind !== "recovery_required") await jobs.transition(db, value.ownerId, value.jobId,
           { desired: job.desired, work: "blocked", execution: { kind: "recovery_required", operationId } });
@@ -185,16 +197,75 @@ export async function withJobModelWorker<T>(input: unknown, store: Pick<MemberSt
       const output = saved.phase.outcome, termination = saved.phase.termination;
       return store.transaction(db => models.complete(db, { ...target, checkpoint: output.checkpoint, text: output.text, usage: output.usage, termination }));
     }
+    async function release(input: unknown, runtime: Pick<JobRuntimeClient, "quiesce">) {
+      assertActive(); const value = executionScope.parse(input), owner = { ownerId: value.ownerId, jobId: value.jobId };
+      if (value.jobId !== config.jobId) throw new OperationRefused("operation_conflict");
+      const prior = await store.transaction(async db => {
+        await jobs.get(db, value.ownerId, value.jobId, true);
+        const claim = await executions.get(db, owner);
+        if (!claim || claim.workerId !== value.workerId || claim.generation !== value.generation) throw new OperationRefused("stale_generation");
+        if (claim.state.kind !== "released" && !(await db.query(`SELECT 1 FROM birbcrew_ts.recovery_control WHERE singleton AND phase='active' FOR SHARE`)).rowCount) throw hold();
+        if (claim.state.kind === "active") await executions.heartbeat(db, value);
+        return claim;
+      });
+      if (phase === "open") phase = "sealed";
+      if (prior.state.kind === "released") return prior;
+      stopping.abort(); await Promise.allSettled(pending);
+      const prepared = prior.state.kind === "releasing" ? prior : await store.transaction(async db => {
+        await executions.heartbeat(db, value);
+        const job = await jobs.get(db, value.ownerId, value.jobId, true);
+        const { rows: [row] } = await db.query(`SELECT segment_id FROM birbcrew_ts.job_model_segments WHERE owner_id=$1 AND worker_id=$2`, [value.ownerId, value.workerId]);
+        const model = row ? await models.get(db, { ownerId: value.ownerId, segmentId: row.segment_id }) : null;
+        const at = new Date().toISOString(), lock = fstatSync(fd, { bigint: true }), parent = processStat(process.pid);
+        let proof = workerTermination.parse({ workerId: value.workerId, terminatedAt: at, evidenceDigest: canonicalDigest({
+          installationId: config.installationId, ...value, ...host, parent: { pid: process.pid, ...parent },
+          device: lock.dev.toString(), inode: lock.ino.toString(), noModelStartIntent: model === null || model.state.kind === "reserved", at,
+        }) });
+        if (model && (model.jobId !== value.jobId || model.generation !== value.generation)) throw new OperationRefused("operation_conflict");
+        if (model?.state.kind === "completed" || model?.state.kind === "abandoned") proof = model.state.termination;
+        else if (model) {
+          const { rows: [urgent] } = await db.query(`SELECT payload->>'kind' AS kind FROM birbcrew_ts.job_commands WHERE job_id=$1
+            AND receipt->'outcome'->>'kind'='admitted' AND payload->>'kind' IN ('stop','interrupt','message')
+            ORDER BY CASE payload->>'kind' WHEN 'stop' THEN 0 WHEN 'interrupt' THEN 1 ELSE 2 END,admission_sequence LIMIT 1`, [value.jobId]);
+          let reason: "stopped" | "interrupted" | "paused" | "owner_steering" | "worker_lost" | "failed" =
+            job.desired === "stopped" || urgent?.kind === "stop" ? "stopped" : urgent?.kind === "interrupt" ? "interrupted" :
+              job.desired === "paused" ? "paused" : urgent?.kind === "message" ? "owner_steering" : "failed";
+          if (model.state.kind === "reserved") { if (read(model)) throw hold(); }
+          else {
+            const physical = reconcile(model);
+            if (physical.phase.kind !== "settled") throw hold();
+            if (physical.phase.outcome.kind === "result" && reason !== "stopped" && reason !== "interrupted") throw new OperationRefused("operation_busy");
+            proof = physical.phase.termination;
+            if (reason !== "stopped" && reason !== "interrupted") reason = "worker_lost";
+          }
+          await models.abandon(db, { ...value, segmentId: model.segmentId, reason, termination: proof });
+          if (reason === "worker_lost") await jobs.transition(db, value.ownerId, value.jobId, { desired: job.desired, work: "blocked",
+            execution: { kind: "recovery_required", operationId: operationIdSchema.parse(model.segmentId) } });
+        }
+        return executions.prepareRelease(db, { ...value, termination: proof });
+      });
+      if (prepared.state.kind === "active") throw hold();
+      // SQL is durably fenced before this cross-process call. A failed or lost
+      // reply leaves a discoverable release intent, never a fresh model launch.
+      await runtime.quiesce({ jobId: value.jobId, generation: value.generation });
+      const termination = prepared.state.termination;
+      return store.transaction(db => executions.release(db, { ...value, termination }));
+    }
     try {
       return await run({ advance(input, options) {
-        if (!accepting) return Promise.reject(hold());
-        if (pending.size) return Promise.reject(new OperationRefused("operation_busy"));
+        if (phase !== "open") return Promise.reject(hold());
+        if (owned.size) return Promise.reject(new OperationRefused("operation_busy"));
         const work = advance(input, options); pending.add(work);
-        void work.then(() => pending.delete(work), () => pending.delete(work)); return work;
+        void work.then(() => pending.delete(work), () => pending.delete(work)); return track(work);
+      }, release(input, runtime) {
+        if (phase === "closing" || phase === "closed") return Promise.reject(hold());
+        if (releasing) return Promise.reject(new OperationRefused("operation_busy"));
+        const work = release(input, runtime); releasing = work;
+        void work.then(() => { releasing = undefined; }, () => { releasing = undefined; }); return track(work);
       } });
     } finally {
-      accepting = false; stopping.abort();
-      try { await Promise.allSettled(pending); } finally { active = false; closeSync(fd); }
+      phase = "closing"; stopping.abort();
+      try { await Promise.allSettled(owned); } finally { phase = "closed"; closeSync(fd); }
     }
   });
 }

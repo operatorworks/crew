@@ -1,3 +1,4 @@
+import { releaseSqlFixture } from "./job-execution-fixtures.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
@@ -66,17 +67,17 @@ test("unsettled effects block slot release; matching termination and settlement 
   await f.store.transaction(db => f.operations.claimStart(db, attempt));
   await f.store.transaction(db => f.operations.markUncertain(db, { ...attempt, reason: "lost_reply" }));
   const proof = termination(a);
-  await assert.rejects(f.store.transaction(db => f.executions.release(db, { ...target(a), termination: proof })), refused("recovery_required"));
+  await assert.rejects(f.store.transaction(db => releaseSqlFixture(db, f.executions, { ...target(a), termination: proof })), refused("recovery_required"));
   assert.equal((await f.acquire()).workerId, a.workerId);
   await f.store.transaction(db => f.operations.complete(db, { ...attempt, result: { text: "retained actual result", isError: false }, exit: {
     containerId: "b".repeat(64), finishedAt: new Date().toISOString(), exitCode: 0, noDescendants: true, evidenceDigest: "c".repeat(64) } }));
-  await assert.rejects(f.store.transaction(db => f.executions.release(db, { ...target(a), termination: { ...proof, workerId: randomUUID() } })), refused("operation_conflict"));
-  const released = await f.store.transaction(db => f.executions.release(db, { ...target(a), termination: proof }));
+  await assert.rejects(f.store.transaction(db => releaseSqlFixture(db, f.executions, { ...target(a), termination: { ...proof, workerId: randomUUID() } })), refused("operation_conflict"));
+  const released = await f.store.transaction(db => releaseSqlFixture(db, f.executions, { ...target(a), termination: proof }));
   assert.equal(released.state.kind, "released");
-  assert.deepEqual(await f.store.transaction(db => f.executions.release(db, { ...target(a), termination: proof })), released);
+  assert.deepEqual(await f.store.transaction(db => releaseSqlFixture(db, f.executions, { ...target(a), termination: proof })), released);
   const next = await f.acquire(); assert.equal(next.generation, 2); assert.notEqual(next.workerId, a.workerId);
   await assert.rejects(f.store.transaction(db => f.executions.heartbeat(db, target(a))), refused("stale_generation"));
-  await assert.rejects(f.store.transaction(db => f.executions.release(db, { ...target(a), termination: proof })), refused("stale_generation"));
+  await assert.rejects(f.store.transaction(db => releaseSqlFixture(db, f.executions, { ...target(a), termination: proof })), refused("stale_generation"));
   await assert.rejects(f.store.transaction(db => f.operations.reserve(db, { ...scope, episodeId: job.activeEpisode, nativeCallId: "old-worker-new-call", kind: "command", input: {} })), refused("stale_generation"));
 });
 
@@ -85,7 +86,7 @@ test("transaction failures roll back both release authority and slot assignment"
   await assert.rejects(f.store.transaction(async db => { await f.executions.acquire(db, f.scopes[0]); throw new Error("Claim not committed"); }), /not committed/);
   assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_executions")).rows[0].n, 0);
   const a = await f.acquire(), proof = termination(a);
-  await assert.rejects(f.store.transaction(async db => { await f.executions.release(db, { ...target(a), termination: proof }); throw new Error("Release not committed"); }), /not committed/);
+  await assert.rejects(f.store.transaction(async db => { await releaseSqlFixture(db, f.executions, { ...target(a), termination: proof }); throw new Error("Release not committed"); }), /not committed/);
   assert.equal((await f.acquire()).workerId, a.workerId);
   assert.equal((await f.pool.query("SELECT phase FROM birbcrew_ts.job_execution_authority WHERE job_id=$1", [a.jobId])).rows[0].phase, "active");
 });
@@ -105,8 +106,28 @@ test("installation recovery freezes slot writes while retaining the current clai
   await f.pool.query("UPDATE birbcrew_ts.recovery_control SET phase='frozen',generation=$1", [randomUUID()]);
   await assert.rejects(f.store.transaction(db => f.executions.acquire(db, f.scopes[1])), { code: "55000" });
   await assert.rejects(f.store.transaction(db => f.executions.heartbeat(db, target(saved))), { code: "55000" });
-  await assert.rejects(f.store.transaction(db => f.executions.release(db, { ...target(saved), termination: termination(saved) })), { code: "55000" });
+  await assert.rejects(f.store.transaction(db => releaseSqlFixture(db, f.executions, { ...target(saved), termination: termination(saved) })), { code: "55000" });
   await assert.rejects(f.pool.query("TRUNCATE birbcrew_ts.job_executions CASCADE"), { code: "55000" });
   assert.equal((await f.acquire()).workerId, saved.workerId);
   await f.pool.query("UPDATE birbcrew_ts.recovery_control SET phase='active',generation=NULL");
+});
+
+test("a committed release intent fences work and retains capacity until physical runtime acknowledgment", async t => {
+  const f = await fixture(t), a = await f.acquire(), b = await f.acquire(f.scopes[1]), proof = termination(a), value = { ...target(a), termination: proof };
+  await assert.rejects(f.store.transaction(db => f.executions.release(db, value)), refused("recovery_required"));
+  const intent = await f.store.transaction(db => f.executions.prepareRelease(db, value)); assert.equal(intent.state.kind, "releasing");
+  const retry = await f.store.transaction(db => f.executions.acquire(db, f.scopes[0])); assert.equal(retry.kind, "releasing");
+  assert.deepEqual(retry.execution, intent);
+  await f.pool.query("UPDATE birbcrew_ts.job_execution_slots SET heartbeat_at=clock_timestamp()-interval '1 day'");
+  assert.deepEqual(await f.store.transaction(db => f.executions.acquire(db, f.scopes[2])), { kind: "waiting_capacity" });
+  await assert.rejects(f.store.transaction(db => f.executions.heartbeat(db, target(a))), refused("stale_generation"));
+  await assert.rejects(f.store.transaction(db => f.operations.adopt(db, { ownerId: a.ownerId, jobId: a.jobId, previousGeneration: a.generation, adoptionId: randomUUID() })), refused("recovery_required"));
+  const job = await f.store.transaction(db => f.jobs.get(db, a.ownerId, a.jobId));
+  await assert.rejects(f.store.transaction(db => f.operations.reserve(db, { ownerId: a.ownerId, jobId: a.jobId, generation: a.generation,
+    episodeId: job.activeEpisode, nativeCallId: "after-release-intent", kind: "command", input: {} })), refused("stale_generation"));
+  await assert.rejects(f.store.transaction(async db => { await f.executions.release(db, value); throw new Error("Final release rolled back"); }), /rolled back/);
+  assert.equal((await f.store.transaction(db => f.executions.get(db, f.scopes[0])))?.state.kind, "releasing");
+  assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_execution_slots WHERE job_id IS NOT NULL")).rows[0].n, 2);
+  await f.store.transaction(db => f.executions.release(db, value));
+  assert.equal((await f.acquire()).generation, 2); assert.equal((await f.acquire(f.scopes[1])).workerId, b.workerId);
 });
