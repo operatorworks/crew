@@ -21,17 +21,23 @@ on:
       - 'src/service/job-tool-relay.ts'
       - 'src/service/job-coding-results.ts'
       - 'src/service/job-executions.ts'
+      - 'src/service/job-worker-lock.ts'
       - 'src/service/sql/**'
       - 'src/service/pi-coding*.ts'
       - 'tests/service/job-executions.test.ts'
       - 'tests/service/job-operations.test.ts'
       - 'tests/service/job-tool-relay.test.ts'
       - 'tests/service/recovery.test.ts'
+      - 'tests/service/native-fixtures.ts'
+      - 'tests/service/job-worker-lock.test.ts'
+      - 'tests/fixtures/job-worker-lock.mts'
       - 'tests/proof/job-runtime/**'
       - 'src/service/canonical-json.ts'
       - 'native/job-workspace.c'
       - 'native/job-runtime-launch.c'
       - 'native/job-network-guard.c'
+      - 'native/job-worker-lock.c'
+      - 'scripts/build-native'
       - 'deploy/vm/crew-workspace-allocator.service'
       - '.github/workflows/rootless-runtime.yml'
   workflow_dispatch:
@@ -60,6 +66,7 @@ jobs:
           npm run build:client
           scripts/build-native
           npm run typecheck
+          node --test tests/service/job-worker-lock.test.ts
       - name: Provision only the owned ephemeral fixture VM and probe prerequisites
         shell: bash
         run: |
