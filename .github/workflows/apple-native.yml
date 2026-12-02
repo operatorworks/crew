@@ -77,6 +77,14 @@ jobs:
           else
             scripts/verify-apple ios --destination "$CREW_CREATED_SIMULATOR_ID" 2>&1 | tee .proof/apple/verification.log
           fi
+      - name: Export UI screenshots
+        if: always()
+        run: |
+          for result in .proof/apple/*/Logs/Test/*.xcresult; do
+            [[ -d $result ]] || continue
+            result_name=$(basename "$result" .xcresult)
+            xcrun xcresulttool export attachments --path "$result" --output-path ".proof/apple/ui-attachments/$result_name"
+          done
       - name: Delete only this job's simulator
         if: always() && matrix.destination != 'macos'
         run: |
@@ -90,6 +98,7 @@ jobs:
           name: apple-${{ matrix.destination }}-${{ github.run_id }}
           path: |
             .proof/apple/verification.log
+            .proof/apple/ui-attachments/
             .proof/apple/runner-image.txt
             .proof/apple/simulator-types.json
             .proof/apple/simulator-runtimes.json

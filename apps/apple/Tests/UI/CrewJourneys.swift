@@ -1,6 +1,6 @@
 import XCTest
 
-final class CrewJourneys: XCTestCase {
+@MainActor final class CrewJourneys: XCTestCase {
     private let app = XCUIApplication()
     private let previewSession = UUID().uuidString
     private let jobID = "10000000-0000-4000-8000-000000000001"
