@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
+import { request as httpRequest } from "node:http";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -125,6 +126,20 @@ try {
   if (downloaded.phase.kind !== "completed") throw new Error("Dependency request outcome was lost");
   assert.equal(downloaded.phase.result.isError, false, downloaded.phase.result.text);
   assert.match(JSON.parse(downloaded.phase.result.text).stdout.text, /HTTP\/.*200/); await acknowledge(downloaded);
+  for (const [path, source] of [["network.mts", "/opt/crew-rootless-probe-29.10.1/egress-fixtures/tests/proof/rootless-egress/network.mts"],
+    ["network-probe.mjs", join(base, "tests/proof/job-runtime/network-probe.mjs")]]) {
+    const input = { ...target(jobB), request: { kind: "write", path, text: await readFile(source, "utf8"), expectedDigest: null } };
+    await invoke("dispatch", input); const written = await finished(input);
+    if (written.phase.kind !== "completed") throw new Error("Network fixture write was not settled");
+    assert.equal(written.phase.result.isError, false); await acknowledge(written);
+  }
+  const isolation = { ...target(jobB), request: command("node network-probe.mjs") };
+  await invoke("dispatch", isolation); const isolated = await finished(isolation);
+  if (isolated.phase.kind !== "completed") throw new Error("Network boundary probe was not settled");
+  assert.equal(isolated.phase.result.isError, false, isolated.phase.result.text);
+  const boundaries = JSON.parse(JSON.parse(isolated.phase.result.text).stdout.text);
+  assert.equal(boundaries.productionEgressBoundaries, "passed");
+  await writeFile(join(config.output, "network-boundaries.json"), JSON.stringify(boundaries)); await acknowledge(isolated);
   const continuing = { ...target(jobB), request: command("sleep 2; printf resumed >> effect-count; printf original_container_finished") };
   await invoke("dispatch", continuing); await restart();
   const recovered = await finished(continuing);
@@ -144,6 +159,23 @@ try {
   const thirdJob = randomUUID(); await invoke("adopt", { jobId: thirdJob, previousGeneration: 0, adoptionId: randomUUID() });
   assert.deepEqual(await manager.call("dispatch", { ...target(thirdJob), request: command("false") }), { code: "runtime_busy" });
   await delay(500);
+  const stopping = httpRequest({ socketPath: config.api.socket, path: "/v1/terminate", method: "POST", headers: { "content-type": "application/json" } }, response => response.resume());
+  stopping.on("error", () => {});
+  stopping.end(JSON.stringify({ jobId: jobB, generation: 2 }));
+  let unconfirmedTerminationObserved = false;
+  for (let count = 0; count < 300; count++) {
+    const saved = z.object({ jobs: z.array(z.object({ jobId: z.string(), phase: z.string() })), attempts: z.array(runtimeAttempt) })
+      .parse(JSON.parse(await readFile(join(config.directory, "runtime.json"), "utf8")));
+    if (saved.jobs.find(job => job.jobId === jobB)?.phase === "quiescing") {
+      const attempt = saved.attempts.find(attempt => attempt.attemptId === longB.attemptId);
+      unconfirmedTerminationObserved = attempt?.phase.kind === "running";
+      break;
+    }
+    await delay(10);
+  }
+  stopping.destroy();
+  assert.equal(unconfirmedTerminationObserved, true, "Fault must occur before persisted termination confirmation");
+  await restart();
   const terminated = z.array(runtimeAttempt).parse(await invoke("terminate", { jobId: jobB, generation: 2 }));
   const killed = terminated.find(value => value.attemptId === longB.attemptId); assert.ok(killed);
   assert.equal(killed.phase.kind, "uncertain");
@@ -160,7 +192,8 @@ try {
   await writeFile(join(config.output, "result.json"), JSON.stringify({ codingRuntime: "passed", persistedResultReplayAfterManagerRestart: true, sameRunningContainerRecovered: true,
     staleNewOperationRefused: true, globalTwoContainerLimit: true, wholeContainerTerminationAndHeartbeatStopped: true, unknownResultPreservedAfterControl: true,
     actualRootAllocatorAndAssignedUid: true, repositoryDirectoryModeChangesAccepted: true, completionObservedWithoutWorkerPolling: true, actualPrivateUnixApiClient: true,
-    separateWorkerAccountVerified: true, productionRuntimeEntrypoint: true, productionEgressIntegration: "passed-public-head-only", failedShellIsError: true, workflowSqlIntegration: "unrun" }));
+    separateWorkerAccountVerified: true, productionRuntimeEntrypoint: true, productionEgressIntegration: "passed-public-head-only", failedShellIsError: true,
+    lostTerminationReplyAndRestartRecovered: true, ipv6ProxyAndLiteralBoundaryCases: true, workflowSqlIntegration: "unrun" }));
 } catch (error) {
   failed = true;
   await writeFile(join(config.output, "failure.json"), JSON.stringify(error instanceof Error ? { message: error.message, stack: error.stack } : { message: "unknown" }));

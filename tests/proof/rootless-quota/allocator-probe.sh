@@ -52,7 +52,7 @@ for source in job-workspace-allocation.ts job-workspace-service.ts canonical-jso
 done
 install -m 0644 "$crew_source/allocator-child.mts" "$crew_programs/app/tests/proof/rootless-quota/allocator-child.mts"
 install -m 0644 "$crew_source/allocator-controller.mjs" "$crew_programs/allocator-controller.mjs"
-for source in firewall.mts controller.mts cleanup.mts;do
+for source in firewall.mts controller.mts cleanup.mts network-probe.mjs;do
   install -m 0644 "$GITHUB_WORKSPACE/tests/proof/job-runtime/$source" "$crew_programs/app/tests/proof/job-runtime/$source"
 done
 /usr/bin/cc -std=c11 -O2 -Wall -Wextra -Werror -Wl,-z,relro,-z,now "$GITHUB_WORKSPACE/native/job-runtime-launch.c" -o /opt/crew/runtime/bin/job-runtime-launch
