@@ -13,7 +13,7 @@ export async function nativeDatabase(t: TestContext) {
   await admin.query(`CREATE DATABASE "${name}"`);
   const connection = new URL(url); connection.pathname="/"+name;
   const pool = new Pool({connectionString:connection.toString()});
-  t.after(async () => { await pool.end(); try { await admin.query(`DROP DATABASE "${name}" WITH (FORCE)`); } finally { await admin.end(); } });
+  t.after(async () => { await pool.end(); try { await admin.query(`DROP DATABASE "${name}"`); } finally { await admin.end(); } });
   const store = new MemberStore(pool);
   await store.migrate();
   return {store,pool,auth:new DeviceAuth(store)};
