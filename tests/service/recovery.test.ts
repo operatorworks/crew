@@ -2,6 +2,8 @@ import { DeviceAuth } from "../../src/service/device-auth.ts";
 import { enrolled } from "./native-fixtures.ts";
 import { JobStore } from "../../src/service/job-store.ts";
 import { JobExecutions } from "../../src/service/job-executions.ts";
+import { JobModelSegments } from "../../src/service/job-model-segments.ts";
+import { appendCodingOwnerMessage, createCodingCheckpoint } from "../../src/service/pi-coding-state.ts";
 import { testDatabaseName } from "./database-fixtures.ts";
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
@@ -209,11 +211,20 @@ test('real PostgreSQL archive restores mappings, checkpoint, committed replay an
 test('real archive preserves occupied coding slots and worker identities while restored execution remains held',async context=>{
  const t=await setup(context), auth=new DeviceAuth(t.store), actor=await enrolled(auth);
  const member=await t.store.spawn({ownerId:actor.ownerId,requestId:randomUUID(),engine:'pi',profile:'fixture.v1'});
- const jobs=new JobStore(), executions=new JobExecutions();
+ const jobs=new JobStore(), executions=new JobExecutions(), models=new JobModelSegments();
  for(let i=0;i<2;i++){
-  const jobId=randomUUID();
-  await auth.within(actor.header,(db,device)=>jobs.create(db,device,member.memberId,{jobId,commandId:randomUUID(),title:'Occupied slot',text:'Preserve this claim'}));
-  assert.equal((await t.store.transaction(db=>executions.acquire(db,{ownerId:actor.ownerId,jobId}))).kind,'acquired');
+  const jobId=randomUUID(),commandId=randomUUID();
+  await auth.within(actor.header,(db,device)=>jobs.create(db,device,member.memberId,{jobId,commandId,title:'Occupied slot',text:'Preserve this claim'}));
+  const claimed=await t.store.transaction(db=>executions.acquire(db,{ownerId:actor.ownerId,jobId}));
+  assert.equal(claimed.kind,'acquired');if(claimed.kind!=='acquired')throw new Error('Missing execution');
+  const job=await t.store.transaction(db=>jobs.get(db,actor.ownerId,jobId));
+  const checkpoint=appendCodingOwnerMessage(createCodingCheckpoint({jobId,episodeId:job.activeEpisode,model:{api:'fixture',provider:'fixture',id:'fixture'}}),
+   {commandId,text:'Preserve this claim',timestamp:Date.now()});
+  await t.store.transaction(async db=>{
+   await db.query('UPDATE birbcrew_ts.job_episodes SET checkpoint=$2 WHERE episode_id=$1',[job.activeEpisode,JSON.stringify(checkpoint)]);
+   await db.query("UPDATE birbcrew_ts.job_commands SET receipt=jsonb_set(receipt,'{outcome}',$2::jsonb) WHERE command_id=$1",[commandId,JSON.stringify({kind:'applied',eventSequence:job.latestEventSequence})]);
+   await models.reserve(db,{ownerId:actor.ownerId,jobId,generation:claimed.execution.generation,workerId:claimed.execution.workerId,episodeId:job.activeEpisode});
+  });
  }
  const sourceUrl=new URL(url!);sourceUrl.pathname='/'+t.name;
  await t.recovery.capture(t.bundle,pins,{...t.hooks,snapshot:async directory=>{
@@ -222,7 +233,7 @@ test('real archive preserves occupied coding slots and worker identities while r
  }});
  const restored=await restoreBundle(t), recovery=new InstallationRecovery(restored,t.fence), store=new MemberStore(restored);
  await recovery.acceptRestore(t.bundle,pins,randomUUID());
- for(const table of ['job_executions','job_execution_slots','job_execution_authority']){
+ for(const table of ['job_executions','job_execution_slots','job_execution_authority','job_model_segments']){
   const order=table==='job_execution_slots'?'slot':'job_id';
   const query=`SELECT * FROM birbcrew_ts.${table} ORDER BY ${order}`;
   assert.deepEqual((await restored.query(query)).rows,(await t.pool.query(query)).rows);
@@ -230,6 +241,8 @@ test('real archive preserves occupied coding slots and worker identities while r
  const rows=(await restored.query('SELECT owner_id AS "ownerId",job_id AS "jobId",generation::float8 AS generation,worker_id AS "workerId" FROM birbcrew_ts.job_executions')).rows;
  assert.equal(rows.length,2);
  await assert.rejects(store.transaction(db=>executions.heartbeat(db,rows[0])),{code:'55000'});
+ const model=(await restored.query('SELECT owner_id AS "ownerId",job_id AS "jobId",generation::float8 AS generation,worker_id AS "workerId",segment_id AS "segmentId" FROM birbcrew_ts.job_model_segments LIMIT 1')).rows[0];
+ await assert.rejects(store.transaction(db=>models.claimStart(db,model)),{code:'55000'});
  assert.equal((await restored.query('SELECT count(*)::int AS n FROM birbcrew_ts.job_execution_slots WHERE job_id IS NOT NULL AND NOT termination_proven')).rows[0].n,2);
  assert.equal((await recovery.status()).control.phase,'restored');
 });

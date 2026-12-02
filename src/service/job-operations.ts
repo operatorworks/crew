@@ -81,7 +81,8 @@ export class JobOperations {
     return next;
   }
   private async requireSettled(db: PoolClient, jobId: string) {
-    const { rowCount } = await db.query(`SELECT 1 FROM birbcrew_ts.job_operations WHERE job_id=$1 AND state->>'kind' IN ('reserved','dispatched','uncertain') LIMIT 1`, [jobId]);
+    const { rowCount } = await db.query(`SELECT 1 FROM birbcrew_ts.job_operations WHERE job_id=$1 AND state->>'kind' IN ('reserved','dispatched','uncertain')
+      UNION ALL SELECT 1 FROM birbcrew_ts.job_model_segments WHERE job_id=$1 AND state->>'kind' IN ('reserved','started') LIMIT 1`, [jobId]);
     if (rowCount) throw new OperationRefused("recovery_required");
   }
   async quiesce(db: PoolClient, input: unknown) {
@@ -125,6 +126,7 @@ export class JobOperations {
       return saved;
     }
     await this.requireNoOtherOperation(db, value.jobId);
+    await this.requireNoModel(db, value.jobId);
     const id = randomUUID(), attempt = randomUUID();
     await db.query(`INSERT INTO birbcrew_ts.job_operations(owner_id,job_id,episode_id,native_call_id,kind,operation_id,attempt_id,generation,input,input_digest,state)
       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'{"kind":"reserved"}')`,
@@ -133,6 +135,10 @@ export class JobOperations {
   }
   private async requireNoOtherOperation(db: PoolClient, jobId: string) {
     const { rowCount } = await db.query(`SELECT 1 FROM birbcrew_ts.job_operations WHERE job_id=$1 AND state->>'kind' IN ('reserved','dispatched','uncertain') LIMIT 1`, [jobId]);
+    if (rowCount) throw new OperationRefused("operation_busy");
+  }
+  private async requireNoModel(db: PoolClient, jobId: string) {
+    const { rowCount } = await db.query(`SELECT 1 FROM birbcrew_ts.job_model_segments WHERE job_id=$1 AND state->>'kind' IN ('reserved','started') LIMIT 1`, [jobId]);
     if (rowCount) throw new OperationRefused("operation_busy");
   }
   private async forAttempt(db: PoolClient, value: z.infer<typeof target>) {
@@ -149,6 +155,7 @@ export class JobOperations {
     if (saved.state.kind === "completed" || saved.state.kind === "cancelled") return { kind: "settled", operation: saved } as const;
     if (saved.state.kind !== "reserved") return { kind: "reconcile", operation: saved } as const;
     if (saved.generation !== value.generation) throw new OperationRefused("stale_generation");
+    await this.requireNoModel(db, value.jobId);
     const next = await this.setState(db, saved, { kind: "dispatched" });
     return { kind: "start", operation: next, containerName: `crew-attempt-${saved.attemptId}` } as const;
   }

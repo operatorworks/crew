@@ -22,6 +22,8 @@ on:
       - 'src/service/job-coding-results.ts'
       - 'src/service/job-executions.ts'
       - 'src/service/job-worker-lock.ts'
+      - 'src/service/job-model-segments.ts'
+      - 'src/service/pi-launch.ts'
       - 'src/service/sql/**'
       - 'src/service/pi-coding*.ts'
       - 'tests/service/job-executions.test.ts'
@@ -30,6 +32,8 @@ on:
       - 'tests/service/recovery.test.ts'
       - 'tests/service/native-fixtures.ts'
       - 'tests/service/job-worker-lock.test.ts'
+      - 'tests/service/job-model-segments.test.ts'
+      - 'tests/service/pi-coding.test.ts'
       - 'tests/fixtures/job-worker-lock.mts'
       - 'tests/proof/job-runtime/**'
       - 'src/service/canonical-json.ts'
@@ -67,6 +71,7 @@ jobs:
           scripts/build-native
           npm run typecheck
           node --test tests/service/job-worker-lock.test.ts
+          node --test tests/service/pi-coding.test.ts
       - name: Provision only the owned ephemeral fixture VM and probe prerequisites
         shell: bash
         run: |
@@ -115,7 +120,7 @@ jobs:
           BIRBCREW_TEST_DATABASE_URL: postgres://postgres:fixture-only@127.0.0.1:54321/postgres
           BIRBCREW_PG_BIN: /usr/lib/postgresql/16/bin
         run: |
-          node --test tests/service/job-executions.test.ts tests/service/job-operations.test.ts tests/service/job-tool-relay.test.ts
+          node --test tests/service/job-model-segments.test.ts tests/service/job-executions.test.ts tests/service/job-operations.test.ts tests/service/job-tool-relay.test.ts
           node --test --test-name-pattern='real archive preserves occupied coding' tests/service/recovery.test.ts
       - name: Attempt persistent project quota enforcement
         env:
