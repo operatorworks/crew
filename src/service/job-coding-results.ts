@@ -7,6 +7,11 @@ import { parseCodingProposal } from "./pi-coding-tools.ts";
 import { runtimeScope } from "./job-runtime-state.ts";
 
 const delivery = runtimeScope.extend({ ownerId: z.string().min(1).max(256), operationId: z.uuid(), attemptId: z.uuid() });
+const cancellationText = {
+  owner_control: "Cancelled before dispatch by owner control.",
+  owner_steering: "Cancelled before dispatch by owner steering.",
+  owner_question: "Not dispatched: the model yielded for an owner answer.",
+};
 
 /** Native delivery and its SQL receipt commit together. A restarted model worker
  * reads the saved native result, never the SDK's proposal acknowledgment. */
@@ -25,8 +30,7 @@ export async function deliverCodingResult(db: PoolClient, input: unknown) {
   if (!call || canonicalDigest(parseCodingProposal({ name: call.name, arguments: call.arguments })) !== saved.inputDigest) throw new OperationRefused("operation_conflict");
   const slot = checkpoint.pending?.slots.find(slot => slot.nativeCallId === saved.nativeCallId);
   const prior = slot?.kind === "settled" ? slot.result : checkpoint.messages.find(message => message.role === "toolResult" && message.toolCallId === saved.nativeCallId);
-  const text = saved.state.kind === "completed" ? saved.state.result.text : saved.state.reason === "owner_control"
-    ? "Cancelled before dispatch by owner control." : "Cancelled before dispatch by owner steering.";
+  const text = saved.state.kind === "completed" ? saved.state.result.text : cancellationText[saved.state.reason];
   const result = { role: "toolResult", toolCallId: saved.nativeCallId, toolName: call.name,
     timestamp: saved.state.kind === "completed" ? Date.parse(saved.state.exit.finishedAt) : saved.delivered ? prior?.timestamp : Date.now(),
     content: [{ type: "text", text }], isError: saved.state.kind === "cancelled" || saved.state.result.isError } as const;

@@ -23,7 +23,7 @@ const exitEvidence = z.strictObject({
 });
 export const workerTermination = z.strictObject({ workerId: uuid, terminatedAt: z.iso.datetime(), evidenceDigest: digest });
 const uncertainReason = z.enum(["lost_reply", "handle_unproven", "termination_unproven", "result_unproven"]);
-const cancellationReason = z.enum(["owner_control", "owner_steering"]);
+const cancellationReason = z.enum(["owner_control", "owner_steering", "owner_question"]);
 const state = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("reserved") }),
   z.strictObject({ kind: z.literal("dispatched") }),
@@ -127,6 +127,7 @@ export class JobOperations {
     const { reason, ...value } = reserveInput.extend({ reason: cancellationReason }).parse(input);
     const saved = await this.reserveIntent(db, value, reason);
     if (saved.state.kind !== "reserved") return saved;
+    await this.validateCancellation(db, value, reason, saved.inputDigest);
     return this.cancelBeforeDispatch(db, { ownerId: value.ownerId, jobId: value.jobId, generation: value.generation,
       operationId: saved.operationId, attemptId: saved.attemptId, reason });
   }
@@ -141,17 +142,8 @@ export class JobOperations {
       if (saved.inputDigest !== hash) throw new OperationRefused("operation_conflict");
       return saved;
     }
-    if (cancellation) {
-      const { rows: [row] } = await db.query(`SELECT checkpoint FROM birbcrew_ts.job_episodes WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3`,
-        [value.ownerId, value.jobId, value.episodeId]);
-      if (!row?.checkpoint) throw new OperationRefused("operation_conflict");
-      const checkpoint = parseCodingCheckpoint(row.checkpoint);
-      const call = checkpoint.pending && codingCalls(checkpoint.pending.proposal).find(call => call.id === value.nativeCallId);
-      const slot = checkpoint.pending?.slots.find(slot => slot.nativeCallId === value.nativeCallId);
-      if (checkpoint.jobId !== value.jobId || checkpoint.episodeId !== value.episodeId || !call || slot?.kind !== "proposed") throw new OperationRefused("operation_conflict");
-      const proposal = parseCodingProposal({ name: call.name, arguments: call.arguments });
-      if (proposal.kind !== value.kind || canonicalDigest(proposal) !== hash) throw new OperationRefused("operation_conflict");
-    } else {
+    if (cancellation) await this.validateCancellation(db, value, cancellation, hash);
+    else {
       await this.requireNoOtherOperation(db, value.jobId);
       await this.requireSafeBoundary(db, value.jobId);
     }
@@ -161,6 +153,18 @@ export class JobOperations {
     [value.ownerId, value.jobId, value.episodeId, value.nativeCallId, value.kind, id, attempt, value.generation, JSON.stringify(value.input), hash,
       JSON.stringify(cancellation ? { kind: "cancelled", reason: cancellation } : { kind: "reserved" })]);
     return this.read(db, value.ownerId, id);
+  }
+  private async validateCancellation(db: PoolClient, value: z.infer<typeof reserveInput>, reason: z.infer<typeof cancellationReason>, hash: string) {
+    const { rows: [row] } = await db.query(`SELECT checkpoint FROM birbcrew_ts.job_episodes WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3`,
+      [value.ownerId, value.jobId, value.episodeId]);
+    if (!row?.checkpoint) throw new OperationRefused("operation_conflict");
+    const checkpoint = parseCodingCheckpoint(row.checkpoint), calls = checkpoint.pending ? codingCalls(checkpoint.pending.proposal) : [];
+    const index = calls.findIndex(call => call.id === value.nativeCallId), call = calls[index];
+    const slot = checkpoint.pending?.slots.find(slot => slot.nativeCallId === value.nativeCallId);
+    if (checkpoint.jobId !== value.jobId || checkpoint.episodeId !== value.episodeId || !call || slot?.kind !== "proposed") throw new OperationRefused("operation_conflict");
+    const proposal = parseCodingProposal({ name: call.name, arguments: call.arguments });
+    if (proposal.kind !== value.kind || canonicalDigest(proposal) !== hash ||
+        (reason === "owner_question" && !calls.slice(0, index).some(call => call.name === "ask_owner"))) throw new OperationRefused("operation_conflict");
   }
   private async requireNoOtherOperation(db: PoolClient, jobId: string) {
     const { rowCount } = await db.query(`SELECT 1 FROM birbcrew_ts.job_operations WHERE job_id=$1 AND state->>'kind' IN ('reserved','dispatched','uncertain') LIMIT 1`, [jobId]);

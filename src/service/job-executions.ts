@@ -4,6 +4,7 @@ import { z } from "zod";
 import { JobStore } from "./job-store.ts";
 import { JobOperations, OperationRefused, workerTermination } from "./job-operations.ts";
 import { canonicalDigest } from "./canonical-json.ts";
+import { parseCodingCheckpoint } from "./pi-coding-state.ts";
 
 const scope = z.strictObject({ ownerId: z.string().min(1).max(256), jobId: z.uuid() });
 const target = scope.extend({ generation: z.int().positive().max(Number.MAX_SAFE_INTEGER), workerId: z.uuid() });
@@ -73,6 +74,10 @@ export class JobExecutions {
       return saved;
     }
     await this.assigned(db, saved);
+    const job = await this.jobs.get(db, value.ownerId, value.jobId);
+    const { rows: [episode] } = await db.query(`SELECT checkpoint FROM birbcrew_ts.job_episodes WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3`,
+      [value.ownerId, value.jobId, job.activeEpisode]);
+    if (episode?.checkpoint && parseCodingCheckpoint(episode.checkpoint).pending?.slots.some(slot => slot.kind === "proposed" && slot.toolName !== "ask_owner")) throw new OperationRefused("operation_busy");
     await this.operations.quiesce(db, { ownerId: value.ownerId, jobId: value.jobId, generation: value.generation, termination: value.termination });
     const next = execution.parse({ ...saved, state: { kind: "released", termination: value.termination } });
     await db.query(`UPDATE birbcrew_ts.job_execution_slots SET job_id=NULL,worker_id=NULL,heartbeat_at=NULL,termination_proven=true WHERE slot=$1`, [saved.slot]);

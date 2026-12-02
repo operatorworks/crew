@@ -224,6 +224,12 @@ test('real archive preserves occupied coding slots and worker identities while r
    await db.query('UPDATE birbcrew_ts.job_episodes SET checkpoint=$2 WHERE episode_id=$1',[job.activeEpisode,JSON.stringify(checkpoint)]);
    await db.query("UPDATE birbcrew_ts.job_commands SET receipt=jsonb_set(receipt,'{outcome}',$2::jsonb) WHERE command_id=$1",[commandId,JSON.stringify({kind:'applied',eventSequence:job.latestEventSequence})]);
    await models.reserve(db,{ownerId:actor.ownerId,jobId,generation:claimed.execution.generation,workerId:claimed.execution.workerId,episodeId:job.activeEpisode});
+   // Seed native-card bindings for archive/freeze coverage, independently of a
+   // live question journey (which the job-questions suite exercises with Pi).
+   const cardId=randomUUID(),nativeCallId=`archive-question-${i}`;
+   const card={kind:'question',cardId,version:1,operationId:randomUUID(),nativeCallId,createdAt:new Date().toISOString(),expiresAt:null,question:'Preserve this binding'};
+   await db.query('INSERT INTO birbcrew_ts.job_cards(owner_id,job_id,card_id,version,body,episode_id,native_call_id) VALUES($1,$2,$3,1,$4,$5,$6)',
+    [actor.ownerId,jobId,cardId,JSON.stringify(card),job.activeEpisode,nativeCallId]);
   });
  }
  const sourceUrl=new URL(url!);sourceUrl.pathname='/'+t.name;
@@ -233,7 +239,7 @@ test('real archive preserves occupied coding slots and worker identities while r
  }});
  const restored=await restoreBundle(t), recovery=new InstallationRecovery(restored,t.fence), store=new MemberStore(restored);
  await recovery.acceptRestore(t.bundle,pins,randomUUID());
- for(const table of ['job_executions','job_execution_slots','job_execution_authority','job_model_segments']){
+ for(const table of ['job_executions','job_execution_slots','job_execution_authority','job_model_segments','job_cards']){
   const order=table==='job_execution_slots'?'slot':'job_id';
   const query=`SELECT * FROM birbcrew_ts.${table} ORDER BY ${order}`;
   assert.deepEqual((await restored.query(query)).rows,(await t.pool.query(query)).rows);
@@ -243,6 +249,7 @@ test('real archive preserves occupied coding slots and worker identities while r
  await assert.rejects(store.transaction(db=>executions.heartbeat(db,rows[0])),{code:'55000'});
  const model=(await restored.query('SELECT owner_id AS "ownerId",job_id AS "jobId",generation::float8 AS generation,worker_id AS "workerId",segment_id AS "segmentId" FROM birbcrew_ts.job_model_segments LIMIT 1')).rows[0];
  await assert.rejects(store.transaction(db=>models.claimStart(db,model)),{code:'55000'});
+ await assert.rejects(restored.query("UPDATE birbcrew_ts.job_cards SET closed_at=clock_timestamp()"),{code:'55000'});
  assert.equal((await restored.query('SELECT count(*)::int AS n FROM birbcrew_ts.job_execution_slots WHERE job_id IS NOT NULL AND NOT termination_proven')).rows[0].n,2);
  assert.equal((await recovery.status()).control.phase,'restored');
 });
