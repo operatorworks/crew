@@ -1,0 +1,118 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import test from "node:test";
+import type { TestContext } from "node:test";
+import { JobOperations, OperationRefused } from "../../src/service/job-operations.ts";
+import { JobStore } from "../../src/service/job-store.ts";
+import { enrolled, nativeDatabase } from "./native-fixtures.ts";
+
+const refused = (code: OperationRefused["code"]) => (error: unknown) => error instanceof OperationRefused && error.code === code;
+const termination = () => ({ workerId: randomUUID(), terminatedAt: new Date().toISOString(), evidenceDigest: "a".repeat(64) });
+const exit = () => ({ containerId: "b".repeat(64), finishedAt: new Date().toISOString(), exitCode: 0, noDescendants: true, evidenceDigest: "c".repeat(64) } as const);
+async function fixture(t: TestContext) {
+  const { store, auth, pool } = await nativeDatabase(t), actor = await enrolled(auth);
+  const member = await store.spawn({ ownerId: actor.ownerId, requestId: randomUUID(), engine: "pi", profile: "fixture.v1" });
+  const jobs = new JobStore(), journal = new JobOperations(), jobId = randomUUID();
+  await auth.within(actor.header, (db, device) => jobs.create(db, device, member.memberId, { jobId, commandId: randomUUID(), title: "Operations", text: "Inspect this fixture" }));
+  const job = await store.transaction(db => jobs.get(db, actor.ownerId, jobId));
+  const adoptionId = randomUUID();
+  const generation = await store.transaction(db => journal.adopt(db, { ownerId: actor.ownerId, jobId, previousGeneration: 0, adoptionId }));
+  const scope = { ownerId: actor.ownerId, jobId, generation };
+  const request = { ...scope, episodeId: job.activeEpisode, nativeCallId: "native-1", kind: "command", input: { command: "printf 'hello'", purpose: "test", cwd: "." } };
+  const op = await store.transaction(db => journal.reserve(db, request));
+  const target = { ...scope, operationId: op.operationId, attemptId: op.attemptId };
+  return { store, pool, journal, scope, request, target, op, adoptionId };
+}
+
+test("concurrent retries persist one logical attempt, one start decision and a deterministic container identity", async t => {
+  const { store, pool, journal, request, target, op } = await fixture(t);
+  const reserved = await Promise.all(Array.from({ length: 10 }, () => store.transaction(db => new JobOperations().reserve(db, request))));
+  assert.ok(reserved.every(value => value.operationId === op.operationId && value.attemptId === op.attemptId));
+  assert.equal((await pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_operations")).rows[0].n, 1);
+  const claims = await Promise.all(Array.from({ length: 10 }, () => store.transaction(db => journal.claimStart(db, target))));
+  assert.equal(claims.filter(claim => claim.kind === "start").length, 1);
+  assert.equal(claims.filter(claim => claim.kind === "reconcile").length, 9);
+  const first = claims.find(claim => claim.kind === "start"); assert.ok(first);
+  assert.equal(first.containerName, `crew-attempt-${op.attemptId}`);
+  assert.deepEqual(first.operation.state, { kind: "dispatched" });
+  // A committed start intent followed by a process crash is still reconciliation,
+  // even when no caller recorded a Docker handle or observed an external effect.
+  const restarted = await store.transaction(db => new JobOperations().claimStart(db, target));
+  assert.equal(restarted.kind, "reconcile");
+});
+
+test("logical identity rejects altered exact inputs, foreign scope and mismatched attempt IDs", async t => {
+  const { store, journal, request, scope, target } = await fixture(t);
+  await assert.rejects(store.transaction(db => journal.reserve(db, { ...request, input: { ...request.input, command: request.input.command + " " } })), refused("operation_conflict"));
+  await assert.rejects(store.transaction(db => journal.claimStart(db, { ...target, attemptId: randomUUID() })), refused("operation_conflict"));
+  await assert.rejects(store.transaction(db => journal.get(db, { ownerId: randomUUID(), operationId: target.operationId })), refused("not_found"));
+  await assert.rejects(store.transaction(db => journal.reserve(db, { ...request, ownerId: randomUUID() })), refused("not_found"));
+  await assert.rejects(store.transaction(db => journal.reserve(db, { ...request, nativeCallId: "new-call" })), refused("operation_busy"));
+  assert.equal((await store.transaction(db => journal.get(db, { ownerId: scope.ownerId, operationId: target.operationId }))).state.kind, "reserved");
+});
+
+test("lost replies retain capacity and block replacement until a real result is reconciled", async t => {
+  const { store, pool, journal, request, scope, target } = await fixture(t);
+  await store.transaction(db => journal.claimStart(db, target));
+  await store.transaction(db => journal.markUncertain(db, { ...target, reason: "lost_reply" }));
+  // Expiring an unrelated slot heartbeat cannot erase the operation intent.
+  await pool.query("UPDATE birbcrew_ts.job_execution_slots SET heartbeat_at=clock_timestamp()-interval '1 day'");
+  assert.equal((await store.transaction(db => new JobOperations().claimStart(db, target))).kind, "reconcile");
+  await assert.rejects(store.transaction(db => journal.cancelBeforeDispatch(db, { ...target, reason: "owner_control" })), refused("recovery_required"));
+  await assert.rejects(store.transaction(db => journal.quiesce(db, { ...scope, termination: termination() })), refused("recovery_required"));
+  await assert.rejects(store.transaction(db => journal.adopt(db, { ownerId: scope.ownerId, jobId: scope.jobId, previousGeneration: scope.generation, adoptionId: randomUUID() })), refused("recovery_required"));
+  await assert.rejects(store.transaction(db => journal.reserve(db, { ...request, nativeCallId: "new-uncertain-call" })), refused("operation_busy"));
+  const completion = { ...target, result: { text: "  e\u0301 exact output\n", isError: false }, exit: exit() };
+  const completed = await store.transaction(db => journal.complete(db, completion));
+  assert.equal(completed.state.kind, "completed");
+  assert.deepEqual(await store.transaction(db => new JobOperations().complete(db, completion)), completed);
+  await assert.rejects(store.transaction(db => journal.complete(db, { ...completion, result: { text: "different", isError: false } })), refused("operation_conflict"));
+  // Lost native delivery reads the saved result; it cannot issue another start.
+  const replay = await store.transaction(db => new JobOperations().claimStart(db, target));
+  assert.equal(replay.kind, "settled"); assert.deepEqual(replay.operation.state, completed.state);
+  const delivered = await store.transaction(db => journal.delivered(db, target));
+  assert.equal(delivered.delivered, true);
+  assert.deepEqual((await store.transaction(db => new JobOperations().get(db, { ownerId: scope.ownerId, operationId: target.operationId }))).state, completed.state);
+});
+
+test("successor generation requires quiescence and fences even previously unseen calls from the old worker", async t => {
+  const { store, journal, request, scope, target, adoptionId } = await fixture(t);
+  assert.equal(await store.transaction(db => journal.adopt(db, { ownerId: scope.ownerId, jobId: scope.jobId, previousGeneration: 0, adoptionId })), 1);
+  await assert.rejects(store.transaction(db => journal.quiesce(db, { ...scope, termination: termination() })), refused("recovery_required"));
+  await store.transaction(db => journal.cancelBeforeDispatch(db, { ...target, reason: "owner_steering" }));
+  const proof = termination();
+  await store.transaction(db => journal.quiesce(db, { ...scope, termination: proof }));
+  await store.transaction(db => journal.quiesce(db, { ...scope, termination: proof }));
+  await assert.rejects(store.transaction(db => journal.reserve(db, { ...request, nativeCallId: "new-before-adoption" })), refused("stale_generation"));
+  const successor = { ownerId: scope.ownerId, jobId: scope.jobId, previousGeneration: 1, adoptionId: randomUUID() };
+  assert.equal(await store.transaction(db => journal.adopt(db, successor)), 2);
+  assert.equal(await store.transaction(db => journal.adopt(db, successor)), 2);
+  for (const nativeCallId of [request.nativeCallId, "never-before-seen"]) await assert.rejects(store.transaction(db => journal.reserve(db, { ...request, nativeCallId })), refused("stale_generation"));
+  await assert.rejects(store.transaction(db => journal.claimStart(db, target)), refused("stale_generation"));
+  const cached = await store.transaction(db => journal.reserve(db, { ...request, generation: 2 }));
+  assert.equal(cached.generation, 1); assert.equal(cached.attemptId, target.attemptId); assert.equal(cached.state.kind, "cancelled");
+  assert.equal((await store.transaction(db => journal.claimStart(db, { ...target, generation: 2 }))).kind, "settled");
+  const next = await store.transaction(db => journal.reserve(db, { ...request, generation: 2, nativeCallId: "new-successor-call" }));
+  assert.equal(next.generation, 2); assert.notEqual(next.attemptId, cached.attemptId);
+});
+
+test("uncommitted dispatch rolls back; completing an undispatched attempt or oversize output is refused", async t => {
+  const { store, journal, target } = await fixture(t);
+  await assert.rejects(store.transaction(async db => { await journal.claimStart(db, target); throw new Error("simulated transaction failure before commit"); }), /simulated transaction failure/);
+  await assert.rejects(store.transaction(db => journal.complete(db, { ...target, result: { text: "never executed", isError: false }, exit: exit() })), refused("operation_conflict"));
+  assert.equal((await store.transaction(db => journal.claimStart(db, target))).kind, "start");
+  await assert.rejects(store.transaction(db => journal.complete(db, { ...target, result: { text: "💥".repeat(8193), isError: false }, exit: exit() })));
+  await assert.rejects(store.transaction(db => journal.complete(db, { ...target, result: { text: "output", isError: false }, exit: { ...exit(), noDescendants: false } })));
+  assert.equal((await store.transaction(db => journal.claimStart(db, target))).kind, "reconcile");
+});
+
+test("installation recovery holds stop journal writes while saved evidence remains readable", async t => {
+  const { store, pool, journal, scope, target } = await fixture(t);
+  await pool.query("UPDATE birbcrew_ts.recovery_control SET phase='frozen',generation=$1", [randomUUID()]);
+  await assert.rejects(store.transaction(db => journal.claimStart(db, target)), { code: "55000" });
+  await assert.rejects(pool.query("TRUNCATE birbcrew_ts.job_operations"), { code: "55000" });
+  await assert.rejects(pool.query("UPDATE birbcrew_ts.job_execution_authority SET phase='active'"), { code: "55000" });
+  assert.equal((await store.transaction(db => journal.get(db, { ownerId: scope.ownerId, operationId: target.operationId }))).state.kind, "reserved");
+  await pool.query("UPDATE birbcrew_ts.recovery_control SET phase='active',generation=NULL");
+  assert.equal((await store.transaction(db => journal.claimStart(db, target))).kind, "start");
+});

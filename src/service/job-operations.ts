@@ -1,0 +1,181 @@
+import { randomUUID } from "node:crypto";
+import type { PoolClient } from "pg";
+import { z } from "zod";
+import { canonical, canonicalDigest, hasProtoKey } from "./canonical-json.ts";
+
+const uuid = z.uuid();
+const digest = z.string().regex(/^[a-f0-9]{64}$/);
+const ownerId = z.string().min(1).max(256);
+const generation = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
+const scope = z.strictObject({ ownerId, jobId: uuid, generation });
+export const operationKind = z.enum(["read", "list", "search", "write", "patch", "command"]);
+const boundedText = z.string().refine(text => Buffer.byteLength(text) <= 32 * 1024, "Tool result exceeds 32 KiB");
+export const operationResult = z.strictObject({ text: boundedText, isError: z.boolean() });
+/** Only the trusted runtime manager supplies these observations after verified readback.
+ * A caller's timeout, missing handle, or expired heartbeat cannot construct an exit. */
+const exitEvidence = z.strictObject({
+  containerId: z.string().regex(/^[a-f0-9]{64}$/),
+  finishedAt: z.iso.datetime(), exitCode: z.int().min(0).max(255),
+  noDescendants: z.literal(true), evidenceDigest: digest,
+});
+const workerTermination = z.strictObject({ workerId: uuid, terminatedAt: z.iso.datetime(), evidenceDigest: digest });
+const uncertainReason = z.enum(["lost_reply", "handle_unproven", "termination_unproven", "result_unproven"]);
+const state = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("reserved") }),
+  z.strictObject({ kind: z.literal("dispatched") }),
+  z.strictObject({ kind: z.literal("uncertain"), reason: uncertainReason }),
+  z.strictObject({ kind: z.literal("completed"), result: operationResult, exit: exitEvidence }),
+  z.strictObject({ kind: z.literal("cancelled"), reason: z.enum(["owner_control", "owner_steering"]) }),
+]);
+const operation = z.strictObject({
+  ownerId, jobId: uuid, episodeId: uuid, nativeCallId: z.string().min(1).max(256), kind: operationKind,
+  operationId: uuid, attemptId: uuid, generation, input: z.json(), inputDigest: digest, state,
+  delivered: z.boolean(),
+});
+export type JobOperation = z.infer<typeof operation>;
+const reserveInput = scope.extend({ episodeId: uuid, nativeCallId: z.string().min(1).max(256), kind: operationKind, input: z.json() });
+const target = scope.extend({ operationId: uuid, attemptId: uuid });
+const authority = z.strictObject({ generation, adoptionId: uuid, phase: z.enum(["active", "quiesced"]), termination: workerTermination.nullable() });
+export class OperationRefused extends Error {
+  readonly code: "not_found" | "stale_generation" | "operation_conflict" | "operation_busy" | "recovery_required";
+  constructor(code: OperationRefused["code"]) { super(code); this.name = "OperationRefused"; this.code = code; }
+}
+
+/** Sole coding-operation journal. Every method runs inside the caller's transaction.
+ * Commit claimStart before contacting the runtime. Only its fresh `start` decision
+ * permits a first dispatch. A retry must reconcile by the saved attempt ID.
+ * This class performs no process execution and never proves physical termination. */
+export class JobOperations {
+  private async lockJob(db: PoolClient, input: { ownerId: string; jobId: string }) {
+    const { rowCount } = await db.query(`SELECT 1 FROM birbcrew_ts.coding_jobs WHERE owner_id=$1 AND job_id=$2 FOR UPDATE`, [input.ownerId, input.jobId]);
+    if (!rowCount) throw new OperationRefused("not_found");
+  }
+  private async authority(db: PoolClient, input: z.infer<typeof scope>) {
+    await this.lockJob(db, input);
+    const { rows: [row] } = await db.query(`SELECT generation::float8 AS generation, adoption_id AS "adoptionId", phase, termination
+      FROM birbcrew_ts.job_execution_authority WHERE owner_id=$1 AND job_id=$2`, [input.ownerId, input.jobId]);
+    if (!row) throw new OperationRefused("stale_generation");
+    const current = authority.parse(row);
+    if (current.generation !== input.generation || current.phase !== "active") throw new OperationRefused("stale_generation");
+    return current;
+  }
+  async adopt(db: PoolClient, input: unknown) {
+    const value = z.strictObject({ ownerId, jobId: uuid, previousGeneration: generation.or(z.literal(0)), adoptionId: uuid }).parse(input);
+    await this.lockJob(db, value);
+    const { rows: [row] } = await db.query(`SELECT generation::float8 AS generation, adoption_id AS "adoptionId", phase, termination
+      FROM birbcrew_ts.job_execution_authority WHERE owner_id=$1 AND job_id=$2`, [value.ownerId, value.jobId]);
+    const previous = row ? authority.parse(row) : null;
+    if (previous?.generation === value.previousGeneration + 1 && previous.adoptionId === value.adoptionId && previous.phase === "active") return previous.generation;
+    if ((previous?.generation ?? 0) !== value.previousGeneration) throw new OperationRefused("stale_generation");
+    if (previous && (previous.phase !== "quiesced" || !previous.termination)) throw new OperationRefused("recovery_required");
+    const next = generation.parse(value.previousGeneration + 1);
+    // No time-based stealing. quiesce also checks this, but a successor verifies it again.
+    await this.requireSettled(db, value.jobId);
+    await db.query(`INSERT INTO birbcrew_ts.job_execution_authority(owner_id,job_id,generation,adoption_id,phase)
+      VALUES($1,$2,$3,$4,'active') ON CONFLICT(job_id) DO UPDATE
+      SET generation=excluded.generation, adoption_id=excluded.adoption_id, phase='active', termination=NULL`,
+    [value.ownerId, value.jobId, next, value.adoptionId]);
+    return next;
+  }
+  private async requireSettled(db: PoolClient, jobId: string) {
+    const { rowCount } = await db.query(`SELECT 1 FROM birbcrew_ts.job_operations WHERE job_id=$1 AND state->>'kind' IN ('reserved','dispatched','uncertain') LIMIT 1`, [jobId]);
+    if (rowCount) throw new OperationRefused("recovery_required");
+  }
+  async quiesce(db: PoolClient, input: unknown) {
+    const value = scope.extend({ termination: workerTermination }).parse(input);
+    await this.lockJob(db, value);
+    const { rows: [row] } = await db.query(`SELECT generation::float8 AS generation, adoption_id AS "adoptionId", phase, termination
+      FROM birbcrew_ts.job_execution_authority WHERE owner_id=$1 AND job_id=$2`, [value.ownerId, value.jobId]);
+    if (!row) throw new OperationRefused("stale_generation");
+    const current = authority.parse(row);
+    if (current.generation !== value.generation) throw new OperationRefused("stale_generation");
+    if (current.phase === "quiesced") {
+      if (canonicalDigest(current.termination) !== canonicalDigest(value.termination)) throw new OperationRefused("operation_conflict");
+      return;
+    }
+    await this.requireSettled(db, value.jobId);
+    await db.query(`UPDATE birbcrew_ts.job_execution_authority SET phase='quiesced',termination=$3 WHERE owner_id=$1 AND job_id=$2`,
+      [value.ownerId, value.jobId, JSON.stringify(value.termination)]);
+  }
+  private async read(db: PoolClient, owner: string, id: string) {
+    const { rows: [row] } = await db.query(`SELECT owner_id AS "ownerId",job_id AS "jobId",episode_id AS "episodeId",native_call_id AS "nativeCallId",
+      kind,operation_id AS "operationId",attempt_id AS "attemptId",generation::float8 AS generation,input,input_digest AS "inputDigest",state,
+      delivered_at IS NOT NULL AS delivered FROM birbcrew_ts.job_operations WHERE owner_id=$1 AND operation_id=$2`, [owner, id]);
+    if (!row) throw new OperationRefused("not_found");
+    return operation.parse(row);
+  }
+  async get(db: PoolClient, input: unknown) {
+    const value = z.strictObject({ ownerId, operationId: uuid }).parse(input);
+    return this.read(db, value.ownerId, value.operationId);
+  }
+  async reserve(db: PoolClient, input: unknown) {
+    if (hasProtoKey(input, 64)) throw new OperationRefused("operation_conflict");
+    const value = reserveInput.parse(input);
+    if (Buffer.byteLength(value.nativeCallId) > 256 || Buffer.byteLength(JSON.stringify(value.input)) > 512 * 1024) throw new OperationRefused("operation_conflict");
+    await this.authority(db, value);
+    const hash = canonicalDigest(value.input);
+    const { rows: [prior] } = await db.query<{ operation_id: string }>(`SELECT operation_id FROM birbcrew_ts.job_operations
+      WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3 AND native_call_id=$4 AND kind=$5`, [value.ownerId, value.jobId, value.episodeId, value.nativeCallId, value.kind]);
+    if (prior) {
+      const saved = await this.read(db, value.ownerId, prior.operation_id);
+      if (saved.inputDigest !== hash) throw new OperationRefused("operation_conflict");
+      return saved;
+    }
+    await this.requireNoOtherOperation(db, value.jobId);
+    const id = randomUUID(), attempt = randomUUID();
+    await db.query(`INSERT INTO birbcrew_ts.job_operations(owner_id,job_id,episode_id,native_call_id,kind,operation_id,attempt_id,generation,input,input_digest,state)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'{"kind":"reserved"}')`,
+    [value.ownerId, value.jobId, value.episodeId, value.nativeCallId, value.kind, id, attempt, value.generation, JSON.stringify(value.input), hash]);
+    return this.read(db, value.ownerId, id);
+  }
+  private async requireNoOtherOperation(db: PoolClient, jobId: string) {
+    const { rowCount } = await db.query(`SELECT 1 FROM birbcrew_ts.job_operations WHERE job_id=$1 AND state->>'kind' IN ('reserved','dispatched','uncertain') LIMIT 1`, [jobId]);
+    if (rowCount) throw new OperationRefused("operation_busy");
+  }
+  private async forAttempt(db: PoolClient, value: z.infer<typeof target>) {
+    await this.authority(db, value);
+    const saved = await this.read(db, value.ownerId, value.operationId);
+    if (saved.jobId !== value.jobId || saved.attemptId !== value.attemptId) throw new OperationRefused("operation_conflict");
+    return saved;
+  }
+  async claimStart(db: PoolClient, input: unknown) {
+    const value = target.parse(input), saved = await this.forAttempt(db, value);
+    if (saved.state.kind === "completed" || saved.state.kind === "cancelled") return { kind: "settled", operation: saved } as const;
+    if (saved.state.kind !== "reserved") return { kind: "reconcile", operation: saved } as const;
+    if (saved.generation !== value.generation) throw new OperationRefused("stale_generation");
+    const next = await this.setState(db, saved, { kind: "dispatched" });
+    return { kind: "start", operation: next, containerName: `crew-attempt-${saved.attemptId}` } as const;
+  }
+  async markUncertain(db: PoolClient, input: unknown) {
+    const value = target.extend({ reason: uncertainReason }).parse(input), saved = await this.forAttempt(db, value);
+    if (saved.state.kind === "completed" || saved.state.kind === "cancelled") return saved;
+    if (saved.state.kind === "reserved") throw new OperationRefused("operation_conflict");
+    return this.setState(db, saved, { kind: "uncertain", reason: value.reason });
+  }
+  async complete(db: PoolClient, input: unknown) {
+    const value = target.extend({ result: operationResult, exit: exitEvidence }).parse(input), saved = await this.forAttempt(db, value);
+    const next = state.parse({ kind: "completed", result: value.result, exit: value.exit });
+    if (saved.state.kind === "completed") {
+      if (canonical(saved.state) !== canonical(next)) throw new OperationRefused("operation_conflict");
+      return saved;
+    }
+    if (saved.state.kind !== "dispatched" && saved.state.kind !== "uncertain") throw new OperationRefused("operation_conflict");
+    return this.setState(db, saved, next);
+  }
+  async cancelBeforeDispatch(db: PoolClient, input: unknown) {
+    const value = target.extend({ reason: z.enum(["owner_control", "owner_steering"]) }).parse(input), saved = await this.forAttempt(db, value);
+    if (saved.state.kind === "cancelled" && saved.state.reason === value.reason) return saved;
+    if (saved.state.kind !== "reserved") throw new OperationRefused("recovery_required");
+    return this.setState(db, saved, { kind: "cancelled", reason: value.reason });
+  }
+  async delivered(db: PoolClient, input: unknown) {
+    const value = target.parse(input), saved = await this.forAttempt(db, value);
+    if (saved.state.kind !== "completed" && saved.state.kind !== "cancelled") throw new OperationRefused("recovery_required");
+    await db.query(`UPDATE birbcrew_ts.job_operations SET delivered_at=COALESCE(delivered_at,clock_timestamp()) WHERE operation_id=$1`, [saved.operationId]);
+    return { ...saved, delivered: true };
+  }
+  private async setState(db: PoolClient, saved: JobOperation, next: JobOperation["state"]) {
+    await db.query(`UPDATE birbcrew_ts.job_operations SET state=$2 WHERE operation_id=$1`, [saved.operationId, JSON.stringify(next)]);
+    return { ...saved, state: next };
+  }
+}
