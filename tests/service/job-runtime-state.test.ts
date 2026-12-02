@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { mkdtemp, mkdir, writeFile, readFile, rm, realpath, stat } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, readFile, rm, realpath, stat, copyFile, chmod } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -14,7 +14,7 @@ const executable = new URL("../../.proof/bin/job-runtime-launch", import.meta.ur
 const script = new URL("../fixtures/job-runtime-state.mts", import.meta.url).pathname;
 const response = z.union([z.strictObject({ result: z.unknown() }), z.strictObject({ code: z.string() })]);
 async function connect(directory: string) {
-  const child = spawn(executable, [join(directory, "state"), await realpath(process.execPath), join(directory, "driver.mts"), join(directory, "config.json")], { stdio: ["pipe", "pipe", "pipe"] });
+  const child = spawn(executable, [join(directory, "state"), join(directory, "node"), join(directory, "driver.mts"), join(directory, "config.json")], { stdio: ["pipe", "pipe", "pipe"] });
   let stderr = ""; child.stderr.on("data", bytes => { stderr += bytes.toString(); });
   const exit = new Promise<{ code: number | null; stderr: string }>((resolve, reject) => { child.once("error", reject); child.once("close", code => resolve({ code, stderr })); });
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
@@ -37,6 +37,9 @@ async function fixture() {
   assert.ok((process.getuid?.() ?? 0) >= 1000);
   const directory = await mkdtemp(join(tmpdir(), "crew-runtime-state-"));
   await mkdir(join(directory, "state"), { mode: 0o700 });
+  // Shared CI tool caches need not satisfy the execution account's private
+  // program policy. Copy the same pinned binary without relaxing that policy.
+  await copyFile(await realpath(process.execPath), join(directory, "node")); await chmod(join(directory, "node"), 0o700);
   const driver = (await readFile(script, "utf8"))
     .replace('"zod"', JSON.stringify(new URL("../../node_modules/zod/index.js", import.meta.url).href))
     .replace('"../../src/service/job-runtime-state.ts"', JSON.stringify(new URL("../../src/service/job-runtime-state.ts", import.meta.url).href));
@@ -46,6 +49,15 @@ async function fixture() {
 }
 const target = (jobId: string, generation = 1) => ({ jobId, generation, operationId: randomUUID(), attemptId: randomUUID() });
 const request = { kind: "command", purpose: "test", command: "printf exactly_once", cwd: ".", timeoutMs: 600000 };
+
+test("runtime refuses a group-writable program before starting its manager", async () => {
+  const directory = await fixture();
+  try {
+    await chmod(join(directory, "node"), 0o720);
+    const refused = await connect(directory); assert.equal(refused.kind, "refused");
+    if (refused.kind === "refused") assert.match(refused.stderr, /unsafe_runtime_program/);
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
 
 test("runtime keeps start intent and its identity after a killed manager and refuses concurrent managers", { timeout: 15000 }, async () => {
   const directory = await fixture(), first = ready(await connect(directory));

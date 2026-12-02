@@ -85,6 +85,10 @@ try {
   const large = await invoke('a', { kind: 'command', purpose: 'test', command: `node -e 'process.stdout.write("HEAD"+"x".repeat(1048576)+"TAIL");process.stderr.write("\\u0000".repeat(20000)+"ERROR_END")'` });
   assert.equal(large.stdout.totalBytes, 1048584); assert.ok(large.stdout.text.startsWith('HEAD')); assert.ok(large.stdout.text.endsWith('TAIL')); assert.equal(large.stdout.truncated, true); assert.equal(large.stderr.totalBytes, 20009); assert.ok(large.stderr.text.endsWith('ERROR_END'));
   const nonzero = await invoke('a', { kind: 'command', purpose: 'test', command: 'printf failing >&2; exit 42' }); assert.equal(nonzero.exitCode, 42); assert.equal(nonzero.stderr.text, 'failing');
+  const inspectorScript = `const http=require('node:http');process.kill(1,'SIGUSR1');setTimeout(()=>{const request=http.get('http://127.0.0.1:9229/json/list',response=>{response.resume();process.exit(42)});request.on('error',error=>{if(error.code!=='ECONNREFUSED')process.exit(43);process.stdout.write('inspector_denied');process.exit(37)});request.setTimeout(1500,()=>process.exit(44))},100)`;
+  const inspectorCommand = "node -e '" + inspectorScript.replaceAll("'", "'\\''") + "'";
+  const debuggerDenied = await invoke('a', { kind: 'command', purpose: 'test', command: inspectorCommand });
+  assert.equal(debuggerDenied.exitCode, 37); assert.equal(debuggerDenied.stdout.text, 'inspector_denied'); assert.equal(debuggerDenied.timedOut, false);
   const timeout = await invoke('a', { kind: 'command', purpose: 'test', command: "trap '' TERM; while :; do sleep 1; done", timeoutMs: 50 }); assert.equal(timeout.timedOut, true); assert.equal(timeout.signal, 'SIGKILL');
   await invoke('a', { kind: 'command', purpose: 'test', command: `node -e 'setInterval(()=>require("fs").appendFileSync("heartbeat","x"),10)' >/dev/null 2>&1 & printf launched` });
   const beat = join(root, 'a', 'workspace', 'heartbeat'), before = (() => { try { return statSync(beat).size; } catch (error) { if (error.code === 'ENOENT') return 0; throw error; } })();
@@ -100,4 +104,4 @@ try {
   for (const id of owned) try { docker('rm', '--force', id); } catch { removed = false; }
   assert.ok(removed, 'known container cleanup must be confirmed');
 }
-writeFileSync(join(output, 'result.json'), JSON.stringify({ codingContainerTools: 'passed', operations: observations.length, allKnownContainersRemoved: true, exactUtf8AndBOM: true, guardedAtomicEdits: true, symlinkEscapeRefused: true, boundedCommandOutput: true, termIgnoringCommandKilled: true, detachedHeartbeatStopped: true, concurrentIndependentGitDirectories: true, serviceJournalIntegration: 'unrun', quotaAllocator: 'unrun', fullWP4Qualification: 'unrun' }));
+writeFileSync(join(output, 'result.json'), JSON.stringify({ codingContainerTools: 'passed', operations: observations.length, allKnownContainersRemoved: true, exactUtf8AndBOM: true, guardedAtomicEdits: true, symlinkEscapeRefused: true, boundedCommandOutput: true, toolWrapperInspectorDenied: true, termIgnoringCommandKilled: true, detachedHeartbeatStopped: true, concurrentIndependentGitDirectories: true, serviceJournalIntegration: 'unrun', quotaAllocator: 'unrun', fullWP4Qualification: 'unrun' }));

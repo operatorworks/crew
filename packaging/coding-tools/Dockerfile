@@ -4,4 +4,4 @@ USER 65534:65534
 WORKDIR /workspace
 ENV HOME=/home/job TMPDIR=/tmp NODE_OPTIONS= NODE_PATH=
 RUN ["/usr/local/bin/node", "--check", "/opt/crew-tool.mjs"]
-ENTRYPOINT ["/usr/local/bin/node", "/opt/crew-tool.mjs"]
+ENTRYPOINT ["/usr/local/bin/node", "--disable-sigusr1", "/opt/crew-tool.mjs"]

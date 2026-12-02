@@ -39,7 +39,7 @@ export class JobDocker {
     const info = z.object({ ServerVersion: z.literal("29.10.1"), SecurityOptions: z.array(z.string()), CgroupVersion: z.literal("2"), CgroupDriver: z.literal("systemd") })
       .parse(JSON.parse((await docker.call("GET", "/info")).toString("utf8")));
     if (!info.SecurityOptions.some(value => value.startsWith("name=rootless")) || !info.SecurityOptions.some(value => value.startsWith("name=seccomp"))) throw new RuntimeRefused("host_unqualified");
-    z.object({ Id: z.literal(config.imageId), Config: z.object({ User: z.literal("65534:65534"), Entrypoint: z.tuple([z.literal("/usr/local/bin/node"), z.literal("/opt/crew-tool.mjs")]) }) })
+    z.object({ Id: z.literal(config.imageId), Config: z.object({ User: z.literal("65534:65534"), Entrypoint: z.tuple([z.literal("/usr/local/bin/node"), z.literal("--disable-sigusr1"), z.literal("/opt/crew-tool.mjs")]) }) })
       .parse(JSON.parse((await docker.call("GET", `/images/${config.imageId}/json`)).toString("utf8")));
     await docker.qualifyCgroup(z.uuid().parse(installationId));
     return docker;
