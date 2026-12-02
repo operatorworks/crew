@@ -131,12 +131,11 @@ public actor CommandJournal {
             switch receipt.outcome { case .case1, .case4: return true; case .case2, .case3: return false }
         }
     }
-    public func forgetSettled() throws {
-        try replace(entries.filter { entry in
-            if entry.member != nil { return false }
-            guard let receipt = entry.receipt else { return true }
-            switch receipt.outcome { case .case2, .case3: return false; default: return true }
-        })
+    public func forgetSettled() throws { try replace(entries.filter(Self.isUnsettled)) }
+    private static func isUnsettled(_ entry: JournalEntry) -> Bool {
+        if entry.member != nil { return false }
+        guard let receipt = entry.receipt else { return true }
+        switch receipt.outcome { case .case2, .case3: return false; default: return true }
     }
 
     @discardableResult public func prepare(_ command: Components.Schemas.JobCommand, jobID: String) throws -> JournalEntry {
@@ -179,12 +178,17 @@ public actor CommandJournal {
             guard previous.target == target, previous.exactBody == body else { throw CrewFailure.conflict }
             return previous
         }
-        guard entries.count < 100 else { throw CrewFailure.capacity }
+        let unsettled = entries.filter(Self.isUnsettled)
+        guard unsettled.count < 100 else { throw CrewFailure.capacity }
         let hash = try digest(Self.receiptPayload(body, target: target))
         try ContractValidation.digest(hash)
         let entry = JournalEntry(commandID: id, target: target, exactBody: body, payloadDigest: hash,
                                  createdAt: Date(), phase: .draft, acknowledgement: nil)
-        try replace(entries + [entry])
+        let retained = entries.count < 100 ? entries : unsettled
+        do { try replace(retained + [entry]) }
+        catch CrewFailure.capacity where retained.count != unsettled.count {
+            try replace(unsettled + [entry])
+        }
         return entry
     }
 

@@ -94,3 +94,42 @@ private func writeDispatched(_ directory: URL, fixture: NativeFixtures) async th
     #expect(throws: CrewFailure.unavailable) { try journal(folder, fixture: fixture) }
     #expect(try Data(contentsOf: target) == Data("{}".utf8))
 }
+
+@Test func longChatsRetireSettledRequestsAndPreserveEveryUnsettledIntent() async throws {
+    let fixture = try NativeFixtures.load()
+    let directory = FileManager.default.temporaryDirectory.appending(path: "crew-journal-long-chat-" + UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let endpoint = try CrewEndpoint("https://crew.example"), deviceID = try fixture.id("device"), jobID = try fixture.id("job")
+    let hash: CommandJournal.Digest = { _ in String(repeating: "c", count: 64) }
+    func exercise() async throws -> [JournalEntry] {
+        let journal = try CommandJournal(directory: directory, endpoint: endpoint, deviceID: deviceID, digest: hash)
+        var protected: [JournalEntry] = []
+        for index in 0..<4 {
+            let command = Components.Schemas.JobCommand(commandId: UUID().uuidString.lowercased(), action: .case1(.init(kind: .message, text: "  preserved intent \(index)\n  ")))
+            let saved = try await journal.prepare(command, jobID: jobID)
+            if index > 0 { _ = try await journal.beginExplicitDispatch(commandID: saved.commandID) }
+            if index > 1 {
+                let outcome: Components.Schemas.CommandReceipt.OutcomePayload = index == 2 ? .case1(.init(kind: .admitted)) : .case4(.init(kind: .uncertain, operationId: UUID().uuidString.lowercased()))
+                try await journal.acknowledge(.init(jobId: jobID, commandId: saved.commandID, deviceId: deviceID, admissionSequence: index + 1, payloadDigest: saved.payloadDigest, outcome: outcome))
+            }
+            protected.append(try #require(await journal.allEntries().first { $0.commandID == saved.commandID }))
+        }
+        for index in 0..<300 {
+            let command = Components.Schemas.JobCommand(commandId: UUID().uuidString.lowercased(), action: .case1(.init(kind: .message, text: "Settled turn \(index)")))
+            let saved = try await journal.prepare(command, jobID: jobID)
+            _ = try await journal.beginExplicitDispatch(commandID: saved.commandID)
+            try await journal.acknowledge(.init(jobId: jobID, commandId: saved.commandID, deviceId: deviceID, admissionSequence: index + 5, payloadDigest: saved.payloadDigest, outcome: .case2(.init(kind: .applied, eventSequence: index + 5))))
+        }
+        #expect(await journal.allEntries().count <= 100)
+        return protected
+    }
+    let protected = try await exercise()
+    let reopened = try CommandJournal(directory: directory, endpoint: endpoint, deviceID: deviceID, digest: hash)
+    for expected in protected {
+        let actual = try #require(await reopened.allEntries().first { $0.commandID == expected.commandID })
+        #expect(actual.exactBody == expected.exactBody)
+        #expect(actual.phase == expected.phase)
+        #expect(actual.receipt == expected.receipt)
+    }
+    #expect(await reopened.reconciliationCandidates().count == 3)
+}
