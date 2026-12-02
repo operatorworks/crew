@@ -163,7 +163,12 @@ mount --types ext4 --options prjquota,nodev,nosuid "$crew_loop" "$crew_mount"
 crew_mounted=1
 mount_identity;cp "$crew_out/current-mount.json" "$crew_out/mount.json"
 tune2fs -l "$crew_loop" > "$crew_out/filesystem-superblock.txt"
-quotaon --print-state --project "$crew_mount" > "$crew_out/quota-state.txt"
+# Print-state may return the enabled-quota count. Record its status; the actual
+# acceptance gate is kernel accounting plus fsynced byte/inode EDQUOT below.
+if quotaon --print-state --project "$crew_mount" > "$crew_out/quota-state.txt" 2>&1; then
+  crew_print_status=0
+else crew_print_status=$?; fi
+printf '%s\n' "$crew_print_status" > "$crew_out/quota-state-command-status.txt"
 crew_fs_dev=$(stat -c %d "$crew_mount")
 crew_marker="crew-quota-$(printf '%s' "${GITHUB_RUN_ID:-fixture}:$$" | sha256sum | cut -c1-8)"
 for role in a b;do
