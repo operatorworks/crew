@@ -13,6 +13,7 @@ const cancellationText = {
   owner_control: "Cancelled before dispatch by owner control.",
   owner_steering: "Cancelled before dispatch by owner steering.",
   owner_question: "Not dispatched: the model yielded for an owner answer.",
+  execution_cancelled: "Not dispatched: the execution was cancelled before this tool started.",
 };
 
 /** Native delivery and its SQL receipt commit together. A restarted model worker

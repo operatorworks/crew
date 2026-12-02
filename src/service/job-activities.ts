@@ -229,7 +229,7 @@ export class JobController {
           if (request.kind === "ask_owner") throw new OperationRefused("operation_conflict");
           const value = { ...key, generation: claim.generation, episodeId: saved.job.activeEpisode, nativeCallId: call.id, request };
           const calls = codingCalls(proposal), yielded = calls.slice(0, calls.findIndex(proposal => proposal.id === call.id)).some(proposal => proposal.name === "ask_owner");
-          const reason = yielded ? "owner_question" : saved.pending.some(row => ["pause", "resume", "interrupt", "stop"].includes(row.payload.kind)) || saved.job.desired !== "running" ? "owner_control" : saved.pending.length ? "owner_steering" : null;
+          const reason = yielded ? "owner_question" : saved.pending.some(row => ["pause", "resume", "interrupt", "stop"].includes(row.payload.kind)) || saved.job.desired !== "running" ? "owner_control" : saved.pending.length ? "owner_steering" : signal.aborted ? "execution_cancelled" : null;
           let operation: JobOperation;
           try {
             operation = reason ? await this.store.transaction(db => this.operations.cancelProposal(db, { ...key, generation: claim.generation,

@@ -112,6 +112,45 @@ test("an owner adopts a verified result without repeating its command or changin
   });
 });
 
+test("execution cancellation between tools retains the completed result and never dispatches the next proposal", async t => {
+  const f = await fixture(t, () => fauxAssistantMessage([
+    fauxToolCall("read_file", { path: "first.txt" }, { id: "first-read" }),
+    fauxToolCall("read_file", { path: "second.txt" }, { id: "second-read" }),
+  ], { stopReason: "toolUse" }));
+  const cancellation = new AbortController(); let dispatches = 0;
+  const runtime = { ...f.runtime,
+    async dispatch(input: unknown) {
+      const { request, ...value } = runtimeDispatch.parse(input); dispatches++;
+      // Controlled repository receipt; the confined Pi worker and SQL are real.
+      const receipt: RuntimeAttempt = { ...value, inputDigest: canonicalDigest(request), toolKind: request.kind,
+        containerName: `crew-attempt-${value.attemptId}`, phase: { kind: "completed", result: { text: "First result", isError: false },
+          exit: { containerId: "b".repeat(64), finishedAt: new Date().toISOString(), exitCode: 0, noDescendants: true, evidenceDigest: "c".repeat(64) } } };
+      cancellation.abort(new Error("The execution context was cancelled")); return receipt;
+    },
+    async acknowledge(input: unknown): Promise<RuntimeAttempt> {
+      const value = runtimeAcknowledgment.parse(input);
+      const operation = await f.store.transaction(db => new JobOperations().get(db, { ownerId: f.key.ownerId, operationId: value.operationId }));
+      assert.equal(operation.state.kind, "completed"); if (operation.state.kind !== "completed") throw new Error("Missing completion");
+      return { ...value, inputDigest: operation.inputDigest, toolKind: operation.kind, containerName: `crew-attempt-${value.attemptId}`,
+        phase: { kind: "retired", resultDigest: canonicalDigest(operation.state.result), exit: operation.state.exit } };
+    },
+  };
+  const controller = new JobController(f.config, { store: f.store, runtime, profile: async () => f.profile });
+  assert.equal((await controller.tick(f.key, { ...f.context, signal: cancellation.signal })).kind, "ready");
+  assert.equal(dispatches, 1); assert.equal(f.requests(), 1);
+  const rows = (await f.pool.query("SELECT native_call_id,state,delivered_at FROM birbcrew_ts.job_operations ORDER BY native_call_id")).rows;
+  assert.equal(rows.length, 2); assert.equal(rows[0].state.kind, "completed"); assert.ok(rows[0].delivered_at);
+  assert.deepEqual(rows[1].state, { kind: "cancelled", reason: "execution_cancelled" }); assert.ok(rows[1].delivered_at);
+  const checkpoint = readyCodingCheckpoint(parseCodingCheckpoint(await f.readCheckpoint()));
+  const results = checkpoint.messages.filter(message => message.role === "toolResult");
+  assert.equal(results.length, 2); assert.equal(results[0].isError, false); assert.equal(results[0].content[0].text, "First result");
+  assert.equal(results[1].isError, true); assert.match(results[1].content[0].text, /execution was cancelled/);
+  assert.equal((await f.job()).desired, "running"); assert.equal((await f.job()).execution.kind, "idle");
+  assert.equal((await f.store.transaction(db => f.executions.get(db, f.key)))?.state.kind, "released");
+  assert.ok(f.events.indexOf("terminate") < f.events.indexOf("quiesce"));
+  assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_commands WHERE payload->>'kind' IN ('stop','interrupt','pause')")).rows[0].n, 0);
+});
+
 test("a lost cleanup reply retries the existing release without another model", async t => {
   const f = await fixture(t), controller = f.controller(f.profile, { ...f.runtime, async quiesce() { throw new Error("Lost cleanup reply"); } });
   await assert.rejects(controller.tick(f.key, f.context), /Lost cleanup/); assert.equal(f.requests(), 1);

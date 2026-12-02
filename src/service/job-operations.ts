@@ -24,7 +24,7 @@ const exitEvidence = z.strictObject({
 });
 export const workerTermination = z.strictObject({ workerId: uuid, terminatedAt: z.iso.datetime(), evidenceDigest: digest });
 const uncertainReason = z.enum(["lost_reply", "handle_unproven", "termination_unproven", "result_unproven"]);
-const cancellationReason = z.enum(["owner_control", "owner_steering", "owner_question"]);
+const cancellationReason = z.enum(["owner_control", "owner_steering", "owner_question", "execution_cancelled"]);
 const state = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("reserved") }),
   z.strictObject({ kind: z.literal("dispatched") }),
