@@ -9,6 +9,7 @@ import { canonicalDigest } from "./canonical-json.ts";
 export const codingCheckpointBytes = 2 * 1024 * 1024;
 export const codingSessionPrefix = "crew-pi-coding-";
 export const codingAcknowledgement = "CREW_PROPOSAL_ACK_WITHOUT_EFFECT";
+const resultLimit = (toolName: z.infer<typeof codingSessionToolName>) => toolName === "ask_owner" ? 65536 : 32768;
 const text = z.object({ type: z.literal("text"), text: z.string(), textSignature: z.string().optional() });
 const thinking = z.object({ type: z.literal("thinking"), thinking: z.string(), thinkingSignature: z.string().optional(), redacted: z.boolean().optional() });
 const call = z.looseObject({ type: z.literal("toolCall"), id: z.string().min(1).max(256), name: codingSessionToolName,
@@ -48,7 +49,7 @@ export function parseCodingCheckpoint(input: unknown): CodingCheckpoint {
     if (entry.role === "system") continue;
     if (entry.role === "toolResult") {
       const expected = awaiting.shift();
-      if (!expected || expected.id !== entry.toolCallId || expected.name !== entry.toolName || Buffer.byteLength(entry.content[0].text) > 32768) throw new Error("Unpaired coding result");
+      if (!expected || expected.id !== entry.toolCallId || expected.name !== entry.toolName || Buffer.byteLength(entry.content[0].text) > resultLimit(entry.toolName)) throw new Error("Unpaired coding result");
     } else {
       if (awaiting.length) throw new Error("Unsettled coding history");
       if (entry.role === "assistant") {
@@ -68,7 +69,7 @@ export function parseCodingCheckpoint(input: unknown): CodingCheckpoint {
       if (seen.has(proposed.id)) throw new Error("Duplicate coding call"); seen.add(proposed.id);
       const saved = slots[i];
       if (saved.nativeCallId !== proposed.id || saved.toolName !== proposed.name) throw new Error("Coding slot changed");
-      if (saved.kind === "settled" && (saved.result.toolCallId !== proposed.id || saved.result.toolName !== proposed.name || Buffer.byteLength(saved.result.content[0].text) > 32768)) throw new Error("Coding result changed");
+      if (saved.kind === "settled" && (saved.result.toolCallId !== proposed.id || saved.result.toolName !== proposed.name || Buffer.byteLength(saved.result.content[0].text) > resultLimit(saved.result.toolName))) throw new Error("Coding result changed");
     }
   }
   return state;
@@ -100,7 +101,7 @@ export function settleCodingTool(input: unknown, value: unknown) {
 export function appendCodingOwnerMessage(input: unknown, value: unknown) {
   const state = readyCodingCheckpoint(input);
   const request = z.strictObject({ commandId: z.uuid(), text: z.string().min(1), timestamp: z.number().finite() }).parse(value);
-  if (Buffer.byteLength(request.text) > 32768) throw new Error("Coding owner message exceeds its limit");
+  if (Buffer.byteLength(request.text) > 65536) throw new Error("Coding owner message exceeds its limit");
   const digest = canonicalDigest(request.text), previous = state.ownerReceipts.find(receipt => receipt.commandId === request.commandId);
   if (previous) { if (previous.digest !== digest) throw new Error("Coding owner message conflict"); return state; }
   return parseCodingCheckpoint({ ...state, ownerReceipts: [...state.ownerReceipts, { commandId: request.commandId, digest }],

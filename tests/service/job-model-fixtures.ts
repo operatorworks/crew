@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import type { TestContext } from "node:test";
 import { createAssistantMessageEventStream, createProvider, fauxAssistantMessage, fauxProvider, fauxToolCall,
-  InMemoryCredentialStore, InMemoryModelsStore } from "@earendil-works/pi-ai";
+  InMemoryCredentialStore, InMemoryModelsStore, type Context, type AssistantMessage } from "@earendil-works/pi-ai";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { JobExecutions } from "../../src/service/job-executions.ts";
 import { JobModelSegments } from "../../src/service/job-model-segments.ts";
@@ -11,7 +11,7 @@ import { appendCodingOwnerMessage, createCodingCheckpoint } from "../../src/serv
 import { runCodingPiSegment } from "../../src/service/pi-coding.ts";
 import { enrolled, nativeDatabase } from "./native-fixtures.ts";
 
-export async function modelFixture(t: TestContext, tools = false) {
+export async function modelFixture(t: TestContext, tools: boolean | ((context: Context, ordinal: number) => AssistantMessage) = false) {
   const { store, pool, auth } = await nativeDatabase(t), actor = await enrolled(auth), jobs = new JobStore(), executions = new JobExecutions(), models = new JobModelSegments();
   const member = await store.spawn({ ownerId: actor.ownerId, requestId: randomUUID(), engine: "pi", profile: "fixture.v1" }), jobId = randomUUID(), commandId = randomUUID();
   const text = "  Preserve e\u0301 exactly.\n";
@@ -23,12 +23,13 @@ export async function modelFixture(t: TestContext, tools = false) {
   const model = fauxProvider({ api: "crew-durable-model-cycle" }).getModel();
   const modelRuntime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsStore: new InMemoryModelsStore(), modelsPath: null, refreshOnCreate: false, allowModelNetwork: false });
   let requests = 0;
-  const stream = () => {
+  const stream = (_model: unknown, context: Context) => {
     requests++; const output = createAssistantMessageEventStream();
-    const message = { ...(tools ? fauxAssistantMessage([fauxToolCall("read_file", { path: "source.txt" }, { id: "native-read" })], { stopReason: "toolUse" }) : fauxAssistantMessage("Native reply.")),
+    const message = { ...(typeof tools === "function" ? tools(context, requests) : tools ? fauxAssistantMessage([fauxToolCall("read_file", { path: "source.txt" }, { id: "native-read" })], { stopReason: "toolUse" }) : fauxAssistantMessage("Native reply.")),
       api: model.api, provider: model.provider, model: model.id };
     output.push({ type: "start", partial: fauxAssistantMessage("") });
-    output.push({ type: "done", reason: tools ? "toolUse" : "stop", message }); return output;
+    assert.ok(message.stopReason === "toolUse" || message.stopReason === "stop");
+    output.push({ type: "done", reason: message.stopReason, message }); return output;
   };
   modelRuntime.registerNativeProvider(createProvider({ id: model.provider, models: [model], auth: { apiKey: { name: "Offline fixture", resolve: async () => ({ auth: {} }) } }, api: { stream, streamSimple: stream } }));
   const checkpoint = appendCodingOwnerMessage(createCodingCheckpoint({ jobId, episodeId: job.activeEpisode, model: { api: model.api, provider: model.provider, id: model.id } }), { commandId, text, timestamp: Date.now() });

@@ -147,3 +147,23 @@ test("the host records the live native identity before model input and refuses l
   assert.equal(f.requests(), 1, "Failed process journaling cannot send model input");
   assert.ok(recorded); assert.equal(existsSync(`/proc/${recorded}`), false, "Rejection waits for native close");
 });
+
+test("owner text and answers retain the full public UTF-8 limit while repository tool results remain bounded", async () => {
+  const answer = " 🪶".repeat(13107) + "\n"; assert.equal(Buffer.byteLength(answer), 65536);
+  const f = await fixture((context, ordinal) => {
+    if (ordinal === 1) return fauxAssistantMessage([fauxToolCall("ask_owner", { question: "Exact answer?" }, { id: "owner-question" })], { stopReason: "toolUse" });
+    const result = context.messages.findLast(message => message.role === "toolResult"); assert.ok(result); assert.equal(contentText(result.content), answer);
+    return fauxAssistantMessage("Full owner answer retained.");
+  });
+  const owner = appendCodingOwnerMessage(f.checkpoint, { commandId: randomUUID(), text: answer, timestamp: Date.now() });
+  assert.throws(() => appendCodingOwnerMessage(f.checkpoint, { commandId: randomUUID(), text: answer + "x", timestamp: Date.now() }), /limit/);
+  const first = await runCodingPiSegment({ checkpoint: owner, segmentId: randomUUID(), signal: new AbortController().signal }, f.profile);
+  const native = { role: "toolResult", toolName: "ask_owner", toolCallId: "owner-question", timestamp: Date.now(), content: [{ type: "text", text: answer }], isError: false };
+  assert.throws(() => settleCodingTool(first.checkpoint, { ...native, content: [{ type: "text", text: answer + "x" }] }), /result changed/);
+  const settled = settleCodingTool(first.checkpoint, native), ready = readyCodingCheckpoint(settled);
+  assert.deepEqual(parseCodingCheckpoint(JSON.parse(JSON.stringify(ready))), ready);
+  assert.equal((await runCodingPiSegment({ checkpoint: settled, segmentId: randomUUID(), signal: new AbortController().signal }, f.profile)).kind, "complete");
+  const read = await fixture(() => proposed());
+  const batch = await runCodingPiSegment({ checkpoint: read.checkpoint, segmentId: randomUUID(), signal: new AbortController().signal }, read.profile);
+  assert.throws(() => settleCodingTool(batch.checkpoint, { ...native, toolName: "read_file", toolCallId: "native-read", content: [{ type: "text", text: "x".repeat(32769) }] }), /result changed/);
+});

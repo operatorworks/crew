@@ -3,6 +3,8 @@ import type { PoolClient } from "pg";
 import { z } from "zod";
 import { jobSchema } from "@birbcrew/client/contract";
 import { canonical, canonicalDigest, hasProtoKey } from "./canonical-json.ts";
+import { codingCalls, parseCodingCheckpoint } from "./pi-coding-state.ts";
+import { parseCodingProposal } from "./pi-coding-tools.ts";
 
 const uuid = z.uuid();
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
@@ -21,12 +23,13 @@ const exitEvidence = z.strictObject({
 });
 export const workerTermination = z.strictObject({ workerId: uuid, terminatedAt: z.iso.datetime(), evidenceDigest: digest });
 const uncertainReason = z.enum(["lost_reply", "handle_unproven", "termination_unproven", "result_unproven"]);
+const cancellationReason = z.enum(["owner_control", "owner_steering"]);
 const state = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("reserved") }),
   z.strictObject({ kind: z.literal("dispatched") }),
   z.strictObject({ kind: z.literal("uncertain"), reason: uncertainReason }),
   z.strictObject({ kind: z.literal("completed"), result: operationResult, exit: exitEvidence }),
-  z.strictObject({ kind: z.literal("cancelled"), reason: z.enum(["owner_control", "owner_steering"]) }),
+  z.strictObject({ kind: z.literal("cancelled"), reason: cancellationReason }),
 ]);
 const operation = z.strictObject({
   ownerId, jobId: uuid, episodeId: uuid, nativeCallId: z.string().min(1).max(256), kind: operationKind,
@@ -115,7 +118,19 @@ export class JobOperations {
   }
   async reserve(db: PoolClient, input: unknown) {
     if (hasProtoKey(input, 64)) throw new OperationRefused("operation_conflict");
-    const value = reserveInput.parse(input);
+    return this.reserveIntent(db, reserveInput.parse(input));
+  }
+  /** Record a proposed call as never dispatched. This cannot authorize runtime
+   * work, even while owner steering blocks every new effect reservation. */
+  async cancelProposal(db: PoolClient, input: unknown) {
+    if (hasProtoKey(input, 64)) throw new OperationRefused("operation_conflict");
+    const { reason, ...value } = reserveInput.extend({ reason: cancellationReason }).parse(input);
+    const saved = await this.reserveIntent(db, value, reason);
+    if (saved.state.kind !== "reserved") return saved;
+    return this.cancelBeforeDispatch(db, { ownerId: value.ownerId, jobId: value.jobId, generation: value.generation,
+      operationId: saved.operationId, attemptId: saved.attemptId, reason });
+  }
+  private async reserveIntent(db: PoolClient, value: z.infer<typeof reserveInput>, cancellation?: z.infer<typeof cancellationReason>) {
     if (Buffer.byteLength(value.nativeCallId) > 256 || Buffer.byteLength(JSON.stringify(value.input)) > 512 * 1024) throw new OperationRefused("operation_conflict");
     await this.authority(db, value);
     const hash = canonicalDigest(value.input);
@@ -126,12 +141,25 @@ export class JobOperations {
       if (saved.inputDigest !== hash) throw new OperationRefused("operation_conflict");
       return saved;
     }
-    await this.requireNoOtherOperation(db, value.jobId);
-    await this.requireSafeBoundary(db, value.jobId);
+    if (cancellation) {
+      const { rows: [row] } = await db.query(`SELECT checkpoint FROM birbcrew_ts.job_episodes WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3`,
+        [value.ownerId, value.jobId, value.episodeId]);
+      if (!row?.checkpoint) throw new OperationRefused("operation_conflict");
+      const checkpoint = parseCodingCheckpoint(row.checkpoint);
+      const call = checkpoint.pending && codingCalls(checkpoint.pending.proposal).find(call => call.id === value.nativeCallId);
+      const slot = checkpoint.pending?.slots.find(slot => slot.nativeCallId === value.nativeCallId);
+      if (checkpoint.jobId !== value.jobId || checkpoint.episodeId !== value.episodeId || !call || slot?.kind !== "proposed") throw new OperationRefused("operation_conflict");
+      const proposal = parseCodingProposal({ name: call.name, arguments: call.arguments });
+      if (proposal.kind !== value.kind || canonicalDigest(proposal) !== hash) throw new OperationRefused("operation_conflict");
+    } else {
+      await this.requireNoOtherOperation(db, value.jobId);
+      await this.requireSafeBoundary(db, value.jobId);
+    }
     const id = randomUUID(), attempt = randomUUID();
     await db.query(`INSERT INTO birbcrew_ts.job_operations(owner_id,job_id,episode_id,native_call_id,kind,operation_id,attempt_id,generation,input,input_digest,state)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'{"kind":"reserved"}')`,
-    [value.ownerId, value.jobId, value.episodeId, value.nativeCallId, value.kind, id, attempt, value.generation, JSON.stringify(value.input), hash]);
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+    [value.ownerId, value.jobId, value.episodeId, value.nativeCallId, value.kind, id, attempt, value.generation, JSON.stringify(value.input), hash,
+      JSON.stringify(cancellation ? { kind: "cancelled", reason: cancellation } : { kind: "reserved" })]);
     return this.read(db, value.ownerId, id);
   }
   private async requireNoOtherOperation(db: PoolClient, jobId: string) {
@@ -185,7 +213,7 @@ export class JobOperations {
     return this.setState(db, saved, next);
   }
   async cancelBeforeDispatch(db: PoolClient, input: unknown) {
-    const value = target.extend({ reason: z.enum(["owner_control", "owner_steering"]) }).parse(input), saved = await this.forAttempt(db, value);
+    const value = target.extend({ reason: cancellationReason }).parse(input), saved = await this.forAttempt(db, value);
     if (saved.state.kind === "cancelled" && saved.state.reason === value.reason) return saved;
     if (saved.state.kind !== "reserved") throw new OperationRefused("recovery_required");
     return this.setState(db, saved, { kind: "cancelled", reason: value.reason });
