@@ -45,10 +45,11 @@ export class JobStore {
     const previous = await this.replay(db,actor.ownerId,id,command.commandId,command.action);
     if (previous) return previous;
     const job = await this.get(db,actor.ownerId,id,true);
-    if (job.desired === "stopped" || job.work === "merged" || job.work === "closed_unmerged") throw new NativeApiError(409,"job_terminal");
+    if ((job.desired === "stopped" && !(command.action.kind === "resolveRecovery" && job.execution.kind === "recovery_required")) || job.work === "merged" || job.work === "closed_unmerged") throw new NativeApiError(409,"job_terminal");
     const {rows:[count]} = await db.query<{count:number}>(`SELECT count(*)::int AS count FROM birbcrew_ts.job_commands
       WHERE job_id=$1 AND receipt->'outcome'->>'kind'='admitted'`,[id]);
-    if (count.count >= 256 && command.action.kind !== "stop" && command.action.kind !== "interrupt") throw new NativeApiError(429,"job_queue_full");
+    const recoveryStop = command.action.kind === "resolveRecovery" && command.action.disposition === "retain_uncertainty_and_stop" && job.execution.kind === "recovery_required";
+    if (count.count >= 256 && command.action.kind !== "stop" && command.action.kind !== "interrupt" && !recoveryStop) throw new NativeApiError(429,"job_queue_full");
     const receipt = await this.insertCommand(db,actor,id,command.commandId,command.action);
     if (command.action.kind === "message" || command.action.kind === "answer") await this.append(db,actor.ownerId,id,"owner",{kind:"message",messageId:command.commandId,commandId:command.commandId,text:command.action.text});
     if (["pause", "resume", "stop"].includes(command.action.kind)) {

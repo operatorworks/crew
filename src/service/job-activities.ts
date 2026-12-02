@@ -11,6 +11,7 @@ import { JobStore } from "./job-store.ts";
 import { JobExecutions } from "./job-executions.ts";
 import { JobCommands } from "./job-commands.ts";
 import { JobQuestions } from "./job-questions.ts";
+import { JobRecovery } from "./job-recovery.ts";
 import { JobOperations, OperationRefused, type JobOperation } from "./job-operations.ts";
 import { JobToolRelay } from "./job-tool-relay.ts";
 import { deliverCodingResult } from "./job-coding-results.ts";
@@ -37,6 +38,7 @@ export class JobController {
   private readonly executions = new JobExecutions();
   private readonly commands = new JobCommands();
   private readonly questions = new JobQuestions();
+  private readonly recovery = new JobRecovery();
   private readonly operations = new JobOperations();
   private readonly relay: JobToolRelay;
   constructor(input: unknown, dependencies: { store: Pick<MemberStore, "transaction">; runtime: Runtime; profile: CodingJobProfile }) {
@@ -61,6 +63,8 @@ export class JobController {
     // failure cannot roll back previously applied owner steering.
     for (let count = 0; count < 256; count++) {
       const saved = await this.read(key);
+      const resolution = saved.pending.find(row => row.payload.kind === "resolveRecovery");
+      if (resolution) { await this.store.transaction(db => this.recovery.resolve(db, { ...key, commandId: resolution.receipt.commandId })); continue; }
       if (saved.job.execution.kind === "recovery_required") return;
       const control = saved.pending.find(row => ["stop", "interrupt", "pause", "resume"].includes(row.payload.kind));
       const command = control ?? (saved.checkpoint?.pending?.slots.some(slot => slot.kind === "proposed" && slot.toolName === "ask_owner")
@@ -77,6 +81,10 @@ export class JobController {
   }
   private async result(key: CodingJobKey): Promise<JobTickResult> {
     const saved = await this.read(key), revision = saved.revision;
+    if (saved.job.execution.kind === "recovery_required") {
+      await this.store.transaction(db => this.recovery.open(db, key));
+      return { kind: "waiting", revision, delayMs: 10_000 };
+    }
     if (!saved.execution || saved.execution.state.kind === "released") {
       if (saved.job.execution.kind === "stopped" || ["merged", "closed_unmerged"].includes(saved.job.work)) return { kind: "terminal", revision };
       const checkpoint = saved.checkpoint;
@@ -101,6 +109,16 @@ export class JobController {
     const directory = join(this.config.directory, key.jobId); await mkdir(directory, { mode: 0o700, recursive: true });
     return withJobModelWorker({ ...this.config, directory, jobId: key.jobId }, this.store, async worker => {
       let saved = await this.read(key);
+      if (saved.job.execution.kind === "recovery_required") {
+        await this.apply(key); saved = await this.read(key);
+        if (saved.job.desired === "stopped" && saved.execution?.state.kind === "active") {
+          // Stop is still attempted when its outcome cannot be proved. Neither
+          // a transport failure nor this request can release the retained slot.
+          try { await this.runtime.terminate({ jobId: key.jobId, generation: saved.execution.generation }); }
+          catch { console.error(JSON.stringify({ event: "coding_job_recovery_stop_pending", jobId: key.jobId })); }
+        }
+        return this.result(key);
+      }
       if (!saved.execution || saved.execution.state.kind === "released") {
         if (!saved.checkpoint && !saved.pending.some(command => command.payload.kind === "stop")) {
           const profile = await this.profile(key, saved.snapshot);
@@ -132,7 +150,7 @@ export class JobController {
         context.heartbeat();
         const current = await this.read(key);
         await this.store.transaction(db => this.executions.heartbeat(db, scope));
-        if (current.pending.some(row => row.payload.kind === "stop" || row.payload.kind === "interrupt") || ["merged", "closed_unmerged"].includes(current.job.work)) stop.abort();
+        if (current.job.desired === "stopped" || current.pending.some(row => row.payload.kind === "stop" || row.payload.kind === "interrupt") || ["merged", "closed_unmerged"].includes(current.job.work)) stop.abort();
       };
       const timer = setInterval(() => {
         poll ??= inspect().catch(() => { stop.abort(); }).finally(() => { poll = undefined; });
@@ -168,7 +186,7 @@ export class JobController {
                 const job = await this.jobs.get(db, key.ownerId, key.jobId, true);
                 await this.jobs.transition(db, key.ownerId, key.jobId, { desired: job.desired, work: "blocked", execution: { kind: "recovery_required", operationId: operationIdSchema.parse(operation.operationId) } });
               });
-              return { kind: "waiting", revision: saved.revision, delayMs: 10_000 };
+              await this.apply(key); return this.result(key);
             }
             await delay(250); operation = await this.relay.advance(value);
           }

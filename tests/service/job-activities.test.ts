@@ -8,6 +8,8 @@ import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { JobController } from "../../src/service/job-activities.ts";
 import { runtimeAdoption, runtimeScope } from "../../src/service/job-runtime-state.ts";
 import { parseCodingCheckpoint } from "../../src/service/pi-coding-state.ts";
+import { operationIdSchema, recoveryCardSchema } from "@birbcrew/client/contract";
+import { JobOperations } from "../../src/service/job-operations.ts";
 import { modelFixture } from "./job-model-fixtures.ts";
 
 async function fixture(t: TestContext, tools?: Parameters<typeof modelFixture>[1]) {
@@ -129,4 +131,29 @@ test("a restored installation hold refuses runtime mutations even for an existin
   await f.pool.query("UPDATE birbcrew_ts.recovery_control SET phase='frozen',generation=$1", [randomUUID()]);
   await assert.rejects(f.controller().tick(f.key, f.context), { code: "recovery_required" });
   assert.deepEqual(f.events, []); assert.equal(f.requests(), 0);
+});
+
+test("a recovery Stop receipt commits before an unreachable runtime and never claims termination", async t => {
+  const f = await fixture(t), operations = new JobOperations();
+  const operation = await f.store.transaction(db => operations.reserve(db, { ...f.key, generation: f.scope.generation, episodeId: f.input.episodeId,
+    nativeCallId: "uncertain-controller-fixture", kind: "command", input: { kind: "command", command: "printf fixture", purpose: "test" } }));
+  const target = { ...f.key, generation: f.scope.generation, operationId: operation.operationId, attemptId: operation.attemptId };
+  await f.store.transaction(db => operations.claimStart(db, target));
+  await f.store.transaction(db => operations.markUncertain(db, { ...target, reason: "lost_reply" }));
+  await f.store.transaction(db => f.jobs.transition(db, f.key.ownerId, f.key.jobId, { desired: "running", work: "blocked", execution: { kind: "recovery_required", operationId: operationIdSchema.parse(operation.operationId) } }));
+  await f.controller().tick(f.key, f.context); assert.deepEqual(f.events, []);
+  const card = recoveryCardSchema.parse((await f.pool.query("SELECT body FROM birbcrew_ts.job_cards WHERE closed_at IS NULL")).rows[0].body);
+  const commandId = randomUUID();
+  await f.auth.within(f.actor.header, (db, actor) => f.jobs.admit(db, actor, f.key.jobId, { commandId, action: { kind: "resolveRecovery", disposition: "retain_uncertainty_and_stop",
+    acknowledgePossibleDuplication: false, cardId: card.cardId, version: card.version, operationId: card.operationId, evidenceDigest: card.evidenceDigest, jobRevision: card.jobRevision } }));
+  let attempts = 0; const diagnostics: unknown[] = []; t.mock.method(console, "error", (value: unknown) => diagnostics.push(value));
+  const controller = f.controller(f.profile, { ...f.runtime, async terminate() {
+    attempts++;
+    assert.equal((await f.store.transaction(db => f.jobs.receipt(db, f.key.ownerId, f.key.jobId, commandId))).outcome.kind, "applied");
+    throw new Error("Untrusted runtime reply with synthetic-private-data");
+  } });
+  assert.equal((await controller.tick(f.key, f.context)).kind, "waiting"); assert.equal(attempts, 1);
+  assert.equal((await f.job()).desired, "stopped"); assert.equal((await f.job()).execution.kind, "recovery_required");
+  assert.equal((await f.store.transaction(db => f.executions.get(db, f.key)))?.state.kind, "active"); assert.equal(f.requests(), 0);
+  assert.equal(JSON.stringify(diagnostics).includes("synthetic-private-data"), false);
 });

@@ -30,6 +30,7 @@ on:
       - 'src/service/job-activities.ts'
       - 'src/service/job-workflow*.ts'
       - 'src/service/job-reconciliation.ts'
+      - 'src/service/job-recovery.ts'
       - 'src/service/worker.ts'
       - 'src/service/pi-launch.ts'
       - 'src/service/sql/**'
@@ -51,6 +52,7 @@ on:
       - 'tests/service/job-activities.test.ts'
       - 'tests/service/job-workflow.test.ts'
       - 'tests/service/job-reconciliation.test.ts'
+      - 'tests/service/job-recovery.test.ts'
       - 'scripts/install-temporal-cli'
       - 'tests/service/pi-coding.test.ts'
       - 'tests/fixtures/job-worker-lock.mts'
@@ -140,7 +142,7 @@ jobs:
           BIRBCREW_TEST_DATABASE_URL: postgres://postgres:fixture-only@127.0.0.1:54321/postgres
           BIRBCREW_PG_BIN: /usr/lib/postgresql/16/bin
         run: |
-          node --test tests/service/job-reconciliation.test.ts tests/service/job-activities.test.ts tests/service/job-questions.test.ts tests/service/job-boundaries.test.ts tests/service/job-commands.test.ts tests/service/job-steering.test.ts tests/service/job-model-worker.test.ts tests/service/job-model-segments.test.ts tests/service/job-executions.test.ts tests/service/job-operations.test.ts tests/service/job-tool-relay.test.ts
+          node --test tests/service/job-recovery.test.ts tests/service/job-reconciliation.test.ts tests/service/job-activities.test.ts tests/service/job-questions.test.ts tests/service/job-boundaries.test.ts tests/service/job-commands.test.ts tests/service/job-steering.test.ts tests/service/job-model-worker.test.ts tests/service/job-model-segments.test.ts tests/service/job-executions.test.ts tests/service/job-operations.test.ts tests/service/job-tool-relay.test.ts
           node --test --test-name-pattern='real archive preserves occupied coding' tests/service/recovery.test.ts
       - name: Verify durable coding workflows with the pinned Temporal server and confined Pi
         env:

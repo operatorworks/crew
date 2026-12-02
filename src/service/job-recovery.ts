@@ -1,0 +1,84 @@
+import { randomUUID } from "node:crypto";
+import type { PoolClient } from "pg";
+import { z } from "zod";
+import { commandReceiptSchema, jobActionSchema, recoveryCardSchema } from "@birbcrew/client/contract";
+import { canonicalDigest } from "./canonical-json.ts";
+import { JobStore } from "./job-store.ts";
+import { JobOperations, OperationRefused } from "./job-operations.ts";
+import { JobModelSegments } from "./job-model-segments.ts";
+import { codingJobKey } from "./job-workflow-protocol.ts";
+
+/** SQL evidence cannot certify a container or missing model process dead. Until
+ * a physical reconciliation supplies that proof, the only offered disposition
+ * retains the unknown operation and stops all new automation. */
+export class JobRecovery {
+  private readonly jobs = new JobStore();
+  async open(db: PoolClient, input: unknown) {
+    const key = codingJobKey.parse(input), job = await this.jobs.get(db, key.ownerId, key.jobId, true);
+    if (job.execution.kind !== "recovery_required") return null;
+    const operationId = job.execution.operationId;
+    const { rowCount: retained } = await db.query(`SELECT 1 FROM birbcrew_ts.job_commands WHERE owner_id=$1 AND job_id=$2
+      AND payload->>'kind'='resolveRecovery' AND payload->>'operationId'=$3 AND payload->>'disposition'='retain_uncertainty_and_stop'
+      AND receipt->'outcome'->>'kind'='applied' LIMIT 1`, [key.ownerId, key.jobId, operationId]);
+    if (retained && job.desired === "stopped") return null;
+    const { rows: [operation] } = await db.query("SELECT operation_id FROM birbcrew_ts.job_operations WHERE owner_id=$1 AND job_id=$2 AND operation_id=$3", [key.ownerId, key.jobId, operationId]);
+    let evidenceDigest: string, attemptHandles: string[], partialEffect: string;
+    if (operation) {
+      const saved = await new JobOperations().get(db, { ownerId: key.ownerId, operationId });
+      if (saved.state.kind !== "uncertain" && saved.state.kind !== "dispatched") throw new OperationRefused("operation_conflict");
+      evidenceDigest = canonicalDigest(saved); attemptHandles = ["crew-attempt-" + saved.attemptId];
+      partialEffect = "The command outcome is unknown. It may have changed files or affected external services. No retry is authorized.";
+    } else {
+      const saved = await new JobModelSegments().get(db, { ownerId: key.ownerId, segmentId: operationId });
+      if (saved.jobId !== key.jobId || !["reserved", "started", "abandoned"].includes(saved.state.kind)) throw new OperationRefused("operation_conflict");
+      evidenceDigest = canonicalDigest(saved); attemptHandles = ["model:" + saved.workerId + ":" + saved.segmentId];
+      partialEffect = "A model response was not committed. Partial text and usage may be unknown. No replacement request is authorized.";
+    }
+    const { rows } = await db.query(`SELECT card_id,version,body FROM birbcrew_ts.job_cards WHERE owner_id=$1 AND job_id=$2 AND closed_at IS NULL AND body->>'kind'='recovery' ORDER BY card_id FOR UPDATE`, [key.ownerId, key.jobId]);
+    if (rows.length > 1) throw new OperationRefused("operation_conflict");
+    const prior = rows[0] && recoveryCardSchema.parse(rows[0].body);
+    if (prior && (prior.cardId !== rows[0].card_id || prior.version !== rows[0].version || prior.operationId !== operationId)) throw new OperationRefused("operation_conflict");
+    if (prior?.evidenceDigest === evidenceDigest && prior.jobRevision === job.revision) return prior;
+    const card = recoveryCardSchema.parse({ kind: "recovery", cardId: prior?.cardId ?? randomUUID(), version: (prior?.version ?? 0) + 1,
+      jobRevision: job.revision + 1, operationId, evidenceDigest, attemptHandles, partialEffect,
+      terminationProven: false, dispositions: ["retain_uncertainty_and_stop"] });
+    await db.query(`INSERT INTO birbcrew_ts.job_cards(owner_id,job_id,card_id,version,body) VALUES($1,$2,$3,$4,$5)
+      ON CONFLICT(card_id) DO UPDATE SET version=excluded.version,body=excluded.body`, [key.ownerId, key.jobId, card.cardId, card.version, JSON.stringify(card)]);
+    await this.jobs.append(db, key.ownerId, key.jobId, "system", { kind: "card", card });
+    return card;
+  }
+  async resolve(db: PoolClient, input: unknown) {
+    const { commandId, ...key } = codingJobKey.extend({ commandId: z.uuid() }).parse(input);
+    const job = await this.jobs.get(db, key.ownerId, key.jobId, true), receipt = await this.jobs.receipt(db, key.ownerId, key.jobId, commandId);
+    if (receipt.outcome.kind !== "admitted") return receipt;
+    const { rows: [command] } = await db.query("SELECT payload FROM birbcrew_ts.job_commands WHERE owner_id=$1 AND job_id=$2 AND command_id=$3", [key.ownerId, key.jobId, commandId]);
+    const action = jobActionSchema.parse(command?.payload);
+    if (action.kind !== "resolveRecovery") throw new OperationRefused("operation_conflict");
+    const reject = async (reason: string) => {
+      const next = commandReceiptSchema.parse({ ...receipt, outcome: { kind: "rejected", reason } });
+      await db.query("UPDATE birbcrew_ts.job_commands SET receipt=$3 WHERE owner_id=$1 AND command_id=$2", [key.ownerId, commandId, JSON.stringify(next)]);
+      return next;
+    };
+    const { rows: [row] } = await db.query("SELECT body,closed_at FROM birbcrew_ts.job_cards WHERE owner_id=$1 AND job_id=$2 AND card_id=$3", [key.ownerId, key.jobId, action.cardId]);
+    const parsed = recoveryCardSchema.safeParse(row?.body);
+    if (!parsed.success || row.closed_at !== null) return reject("Recovery card closed or not found");
+    const card = parsed.data;
+    if (job.execution.kind !== "recovery_required" || job.execution.operationId !== action.operationId || card.operationId !== action.operationId ||
+        card.version !== action.version || card.evidenceDigest !== action.evidenceDigest || card.jobRevision !== action.jobRevision || job.revision !== action.jobRevision) return reject("Recovery evidence or job revision changed");
+    const { rowCount } = await db.query("SELECT 1 FROM birbcrew_ts.job_operations WHERE owner_id=$1 AND job_id=$2 AND operation_id=$3", [key.ownerId, key.jobId, action.operationId]);
+    const current = rowCount ? await new JobOperations().get(db, { ownerId: key.ownerId, operationId: action.operationId }) :
+      await new JobModelSegments().get(db, { ownerId: key.ownerId, segmentId: action.operationId });
+    if (current.jobId !== key.jobId || canonicalDigest(current) !== card.evidenceDigest) return reject("Recovery evidence changed");
+    if (action.disposition !== "retain_uncertainty_and_stop" || !card.dispositions.includes(action.disposition)) return reject("Disposition requires verified termination and result evidence");
+    // This records consent, not termination. Keep the uncertain journal entry,
+    // checkpoint, slot, and recovery execution state intact.
+    await this.jobs.transition(db, key.ownerId, key.jobId, { desired: "stopped", work: "blocked", execution: job.execution });
+    await db.query("UPDATE birbcrew_ts.job_cards SET closed_at=clock_timestamp() WHERE owner_id=$1 AND job_id=$2 AND card_id=$3", [key.ownerId, key.jobId, card.cardId]);
+    const event = await this.jobs.append(db, key.ownerId, key.jobId, "owner", { kind: "card_closed", cardId: card.cardId, version: card.version, resolution: "stopped" });
+    await db.query(`UPDATE birbcrew_ts.job_commands SET receipt=jsonb_set(receipt,'{outcome}',$3::jsonb) WHERE owner_id=$1 AND job_id=$2
+      AND command_id<>$4 AND receipt->'outcome'->>'kind'='admitted'`, [key.ownerId, key.jobId, JSON.stringify({ kind: "rejected", reason: "Superseded by recovery Stop" }), commandId]);
+    const next = commandReceiptSchema.parse({ ...receipt, outcome: { kind: "applied", eventSequence: event.sequence } });
+    await db.query("UPDATE birbcrew_ts.job_commands SET receipt=$3 WHERE owner_id=$1 AND command_id=$2", [key.ownerId, commandId, JSON.stringify(next)]);
+    return next;
+  }
+}
