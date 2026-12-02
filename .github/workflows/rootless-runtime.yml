@@ -178,6 +178,8 @@ jobs:
             CREW_RELAY_DATABASE_URL="$CREW_RELAY_DATABASE_URL" \
             CREW_RUNTIME_SCENARIO="$CREW_RUNTIME_SCENARIO" \
             /bin/bash "$GITHUB_WORKSPACE/tests/proof/rootless-quota/probe.sh"
+          jq -e --arg scenario "$CREW_RUNTIME_SCENARIO" '.scenario==$scenario' \
+            "$RUNNER_TEMP/crew-workspace-allocator/coding-runtime/result.json"
       - name: Read bounded prerequisite result
         run: cat "$RUNNER_TEMP/crew-rootless-prerequisites/result.json"
       - name: Stop the owned fixture database and preserve its diagnostics

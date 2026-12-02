@@ -1,6 +1,8 @@
 import type { Client } from "@temporalio/client";
 import type { MemberStore } from "./store.ts";
+import type { PoolClient } from "pg";
 import { z } from "zod";
+import { JobStore } from "./job-store.ts";
 import { codingJobKey, codingJobQueue, codingJobWakeSignal, codingJobWorkflowId, jobWakeRevision } from "./job-workflow-protocol.ts";
 
 const wakeup = codingJobKey.extend({ revision: jobWakeRevision });
@@ -20,7 +22,21 @@ export function temporalJobWake(client: Client): JobWorkflowWake {
 export class JobReconciler {
   private readonly store: Pick<MemberStore, "transaction">;
   private readonly wake: JobWorkflowWake;
+  private readonly jobs = new JobStore();
   constructor(store: Pick<MemberStore, "transaction">, wake: JobWorkflowWake) { this.store = store; this.wake = wake; }
+  private async acknowledge(db: PoolClient, row: Wakeup) {
+    const result = await db.query("DELETE FROM birbcrew_ts.job_wakeups WHERE owner_id=$1 AND job_id=$2 AND revision=$3", [row.ownerId, row.jobId, row.revision]);
+    return result.rowCount ?? 0;
+  }
+  private terminal(row: Wakeup) {
+    return this.store.transaction(async db => {
+      const job = await this.jobs.get(db, row.ownerId, row.jobId, true);
+      if (!((job.desired === "stopped" && job.execution.kind === "stopped") || ["merged", "closed_unmerged"].includes(job.work))) return null;
+      const { rowCount } = await db.query(`SELECT 1 FROM birbcrew_ts.job_executions WHERE job_id=$1 AND state->>'kind' IN ('active','releasing')
+        UNION ALL SELECT 1 FROM birbcrew_ts.job_commands WHERE job_id=$1 AND receipt->'outcome'->>'kind'='admitted' LIMIT 1`, [row.jobId]);
+      return rowCount ? null : this.acknowledge(db, row);
+    });
+  }
   async flush() {
     const rows = await this.store.transaction(async db => {
       const { rows: [installation] } = await db.query("SELECT phase FROM birbcrew_ts.recovery_control WHERE singleton=true");
@@ -31,12 +47,16 @@ export class JobReconciler {
     let acknowledged = 0, unavailable = 0;
     for (const row of rows) {
       try {
+        const closed = await this.terminal(row);
+        if (closed !== null) { acknowledged += closed; continue; }
         await this.wake(row);
-        acknowledged += await this.store.transaction(async db => {
-          const result = await db.query("DELETE FROM birbcrew_ts.job_wakeups WHERE owner_id=$1 AND job_id=$2 AND revision=$3", [row.ownerId, row.jobId, row.revision]);
-          return result.rowCount ?? 0;
-        });
-      } catch { unavailable++; }
+        acknowledged += await this.store.transaction(db => this.acknowledge(db, row));
+      } catch {
+        // A running activity can apply Stop and close the workflow before its
+        // signal reply arrives. Only settled terminal SQL can retire that wake.
+        const closed = await this.terminal(row).catch(() => null);
+        if (closed === null) unavailable++; else acknowledged += closed;
+      }
     }
     return { attempted: rows.length, acknowledged, unavailable };
   }
