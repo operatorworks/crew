@@ -186,9 +186,24 @@ async function run(request) {
 }
 try {
   if (process.getuid?.() !== 65534 || process.env.CREW_JOB_TOOL_RUNNER !== '1' || await realpath(root) !== root) refuse('container_required');
-  let size = 0; const chunks = [];
-  for await (const chunk of process.stdin) { size += chunk.length; if (size > 600000) refuse('input_limit'); chunks.push(chunk); }
-  const result = await run(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+  const input = await open('/run/crew-input.json', flags.O_RDONLY | flags.O_NOFOLLOW | flags.O_NONBLOCK);
+  let request;
+  try {
+    const metadata = await input.stat();
+    if (!metadata.isFile() || metadata.uid !== 0 || (metadata.mode & 0o222) || metadata.size > 600000) refuse('invalid_input_file');
+    // One bounded read also holds when an incorrectly prepared file grows after
+    // stat. The manager mounts this fixed file read-only before the first start.
+    const bytes = Buffer.alloc(600001);
+    let size = 0;
+    while (size < bytes.length) {
+      const { bytesRead } = await input.read(bytes, size, bytes.length - size, size);
+      if (!bytesRead) break;
+      size += bytesRead;
+    }
+    if (size > 600000) refuse('input_limit');
+    request = JSON.parse(bytes.subarray(0, size).toString('utf8'));
+  } finally { await input.close(); }
+  const result = await run(request);
   const encoded = JSON.stringify(result);
   if (Buffer.byteLength(encoded) > resultLimit) refuse('result_limit');
   process.stdout.write(encoded + '\n');

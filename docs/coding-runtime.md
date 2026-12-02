@@ -92,7 +92,11 @@ The production coding lane tests use the actual confined worker:
 ```
 
 Repository tools are packaged separately in `packaging/coding-tools/`. Their
-image starts as user 65534 and consumes one JSON request. The runtime must add
+image starts as user 65534 and consumes one bounded JSON request from the fixed
+read-only mount `/run/crew-input.json`. The request is owned by container root
+and cannot be replaced or written by repository processes. There is no stdin
+request mode. Creating the container and starting it are separate operations;
+a lost attach connection never authorizes another start. The runtime must add
 the resource, mount, network, quota, and termination controls before dispatch.
 The hosted tool proof supplies those container controls with networking
 disabled. Production manager, journal, workflow, egress, and quota allocation

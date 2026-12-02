@@ -25,7 +25,9 @@ symlinkSync('identity.txt', join(root, 'a', 'workspace', 'internal-link'));
 writeFileSync(join(root, 'a', 'workspace', 'binary'), Buffer.from([0xff, 0, 0x80]));
 async function invoke(job, request, expect = 0) {
   const name = `crew-tool-proof-${++sequence}`, base = join(root, job);
-  const id = docker('create', '--name', name, '--interactive', '--pull', 'never', '--network', 'none', '--read-only',
+  const input = join(root, `request-${sequence}.json`);
+  writeFileSync(input, JSON.stringify(request), { mode: 0o444, flag: 'wx' });
+  const id = docker('create', '--name', name, '--pull', 'never', '--network', 'none', '--read-only',
     '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--user', '65534:65534',
     '--memory', '256m', '--memory-swap', '256m', '--cpus', '1', '--pids-limit', '64',
     '--tmpfs', '/tmp:rw,nosuid,nodev,size=64m', '--workdir', '/workspace',
@@ -33,24 +35,27 @@ async function invoke(job, request, expect = 0) {
     '--env', 'NODE_OPTIONS=', '--env', 'NODE_PATH=',
     '--mount', `type=bind,source=${base}/workspace,target=/workspace`,
     '--mount', `type=bind,source=${base}/home,target=/home/job`,
-    '--mount', `type=bind,source=${base}/cache,target=/cache`, image).trim();
+    '--mount', `type=bind,source=${base}/cache,target=/cache`,
+    '--mount', `type=bind,source=${input},target=/run/crew-input.json,readonly`, image).trim();
   assert.match(id, /^[a-f0-9]{64}$/); owned.push(id);
   writeFileSync(join(output, `${sequence}-handle.json`), JSON.stringify({ name, id, job, kind: request.kind }));
   const current = sequence;
   const raw = await new Promise((resolveDone, reject) => {
-    const child = spawn('/opt/crew-rootless-probe-29.10.1/bin/docker', ['start', '--attach', '--interactive', id], { env: process.env, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn('/opt/crew-rootless-probe-29.10.1/bin/docker', ['start', '--attach', id], { env: process.env, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '', stderr = '';
     const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error('container tool deadline exceeded')); }, 20000);
     child.stdout.on('data', bytes => { stdout += bytes; if (Buffer.byteLength(stdout) > 65536) { child.kill('SIGKILL'); reject(new Error('tool output exceeded protocol limit')); } });
     child.stderr.on('data', bytes => { stderr = (stderr + bytes.toString()).slice(-4096); });
     child.once('error', reject);
     child.once('close', code => { clearTimeout(timer); try { assert.equal(code, expect, stderr); resolveDone(stdout); } catch (error) { reject(error); } });
-    child.stdin.on('error', () => {}); child.stdin.end(JSON.stringify(request));
   });
   assert.ok(Buffer.byteLength(raw.trim()) <= 32768);
   const result = JSON.parse(raw), inspect = JSON.parse(docker('inspect', id))[0];
   assert.equal(inspect.State.Running, false); assert.equal(inspect.State.Pid, 0); assert.equal(inspect.State.ExitCode, expect);
   assert.equal(inspect.HostConfig.ReadonlyRootfs, true); assert.equal(inspect.HostConfig.NetworkMode, 'none');
+  assert.equal(inspect.Config.OpenStdin, false);
+  const mountedInput = inspect.Mounts.find(mount => mount.Destination === '/run/crew-input.json');
+  assert.equal(mountedInput.Source, input); assert.equal(mountedInput.RW, false);
   assert.deepEqual(inspect.HostConfig.CapDrop, ['ALL']); assert.equal(inspect.Config.User, '65534:65534');
   assert.ok(inspect.HostConfig.SecurityOpt.includes('no-new-privileges'));
   writeFileSync(join(output, `${current}-result.json`), JSON.stringify(result));
@@ -76,7 +81,7 @@ try {
   const unicode = await invoke('a', { kind: 'read', path: 'exact.txt', maxBytes: 7 }); assert.equal(unicode.text, '\ufeff  e'); assert.equal(unicode.nextOffset, 6);
   const continued = await invoke('a', { kind: 'read', path: 'exact.txt', offset: unicode.nextOffset, maxBytes: 4 }); assert.equal(continued.text, '\u0301 e');
   assert.equal((await invoke('a', { kind: 'read', path: 'exact.txt', maxBytes: 1 }, 1)).code, 'utf8_boundary');
-  const isolated = await invoke('a', { kind: 'command', purpose: 'test', command: `test ! -e '${root}/host-only-sentinel' && test ! -e /var/run/docker.sock && test -z "$OPENCODE_GO_API_KEY" && test -z "$GH_TOKEN" && test -z "$SSH_AUTH_SOCK" && test ! -w /etc && printf isolated` }); assert.equal(isolated.exitCode, 0); assert.equal(isolated.stdout.text, 'isolated');
+  const isolated = await invoke('a', { kind: 'command', purpose: 'test', command: `test ! -e '${root}/host-only-sentinel' && test ! -e /var/run/docker.sock && test -z "$OPENCODE_GO_API_KEY" && test -z "$GH_TOKEN" && test -z "$SSH_AUTH_SOCK" && test ! -w /etc && test -r /run/crew-input.json && test ! -w /run/crew-input.json && printf isolated` }); assert.equal(isolated.exitCode, 0); assert.equal(isolated.stdout.text, 'isolated');
   const large = await invoke('a', { kind: 'command', purpose: 'test', command: `node -e 'process.stdout.write("HEAD"+"x".repeat(1048576)+"TAIL");process.stderr.write("\\u0000".repeat(20000)+"ERROR_END")'` });
   assert.equal(large.stdout.totalBytes, 1048584); assert.ok(large.stdout.text.startsWith('HEAD')); assert.ok(large.stdout.text.endsWith('TAIL')); assert.equal(large.stdout.truncated, true); assert.equal(large.stderr.totalBytes, 20009); assert.ok(large.stderr.text.endsWith('ERROR_END'));
   const nonzero = await invoke('a', { kind: 'command', purpose: 'test', command: 'printf failing >&2; exit 42' }); assert.equal(nonzero.exitCode, 42); assert.equal(nonzero.stderr.text, 'failing');
