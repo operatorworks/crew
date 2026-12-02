@@ -3,7 +3,7 @@ import {createSocket} from 'node:dgram';
 import {createServer,isIP} from 'node:net';
 import {Resolver} from 'node:dns/promises';
 import {appendFileSync,readFileSync,writeFileSync,statSync} from 'node:fs';
-import {addressAllowed} from './webhook-target.ts';
+import {addressAllowed} from '../../../src/service/webhook-target.ts';
 const upstream=new Resolver({timeout:1500,tries:1});
 function noRecords(error:unknown):string[]{if(error instanceof Error&&'code'in error&&error.code==='ENODATA')return[];throw error;}
 const public4=await upstream.resolve4('download.docker.com');

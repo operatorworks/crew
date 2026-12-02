@@ -12,6 +12,7 @@ on:
       - 'src/service/job-workspace*.ts'
       - 'src/service/job-runtime*.ts'
       - 'src/service/job-docker.ts'
+      - 'src/service/job-egress*.ts'
       - 'src/service/job-tools.ts'
       - 'tests/proof/job-runtime/**'
       - 'src/service/canonical-json.ts'

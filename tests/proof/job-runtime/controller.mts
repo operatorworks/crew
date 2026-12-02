@@ -101,7 +101,8 @@ try {
   assert.equal(runtimeAttempt.parse(await invoke("dispatch", { ...once, generation: 2 })).phase.kind, "retired");
   const longA = { ...target(jobA), request: command("trap '' TERM; while :; do sleep 1; done") };
   const heartbeatScript = `const {spawn}=require('node:child_process');spawn(process.execPath,['-e','setInterval(()=>require("node:fs").appendFileSync("heartbeat","x"),20)'],{detached:true,stdio:'ignore'}).unref();setInterval(()=>{},1000)`;
-  const longB = { ...target(jobB, 2), request: command(`node -e '${heartbeatScript}'`) };
+  const quotedHeartbeat = "'" + heartbeatScript.replaceAll("'", "'\\''") + "'";
+  const longB = { ...target(jobB, 2), request: command(`node -e ${quotedHeartbeat}`) };
   const activeA = runtimeAttempt.parse(await invoke("dispatch", longA)), activeB = runtimeAttempt.parse(await invoke("dispatch", longB));
   assert.equal(activeA.phase.kind, "running"); assert.equal(activeB.phase.kind, "running");
   const thirdJob = randomUUID(); await invoke("adopt", { jobId: thirdJob, previousGeneration: 0, adoptionId: randomUUID() });
@@ -129,6 +130,7 @@ try {
   throw error;
 } finally {
   if (manager) { manager.child.kill("SIGKILL"); await manager.exit; }
+  await writeFile(join(config.output, "runtime-state.json"), await readFile(join(config.directory, "runtime.json")));
   try {
     const ids = docker("ps", "-aq", "--no-trunc", "--filter", `label=crew.installation=${config.installationId}`, "--filter", "label=crew.role=attempt").trim().split(/\s+/).filter(Boolean);
     for (const id of ids) {

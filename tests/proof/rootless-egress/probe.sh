@@ -12,6 +12,7 @@ crew_source=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 crew_repo=${GITHUB_WORKSPACE:?}
 crew_out="${RUNNER_TEMP:?}/crew-rootless-egress"
 crew_programs="$crew_root/egress-fixtures"
+crew_fixture="$crew_programs/tests/proof/rootless-egress"
 crew_work="$crew_user_home/egress-fixtures"
 crew_image='node@sha256:9d266751ca3d7fdbe651c878ffd5ad0a42fed49a18c283509267c97f025b7496'
 [[ ! -e $crew_out && ! -e $crew_programs && ! -e $crew_work ]] || fail 'fixture state exists; use a fresh VM'
@@ -19,12 +20,13 @@ jq -e '.prerequisite=="passed"' "$RUNNER_TEMP/crew-rootless-prerequisites/result
 jq -e '.adverseLocalRuntime=="passed"' "$RUNNER_TEMP/crew-rootless-adverse/result.json" >/dev/null || fail 'adverse runtime probes not passed on this VM'
 as_exec(){ runuser --user "$crew_user" -- env -i HOME="$crew_user_home" USER="$crew_user" LOGNAME="$crew_user" PATH="$crew_root/bin:/usr/sbin:/usr/bin:/sbin:/bin" XDG_RUNTIME_DIR="$crew_run" DBUS_SESSION_BUS_ADDRESS="unix:path=$crew_run/bus" DOCKER_HOST="unix://$crew_run/docker.sock" "$@"; }
 as_exec docker info --format '{{json .}}' | jq -e '(.SecurityOptions|any(startswith("name=rootless"))) and .CgroupVersion=="2" and .CgroupDriver=="systemd"' >/dev/null || fail 'wrong runtime'
-install -d -m 0755 "$crew_out" "$crew_programs"
+install -d -m 0755 "$crew_out" "$crew_programs" "$crew_fixture" "$crew_programs/src/service"
 install -d -m 0700 -o "$crew_user" -g "$crew_user" "$crew_work"
-for f in policy.ts proxy.mts dns-fixture.mts canary.mts network.mts client.mts net-boundaries.c;do install -m 0644 "$crew_source/$f" "$crew_programs/$f";done
+for f in proxy.mts dns-fixture.mts canary.mts network.mts client.mts net-boundaries.c;do install -m 0644 "$crew_source/$f" "$crew_fixture/$f";done
 # Always install the authoritative module, not a fork of its address policy.
-install -m 0644 "$crew_repo/src/service/webhook-target.ts" "$crew_programs/webhook-target.ts"
-sha256sum "$crew_programs/"* > "$crew_out/source-inputs.sha256"
+install -m 0644 "$crew_repo/src/service/webhook-target.ts" "$crew_programs/src/service/webhook-target.ts"
+install -m 0644 "$crew_repo/src/service/job-egress-policy.ts" "$crew_programs/src/service/job-egress-policy.ts"
+sha256sum "$crew_fixture/"* "$crew_programs/src/service/"* > "$crew_out/source-inputs.sha256"
 for d in build dns proxy-a proxy-b ecanary bcanary host gateway;do install -d -m 0777 "$crew_work/$d";done
 for d in dns proxy-a proxy-b client;do install -d -m 0755 "$crew_programs/config-$d";done
 crew_token=$(printf '%s' "${GITHUB_RUN_ID:-fixture}:$$" | sha256sum | cut -c1-8)
@@ -135,31 +137,31 @@ for role in a b;do
  done
 done
 crew_phase=compile
-create crew-egress-compile --network none --mount "type=bind,source=$crew_work/build,target=/build" "$crew_image" cc -static -O2 -Wall -Wextra -o /build/net-boundaries /probe/net-boundaries.c
+create crew-egress-compile --network none --mount "type=bind,source=$crew_work/build,target=/build" "$crew_image" cc -static -O2 -Wall -Wextra -o /build/net-boundaries /probe/tests/proof/rootless-egress/net-boundaries.c
 start crew-egress-compile;settled crew-egress-compile
 install -m 0555 "$crew_work/build/net-boundaries" "$crew_programs/net-boundaries"
 create crew-egress-node --network none "$crew_image" true
 as_exec timeout --kill-after=2s 15s docker cp crew-egress-node:/usr/local/bin/node "$crew_work/node-egress-fixture"
 install -m 0555 "$crew_work/node-egress-fixture" "$crew_root/node-egress-fixture"
-as_exec env CREW_CANARY_STATE="$crew_work/host" CREW_CANARY_PORT=19092 CREW_CANARY_IPV4_ONLY=1 "$crew_root/node-egress-fixture" "$crew_programs/canary.mts" "crew-egress-$crew_token" > "$crew_out/host-canary.log" 2>&1 &
+as_exec env CREW_CANARY_STATE="$crew_work/host" CREW_CANARY_PORT=19092 CREW_CANARY_IPV4_ONLY=1 "$crew_root/node-egress-fixture" "$crew_fixture/canary.mts" "crew-egress-$crew_token" > "$crew_out/host-canary.log" 2>&1 &
 crew_host_launcher=$!
 ready "$crew_work/host/ready.json";crew_host_pid=$(jq -r .pid "$crew_work/host/ready.json")
 [[ $(ps -o euid= -p "$crew_host_pid" | tr -d ' ') == "$crew_uid" ]] || fail 'wrong host canary identity'
-ns_launch env CREW_CANARY_STATE="$crew_work/gateway" CREW_CANARY_PORT=19094 "$crew_root/node-egress-fixture" "$crew_programs/canary.mts" "crew-gateway-$crew_token" > "$crew_out/gateway-canary.log" 2>&1 &
+ns_launch env CREW_CANARY_STATE="$crew_work/gateway" CREW_CANARY_PORT=19094 "$crew_root/node-egress-fixture" "$crew_fixture/canary.mts" "crew-gateway-$crew_token" > "$crew_out/gateway-canary.log" 2>&1 &
 crew_gateway_launcher=$!
 ready "$crew_work/gateway/ready.json";crew_gateway_pid=$(jq -r .pid "$crew_work/gateway/ready.json")
 [[ $(ps -o euid= -p "$crew_gateway_pid" | tr -d ' ') == "$crew_uid" ]] || fail 'wrong gateway canary identity'
 [[ $(readlink "/proc/$crew_gateway_pid/ns/net") == "$crew_ns_net" ]] || fail 'gateway canary outside rootless namespace'
 
 crew_phase=services
-create crew-egress-dns --network crew-egress-out --ip 172.29.253.53 --ip6 fd42:6372:6577:fe::53 --sysctl net.ipv4.ip_unprivileged_port_start=0 --mount "type=bind,source=$crew_programs/config-dns,target=/config,readonly" --mount "type=bind,source=$crew_work/dns,target=/state" "$crew_image" node /probe/dns-fixture.mts
+create crew-egress-dns --network crew-egress-out --ip 172.29.253.53 --ip6 fd42:6372:6577:fe::53 --sysctl net.ipv4.ip_unprivileged_port_start=0 --mount "type=bind,source=$crew_programs/config-dns,target=/config,readonly" --mount "type=bind,source=$crew_work/dns,target=/state" "$crew_image" node /probe/tests/proof/rootless-egress/dns-fixture.mts
 start crew-egress-dns;ready "$crew_work/dns/ready.json"
-create crew-egress-canary --network crew-egress-out --ip 172.29.253.90 --ip6 fd42:6372:6577:fe::90 --mount "type=bind,source=$crew_work/ecanary,target=/state" "$crew_image" node /probe/canary.mts
-create crew-sibling-canary --network crew-job-b --ip 172.29.252.90 --ip6 fd42:6372:6577:fb::90 --mount "type=bind,source=$crew_work/bcanary,target=/state" "$crew_image" node /probe/canary.mts
+create crew-egress-canary --network crew-egress-out --ip 172.29.253.90 --ip6 fd42:6372:6577:fe::90 --mount "type=bind,source=$crew_work/ecanary,target=/state" "$crew_image" node /probe/tests/proof/rootless-egress/canary.mts
+create crew-sibling-canary --network crew-job-b --ip 172.29.252.90 --ip6 fd42:6372:6577:fb::90 --mount "type=bind,source=$crew_work/bcanary,target=/state" "$crew_image" node /probe/tests/proof/rootless-egress/canary.mts
 start crew-egress-canary;start crew-sibling-canary;ready "$crew_work/ecanary/ready.json";ready "$crew_work/bcanary/ready.json"
 for role in a b;do
  if [[ $role == a ]];then j4=172.29.251.2;j6=fd42:6372:6577:fa::2;e4=172.29.253.2;e6=fd42:6372:6577:fe::2;else j4=172.29.252.2;j6=fd42:6372:6577:fb::2;e4=172.29.253.3;e6=fd42:6372:6577:fe::3;fi
- create "crew-proxy-$role" --network "crew-job-$role" --ip "$j4" --ip6 "$j6" --dns 172.29.253.53 --sysctl net.ipv4.ip_forward=0 --sysctl net.ipv6.conf.all.forwarding=0 --mount "type=bind,source=$crew_programs/config-proxy-$role,target=/config,readonly" --mount "type=bind,source=$crew_work/proxy-$role,target=/state" "$crew_image" node /probe/proxy.mts
+ create "crew-proxy-$role" --network "crew-job-$role" --ip "$j4" --ip6 "$j6" --dns 172.29.253.53 --sysctl net.ipv4.ip_forward=0 --sysctl net.ipv6.conf.all.forwarding=0 --mount "type=bind,source=$crew_programs/config-proxy-$role,target=/config,readonly" --mount "type=bind,source=$crew_work/proxy-$role,target=/state" "$crew_image" node /probe/tests/proof/rootless-egress/proxy.mts
  as_exec timeout --kill-after=2s 15s docker network connect --ip "$e4" --ip6 "$e6" crew-egress-out "crew-proxy-$role"
  start "crew-proxy-$role";ready "$crew_work/proxy-$role/ready.json"
 done
@@ -167,7 +169,7 @@ run_client(){
  local phase=$1 role=$2 net=$3;shift 3
  local state="$crew_work/client-$phase-$role"
  install -d -m 0777 "$state"
- create "crew-client-$phase-$role" --network "$net" --dns 172.29.253.53 --env "CREW_CASE=$phase" --env "CREW_ROLE=$role" --mount "type=bind,source=$crew_programs/config-client,target=/config,readonly" --mount "type=bind,source=$state,target=/state" "$@" "$crew_image" node /probe/client.mts
+ create "crew-client-$phase-$role" --network "$net" --dns 172.29.253.53 --env "CREW_CASE=$phase" --env "CREW_ROLE=$role" --mount "type=bind,source=$crew_programs/config-client,target=/config,readonly" --mount "type=bind,source=$state,target=/state" "$@" "$crew_image" node /probe/tests/proof/rootless-egress/client.mts
  start "crew-client-$phase-$role";settled "crew-client-$phase-$role"
  cp "$state/result.json" "$crew_out/client-$phase-$role.json"
 }

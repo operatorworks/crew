@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {addressAllowed} from './webhook-target.ts';
-import {choose,httpTarget,connectTarget,sameAddress} from './policy.ts';
+import {addressAllowed} from '../../src/service/webhook-target.ts';
+import {choose,httpTarget,connectTarget,sameAddress} from '../../src/service/job-egress-policy.ts';
 const strict={allowInsecure:false};
 const denied=['0.0.0.0','127.0.0.1','10.0.0.1','172.16.0.1','192.168.0.1','100.64.0.1','169.254.169.254','169.254.170.2','100.100.100.200','168.63.129.16','::','::1','fe80::1','fc00::1','fd00:ec2::254','fd20:ce::254','::ffff:7f00:1','::ffff:a9fe:a9fe','64:ff9b::a9fe:a9fe','64:ff9b:1::a00:1','2002:a00:1::1','2001::1','2001:db8::1'];
 test('literal and transition addresses are rejected before connection',()=>{
