@@ -95,6 +95,10 @@ export class RuntimeState {
     const next = this.tail.then(() => { if (this.broken) throw hold(); return run(); }); this.tail = next.then(() => {}, () => {}); return next;
   }
   snapshot() { if (this.broken) throw hold(); return structuredClone(this.value); }
+  executing() {
+    if (this.broken) throw hold();
+    return this.value.attempts.filter(attempt => ["running", "starting", "finishing"].includes(attempt.phase.kind)).map(attempt => structuredClone(attempt));
+  }
   current(input: z.infer<typeof runtimeScope>) {
     const authority = this.readScope(input);
     if (authority.phase !== "active") throw new RuntimeRefused("stale_generation");

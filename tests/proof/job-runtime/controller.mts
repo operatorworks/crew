@@ -17,11 +17,14 @@ const base = "/opt/crew-rootless-probe-29.10.1/quota-fixtures/app", node = "/opt
 const docker = (...args: string[]) => execFileSync("/opt/crew-rootless-probe-29.10.1/bin/docker", args, {
   encoding: "utf8", timeout: 30000, maxBuffer: 1024 ** 2, env: { PATH: "/usr/sbin:/usr/bin:/sbin:/bin", DOCKER_HOST: `unix://${config.docker.socket}` } });
 const response = z.union([z.strictObject({ result: z.unknown() }), z.strictObject({ code: z.string() })]);
-let sequence = 0;
+let sequence = 0, managerSequence = 0;
 async function start() {
   const child = spawn("/opt/crew/runtime/bin/job-runtime-launch", [config.directory, node, join(base, "tests/proof/job-runtime/child.mts"), configPath], { stdio: ["pipe", "pipe", "pipe"] });
   let stderr = ""; child.stderr.on("data", bytes => { stderr += bytes.toString(); });
-  const exit = new Promise<void>((resolve, reject) => { child.once("error", reject); child.once("close", () => resolve()); });
+  const managerNumber = ++managerSequence;
+  const exit = new Promise<void>((resolve, reject) => { child.once("error", reject); child.once("close", () => {
+    void writeFile(join(config.output, `manager-${managerNumber}-stderr.txt`), stderr).then(() => resolve(), reject);
+  }); });
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
   const first = await lines.next(); assert.equal(first.done, false, stderr); assert.deepEqual(JSON.parse(first.value), { ready: true });
   return { child, exit, async call(action: string, value: unknown) {
@@ -43,8 +46,9 @@ async function invoke(action: string, value: unknown) {
   assert.ok("result" in result, JSON.stringify(result)); return result.result;
 }
 async function finished(value: ReturnType<typeof target>) {
+  const { jobId, generation, operationId, attemptId } = value;
   for (let i = 0; i < 100; i++) {
-    const attempt = runtimeAttempt.parse(await invoke("status", value));
+    const attempt = runtimeAttempt.parse(await invoke("status", { jobId, generation, operationId, attemptId }));
     if (attempt.phase.kind === "completed") return attempt;
     assert.ok(["running", "starting", "finishing"].includes(attempt.phase.kind), JSON.stringify(attempt)); await delay(100);
   }
@@ -55,6 +59,7 @@ async function acknowledge(attempt: RuntimeAttempt, generation = attempt.generat
   assert.equal(attempt.phase.kind, "completed"); if (attempt.phase.kind !== "completed") throw new Error("No result");
   return runtimeAttempt.parse(await invoke("acknowledge", { jobId: attempt.jobId, generation, operationId: attempt.operationId, attemptId: attempt.attemptId, resultDigest: canonicalDigest(attempt.phase.result) }));
 }
+let failed = false;
 try {
   for (let index = 0; index < config.jobs.length; index++) {
     const name = `crew-job-${config.jobs[index]}`;
@@ -63,8 +68,17 @@ try {
   manager = await start();
   const [jobA, jobB] = config.jobs;
   for (const jobId of config.jobs) assert.equal(await invoke("adopt", { jobId, previousGeneration: 0, adoptionId: randomUUID() }), 1);
-  const once = { ...target(jobB), request: command("printf once >> effect-count; printf finished") };
+  const once = { ...target(jobB), request: command("chmod 0755 .; printf once >> effect-count; printf finished") };
   const dispatched = runtimeAttempt.parse(await invoke("dispatch", once)); assert.equal(dispatched.phase.kind, "running");
+  // Stop making runtime calls: the manager must enforce deadlines and retain a
+  // completion even when the requesting worker no longer polls it.
+  let observedWithoutPolling = false;
+  for (let i = 0; i < 50; i++) {
+    const saved = z.object({ attempts: z.array(runtimeAttempt) }).parse(JSON.parse(await readFile(join(config.directory, "runtime.json"), "utf8")));
+    if (saved.attempts.find(attempt => attempt.attemptId === once.attemptId)?.phase.kind === "completed") { observedWithoutPolling = true; break; }
+    await delay(100);
+  }
+  assert.equal(observedWithoutPolling, true, "Manager must observe completion without worker polling");
   const first = await finished(once);
   assert.equal(first.phase.kind, "completed");
   await restart();
@@ -108,11 +122,25 @@ try {
   await writeFile(join(config.output, "runtime-state.json"), await readFile(join(config.directory, "runtime.json")));
   await writeFile(join(config.output, "result.json"), JSON.stringify({ codingRuntime: "passed", persistedResultReplayAfterManagerRestart: true, sameRunningContainerRecovered: true,
     staleNewOperationRefused: true, globalTwoContainerLimit: true, wholeContainerTerminationAndHeartbeatStopped: true, unknownResultPreservedAfterControl: true,
-    actualRootAllocatorAndAssignedUid: true, productionEgressIntegration: "unrun", workflowSqlIntegration: "unrun" }));
+    actualRootAllocatorAndAssignedUid: true, repositoryDirectoryModeChangesAccepted: true, completionObservedWithoutWorkerPolling: true, productionEgressIntegration: "unrun", workflowSqlIntegration: "unrun" }));
+} catch (error) {
+  failed = true;
+  await writeFile(join(config.output, "failure.json"), JSON.stringify(error instanceof Error ? { message: error.message, stack: error.stack } : { message: "unknown" }));
+  throw error;
 } finally {
   if (manager) { manager.child.kill("SIGKILL"); await manager.exit; }
-  const ids = docker("ps", "-aq", "--filter", `label=crew.installation=${config.installationId}`, "--filter", "label=crew.role=attempt").trim().split(/\s+/).filter(Boolean);
-  for (const id of ids) { assert.match(id, /^[a-f0-9]{64}$/); docker("rm", "--force", id); }
-  for (const name of networks) docker("network", "rm", name);
-  await writeFile(join(config.output, "cleanup.json"), JSON.stringify({ managerReaped: true, knownAttemptContainersRemoved: true, fixtureNetworksRemoved: true }));
+  try {
+    const ids = docker("ps", "-aq", "--no-trunc", "--filter", `label=crew.installation=${config.installationId}`, "--filter", "label=crew.role=attempt").trim().split(/\s+/).filter(Boolean);
+    for (const id of ids) {
+      assert.match(id, /^[a-f0-9]{64}$/);
+      await writeFile(join(config.output, `container-${id}-inspect.json`), docker("inspect", id));
+      await writeFile(join(config.output, `container-${id}-logs.txt`), docker("logs", id));
+      docker("rm", "--force", id);
+    }
+    for (const name of networks) docker("network", "rm", name);
+    await writeFile(join(config.output, "cleanup.json"), JSON.stringify({ managerReaped: true, knownAttemptContainersRemoved: true, fixtureNetworksRemoved: true }));
+  } catch (error) {
+    await writeFile(join(config.output, "cleanup-failure.json"), JSON.stringify(error instanceof Error ? { message: error.message } : { message: "unknown" }));
+    if (!failed) throw error;
+  }
 }

@@ -44,6 +44,7 @@ export async function jobRuntimeServer(runtime: JobRuntime, input: { socketPath:
     }
   });
   server.maxConnections = 32; server.maxRequestsPerSocket = 1;
+  server.once("close", () => runtime.close());
   server.requestTimeout = 5000; server.headersTimeout = 5000; server.keepAliveTimeout = 1000;
   await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(config.socketPath, () => { server.off("error", reject); resolve(); }); });
   try { await chown(config.socketPath, uid, config.clientGid); await chmod(config.socketPath, 0o660); }

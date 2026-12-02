@@ -27,6 +27,9 @@ const completed = (attempt: RuntimeAttempt) => ["completed", "retired", "cancell
  * the original attempt; it cannot manufacture a new container or repeat start. */
 export class JobRuntime {
   private readonly options: Options;
+  private monitor: ReturnType<typeof setInterval> | undefined;
+  private monitoring = false;
+  private reported = new Set<string>();
   constructor(options: Options) {
     this.options = options;
     if (options.state.snapshot().policyDigest !== runtimePolicyDigest({ docker: options.docker.config, workspaces: options.workspaces.config, networkPolicyDigest: options.networks.policyDigest })) throw new RuntimeRefused("host_unqualified");
@@ -40,6 +43,27 @@ export class JobRuntime {
       if (!attempt) throw hold();
       this.verify(attempt, observation);
     }
+    if (!this.monitor) {
+      this.monitor = setInterval(() => {
+        if (this.monitoring) return;
+        this.monitoring = true;
+        void state.serial(async () => {
+          for (const attempt of state.executing()) {
+            try { await this.observe(attempt); this.reported.delete(attempt.attemptId); }
+            catch (error) { this.report(attempt, error); }
+          }
+        }).catch(error => this.report(null, error)).finally(() => { this.monitoring = false; });
+      }, 100);
+      this.monitor.unref();
+    }
+  }
+  close() { if (this.monitor) clearInterval(this.monitor); this.monitor = undefined; }
+  private report(attempt: RuntimeAttempt | null, error: unknown) {
+    const key = attempt?.attemptId ?? "registry";
+    if (this.reported.has(key)) return;
+    this.reported.add(key);
+    process.stderr.write(JSON.stringify({ event: "crew.runtime.reconciliation_failed", timestamp: new Date().toISOString(), jobId: attempt?.jobId,
+      attemptId: attempt?.attemptId, code: error instanceof RuntimeRefused ? error.code : "runtime_recovery_required" }) + "\n");
   }
   adopt(input: unknown) { return this.options.state.serial(() => this.options.state.adopt(input)); }
   status(input: unknown) {

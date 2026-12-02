@@ -138,7 +138,9 @@ int main(int argc,char **argv) {
       const char *names[]={"workspace","home","cache"};
       for(size_t i=0;i<3;i++) {
         int child=open_directory_at(job,names[i],root.st_dev);struct stat child_info;metadata=project_metadata(child);
-        require(fstat(child,&child_info)==0&&child_info.st_uid==write_uid&&child_info.st_gid==write_gid&&(child_info.st_mode&07777)==0700&&metadata.fsx_projid==id&&(metadata.fsx_xflags&FS_XFLAG_PROJINHERIT),"writable_identity_conflict");close(child);
+        /* Repository-owned mount roots may legitimately change permissions.
+         * The execution-owned, unmounted job parent remains private (0700). */
+        require(fstat(child,&child_info)==0&&child_info.st_uid==write_uid&&child_info.st_gid==write_gid&&metadata.fsx_projid==id&&(metadata.fsx_xflags&FS_XFLAG_PROJINHERIT),"writable_identity_conflict");close(child);
       }
       close(job);print_quota(id,current,exists);close(pool);return 0;
     }

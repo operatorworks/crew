@@ -115,6 +115,9 @@ requires quiescence with every prior attempt settled. Termination first fences
 new dispatches, removes the known container, checks its cgroup, and revokes the
 network lease before acknowledging. Confirmed termination carries no invented
 exit code or command result. An interrupted command can remain uncertain.
+The manager observes running attempts and their deadlines independently of
+worker polling. Startup also verifies the actual cgroup path with a fixed
+credential-free preflight container before accepting any repository work.
 
 Completion has two durable steps: retain the bounded result and observed exit,
 then remove the container and revoke connectivity. A replacement manager can
@@ -129,3 +132,8 @@ bridges carry local fixture traffic only and run no public proxy. Public egress,
 SQL/Temporal dispatch, and production service installation are separate pending
 integration gates. The library requires a network provider; it has no automatic
 unconfined or direct-network fallback.
+
+Repository commands may change permissions on their own workspace, home, and
+cache roots. The allocator checks their owner, device, project inheritance, and
+quota on reuse. The enclosing execution-owned directory remains private and is
+never mounted into the job.
