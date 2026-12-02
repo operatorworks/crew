@@ -95,7 +95,15 @@ try {
   }
   assert.equal(clientVerified, true, "Separate worker account must reach only the runtime API");
   const [jobA, jobB] = config.jobs;
-  for (const jobId of config.jobs) assert.equal(await invoke("adopt", { jobId, previousGeneration: 0, adoptionId: randomUUID() }), 1);
+  assert.equal(await invoke("adopt", { jobId: jobB, previousGeneration: 0, adoptionId: randomUUID() }), 1);
+  await writeFile(join(config.output, "relay-ready"), "ready");
+  let relayVerified = false;
+  for (let i = 0; i < 1200; i++) {
+    try { if ((await readFile(join(config.output, "relay-verified"), "utf8")) === "verified") { relayVerified = true; break; } }
+    catch (error) { if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error; }
+    await delay(100);
+  }
+  assert.equal(relayVerified, true, "Actual SQL/Pi/runtime delivery gate must finish before the remaining runtime journey");
   const once = { ...target(jobB), request: command("chmod 0755 .; printf once >> effect-count; printf finished") };
   const dispatched = runtimeAttempt.parse(await invoke("dispatch", once)); assert.equal(dispatched.phase.kind, "running");
   // Stop making runtime calls: the manager must enforce deadlines and retain a
@@ -193,7 +201,7 @@ try {
     staleNewOperationRefused: true, globalTwoContainerLimit: true, wholeContainerTerminationAndHeartbeatStopped: true, unknownResultPreservedAfterControl: true,
     actualRootAllocatorAndAssignedUid: true, repositoryDirectoryModeChangesAccepted: true, completionObservedWithoutWorkerPolling: true, actualPrivateUnixApiClient: true,
     separateWorkerAccountVerified: true, productionRuntimeEntrypoint: true, productionEgressIntegration: "passed-public-head-only", failedShellIsError: true,
-    lostTerminationReplyAndRestartRecovered: true, ipv6ProxyAndLiteralBoundaryCases: true, workflowSqlIntegration: "unrun" }));
+    lostTerminationReplyAndRestartRecovered: true, ipv6ProxyAndLiteralBoundaryCases: true, sqlPiToolDeliveryIntegration: "passed", temporalWorkflowIntegration: "unrun" }));
 } catch (error) {
   failed = true;
   await writeFile(join(config.output, "failure.json"), JSON.stringify(error instanceof Error ? { message: error.message, stack: error.stack } : { message: "unknown" }));

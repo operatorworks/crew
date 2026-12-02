@@ -138,6 +138,9 @@ export class JobOperations {
     if (saved.jobId !== value.jobId || saved.attemptId !== value.attemptId) throw new OperationRefused("operation_conflict");
     return saved;
   }
+  async currentAttempt(db: PoolClient, input: unknown) {
+    return this.forAttempt(db, target.parse(input));
+  }
   async claimStart(db: PoolClient, input: unknown) {
     const value = target.parse(input), saved = await this.forAttempt(db, value);
     if (saved.state.kind === "completed" || saved.state.kind === "cancelled") return { kind: "settled", operation: saved } as const;

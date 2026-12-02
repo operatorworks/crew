@@ -12,12 +12,19 @@ crew_uid=$(id -u "$crew_user");crew_gid=$(id -g "$crew_user")
 [[ $crew_mount == /home/crew-rootless-probe/quota-work/mount && $crew_backing == "$crew_runtime/quota-backing/backing.img" && $crew_loop =~ ^/dev/loop[0-9]+$ ]] || fail 'unexpected owned fixture paths'
 [[ ! -e /opt/crew && ! -e /etc/crew && ! -e /var/lib/crew && ! -e /run/crew-workspace && ! -e /etc/systemd/system/crew-workspace-allocator.service && ! -e $crew_out ]] || fail 'allocator installation paths already exist'
 [[ ! -e /run/crew-job-runtime-proof ]] || fail 'runtime API fixture paths already exist'
-if getent passwd 61001 >/dev/null || getent group 61001 >/dev/null || getent passwd crew-runtime-proof-client >/dev/null || getent group crew-runtime-proof-clients >/dev/null;then fail 'runtime API client identity already exists';fi
+if getent passwd 61001 >/dev/null || getent group 61001 >/dev/null || getent group 61002 >/dev/null || getent passwd crew-runtime-proof-client >/dev/null || getent group crew-runtime-proof-clients >/dev/null;then fail 'runtime API client identity already exists';fi
 groupadd --gid 61001 crew-runtime-proof-clients
-useradd --uid 61001 --gid 61001 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin crew-runtime-proof-client
+groupadd --gid 61002 crew-runtime-proof-worker
+useradd --uid 61001 --gid 61002 --groups crew-runtime-proof-clients --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin crew-runtime-proof-client
 usermod --append --groups crew-runtime-proof-clients "$crew_user"
 install -d -m 0755 /run/crew-job-runtime-proof
 install -d -m 0750 -o "$crew_user" -g crew-runtime-proof-clients /run/crew-job-runtime-proof/api
+install -d -m 0700 -o crew-runtime-proof-client -g crew-runtime-proof-worker /run/crew-job-runtime-proof/worker
+[[ ${CREW_RELAY_DATABASE_URL:-} == postgres://postgres:fixture-only@127.0.0.1:* && ! -e /opt/crew-relay-proof-source ]] || fail 'owned SQL relay fixture prerequisites missing'
+install -d -m 0755 /opt/crew-relay-proof-source /opt/crew-relay-proof-source/.proof /opt/crew-relay-proof-source/.proof/bin /opt/crew-relay-proof-source/tests /opt/crew-relay-proof-source/tests/proof
+for source in package.json src packages node_modules;do cp -a --reflink=auto -- "$GITHUB_WORKSPACE/$source" /opt/crew-relay-proof-source/;done
+cp -a --reflink=auto -- "$GITHUB_WORKSPACE/tests/proof/job-runtime" /opt/crew-relay-proof-source/tests/proof/
+install -m 0555 "$GITHUB_WORKSPACE/.proof/bin/member-launch" /opt/crew-relay-proof-source/.proof/bin/member-launch
 "$crew_programs/loop-identity" "$crew_loop" "$crew_backing" > /dev/null
 [[ $(blkid -p -s UUID -o value "$crew_loop") == "$crew_uuid" && $(stat -c %d "$crew_mount") == "$crew_dev" ]] || fail 'owned loop identity changed'
 install -d -m 0755 "$crew_out" /opt/crew/runtime/bin "$crew_programs/app/src/service" "$crew_programs/app/node_modules" "$crew_programs/app/tests/proof/rootless-quota" "$crew_programs/app/tests/proof/job-runtime" /etc/crew /var/lib/crew
@@ -99,7 +106,7 @@ exec /opt/crew/runtime/bin/job-workspace "$@" 2>> "$root/helper-error-trace"
 SH
 chmod 0555 "$crew_programs/pause-helper"
 sha256sum /opt/crew/runtime/bin/job-workspace /opt/crew/runtime/bin/node "$crew_programs/app/src/service/"* "$crew_programs/allocator-controller.mjs" > "$crew_out/source-and-binary-hashes.txt"
-CREW_ALLOCATOR_PROOF_ROOT="$crew_programs" CREW_ALLOCATOR_PROOF_OUTPUT="$crew_out" \
+CREW_ALLOCATOR_PROOF_ROOT="$crew_programs" CREW_ALLOCATOR_PROOF_OUTPUT="$crew_out" CREW_RELAY_DATABASE_URL="$CREW_RELAY_DATABASE_URL" \
   /opt/crew/runtime/bin/node "$crew_programs/allocator-controller.mjs"
 jq -e '.privilegedWorkspaceAllocator=="passed" and .allocatorUnitStopped==true and .allKnownContainersRemoved==true' "$crew_out/result.json" >/dev/null || fail 'allocator proof incomplete'
 cp -a /var/lib/crew/runtime-state "$crew_out/allocator-state"

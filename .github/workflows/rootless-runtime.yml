@@ -17,6 +17,10 @@ on:
       - 'src/service/job-docker.ts'
       - 'src/service/job-egress*.ts'
       - 'src/service/job-tools.ts'
+      - 'src/service/job-operations.ts'
+      - 'src/service/job-tool-relay.ts'
+      - 'src/service/job-coding-results.ts'
+      - 'src/service/pi-coding*.ts'
       - 'tests/proof/job-runtime/**'
       - 'src/service/canonical-json.ts'
       - 'native/job-workspace.c'
@@ -37,10 +41,28 @@ jobs:
   rootless-prerequisites:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres@sha256:ef257d85f76e48da1c64832459b59fcaba1a4dac97bf5d7450c77753542eee94
+        env:
+          POSTGRES_PASSWORD: fixture-only
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s --health-timeout 2s --health-retries 30
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24.22.3
+      - name: Prepare the pinned Pi and SQL fixture dependencies
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run build:client
+          scripts/build-native
       - name: Provision only the owned ephemeral fixture VM and probe prerequisites
         shell: bash
         run: |
@@ -79,12 +101,15 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends e2fsprogs quota util-linux
       - name: Attempt persistent project quota enforcement
+        env:
+          CREW_RELAY_DATABASE_URL: postgres://postgres:fixture-only@127.0.0.1:${{ job.services.postgres.ports[5432] }}/postgres
         run: |
           sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin \
             CREW_EPHEMERAL_ROOTLESS_PROBE=1 GITHUB_ACTIONS=true \
             RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" ImageOS="$ImageOS" \
             RUNNER_TEMP="$RUNNER_TEMP" GITHUB_RUN_ID="$GITHUB_RUN_ID" \
             GITHUB_WORKSPACE="$GITHUB_WORKSPACE" \
+            CREW_RELAY_DATABASE_URL="$CREW_RELAY_DATABASE_URL" \
             /bin/bash "$GITHUB_WORKSPACE/tests/proof/rootless-quota/probe.sh"
       - name: Read bounded prerequisite result
         run: cat "$RUNNER_TEMP/crew-rootless-prerequisites/result.json"
