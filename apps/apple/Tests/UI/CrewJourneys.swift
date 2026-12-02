@@ -28,14 +28,14 @@ import XCTest
         launch("recovery")
         XCTAssertEqual(text(app.staticTexts["execution-state"]), "Recovery required")
         let stop = app.buttons["recovery-retain_uncertainty_and_stop"]
-        for _ in 0..<6 where !stop.exists {
+        for _ in 0..<8 where !stop.isHittable {
             #if os(macOS)
             app.scrollViews["job-transcript"].scroll(byDeltaX: 0, deltaY: -500)
             #else
             app.swipeUp()
             #endif
         }
-        XCTAssertTrue(stop.waitForExistence(timeout: 5))
+        XCTAssertTrue(stop.waitForExistence(timeout: 5)); XCTAssertTrue(stop.isHittable)
         XCTAssertFalse(app.buttons["recovery-authorize_linked_operation"].exists)
         XCTAssertFalse(app.switches["duplication-consent"].exists)
         capture("Recovery requires proof")
@@ -64,7 +64,7 @@ import XCTest
     func testLostStopReplyCannotAppearStopped() {
         launch("running")
         app.buttons["control-stop"].tap()
-        let confirm = app.buttons["confirm-stop"]
+        let confirm = app.sheets.buttons.matching(identifier: "confirm-stop").firstMatch
         XCTAssertTrue(confirm.waitForExistence(timeout: 5)); confirm.tap()
         XCTAssertTrue(app.staticTexts["job-error"].waitForExistence(timeout: 20))
         XCTAssertNotEqual(text(app.staticTexts["execution-state"]), "Stopped")
