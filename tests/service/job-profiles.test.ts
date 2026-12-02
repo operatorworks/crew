@@ -58,7 +58,9 @@ test("the actual Go preflight bounds its response body and never exposes invalid
   let cancelled = false;
   const large = new ReadableStream<Uint8Array>({ start(controller) { controller.enqueue(new Uint8Array(1_048_577)); }, cancel() { cancelled = true; } });
   const oversized = await configureGo("synthetic-profile-key", async () => new Response(large), "glm-5.3", "coding-job:" + randomUUID());
-  await assert.rejects(oversized.prepare(), { message: "Go catalog invalid or unavailable" }); assert.equal(cancelled, true);
+  await assert.rejects(oversized.prepare(), { message: "Go preflight did not confirm the approved model" }); assert.equal(cancelled, true);
   const malformed = await configureGo("synthetic-profile-key", async () => new Response("synthetic-private-provider-body"), "glm-5.3", "coding-job:" + randomUUID());
-  await assert.rejects(malformed.prepare(), { message: "Go catalog invalid or unavailable" });
+  await assert.rejects(malformed.prepare(), { message: "Go preflight did not confirm the approved model" });
+  const failed = await configureGo("synthetic-profile-key", async () => { throw new Error("synthetic-private-transport-error"); }, "glm-5.3", "coding-job:" + randomUUID());
+  await assert.rejects(failed.prepare(), { message: "Go preflight did not confirm the approved model" });
 });

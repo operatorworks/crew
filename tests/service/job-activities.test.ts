@@ -157,3 +157,35 @@ test("a recovery Stop receipt commits before an unreachable runtime and never cl
   assert.equal((await f.store.transaction(db => f.executions.get(db, f.key)))?.state.kind, "active"); assert.equal(f.requests(), 0);
   assert.equal(JSON.stringify(diagnostics).includes("synthetic-private-data"), false);
 });
+
+test("an unavailable profile releases a recovered claim that never started a model", async t => {
+  const f = await fixture(t), controller = new JobController(f.config, { store: f.store, runtime: f.runtime,
+    async profile() { throw new Error("Selected fixture model unavailable"); } });
+  await assert.rejects(controller.tick(f.key, f.context), /Selected fixture model unavailable/);
+  assert.equal(f.requests(), 0);
+  assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_execution_slots WHERE job_id IS NOT NULL")).rows[0].n, 0);
+  assert.equal((await f.store.transaction(db => f.executions.get(db, f.key)))?.state.kind, "released");
+});
+
+test("an unavailable model cannot acquire capacity or contact the runtime for a new cycle", async t => {
+  const f = await fixture(t); await f.controller().tick(f.key, f.context);
+  await f.auth.within(f.actor.header, (db, actor) => f.jobs.admit(db, actor, f.key.jobId, { commandId: randomUUID(), action: { kind: "message", text: "Continue when the selected model returns." } }));
+  const before = [...f.events], controller = new JobController(f.config, { store: f.store, runtime: f.runtime,
+    async profile() { throw new Error("Selected fixture model unavailable"); } });
+  await assert.rejects(controller.tick(f.key, f.context), /Selected fixture model unavailable/);
+  assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_execution_slots WHERE job_id IS NOT NULL")).rows[0].n, 0);
+  assert.deepEqual(f.events, before); assert.equal(f.requests(), 1);
+});
+
+test("cleanup of a committed model does not require an available profile", async t => {
+  const f = await fixture(t);
+  await f.pool.query("ALTER TABLE birbcrew_ts.job_executions ADD CONSTRAINT refuse_prepare CHECK(state->>'kind'<>'releasing')");
+  await assert.rejects(f.controller().tick(f.key, f.context), { code: "23514" }); assert.equal(f.requests(), 1);
+  await f.pool.query("ALTER TABLE birbcrew_ts.job_executions DROP CONSTRAINT refuse_prepare");
+  let lookups = 0;
+  const controller = new JobController(f.config, { store: f.store, runtime: f.runtime,
+    async profile() { lookups++; throw new Error("Selected fixture model unavailable"); } });
+  assert.equal((await controller.tick(f.key, f.context)).kind, "waiting");
+  assert.equal(lookups, 0); assert.equal(f.requests(), 1);
+  assert.equal((await f.store.transaction(db => f.executions.get(db, f.key)))?.state.kind, "released");
+});

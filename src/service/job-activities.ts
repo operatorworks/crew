@@ -109,6 +109,7 @@ export class JobController {
     const directory = join(this.config.directory, key.jobId); await mkdir(directory, { mode: 0o700, recursive: true });
     return withJobModelWorker({ ...this.config, directory, jobId: key.jobId }, this.store, async worker => {
       let saved = await this.read(key);
+      let profile: PiProfile | undefined;
       if (saved.job.execution.kind === "recovery_required") {
         await this.apply(key); saved = await this.read(key);
         if (saved.job.desired === "stopped" && saved.execution?.state.kind === "active") {
@@ -121,12 +122,14 @@ export class JobController {
       }
       if (!saved.execution || saved.execution.state.kind === "released") {
         if (!saved.checkpoint && !saved.pending.some(command => command.payload.kind === "stop")) {
-          const profile = await this.profile(key, saved.snapshot);
-          await this.store.transaction(db => this.commands.initialize(db, key, { api: profile.model.api, provider: profile.model.provider, id: profile.model.id }));
+          profile = await this.profile(key, saved.snapshot);
+          const model = { api: profile.model.api, provider: profile.model.provider, id: profile.model.id };
+          await this.store.transaction(db => this.commands.initialize(db, key, model));
         }
         await this.apply(key); saved = await this.read(key);
         const outcome = await this.result(key);
         if (outcome.kind !== "ready") return outcome;
+        profile ??= await this.profile(key, saved.snapshot);
       }
       const admission = await this.store.transaction(db => this.executions.acquire(db, key));
       if (admission.kind === "parked") return this.result(key);
@@ -139,6 +142,21 @@ export class JobController {
       }
       const claim = admission.execution, scope = { ...key, generation: claim.generation, workerId: claim.workerId };
       if (admission.kind === "releasing") { await worker.release(scope, this.runtime); return this.finish(key); }
+      const model = await this.store.transaction(async db => {
+        const { rows: [row] } = await db.query(`SELECT state->>'kind' IN ('reserved','started') AS unsettled,
+          state->>'kind'='reserved' AS "notStarted" FROM birbcrew_ts.job_model_segments WHERE worker_id=$1`, [claim.workerId]);
+        return row ? z.strictObject({ unsettled: z.boolean(), notStarted: z.boolean() }).parse(row) : null;
+      });
+      const urgent = saved.job.desired === "stopped" || saved.pending.some(row => row.payload.kind === "stop" || row.payload.kind === "interrupt");
+      if (!urgent && (model?.unsettled || (!model && !saved.pending.length && saved.job.desired === "running"))) {
+        try { profile ??= await this.profile(key, saved.snapshot); }
+        catch (error) {
+          // A missing credential/model cannot strand a known never-started
+          // cycle. Started inference still requires its physical reconciliation.
+          if (!model || model.notStarted) await worker.release(scope, this.runtime);
+          throw error;
+        }
+      }
       const adopted = await this.runtime.adopt({ jobId: key.jobId, previousGeneration: claim.generation - 1, adoptionId: claim.adoptionId });
       if (adopted !== claim.generation) throw new OperationRefused("operation_conflict");
       const stop = new AbortController(), signal = AbortSignal.any([context.signal, stop.signal, AbortSignal.timeout(10 * 60_000)]);
@@ -158,9 +176,7 @@ export class JobController {
       try {
         await inspect();
         saved = await this.read(key);
-        const hasModel = await this.store.transaction(async db => Boolean((await db.query("SELECT 1 FROM birbcrew_ts.job_model_segments WHERE worker_id=$1", [claim.workerId])).rowCount));
-        if (hasModel || (!saved.pending.length && !signal.aborted && saved.job.desired === "running")) {
-          const profile = await this.profile(key, saved.snapshot);
+        if (profile && !signal.aborted && (model?.unsettled || (!model && !saved.pending.length && saved.job.desired === "running"))) {
           try { await worker.advance({ ...scope, episodeId: saved.job.activeEpisode }, { profile, signal }); }
           catch (error) { if (!(error instanceof OperationRefused) || error.code !== "operation_busy") throw error; }
         }

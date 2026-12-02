@@ -65,13 +65,13 @@ export async function configureGo(key: string, transport: typeof fetch, selected
   }));
 
   async function prepare() {
-    const response = await transport(goEndpoint + "/models", {
-      headers: { Authorization: "Bearer " + key, "User-Agent": userAgent },
-      redirect: "error", signal: AbortSignal.timeout(20_000),
-    });
-    if (!(await readGoCatalog(response)).data.some(({ id }) => id === goModel)) {
-      throw new Error("Go preflight did not confirm the approved model");
-    }
+    try {
+      const response = await transport(goEndpoint + "/models", {
+        headers: { Authorization: "Bearer " + key, "User-Agent": userAgent },
+        redirect: "error", signal: AbortSignal.timeout(20_000),
+      });
+      if (!(await readGoCatalog(response)).data.some(({ id }) => id === goModel)) throw new Error();
+    } catch { throw new Error("Go preflight did not confirm the approved model"); }
     let confirmed = false;
     let mismatch = false;
     const extension: ExtensionFactory = (pi) => {
