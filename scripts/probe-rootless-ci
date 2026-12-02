@@ -41,6 +41,18 @@ useradd --create-home --user-group --shell /bin/bash "$crew_exec_user"
 chmod 0700 "$crew_exec_home"
 crew_exec_uid=$(id -u "$crew_exec_user")
 crew_runtime_dir="/run/user/$crew_exec_uid"
+capture_failure() {
+  local status=$?
+  trap - ERR
+  journalctl --no-pager --output=short-precise --lines=250 "_UID=$crew_exec_uid" > "$crew_out/execution-account-journal.log" 2>&1 || true
+  systemctl status --no-pager "user@$crew_exec_uid.service" > "$crew_out/user-manager-status.log" 2>&1 || true
+  if [[ -f $crew_exec_home/.config/systemd/user/docker.service ]]; then
+    cp "$crew_exec_home/.config/systemd/user/docker.service" "$crew_out/docker-service.txt"
+  fi
+  printf 'Rootless prerequisite setup failed (exit %s); diagnostics preserved.\n' "$status" >&2
+  exit "$status"
+}
+trap capture_failure ERR
 awk -F: -v user="$crew_exec_user" '$1==user&&$3>=65536{ok=1}END{exit !ok}' /etc/subuid || fail 'insufficient subordinate UIDs'
 awk -F: -v user="$crew_exec_user" '$1==user&&$3>=65536{ok=1}END{exit !ok}' /etc/subgid || fail 'insufficient subordinate GIDs'
 [[ $(id -nG "$crew_exec_user") == "$crew_exec_user" ]] || fail 'execution account has unexpected groups'
