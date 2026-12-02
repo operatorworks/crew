@@ -50,6 +50,10 @@ export class JobStore {
     if (count.count >= 256 && command.action.kind !== "stop" && command.action.kind !== "interrupt") throw new NativeApiError(429,"job_queue_full");
     const receipt = await this.insertCommand(db,actor,id,command.commandId,command.action);
     if (command.action.kind === "message") await this.append(db,actor.ownerId,id,"owner",{kind:"message",messageId:command.commandId,commandId:command.commandId,text:command.action.text});
+    if (["pause", "resume", "stop"].includes(command.action.kind)) {
+      const desired = command.action.kind === "pause" ? "paused" : command.action.kind === "stop" ? "stopped" : "running";
+      await this.transition(db, actor.ownerId, id, { desired, work: job.work, execution: job.execution });
+    }
     return receipt;
   }
   private async lockCommand(db: PoolClient, ownerId: string, commandId: string) {
