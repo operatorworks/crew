@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { readFileSync, existsSync } from "node:fs";
 import test from "node:test";
 import { createAssistantMessageEventStream, createProvider, fauxAssistantMessage, fauxProvider, fauxToolCall, getCurrentTools, contentText,
   InMemoryCredentialStore, InMemoryModelsStore, type Context, type AssistantMessage } from "@earendil-works/pi-ai";
@@ -130,4 +131,19 @@ test("a finished worker ignores late preflight failure without signaling a reusa
     assert.equal(f.requests(), 0, "A dead worker must not start a provider request after its preflight returns");
     assert.deepEqual(lateSignals, [], "An exited worker's process group must never be signaled by a late callback");
   } finally { process.kill = originalKill; }
+});
+
+test("the host records the live native identity before model input and refuses launch when recording fails", async () => {
+  let recorded: number | undefined;
+  const f = await fixture(() => { assert.ok(recorded); return fauxAssistantMessage("Identity persisted before input."); });
+  await runCodingPiSegment({ checkpoint: f.checkpoint, segmentId: randomUUID(), signal: new AbortController().signal,
+    onWorkerStarted(pid) { assert.ok(readFileSync(`/proc/${pid}/stat`, "utf8").startsWith(`${pid} (`)); recorded = pid; },
+  }, f.profile);
+  assert.equal(f.requests(), 1); assert.ok(recorded); assert.equal(existsSync(`/proc/${recorded}`), false);
+  recorded = undefined;
+  await assert.rejects(runCodingPiSegment({ checkpoint: f.checkpoint, segmentId: randomUUID(), signal: new AbortController().signal,
+    onWorkerStarted(pid) { recorded = pid; throw new Error("Durable identity write failed"); },
+  }, f.profile), /Durable identity write failed/);
+  assert.equal(f.requests(), 1, "Failed process journaling cannot send model input");
+  assert.ok(recorded); assert.equal(existsSync(`/proc/${recorded}`), false, "Rejection waits for native close");
 });

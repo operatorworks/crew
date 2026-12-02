@@ -21,8 +21,47 @@ async function fixture(t: TestContext) {
   const request = { ...scope, episodeId: job.activeEpisode, nativeCallId: "native-1", kind: "command", input: { command: "printf 'hello'", purpose: "test", cwd: "." } };
   const op = await store.transaction(db => journal.reserve(db, request));
   const target = { ...scope, operationId: op.operationId, attemptId: op.attemptId };
-  return { store, pool, journal, scope, request, target, op, adoptionId };
+  return { store, pool, journal, scope, request, target, op, adoptionId, auth, actor, jobs, member };
 }
+
+test("an admitted owner message blocks the first dispatch without erasing its reservation", async t => {
+  const { store, journal, scope, request, target, auth, actor, jobs } = await fixture(t);
+  await auth.within(actor.header, (db, device) => jobs.admit(db, device, scope.jobId,
+    { commandId: randomUUID(), action: { kind: "message", text: "Use the other approach" } }));
+  await assert.rejects(store.transaction(db => journal.claimStart(db, target)), refused("operation_busy"));
+  assert.equal((await store.transaction(db => journal.reserve(db, request))).state.kind, "reserved");
+  await store.transaction(db => journal.cancelBeforeDispatch(db, { ...target, reason: "owner_steering" }));
+  await assert.rejects(store.transaction(db => journal.reserve(db, { ...request, nativeCallId: "next" })), refused("operation_busy"));
+});
+
+test("Pause preserves an in-flight result and blocks fresh effects only for its own job", async t => {
+  const { store, journal, scope, request, target, auth, actor, jobs, member } = await fixture(t);
+  await store.transaction(db => journal.claimStart(db, target));
+  await auth.within(actor.header, (db, device) => jobs.admit(db, device, scope.jobId,
+    { commandId: randomUUID(), action: { kind: "pause" } }));
+  assert.equal((await store.transaction(db => journal.claimStart(db, target))).kind, "reconcile");
+  await store.transaction(db => journal.complete(db, { ...target, result: { text: "finished", isError: false }, exit: exit() }));
+  assert.equal((await store.transaction(db => journal.claimStart(db, target))).kind, "settled");
+  await store.transaction(db => journal.delivered(db, target));
+  await assert.rejects(store.transaction(db => journal.reserve(db, { ...request, nativeCallId: "next" })), refused("operation_busy"));
+  const jobId = randomUUID();
+  await auth.within(actor.header, (db, device) => jobs.create(db, device, member.memberId,
+    { jobId, commandId: randomUUID(), title: "Independent", text: "Keep working" }));
+  const job = await store.transaction(db => jobs.get(db, actor.ownerId, jobId));
+  const generation = await store.transaction(db => journal.adopt(db, { ownerId: actor.ownerId, jobId, previousGeneration: 0, adoptionId: randomUUID() }));
+  const other = await store.transaction(db => journal.reserve(db, { ...request, jobId, generation, episodeId: job.activeEpisode }));
+  assert.equal((await store.transaction(db => journal.claimStart(db,
+    { ownerId: actor.ownerId, jobId, generation, operationId: other.operationId, attemptId: other.attemptId }))).kind, "start");
+});
+
+test("a confirmed pause still blocks effects after its command has been applied", async t => {
+  const { store, pool, journal, scope, request, target, jobs } = await fixture(t);
+  await store.transaction(db => journal.cancelBeforeDispatch(db, { ...target, reason: "owner_control" }));
+  const job = await store.transaction(db => jobs.get(db, scope.ownerId, scope.jobId));
+  await pool.query("UPDATE birbcrew_ts.coding_jobs SET state=$2 WHERE job_id=$1",
+    [scope.jobId, JSON.stringify({ ...job, desired: "paused", execution: { kind: "paused" } })]);
+  await assert.rejects(store.transaction(db => journal.reserve(db, { ...request, nativeCallId: "next" })), refused("operation_busy"));
+});
 
 test("concurrent retries persist one logical attempt, one start decision and a deterministic container identity", async t => {
   const { store, pool, journal, request, target, op } = await fixture(t);

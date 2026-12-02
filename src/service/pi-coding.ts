@@ -1,21 +1,21 @@
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { contentText } from "@earendil-works/pi-ai";
-import { runPiWorker } from "./pi-launch.ts";
+import { runPiWorker, type PiHost } from "./pi-launch.ts";
 import { sdkSystemEntries, type PiProfile } from "./pi.ts";
 import { codingSessionTools, parseCodingProposal } from "./pi-coding-tools.ts";
 import { codingCalls, codingSessionPrefix, parseCodingCheckpoint, readyCodingCheckpoint } from "./pi-coding-state.ts";
 import { piUsage } from "./usage-capture.ts";
 
 /** Host side. Physical tools are reserved and settled separately through JobOperations. */
-export async function runCodingPiSegment(input: { checkpoint: unknown; segmentId: string; signal: AbortSignal; onText?: (text: string) => void | Promise<void> }, profile: PiProfile) {
+export async function runCodingPiSegment(input: { checkpoint: unknown; segmentId: string; signal: AbortSignal; onText?: (text: string) => void | Promise<void>; onWorkerStarted?: PiHost["onWorkerStarted"] }, profile: PiProfile) {
   const prior = readyCodingCheckpoint(input.checkpoint), segmentId = z.uuid().parse(input.segmentId);
   if (prior.segmentIds.includes(segmentId)) throw new Error("Coding segment already committed");
   const model = { id: profile.model.id, api: profile.model.api, provider: profile.model.provider };
   if (!isDeepStrictEqual(prior.model, model) || !prior.messages.length) throw new Error("Coding model or initial history mismatch");
   const signal = AbortSignal.any([input.signal, AbortSignal.timeout(600000)]);
   const { result, observed, streamed, directory, delivered } = await runPiWorker({ kind: "coding", instructions: profile.instructions,
-    input: { checkpoint: prior, segmentId } }, { profile, signal, modelRequests: 1, translatedText: true, onText: input.onText });
+    input: { checkpoint: prior, segmentId } }, { profile, signal, modelRequests: 1, translatedText: true, onText: input.onText, onWorkerStarted: input.onWorkerStarted });
   const next = parseCodingCheckpoint(result);
   if (observed.length !== 1 || delivered.length) throw new Error("Coding model cycle mismatch");
   // Pi records the session's configured thinking level on the native message

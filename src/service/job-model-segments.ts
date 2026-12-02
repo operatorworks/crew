@@ -52,7 +52,7 @@ export class JobModelSegments {
     const { rowCount } = await db.query(`SELECT 1 FROM birbcrew_ts.job_commands WHERE job_id=$1 AND receipt->'outcome'->>'kind'='admitted'
       UNION ALL SELECT 1 FROM birbcrew_ts.job_operations WHERE job_id=$1 AND state->>'kind' IN ('reserved','dispatched','uncertain') LIMIT 1`, [value.jobId]);
     if (rowCount || job.desired !== "running" || ["waiting_owner", "watching_pr", "merged", "closed_unmerged"].includes(job.work) ||
-        ["paused", "interrupted", "stopped", "recovery_required"].includes(job.execution.kind)) throw new OperationRefused("operation_busy");
+        ["stopping", "paused", "interrupted", "stopped", "recovery_required"].includes(job.execution.kind)) throw new OperationRefused("operation_busy");
     return job;
   }
   async reserve(db: PoolClient, input: unknown) {

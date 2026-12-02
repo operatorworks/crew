@@ -47,6 +47,9 @@ export interface PiHost {
   /** Present only for trusted turns: the registered tools run here, with the call the model sent. */
   dispatch?: (call: ToolCall, signal: AbortSignal) => Promise<{ text: string; isError: boolean }>;
   onToolDelivered?: (call: z.infer<typeof toolCallRef>) => void | Promise<void>;
+  /** Runs in the spawning turn, before the worker receives any model context.
+   * Return synchronously: durable process identity must precede first input. */
+  onWorkerStarted?: (pid: number) => undefined;
 }
 
 export interface Delivered { toolCallId: string; toolName: string; text: string; isError: boolean }
@@ -297,7 +300,10 @@ function supervise(directory: string, command: PiCommand, host: PiHost) {
       }
     });
     signal.addEventListener("abort", stop, { once: true });
-    post({ ...command, model });
+    try {
+      if (child.pid !== undefined) host.onWorkerStarted?.(child.pid);
+      if (!halted.signal.aborted) post({ ...command, model });
+    } catch (error) { fail(error); }
     if (signal.aborted) stop();
   });
 }

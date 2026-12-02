@@ -1,0 +1,51 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import type { TestContext } from "node:test";
+import { createAssistantMessageEventStream, createProvider, fauxAssistantMessage, fauxProvider, fauxToolCall,
+  InMemoryCredentialStore, InMemoryModelsStore } from "@earendil-works/pi-ai";
+import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { JobExecutions } from "../../src/service/job-executions.ts";
+import { JobModelSegments } from "../../src/service/job-model-segments.ts";
+import { JobStore } from "../../src/service/job-store.ts";
+import { appendCodingOwnerMessage, createCodingCheckpoint } from "../../src/service/pi-coding-state.ts";
+import { runCodingPiSegment } from "../../src/service/pi-coding.ts";
+import { enrolled, nativeDatabase } from "./native-fixtures.ts";
+
+export async function modelFixture(t: TestContext, tools = false) {
+  const { store, pool, auth } = await nativeDatabase(t), actor = await enrolled(auth), jobs = new JobStore(), executions = new JobExecutions(), models = new JobModelSegments();
+  const member = await store.spawn({ ownerId: actor.ownerId, requestId: randomUUID(), engine: "pi", profile: "fixture.v1" }), jobId = randomUUID(), commandId = randomUUID();
+  const text = "  Preserve e\u0301 exactly.\n";
+  await auth.within(actor.header, (db, device) => jobs.create(db, device, member.memberId, { jobId, commandId, title: "Model cycle", text }));
+  const job = await store.transaction(db => jobs.get(db, actor.ownerId, jobId));
+  const claim = await store.transaction(db => executions.acquire(db, { ownerId: actor.ownerId, jobId }));
+  assert.equal(claim.kind, "acquired"); if (claim.kind !== "acquired") throw new Error("No execution claim");
+  const execution = claim.execution, scope = { ownerId: actor.ownerId, jobId, workerId: execution.workerId, generation: execution.generation };
+  const model = fauxProvider({ api: "crew-durable-model-cycle" }).getModel();
+  const modelRuntime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsStore: new InMemoryModelsStore(), modelsPath: null, refreshOnCreate: false, allowModelNetwork: false });
+  let requests = 0;
+  const stream = () => {
+    requests++; const output = createAssistantMessageEventStream();
+    const message = { ...(tools ? fauxAssistantMessage([fauxToolCall("read_file", { path: "source.txt" }, { id: "native-read" })], { stopReason: "toolUse" }) : fauxAssistantMessage("Native reply.")),
+      api: model.api, provider: model.provider, model: model.id };
+    output.push({ type: "start", partial: fauxAssistantMessage("") });
+    output.push({ type: "done", reason: tools ? "toolUse" : "stop", message }); return output;
+  };
+  modelRuntime.registerNativeProvider(createProvider({ id: model.provider, models: [model], auth: { apiKey: { name: "Offline fixture", resolve: async () => ({ auth: {} }) } }, api: { stream, streamSimple: stream } }));
+  const checkpoint = appendCodingOwnerMessage(createCodingCheckpoint({ jobId, episodeId: job.activeEpisode, model: { api: model.api, provider: model.provider, id: model.id } }), { commandId, text, timestamp: Date.now() });
+  await store.transaction(async db => {
+    await db.query("UPDATE birbcrew_ts.job_episodes SET checkpoint=$2 WHERE episode_id=$1", [job.activeEpisode, JSON.stringify(checkpoint)]);
+    await db.query("UPDATE birbcrew_ts.job_commands SET receipt=jsonb_set(receipt,'{outcome}',$2::jsonb) WHERE command_id=$1", [commandId, JSON.stringify({ kind: "applied", eventSequence: job.latestEventSequence })]);
+  });
+  const input = { ...scope, episodeId: job.activeEpisode };
+  const proof = { workerId: scope.workerId, terminatedAt: new Date().toISOString(), evidenceDigest: "a".repeat(64) };
+  const profile = { model, modelRuntime, instructions: "Propose explicit tools only. The host owns physical execution." };
+  return { store, pool, auth, actor, jobs, models, executions, scope, input, checkpoint, proof, profile, requests: () => requests,
+    readCheckpoint: async () => (await pool.query("SELECT checkpoint FROM birbcrew_ts.job_episodes WHERE episode_id=$1", [job.activeEpisode])).rows[0].checkpoint,
+    async start() {
+      const saved = await store.transaction(db => models.reserve(db, input));
+      const target = { ...scope, segmentId: saved.segmentId };
+      assert.equal((await store.transaction(db => models.claimStart(db, target))).kind, "start");
+      const result = await runCodingPiSegment({ checkpoint, segmentId: saved.segmentId, signal: new AbortController().signal }, profile);
+      return { saved, target, completion: { ...target, checkpoint: result.checkpoint, text: result.text, usage: result.usage, termination: proof } };
+    } };
+}

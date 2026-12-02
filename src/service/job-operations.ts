@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { z } from "zod";
+import { jobSchema } from "@birbcrew/client/contract";
 import { canonical, canonicalDigest, hasProtoKey } from "./canonical-json.ts";
 
 const uuid = z.uuid();
@@ -126,7 +127,7 @@ export class JobOperations {
       return saved;
     }
     await this.requireNoOtherOperation(db, value.jobId);
-    await this.requireNoModel(db, value.jobId);
+    await this.requireSafeBoundary(db, value.jobId);
     const id = randomUUID(), attempt = randomUUID();
     await db.query(`INSERT INTO birbcrew_ts.job_operations(owner_id,job_id,episode_id,native_call_id,kind,operation_id,attempt_id,generation,input,input_digest,state)
       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'{"kind":"reserved"}')`,
@@ -137,8 +138,16 @@ export class JobOperations {
     const { rowCount } = await db.query(`SELECT 1 FROM birbcrew_ts.job_operations WHERE job_id=$1 AND state->>'kind' IN ('reserved','dispatched','uncertain') LIMIT 1`, [jobId]);
     if (rowCount) throw new OperationRefused("operation_busy");
   }
-  private async requireNoModel(db: PoolClient, jobId: string) {
-    const { rowCount } = await db.query(`SELECT 1 FROM birbcrew_ts.job_model_segments WHERE job_id=$1 AND state->>'kind' IN ('reserved','started') LIMIT 1`, [jobId]);
+  private async requireSafeBoundary(db: PoolClient, jobId: string) {
+    // authority holds the same job lock used by command admission. Check here,
+    // before either reservation or first dispatch, rather than in a coordinator.
+    const { rows: [row] } = await db.query(`SELECT state FROM birbcrew_ts.coding_jobs WHERE job_id=$1`, [jobId]);
+    const job = jobSchema.parse(row?.state);
+    if (job.desired !== "running" || ["waiting_owner", "watching_pr", "merged", "closed_unmerged"].includes(job.work) ||
+        ["stopping", "paused", "interrupted", "stopped", "recovery_required"].includes(job.execution.kind)) throw new OperationRefused("operation_busy");
+    const { rowCount } = await db.query(`SELECT 1 FROM birbcrew_ts.job_model_segments WHERE job_id=$1 AND state->>'kind' IN ('reserved','started')
+      UNION ALL SELECT 1 FROM birbcrew_ts.job_commands WHERE job_id=$1 AND payload->>'kind'<>'create'
+        AND receipt->'outcome'->>'kind'='admitted' LIMIT 1`, [jobId]);
     if (rowCount) throw new OperationRefused("operation_busy");
   }
   private async forAttempt(db: PoolClient, value: z.infer<typeof target>) {
@@ -155,7 +164,7 @@ export class JobOperations {
     if (saved.state.kind === "completed" || saved.state.kind === "cancelled") return { kind: "settled", operation: saved } as const;
     if (saved.state.kind !== "reserved") return { kind: "reconcile", operation: saved } as const;
     if (saved.generation !== value.generation) throw new OperationRefused("stale_generation");
-    await this.requireNoModel(db, value.jobId);
+    await this.requireSafeBoundary(db, value.jobId);
     const next = await this.setState(db, saved, { kind: "dispatched" });
     return { kind: "start", operation: next, containerName: `crew-attempt-${saved.attemptId}` } as const;
   }
