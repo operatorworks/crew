@@ -99,7 +99,9 @@ as_exec systemctl --user set-environment \
   XDG_RUNTIME_DIR="$crew_runtime_dir" XDG_CONFIG_HOME="$crew_exec_home/.config" \
   XDG_CACHE_HOME="$crew_exec_home/.cache" XDG_DATA_HOME="$crew_exec_home/.local/share" \
   DBUS_SESSION_BUS_ADDRESS="unix:path=$crew_runtime_dir/bus"
-install -d -o "$crew_exec_user" -g "$crew_exec_user" -m 0700 "$crew_exec_home/.config/systemd/user/docker.service.d"
+for directory in .config .config/systemd .config/systemd/user .config/systemd/user/docker.service.d; do
+  install -d -o "$crew_exec_user" -g "$crew_exec_user" -m 0700 "$crew_exec_home/$directory"
+done
 cat > "$crew_exec_home/.config/systemd/user/docker.service.d/crew-fixture.conf" <<UNIT
 [Service]
 Environment=HOME=$crew_exec_home

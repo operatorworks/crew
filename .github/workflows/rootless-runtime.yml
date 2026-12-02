@@ -38,9 +38,9 @@ jobs:
             result_dir="$RUNNER_TEMP/crew-rootless-prerequisites"
             mkdir -p "$result_dir"
             execution_uid=$(id -u crew-rootless-probe)
-            sudo journalctl --no-pager --lines=250 "_UID=$execution_uid" > "$result_dir/execution-account-journal.log"
-            sudo systemctl status --no-pager "user@$execution_uid.service" > "$result_dir/user-manager-status.log" || true
-            sudo cat /home/crew-rootless-probe/.config/systemd/user/docker.service > "$result_dir/docker-service.txt" || true
+            sudo journalctl --no-pager --lines=250 "_UID=$execution_uid" | sudo tee "$result_dir/execution-account-journal.log" >/dev/null
+            sudo systemctl status --no-pager "user@$execution_uid.service" | sudo tee "$result_dir/user-manager-status.log" >/dev/null || true
+            sudo cp /home/crew-rootless-probe/.config/systemd/user/docker.service "$result_dir/docker-service.txt" || true
           fi
       - name: Stop the isolated execution account
         if: always()
