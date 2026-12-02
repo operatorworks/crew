@@ -64,7 +64,7 @@ async function start(retry = 0): Promise<{ child: ReturnType<typeof spawn>; exit
 }
 let manager: Awaited<ReturnType<typeof start>> | undefined;
 let witnesses: Awaited<ReturnType<typeof networkFixtures>> | undefined;
-const target = (jobId: string, generation = 1) => ({ jobId, generation, operationId: randomUUID(), attemptId: randomUUID() });
+const target = (jobId: string, generation = jobId === config.jobs[0] ? 4 : 1) => ({ jobId, generation, operationId: randomUUID(), attemptId: randomUUID() });
 const command = (text: string) => ({ kind: "command", command: text, purpose: "test", cwd: ".", timeoutMs: 600000 });
 async function invoke(action: string, value: unknown) {
   assert.ok(manager); const result = await manager.call(action, value);
@@ -103,12 +103,15 @@ try {
   assert.equal(await invoke("adopt", originalAdoption), 1);
   await writeFile(join(config.output, "relay-ready"), "ready");
   let relayVerified = false;
-  for (let i = 0; i < 1200; i++) {
+  for (let i = 0; i < 2400; i++) {
     try { if ((await readFile(join(config.output, "relay-verified"), "utf8")) === "verified") { relayVerified = true; break; } }
     catch (error) { if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error; }
     await delay(100);
   }
   assert.equal(relayVerified, true, "Actual SQL/Pi/runtime delivery gate must finish before the remaining runtime journey");
+  // The combined SQL/Temporal fixture ended and quiesced its three generations.
+  // The remaining direct runtime adversarial journey owns a fresh generation.
+  assert.equal(await invoke("adopt", { jobId: jobA, previousGeneration: 3, adoptionId: randomUUID() }), 4);
   const once = { ...target(jobB), request: command("chmod 0755 .; printf once >> effect-count; printf finished") };
   const dispatched = runtimeAttempt.parse(await invoke("dispatch", once)); assert.equal(dispatched.phase.kind, "running");
   // Stop making runtime calls: the manager must enforce deadlines and retain a
@@ -224,7 +227,7 @@ try {
   if (killed.phase.kind === "uncertain") { assert.equal(killed.phase.termination?.noDescendants, true); assert.equal("exitCode" in (killed.phase.termination ?? {}), false); }
   assert.equal(await invoke("adopt", successorAdoption), 2, "Adoption replay cannot reactivate a terminated generation");
   assert.deepEqual(await manager.call("dispatch", { ...target(jobB, 2), request: command("false") }), { code: "stale_generation" });
-  await invoke("terminate", { jobId: jobA, generation: 1 });
+  await invoke("terminate", { jobId: jobA, generation: 4 });
   assert.deepEqual(await invoke("terminate", { jobId: jobB, generation: 2 }), terminated);
   const sentinel = docker("run", "--rm", "--network", "none", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", "65534:65534", "--memory", "128m", "--memory-swap", "128m", "--cpus", "1", "--pids-limit", "32",
     "--mount", `type=bind,source=${config.workspaces.poolPath}/${jobB}/workspace,target=/workspace,readonly`, "--entrypoint", "/usr/local/bin/node", config.docker.imageId,
@@ -237,7 +240,7 @@ try {
     actualRootAllocatorAndAssignedUid: true, repositoryDirectoryModeChangesAccepted: true, completionObservedWithoutWorkerPolling: true, actualPrivateUnixApiClient: true,
     separateWorkerAccountVerified: true, productionRuntimeEntrypoint: true, productionEgressIntegration: "passed-live-dns-canaries-rebind-redirect-sibling", failedShellIsError: true,
     lostTerminationReplyAndRestartRecovered: true, adoptionReplayAfterTerminationAndQuiescence: true,
-    ipv6ProxyAndLiteralBoundaryCases: true, sqlPiToolDeliveryIntegration: "passed", temporalWorkflowIntegration: "unrun" }));
+    ipv6ProxyAndLiteralBoundaryCases: true, sqlPiToolDeliveryIntegration: "passed", temporalWorkflowIntegration: "passed" }));
 } catch (error) {
   failed = true;
   await writeFile(join(config.output, "failure.json"), JSON.stringify(error instanceof Error ? { message: error.message, stack: error.stack } : { message: "unknown" }));

@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { randomBytes, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { Pool } from "pg";
@@ -7,6 +9,8 @@ import { z } from "zod";
 import { createAssistantMessageEventStream, createProvider, fauxAssistantMessage, fauxProvider, fauxToolCall, contentText,
   InMemoryCredentialStore, InMemoryModelsStore, type Context } from "@earendil-works/pi-ai";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import { Client, Connection } from "@temporalio/client";
+import { NativeConnection, Worker } from "@temporalio/worker";
 import { MemberStore } from "../../../src/service/store.ts";
 import { DeviceAuth, sha256 } from "../../../src/service/device-auth.ts";
 import { JobStore } from "../../../src/service/job-store.ts";
@@ -14,30 +18,44 @@ import { JobOperations } from "../../../src/service/job-operations.ts";
 import { JobRuntimeClient, runtimeClientConfiguration } from "../../../src/service/job-runtime-client.ts";
 import { JobToolRelay } from "../../../src/service/job-tool-relay.ts";
 import { deliverCodingResult } from "../../../src/service/job-coding-results.ts";
-import { appendCodingOwnerMessage, createCodingCheckpoint, parseCodingCheckpoint, codingAcknowledgement } from "../../../src/service/pi-coding-state.ts";
-import { runCodingPiSegment } from "../../../src/service/pi-coding.ts";
+import { parseCodingCheckpoint, codingAcknowledgement } from "../../../src/service/pi-coding-state.ts";
 import { canonicalDigest } from "../../../src/service/canonical-json.ts";
+import { JobCommands } from "../../../src/service/job-commands.ts";
+import { JobExecutions } from "../../../src/service/job-executions.ts";
+import { withJobModelWorker } from "../../../src/service/job-model-worker.ts";
+import { JobController, codingJobActivities } from "../../../src/service/job-activities.ts";
+import { JobReconciler, temporalJobWake } from "../../../src/service/job-reconciliation.ts";
+import { codingJobQueue, codingJobWorkflowId } from "../../../src/service/job-workflow-protocol.ts";
+import { ownedProcess, temporalDevServer, until } from "../delegation-control-fixture.mts";
 
 assert.equal(process.getuid?.(), 61001); assert.equal(process.getgid?.(), 61002);
 const mode = z.enum(["start", "resume", "finish"]).parse(process.argv[3]);
-const config = z.strictObject({ database: z.string().url(), ownerId: z.uuid(), jobId: z.uuid(), api: runtimeClientConfiguration }).parse(JSON.parse(await readFile(process.argv[2], "utf8")));
+const config = z.strictObject({ database: z.string().url(), ownerId: z.uuid(), jobId: z.uuid(), api: runtimeClientConfiguration,
+  installationId: z.uuid(), directory: z.string().startsWith("/") }).parse(JSON.parse(await readFile(process.argv[2], "utf8")));
 const pool = new Pool({ connectionString: config.database }), store = new MemberStore(pool), journal = new JobOperations(), client = new JobRuntimeClient(config.api);
+const jobs = new JobStore(), executions = new JobExecutions(), commands = new JobCommands(), key = { ownerId: config.ownerId, jobId: config.jobId };
+const workerConfig = { installationId: config.installationId, directory: join(config.directory, config.jobId), helper: resolve(".proof/bin/job-worker-lock"), jobId: config.jobId };
+await mkdir(workerConfig.directory, { recursive: true, mode: 0o700 });
 const scope = { ownerId: config.ownerId, jobId: config.jobId, generation: 1 };
 const model = fauxProvider({ api: "crew-runtime-relay-fixture" }).getModel();
 const modelRuntime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsStore: new InMemoryModelsStore(), modelsPath: null, refreshOnCreate: false, allowModelNetwork: false });
 let requests = 0;
 const stream = (_model: unknown, context: Context) => {
-  requests++; assert.equal(requests, 1);
+  requests++; assert.ok(requests <= (mode === "finish" ? 2 : 1));
   let message;
   if (mode === "start") {
     assert.equal(context.messages.filter(message => message.role === "toolResult").length, 0);
     message = fauxAssistantMessage([fauxToolCall("run_command", { command: "printf relay_once >> relay-effects; sleep 2; printf native_completion", purpose: "test" }, { id: "relay-native-command" })], { stopReason: "toolUse" });
   } else {
     const results = context.messages.filter(message => message.role === "toolResult");
-    assert.equal(results.length, 1); assert.equal(results[0].toolCallId, "relay-native-command");
+    assert.ok(results.length === 1 || results.length === 2); assert.equal(results[0].toolCallId, "relay-native-command");
     const actual = JSON.parse(contentText(results[0].content)); assert.equal(actual.stdout.text, "native_completion"); assert.equal(actual.exitCode, 0);
     assert.ok(!JSON.stringify(context.messages).includes(codingAcknowledgement));
-    message = fauxAssistantMessage("Continued from the retained runtime result.");
+    if (results.length === 1) message = fauxAssistantMessage([fauxToolCall("read_file", { path: "relay-effects" }, { id: "workflow-effect-read" })], { stopReason: "toolUse" });
+    else {
+      assert.equal(results[1].toolCallId, "workflow-effect-read"); assert.equal(JSON.parse(contentText(results[1].content)).text, "relay_once");
+      message = fauxAssistantMessage("Continued from the retained runtime result.");
+    }
   }
   const out = createAssistantMessageEventStream();
   const response = { ...message, api: model.api, provider: model.provider, model: model.id };
@@ -56,26 +74,30 @@ try {
     const { invitation } = await store.transaction(db => auth.invitation(db, config.ownerId));
     const deviceId = randomUUID(), bearer = `crewd.${deviceId}.${randomBytes(32).toString("base64url")}`;
     await auth.redeem({ invitation, deviceId, bearerDigest: sha256(bearer).toString("hex"), name: "Fixture worker", platform: "macos" }, randomUUID());
-    const member = await store.spawn({ ownerId: config.ownerId, requestId: randomUUID(), engine: "pi", profile: "fixture.v1" }), jobs = new JobStore();
-    await auth.within(`Bearer ${bearer}`, (db, actor) => jobs.create(db, actor, member.memberId, { jobId: config.jobId, commandId: randomUUID(), title: "Actual runtime relay", text: "Run one operation" }));
+    await writeFile(join(config.directory, "fixture-bearer.json"), JSON.stringify({ bearer }), { mode: 0o600 });
+    const member = await store.spawn({ ownerId: config.ownerId, requestId: randomUUID(), engine: "pi", profile: "fixture.v1" }), commandId = randomUUID();
+    await auth.within(`Bearer ${bearer}`, (db, actor) => jobs.create(db, actor, member.memberId, { jobId: config.jobId, commandId, title: "Actual runtime relay", text: "Run one operation" }));
     const job = await store.transaction(db => jobs.get(db, config.ownerId, config.jobId));
-    const adoption = { ownerId: config.ownerId, jobId: config.jobId, previousGeneration: 0, adoptionId: randomUUID() };
-    assert.equal(await store.transaction(db => journal.adopt(db, adoption)), 1);
-    const { ownerId: _ownerId, ...runtimeAdoption } = adoption; assert.equal(await client.adopt(runtimeAdoption), 1);
-    const initial = appendCodingOwnerMessage(createCodingCheckpoint({ jobId: config.jobId, episodeId: job.activeEpisode,
-      model: { id: model.id, api: model.api, provider: model.provider } }), { commandId: randomUUID(), text: "Run one isolated command.", timestamp: Date.now() });
-    const proposed = await runCodingPiSegment({ checkpoint: initial, segmentId: randomUUID(), signal: new AbortController().signal }, profile);
-    assert.equal(proposed.kind, "proposed");
-    await store.transaction(db => db.query("UPDATE birbcrew_ts.job_episodes SET checkpoint=$3 WHERE owner_id=$1 AND job_id=$2", [config.ownerId, config.jobId, JSON.stringify(proposed.checkpoint)]));
+    await store.transaction(async db => {
+      await commands.initialize(db, key, { id: model.id, api: model.api, provider: model.provider });
+      await commands.applyMessage(db, { ...key, commandId });
+    });
+    const admission = await store.transaction(db => executions.acquire(db, key)); assert.equal(admission.kind, "acquired");
+    if (admission.kind !== "acquired") throw new Error("No execution claim");
+    const execution = admission.execution;
+    assert.equal(await client.adopt({ jobId: config.jobId, previousGeneration: 0, adoptionId: execution.adoptionId }), 1);
     const relay = new JobToolRelay({ store, runtime: { dispatch: async value => {
       await client.dispatch(value);
       // Simulate the worker dying after the runtime accepted the start but before
       // the relay can retain its reply or deliver anything to the native session.
       process.exit(73);
     }, status: value => client.status(value), acknowledge: value => client.acknowledge(value) } });
-    if (proposed.kind !== "proposed") throw new Error("Missing tool proposal");
-    const call = proposed.proposals[0];
-    await relay.advance({ ...scope, episodeId: job.activeEpisode, nativeCallId: call.nativeCallId, request: call.request });
+    await withJobModelWorker(workerConfig, store, async worker => {
+      const proposed = await worker.advance({ ...scope, workerId: execution.workerId, episodeId: job.activeEpisode }, { profile, signal: new AbortController().signal });
+      assert.equal(proposed.state.kind, "completed");
+      await relay.advance({ ...scope, episodeId: job.activeEpisode, nativeCallId: "relay-native-command",
+        request: { kind: "command", command: "printf relay_once >> relay-effects; sleep 2; printf native_completion", purpose: "test" } });
+    });
     throw new Error("Lost-reply process must exit inside dispatch");
   }
   const prior = await checkpoint(), relay = new JobToolRelay({ store, runtime: client });
@@ -93,17 +115,61 @@ try {
   assert.equal((await store.transaction(db => journal.get(db, { ownerId: config.ownerId, operationId: saved.operationId }))).delivered, false);
   const delivered = await store.transaction(db => deliverCodingResult(db, target));
   assert.deepEqual(await store.transaction(db => deliverCodingResult(db, target)), delivered);
-  const finished = await runCodingPiSegment({ checkpoint: await checkpoint(), segmentId: randomUUID(), signal: new AbortController().signal }, profile);
-  assert.equal(finished.kind, "complete"); assert.equal(finished.text, "Continued from the retained runtime result.");
   const readRequest = { ...scope, episodeId: prior.episodeId, nativeCallId: "fixture-effect-count", request: { kind: "read", path: "relay-effects" } };
   let read = await relay.advance(readRequest);
   for (let i = 0; read.state.kind !== "completed" && i < 600; i++) { await delay(100); read = await relay.advance(readRequest); }
   assert.equal(read.state.kind, "completed"); if (read.state.kind !== "completed") throw new Error("Missing count readback");
   assert.equal(JSON.parse(read.state.result.text).text, "relay_once");
   await relay.releaseResult({ ...scope, operationId: read.operationId });
+  const execution = await store.transaction(db => executions.get(db, key)); assert.ok(execution); assert.equal(execution.generation, 1);
+  await withJobModelWorker(workerConfig, store, worker => worker.release({ ...scope, workerId: execution.workerId }, client));
+  // A fresh Temporal worker consumes the retained native result, runs a real
+  // isolated read through the controller, then continues in its next generation.
+  const cli = resolve(".proof/bin/temporal"), temporalDirectory = join(config.directory, "temporal"); await mkdir(temporalDirectory, { mode: 0o700 });
+  let server: ReturnType<typeof ownedProcess> | undefined;
+  let connection: Connection | undefined, native: NativeConnection | undefined, worker: Worker | undefined, running: Promise<void> | undefined;
+  let lostAcknowledgment = false;
+  try {
+  const { address } = await temporalDevServer(cli, temporalDirectory, args => {
+    server = ownedProcess({ scope: "job-runtime-temporal", program: cli, args, env: process.env, shutdown: "group", logPath: join(temporalDirectory, "server.log"), async afterStop() {} }); return server;
+  });
+  connection = await Connection.connect({ address }); native = await NativeConnection.connect({ address });
+  const temporal = new Client({ connection }), reconciler = new JobReconciler(store, temporalJobWake(temporal));
+  const controller = new JobController({ directory: config.directory, helper: workerConfig.helper, installationId: config.installationId }, { store, profile: async () => profile,
+    runtime: { adopt: value => client.adopt(value), quiesce: value => client.quiesce(value), terminate: value => client.terminate(value),
+      dispatch: value => client.dispatch(value), status: value => client.status(value), async acknowledge(value) {
+        const result = await client.acknowledge(value);
+        if (!lostAcknowledgment) { lostAcknowledgment = true; throw new Error("Fixture lost acknowledgment reply after native delivery committed"); }
+        return result;
+      } } });
+  worker = await Worker.create({ connection: native, namespace: "default", taskQueue: codingJobQueue, workflowsPath: fileURLToPath(new URL("../../../src/service/job-workflow.ts", import.meta.url)), activities: codingJobActivities(controller) });
+  running = worker.run(); void running.catch(() => {});
+    assert.equal((await reconciler.flush()).acknowledged, 1);
+    await until(async () => {
+      const claim = await store.transaction(db => executions.get(db, key));
+      return claim?.generation === 3 && claim.state.kind === "released" || undefined;
+    }, "Real Temporal/runtime generations", 90_000);
+    assert.equal(requests, 2); assert.equal(lostAcknowledgment, true);
+    const saved = await checkpoint(); assert.equal(saved.messages.at(-1)?.role, "assistant");
+    const { bearer } = z.strictObject({ bearer: z.string() }).parse(JSON.parse(await readFile(join(config.directory, "fixture-bearer.json"), "utf8")));
+    const auth = new DeviceAuth(store), commandId = randomUUID();
+    await auth.within(`Bearer ${bearer}`, (db, actor) => jobs.admit(db, actor, config.jobId, { commandId, action: { kind: "stop" } }));
+    assert.equal((await reconciler.flush()).acknowledged, 1); await temporal.workflow.getHandle(codingJobWorkflowId(config.jobId)).result();
+    assert.equal((await store.transaction(db => jobs.receipt(db, config.ownerId, config.jobId, commandId))).outcome.kind, "applied");
+    assert.equal((await store.transaction(db => jobs.get(db, config.ownerId, config.jobId))).execution.kind, "stopped");
+    assert.equal((await pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_execution_slots WHERE job_id IS NOT NULL")).rows[0].n, 0);
+    assert.equal((await pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_operations WHERE native_call_id='relay-native-command'")).rows[0].n, 1);
+  } finally {
+    if (worker?.getState() === "RUNNING") worker.shutdown();
+    try { await running; } finally {
+      try { await native?.close(); } finally { try { await connection?.close(); } finally { await server?.stop(); } }
+    }
+  }
   const serverVersion = (await pool.query("SHOW server_version")).rows[0].server_version;
   process.stdout.write(JSON.stringify({ codingRuntimeRelay: "passed", postgresqlVersion: serverVersion, workerUid: process.getuid?.(), workerPrimaryGid: process.getgid?.(),
     actualConfinedPiWorker: true, committedSqlBeforeRuntime: true, workerDeathAfterDispatchRecovered: true, oneLogicalAttempt: true,
     actualWorkspaceEffectCount: 1, completionSurvivedNativeDeliveryLoss: true, deliveryRollbackAtomic: true, storedResultReachedFreshPiWorker: true,
-    modelRequestsInFinishProcess: requests, operationId: saved.operationId, attemptId: saved.attemptId }));
+    modelRequestsInFinishProcess: requests, operationId: saved.operationId, attemptId: saved.attemptId,
+    actualModelProcessReceiptAndScopedCleanup: true, temporalWorkflowIntegration: "passed", temporalRuntimeRead: true,
+    lostRuntimeAcknowledgmentAfterNativeDeliveryRecovered: true, releasedGenerations: [1, 2, 3], stoppedWorkflowAndFreedSlots: true }));
 } finally { await pool.end(); }

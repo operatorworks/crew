@@ -167,14 +167,17 @@ try {
   writeFileSync(join(runtimeRoot, 'output/client-verified'), 'verified');
   await Promise.race([until(() => existsSync(join(runtimeRoot, 'output/relay-ready')), 30000), runtimeDone.then(result => { throw new Error(`Runtime exited before relay ready: ${JSON.stringify(result)}`); })]);
   const relayConfigPath = '/run/crew-job-runtime-proof/worker/config.json';
-  writeFileSync(relayConfigPath, JSON.stringify({ database: process.env.CREW_RELAY_DATABASE_URL, ownerId: randomUUID(), jobId: jobA, api: runtimeConfig.api }), { mode: 0o600 });
+  const relayDirectory = '/run/crew-job-runtime-proof/worker/models';
+  mkdirSync(relayDirectory, { mode: 0o700 }); chownSync(relayDirectory, 61001, 61002);
+  writeFileSync(relayConfigPath, JSON.stringify({ database: process.env.CREW_RELAY_DATABASE_URL, ownerId: randomUUID(), jobId: jobA, api: runtimeConfig.api,
+    installationId: config.installationId, directory: relayDirectory }), { mode: 0o600 });
   chownSync(relayConfigPath, 61001, 61002);
   command('/usr/sbin/runuser', ['--user', 'crew-rootless-probe', '--', node, '-e', `require('node:assert/strict').throws(()=>require('node:fs').readFileSync('${relayConfigPath}'),e=>e.code==='EACCES')`]);
   function relayRun(mode, expectedStatus) {
     const args = ['--user', 'crew-runtime-proof-client', '--', '/usr/bin/env', '-i', 'PATH=/usr/sbin:/usr/bin:/sbin:/bin', node,
       '/opt/crew-relay-proof-source/tests/proof/job-runtime/relay.mts', relayConfigPath, mode];
     try {
-      const stdout = command('/usr/sbin/runuser', args, { timeout: 90000, cwd: '/opt/crew-relay-proof-source' });
+      const stdout = command('/usr/sbin/runuser', args, { timeout: mode === 'finish' ? 150000 : 90000, cwd: '/opt/crew-relay-proof-source' });
       assert.equal(expectedStatus, 0); return stdout;
     } catch (error) {
       writeFileSync(join(runtimeRoot, `output/relay-${mode}-stderr.txt`), String(error.stderr ?? error.message));
@@ -183,6 +186,7 @@ try {
   }
   relayRun('start', 73); relayRun('resume', 74);
   const relayResult = JSON.parse(relayRun('finish', 0)); assert.equal(relayResult.codingRuntimeRelay, 'passed');
+  assert.equal(relayResult.temporalWorkflowIntegration, 'passed'); assert.equal(relayResult.actualModelProcessReceiptAndScopedCleanup, true);
   writeFileSync(join(runtimeRoot, 'output/relay-result.json'), JSON.stringify({ ...relayResult, workerDatabaseConfigDeniedToExecutionAccount: true }));
   writeFileSync(join(runtimeRoot, 'output/relay-verified'), 'verified');
   const runtimeResult = await runtimeDone;

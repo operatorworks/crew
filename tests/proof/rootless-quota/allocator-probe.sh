@@ -24,7 +24,10 @@ install -d -m 0700 -o crew-runtime-proof-client -g crew-runtime-proof-worker /ru
 install -d -m 0755 /opt/crew-relay-proof-source /opt/crew-relay-proof-source/.proof /opt/crew-relay-proof-source/.proof/bin /opt/crew-relay-proof-source/tests /opt/crew-relay-proof-source/tests/proof
 for source in package.json src packages node_modules;do cp -a --reflink=auto -- "$GITHUB_WORKSPACE/$source" /opt/crew-relay-proof-source/;done
 cp -a --reflink=auto -- "$GITHUB_WORKSPACE/tests/proof/job-runtime" /opt/crew-relay-proof-source/tests/proof/
+for source in delegation-control-fixture.mts member-service-diagnostics.mts;do install -m 0444 "$GITHUB_WORKSPACE/tests/proof/$source" "/opt/crew-relay-proof-source/tests/proof/$source";done
 install -m 0555 "$GITHUB_WORKSPACE/.proof/bin/member-launch" /opt/crew-relay-proof-source/.proof/bin/member-launch
+install -m 0555 "$GITHUB_WORKSPACE/.proof/bin/job-worker-lock" /opt/crew-relay-proof-source/.proof/bin/job-worker-lock
+install -m 0555 "$GITHUB_WORKSPACE/.proof/bin/temporal" /opt/crew-relay-proof-source/.proof/bin/temporal
 "$crew_programs/loop-identity" "$crew_loop" "$crew_backing" > /dev/null
 [[ $(blkid -p -s UUID -o value "$crew_loop") == "$crew_uuid" && $(stat -c %d "$crew_mount") == "$crew_dev" ]] || fail 'owned loop identity changed'
 install -d -m 0755 "$crew_out" /opt/crew/runtime/bin "$crew_programs/app/src/service" "$crew_programs/app/node_modules" "$crew_programs/app/tests/proof/rootless-quota" "$crew_programs/app/tests/proof/job-runtime" /etc/crew /var/lib/crew
