@@ -196,7 +196,7 @@ try {
   const cli = resolve(".proof/bin/temporal"), temporalDirectory = join(config.directory, "temporal"); await mkdir(temporalDirectory, { mode: 0o700 });
   let server: ReturnType<typeof ownedProcess> | undefined;
   let connection: Connection | undefined, native: NativeConnection | undefined, worker: Worker | undefined, running: Promise<void> | undefined;
-  let lostAcknowledgment = false;
+  let lostAcknowledgment = false, lostDispatchReply = false;
   let retainedStop: Awaited<ReturnType<typeof retainedStopJourney>> | { kind: "not_requested" } = { kind: "not_requested" };
   try {
     const { address } = await temporalDevServer(cli, temporalDirectory, args => {
@@ -206,7 +206,11 @@ try {
     const temporal = new Client({ connection }), reconciler = new JobReconciler(store, temporalJobWake(temporal));
     const controller = new JobController({ directory: config.directory, helper: workerConfig.helper, installationId: config.installationId }, { store, profile: async () => profile,
       runtime: { adopt: value => client.adopt(value), quiesce: value => client.quiesce(value), terminate: value => client.terminate(value),
-        dispatch: value => client.dispatch(value), status: value => client.status(value), async acknowledge(value) {
+        async dispatch(value) {
+          const result = await client.dispatch(value);
+          if (!lostDispatchReply) { lostDispatchReply = true; throw new Error("Fixture lost actual command dispatch reply"); }
+          return result;
+        }, status: value => client.status(value), async acknowledge(value) {
           const result = await client.acknowledge(value);
           if (!lostAcknowledgment) { lostAcknowledgment = true; throw new Error("Fixture lost acknowledgment reply after native delivery committed"); }
           return result;
@@ -214,14 +218,35 @@ try {
     worker = await Worker.create({ connection: native, namespace: "default", taskQueue: codingJobQueue, workflowsPath: fileURLToPath(new URL("../../../src/service/job-workflow.ts", import.meta.url)), activities: codingJobActivities(controller) });
     running = worker.run(); void running.catch(() => {});
     assert.equal((await reconciler.flush()).acknowledged, 1);
+    const { bearer } = z.strictObject({ bearer: z.string() }).parse(JSON.parse(await readFile(join(config.directory, "fixture-bearer.json"), "utf8")));
+    const auth = new DeviceAuth(store);
+    const recovery = await until(async () => {
+      const { rows: [row] } = await pool.query(`SELECT body FROM birbcrew_ts.job_cards WHERE owner_id=$1 AND job_id=$2
+        AND closed_at IS NULL AND body->>'kind'='recovery' AND body->'terminationProven'='true'::jsonb`, [config.ownerId, config.jobId]);
+      return row ? recoveryCardSchema.parse(row.body) : undefined;
+    }, "Verified recovery result from the actual runtime", 90_000);
+    assert.ok(recovery.dispositions.some(value => value === "adopt_verified_result"));
+    const unknown = await store.transaction(db => journal.get(db, { ownerId: config.ownerId, operationId: recovery.operationId }));
+    assert.equal(unknown.state.kind, "uncertain"); assert.equal(unknown.delivered, false); assert.equal(requests, 1);
+    const physical = await client.status({ jobId: config.jobId, generation: unknown.generation, operationId: unknown.operationId, attemptId: unknown.attemptId });
+    assert.equal(physical.phase.kind, "completed");
+    if (physical.phase.kind !== "completed") throw new Error("Missing physical completion evidence");
+    assert.equal(physical.phase.exit.noDescendants, true); assert.equal(JSON.parse(physical.phase.result.text).text, "relay_once");
+    const adoptionCommand = randomUUID();
+    await auth.within(`Bearer ${bearer}`, (db, actor) => jobs.admit(db, actor, config.jobId, { commandId: adoptionCommand,
+      action: { kind: "resolveRecovery", disposition: "adopt_verified_result", acknowledgePossibleDuplication: false,
+        cardId: recovery.cardId, version: recovery.version, operationId: recovery.operationId, evidenceDigest: recovery.evidenceDigest, jobRevision: recovery.jobRevision } }));
+    assert.equal((await reconciler.flush()).acknowledged, 1);
     await until(async () => {
       const claim = await store.transaction(db => executions.get(db, key));
       return claim?.generation === 3 && claim.state.kind === "released" || undefined;
     }, "Real Temporal/runtime generations", 90_000);
-    assert.equal(requests, 2); assert.equal(lostAcknowledgment, true);
+    assert.equal(requests, 2); assert.equal(lostAcknowledgment, true); assert.equal(lostDispatchReply, true);
+    assert.equal((await store.transaction(db => jobs.receipt(db, config.ownerId, config.jobId, adoptionCommand))).outcome.kind, "applied");
+    const adopted = await store.transaction(db => journal.get(db, { ownerId: config.ownerId, operationId: unknown.operationId }));
+    assert.equal(adopted.state.kind, "completed"); assert.equal(adopted.delivered, true); assert.equal(adopted.attemptId, unknown.attemptId);
+    assert.equal((await pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_operations WHERE native_call_id='workflow-effect-read'")).rows[0].n, 1);
     const saved = await checkpoint(); assert.equal(saved.messages.at(-1)?.role, "assistant");
-    const { bearer } = z.strictObject({ bearer: z.string() }).parse(JSON.parse(await readFile(join(config.directory, "fixture-bearer.json"), "utf8")));
-    const auth = new DeviceAuth(store);
     if (config.scenario === "retained-stop") retainedStop = await retainedStopJourney(auth, bearer, temporal, reconciler);
     else {
       const commandId = randomUUID();
@@ -244,5 +269,6 @@ try {
     actualWorkspaceEffectCount: 1, completionSurvivedNativeDeliveryLoss: true, deliveryRollbackAtomic: true, storedResultReachedFreshPiWorker: true,
     modelRequestsInFinishProcess: requests, operationId: saved.operationId, attemptId: saved.attemptId,
     actualModelProcessReceiptAndScopedCleanup: true, temporalWorkflowIntegration: "passed", temporalRuntimeRead: true,
+    actualOwnerAdoptedVerifiedResult: true, lostDispatchReplyHeldForOwnerDecision: true,
     lostRuntimeAcknowledgmentAfterNativeDeliveryRecovered: true, releasedGenerations: config.scenario === "retained-stop" ? [1, 2, 3, 4] : [1, 2, 3], stoppedWorkflowAndFreedSlots: true }));
 } finally { await pool.end(); }

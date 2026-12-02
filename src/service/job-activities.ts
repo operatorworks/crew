@@ -12,6 +12,7 @@ import { JobExecutions } from "./job-executions.ts";
 import { JobCommands } from "./job-commands.ts";
 import { JobQuestions } from "./job-questions.ts";
 import { JobRecovery } from "./job-recovery.ts";
+import { JobRecoveryResults } from "./job-recovery-results.ts";
 import { JobStopProofs } from "./job-stop-proofs.ts";
 import { JobOperations, OperationRefused, type JobOperation } from "./job-operations.ts";
 import { JobToolRelay } from "./job-tool-relay.ts";
@@ -65,7 +66,11 @@ export class JobController {
     for (let count = 0; count < 256; count++) {
       const saved = await this.read(key);
       const resolution = saved.pending.find(row => row.payload.kind === "resolveRecovery");
-      if (resolution) { await this.store.transaction(db => this.recovery.resolve(db, { ...key, commandId: resolution.receipt.commandId })); continue; }
+      if (resolution) {
+        await this.store.transaction(db => this.recovery.resolve(db, { ...key, commandId: resolution.receipt.commandId }));
+        if ((await this.read(key)).job.execution.kind !== "recovery_required") return;
+        continue;
+      }
       if (saved.job.execution.kind === "recovery_required") return;
       const control = saved.pending.find(row => ["stop", "interrupt", "pause", "resume"].includes(row.payload.kind));
       const command = control ?? (saved.checkpoint?.pending?.slots.some(slot => slot.kind === "proposed" && slot.toolName === "ask_owner")
@@ -112,7 +117,27 @@ export class JobController {
       let saved = await this.read(key);
       let profile: PiProfile | undefined;
       if (saved.job.execution.kind === "recovery_required") {
+        const operationId = saved.job.execution.operationId;
+        const operation = await this.store.transaction(async db => {
+          if (!(await db.query("SELECT 1 FROM birbcrew_ts.job_operations WHERE owner_id=$1 AND job_id=$2 AND operation_id=$3 AND delivered_at IS NULL", [key.ownerId, key.jobId, operationId])).rowCount) return null;
+          return this.operations.get(db, { ownerId: key.ownerId, operationId });
+        });
+        if (operation) {
+          try {
+            const observation = await this.runtime.status({ jobId: key.jobId, generation: operation.generation, operationId, attemptId: operation.attemptId });
+            if (observation.phase.kind === "completed") {
+              await this.store.transaction(db => new JobRecoveryResults().record(db, { ...key, observation }));
+              await this.store.transaction(db => this.recovery.open(db, key));
+            }
+          } catch { console.error(JSON.stringify({ event: "coding_job_recovery_readback_pending", jobId: key.jobId })); }
+        }
         await this.apply(key); saved = await this.read(key);
+        if (saved.job.execution.kind !== "recovery_required") {
+          if (!saved.execution || !operation) throw new OperationRefused("recovery_required");
+          await this.relay.releaseResult({ ...key, generation: operation.generation, operationId });
+          await worker.release({ ...key, generation: saved.execution.generation, workerId: saved.execution.workerId }, this.runtime);
+          return this.finish(key);
+        }
         if (saved.job.desired === "stopped" && saved.execution) {
           // Stop is still attempted when its outcome cannot be proved. Neither
           // a transport failure nor this request can release the retained slot.

@@ -190,6 +190,7 @@ try {
   relayRun('start', 73); relayRun('resume', 74);
   const relayResult = JSON.parse(relayRun('finish', 0)); assert.equal(relayResult.codingRuntimeRelay, 'passed');
   assert.equal(relayResult.temporalWorkflowIntegration, 'passed'); assert.equal(relayResult.actualModelProcessReceiptAndScopedCleanup, true);
+  assert.equal(relayResult.actualOwnerAdoptedVerifiedResult, true); assert.equal(relayResult.lostDispatchReplyHeldForOwnerDecision, true);
   assert.equal(relayResult.scenario, scenario);
   if (scenario === 'retained-stop') {
     assert.equal(relayResult.retainedStop.kind, 'passed');

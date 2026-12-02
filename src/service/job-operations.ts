@@ -225,6 +225,8 @@ export class JobOperations {
     // Delivered uncertainty is an explicit retained owner disposition. A late
     // activity reply cannot rewrite its native delivery or original receipt.
     if (saved.state.kind === "uncertain" && saved.delivered) return saved;
+    const { rows: [job] } = await db.query("SELECT state FROM birbcrew_ts.coding_jobs WHERE owner_id=$1 AND job_id=$2", [value.ownerId, value.jobId]);
+    if (jobSchema.parse(job.state).execution.kind === "recovery_required") return saved;
     if (saved.state.kind !== "dispatched" && saved.state.kind !== "uncertain") throw new OperationRefused("operation_conflict");
     return this.setState(db, saved, next);
   }

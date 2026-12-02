@@ -13,12 +13,11 @@ import { codingCalls, parseCodingCheckpoint, readyCodingCheckpoint } from "./pi-
 import { parseCodingProposal } from "./pi-coding-tools.ts";
 import { deliverCodingResult } from "./job-coding-results.ts";
 import { stopOwnerInteractions } from "./job-owner-stop.ts";
+import { JobRecoveryResults } from "./job-recovery-results.ts";
 
 const executionScope = codingJobKey.extend({ generation: z.int().positive().max(Number.MAX_SAFE_INTEGER), workerId: z.uuid() });
 
-/** SQL evidence cannot certify a container or missing model process dead. Until
- * a physical reconciliation supplies that proof, the only offered disposition
- * retains the unknown operation and stops all new automation. */
+/** Owner decisions bind the current journal and private physical evidence. */
 export class JobRecovery {
   private readonly jobs = new JobStore();
   async settleStoppedGeneration(db: PoolClient, input: unknown) {
@@ -71,12 +70,14 @@ export class JobRecovery {
       AND receipt->'outcome'->>'kind'='applied' LIMIT 1`, [key.ownerId, key.jobId, operationId]);
     if (retained && job.desired === "stopped") return null;
     const { rows: [operation] } = await db.query("SELECT operation_id FROM birbcrew_ts.job_operations WHERE owner_id=$1 AND job_id=$2 AND operation_id=$3", [key.ownerId, key.jobId, operationId]);
-    let evidenceDigest: string, attemptHandles: string[], partialEffect: string;
+    let evidenceDigest: string, attemptHandles: string[], partialEffect: string, verifiedResult = false;
     if (operation) {
       const saved = await new JobOperations().get(db, { ownerId: key.ownerId, operationId });
       if (saved.state.kind !== "uncertain" && saved.state.kind !== "dispatched") throw new OperationRefused("operation_conflict");
-      evidenceDigest = canonicalDigest(saved); attemptHandles = ["crew-attempt-" + saved.attemptId];
+      const evidence = await new JobRecoveryResults().evidence(db, saved);
+      evidenceDigest = evidence.digest; verifiedResult = evidence.result !== null; attemptHandles = ["crew-attempt-" + saved.attemptId];
       partialEffect = "The command outcome is unknown. It may have changed files or affected external services. No retry is authorized.";
+      if (evidence.result) partialEffect = "The runtime verified this exact command's result and that its container has no descendants. Adopting records the result without repeating the command. Result preview:\n" + Array.from(evidence.result.phase.result.text).slice(0, 800).join("");
     } else {
       const saved = await new JobModelSegments().get(db, { ownerId: key.ownerId, segmentId: operationId });
       if (saved.jobId !== key.jobId || !["reserved", "started", "abandoned"].includes(saved.state.kind)) throw new OperationRefused("operation_conflict");
@@ -90,7 +91,8 @@ export class JobRecovery {
     if (prior?.evidenceDigest === evidenceDigest && prior.jobRevision === job.revision) return prior;
     const card = recoveryCardSchema.parse({ kind: "recovery", cardId: prior?.cardId ?? randomUUID(), version: (prior?.version ?? 0) + 1,
       jobRevision: job.revision + 1, operationId, evidenceDigest, attemptHandles, partialEffect,
-      terminationProven: false, dispositions: ["retain_uncertainty_and_stop"] });
+      ...(verifiedResult ? { terminationProven: true, dispositions: ["adopt_verified_result", "retain_uncertainty_and_stop"] } :
+        { terminationProven: false, dispositions: ["retain_uncertainty_and_stop"] }) });
     await db.query(`INSERT INTO birbcrew_ts.job_cards(owner_id,job_id,card_id,version,body) VALUES($1,$2,$3,$4,$5)
       ON CONFLICT(card_id) DO UPDATE SET version=excluded.version,body=excluded.body`, [key.ownerId, key.jobId, card.cardId, card.version, JSON.stringify(card)]);
     await this.jobs.append(db, key.ownerId, key.jobId, "system", { kind: "card", card });
@@ -117,7 +119,21 @@ export class JobRecovery {
     const { rowCount } = await db.query("SELECT 1 FROM birbcrew_ts.job_operations WHERE owner_id=$1 AND job_id=$2 AND operation_id=$3", [key.ownerId, key.jobId, action.operationId]);
     const current = rowCount ? await new JobOperations().get(db, { ownerId: key.ownerId, operationId: action.operationId }) :
       await new JobModelSegments().get(db, { ownerId: key.ownerId, segmentId: action.operationId });
-    if (current.jobId !== key.jobId || canonicalDigest(current) !== card.evidenceDigest) return reject("Recovery evidence changed");
+    const evidence = rowCount ? await new JobRecoveryResults().evidence(db, await new JobOperations().get(db, { ownerId: key.ownerId, operationId: action.operationId })) : null;
+    if (current.jobId !== key.jobId || (evidence?.digest ?? canonicalDigest(current)) !== card.evidenceDigest) return reject("Recovery evidence changed");
+    if (action.disposition === "adopt_verified_result" && card.dispositions.some(disposition => disposition === action.disposition) && evidence?.result) {
+      const observed = evidence.result, scope = { ...key, generation: observed.generation, operationId: observed.operationId, attemptId: observed.attemptId };
+      const nextExecution = job.desired === "stopped" ? { kind: "stopping", operationId: action.operationId, generation: observed.generation } as const :
+        { kind: job.desired === "paused" ? "paused" : "idle" } as const;
+      await this.jobs.transition(db, key.ownerId, key.jobId, { desired: job.desired, work: "implementing", execution: nextExecution });
+      await new JobOperations().complete(db, { ...scope, result: observed.phase.result, exit: observed.phase.exit });
+      await deliverCodingResult(db, scope);
+      await db.query("UPDATE birbcrew_ts.job_cards SET closed_at=clock_timestamp() WHERE owner_id=$1 AND job_id=$2 AND card_id=$3", [key.ownerId, key.jobId, card.cardId]);
+      const event = await this.jobs.append(db, key.ownerId, key.jobId, "owner", { kind: "card_closed", cardId: card.cardId, version: card.version, resolution: "recovered" });
+      const next = commandReceiptSchema.parse({ ...receipt, outcome: { kind: "applied", eventSequence: event.sequence } });
+      await db.query("UPDATE birbcrew_ts.job_commands SET receipt=$3 WHERE owner_id=$1 AND command_id=$2", [key.ownerId, commandId, JSON.stringify(next)]);
+      return next;
+    }
     if (action.disposition !== "retain_uncertainty_and_stop" || !card.dispositions.includes(action.disposition)) return reject("Disposition requires verified termination and result evidence");
     // This records consent, not termination. Keep the uncertain journal entry,
     // checkpoint, slot, and recovery execution state intact.

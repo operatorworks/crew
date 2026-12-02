@@ -149,7 +149,7 @@ test("installation recovery holds stop journal writes while saved evidence remai
   const { store, pool, journal, scope, target } = await fixture(t);
   await pool.query("UPDATE birbcrew_ts.recovery_control SET phase='frozen',generation=$1", [randomUUID()]);
   await assert.rejects(store.transaction(db => journal.claimStart(db, target)), { code: "55000" });
-  await assert.rejects(pool.query("TRUNCATE birbcrew_ts.job_operations"), { code: "55000" });
+  await assert.rejects(pool.query("TRUNCATE birbcrew_ts.job_operations CASCADE"), { code: "55000" });
   await assert.rejects(pool.query("UPDATE birbcrew_ts.job_execution_authority SET phase='active'"), { code: "55000" });
   assert.equal((await store.transaction(db => journal.get(db, { ownerId: scope.ownerId, operationId: target.operationId }))).state.kind, "reserved");
   await pool.query("UPDATE birbcrew_ts.recovery_control SET phase='active',generation=NULL");

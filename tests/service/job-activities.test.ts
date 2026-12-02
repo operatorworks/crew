@@ -6,10 +6,12 @@ import { join, resolve } from "node:path";
 import test, { type TestContext } from "node:test";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { JobController } from "../../src/service/job-activities.ts";
-import { runtimeAdoption, runtimeScope } from "../../src/service/job-runtime-state.ts";
-import { parseCodingCheckpoint } from "../../src/service/pi-coding-state.ts";
+import { runtimeAdoption, runtimeScope, runtimeDispatch, runtimeAcknowledgment, type RuntimeAttempt } from "../../src/service/job-runtime-state.ts";
+import { canonicalDigest } from "../../src/service/canonical-json.ts";
+import { parseCodingCheckpoint, readyCodingCheckpoint } from "../../src/service/pi-coding-state.ts";
 import { operationIdSchema, recoveryCardSchema } from "@birbcrew/client/contract";
 import { JobOperations } from "../../src/service/job-operations.ts";
+import { JobRecovery } from "../../src/service/job-recovery.ts";
 import { modelFixture } from "./job-model-fixtures.ts";
 
 async function fixture(t: TestContext, tools?: Parameters<typeof modelFixture>[1]) {
@@ -47,6 +49,67 @@ test("the controller commits one actual model cycle, releases capacity, and only
   assert.equal((await controller.tick(f.key, f.context)).kind, "waiting"); assert.equal(f.requests(), 2);
   const execution = await f.store.transaction(db => f.executions.get(db, f.key)); assert.equal(execution?.generation, 2); assert.equal(execution?.state.kind, "released");
   const checkpoint = parseCodingCheckpoint(await f.readCheckpoint()); assert.equal(checkpoint.messages.filter(message => message.role === "user").at(-1)?.content, text);
+});
+
+test("an owner adopts a verified result without repeating its command or changing the desired state", async t => {
+  for (const control of ["running", "pause", "stop", "interrupt", "lost acknowledgment"] as const) await t.test(control, async t => {
+    const f = await fixture(t, true);
+    let observation: RuntimeAttempt | undefined, readable = false, dispatches = 0, lose = control === "lost acknowledgment";
+    const runtime = { ...f.runtime,
+      async dispatch(input: unknown) {
+        const { request, ...value } = runtimeDispatch.parse(input); dispatches++;
+        observation = { ...value, inputDigest: canonicalDigest(request), toolKind: request.kind,
+          containerName: `crew-attempt-${value.attemptId}`, phase: { kind: "completed", result: { text: "Verified source content", isError: false },
+            exit: { containerId: "b".repeat(64), finishedAt: new Date().toISOString(), exitCode: 0, noDescendants: true, evidenceDigest: "a".repeat(64) } } };
+        throw new Error("Lost dispatch reply");
+      },
+      async status() { if (!readable || !observation) throw new Error("Readback unavailable"); return observation; },
+      async acknowledge(input: unknown) {
+        const value = runtimeAcknowledgment.parse(input); assert.ok(observation);
+        if (observation.phase.kind === "completed") {
+          assert.equal(value.resultDigest, canonicalDigest(observation.phase.result));
+          observation = { ...observation, phase: { kind: "retired", resultDigest: value.resultDigest, exit: observation.phase.exit } };
+        }
+        if (lose) { lose = false; throw new Error("Lost recovery result acknowledgment"); }
+        return observation;
+      },
+    };
+    const controller = new JobController(f.config, { store: f.store, runtime, profile: async () => f.profile });
+    const diagnostics: unknown[] = []; t.mock.method(console, "error", (value: unknown) => diagnostics.push(value));
+    assert.equal((await controller.tick(f.key, f.context)).kind, "waiting");
+    const card = async () => recoveryCardSchema.parse((await f.pool.query("SELECT body FROM birbcrew_ts.job_cards WHERE closed_at IS NULL")).rows[0].body);
+    const original = await card(); assert.equal(original.terminationProven, false);
+    if (control === "pause" || control === "stop" || control === "interrupt") await f.admit(control);
+    readable = true;
+    await controller.tick(f.key, f.context);
+    const verified = await card(); assert.equal(verified.terminationProven, true); assert.ok(verified.dispositions.some(value => value === "adopt_verified_result"));
+    assert.notEqual(verified.evidenceDigest, original.evidenceDigest);
+    assert.equal((await f.pool.query("SELECT state->>'kind' AS kind FROM birbcrew_ts.job_operations")).rows[0].kind, "uncertain", "Readback alone cannot adopt a result");
+    const resolution = { commandId: randomUUID(), action: { kind: "resolveRecovery", disposition: "adopt_verified_result", acknowledgePossibleDuplication: false,
+      cardId: verified.cardId, version: verified.version, operationId: verified.operationId, evidenceDigest: verified.evidenceDigest, jobRevision: verified.jobRevision } };
+    await f.auth.within(f.actor.header, (db, actor) => f.jobs.admit(db, actor, f.key.jobId, resolution));
+    if (control === "running") {
+      await assert.rejects(f.store.transaction(async db => {
+        await new JobRecovery().resolve(db, { ...f.key, commandId: resolution.commandId });
+        throw new Error("Roll back result adoption");
+      }), /Roll back result adoption/);
+      assert.equal((await f.job()).execution.kind, "recovery_required");
+      assert.equal((await f.pool.query("SELECT state->>'kind' AS kind FROM birbcrew_ts.job_operations")).rows[0].kind, "uncertain");
+      assert.equal((await f.store.transaction(db => f.jobs.receipt(db, f.key.ownerId, f.key.jobId, resolution.commandId))).outcome.kind, "admitted");
+      assert.equal(parseCodingCheckpoint(await f.readCheckpoint()).pending?.slots[0].kind, "proposed");
+    }
+    if (control === "lost acknowledgment") await assert.rejects(controller.tick(f.key, f.context), /Lost recovery result acknowledgment/);
+    const outcome = await controller.tick(f.key, f.context);
+    assert.equal(outcome.kind, control === "stop" ? "terminal" : control === "running" || control === "lost acknowledgment" ? "ready" : "waiting");
+    assert.equal((await f.job()).desired, control === "stop" ? "stopped" : control === "pause" ? "paused" : "running");
+    assert.equal((await f.job()).execution.kind, control === "stop" ? "stopped" : control === "pause" ? "paused" : control === "interrupt" ? "interrupted" : "idle");
+    assert.equal((await f.store.transaction(db => f.executions.get(db, f.key)))?.state.kind, "released");
+    assert.equal(dispatches, 1); assert.equal(f.requests(), 1);
+    const receipt = await f.store.transaction(db => f.jobs.receipt(db, f.key.ownerId, f.key.jobId, resolution.commandId)); assert.equal(receipt.outcome.kind, "applied");
+    assert.deepEqual(await f.auth.within(f.actor.header, (db, actor) => f.jobs.admit(db, actor, f.key.jobId, resolution)), receipt);
+    const checkpoint = readyCodingCheckpoint(parseCodingCheckpoint(await f.readCheckpoint()));
+    const result = checkpoint.messages.find(message => message.role === "toolResult"); assert.equal(result?.content[0].text, "Verified source content");
+  });
 });
 
 test("a lost cleanup reply retries the existing release without another model", async t => {

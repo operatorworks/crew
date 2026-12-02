@@ -20,13 +20,14 @@ export const runtimeExit = z.strictObject({ containerId, finishedAt: z.iso.datet
   noDescendants: z.literal(true), evidenceDigest: digest });
 export const runtimeTermination = runtimeExit.omit({ finishedAt: true, exitCode: true }).extend({ terminatedAt: z.iso.datetime() });
 const result = z.strictObject({ text: z.string().refine(value => Buffer.byteLength(value) <= 32768), isError: z.boolean() });
+export const runtimeCompletion = z.strictObject({ kind: z.literal("completed"), result, exit: runtimeExit });
 const phase = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("intent") }),
   z.strictObject({ kind: z.literal("prepared"), containerId }),
   z.strictObject({ kind: z.literal("starting"), containerId, deadline: z.iso.datetime() }),
   z.strictObject({ kind: z.literal("running"), containerId, deadline: z.iso.datetime() }),
   z.strictObject({ kind: z.literal("finishing"), result, exit: runtimeExit }),
-  z.strictObject({ kind: z.literal("completed"), result, exit: runtimeExit }),
+  runtimeCompletion,
   z.strictObject({ kind: z.literal("retired"), resultDigest: digest, exit: runtimeExit }),
   z.strictObject({ kind: z.literal("uncertain"), containerId: containerId.nullable(), reason: z.enum(["start_unproven", "handle_unproven", "result_unproven", "termination_unproven"]), termination: runtimeTermination.nullable() }),
   z.strictObject({ kind: z.literal("cancelled") }),
