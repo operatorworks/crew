@@ -1,0 +1,175 @@
+import { constants, fstatSync, readFileSync } from "node:fs";
+import { open, lstat, readdir, rename, unlink, statfs } from "node:fs/promises";
+import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { z } from "zod";
+import { canonicalDigest } from "./canonical-json.ts";
+import { codingToolRequest } from "./job-tools.ts";
+
+const uuid = z.uuid().overwrite(value => value.toLowerCase());
+const generation = z.int().positive().max(Number.MAX_SAFE_INTEGER);
+const digest = z.string().regex(/^[a-f0-9]{64}$/);
+const containerId = z.string().regex(/^[a-f0-9]{64}$/);
+export const runtimeScope = z.strictObject({ jobId: uuid, generation });
+export const runtimeTarget = runtimeScope.extend({ operationId: uuid, attemptId: uuid });
+export const runtimeDispatch = runtimeTarget.extend({ request: codingToolRequest });
+export const runtimeExit = z.strictObject({ containerId, finishedAt: z.iso.datetime(), exitCode: z.int().min(0).max(255),
+  noDescendants: z.literal(true), evidenceDigest: digest });
+export const runtimeTermination = runtimeExit.omit({ finishedAt: true, exitCode: true }).extend({ terminatedAt: z.iso.datetime() });
+const result = z.strictObject({ text: z.string().refine(value => Buffer.byteLength(value) <= 32768), isError: z.boolean() });
+const phase = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("intent") }),
+  z.strictObject({ kind: z.literal("prepared"), containerId }),
+  z.strictObject({ kind: z.literal("starting"), containerId, deadline: z.iso.datetime() }),
+  z.strictObject({ kind: z.literal("running"), containerId, deadline: z.iso.datetime() }),
+  z.strictObject({ kind: z.literal("finishing"), result, exit: runtimeExit }),
+  z.strictObject({ kind: z.literal("completed"), result, exit: runtimeExit }),
+  z.strictObject({ kind: z.literal("retired"), resultDigest: digest, exit: runtimeExit }),
+  z.strictObject({ kind: z.literal("uncertain"), containerId: containerId.nullable(), reason: z.enum(["start_unproven", "handle_unproven", "result_unproven", "termination_unproven"]), termination: runtimeTermination.nullable() }),
+  z.strictObject({ kind: z.literal("cancelled") }),
+]);
+export const runtimeAttempt = runtimeTarget.extend({ inputDigest: digest, containerName: z.string().regex(/^crew-attempt-[a-f0-9-]{36}$/), phase });
+export type RuntimeAttempt = z.infer<typeof runtimeAttempt>;
+const authority = runtimeScope.extend({ adoptionId: uuid, phase: z.enum(["active", "quiescing", "quiesced"]) });
+const registry = z.strictObject({ version: z.literal(1), installationId: uuid, policyDigest: digest,
+  jobs: z.array(authority).max(1024), attempts: z.array(runtimeAttempt).max(4096) });
+type Registry = z.infer<typeof registry>;
+const missing = (error: unknown) => error instanceof Error && "code" in error && error.code === "ENOENT";
+
+export class RuntimeRefused extends Error {
+  readonly code: "host_unqualified" | "runtime_recovery_required" | "stale_generation" | "runtime_conflict" | "runtime_busy" | "runtime_capacity" | "attempt_not_found";
+  constructor(code: RuntimeRefused["code"]) {
+    super(code); this.name = "RuntimeRefused"; this.code = code;
+  }
+}
+const hold = () => new RuntimeRefused("runtime_recovery_required");
+const settled = (attempt: RuntimeAttempt) => ["completed", "retired", "cancelled"].includes(attempt.phase.kind);
+export const occupiesRuntime = (attempt: RuntimeAttempt) => !settled(attempt) && !(attempt.phase.kind === "uncertain" && attempt.phase.termination);
+
+/** Physical-attempt receipts only; SQL remains the logical operation journal.
+ * The native launcher holds this directory's kernel lock across exec. All short
+ * transitions, including Docker create/start acknowledgments, use this queue.
+ * Waiting for repository code must happen outside it. */
+export class RuntimeState {
+  private tail = Promise.resolve();
+  private broken = false;
+  readonly directory: string;
+  private value: Registry;
+  private constructor(directory: string, value: Registry) { this.directory = directory; this.value = value; }
+  static async open(input: { directory: string; installationId: string; policyDigest: string }) {
+    const uid = process.getuid?.(), descriptor = Number(process.env.CREW_RUNTIME_STATE_FD);
+    if (uid === undefined || uid < 1000 || uid !== process.geteuid?.() || !Number.isInteger(descriptor) || descriptor < 3 || descriptor > 64) throw new RuntimeRefused("host_unqualified");
+    const metadata = await lstat(input.directory), locked = fstatSync(descriptor);
+    const info = readFileSync(`/proc/self/fdinfo/${descriptor}`, "utf8");
+    const lock = /^lock:\s+\d+:\s+FLOCK\s+ADVISORY\s+WRITE\s+(\d+)\s+\S+:(\d+)\s+0\s+EOF$/m.exec(info);
+    if (!metadata.isDirectory() || metadata.uid !== uid || (metadata.mode & 0o7777) !== 0o700 || metadata.dev !== locked.dev || metadata.ino !== locked.ino ||
+        !lock || Number(lock[1]) !== process.pid || Number(lock[2]) !== locked.ino) throw new RuntimeRefused("host_unqualified");
+    for (const name of await readdir(input.directory)) {
+      if (!/^\.runtime-[a-f0-9-]{36}$/.test(name)) continue;
+      const path = join(input.directory, name), temporary = await lstat(path);
+      if (!temporary.isFile() || temporary.uid !== uid || temporary.nlink !== 1 || (temporary.mode & 0o077)) throw hold();
+      await unlink(path);
+    }
+    let saved: Registry;
+    try {
+      const file = await open(join(input.directory, "runtime.json"), constants.O_RDONLY | constants.O_NOFOLLOW);
+      try {
+        const metadata = await file.stat();
+        if (!metadata.isFile() || metadata.uid !== uid || metadata.nlink !== 1 || (metadata.mode & 0o077) || metadata.size > 32 * 1024 ** 2) throw hold();
+        saved = registry.parse(JSON.parse(await file.readFile("utf8")));
+      } finally { await file.close(); }
+    } catch (error) {
+      if (!missing(error) || (await readdir(input.directory)).length) throw hold();
+      saved = registry.parse({ version: 1, installationId: input.installationId, policyDigest: input.policyDigest, jobs: [], attempts: [] });
+    }
+    if (saved.installationId !== input.installationId || saved.policyDigest !== input.policyDigest ||
+        new Set(saved.jobs.map(job => job.jobId)).size !== saved.jobs.length ||
+        new Set(saved.attempts.map(attempt => attempt.attemptId)).size !== saved.attempts.length ||
+        new Set(saved.attempts.map(attempt => attempt.operationId)).size !== saved.attempts.length ||
+        saved.attempts.some(attempt => attempt.containerName !== `crew-attempt-${attempt.attemptId}` || !saved.jobs.some(job => job.jobId === attempt.jobId && job.generation >= attempt.generation))) throw hold();
+    const state = new RuntimeState(input.directory, saved);
+    await state.persist(saved);
+    return state;
+  }
+  serial<T>(run: () => Promise<T>) {
+    const next = this.tail.then(() => { if (this.broken) throw hold(); return run(); }); this.tail = next.then(() => {}, () => {}); return next;
+  }
+  snapshot() { if (this.broken) throw hold(); return structuredClone(this.value); }
+  current(input: z.infer<typeof runtimeScope>) {
+    const authority = this.readScope(input);
+    if (authority.phase !== "active") throw new RuntimeRefused("stale_generation");
+    return authority;
+  }
+  private readScope(input: z.infer<typeof runtimeScope>) {
+    if (this.broken) throw hold();
+    const value = runtimeScope.parse({ jobId: input.jobId, generation: input.generation }), authority = this.value.jobs.find(job => job.jobId === value.jobId);
+    if (!authority || authority.generation !== value.generation) throw new RuntimeRefused("stale_generation");
+    return authority;
+  }
+  get(input: z.infer<typeof runtimeTarget>) {
+    const value = runtimeTarget.parse(input); this.readScope(value);
+    const saved = this.value.attempts.find(attempt => attempt.attemptId === value.attemptId);
+    if (!saved) throw new RuntimeRefused("attempt_not_found");
+    if (saved.jobId !== value.jobId || saved.operationId !== value.operationId) throw new RuntimeRefused("runtime_conflict");
+    return structuredClone(saved);
+  }
+  async adopt(input: unknown) {
+    const value = z.strictObject({ jobId: uuid, previousGeneration: generation.or(z.literal(0)), adoptionId: uuid }).parse(input);
+    const previous = this.value.jobs.find(job => job.jobId === value.jobId);
+    if (previous?.generation === value.previousGeneration + 1 && previous.adoptionId === value.adoptionId && previous.phase === "active") return previous.generation;
+    if ((previous?.generation ?? 0) !== value.previousGeneration) throw new RuntimeRefused("stale_generation");
+    if ((previous && previous.phase !== "quiesced") || this.value.attempts.some(attempt => attempt.jobId === value.jobId && !settled(attempt))) throw hold();
+    const next = authority.parse({ jobId: value.jobId, generation: value.previousGeneration + 1, adoptionId: value.adoptionId, phase: "active" });
+    await this.persist({ ...this.value, jobs: [...this.value.jobs.filter(job => job.jobId !== value.jobId), next] });
+    return next.generation;
+  }
+  async reserve(input: unknown) {
+    const value = runtimeDispatch.parse(input); this.current(value);
+    const saved = this.value.attempts.find(attempt => attempt.attemptId === value.attemptId || attempt.operationId === value.operationId);
+    const inputDigest = canonicalDigest(value.request);
+    if (saved) {
+      if (saved.attemptId !== value.attemptId || saved.operationId !== value.operationId || saved.jobId !== value.jobId || saved.inputDigest !== inputDigest) throw new RuntimeRefused("runtime_conflict");
+      return { fresh: false, attempt: structuredClone(saved) };
+    }
+    if (this.value.attempts.some(attempt => attempt.jobId === value.jobId && !settled(attempt))) throw new RuntimeRefused("runtime_busy");
+    if (this.value.attempts.filter(occupiesRuntime).length >= 2) throw new RuntimeRefused("runtime_busy");
+    const attempt = runtimeAttempt.parse({ jobId: value.jobId, generation: value.generation, operationId: value.operationId, attemptId: value.attemptId,
+      inputDigest, containerName: `crew-attempt-${value.attemptId}`, phase: { kind: "intent" } });
+    await this.persist({ ...this.value, attempts: [...this.value.attempts, attempt] });
+    return { fresh: true, attempt };
+  }
+  async replace(input: RuntimeAttempt) {
+    const value = runtimeAttempt.parse(input), previous = this.value.attempts.find(attempt => attempt.attemptId === value.attemptId);
+    if (!previous || canonicalDigest({ ...previous, phase: null }) !== canonicalDigest({ ...value, phase: null })) throw new RuntimeRefused("runtime_conflict");
+    await this.persist({ ...this.value, attempts: this.value.attempts.map(attempt => attempt.attemptId === value.attemptId ? value : attempt) });
+    return structuredClone(value);
+  }
+  async quiesce(input: unknown) {
+    const value = runtimeScope.parse(input), authority = this.value.jobs.find(job => job.jobId === value.jobId);
+    if (!authority || authority.generation !== value.generation) throw new RuntimeRefused("stale_generation");
+    if (authority.phase === "quiesced") return;
+    if (this.value.attempts.some(attempt => attempt.jobId === value.jobId && !settled(attempt))) throw hold();
+    await this.persist({ ...this.value, jobs: this.value.jobs.map(job => job.jobId === value.jobId ? { ...job, phase: "quiesced" } : job) });
+  }
+  async beginTermination(input: unknown) {
+    const value = runtimeScope.parse(input), authority = this.readScope(value);
+    if (authority.phase !== "active") return;
+    await this.persist({ ...this.value, jobs: this.value.jobs.map(job => job.jobId === value.jobId ? { ...job, phase: "quiescing" } : job) });
+  }
+  private async persist(input: Registry) {
+    const parsed = registry.safeParse(input);
+    if (!parsed.success) throw new RuntimeRefused("runtime_capacity");
+    const encoded = JSON.stringify(parsed.data), free = await statfs(this.directory, { bigint: true });
+    if (Buffer.byteLength(encoded) > 32 * 1024 ** 2 || free.bavail * free.bsize < 2n * 1024n ** 3n) throw new RuntimeRefused("runtime_capacity");
+    const temporary = join(this.directory, `.runtime-${randomUUID()}`);
+    const file = await open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+    try {
+      try { await file.writeFile(encoded); await file.sync(); } finally { await file.close(); }
+      await rename(temporary, join(this.directory, "runtime.json"));
+      const parent = await open(this.directory, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+      try { await parent.sync(); } finally { await parent.close(); }
+      this.value = parsed.data;
+    } catch (error) { this.broken = true; throw error; }
+    finally { await unlink(temporary).catch(error => { if (!missing(error)) { this.broken = true; throw error; } }); }
+  }
+}

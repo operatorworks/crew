@@ -1,0 +1,226 @@
+import { constants } from "node:fs";
+import { open, unlink } from "node:fs/promises";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { z } from "zod";
+import { canonicalDigest } from "./canonical-json.ts";
+import { JobDocker, type ContainerObservation } from "./job-docker.ts";
+import { JobWorkspaces } from "./job-workspace-client.ts";
+import { RuntimeState, RuntimeRefused, runtimeDispatch, runtimeTarget, runtimeScope, runtimeExit, runtimeTermination, type RuntimeAttempt } from "./job-runtime-state.ts";
+
+export const jobNetworkLease = z.strictObject({ jobId: z.uuid(), name: z.string().regex(/^crew-job-[a-f0-9-]{36}$/),
+  proxy: z.string().url().refine(value => /^http:\/\/[0-9.]+:8080$/.test(value)) });
+export interface JobNetworks {
+  readonly policyDigest: string;
+  acquire(jobId: string): Promise<z.infer<typeof jobNetworkLease>>;
+  release(jobId: string): Promise<void>;
+}
+type Options = { state: RuntimeState; docker: JobDocker; workspaces: JobWorkspaces; networks: JobNetworks };
+export const runtimePolicyDigest = (input: { docker: JobDocker["config"]; workspaces: JobWorkspaces["config"]; networkPolicyDigest: string }) =>
+  canonicalDigest({ version: 1, ...input, limits: { memory: 2 * 1024 ** 3, cpus: 1, pids: 256, timeoutMs: 600000, termGraceMs: 5000, slots: 2 } });
+const hold = () => new RuntimeRefused("runtime_recovery_required");
+const containerOf = (attempt: RuntimeAttempt) => "containerId" in attempt.phase ? attempt.phase.containerId : "exit" in attempt.phase ? attempt.phase.exit.containerId : null;
+const completed = (attempt: RuntimeAttempt) => ["completed", "retired", "cancelled", "uncertain"].includes(attempt.phase.kind);
+
+/** An execution-account service, never an agent callback. Physical identity and
+ * start intent are durable before Docker can run repository code. A retry reads
+ * the original attempt; it cannot manufacture a new container or repeat start. */
+export class JobRuntime {
+  private readonly options: Options;
+  constructor(options: Options) {
+    this.options = options;
+    if (options.state.snapshot().policyDigest !== runtimePolicyDigest({ docker: options.docker.config, workspaces: options.workspaces.config, networkPolicyDigest: options.networks.policyDigest })) throw new RuntimeRefused("host_unqualified");
+  }
+  async preflight() {
+    const { state, docker } = this.options, saved = state.snapshot();
+    for (const id of await docker.managed(saved.installationId)) {
+      const observation = await docker.inspect(id);
+      if (!observation) throw hold();
+      const attempt = saved.attempts.find(attempt => observation.Name === `/${attempt.containerName}`);
+      if (!attempt) throw hold();
+      this.verify(attempt, observation);
+    }
+  }
+  adopt(input: unknown) { return this.options.state.serial(() => this.options.state.adopt(input)); }
+  status(input: unknown) {
+    const value = runtimeTarget.parse(input);
+    return this.options.state.serial(async () => this.observe(this.options.state.get(value)));
+  }
+  async dispatch(input: unknown) {
+    const value = runtimeDispatch.parse(input), { state, docker, workspaces, networks } = this.options;
+    return state.serial(async () => {
+      const { fresh, attempt } = await state.reserve(value);
+      if (!fresh) return this.observe(attempt);
+      try {
+        const workspace = await workspaces.allocate(value.jobId), network = jobNetworkLease.parse(await networks.acquire(value.jobId));
+        if (network.jobId !== value.jobId) throw hold();
+        const inputFile = join(state.directory, `${attempt.attemptId}.input.json`);
+        const file = await open(inputFile, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+        try { await file.writeFile(JSON.stringify(value.request)); await file.chmod(0o444); await file.sync(); } finally { await file.close(); }
+        const directory = await open(state.directory, constants.O_RDONLY | constants.O_DIRECTORY);
+        try { await directory.sync(); } finally { await directory.close(); }
+        const labels = this.labels(attempt);
+        const id = await docker.create(attempt.containerName, {
+          Image: docker.config.imageId, User: "65534:65534", WorkingDir: "/workspace", OpenStdin: false, Tty: false,
+          Env: ["CREW_JOB_TOOL_RUNNER=1", "HOME=/home/job", "TMPDIR=/tmp", "XDG_CACHE_HOME=/cache", "NODE_OPTIONS=", "NODE_PATH=", "NO_PROXY=", "no_proxy=",
+            ...["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"].map(name => `${name}=${network.proxy}`)], Labels: labels,
+          HostConfig: { NetworkMode: network.name, Dns: ["192.0.2.1"], ReadonlyRootfs: true, Privileged: false, CapDrop: ["ALL"], SecurityOpt: ["no-new-privileges"],
+            Memory: 2 * 1024 ** 3, MemorySwap: 2 * 1024 ** 3, NanoCpus: 1000000000, PidsLimit: 256, AutoRemove: false,
+            RestartPolicy: { Name: "no" }, IpcMode: "private", Init: true, StopTimeout: 5,
+            LogConfig: { Type: "json-file", Config: { "max-size": "1m", "max-file": "1" } },
+            Tmpfs: { "/tmp": "rw,nosuid,nodev,size=64m,mode=1777" },
+            Mounts: [ ...[["workspace", "/workspace"], ["home", "/home/job"], ["cache", "/cache"]].map(([source, target]) => ({ Type: "bind", Source: join(workspace.root, source), Target: target, ReadOnly: false, BindOptions: { Propagation: "rprivate" } })),
+              { Type: "bind", Source: inputFile, Target: "/run/crew-input.json", ReadOnly: true, BindOptions: { Propagation: "rprivate" } } ],
+          },
+        });
+        const prepared = await state.replace({ ...attempt, phase: { kind: "prepared", containerId: id } });
+        const observation = await docker.inspect(id); if (!observation) throw hold(); this.verify(prepared, observation);
+        if (observation.State.Status !== "created") throw hold();
+        const deadline = new Date(Date.now() + 600000).toISOString();
+        const starting = await state.replace({ ...attempt, phase: { kind: "starting", containerId: id, deadline } });
+        await docker.start(id);
+        return state.replace({ ...starting, phase: { kind: "running", containerId: id, deadline } });
+      } catch {
+        // Neither a transport failure nor lack of a handle proves no effect.
+        return this.observe(state.get(value));
+      }
+    });
+  }
+  async wait(input: unknown, signal?: AbortSignal) {
+    const value = runtimeTarget.parse(input);
+    for (;;) {
+      const observed = await this.status(value);
+      if (completed(observed)) return observed;
+      await delay(100, undefined, { signal });
+    }
+  }
+  async terminate(input: unknown) {
+    const value = runtimeScope.parse(input), { state, docker, networks } = this.options;
+    return state.serial(async () => {
+      await state.beginTermination(value);
+      await networks.release(value.jobId);
+      const attempts = state.snapshot().attempts.filter(attempt => attempt.jobId === value.jobId);
+      const results: RuntimeAttempt[] = [];
+      for (const attempt of attempts) {
+        if (["retired", "completed", "cancelled"].includes(attempt.phase.kind)) continue;
+        if (attempt.phase.kind === "finishing") { results.push(await this.cleanup(attempt)); continue; }
+        const observation = await docker.inspect(containerOf(attempt) ?? attempt.containerName);
+        if (!observation) {
+          const id = containerOf(attempt);
+          if (!id) { results.push(await state.replace({ ...attempt, phase: { kind: "cancelled" } })); continue; }
+          await docker.remove(id);
+          const empty = await docker.confirmEmpty(id);
+          results.push(await state.replace({ ...attempt, phase: { kind: "uncertain", containerId: id, reason: "result_unproven", termination: {
+            containerId: id, terminatedAt: new Date().toISOString(), noDescendants: true, evidenceDigest: canonicalDigest({ removed: id, empty }),
+          } } })); continue;
+        }
+        this.verify(attempt, observation);
+        // A force-remove acknowledgment followed by absence fences even an
+        // earlier start RPC whose reply was lost. That exact CID cannot restart.
+        try { if (observation.State.Running) await docker.stop(observation.Id); } catch { /* Removal is still required. */ }
+        await docker.remove(observation.Id);
+        if (await docker.inspect(observation.Id)) throw hold();
+        const empty = await docker.confirmEmpty(observation.Id);
+        const termination = runtimeTermination.parse({ containerId: observation.Id, terminatedAt: new Date().toISOString(),
+          noDescendants: true, evidenceDigest: canonicalDigest({ removed: observation.Id, empty }) });
+        // Termination proves quiescence, not the repository command's result.
+        results.push(await state.replace({ ...attempt, phase: { kind: "uncertain", containerId: observation.Id, reason: "result_unproven", termination } }));
+      }
+      return results;
+    });
+  }
+  quiesce(input: unknown) { return this.options.state.serial(() => this.options.state.quiesce(input)); }
+  async acknowledge(input: unknown) {
+    const value = runtimeTarget.extend({ resultDigest: z.string().regex(/^[a-f0-9]{64}$/) }).parse(input), { state, docker } = this.options;
+    return state.serial(async () => {
+      const attempt = state.get({ jobId: value.jobId, generation: value.generation, operationId: value.operationId, attemptId: value.attemptId });
+      if (attempt.phase.kind === "retired") {
+        if (attempt.phase.resultDigest !== value.resultDigest) throw new RuntimeRefused("runtime_conflict");
+        return attempt;
+      }
+      if (attempt.phase.kind !== "completed" || canonicalDigest(attempt.phase.result) !== value.resultDigest) throw new RuntimeRefused("runtime_conflict");
+      await docker.remove(attempt.phase.exit.containerId);
+      await unlink(join(state.directory, `${attempt.attemptId}.input.json`)).catch(error => { if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error; });
+      return state.replace({ ...attempt, phase: { kind: "retired", exit: attempt.phase.exit, resultDigest: value.resultDigest } });
+    });
+  }
+  private labels(attempt: RuntimeAttempt) {
+    const saved = this.options.state.snapshot();
+    return { "crew.role": "attempt", "crew.installation": saved.installationId, "crew.policy": saved.policyDigest, "crew.job": attempt.jobId,
+      "crew.operation": attempt.operationId, "crew.attempt": attempt.attemptId, "crew.generation": String(attempt.generation), "crew.input": attempt.inputDigest };
+  }
+  private verify(attempt: RuntimeAttempt, observation: ContainerObservation) {
+    const expectedId = containerOf(attempt), config = observation.HostConfig;
+    if ((expectedId && observation.Id !== expectedId) || observation.Name !== `/${attempt.containerName}` || observation.Image !== this.options.docker.config.imageId ||
+        Object.entries(this.labels(attempt)).some(([key, value]) => observation.Config.Labels[key] !== value) || observation.Config.User !== "65534:65534" || observation.Config.OpenStdin || observation.Config.Tty ||
+        !config.ReadonlyRootfs || config.Privileged || config.AutoRemove || config.RestartPolicy.Name !== "no" || config.PidMode !== "" || config.IpcMode !== "private" ||
+        config.NetworkMode !== `crew-job-${attempt.jobId}` || config.Memory !== 2 * 1024 ** 3 || config.MemorySwap !== 2 * 1024 ** 3 || config.NanoCpus !== 1000000000 || config.PidsLimit !== 256 ||
+        config.CapDrop.length !== 1 || config.CapDrop[0] !== "ALL" || !config.SecurityOpt.includes("no-new-privileges")) throw hold();
+    const input = observation.Mounts.find(mount => mount.Destination === "/run/crew-input.json");
+    if (observation.Mounts.length !== 4 || !input || input.Type !== "bind" || input.RW || input.Source !== join(this.options.state.directory, `${attempt.attemptId}.input.json`)) throw hold();
+    for (const [name, destination] of [["workspace", "/workspace"], ["home", "/home/job"], ["cache", "/cache"]]) {
+      const mount = observation.Mounts.find(mount => mount.Destination === destination);
+      if (!mount || mount.Type !== "bind" || !mount.RW || mount.Source !== join(this.options.workspaces.config.poolPath, attempt.jobId, name)) throw hold();
+    }
+  }
+  private async observe(attempt: RuntimeAttempt): Promise<RuntimeAttempt> {
+    if (completed(attempt)) return attempt;
+    if (attempt.phase.kind === "finishing") return this.cleanup(attempt);
+    const { docker, state } = this.options;
+    const observation = await docker.inspect(containerOf(attempt) ?? attempt.containerName);
+    if (!observation) return state.replace({ ...attempt, phase: { kind: "uncertain", containerId: containerOf(attempt), reason: "handle_unproven", termination: null } });
+    this.verify(attempt, observation);
+    if (observation.State.Running) {
+      if (attempt.phase.kind !== "running" && attempt.phase.kind !== "starting") throw hold();
+      try { await docker.confirmProcessScope(observation); }
+      catch (error) {
+        // A short tool can exit between inspect and the /proc read. Only a
+        // fresh stopped observation resolves that race.
+        const after = await docker.inspect(observation.Id);
+        if (after && after.State.Status === "exited" && after.State.Pid === 0 && !after.State.Running && !after.State.Dead && !after.State.Restarting) return this.finish(attempt, after);
+        throw error;
+      }
+      if (Date.parse(attempt.phase.deadline) <= Date.now()) {
+        try { await docker.stop(observation.Id); } catch { /* Force removal is handled by terminate; do not infer an exit. */ }
+        const after = await docker.inspect(observation.Id);
+        if (!after || after.State.Running) throw hold();
+        return this.finish(attempt, after);
+      }
+      return attempt;
+    }
+    if (observation.State.Status === "exited" && observation.State.Pid === 0 && !observation.State.Restarting && !observation.State.Dead &&
+        (attempt.phase.kind === "running" || attempt.phase.kind === "starting") && !observation.State.StartedAt.startsWith("0001-")) return this.finish(attempt, observation);
+    return state.replace({ ...attempt, phase: { kind: "uncertain", containerId: observation.Id, reason: "start_unproven", termination: null } });
+  }
+  private async finish(attempt: RuntimeAttempt, observation: ContainerObservation) {
+    const { docker, state } = this.options, empty = await docker.confirmEmpty(observation.Id);
+    const exit = runtimeExit.parse({ containerId: observation.Id, finishedAt: observation.State.FinishedAt, exitCode: observation.State.ExitCode,
+      noDescendants: true, evidenceDigest: canonicalDigest({ state: observation.State, empty }) });
+    let result: { text: string; isError: boolean };
+    try {
+      const raw = (await docker.logs(observation.Id)).trimEnd();
+      if (Buffer.byteLength(raw) > 32768) throw hold();
+      const parsed: unknown = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || !("kind" in parsed) || typeof parsed.kind !== "string" || observation.State.OOMKilled || ![0, 1].includes(exit.exitCode)) throw hold();
+      result = { text: raw, isError: exit.exitCode !== 0 };
+    } catch {
+      await docker.remove(observation.Id);
+      await docker.confirmEmpty(observation.Id);
+      await this.options.networks.release(attempt.jobId);
+      return state.replace({ ...attempt, phase: { kind: "uncertain", containerId: observation.Id, reason: "result_unproven", termination: {
+        containerId: exit.containerId, terminatedAt: exit.finishedAt, noDescendants: true, evidenceDigest: exit.evidenceDigest,
+      } } });
+    }
+    const finishing = await state.replace({ ...attempt, phase: { kind: "finishing", result, exit } });
+    return this.cleanup(finishing);
+  }
+  private async cleanup(attempt: RuntimeAttempt) {
+    if (attempt.phase.kind !== "finishing") throw hold();
+    const { docker, networks, state } = this.options;
+    await docker.remove(attempt.phase.exit.containerId);
+    if (await docker.inspect(attempt.phase.exit.containerId)) throw hold();
+    await docker.confirmEmpty(attempt.phase.exit.containerId);
+    await networks.release(attempt.jobId);
+    return state.replace({ ...attempt, phase: { ...attempt.phase, kind: "completed" } });
+  }
+}

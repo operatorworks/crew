@@ -13,7 +13,7 @@ crew_uid=$(id -u "$crew_user");crew_gid=$(id -g "$crew_user")
 [[ ! -e /opt/crew && ! -e /etc/crew && ! -e /var/lib/crew && ! -e /run/crew-workspace && ! -e /etc/systemd/system/crew-workspace-allocator.service && ! -e $crew_out ]] || fail 'allocator installation paths already exist'
 "$crew_programs/loop-identity" "$crew_loop" "$crew_backing" > /dev/null
 [[ $(blkid -p -s UUID -o value "$crew_loop") == "$crew_uuid" && $(stat -c %d "$crew_mount") == "$crew_dev" ]] || fail 'owned loop identity changed'
-install -d -m 0755 "$crew_out" /opt/crew/runtime/bin "$crew_programs/app/src/service" "$crew_programs/app/node_modules/zod" "$crew_programs/app/tests/proof/rootless-quota" /etc/crew /var/lib/crew
+install -d -m 0755 "$crew_out" /opt/crew/runtime/bin "$crew_programs/app/src/service" "$crew_programs/app/node_modules/zod" "$crew_programs/app/tests/proof/rootless-quota" "$crew_programs/app/tests/proof/job-runtime" /etc/crew /var/lib/crew
 install -d -m 0700 /var/lib/crew/runtime-state /var/lib/crew/runtime-state/jobs
 install -d -m 0711 /var/lib/crew/workspaces
 crew_bound=0;crew_complete=0
@@ -40,11 +40,16 @@ crew_bound=1
 install -m 0555 "$crew_programs/job-workspace" /opt/crew/runtime/bin/job-workspace
 install -m 0555 "$crew_runtime/coding-tools/node" /opt/crew/runtime/bin/node
 [[ $(/opt/crew/runtime/bin/node --version) == v24.22.3 ]] || fail 'wrong pinned Node'
-for source in job-workspace-allocation.ts job-workspace-service.ts canonical-json.ts;do
+for source in job-workspace-allocation.ts job-workspace-service.ts canonical-json.ts job-runtime-state.ts job-runtime.ts job-docker.ts job-tools.ts job-workspace-client.ts;do
   install -m 0644 "$GITHUB_WORKSPACE/src/service/$source" "$crew_programs/app/src/service/$source"
 done
 install -m 0644 "$crew_source/allocator-child.mts" "$crew_programs/app/tests/proof/rootless-quota/allocator-child.mts"
 install -m 0644 "$crew_source/allocator-controller.mjs" "$crew_programs/allocator-controller.mjs"
+for source in child.mts controller.mts;do
+  install -m 0644 "$GITHUB_WORKSPACE/tests/proof/job-runtime/$source" "$crew_programs/app/tests/proof/job-runtime/$source"
+done
+/usr/bin/cc -std=c11 -O2 -Wall -Wextra -Werror -Wl,-z,relro,-z,now "$GITHUB_WORKSPACE/native/job-runtime-launch.c" -o /opt/crew/runtime/bin/job-runtime-launch
+chmod 0555 /opt/crew/runtime/bin/job-runtime-launch
 printf '%s\n' '{"type":"module","private":true}' > "$crew_programs/app/package.json"
 crew_zod_url=$(jq -r '.packages["node_modules/zod"].resolved' "$GITHUB_WORKSPACE/package-lock.json")
 crew_zod_integrity=$(jq -r '.packages["node_modules/zod"].integrity' "$GITHUB_WORKSPACE/package-lock.json")

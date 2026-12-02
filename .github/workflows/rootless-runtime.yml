@@ -10,8 +10,13 @@ on:
       - 'packaging/coding-tools/**'
       - 'src/service/webhook-target.ts'
       - 'src/service/job-workspace*.ts'
+      - 'src/service/job-runtime*.ts'
+      - 'src/service/job-docker.ts'
+      - 'src/service/job-tools.ts'
+      - 'tests/proof/job-runtime/**'
       - 'src/service/canonical-json.ts'
       - 'native/job-workspace.c'
+      - 'native/job-runtime-launch.c'
       - 'deploy/vm/crew-workspace-allocator.service'
       - '.github/workflows/rootless-runtime.yml'
   workflow_dispatch:

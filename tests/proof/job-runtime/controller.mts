@@ -1,0 +1,118 @@
+import assert from "node:assert/strict";
+import { spawn, execFileSync } from "node:child_process";
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
+import { z } from "zod";
+import { runtimeAttempt, type RuntimeAttempt } from "../../../src/service/job-runtime-state.ts";
+import { canonicalDigest } from "../../../src/service/canonical-json.ts";
+
+const configPath = process.argv[2];
+const config = z.object({ directory: z.string(), installationId: z.uuid(), policyDigest: z.string(), docker: z.object({ socket: z.string(), imageId: z.string() }),
+  workspaces: z.object({ poolPath: z.string() }), jobs: z.tuple([z.uuid(), z.uuid()]), output: z.string() }).parse(JSON.parse(await readFile(configPath, "utf8")));
+assert.equal(process.versions.node, "24.22.3"); assert.ok((process.getuid?.() ?? 0) >= 1000);
+const base = "/opt/crew-rootless-probe-29.10.1/quota-fixtures/app", node = "/opt/crew/runtime/bin/node";
+const docker = (...args: string[]) => execFileSync("/opt/crew-rootless-probe-29.10.1/bin/docker", args, {
+  encoding: "utf8", timeout: 30000, maxBuffer: 1024 ** 2, env: { PATH: "/usr/sbin:/usr/bin:/sbin:/bin", DOCKER_HOST: `unix://${config.docker.socket}` } });
+const response = z.union([z.strictObject({ result: z.unknown() }), z.strictObject({ code: z.string() })]);
+let sequence = 0;
+async function start() {
+  const child = spawn("/opt/crew/runtime/bin/job-runtime-launch", [config.directory, node, join(base, "tests/proof/job-runtime/child.mts"), configPath], { stdio: ["pipe", "pipe", "pipe"] });
+  let stderr = ""; child.stderr.on("data", bytes => { stderr += bytes.toString(); });
+  const exit = new Promise<void>((resolve, reject) => { child.once("error", reject); child.once("close", () => resolve()); });
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  const first = await lines.next(); assert.equal(first.done, false, stderr); assert.deepEqual(JSON.parse(first.value), { ready: true });
+  return { child, exit, async call(action: string, value: unknown) {
+    child.stdin.write(JSON.stringify({ action, value }) + "\n");
+    const timer = setTimeout(() => child.kill("SIGKILL"), 30000);
+    try {
+      const line = await lines.next(); assert.equal(line.done, false, stderr);
+      const result = response.parse(JSON.parse(line.value));
+      await writeFile(join(config.output, `${++sequence}-${action}.json`), JSON.stringify(result)); return result;
+    } finally { clearTimeout(timer); }
+  } };
+}
+let manager: Awaited<ReturnType<typeof start>> | undefined;
+const networks: string[] = [];
+const target = (jobId: string, generation = 1) => ({ jobId, generation, operationId: randomUUID(), attemptId: randomUUID() });
+const command = (text: string) => ({ kind: "command", command: text, purpose: "test", cwd: ".", timeoutMs: 600000 });
+async function invoke(action: string, value: unknown) {
+  assert.ok(manager); const result = await manager.call(action, value);
+  assert.ok("result" in result, JSON.stringify(result)); return result.result;
+}
+async function finished(value: ReturnType<typeof target>) {
+  for (let i = 0; i < 100; i++) {
+    const attempt = runtimeAttempt.parse(await invoke("status", value));
+    if (attempt.phase.kind === "completed") return attempt;
+    assert.ok(["running", "starting", "finishing"].includes(attempt.phase.kind), JSON.stringify(attempt)); await delay(100);
+  }
+  throw new Error("Tool completion deadline");
+}
+async function restart() { assert.ok(manager); manager.child.kill("SIGKILL"); await manager.exit; manager = await start(); }
+async function acknowledge(attempt: RuntimeAttempt, generation = attempt.generation) {
+  assert.equal(attempt.phase.kind, "completed"); if (attempt.phase.kind !== "completed") throw new Error("No result");
+  return runtimeAttempt.parse(await invoke("acknowledge", { jobId: attempt.jobId, generation, operationId: attempt.operationId, attemptId: attempt.attemptId, resultDigest: canonicalDigest(attempt.phase.result) }));
+}
+try {
+  for (let index = 0; index < config.jobs.length; index++) {
+    const name = `crew-job-${config.jobs[index]}`;
+    docker("network", "create", "--internal", "--ipv6", "--subnet", `10.240.${index + 1}.0/24`, "--subnet", `fd69:7:${index + 1}::/64`, "--label", `crew.runtime-fixture=${config.installationId}`, name); networks.push(name);
+  }
+  manager = await start();
+  const [jobA, jobB] = config.jobs;
+  for (const jobId of config.jobs) assert.equal(await invoke("adopt", { jobId, previousGeneration: 0, adoptionId: randomUUID() }), 1);
+  const once = { ...target(jobB), request: command("printf once >> effect-count; printf finished") };
+  const dispatched = runtimeAttempt.parse(await invoke("dispatch", once)); assert.equal(dispatched.phase.kind, "running");
+  const first = await finished(once);
+  assert.equal(first.phase.kind, "completed");
+  await restart();
+  assert.deepEqual(await invoke("dispatch", once), first);
+  const retired = await acknowledge(first); assert.equal(retired.phase.kind, "retired");
+  const read = { ...target(jobB), request: { kind: "read", path: "effect-count" } };
+  await invoke("dispatch", read); const readBack = await finished(read);
+  assert.equal(readBack.phase.kind, "completed");
+  if (readBack.phase.kind === "completed") assert.equal(JSON.parse(readBack.phase.result.text).text, "once");
+  await acknowledge(readBack);
+  const continuing = { ...target(jobB), request: command("sleep 2; printf resumed >> effect-count; printf original_container_finished") };
+  await invoke("dispatch", continuing); await restart();
+  const recovered = await finished(continuing);
+  assert.equal(recovered.phase.kind, "completed");
+  if (recovered.phase.kind === "completed") assert.equal(JSON.parse(recovered.phase.result.text).stdout.text, "original_container_finished");
+  await acknowledge(recovered);
+  await invoke("quiesce", { jobId: jobB, generation: 1 });
+  assert.equal(await invoke("adopt", { jobId: jobB, previousGeneration: 1, adoptionId: randomUUID() }), 2);
+  assert.deepEqual(await manager.call("dispatch", { ...target(jobB), request: command("printf stale_worker_must_not_run") }), { code: "stale_generation" });
+  assert.equal(runtimeAttempt.parse(await invoke("dispatch", { ...once, generation: 2 })).phase.kind, "retired");
+  const longA = { ...target(jobA), request: command("trap '' TERM; while :; do sleep 1; done") };
+  const heartbeatScript = `const {spawn}=require('node:child_process');spawn(process.execPath,['-e','setInterval(()=>require("node:fs").appendFileSync("heartbeat","x"),20)'],{detached:true,stdio:'ignore'}).unref();setInterval(()=>{},1000)`;
+  const longB = { ...target(jobB, 2), request: command(`node -e '${heartbeatScript}'`) };
+  const activeA = runtimeAttempt.parse(await invoke("dispatch", longA)), activeB = runtimeAttempt.parse(await invoke("dispatch", longB));
+  assert.equal(activeA.phase.kind, "running"); assert.equal(activeB.phase.kind, "running");
+  const thirdJob = randomUUID(); await invoke("adopt", { jobId: thirdJob, previousGeneration: 0, adoptionId: randomUUID() });
+  assert.deepEqual(await manager.call("dispatch", { ...target(thirdJob), request: command("false") }), { code: "runtime_busy" });
+  await delay(500);
+  const terminated = z.array(runtimeAttempt).parse(await invoke("terminate", { jobId: jobB, generation: 2 }));
+  const killed = terminated.find(value => value.attemptId === longB.attemptId); assert.ok(killed);
+  assert.equal(killed.phase.kind, "uncertain");
+  if (killed.phase.kind === "uncertain") { assert.equal(killed.phase.termination?.noDescendants, true); assert.equal("exitCode" in (killed.phase.termination ?? {}), false); }
+  assert.deepEqual(await manager.call("dispatch", { ...target(jobB, 2), request: command("false") }), { code: "stale_generation" });
+  await invoke("terminate", { jobId: jobA, generation: 1 });
+  await invoke("terminate", { jobId: jobB, generation: 2 });
+  const sentinel = docker("run", "--rm", "--network", "none", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", "65534:65534", "--memory", "128m", "--memory-swap", "128m", "--cpus", "1", "--pids-limit", "32",
+    "--mount", `type=bind,source=${config.workspaces.poolPath}/${jobB}/workspace,target=/workspace,readonly`, "--entrypoint", "/usr/local/bin/node", config.docker.imageId,
+    "-e", 'const fs=require("node:fs");const first=fs.statSync("/workspace/heartbeat").size;if(!first)process.exit(42);setTimeout(()=>{if(fs.statSync("/workspace/heartbeat").size!==first)process.exit(43);process.stdout.write(JSON.stringify({heartbeatStopped:true,bytes:first,effect:fs.readFileSync("/workspace/effect-count","utf8")}))},500)');
+  const proof = JSON.parse(sentinel); assert.equal(proof.heartbeatStopped, true); assert.equal(proof.effect, "onceresumed");
+  await writeFile(join(config.output, "heartbeat.json"), sentinel);
+  await writeFile(join(config.output, "runtime-state.json"), await readFile(join(config.directory, "runtime.json")));
+  await writeFile(join(config.output, "result.json"), JSON.stringify({ codingRuntime: "passed", persistedResultReplayAfterManagerRestart: true, sameRunningContainerRecovered: true,
+    staleNewOperationRefused: true, globalTwoContainerLimit: true, wholeContainerTerminationAndHeartbeatStopped: true, unknownResultPreservedAfterControl: true,
+    actualRootAllocatorAndAssignedUid: true, productionEgressIntegration: "unrun", workflowSqlIntegration: "unrun" }));
+} finally {
+  if (manager) { manager.child.kill("SIGKILL"); await manager.exit; }
+  const ids = docker("ps", "-aq", "--filter", `label=crew.installation=${config.installationId}`, "--filter", "label=crew.role=attempt").trim().split(/\s+/).filter(Boolean);
+  for (const id of ids) { assert.match(id, /^[a-f0-9]{64}$/); docker("rm", "--force", id); }
+  for (const name of networks) docker("network", "rm", name);
+  await writeFile(join(config.output, "cleanup.json"), JSON.stringify({ managerReaped: true, knownAttemptContainersRemoved: true, fixtureNetworksRemoved: true }));
+}

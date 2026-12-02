@@ -99,5 +99,33 @@ request mode. Creating the container and starting it are separate operations;
 a lost attach connection never authorizes another start. The runtime must add
 the resource, mount, network, quota, and termination controls before dispatch.
 The hosted tool proof supplies those container controls with networking
-disabled. Production manager, journal, workflow, egress, and quota allocation
-still need to be connected. No public job endpoint enables execution yet.
+disabled. No public job endpoint enables execution yet.
+
+`job-runtime.ts` connects the physical tool image to the privileged quota
+allocator. The execution account owns its rootless Docker socket. Its private
+API uses a separate client group, which must not grant access to that socket.
+`job-runtime-launch` refuses root and holds an exclusive kernel lock on the
+private state directory across exec. It supplies a cleared environment.
+
+The physical registry retains the highest adopted generation for each job and
+stable operation/attempt/container identities. It writes start intent before
+issuing a start. Retries inspect that original attempt; missing containers and
+lost start replies cannot authorize another start. A successor generation
+requires quiescence with every prior attempt settled. Termination first fences
+new dispatches, removes the known container, checks its cgroup, and revokes the
+network lease before acknowledging. Confirmed termination carries no invented
+exit code or command result. An interrupted command can remain uncertain.
+
+Completion has two durable steps: retain the bounded result and observed exit,
+then remove the container and revoke connectivity. A replacement manager can
+finish this cleanup from the retained receipt. Only then does the attempt
+release runtime capacity. SQL acknowledgment retires the result to a digest;
+it cannot launch the operation again. A persistence failure after a write
+starts holds the manager until restart and reconciliation.
+
+The hosted `tests/proof/job-runtime/` fixture uses the actual allocator, assigned
+container UID, kernel lock, Docker API, cgroups, and tool image. Its internal
+bridges carry local fixture traffic only and run no public proxy. Public egress,
+SQL/Temporal dispatch, and production service installation are separate pending
+integration gates. The library requires a network provider; it has no automatic
+unconfined or direct-network fallback.

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
-import { readFileSync, writeFileSync, existsSync, mkdirSync, chmodSync, renameSync, rmdirSync, statSync, unlinkSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, chmodSync, chownSync, renameSync, rmdirSync, statSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { request } from 'node:http';
@@ -128,7 +128,26 @@ try {
   writeFileSync(join(output, 'unit-security.txt'), command('/usr/bin/systemctl', ['show', 'crew-workspace-allocator.service', '-p', 'NoNewPrivileges', '-p', 'ProtectSystem', '-p', 'ProtectHome', '-p', 'CapabilityBoundingSet', '-p', 'RestrictAddressFamilies']));
   writeFileSync(join(output, 'api.json'), JSON.stringify(api));
   writeFileSync(join(output, 'quota-observations.json'), JSON.stringify({ quotaA, quotaB, fillA, siblingB }));
-  evidence = { privilegedWorkspaceAllocator: 'passed', actualKernelPoolLock: true, competingOwnerRefused: true, beforeAndAfterPhysicalSetupCrashRecovered: true, stableProjectIds: true, unusedByteReservationsEnforced: true, noCapacityOvercommitOnRetry: true, actualRootlessWritesUnderAssignedUid: true, actualProjectEDQUOT: true, siblingWritableAtQuota: true, unknownPhysicalDirectoryHeld: true, lostRegistryHeld: true, incompleteAtomicWritesDiscarded: true, actualSystemdUnitAndPrivateUnixApi: true, productionHostQualification: 'unrun', runtimeOperationIntegration: 'unrun' };
+  const runtimeRoot = '/home/crew-rootless-probe/runtime-operation-proof';
+  mkdirSync(runtimeRoot, { mode: 0o700 }); chownSync(runtimeRoot, config.execution.uid, config.execution.gid);
+  for (const directory of ['state', 'output']) { mkdirSync(join(runtimeRoot, directory), { mode: 0o700 }); chownSync(join(runtimeRoot, directory), config.execution.uid, config.execution.gid); }
+  const runtimeConfig = { directory: join(runtimeRoot, 'state'), installationId: config.installationId, policyDigest: registry().policyDigest,
+    networkPolicyDigest: (await import('./app/src/service/canonical-json.ts')).canonicalDigest({ kind: 'isolated-fixture-bridges', jobs: [jobA, jobB] }),
+    docker: { socket: `/run/user/${config.execution.uid}/docker.sock`, imageId: readFileSync('/home/crew-rootless-probe/crew-coding-tools/image-id.txt', 'utf8').trim() },
+    workspaces: { socket: '/run/crew-workspace/allocator.sock', poolPath: config.pool.path, poolUuid: config.pool.uuid, device: config.pool.device,
+      policyDigest: registry().policyDigest, executionGid: config.execution.gid, writableUid: config.execution.writableUid, writableGid: config.execution.writableGid },
+    jobs: [jobA, jobB], output: join(runtimeRoot, 'output') };
+  runtimeConfig.policyDigest = (await import('./app/src/service/job-runtime.ts')).runtimePolicyDigest({ docker: runtimeConfig.docker, workspaces: runtimeConfig.workspaces, networkPolicyDigest: runtimeConfig.networkPolicyDigest });
+  const runtimeConfigPath = join(runtimeRoot, 'config.json'); writeFileSync(runtimeConfigPath, JSON.stringify(runtimeConfig), { mode: 0o600 }); chownSync(runtimeConfigPath, config.execution.uid, config.execution.gid);
+  const runtimeProbe = spawn('/usr/sbin/runuser', ['--user', 'crew-rootless-probe', '--', '/usr/bin/env', '-i', node, join(base, 'app/tests/proof/job-runtime/controller.mts'), runtimeConfigPath], { env: {}, stdio: ['ignore', 'pipe', 'pipe'] });
+  let runtimeStdout = '', runtimeStderr = '';
+  runtimeProbe.stdout.on('data', bytes => { runtimeStdout += bytes.toString(); }); runtimeProbe.stderr.on('data', bytes => { runtimeStderr += bytes.toString(); });
+  const runtimeResult = await new Promise((resolveDone, reject) => { runtimeProbe.once('error', reject); runtimeProbe.once('close', (code, signal) => resolveDone({ code, signal, stdout: runtimeStdout, stderr: runtimeStderr })); });
+  command('/usr/bin/cp', ['-a', join(runtimeRoot, 'output'), join(output, 'coding-runtime')]);
+  writeFileSync(join(output, 'coding-runtime-controller.json'), JSON.stringify(runtimeResult));
+  assert.equal(runtimeResult.code, 0, runtimeResult.stderr);
+  assert.equal(JSON.parse(readFileSync(join(output, 'coding-runtime/result.json'))).codingRuntime, 'passed');
+  evidence = { privilegedWorkspaceAllocator: 'passed', actualKernelPoolLock: true, competingOwnerRefused: true, beforeAndAfterPhysicalSetupCrashRecovered: true, stableProjectIds: true, unusedByteReservationsEnforced: true, noCapacityOvercommitOnRetry: true, actualRootlessWritesUnderAssignedUid: true, actualProjectEDQUOT: true, siblingWritableAtQuota: true, unknownPhysicalDirectoryHeld: true, lostRegistryHeld: true, incompleteAtomicWritesDiscarded: true, actualSystemdUnitAndPrivateUnixApi: true, productionHostQualification: 'unrun', runtimeOperationIntegration: 'passed-offline' };
 } finally {
   if (unitStarted) command('/usr/bin/systemctl', ['stop', 'crew-workspace-allocator.service']);
   writeFileSync(join(output, 'allocator-unit-journal.log'), command('/usr/bin/journalctl', ['--no-pager', '--unit', 'crew-workspace-allocator.service', '--lines', '120']));
