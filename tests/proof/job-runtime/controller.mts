@@ -2,18 +2,17 @@ import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { createInterface } from "node:readline";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { runtimeAttempt, RuntimeRefused, type RuntimeAttempt } from "../../../src/service/job-runtime-state.ts";
 import { JobRuntimeClient, runtimeClientConfiguration } from "../../../src/service/job-runtime-client.ts";
 import { canonicalDigest } from "../../../src/service/canonical-json.ts";
-import { jobFirewallIdentity } from "../../../src/service/job-egress-firewall.ts";
 
 const configPath = process.argv[2];
 const config = z.object({ directory: z.string(), installationId: z.uuid(), policyDigest: z.string(), docker: z.object({ socket: z.string(), imageId: z.string() }),
   api: runtimeClientConfiguration,
+  runtimeConfigurationPath: z.string(),
   workspaces: z.object({ poolPath: z.string() }), jobs: z.tuple([z.uuid(), z.uuid()]), output: z.string() }).parse(JSON.parse(await readFile(configPath, "utf8")));
 assert.equal(process.versions.node, "24.22.3"); assert.ok((process.getuid?.() ?? 0) >= 1000);
 const base = "/opt/crew-rootless-probe-29.10.1/quota-fixtures/app", node = "/opt/crew/runtime/bin/node";
@@ -21,16 +20,27 @@ const docker = (...args: string[]) => execFileSync("/opt/crew-rootless-probe-29.
   encoding: "utf8", timeout: 30000, maxBuffer: 1024 ** 2, env: { PATH: "/usr/sbin:/usr/bin:/sbin:/bin", DOCKER_HOST: `unix://${config.docker.socket}` } });
 const client = new JobRuntimeClient(config.api);
 let sequence = 0, managerSequence = 0;
-async function start() {
-  const child = spawn("/opt/crew/runtime/bin/job-runtime-launch", [config.directory, node, join(base, "tests/proof/job-runtime/child.mts"), configPath], { stdio: ["pipe", "pipe", "pipe"] });
+async function start(retry = 0): Promise<{ child: ReturnType<typeof spawn>; exit: Promise<void>; call: (action: string, value: unknown) => Promise<{ result: unknown } | { code: string }> }> {
+  const child = spawn("/opt/crew/runtime/bin/job-runtime-launch", [config.directory, node, join(base, "src/service/job-runtime-service.ts"), config.runtimeConfigurationPath], { stdio: ["pipe", "pipe", "pipe"] });
   let stderr = ""; child.stderr.on("data", bytes => { stderr += bytes.toString(); });
   const managerNumber = ++managerSequence;
   const exit = new Promise<void>((resolve, reject) => { child.once("error", reject); child.once("close", () => {
     void writeFile(join(config.output, `manager-${managerNumber}-stderr.txt`), stderr).then(() => resolve(), reject);
   }); });
-  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
-  const first = await lines.next(); assert.equal(first.done, false, stderr); assert.deepEqual(JSON.parse(first.value), { ready: true });
   child.stdin.end();
+  const probe = { jobId: randomUUID(), generation: 1, operationId: randomUUID(), attemptId: randomUUID() };
+  let ready = false;
+  for (let count = 0; count < 300; count++) {
+    if (child.exitCode !== null || child.signalCode !== null) {
+      await exit;
+      if (stderr.includes('"runtime_already_running"') && retry < 30) { await delay(100); return start(retry + 1); }
+      throw new Error(`Runtime startup failed: ${stderr}`);
+    }
+    try { await client.status(probe); }
+    catch (error) { if (error instanceof RuntimeRefused && error.code === "stale_generation") { ready = true; break; } }
+    await delay(100);
+  }
+  if (!ready) { child.kill("SIGKILL"); await exit; throw new Error(`Runtime startup deadline: ${stderr}`); }
   return { child, exit, async call(action: string, value: unknown) {
     const timer = setTimeout(() => child.kill("SIGKILL"), 30000);
     try {
@@ -51,7 +61,6 @@ async function start() {
   } };
 }
 let manager: Awaited<ReturnType<typeof start>> | undefined;
-const networks: string[] = [];
 const target = (jobId: string, generation = 1) => ({ jobId, generation, operationId: randomUUID(), attemptId: randomUUID() });
 const command = (text: string) => ({ kind: "command", command: text, purpose: "test", cwd: ".", timeoutMs: 600000 });
 async function invoke(action: string, value: unknown) {
@@ -60,7 +69,7 @@ async function invoke(action: string, value: unknown) {
 }
 async function finished(value: ReturnType<typeof target>) {
   const { jobId, generation, operationId, attemptId } = value;
-  for (let i = 0; i < 100; i++) {
+  for (let i = 0; i < 600; i++) {
     const attempt = runtimeAttempt.parse(await invoke("status", { jobId, generation, operationId, attemptId }));
     if (attempt.phase.kind === "completed") return attempt;
     assert.ok(["running", "starting", "finishing"].includes(attempt.phase.kind), JSON.stringify(attempt)); await delay(100);
@@ -74,11 +83,7 @@ async function acknowledge(attempt: RuntimeAttempt, generation = attempt.generat
 }
 let failed = false;
 try {
-  for (let index = 0; index < config.jobs.length; index++) {
-    const name = `crew-job-${config.jobs[index]}`;
-    const identity = jobFirewallIdentity({ installationId: config.installationId, jobId: config.jobs[index] });
-    docker("network", "create", "--internal", "--ipv6", "--opt", `com.docker.network.bridge.name=${identity.bridge}`, "--subnet", `10.240.${index + 1}.0/24`, "--subnet", `fd69:7:${index + 1}::/64`, "--label", `crew.runtime-fixture=${config.installationId}`, name); networks.push(name);
-  }
+  execFileSync("/opt/crew/runtime/bin/job-runtime-launch", [config.directory, node, join(base, "tests/proof/job-runtime/firewall.mts"), configPath], { env: {}, encoding: "utf8", timeout: 30000 });
   manager = await start();
   await writeFile(join(config.output, "api-ready"), "ready");
   let clientVerified = false;
@@ -111,6 +116,15 @@ try {
   assert.equal(readBack.phase.kind, "completed");
   if (readBack.phase.kind === "completed") assert.equal(JSON.parse(readBack.phase.result.text).text, "once");
   await acknowledge(readBack);
+  const failing = { ...target(jobB), request: command("printf intentional_failure >&2; exit 42") };
+  await invoke("dispatch", failing); const failedCommand = await finished(failing);
+  if (failedCommand.phase.kind !== "completed") throw new Error("Failed command outcome was lost");
+  assert.equal(failedCommand.phase.result.isError, true); assert.equal(JSON.parse(failedCommand.phase.result.text).exitCode, 42); await acknowledge(failedCommand);
+  const dependency = { ...target(jobB), request: command("curl --disable --fail --silent --show-error --max-time 30 --head https://download.docker.com/linux/static/stable/x86_64/docker-29.10.1.tgz") };
+  await invoke("dispatch", dependency); const downloaded = await finished(dependency);
+  if (downloaded.phase.kind !== "completed") throw new Error("Dependency request outcome was lost");
+  assert.equal(downloaded.phase.result.isError, false, downloaded.phase.result.text);
+  assert.match(JSON.parse(downloaded.phase.result.text).stdout.text, /HTTP\/.*200/); await acknowledge(downloaded);
   const continuing = { ...target(jobB), request: command("sleep 2; printf resumed >> effect-count; printf original_container_finished") };
   await invoke("dispatch", continuing); await restart();
   const recovered = await finished(continuing);
@@ -146,7 +160,7 @@ try {
   await writeFile(join(config.output, "result.json"), JSON.stringify({ codingRuntime: "passed", persistedResultReplayAfterManagerRestart: true, sameRunningContainerRecovered: true,
     staleNewOperationRefused: true, globalTwoContainerLimit: true, wholeContainerTerminationAndHeartbeatStopped: true, unknownResultPreservedAfterControl: true,
     actualRootAllocatorAndAssignedUid: true, repositoryDirectoryModeChangesAccepted: true, completionObservedWithoutWorkerPolling: true, actualPrivateUnixApiClient: true,
-    separateWorkerAccountVerified: true, productionEgressIntegration: "unrun", workflowSqlIntegration: "unrun" }));
+    separateWorkerAccountVerified: true, productionRuntimeEntrypoint: true, productionEgressIntegration: "passed-public-head-only", failedShellIsError: true, workflowSqlIntegration: "unrun" }));
 } catch (error) {
   failed = true;
   await writeFile(join(config.output, "failure.json"), JSON.stringify(error instanceof Error ? { message: error.message, stack: error.stack } : { message: "unknown" }));
@@ -163,7 +177,6 @@ try {
       docker("rm", "--force", id);
     }
     execFileSync("/opt/crew/runtime/bin/job-runtime-launch", [config.directory, node, join(base, "tests/proof/job-runtime/cleanup.mts"), configPath], { env: {}, encoding: "utf8", timeout: 30000 });
-    for (const name of networks) docker("network", "rm", name);
     await writeFile(join(config.output, "cleanup.json"), JSON.stringify({ managerReaped: true, knownAttemptContainersRemoved: true, fixtureNetworksRemoved: true }));
   } catch (error) {
     await writeFile(join(config.output, "cleanup-failure.json"), JSON.stringify(error instanceof Error ? { message: error.message } : { message: "unknown" }));

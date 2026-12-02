@@ -130,11 +130,13 @@ it cannot launch the operation again. A persistence failure after a write
 starts holds the manager until restart and reconciliation.
 
 The hosted `tests/proof/job-runtime/` fixture uses the actual allocator, assigned
-container UID, kernel lock, Docker API, cgroups, and tool image. Its internal
-bridges carry local fixture traffic only and run no public proxy. Public egress,
-SQL/Temporal dispatch, and production service installation are separate pending
-integration gates. The library requires a network provider; it has no automatic
-unconfined or direct-network fallback.
+container UID, kernel lock, Docker API, cgroups, and tool image. It launches the
+production runtime entrypoint with root-owned configuration, then drives its
+private API. The runtime owns each job's internal dual-stack bridge, separate
+proxy, and firewall rules. A public dependency HEAD request exercises their
+integration. Full bypass coverage of that lifecycle, SQL/Pi/Temporal dispatch,
+and installation on the production host remain qualification gates. There is
+no automatic unconfined or direct-network fallback.
 
 Repository commands may change permissions on their own workspace, home, and
 cache roots. The allocator checks their owner, device, project inheritance, and
@@ -154,8 +156,20 @@ compare their hashes, and then exercises public downloads and bypass attempts.
 Both execution images also check source readability as UID 65534 during the
 build. This rejects files hidden behind an untraversable parent directory even
 when a privileged image copy could read them.
-The production network allocator and firewall lifecycle still need to connect
-this image to `JobRuntime`; packaging alone does not qualify that integration.
+`JobEgress` connects this image to `JobRuntime`. Network and proxy identities,
+including interrupted setup/revocation, share version 2 of the private physical
+registry with attempts. Repository tools receive only their job's proxy address;
+the proxy receives bounded, credential-free policy through `CREW_EGRESS_CONFIG`.
+The service reads its configuration from a protected root-owned file. It checks
+image identity, both network attachments, listener health and private firewall
+rules before returning a lease. Revocation removes the proxy before control
+acknowledgment, then removes the job bridge once its last endpoint is gone.
+An interrupted termination continues on service restart.
+
+Each attempt binds its tool kind as well as its input digest. The host checks
+the returned kind and distinguishes the helper's exit from the repository
+command's exit. A shell failure, signal or timeout remains a tool error even
+when the helper successfully returned its JSON result.
 
 `RootlessNetworkNamespace` and `job-network-guard` restrict firewall changes to
 the dedicated daemon's network namespace. The guard first verifies the rootless

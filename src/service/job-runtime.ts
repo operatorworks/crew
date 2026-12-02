@@ -6,6 +6,7 @@ import { z } from "zod";
 import { canonicalDigest } from "./canonical-json.ts";
 import { JobDocker, type ContainerObservation } from "./job-docker.ts";
 import { JobWorkspaces } from "./job-workspace-client.ts";
+import { codingToolOutcome } from "./job-tools.ts";
 import { RuntimeState, RuntimeRefused, runtimeDispatch, runtimeTarget, runtimeScope, runtimeExit, runtimeTermination, runtimeAcknowledgment, type RuntimeAttempt } from "./job-runtime-state.ts";
 
 export const jobNetworkLease = z.strictObject({ jobId: z.uuid(), name: z.string().regex(/^crew-job-[a-f0-9-]{36}$/),
@@ -36,7 +37,7 @@ export class JobRuntime {
   }
   async preflight() {
     const { state, docker } = this.options, saved = state.snapshot();
-    for (const id of await docker.managed(saved.installationId)) {
+    for (const id of await docker.managed({ installationId: saved.installationId, role: "attempt" })) {
       const observation = await docker.inspect(id);
       if (!observation) throw hold();
       const attempt = saved.attempts.find(attempt => observation.Name === `/${attempt.containerName}`);
@@ -44,6 +45,7 @@ export class JobRuntime {
       if (["completed", "retired", "cancelled"].includes(attempt.phase.kind) || (attempt.phase.kind === "uncertain" && attempt.phase.termination)) throw hold();
       this.verify(attempt, observation);
     }
+    for (const job of saved.jobs) if (job.phase === "quiescing") await this.terminate({ jobId: job.jobId, generation: job.generation });
     if (!this.monitor) {
       this.monitor = setInterval(() => {
         if (this.monitoring) return;
@@ -231,8 +233,8 @@ export class JobRuntime {
       const raw = (await docker.logs(observation.Id)).trimEnd();
       if (Buffer.byteLength(raw) > 32768) throw hold();
       const parsed: unknown = JSON.parse(raw);
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || !("kind" in parsed) || typeof parsed.kind !== "string" || observation.State.OOMKilled || ![0, 1].includes(exit.exitCode)) throw hold();
-      result = { text: raw, isError: exit.exitCode !== 0 };
+      if (observation.State.OOMKilled || ![0, 1].includes(exit.exitCode)) throw hold();
+      result = { text: raw, ...codingToolOutcome(parsed, attempt.toolKind, exit.exitCode) };
     } catch {
       await docker.remove(observation.Id);
       await docker.confirmEmpty(observation.Id);

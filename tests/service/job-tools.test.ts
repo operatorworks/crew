@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { codingToolDefinitions, parseCodingTool } from "../../src/service/job-tools.ts";
+import { codingToolDefinitions, parseCodingTool, codingToolOutcome } from "../../src/service/job-tools.ts";
 
 test("coding tool proposals preserve exact file and shell text with explicit guarded edits", () => {
   const body = "\ufeff  e\u0301\n\tKeep this exactly.\n";
@@ -9,6 +9,17 @@ test("coding tool proposals preserve exact file and shell text with explicit gua
   assert.equal(parseCodingTool({ name: "run_command", arguments: { command, purpose: "test" } }).kind, "command");
   assert.deepEqual(parseCodingTool({ name: "run_command", arguments: { command, purpose: "test" } }), { kind: "command", command, purpose: "test", cwd: ".", timeoutMs: 600000 });
   assert.throws(() => parseCodingTool({ name: "write_file", arguments: { path: "src/file.txt", text: body } }));
+});
+
+test("failed commands remain errors even when the helper itself exited successfully", () => {
+  const success = { kind: "command", exitCode: 0, signal: null, timedOut: false };
+  assert.deepEqual(codingToolOutcome(success, "command", 0), { isError: false });
+  for (const result of [{ ...success, exitCode: 42 }, { ...success, exitCode: null, signal: "SIGKILL" }, { ...success, timedOut: true }]) {
+    assert.deepEqual(codingToolOutcome(result, "command", 0), { isError: true });
+  }
+  assert.deepEqual(codingToolOutcome({ kind: "failed", code: "file_changed" }, "write", 1), { isError: true });
+  assert.throws(() => codingToolOutcome({ kind: "read" }, "command", 0));
+  assert.throws(() => codingToolOutcome(success, "command", 1));
 });
 
 test("untrusted proposals cannot supply host paths, runtime flags, credentials or publication operations", () => {

@@ -62,8 +62,8 @@ export class JobDocker {
       operation.once("error", () => reject(hold())); operation.end(encoded);
     });
   }
-  async managed(installationId: string) {
-    const filters = encodeURIComponent(JSON.stringify({ label: [`crew.installation=${z.uuid().parse(installationId)}`, "crew.role=attempt"] }));
+  async managed(input: { installationId: string; role: "attempt" | "proxy" }) {
+    const filters = encodeURIComponent(JSON.stringify({ label: [`crew.installation=${z.uuid().parse(input.installationId)}`, `crew.role=${input.role}`] }));
     return z.array(z.object({ Id: containerId })).parse(JSON.parse((await this.call("GET", `/containers/json?all=1&filters=${filters}`)).toString("utf8"))).map(value => value.Id);
   }
   async inspect(idOrName: string): Promise<ContainerObservation | null> {
@@ -104,9 +104,9 @@ export class JobDocker {
     return z.object({ Id: containerId }).parse(JSON.parse((await this.call("POST", "/networks/create", { Name: input.name, Driver: "bridge", CheckDuplicate: true,
       Internal: input.internal, EnableIPv6: true, Labels: input.labels, Options: { "com.docker.network.bridge.name": input.bridge }, IPAM: { Driver: "default", Config: input.subnets } })).toString("utf8"))).Id;
   }
-  async connectNetwork(input: { networkId: string; containerId: string; ipv4?: string; ipv6?: string }) {
+  async connectNetwork(input: { networkId: string; containerId: string; addresses: { ipv4: string; ipv6: string } | null }) {
     await this.call("POST", `/networks/${containerId.parse(input.networkId)}/connect`, { Container: containerId.parse(input.containerId),
-      EndpointConfig: { IPAMConfig: { ...(input.ipv4 ? { IPv4Address: input.ipv4 } : {}), ...(input.ipv6 ? { IPv6Address: input.ipv6 } : {}) } } }, [200, 201, 204]);
+      EndpointConfig: { IPAMConfig: input.addresses ? { IPv4Address: input.addresses.ipv4, IPv6Address: input.addresses.ipv6 } : {} } }, [200, 201, 204]);
   }
   async removeNetwork(id: string) { await this.call("DELETE", `/networks/${containerId.parse(id)}`, undefined, [204, 404]); }
   async logs(id: string) {

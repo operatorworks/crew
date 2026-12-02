@@ -1,10 +1,44 @@
 import { createServer } from "node:http";
-import { chmod, chown, lstat, realpath, unlink } from "node:fs/promises";
+import { chmod, chown, lstat, realpath, unlink, open } from "node:fs/promises";
 import { createConnection } from "node:net";
+import { constants } from "node:fs";
+import { parseArgs } from "node:util";
 import { dirname } from "node:path";
 import { z } from "zod";
-import { JobRuntime } from "./job-runtime.ts";
-import { RuntimeRefused } from "./job-runtime-state.ts";
+import { JobRuntime, runtimePolicyDigest } from "./job-runtime.ts";
+import { RuntimeState, RuntimeRefused } from "./job-runtime-state.ts";
+import { runtimeClientConfiguration } from "./job-runtime-client.ts";
+import { JobDocker, dockerConfiguration } from "./job-docker.ts";
+import { JobWorkspaces, workspaceClientConfiguration } from "./job-workspace-client.ts";
+import { JobEgress, egressConfiguration, jobEgressPolicyDigest } from "./job-egress.ts";
+
+export const jobRuntimeConfiguration = z.strictObject({ version: z.literal(1), installationId: z.uuid(), directory: z.string().startsWith("/"),
+  docker: dockerConfiguration, workspaces: workspaceClientConfiguration, egress: egressConfiguration, api: runtimeClientConfiguration });
+export const jobRuntimePolicyDigest = (config: z.infer<typeof jobRuntimeConfiguration>) =>
+  runtimePolicyDigest({ docker: config.docker, workspaces: config.workspaces, networkPolicyDigest: jobEgressPolicyDigest(config.egress) });
+export async function openJobRuntime(input: unknown) {
+  const config = jobRuntimeConfiguration.parse(input);
+  if (config.api.executionUid !== process.getuid?.() || config.api.executionGid !== process.getgid?.()) throw new RuntimeRefused("host_unqualified");
+  const stage = (phase: string) => process.stderr.write(JSON.stringify({ event: "crew.runtime.bootstrap", phase, installationId: config.installationId }) + "\n");
+  const policyDigest = jobRuntimePolicyDigest(config);
+  stage("state");
+  const state = await RuntimeState.open({ directory: config.directory, installationId: config.installationId, policyDigest });
+  stage("docker");
+  const docker = await JobDocker.open(config.docker, config.installationId);
+  stage("egress");
+  const networks = await JobEgress.open({ state, docker }, config.egress);
+  const runtime = new JobRuntime({ state, docker, workspaces: new JobWorkspaces(config.workspaces), networks });
+  return { runtime, state, config };
+}
+
+export async function readJobRuntimeConfiguration(path: string) {
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    const metadata = await file.stat();
+    if (!metadata.isFile() || metadata.uid !== 0 || metadata.nlink !== 1 || (metadata.mode & 0o022) || metadata.size > 65536) throw new RuntimeRefused("host_unqualified");
+    return jobRuntimeConfiguration.parse(JSON.parse(await file.readFile("utf8")));
+  } finally { await file.close(); }
+}
 
 /** Crew workers join only the API's client group, not the execution account's
  * primary group or Docker socket directory. No control socket enters a job. */
@@ -63,4 +97,17 @@ export async function jobRuntimeServer(runtime: JobRuntime, input: { socketPath:
   try { await chown(config.socketPath, uid, config.clientGid); await chmod(config.socketPath, 0o660); }
   catch (error) { server.close(); throw error; }
   return server;
+}
+
+if (import.meta.main) {
+  try {
+    const args = parseArgs({ options: { config: { type: "string" } }, strict: true, allowPositionals: false }).values;
+    if (!args.config) throw new RuntimeRefused("host_unqualified");
+    const { runtime, config } = await openJobRuntime(await readJobRuntimeConfiguration(args.config));
+    await jobRuntimeServer(runtime, { socketPath: config.api.socket, clientGid: config.api.clientGid });
+    process.stderr.write(JSON.stringify({ event: "crew.runtime.ready" }) + "\n");
+  } catch (error) {
+    process.stderr.write(JSON.stringify({ event: "crew.runtime.startup_refused", code: error instanceof RuntimeRefused ? error.code : "host_unqualified" }) + "\n");
+    process.exitCode = 1;
+  }
 }

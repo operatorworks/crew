@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { canonicalDigest } from "./canonical-json.ts";
-import { codingToolRequest } from "./job-tools.ts";
+import { codingToolRequest, codingToolKind } from "./job-tools.ts";
+import { egressState } from "./job-egress-contract.ts";
 
 const uuid = z.uuid().overwrite(value => value.toLowerCase());
 const generation = z.int().positive().max(Number.MAX_SAFE_INTEGER);
@@ -30,11 +31,11 @@ const phase = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("uncertain"), containerId: containerId.nullable(), reason: z.enum(["start_unproven", "handle_unproven", "result_unproven", "termination_unproven"]), termination: runtimeTermination.nullable() }),
   z.strictObject({ kind: z.literal("cancelled") }),
 ]);
-export const runtimeAttempt = runtimeTarget.extend({ inputDigest: digest, containerName: z.string().regex(/^crew-attempt-[a-f0-9-]{36}$/), phase });
+export const runtimeAttempt = runtimeTarget.extend({ inputDigest: digest, toolKind: codingToolKind, containerName: z.string().regex(/^crew-attempt-[a-f0-9-]{36}$/), phase });
 export type RuntimeAttempt = z.infer<typeof runtimeAttempt>;
 const authority = runtimeScope.extend({ adoptionId: uuid, phase: z.enum(["active", "quiescing", "quiesced"]) });
-const registry = z.strictObject({ version: z.literal(1), installationId: uuid, policyDigest: digest,
-  jobs: z.array(authority).max(1024), attempts: z.array(runtimeAttempt).max(4096) });
+const registry = z.strictObject({ version: z.literal(2), installationId: uuid, policyDigest: digest,
+  jobs: z.array(authority).max(1024), attempts: z.array(runtimeAttempt).max(4096), network: egressState.nullable() });
 type Registry = z.infer<typeof registry>;
 const missing = (error: unknown) => error instanceof Error && "code" in error && error.code === "ENOENT";
 
@@ -85,7 +86,7 @@ export class RuntimeState {
       } finally { await file.close(); }
     } catch (error) {
       if (!missing(error) || (await readdir(input.directory)).length) throw hold();
-      saved = registry.parse({ version: 1, installationId: input.installationId, policyDigest: input.policyDigest, jobs: [], attempts: [] });
+      saved = registry.parse({ version: 2, installationId: input.installationId, policyDigest: input.policyDigest, jobs: [], attempts: [], network: null });
     }
     if (saved.installationId !== input.installationId || saved.policyDigest !== input.policyDigest ||
         new Set(saved.jobs.map(job => job.jobId)).size !== saved.jobs.length ||
@@ -100,6 +101,12 @@ export class RuntimeState {
     const next = this.tail.then(() => { if (this.broken) throw hold(); return run(); }); this.tail = next.then(() => {}, () => {}); return next;
   }
   snapshot() { if (this.broken) throw hold(); return structuredClone(this.value); }
+  networkState() { if (this.broken) throw hold(); return structuredClone(this.value.network); }
+  async updateNetworkState(input: unknown) {
+    const network = egressState.parse(input);
+    if (network.leases.some(lease => !this.value.jobs.some(job => job.jobId === lease.jobId))) throw new RuntimeRefused("runtime_conflict");
+    await this.persist({ ...this.value, network });
+  }
   executing() {
     if (this.broken) throw hold();
     return this.value.attempts.filter(attempt => ["running", "starting", "finishing"].includes(attempt.phase.kind)).map(attempt => structuredClone(attempt));
@@ -143,7 +150,7 @@ export class RuntimeState {
     if (this.value.attempts.some(attempt => attempt.jobId === value.jobId && !settled(attempt))) throw new RuntimeRefused("runtime_busy");
     if (this.value.attempts.filter(occupiesRuntime).length >= 2) throw new RuntimeRefused("runtime_busy");
     const attempt = runtimeAttempt.parse({ jobId: value.jobId, generation: value.generation, operationId: value.operationId, attemptId: value.attemptId,
-      inputDigest, containerName: `crew-attempt-${value.attemptId}`, phase: { kind: "intent" } });
+      inputDigest, toolKind: value.request.kind, containerName: `crew-attempt-${value.attemptId}`, phase: { kind: "intent" } });
     await this.persist({ ...this.value, attempts: [...this.value.attempts, attempt] });
     return { fresh: true, attempt };
   }

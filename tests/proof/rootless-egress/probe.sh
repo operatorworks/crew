@@ -181,7 +181,8 @@ create crew-sibling-canary --network crew-job-b --ip 172.29.252.90 --ip6 fd42:63
 start crew-egress-canary;start crew-sibling-canary;ready "$crew_work/ecanary/ready.json";ready "$crew_work/bcanary/ready.json"
 for role in a b;do
  if [[ $role == a ]];then j4=172.29.251.2;j6=fd42:6372:6577:fa::2;e4=172.29.253.2;e6=fd42:6372:6577:fe::2;else j4=172.29.252.2;j6=fd42:6372:6577:fb::2;e4=172.29.253.3;e6=fd42:6372:6577:fe::3;fi
- create "crew-proxy-$role" --network "crew-job-$role" --ip "$j4" --ip6 "$j6" --dns 172.29.253.53 --sysctl net.ipv4.ip_forward=0 --sysctl net.ipv6.conf.all.forwarding=0 --mount "type=bind,source=$crew_programs/config-proxy-$role,target=/config,readonly" --mount "type=bind,source=$crew_work/proxy-$role,target=/state" "$crew_proxy_image"
+ crew_proxy_configuration=$(cat "$crew_programs/config-proxy-$role/proxy.json")
+ create "crew-proxy-$role" --network "crew-job-$role" --ip "$j4" --ip6 "$j6" --dns 172.29.253.53 --sysctl net.ipv4.ip_forward=0 --sysctl net.ipv6.conf.all.forwarding=0 --env "CREW_EGRESS_CONFIG=$crew_proxy_configuration" --mount "type=bind,source=$crew_work/proxy-$role,target=/state" "$crew_proxy_image"
  as_exec timeout --kill-after=2s 15s docker network connect --ip "$e4" --ip6 "$e6" crew-egress-out "crew-proxy-$role"
  start "crew-proxy-$role";ready "$crew_work/proxy-$role/ready.json"
  crew_proxy_healthy=0

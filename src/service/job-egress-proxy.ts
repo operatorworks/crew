@@ -2,20 +2,14 @@
 import {createServer,request as httpRequest} from 'node:http';
 import {connect,isIP} from 'node:net';
 import {Resolver} from 'node:dns/promises';
-import {constants,openSync,closeSync,fstatSync,readFileSync,writeFileSync} from 'node:fs';
+import {readFileSync,writeFileSync} from 'node:fs';
 import {networkInterfaces} from 'node:os';
 import {once} from 'node:events';
 import {choose,connectTarget,httpTarget,sameAddress,Denied} from './job-egress-policy.ts';
 import {TargetRefusedError,type ResolvedAddress} from './webhook-target.ts';
-import {egressProxyConfig} from './job-egress-contract.ts';
+import {readEgressProxyConfig} from './job-egress-contract.ts';
 if(process.getuid?.()!==65534||process.env.CREW_EGRESS_PROXY!=='1')throw new Error('dedicated proxy container required');
-const descriptor=openSync('/config/proxy.json',constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
-let input:unknown;
-try{
- const metadata=fstatSync(descriptor);if(!metadata.isFile()||metadata.size>16384)throw new Error('invalid proxy configuration file');
- input=JSON.parse(readFileSync(descriptor,'utf8'));
-}finally{closeSync(descriptor);}
-const config=egressProxyConfig.parse(input);
+const config=readEgressProxyConfig(process.env.CREW_EGRESS_CONFIG);
 for(const path of ['/proc/sys/net/ipv4/ip_forward','/proc/sys/net/ipv6/conf/all/forwarding'])if(readFileSync(path,'utf8').trim()!=='0')throw new Error('proxy kernel forwarding must be disabled');
 const own=Object.values(networkInterfaces()).flatMap(addresses=>addresses?.map(address=>address.address)??[]);
 if(config.bind.some((ip:string)=>!own.some(candidate=>sameAddress(ip,candidate))))throw new Error('listener is not a job-facing interface');
