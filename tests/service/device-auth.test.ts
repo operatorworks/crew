@@ -83,7 +83,7 @@ test("public listener never enters static-token or legacy dispatch; pairing and 
   const listed=await list.json();assert.deepEqual(listed,{devices:[a.device]});
   assert.equal(JSON.stringify(listed).includes(a.bearer),false);
   assert.equal((await fetch(url+"/v1/devices/pairings",{method:"POST",headers:{Authorization:a.header},body:"{}"})).status,201);
-  const revoke=await fetch(url+`/v1/devices/${a.deviceId}/revoke`,{method:"POST",headers:{Authorization:a.header},body:"{}"});assert.equal(revoke.status,200);
+  const revoke=await fetch(url+`/v1/devices/${a.deviceId.toUpperCase()}/revoke`,{method:"POST",headers:{Authorization:a.header},body:"{}"});assert.equal(revoke.status,200);
   assert.equal((await fetch(url+"/v1/devices",{headers:{Authorization:a.header}})).status,401);
 });
 

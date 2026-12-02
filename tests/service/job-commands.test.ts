@@ -23,12 +23,12 @@ test("job admission retries preserve one job, exact text, immutable memory snaps
   const member=await store.spawn({ownerId:a.ownerId,requestId:randomUUID(),engine:"pi",profile:"fixture.v1",instructions:"Be precise"});
   await pool.query(`INSERT INTO birbcrew_ts.member_memories(owner_id,member_id,create_request_id,body) VALUES($1,$2,$3,'owner memory')`,[a.ownerId,member.memberId,randomUUID()]);
   const input={jobId:randomUUID(),commandId:randomUUID(),title:"Issue",text:"  é e\u0301 🪶\n"};
-  const receipts=await Promise.all(Array.from({length:5},() => auth.within(a.header,(db,actor) => jobs.create(db,actor,member.memberId,input))));
+  const receipts=await Promise.all(Array.from({length:5},(_,n) => auth.within(a.header,(db,actor) => jobs.create(db,actor,n%2 ? member.memberId : member.memberId.toUpperCase(),input))));
   assert.ok(receipts.every(receipt => JSON.stringify(receipt) === JSON.stringify(receipts[0])));
   assert.equal(receipts[0].outcome.kind,"admitted");
   const row=(await pool.query("SELECT * FROM birbcrew_ts.coding_jobs")).rows[0];
   assert.equal(row.memory_snapshot[0].body,"owner memory");assert.match(row.instructions,/Be precise/);
-  assert.equal(row.state.work,"blocked");assert.equal(row.state.execution.kind,"idle");
+  assert.equal(row.state.memberId,member.memberId);assert.equal(row.state.work,"blocked");assert.equal(row.state.execution.kind,"idle");
   for(const table of ["coding_jobs","job_episodes","job_commands","job_events","job_wakeups"]) assert.equal((await pool.query(`SELECT count(*)::int AS n FROM birbcrew_ts.${table}`)).rows[0].n,1,table);
   const page=await store.transaction(db => jobs.history(db,a.ownerId,input.jobId,{}));assert.equal(page.events[0].payload.kind,"message");
   assert.deepEqual(page.events[0].payload,{kind:"message",commandId:input.commandId,text:input.text});

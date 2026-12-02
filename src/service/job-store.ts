@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { z } from "zod";
-import { createJobSchema, jobCommandSchema, jobSchema, commandReceiptSchema, jobEventSchema,
+import { uuid, createJobSchema, jobCommandSchema, jobSchema, commandReceiptSchema, jobEventSchema,
   jobPageQuerySchema, historyQuerySchema, jobIdSchema, commandIdSchema, type JobEvent } from "@birbcrew/client/contract";
 import type { PoolClient } from "pg";
 import { canonicalDigest, hasProtoKey } from "./canonical-json.ts";
@@ -11,7 +10,7 @@ import { memberFixedContext } from "./instructions.ts";
  * No workflow, slot acquisition or effect dispatch is implemented here. */
 export class JobStore {
   async create(db: PoolClient, actor: DeviceActor, memberId: string, input: unknown) {
-    const member = z.uuid().parse(memberId);
+    const member = uuid.parse(memberId);
     if (hasProtoKey(input)) throw new NativeApiError(400,"invalid_input");
     const value = createJobSchema.parse(input);
     const payload = {kind:"create",memberId:member,...value};

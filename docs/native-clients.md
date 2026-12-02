@@ -20,7 +20,7 @@ The production-facing device gateway currently serves only these routes:
 | POST | `/v1/devices/{deviceId}/revoke` |
 | GET | `/v1/models` |
 
-Other native routes in OpenAPI are contracts for subsequent packages, **not available endpoints**. Public device mode rejects static tokens and never dispatches legacy member/routine APIs. No coding admission, execution, push registration or job stream is exposed yet. The old static-token gateway remains loopback-only for existing fixtures/admin use.
+Other native routes in OpenAPI are contracts for subsequent packages, **not available endpoints**. Public device mode rejects static tokens and never dispatches legacy member/routine APIs. No coding admission, execution, push registration or job stream is exposed yet. The old static-token gateway remains loopback-only for existing fixtures/admin use. The portable client requires HTTPS for native operations and device bearers; local fixtures must explicitly set `allowInsecureLoopback: true` and use a loopback address. Pairing redemption omits Authorization and sends only the bearer digest. Invitation creation is intentionally not replayable: a lost reply cannot recover the random secret; do not retry automatically, and an explicit new invitation uses another slot until expiry.
 
 ## Runtime gate and remaining work
 

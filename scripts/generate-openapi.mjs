@@ -3,7 +3,7 @@ import { z } from "zod";
 import { RunAgentInputSchema } from "@ag-ui/core/schemas";
 import {
   routes,
-  observerPath,
+  observerPath, jobObserverPath,
   errorSchema,
   jsonValueSchema,
   instructionsSummarySchema,
@@ -77,10 +77,10 @@ for (const [name, route] of Object.entries(routes)) {
   }
 }
 const observationInput = RunAgentInputSchema.extend({
-  messages: z.tuple([]),
-  tools: z.tuple([]),
-  context: z.tuple([]),
-  resume: z.tuple([]).optional(),
+  messages: z.array(z.never()).length(0),
+  tools: z.array(z.never()).length(0),
+  context: z.array(z.never()).length(0),
+  resume: z.array(z.never()).length(0).optional(),
   state: z.strictObject({}).nullable().optional(),
   forwardedProps: z.strictObject({}).nullable().optional(),
 });
@@ -102,7 +102,7 @@ const errorResponses = {
 };
 const errors = (command, gone) =>
   Object.fromEntries(
-    [400, 401, 404, 405, 409, ...(gone ? [410] : []), 413, 500, 503].map((status) => [
+    [400, 401, 404, 405, 409, ...(gone ? [410] : []), 413, 429, 500, 503].map((status) => [
       status,
       {
         $ref: `#/components/responses/${status < 500 ? "Error" : command ? "CommandUnavailable" : "Unavailable"}`,
@@ -141,7 +141,13 @@ for (const [operationId, route] of Object.entries(routes)) {
     jobHistory:"contract-only",jobArtifact:"contract-only",registerPush:"contract-only",unregisterPush:"contract-only",
   };
   if (nativeStatus[operationId]) operation["x-native-implementation"] = nativeStatus[operationId];
-  if (operationId === "pairDevice") operation.security = [];
+  if (route.public) operation.security = [];
+  if (operationId === "createPairing") {
+    operation.description = "Create one random invitation. This operation is not idempotent. If its reply is lost, the secret cannot be recovered because only its digest is retained. Do not retry automatically. An explicit new request creates another invitation and uses another slot until the ten-minute expiry.";
+    for (const status of [500,503]) operation.responses[status] = {
+      description: "Creation outcome unknown. An invitation may have been created, but its secret cannot be recovered. Do not retry automatically; an explicit new invitation consumes another outstanding slot until expiry.", content: content(errorSchema),
+    };
+  }
   if (route.body)
     operation.requestBody = { required: true, content: content(route.body) };
   if (route.unknownOutcomeErrors) {
@@ -225,11 +231,12 @@ paths[observerPath] = {
     },
   },
 };
-paths["/v1/jobs/{jobId}/events"] = structuredClone(paths[observerPath]);
-paths["/v1/jobs/{jobId}/events"].post.operationId = "observeJob";
-paths["/v1/jobs/{jobId}/events"].post["x-native-implementation"] = "contract-only";
-paths["/v1/jobs/{jobId}/events"].post.parameters = [
-  ...parameters("/v1/jobs/{jobId}/events"),
+paths[jobObserverPath] = structuredClone(paths[observerPath]);
+paths[jobObserverPath].post.operationId = "observeJob";
+paths[jobObserverPath].post.description = "Read-only official AG-UI observation. threadId must equal jobId. Submit empty messages/tools/context/resume and empty or null state/forwardedProps. Last-Event-ID carries the last received job event sequence; the server sends a canonical snapshot at watermark S then committed events after S. An expired cursor returns 410/CURSOR_EXPIRED; reconnect without a cursor for a fresh snapshot. This endpoint never submits work.";
+paths[jobObserverPath].post["x-native-implementation"] = "contract-only";
+paths[jobObserverPath].post.parameters = [
+  ...parameters(jobObserverPath),
   { name: "Last-Event-ID", in: "header", required: false, schema: { type: "string", pattern: "^[0-9]+$" } },
 ];
 // The wire contract describes values received by the parser, before the SDK strips additive fields.

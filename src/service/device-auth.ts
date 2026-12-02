@@ -1,6 +1,6 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { Client, type PoolClient } from "pg";
-import { deviceSchema, pairDeviceSchema, type Device } from "@birbcrew/client/contract";
+import { deviceSchema, pairDeviceSchema, pairingSecretSchema, type Device } from "@birbcrew/client/contract";
 import { z } from "zod";
 import { canonicalDigest, hasProtoKey } from "./canonical-json.ts";
 import type { MemberStore } from "./store.ts";
@@ -11,7 +11,7 @@ export class NativeApiError extends Error {
   constructor(status: number, code: string) { super(code); this.status=status; this.code=code; }
 }
 export const sha256 = (text: string) => createHash("sha256").update(text).digest();
-const secret = z.string().regex(/^[A-Za-z0-9_-]{43}$/).refine(text => Buffer.from(text, "base64url").toString("base64url") === text);
+const secret = pairingSecretSchema;
 const uuid = z.uuid().refine(text => text === text.toLowerCase());
 export function parseDeviceBearer(header: string | undefined) {
   const match = /^Bearer crewd\.([0-9a-f-]{36})\.([A-Za-z0-9_-]{43})$/.exec(header ?? "");
@@ -77,7 +77,6 @@ export class DeviceAuth {
     if (!permitted) throw new NativeApiError(429, "pairing_rate_limited");
     if (hasProtoKey(input)) throw new NativeApiError(400, "invalid_input");
     const value = pairDeviceSchema.parse(input);
-    if (!secret.safeParse(value.invitation).success) throw new NativeApiError(400, "invalid_input");
     return this.store.transaction(async db => {
       const { rows: [invite] } = await db.query<{ owner_id: string; consumed_at: Date | null; device_id: string | null;
         redemption_digest: string | null; redemption_receipt: unknown; valid: boolean; recoverable: boolean }>(`SELECT *,expires_at>clock_timestamp() AS valid,

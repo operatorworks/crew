@@ -143,7 +143,8 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 200,
-            "x-max-utf8-bytes": 200
+            "pattern": "^[^\\u0000]*$",
+            "x-maxUtf8Bytes": 200
           },
           "memberId": {
             "type": "string",
@@ -3131,7 +3132,8 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 200,
-            "x-max-utf8-bytes": 200
+            "pattern": "^[^\\u0000]*$",
+            "x-maxUtf8Bytes": 200
           },
           "requestId": {
             "type": "string",
@@ -3303,13 +3305,15 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 200,
-            "x-max-utf8-bytes": 200
+            "pattern": "^[^\\u0000]*$",
+            "x-maxUtf8Bytes": 200
           },
           "text": {
             "type": "string",
             "minLength": 1,
             "maxLength": 65536,
-            "x-max-utf8-bytes": 65536
+            "pattern": "^[^\\u0000]*$",
+            "x-maxUtf8Bytes": 65536
           }
         },
         "required": [
@@ -3391,7 +3395,8 @@
                   "reason": {
                     "type": "string",
                     "maxLength": 128,
-                    "x-max-utf8-bytes": 128
+                    "pattern": "^[^\\u0000]*$",
+                    "x-maxUtf8Bytes": 128
                   }
                 },
                 "required": [
@@ -3477,7 +3482,8 @@
           "title": {
             "type": "string",
             "maxLength": 200,
-            "x-max-utf8-bytes": 200
+            "pattern": "^[^\\u0000]*$",
+            "x-maxUtf8Bytes": 200
           },
           "revision": {
             "type": "integer",
@@ -3621,7 +3627,8 @@
               {
                 "type": "string",
                 "maxLength": 256,
-                "x-max-utf8-bytes": 256
+                "pattern": "^[^\\u0000]*$",
+                "x-maxUtf8Bytes": 256
               },
               {
                 "type": "null"
@@ -3678,7 +3685,8 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 65536,
-                    "x-max-utf8-bytes": 65536
+                    "pattern": "^[^\\u0000]*$",
+                    "x-maxUtf8Bytes": 65536
                   }
                 },
                 "required": [
@@ -3759,7 +3767,8 @@
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 65536,
-                    "x-max-utf8-bytes": 65536
+                    "pattern": "^[^\\u0000]*$",
+                    "x-maxUtf8Bytes": 65536
                   }
                 },
                 "required": [
@@ -3771,59 +3780,114 @@
                 "additionalProperties": false
               },
               {
-                "type": "object",
-                "properties": {
-                  "kind": {
-                    "type": "string",
-                    "const": "resolveRecovery"
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "const": "resolveRecovery"
+                      },
+                      "cardId": {
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                      },
+                      "version": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "operationId": {
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                      },
+                      "evidenceDigest": {
+                        "type": "string",
+                        "pattern": "^[a-f0-9]{64}$"
+                      },
+                      "jobRevision": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "disposition": {
+                        "type": "string",
+                        "const": "authorize_linked_operation"
+                      },
+                      "acknowledgePossibleDuplication": {
+                        "type": "boolean",
+                        "const": true
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "cardId",
+                      "version",
+                      "operationId",
+                      "evidenceDigest",
+                      "jobRevision",
+                      "disposition",
+                      "acknowledgePossibleDuplication"
+                    ],
+                    "additionalProperties": false
                   },
-                  "cardId": {
-                    "type": "string",
-                    "format": "uuid",
-                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                  },
-                  "version": {
-                    "type": "integer",
-                    "exclusiveMinimum": 0,
-                    "maximum": 9007199254740991
-                  },
-                  "operationId": {
-                    "type": "string",
-                    "format": "uuid",
-                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                  },
-                  "evidenceDigest": {
-                    "type": "string",
-                    "pattern": "^[a-f0-9]{64}$"
-                  },
-                  "jobRevision": {
-                    "type": "integer",
-                    "minimum": 0,
-                    "maximum": 9007199254740991
-                  },
-                  "disposition": {
-                    "type": "string",
-                    "enum": [
-                      "adopt_verified_result",
-                      "retain_uncertainty_and_stop",
-                      "authorize_linked_operation"
-                    ]
-                  },
-                  "acknowledgePossibleDuplication": {
-                    "type": "boolean"
+                  {
+                    "type": "object",
+                    "properties": {
+                      "kind": {
+                        "type": "string",
+                        "const": "resolveRecovery"
+                      },
+                      "cardId": {
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                      },
+                      "version": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "operationId": {
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                      },
+                      "evidenceDigest": {
+                        "type": "string",
+                        "pattern": "^[a-f0-9]{64}$"
+                      },
+                      "jobRevision": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "disposition": {
+                        "type": "string",
+                        "enum": [
+                          "adopt_verified_result",
+                          "retain_uncertainty_and_stop"
+                        ]
+                      },
+                      "acknowledgePossibleDuplication": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "cardId",
+                      "version",
+                      "operationId",
+                      "evidenceDigest",
+                      "jobRevision",
+                      "disposition",
+                      "acknowledgePossibleDuplication"
+                    ],
+                    "additionalProperties": false
                   }
-                },
-                "required": [
-                  "kind",
-                  "cardId",
-                  "version",
-                  "operationId",
-                  "evidenceDigest",
-                  "jobRevision",
-                  "disposition",
-                  "acknowledgePossibleDuplication"
-                ],
-                "additionalProperties": false
+                ]
               }
             ]
           }
@@ -3892,7 +3956,8 @@
                         "text": {
                           "type": "string",
                           "maxLength": 65536,
-                          "x-max-utf8-bytes": 65536
+                          "pattern": "^[^\\u0000]*$",
+                          "x-maxUtf8Bytes": 65536
                         }
                       },
                       "required": [
@@ -3943,7 +4008,8 @@
                         "text": {
                           "type": "string",
                           "maxLength": 32768,
-                          "x-max-utf8-bytes": 32768
+                          "pattern": "^[^\\u0000]*$",
+                          "x-maxUtf8Bytes": 32768
                         },
                         "truncated": {
                           "type": "boolean"
@@ -3966,80 +4032,164 @@
                           "const": "recovery"
                         },
                         "card": {
-                          "type": "object",
-                          "properties": {
-                            "kind": {
-                              "type": "string",
-                              "const": "recovery"
+                          "oneOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "kind": {
+                                  "type": "string",
+                                  "const": "recovery"
+                                },
+                                "cardId": {
+                                  "type": "string",
+                                  "format": "uuid",
+                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                },
+                                "version": {
+                                  "type": "integer",
+                                  "exclusiveMinimum": 0,
+                                  "maximum": 9007199254740991
+                                },
+                                "jobRevision": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                },
+                                "operationId": {
+                                  "type": "string",
+                                  "format": "uuid",
+                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                },
+                                "attemptHandles": {
+                                  "maxItems": 24,
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string",
+                                    "maxLength": 256,
+                                    "pattern": "^[^\\u0000]*$",
+                                    "x-maxUtf8Bytes": 256
+                                  }
+                                },
+                                "evidenceDigest": {
+                                  "type": "string",
+                                  "pattern": "^[a-f0-9]{64}$"
+                                },
+                                "partialEffect": {
+                                  "type": "string",
+                                  "maxLength": 4096,
+                                  "pattern": "^[^\\u0000]*$",
+                                  "x-maxUtf8Bytes": 4096
+                                },
+                                "terminationProven": {
+                                  "type": "boolean",
+                                  "const": false
+                                },
+                                "dispositions": {
+                                  "type": "array",
+                                  "prefixItems": [
+                                    {
+                                      "type": "string",
+                                      "const": "retain_uncertainty_and_stop"
+                                    }
+                                  ],
+                                  "minItems": 1,
+                                  "maxItems": 1
+                                }
+                              },
+                              "required": [
+                                "kind",
+                                "cardId",
+                                "version",
+                                "jobRevision",
+                                "operationId",
+                                "attemptHandles",
+                                "evidenceDigest",
+                                "partialEffect",
+                                "terminationProven",
+                                "dispositions"
+                              ],
+                              "additionalProperties": false
                             },
-                            "cardId": {
-                              "type": "string",
-                              "format": "uuid",
-                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                            },
-                            "version": {
-                              "type": "integer",
-                              "exclusiveMinimum": 0,
-                              "maximum": 9007199254740991
-                            },
-                            "jobRevision": {
-                              "type": "integer",
-                              "minimum": 0,
-                              "maximum": 9007199254740991
-                            },
-                            "operationId": {
-                              "type": "string",
-                              "format": "uuid",
-                              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                            },
-                            "attemptHandles": {
-                              "maxItems": 24,
-                              "type": "array",
-                              "items": {
-                                "type": "string",
-                                "maxLength": 256,
-                                "x-max-utf8-bytes": 256
-                              }
-                            },
-                            "evidenceDigest": {
-                              "type": "string",
-                              "pattern": "^[a-f0-9]{64}$"
-                            },
-                            "partialEffect": {
-                              "type": "string",
-                              "maxLength": 4096,
-                              "x-max-utf8-bytes": 4096
-                            },
-                            "terminationProven": {
-                              "type": "boolean"
-                            },
-                            "dispositions": {
-                              "minItems": 1,
-                              "maxItems": 3,
-                              "type": "array",
-                              "items": {
-                                "type": "string",
-                                "enum": [
-                                  "adopt_verified_result",
-                                  "retain_uncertainty_and_stop",
-                                  "authorize_linked_operation"
-                                ]
-                              }
+                            {
+                              "type": "object",
+                              "properties": {
+                                "kind": {
+                                  "type": "string",
+                                  "const": "recovery"
+                                },
+                                "cardId": {
+                                  "type": "string",
+                                  "format": "uuid",
+                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                },
+                                "version": {
+                                  "type": "integer",
+                                  "exclusiveMinimum": 0,
+                                  "maximum": 9007199254740991
+                                },
+                                "jobRevision": {
+                                  "type": "integer",
+                                  "minimum": 0,
+                                  "maximum": 9007199254740991
+                                },
+                                "operationId": {
+                                  "type": "string",
+                                  "format": "uuid",
+                                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                                },
+                                "attemptHandles": {
+                                  "maxItems": 24,
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string",
+                                    "maxLength": 256,
+                                    "pattern": "^[^\\u0000]*$",
+                                    "x-maxUtf8Bytes": 256
+                                  }
+                                },
+                                "evidenceDigest": {
+                                  "type": "string",
+                                  "pattern": "^[a-f0-9]{64}$"
+                                },
+                                "partialEffect": {
+                                  "type": "string",
+                                  "maxLength": 4096,
+                                  "pattern": "^[^\\u0000]*$",
+                                  "x-maxUtf8Bytes": 4096
+                                },
+                                "terminationProven": {
+                                  "type": "boolean",
+                                  "const": true
+                                },
+                                "dispositions": {
+                                  "minItems": 1,
+                                  "maxItems": 3,
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string",
+                                    "enum": [
+                                      "adopt_verified_result",
+                                      "retain_uncertainty_and_stop",
+                                      "authorize_linked_operation"
+                                    ]
+                                  }
+                                }
+                              },
+                              "required": [
+                                "kind",
+                                "cardId",
+                                "version",
+                                "jobRevision",
+                                "operationId",
+                                "attemptHandles",
+                                "evidenceDigest",
+                                "partialEffect",
+                                "terminationProven",
+                                "dispositions"
+                              ],
+                              "additionalProperties": false
                             }
-                          },
-                          "required": [
-                            "kind",
-                            "cardId",
-                            "version",
-                            "jobRevision",
-                            "operationId",
-                            "attemptHandles",
-                            "evidenceDigest",
-                            "partialEffect",
-                            "terminationProven",
-                            "dispositions"
-                          ],
-                          "additionalProperties": false
+                          ]
                         }
                       },
                       "required": [
@@ -4124,7 +4274,8 @@
           "content": {
             "type": "string",
             "maxLength": 1048576,
-            "x-max-utf8-bytes": 1048576
+            "pattern": "^[^\\u0000]*$",
+            "x-maxUtf8Bytes": 1048576
           },
           "originalBytes": {
             "type": "integer",
@@ -4162,7 +4313,7 @@
         "properties": {
           "invitation": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{43}$"
+            "pattern": "^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$"
           },
           "deviceId": {
             "type": "string",
@@ -4177,7 +4328,8 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 200,
-            "x-max-utf8-bytes": 200
+            "pattern": "^[^\\u0000]*$",
+            "x-maxUtf8Bytes": 200
           },
           "platform": {
             "type": "string",
@@ -4209,7 +4361,8 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 200,
-            "x-max-utf8-bytes": 200
+            "pattern": "^[^\\u0000]*$",
+            "x-maxUtf8Bytes": 200
           },
           "platform": {
             "type": "string",
@@ -4262,7 +4415,7 @@
         "properties": {
           "invitation": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{43}$"
+            "pattern": "^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$"
           },
           "expiresAt": {
             "type": "string",
@@ -4295,6 +4448,55 @@
       "revokeDevice_body": {
         "type": "object",
         "properties": {},
+        "additionalProperties": false
+      },
+      "revokeDevice_response": {
+        "type": "object",
+        "properties": {
+          "deviceId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "pattern": "^[^\\u0000]*$",
+            "x-maxUtf8Bytes": 200
+          },
+          "platform": {
+            "type": "string",
+            "enum": [
+              "macos",
+              "ios",
+              "ipados"
+            ]
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+          },
+          "lastSeenAt": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+          },
+          "revokedAt": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+          }
+        },
+        "required": [
+          "deviceId",
+          "name",
+          "platform",
+          "createdAt",
+          "lastSeenAt",
+          "revokedAt"
+        ],
         "additionalProperties": false
       },
       "registerPush_body": {
@@ -4365,7 +4567,8 @@
                   "type": "string",
                   "minLength": 1,
                   "maxLength": 128,
-                  "x-max-utf8-bytes": 128
+                  "pattern": "^[^\\u0000]*$",
+                  "x-maxUtf8Bytes": 128
                 },
                 "engine": {
                   "type": "string",
@@ -4455,16 +4658,28 @@
             ]
           },
           "messages": {
+            "minItems": 0,
+            "maxItems": 0,
             "type": "array",
-            "prefixItems": []
+            "items": {
+              "not": {}
+            }
           },
           "tools": {
+            "minItems": 0,
+            "maxItems": 0,
             "type": "array",
-            "prefixItems": []
+            "items": {
+              "not": {}
+            }
           },
           "context": {
+            "minItems": 0,
+            "maxItems": 0,
             "type": "array",
-            "prefixItems": []
+            "items": {
+              "not": {}
+            }
           },
           "forwardedProps": {
             "anyOf": [
@@ -4479,8 +4694,12 @@
             ]
           },
           "resume": {
+            "minItems": 0,
+            "maxItems": 0,
             "type": "array",
-            "prefixItems": []
+            "items": {
+              "not": {}
+            }
           }
         },
         "required": [
@@ -4576,6 +4795,9 @@
           "413": {
             "$ref": "#/components/responses/Error"
           },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          },
           "500": {
             "$ref": "#/components/responses/CommandUnavailable"
           },
@@ -4648,6 +4870,9 @@
           "413": {
             "$ref": "#/components/responses/Error"
           },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          },
           "500": {
             "$ref": "#/components/responses/Unavailable"
           },
@@ -4701,6 +4926,9 @@
           "413": {
             "$ref": "#/components/responses/Error"
           },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          },
           "500": {
             "$ref": "#/components/responses/Unavailable"
           },
@@ -4752,6 +4980,9 @@
             "$ref": "#/components/responses/Error"
           },
           "413": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
             "$ref": "#/components/responses/Error"
           },
           "500": {
@@ -4826,6 +5057,9 @@
           "413": {
             "$ref": "#/components/responses/Error"
           },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          },
           "500": {
             "$ref": "#/components/responses/Unavailable"
           },
@@ -4897,6 +5131,9 @@
           "413": {
             "$ref": "#/components/responses/Error"
           },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          },
           "500": {
             "$ref": "#/components/responses/Unavailable"
           },
@@ -4959,6 +5196,9 @@
           "413": {
             "$ref": "#/components/responses/Error"
           },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          },
           "500": {
             "$ref": "#/components/responses/Unavailable"
           },
@@ -5000,6 +5240,9 @@
             "$ref": "#/components/responses/Error"
           },
           "413": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
             "$ref": "#/components/responses/Error"
           },
           "500": {
@@ -5056,14 +5299,32 @@
           "413": {
             "$ref": "#/components/responses/Error"
           },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          },
           "500": {
-            "$ref": "#/components/responses/CommandUnavailable"
+            "description": "Creation outcome unknown. An invitation may have been created, but its secret cannot be recovered. Do not retry automatically; an explicit new invitation consumes another outstanding slot until expiry.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           },
           "503": {
-            "$ref": "#/components/responses/CommandUnavailable"
+            "description": "Creation outcome unknown. An invitation may have been created, but its secret cannot be recovered. Do not retry automatically; an explicit new invitation consumes another outstanding slot until expiry.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         },
         "x-native-implementation": "implemented",
+        "description": "Create one random invitation. This operation is not idempotent. If its reply is lost, the secret cannot be recovered because only its digest is retained. Do not retry automatically. An explicit new request creates another invitation and uses another slot until the ten-minute expiry.",
         "requestBody": {
           "required": true,
           "content": {
@@ -5109,6 +5370,9 @@
           "413": {
             "$ref": "#/components/responses/Error"
           },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          },
           "500": {
             "$ref": "#/components/responses/Unavailable"
           },
@@ -5139,7 +5403,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/pairDevice_response"
+                  "$ref": "#/components/schemas/revokeDevice_response"
                 }
               }
             }
@@ -5160,6 +5424,9 @@
             "$ref": "#/components/responses/Error"
           },
           "413": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
             "$ref": "#/components/responses/Error"
           },
           "500": {
@@ -5215,6 +5482,9 @@
           "413": {
             "$ref": "#/components/responses/Error"
           },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          },
           "500": {
             "$ref": "#/components/responses/CommandUnavailable"
           },
@@ -5266,6 +5536,9 @@
           "413": {
             "$ref": "#/components/responses/Error"
           },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          },
           "500": {
             "$ref": "#/components/responses/CommandUnavailable"
           },
@@ -5307,6 +5580,9 @@
             "$ref": "#/components/responses/Error"
           },
           "413": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
             "$ref": "#/components/responses/Error"
           },
           "500": {
@@ -5352,6 +5628,9 @@
           "413": {
             "$ref": "#/components/responses/Error"
           },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          },
           "500": {
             "$ref": "#/components/responses/Unavailable"
           },
@@ -5392,6 +5671,9 @@
             "$ref": "#/components/responses/Error"
           },
           "413": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
             "$ref": "#/components/responses/Error"
           },
           "500": {
@@ -5461,6 +5743,9 @@
           "413": {
             "$ref": "#/components/responses/Error"
           },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          },
           "500": {
             "$ref": "#/components/responses/Unavailable"
           },
@@ -5499,6 +5784,9 @@
             "$ref": "#/components/responses/Error"
           },
           "413": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
             "$ref": "#/components/responses/Error"
           },
           "500": {
@@ -5563,6 +5851,9 @@
           "413": {
             "$ref": "#/components/responses/Error"
           },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          },
           "500": {
             "$ref": "#/components/responses/Unavailable"
           },
@@ -5625,6 +5916,9 @@
           "413": {
             "$ref": "#/components/responses/Error"
           },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          },
           "500": {
             "$ref": "#/components/responses/CommandUnavailable"
           },
@@ -5679,6 +5973,9 @@
             "$ref": "#/components/responses/Error"
           },
           "413": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
             "$ref": "#/components/responses/Error"
           },
           "500": {
@@ -5743,6 +6040,9 @@
           "413": {
             "$ref": "#/components/responses/Error"
           },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          },
           "500": {
             "$ref": "#/components/responses/CommandUnavailable"
           },
@@ -5803,6 +6103,9 @@
             "$ref": "#/components/responses/Error"
           },
           "413": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
             "$ref": "#/components/responses/Error"
           },
           "500": {
@@ -5867,6 +6170,9 @@
           "413": {
             "$ref": "#/components/responses/Error"
           },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          },
           "500": {
             "$ref": "#/components/responses/Unavailable"
           },
@@ -5924,6 +6230,9 @@
             }
           },
           "413": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
             "$ref": "#/components/responses/Error"
           },
           "500": {
@@ -5995,6 +6304,9 @@
           "413": {
             "$ref": "#/components/responses/Error"
           },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          },
           "500": {
             "$ref": "#/components/responses/Unavailable"
           },
@@ -6049,6 +6361,9 @@
             "$ref": "#/components/responses/Error"
           },
           "413": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
             "$ref": "#/components/responses/Error"
           },
           "500": {
@@ -6123,6 +6438,9 @@
           "413": {
             "$ref": "#/components/responses/Error"
           },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          },
           "500": {
             "$ref": "#/components/responses/Unavailable"
           },
@@ -6185,6 +6503,9 @@
             "$ref": "#/components/responses/Error"
           },
           "413": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
             "$ref": "#/components/responses/Error"
           },
           "500": {
@@ -6298,6 +6619,9 @@
           "413": {
             "$ref": "#/components/responses/Error"
           },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          },
           "500": {
             "$ref": "#/components/responses/Unavailable"
           },
@@ -6399,6 +6723,9 @@
           "413": {
             "$ref": "#/components/responses/Error"
           },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          },
           "500": {
             "$ref": "#/components/responses/Unavailable"
           },
@@ -6450,6 +6777,9 @@
             "$ref": "#/components/responses/Error"
           },
           "413": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
             "$ref": "#/components/responses/Error"
           },
           "500": {
@@ -6544,6 +6874,9 @@
           "413": {
             "$ref": "#/components/responses/Error"
           },
+          "429": {
+            "$ref": "#/components/responses/Error"
+          },
           "500": {
             "$ref": "#/components/responses/Unavailable"
           },
@@ -6556,7 +6889,7 @@
     "/v1/jobs/{jobId}/events": {
       "post": {
         "operationId": "observeJob",
-        "description": "Official AG-UI snapshot and bounded event tail. threadId must match conversationId. messages, tools and context must be empty, state and forwardedProps empty or null, and resume absent or empty. Reconnect with a fresh snapshot after cursor expiry. This route never submits work.",
+        "description": "Read-only official AG-UI observation. threadId must equal jobId. Submit empty messages/tools/context/resume and empty or null state/forwardedProps. Last-Event-ID carries the last received job event sequence; the server sends a canonical snapshot at watermark S then committed events after S. An expired cursor returns 410/CURSOR_EXPIRED; reconnect without a cursor for a fresh snapshot. This endpoint never submits work.",
         "parameters": [
           {
             "name": "jobId",
@@ -6624,6 +6957,9 @@
             }
           },
           "413": {
+            "$ref": "#/components/responses/Error"
+          },
+          "429": {
             "$ref": "#/components/responses/Error"
           },
           "500": {

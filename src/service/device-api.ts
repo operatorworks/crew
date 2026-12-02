@@ -48,10 +48,10 @@ export function createDeviceGateway(store: MemberStore) {
       }
       if (path === "/v1/devices" && request.method === "GET") return {status:200,body:await auth.list(db,actor.ownerId)};
       if (path === "/v1/models" && request.method === "GET") return {status:200,body:await readModelCatalog(db)};
-      const revoke = /^\/v1\/devices\/([0-9a-f-]{36})\/revoke$/.exec(path);
+      const revoke = /^\/v1\/devices\/([0-9A-Fa-f-]{36})\/revoke$/.exec(path);
       if (revoke && request.method === "POST") {
         empty.parse(input);
-        return {status:200,body:await auth.revoke(db,actor.ownerId,z.uuid().parse(revoke[1]))};
+        return {status:200,body:await auth.revoke(db,actor.ownerId,z.uuid().overwrite(value => value.toLowerCase()).parse(revoke[1]))};
       }
       throw new NativeApiError(404,"not_found");
     });

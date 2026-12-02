@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { connection, type ConnectionOptions } from "./config.js";
+import { connection, requireNativeTransport, type ConnectionOptions } from "./config.js";
 import {
   approvalDetailIdentitySchema,
   conversationIdentitySchema,
@@ -12,7 +12,7 @@ import {
   revokeGrantSchema,
   openConversationSchema,
   requestIdentitySchema,
-  routes,
+  routes, uuid,
   jobIdSchema, commandIdSchema, deviceIdSchema, artifactIdSchema,
   createJobSchema, jobCommandSchema, pairDeviceSchema, pushRegistrationSchema,
   jobPageQuerySchema, historyQuerySchema,
@@ -86,9 +86,11 @@ export type HandoffCommandIdentity = Readonly<
 export type CommandIdentity =
   | { readonly kind: "job_creation"; readonly memberId: string; readonly jobId: string; readonly commandId: string }
   | { readonly kind: "job_command"; readonly jobId: string; readonly commandId: string }
-  | { readonly kind: "device"; readonly deviceId: string }
-  | { readonly kind: "pairing" }
+  | { readonly kind: "device_pairing"; readonly deviceId: string; readonly bearerDigest: string }
+  | { readonly kind: "device_revocation"; readonly deviceId: string }
+  | { readonly kind: "pairing_invitation_creation"; readonly reconciliation: "unavailable" }
   | { readonly kind: "push_registration" }
+  | { readonly kind: "push_removal" }
   | HandoffCommandIdentity
   | { readonly kind: "member"; readonly requestId: string }
   | { readonly kind: "conversation"; readonly conversationId: string }
@@ -136,7 +138,9 @@ export class CrewProtocolError extends Error {
 export class CrewUnknownOutcomeError extends Error {
   readonly command: CommandIdentity;
   constructor(command: CommandIdentity, cause: unknown) {
-    super("Crew command outcome is unknown; reconcile the original identity", {
+    super(command.kind === "pairing_invitation_creation"
+      ? "Invitation creation outcome is unknown; its secret cannot be recovered. Do not retry automatically; an explicit new invitation uses another slot until expiry."
+      : "Crew command outcome is unknown; reconcile the original identity", {
       cause,
     });
     this.name = "CrewUnknownOutcomeError";
@@ -174,12 +178,17 @@ function project(snapshot: z.output<typeof routes.conversation.response>) {
 export class CrewClient {
   readonly #config: ReturnType<typeof connection>;
   readonly #fetch: typeof globalThis.fetch;
+  readonly #allowInsecureLoopback: boolean;
   constructor(options: CrewClientOptions) {
     this.#config = connection(options);
     this.#fetch = options.fetch ?? globalThis.fetch;
+    this.#allowInsecureLoopback = options.allowInsecureLoopback === true;
   }
   async #call<T>(
     route: {
+      native?: boolean;
+      public?: boolean;
+      maxResponseBytes?: number;
       method: string;
       path: string;
       response: z.ZodType<T>;
@@ -197,6 +206,7 @@ export class CrewClient {
     } = {},
   ): Promise<T> {
     input.signal?.throwIfAborted();
+    if (route.native) requireNativeTransport(new URL(this.#config.baseUrl),this.#allowInsecureLoopback);
     const path = route.path.replace(/\{(\w+)\}/g, (_, key: string) =>
       encodeURIComponent(input.params?.[key] ?? ""),
     );
@@ -207,7 +217,7 @@ export class CrewClient {
         {
           method: route.method,
           headers: {
-            ...this.#config.headers,
+            ...(!route.public ? this.#config.headers : {}),
             ...(input.body === undefined
               ? {}
               : { "Content-Type": "application/json" }),
@@ -235,7 +245,7 @@ export class CrewClient {
       }
       const value = await boundedJson(
         response,
-        documented ? 8 * 1024 * 1024 : 16_384,
+        documented ? route.maxResponseBytes ?? 8 * 1024 * 1024 : 16_384,
       ).catch(() => undefined);
       if (documented) {
         const parsed = (route.responses?.[response.status] ?? route.response).safeParse(value);
@@ -279,26 +289,26 @@ export class CrewClient {
   async listModels(options: CallOptions = {}) { return this.#call(routes.listModels, options); }
   async listDevices(options: CallOptions = {}) { return this.#call(routes.listDevices, options); }
   async createPairing(options: CallOptions = {}) {
-    return this.#call(routes.createPairing, { ...options, body: {}, command: { kind: "pairing" } });
+    return this.#call(routes.createPairing, { ...options, body: {}, command: { kind: "pairing_invitation_creation", reconciliation: "unavailable" } });
   }
   async pairDevice(input: z.input<typeof pairDeviceSchema>, options: CallOptions = {}) {
     const body = pairDeviceSchema.parse(input);
-    return this.#call(routes.pairDevice, { ...options, body, command: { kind: "device", deviceId: body.deviceId },
+    return this.#call(routes.pairDevice, { ...options, body, command: { kind: "device_pairing", deviceId: body.deviceId, bearerDigest: body.bearerDigest },
       expect: device => device.deviceId === body.deviceId });
   }
   async revokeDevice(deviceId: string, options: CallOptions = {}) {
     const id = deviceIdSchema.parse(deviceId);
     return this.#call(routes.revokeDevice, { ...options, params: { deviceId: id }, body: {},
-      command: { kind: "device", deviceId: id }, expect: device => device.deviceId === id });
+      command: { kind: "device_revocation", deviceId: id }, expect: device => device.deviceId === id });
   }
   async registerPush(input: z.input<typeof pushRegistrationSchema>, options: CallOptions = {}) {
     return this.#call(routes.registerPush, { ...options, body: pushRegistrationSchema.parse(input), command: { kind: "push_registration" } });
   }
   async unregisterPush(options: CallOptions = {}) {
-    return this.#call(routes.unregisterPush, { ...options, command: { kind: "push_registration" } });
+    return this.#call(routes.unregisterPush, { ...options, command: { kind: "push_removal" } });
   }
   async createJob(memberId: string, input: z.input<typeof createJobSchema>, options: CallOptions = {}) {
-    const body = createJobSchema.parse(input), member = z.uuid().parse(memberId);
+    const body = createJobSchema.parse(input), member = uuid.parse(memberId);
     return this.#call(routes.createJob, { ...options, params: { memberId: member }, body,
       command: { kind: "job_creation", memberId: member, jobId: body.jobId, commandId: body.commandId },
       expect: receipt => receipt.jobId === body.jobId && receipt.commandId === body.commandId });
@@ -319,12 +329,12 @@ export class CrewClient {
     return this.#call(routes.job, { ...options, params: { jobId: id }, expect: job => job.jobId === id });
   }
   async listJobs(input: z.input<typeof jobPageQuerySchema> = {}, options: CallOptions = {}) {
-    const query = new URLSearchParams(Object.entries(jobPageQuerySchema.parse(input)).map(([k,v]) => [k,String(v)]));
+    const query = new URLSearchParams(Object.entries(jobPageQuerySchema.parse(input)).filter(([,v]) => v !== undefined).map(([k,v]) => [k,String(v)]));
     return this.#call(routes.listJobs, { ...options, query: query.toString() });
   }
   async jobHistory(jobId: string, input: z.input<typeof historyQuerySchema> = {}, options: CallOptions = {}) {
     const id = jobIdSchema.parse(jobId);
-    const query = new URLSearchParams(Object.entries(historyQuerySchema.parse(input)).map(([k,v]) => [k,String(v)]));
+    const query = new URLSearchParams(Object.entries(historyQuerySchema.parse(input)).filter(([,v]) => v !== undefined).map(([k,v]) => [k,String(v)]));
     return this.#call(routes.jobHistory, { ...options, params: { jobId: id }, query: query.toString(),
       expect: page => page.events.every(event => event.jobId === id) });
   }
