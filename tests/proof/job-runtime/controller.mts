@@ -134,7 +134,7 @@ try {
   if (killed.phase.kind === "uncertain") { assert.equal(killed.phase.termination?.noDescendants, true); assert.equal("exitCode" in (killed.phase.termination ?? {}), false); }
   assert.deepEqual(await manager.call("dispatch", { ...target(jobB, 2), request: command("false") }), { code: "stale_generation" });
   await invoke("terminate", { jobId: jobA, generation: 1 });
-  await invoke("terminate", { jobId: jobB, generation: 2 });
+  assert.deepEqual(await invoke("terminate", { jobId: jobB, generation: 2 }), terminated);
   const sentinel = docker("run", "--rm", "--network", "none", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", "65534:65534", "--memory", "128m", "--memory-swap", "128m", "--cpus", "1", "--pids-limit", "32",
     "--mount", `type=bind,source=${config.workspaces.poolPath}/${jobB}/workspace,target=/workspace,readonly`, "--entrypoint", "/usr/local/bin/node", config.docker.imageId,
     "-e", 'const fs=require("node:fs");const first=fs.statSync("/workspace/heartbeat").size;if(!first)process.exit(42);setTimeout(()=>{if(fs.statSync("/workspace/heartbeat").size!==first)process.exit(43);process.stdout.write(JSON.stringify({heartbeatStopped:true,bytes:first,effect:fs.readFileSync("/workspace/effect-count","utf8")}))},500)');

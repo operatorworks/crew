@@ -133,6 +133,7 @@ try {
   for (const directory of ['state', 'output']) { mkdirSync(join(runtimeRoot, directory), { mode: 0o700 }); chownSync(join(runtimeRoot, directory), config.execution.uid, config.execution.gid); }
   const runtimeConfig = { directory: join(runtimeRoot, 'state'), installationId: config.installationId, policyDigest: registry().policyDigest,
     api: { socket: '/run/crew-job-runtime-proof/api/runtime.sock', executionUid: config.execution.uid, executionGid: config.execution.gid, clientGid: 61001 },
+    namespace: { rootlessDirectory: '/opt/crew-rootless-probe-29.10.1', helper: '/opt/crew-rootless-probe-29.10.1/egress-fixtures/job-network-guard', home: '/home/crew-rootless-probe' },
     networkPolicyDigest: (await import('./app/src/service/canonical-json.ts')).canonicalDigest({ kind: 'isolated-fixture-bridges', jobs: [jobA, jobB] }),
     docker: { socket: `/run/user/${config.execution.uid}/docker.sock`, imageId: readFileSync('/home/crew-rootless-probe/crew-coding-tools/image-id.txt', 'utf8').trim() },
     workspaces: { socket: '/run/crew-workspace/allocator.sock', poolPath: config.pool.path, poolUuid: config.pool.uuid, device: config.pool.device,

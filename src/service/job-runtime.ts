@@ -41,6 +41,7 @@ export class JobRuntime {
       if (!observation) throw hold();
       const attempt = saved.attempts.find(attempt => observation.Name === `/${attempt.containerName}`);
       if (!attempt) throw hold();
+      if (["completed", "retired", "cancelled"].includes(attempt.phase.kind) || (attempt.phase.kind === "uncertain" && attempt.phase.termination)) throw hold();
       this.verify(attempt, observation);
     }
     if (!this.monitor) {
@@ -127,6 +128,10 @@ export class JobRuntime {
       const results: RuntimeAttempt[] = [];
       for (const attempt of attempts) {
         if (["retired", "completed", "cancelled"].includes(attempt.phase.kind)) continue;
+        if (attempt.phase.kind === "uncertain" && attempt.phase.termination) {
+          if (await docker.inspect(attempt.phase.termination.containerId)) throw hold();
+          await docker.confirmEmpty(attempt.phase.termination.containerId); results.push(attempt); continue;
+        }
         if (attempt.phase.kind === "finishing") { results.push(await this.cleanup(attempt)); continue; }
         const observation = await docker.inspect(containerOf(attempt) ?? attempt.containerName);
         if (!observation) {
@@ -150,6 +155,7 @@ export class JobRuntime {
         // Termination proves quiescence, not the repository command's result.
         results.push(await state.replace({ ...attempt, phase: { kind: "uncertain", containerId: observation.Id, reason: "result_unproven", termination } }));
       }
+      await networks.release(value.jobId);
       return results;
     });
   }

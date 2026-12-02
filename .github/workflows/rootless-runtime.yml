@@ -21,6 +21,7 @@ on:
       - 'src/service/canonical-json.ts'
       - 'native/job-workspace.c'
       - 'native/job-runtime-launch.c'
+      - 'native/job-network-guard.c'
       - 'deploy/vm/crew-workspace-allocator.service'
       - '.github/workflows/rootless-runtime.yml'
   workflow_dispatch:

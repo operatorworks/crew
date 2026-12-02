@@ -151,5 +151,16 @@ schema package after checking archive integrity and safe extraction.
 
 The hosted egress proof builds this image, reads its source files back to
 compare their hashes, and then exercises public downloads and bypass attempts.
+Both execution images also check source readability as UID 65534 during the
+build. This rejects files hidden behind an untraversable parent directory even
+when a privileged image copy could read them.
 The production network allocator and firewall lifecycle still need to connect
 this image to `JobRuntime`; packaging alone does not qualify that integration.
+
+`RootlessNetworkNamespace` and `job-network-guard` restrict firewall changes to
+the dedicated daemon's network namespace. The guard first verifies the rootless
+UID mapping, refuses the VM's initial namespace identity, opens the expected
+namespace once, enters that descriptor, and verifies it again before executing
+a utility. Replacing the namespace path cannot redirect a checked operation.
+The native parent retains the inherited manager lock until the utility exits,
+so a replacement manager cannot overtake an unfinished firewall change.

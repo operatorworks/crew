@@ -3,4 +3,5 @@ COPY --chown=0:0 --chmod=0444 tool.mjs /opt/crew-tool.mjs
 USER 65534:65534
 WORKDIR /workspace
 ENV HOME=/home/job TMPDIR=/tmp NODE_OPTIONS= NODE_PATH=
+RUN ["/usr/local/bin/node", "--check", "/opt/crew-tool.mjs"]
 ENTRYPOINT ["/usr/local/bin/node", "/opt/crew-tool.mjs"]

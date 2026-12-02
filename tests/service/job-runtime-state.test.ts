@@ -106,3 +106,30 @@ test("two unsettled jobs consume global capacity, including an attempt with an u
     assert.equal(state.attempts.length, 2);
   } finally { await stop(connection.child, connection.exit); await rm(directory, { recursive: true, force: true }); }
 });
+
+test("a helper retains the kernel lock after its manager dies, until the helper exits", { timeout: 15000 }, async () => {
+  const directory = await fixture(), first = ready(await connect(directory));
+  let holding: { pid: number; start: string } | undefined, replacement: Awaited<ReturnType<typeof connect>> | undefined;
+  const terminateHelper = async () => {
+    if (!holding) return;
+    try {
+      const start = (await readFile(`/proc/${holding.pid}/stat`, "utf8")).split(" ")[21];
+      assert.equal(start, holding.start, "Refuse to signal a reused process ID"); process.kill(holding.pid, "SIGKILL");
+    } catch (error) { if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error; }
+    holding = undefined;
+  };
+  try {
+    const result = await first.call("hold_lock"); assert.ok("result" in result);
+    const { pid } = z.strictObject({ pid: z.int().positive() }).parse(result.result);
+    holding = { pid, start: (await readFile(`/proc/${pid}/stat`, "utf8")).split(" ")[21] };
+    await stop(first.child, first.exit);
+    const competing = await connect(directory); assert.equal(competing.kind, "refused");
+    if (competing.kind === "refused") assert.match(competing.stderr, /runtime_already_running/);
+    await terminateHelper();
+    replacement = await connect(directory); assert.equal(replacement.kind, "ready");
+  } finally {
+    await terminateHelper(); await stop(first.child, first.exit);
+    if (replacement) await stop(replacement.child, replacement.exit);
+    await rm(directory, { recursive: true, force: true });
+  }
+});

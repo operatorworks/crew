@@ -21,6 +21,8 @@ jq -e '.adverseLocalRuntime=="passed"' "$RUNNER_TEMP/crew-rootless-adverse/resul
 as_exec(){ runuser --user "$crew_user" -- env -i HOME="$crew_user_home" USER="$crew_user" LOGNAME="$crew_user" PATH="$crew_root/bin:/usr/sbin:/usr/bin:/sbin:/bin" XDG_RUNTIME_DIR="$crew_run" DBUS_SESSION_BUS_ADDRESS="unix:path=$crew_run/bus" DOCKER_HOST="unix://$crew_run/docker.sock" "$@"; }
 as_exec docker info --format '{{json .}}' | jq -e '(.SecurityOptions|any(startswith("name=rootless"))) and .CgroupVersion=="2" and .CgroupDriver=="systemd"' >/dev/null || fail 'wrong runtime'
 install -d -m 0755 "$crew_out" "$crew_programs" "$crew_fixture" "$crew_programs/src/service"
+/usr/bin/cc -std=c11 -O2 -Wall -Wextra -Werror -Wl,-z,relro,-z,now "$crew_repo/native/job-network-guard.c" -o "$crew_programs/job-network-guard"
+chmod 0555 "$crew_programs/job-network-guard"
 install -d -m 0700 -o "$crew_user" -g "$crew_user" "$crew_work"
 for f in dns-fixture.mts canary.mts network.mts client.mts net-boundaries.c;do install -m 0644 "$crew_source/$f" "$crew_fixture/$f";done
 # Always install the authoritative module, not a fork of its address policy.
@@ -46,9 +48,10 @@ crew_containers=();crew_networks=();crew_host_pid=0;crew_host_launcher=0;crew_ga
 # Enter its user/mount context with the pinned tool, then its explicit networking
 # namespace file. Refuse all firewall operations until the private identity matches.
 rootless_context(){ as_exec sh -c 'cd "$HOME"; exec dockerd-rootless-setuptool.sh -- nsenter "$@"' crew-rootless-context "$@"; }
-ns_launch(){ rootless_context nsenter "--net=$crew_run/dockerd-rootless/netns" -- "$@"; }
+ns_launch(){ rootless_context "$crew_programs/job-network-guard" "$crew_run/dockerd-rootless/netns" "$crew_vm_net_inode" "$crew_net_inode" "$crew_uid" "$@"; }
 ns(){ ns_launch timeout --kill-after=2s 10s "$@"; }
 crew_vm_net=$(readlink /proc/self/ns/net)
+crew_vm_net_inode=$(stat -Lc %i /proc/self/ns/net)
 crew_child_pid=$(cat "$crew_run/dockerd-rootless/child_pid")
 [[ $crew_child_pid =~ ^[0-9]+$ && $(stat -c %u "/proc/$crew_child_pid") == "$crew_uid" ]] || fail 'wrong rootless namespace owner'
 crew_net_inode=$(rootless_context stat -Lc %i "$crew_run/dockerd-rootless/netns")
@@ -56,6 +59,10 @@ crew_net_inode=$(rootless_context stat -Lc %i "$crew_run/dockerd-rootless/netns"
 crew_ns_net=$(ns readlink /proc/self/ns/net)
 printf '{"vmNetworkNamespace":"%s","rootlessNetworkNamespace":"%s","detachedNamespaceInode":%s,"ownerUID":%s}\n' "$crew_vm_net" "$crew_ns_net" "$crew_net_inode" "$crew_uid" > "$crew_out/namespace.json"
 [[ $crew_ns_net != "$crew_vm_net" && $crew_ns_net == "net:[$crew_net_inode]" ]] || fail 'wrong or global network namespace'
+if "$crew_programs/job-network-guard" "$crew_run/dockerd-rootless/netns" "$crew_vm_net_inode" "$crew_net_inode" "$crew_uid" readlink /proc/self/ns/net > "$crew_out/initial-user-namespace-stdout.txt" 2> "$crew_out/initial-user-namespace-refused.json";then fail 'initial user namespace was accepted';fi
+grep -q 'initial_user_namespace_refused' "$crew_out/initial-user-namespace-refused.json" || fail 'initial namespace guard did not run'
+if rootless_context "$crew_programs/job-network-guard" "$crew_run/dockerd-rootless/netns" "$crew_vm_net_inode" "$crew_vm_net_inode" "$crew_uid" readlink /proc/self/ns/net > "$crew_out/global-network-stdout.txt" 2> "$crew_out/global-network-refused.json";then fail 'global network namespace identity was accepted';fi
+grep -q 'private_namespace_required' "$crew_out/global-network-refused.json" || fail 'private namespace guard did not run'
 kill_fixture(){
  local pid=$1 launcher=$2
  if [[ $pid != 0 ]];then

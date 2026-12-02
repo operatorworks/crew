@@ -57,8 +57,10 @@ export class RuntimeState {
   private tail = Promise.resolve();
   private broken = false;
   readonly directory: string;
+  private readonly descriptor: number;
   private value: Registry;
-  private constructor(directory: string, value: Registry) { this.directory = directory; this.value = value; }
+  private constructor(directory: string, value: Registry, descriptor: number) { this.directory = directory; this.value = value; this.descriptor = descriptor; }
+  get lockDescriptor() { if (this.broken) throw hold(); return this.descriptor; }
   static async open(input: { directory: string; installationId: string; policyDigest: string }) {
     const uid = process.getuid?.(), descriptor = Number(process.env.CREW_RUNTIME_STATE_FD);
     if (uid === undefined || uid < 1000 || uid !== process.geteuid?.() || !Number.isInteger(descriptor) || descriptor < 3 || descriptor > 64) throw new RuntimeRefused("host_unqualified");
@@ -90,7 +92,7 @@ export class RuntimeState {
         new Set(saved.attempts.map(attempt => attempt.attemptId)).size !== saved.attempts.length ||
         new Set(saved.attempts.map(attempt => attempt.operationId)).size !== saved.attempts.length ||
         saved.attempts.some(attempt => attempt.containerName !== `crew-attempt-${attempt.attemptId}` || !saved.jobs.some(job => job.jobId === attempt.jobId && job.generation >= attempt.generation))) throw hold();
-    const state = new RuntimeState(input.directory, saved);
+    const state = new RuntimeState(input.directory, saved, descriptor);
     await state.persist(saved);
     return state;
   }

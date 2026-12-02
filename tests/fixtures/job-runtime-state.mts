@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { createInterface } from "node:readline";
+import { spawn } from "node:child_process";
 import { z } from "zod";
 import { RuntimeState, RuntimeRefused, runtimeAttempt } from "../../src/service/job-runtime-state.ts";
 
@@ -7,7 +8,7 @@ const config = z.strictObject({ directory: z.string(), installationId: z.uuid(),
 const state = await RuntimeState.open(config);
 process.stdout.write(JSON.stringify({ ready: true }) + "\n");
 for await (const line of createInterface({ input: process.stdin })) {
-  const input = z.strictObject({ action: z.enum(["adopt", "reserve", "replace", "quiesce", "terminate", "snapshot"]), value: z.unknown().optional() }).parse(JSON.parse(line));
+  const input = z.strictObject({ action: z.enum(["adopt", "reserve", "replace", "quiesce", "terminate", "snapshot", "hold_lock"]), value: z.unknown().optional() }).parse(JSON.parse(line));
   try {
     const result = await state.serial(async () => {
       switch (input.action) {
@@ -17,6 +18,10 @@ for await (const line of createInterface({ input: process.stdin })) {
         case "quiesce": await state.quiesce(input.value); return null;
         case "terminate": await state.beginTermination(input.value); return null;
         case "snapshot": return state.snapshot();
+        case "hold_lock": {
+          const child = spawn("/bin/sleep", ["60"], { env: {}, stdio: ["ignore", "ignore", "ignore", state.lockDescriptor] });
+          return { pid: z.int().positive().parse(child.pid) };
+        }
       }
     });
     process.stdout.write(JSON.stringify({ result }) + "\n");
