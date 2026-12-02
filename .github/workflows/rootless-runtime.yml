@@ -6,6 +6,8 @@ on:
       - 'tests/proof/rootless-runtime/**'
       - 'tests/proof/rootless-egress/**'
       - 'tests/proof/rootless-quota/**'
+      - 'tests/proof/coding-tools/**'
+      - 'packaging/coding-tools/**'
       - 'src/service/webhook-target.ts'
       - '.github/workflows/rootless-runtime.yml'
   workflow_dispatch:
@@ -48,6 +50,13 @@ jobs:
             RUNNER_TEMP="$RUNNER_TEMP" GITHUB_RUN_ID="$GITHUB_RUN_ID" \
             GITHUB_WORKSPACE="$GITHUB_WORKSPACE" \
             /bin/bash "$GITHUB_WORKSPACE/tests/proof/rootless-egress/probe.sh"
+      - name: Attempt isolated coding container tools
+        run: |
+          sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin \
+            CREW_EPHEMERAL_ROOTLESS_PROBE=1 GITHUB_ACTIONS=true \
+            RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" ImageOS="$ImageOS" \
+            RUNNER_TEMP="$RUNNER_TEMP" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" \
+            /bin/bash "$GITHUB_WORKSPACE/tests/proof/coding-tools/probe.sh"
       - name: Install quota tools only on the owned ephemeral fixture VM
         run: |
           test "$GITHUB_ACTIONS" = true
@@ -92,3 +101,4 @@ jobs:
             ${{ runner.temp }}/crew-rootless-adverse/
             ${{ runner.temp }}/crew-rootless-egress/
             ${{ runner.temp }}/crew-rootless-quota/
+            ${{ runner.temp }}/crew-coding-tools/

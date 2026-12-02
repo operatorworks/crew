@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+fail() { printf 'Coding tools proof: %s\n' "$1" >&2; exit 1; }
+[[ ${CREW_EPHEMERAL_ROOTLESS_PROBE:-} == 1 && ${GITHUB_ACTIONS:-} == true &&
+   ${RUNNER_ENVIRONMENT:-} == github-hosted && ${ImageOS:-} == ubuntu24 && $(id -u) == 0 ]] || fail 'explicit owned ephemeral VM required'
+crew_exec_user=crew-rootless-probe
+crew_exec_home=/home/crew-rootless-probe
+crew_exec_uid=$(id -u "$crew_exec_user")
+crew_run=/run/user/$crew_exec_uid
+crew_runtime=/opt/crew-rootless-probe-29.10.1
+crew_programs=$crew_runtime/coding-tools
+crew_work=$crew_exec_home/coding-tool-workspaces
+crew_out=${RUNNER_TEMP:?}/crew-coding-tools
+crew_source=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+crew_base='node@sha256:9d266751ca3d7fdbe651c878ffd5ad0a42fed49a18c283509267c97f025b7496'
+[[ ! -e $crew_programs && ! -e $crew_work && ! -e $crew_out ]] || fail 'fixture state already exists'
+jq -e '.prerequisite=="passed" and .rootlessSocket==true and .cgroupV2Delegation==true' "$RUNNER_TEMP/crew-rootless-prerequisites/result.json" >/dev/null || fail 'rootless prerequisites missing'
+as_exec() {
+  runuser --user "$crew_exec_user" -- env -i HOME="$crew_exec_home" USER="$crew_exec_user" LOGNAME="$crew_exec_user" \
+    PATH="$crew_runtime/bin:/usr/sbin:/usr/bin:/sbin:/bin" XDG_RUNTIME_DIR="$crew_run" \
+    DOCKER_HOST="unix://$crew_run/docker.sock" "$@"
+}
+as_exec docker info --format '{{json .}}' | jq -e '(.SecurityOptions|any(startswith("name=rootless"))) and .CgroupVersion=="2" and .CgroupDriver=="systemd"' >/dev/null || fail 'wrong daemon'
+install -d -m 0755 "$crew_programs" "$crew_programs/image"
+install -d -m 0700 -o "$crew_exec_user" -g "$crew_exec_user" "$crew_work"
+install -d -m 0755 -o "$crew_exec_user" -g "$crew_exec_user" "$crew_out"
+for source in Dockerfile .dockerignore tool.mjs; do
+  install -m 0644 "$GITHUB_WORKSPACE/packaging/coding-tools/$source" "$crew_programs/image/$source"
+done
+install -m 0644 "$crew_source/driver.mjs" "$crew_programs/driver.mjs"
+sha256sum "$crew_programs/image/"* "$crew_programs/driver.mjs" > "$crew_out/sources.sha256"
+as_exec docker build --network none --pull=false --no-cache --quiet "$crew_programs/image" > "$crew_out/image-id.txt"
+crew_image=$(tail -n 1 "$crew_out/image-id.txt")
+[[ $crew_image =~ ^sha256:[a-f0-9]{64}$ ]] || fail 'image ID missing'
+as_exec docker image inspect "$crew_image" > "$crew_out/image.json"
+
+# Run only this fixed trusted controller on the host. Repository commands remain
+# inside its rootless containers. Copy Node from the already pinned base image.
+crew_copy=crew-coding-copy-node
+crew_cid=$(as_exec docker create --name "$crew_copy" --network none "$crew_base" node --version)
+[[ $crew_cid =~ ^[a-f0-9]{64}$ ]] || fail 'copy handle missing'
+cleanup_copy() { as_exec docker rm --force "$crew_cid" >/dev/null 2>&1 || true; }
+trap cleanup_copy EXIT
+as_exec docker cp "$crew_cid:/usr/local/bin/node" - | tar -xOf - > "$crew_programs/node"
+chmod 0555 "$crew_programs/node"
+as_exec docker rm "$crew_cid" >/dev/null
+trap - EXIT
+[[ $(as_exec "$crew_programs/node" --version) == v24.22.3 ]] || fail 'wrong Node version'
+as_exec env CREW_EPHEMERAL_ROOTLESS_PROBE=1 CREW_CODING_PROOF_ROOT="$crew_work" \
+  CREW_CODING_IMAGE_ID="$crew_image" CREW_CODING_OUTPUT="$crew_out" \
+  "$crew_programs/node" "$crew_programs/driver.mjs"
+jq -e '.codingContainerTools=="passed" and .allKnownContainersRemoved==true' "$crew_out/result.json" >/dev/null || fail 'container tools proof incomplete'
