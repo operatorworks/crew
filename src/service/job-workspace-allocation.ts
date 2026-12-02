@@ -106,7 +106,7 @@ export class WorkspaceAllocator {
     if (await realpath(this.config.pool.path) !== this.config.pool.path) throw new WorkspaceAllocationRefused("host_unqualified");
     const actual = poolObservation.parse(await this.helper("inspect"));
     if (String(actual.device) !== this.config.pool.device) throw new WorkspaceAllocationRefused("host_unqualified");
-    const backing = z.strictObject({ backingFullyReserved: z.literal(true), bytes: safeInteger }).parse(await this.helper("backing", [this.config.backing.path, this.config.backing.loopDevice, String(this.config.backing.bytes)]));
+    const backing = z.strictObject({ backingFullyReserved: z.literal(true), discardDisabled: z.literal(true), bytes: safeInteger }).parse(await this.helper("backing", [this.config.backing.path, this.config.backing.loopDevice, String(this.config.backing.bytes)]));
     if (backing.bytes !== this.config.backing.bytes) throw new WorkspaceAllocationRefused("host_unqualified");
     // The helper binds this block device to the opened filesystem and owned
     // backing inode. Probe its UUID without relying on stacked mount listings.

@@ -65,6 +65,12 @@ static void require_reserved_backing(int pool,const char *backing,const char *lo
     S_ISBLK(block.st_mode)&&major(block.st_rdev)==7&&block.st_rdev==root.st_dev,"backing_identity_conflict");
   struct loop_info64 association={0};require(ioctl(device,LOOP_GET_STATUS64,&association)==0,"loop_identity_unavailable");
   require(association.lo_device==(uintmax_t)file.st_dev&&association.lo_inode==(uintmax_t)file.st_ino&&association.lo_offset==0&&association.lo_sizelimit==0&&!(association.lo_flags&LO_FLAGS_READ_ONLY),"loop_identity_conflict");
+  char queue_path[128],value[32];int length=snprintf(queue_path,sizeof(queue_path),"/sys/dev/block/%u:%u/queue/discard_max_bytes",major(block.st_rdev),minor(block.st_rdev));
+  require(length>0&&(size_t)length<sizeof(queue_path),"loop_queue_path_failed");
+  int queue=open(queue_path,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);require(queue>=0,"loop_queue_unavailable");
+  ssize_t count=read(queue,value,sizeof(value)-1);require(count>0&&(size_t)count<sizeof(value)-1,"loop_queue_unavailable");close(queue);
+  if(value[count-1]=='\n') { count--; }
+  value[count]='\0';require(number(value,0,UINTMAX_MAX)==0,"loop_discard_enabled");
   size_t size=sizeof(struct fiemap)+128*sizeof(struct fiemap_extent);struct fiemap *map=calloc(1,size);require(map!=NULL,"backing_map_unavailable");
   uintmax_t covered=0;unsigned int pages=0;
   while(covered<bytes) {
@@ -110,7 +116,7 @@ int main(int argc,char **argv) {
   struct fsxattr pool_project=project_metadata(pool);require(pool_project.fsx_projid==0,"pool_is_not_exclusive");
   if(!strcmp(argv[1],"backing")) {
     require(argc==7,"invalid_arguments");uintmax_t bytes=number(argv[6],UINT64_C(256)*1024*1024,UINT64_C(1024)*1024*1024*1024);
-    require_reserved_backing(pool,argv[4],argv[5],bytes);printf("{\"backingFullyReserved\":true,\"bytes\":%ju}\n",bytes);
+    require_reserved_backing(pool,argv[4],argv[5],bytes);printf("{\"backingFullyReserved\":true,\"discardDisabled\":true,\"bytes\":%ju}\n",bytes);
   } else if(!strcmp(argv[1],"inspect")) {
     require(argc==4,"invalid_arguments");
     printf("{\"device\":%ju,\"rootInode\":%ju,\"projectQuotas\":true,\"availableBytes\":%ju,\"freeInodes\":%ju,\"totalInodes\":%ju}\n",

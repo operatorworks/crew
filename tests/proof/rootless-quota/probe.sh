@@ -154,13 +154,21 @@ crew_loop=$(flock "$crew_backing/allocate.lock" losetup --find --show --nooverla
 printf '%s\n' "$crew_loop" > "$crew_out/owned-loop.txt"
 "$crew_programs/loop-identity" "$crew_loop" "$crew_disk" > "$crew_out/loop-identity.json"
 crew_loop_minor=$(jq -r .loopMinor "$crew_out/loop-identity.json")
+# A loop discard would punch holes in the physically reserved backing file.
+# Change only the independently verified new fixture device, never its parent.
+crew_discard_path="/sys/dev/block/7:$crew_loop_minor/queue/discard_max_bytes"
+printf '0\n' > "$crew_discard_path"
+[[ $(cat "$crew_discard_path") == 0 ]] || fail 'owned loop discard remains enabled'
+cat "$crew_discard_path" > "$crew_out/loop-discard-max-bytes.txt"
 crew_uuid=$(cat /proc/sys/kernel/random/uuid)
 printf '%s\n' "$crew_uuid" > "$crew_out/expected-uuid.txt"
 # Only the just-created, independently verified owned loop is ever formatted.
-timeout --kill-after=2s 30s mkfs.ext4 -F -b 4096 -I 256 -m 0 -O quota,project -E quotatype=prjquota,lazy_itable_init=0,lazy_journal_init=0 -U "$crew_uuid" "$crew_loop" > "$crew_out/mkfs.log" 2>&1
+timeout --kill-after=2s 30s mkfs.ext4 -F -b 4096 -I 256 -m 0 -O quota,project -E quotatype=prjquota,lazy_itable_init=0,lazy_journal_init=0,nodiscard -U "$crew_uuid" "$crew_loop" > "$crew_out/mkfs.log" 2>&1
+printf '0\n' > "$crew_discard_path"
+[[ $(cat "$crew_discard_path") == 0 ]] || fail 'owned loop discard changed during formatting'
 [[ $(blkid -p -s UUID -o value "$crew_loop") == "$crew_uuid" ]] || fail 'formatted filesystem identity mismatch'
 "$crew_programs/loop-identity" "$crew_loop" "$crew_disk" > "$crew_out/loop-before-mount.json"
-mount --types ext4 --options prjquota,nodev,nosuid "$crew_loop" "$crew_mount"
+mount --types ext4 --options prjquota,nodev,nosuid,nodiscard "$crew_loop" "$crew_mount"
 crew_mounted=1
 mount_identity;cp "$crew_out/current-mount.json" "$crew_out/mount.json"
 tune2fs -l "$crew_loop" > "$crew_out/filesystem-superblock.txt"

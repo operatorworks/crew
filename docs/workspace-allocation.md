@@ -19,6 +19,12 @@ quota support, loop association, and complete physical extent coverage.
 Sparse, delayed, or shared backing extents are refused. The authority directory
 lives outside that filesystem. Service data also uses a different filesystem.
 
+Formatting uses `nodiscard`, and the owned loop device's discard limit is zero.
+Startup checks that setting as well as full extent coverage. This prevents
+formatting or a trim operation from punching holes in the reserved backing
+file. See the [mke2fs manual](https://www.man7.org/linux/man-pages/man8/mke2fs.8.html)
+and [Linux block queue documentation](https://www.kernel.org/doc/html/v5.7/block/queue-sysfs.html).
+
 Allocation reserves each job's entire byte and inode limits, including its
 unused capacity. It uses the pool's original capacity rather than adding live
 free space to quota usage sampled at another time. Admission includes a

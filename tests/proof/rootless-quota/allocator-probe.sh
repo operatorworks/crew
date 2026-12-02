@@ -71,6 +71,9 @@ cp "/proc/$crew_child_pid/uid_map" "$crew_out/actual-uid-map.txt"
 cp "/proc/$crew_child_pid/gid_map" "$crew_out/actual-gid-map.txt"
 /opt/crew/runtime/bin/job-workspace inspect /var/lib/crew/workspaces "$crew_dev" > "$crew_out/initial-pool.json"
 /opt/crew/runtime/bin/job-workspace backing /var/lib/crew/workspaces "$crew_dev" "$crew_backing" "$crew_loop" 268435456 > "$crew_out/backing-reservation.json"
+if timeout --kill-after=2s 10s fstrim --verbose /var/lib/crew/workspaces > "$crew_out/owned-pool-trim-attempt.txt" 2>&1;then crew_trim_status=0;else crew_trim_status=$?;fi
+printf '%s\n' "$crew_trim_status" > "$crew_out/owned-pool-trim-status.txt"
+/opt/crew/runtime/bin/job-workspace backing /var/lib/crew/workspaces "$crew_dev" "$crew_backing" "$crew_loop" 268435456 > "$crew_out/backing-after-trim.json"
 python3 - "$crew_dev" "$crew_uuid" "$crew_backing" "$crew_loop" "$crew_uid" "$crew_gid" "$crew_write_uid" "$crew_write_gid" "$crew_out/initial-pool.json" <<'PY'
 import json,os,sys,uuid
 actual=json.load(open(sys.argv[9]));MiB=1024**2
