@@ -1,0 +1,138 @@
+#!/usr/bin/env bash
+# Prerequisites only, on an owned fresh GitHub-hosted Ubuntu 24.04 x64 VM.
+set -euo pipefail
+fail() { printf 'Rootless prerequisite probe: %s\n' "$1" >&2; exit 1; }
+[[ ${CREW_EPHEMERAL_ROOTLESS_PROBE:-} == 1 && ${GITHUB_ACTIONS:-} == true &&
+   ${RUNNER_ENVIRONMENT:-} == github-hosted && ${ImageOS:-} == ubuntu24 ]] || fail 'requires explicit ephemeral hosted-VM fixture context'
+[[ $(id -u) == 0 && $(uname -m) == x86_64 ]] || fail 'requires setup privilege on the selected x64 fixture VM'
+[[ $(awk -F= '$1=="ID"{gsub(/"/,"",$2);print $2}' /etc/os-release) == ubuntu &&
+   $(awk -F= '$1=="VERSION_ID"{gsub(/"/,"",$2);print $2}' /etc/os-release) == 24.04 ]] || fail 'unsupported OS'
+[[ -n ${RUNNER_TEMP:-} && -d $RUNNER_TEMP && ! -L $RUNNER_TEMP ]] || fail 'missing owned runner temporary directory'
+
+crew_exec_user=crew-rootless-probe
+crew_exec_home=/home/crew-rootless-probe
+crew_runtime_root=/opt/crew-rootless-probe-29.10.1
+crew_out="$RUNNER_TEMP/crew-rootless-prerequisites"
+crew_image='node@sha256:9d266751ca3d7fdbe651c878ffd5ad0a42fed49a18c283509267c97f025b7496'
+! id "$crew_exec_user" >/dev/null 2>&1 || fail 'execution account already exists; use a fresh VM'
+[[ ! -e $crew_runtime_root && ! -e $crew_out ]] || fail 'probe state already exists; use a fresh VM'
+install -d -m 0755 "$crew_runtime_root/bin" "$crew_runtime_root/downloads" "$crew_out"
+
+# Supporting OS packages are recorded below. A snapshot-backed apt policy is needed
+# for fully immutable OS qualification; the hosted base image itself is mutable.
+apt-get update -qq
+DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends uidmap dbus-user-session iptables slirp4netns apparmor curl ca-certificates jq
+for archive in docker-29.10.1.tgz docker-rootless-extras-29.10.1.tgz; do
+  curl --fail --silent --show-error --location "https://download.docker.com/linux/static/stable/x86_64/$archive" -o "$crew_runtime_root/downloads/$archive"
+done
+(
+  cd "$crew_runtime_root/downloads"
+  printf '%s\n' \
+    '061642059fa7f2ed9b2f04a327a951cff4249585cf04b2661c2a6539197c9962  docker-29.10.1.tgz' \
+    '11eb5fa9a88e5971e71713aa277dbd916b7d368c6625844cacffa1c42b8df60c  docker-rootless-extras-29.10.1.tgz' | sha256sum --check
+)
+for archive in docker-29.10.1.tgz docker-rootless-extras-29.10.1.tgz; do
+  tar -xzf "$crew_runtime_root/downloads/$archive" -C "$crew_runtime_root/bin" --strip-components=1 --no-same-owner
+ done
+chown -R root:root "$crew_runtime_root"
+chmod 0755 "$crew_runtime_root" "$crew_runtime_root/bin" "$crew_runtime_root/bin/"*
+
+useradd --create-home --user-group --shell /bin/bash "$crew_exec_user"
+chmod 0700 "$crew_exec_home"
+crew_exec_uid=$(id -u "$crew_exec_user")
+crew_runtime_dir="/run/user/$crew_exec_uid"
+awk -F: -v user="$crew_exec_user" '$1==user&&$3>=65536{ok=1}END{exit !ok}' /etc/subuid || fail 'insufficient subordinate UIDs'
+awk -F: -v user="$crew_exec_user" '$1==user&&$3>=65536{ok=1}END{exit !ok}' /etc/subgid || fail 'insufficient subordinate GIDs'
+[[ $(id -nG "$crew_exec_user") == "$crew_exec_user" ]] || fail 'execution account has unexpected groups'
+
+# Allow user namespaces only for this root-owned pinned rootlesskit executable.
+# Do not disable AppArmor, apparmor_restrict_unprivileged_userns or seccomp globally.
+cat > /etc/apparmor.d/crew-rootless-probe <<PROFILE
+abi <abi/4.0>,
+include <tunables/global>
+"$crew_runtime_root/bin/rootlesskit" flags=(unconfined) {
+  userns,
+}
+PROFILE
+apparmor_parser -r /etc/apparmor.d/crew-rootless-probe
+
+# Delegate only to the new account's user-manager instance, not every user.
+install -d "/etc/systemd/system/user@$crew_exec_uid.service.d"
+cat > "/etc/systemd/system/user@$crew_exec_uid.service.d/crew-delegate.conf" <<'UNIT'
+[Service]
+Delegate=cpu cpuset io memory pids
+UNIT
+systemctl daemon-reload
+loginctl enable-linger "$crew_exec_user"
+systemctl start "user@$crew_exec_uid.service"
+for _ in {1..100}; do [[ -S $crew_runtime_dir/bus ]] && break; sleep 0.1; done
+[[ -S $crew_runtime_dir/bus ]] || fail 'user manager bus unavailable'
+
+as_exec() {
+  runuser --user "$crew_exec_user" -- env -i \
+    HOME="$crew_exec_home" USER="$crew_exec_user" LOGNAME="$crew_exec_user" \
+    PATH="$crew_runtime_root/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+    XDG_RUNTIME_DIR="$crew_runtime_dir" DBUS_SESSION_BUS_ADDRESS="unix:path=$crew_runtime_dir/bus" \
+    DOCKER_HOST="unix://$crew_runtime_dir/docker.sock" \
+    DOCKERD_ROOTLESS_ROOTLESSKIT_NET=slirp4netns \
+    "$@"
+}
+# Prevent accidental rootful fallback on this single-purpose disposable VM.
+systemctl stop docker.socket docker.service
+as_exec test ! -w /var/run/docker.sock || fail 'rootful socket accessible to execution account'
+as_exec systemctl --user show-environment >/dev/null
+as_exec "$crew_runtime_root/bin/rootlesskit" --net=slirp4netns --disable-host-loopback /usr/bin/true
+as_exec "$crew_runtime_root/bin/dockerd-rootless-setuptool.sh" check > "$crew_out/setup-check.log" 2>&1
+as_exec "$crew_runtime_root/bin/dockerd-rootless-setuptool.sh" install > "$crew_out/setup-install.log" 2>&1
+
+# Force an explicit network backend instead of inheriting an image-dependent default.
+install -d -o "$crew_exec_user" -g "$crew_exec_user" -m 0700 "$crew_exec_home/.config/systemd/user/docker.service.d"
+cat > "$crew_exec_home/.config/systemd/user/docker.service.d/crew-fixture.conf" <<'UNIT'
+[Service]
+Environment=DOCKERD_ROOTLESS_ROOTLESSKIT_NET=slirp4netns
+UNIT
+chown "$crew_exec_user:$crew_exec_user" "$crew_exec_home/.config/systemd/user/docker.service.d/crew-fixture.conf"
+as_exec systemctl --user daemon-reload
+as_exec systemctl --user restart docker.service
+for _ in {1..100}; do
+  if as_exec docker info --format '{{json .}}' > "$crew_out/docker-info.json" 2> "$crew_out/docker-info-error.log"; then break; fi
+  sleep 0.2
+done
+as_exec docker info --format '{{json .}}' > "$crew_out/docker-info.json"
+jq -e --arg root "$crew_exec_home/.local/share/docker" \
+  '(.SecurityOptions|any(startswith("name=rootless"))) and .CgroupVersion=="2" and .CgroupDriver=="systemd" and .DockerRootDir==$root' \
+  "$crew_out/docker-info.json" >/dev/null || fail 'not a resource-capable rootless daemon'
+[[ -S $crew_runtime_dir/docker.sock && $(stat -c %u "$crew_runtime_dir/docker.sock") == "$crew_exec_uid" ]] || fail 'wrong rootless socket identity'
+crew_daemon_pid=$(as_exec systemctl --user show docker.service --property=MainPID --value)
+[[ $(ps -o euid= -p "$crew_daemon_pid" | tr -d ' ') == "$crew_exec_uid" ]] || fail 'daemon does not belong to execution account'
+crew_controllers="/sys/fs/cgroup/user.slice/user-$crew_exec_uid.slice/user@$crew_exec_uid.service/cgroup.controllers"
+for controller in cpu memory pids; do
+  grep -qw "$controller" "$crew_controllers" || fail "missing delegated $controller controller"
+done
+cat "$crew_controllers" > "$crew_out/delegated-controllers.txt"
+
+# This proves configured cgroup files, not adversarial memory/PID/CPU enforcement.
+as_exec docker pull "$crew_image" > "$crew_out/image-pull.log" 2>&1
+as_exec docker run --name crew-rootless-prerequisite --network none --read-only \
+  --cap-drop ALL --security-opt no-new-privileges --user 65534:65534 \
+  --memory 128m --cpus 0.5 --pids-limit 32 "$crew_image" \
+  sh -ec 'id; printf "memory="; cat /sys/fs/cgroup/memory.max; printf "pids="; cat /sys/fs/cgroup/pids.max; printf "cpu="; cat /sys/fs/cgroup/cpu.max' \
+  > "$crew_out/container-limits.txt"
+grep -qx 'memory=134217728' "$crew_out/container-limits.txt" || fail 'memory cgroup readback mismatch'
+grep -qx 'pids=32' "$crew_out/container-limits.txt" || fail 'PID cgroup readback mismatch'
+awk -F'[ =]' '$1=="cpu"{ok=($2>0&&$3>0&&$2/$3==0.5)}END{exit !ok}' "$crew_out/container-limits.txt" || fail 'CPU cgroup readback mismatch'
+as_exec docker inspect crew-rootless-prerequisite > "$crew_out/container-inspect.json"
+as_exec docker rm crew-rootless-prerequisite >/dev/null
+{
+  printf 'ImageOS=%s\nImageVersion=%s\n' "${ImageOS:-}" "${ImageVersion:-}"
+  uname -a
+  systemd --version | head -1
+  dpkg-query -W uidmap dbus-user-session iptables slirp4netns apparmor
+  as_exec docker version --format '{{json .}}'
+  as_exec rootlesskit --version
+  as_exec slirp4netns --version
+} > "$crew_out/versions.txt"
+printf '%s\n' \
+  '{"prerequisite":"passed","rootlessSocket":true,"dedicatedAccount":true,"cgroupV2Delegation":true,"limitFileReadback":true,"actualAdversarialLimits":"unrun","publicOnlyProxyEgress":"unrun","descendantTermination":"unrun","fullWP4Qualification":"unrun"}' \
+  > "$crew_out/result.json"
+printf 'Prerequisites only passed. WP4 confinement/egress/termination remain unrun. Artifacts: %s\n' "$crew_out"

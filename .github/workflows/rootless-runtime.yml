@@ -1,0 +1,43 @@
+name: Rootless runtime prerequisites (fixture only)
+on:
+  push:
+    paths:
+      - 'scripts/probe-rootless-ci'
+      - '.github/workflows/rootless-runtime.yml'
+  workflow_dispatch:
+concurrency:
+  group: rootless-prerequisites-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  rootless-prerequisites:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Provision only the owned ephemeral fixture VM and probe prerequisites
+        shell: bash
+        run: |
+          sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin \
+            CREW_EPHEMERAL_ROOTLESS_PROBE=1 GITHUB_ACTIONS=true \
+            RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" ImageOS="$ImageOS" \
+            ImageVersion="$ImageVersion" RUNNER_TEMP="$RUNNER_TEMP" \
+            /bin/bash "$GITHUB_WORKSPACE/scripts/probe-rootless-ci"
+      - name: Read bounded prerequisite result
+        run: cat "$RUNNER_TEMP/crew-rootless-prerequisites/result.json"
+      - name: Stop the isolated execution account
+        if: always()
+        run: |
+          if id crew-rootless-probe >/dev/null 2>&1; then
+            sudo loginctl terminate-user crew-rootless-probe
+            sudo loginctl disable-linger crew-rootless-probe
+          fi
+      - name: Save prerequisite evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: rootless-prerequisites-${{ github.run_id }}
+          path: ${{ runner.temp }}/crew-rootless-prerequisites/
