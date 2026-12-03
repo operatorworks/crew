@@ -245,6 +245,7 @@ export class JobOperations {
     const saved = await this.read(db, value.ownerId, value.operationId);
     if (saved.jobId !== value.jobId || saved.attemptId !== value.attemptId) throw new OperationRefused("operation_conflict");
     if(saved.origin.kind==="owner_linked") {
+      if(saved.generation===null)throw new OperationRefused("recovery_required");
       if(saved.generation!==value.generation || !(await db.query(`SELECT 1 FROM birbcrew_ts.job_executions
         WHERE owner_id=$1 AND job_id=$2 AND generation=$3 AND owner_operation_id=$4`,[value.ownerId,value.jobId,value.generation,saved.operationId])).rowCount)throw new OperationRefused("operation_conflict");
     }
