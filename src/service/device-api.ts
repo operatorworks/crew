@@ -1,4 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { NativeAgents } from "./native-agents.ts";
+import { routeJob, nativeQuery } from "./job-api.ts";
 import { z } from "zod";
 import { DeviceAuth, NativeApiError } from "./device-auth.ts";
 import { hasProtoKey } from "./canonical-json.ts";
@@ -13,7 +15,7 @@ async function readBody(request: IncomingMessage): Promise<unknown> {
   try {
     for await (const chunk of request.iterator({destroyOnReturn:false})) {
       size+=chunk.length;
-      if (size>128*1024) { request.resume(); throw new NativeApiError(413,"request_too_large"); }
+      if (size>1_048_576) { request.resume(); throw new NativeApiError(413,"request_too_large"); }
       chunks.push(chunk);
     }
     try {
@@ -28,20 +30,26 @@ function json(response: ServerResponse,status: number,value: unknown) {
   response.end(JSON.stringify(value));
 }
 
-/** Separate public surface. Static-token and legacy dispatch are never entered here.
- * Runtime-dependent native routes remain unavailable until their acceptance gates pass. */
+/** Device-authenticated public surface. Commands admit durable owner intent;
+ * the job controller alone acquires execution and dispatches effects. */
 export function createDeviceGateway(store: MemberStore) {
-  const auth = new DeviceAuth(store);
+  const auth = new DeviceAuth(store),agents=new NativeAgents(store);
   async function route(request: IncomingMessage, response: ServerResponse) {
     // Only an exact canonical path is unauthenticated; URL normalization cannot create another pairing route.
     if (request.method === "POST" && request.url === "/v1/devices/pair") {
       return json(response,201,await auth.redeem(await readBody(request),request.socket.remoteAddress ?? "unknown"));
     }
     await auth.within(request.headers.authorization,async () => undefined);
-    const path = request.url ?? "/";
-    if (path.includes("?") || path.includes("%") || path.includes("..")) throw new NativeApiError(404,"not_found");
+    const raw=request.url ?? "/",rawPath=raw.split("?",1)[0];
+    if(!raw.startsWith("/") || raw.startsWith("//") || rawPath.includes("%") || rawPath.includes("..") || raw.includes("#"))throw new NativeApiError(404,"not_found");
+    const url=new URL(raw,"http://device-gateway.invalid"),path=url.pathname;
     const input = request.method === "POST" || request.method === "PUT" ? await readBody(request) : undefined;
-    const result = await auth.within(request.headers.authorization,async (db,actor) => {
+    const authorized=request.method==="GET" ? auth.withinSnapshot.bind(auth) : auth.within.bind(auth);
+    const result = await authorized(request.headers.authorization,async (db,actor) => {
+      const job=await routeJob(db,actor,{method:request.method,url,input});if(job)return job;
+      if(path==="/v1/members" && request.method==="GET")return {status:200,body:await agents.list(db,actor,nativeQuery(url,["limit","after"]))};
+      nativeQuery(url,[]);
+      if(path==="/v1/members" && request.method==="POST")return {status:201,body:await agents.create(db,actor,input)};
       if (path === "/v1/devices/pairings" && request.method === "POST") {
         empty.parse(input);
         return {status:201,body:await auth.invitation(db,actor.ownerId)};

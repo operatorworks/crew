@@ -78,7 +78,7 @@ test("public listener never enters static-token or legacy dispatch; pairing and 
     const response=await fetch(url+path,{headers:{Authorization:"Bearer static-operator-token"}});
     assert.equal(response.status,401,path);
   }
-  assert.equal((await fetch(url+"/v1/members",{headers:{Authorization:a.header}})).status,404);
+  assert.equal((await fetch(url+"/v1/members",{headers:{Authorization:a.header}})).status,200);
   const list=await fetch(url+"/v1/devices",{headers:{Authorization:a.header}});assert.equal(list.status,200);
   const listed=await list.json();assert.deepEqual(listed,{devices:[a.device]});
   assert.equal(JSON.stringify(listed).includes(a.bearer),false);
