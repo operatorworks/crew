@@ -19,6 +19,7 @@ import { JobRecovery } from "./job-recovery.ts";
 import { JobRecoveryScopes } from "./job-recovery-scopes.ts";
 import { JobRecoveryResults } from "./job-recovery-results.ts";
 import { JobStopProofs } from "./job-stop-proofs.ts";
+import { JobEpisodes } from "./job-episodes.ts";
 import { JobOperations, OperationRefused, type JobOperation } from "./job-operations.ts";
 import { JobToolRelay } from "./job-tool-relay.ts";
 import { captureToolProgress } from "./job-tool-progress.ts";
@@ -32,7 +33,7 @@ const configuration = z.strictObject({ directory: z.string().startsWith("/"), he
 const snapshot = z.strictObject({ profile: z.string().min(1), instructions: z.string().nullable(),
   memorySnapshot: z.array(z.strictObject({ memory_id: z.uuid(), body: z.string() })) });
 export type CodingJobProfile = (key: CodingJobKey, saved: z.infer<typeof snapshot>) => Promise<PiProfile>;
-type Runtime = Pick<JobRuntimeClient, "adopt" | "quiesce" | "terminate" | "dispatch" | "status" | "acknowledge" | "progress" | "inspectLinkedScope" | "authorizeLinkedOperation">;
+type Runtime = Pick<JobRuntimeClient, "adopt" | "quiesce" | "terminate" | "dispatch" | "status" | "acknowledge" | "progress" | "inspectLinkedScope" | "authorizeLinkedOperation" | "captureWorkspace">;
 type ModelWorker = Parameters<Parameters<typeof withJobModelWorker>[2]>[0];
 type ExecutionContext = { signal: AbortSignal; heartbeat: () => void };
 
@@ -46,6 +47,7 @@ export class JobController {
   private readonly jobs = new JobStore();
   private readonly executions = new JobExecutions();
   private readonly commands = new JobCommands();
+  private readonly episodes = new JobEpisodes();
   private readonly questions = new JobQuestions();
   private readonly recovery = new JobRecovery();
   private readonly operations = new JobOperations();
@@ -129,6 +131,63 @@ export class JobController {
       if (job.execution.kind === "running") await this.jobs.transition(db, key.ownerId, key.jobId, { desired: job.desired, work: job.work, execution: { kind: "idle" } });
     });
     return this.result(key);
+  }
+  private async runEpisode(key: CodingJobKey, worker: ModelWorker, context: ExecutionContext): Promise<JobTickResult> {
+    await this.apply(key);
+    let saved = await this.read(key), source = await this.store.transaction(db => this.episodes.retryCapture(db, key));
+    const summary = await this.store.transaction(db => this.episodes.summary(db, key));
+    if (!saved.execution || saved.execution.state.kind === "released") {
+      if (saved.job.desired !== "running" || ["paused","interrupted","stopped","recovery_required"].includes(saved.job.execution.kind) || source.kind === "source_blocked") return this.result(key);
+      if (summary) {
+        if (summary.state.kind === "summary_completed") {
+          await this.store.transaction(db => this.episodes.activate(db, { ...key, episodeId: saved.job.activeEpisode }));
+          return this.finish(key);
+        }
+        return this.result(key);
+      }
+    }
+    const admission = await this.store.transaction(db => this.executions.acquire(db, key));
+    if (admission.kind === "parked") return this.result(key);
+    if (admission.kind === "waiting_capacity") return { kind: "waiting", revision: saved.revision, delayMs: 1_000 };
+    const claim = admission.execution, scope = { ...key, generation: claim.generation, workerId: claim.workerId };
+    if (admission.kind === "releasing") { await worker.release(scope, this.runtime); return this.finish(key); }
+    const urgent = saved.job.desired === "stopped" || saved.pending.some(row => row.payload.kind === "stop" || row.payload.kind === "interrupt");
+    let profile: PiProfile | undefined;
+    if (!urgent && source.kind !== "source_blocked" && (summary?.state.kind === "started" || !summary || summary.state.kind === "reserved")) {
+      try {
+        const resolved = await this.profile(key, saved.snapshot);
+        profile = await this.store.transaction(db => this.episodes.pinProfile(db, key, resolved));
+      } catch (error) { if (summary?.state.kind !== "started") await worker.release(scope, this.runtime); throw error; }
+    }
+    const adopted = await this.runtime.adopt({ jobId: key.jobId, previousGeneration: claim.generation - 1, adoptionId: claim.adoptionId });
+    if (adopted !== claim.generation) throw new OperationRefused("operation_conflict");
+    await this.inExecution(key, claim, context, async signal => {
+      if (!profile || signal.aborted) return;
+      if (source.kind === "source_pending") {
+        try {
+          source = await this.store.transaction(db => this.episodes.assignCapture(db, scope));
+          if (source.kind !== "source_pending" || source.capture.kind !== "scoped") throw new OperationRefused("operation_conflict");
+          const observation = await this.runtime.captureWorkspace({ jobId: key.jobId, generation: claim.generation, captureId: source.capture.captureId });
+          source = await this.store.transaction(db => this.episodes.capture(db, { ...scope, observation, installationId: this.config.installationId }));
+        } catch (error) {
+          if (error instanceof OperationRefused && error.code === "operation_busy") return;
+          await this.store.transaction(db => this.episodes.blockCapture(db, scope));
+          console.error(JSON.stringify({ event: "coding_episode_source_unavailable", jobId: key.jobId, generation: claim.generation }));
+          return;
+        }
+      }
+      if (source.kind === "source_captured") {
+        try { await worker.summarize({ ...scope, episodeId: saved.job.activeEpisode, sourceId: source.sourceId }, { profile, signal }); }
+        catch (error) { if (!(error instanceof OperationRefused) || error.code !== "operation_busy") throw error; }
+      }
+    });
+    await worker.release(scope, this.runtime);
+    await this.apply(key); saved = await this.read(key);
+    const completed = await this.store.transaction(db => this.episodes.summary(db, key));
+    if (completed?.state.kind === "summary_completed" && saved.job.desired === "running" && !["paused","interrupted","stopped","recovery_required"].includes(saved.job.execution.kind)) {
+      await this.store.transaction(db => this.episodes.activate(db, { ...key, episodeId: saved.job.activeEpisode }));
+    }
+    return this.finish(key);
   }
   private async inExecution<T>(key:CodingJobKey,claim:JobExecution,context:ExecutionContext,run:(signal:AbortSignal)=>Promise<T>):Promise<T> {
     const scope={...key,generation:claim.generation,workerId:claim.workerId};
@@ -325,6 +384,7 @@ export class JobController {
       }
       const owner=await this.ownerOperation(key);
       if(owner)return this.runOwner(key,owner,worker,context);
+      if ((await this.store.transaction(db => this.episodes.state(db, key))).kind !== "open") return this.runEpisode(key, worker, context);
       if (!saved.execution || saved.execution.state.kind === "released") {
         if (!saved.checkpoint && !saved.pending.some(command => command.payload.kind === "stop")) {
           profile = await this.profile(key, saved.snapshot);

@@ -40,6 +40,33 @@ export class JobEpisodes {
     return { key, job, row, checkpoint, rollover: episodeRollover.parse(codingJson.read(row.rollover)) };
   }
   async state(db: PoolClient, input: unknown) { const saved = await this.read(db, episodeKey.parse(input)); return saved.rollover; }
+  async summary(db: PoolClient, input: unknown) {
+    const saved = await this.read(db, episodeKey.parse(input));
+    const { rows: [row] } = await db.query("SELECT segment_id FROM birbcrew_ts.job_model_segments WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3 AND purpose->>'kind'='episode_summary'", [saved.key.ownerId,saved.key.jobId,saved.job.activeEpisode]);
+    return row ? this.models.get(db, { ownerId: saved.key.ownerId, segmentId: row.segment_id }) : null;
+  }
+  async blockCapture(db: PoolClient, input: unknown) {
+    const scope = episodeExecution.parse(input); await this.executions.heartbeat(db, scope);
+    const saved = await this.read(db, scope), current = saved.rollover;
+    if (current.kind !== "source_pending") throw conflict();
+    const { capture: _, kind: __, ...identity } = current;
+    const blocked = episodeRollover.parse({ ...identity, kind: "source_blocked", failureRevision: saved.row.revision, failure: "source_unavailable" });
+    await db.query("UPDATE birbcrew_ts.job_episodes SET rollover=$3 WHERE owner_id=$1 AND episode_id=$2", [scope.ownerId,saved.job.activeEpisode,codingJson.stringify(blocked)]);
+    await this.jobs.transition(db, scope.ownerId, scope.jobId, { desired: saved.job.desired, execution: saved.job.execution, work: "blocked" });
+    await this.jobs.append(db, scope.ownerId, scope.jobId, "system", { kind: "message", commandId: null, messageId: `episode-source-failed:${current.sourceId}:${saved.row.revision}`,
+      text: "The conversation could not continue because its workspace snapshot was unavailable. History is preserved. Send a message or resume to retry the snapshot." });
+    return blocked;
+  }
+  async retryCapture(db: PoolClient, input: unknown) {
+    const saved = await this.read(db, episodeKey.parse(input)), current = saved.rollover;
+    if (current.kind !== "source_blocked" || current.failure !== "source_unavailable" || saved.row.revision <= current.failureRevision ||
+        saved.job.desired !== "running" || ["paused","interrupted","stopping","stopped","recovery_required"].includes(saved.job.execution.kind)) return current;
+    const { kind: _, failure: __, failureRevision: ___, ...identity } = current;
+    const pending = episodeRollover.parse({ ...identity, kind: "source_pending", capture: { kind: "unassigned" } });
+    await db.query("UPDATE birbcrew_ts.job_episodes SET rollover=$3 WHERE owner_id=$1 AND episode_id=$2", [saved.key.ownerId,saved.job.activeEpisode,codingJson.stringify(pending)]);
+    await this.jobs.transition(db, saved.key.ownerId, saved.key.jobId, { desired: saved.job.desired, execution: saved.job.execution, work: "implementing" });
+    return pending;
+  }
   private async context(db: PoolClient, key: z.infer<typeof episodeKey>) {
     const { rows: [row] } = await db.query("SELECT snapshot_id,body FROM birbcrew_ts.job_context_snapshots WHERE owner_id=$1 AND job_id=$2", [key.ownerId,key.jobId]);
     if (!row) throw busy();

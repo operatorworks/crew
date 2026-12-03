@@ -217,7 +217,7 @@ try {
     connection = await Connection.connect({ address }); native = await NativeConnection.connect({ address });
     const temporal = new Client({ connection }), reconciler = new JobReconciler(store, temporalJobWake(temporal));
     const controller = new JobController({ directory: config.directory, helper: workerConfig.helper, installationId: config.installationId }, { store, profile: async () => profile,
-      runtime: { progress:value=>client.progress(value), inspectLinkedScope:value=>client.inspectLinkedScope(value), authorizeLinkedOperation:value=>client.authorizeLinkedOperation(value), adopt: value => client.adopt(value), quiesce: value => client.quiesce(value), terminate: value => client.terminate(value),
+      runtime: { captureWorkspace:value=>client.captureWorkspace(value), progress:value=>client.progress(value), inspectLinkedScope:value=>client.inspectLinkedScope(value), authorizeLinkedOperation:value=>client.authorizeLinkedOperation(value), adopt: value => client.adopt(value), quiesce: value => client.quiesce(value), terminate: value => client.terminate(value),
         async dispatch(value) {
           const result = await client.dispatch(value);
           if (!lostDispatchReply) { lostDispatchReply = true; throw new Error("Fixture lost actual command dispatch reply"); }

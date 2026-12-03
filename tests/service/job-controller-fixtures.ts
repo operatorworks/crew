@@ -15,6 +15,7 @@ export async function controllerFixture(t: TestContext, tools?: Parameters<typeo
   // These local tests run actual SQL and confined Pi. External runtime replies
   // are controlled here; the privileged rootless fixture qualifies real tools.
   const runtime = {
+    async captureWorkspace():Promise<never>{throw new Error("No local workspace snapshot configured");},
     async progress() { return runtimeProgress.parse({ kind: "unavailable" }); },
     async inspectLinkedScope():Promise<never>{throw new Error("No local linked scope exists");},
     async authorizeLinkedOperation():Promise<never>{throw new Error("No local linked operation authorized");},
