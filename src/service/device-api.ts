@@ -1,4 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { jobObserverInput, observeJob } from "./job-observer.ts";
 import { NativeAgents } from "./native-agents.ts";
 import { routeJob, nativeQuery } from "./job-api.ts";
 import { z } from "zod";
@@ -33,7 +34,8 @@ function json(response: ServerResponse,status: number,value: unknown) {
 /** Device-authenticated public surface. Commands admit durable owner intent;
  * the job controller alone acquires execution and dispatches effects. */
 export function createDeviceGateway(store: MemberStore) {
-  const auth = new DeviceAuth(store),agents=new NativeAgents(store);
+  const auth = new DeviceAuth(store),agents=new NativeAgents(store),shutdown=new AbortController(),observers=new Set<Promise<void>>();
+
   async function route(request: IncomingMessage, response: ServerResponse) {
     // Only an exact canonical path is unauthenticated; URL normalization cannot create another pairing route.
     if (request.method === "POST" && request.url === "/v1/devices/pair") {
@@ -44,6 +46,12 @@ export function createDeviceGateway(store: MemberStore) {
     if(!raw.startsWith("/") || raw.startsWith("//") || rawPath.includes("%") || rawPath.includes("..") || raw.includes("#"))throw new NativeApiError(404,"not_found");
     const url=new URL(raw,"http://device-gateway.invalid"),path=url.pathname;
     const input = request.method === "POST" || request.method === "PUT" ? await readBody(request) : undefined;
+    const stream=/^\/v1\/jobs\/([0-9A-Fa-f-]{36})\/events$/.exec(path);
+    if(stream && request.method==="POST") {
+      nativeQuery(url,["after"]);const jobId=z.uuid().overwrite(value=>value.toLowerCase()).parse(stream[1]),run=jobObserverInput(input,jobId);
+      const work=observeJob({auth,authorization:request.headers.authorization,jobId,runId:run.runId,after:url.searchParams.get("after"),response,signal:shutdown.signal});
+      observers.add(work);try {await work;} finally {observers.delete(work);}return;
+    }
     const authorized=request.method==="GET" ? auth.withinSnapshot.bind(auth) : auth.within.bind(auth);
     const result = await authorized(request.headers.authorization,async (db,actor) => {
       const job=await routeJob(db,actor,{method:request.method,url,input});if(job)return job;
@@ -68,6 +76,7 @@ export function createDeviceGateway(store: MemberStore) {
   const server = createServer((request,response) => {
     void route(request,response).catch(error => {
       if (response.destroyed) return;
+      if(response.headersSent){response.end();return;}
       if (error instanceof NativeApiError) return json(response,error.status,{error:error.code});
       if (error instanceof z.ZodError) return json(response,400,{error:"invalid_input"});
       return json(response,503,{error:"retry_same_request"});
@@ -75,5 +84,6 @@ export function createDeviceGateway(store: MemberStore) {
   });
   server.requestTimeout=10_000;
   server.headersTimeout=10_000;
-  return Object.assign(server,{stopped:async () => {},observerStats:() => undefined});
+  server.once("close",()=>shutdown.abort());
+  return Object.assign(server,{stopped:async () => {shutdown.abort();await Promise.allSettled(observers);},observerStats:()=>({hubs:0,observers:observers.size,fallbacks:0})});
 }

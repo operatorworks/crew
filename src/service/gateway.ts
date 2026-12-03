@@ -565,7 +565,7 @@ async function main() {
       try {
         server.listen(devices.data.port,"127.0.0.1");
         await once(server,"listening");
-        await once(server,"close");
+        await once(server,"close");await server.stopped();
       } finally { process.off("SIGINT",stop); process.off("SIGTERM",stop); }
     } finally { await pool.end(); }
     return;

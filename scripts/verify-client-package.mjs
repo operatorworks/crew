@@ -22,9 +22,11 @@ run(node22, ["scripts/generate-openapi.mjs", "--check"]);
 const evidence = await mkdtemp(join(tmpdir(), "crew-client-package-"));
 const packed = JSON.parse(run(npm, ["pack", "./packages/client", "--json", "--pack-destination", evidence]));
 const tarball = join(evidence, packed[0].filename);
-// Apple fixture/generator parity needs repository sources and runs in test:client.
+// Apple parity uses repository sources. AG-UI tests run only after the optional
+// peers are installed, preserving the transport-only dependency qualification.
 const repositoryTests = new Set(["apple-contracts.test.mts"]);
-const clientTests = (await readdir(join(root, "tests/client"))).filter(file => file.endsWith(".test.mts") && !repositoryTests.has(file)).sort();
+const optionalClientTests = new Set(["job-observer.test.mts"]);
+const clientTests = (await readdir(join(root, "tests/client"))).filter(file => file.endsWith(".test.mts") && !repositoryTests.has(file) && !optionalClientTests.has(file)).sort();
 assert.ok(clientTests.length > 0, "Portable client tests must be present");
 await writeFile(join(evidence, "pack.json"), JSON.stringify(packed, null, 2));
 assert.ok(packed[0].files.every(({ path }) => path.startsWith("dist/") || ["README.md", "LICENSE", "package.json", "openapi.json"].includes(path)));
@@ -111,9 +113,11 @@ client.submit({ownerId:'other',conversationId:'id',requestId:'id',text:'x'});
       if (file.startsWith("agui.")) continue;
       assert.doesNotMatch(await readFile(join(dist, file), "utf8"), /(?:from\s*["']|import\(["'])(?:node:|pg["']|@temporalio|@ag-ui|@openai|@anthropic|@mattsp1290)/);
     }
-    run(npm, ["install", "--ignore-scripts", "--no-audit", "--no-fund", "@ag-ui/client@1.0.4", "@ag-ui/core@1.0.4"], consumer);
-    run(runtime, ["--input-type=module", "-e", `import assert from 'node:assert/strict'; import {HttpAgent} from '@ag-ui/client'; import {createCrewObserver} from '@birbcrew/client/agui'; assert.ok(createCrewObserver({baseUrl:'https://crew.example',token:'token',conversationId:'b5c4af2a-5f44-4a78-a778-529c785753e6'}) instanceof HttpAgent);`], consumer);
   }
-  console.log(`${label}: independently installed transport tests, root isolation and private-export protection passed (${consumer})`);
+  run(npm, ["install", "--ignore-scripts", "--no-audit", "--no-fund", "@ag-ui/client@1.0.4", "@ag-ui/core@1.0.4"], consumer);
+  run(runtime, ["--input-type=module", "-e", `import assert from 'node:assert/strict'; import {HttpAgent} from '@ag-ui/client'; import {createCrewObserver,createJobObserver} from '@birbcrew/client/agui'; const id='b5c4af2a-5f44-4a78-a778-529c785753e6'; assert.ok(createCrewObserver({baseUrl:'https://crew.example',token:'token',conversationId:id}) instanceof HttpAgent); assert.ok(createJobObserver({baseUrl:'https://crew.example',token:'token',jobId:id,after:0}) instanceof HttpAgent);`], consumer);
+  for(const file of optionalClientTests)await copyFile(join(root,"tests/client",file),join(consumer,file));
+  await writeFile(join(evidence,`${label}-agui.log`),run(runtime,["--test",...optionalClientTests],consumer));
+  console.log(`${label}: independently installed transport/optional AG-UI tests, root isolation and private-export protection passed (${consumer})`);
 }
 console.log(`Client tarball: ${tarball}\nEvidence: ${evidence}`);

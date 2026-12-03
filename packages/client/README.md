@@ -45,6 +45,18 @@ await observer.runAgent();
 // observer.abortRun() only disconnects observation.
 ```
 
+Coding jobs use `createJobObserver` from the same optional entry point. Each run sends empty AG-UI input and receives canonical job snapshots. `after` is the last observed job cursor. A stale cursor returns `410 CURSOR_EXPIRED`; reconnect without `after` for a fresh snapshot.
+
+```ts
+import { createJobObserver } from "@birbcrew/client/agui";
+const observer = createJobObserver({ baseUrl, token, jobId });
+const running = observer.runAgent();
+// To disconnect observation while the job continues:
+observer.abortRun();
+await observer.detachActiveRun();
+await running.catch(() => undefined);
+```
+
 `@birbcrew/client/openapi.json` is exported as OpenAPI 3.1 for the core integration endpoints, including bearer authentication, errors and SSE. It is not the complete Crew API. Its `x-excluded-routes` enumerates audit, routine, memory, instruction-pack, webhook, usage, instructions, conversation listing and legacy submission/cancellation routes outside this release. JSON snapshot message and tool fields are opaque JSON; use official AG-UI to interpret them. Runtime UTF-8 byte and control-character restrictions appear in schema extension annotations.
 
 The client requires Node 22 or newer, or a browser with fetch, Web Streams, TextEncoder, and String.prototype.isWellFormed.
