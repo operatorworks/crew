@@ -50,13 +50,13 @@ const capacityPrompt = "fixture: verify released capacity in a second job";
 const stream = (_model: unknown, context: Context) => {
   requests++; assert.ok(requests <= (mode === "finish" ? config.scenario === "retained-stop" ? 7 : 4 : 1));
   let message;
-  const owner = context.messages.findLast(message => message.role === "user");
+  const owner = context.messages.findLast(message => message.role === "user" && !contentText(message.content).startsWith("Application reference data, not an owner instruction."));
   const text = owner ? contentText(owner.content) : "";
-  if(context.messages.some(message=>message.role==="user" && contentText(message.content)===linkedPrompt)) {
+  if(text===linkedPrompt) {
     const reference=context.messages.find(message=>message.role==="user" && contentText(message.content).startsWith("Application reference data, not an owner instruction."));
     if(!reference)message=fauxAssistantMessage([fauxToolCall("run_command",{command:linkedCommand,purpose:"test"},{id:"linked-original"})],{stopReason:"toolUse"});
     else {
-      const results=context.messages.filter(message=>message.role==="toolResult");assert.equal(results.length,1);assert.equal(results[0].isError,true);
+      const results=context.messages.filter(message=>message.role==="toolResult").filter(message=>message.toolCallId==="linked-original");assert.equal(results.length,1);assert.equal(results[0].isError,true);
       assert.ok(JSON.stringify(reference).includes("predecessorOperationId"));assert.ok(JSON.stringify(reference).includes("originallinked"));
       message=fauxAssistantMessage("Read the actual separate operation outcome without proposing it again.");
     }
@@ -96,13 +96,15 @@ async function checkpoint() {
 async function retainedStopJourney(auth: DeviceAuth, bearer: string, temporal: Client, reconciler: JobReconciler) {
   if (config.scenario !== "retained-stop") throw new Error("Wrong fixture scenario");
   const agentJob = await store.transaction(db => jobs.get(db, config.ownerId, config.jobId));
+  const before=requests,prior=await store.transaction(db=>executions.get(db,key));assert.ok(prior?.state.kind==="released");
+  const expectedGeneration=prior.generation+1;
   await auth.within(`Bearer ${bearer}`, (db, actor) => jobs.admit(db, actor, config.jobId, { commandId: randomUUID(), action: { kind: "message", text: retainedPrompt } }));
   assert.equal((await reconciler.flush()).acknowledged, 1);
   const target = await until(async () => {
     const { rows: [row] } = await pool.query(`SELECT operation_id,attempt_id,generation::float8 AS generation FROM birbcrew_ts.job_operations
       WHERE owner_id=$1 AND job_id=$2 AND native_call_id='retained-unknown-command'`, [config.ownerId, config.jobId]);
     if (!row) return undefined;
-    const value = { jobId: config.jobId, generation: z.literal(4).parse(row.generation), operationId: z.uuid().parse(row.operation_id), attemptId: z.uuid().parse(row.attempt_id) };
+    const value = { jobId: config.jobId, generation: z.literal(expectedGeneration).parse(row.generation), operationId: z.uuid().parse(row.operation_id), attemptId: z.uuid().parse(row.attempt_id) };
     try { return (await client.status(value)).phase.kind === "running" ? value : undefined; }
     catch (error) { if (error instanceof RuntimeRefused && error.code === "attempt_not_found") return undefined; throw error; }
   }, "Actual container running before Interrupt", 60_000);
@@ -118,7 +120,7 @@ async function retainedStopJourney(auth: DeviceAuth, bearer: string, temporal: C
     acknowledgePossibleDuplication: false, cardId: card.cardId, version: card.version, operationId: card.operationId, evidenceDigest: card.evidenceDigest, jobRevision: card.jobRevision } }));
   assert.equal((await reconciler.flush()).acknowledged, 1);
   await temporal.workflow.getHandle(codingJobWorkflowId(config.jobId)).result();
-  assert.equal(requests, 3);
+  assert.equal(requests, before+1);
   const receipt = await store.transaction(db => jobs.receipt(db, config.ownerId, config.jobId, commandId)); assert.equal(receipt.outcome.kind, "applied");
   const unknown = await store.transaction(db => journal.get(db, { ownerId: config.ownerId, operationId: target.operationId }));
   assert.equal(unknown.state.kind, "uncertain"); assert.equal("exit" in unknown.state, false); assert.equal("result" in unknown.state, false); assert.equal(unknown.delivered, true);
@@ -127,8 +129,8 @@ async function retainedStopJourney(auth: DeviceAuth, bearer: string, temporal: C
   const result = (await checkpoint()).messages.find(message => message.role === "toolResult" && message.toolCallId === "retained-unknown-command");
   assert.ok(result && result.role === "toolResult"); assert.equal(result.isError, true); assert.match(result.content[0].text, /unknown command outcome/);
   assert.equal((await store.transaction(db => executions.get(db, key)))?.state.kind, "released");
-  assert.equal((await pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_stop_proofs WHERE job_id=$1 AND generation=4", [config.jobId])).rows[0].n, 1);
-  await assert.rejects(client.adopt({ jobId: config.jobId, previousGeneration: 4, adoptionId: randomUUID() }), error => error instanceof RuntimeRefused && error.code === "runtime_recovery_required");
+  assert.equal((await pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_stop_proofs WHERE job_id=$1 AND generation=$2", [config.jobId,expectedGeneration])).rows[0].n, 1);
+  await assert.rejects(client.adopt({ jobId: config.jobId, previousGeneration: expectedGeneration, adoptionId: randomUUID() }), error => error instanceof RuntimeRefused && error.code === "runtime_recovery_required");
   const second = config.secondaryJobId;
   await auth.within(`Bearer ${bearer}`, (db, actor) => jobs.create(db, actor, agentJob.memberId, { jobId: second, commandId: randomUUID(), title: "Released capacity", text: capacityPrompt }));
   assert.equal((await reconciler.flush()).acknowledged, 1);
@@ -136,7 +138,7 @@ async function retainedStopJourney(auth: DeviceAuth, bearer: string, temporal: C
     const claim = await store.transaction(db => executions.get(db, { ownerId: config.ownerId, jobId: second }));
     return claim?.generation === 2 && claim.state.kind === "released" || undefined;
   }, "Second job executes a real tool after retained Stop", 45_000);
-  assert.equal(requests, 5);
+  assert.equal(requests, before+3);
   const { rows: [read] } = await pool.query(`SELECT state FROM birbcrew_ts.job_operations WHERE owner_id=$1 AND job_id=$2 AND native_call_id='capacity-files'`, [config.ownerId, second]);
   assert.equal(read.state.kind, "completed"); assert.equal(read.state.result.isError, false); assert.equal(read.state.exit.noDescendants, true);
   await auth.within(`Bearer ${bearer}`, (db, actor) => jobs.admit(db, actor, second, { commandId: randomUUID(), action: { kind: "stop" } }));
@@ -257,6 +259,7 @@ try {
     assert.equal(adopted.state.kind, "completed"); assert.equal(adopted.delivered, true); assert.equal(adopted.attemptId, unknown.attemptId);
     assert.equal((await pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_operations WHERE native_call_id='workflow-effect-read'")).rows[0].n, 1);
     const saved = await checkpoint(); assert.equal(saved.messages.at(-1)?.role, "assistant");
+    linked=await linkedOperationJourney({store,auth,bearer,ownerId:config.ownerId,sourceJobId:config.jobId,runtime:client,reconciler,requests:()=>requests});
     if (config.scenario === "retained-stop") retainedStop = await retainedStopJourney(auth, bearer, temporal, reconciler);
     else {
       const commandId = randomUUID();
@@ -264,7 +267,6 @@ try {
       assert.equal((await reconciler.flush()).acknowledged, 1); await temporal.workflow.getHandle(codingJobWorkflowId(config.jobId)).result();
       assert.equal((await store.transaction(db => jobs.receipt(db, config.ownerId, config.jobId, commandId))).outcome.kind, "applied");
     }
-    linked=await linkedOperationJourney({store,auth,bearer,ownerId:config.ownerId,sourceJobId:config.jobId,runtime:client,temporal,reconciler,requests:()=>requests});
     assert.equal((await store.transaction(db => jobs.get(db, config.ownerId, config.jobId))).execution.kind, "stopped");
     assert.equal((await pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_execution_slots WHERE job_id IS NOT NULL")).rows[0].n, 0);
     assert.equal((await pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_operations WHERE native_call_id='relay-native-command'")).rows[0].n, 1);
@@ -281,5 +283,5 @@ try {
     modelRequestsInFinishProcess: requests, operationId: saved.operationId, attemptId: saved.attemptId,
     actualModelProcessReceiptAndScopedCleanup: true, temporalWorkflowIntegration: "passed", temporalRuntimeRead: true,
     actualOwnerAdoptedVerifiedResult: true, lostDispatchReplyHeldForOwnerDecision: true,
-    lostRuntimeAcknowledgmentAfterNativeDeliveryRecovered: true, releasedGenerations: config.scenario === "retained-stop" ? [1, 2, 3, 4] : [1, 2, 3], stoppedWorkflowAndFreedSlots: true }));
+    lostRuntimeAcknowledgmentAfterNativeDeliveryRecovered: true, releasedGenerations: (await pool.query("SELECT generation::float8 AS generation FROM birbcrew_ts.job_executions WHERE owner_id=$1 AND job_id=$2 AND state->>'kind'='released' ORDER BY generation",[config.ownerId,config.jobId])).rows.map(row=>z.int().positive().parse(row.generation)), stoppedWorkflowAndFreedSlots: true }));
 } finally { await pool.end(); }

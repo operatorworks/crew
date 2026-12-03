@@ -13,8 +13,6 @@ import { JobLinkedResults } from "../../../src/service/job-linked-results.ts";
 import { RuntimeRefused } from "../../../src/service/job-runtime-state.ts";
 import type { JobRuntimeClient } from "../../../src/service/job-runtime-client.ts";
 import type { JobReconciler } from "../../../src/service/job-reconciliation.ts";
-import { codingJobWorkflowId } from "../../../src/service/job-workflow-protocol.ts";
-import type { Client } from "@temporalio/client";
 import { until } from "../delegation-control-fixture.mts";
 
 export const linkedPrompt="fixture: explicitly authorize one separate operation after an unknown effect";
@@ -23,10 +21,10 @@ export const linkedCommand="if test ! -e linked-first-start; then touch linked-f
 /** Runs only inside the owned privileged fixture. All calls use the production
  * controller, SQL journal, private runtime, actual confined Pi and device auth. */
 export async function linkedOperationJourney(input:{store:MemberStore;auth:DeviceAuth;bearer:string;ownerId:string;sourceJobId:string;
-  runtime:JobRuntimeClient;temporal:Client;reconciler:JobReconciler;requests:()=>number}) {
-  const jobs=new JobStore(),operations=new JobOperations(),executions=new JobExecutions(),key={ownerId:input.ownerId,jobId:randomUUID()};
-  const source=await input.store.transaction(db=>jobs.get(db,key.ownerId,input.sourceJobId)),before=input.requests();
-  await input.auth.within(`Bearer ${input.bearer}`,(db,actor)=>jobs.create(db,actor,source.memberId,{jobId:key.jobId,commandId:randomUUID(),title:"Separate operation",text:linkedPrompt}));
+  runtime:JobRuntimeClient;reconciler:JobReconciler;requests:()=>number}) {
+  const jobs=new JobStore(),operations=new JobOperations(),executions=new JobExecutions(),key={ownerId:input.ownerId,jobId:input.sourceJobId};
+  const before=input.requests(),prior=await input.store.transaction(db=>executions.get(db,key));assert.ok(prior?.state.kind==="released");
+  await input.auth.within(`Bearer ${input.bearer}`,(db,actor)=>jobs.admit(db,actor,key.jobId,{commandId:randomUUID(),action:{kind:"message",text:linkedPrompt}}));
   await input.reconciler.flush();
   const original=await until(async()=>input.store.transaction(async db=>{
     const {rows:[row]}=await db.query("SELECT operation_id FROM birbcrew_ts.job_operations WHERE owner_id=$1 AND job_id=$2 AND native_call_id='linked-original'",[key.ownerId,key.jobId]);
@@ -64,10 +62,10 @@ export async function linkedOperationJourney(input:{store:MemberStore;auth:Devic
   await input.reconciler.flush();
   await until(async()=>{
     const claim=await input.store.transaction(db=>executions.get(db,key));
-    return claim?.generation===3 && claim.state.kind==="released" && input.requests()===before+2 || undefined;
+    return claim?.generation===prior.generation+3 && claim.state.kind==="released" && input.requests()===before+2 || undefined;
   },"Actual named operation and later model continuation",90_000);
   const completed=await input.store.transaction(db=>operations.get(db,{ownerId:key.ownerId,operationId:child.operationId}));
-  assert.ok(completed.state.kind==="completed");assert.equal(completed.delivered,true);assert.equal(completed.generation,2);
+  assert.ok(completed.state.kind==="completed");assert.equal(completed.delivered,true);assert.equal(completed.generation,prior.generation+2);
   assert.equal(JSON.parse(completed.state.result.text).stdout.text,"originallinked");
   const retained=await input.store.transaction(db=>operations.get(db,{ownerId:key.ownerId,operationId:original.operationId}));
   assert.deepEqual(retained.state,{kind:"uncertain",reason:"result_unproven"});assert.equal(retained.delivered,true);
@@ -75,10 +73,7 @@ export async function linkedOperationJourney(input:{store:MemberStore;auth:Devic
   const delivery=await input.store.transaction(db=>new JobLinkedResults().deliver(db,{...key,operationId:child.operationId}));
   assert.equal(delivery.reference.details.report.operationId,child.operationId);assert.equal(delivery.reference.details.report.outcome.kind,"completed");
   assert.equal(delivery.checkpoint.messages.filter(message=>message.role==="custom").length,1);
-  assert.equal(delivery.checkpoint.messages.filter(message=>message.role==="toolResult").length,1);
-  const stopped=randomUUID();await input.auth.within(`Bearer ${input.bearer}`,(db,actor)=>jobs.admit(db,actor,key.jobId,{commandId:stopped,action:{kind:"stop"}}));
-  await input.reconciler.flush();await input.temporal.workflow.getHandle(codingJobWorkflowId(key.jobId)).result();
-  assert.equal((await input.store.transaction(db=>jobs.receipt(db,key.ownerId,key.jobId,stopped))).outcome.kind,"applied");
+  assert.equal(delivery.checkpoint.messages.filter(message=>message.role==="toolResult" && message.toolCallId==="linked-original").length,1);
   return {kind:"passed",originalEffectActuallyInterrupted:true,automaticCleanupAndFullScope:true,interruptPreservedThroughConsent:true,
     exactNamedOperationCompleted:true,originalUnknownPreserved:true,realCustomReferenceReachedLaterModel:true,modelRequests:input.requests()-before};
 }
