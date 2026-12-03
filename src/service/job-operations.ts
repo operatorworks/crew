@@ -50,7 +50,7 @@ const assignedOperation = z.union([nativeOperation,linkedOperation.extend({ gene
 const operation = z.union([assignedOperation,
   linkedOperation.extend({ generation: z.null(), state: z.discriminatedUnion("kind", [
     z.strictObject({ kind: z.literal("authorized") }),
-    z.strictObject({ kind: z.literal("cancelled_unstarted"), reason: z.literal("owner_stop") }),
+    z.strictObject({ kind: z.literal("cancelled_unstarted"), reason: z.literal("owner_stop"), commandId:uuid, cancelledAt:z.iso.datetime() }),
   ]) }),
 ]);
 export type JobOperation = z.infer<typeof operation>;
@@ -360,6 +360,30 @@ export class JobOperations {
     await db.query("UPDATE birbcrew_ts.job_operations SET linked_permission=$2 WHERE operation_id=$1",[key.operationId,JSON.stringify(receipt)]);
     await db.query("UPDATE birbcrew_ts.job_operations SET linked_successor_id=$2 WHERE operation_id=$1",[permission.operationId,key.operationId]);
     return receipt;
+  }
+  async cancelLinked(db:PoolClient,input:unknown) {
+    const value=z.strictObject({ownerId,jobId:uuid,operationId:uuid,commandId:uuid}).parse(input);await this.lockJob(db,value);
+    const saved=await this.read(db,value.ownerId,value.operationId);
+    if(saved.jobId!==value.jobId || saved.origin.kind!=="owner_linked" || saved.generation!==null)throw new OperationRefused("operation_conflict");
+    if(saved.state.kind==="cancelled_unstarted") {
+      if(saved.state.commandId!==value.commandId)throw new OperationRefused("operation_conflict");return saved;
+    }
+    const {rows:[command]}=await db.query("SELECT payload,receipt FROM birbcrew_ts.job_commands WHERE owner_id=$1 AND job_id=$2 AND command_id=$3",[value.ownerId,value.jobId,value.commandId]);
+    const action=jobActionSchema.parse(command?.payload),receipt=commandReceiptSchema.parse(command?.receipt);
+    const {rows:[row]}=await db.query("SELECT state FROM birbcrew_ts.coding_jobs WHERE owner_id=$1 AND job_id=$2",[value.ownerId,value.jobId]);
+    if(saved.state.kind!=="authorized" || action.kind!=="stop" || !["admitted","applied"].includes(receipt.outcome.kind) ||
+      receipt.payloadDigest!==canonicalDigest(action) || jobSchema.parse(row.state).desired!=="stopped")throw new OperationRefused("operation_conflict");
+    await db.query("UPDATE birbcrew_ts.job_operations SET state=$2 WHERE operation_id=$1",[saved.operationId,JSON.stringify({kind:"cancelled_unstarted",reason:"owner_stop",commandId:value.commandId,cancelledAt:new Date().toISOString()})]);
+    return this.read(db,value.ownerId,value.operationId);
+  }
+  async deliveredLinked(db:PoolClient,input:unknown) {
+    const value=z.strictObject({ownerId,jobId:uuid,operationId:uuid}).parse(input);await this.lockJob(db,value);
+    const saved=await this.read(db,value.ownerId,value.operationId);
+    if(saved.jobId!==value.jobId || saved.origin.kind!=="owner_linked")throw new OperationRefused("operation_conflict");
+    if(saved.generation!==null)return this.delivered(db,{...value,generation:saved.generation,attemptId:saved.attemptId});
+    if(saved.state.kind!=="cancelled_unstarted")throw new OperationRefused("operation_conflict");
+    await db.query("UPDATE birbcrew_ts.job_operations SET delivered_at=COALESCE(delivered_at,clock_timestamp()) WHERE operation_id=$1",[saved.operationId]);
+    return this.read(db,value.ownerId,value.operationId);
   }
   async acknowledgeResult(db: PoolClient, input: unknown) {
     const value = z.strictObject({ ownerId, observation: runtimeAttempt }).parse(input), observed = value.observation;

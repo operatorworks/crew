@@ -458,7 +458,8 @@ test("explicit retained uncertainty stops at the physical boundary and preserves
 });
 
 test("fresh linked consent atomically retains the real Native outcome, cancels siblings and queues a generation-free operation",async t=>{
-  for(const paused of [false,true])await t.test(paused ? "preserves Pause" : "rollback and exact replay",async t=>{
+  for(const mode of ["running","paused","stop before permission","stop after permission","stop after unstarted generations"] as const)await t.test(mode,async t=>{
+    const paused=mode==="paused";
     let expectedReference:string|undefined;
     const f=await fixture(t,(context,ordinal)=>{
       if(ordinal>1) {
@@ -518,6 +519,29 @@ test("fresh linked consent atomically retains the real Native outcome, cancels s
     assert.equal((await f.job()).desired,paused ? "paused" : "running");assert.equal((await f.job()).execution.kind,paused ? "paused" : "idle");
     assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_execution_slots WHERE job_id IS NOT NULL")).rows[0].n,0);
     await assert.rejects(f.store.transaction(db=>operations.adopt(db,{...f.key,previousGeneration:claim.generation,adoptionId:randomUUID()})),{code:"recovery_required"});
+    const stopQueued=async()=>{
+      const stop=await f.admit("stop"),commands=new JobCommands(),stopKey={...f.key,commandId:stop.commandId};
+      const before=codingJson.read(await f.readCheckpoint());
+      await assert.rejects(f.store.transaction(async db=>{await commands.applyControl(db,stopKey);throw new Error("Rollback queued Stop");}),/Rollback queued Stop/);
+      assert.deepEqual(codingJson.read(await f.readCheckpoint()),before);
+      assert.deepEqual((await f.store.transaction(db=>operations.get(db,{ownerId:f.key.ownerId,operationId:child.operationId}))).state,{kind:"authorized"});
+      assert.equal((await f.store.transaction(db=>f.jobs.receipt(db,f.key.ownerId,f.key.jobId,stop.commandId))).outcome.kind,"admitted");
+      const receipt=await f.store.transaction(db=>commands.applyControl(db,stopKey));assert.equal(receipt.outcome.kind,"applied");
+      assert.deepEqual(await f.store.transaction(db=>commands.applyControl(db,stopKey)),receipt);
+      const cancelled=await f.store.transaction(db=>operations.get(db,{ownerId:f.key.ownerId,operationId:child.operationId}));
+      assert.equal(cancelled.generation,null);assert.equal(cancelled.state.kind,"cancelled_unstarted");assert.equal(cancelled.delivered,true);
+      assert.deepEqual(await f.store.transaction(db=>operations.cancelLinked(db,{...f.key,operationId:child.operationId,commandId:stop.commandId})),cancelled);
+      const final=parseCodingCheckpoint(codingJson.read(await f.readCheckpoint()));
+      assert.equal(final.messages.length,settled.messages.length+1);assert.equal(final.messages.filter(message=>message.role==="toolResult").length,3);
+      const reference=final.messages.at(-1);assert.ok(reference?.role==="custom");assert.deepEqual(reference.details.report.outcome,{kind:"not_dispatched",reason:"owner_stop"});
+      assert.deepEqual(final.ownerReceipts,settled.ownerReceipts);assert.equal(f.requests(),1);
+      assert.equal((await f.job()).execution.kind,"stopped");assert.equal((await f.job()).desired,"stopped");
+      assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_execution_slots WHERE job_id IS NOT NULL")).rows[0].n,0);
+      const originalNow=await f.store.transaction(db=>operations.get(db,{ownerId:f.key.ownerId,operationId:original.operationId}));
+      assert.deepEqual(originalNow.state,original.state);assert.equal(originalNow.delivered,true);
+      await assert.rejects(f.store.transaction(db=>operations.linkedPermissionRequest(db,{...f.key,operationId:child.operationId,installationId:f.config.installationId})),{code:"operation_conflict"});
+    };
+    if(mode==="stop before permission"){await stopQueued();return;}
     const permissionKey={...f.key,operationId:child.operationId,installationId:f.config.installationId};
     const expected=await f.store.transaction(db=>operations.linkedPermissionRequest(db,permissionKey));
     await assert.rejects(f.pool.query("UPDATE birbcrew_ts.job_operations SET linked_successor_id=$2 WHERE operation_id=$1",[original.operationId,child.operationId]),{code:"23514"});
@@ -535,6 +559,7 @@ test("fresh linked consent atomically retains the real Native outcome, cancels s
     await assert.rejects(f.store.transaction(db=>operations.adopt(db,{...f.key,previousGeneration:claim.generation,adoptionId:randomUUID()})),{code:"recovery_required"});
     await assert.rejects(f.pool.query("UPDATE birbcrew_ts.job_operations SET linked_permission=NULL WHERE operation_id=$1",[child.operationId]),{code:"23514"});
     await assert.rejects(f.pool.query("UPDATE birbcrew_ts.job_operations SET linked_successor_id=NULL WHERE operation_id=$1",[original.operationId]),{code:"23514"});
+    if(mode==="stop after permission"){await stopQueued();return;}
     const named={...f.key,operationId:child.operationId};
     if(paused) {
       assert.deepEqual(await f.store.transaction(db=>f.executions.acquireLinked(db,named)),{kind:"parked"});
@@ -557,6 +582,7 @@ test("fresh linked consent atomically retains the real Native outcome, cancels s
       assert.equal(f.requests(),1);
     }
     assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_execution_slots WHERE job_id IS NOT NULL")).rows[0].n,0);
+    if(mode==="stop after unstarted generations"){await stopQueued();return;}
     const commands=new JobCommands();
     for(const pending of await f.store.transaction(db=>commands.pending(db,f.key))) {
       assert.ok(pending.payload.kind==="pause" || pending.payload.kind==="resume");
@@ -595,6 +621,7 @@ test("fresh linked consent atomically retains the real Native outcome, cancels s
     const delivery=await f.store.transaction(db=>linkedResults.deliver(db,deliveryKey));
     assert.deepEqual(await f.store.transaction(db=>linkedResults.deliver(db,deliveryKey)),delivery);
     const artifact=await f.store.transaction(db=>linkedResults.get(db,{...f.key,artifactId:delivery.artifactId}));
+    assert.ok(artifact.body.outcome.kind==="completed");
     assert.deepEqual(artifact.body.outcome.result,completed.state.kind==="completed" ? completed.state.result : null);
     assert.equal(artifact.artifact.kind,"log");assert.equal(artifact.artifact.truncated,false);
     const projected=JSON.parse(artifact.artifact.content);assert.deepEqual(projected.outcome.result,artifact.body.outcome.result);
