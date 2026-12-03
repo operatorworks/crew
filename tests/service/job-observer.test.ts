@@ -34,7 +34,7 @@ async function fixture(t:Parameters<typeof nativeDatabase>[0]) {
   };
   const body={threadId:jobId,runId:randomUUID(),messages:[],tools:[],context:[],state:{},forwardedProps:{}};
   const raw=(input:unknown=body,query="",header=actor.header)=>fetch(baseUrl+`/v1/jobs/${jobId}/events`+query,{method:"POST",headers:{Authorization:header,"Content-Type":"application/json"},body:JSON.stringify(input)});
-  return {...f,actor,second,foreign,jobs,key,client,server,attach,body,raw,async close(){
+  return {...f,actor,second,foreign,jobs,key,client,baseUrl,server,attach,body,raw,async close(){
     for(const observer of observers)observer.agent.abortRun();
     await Promise.all(observers.map(observer=>observer.agent.detachActiveRun()));
     server.closeAllConnections();await server.stopped();await new Promise<void>(resolve=>server.close(()=>resolve()));await Promise.allSettled(observers.map(observer=>observer.done));
@@ -94,6 +94,16 @@ test("a lagging observer recovers from a fresh snapshot and device revocation cl
   assert.equal((await f.auth.within(f.second.header,db=>f.jobs.get(db,f.key.ownerId,f.key.jobId))).desired,"running");
   const next=randomUUID();await f.store.transaction(db=>f.jobs.append(db,f.key.ownerId,f.key.jobId,"model",{kind:"message",messageId:next,commandId:null,text:"Other device remains connected"}));
   await until(()=>Promise.resolve(b.snapshot().messages.at(-1)?.messageId===next || undefined),"Remaining device stays connected",5000);
+}));
+
+test("the documented Last-Event-ID header enforces cursor expiry and rejects conflicting query cursors",async t=>withFixture(t,async f=>{
+  const request=(cursor:string,query="")=>fetch(f.baseUrl+`/v1/jobs/${f.key.jobId}/events`+query,{method:"POST",signal:AbortSignal.timeout(5000),headers:{Authorization:f.actor.header,"Content-Type":"application/json","Last-Event-ID":cursor},body:JSON.stringify(f.body)});
+  assert.equal((await request("0")).status,410);
+  assert.equal((await request("-1")).status,400);
+  assert.equal((await request("01")).status,400);
+  assert.equal((await request("1","?after=0")).status,400);
+  const response=await request("1","?after=1");assert.equal(response.status,200);await response.body?.cancel();
+  assert.equal((await f.client.job(f.key.jobId)).cursor,1);
 }));
 
 test("official observers retain exact messages at the maximum encoded canonical window",async t=>withFixture(t,async f=>{

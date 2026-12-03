@@ -49,7 +49,9 @@ export function createDeviceGateway(store: MemberStore) {
     const stream=/^\/v1\/jobs\/([0-9A-Fa-f-]{36})\/events$/.exec(path);
     if(stream && request.method==="POST") {
       nativeQuery(url,["after"]);const jobId=z.uuid().overwrite(value=>value.toLowerCase()).parse(stream[1]),run=jobObserverInput(input,jobId);
-      const work=observeJob({auth,authorization:request.headers.authorization,jobId,runId:run.runId,after:url.searchParams.get("after"),response,signal:shutdown.signal});
+      const queryCursor=url.searchParams.get("after"),headerCursor=request.headers["last-event-id"];
+      if(Array.isArray(headerCursor) || (queryCursor!==null && headerCursor!==undefined && queryCursor!==headerCursor))throw new NativeApiError(400,"conflicting_cursor");
+      const work=observeJob({auth,authorization:request.headers.authorization,jobId,runId:run.runId,after:queryCursor??headerCursor??null,response,signal:shutdown.signal});
       observers.add(work);try {await work;} finally {observers.delete(work);}return;
     }
     const authorized=request.method==="GET" ? auth.withinSnapshot.bind(auth) : auth.within.bind(auth);
