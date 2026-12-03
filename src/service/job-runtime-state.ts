@@ -217,7 +217,7 @@ export class RuntimeState {
     const value = runtimeScope.parse(input), authority = this.value.jobs.find(job => job.jobId === value.jobId);
     if (!authority || authority.generation !== value.generation) throw new RuntimeRefused("stale_generation");
     if (authority.phase === "quiesced") return;
-    if (this.value.attempts.some(attempt => attempt.jobId === value.jobId && !settled(attempt) &&
+    if (this.value.attempts.some(attempt => attempt.jobId === value.jobId && this.holds(attempt) &&
         !(authority.phase === "quiescing" && attempt.phase.kind === "uncertain" && attempt.phase.termination))) throw hold();
     await this.persist({ ...this.value, jobs: this.value.jobs.map(job => job.jobId === value.jobId ? { ...job, phase: "quiesced" } : job) });
   }

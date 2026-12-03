@@ -149,8 +149,12 @@ test("explicit runtime linking preserves uncertainty and permits only the named 
     await stop(connection.child, connection.exit); connection = ready(await connect(directory));
     assert.deepEqual(await connection.call("authorize-linked-operation", link), { result: link });
     assert.deepEqual(await connection.call("adopt", { jobId, previousGeneration: 1, adoptionId: randomUUID() }), { result: 2 });
-    assert.deepEqual(await connection.call("reserve", { ...target(jobId, 2), request }), { code: "runtime_conflict" });
-    const successor = { jobId, generation: 2, operationId: link.newOperationId, attemptId: link.newAttemptId, request };
+    // Pause can win after acquiring a generation but before starting the named
+    // successor. Releasing that empty generation must not consume permission.
+    assert.deepEqual(await connection.call("quiesce", { jobId, generation: 2 }), { result: null });
+    assert.deepEqual(await connection.call("adopt", { jobId, previousGeneration: 2, adoptionId: randomUUID() }), { result: 3 });
+    assert.deepEqual(await connection.call("reserve", { ...target(jobId, 3), request }), { code: "runtime_conflict" });
+    const successor = { jobId, generation: 3, operationId: link.newOperationId, attemptId: link.newAttemptId, request };
     assert.deepEqual(await connection.call("reserve", { ...successor, request: { ...request, command: "printf changed" } }), { code: "runtime_conflict" });
     const next = await connection.call("reserve", successor); assert.ok("result" in next);
     const created = z.strictObject({ fresh: z.literal(true), attempt: runtimeAttempt }).parse(next.result);

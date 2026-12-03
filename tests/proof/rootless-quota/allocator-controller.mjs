@@ -208,6 +208,7 @@ try {
   if (scenario === 'baseline') {
     assert.equal(runtimeEvidence.explicitLinkedRuntimeScope, true); assert.equal(runtimeEvidence.originalUnknownPreservedAfterLinkedAttempt, true);
     assert.equal(runtimeEvidence.linkedAttemptCannotAuthorizeFurtherRetry, true);
+    assert.equal(runtimeEvidence.linkedAuthorizationSurvivedUnstartedGeneration, true);
   }
   await dnsCapture.finish();
   evidence = { privilegedWorkspaceAllocator: 'passed', actualKernelPoolLock: true, competingOwnerRefused: true, beforeAndAfterPhysicalSetupCrashRecovered: true, stableProjectIds: true, unusedByteReservationsEnforced: true, noCapacityOvercommitOnRetry: true, actualRootlessWritesUnderAssignedUid: true, actualProjectEDQUOT: true, siblingWritableAtQuota: true, unknownPhysicalDirectoryHeld: true, lostRegistryHeld: true, incompleteAtomicWritesDiscarded: true, actualSystemdUnitAndPrivateUnixApi: true, productionHostQualification: 'unrun', runtimeOperationIntegration: 'passed-offline' };

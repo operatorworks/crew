@@ -251,13 +251,15 @@ try {
     await restart(); assert.deepEqual(await invoke("authorize-linked-operation", linked), linked);
     assert.equal(await invoke("adopt", { jobId: jobB, previousGeneration: 2, adoptionId: randomUUID() }), 3);
     assert.deepEqual(await manager.call("dispatch", { ...target(jobB, 3), request: longB.request }), { code: "runtime_conflict" });
-    const successor = { jobId: jobB, generation: 3, operationId: linked.newOperationId, attemptId: linked.newAttemptId, request: longB.request };
+    await invoke("quiesce", { jobId: jobB, generation: 3 });
+    assert.equal(await invoke("adopt", { jobId: jobB, previousGeneration: 3, adoptionId: randomUUID() }), 4);
+    const successor = { jobId: jobB, generation: 4, operationId: linked.newOperationId, attemptId: linked.newAttemptId, request: longB.request };
     assert.deepEqual(await manager.call("dispatch", { ...successor, request: command("printf changed_scope_must_not_run") }), { code: "runtime_conflict" });
     assert.equal(runtimeAttempt.parse(await invoke("dispatch", successor)).phase.kind, "running");
-    assert.deepEqual(await client.status({ jobId: jobB, generation: 3, operationId: killed.operationId, attemptId: killed.attemptId }), killed);
+    assert.deepEqual(await client.status({ jobId: jobB, generation: 4, operationId: killed.operationId, attemptId: killed.attemptId }), killed);
     await delay(300);
-    await invoke("terminate", { jobId: jobB, generation: 3 }); await invoke("quiesce", { jobId: jobB, generation: 3 });
-    assert.deepEqual(await manager.call("adopt", { jobId: jobB, previousGeneration: 3, adoptionId: randomUUID() }), { code: "runtime_recovery_required" });
+    await invoke("terminate", { jobId: jobB, generation: 4 }); await invoke("quiesce", { jobId: jobB, generation: 4 });
+    assert.deepEqual(await manager.call("adopt", { jobId: jobB, previousGeneration: 4, adoptionId: randomUUID() }), { code: "runtime_recovery_required" });
     const sentinel = docker("run", "--rm", "--network", "none", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--user", "65534:65534", "--memory", "128m", "--memory-swap", "128m", "--cpus", "1", "--pids-limit", "32",
       "--mount", `type=bind,source=${config.workspaces.poolPath}/${jobB}/workspace,target=/workspace,readonly`, "--entrypoint", "/usr/local/bin/node", config.docker.imageId,
       "-e", 'const fs=require("node:fs");const first=fs.statSync("/workspace/heartbeat").size;if(!first)process.exit(42);setTimeout(()=>{if(fs.statSync("/workspace/heartbeat").size!==first)process.exit(43);process.stdout.write(JSON.stringify({heartbeatStopped:true,bytes:first,effect:fs.readFileSync("/workspace/effect-count","utf8")}))},500)');
@@ -270,6 +272,7 @@ try {
       separateWorkerAccountVerified: true, productionRuntimeEntrypoint: true, productionEgressIntegration: "passed-live-dns-canaries-rebind-redirect-sibling", failedShellIsError: true,
       lostTerminationReplyAndRestartRecovered: true, adoptionReplayAfterTerminationAndQuiescence: true, quiescedUnknownStillRefusesSuccessor: true,
       explicitLinkedRuntimeScope: true, originalUnknownPreservedAfterLinkedAttempt: true, linkedAttemptCannotAuthorizeFurtherRetry: true,
+      linkedAuthorizationSurvivedUnstartedGeneration: true,
       ipv6ProxyAndLiteralBoundaryCases: true, sqlPiToolDeliveryIntegration: "passed", temporalWorkflowIntegration: "passed" }));
   }
 } catch (error) {
