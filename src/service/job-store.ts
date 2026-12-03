@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { uuid, createJobSchema, jobCommandSchema, jobSchema, commandReceiptSchema, jobEventSchema,
-  jobPageQuerySchema, historyQuerySchema, jobIdSchema, commandIdSchema, type JobEvent } from "@birbcrew/client/contract";
+  jobPageQuerySchema, historyQuerySchema, jobIdSchema, commandIdSchema, githubRepositorySchema, type JobEvent } from "@birbcrew/client/contract";
 import type { PoolClient } from "pg";
 import { canonicalDigest, hasProtoKey } from "./canonical-json.ts";
 import { NativeApiError, type DeviceActor } from "./device-auth.ts";
@@ -91,6 +91,15 @@ export class JobStore {
       WHERE owner_id=$1 AND job_id=$2 ${lock ? "FOR UPDATE" : ""}`,[ownerId,jobIdSchema.parse(jobId)]);
     if (!row) throw new NativeApiError(404,"not_found");
     return jobSchema.parse(row.state);
+  }
+  /** SQL requires a matching durable binding before changing this display field. */
+  async recordRepository(db: PoolClient, ownerId: string, jobId: string, input: unknown) {
+    const repository = githubRepositorySchema.parse(input), job = await this.get(db, ownerId, jobId, true);
+    const name = `${repository.owner}/${repository.name}`;
+    if (job.repository === name) return job;
+    await db.query("UPDATE birbcrew_ts.coding_jobs SET state=$3 WHERE owner_id=$1 AND job_id=$2",
+      [ownerId,jobId,JSON.stringify({ ...job, repository: name })]);
+    return this.transition(db, ownerId, jobId, { desired: job.desired, execution: job.execution, work: job.work });
   }
   async receipt(db: PoolClient, ownerId: string, jobId: string, commandId: string) {
     const {rows:[row]} = await db.query<{receipt:unknown}>(`SELECT receipt FROM birbcrew_ts.job_commands WHERE owner_id=$1 AND job_id=$2 AND command_id=$3`,

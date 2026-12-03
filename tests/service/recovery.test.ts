@@ -1,3 +1,5 @@
+import { JobCommands } from "../../src/service/job-commands.ts";
+import { JobPublication } from "../../src/service/job-publication.ts";
 import { DeviceAuth } from "../../src/service/device-auth.ts";
 import { enrolled } from "./native-fixtures.ts";
 import { JobStore } from "../../src/service/job-store.ts";
@@ -13,7 +15,7 @@ import { episodeContext } from "../../src/service/job-episode-state.ts";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { commandProgressFrame } from "../../src/service/job-tool-progress-protocol.ts";
 import { operationIdSchema } from "@birbcrew/client/contract";
-import { appendCodingOwnerMessage, createCodingCheckpoint } from "../../src/service/pi-coding-state.ts";
+import { parseCodingCheckpoint } from "../../src/service/pi-coding-state.ts";
 import { testDatabaseName } from "./database-fixtures.ts";
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
@@ -224,19 +226,25 @@ test('real archive preserves occupied coding slots and worker identities while r
  const jobs=new JobStore(), executions=new JobExecutions(), models=new JobModelSegments();
  for(let i=0;i<2;i++){
   const jobId=randomUUID(),commandId=randomUUID();
-  await auth.within(actor.header,(db,device)=>jobs.create(db,device,member.memberId,{jobId,commandId,title:'Occupied slot',text:'Preserve this claim'}));
+  await auth.within(actor.header,(db,device)=>jobs.create(db,device,member.memberId,{jobId,commandId,title:'Occupied slot',text:'Preserve this claim for acme/widget'}));
   const claimed=await t.store.transaction(db=>executions.acquire(db,{ownerId:actor.ownerId,jobId}));
   assert.equal(claimed.kind,'acquired');if(claimed.kind!=='acquired')throw new Error('Missing execution');
   const job=await t.store.transaction(db=>jobs.get(db,actor.ownerId,jobId));
-  const checkpoint=appendCodingOwnerMessage(createCodingCheckpoint({jobId,episodeId:job.activeEpisode,model:{api:'fixture',provider:'fixture',id:'fixture'}}),
-   {commandId,text:'Preserve this claim',timestamp:Date.now()});
+  const checkpoint=await t.store.transaction(async db=>{
+   const commands=new JobCommands(),key={ownerId:actor.ownerId,jobId};
+   await commands.initialize(db,key,{api:'fixture',provider:'fixture',id:'fixture'});
+   await commands.applyMessage(db,{...key,commandId});
+   const binding=await new JobPublication().prepareRepository(db,{...key,repository:{host:'github.com',owner:'acme',name:'widget'},transport:'ssh'});
+   assert.equal(binding.kind,'bound');
+   const {rows:[episode]}=await db.query('SELECT checkpoint FROM birbcrew_ts.job_episodes WHERE episode_id=$1',[job.activeEpisode]);
+   return parseCodingCheckpoint(codingJson.read(episode.checkpoint));
+  });
   await t.store.transaction(async db=>{
    await db.query('UPDATE birbcrew_ts.job_episodes SET checkpoint=$2 WHERE episode_id=$1',[job.activeEpisode,JSON.stringify(checkpoint)]);
    const fixedContext=episodeContext.parse({version:1,instructions:'Archive exact context \u0000 e\u0301 🪶',
     policy:{model:checkpoint.model,contextWindow:1000000,maxTokens:1200,maxRequestBytes:null},jobSnapshotDigest:'a'.repeat(64),sdkVersion:'controlled-archive-fixture'});
    await db.query('INSERT INTO birbcrew_ts.job_context_snapshots(owner_id,job_id,snapshot_id,body) VALUES($1,$2,$3,$4)',
     [actor.ownerId,jobId,canonicalDigest(fixedContext),JSON.stringify(fixedContext)]);
-   await db.query("UPDATE birbcrew_ts.job_commands SET receipt=jsonb_set(receipt,'{outcome}',$2::jsonb) WHERE command_id=$1",[commandId,JSON.stringify({kind:'applied',eventSequence:job.latestEventSequence})]);
    if(i===0) {
     const saved=await models.reserve(db,{ownerId:actor.ownerId,jobId,generation:claimed.execution.generation,workerId:claimed.execution.workerId,episodeId:job.activeEpisode});
     const target={ownerId:actor.ownerId,jobId,generation:claimed.execution.generation,workerId:claimed.execution.workerId,segmentId:saved.segmentId};
@@ -296,11 +304,13 @@ test('real archive preserves occupied coding slots and worker identities while r
  }});
  const restored=await restoreBundle(t), recovery=new InstallationRecovery(restored,t.fence), store=new MemberStore(restored);
  await recovery.acceptRestore(t.bundle,pins,randomUUID());
- for(const table of ['job_executions','job_execution_slots','job_execution_authority','job_model_segments','job_model_streams','job_tool_streams','job_cards','job_stop_proofs','job_operations','job_native_results','job_recovery_results','job_recovery_cleanups','job_artifacts','job_context_snapshots']){
-  const order=table==='job_execution_slots'?'slot':table==='job_cards'?'job_id,card_id':table==='job_operations'||table==='job_native_results'?'job_id,operation_id':table==='job_artifacts'?'job_id,artifact_id':'job_id';
+ for(const table of ['job_executions','job_execution_slots','job_execution_authority','job_model_segments','job_model_streams','job_tool_streams','job_cards','job_stop_proofs','job_operations','job_native_results','job_recovery_results','job_recovery_cleanups','job_artifacts','job_context_snapshots','job_repository_bindings','job_operation_catalog']){
+  const order=table==='job_operation_catalog'?'kind':table==='job_repository_bindings'?'job_id,revision':table==='job_execution_slots'?'slot':table==='job_cards'?'job_id,card_id':table==='job_operations'||table==='job_native_results'?'job_id,operation_id':table==='job_artifacts'?'job_id,artifact_id':'job_id';
   const query=`SELECT * FROM birbcrew_ts.${table} ORDER BY ${order}`;
   assert.deepEqual((await restored.query(query)).rows,(await t.pool.query(query)).rows);
  }
+ assert.equal((await restored.query('SELECT count(*)::int AS n FROM birbcrew_ts.job_repository_bindings')).rows[0].n,2);
+ await assert.rejects(restored.query('INSERT INTO birbcrew_ts.job_repository_bindings SELECT * FROM birbcrew_ts.job_repository_bindings'),{code:'55000'});
  const rows=(await restored.query('SELECT owner_id AS "ownerId",job_id AS "jobId",generation::float8 AS generation,worker_id AS "workerId" FROM birbcrew_ts.job_executions')).rows;
  assert.equal(rows.length,2);
  const model=(await restored.query('SELECT owner_id AS "ownerId",job_id AS "jobId",generation::float8 AS generation,worker_id AS "workerId",segment_id AS "segmentId" FROM birbcrew_ts.job_model_segments LIMIT 1')).rows[0];

@@ -1,18 +1,19 @@
 import type { PoolClient } from "pg";
 import { z } from "zod";
-import { commandReceiptSchema, createJobSchema, jobMessageActionSchema, jobAnswerActionSchema, jobEventSchema, questionCardSchema } from "@birbcrew/client/contract";
+import { commandReceiptSchema, createJobSchema, jobMessageActionSchema, jobAnswerActionSchema, jobEventSchema, questionCardSchema, githubRepositorySchema } from "@birbcrew/client/contract";
 import { canonicalDigest } from "./canonical-json.ts";
 import { codingJson } from "./coding-json.ts";
 import { codingJobKey } from "./job-workflow-protocol.ts";
+import { ownerRepositoryMention } from "./job-repository-provenance.ts";
 
 const integer = z.int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 export const ownerTextFact = z.strictObject({ commandId: z.uuid(), admissionSequence: integer.positive(), appliedSequence: integer.positive(),
   sourceEventSequence: integer.positive(), receiptDigest: digest, kind: z.enum(["create", "message", "answer"]), text: z.string(), textDigest: digest,
   cardId: z.uuid().nullable(), nativeCallId: z.string().nullable(), question: z.string().nullable() });
-const payload = z.union([createJobSchema.extend({ kind: z.literal("create"), memberId: z.uuid() }), jobMessageActionSchema, jobAnswerActionSchema]);
+export const ownerTextPayload = z.union([createJobSchema.extend({ kind: z.literal("create"), memberId: z.uuid() }), jobMessageActionSchema, jobAnswerActionSchema]);
 const rowSchema = codingJobKey.extend({ commandId: z.uuid(), deviceId: z.uuid(), deviceOwnerId: z.string(), admission: integer.positive(),
-  payload, receipt: commandReceiptSchema, sourceEvents: z.tuple([jobEventSchema]), appliedEvent: jobEventSchema,
+  payload: ownerTextPayload, receipt: commandReceiptSchema, sourceEvents: z.tuple([jobEventSchema]), appliedEvent: jobEventSchema,
   card: z.strictObject({ body: questionCardSchema, version: integer.positive(), episodeId: z.uuid(), nativeCallId: z.string(), closed: z.boolean() }).nullable(),
   answerClosures: z.array(jobEventSchema).max(2) });
 
@@ -85,5 +86,19 @@ export class JobOwnerEvidence {
       ORDER BY c.admission_sequence LIMIT $4`, [value.ownerId,value.jobId,value.after,value.limit + 1]);
     const evidence = rows.slice(0,value.limit).map(row => this.validate(row,value));
     return { evidence, next: rows.length > value.limit ? evidence.at(-1)?.fact.admissionSequence ?? null : null };
+  }
+
+  async repositorySource(db: PoolClient, input: unknown) {
+    const value = codingJobKey.extend({ repository: githubRepositorySchema }).parse(input);
+    let after = 0;
+    for (;;) {
+      const page = await this.appliedPage(db, { ownerId: value.ownerId, jobId: value.jobId, after });
+      for (const source of page.evidence) {
+        const mention = ownerRepositoryMention({ repository: value.repository, text: source.fact.text });
+        if (mention) return { ...source, repository: value.repository, mention };
+      }
+      if (page.next === null) return null;
+      after = page.next;
+    }
   }
 }
