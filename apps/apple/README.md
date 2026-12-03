@@ -28,6 +28,15 @@ This uses the package's exact committed dependency lock. Do not run root `npm ci
 
 On Linux, the same command builds/tests the portable core in the pinned Swift 6.2.3 toolchain container. Add `--offline` after caching its image and Swift package dependencies. The published AGUIClient and AgentViews dependencies are conditional Apple products; Linux tests exercise generated request/response handling, injected transport bounds, and AGUICore. AgentPresentation builds as a pinned dependency. The tests do not exercise Apple networking, Keychain, or SwiftUI.
 
+On Linux, with a disposable PostgreSQL URL in `BIRBCREW_TEST_DATABASE_URL` and the pinned Temporal CLI installed, replay the wire data from the 301-turn job proof:
+
+```sh
+BIRBCREW_JOB_HISTORY_EVIDENCE_DIR=/tmp/crew-job-history npm run test:jobs:history
+BIRBCREW_JOB_HISTORY_WIRE=/tmp/crew-job-history/wire.json scripts/test-apple-core
+```
+
+The proof runs real confined SDK workers, Temporal continuations, a workflow-worker restart, two official observers, cursor expiry and complete history paging. It uses a local fixture provider and controlled runtime metadata with actual workspace content traversal. Production runtime isolation has separate gates. The Swift test consumes the same recorded observer frames and history pages, keeping its history window bounded. Without `BIRBCREW_JOB_HISTORY_WIRE`, that recorded-wire test is skipped. CI runs the proof and Swift replay together and saves their evidence.
+
 Generate/check on Linux with Node and Docker or a native Swift 6.2 environment:
 
 ```sh

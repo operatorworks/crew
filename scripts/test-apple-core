@@ -12,14 +12,19 @@ case "$(uname -s)" in
   Linux)
     image=$(python3 -c 'import json; print(json.load(open("tools/apple/pins.json"))["linuxToolchainImage"])')
     if [ "${1:-}" = '--offline' ]; then
-      docker run --rm --network none --user "$(id -u):$(id -g)" \
-        -v "$PWD/apps/apple/CrewKit:/package" -w /package "$image" \
-        swift test --cache-path /package/.build/cache --disable-automatic-resolution
+      set -- --network none
     else
-      docker run --rm --user "$(id -u):$(id -g)" \
-        -v "$PWD/apps/apple/CrewKit:/package" -w /package "$image" \
-        swift test --cache-path /package/.build/cache --disable-automatic-resolution
+      set --
     fi
+    if [ -n "${BIRBCREW_JOB_HISTORY_WIRE:-}" ]; then
+      wire=$(realpath "$BIRBCREW_JOB_HISTORY_WIRE")
+      test -f "$wire"
+      set -- "$@" --mount "type=bind,source=$wire,target=/crew-job-history-wire.json,readonly" \
+        --env BIRBCREW_JOB_HISTORY_WIRE=/crew-job-history-wire.json
+    fi
+    docker run --rm "$@" --user "$(id -u):$(id -g)" \
+      -v "$PWD/apps/apple/CrewKit:/package" -w /package "$image" \
+      swift test --cache-path /package/.build/cache --disable-automatic-resolution
     ;;
   *) echo 'Run CrewKit tests on macOS with Swift 6.2, or Linux with the pinned container.' >&2; exit 1 ;;
 esac

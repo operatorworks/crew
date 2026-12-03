@@ -13,6 +13,7 @@ on:
       - 'package-lock.json'
       - 'src/service/webhook-target.ts'
       - 'src/service/job-*.ts'
+      - 'src/service/device-api.ts'
       - 'src/service/model-catalog.ts'
       - 'src/service/live-profiles.ts'
       - 'src/service/go-models.ts'
@@ -21,6 +22,10 @@ on:
       - 'src/service/sql/**'
       - 'src/service/pi-coding*.ts'
       - 'tests/service/job-*.ts'
+      - 'tests/proof/job-history.mts'
+      - 'scripts/test-apple-core'
+      - 'apps/apple/CrewKit/Tests/CrewCoreTests/LongJobHistoryTests.swift'
+      - 'package.json'
       - 'tests/service/recovery.test.ts'
       - 'tests/service/native-fixtures.ts'
       - 'tests/fixtures/job-runtime-state.mts'
@@ -52,6 +57,51 @@ defaults:
 permissions:
   contents: read
 jobs:
+  long-job-history:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      BIRBCREW_TEST_DATABASE_URL: postgres://postgres:fixture-only@127.0.0.1:54321/postgres
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24.22.3
+      - name: Prepare the pinned native worker and disposable database
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run build:client
+          scripts/build-native
+          scripts/install-temporal-cli .proof/bin
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends postgresql-16
+          sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin \
+            CREW_EPHEMERAL_ROOTLESS_PROBE=1 GITHUB_ACTIONS=true \
+            RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" ImageOS="$ImageOS" \
+            /bin/bash "$GITHUB_WORKSPACE/tests/proof/job-runtime/postgres.sh" start
+      - name: Verify 301 actual coding turns and replay their wire data in Swift
+        env:
+          BIRBCREW_JOB_HISTORY_EVIDENCE_DIR: ${{ runner.temp }}/crew-job-history
+        run: |
+          mkdir -p "$BIRBCREW_JOB_HISTORY_EVIDENCE_DIR"
+          npm run test:jobs:history 2>&1 | tee "$BIRBCREW_JOB_HISTORY_EVIDENCE_DIR/proof.log"
+          BIRBCREW_JOB_HISTORY_WIRE="$BIRBCREW_JOB_HISTORY_EVIDENCE_DIR/wire.json" \
+            scripts/test-apple-core 2>&1 | tee "$BIRBCREW_JOB_HISTORY_EVIDENCE_DIR/swift.log"
+      - name: Stop the owned disposable database
+        if: always()
+        run: |
+          sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin \
+            CREW_EPHEMERAL_ROOTLESS_PROBE=1 GITHUB_ACTIONS=true \
+            RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" ImageOS="$ImageOS" RUNNER_TEMP="$RUNNER_TEMP" \
+            /bin/bash "$GITHUB_WORKSPACE/tests/proof/job-runtime/postgres.sh" stop
+      - name: Save long-chat and Swift wire evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: job-history-${{ github.run_id }}
+          path: ${{ runner.temp }}/crew-job-history/
   rootless-prerequisites:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
