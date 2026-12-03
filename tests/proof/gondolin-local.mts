@@ -8,6 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { VM, createHttpHooks, ensureImageSelector, loadAssetManifest } from "@earendil-works/gondolin";
 import { z } from "zod";
 import { codingToolRequest, codingToolOutcome } from "../../src/service/job-tools.ts";
+import { lastCommandProgress } from "../../src/service/job-tool-progress-protocol.ts";
 
 assert.equal(process.platform, "linux");
 const architecture = z.enum(["arm64", "x64"]).parse(process.arch);
@@ -65,11 +66,11 @@ async function invokeTool(vm: VM, input: unknown) {
     env: { CREW_JOB_TOOL_RUNNER: "1", HOME: "/tmp", NODE_OPTIONS: "", NODE_PATH: "" }, signal: AbortSignal.timeout(20_000) });
   const output: unknown = JSON.parse(result.stdout);
   assert.ok(Buffer.byteLength(result.stdout) <= 32 * 1024);
-  return { output, exitCode: result.exitCode };
+  return { output, exitCode: result.exitCode, progress: lastCommandProgress(result.stderr), stderr: result.stderr };
 }
 async function tool(vm: VM, input: unknown) {
   const request = codingToolRequest.parse(input), result = await invokeTool(vm, request);
-  return { output: result.output, ...codingToolOutcome(result.output, request.kind, result.exitCode) };
+  return { output: result.output, progress: result.progress, ...codingToolOutcome(result.output, request.kind, result.exitCode) };
 }
 async function close(vm: VM) {
   const receipt = owned.find(item => item.vm === vm); assert.ok(receipt);
@@ -103,6 +104,13 @@ const evidence = await (async () => { try {
   const invalidPath = await invokeTool(first, { kind: "read", path: "alias-\ud800.txt" });
   assert.equal(invalidPath.exitCode, 1); assert.deepEqual(invalidPath.output, { kind: "failed", code: "invalid_path" });
   checks.push("valid NUL/Unicode file bytes survive; malformed Unicode cannot change a file, execute a command, or alias a path");
+  const streaming = await invokeTool(first, { kind: "command", purpose: "test", command: "printf progress-start; sleep 1; printf progress-end; printf diagnostic >&2" });
+  assert.equal(streaming.exitCode, 0);
+  const reports = streaming.stderr.split("\n").filter(Boolean).map(line => lastCommandProgress(line + "\n"));
+  assert.ok(reports.length >= 2); assert.equal(reports[0]?.stdout.text, "progress-start");
+  assert.equal(streaming.progress?.stdout.text, "progress-startprogress-end"); assert.equal(streaming.progress?.stderr.text, "diagnostic");
+  assert.equal(z.object({ stdout: z.object({ text: z.string() }) }).parse(streaming.output).stdout.text, "progress-startprogress-end");
+  checks.push("bounded command progress precedes the unchanged final stdout result; stderr remains display data");
   const isolated = await tool(first, { kind: "command", purpose: "test", command: `test ! -e ${quote(hostCanary)} && test -z "$OPENCODE_GO_API_KEY" && test -z "$GH_TOKEN" && test -z "$SSH_AUTH_SOCK" && test ! -e /var/run/docker.sock && printf isolated` });
   assert.equal(isolated.isError, false); checks.push("synthetic host canary, credentials and Docker socket absent");
   const inspector = `const http=require('node:http');setTimeout(()=>{const request=http.get('http://127.0.0.1:9229/json/list',response=>{response.resume();process.exit(42)});request.on('error',error=>{if(error.code!=='ECONNREFUSED')process.exit(43);process.stdout.write('inspector_denied');process.exit(37)});request.setTimeout(1500,()=>process.exit(44))},100)`;

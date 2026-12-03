@@ -3,6 +3,7 @@ import { lstat, readFile, realpath } from "node:fs/promises";
 import { z } from "zod";
 import { setTimeout as delay } from "node:timers/promises";
 import { RuntimeRefused } from "./job-runtime-state.ts";
+import { dockerLogText, lastCommandProgress } from "./job-tool-progress-protocol.ts";
 
 const containerId = z.string().regex(/^[a-f0-9]{64}$/);
 const absolute = z.string().startsWith("/").refine(value => !value.includes("\0"));
@@ -111,14 +112,11 @@ export class JobDocker {
   async removeNetwork(id: string) { await this.call("DELETE", `/networks/${containerId.parse(id)}`, undefined, [204, 404]); }
   async logs(id: string) {
     const bytes = await this.call("GET", `/containers/${containerId.parse(id)}/logs?stdout=1&stderr=0`);
-    const chunks: Buffer[] = []; let offset = 0, total = 0;
-    while (offset < bytes.length) {
-      if (offset + 8 > bytes.length || bytes[offset] !== 1 || bytes.subarray(offset + 1, offset + 4).some(byte => byte !== 0)) throw hold();
-      const length = bytes.readUInt32BE(offset + 4); offset += 8;
-      if (offset + length > bytes.length || (total += length) > 32769) throw hold();
-      chunks.push(bytes.subarray(offset, offset + length)); offset += length;
-    }
-    return new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks));
+    return dockerLogText(bytes, 1, 32769);
+  }
+  async commandProgress(id: string) {
+    const bytes = await this.call("GET", `/containers/${containerId.parse(id)}/logs?stdout=0&stderr=1&tail=64`, undefined, [200], 1000);
+    return lastCommandProgress(dockerLogText(bytes, 2, 1_048_576));
   }
   async confirmEmpty(id: string) {
     containerId.parse(id);

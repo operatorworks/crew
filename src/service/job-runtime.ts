@@ -7,7 +7,7 @@ import { canonicalDigest } from "./canonical-json.ts";
 import { JobDocker, type ContainerObservation } from "./job-docker.ts";
 import { JobWorkspaces } from "./job-workspace-client.ts";
 import { codingToolOutcome } from "./job-tools.ts";
-import { RuntimeState, RuntimeRefused, runtimeDispatch, runtimeTarget, runtimeScope, runtimeExit, runtimeTermination, runtimeAcknowledgment, runtimeLinkedScope, type RuntimeAttempt } from "./job-runtime-state.ts";
+import { RuntimeState, RuntimeRefused, runtimeDispatch, runtimeTarget, runtimeScope, runtimeExit, runtimeTermination, runtimeAcknowledgment, runtimeLinkedScope, runtimeProgress, type RuntimeAttempt } from "./job-runtime-state.ts";
 
 export const jobNetworkLease = z.strictObject({ jobId: z.uuid(), name: z.string().regex(/^crew-job-[a-f0-9-]{36}$/),
   proxy: z.string().url().refine(value => /^http:\/\/[0-9.]+:8080$/.test(value)) });
@@ -85,6 +85,22 @@ export class JobRuntime {
   status(input: unknown) {
     const value = runtimeTarget.parse(input);
     return this.options.state.serial(async () => this.observe(this.options.state.get(value)));
+  }
+  progress(input: unknown) {
+    const value = runtimeTarget.parse(input), { state, docker } = this.options;
+    return state.serial(async () => {
+      state.current(value);
+      const attempt = state.get(value);
+      if (attempt.generation !== value.generation) throw new RuntimeRefused("stale_generation");
+      const unavailable = runtimeProgress.parse({ kind: "unavailable" });
+      if (attempt.toolKind !== "command" || (attempt.phase.kind !== "running" && attempt.phase.kind !== "starting")) return unavailable;
+      const observation = await docker.inspect(attempt.phase.containerId);
+      if (!observation || !observation.State.Running) return unavailable;
+      this.verify(attempt, observation);
+      await docker.confirmProcessScope(observation);
+      const frame = await docker.commandProgress(observation.Id);
+      return frame ? runtimeProgress.parse({ ...value, inputDigest: attempt.inputDigest, kind: "available", toolKind: "command", frame }) : unavailable;
+    });
   }
   async dispatch(input: unknown) {
     const value = runtimeDispatch.parse(input), { state, docker, workspaces, networks } = this.options;

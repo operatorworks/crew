@@ -7,6 +7,7 @@ import { codingJobKey } from "./job-workflow-protocol.ts";
 import { runtimeAttempt } from "./job-runtime-state.ts";
 import { JobOperations, OperationRefused, workerTermination } from "./job-operations.ts";
 import { JobStore } from "./job-store.ts";
+import { JobToolProgress } from "./job-tool-progress.ts";
 
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const scope = codingJobKey.extend({ generation: z.int().positive().max(Number.MAX_SAFE_INTEGER), workerId: z.uuid() });
@@ -58,6 +59,7 @@ export async function prepareRecoveryCleanup(db: PoolClient, value: unknown) {
     attemptsArtifactId: randomUUID(), attemptsDigest: canonicalDigest(body), preparedAt: new Date().toISOString() });
   await db.query("INSERT INTO birbcrew_ts.job_artifacts(owner_id,job_id,artifact_id,body) VALUES($1,$2,$3,$4)",
     [request.ownerId, request.jobId, record.attemptsArtifactId, codingJson.stringify(body)]);
+  for (const attempt of attempts) await new JobToolProgress().abandon(db, { ownerId: request.ownerId, jobId: request.jobId, operationId: attempt.operationId });
   return recoveryCleanupPreparation.parse({ ...record, cleanupDigest: canonicalDigest(record) });
 }
 

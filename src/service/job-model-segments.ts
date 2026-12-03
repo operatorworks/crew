@@ -102,7 +102,7 @@ export class JobModelSegments {
     const { rows: [prior] } = await db.query<{ text: string }>("SELECT text FROM birbcrew_ts.job_model_streams WHERE segment_id=$1", [saved.segmentId]);
     if (prior?.text === value.text) return null;
     if (prior && !value.text.startsWith(prior.text)) throw new OperationRefused("operation_conflict");
-    const next = await this.jobs.transition(db, value.ownerId, value.jobId, { desired: job.desired, work: job.work, execution: job.execution });
+    const next = await this.jobs.observe(db, value.ownerId, value.jobId);
     await db.query(`INSERT INTO birbcrew_ts.job_model_streams(owner_id,job_id,segment_id,text,sequence) VALUES($1,$2,$3,$4,$5)
       ON CONFLICT(segment_id) DO UPDATE SET text=EXCLUDED.text,sequence=EXCLUDED.sequence`,
       [value.ownerId,value.jobId,saved.segmentId,value.text,next.latestEventSequence]);

@@ -2,7 +2,7 @@ import { request } from "node:http";
 import { lstat, realpath } from "node:fs/promises";
 import { dirname } from "node:path";
 import { z } from "zod";
-import { RuntimeRefused, runtimeAdoption, runtimeDispatch, runtimeTarget, runtimeScope, runtimeAcknowledgment, runtimeAttempt, runtimeRefusalCode, runtimeLinkedOperation, runtimeLinkedScope } from "./job-runtime-state.ts";
+import { RuntimeRefused, runtimeAdoption, runtimeDispatch, runtimeTarget, runtimeScope, runtimeAcknowledgment, runtimeAttempt, runtimeRefusalCode, runtimeLinkedOperation, runtimeLinkedScope, runtimeProgress } from "./job-runtime-state.ts";
 
 export const runtimeClientConfiguration = z.strictObject({ socket: z.string().startsWith("/"), executionUid: z.int().min(1000), executionGid: z.int().min(1000), clientGid: z.int().min(1000) })
   .refine(value => value.clientGid !== value.executionGid);
@@ -20,6 +20,7 @@ export class JobRuntimeClient {
   inspectLinkedScope(input: unknown) { return this.call("inspect-linked-scope", runtimeTarget.parse(input), runtimeLinkedScope); }
   dispatch(input: unknown) { return this.call("dispatch", runtimeDispatch.parse(input), runtimeAttempt); }
   status(input: unknown) { return this.call("status", runtimeTarget.parse(input), runtimeAttempt); }
+  progress(input: unknown) { return this.call("progress", runtimeTarget.parse(input), runtimeProgress); }
   acknowledge(input: unknown) { return this.call("acknowledge", runtimeAcknowledgment.parse(input), runtimeAttempt); }
   terminate(input: unknown) { return this.call("terminate", runtimeScope.parse(input), z.strictObject({ attempts: z.array(runtimeAttempt), noDescendants: z.literal(true) })).then(value => value.attempts); }
   quiesce(input: unknown) { return this.call("quiesce", runtimeScope.parse(input), z.strictObject({})).then(() => {}); }

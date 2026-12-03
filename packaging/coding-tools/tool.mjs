@@ -96,18 +96,31 @@ async function command(request) {
   if (script.includes('\0') || !['inspect', 'test', 'build', 'other'].includes(request.purpose)) refuse('invalid_input');
   const timeoutMs = integer(request.timeoutMs, 600000, 600000, 1);
   const stdout = capture(), stderr = capture();
-  let timedOut = false, killTimer;
+  let timedOut = false, killTimer, progressTimer, lastProgress = 0, hasOutput = false, progressWritable = true;
+  process.stderr.on('error', () => { progressWritable = false; });
+  const publishProgress = () => {
+    progressTimer = undefined; lastProgress = performance.now();
+    if (!hasOutput || !progressWritable || process.stderr.writableLength > 65536) return;
+    const frame = { version: 1, kind: 'command_progress', stdout: stdout.result(), stderr: stderr.result() };
+    try { process.stderr.write(JSON.stringify(frame) + '\n'); } catch { progressWritable = false; }
+  };
+  const changed = () => {
+    hasOutput = true;
+    if (!lastProgress) publishProgress();
+    else if (!progressTimer) { progressTimer = setTimeout(publishProgress, Math.max(0, 250 - (performance.now() - lastProgress))); progressTimer.unref(); }
+  };
   // The manager terminates the entire container after this process exits. That
   // remains necessary when a repository command starts detached descendants.
   const child = spawn('/bin/sh', ['-c', script], { cwd, env: process.env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
-  child.stdout.on('data', chunk => stdout.append(chunk)); child.stderr.on('data', chunk => stderr.append(chunk));
+  child.stdout.on('data', chunk => { stdout.append(chunk); changed(); });
+  child.stderr.on('data', chunk => { stderr.append(chunk); changed(); });
   const killGroup = signal => { if (child.pid) try { process.kill(-child.pid, signal); } catch (error) { if (error.code !== 'ESRCH') throw error; } };
   const timer = setTimeout(() => { timedOut = true; killGroup('SIGTERM'); killTimer = setTimeout(() => killGroup('SIGKILL'), 5000); }, timeoutMs);
   timer.unref();
   try {
     const finished = await new Promise((resolveDone, reject) => { child.once('error', reject); child.once('close', (exitCode, signal) => resolveDone({ exitCode, signal })); });
     return { kind: 'command', purpose: request.purpose, ...finished, timedOut, stdout: stdout.result(), stderr: stderr.result() };
-  } finally { clearTimeout(timer); clearTimeout(killTimer); }
+  } finally { clearTimeout(timer); clearTimeout(killTimer); clearTimeout(progressTimer); publishProgress(); }
 }
 async function run(request) {
   if (!request || typeof request !== 'object' || Array.isArray(request)) refuse('invalid_input');

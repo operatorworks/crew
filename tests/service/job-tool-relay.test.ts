@@ -5,7 +5,7 @@ import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { JobOperations, OperationRefused } from "../../src/service/job-operations.ts";
 import { JobStore } from "../../src/service/job-store.ts";
 import { JobToolRelay } from "../../src/service/job-tool-relay.ts";
-import { RuntimeRefused, runtimeDispatch, runtimeTarget, runtimeAcknowledgment, type RuntimeAttempt } from "../../src/service/job-runtime-state.ts";
+import { RuntimeRefused, runtimeDispatch, runtimeTarget, runtimeAcknowledgment, runtimeProgress, type RuntimeAttempt } from "../../src/service/job-runtime-state.ts";
 import { enrolled, nativeDatabase } from "./native-fixtures.ts";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { createCodingCheckpoint, parseCodingCheckpoint, readyCodingCheckpoint } from "../../src/service/pi-coding-state.ts";
@@ -23,6 +23,7 @@ async function fixture(t: TestContext) {
   let dispatches = 0, acknowledgments = 0;
   let retained: RuntimeAttempt | undefined;
   const runtime = {
+    async progress() { return runtimeProgress.parse({ kind: "unavailable" }); },
     async dispatch(value: unknown) {
       const request = runtimeDispatch.parse(value); dispatches++;
       const row = await pool.query("SELECT state->>'kind' AS kind FROM birbcrew_ts.job_operations WHERE operation_id=$1", [request.operationId]);

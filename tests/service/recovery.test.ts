@@ -7,6 +7,9 @@ import { JobOperations } from "../../src/service/job-operations.ts";
 import { JobRecovery } from "../../src/service/job-recovery.ts";
 import { JobStopProofs } from "../../src/service/job-stop-proofs.ts";
 import { JobRecoveryResults } from "../../src/service/job-recovery-results.ts";
+import { JobToolProgress } from "../../src/service/job-tool-progress.ts";
+import { codingJson } from "../../src/service/coding-json.ts";
+import { commandProgressFrame } from "../../src/service/job-tool-progress-protocol.ts";
 import { operationIdSchema } from "@birbcrew/client/contract";
 import { appendCodingOwnerMessage, createCodingCheckpoint } from "../../src/service/pi-coding-state.ts";
 import { testDatabaseName } from "./database-fixtures.ts";
@@ -248,6 +251,9 @@ test('real archive preserves occupied coding slots and worker identities while r
     nativeCallId:'archive-unknown-command',kind:'command',input:{kind:'command',command:'printf archive-only',purpose:'test'}}));
    const target={...key,generation:scope.generation,operationId:operation.operationId,attemptId:operation.attemptId};
    await t.store.transaction(db=>operations.claimStart(db,target));
+   await t.store.transaction(db=>new JobToolProgress().record(db,{ownerId:key.ownerId,observation:{kind:'available',toolKind:'command',
+    jobId,generation:scope.generation,operationId:operation.operationId,attemptId:operation.attemptId,inputDigest:operation.inputDigest,
+    frame:{version:1,kind:'command_progress',stdout:{text:'Archive partial \u0000 e\u0301',totalBytes:21,truncated:false},stderr:{text:'',totalBytes:0,truncated:false}}}}));
    await t.store.transaction(db=>operations.markUncertain(db,{...target,reason:'lost_reply'}));
    await t.store.transaction(db=>jobs.transition(db,key.ownerId,key.jobId,{desired:'running',work:'blocked',execution:{kind:'recovery_required',operationId:operationIdSchema.parse(operation.operationId)}}));
    await t.store.transaction(db=>new JobRecoveryResults().record(db,{...key,observation:{jobId,generation:scope.generation,
@@ -276,7 +282,7 @@ test('real archive preserves occupied coding slots and worker identities while r
  }});
  const restored=await restoreBundle(t), recovery=new InstallationRecovery(restored,t.fence), store=new MemberStore(restored);
  await recovery.acceptRestore(t.bundle,pins,randomUUID());
- for(const table of ['job_executions','job_execution_slots','job_execution_authority','job_model_segments','job_model_streams','job_cards','job_stop_proofs','job_operations','job_recovery_results','job_recovery_cleanups','job_artifacts']){
+ for(const table of ['job_executions','job_execution_slots','job_execution_authority','job_model_segments','job_model_streams','job_tool_streams','job_cards','job_stop_proofs','job_operations','job_recovery_results','job_recovery_cleanups','job_artifacts']){
   const order=table==='job_execution_slots'?'slot':table==='job_cards'?'job_id,card_id':'job_id';
   const query=`SELECT * FROM birbcrew_ts.${table} ORDER BY ${order}`;
   assert.deepEqual((await restored.query(query)).rows,(await t.pool.query(query)).rows);
@@ -288,6 +294,10 @@ test('real archive preserves occupied coding slots and worker identities while r
  await assert.rejects(store.transaction(db=>models.claimStart(db,model)),{code:'55000'});
  await assert.rejects(store.transaction(db=>models.recordText(db,{...model,text:'Durable incomplete e\u0301 reply extended'})),{code:'55000'});
  await assert.rejects(restored.query('DELETE FROM birbcrew_ts.job_model_streams'),{code:'55000'});
+ await assert.rejects(restored.query('DELETE FROM birbcrew_ts.job_tool_streams'),{code:'55000'});
+ const stream=(await restored.query('SELECT phase,progress FROM birbcrew_ts.job_tool_streams')).rows[0];
+ assert.equal(stream.phase,'abandoned');
+ assert.equal(commandProgressFrame.parse(codingJson.read(stream.progress)).stdout.text,'Archive partial \u0000 e\u0301');
  assert.equal((await restored.query('SELECT text FROM birbcrew_ts.job_model_streams')).rows[0].text,'Durable incomplete e\u0301 reply');
  await assert.rejects(restored.query("UPDATE birbcrew_ts.job_cards SET closed_at=clock_timestamp()"),{code:'55000'});
  await assert.rejects(restored.query("UPDATE birbcrew_ts.job_stop_proofs SET record=record"),{code:'55000'});

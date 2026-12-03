@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { TestContext } from "node:test";
 import { JobController } from "../../src/service/job-activities.ts";
-import { runtimeAdoption, runtimeScope } from "../../src/service/job-runtime-state.ts";
+import { runtimeAdoption, runtimeScope, runtimeProgress } from "../../src/service/job-runtime-state.ts";
 import { modelFixture } from "./job-model-fixtures.ts";
 
 export async function controllerFixture(t: TestContext, tools?: Parameters<typeof modelFixture>[1]) {
@@ -15,6 +15,7 @@ export async function controllerFixture(t: TestContext, tools?: Parameters<typeo
   // These local tests run actual SQL and confined Pi. External runtime replies
   // are controlled here; the privileged rootless fixture qualifies real tools.
   const runtime = {
+    async progress() { return runtimeProgress.parse({ kind: "unavailable" }); },
     async inspectLinkedScope():Promise<never>{throw new Error("No local linked scope exists");},
     async authorizeLinkedOperation():Promise<never>{throw new Error("No local linked operation authorized");},
     async adopt(input: unknown) { const value = runtimeAdoption.parse(input); assert.equal(value.jobId, f.scope.jobId); events.push("adopt"); return value.previousGeneration + 1; },

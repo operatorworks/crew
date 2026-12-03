@@ -5,6 +5,7 @@ import type { JobRuntimeClient } from "./job-runtime-client.ts";
 import { RuntimeRefused, runtimeAttempt, runtimeScope, type RuntimeAttempt } from "./job-runtime-state.ts";
 import { codingToolRequest } from "./job-tools.ts";
 import { canonicalDigest } from "./canonical-json.ts";
+import { captureToolProgress } from "./job-tool-progress.ts";
 
 const scope = runtimeScope.extend({ ownerId: z.string().min(1).max(256) });
 const proposal = scope.extend({ episodeId: z.uuid(), nativeCallId: z.string().min(1).max(256), request: codingToolRequest });
@@ -17,8 +18,8 @@ const advanceInput=z.union([proposal,target.extend({kind:z.literal("owner_linked
 export class JobToolRelay {
   private readonly journal = new JobOperations();
   private readonly store: Pick<MemberStore, "transaction">;
-  private readonly runtime: Pick<JobRuntimeClient, "dispatch" | "status" | "acknowledge">;
-  constructor(input: { store: Pick<MemberStore, "transaction">; runtime: Pick<JobRuntimeClient, "dispatch" | "status" | "acknowledge"> }) {
+  private readonly runtime: Pick<JobRuntimeClient, "dispatch" | "status" | "acknowledge" | "progress">;
+  constructor(input: { store: Pick<MemberStore, "transaction">; runtime: Pick<JobRuntimeClient, "dispatch" | "status" | "acknowledge" | "progress"> }) {
     this.store = input.store; this.runtime = input.runtime;
   }
   async advance(input: unknown): Promise<JobOperation> {
@@ -62,9 +63,11 @@ export class JobToolRelay {
         return this.store.transaction(db => this.journal.markUncertain(db, { ...journalTarget, reason: "result_unproven" }));
       case "intent":
       case "prepared":
+      case "finishing":
+        return this.store.transaction(db => this.journal.get(db, { ownerId: value.ownerId, operationId: saved.operationId }));
       case "starting":
       case "running":
-      case "finishing":
+        await captureToolProgress({ store: this.store, runtime: this.runtime, operation: saved });
         return this.store.transaction(db => this.journal.get(db, { ownerId: value.ownerId, operationId: saved.operationId }));
       default: {
         const exhaustive: never = phase;

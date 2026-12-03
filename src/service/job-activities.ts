@@ -21,6 +21,7 @@ import { JobRecoveryResults } from "./job-recovery-results.ts";
 import { JobStopProofs } from "./job-stop-proofs.ts";
 import { JobOperations, OperationRefused, type JobOperation } from "./job-operations.ts";
 import { JobToolRelay } from "./job-tool-relay.ts";
+import { captureToolProgress } from "./job-tool-progress.ts";
 import { deliverCodingResult } from "./job-coding-results.ts";
 import { withJobModelWorker } from "./job-model-worker.ts";
 import { codingCalls, parseCodingCheckpoint, readyCodingCheckpoint, requireCodingReferenceCapacity, CodingCapacityError } from "./pi-coding-state.ts";
@@ -31,7 +32,7 @@ const configuration = z.strictObject({ directory: z.string().startsWith("/"), he
 const snapshot = z.strictObject({ profile: z.string().min(1), instructions: z.string().nullable(),
   memorySnapshot: z.array(z.strictObject({ memory_id: z.uuid(), body: z.string() })) });
 export type CodingJobProfile = (key: CodingJobKey, saved: z.infer<typeof snapshot>) => Promise<PiProfile>;
-type Runtime = Pick<JobRuntimeClient, "adopt" | "quiesce" | "terminate" | "dispatch" | "status" | "acknowledge" | "inspectLinkedScope" | "authorizeLinkedOperation">;
+type Runtime = Pick<JobRuntimeClient, "adopt" | "quiesce" | "terminate" | "dispatch" | "status" | "acknowledge" | "progress" | "inspectLinkedScope" | "authorizeLinkedOperation">;
 type ModelWorker = Parameters<Parameters<typeof withJobModelWorker>[2]>[0];
 type ExecutionContext = { signal: AbortSignal; heartbeat: () => void };
 
@@ -264,6 +265,7 @@ export class JobController {
         if (operation) {
           try {
             const observation = await this.runtime.status({ jobId: key.jobId, generation: operation.generation, operationId, attemptId: operation.attemptId });
+            if (observation.phase.kind === "running" || observation.phase.kind === "starting") await captureToolProgress({ store: this.store, runtime: this.runtime, operation });
             if (observation.phase.kind === "completed") {
               await this.store.transaction(db => new JobRecoveryResults().record(db, { ...key, observation }));
               await this.store.transaction(db => this.recovery.open(db, key));

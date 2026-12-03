@@ -7,6 +7,8 @@ import { JobStore } from "./job-store.ts";
 import { JobRecoveryScopes } from "./job-recovery-scopes.ts";
 import { JobLinkedResults } from "./job-linked-results.ts";
 import { codingJobKey } from "./job-workflow-protocol.ts";
+import { commandProgressFrame } from "./job-tool-progress-protocol.ts";
+import { toolProgressText } from "./job-tool-text.ts";
 
 const projectionLimit=1_048_576;
 const bytes=(value:unknown)=>Buffer.byteLength(JSON.stringify(value));
@@ -37,27 +39,33 @@ export class JobObservation {
     const cards=(await db.query(`SELECT body FROM birbcrew_ts.job_cards WHERE owner_id=$1 AND job_id=$2 AND closed_at IS NULL ORDER BY card_id LIMIT 33`,
       [key.ownerId,key.jobId])).rows.map(row=>jobCardSchema.parse(codingJson.read(row.body)));
     if(cards.length>32)throw new NativeApiError(503,"snapshot_capacity");
-    const operations=(await db.query(`SELECT operation_id,generation::float8 AS generation,kind,input,state FROM birbcrew_ts.job_operations
-      WHERE owner_id=$1 AND job_id=$2 AND generation IS NOT NULL AND
-        (state->>'kind'='dispatched' OR (state->>'kind'='uncertain' AND delivered_at IS NULL)) ORDER BY operation_id LIMIT 25`,[key.ownerId,key.jobId])).rows;
+    const operations=(await db.query(`SELECT o.operation_id,o.generation::float8 AS generation,o.kind,o.input,o.state,p.progress,p.phase AS progress_phase FROM birbcrew_ts.job_operations o
+      LEFT JOIN birbcrew_ts.job_tool_streams p ON p.owner_id=o.owner_id AND p.job_id=o.job_id AND p.operation_id=o.operation_id
+        AND p.attempt_id=o.attempt_id AND p.generation=o.generation AND p.input_digest=o.input_digest
+      WHERE o.owner_id=$1 AND o.job_id=$2 AND o.generation IS NOT NULL AND
+        (o.state->>'kind'='dispatched' OR (o.state->>'kind'='uncertain' AND o.delivered_at IS NULL)) ORDER BY o.operation_id LIMIT 25`,[key.ownerId,key.jobId])).rows;
     if(operations.length>24)throw new NativeApiError(503,"snapshot_capacity");
-    const sources=operations.map(row=>display(requestText(codingJson.read(row.input))));
+    const frames=operations.map(row=>row.progress ? commandProgressFrame.parse(codingJson.read(row.progress)) : null);
+    const sources=operations.map((row,index)=>{
+      const request=display(requestText(codingJson.read(row.input))),frame=frames[index];
+      return frame ? toolProgressText(frame,row.progress_phase==="abandoned")+"\n\nRequest:\n"+request : request;
+    });
     const activeTools=operations.map((row,index)=>jobToolSchema.parse({operationId:row.operation_id,generation:row.generation,name:row.kind,
-      phase:row.state.kind==="uncertain" ? "recovery_required" : job.desired==="stopped" ? "stopping" : "running",
-      text:"",originalBytes:Buffer.byteLength(sources[index]),truncated:sources[index].length>0}));
+      phase:row.state.kind==="uncertain" || row.progress_phase==="abandoned" || job.execution.kind==="recovery_required" ? "recovery_required" : job.desired==="stopped" ? "stopping" : "running",
+      text:"",originalBytes:frames[index] ? frames[index].stdout.totalBytes+frames[index].stderr.totalBytes : Buffer.byteLength(sources[index]),truncated:sources[index].length>0}));
     const messages:JobMessage[]=[];
     const size=()=>bytes([messages,activeTools,cards]);
     if(size()>projectionLimit)throw new NativeApiError(503,"snapshot_capacity");
     // Tools and cards remain present even when older chat messages must be paged.
     // Budget encoded JSON, since control characters may expand during encoding.
     for(const [index,tool] of activeTools.entries()) {
-      const points=Array.from(sources[index]);let low=0,high=Math.min(points.length,16_384);
+      const points=Array.from(sources[index]);let low=0,high=Math.min(points.length,32_768);
       const budget=Math.floor((projectionLimit-size())/(activeTools.length-index));
       while(low<high) {
         const count=Math.ceil((low+high)/2),candidate=points.slice(0,count).join("");
-        if(Buffer.byteLength(candidate)<=16_384 && bytes(candidate)-bytes("")<=budget)low=count;else high=count-1;
+        if(Buffer.byteLength(candidate)<=32_768 && bytes(candidate)-bytes("")<=budget)low=count;else high=count-1;
       }
-      tool.text=points.slice(0,low).join("");tool.truncated=tool.text!==sources[index];
+      tool.text=points.slice(0,low).join("");const frame=frames[index];tool.truncated=tool.text!==sources[index] || Boolean(frame && (frame.stdout.truncated || frame.stderr.truncated));
     }
     const {rows:[count]}=await db.query(`SELECT count(*)::float8 AS total FROM birbcrew_ts.job_events
       WHERE owner_id=$1 AND job_id=$2 AND event->'payload'->>'kind' IN ('message','message_abandoned')`,[key.ownerId,key.jobId]);

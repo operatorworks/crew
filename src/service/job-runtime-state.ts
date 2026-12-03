@@ -6,6 +6,7 @@ import { z } from "zod";
 import { canonicalDigest } from "./canonical-json.ts";
 import { codingToolRequest, codingToolKind } from "./job-tools.ts";
 import { egressState } from "./job-egress-contract.ts";
+import { commandProgressFrame } from "./job-tool-progress-protocol.ts";
 
 const uuid = z.uuid().overwrite(value => value.toLowerCase());
 const generation = z.int().positive().max(Number.MAX_SAFE_INTEGER);
@@ -20,6 +21,11 @@ export const runtimeLinkedOperation = runtimeTarget.extend({ commandId: uuid, ne
   inputDigest: digest, terminationDigest: digest });
 export const runtimeLinkedScope = runtimeTarget.extend({ installationId: uuid, policyDigest: digest, workspaceDigest: digest,
   inputDigest: digest, terminationDigest: digest });
+const progressTarget = runtimeTarget.extend({ inputDigest: digest });
+export const runtimeProgress = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("unavailable") }),
+  progressTarget.extend({ kind: z.literal("available"), toolKind: z.literal("command"), frame: commandProgressFrame }),
+]);
 export const runtimeExit = z.strictObject({ containerId, finishedAt: z.iso.datetime(), exitCode: z.int().min(0).max(255),
   noDescendants: z.literal(true), evidenceDigest: digest });
 export const runtimeTermination = runtimeExit.omit({ finishedAt: true, exitCode: true }).extend({ terminatedAt: z.iso.datetime() });

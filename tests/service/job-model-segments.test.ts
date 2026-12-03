@@ -18,6 +18,7 @@ test("durable model prefixes advance the canonical cursor without changing nativ
   const initial = await snapshot();
   const first = await f.store.transaction(db => f.models.recordText(db, { ...started.target, text: "Native " }));
   assert.equal(first, initial.cursor + 1);
+  assert.equal((await snapshot()).job.revision, initial.job.revision);
   assert.deepEqual((await snapshot()).messages.at(-1), { messageId: `model:${started.saved.segmentId}`, role: "model", text: "Native ", phase: "partial", truncated: false });
   assert.equal(await f.store.transaction(db => f.models.recordText(db, { ...started.target, text: "Native " })), null);
   await assert.rejects(f.store.transaction(db => f.models.recordText(db, { ...started.target, text: "Changed prefix" })), refused("operation_conflict"));

@@ -129,4 +129,13 @@ export class JobStore {
     await db.query("UPDATE birbcrew_ts.coding_jobs SET state=$3 WHERE owner_id=$1 AND job_id=$2", [ownerId, jobId, JSON.stringify(next)]);
     return next;
   }
+  /** Display-only progress advances the cursor without invalidating owner decisions. */
+  async observe(db: PoolClient, ownerId: string, jobId: string) {
+    const current = await this.get(db, ownerId, jobId, true);
+    const next = jobSchema.parse({ ...current, latestEventSequence: current.latestEventSequence + 1 });
+    const event = jobEventSchema.parse({ jobId, sequence: next.latestEventSequence, at: new Date().toISOString(), provenance: "system", payload: { kind: "state", job: next } });
+    await db.query("INSERT INTO birbcrew_ts.job_events VALUES($1,$2,$3,$4)", [ownerId, jobId, event.sequence, JSON.stringify(event)]);
+    await db.query("UPDATE birbcrew_ts.coding_jobs SET state=$3 WHERE owner_id=$1 AND job_id=$2", [ownerId, jobId, JSON.stringify(next)]);
+    return next;
+  }
 }

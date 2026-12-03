@@ -80,6 +80,7 @@ export async function jobRuntimeServer(runtime: JobRuntime, input: { socketPath:
         case "/v1/inspect-linked-scope": send(200, await runtime.inspectLinkedScope(body)); return;
         case "/v1/dispatch": send(200, await runtime.dispatch(body)); return;
         case "/v1/status": send(200, await runtime.status(body)); return;
+        case "/v1/progress": send(200, await runtime.progress(body)); return;
         case "/v1/terminate": send(200, { attempts: await runtime.terminate(body), noDescendants: true }); return;
         case "/v1/quiesce": await runtime.quiesce(body); send(200, {}); return;
         case "/v1/acknowledge": send(200, await runtime.acknowledge(body)); return;

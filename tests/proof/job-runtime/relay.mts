@@ -170,7 +170,7 @@ try {
       // Simulate the worker dying after the runtime accepted the start but before
       // the relay can retain its reply or deliver anything to the native session.
       process.exit(73);
-    }, status: value => client.status(value), acknowledge: value => client.acknowledge(value) } });
+    }, status: value => client.status(value), progress: value => client.progress(value), acknowledge: value => client.acknowledge(value) } });
     await withJobModelWorker(workerConfig, store, async worker => {
       const proposed = await worker.advance({ ...scope, workerId: execution.workerId, episodeId: job.activeEpisode }, { profile, signal: new AbortController().signal });
       assert.equal(proposed.state.kind, "completed");
@@ -217,7 +217,7 @@ try {
     connection = await Connection.connect({ address }); native = await NativeConnection.connect({ address });
     const temporal = new Client({ connection }), reconciler = new JobReconciler(store, temporalJobWake(temporal));
     const controller = new JobController({ directory: config.directory, helper: workerConfig.helper, installationId: config.installationId }, { store, profile: async () => profile,
-      runtime: { inspectLinkedScope:value=>client.inspectLinkedScope(value), authorizeLinkedOperation:value=>client.authorizeLinkedOperation(value), adopt: value => client.adopt(value), quiesce: value => client.quiesce(value), terminate: value => client.terminate(value),
+      runtime: { progress:value=>client.progress(value), inspectLinkedScope:value=>client.inspectLinkedScope(value), authorizeLinkedOperation:value=>client.authorizeLinkedOperation(value), adopt: value => client.adopt(value), quiesce: value => client.quiesce(value), terminate: value => client.terminate(value),
         async dispatch(value) {
           const result = await client.dispatch(value);
           if (!lostDispatchReply) { lostDispatchReply = true; throw new Error("Fixture lost actual command dispatch reply"); }

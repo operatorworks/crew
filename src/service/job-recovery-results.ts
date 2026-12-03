@@ -7,6 +7,7 @@ import { runtimeAttempt, runtimeCompletion } from "./job-runtime-state.ts";
 import { codingJobKey } from "./job-workflow-protocol.ts";
 import { JobRecoveryScopes } from "./job-recovery-scopes.ts";
 import { codingJson } from "./coding-json.ts";
+import { JobToolProgress } from "./job-tool-progress.ts";
 
 const completed = runtimeAttempt.extend({ phase: runtimeCompletion });
 
@@ -36,6 +37,7 @@ export class JobRecoveryResults {
       return prior;
     }
     await db.query("INSERT INTO birbcrew_ts.job_recovery_results(owner_id,job_id,operation_id,observation) VALUES($1,$2,$3,$4)", [key.ownerId, key.jobId, operation.operationId, codingJson.stringify(observation)]);
+    await new JobToolProgress().abandon(db, { ...key, operationId: operation.operationId });
     return observation;
   }
 }

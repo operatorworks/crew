@@ -85,7 +85,7 @@ test("real Temporal drives an actual confined Pi cycle and confirms Stop after c
     store: f.store, profile: async () => f.profile,
     // No repository operations are proposed. The privileged fixture separately
     // qualifies the real runtime API; this test qualifies the SQL/Temporal/Pi path.
-    runtime: { async inspectLinkedScope():Promise<never>{throw new Error("No linked scope");},
+    runtime: { async progress():Promise<never>{throw new Error("No tool progress");}, async inspectLinkedScope():Promise<never>{throw new Error("No linked scope");},
       async authorizeLinkedOperation():Promise<never>{throw new Error("No linked permission");}, async adopt() { return 1; }, async quiesce() { quiesced++; }, async terminate() { return []; },
       async dispatch(): Promise<never> { throw new Error("No tools proposed"); }, async status(): Promise<never> { throw new Error("No tool attempt"); },
       async acknowledge(): Promise<never> { throw new Error("No tool result"); } },

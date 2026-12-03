@@ -4,6 +4,7 @@ import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { codingToolRequest, type CodingToolRequest } from "@birbcrew/client/contract";
 import { JobOperations } from "../../src/service/job-operations.ts";
 import { JobObservation } from "../../src/service/job-observation.ts";
+import { JobToolProgress } from "../../src/service/job-tool-progress.ts";
 import { modelFixture } from "./job-model-fixtures.ts";
 
 async function fixture(t: TestContext, request: CodingToolRequest = codingToolRequest.parse({ kind: "read", path: "source.txt" })) {
@@ -52,12 +53,18 @@ test("test artifacts use the repository command's exit status rather than the wr
   for (const exitCode of [0, 42]) await t.test(String(exitCode), async t => {
     const f = await fixture(t, codingToolRequest.parse({ kind: "command", command: "owned fixture", purpose: "test" }));
     await f.store.transaction(db => f.journal.claimStart(db, f.target));
+    const operation = await f.store.transaction(db => f.journal.get(db, { ownerId: f.key.ownerId, operationId: f.target.operationId }));
+    await f.store.transaction(db => new JobToolProgress().record(db, { ownerId: f.key.ownerId, observation: {
+      jobId: f.key.jobId, generation: f.target.generation, operationId: f.target.operationId, attemptId: f.target.attemptId, inputDigest: operation.inputDigest,
+      kind: "available", toolKind: "command", frame: { version: 1, kind: "command_progress", stdout: { text: "Test output", totalBytes: 11, truncated: false }, stderr: { text: "", totalBytes: 0, truncated: false } },
+    } }));
     const text = JSON.stringify({ kind: "command", purpose: "test", exitCode, signal: null, timedOut: false, stdout: { text: "Test output", totalBytes: 11, truncated: false }, stderr: { text: "", totalBytes: 0, truncated: false } });
     await f.store.transaction(db => f.journal.complete(db, { ...f.target, result: { text, isError: exitCode !== 0 }, exit: f.exit }));
     const event = (await f.history()).events.find(event => event.payload.kind === "artifact"); assert.ok(event?.payload.kind === "artifact");
     const artifact = await f.artifact(event.payload.artifactId); assert.equal(artifact.kind, "test");
     if (artifact.kind !== "test") throw new Error("Test artifact unavailable");
     assert.equal(artifact.status, exitCode === 0 ? "passed" : "failed"); assert.equal(artifact.exitCode, exitCode); assert.equal(artifact.durationMillis, null); assert.equal(artifact.content, text);
+    assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_tool_streams")).rows[0].n, 0);
   });
 });
 

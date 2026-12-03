@@ -103,3 +103,20 @@ import Testing
     snapshot.messages[0].text = "Rewritten reply"
     #expect(throws: CrewFailure.invalidResponse) { try reducer.replace(snapshot) }
 }
+
+@Test func toolProgressAdvancesItsCursorWithoutInvalidatingTheOwnerDecisionRevision() throws {
+    let fixture = try NativeFixtures.load()
+    var reducer = try JobObservationReducer(jobID: fixture.id("job"))
+    let initial = fixture.snapshots[0].value
+    try reducer.replace(initial)
+    var progress = initial
+    progress.cursor += 1; progress.job.latestEventSequence = progress.cursor
+    let text = "Partial command output:\n\nStdout (14 source bytes):\nlinked_partial\n\nStderr (0 source bytes):\n"
+    progress.activeTools = [.init(operationId: "20000000-0000-4000-8000-000000000001", generation: 1, name: "command", phase: .running,
+        text: text, originalBytes: 14, truncated: false)]
+    try reducer.replace(progress, eventID: String(progress.cursor))
+    #expect(reducer.snapshot?.job.revision == initial.job.revision)
+    #expect(reducer.snapshot?.cursor == initial.cursor + 1)
+    #expect(reducer.snapshot?.activeTools.first?.text.utf8.elementsEqual(text.utf8) == true)
+    #expect(reducer.snapshot?.cards == initial.cards)
+}

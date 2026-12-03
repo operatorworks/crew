@@ -6,7 +6,7 @@ import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { operationIdSchema, recoveryCardSchema } from "@birbcrew/client/contract";
 import { codingJson } from "../../src/service/coding-json.ts";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
-import { runtimeDispatch, runtimeAcknowledgment, runtimeTarget, runtimeLinkedOperation, type RuntimeAttempt } from "../../src/service/job-runtime-state.ts";
+import { runtimeDispatch, runtimeAcknowledgment, runtimeTarget, runtimeLinkedOperation, runtimeProgress, type RuntimeAttempt } from "../../src/service/job-runtime-state.ts";
 import { parseCodingCheckpoint, appendCodingOwnerMessage, requireCodingReferenceCapacity, CodingCapacityError } from "../../src/service/pi-coding-state.ts";
 import { JobOperations } from "../../src/service/job-operations.ts";
 import { JobRecovery } from "../../src/service/job-recovery.ts";
@@ -310,6 +310,7 @@ test("fresh linked consent atomically retains the real Native outcome, cancels s
     const active=await f.store.transaction(db=>f.executions.acquireLinked(db,named));assert.ok(active.kind==="acquired");
     const generation=active.execution.generation;let dispatches=0,acknowledgments=0,observation:RuntimeAttempt|undefined;
     const runtime={
+      async progress(){return runtimeProgress.parse({kind:"unavailable"});},
       async dispatch(input:unknown) {
         const value=runtimeDispatch.parse(input);dispatches++;
         assert.deepEqual(value.request,original.input);assert.equal(value.operationId,child.operationId);assert.equal(value.attemptId,child.attemptId);
@@ -413,6 +414,7 @@ test("fresh linked consent atomically retains the real Native outcome, cancels s
       const nextClaim=await f.store.transaction(db=>f.executions.acquireLinked(db,{...f.key,operationId:successor.operationId}));assert.ok(nextClaim.kind==="acquired");
       let nextObservation:RuntimeAttempt|undefined,nextDispatches=0;
       const nextRuntime={
+        async progress(){return runtimeProgress.parse({kind:"unavailable"});},
         async dispatch(input:unknown) {
           const {request,...scope}=runtimeDispatch.parse(input);nextDispatches++;
           assert.equal(scope.operationId,successor.operationId);assert.equal(scope.attemptId,successor.attemptId);assert.deepEqual(request,successor.input);
