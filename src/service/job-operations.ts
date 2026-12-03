@@ -1,4 +1,5 @@
-import { containerExitEvidence, operationResult, workerTermination } from "./job-operation-contract.ts";
+import { operationCompletion, effectCompletion, completionContainerExit } from "./job-effect-contract.ts";
+import { containerCompletion, containerExitEvidence, operationResult, workerTermination } from "./job-operation-contract.ts";
 import { codingJson } from "./coding-json.ts";
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
@@ -9,7 +10,7 @@ import { codingCalls, parseCodingCheckpoint, requireCodingReferenceCapacity } fr
 import { jobToolCatalogMatches, jobOperationDescriptor, operationBackend, operationCapability, parseCodingProposal } from "./job-tool-catalog.ts";
 import { operationPreparation, prepareWorkspaceOperation } from "./job-operation-preparation.ts";
 import { physicalStartProtocol } from "./job-physical-start-contract.ts";
-import { runtimeAttempt, runtimeCompletion, runtimeLinkedOperation, runtimeLinkedScope } from "./job-runtime-state.ts";
+import { runtimeAttempt, runtimeLinkedOperation, runtimeLinkedScope } from "./job-runtime-state.ts";
 import { JobStore } from "./job-store.ts";
 import { linkedScopeArtifact } from "./job-recovery-scope-schema.ts";
 import { appendToolObservation } from "./job-tool-observation.ts";
@@ -26,8 +27,8 @@ const uncertainReason = z.enum(["lost_reply", "handle_unproven", "termination_un
 const cancellationReason = z.enum(["owner_control", "owner_recovery", "owner_steering", "owner_question", "execution_cancelled", "input_limit", "capacity_limit"]);
 const dispatched = z.strictObject({ kind: z.literal("dispatched") });
 const uncertain = z.strictObject({ kind: z.literal("uncertain"), reason: uncertainReason });
-const completed = z.strictObject({ kind: z.literal("completed"), result: operationResult, exit: containerExitEvidence });
-const state = z.discriminatedUnion("kind", [
+const completed = operationCompletion;
+const state = z.union([
   z.strictObject({ kind: z.literal("reserved") }),
   dispatched, uncertain, completed,
   z.strictObject({ kind: z.literal("cancelled"), reason: cancellationReason }),
@@ -43,14 +44,18 @@ const nativeOperation = identity.extend({ generation, state,
 const linkedOrigin = z.strictObject({ kind: z.literal("owner_linked"), commandId: uuid, predecessorOperationId: uuid,
   scopeArtifactId: uuid, scopeDigest: digest, cleanupDigest: digest });
 const linkedOperation = identity.extend({ origin: linkedOrigin });
-const assignedOperation = z.union([nativeOperation,linkedOperation.extend({ generation, state: z.discriminatedUnion("kind", [dispatched, uncertain, completed]) })]);
+const assignedOperation = z.union([nativeOperation,linkedOperation.extend({ generation, state: z.union([dispatched, uncertain, completed]) })]);
 const operation = z.union([assignedOperation,
   linkedOperation.extend({ generation: z.null(), state: z.discriminatedUnion("kind", [
     z.strictObject({ kind: z.literal("authorized") }),
     z.strictObject({ kind: z.literal("cancelled_unstarted"), reason: z.literal("owner_stop"), commandId:uuid, cancelledAt:z.iso.datetime() }),
   ]) }),
 ]).refine(value => value.prepared === null ? value.preparedDigest === null : value.prepared.backend === value.backend &&
-  value.prepared.kind === value.kind && canonicalDigest(value.prepared) === value.preparedDigest);
+  value.prepared.kind === value.kind && canonicalDigest(value.prepared) === value.preparedDigest)
+  .refine(value => value.state.kind !== "completed" || !("target" in value.state) ||
+    (value.state.target.ownerId === value.ownerId && value.state.target.jobId === value.jobId && value.state.target.operationId === value.operationId &&
+      value.state.target.attemptId === value.attemptId && value.state.target.generation === value.generation && value.state.target.backend === value.backend &&
+      value.state.target.inputDigest === value.inputDigest && value.state.target.preparedDigest === value.preparedDigest));
 export type JobOperation = z.infer<typeof operation>;
 const reserveInput = scope.extend({ episodeId: uuid, nativeCallId: z.string().min(1).max(256), kind: operationKind, input: z.json(),
   firstStart: physicalStartProtocol.default("legacy_runtime") });
@@ -306,7 +311,7 @@ export class JobOperations {
     if (action.kind !== "resolveRecovery" || action.disposition !== "adopt_verified_result" || action.operationId !== saved.operationId ||
         receipt.outcome.kind !== "admitted" || saved.delivered || !["uncertain", "dispatched"].includes(saved.state.kind)) throw new OperationRefused("operation_conflict");
     const { rows: [row] } = await db.query("SELECT observation FROM birbcrew_ts.job_recovery_results WHERE owner_id=$1 AND job_id=$2 AND operation_id=$3", [value.ownerId, value.jobId, value.operationId]);
-    const observed = runtimeAttempt.extend({ phase: runtimeCompletion }).parse(codingJson.read(row?.observation));
+    const observed = runtimeAttempt.extend({ phase: containerCompletion }).parse(codingJson.read(row?.observation));
     if (observed.jobId !== saved.jobId || observed.generation !== saved.generation || observed.operationId !== saved.operationId || observed.attemptId !== saved.attemptId ||
         observed.inputDigest !== saved.inputDigest || observed.toolKind !== saved.kind || observed.containerName !== `crew-attempt-${saved.attemptId}`) throw new OperationRefused("operation_conflict");
     return this.setState(db, saved, { kind: "completed", result: observed.phase.result, exit: observed.phase.exit });
@@ -409,9 +414,9 @@ export class JobOperations {
   async acknowledgeResult(db: PoolClient, input: unknown) {
     const value = z.strictObject({ ownerId, observation: runtimeAttempt }).parse(input), observed = value.observation;
     const saved = await this.forAttempt(db, { ownerId: value.ownerId, jobId: observed.jobId, generation: observed.generation, operationId: observed.operationId, attemptId: observed.attemptId });
-    if (saved.state.kind !== "completed" || observed.phase.kind !== "retired" || saved.inputDigest !== observed.inputDigest || saved.kind !== observed.toolKind ||
+    if (saved.state.kind !== "completed" || !completionContainerExit(saved.state) || observed.phase.kind !== "retired" || saved.inputDigest !== observed.inputDigest || saved.kind !== observed.toolKind ||
         observed.containerName !== `crew-attempt-${saved.attemptId}` || observed.phase.resultDigest !== canonicalDigest(saved.state.result) ||
-        canonicalDigest(observed.phase.exit) !== canonicalDigest(saved.state.exit)) throw new OperationRefused("operation_conflict");
+        canonicalDigest(observed.phase.exit) !== canonicalDigest(completionContainerExit(saved.state))) throw new OperationRefused("operation_conflict");
     const { rows: [row] } = await db.query("SELECT runtime_result_receipt FROM birbcrew_ts.job_operations WHERE operation_id=$1", [saved.operationId]);
     if (row.runtime_result_receipt && canonicalDigest(row.runtime_result_receipt) !== canonicalDigest(observed)) throw new OperationRefused("operation_conflict");
     await db.query("UPDATE birbcrew_ts.job_operations SET runtime_result_receipt=$2 WHERE operation_id=$1", [saved.operationId, JSON.stringify(observed)]);
@@ -487,7 +492,15 @@ export class JobOperations {
   }
   async complete(db: PoolClient, input: unknown) {
     const value = target.extend({ result: operationResult, exit: containerExitEvidence }).parse(input), saved = await this.forAttempt(db, value);
-    const next = state.parse({ kind: "completed", result: value.result, exit: value.exit });
+    const next = containerCompletion.parse({ kind: "completed", result: value.result, exit: value.exit });
+    return this.finish(db, saved, next);
+  }
+  async completeEvidence(db: PoolClient, input: unknown) {
+    const next = effectCompletion.parse(input), saved = await this.forAttempt(db, next.target);
+    if (next.target.backend !== saved.backend || next.target.inputDigest !== saved.inputDigest || next.target.preparedDigest !== saved.preparedDigest) throw new OperationRefused("operation_conflict");
+    return this.finish(db, saved, next);
+  }
+  private async finish(db: PoolClient, saved: z.infer<typeof assignedOperation>, next: z.infer<typeof operationCompletion>) {
     if (saved.state.kind === "completed") {
       if (canonical(saved.state) !== canonical(next)) throw new OperationRefused("operation_conflict");
       return saved;
@@ -495,7 +508,7 @@ export class JobOperations {
     // Delivered uncertainty is an explicit retained owner disposition. A late
     // activity reply cannot rewrite its native delivery or original receipt.
     if (saved.state.kind === "uncertain" && saved.delivered) return saved;
-    const { rows: [job] } = await db.query("SELECT state FROM birbcrew_ts.coding_jobs WHERE owner_id=$1 AND job_id=$2", [value.ownerId, value.jobId]);
+    const { rows: [job] } = await db.query("SELECT state FROM birbcrew_ts.coding_jobs WHERE owner_id=$1 AND job_id=$2", [saved.ownerId, saved.jobId]);
     if (jobSchema.parse(job.state).execution.kind === "recovery_required") return saved;
     if (saved.state.kind !== "dispatched" && saved.state.kind !== "uncertain") throw new OperationRefused("operation_conflict");
     return this.setState(db, saved, next);

@@ -1,3 +1,4 @@
+import { completionFinishedAt } from "./job-effect-contract.ts";
 import { effectScope } from "./job-operation-contract.ts";
 import { codingJson } from "./coding-json.ts";
 import type { PoolClient } from "pg";
@@ -76,7 +77,7 @@ export async function deliverCodingResult(db: PoolClient, input: unknown) {
     if (!projected) throw new OperationRefused("recovery_required");
   }
   const result = projected ?? { role: "toolResult", toolCallId: nativeCallId, toolName: call.name,
-    timestamp: saved.state.kind === "completed" ? Date.parse(saved.state.exit.finishedAt) : retainedAt ?? (saved.delivered ? prior?.timestamp : Date.now()),
+    timestamp: saved.state.kind === "completed" ? Date.parse(completionFinishedAt(saved.state)) : retainedAt ?? (saved.delivered ? prior?.timestamp : Date.now()),
     content: [{ type: "text", text }], isError: saved.state.kind !== "completed" || saved.state.result.isError } as const;
   if (saved.delivered) {
     if (!prior || canonicalDigest(prior) !== canonicalDigest(result)) throw new OperationRefused("operation_conflict");

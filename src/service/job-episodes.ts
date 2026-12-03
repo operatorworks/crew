@@ -1,3 +1,4 @@
+import { operationCompletion } from "./job-effect-contract.ts";
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { z } from "zod";
@@ -17,7 +18,6 @@ import { JobOwnerEvidence, OwnerEvidenceConflict } from "./job-owner-evidence.ts
 import { JobEpisodeBudget } from "./job-episode-budget.ts";
 import { codingSummarySource } from "./job-episode-summary-source.ts";
 import { runtimeWorkspaceSnapshotReceipt } from "./job-workspace-snapshot-contract.ts";
-import { runtimeCompletion } from "./job-runtime-state.ts";
 import { createCodingEpisodeReference } from "./pi-coding-episode-reference.ts";
 import { episodeKey, episodeExecution, episodeContext, episodeRollover, episodeRootManifest, episodeOpenManifest, episodeManifest,
   episodeSourceFacts, episodePendingFact, episodeOperationFact, type EpisodeRollover } from "./job-episode-state.ts";
@@ -182,7 +182,7 @@ export class JobEpisodes {
       WHERE o.owner_id=$1 AND o.job_id=$2 AND (o.episode_id=$3 OR o.state->>'kind'='uncertain') ORDER BY o.operation_id LIMIT 4097`,
     [saved.key.ownerId,saved.key.jobId,saved.job.activeEpisode]);
     return rows.map(row => {
-      const state = z.union([runtimeCompletion, z.object({ kind: z.enum(["cancelled","cancelled_unstarted","uncertain"]), reason: z.string() })]).parse(codingJson.read(row.state));
+      const state = z.union([operationCompletion, z.object({ kind: z.enum(["cancelled","cancelled_unstarted","uncertain"]), reason: z.string() })]).parse(codingJson.read(row.state));
       const outcome = state.kind === "completed" ? { kind: state.kind, isError: state.result.isError, resultDigest: canonicalDigest(state.result), resultArtifactId: row.artifact_id,
         runtimeAcknowledgmentDigest: row.runtime_result_receipt === null ? null : canonicalDigest(codingJson.read(row.runtime_result_receipt)) } :
         state.kind === "uncertain" ? { kind: state.kind, reason: state.reason, linkedSuccessorId: row.linked_successor_id } : { kind: state.kind, reason: state.reason };

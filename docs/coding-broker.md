@@ -353,3 +353,30 @@ children. Scope termination stops their real heartbeat while an unrelated
 same-UID process survives. The fixture removes every owned scope and reaps its
 processes and VM. SQL admission and credentialed execution remain separate
 integration work.
+
+## Completion evidence compatibility
+
+`operationCompletion` reads the historical `{kind, result, exit}` body exactly
+and a version 2 body with an immutable operation target and backend evidence.
+The new target binds the job, owner, generation, operation, attempt, backend,
+original input digest and prepared digest. Broker evidence retains the actual
+handle, committed start receipt, exit, output digest and whole-scope death.
+Allocator evidence retains the candidate receipt and settled I/O proof; it
+makes no claim that the shared allocator daemon died.
+
+Result projection and timestamps use the saved evidence variant. Container
+ACK code explicitly requires container evidence. Migration 080 permits its
+existing ACK body against versioned runtime evidence and requires every new
+completion target to match its journal row. Linked outcome artifacts must
+match the complete saved outcome. Historical completion, ACK, Native message
+and artifact bodies are not rewritten.
+
+The PostgreSQL tests cover versioned runtime completion, exact Native output
+and timestamp, retry, ACK, changed input/preparation/attempt refusal, and legacy
+hash preservation. The real archive fixture now retains both historical and
+versioned results, including an ACK and exact Unicode/null output. Broker and
+allocator schema tests use explicitly synthetic receipts; actual process and
+allocator qualification remain the separate current-host proofs. The enabled
+catalog is still the six workspace tools. All-backend ACK, cleanup, recovery
+and episode-source coverage remain integration requirements before enabling
+publication tools.

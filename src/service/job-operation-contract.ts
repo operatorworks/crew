@@ -8,3 +8,5 @@ export const operationResult = z.strictObject({ text: z.string().refine(value =>
 export const containerExitEvidence = z.strictObject({ containerId: digest, finishedAt: z.iso.datetime(), exitCode: z.int().min(0).max(255),
   noDescendants: z.literal(true), evidenceDigest: digest });
 export const workerTermination = z.strictObject({ workerId: z.uuid(), terminatedAt: z.iso.datetime(), evidenceDigest: digest });
+
+export const containerCompletion = z.strictObject({ kind: z.literal("completed"), result: operationResult, exit: containerExitEvidence });

@@ -57,12 +57,13 @@ const launch = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("gated"), handle: brokerHandle }),
   launched.extend({ kind: z.literal("spent") }),
 ]);
+export const brokerCompletedPhase = launched.extend({ kind: z.literal("completed"), result: operationResult, exit: brokerExit, death: brokerDeath, outputDigest: digest });
 export const brokerPhase = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("intent") }),
   z.strictObject({ kind: z.literal("gated"), handle: brokerHandle }),
   launched.extend({ kind: z.literal("gate_spent") }),
   launched.extend({ kind: z.literal("running") }),
-  launched.extend({ kind: z.literal("completed"), result: operationResult, exit: brokerExit, death: brokerDeath, outputDigest: digest }),
+  brokerCompletedPhase,
   launched.extend({ kind: z.literal("retired"), resultDigest: digest, evidenceDigest: digest, death: brokerDeath }),
   z.strictObject({ kind: z.literal("uncertain"), launch, reason: z.enum(["service_restarted", "launch_unproven", "result_unproven", "termination_requested"]), death: brokerDeath.nullable() }),
 ]);

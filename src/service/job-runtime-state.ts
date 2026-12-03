@@ -1,4 +1,4 @@
-import { containerExitEvidence, effectScope, operationResult } from "./job-operation-contract.ts";
+import { containerCompletion, containerExitEvidence, effectScope, operationResult } from "./job-operation-contract.ts";
 import { constants, fstatSync, readFileSync } from "node:fs";
 import { open, lstat, readdir, rename, unlink, statfs } from "node:fs/promises";
 import { join } from "node:path";
@@ -27,14 +27,13 @@ export const runtimeProgress = z.discriminatedUnion("kind", [
   progressTarget.extend({ kind: z.literal("available"), toolKind: z.literal("command"), frame: commandProgressFrame }),
 ]);
 export const runtimeTermination = containerExitEvidence.omit({ finishedAt: true, exitCode: true }).extend({ terminatedAt: z.iso.datetime() });
-export const runtimeCompletion = z.strictObject({ kind: z.literal("completed"), result: operationResult, exit: containerExitEvidence });
 const phase = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("intent") }),
   z.strictObject({ kind: z.literal("prepared"), containerId }),
   z.strictObject({ kind: z.literal("starting"), containerId, deadline: z.iso.datetime() }),
   z.strictObject({ kind: z.literal("running"), containerId, deadline: z.iso.datetime() }),
   z.strictObject({ kind: z.literal("finishing"), result: operationResult, exit: containerExitEvidence }),
-  runtimeCompletion,
+  containerCompletion,
   z.strictObject({ kind: z.literal("retired"), resultDigest: digest, exit: containerExitEvidence }),
   z.strictObject({ kind: z.literal("uncertain"), containerId: containerId.nullable(), reason: z.enum(["start_unproven", "handle_unproven", "result_unproven", "termination_unproven"]), termination: runtimeTermination.nullable() }),
   z.strictObject({ kind: z.literal("cancelled") }),

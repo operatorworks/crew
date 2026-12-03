@@ -280,6 +280,18 @@ test('real archive preserves occupied coding slots and worker identities while r
    await recordStart(completed);
    await t.store.transaction(db=>operations.complete(db,{...completedTarget,result:{text:'\u0000'.repeat(32768),isError:false},
     exit:{containerId:'c'.repeat(64),finishedAt:new Date().toISOString(),exitCode:0,noDescendants:true,evidenceDigest:'e'.repeat(64)}}));
+   const versioned=await t.store.transaction(db=>operations.reserve(db,{...key,generation:scope.generation,episodeId:job.activeEpisode,
+    nativeCallId:'archive-versioned-read',kind:'read',input:{kind:'read',path:'versioned.txt'}}));
+   const versionedTarget={...key,generation:scope.generation,operationId:versioned.operationId,attemptId:versioned.attemptId};
+   await t.store.transaction(db=>operations.claimStart(db,versionedTarget));
+   const versionedExit={containerId:'f'.repeat(64),finishedAt:new Date().toISOString(),exitCode:0,noDescendants:true,evidenceDigest:'d'.repeat(64)};
+   const versionedResult={text:'Versioned archive \u0000 e\u0301',isError:false};
+   await t.store.transaction(db=>operations.completeEvidence(db,{kind:'completed',version:2,result:versionedResult,
+    target:{...versionedTarget,backend:versioned.backend,inputDigest:versioned.inputDigest,preparedDigest:versioned.preparedDigest},
+    evidence:{backend:'runtime',exit:versionedExit}}));
+   await t.store.transaction(db=>operations.acknowledgeResult(db,{ownerId:key.ownerId,observation:{jobId,generation:scope.generation,
+    operationId:versioned.operationId,attemptId:versioned.attemptId,inputDigest:versioned.inputDigest,toolKind:versioned.kind,
+    containerName:`crew-attempt-${versioned.attemptId}`,phase:{kind:'retired',resultDigest:canonicalDigest(versionedResult),exit:versionedExit}}}));
    const operation=await t.store.transaction(db=>operations.reserve(db,{...key,generation:scope.generation,episodeId:job.activeEpisode,
     nativeCallId:'archive-unknown-command',kind:'command',input:{kind:'command',command:'printf archive-only',purpose:'test'},firstStart:'sql_nonce_v1'}));
    const target={...key,generation:scope.generation,operationId:operation.operationId,attemptId:operation.attemptId};
@@ -323,6 +335,7 @@ test('real archive preserves occupied coding slots and worker identities while r
  }
  assert.equal((await restored.query('SELECT count(*)::int AS n FROM birbcrew_ts.job_repository_bindings')).rows[0].n,2);
  assert.equal((await restored.query('SELECT count(*)::int AS n FROM birbcrew_ts.job_operations WHERE physical_start_nonce IS NOT NULL')).rows[0].n,2);
+ assert.equal((await restored.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_operations WHERE state->'version'='2'::jsonb AND runtime_result_receipt IS NOT NULL")).rows[0].n,1);
  for(const saved of startReceipts){
   const starts=new JobPhysicalStarts(restored);
   assert.deepEqual(await starts.inspect(physicalStartTarget.strip().parse(saved.receipt)),{kind:'spent',receipt:saved.receipt});

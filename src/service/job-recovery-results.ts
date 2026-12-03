@@ -1,15 +1,16 @@
+import { containerCompletion } from "./job-operation-contract.ts";
 import type { PoolClient } from "pg";
 import { z } from "zod";
 import { JobOperations, OperationRefused, type JobOperation } from "./job-operations.ts";
 import { JobStore } from "./job-store.ts";
 import { canonicalDigest } from "./canonical-json.ts";
-import { runtimeAttempt, runtimeCompletion } from "./job-runtime-state.ts";
+import { runtimeAttempt } from "./job-runtime-state.ts";
 import { codingJobKey } from "./job-workflow-protocol.ts";
 import { JobRecoveryScopes } from "./job-recovery-scopes.ts";
 import { codingJson } from "./coding-json.ts";
 import { JobToolProgress } from "./job-tool-progress.ts";
 
-const completed = runtimeAttempt.extend({ phase: runtimeCompletion });
+const completed = runtimeAttempt.extend({ phase: containerCompletion });
 
 /** Private runtime readback, retained for an explicit owner decision. Recording
  * evidence neither completes the logical operation nor authorizes dispatch. */

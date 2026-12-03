@@ -1,3 +1,4 @@
+import { completionContainerExit } from "./job-effect-contract.ts";
 import { effectScope } from "./job-operation-contract.ts";
 import { z } from "zod";
 import type { MemberStore } from "./store.ts";
@@ -85,12 +86,12 @@ export class JobToolRelay {
       if (saved.jobId !== value.jobId) throw new OperationRefused("operation_conflict");
       return this.journal.currentAttempt(db, { ...value, attemptId: saved.attemptId });
     });
-    if (saved.state.kind !== "completed") throw new OperationRefused("recovery_required");
+    if (saved.state.kind !== "completed" || !completionContainerExit(saved.state)) throw new OperationRefused("recovery_required");
     const resultDigest = canonicalDigest(saved.state.result);
     const receipt = await this.runtime.acknowledge({ jobId: value.jobId, generation: value.generation, operationId: saved.operationId,
       attemptId: saved.attemptId, resultDigest });
     if (receipt.operationId !== saved.operationId || receipt.attemptId !== saved.attemptId || receipt.jobId !== saved.jobId ||
-        receipt.phase.kind !== "retired" || receipt.phase.resultDigest !== resultDigest || canonicalDigest(receipt.phase.exit) !== canonicalDigest(saved.state.exit)) {
+        receipt.phase.kind !== "retired" || receipt.phase.resultDigest !== resultDigest || canonicalDigest(receipt.phase.exit) !== canonicalDigest(completionContainerExit(saved.state))) {
       throw new OperationRefused("operation_conflict");
     }
     await this.store.transaction(db => this.journal.acknowledgeResult(db, { ownerId: value.ownerId, observation: receipt }));

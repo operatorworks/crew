@@ -1,3 +1,4 @@
+import { completionContainerExit } from "../../src/service/job-effect-contract.ts";
 import { effectScope } from "../../src/service/job-operation-contract.ts";
 import { controllerFixture as fixture } from "./job-controller-fixtures.ts";
 import { codingJson } from "../../src/service/coding-json.ts";
@@ -146,9 +147,10 @@ test("execution cancellation between tools retains the completed result and neve
       const { resultDigest, ...value } = runtimeAcknowledgment.parse(input);
       const operation = await f.store.transaction(db => new JobOperations().get(db, { ownerId: f.key.ownerId, operationId: value.operationId }));
       assert.equal(operation.state.kind, "completed"); if (operation.state.kind !== "completed") throw new Error("Missing completion");
+      const exit = completionContainerExit(operation.state); assert.ok(exit);
       assert.equal(resultDigest, canonicalDigest(operation.state.result));
       return { ...value, inputDigest: operation.inputDigest, toolKind: operation.kind, containerName: `crew-attempt-${value.attemptId}`,
-        phase: { kind: "retired", resultDigest: canonicalDigest(operation.state.result), exit: operation.state.exit } };
+        phase: { kind: "retired", resultDigest: canonicalDigest(operation.state.result), exit } };
     },
   };
   const controller = new JobController(f.config, { store: f.store, runtime, profile: async () => f.profile });

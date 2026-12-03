@@ -1,3 +1,5 @@
+import { effectCompletion, operationCompletion, completionFinishedAt } from "../../src/service/job-effect-contract.ts";
+import { readNativeResult } from "../../src/service/job-native-results.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
@@ -234,4 +236,51 @@ test("installation recovery holds stop journal writes while saved evidence remai
   assert.equal((await store.transaction(db => journal.get(db, { ownerId: scope.ownerId, operationId: target.operationId }))).state.kind, "reserved");
   await pool.query("UPDATE birbcrew_ts.recovery_control SET phase='active',generation=NULL");
   assert.equal((await store.transaction(db => journal.claimStart(db, target))).kind, "start");
+});
+
+
+test("versioned runtime evidence keeps exact SQL source, Native timestamp and ACK across retries", async t => {
+  const f = await fixture(t); await f.store.transaction(db => f.journal.claimStart(db, f.target));
+  assert.ok(f.op.preparedDigest);
+  const completion = effectCompletion.parse({ kind: "completed", version: 2, result: { text: "  e\u0301\u0000 exact output\n", isError: false },
+    target: { ...f.target, backend: "runtime", inputDigest: f.op.inputDigest, preparedDigest: f.op.preparedDigest }, evidence: { backend: "runtime", exit: exit() } });
+  const completed = await f.store.transaction(db => f.journal.completeEvidence(db, completion));
+  assert.deepEqual(completed.state, completion);
+  const projection = await f.store.transaction(db => readNativeResult(db, completed)); assert.ok(projection);
+  assert.equal(projection.timestamp, Date.parse(completionFinishedAt(completion)));
+  assert.equal(projection.content[0].text, completion.result.text);
+  assert.deepEqual((await f.store.transaction(db => f.journal.completeEvidence(db, completion))).state, completion);
+  await f.store.transaction(db => f.journal.delivered(db, f.target));
+  if (completion.evidence.backend !== "runtime") assert.fail("Expected the runtime evidence variant");
+  const observation = { jobId: f.op.jobId, generation: f.scope.generation, operationId: f.op.operationId, attemptId: f.op.attemptId,
+    inputDigest: f.op.inputDigest, toolKind: f.op.kind, containerName: `crew-attempt-${f.op.attemptId}`,
+    phase: { kind: "retired", resultDigest: canonicalDigest(completion.result), exit: completion.evidence.exit } };
+  await f.store.transaction(db => f.journal.acknowledgeResult(db, { ownerId: f.scope.ownerId, observation }));
+  const stateDigest = canonicalDigest(completion);
+  const replay = await f.store.transaction(db => f.journal.claimStart(db, f.target)); assert.equal(replay.kind, "settled");
+  assert.equal(canonicalDigest(replay.operation.state), stateDigest);
+  assert.deepEqual(await f.store.transaction(db => f.journal.acknowledgeResult(db, { ownerId: f.scope.ownerId, observation })), observation);
+  assert.equal((await f.pool.query("SELECT runtime_result_receipt IS NOT NULL AS ack FROM birbcrew_ts.job_operations WHERE operation_id=$1", [f.op.operationId])).rows[0].ack, true);
+});
+
+test("versioned evidence cannot change an operation's input, preparation or target", async t => {
+  const f = await fixture(t); await f.store.transaction(db => f.journal.claimStart(db, f.target)); assert.ok(f.op.preparedDigest);
+  const completion = effectCompletion.parse({ kind: "completed", version: 2, result: { text: "observed", isError: false }, target: {
+    ...f.target, backend: "runtime", inputDigest: f.op.inputDigest, preparedDigest: f.op.preparedDigest }, evidence: { backend: "runtime", exit: exit() } });
+  for (const changed of [{ inputDigest: "0".repeat(64) }, { preparedDigest: "1".repeat(64) }, { attemptId: randomUUID() }]) {
+    await assert.rejects(f.store.transaction(db => f.journal.completeEvidence(db, { ...completion, target: { ...completion.target, ...changed } })), refused("operation_conflict"));
+    await assert.rejects(f.pool.query("UPDATE birbcrew_ts.job_operations SET state=$2 WHERE operation_id=$1", [f.op.operationId, JSON.stringify({ ...completion, target: { ...completion.target, ...changed } })]), { code: "23514" });
+  }
+  assert.equal((await f.store.transaction(db => f.journal.get(db, { ownerId: f.scope.ownerId, operationId: f.op.operationId }))).state.kind, "dispatched");
+});
+
+test("historical completion JSON is never normalized into a new evidence version", async t => {
+  const f = await fixture(t); await f.store.transaction(db => f.journal.claimStart(db, f.target)); assert.ok(f.op.preparedDigest);
+  const legacy = { kind: "completed", result: { text: "legacy exact\u0000bytes", isError: false }, exit: exit() };
+  assert.deepEqual(operationCompletion.parse(legacy), legacy);
+  const completed = await f.store.transaction(db => f.journal.complete(db, { ...f.target, result: legacy.result, exit: legacy.exit }));
+  assert.deepEqual(completed.state, legacy); const before = canonicalDigest(completed.state);
+  await assert.rejects(f.store.transaction(db => f.journal.completeEvidence(db, { kind: "completed", version: 2, result: legacy.result,
+    target: { ...f.target, backend: "runtime", inputDigest: f.op.inputDigest, preparedDigest: f.op.preparedDigest }, evidence: { backend: "runtime", exit: legacy.exit } })), refused("operation_conflict"));
+  assert.equal(canonicalDigest((await f.store.transaction(db => f.journal.get(db, { ownerId: f.scope.ownerId, operationId: f.op.operationId }))).state), before);
 });

@@ -1,3 +1,4 @@
+import { completionFinishedAt } from "./job-effect-contract.ts";
 import type { PoolClient } from "pg";
 import { z } from "zod";
 import { canonical, canonicalDigest } from "./canonical-json.ts";
@@ -44,7 +45,7 @@ export async function saveNativeResult(db: PoolClient, operation: JobOperation, 
   const message = projectNativeResult({ jobId: operation.jobId, episodeId: operation.episodeId, operationId: operation.operationId,
     attemptId: operation.attemptId, inputDigest: operation.inputDigest, artifactId, result: operation.state.result,
     message: { role: "toolResult", toolCallId: operation.origin.nativeCallId, toolName: codingToolNameFor(operation.kind),
-      timestamp: Date.parse(operation.state.exit.finishedAt) } });
+      timestamp: Date.parse(completionFinishedAt(operation.state)) } });
   await db.query(`INSERT INTO birbcrew_ts.job_native_results(owner_id,job_id,episode_id,operation_id,attempt_id,generation,input_digest,
     artifact_id,source_state,result_digest,message_json) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
   [operation.ownerId,operation.jobId,operation.episodeId,operation.operationId,operation.attemptId,operation.generation,operation.inputDigest,
@@ -61,7 +62,7 @@ export async function readNativeResult(db: PoolClient, operation: JobOperation) 
       saved.resultDigest !== canonicalDigest(operation.state.result)) throw new Error("Native result source changed");
   const message = codingToolResult.parse(JSON.parse(saved.messageJson));
   if (message.toolCallId !== operation.origin.nativeCallId || message.toolName !== codingToolNameFor(operation.kind) ||
-      message.timestamp !== Date.parse(operation.state.exit.finishedAt) || message.isError !== operation.state.result.isError) throw new Error("Native result identity changed");
+      message.timestamp !== Date.parse(completionFinishedAt(operation.state)) || message.isError !== operation.state.result.isError) throw new Error("Native result identity changed");
   if (message.content[0].text !== operation.state.result.text) {
     const report = reference.parse(JSON.parse(message.content[0].text)), full = operation.state.result.text;
     if (report.jobId !== operation.jobId || report.episodeId !== operation.episodeId || report.operationId !== operation.operationId ||
