@@ -16,7 +16,9 @@ const configPath = process.argv[2];
 const config = z.object({ directory: z.string(), installationId: z.uuid(), policyDigest: z.string(), docker: z.object({ socket: z.string(), imageId: z.string() }),
   api: runtimeClientConfiguration,
   runtimeConfigurationPath: z.string(),
-  workspaces: z.object({ poolPath: z.string() }), jobs: z.tuple([z.uuid(), z.uuid()]), output: z.string(), scenario: z.enum(["baseline", "retained-stop"]) }).parse(JSON.parse(await readFile(configPath, "utf8")));
+  workspaces: z.object({ poolPath: z.string() }), jobs: z.tuple([z.uuid(), z.uuid()]), output: z.string(), scenario: z.enum(["baseline", "retained-stop"]),
+  initialWorkspaceTree: z.object({ version: z.literal(1), rootMode: z.int(), entries: z.array(z.object({ kind: z.literal("file"), path: z.string(), mode: z.int(), bytes: z.int(), digest: z.string() })) })
+}).parse(JSON.parse(await readFile(configPath, "utf8")));
 assert.equal(process.versions.node, "24.22.3"); assert.ok((process.getuid?.() ?? 0) >= 1000);
 const base = "/opt/crew-rootless-probe-29.10.1/quota-fixtures/app", node = "/opt/crew/runtime/bin/node";
 const docker = (...args: string[]) => execFileSync("/opt/crew-rootless-probe-29.10.1/bin/docker", args, {
@@ -137,9 +139,10 @@ try {
     // The combined SQL/Temporal fixture's saved receipts identify its released
     // generations. The direct adversarial journey begins after that boundary.
     assert.equal(await invoke("adopt", { jobId: jobA, previousGeneration: relayGeneration, adoptionId: randomUUID() }), directGeneration);
-    const emptyCapture = runtimeWorkspaceSnapshotReceipt.parse(await invoke("capture-workspace", { jobId: jobB, generation: 1, captureId: randomUUID() }));
-    assert.equal(emptyCapture.entries, 0); assert.equal(emptyCapture.bytes, 0);
-    assert.equal(emptyCapture.treeDigest, canonicalDigest({ version: 1, rootMode: 0o700, entries: [] }), "Capture can read the default private workspace without changing its permissions");
+    const initialCapture = runtimeWorkspaceSnapshotReceipt.parse(await invoke("capture-workspace", { jobId: jobB, generation: 1, captureId: randomUUID() }));
+    const initialBytes = config.initialWorkspaceTree.entries.reduce((sum, file) => sum + file.bytes, 0);
+    assert.equal(initialCapture.entries, config.initialWorkspaceTree.entries.length); assert.equal(initialCapture.bytes, initialBytes);
+    assert.equal(initialCapture.treeDigest, canonicalDigest(config.initialWorkspaceTree), "Capture reads the existing quota fixture files inside the default private workspace");
     const once = { ...target(jobB), request: command("chmod 0755 .; printf once >> effect-count; chmod 0600 effect-count; printf finished") };
     const dispatched = runtimeAttempt.parse(await invoke("dispatch", once)); assert.equal(dispatched.phase.kind, "running");
     // Stop making runtime calls: the manager must enforce deadlines and retain a
@@ -160,9 +163,9 @@ try {
     const retired = await acknowledge(first); assert.equal(retired.phase.kind, "retired");
     const captured = runtimeWorkspaceSnapshotReceipt.parse(await invoke("capture-workspace", capture));
     const capturedTree = { version: 1, rootMode: 0o755, entries: [{ kind: "file", path: "effect-count", mode: 0o600, bytes: 4,
-      digest: createHash("sha256").update("once").digest("hex") }] };
+      digest: createHash("sha256").update("once").digest("hex") }, ...config.initialWorkspaceTree.entries] };
     assert.equal(captured.treeDigest, canonicalDigest(capturedTree));
-    assert.equal(captured.entries, 1); assert.equal(captured.bytes, 4);
+    assert.equal(captured.entries, config.initialWorkspaceTree.entries.length + 1); assert.equal(captured.bytes, initialBytes + 4);
     assert.notEqual(captured.treeDigest, captured.leaseDigest);
     await restart(); assert.deepEqual(await invoke("capture-workspace", capture), captured, "A manager restart replays the same retained workspace capture");
     await writeFile(join(config.output, "workspace-snapshot.json"), JSON.stringify({ receipt: captured, expectedActualTree: capturedTree }));

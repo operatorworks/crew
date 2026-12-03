@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync, existsSync, mkdirSync, chmodSync, chownSync, renameSync, rmdirSync, statSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 import { request } from 'node:http';
 import { startDnsCapture } from './dns-capture.mjs';
 
@@ -144,7 +144,10 @@ try {
     docker: { socket: `/run/user/${config.execution.uid}/docker.sock`, imageId: readFileSync('/home/crew-rootless-probe/crew-coding-tools/image-id.txt', 'utf8').trim() },
     workspaces: { socket: '/run/crew-workspace/allocator.sock', poolPath: config.pool.path, poolUuid: config.pool.uuid, device: config.pool.device,
       policyDigest: registry().policyDigest, executionGid: config.execution.gid, writableUid: config.execution.writableUid, writableGid: config.execution.writableGid },
-    jobs: [jobA, jobB], output: join(runtimeRoot, 'output'), scenario };
+    jobs: [jobA, jobB], output: join(runtimeRoot, 'output'), scenario,
+    initialWorkspaceTree: { version: 1, rootMode: statSync(join(b.root, 'workspace')).mode & 0o7777,
+      entries: ['fill', 'identity'].map(path => { const contents = readFileSync(join(b.root, 'workspace', path));
+        return { kind: 'file', path, mode: statSync(join(b.root, 'workspace', path)).mode & 0o7777, bytes: contents.length, digest: createHash('sha256').update(contents).digest('hex') }; }) } };
   runtimeConfig.egress = { namespace: runtimeConfig.namespace, imageId: readFileSync(join(output, '..', 'crew-rootless-egress/proxy-image-id.txt'), 'utf8').trim(),
     ipv4Prefix: '10.240', ipv6Prefix: 'fd69:7:6372', dns: '10.240.255.12', controls: ['8.8.8.8', '2606:4700:4700::1111'] };
   const productionConfig = { version: 1, installationId: runtimeConfig.installationId, directory: runtimeConfig.directory, docker: runtimeConfig.docker,
