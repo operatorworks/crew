@@ -1,0 +1,23 @@
+import { z } from "zod";
+import { runtimeScope } from "./job-runtime-state.ts";
+import { candidateEntry, candidatePath } from "./job-candidate-tree.ts";
+import { gitObjectFormat, gitObjectId } from "./job-git-objects.ts";
+
+const digest = z.string().regex(/^[a-f0-9]{64}$/);
+const integer = z.int().nonnegative().max(Number.MAX_SAFE_INTEGER);
+const uuid = z.uuid().overwrite(value => value.toLowerCase());
+const paths = z.array(candidatePath).max(32768).refine(value => new Set(value).size === value.length);
+export const candidateCaptureRequest = runtimeScope.extend({ candidateId: uuid, operationId: uuid, attemptId: uuid,
+  bindingRevision: integer.positive(), parentTreeDigest: digest, parentGitTree: gitObjectId,
+  format: gitObjectFormat, tracked: paths, newPaths: paths })
+  .refine(value => value.parentGitTree.format === value.format && Buffer.byteLength(JSON.stringify(value)) <= 16 * 1024 * 1024);
+export const candidateStoragePolicy = z.strictObject({ version: z.literal(1), maxBytes: z.int().min(1048576).max(5 * 1024 ** 3),
+  maxCandidates: z.int().min(1).max(256), reserveBytes: z.int().min(64 * 1024 ** 2).max(1024 ** 4) });
+export const candidateManifest = z.strictObject({ version: z.literal(1), request: candidateCaptureRequest, requestDigest: digest,
+  installationId: uuid, policyDigest: digest, leaseDigest: digest, selectionDigest: digest,
+  entries: z.array(candidateEntry).max(32768), treeDigest: digest, gitTree: gitObjectId,
+  bytes: integer, capturedAt: z.iso.datetime() });
+export const candidateReceipt = runtimeScope.extend({ version: z.literal(1), candidateId: uuid, operationId: uuid, attemptId: uuid,
+  bindingRevision: integer.positive(), installationId: uuid, policyDigest: digest, leaseDigest: digest,
+  requestDigest: digest, selectionDigest: digest, manifestDigest: digest, treeDigest: digest, gitTree: gitObjectId,
+  entries: integer.max(32768), bytes: integer, capturedAt: z.iso.datetime() });

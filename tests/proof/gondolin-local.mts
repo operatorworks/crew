@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { mkdtemp, readFile, writeFile, rm, stat, access, constants, readdir } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile, rm, stat, access, constants, readdir, readlink } from "node:fs/promises";
 import { dirname, join, isAbsolute } from "node:path";
 import { tmpdir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
@@ -31,6 +31,9 @@ assert.equal(entrypoint[0], "/usr/local/bin/node"); assert.equal(entrypoint.at(-
 const hostCanary = join(directory, "host-only"), canary = randomUUID(); await writeFile(hostCanary, canary, { mode: 0o600 });
 const boot = (await readFile("/proc/sys/kernel/random/boot_id", "utf8")).trim();
 const owned: Array<{ vm: VM; pid: number; birth: string }> = [];
+const accelerationReceipt = z.strictObject({ pid: z.int().positive(), birth: z.string().regex(/^[0-9]+$/),
+  executable: z.string().endsWith(`/${qemuName}`), vmDescriptor: z.string().refine(value => value.startsWith("anon_inode:") && value.includes("kvm-vm")) });
+const accelerationReceipts: z.infer<typeof accelerationReceipt>[] = [];
 const checks: string[] = [];
 async function birth(pid: number) {
   try {
@@ -47,12 +50,21 @@ async function create() {
     await vm.start();
     const pid = z.int().positive().parse(vm.getHostPid()), started = await birth(pid); assert.ok(started);
     assert.equal((await stat(`/proc/${pid}`)).uid, process.getuid?.());
-    const argv = (await readFile(`/proc/${pid}/cmdline`, "utf8")).split("\0");
-    assert.ok(argv.some(argument => argument === "kvm" || argument.includes("accel=kvm")));
     owned.push({ vm, pid, birth: started });
     await vm.fs.mkdir("/workspace", { mode: 0o700, recursive: true });
     await vm.fs.writeFile("/opt/crew-tool.mjs", source);
     const setup = await vm.exec(["/bin/sh", "-c", "chown 65534:65534 /workspace; chmod 0444 /opt/crew-tool.mjs"]); assert.equal(setup.exitCode, 0);
+    // Observe the running guest after actual I/O, rather than sampling a
+    // launcher/exec transition's command line immediately after start().
+    assert.equal(await birth(pid),started);
+    const descriptors = await Promise.allSettled((await readdir(`/proc/${pid}/fd`)).map(fd => readlink(`/proc/${pid}/fd/${fd}`)));
+    const targets: string[] = [];
+    for (const result of descriptors) {
+      if (result.status === "fulfilled") targets.push(result.value);
+      else if (!(result.reason instanceof Error && "code" in result.reason && result.reason.code === "ENOENT")) throw result.reason;
+    }
+    accelerationReceipts.push(accelerationReceipt.parse({ pid, birth: started, executable: await readlink(`/proc/${pid}/exe`),
+      vmDescriptor: targets.find(value => value.startsWith("anon_inode:") && value.includes("kvm-vm")) }));
     return vm;
   } catch (error) { await vm.close(); throw error; }
 }
@@ -82,10 +94,12 @@ async function workspaceCapture(vm: VM) {
   const repository = new URL("../../", import.meta.url), prefix = "/opt/crew-capture";
   const files: Array<{ local: URL; path: string }> = [];
   for (const name of ["job-workspace-snapshot.ts", "job-workspace-snapshot-contract.ts", "job-workspace-client.ts", "job-runtime-state.ts",
-    "canonical-json.ts", "job-tools.ts", "job-egress-contract.ts", "job-tool-progress-protocol.ts"]) {
+    "canonical-json.ts", "job-tools.ts", "job-egress-contract.ts", "job-tool-progress-protocol.ts", "job-candidate-contract.ts",
+    "job-candidate-storage.ts", "job-candidates.ts", "job-candidate-tree.ts", "job-git-objects.ts"]) {
     files.push({ local: new URL(`src/service/${name}`, repository), path: `src/service/${name}` });
   }
   files.push({ local: new URL("tests/proof/workspace-snapshot-guest.mts", repository), path: "tests/proof/workspace-snapshot-guest.mts" });
+  files.push({ local: new URL("tests/proof/candidate-capture-guest.mts", repository), path: "tests/proof/candidate-capture-guest.mts" });
   async function dependency(directory: URL, destination: string) {
     for (const file of await readdir(directory, { withFileTypes: true })) {
       if (file.isDirectory()) await dependency(new URL(file.name + "/", directory), `${destination}/${file.name}`);
@@ -109,7 +123,14 @@ async function workspaceCapture(vm: VM) {
     exactPrivateContentAndModes: z.literal(true), zeroPermissionFileCapturedWithoutMutation: z.literal(true), durableReplay: z.literal(true) })
     .parse(JSON.parse(result.stdout));
   checks.push("production workspace traversal reads private tool-owned files as the allocator, preserves modes, refuses aliases and replays its retained capture");
-  return { ...receipt, sourceDigests };
+  const candidateResult = await vm.exec(["/usr/bin/node", `${prefix}/tests/proof/candidate-capture-guest.mts`], { env: { NODE_OPTIONS: "", NODE_PATH: "" }, signal: AbortSignal.timeout(30000) });
+  assert.equal(candidateResult.exitCode,0,candidateResult.stderr);
+  const candidateBytes = z.object({ privilegedCandidateBytes: z.literal("passed"), scope: z.literal("allocator-library-only"), node: z.string(),
+    serviceAccountReadDenied: z.literal(true), privateAndZeroPermissionBytesRetained: z.literal(true), sourcePermissionsUnchanged: z.literal(true),
+    unselectedDependenciesExcluded: z.literal(true), safeLinksOnly: z.literal(true), durableReplay: z.literal(true), kernelProjectQuota: z.literal("not_exercised"),
+    manifestDigest: z.string().regex(/^[a-f0-9]{64}$/), treeDigest: z.string().regex(/^[a-f0-9]{64}$/) }).parse(JSON.parse(candidateResult.stdout));
+  checks.push("privileged candidate library retains selected private/zero-permission bytes without permission changes; project quota and production supervisor remain separate qualifications");
+  return { ...receipt, candidateBytes, sourceDigests };
 }
 const evidence = await (async () => { try {
   const first = await create(), second = await create();
@@ -163,7 +184,7 @@ const evidence = await (async () => { try {
   await close(second); checks.push("detached guest work dies with its reaped VM; sibling remains usable");
   return { localGondolinTools: "passed", gondolinVersion: "0.14.0", nodeVersion: process.versions.node, qemuVersion, architecture,
     guestBuildId: manifest.buildId, guestChecksums: manifest.checksums, sourceDigest: createHash("sha256").update(source).digest("hex"),
-    backend: "qemu-kvm", checks, workspaceCaptureReceipt, stoppedRunners: owned.map(({ pid, birth }) => ({ pid, birth, machineBoot: boot })) };
+    backend: "qemu-kvm", accelerationReceipts, checks, workspaceCaptureReceipt, stoppedRunners: owned.map(({ pid, birth }) => ({ pid, birth, machineBoot: boot })) };
 } finally {
   const cleanup = await Promise.allSettled(owned.map(({ vm }) => close(vm)));
   const failed = cleanup.find(result => result.status === "rejected");
