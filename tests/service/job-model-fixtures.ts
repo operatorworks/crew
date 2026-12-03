@@ -6,6 +6,7 @@ import { createAssistantMessageEventStream, createProvider, fauxAssistantMessage
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { JobExecutions } from "../../src/service/job-executions.ts";
 import { JobModelSegments } from "../../src/service/job-model-segments.ts";
+import { JobEpisodes } from "../../src/service/job-episodes.ts";
 import { JobStore } from "../../src/service/job-store.ts";
 import { appendCodingOwnerMessage, createCodingCheckpoint } from "../../src/service/pi-coding-state.ts";
 import { runCodingPiSegment } from "../../src/service/pi-coding.ts";
@@ -48,6 +49,7 @@ export async function modelFixture(t: TestContext, tools: boolean | ((context: C
   return { store, pool, auth, actor, jobs, models, executions, scope, input, checkpoint, proof, profile, requests: () => requests,
     readCheckpoint: async () => (await pool.query("SELECT checkpoint FROM birbcrew_ts.job_episodes WHERE episode_id=$1", [job.activeEpisode])).rows[0].checkpoint,
     async start() {
+      await store.transaction(db => new JobEpisodes().pinProfile(db, { ownerId: scope.ownerId, jobId }, profile));
       const saved = await store.transaction(db => models.reserve(db, input));
       const target = { ...scope, segmentId: saved.segmentId };
       assert.equal((await store.transaction(db => models.claimStart(db, target))).kind, "start");

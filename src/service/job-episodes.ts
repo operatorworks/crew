@@ -58,9 +58,10 @@ export class JobEpisodes {
       else try { appendCodingOwnerMessage(checkpoint, { commandId: pending.command_id, text: z.object({ text: z.string() }).parse(pending.payload).text, timestamp: Date.now() }); }
       catch (error) { if (!(error instanceof CodingCapacityError)) throw error; reason = "checkpoint"; }
     }
-    if (!reason && continuing && checkpoint.messages.some(message => message.role === "assistant" || message.role === "toolResult")) {
-      const { rows: [rejected] } = await db.query("SELECT state->>'kind' AS kind FROM birbcrew_ts.job_model_segments WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3 AND input_digest=$4 AND state->>'kind' IN ('input_rejected','rejected') LIMIT 1", [key.ownerId,key.jobId,saved.job.activeEpisode,canonicalDigest(checkpoint)]);
-      if (rejected) reason = rejected.kind === "input_rejected" ? "context" : "checkpoint";
+    if (continuing) {
+      const { rows: [rejected] } = await db.query("SELECT state->>'kind' AS kind,state->>'reason' AS reason FROM birbcrew_ts.job_model_segments WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3 AND input_digest=$4 AND state->>'kind' IN ('input_rejected','rejected') LIMIT 1", [key.ownerId,key.jobId,saved.job.activeEpisode,canonicalDigest(checkpoint)]);
+      if (rejected?.reason === "answer_context_capacity" && !pending) return saved.rollover;
+      if (!reason && rejected && checkpoint.messages.some(message => message.role === "assistant" || message.role === "toolResult")) reason = rejected.kind === "input_rejected" ? "context" : "checkpoint";
     }
     return reason ? this.request(db, { ...key, reason }) : saved.rollover;
   }

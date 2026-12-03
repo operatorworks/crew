@@ -10,7 +10,7 @@ import { runtimeAttempt, runtimeCompletion, runtimeLinkedOperation, runtimeLinke
 import { JobStore } from "./job-store.ts";
 import { linkedScopeArtifact } from "./job-recovery-scope-schema.ts";
 import { appendToolObservation } from "./job-tool-observation.ts";
-import { planCodingSettlement } from "./pi-coding-capacity.ts";
+import { JobCodingCapacity } from "./job-coding-capacity.ts";
 
 const uuid = z.uuid();
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
@@ -70,6 +70,7 @@ export class OperationRefused extends Error {
  * permits a first dispatch. A retry must reconcile by the saved attempt ID.
  * This class performs no process execution and never proves physical termination. */
 export class JobOperations {
+  private readonly capacity = new JobCodingCapacity();
   private async lockJob(db: PoolClient, input: { ownerId: string; jobId: string }) {
     const { rowCount } = await db.query(`SELECT 1 FROM birbcrew_ts.coding_jobs WHERE owner_id=$1 AND job_id=$2 FOR UPDATE`, [input.ownerId, input.jobId]);
     if (!rowCount) throw new OperationRefused("not_found");
@@ -224,12 +225,12 @@ export class JobOperations {
     if (checkpoint.jobId !== value.jobId || checkpoint.episodeId !== value.episodeId || !call || slot?.kind !== "proposed") throw new OperationRefused("operation_conflict");
     const proposal = parseCodingProposal({ name: call.name, arguments: call.arguments });
     if (proposal.kind !== value.kind || canonicalDigest(proposal) !== hash ||
-        (reason === "capacity_limit" && planCodingSettlement(checkpoint).kind !== "cancel") ||
+        (reason === "capacity_limit" && (await this.capacity.plan(db, value, checkpoint)).kind !== "cancel") ||
         (reason === "owner_question" && !calls.slice(0, index).some(call => call.name === "ask_owner"))) throw new OperationRefused("operation_conflict");
   }
   private async settlement(db: PoolClient, value: { ownerId: string; jobId: string; episodeId: string }) {
     const { rows: [row] } = await db.query("SELECT checkpoint FROM birbcrew_ts.job_episodes WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3", [value.ownerId,value.jobId,value.episodeId]);
-    return row?.checkpoint ? planCodingSettlement(codingJson.read(row.checkpoint)) : { kind: "admit" } as const;
+    return row?.checkpoint ? this.capacity.plan(db, value, codingJson.read(row.checkpoint)) : { kind: "admit" } as const;
   }
   private async requireNoOtherOperation(db: PoolClient, jobId: string) {
     const { rowCount } = await db.query(`SELECT 1 WHERE birbcrew_ts.job_has_holding_operation($1) LIMIT 1`, [jobId]);

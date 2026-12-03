@@ -7,7 +7,8 @@ import { JobStore } from "./job-store.ts";
 import { OperationRefused } from "./job-operations.ts";
 import { codingCalls, parseCodingCheckpoint, settleCodingTool } from "./pi-coding-state.ts";
 import { parseCodingProposal } from "./pi-coding-tools.ts";
-import { codingCapacityCancellation, planCodingSettlement } from "./pi-coding-capacity.ts";
+import { codingCapacityCancellation } from "./pi-coding-capacity.ts";
+import { JobCodingCapacity } from "./job-coding-capacity.ts";
 import { canonicalDigest } from "./canonical-json.ts";
 
 const scope = z.strictObject({ ownerId: z.string().min(1).max(256), jobId: z.uuid() });
@@ -21,6 +22,7 @@ const savedCard = z.strictObject({ cardId: z.uuid(), version: z.int().positive()
  * binding survives open/answer reply loss and prevents reused call IDs aliasing. */
 export class JobQuestions {
   private readonly jobs = new JobStore();
+  private readonly capacity = new JobCodingCapacity();
   private async settled(db: PoolClient, jobId: string) {
     const { rowCount } = await db.query(`SELECT 1 WHERE birbcrew_ts.job_has_holding_operation($1)
       UNION ALL SELECT 1 FROM birbcrew_ts.job_model_segments WHERE job_id=$1 AND state->>'kind' IN ('reserved','started') LIMIT 1`, [jobId]);
@@ -36,7 +38,7 @@ export class JobQuestions {
     const value = scope.parse(input), job = await this.jobs.get(db, value.ownerId, value.jobId, true);
     let checkpoint = await this.checkpoint(db, value, job.activeEpisode);
     const pending = checkpoint.pending;
-    if (!pending || planCodingSettlement(checkpoint).kind !== "cancel") return;
+    if (!pending || (await this.capacity.plan(db, value, checkpoint)).kind !== "cancel") return;
     await this.settled(db, value.jobId);
     if ((await db.query("SELECT 1 FROM birbcrew_ts.job_cards WHERE job_id=$1 AND closed_at IS NULL LIMIT 1", [value.jobId])).rowCount) throw new OperationRefused("operation_busy");
     for (const slot of checkpoint.pending?.slots ?? []) if (slot.kind === "proposed" && slot.toolName === "ask_owner") {
@@ -60,7 +62,7 @@ export class JobQuestions {
     if (job.activeEpisode !== value.episodeId || job.desired === "stopped" || job.execution.kind === "recovery_required" || ["merged", "closed_unmerged"].includes(job.work)) throw new OperationRefused("operation_busy");
     await this.settled(db, value.jobId);
     const checkpoint = await this.checkpoint(db, value, value.episodeId);
-    if (planCodingSettlement(checkpoint).kind !== "admit") throw new OperationRefused("operation_busy");
+    if ((await this.capacity.plan(db, value, checkpoint)).kind !== "admit") throw new OperationRefused("operation_busy");
     const call = checkpoint.pending && codingCalls(checkpoint.pending.proposal).find(call => call.id === value.nativeCallId);
     const slot = checkpoint.pending?.slots.find(slot => slot.nativeCallId === value.nativeCallId);
     if (!call || slot?.kind !== "proposed" || call.name !== "ask_owner") throw new OperationRefused("operation_conflict");

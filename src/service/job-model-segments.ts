@@ -11,7 +11,7 @@ import { OperationRefused, workerTermination } from "./job-operations.ts";
 import { canonicalDigest } from "./canonical-json.ts";
 import { parseCodingCheckpoint, readyCodingCheckpoint } from "./pi-coding-state.ts";
 import { segmentUsage } from "./usage-capture.ts";
-import { planCodingSettlement } from "./pi-coding-capacity.ts";
+import { JobCodingCapacity } from "./job-coding-capacity.ts";
 import { codingContextRefusal } from "./pi-coding-context.ts";
 import { codingSummaryInput } from "./pi-coding-summary-state.ts";
 import { codingSummarySource, codingSummaryRequest } from "./job-episode-summary-source.ts";
@@ -25,7 +25,7 @@ const state = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("reserved") }),
   z.strictObject({ kind: z.literal("started") }),
   z.strictObject({ kind: z.literal("completed"), checkpointDigest: digest, text: utf8Text(65536), usage: segmentUsage, termination: workerTermination }),
-  z.strictObject({ kind: z.literal("rejected"), reason: z.literal("checkpoint_capacity"), checkpointDigest: digest,
+  z.strictObject({ kind: z.literal("rejected"), reason: z.enum(["checkpoint_capacity", "answer_context_capacity"]), checkpointDigest: digest,
     artifactId: z.uuid(), usage: segmentUsage, termination: workerTermination }),
   z.strictObject({ kind: z.literal("input_rejected"), reason: z.literal("context_capacity"), providerRequests: z.literal(0),
     budget: codingContextRefusal, termination: workerTermination }),
@@ -52,6 +52,7 @@ export class JobModelSegments {
   private readonly executions = new JobExecutions();
   private readonly jobs = new JobStore();
   private readonly budgets = new JobEpisodeBudget();
+  private readonly capacity = new JobCodingCapacity();
   private async authority(db: PoolClient, value: z.infer<typeof scope>) {
     const execution=await this.executions.heartbeat(db, { ownerId: value.ownerId, jobId: value.jobId, generation: value.generation, workerId: value.workerId });
     if(execution.origin.kind!=="model")throw new OperationRefused("operation_busy");
@@ -207,17 +208,19 @@ export class JobModelSegments {
         systems.some(message => message.role !== "system") || !response || response.role !== "assistant" || contentText(response.content, "") !== value.text ||
         (!next.pending && (!value.text || response.stopReason !== "stop")) || next.pending?.slots.some(slot => slot.kind !== "proposed") ||
         (value.usage.model !== null && value.usage.model !== prior.model.id)) throw new OperationRefused("operation_conflict");
-    if (planCodingSettlement(next).kind === "reject") {
+    const capacity = await this.capacity.plan(db, { ownerId: value.ownerId, jobId: value.jobId }, next);
+    if (capacity.kind === "reject") {
       const artifactId = randomUUID();
       await db.query("INSERT INTO birbcrew_ts.job_artifacts(owner_id,job_id,artifact_id,body) VALUES($1,$2,$3,$4)",
         [value.ownerId,value.jobId,artifactId,codingJson.stringify({ kind: "model_capacity_evidence", version: 1,
           segmentId: saved.segmentId, inputDigest: saved.inputDigest, checkpointDigest, response })]);
-      const rejected = await this.setState(db, saved, { kind: "rejected", reason: "checkpoint_capacity", checkpointDigest,
+      const rejected = await this.setState(db, saved, { kind: "rejected", reason: capacity.reason === "answer_context" ? "answer_context_capacity" : "checkpoint_capacity", checkpointDigest,
         artifactId, usage: value.usage, termination: value.termination });
       const { rows: [stream] } = await db.query<{ text: string }>("DELETE FROM birbcrew_ts.job_model_streams WHERE segment_id=$1 RETURNING text", [saved.segmentId]);
       if (stream) await this.jobs.append(db, saved.ownerId, saved.jobId, "model", { kind: "message_abandoned", messageId: `model:${saved.segmentId}`, text: stream.text });
       await this.jobs.append(db, saved.ownerId, saved.jobId, "system", { kind: "message", commandId: null, messageId: `model-capacity:${saved.segmentId}`,
-        text: "The model's proposal cannot fit its results in this episode. No tools from that proposal ran. Send a follow-up asking for a smaller batch to continue." });
+        text: capacity.reason === "answer_context" ? "This question cannot reserve enough space for a full answer. No tools from the proposal ran. Send the information as a message to continue." :
+          "The model's proposal cannot fit its results in this episode. No tools from that proposal ran. Send a follow-up asking for a smaller batch to continue." });
       await this.jobs.transition(db, saved.ownerId, saved.jobId, { desired: job.desired, execution: job.execution, work: "blocked" });
       return rejected;
     }

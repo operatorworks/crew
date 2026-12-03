@@ -242,7 +242,7 @@ export async function withJobModelWorker<T>(input: unknown, store: Pick<MemberSt
         return committed;
       }
       const committed = await store.transaction(db => models.complete(db, { ...target, checkpoint: output.checkpoint, text: output.text, usage: output.usage, termination }));
-      if (committed.state.kind === "rejected") console.error(JSON.stringify({ event: "coding_model_capacity_rejected", jobId: value.jobId, segmentId: committed.segmentId }));
+      if (committed.state.kind === "rejected") console.error(JSON.stringify({ event: "coding_model_capacity_rejected", jobId: value.jobId, segmentId: committed.segmentId, reason: committed.state.reason }));
       return committed;
     }
     async function release(input: unknown, runtime: ReleaseRuntime, recovery?: z.infer<typeof recoveryCleanupRequest>["attempts"]) {
