@@ -6,7 +6,7 @@ import { OperationRefused } from "./job-operations.ts";
 import { appendCodingOwnerMessage, createCodingCheckpoint, parseCodingCheckpoint, readyCodingCheckpoint,
   type CodingCheckpoint } from "./pi-coding-state.ts";
 import { canonicalDigest } from "./canonical-json.ts";
-import { stopOwnerInteractions } from "./job-owner-stop.ts";
+import { closeOwnerInteractions } from "./job-owner-interactions.ts";
 
 const scope = z.strictObject({ ownerId: z.string().min(1).max(256), jobId: z.uuid() });
 const target = scope.extend({ commandId: z.uuid() });
@@ -113,7 +113,7 @@ export class JobCommands {
     let checkpoint = await this.checkpoint(db, value, saved.job.activeEpisode);
     if (checkpoint?.pending?.slots.some(slot => slot.kind === "proposed" && slot.toolName !== "ask_owner")) throw busy();
     if (kind === "stop") {
-      checkpoint = await stopOwnerInteractions(db, { ownerId: value.ownerId, jobId: value.jobId }, checkpoint);
+      checkpoint = await closeOwnerInteractions(db, { ownerId: value.ownerId, jobId: value.jobId }, checkpoint, "stop");
     }
     if (checkpoint && !checkpoint.pending?.slots.some(slot => slot.kind === "proposed")) await this.saveCheckpoint(db, value, readyCodingCheckpoint(checkpoint));
     let execution = saved.job.execution;

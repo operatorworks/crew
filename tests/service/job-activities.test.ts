@@ -13,6 +13,7 @@ import { createCodingReference } from "../../src/service/pi-coding-references.ts
 import { operationIdSchema, recoveryCardSchema } from "@birbcrew/client/contract";
 import { JobOperations } from "../../src/service/job-operations.ts";
 import { JobRecovery } from "../../src/service/job-recovery.ts";
+import { JobRecoveryScopes } from "../../src/service/job-recovery-scopes.ts";
 import { withJobModelWorker } from "../../src/service/job-model-worker.ts";
 import { modelFixture } from "./job-model-fixtures.ts";
 
@@ -447,5 +448,61 @@ test("explicit retained uncertainty stops at the physical boundary and preserves
     assert.equal((await controller.tick(f.key, f.context)).kind, "terminal"); assert.equal(f.requests(), 1);
     assert.deepEqual(await f.store.transaction(db => f.jobs.receipt(db, f.key.ownerId, f.key.jobId, commandId)), receipt);
     if (receipt.outcome.kind === "applied") assert.ok(receipt.outcome.eventSequence < (await f.job()).latestEventSequence);
+  });
+});
+
+test("fresh linked consent atomically retains the real Native outcome, cancels siblings and queues a generation-free operation",async t=>{
+  for(const paused of [false,true])await t.test(paused ? "preserves Pause" : "rollback and exact replay",async t=>{
+    const f=await fixture(t,()=>fauxAssistantMessage([
+      fauxToolCall("run_command",{command:"printf fixture",purpose:"test"},{id:"unknown-command"}),
+      fauxToolCall("ask_owner",{question:"Which next step?"},{id:"pending-question"}),
+      fauxToolCall("write_file",{path:"never-written",text:"Must not run",expectedDigest:null},{id:"cancelled-write"}),
+    ],{stopReason:"toolUse"}));
+    assert.equal((await f.controller().tick(f.key,f.context)).kind,"waiting");
+    const recovery=new JobRecovery(),operations=new JobOperations(),scopes=new JobRecoveryScopes();
+    const prior=await f.store.transaction(db=>recovery.open(db,f.key));assert.ok(prior);
+    const original=await f.store.transaction(db=>operations.get(db,{ownerId:f.key.ownerId,operationId:prior.operationId}));
+    const claim=await f.store.transaction(db=>f.executions.get(db,f.key));assert.ok(claim);
+    const termination={containerId:"a".repeat(64),terminatedAt:new Date().toISOString(),noDescendants:true as const,evidenceDigest:"b".repeat(64)};
+    const attempt:RuntimeAttempt={jobId:original.jobId,generation:claim.generation,operationId:original.operationId,attemptId:original.attemptId,
+      inputDigest:original.inputDigest,toolKind:original.kind,containerName:`crew-attempt-${original.attemptId}`,
+      phase:{kind:"uncertain",containerId:termination.containerId,reason:"result_unproven",termination}};
+    await withJobModelWorker({...f.config,directory:join(f.config.directory,f.key.jobId),jobId:f.key.jobId},f.store,
+      worker=>worker.releaseRecovery({...f.key,generation:claim.generation,workerId:claim.workerId,attempts:[attempt]},f.runtime));
+    if(paused)await f.admit("pause");
+    const scope=await f.store.transaction(db=>scopes.record(db,{...f.key,installationId:f.config.installationId,
+      observation:{jobId:original.jobId,generation:claim.generation,operationId:original.operationId,attemptId:original.attemptId,
+        inputDigest:original.inputDigest,installationId:f.config.installationId,policyDigest:"c".repeat(64),workspaceDigest:"d".repeat(64),terminationDigest:canonicalDigest(termination)}}));
+    const card=await f.store.transaction(db=>recovery.open(db,f.key));assert.ok(card);
+    assert.equal(card.terminationProven,true);assert.equal(card.linkedScope.kind,"available");
+    assert.notEqual(card.evidenceDigest,prior.evidenceDigest);
+    const action={kind:"resolveRecovery",disposition:"authorize_linked_operation",acknowledgePossibleDuplication:true,
+      cardId:card.cardId,version:card.version,jobRevision:card.jobRevision,operationId:card.operationId,evidenceDigest:card.evidenceDigest,
+      scopeArtifactId:scope.artifactId,scopeDigest:scope.scopeDigest};
+    const admit=(commandId:string,action:unknown)=>f.auth.within(f.actor.header,(db,actor)=>f.jobs.admit(db,actor,f.key.jobId,{commandId,action}));
+    const wrong=randomUUID();await admit(wrong,{...action,scopeDigest:"e".repeat(64)});
+    assert.equal((await f.store.transaction(db=>recovery.resolve(db,{...f.key,commandId:wrong}))).outcome.kind,"rejected");
+    const commandId=randomUUID();await admit(commandId,action);
+    const checkpoint=await f.readCheckpoint(),job=await f.job();
+    await assert.rejects(f.store.transaction(async db=>{await recovery.resolve(db,{...f.key,commandId});throw new Error("Rollback applied consent");}),/Rollback applied consent/);
+    assert.deepEqual(await f.readCheckpoint(),checkpoint);assert.deepEqual(await f.job(),job);
+    assert.equal((await f.store.transaction(db=>f.jobs.receipt(db,f.key.ownerId,f.key.jobId,commandId))).outcome.kind,"admitted");
+    assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_operations WHERE origin_kind='owner_linked'")).rows[0].n,0);
+    const receipt=await f.store.transaction(db=>recovery.resolve(db,{...f.key,commandId}));assert.equal(receipt.outcome.kind,"applied");
+    assert.deepEqual(await f.store.transaction(db=>recovery.resolve(db,{...f.key,commandId})),receipt);
+    const childRow=(await f.pool.query("SELECT operation_id FROM birbcrew_ts.job_operations WHERE origin_kind='owner_linked'")).rows[0];
+    const child=await f.store.transaction(db=>operations.get(db,{ownerId:f.key.ownerId,operationId:childRow.operation_id}));
+    assert.deepEqual(child.state,{kind:"authorized"});assert.equal(child.generation,null);assert.notEqual(child.attemptId,original.attemptId);
+    assert.deepEqual(child.input,original.input);assert.equal(child.inputDigest,original.inputDigest);
+    const retained=await f.store.transaction(db=>operations.get(db,{ownerId:f.key.ownerId,operationId:original.operationId}));
+    assert.deepEqual(retained.state,original.state);assert.equal(retained.delivered,true);
+    const settled=parseCodingCheckpoint(await f.readCheckpoint());assert.equal(settled.pending,null);
+    const results=settled.messages.filter(message=>message.role==="toolResult");assert.equal(results.length,3);
+    assert.ok(results.every(result=>result.isError));assert.match(results[0].content[0].text,/unknown command outcome/);
+    assert.ok(results[0].content[0].text.includes(child.operationId));assert.match(results[1].content[0].text,/superseded question/);
+    assert.match(results[2].content[0].text,/Not dispatched/);assert.equal(f.requests(),1);
+    assert.equal((await f.job()).desired,paused ? "paused" : "running");assert.equal((await f.job()).execution.kind,paused ? "paused" : "idle");
+    assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_execution_slots WHERE job_id IS NOT NULL")).rows[0].n,0);
+    await assert.rejects(f.store.transaction(db=>operations.adopt(db,{...f.key,previousGeneration:claim.generation,adoptionId:randomUUID()})),{code:"recovery_required"});
   });
 });

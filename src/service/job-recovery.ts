@@ -12,7 +12,7 @@ import { JobExecutions } from "./job-executions.ts";
 import { codingCalls, parseCodingCheckpoint, readyCodingCheckpoint } from "./pi-coding-state.ts";
 import { parseCodingProposal } from "./pi-coding-tools.ts";
 import { deliverCodingResult } from "./job-coding-results.ts";
-import { stopOwnerInteractions } from "./job-owner-stop.ts";
+import { closeOwnerInteractions } from "./job-owner-interactions.ts";
 import { JobRecoveryResults } from "./job-recovery-results.ts";
 
 const executionScope = codingJobKey.extend({ generation: z.int().positive().max(Number.MAX_SAFE_INTEGER), workerId: z.uuid() });
@@ -40,7 +40,7 @@ export class JobRecovery {
         operationId: operation.operationId, attemptId: operation.attemptId, reason: "result_unproven" });
       checkpoint = await deliverCodingResult(db, { ...key, generation: scope.generation, operationId: operation.operationId, attemptId: operation.attemptId });
     }
-    checkpoint = await stopOwnerInteractions(db, key, checkpoint);
+    checkpoint = await closeOwnerInteractions(db, key, checkpoint, "stop");
     if (checkpoint && !checkpoint.pending?.slots.some(slot => slot.kind === "proposed")) checkpoint = readyCodingCheckpoint(checkpoint);
     if (checkpoint) await db.query("UPDATE birbcrew_ts.job_episodes SET checkpoint=$4 WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3", [key.ownerId, key.jobId, job.activeEpisode, JSON.stringify(checkpoint)]);
   }
@@ -71,11 +71,12 @@ export class JobRecovery {
     if (retained && job.desired === "stopped") return null;
     const { rows: [operation] } = await db.query("SELECT operation_id FROM birbcrew_ts.job_operations WHERE owner_id=$1 AND job_id=$2 AND operation_id=$3", [key.ownerId, key.jobId, operationId]);
     let evidenceDigest: string, attemptHandles: string[], partialEffect: string, verifiedResult = false;
+    let linkedScope: Awaited<ReturnType<JobRecoveryResults["evidence"]>>["scope"] = null;
     if (operation) {
       const saved = await new JobOperations().get(db, { ownerId: key.ownerId, operationId });
       if (saved.state.kind !== "uncertain" && saved.state.kind !== "dispatched") throw new OperationRefused("operation_conflict");
       const evidence = await new JobRecoveryResults().evidence(db, saved);
-      evidenceDigest = evidence.digest; verifiedResult = evidence.result !== null; attemptHandles = ["crew-attempt-" + saved.attemptId];
+      evidenceDigest = evidence.digest; verifiedResult = evidence.result !== null; linkedScope=job.desired==="stopped" ? null : evidence.scope; attemptHandles = ["crew-attempt-" + saved.attemptId];
       partialEffect = "The command outcome is unknown. It may have changed files or affected external services. No retry is authorized.";
       if (evidence.result) partialEffect = "The runtime verified this exact command's result and that its container has no descendants. Adopting records the result without repeating the command. Result preview:\n" + Array.from(evidence.result.phase.result.text).slice(0, 800).join("");
     } else {
@@ -91,8 +92,9 @@ export class JobRecovery {
     if (prior?.evidenceDigest === evidenceDigest && prior.jobRevision === job.revision) return prior;
     const card = recoveryCardSchema.parse({ kind: "recovery", cardId: prior?.cardId ?? randomUUID(), version: (prior?.version ?? 0) + 1,
       jobRevision: job.revision + 1, operationId, evidenceDigest, attemptHandles, partialEffect,
-      linkedScope: {kind:"unavailable",reason:operation ? "runtime_ineligible" : "unsupported_model_recovery"},
-      ...(verifiedResult ? { terminationProven: true, dispositions: ["adopt_verified_result", "retain_uncertainty_and_stop"] } :
+      linkedScope: linkedScope?.offer ?? {kind:"unavailable",reason:operation ? "runtime_ineligible" : "unsupported_model_recovery"},
+      ...(verifiedResult || linkedScope ? { terminationProven: true, dispositions: [...(verifiedResult ? ["adopt_verified_result"] : []),
+        ...(linkedScope ? ["authorize_linked_operation"] : []), "retain_uncertainty_and_stop"] } :
         { terminationProven: false, dispositions: ["retain_uncertainty_and_stop"] }) });
     await db.query(`INSERT INTO birbcrew_ts.job_cards(owner_id,job_id,card_id,version,body) VALUES($1,$2,$3,$4,$5)
       ON CONFLICT(card_id) DO UPDATE SET version=excluded.version,body=excluded.body`, [key.ownerId, key.jobId, card.cardId, card.version, JSON.stringify(card)]);
@@ -122,6 +124,40 @@ export class JobRecovery {
       await new JobModelSegments().get(db, { ownerId: key.ownerId, segmentId: action.operationId });
     const evidence = rowCount ? await new JobRecoveryResults().evidence(db, await new JobOperations().get(db, { ownerId: key.ownerId, operationId: action.operationId })) : null;
     if (current.jobId !== key.jobId || (evidence?.digest ?? canonicalDigest(current)) !== card.evidenceDigest) return reject("Recovery evidence changed");
+    if(action.disposition==="authorize_linked_operation") {
+      const scope=evidence?.scope;
+      if(job.desired==="stopped" || !scope || !card.dispositions.some(choice=>choice===action.disposition) || card.linkedScope.kind!=="available" ||
+        card.linkedScope.artifactId!==action.scopeArtifactId || card.linkedScope.scopeDigest!==action.scopeDigest ||
+        scope.artifactId!==action.scopeArtifactId || scope.scopeDigest!==action.scopeDigest)return reject("The reviewed recovery scope changed");
+      // Every write below shares this transaction. A failed Native delivery or
+      // sibling cancellation rolls back the applied receipt and queued intent.
+      await db.query("UPDATE birbcrew_ts.job_cards SET closed_at=clock_timestamp() WHERE owner_id=$1 AND job_id=$2 AND card_id=$3",[key.ownerId,key.jobId,card.cardId]);
+      const event=await this.jobs.append(db,key.ownerId,key.jobId,"owner",{kind:"card_closed",cardId:card.cardId,version:card.version,resolution:"recovered"});
+      const next=commandReceiptSchema.parse({...receipt,outcome:{kind:"applied",eventSequence:event.sequence}});
+      await db.query("UPDATE birbcrew_ts.job_commands SET receipt=$3 WHERE owner_id=$1 AND command_id=$2",[key.ownerId,commandId,JSON.stringify(next)]);
+      const operations=new JobOperations();
+      const child=await operations.authorizeLinked(db,{...key,commandId,scopeArtifactId:scope.artifactId,scopeDigest:scope.scopeDigest});
+      const original=await operations.get(db,{ownerId:key.ownerId,operationId:action.operationId});
+      if(original.generation===null || original.episodeId!==job.activeEpisode)throw new OperationRefused("operation_conflict");
+      const {rows:[episode]}=await db.query("SELECT checkpoint FROM birbcrew_ts.job_episodes WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3",[key.ownerId,key.jobId,original.episodeId]);
+      let checkpoint=parseCodingCheckpoint(episode?.checkpoint);
+      for(const call of checkpoint.pending ? codingCalls(checkpoint.pending.proposal) : []) {
+        const slot=checkpoint.pending?.slots.find(slot=>slot.nativeCallId===call.id);
+        if(slot?.kind!=="proposed" || call.name==="ask_owner")continue;
+        const request=parseCodingProposal({name:call.name,arguments:call.arguments});
+        if(request.kind==="ask_owner")throw new OperationRefused("operation_conflict");
+        const operation=await operations.cancelProposal(db,{...key,generation:original.generation,episodeId:original.episodeId,
+          nativeCallId:call.id,kind:request.kind,input:request,reason:"owner_recovery"});
+        checkpoint=await deliverCodingResult(db,{...key,generation:original.generation,operationId:operation.operationId,attemptId:operation.attemptId});
+      }
+      checkpoint=readyCodingCheckpoint(await closeOwnerInteractions(db,key,checkpoint,"recovery"));
+      await db.query("UPDATE birbcrew_ts.job_episodes SET checkpoint=$4 WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3",[key.ownerId,key.jobId,child.episodeId,JSON.stringify(checkpoint)]);
+      await db.query(`UPDATE birbcrew_ts.job_commands SET receipt=jsonb_set(receipt,'{outcome}',$3::jsonb) WHERE owner_id=$1 AND job_id=$2
+        AND command_id<>$4 AND payload->>'kind' IN ('answer','resolveRecovery') AND receipt->'outcome'->>'kind'='admitted'`,
+      [key.ownerId,key.jobId,JSON.stringify({kind:"rejected",reason:"Superseded by owner recovery consent"}),commandId]);
+      await this.jobs.transition(db,key.ownerId,key.jobId,{desired:job.desired,work:"implementing",execution:{kind:job.desired==="paused" ? "paused" : "idle"}});
+      return next;
+    }
     if (action.disposition === "adopt_verified_result" && card.dispositions.some(disposition => disposition === action.disposition) && evidence?.result) {
       const observed = evidence.result, scope = { ...key, generation: observed.generation, operationId: observed.operationId, attemptId: observed.attemptId };
       const nextExecution = job.desired === "stopped" ? { kind: "stopping", operationId: action.operationId, generation: observed.generation } as const :

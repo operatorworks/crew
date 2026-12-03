@@ -5,13 +5,13 @@ import { OperationRefused } from "./job-operations.ts";
 import { settleCodingTool, type CodingCheckpoint } from "./pi-coding-state.ts";
 import type { CodingJobKey } from "./job-workflow-protocol.ts";
 
-/** Both callers have authenticated explicit Stop consent and hold the job row
- * lock. Closing owner interactions cannot prove a repository process stopped. */
-export async function stopOwnerInteractions(db: PoolClient, key: CodingJobKey, checkpoint: CodingCheckpoint | null) {
+/** Callers hold the job lock and have applied the authenticated owner decision.
+ * Closing interactions cannot prove a repository process stopped. */
+export async function closeOwnerInteractions(db: PoolClient, key: CodingJobKey, checkpoint: CodingCheckpoint | null, reason: "stop" | "recovery") {
   for (const slot of checkpoint?.pending?.slots ?? []) {
     if (slot.kind !== "proposed" || slot.toolName !== "ask_owner") continue;
     checkpoint = settleCodingTool(checkpoint, { role: "toolResult", toolCallId: slot.nativeCallId, toolName: slot.toolName, timestamp: Date.now(),
-      content: [{ type: "text", text: "Job stopped before the owner answered." }], isError: true });
+      content: [{ type: "text", text: reason === "stop" ? "Job stopped before the owner answered." : "The owner chose a separate recovery operation instead of answering this superseded question." }], isError: true });
   }
   const jobs = new JobStore();
   const { rows } = await db.query(`SELECT card_id,version,body FROM birbcrew_ts.job_cards WHERE owner_id=$1 AND job_id=$2 AND closed_at IS NULL ORDER BY card_id FOR UPDATE`, [key.ownerId, key.jobId]);
@@ -19,7 +19,7 @@ export async function stopOwnerInteractions(db: PoolClient, key: CodingJobKey, c
     const card = jobCardSchema.parse(row.body);
     if (card.cardId !== row.card_id || card.version !== row.version) throw new OperationRefused("operation_conflict");
     await db.query("UPDATE birbcrew_ts.job_cards SET closed_at=clock_timestamp() WHERE owner_id=$1 AND job_id=$2 AND card_id=$3 AND version=$4", [key.ownerId, key.jobId, card.cardId, card.version]);
-    await jobs.append(db, key.ownerId, key.jobId, "system", { kind: "card_closed", cardId: card.cardId, version: card.version, resolution: "stopped" });
+    await jobs.append(db, key.ownerId, key.jobId, "system", { kind: "card_closed", cardId: card.cardId, version: card.version, resolution: reason === "stop" ? "stopped" : "recovered" });
   }
   return checkpoint;
 }

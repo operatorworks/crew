@@ -26,7 +26,7 @@ const exitEvidence = z.strictObject({
 });
 export const workerTermination = z.strictObject({ workerId: uuid, terminatedAt: z.iso.datetime(), evidenceDigest: digest });
 const uncertainReason = z.enum(["lost_reply", "handle_unproven", "termination_unproven", "result_unproven"]);
-const cancellationReason = z.enum(["owner_control", "owner_steering", "owner_question", "execution_cancelled", "input_limit"]);
+const cancellationReason = z.enum(["owner_control", "owner_recovery", "owner_steering", "owner_question", "execution_cancelled", "input_limit"]);
 const dispatched = z.strictObject({ kind: z.literal("dispatched") });
 const uncertain = z.strictObject({ kind: z.literal("uncertain"), reason: uncertainReason });
 const completed = z.strictObject({ kind: z.literal("completed"), result: operationResult, exit: exitEvidence });
@@ -165,8 +165,8 @@ export class JobOperations {
     if (oversized) cancellation ??= "input_limit";
     try { await this.authority(db, value); }
     catch (error) {
-      if (!(error instanceof OperationRefused) || error.code !== "stale_generation" || cancellation !== "owner_control") throw error;
-      await this.terminalRecoveryAuthority(db, value);
+      if (!(error instanceof OperationRefused) || error.code !== "stale_generation" || (cancellation !== "owner_control" && cancellation !== "owner_recovery")) throw error;
+      await this.retainedRecoveryAuthority(db, value);
     }
     const hash = canonicalDigest(value.input);
     const { rows: [prior] } = await db.query<{ operation_id: string }>(`SELECT operation_id FROM birbcrew_ts.job_operations
@@ -223,7 +223,7 @@ export class JobOperations {
       if (!(error instanceof OperationRefused) || error.code !== "stale_generation") throw error;
       const historical = await this.read(db, value.ownerId, value.operationId);
       if (historical.generation !== value.generation) throw error;
-      if (historical.state.kind === "uncertain") await this.terminalRecoveryAuthority(db, value);
+      if (historical.state.kind === "uncertain") await this.retainedRecoveryAuthority(db, value);
       else if (["completed", "cancelled"].includes(historical.state.kind)) await this.recoveryAuthority(db, value);
       else throw error;
     }
@@ -237,9 +237,9 @@ export class JobOperations {
   async currentAttempt(db: PoolClient, input: unknown) {
     return this.forAttempt(db, target.parse(input));
   }
-  private async terminalRecoveryAuthority(db: PoolClient, value: z.infer<typeof scope>) {
+  private async retainedRecoveryAuthority(db: PoolClient, value: z.infer<typeof scope>) {
     await this.recoveryAuthority(db, value);
-    const { rows: [row] } = await db.query("SELECT birbcrew_ts.repository_stopped_for_owner($1,$2) AS permitted", [value.jobId, value.generation]);
+    const { rows: [row] } = await db.query("SELECT birbcrew_ts.repository_retained_for_owner($1,$2) AS permitted", [value.jobId, value.generation]);
     if (row?.permitted !== true) throw new OperationRefused("recovery_required");
   }
   private async recoveryAuthority(db: PoolClient, value: z.infer<typeof scope>) {
@@ -366,7 +366,7 @@ export class JobOperations {
   async delivered(db: PoolClient, input: unknown) {
     const value = target.parse(input), saved = await this.forAttempt(db, value);
     if (saved.state.kind !== "completed" && saved.state.kind !== "cancelled") {
-      const { rows: [row] } = await db.query("SELECT birbcrew_ts.repository_stopped_for_owner($1,$2) AS permitted", [saved.jobId, saved.generation]);
+      const { rows: [row] } = await db.query("SELECT birbcrew_ts.repository_retained_for_owner($1,$2) AS permitted", [saved.jobId, saved.generation]);
       if (saved.state.kind !== "uncertain" || !codingToolKind.safeParse(saved.kind).success || row?.permitted !== true) throw new OperationRefused("recovery_required");
     }
     await db.query(`UPDATE birbcrew_ts.job_operations SET delivered_at=COALESCE(delivered_at,clock_timestamp()) WHERE operation_id=$1`, [saved.operationId]);

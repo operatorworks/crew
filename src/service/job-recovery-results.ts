@@ -5,6 +5,7 @@ import { JobStore } from "./job-store.ts";
 import { canonicalDigest } from "./canonical-json.ts";
 import { runtimeAttempt, runtimeCompletion } from "./job-runtime-state.ts";
 import { codingJobKey } from "./job-workflow-protocol.ts";
+import { JobRecoveryScopes } from "./job-recovery-scopes.ts";
 
 const completed = runtimeAttempt.extend({ phase: runtimeCompletion });
 
@@ -17,7 +18,8 @@ export class JobRecoveryResults {
   }
   async evidence(db: PoolClient, operation: JobOperation) {
     const result = await this.get(db, operation);
-    return { result, digest: canonicalDigest(result ? { operation, verifiedResult: result } : operation) };
+    const scope = await new JobRecoveryScopes().current(db,operation);
+    return { result, scope, digest: canonicalDigest(scope ? {operation,verifiedResult:result,linkedScope:{artifactId:scope.artifactId,scopeDigest:scope.scopeDigest}} : result ? { operation, verifiedResult: result } : operation) };
   }
   async record(db: PoolClient, input: unknown) {
     const { observation, ...key } = codingJobKey.extend({ observation: completed }).parse(input);

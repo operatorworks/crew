@@ -39,6 +39,25 @@ function projection(artifactId:string,body:z.infer<typeof linkedScopeArtifact>) 
 /** Immutable reference data. Creating or reading a scope never applies owner
  * consent, changes an operation, acquires a slot, or dispatches a tool. */
 export class JobRecoveryScopes {
+  async current(db:PoolClient,operation:Awaited<ReturnType<JobOperations["get"]>>) {
+    if(operation.state.kind!=="uncertain" || operation.delivered || operation.generation===null)return null;
+    const {rows}=await db.query(`SELECT artifact_id,body FROM birbcrew_ts.job_artifacts WHERE owner_id=$1 AND job_id=$2
+      AND body->>'kind'='linked_operation_scope' AND body->>'predecessorOperationId'=$3 ORDER BY artifact_id`,[operation.ownerId,operation.jobId,operation.operationId]);
+    const candidates=[];
+    for(const row of rows) {
+      const body=linkedScopeArtifact.parse(row.body);
+      if(body.ownerId!==operation.ownerId || body.jobId!==operation.jobId || body.request.kind!==operation.kind)throw new OperationRefused("operation_conflict");
+      if(body.inputDigest!==operation.inputDigest || body.physicalScope.generation!==operation.generation || body.physicalScope.attemptId!==operation.attemptId)continue;
+      const {rowCount}=await db.query(`SELECT 1 FROM birbcrew_ts.job_recovery_cleanups c JOIN birbcrew_ts.job_executions e
+        ON e.owner_id=c.owner_id AND e.job_id=c.job_id AND e.generation=c.generation AND e.worker_id=c.worker_id AND e.state->'cleanup'=c.record
+        JOIN birbcrew_ts.job_execution_authority a ON a.job_id=e.job_id AND a.generation=e.generation AND a.phase='quiesced'
+        WHERE c.owner_id=$1 AND c.job_id=$2 AND c.record->>'cleanupDigest'=$3 AND e.state->>'kind'='released'
+          AND c.record->>'installationId'=$4`,[operation.ownerId,operation.jobId,body.cleanupDigest,body.physicalScope.installationId]);
+      if(rowCount)candidates.push(projection(z.uuid().parse(row.artifact_id),body));
+    }
+    if(candidates.length>1)throw new OperationRefused("operation_conflict");
+    return candidates[0]??null;
+  }
   async get(db:PoolClient,input:unknown) {
     const value=key.parse(input);
     const {rows:[row]}=await db.query("SELECT body FROM birbcrew_ts.job_artifacts WHERE owner_id=$1 AND job_id=$2 AND artifact_id=$3",[value.ownerId,value.jobId,value.artifactId]);

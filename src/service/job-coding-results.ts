@@ -11,6 +11,7 @@ import { codingToolKind } from "./job-tools.ts";
 const delivery = runtimeScope.extend({ ownerId: z.string().min(1).max(256), operationId: z.uuid(), attemptId: z.uuid() });
 const cancellationText = {
   owner_control: "Cancelled before dispatch by owner control.",
+  owner_recovery: "Not dispatched: the owner chose a separate recovery operation instead of the remaining model proposals.",
   owner_steering: "Cancelled before dispatch by owner steering.",
   owner_question: "Not dispatched: the model yielded for an owner answer.",
   execution_cancelled: "Not dispatched: the execution was cancelled before this tool started.",
@@ -23,11 +24,16 @@ export async function deliverCodingResult(db: PoolClient, input: unknown) {
   const value = delivery.parse(input), journal = new JobOperations();
   const saved = await journal.currentAttempt(db, value);
   let retainedAt: number | undefined;
+  let linkedOperationId: string | undefined;
   if (saved.state.kind !== "completed" && saved.state.kind !== "cancelled") {
+    const {rows:[child]}=await db.query(`SELECT operation_id,created_at FROM birbcrew_ts.job_operations
+      WHERE owner_id=$1 AND job_id=$2 AND parent_operation_id=$3 AND origin_kind='owner_linked'
+        AND birbcrew_ts.repository_retained_for_owner(job_id,$4)`,[saved.ownerId,saved.jobId,saved.operationId,saved.generation]);
     const { rows: [row] } = await db.query(`SELECT record FROM birbcrew_ts.job_stop_proofs WHERE owner_id=$1 AND job_id=$2 AND generation=$3
       AND birbcrew_ts.repository_stopped_for_owner(job_id,generation)`, [saved.ownerId, saved.jobId, saved.generation]);
-    if (saved.state.kind !== "uncertain" || !codingToolKind.safeParse(saved.kind).success || !row) throw new OperationRefused("recovery_required");
-    retainedAt = Date.parse(jobStopProof.parse(row.record).observedAt);
+    if (saved.state.kind !== "uncertain" || !codingToolKind.safeParse(saved.kind).success || (!row && !child)) throw new OperationRefused("recovery_required");
+    if(child) {linkedOperationId=z.uuid().parse(child.operation_id);retainedAt=z.coerce.date().parse(child.created_at).getTime();}
+    else retainedAt = Date.parse(jobStopProof.parse(row.record).observedAt);
   }
   const { rows: [row] } = await db.query(`SELECT checkpoint FROM birbcrew_ts.job_episodes WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3`,
     [value.ownerId, value.jobId, saved.episodeId]);
@@ -41,7 +47,8 @@ export async function deliverCodingResult(db: PoolClient, input: unknown) {
   const slot = checkpoint.pending?.slots.find(slot => slot.nativeCallId === saved.origin.nativeCallId);
   const prior = slot?.kind === "settled" ? slot.result : checkpoint.messages.find(message => message.role === "toolResult" && message.toolCallId === saved.origin.nativeCallId);
   const text = saved.state.kind === "completed" ? saved.state.result.text : saved.state.kind === "cancelled" ? cancellationText[saved.state.reason] :
-    "The owner retained the unknown command outcome and stopped this job. No command result is available.";
+    linkedOperationId ? `The owner retained the unknown command outcome and authorized separate operation ${linkedOperationId}. The earlier effect may already have happened. No result is available for this original attempt.` :
+      "The owner retained the unknown command outcome and stopped this job. No command result is available.";
   const result = { role: "toolResult", toolCallId: saved.origin.nativeCallId, toolName: call.name,
     timestamp: saved.state.kind === "completed" ? Date.parse(saved.state.exit.finishedAt) : retainedAt ?? (saved.delivered ? prior?.timestamp : Date.now()),
     content: [{ type: "text", text }], isError: saved.state.kind !== "completed" || saved.state.result.isError } as const;
