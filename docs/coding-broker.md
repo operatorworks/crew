@@ -223,3 +223,26 @@ and verify its protected hook directory; credential handling, durable result
 retention and SQL reconciliation remain pending integration.
 
 The policy uses Git's documented [pre-push hook contract](https://git-scm.com/docs/githooks#_pre_push).
+
+## Scoped HTTPS credentials
+
+`native/job-git-credential.c` implements Git's credential-helper protocol for
+one prepared GitHub repository. It receives a selected token from the trusted
+broker environment after launch authorization. It does not discover or load
+operator credentials. A get request must identify HTTPS, `github.com`, the
+exact repository path and the fixed token username. Missing paths, duplicate
+scope fields, another host or repository, injected values and malformed input
+return no credential. Advisory authentication headers do not expand the scope.
+
+Store and erase notifications create no cache. The helper starts no process,
+accesses no files, and sends credentials only through its pipe to Git. The
+future HTTPS recipe must clear inherited helpers, enable `credential.useHttpPath`,
+disable prompting and redirects, and select this protected helper explicitly.
+
+Tests exercise the compiled helper and the actual Git credential machinery
+with synthetic tokens and an empty private home. They prove scope checks and
+cache behavior. Authenticated HTTPS transfer and the broker credential loader
+still need integration; no operator login files are read by these tests.
+
+The helper follows Git's [credential protocol](https://git-scm.com/docs/git-credential)
+and [helper configuration](https://git-scm.com/docs/gitcredentials).
