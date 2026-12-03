@@ -9,13 +9,8 @@ import { codingJobKey } from "./job-workflow-protocol.ts";
 import { recoveryCleanupAttempts, recoveryCleanupPreparation } from "./job-recovery-cleanups.ts";
 import { runtimeLinkedScope } from "./job-runtime-state.ts";
 
-const digest = z.string().regex(/^[a-f0-9]{64}$/);
-const duplicationWarning="The earlier effect may already have happened. This separate operation may duplicate it.";
-export const linkedScopeArtifact = codingJobKey.extend({ kind:z.literal("linked_operation_scope"), version:z.literal(1),
-  predecessorOperationId:z.uuid(), request:codingToolRequest, inputDigest:digest, cleanupDigest:digest, physicalScope:runtimeLinkedScope,
-  warning:z.literal(duplicationWarning),
-}).refine(value=>canonicalDigest(value.request)===value.inputDigest && value.physicalScope.inputDigest===value.inputDigest &&
-  value.jobId===value.physicalScope.jobId && value.predecessorOperationId===value.physicalScope.operationId && Buffer.byteLength(JSON.stringify(value))<=1024*1024);
+import { linkedScopeArtifact, duplicationWarning } from "./job-recovery-scope-schema.ts";
+
 const key = codingJobKey.extend({artifactId:z.uuid()});
 
 function preview(request:z.infer<typeof codingToolRequest>) {

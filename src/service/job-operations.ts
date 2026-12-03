@@ -6,6 +6,7 @@ import { canonical, canonicalDigest, hasProtoKey } from "./canonical-json.ts";
 import { codingCalls, parseCodingCheckpoint } from "./pi-coding-state.ts";
 import { parseCodingProposal } from "./pi-coding-tools.ts";
 import { runtimeAttempt, runtimeCompletion } from "./job-runtime-state.ts";
+import { linkedScopeArtifact } from "./job-recovery-scope-schema.ts";
 
 const uuid = z.uuid();
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
@@ -275,6 +276,44 @@ export class JobOperations {
     if (observed.jobId !== saved.jobId || observed.generation !== saved.generation || observed.operationId !== saved.operationId || observed.attemptId !== saved.attemptId ||
         observed.inputDigest !== saved.inputDigest || observed.toolKind !== saved.kind || observed.containerName !== `crew-attempt-${saved.attemptId}`) throw new OperationRefused("operation_conflict");
     return this.setState(db, saved, { kind: "completed", result: observed.phase.result, exit: observed.phase.exit });
+  }
+  /** Records one generation-free owner intent. This grants neither a first
+   * dispatch decision nor an exemption for the earlier unknown operation. */
+  async authorizeLinked(db: PoolClient, input: unknown) {
+    const value=z.strictObject({ownerId,jobId:uuid,commandId:uuid,scopeArtifactId:uuid,scopeDigest:digest}).parse(input);
+    await this.lockJob(db,value);
+    const {rows:[prior]}=await db.query("SELECT operation_id FROM birbcrew_ts.job_operations WHERE owner_id=$1 AND job_id=$2 AND owner_command_id=$3",[value.ownerId,value.jobId,value.commandId]);
+    if(prior) {
+      const saved=await this.read(db,value.ownerId,prior.operation_id);
+      if(saved.origin.kind!=="owner_linked" || saved.origin.scopeArtifactId!==value.scopeArtifactId || saved.origin.scopeDigest!==value.scopeDigest)throw new OperationRefused("operation_conflict");
+      return saved;
+    }
+    const {rows:[command]}=await db.query("SELECT payload,receipt FROM birbcrew_ts.job_commands WHERE owner_id=$1 AND job_id=$2 AND command_id=$3",[value.ownerId,value.jobId,value.commandId]);
+    const action=jobActionSchema.parse(command?.payload),receipt=commandReceiptSchema.parse(command?.receipt);
+    if(action.kind!=="resolveRecovery" || action.disposition!=="authorize_linked_operation" || receipt.outcome.kind!=="applied" ||
+      action.scopeArtifactId!==value.scopeArtifactId || action.scopeDigest!==value.scopeDigest || receipt.payloadDigest!==canonicalDigest(action))throw new OperationRefused("operation_conflict");
+    const {rows:[artifact]}=await db.query("SELECT body FROM birbcrew_ts.job_artifacts WHERE owner_id=$1 AND job_id=$2 AND artifact_id=$3",[value.ownerId,value.jobId,value.scopeArtifactId]);
+    const body=linkedScopeArtifact.parse(artifact?.body);
+    if(body.ownerId!==value.ownerId || body.jobId!==value.jobId || body.predecessorOperationId!==action.operationId || canonicalDigest(body)!==value.scopeDigest)throw new OperationRefused("operation_conflict");
+    const parent=await this.read(db,value.ownerId,body.predecessorOperationId);
+    const {rows:[jobRow]}=await db.query("SELECT state FROM birbcrew_ts.coding_jobs WHERE owner_id=$1 AND job_id=$2",[value.ownerId,value.jobId]);
+    const job=jobSchema.parse(jobRow.state);
+    if(job.desired==="stopped" || job.execution.kind!=="recovery_required" || job.execution.operationId!==parent.operationId || parent.jobId!==value.jobId ||
+      parent.generation===null || parent.generation!==body.physicalScope.generation || parent.attemptId!==body.physicalScope.attemptId ||
+      parent.state.kind!=="uncertain" || parent.delivered || parent.inputDigest!==body.inputDigest || canonicalDigest(parent.input)!==body.inputDigest || parent.kind!==body.request.kind)throw new OperationRefused("operation_conflict");
+    const {rowCount:released}=await db.query(`SELECT 1 FROM birbcrew_ts.job_recovery_cleanups c JOIN birbcrew_ts.job_executions e
+      ON e.owner_id=c.owner_id AND e.job_id=c.job_id AND e.generation=c.generation AND e.worker_id=c.worker_id AND e.state->'cleanup'=c.record
+      JOIN birbcrew_ts.job_execution_authority a ON a.job_id=e.job_id AND a.generation=e.generation AND a.phase='quiesced'
+      WHERE c.owner_id=$1 AND c.job_id=$2 AND c.record->>'cleanupDigest'=$3 AND e.state->>'kind'='released'
+        AND c.generation>=$4 AND c.record->>'installationId'=$5`,[value.ownerId,value.jobId,body.cleanupDigest,parent.generation,body.physicalScope.installationId]);
+    if(!released)throw new OperationRefused("recovery_required");
+    if((await db.query("SELECT 1 FROM birbcrew_ts.job_operations WHERE owner_id=$1 AND job_id=$2 AND parent_operation_id=$3",[value.ownerId,value.jobId,parent.operationId])).rowCount)throw new OperationRefused("operation_conflict");
+    const id=randomUUID(),attempt=randomUUID();
+    await db.query(`INSERT INTO birbcrew_ts.job_operations(owner_id,job_id,episode_id,kind,operation_id,attempt_id,generation,input,input_digest,state,
+      origin_kind,owner_command_id,parent_operation_id,scope_artifact_id,scope_digest,cleanup_digest)
+      VALUES($1,$2,$3,$4,$5,$6,NULL,$7,$8,'{"kind":"authorized"}','owner_linked',$9,$10,$11,$12,$13)`,
+    [value.ownerId,value.jobId,parent.episodeId,parent.kind,id,attempt,JSON.stringify(body.request),body.inputDigest,value.commandId,parent.operationId,value.scopeArtifactId,value.scopeDigest,body.cleanupDigest]);
+    return this.read(db,value.ownerId,id);
   }
   async acknowledgeResult(db: PoolClient, input: unknown) {
     const value = z.strictObject({ ownerId, observation: runtimeAttempt }).parse(input), observed = value.observation;

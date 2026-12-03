@@ -5,12 +5,16 @@ import { cleanupFixture } from "./job-recovery-cleanup-fixtures.ts";
 import { JobRecoveryScopes } from "../../src/service/job-recovery-scopes.ts";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
 
-test("an exact recovery scope requires released physical cleanup and changes no owner intent or unknown outcome", async t => {
-  const f=await cleanupFixture(t),scopes=new JobRecoveryScopes();
+function scopeObservation(f:Awaited<ReturnType<typeof cleanupFixture>>) {
   assert.ok(f.attempt.phase.kind==="uncertain" && f.attempt.phase.termination);
-  const observation={jobId:f.key.jobId,generation:f.scope.generation,operationId:f.operationId,attemptId:f.operation.attemptId,
+  return {jobId:f.key.jobId,generation:f.scope.generation,operationId:f.operationId,attemptId:f.operation.attemptId,
     installationId:f.config.installationId,policyDigest:"c".repeat(64),workspaceDigest:"d".repeat(64),inputDigest:f.operation.inputDigest,
     terminationDigest:canonicalDigest(f.attempt.phase.termination)};
+}
+
+test("an exact recovery scope requires released physical cleanup and changes no owner intent or unknown outcome", async t => {
+  const f=await cleanupFixture(t),scopes=new JobRecoveryScopes();
+  const observation=scopeObservation(f);
   const input={...f.key,installationId:f.config.installationId,observation};
   await assert.rejects(f.store.transaction(db=>scopes.record(db,input)),{code:"recovery_required"});
   await f.release([f.attempt]);const checkpoint=await f.readCheckpoint();
@@ -34,13 +38,35 @@ test("an exact recovery scope requires released physical cleanup and changes no 
 
 test("a scope preview stays bounded while its complete Unicode request remains available", async t => {
   const command="printf '"+"🪶".repeat(8000)+"'",f=await cleanupFixture(t,command),scopes=new JobRecoveryScopes();
-  assert.ok(f.attempt.phase.kind==="uncertain" && f.attempt.phase.termination);await f.release([f.attempt]);
-  const termination=f.attempt.phase.termination;
-  const saved=await f.store.transaction(db=>scopes.record(db,{...f.key,installationId:f.config.installationId,observation:{
-    jobId:f.key.jobId,generation:f.scope.generation,operationId:f.operationId,attemptId:f.operation.attemptId,installationId:f.config.installationId,
-    policyDigest:"c".repeat(64),workspaceDigest:"d".repeat(64),inputDigest:f.operation.inputDigest,terminationDigest:canonicalDigest(termination)}}));
+  await f.release([f.attempt]);
+  const saved=await f.store.transaction(db=>scopes.record(db,{...f.key,installationId:f.config.installationId,observation:scopeObservation(f)}));
   assert.ok(saved.offer.kind==="available");assert.equal(saved.offer.truncated,true);
   assert.ok(Buffer.byteLength(saved.offer.preview)<=4096);assert.ok(saved.offer.preview.isWellFormed());
   assert.ok(saved.artifact.kind==="recovery_scope" && saved.artifact.request.kind==="command");
   assert.equal(saved.artifact.request.command,command);assert.equal(saved.artifact.truncated,false);
+});
+
+test("queued owner authorization requires the applied structured command and never acquires execution authority", async t=>{
+  const f=await cleanupFixture(t),scopes=new JobRecoveryScopes();await f.release([f.attempt]);
+  const scope=await f.store.transaction(db=>scopes.record(db,{...f.key,installationId:f.config.installationId,observation:scopeObservation(f)}));
+  const commandId=randomUUID(),action={kind:"resolveRecovery",disposition:"authorize_linked_operation",acknowledgePossibleDuplication:true,
+    cardId:f.card.cardId,version:f.card.version,operationId:f.operationId,evidenceDigest:f.card.evidenceDigest,jobRevision:f.card.jobRevision,
+    scopeArtifactId:scope.artifactId,scopeDigest:scope.scopeDigest};
+  await f.admit({commandId,action});
+  const input={...f.key,commandId,scopeArtifactId:scope.artifactId,scopeDigest:scope.scopeDigest};
+  await assert.rejects(f.store.transaction(db=>f.operations.authorizeLinked(db,input)),{code:"operation_conflict"});
+  // The fresh-card application transaction is integrated separately. This seed
+  // exercises only the sole journal's structured-command and queue boundaries.
+  await f.pool.query("UPDATE birbcrew_ts.job_commands SET receipt=jsonb_set(receipt,'{outcome}',$2::jsonb) WHERE command_id=$1",
+    [commandId,JSON.stringify({kind:"applied",eventSequence:f.card.jobRevision})]);
+  const child=await f.store.transaction(db=>f.operations.authorizeLinked(db,input));
+  assert.equal(child.origin.kind,"owner_linked");assert.equal(child.generation,null);assert.deepEqual(child.state,{kind:"authorized"});
+  assert.notEqual(child.operationId,f.operationId);assert.notEqual(child.attemptId,f.operation.attemptId);
+  assert.deepEqual(child.input,f.operation.input);assert.equal(child.inputDigest,f.operation.inputDigest);
+  assert.deepEqual(await f.store.transaction(db=>f.operations.authorizeLinked(db,input)),child);
+  await assert.rejects(f.store.transaction(db=>f.operations.authorizeLinked(db,{...input,scopeDigest:"e".repeat(64)})),{code:"operation_conflict"});
+  assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_execution_slots WHERE job_id IS NOT NULL")).rows[0].n,0);
+  await assert.rejects(f.store.transaction(db=>f.operations.adopt(db,{...f.key,previousGeneration:1,adoptionId:randomUUID()})),{code:"recovery_required"});
+  assert.deepEqual(await f.store.transaction(db=>f.operations.get(db,{ownerId:f.key.ownerId,operationId:f.operationId})),f.operation);
+  assert.equal(f.requests(),0);
 });
