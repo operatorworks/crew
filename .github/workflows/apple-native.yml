@@ -5,6 +5,7 @@ on:
       - 'apps/apple/**'
       - 'tools/apple/**'
       - 'scripts/verify-apple'
+      - 'scripts/capture-apple-ui-stacks'
       - 'scripts/generate-apple-client'
       - 'packages/client/openapi.json'
       - 'packages/client/src/**'
@@ -15,6 +16,7 @@ on:
       - 'apps/apple/**'
       - 'tools/apple/**'
       - 'scripts/verify-apple'
+      - 'scripts/capture-apple-ui-stacks'
       - 'scripts/generate-apple-client'
       - 'packages/client/openapi.json'
       - 'packages/client/src/**'
@@ -104,6 +106,11 @@ jobs:
           if [[ $CREW_CI_DESTINATION == macos ]]; then
             scripts/verify-apple macos 2>&1 | tee .proof/apple/verification.log
           else
+            if [[ $CREW_CI_DESTINATION == ipad ]]; then
+              scripts/capture-apple-ui-stacks "$CREW_CREATED_SIMULATOR_ID" .proof/apple/thread-samples &
+              crew_sampler_pid=$!
+              trap 'kill "$crew_sampler_pid" 2>/dev/null || true; wait "$crew_sampler_pid" 2>/dev/null || true' EXIT
+            fi
             scripts/verify-apple ios --destination "$CREW_CREATED_SIMULATOR_ID" 2>&1 | tee .proof/apple/verification.log
           fi
       - name: Export UI screenshots
@@ -128,6 +135,7 @@ jobs:
           path: |
             .proof/apple/verification.log
             .proof/apple/ui-attachments/
+            .proof/apple/thread-samples/
             .proof/apple/runner-image.txt
             .proof/apple/simulator-types.json
             .proof/apple/simulator-runtimes.json
