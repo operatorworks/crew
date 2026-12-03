@@ -34,7 +34,9 @@ export class JobModelSegments {
   private readonly executions = new JobExecutions();
   private readonly jobs = new JobStore();
   private async authority(db: PoolClient, value: z.infer<typeof scope>) {
-    return this.executions.heartbeat(db, { ownerId: value.ownerId, jobId: value.jobId, generation: value.generation, workerId: value.workerId });
+    const execution=await this.executions.heartbeat(db, { ownerId: value.ownerId, jobId: value.jobId, generation: value.generation, workerId: value.workerId });
+    if(execution.origin.kind!=="model")throw new OperationRefused("operation_busy");
+    return execution;
   }
   async get(db: PoolClient, input: unknown) {
     const value = z.strictObject({ ownerId: z.string(), segmentId: z.uuid() }).parse(input);

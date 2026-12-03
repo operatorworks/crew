@@ -84,6 +84,18 @@ export class JobOperations {
   }
   async adopt(db: PoolClient, input: unknown) {
     const value = z.strictObject({ ownerId, jobId: uuid, previousGeneration: generation.or(z.literal(0)), adoptionId: uuid }).parse(input);
+    return this.adoptGeneration(db,value,null);
+  }
+  async adoptLinked(db:PoolClient,input:unknown) {
+    const {operationId,...value}=z.strictObject({ownerId,jobId:uuid,previousGeneration:generation,adoptionId:uuid,operationId:uuid}).parse(input);
+    await this.lockJob(db,value);
+    const {rows:[row]}=await db.query(`SELECT 1 FROM birbcrew_ts.job_operations child JOIN birbcrew_ts.job_operations parent ON parent.operation_id=child.parent_operation_id
+      WHERE child.owner_id=$1 AND child.job_id=$2 AND child.operation_id=$3 AND child.state->>'kind'='authorized' AND child.generation IS NULL
+        AND child.linked_permission IS NOT NULL AND parent.linked_successor_id=child.operation_id`,[value.ownerId,value.jobId,operationId]);
+    if(!row)throw new OperationRefused("recovery_required");
+    return this.adoptGeneration(db,value,operationId);
+  }
+  private async adoptGeneration(db:PoolClient,value:{ownerId:string;jobId:string;previousGeneration:number;adoptionId:string},linkedOperationId:string|null) {
     await this.lockJob(db, value);
     const { rows: [row] } = await db.query(`SELECT generation::float8 AS generation, adoption_id AS "adoptionId", phase, termination
       FROM birbcrew_ts.job_execution_authority WHERE owner_id=$1 AND job_id=$2`, [value.ownerId, value.jobId]);
@@ -95,18 +107,18 @@ export class JobOperations {
       [value.jobId, previous.generation])).rowCount) throw new OperationRefused("recovery_required");
     const next = generation.parse(value.previousGeneration + 1);
     // No time-based stealing. quiesce also checks this, but a successor verifies it again.
-    await this.requireSettled(db, value.jobId);
+    await this.requireSettled(db, value.jobId,linkedOperationId);
     await db.query(`INSERT INTO birbcrew_ts.job_execution_authority(owner_id,job_id,generation,adoption_id,phase)
       VALUES($1,$2,$3,$4,'active') ON CONFLICT(job_id) DO UPDATE
       SET generation=excluded.generation, adoption_id=excluded.adoption_id, phase='active', termination=NULL`,
     [value.ownerId, value.jobId, next, value.adoptionId]);
     return next;
   }
-  private async requireSettled(db: PoolClient, jobId: string) {
-    const { rowCount } = await db.query(`SELECT 1 WHERE birbcrew_ts.job_has_holding_operation($1)
+  private async requireSettled(db: PoolClient, jobId: string,linkedOperationId:string|null) {
+    const { rowCount } = await db.query(`SELECT 1 WHERE birbcrew_ts.job_has_other_holding_operation($1,$2)
       UNION ALL SELECT 1 FROM birbcrew_ts.job_operations op JOIN birbcrew_ts.job_recovery_cleanups c ON c.job_id=op.job_id AND c.generation=op.generation
         WHERE op.job_id=$1 AND op.state->>'kind'='completed' AND op.delivered_at IS NOT NULL AND op.runtime_result_receipt IS NULL
-      UNION ALL SELECT 1 FROM birbcrew_ts.job_model_segments WHERE job_id=$1 AND state->>'kind' IN ('reserved','started') LIMIT 1`, [jobId]);
+      UNION ALL SELECT 1 FROM birbcrew_ts.job_model_segments WHERE job_id=$1 AND state->>'kind' IN ('reserved','started') LIMIT 1`, [jobId,linkedOperationId]);
     if (rowCount) throw new OperationRefused("recovery_required");
   }
   async quiesce(db: PoolClient, input: unknown) {
@@ -123,6 +135,8 @@ export class JobOperations {
     }
     const { rowCount } = await db.query(`SELECT 1 FROM birbcrew_ts.job_operations op WHERE op.job_id=$1
       AND op.state->>'kind' IN ('authorized','reserved','dispatched','uncertain')
+      AND NOT(op.state->>'kind'='authorized' AND EXISTS(SELECT 1 FROM birbcrew_ts.job_executions e WHERE e.job_id=op.job_id AND e.generation=$2 AND e.owner_operation_id=op.operation_id))
+      AND NOT(op.state->>'kind'='uncertain' AND op.linked_successor_id IS NOT NULL)
       AND NOT(op.state->>'kind'='uncertain' AND op.generation<=$2 AND op.kind IN ('read','list','search','write','patch','command')
         AND ((op.generation=$2 AND birbcrew_ts.repository_stopped_for_owner(op.job_id,op.generation)) OR birbcrew_ts.recovery_cleanup_prepared(op.job_id,$2)))
       UNION ALL SELECT 1 FROM birbcrew_ts.job_model_segments WHERE job_id=$1 AND state->>'kind' IN ('reserved','started') LIMIT 1`, [value.jobId, value.generation]);

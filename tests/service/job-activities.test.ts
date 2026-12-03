@@ -14,6 +14,7 @@ import { operationIdSchema, recoveryCardSchema } from "@birbcrew/client/contract
 import { JobOperations } from "../../src/service/job-operations.ts";
 import { JobRecovery } from "../../src/service/job-recovery.ts";
 import { JobRecoveryScopes } from "../../src/service/job-recovery-scopes.ts";
+import { JobModelSegments } from "../../src/service/job-model-segments.ts";
 import { withJobModelWorker } from "../../src/service/job-model-worker.ts";
 import { modelFixture } from "./job-model-fixtures.ts";
 
@@ -521,5 +522,27 @@ test("fresh linked consent atomically retains the real Native outcome, cancels s
     await assert.rejects(f.store.transaction(db=>operations.adopt(db,{...f.key,previousGeneration:claim.generation,adoptionId:randomUUID()})),{code:"recovery_required"});
     await assert.rejects(f.pool.query("UPDATE birbcrew_ts.job_operations SET linked_permission=NULL WHERE operation_id=$1",[child.operationId]),{code:"23514"});
     await assert.rejects(f.pool.query("UPDATE birbcrew_ts.job_operations SET linked_successor_id=NULL WHERE operation_id=$1",[original.operationId]),{code:"23514"});
+    const named={...f.key,operationId:child.operationId};
+    if(paused) {
+      assert.deepEqual(await f.store.transaction(db=>f.executions.acquireLinked(db,named)),{kind:"parked"});
+      await f.admit("resume");
+    }
+    for(const generation of [claim.generation+1,claim.generation+2]) {
+      const admitted=await f.store.transaction(db=>f.executions.acquireLinked(db,named));
+      assert.ok(admitted.kind==="acquired");assert.equal(admitted.execution.generation,generation);
+      assert.deepEqual(admitted.execution.origin,{kind:"owner_linked",operationId:child.operationId});
+      const repeated=await f.store.transaction(db=>f.executions.acquireLinked(db,named));
+      assert.ok(repeated.kind==="existing");assert.deepEqual(repeated.execution,admitted.execution);
+      await assert.rejects(f.store.transaction(db=>f.executions.acquire(db,f.key)),{code:"operation_conflict"});
+      await assert.rejects(f.store.transaction(db=>new JobModelSegments().reserve(db,{...f.key,generation,
+        workerId:admitted.execution.workerId,episodeId:child.episodeId})),{code:"operation_busy"});
+      await f.runtime.adopt({jobId:f.key.jobId,previousGeneration:generation-1,adoptionId:admitted.execution.adoptionId});
+      await withJobModelWorker({...f.config,directory:join(f.config.directory,f.key.jobId),jobId:f.key.jobId},f.store,
+        worker=>worker.release({...f.key,generation,workerId:admitted.execution.workerId},f.runtime));
+      const stillQueued=await f.store.transaction((db):ReturnType<JobOperations["get"]>=>operations.get(db,{ownerId:f.key.ownerId,operationId:child.operationId}));
+      assert.deepEqual(stillQueued,child);
+      assert.equal(f.requests(),1);
+    }
+    assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_execution_slots WHERE job_id IS NOT NULL")).rows[0].n,0);
   });
 });
