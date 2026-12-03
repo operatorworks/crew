@@ -96,7 +96,8 @@ export class JobGitHub {
       await new Promise<void>((resolve,reject) => {
         const child = execFile("/usr/bin/gh",args,{ cwd: directory, env: { PATH: "/usr/bin:/bin", HOME: directory, XDG_CONFIG_HOME: directory,
           GH_CONFIG_DIR: directory, GH_TOKEN: token, GH_HOST: "github.com", GH_PROMPT_DISABLED: "1", GH_PAGER: "/bin/cat",
-          GH_NO_UPDATE_NOTIFIER: "1", GH_NO_EXTENSION_UPDATE_NOTIFIER: "1", LANG: "C.UTF-8", TZ: "UTC" },
+          GH_NO_UPDATE_NOTIFIER: "1", GH_NO_EXTENSION_UPDATE_NOTIFIER: "1", GH_TELEMETRY: "disabled", DO_NOT_TRACK: "1", GOTELEMETRY: "off",
+          LANG: "C.UTF-8", TZ: "UTC" },
           timeout: 30000, killSignal: "SIGKILL", maxBuffer: maximumResponseBytes },error => error ? reject(unavailable()) : resolve());
         child.stdin?.on("error",() => {}); child.stdin?.end(payload);
       });

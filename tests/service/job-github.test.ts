@@ -52,7 +52,7 @@ async function fixture(t: TestContext,handler: (request: Received) => Reply) {
   t.after(async () => { agent.destroy(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); await rm(directory,{ recursive: true, force: true }); });
   const api = await JobGitHub.open({ directory, token },{ agent });
   t.after(() => api.close());
-  return { api, received, directory, assertClean: async () => assert.ok(!(await readdir(directory)).some(name => name.startsWith(".crew-gh-"))) };
+  return { api, received, directory, assertClean: async () => assert.deepEqual((await readdir(directory)).filter(name => name.startsWith(".crew-gh-")),[]) };
 }
 
 test("fixed GitHub reads use the actual gh binary with synthetic private config, pinned version and owned TLS", async t => {

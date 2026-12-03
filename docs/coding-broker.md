@@ -125,6 +125,12 @@ runs the actual `gh api` command with a private config, an empty private home,
 and a new environment. Tokens use the child environment; bodies use standard
 input. Neither appears in command arguments or error output.
 
+Update checks and telemetry are disabled explicitly. GitHub CLI 2.106.0 can
+spawn a detached telemetry sender after the request command exits; that sender
+can recreate its deleted private config directory. CI exposed this behavior,
+and the same release reproduced it locally. Cleanup cannot rely on the command
+process exiting while such a sender remains enabled.
+
 GitHub CLI's private Unix-socket transport connects to a local adapter that
 forwards one exact method, path, and body to `api.github.com` over validated
 HTTPS. The adapter refuses redirects before GitHub CLI can follow them, and
