@@ -296,7 +296,8 @@ test("a recovery Stop receipt commits before an unreachable runtime and never cl
   await f.store.transaction(db => operations.claimStart(db, target));
   await f.store.transaction(db => operations.markUncertain(db, { ...target, reason: "lost_reply" }));
   await f.store.transaction(db => f.jobs.transition(db, f.key.ownerId, f.key.jobId, { desired: "running", work: "blocked", execution: { kind: "recovery_required", operationId: operationIdSchema.parse(operation.operationId) } }));
-  await f.controller().tick(f.key, f.context); assert.deepEqual(f.events, []);
+  await f.controller().tick(f.key, f.context); assert.equal(f.events.includes("quiesce"), false);
+  assert.equal((await f.store.transaction(db => f.executions.get(db, f.key)))?.state.kind, "active");
   const card = recoveryCardSchema.parse((await f.pool.query("SELECT body FROM birbcrew_ts.job_cards WHERE closed_at IS NULL")).rows[0].body);
   const commandId = randomUUID();
   await f.auth.within(f.actor.header, (db, actor) => f.jobs.admit(db, actor, f.key.jobId, { commandId, action: { kind: "resolveRecovery", disposition: "retain_uncertainty_and_stop",

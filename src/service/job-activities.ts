@@ -16,6 +16,7 @@ import { JobExecutions } from "./job-executions.ts";
 import { JobCommands } from "./job-commands.ts";
 import { JobQuestions } from "./job-questions.ts";
 import { JobRecovery } from "./job-recovery.ts";
+import { JobRecoveryScopes } from "./job-recovery-scopes.ts";
 import { JobRecoveryResults } from "./job-recovery-results.ts";
 import { JobStopProofs } from "./job-stop-proofs.ts";
 import { JobOperations, OperationRefused, type JobOperation } from "./job-operations.ts";
@@ -210,6 +211,35 @@ export class JobController {
     if(pending)return pending;
     await worker.release(scope,this.runtime);return this.finish(key);
   }
+  private async prepareRecovery(key:CodingJobKey,operation:JobOperation,claim:JobExecution,worker:ModelWorker) {
+    if(claim.state.kind!=="released") {
+      const scope={...key,generation:claim.generation,workerId:claim.workerId};
+      if(claim.state.kind==="releasing") {
+        if(!("cleanup" in claim.state))throw new OperationRefused("recovery_required");
+        await worker.release(scope,this.runtime);
+      } else {
+        const adopted=await this.runtime.adopt({jobId:key.jobId,previousGeneration:claim.generation-1,adoptionId:claim.adoptionId});
+        if(adopted!==claim.generation)throw new OperationRefused("operation_conflict");
+        const attempts=await this.runtime.terminate({jobId:key.jobId,generation:claim.generation});
+        // Termination omits already completed runtime attempts. Their immutable
+        // readback still proves cleanup of a logical outcome awaiting consent.
+        const verified=await this.store.transaction(db=>new JobRecoveryResults().get(db,operation));
+        if(verified) {
+          const enumerated=attempts.find(attempt=>attempt.operationId===verified.operationId);
+          if(enumerated && canonicalDigest(enumerated)!==canonicalDigest(verified))throw new OperationRefused("operation_conflict");
+          if(!enumerated)attempts.push(verified);
+        }
+        await worker.releaseRecovery({...scope,attempts},this.runtime);
+      }
+      return; // The worker is sealed. A fresh tick may inspect the released scope.
+    }
+    if(operation.state.kind!=="uncertain" || operation.delivered || !("cleanup" in claim.state))return;
+    const scopes=new JobRecoveryScopes();
+    if(await this.store.transaction(db=>scopes.current(db,operation)))return;
+    const observation=await this.runtime.inspectLinkedScope({jobId:key.jobId,generation:claim.generation,
+      operationId:operation.operationId,attemptId:operation.attemptId});
+    await this.store.transaction(db=>scopes.record(db,{...key,installationId:this.config.installationId,observation}));
+  }
   async tick(input: unknown, context: ExecutionContext): Promise<JobTickResult> {
     const key = codingJobKey.parse(input), base = await lstat(this.config.directory);
     if (!base.isDirectory() || base.uid !== process.getuid?.() || (base.mode & 0o7777) !== 0o700 || await realpath(this.config.directory) !== this.config.directory) throw new OperationRefused("recovery_required");
@@ -256,7 +286,10 @@ export class JobController {
             const proofs = new JobStopProofs(), commandId = await this.store.transaction(db => proofs.consent(db, key));
             if (claim.state.kind === "active") {
               const attempts = await this.runtime.terminate({ jobId: key.jobId, generation: claim.generation });
-              if (!commandId) return this.result(key);
+              if (!commandId) {
+                if(operation && saved.job.desired!=="stopped")await worker.releaseRecovery({...scope,attempts},this.runtime);
+                return this.result(key);
+              }
               await this.store.transaction(db => proofs.record(db, { ...scope, commandId, installationId: this.config.installationId, noDescendants: true, attempts }));
               await this.store.transaction(db => this.recovery.settleStoppedGeneration(db, scope));
             }
@@ -272,6 +305,11 @@ export class JobController {
             }
           }
           catch { console.error(JSON.stringify({ event: "coding_job_recovery_termination_pending", jobId: key.jobId })); }
+        }
+        if(operation && saved.execution && saved.job.desired!=="stopped" &&
+          (saved.execution.state.kind!=="active" || !saved.pending.some(row=>row.payload.kind==="interrupt"))) {
+          try { await this.prepareRecovery(key,operation,saved.execution,worker); }
+          catch { console.error(JSON.stringify({event:"coding_job_recovery_cleanup_pending",jobId:key.jobId})); }
         }
         return this.result(key);
       }

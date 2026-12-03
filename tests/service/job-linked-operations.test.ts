@@ -15,14 +15,17 @@ import { JobModelSegments } from "../../src/service/job-model-segments.ts";
 import { JobCommands } from "../../src/service/job-commands.ts";
 import { JobToolRelay } from "../../src/service/job-tool-relay.ts";
 import { JobLinkedResults } from "../../src/service/job-linked-results.ts";
+import { withControllerWorkflow } from "./job-workflow-fixtures.ts";
+import { until } from "../proof/delegation-control-fixture.mts";
+import { codingJobWorkflowId } from "../../src/service/job-workflow-protocol.ts";
 import { JobController } from "../../src/service/job-activities.ts";
 import { deliverCodingResult } from "../../src/service/job-coding-results.ts";
 import { withJobModelWorker } from "../../src/service/job-model-worker.ts";
 import { controllerFixture as fixture } from "./job-controller-fixtures.ts";
 
 test("fresh linked consent atomically retains the real Native outcome, cancels siblings and queues a generation-free operation",async t=>{
-  for(const mode of ["running","paused","queued message","queued message rejected","interrupted","stop before permission","stop after permission","stop after unstarted generations","second unknown completed","second unknown stopped","owner result adopted","owner unknown retained","owner released unknown retained","controller completed","controller lost dispatch","controller lost acknowledgment","controller paused grant","controller stopped grant","controller interrupted adoption","controller lost permission reply","controller consent","controller changed scope","controller Stop during dispatch","controller Pause during dispatch","controller queued message"] as const)await t.test(mode,async t=>{
-    const paused=mode==="paused";
+  for(const mode of ["running","paused","queued message","queued message rejected","interrupted","stop before permission","stop after permission","stop after unstarted generations","second unknown completed","second unknown stopped","owner result adopted","owner unknown retained","owner released unknown retained","controller completed","controller lost dispatch","controller lost acknowledgment","controller paused grant","controller stopped grant","controller interrupted adoption","controller lost permission reply","controller consent","controller changed scope","controller Stop during dispatch","controller Pause during dispatch","controller queued message","controller automatic cleanup","controller automatic lost cleanup reply","controller automatic incomplete enumeration","controller automatic live enumeration","controller automatic changed scope","controller automatic paused","controller automatic interrupted","controller Temporal"] as const)await t.test(mode,async t=>{
+    const paused=mode==="paused", initiallyPaused=paused || mode==="controller automatic paused";
     const secondUnknown=mode.startsWith("second unknown") || mode==="owner unknown retained" || mode==="owner released unknown retained";
     let expectedReference:string|undefined;
     let expectedOwnerMessage:string|undefined;
@@ -48,12 +51,46 @@ test("fresh linked consent atomically retains the real Native outcome, cancels s
     const attempt:RuntimeAttempt={jobId:original.jobId,generation:claim.generation,operationId:original.operationId,attemptId:original.attemptId,
       inputDigest:original.inputDigest,toolKind:original.kind,containerName:`crew-attempt-${original.attemptId}`,
       phase:{kind:"uncertain",containerId:termination.containerId,reason:"result_unproven",termination}};
-    await withJobModelWorker({...f.config,directory:join(f.config.directory,f.key.jobId),jobId:f.key.jobId},f.store,
-      worker=>worker.releaseRecovery({...f.key,generation:claim.generation,workerId:claim.workerId,attempts:[attempt]},f.runtime));
-    if(paused)await f.admit("pause");
-    const scope=await f.store.transaction(db=>scopes.record(db,{...f.key,installationId:f.config.installationId,
-      observation:{jobId:original.jobId,generation:claim.generation,operationId:original.operationId,attemptId:original.attemptId,
-        inputDigest:original.inputDigest,installationId:f.config.installationId,policyDigest:"c".repeat(64),workspaceDigest:"d".repeat(64),terminationDigest:canonicalDigest(termination)}}));
+    const scopeObservation={jobId:original.jobId,generation:claim.generation,operationId:original.operationId,attemptId:original.attemptId,
+      inputDigest:original.inputDigest,installationId:f.config.installationId,policyDigest:"c".repeat(64),workspaceDigest:"d".repeat(64),terminationDigest:canonicalDigest(termination)};
+    let scope:Awaited<ReturnType<JobRecoveryScopes["record"]>>;
+    if(mode.startsWith("controller automatic")) {
+      if(initiallyPaused)await f.admit("pause");
+      if(mode==="controller automatic interrupted")await f.admit("interrupt");
+      let terminations=0,quiescences=0,inspections=0;
+      const automatic=new JobController(f.config,{store:f.store,profile:async()=>{throw new Error("Automatic recovery must not load a profile");},runtime:{...f.runtime,
+        async status(){return attempt;},async terminate(){terminations++;
+          if(mode==="controller automatic incomplete enumeration" && terminations===1)return [];
+          if(mode==="controller automatic live enumeration" && terminations===1)return [{...attempt,phase:{kind:"running",containerId:termination.containerId,deadline:new Date().toISOString()} as const}];
+          return [attempt];},
+        async quiesce(input:unknown){await f.runtime.quiesce(input);if(++quiescences===1 && mode==="controller automatic lost cleanup reply")throw new Error("Lost automatic cleanup reply");},
+        async inspectLinkedScope(){inspections++;return mode==="controller automatic changed scope" && inspections===1 ? {...scopeObservation,attemptId:randomUUID()} : scopeObservation;},
+      }});
+      await automatic.tick(f.key,f.context);assert.equal(f.requests(),1);
+      let current=await f.store.transaction(db=>f.executions.get(db,f.key));assert.ok(current);
+      if(mode==="controller automatic incomplete enumeration" || mode==="controller automatic live enumeration") {
+        assert.equal(current.state.kind,"active");assert.equal(quiescences,0);await automatic.tick(f.key,f.context);
+      }
+      if(mode==="controller automatic lost cleanup reply") {
+        assert.ok(current.state.kind==="releasing" && "cleanup" in current.state);const artifactId=current.state.cleanup.attemptsArtifactId;
+        await automatic.tick(f.key,f.context);current=await f.store.transaction(db=>f.executions.get(db,f.key));
+        assert.ok(current?.state.kind==="released" && "cleanup" in current.state);assert.equal(current.state.cleanup.attemptsArtifactId,artifactId);assert.equal(terminations,1);
+      }
+      assert.equal((await f.store.transaction(db=>f.executions.get(db,f.key)))?.state.kind,"released");
+      assert.equal((await f.store.transaction(db=>scopes.current(db,original))),null);await automatic.tick(f.key,f.context);
+      if(mode==="controller automatic changed scope") {
+        assert.equal((await f.store.transaction(db=>scopes.current(db,original))),null);await automatic.tick(f.key,f.context);
+      }
+      const recorded=await f.store.transaction(db=>scopes.current(db,original));assert.ok(recorded);scope=recorded;
+      assert.equal((await f.store.transaction(db=>operations.get(db,{ownerId:f.key.ownerId,operationId:original.operationId}))).delivered,false);
+      assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_operations WHERE origin_kind='owner_linked'")).rows[0].n,0);
+      assert.equal((await f.job()).execution.kind,"recovery_required");assert.equal(f.requests(),1);
+    } else {
+      await withJobModelWorker({...f.config,directory:join(f.config.directory,f.key.jobId),jobId:f.key.jobId},f.store,
+        worker=>worker.releaseRecovery({...f.key,generation:claim.generation,workerId:claim.workerId,attempts:[attempt]},f.runtime));
+      if(paused)await f.admit("pause");
+      scope=await f.store.transaction(db=>scopes.record(db,{...f.key,installationId:f.config.installationId,observation:scopeObservation}));
+    }
     const card=await f.store.transaction(db=>recovery.open(db,f.key));assert.ok(card);
     assert.equal(card.terminationProven,true);assert.equal(card.linkedScope.kind,"available");
     assert.notEqual(card.evidenceDigest,prior.evidenceDigest);
@@ -84,7 +121,7 @@ test("fresh linked consent atomically retains the real Native outcome, cancels s
     assert.ok(results.every(result=>result.isError));assert.match(results[0].content[0].text,/unknown command outcome/);
     assert.ok(results[0].content[0].text.includes(child.operationId));assert.match(results[1].content[0].text,/superseded question/);
     assert.match(results[2].content[0].text,/Not dispatched/);assert.equal(f.requests(),1);
-    assert.equal((await f.job()).desired,paused ? "paused" : "running");assert.equal((await f.job()).execution.kind,paused ? "paused" : "idle");
+    assert.equal((await f.job()).desired,initiallyPaused ? "paused" : "running");assert.equal((await f.job()).execution.kind,initiallyPaused ? "paused" : "idle");
     assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_execution_slots WHERE job_id IS NOT NULL")).rows[0].n,0);
     await assert.rejects(f.store.transaction(db=>operations.adopt(db,{...f.key,previousGeneration:claim.generation,adoptionId:randomUUID()})),{code:"recovery_required"});
     if(mode==="queued message" || mode==="queued message rejected") {
@@ -141,6 +178,7 @@ test("fresh linked consent atomically retains the real Native outcome, cancels s
     const permissionKey={...f.key,operationId:child.operationId,installationId:f.config.installationId};
     const expected=await f.store.transaction(db=>operations.linkedPermissionRequest(db,permissionKey));
     if(mode.startsWith("controller ")) {
+      if(mode==="controller automatic paused" || mode==="controller automatic interrupted")await f.admit("resume");
       if(mode==="controller queued message") {
         expectedOwnerMessage="Run the already authorized request, then read this message.";
         await admit(randomUUID(),{kind:"message",text:expectedOwnerMessage});
@@ -169,6 +207,24 @@ test("fresh linked consent atomically retains the real Native outcome, cancels s
           if(observation.phase.kind==="completed")observation={...observation,phase:{kind:"retired",resultDigest:value.resultDigest,exit:observation.phase.exit}};
           if(mode==="controller lost acknowledgment" && acks===1)throw new Error("Lost controller acknowledgment reply");return observation;},
       };
+
+      if(mode==="controller Temporal") {
+        expectedReference=child.operationId;
+        const controller=new JobController(f.config,{store:f.store,runtime,profile:async()=>{
+          const saved=await f.store.transaction(db=>operations.get(db,{ownerId:f.key.ownerId,operationId:child.operationId}));
+          assert.equal(saved.state.kind,"completed");assert.equal(saved.delivered,true);assert.equal(acks,1);
+          assert.equal((await f.store.transaction(db=>f.executions.get(db,f.key)))?.state.kind,"released");return f.profile;
+        }});
+        await withControllerWorkflow(f.config.directory,f.store,controller,async workflow=>{
+        assert.equal((await workflow.reconciler.flush()).acknowledged,1);
+        await until(async()=>f.requests()===2 && (await f.store.transaction(db=>f.executions.get(db,f.key)))?.state.kind==="released" || undefined,"Named owner workflow and later Native continuation",30_000);
+        assert.equal(dispatches,1);assert.equal(acks,1);assert.equal(inspections,1);assert.equal(grants,1);
+        const stop=await f.admit("stop");assert.equal((await workflow.reconciler.flush()).acknowledged,1);
+        await workflow.client.workflow.getHandle(codingJobWorkflowId(f.key.jobId)).result();
+        assert.equal((await f.store.transaction(db=>f.jobs.receipt(db,f.key.ownerId,f.key.jobId,stop.commandId))).outcome.kind,"applied");
+        assert.equal((await f.job()).execution.kind,"stopped");assert.equal(f.requests(),2);
+        });return;
+      }
       const controller=new JobController(f.config,{store:f.store,runtime,profile:async()=>{throw new Error("Direct owner execution must not load a model profile");}});
       if(mode==="controller changed scope") {
         await assert.rejects(controller.tick(f.key,f.context),{code:"operation_conflict"});assert.equal(grants,0);assert.equal(dispatches,0);
