@@ -22,7 +22,7 @@ public struct JobObservationReducer: Sendable {
         var result = historyMessages
         for message in snapshot?.messages ?? [] {
             if let index = result.firstIndex(where: { $0.messageId.utf8.elementsEqual(message.messageId.utf8) }) {
-                if result[index].phase != .committed || message.phase == .committed { result[index] = message }
+                if result[index].phase == .partial { result[index] = message }
             } else { result.append(message) }
         }
         return result
@@ -38,16 +38,6 @@ public struct JobObservationReducer: Sendable {
         historyNext = after
     }
 
-    /// Call only when canonical recovery confirms abandonment, never on network loss.
-    public mutating func abandonProvisional() {
-        guard var current = snapshot else { return }
-        for index in current.messages.indices where current.messages[index].phase == .partial {
-            current.messages[index].phase = .abandoned
-        }
-        snapshot = current
-        isStale = true
-    }
-
     public mutating func replace(_ value: Components.Schemas.JobSnapshot, eventID: String? = nil) throws {
         try ContractValidation.snapshot(value, jobID: jobID)
         if let eventID, try cursor(eventID) != value.cursor { throw CrewFailure.invalidResponse }
@@ -56,9 +46,11 @@ public struct JobObservationReducer: Sendable {
                 throw CrewFailure.invalidResponse
             }
         }
-        for message in value.messages where message.phase == .committed {
-            if let prior = historyMessages.first(where: { $0.messageId.utf8.elementsEqual(message.messageId.utf8) }) {
-                guard prior.text.utf8.elementsEqual(message.text.utf8), prior.role == message.role else { throw CrewFailure.invalidResponse }
+        let known = historyMessages + (snapshot?.messages ?? []).filter { $0.phase != .partial }
+        for message in value.messages {
+            for prior in known where prior.messageId.utf8.elementsEqual(message.messageId.utf8) {
+                guard prior.text.utf8.elementsEqual(message.text.utf8), prior.role == message.role,
+                      prior.phase == message.phase else { throw CrewFailure.invalidResponse }
             }
         }
         snapshot = value
@@ -137,7 +129,11 @@ public struct JobObservationReducer: Sendable {
         var messages: [Data: Components.Schemas.JobMessage] = [:]
         for event in merged {
             guard let message = Self.message(event) else { continue }
-            if let previous = messages[Data(message.messageId.utf8)], (!previous.text.utf8.elementsEqual(message.text.utf8) || previous.role != message.role) { throw CrewFailure.invalidResponse }
+            if let previous = messages[Data(message.messageId.utf8)], (!previous.text.utf8.elementsEqual(message.text.utf8) || previous.role != message.role || previous.phase != message.phase) { throw CrewFailure.invalidResponse }
+            for prior in snapshot?.messages ?? [] where prior.phase != .partial && prior.messageId.utf8.elementsEqual(message.messageId.utf8) {
+                guard prior.text.utf8.elementsEqual(message.text.utf8), prior.role == message.role,
+                      prior.phase == message.phase else { throw CrewFailure.invalidResponse }
+            }
             messages[Data(message.messageId.utf8)] = message
         }
         history = merged
@@ -158,6 +154,9 @@ public struct JobObservationReducer: Sendable {
     }
 
     private static func message(_ event: Components.Schemas.JobEvent) -> Components.Schemas.JobMessage? {
+        if case .case7(let message) = event.payload {
+            return .init(messageId: message.messageId, role: .model, text: message.text, phase: .abandoned, truncated: false)
+        }
         guard case .case1(let message) = event.payload else { return nil }
         let role: Components.Schemas.JobMessage.RolePayload
         switch event.provenance {

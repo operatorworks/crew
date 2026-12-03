@@ -13,6 +13,7 @@ import { withJobWorkerLock } from "../../src/service/job-worker-lock.ts";
 import { OperationRefused } from "../../src/service/job-operations.ts";
 import { runtimeAdoption } from "../../src/service/job-runtime-state.ts";
 import { modelFixture } from "./job-model-fixtures.ts";
+import { until } from "../proof/delegation-control-fixture.mts";
 
 const refused = (code: OperationRefused["code"]) => (error: unknown) => error instanceof OperationRefused && error.code === code;
 const runtimeAcknowledgment = (generation: number) => ({ async adopt(input: unknown) {
@@ -147,6 +148,8 @@ test("a killed supervising process leaves one model start and reconciles actual 
     child.once("error", reject); child.once("close", () => reject(new Error("Fixture exited before provider entry: " + errors)));
   });
   const { rows: [row] } = await f.pool.query("SELECT segment_id,state FROM birbcrew_ts.job_model_segments"); assert.equal(row.state.kind, "started");
+  await until(async () => (await f.pool.query("SELECT text FROM birbcrew_ts.job_model_streams WHERE segment_id=$1", [row.segment_id])).rows[0]?.text === "Surviving partial reply e\u0301" || undefined,
+    "Durable partial reply before killing its supervisor", 5000);
   const receipt = JSON.parse(await readFile(join(f.directory, `${row.segment_id}.json`), "utf8")); assert.equal(receipt.phase.kind, "running");
   assert.ok(existsSync(`/proc/${receipt.phase.process.pid}`));
   await assert.rejects(withJobWorkerLock({ directory: f.directory, helper: f.config.helper }, async () => {}), refused("operation_busy"));
@@ -161,6 +164,8 @@ test("a killed supervising process leaves one model start and reconciles actual 
   assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_model_segments")).rows[0].n, 1);
   const job = await f.store.transaction(db => f.jobs.get(db, f.scope.ownerId, f.scope.jobId)); assert.equal(job.execution.kind, "recovery_required");
   assert.deepEqual(await f.readCheckpoint(), f.checkpoint);
+  const abandoned = (await f.pool.query("SELECT event FROM birbcrew_ts.job_events WHERE event->'payload'->>'kind'='message_abandoned'")).rows;
+  assert.equal(abandoned.length, 1);assert.equal(abandoned[0].event.payload.text, "Surviving partial reply e\u0301");
 });
 
 test("an explicit urgent control aborts inference without turning normal cancellation into an unknown-worker recovery", async t => {

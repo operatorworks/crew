@@ -11,7 +11,8 @@ import { appendCodingOwnerMessage, createCodingCheckpoint } from "../../src/serv
 import { runCodingPiSegment } from "../../src/service/pi-coding.ts";
 import { enrolled, nativeDatabase } from "./native-fixtures.ts";
 
-export async function modelFixture(t: TestContext, tools: boolean | ((context: Context, ordinal: number) => AssistantMessage) = false) {
+export async function modelFixture(t: TestContext, tools: boolean | ((context: Context, ordinal: number) => AssistantMessage) = false,
+  publish?: (output: ReturnType<typeof createAssistantMessageEventStream>, message: AssistantMessage) => void) {
   const { store, pool, auth } = await nativeDatabase(t), actor = await enrolled(auth), jobs = new JobStore(), executions = new JobExecutions(), models = new JobModelSegments();
   const member = await store.spawn({ ownerId: actor.ownerId, requestId: randomUUID(), engine: "pi", profile: "fixture.v1" }), jobId = randomUUID(), commandId = randomUUID();
   const text = "  Preserve e\u0301 exactly.\n";
@@ -29,7 +30,9 @@ export async function modelFixture(t: TestContext, tools: boolean | ((context: C
       api: model.api, provider: model.provider, model: model.id };
     output.push({ type: "start", partial: fauxAssistantMessage("") });
     assert.ok(message.stopReason === "toolUse" || message.stopReason === "stop");
-    output.push({ type: "done", reason: message.stopReason, message }); return output;
+    if (publish) publish(output, message);
+    else output.push({ type: "done", reason: message.stopReason, message });
+    return output;
   };
   modelRuntime.registerNativeProvider(createProvider({ id: model.provider, models: [model], auth: { apiKey: { name: "Offline fixture", resolve: async () => ({ auth: {} }) } }, api: { stream, streamSimple: stream } }));
   const checkpoint = appendCodingOwnerMessage(createCodingCheckpoint({ jobId, episodeId: job.activeEpisode, model: { api: model.api, provider: model.provider, id: model.id } }), { commandId, text, timestamp: Date.now() });

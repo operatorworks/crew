@@ -195,6 +195,9 @@ public enum ContractValidation {
             _ = try identifier(closed.cardId); try sequence(closed.version)
             guard closed.version > 0 else { throw CrewFailure.invalidResponse }
         case .case6(let artifact): _ = try identifier(artifact.artifactId)
+        case .case7(let message):
+            try text(message.messageId, bytes: 256, nonempty: true); try text(message.text, bytes: 65_536, nonempty: true)
+            guard event.provenance == .model else { throw CrewFailure.invalidResponse }
         }
     }
     public static func enrollmentResponse(_ value: Components.Schemas.Device, request: Components.Schemas.PairDevice) throws {

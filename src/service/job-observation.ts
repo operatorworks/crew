@@ -60,15 +60,27 @@ export class JobObservation {
       tool.text=points.slice(0,low).join("");tool.truncated=tool.text!==sources[index];
     }
     const {rows:[count]}=await db.query(`SELECT count(*)::float8 AS total FROM birbcrew_ts.job_events
-      WHERE owner_id=$1 AND job_id=$2 AND event->'payload'->>'kind'='message'`,[key.ownerId,key.jobId]);
-    const total=z.int().nonnegative().max(Number.MAX_SAFE_INTEGER).parse(count.total);
+      WHERE owner_id=$1 AND job_id=$2 AND event->'payload'->>'kind' IN ('message','message_abandoned')`,[key.ownerId,key.jobId]);
+    const partials=await db.query<{segment_id:string;text:string;sequence:number}>(`SELECT p.segment_id,p.text,p.sequence::float8 AS sequence
+      FROM birbcrew_ts.job_model_streams p JOIN birbcrew_ts.job_model_segments m ON m.segment_id=p.segment_id
+      JOIN birbcrew_ts.job_executions e ON e.job_id=m.job_id AND e.generation=m.generation AND e.worker_id=m.worker_id
+      JOIN birbcrew_ts.job_execution_authority a ON a.job_id=e.job_id AND a.generation=e.generation AND a.phase='active'
+      JOIN birbcrew_ts.job_execution_slots s ON s.job_id=e.job_id AND s.generation=e.generation AND s.worker_id=e.worker_id AND NOT s.termination_proven
+      WHERE p.owner_id=$1 AND p.job_id=$2 AND m.state->>'kind'='started' AND e.state->>'kind'='active' AND e.owner_operation_id IS NULL`,[key.ownerId,key.jobId]);
+    const total=z.int().nonnegative().max(Number.MAX_SAFE_INTEGER).parse(count.total+partials.rows.length);
     const recent=await db.query(`SELECT event FROM birbcrew_ts.job_events WHERE owner_id=$1 AND job_id=$2
-      AND event->'payload'->>'kind'='message' ORDER BY sequence DESC LIMIT 100`,[key.ownerId,key.jobId]);
-    for(const row of recent.rows) {
+      AND event->'payload'->>'kind' IN ('message','message_abandoned') ORDER BY sequence DESC LIMIT 100`,[key.ownerId,key.jobId]);
+    const candidates=recent.rows.map(row=>{
       const event=jobEventSchema.parse(row.event);
-      if(event.payload.kind!=="message")throw new NativeApiError(503,"observation_unavailable");
+      if(event.payload.kind!=="message" && event.payload.kind!=="message_abandoned")throw new NativeApiError(503,"observation_unavailable");
       const message=jobMessageSchema.parse({messageId:event.payload.messageId,role:event.provenance==="owner" ? "owner" : event.provenance==="model" ? "model" : "system",
-        text:event.payload.text,phase:"committed",truncated:false});
+        text:event.payload.text,phase:event.payload.kind==="message" ? "committed" : "abandoned",truncated:false});
+      return {sequence:event.sequence,message};
+    });
+    for(const partial of partials.rows)candidates.push({sequence:partial.sequence,message:jobMessageSchema.parse({
+      messageId:`model:${partial.segment_id}`,role:"model",text:partial.text,phase:"partial",truncated:false})});
+    candidates.sort((a,b)=>b.sequence-a.sequence);
+    for(const {message} of candidates.slice(0,100)) {
       messages.unshift(message);
       if(size()>projectionLimit){messages.shift();break;}
     }

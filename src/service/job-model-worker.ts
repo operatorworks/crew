@@ -133,8 +133,22 @@ export async function withJobModelWorker<T>(input: unknown, store: Pick<MemberSt
       persist(segment, saved);
       let child: z.infer<typeof identity> | null = null;
       let output: z.infer<typeof outcome>;
+      let text = "", validText = "", persistedText = "", writtenAt = 0;
+      const writeProgress = async () => {
+        if (!validText || validText === persistedText) return;
+        await store.transaction(db => models.recordText(db, { ownerId: segment.ownerId, jobId: segment.jobId,
+          generation: segment.generation, workerId: segment.workerId, segmentId: segment.segmentId, text: validText }));
+        persistedText = validText; writtenAt = performance.now();
+      };
       try {
-        const result = await runCodingPiSegment({ checkpoint, segmentId: segment.segmentId, signal: options.signal, onText: options.onText,
+        const result = await runCodingPiSegment({ checkpoint, segmentId: segment.segmentId, signal: options.signal,
+          async onText(delta) {
+            text += delta;
+            const parsed = utf8Text(65536).min(1).safeParse(text);
+            if (parsed.success) validText = parsed.data;
+            if (!persistedText || performance.now() - writtenAt >= 250) await writeProgress();
+            await options.onText?.(delta);
+          },
           onWorkerStarted(pid) {
             const stat = processStat(pid);
             child = identity.parse({ ...host, pid, ticks: stat.ticks, uid: stat.uid });
@@ -146,7 +160,9 @@ export async function withJobModelWorker<T>(input: unknown, store: Pick<MemberSt
       } catch { output = { kind: "failed" }; }
       // runCodingPiSegment settles after native close, including launch refusal
       // and cancellation. Neither a timeout nor heartbeat manufactures this proof.
-      return settle(segment, saved, child, output, "native_child_closed");
+      const settled = settle(segment, saved, child, output, "native_child_closed");
+      if (output.kind === "failed") await writeProgress();
+      return settled;
     }
     function reconcile(segment: JobModelSegment) {
       const saved = read(segment); if (!saved) throw hold();

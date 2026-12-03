@@ -16,8 +16,6 @@ import Testing
     reducer.disconnected()
     #expect(reducer.isStale)
     #expect(reducer.snapshot?.messages.last?.phase == .partial)
-    reducer.abandonProvisional()
-    #expect(reducer.snapshot?.messages.last?.phase == .abandoned)
     var replacement = snapshot
     replacement.messages = [snapshot.messages[1]]
     try reducer.replace(replacement, eventID: "40")
@@ -65,4 +63,43 @@ import Testing
     #expect(reducer.history.isEmpty)
     #expect(throws: CrewFailure.invalidResponse) { try reducer.consume(Data("{}".utf8), eventID: nil) }
     #expect(reducer.snapshot?.job.desired == .running)
+}
+
+@Test func confirmedAbandonedRepliesSurviveHistoryAndCannotBeReplacedByACompletedOrPartialReply() throws {
+    let fixture = try NativeFixtures.load(), jobID = try fixture.id("job")
+    var reducer = try JobObservationReducer(jobID: jobID)
+    let event = Components.Schemas.JobEvent(jobId: jobID, sequence: 1, provenance: .model, at: Date(timeIntervalSince1970: 0),
+        payload: .case7(.init(kind: .messageAbandoned, messageId: "model:abandoned", text: "Incomplete e\u{301} 🪶")))
+    var partial = fixture.snapshots[0].value
+    partial.messages = [.init(messageId: "model:abandoned", role: .model, text: "Incomplete e\u{301} 🪶", phase: .partial, truncated: false)]
+    try reducer.replace(partial)
+    try reducer.appendHistory(.init(events: [event], next: nil), after: 0)
+    let abandoned = try #require(reducer.displayedMessages.first)
+    #expect(abandoned.phase == .abandoned)
+    #expect(abandoned.role == .model)
+    var snapshot = fixture.snapshots[0].value
+    snapshot.messages = [abandoned]
+    try reducer.replace(snapshot)
+    snapshot.messages[0].phase = .partial
+    #expect(throws: CrewFailure.invalidResponse) { try reducer.replace(snapshot) }
+    snapshot.messages[0].phase = .committed
+    #expect(throws: CrewFailure.invalidResponse) { try reducer.replace(snapshot) }
+    var wrongProvenance = event
+    wrongProvenance.provenance = .owner
+    #expect(throws: CrewFailure.invalidResponse) { try ContractValidation.event(wrongProvenance, jobID: jobID) }
+}
+
+@Test func replacingALiveWindowCannotDowngradeOrRewriteACompletedReply() throws {
+    let fixture = try NativeFixtures.load()
+    var reducer = try JobObservationReducer(jobID: fixture.id("job"))
+    var snapshot = fixture.snapshots[0].value
+    snapshot.messages = [.init(messageId: "model:completed", role: .model, text: "Exact final reply", phase: .committed, truncated: false)]
+    try reducer.replace(snapshot)
+    for phase: Components.Schemas.JobMessage.PhasePayload in [.partial, .abandoned] {
+        var changed = snapshot
+        changed.messages[0].phase = phase
+        #expect(throws: CrewFailure.invalidResponse) { try reducer.replace(changed) }
+    }
+    snapshot.messages[0].text = "Rewritten reply"
+    #expect(throws: CrewFailure.invalidResponse) { try reducer.replace(snapshot) }
 }

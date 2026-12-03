@@ -94,6 +94,20 @@ export class JobModelSegments {
       execution: { kind: "running", operationId: operationIdSchema.parse(saved.segmentId), generation: value.generation } });
     return { kind: "start", segment: await this.setState(db, saved, { kind: "started" }) } as const;
   }
+  async recordText(db: PoolClient, input: unknown) {
+    const value = target.extend({ text: utf8Text(65536).min(1) }).parse(input);
+    const saved = await this.current(db, value), job = await this.jobs.get(db, value.ownerId, value.jobId);
+    if (saved.state.kind !== "started" || job.execution.kind !== "running" || job.execution.operationId !== saved.segmentId ||
+        job.execution.generation !== value.generation) return null;
+    const { rows: [prior] } = await db.query<{ text: string }>("SELECT text FROM birbcrew_ts.job_model_streams WHERE segment_id=$1", [saved.segmentId]);
+    if (prior?.text === value.text) return null;
+    if (prior && !value.text.startsWith(prior.text)) throw new OperationRefused("operation_conflict");
+    const next = await this.jobs.transition(db, value.ownerId, value.jobId, { desired: job.desired, work: job.work, execution: job.execution });
+    await db.query(`INSERT INTO birbcrew_ts.job_model_streams(owner_id,job_id,segment_id,text,sequence) VALUES($1,$2,$3,$4,$5)
+      ON CONFLICT(segment_id) DO UPDATE SET text=EXCLUDED.text,sequence=EXCLUDED.sequence`,
+      [value.ownerId,value.jobId,saved.segmentId,value.text,next.latestEventSequence]);
+    return next.latestEventSequence;
+  }
   async complete(db: PoolClient, input: unknown) {
     const value = target.extend({ checkpoint: z.unknown(), text: utf8Text(65536), usage: segmentUsage, termination: workerTermination }).parse(input);
     const saved = await this.current(db, value), next = parseCodingCheckpoint(value.checkpoint);
@@ -103,6 +117,8 @@ export class JobModelSegments {
       if (canonicalDigest(saved.state) !== canonicalDigest(completed)) throw new OperationRefused("operation_conflict"); return saved;
     }
     if (saved.state.kind !== "started") throw new OperationRefused("operation_conflict");
+    const { rows: [partial] } = await db.query<{ text: string }>("SELECT text FROM birbcrew_ts.job_model_streams WHERE segment_id=$1", [saved.segmentId]);
+    if (partial && !value.text.startsWith(partial.text)) throw new OperationRefused("operation_conflict");
     const { rowCount } = await db.query(`SELECT 1 FROM birbcrew_ts.job_commands WHERE job_id=$1 AND payload->>'kind' IN ('interrupt','stop')
       AND receipt->'outcome'->>'kind'='admitted' LIMIT 1`, [value.jobId]);
     const job = await this.jobs.get(db, value.ownerId, value.jobId);
@@ -119,6 +135,7 @@ export class JobModelSegments {
     await db.query(`UPDATE birbcrew_ts.job_episodes SET checkpoint=$3 WHERE owner_id=$1 AND episode_id=$2`, [value.ownerId, saved.episodeId, codingJson.stringify(next)]);
     const result = await this.setState(db, saved, completed);
     if (value.text) await this.jobs.append(db, saved.ownerId, saved.jobId, "model", { kind: "message", messageId: `model:${saved.segmentId}`, commandId: null, text: value.text });
+    await db.query("DELETE FROM birbcrew_ts.job_model_streams WHERE segment_id=$1", [saved.segmentId]);
     return result;
   }
   async abandon(db: PoolClient, input: unknown) {
@@ -130,7 +147,10 @@ export class JobModelSegments {
     }
     if (saved.state.kind === "started" && (value.reason === "owner_steering" || value.reason === "paused")) throw new OperationRefused("operation_conflict");
     const checkpoint = await this.checkpoint(db, saved);
-    return this.setState(db, saved, { kind: "abandoned", reason: value.reason, wasStarted: saved.state.kind === "started", usage: { state: "unknown", model: checkpoint.model.id }, termination: value.termination });
+    const result = await this.setState(db, saved, { kind: "abandoned", reason: value.reason, wasStarted: saved.state.kind === "started", usage: { state: "unknown", model: checkpoint.model.id }, termination: value.termination });
+    const { rows: [partial] } = await db.query<{ text: string }>("DELETE FROM birbcrew_ts.job_model_streams WHERE segment_id=$1 RETURNING text", [saved.segmentId]);
+    if (partial) await this.jobs.append(db, saved.ownerId, saved.jobId, "model", { kind: "message_abandoned", messageId: `model:${saved.segmentId}`, text: partial.text });
+    return result;
   }
   private async setState(db: PoolClient, saved: JobModelSegment, next: JobModelSegment["state"]) {
     const updated = segment.parse({ ...saved, state: next });

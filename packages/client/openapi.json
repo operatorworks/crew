@@ -465,6 +465,35 @@
                   "artifactId"
                 ],
                 "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "const": "message_abandoned"
+                  },
+                  "messageId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256,
+                    "pattern": "^[^\\u0000]*$",
+                    "x-maxUtf8Bytes": 256
+                  },
+                  "text": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 65536,
+                    "pattern": "^[^\\u0000]*$",
+                    "x-maxUtf8Bytes": 65536
+                  }
+                },
+                "required": [
+                  "kind",
+                  "messageId",
+                  "text"
+                ],
+                "additionalProperties": false
               }
             ]
           }
@@ -476,7 +505,25 @@
           "at",
           "payload"
         ],
-        "additionalProperties": false
+        "additionalProperties": false,
+        "if": {
+          "properties": {
+            "payload": {
+              "properties": {
+                "kind": {
+                  "const": "message_abandoned"
+                }
+              }
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "provenance": {
+              "const": "model"
+            }
+          }
+        }
       },
       "JobCard": {
         "oneOf": [

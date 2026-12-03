@@ -228,7 +228,12 @@ test('real archive preserves occupied coding slots and worker identities while r
   await t.store.transaction(async db=>{
    await db.query('UPDATE birbcrew_ts.job_episodes SET checkpoint=$2 WHERE episode_id=$1',[job.activeEpisode,JSON.stringify(checkpoint)]);
    await db.query("UPDATE birbcrew_ts.job_commands SET receipt=jsonb_set(receipt,'{outcome}',$2::jsonb) WHERE command_id=$1",[commandId,JSON.stringify({kind:'applied',eventSequence:job.latestEventSequence})]);
-   if(i===0) await models.reserve(db,{ownerId:actor.ownerId,jobId,generation:claimed.execution.generation,workerId:claimed.execution.workerId,episodeId:job.activeEpisode});
+   if(i===0) {
+    const saved=await models.reserve(db,{ownerId:actor.ownerId,jobId,generation:claimed.execution.generation,workerId:claimed.execution.workerId,episodeId:job.activeEpisode});
+    const target={ownerId:actor.ownerId,jobId,generation:claimed.execution.generation,workerId:claimed.execution.workerId,segmentId:saved.segmentId};
+    await models.claimStart(db,target);
+    await models.recordText(db,{...target,text:'Durable incomplete e\u0301 reply'});
+   }
    // Seed native-card bindings for archive/freeze coverage, independently of a
    // live question journey (which the job-questions suite exercises with Pi).
    const cardId=randomUUID(),nativeCallId=`archive-question-${i}`;
@@ -271,7 +276,7 @@ test('real archive preserves occupied coding slots and worker identities while r
  }});
  const restored=await restoreBundle(t), recovery=new InstallationRecovery(restored,t.fence), store=new MemberStore(restored);
  await recovery.acceptRestore(t.bundle,pins,randomUUID());
- for(const table of ['job_executions','job_execution_slots','job_execution_authority','job_model_segments','job_cards','job_stop_proofs','job_operations','job_recovery_results','job_recovery_cleanups','job_artifacts']){
+ for(const table of ['job_executions','job_execution_slots','job_execution_authority','job_model_segments','job_model_streams','job_cards','job_stop_proofs','job_operations','job_recovery_results','job_recovery_cleanups','job_artifacts']){
   const order=table==='job_execution_slots'?'slot':table==='job_cards'?'job_id,card_id':'job_id';
   const query=`SELECT * FROM birbcrew_ts.${table} ORDER BY ${order}`;
   assert.deepEqual((await restored.query(query)).rows,(await t.pool.query(query)).rows);
@@ -281,6 +286,9 @@ test('real archive preserves occupied coding slots and worker identities while r
  const model=(await restored.query('SELECT owner_id AS "ownerId",job_id AS "jobId",generation::float8 AS generation,worker_id AS "workerId",segment_id AS "segmentId" FROM birbcrew_ts.job_model_segments LIMIT 1')).rows[0];
  await assert.rejects(store.transaction(db=>executions.heartbeat(db,{ownerId:model.ownerId,jobId:model.jobId,generation:model.generation,workerId:model.workerId})),{code:'55000'});
  await assert.rejects(store.transaction(db=>models.claimStart(db,model)),{code:'55000'});
+ await assert.rejects(store.transaction(db=>models.recordText(db,{...model,text:'Durable incomplete e\u0301 reply extended'})),{code:'55000'});
+ await assert.rejects(restored.query('DELETE FROM birbcrew_ts.job_model_streams'),{code:'55000'});
+ assert.equal((await restored.query('SELECT text FROM birbcrew_ts.job_model_streams')).rows[0].text,'Durable incomplete e\u0301 reply');
  await assert.rejects(restored.query("UPDATE birbcrew_ts.job_cards SET closed_at=clock_timestamp()"),{code:'55000'});
  await assert.rejects(restored.query("UPDATE birbcrew_ts.job_stop_proofs SET record=record"),{code:'55000'});
  await assert.rejects(restored.query("DELETE FROM birbcrew_ts.job_recovery_results"),{code:'55000'});

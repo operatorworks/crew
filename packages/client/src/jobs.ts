@@ -106,9 +106,13 @@ export const jobEventSchema = z.strictObject({ jobId: jobIdSchema, sequence: seq
     z.strictObject({ kind: z.literal("card_closed"), cardId: cardIdSchema,version:z.int().positive(),
       resolution:z.enum(["answered","approved","rejected","expired","stopped","recovered"]) }),
     z.strictObject({ kind: z.literal("artifact"), artifactId: artifactIdSchema }),
+    z.strictObject({ kind: z.literal("message_abandoned"), messageId: utf8Text(256).min(1), text: utf8Text(65_536).min(1) }),
   ]),
 }).refine(event => event.payload.kind !== "state" || event.payload.job.jobId === event.jobId,
-  {message:"State snapshots must belong to their event's job"});
+  {message:"State snapshots must belong to their event's job"})
+  .refine(event => event.payload.kind !== "message_abandoned" || event.provenance === "model",
+    {message:"Abandoned replies must have model provenance"})
+  .meta({if:{properties:{payload:{properties:{kind:{const:"message_abandoned"}}}}},then:{properties:{provenance:{const:"model"}}}});
 const artifactFields = {artifactId:artifactIdSchema,jobId:jobIdSchema,content:utf8Text(1_048_576),
   originalBytes:sequenceSchema,truncated:z.boolean(),treeDigest:digestSchema.nullable()};
 export const jobArtifactSchema = z.discriminatedUnion("kind",[

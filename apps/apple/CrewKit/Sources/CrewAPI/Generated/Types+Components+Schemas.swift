@@ -881,6 +881,61 @@ extension Components {
                 }
                 /// - Remark: Generated from `#/components/schemas/JobEvent/payload/case6`.
                 case case6(Components.Schemas.JobEvent.PayloadPayload.Case6Payload)
+                /// - Remark: Generated from `#/components/schemas/JobEvent/payload/case7`.
+                public struct Case7Payload: Codable, Hashable, Sendable {
+                    /// - Remark: Generated from `#/components/schemas/JobEvent/payload/case7/kind`.
+                    @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                        case messageAbandoned = "message_abandoned"
+                    }
+                    /// - Remark: Generated from `#/components/schemas/JobEvent/payload/case7/kind`.
+                    public var kind: Components.Schemas.JobEvent.PayloadPayload.Case7Payload.KindPayload
+                    /// - Remark: Generated from `#/components/schemas/JobEvent/payload/case7/messageId`.
+                    public var messageId: Swift.String
+                    /// - Remark: Generated from `#/components/schemas/JobEvent/payload/case7/text`.
+                    public var text: Swift.String
+                    /// Creates a new `Case7Payload`.
+                    ///
+                    /// - Parameters:
+                    ///   - kind:
+                    ///   - messageId:
+                    ///   - text:
+                    public init(
+                        kind: Components.Schemas.JobEvent.PayloadPayload.Case7Payload.KindPayload,
+                        messageId: Swift.String,
+                        text: Swift.String
+                    ) {
+                        self.kind = kind
+                        self.messageId = messageId
+                        self.text = text
+                    }
+                    public enum CodingKeys: String, CodingKey {
+                        case kind
+                        case messageId
+                        case text
+                    }
+                    public init(from decoder: any Swift.Decoder) throws {
+                        let container = try decoder.container(keyedBy: CodingKeys.self)
+                        self.kind = try container.decode(
+                            Components.Schemas.JobEvent.PayloadPayload.Case7Payload.KindPayload.self,
+                            forKey: .kind
+                        )
+                        self.messageId = try container.decode(
+                            Swift.String.self,
+                            forKey: .messageId
+                        )
+                        self.text = try container.decode(
+                            Swift.String.self,
+                            forKey: .text
+                        )
+                        try decoder.ensureNoAdditionalProperties(knownKeys: [
+                            "kind",
+                            "messageId",
+                            "text"
+                        ])
+                    }
+                }
+                /// - Remark: Generated from `#/components/schemas/JobEvent/payload/case7`.
+                case case7(Components.Schemas.JobEvent.PayloadPayload.Case7Payload)
                 public init(from decoder: any Swift.Decoder) throws {
                     var errors: [any Swift.Error] = []
                     do {
@@ -919,6 +974,12 @@ extension Components {
                     } catch {
                         errors.append(error)
                     }
+                    do {
+                        self = .case7(try .init(from: decoder))
+                        return
+                    } catch {
+                        errors.append(error)
+                    }
                     throw Swift.DecodingError.failedToDecodeOneOfSchema(
                         type: Self.self,
                         codingPath: decoder.codingPath,
@@ -938,6 +999,8 @@ extension Components {
                     case let .case5(value):
                         try value.encode(to: encoder)
                     case let .case6(value):
+                        try value.encode(to: encoder)
+                    case let .case7(value):
                         try value.encode(to: encoder)
                     }
                 }
