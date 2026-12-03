@@ -9,6 +9,7 @@ import { canonicalDigest } from "./canonical-json.ts";
 import { codingReferenceMessage, codingReferenceBytes } from "./pi-coding-references.ts";
 
 export const codingCheckpointBytes = 2 * 1024 * 1024;
+export const codingMessageLimit = 256;
 export const codingSessionPrefix = "crew-pi-coding-";
 export const codingAcknowledgement = "CREW_PROPOSAL_ACK_WITHOUT_EFFECT";
 export class CodingCapacityError extends Error {
@@ -37,7 +38,7 @@ const model = z.strictObject({ api: z.string(), provider: z.string(), id: z.stri
 const checkpointSchema = z.strictObject({
   version: z.literal(1), jobId: z.uuid(), episodeId: z.uuid(), sessionId: z.uuid(), model,
   ownerReceipts: z.array(z.strictObject({ commandId: z.uuid(), digest: z.string().regex(/^[a-f0-9]{64}$/) })).max(32),
-  segmentIds: z.array(z.uuid()).max(128), messages: z.array(message).max(256),
+  segmentIds: z.array(z.uuid()).max(128), messages: z.array(message).max(codingMessageLimit),
   pending: z.strictObject({ proposal: nativeAssistant, slots: z.array(slot).min(1).max(24) }).nullable(),
 });
 export type CodingCheckpoint = z.infer<typeof checkpointSchema>;
@@ -98,7 +99,7 @@ export function readyCodingCheckpoint(input: unknown) {
  * Admission of later owner messages must preserve the same reserved headroom. */
 export function requireCodingReferenceCapacity(input:unknown) {
   const ready=readyCodingCheckpoint(input);
-  if(ready.messages.length>=256 || Buffer.byteLength(JSON.stringify(ready))+codingReferenceBytes+1>codingCheckpointBytes)throw new CodingCapacityError("Coding checkpoint requires rollover before a linked operation");
+  if(ready.messages.length>=codingMessageLimit || Buffer.byteLength(JSON.stringify(ready))+codingReferenceBytes+1>codingCheckpointBytes)throw new CodingCapacityError("Coding checkpoint requires rollover before a linked operation");
   return ready;
 }
 /** Called with the authoritative stored tool result, never an SDK acknowledgement. */
@@ -121,7 +122,7 @@ export function appendCodingOwnerMessage(input: unknown, value: unknown) {
   if (Buffer.byteLength(request.text) > 65536) throw new Error("Coding owner message exceeds its limit");
   const digest = canonicalDigest(request.text), previous = state.ownerReceipts.find(receipt => receipt.commandId === request.commandId);
   if (previous) { if (previous.digest !== digest) throw new Error("Coding owner message conflict"); return state; }
-  if(state.ownerReceipts.length>=32 || state.messages.length>=256)throw new CodingCapacityError();
+  if(state.ownerReceipts.length>=32 || state.messages.length>=codingMessageLimit)throw new CodingCapacityError();
   return parseCodingCheckpoint({ ...state, ownerReceipts: [...state.ownerReceipts, { commandId: request.commandId, digest }],
     messages: [...state.messages, { role: "user", content: request.text, timestamp: request.timestamp }] });
 }
@@ -134,6 +135,6 @@ export function appendCodingReference(input: unknown, value: unknown) {
   const prior = state.messages.find(message => message.role === "custom" && message.details.report.operationId === report.operationId);
   if (prior) { if (!isDeepStrictEqual(prior, reference)) throw new Error("Coding reference delivery conflict"); return state; }
   const ready = readyCodingCheckpoint(state);
-  if(ready.messages.length>=256)throw new CodingCapacityError();
+  if(ready.messages.length>=codingMessageLimit)throw new CodingCapacityError();
   return parseCodingCheckpoint({ ...ready, messages: [...ready.messages, reference] });
 }

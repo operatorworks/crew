@@ -5,8 +5,10 @@ import { z } from "zod";
 import { questionCardSchema, jobCardSchema, jobActionSchema, commandReceiptSchema, utf8Text } from "@birbcrew/client/contract";
 import { JobStore } from "./job-store.ts";
 import { OperationRefused } from "./job-operations.ts";
-import { codingCalls, codingCheckpointBytes, parseCodingCheckpoint, settleCodingTool } from "./pi-coding-state.ts";
+import { codingCalls, parseCodingCheckpoint, settleCodingTool } from "./pi-coding-state.ts";
 import { parseCodingProposal } from "./pi-coding-tools.ts";
+import { codingCapacityCancellation, planCodingSettlement } from "./pi-coding-capacity.ts";
+import { canonicalDigest } from "./canonical-json.ts";
 
 const scope = z.strictObject({ ownerId: z.string().min(1).max(256), jobId: z.uuid() });
 const source = scope.extend({ episodeId: z.uuid(), nativeCallId: utf8Text(256).min(1) });
@@ -30,6 +32,26 @@ export class JobQuestions {
     const checkpoint = parseCodingCheckpoint(codingJson.read(row.checkpoint));
     if (checkpoint.jobId !== value.jobId || checkpoint.episodeId !== episodeId) throw new OperationRefused("operation_conflict"); return checkpoint;
   }
+  async cancelUnfitBatch(db: PoolClient, input: unknown) {
+    const value = scope.parse(input), job = await this.jobs.get(db, value.ownerId, value.jobId, true);
+    await this.settled(db, value.jobId);
+    let checkpoint = await this.checkpoint(db, value, job.activeEpisode);
+    const pending = checkpoint.pending;
+    if (!pending || planCodingSettlement(checkpoint).kind !== "cancel") return;
+    if ((await db.query("SELECT 1 FROM birbcrew_ts.job_cards WHERE job_id=$1 AND closed_at IS NULL LIMIT 1", [value.jobId])).rowCount) throw new OperationRefused("operation_busy");
+    for (const slot of checkpoint.pending?.slots ?? []) if (slot.kind === "proposed" && slot.toolName === "ask_owner") {
+      checkpoint = settleCodingTool(checkpoint, { role: "toolResult", toolCallId: slot.nativeCallId, toolName: slot.toolName,
+        timestamp: Date.now(), isError: true, content: [{ type: "text", text: codingCapacityCancellation }] });
+    }
+    await db.query("UPDATE birbcrew_ts.job_episodes SET checkpoint=$4 WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3",
+      [value.ownerId,value.jobId,job.activeEpisode,codingJson.stringify(checkpoint)]);
+    const messageId = `batch-capacity:${job.activeEpisode}:${canonicalDigest(pending.proposal)}`;
+    if (!(await db.query(`SELECT 1 FROM birbcrew_ts.job_events WHERE owner_id=$1 AND job_id=$2
+      AND event->'payload'->>'kind'='message' AND event->'payload'->>'messageId'=$3 LIMIT 1`, [value.ownerId,value.jobId,messageId])).rowCount) {
+      await this.jobs.append(db, value.ownerId, value.jobId, "system", { kind: "message", messageId, commandId: null,
+        text: "Remaining proposals were not dispatched because the batch could not reserve enough space for its results. A smaller batch is needed." });
+    }
+  }
   async open(db: PoolClient, input: unknown) {
     const value = source.parse(input), job = await this.jobs.get(db, value.ownerId, value.jobId, true);
     const { rows: [prior] } = await db.query(`SELECT card_id AS "cardId",version,body,episode_id AS "episodeId",native_call_id AS "nativeCallId",closed_at IS NOT NULL AS closed
@@ -38,14 +60,11 @@ export class JobQuestions {
     if (job.activeEpisode !== value.episodeId || job.desired === "stopped" || job.execution.kind === "recovery_required" || ["merged", "closed_unmerged"].includes(job.work)) throw new OperationRefused("operation_busy");
     await this.settled(db, value.jobId);
     const checkpoint = await this.checkpoint(db, value, value.episodeId);
+    if (planCodingSettlement(checkpoint).kind !== "admit") throw new OperationRefused("operation_busy");
     const call = checkpoint.pending && codingCalls(checkpoint.pending.proposal).find(call => call.id === value.nativeCallId);
     const slot = checkpoint.pending?.slots.find(slot => slot.nativeCallId === value.nativeCallId);
     if (!call || slot?.kind !== "proposed" || call.name !== "ask_owner") throw new OperationRefused("operation_conflict");
     if (checkpoint.pending?.slots.some(slot => slot.kind === "proposed" && slot.toolName !== "ask_owner")) throw new OperationRefused("operation_busy");
-    const questions = checkpoint.pending?.slots.filter(slot => slot.kind === "proposed" && slot.toolName === "ask_owner").length ?? 0;
-    // Reserve the full public answer limit, including worst-case JSON escaping,
-    // before promising cards that cannot rotate while their answers are pending.
-    if (Buffer.byteLength(JSON.stringify(checkpoint)) + questions * (6 * 65536 + 4096) > codingCheckpointBytes) throw new OperationRefused("operation_busy");
     const proposal = parseCodingProposal({ name: call.name, arguments: call.arguments });
     if (proposal.kind !== "ask_owner") throw new OperationRefused("operation_conflict");
     const { rows: [count] } = await db.query(`SELECT count(*)::int AS n FROM birbcrew_ts.job_cards WHERE job_id=$1 AND closed_at IS NULL`, [value.jobId]);

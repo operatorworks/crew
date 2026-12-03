@@ -11,6 +11,7 @@ import { OperationRefused, workerTermination } from "./job-operations.ts";
 import { canonicalDigest } from "./canonical-json.ts";
 import { parseCodingCheckpoint, readyCodingCheckpoint } from "./pi-coding-state.ts";
 import { segmentUsage } from "./usage-capture.ts";
+import { planCodingSettlement } from "./pi-coding-capacity.ts";
 
 const scope = z.strictObject({ ownerId: z.string().min(1).max(256), jobId: z.uuid(), generation: z.int().positive().max(Number.MAX_SAFE_INTEGER), workerId: z.uuid() });
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
@@ -20,10 +21,12 @@ const state = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("reserved") }),
   z.strictObject({ kind: z.literal("started") }),
   z.strictObject({ kind: z.literal("completed"), checkpointDigest: digest, text: utf8Text(65536), usage: segmentUsage, termination: workerTermination }),
+  z.strictObject({ kind: z.literal("rejected"), reason: z.literal("checkpoint_capacity"), checkpointDigest: digest,
+    artifactId: z.uuid(), usage: segmentUsage, termination: workerTermination }),
   z.strictObject({ kind: z.literal("abandoned"), reason, wasStarted: z.boolean(), usage: segmentUsage.options[1], termination: workerTermination }),
 ]);
 const segment = target.extend({ episodeId: z.uuid(), sessionId: z.uuid(), inputDigest: digest, modelDigest: digest, state })
-  .refine(value => (value.state.kind !== "completed" && value.state.kind !== "abandoned") || value.state.termination.workerId === value.workerId);
+  .refine(value => value.state.kind === "reserved" || value.state.kind === "started" || value.state.termination.workerId === value.workerId);
 export type JobModelSegment = z.infer<typeof segment>;
 const columns = `owner_id AS "ownerId",job_id AS "jobId",generation::float8 AS generation,worker_id AS "workerId",episode_id AS "episodeId",
   segment_id AS "segmentId",session_id AS "sessionId",input_digest AS "inputDigest",model_digest AS "modelDigest",state`;
@@ -69,6 +72,8 @@ export class JobModelSegments {
     const job = await this.eligible(db, value);
     if (job.activeEpisode !== value.episodeId) throw new OperationRefused("operation_conflict");
     const prepared = readyCodingCheckpoint(await this.checkpoint(db, value));
+    if ((await db.query(`SELECT 1 FROM birbcrew_ts.job_model_segments WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3
+      AND input_digest=$4 AND state->>'kind'='rejected' LIMIT 1`, [value.ownerId,value.jobId,value.episodeId,canonicalDigest(prepared)])).rowCount) throw new OperationRefused("operation_busy");
     if (!prepared.messages.some(message => message.role === "user") || prepared.segmentIds.length >= 128) throw new OperationRefused("recovery_required");
     const last = prepared.messages.findLast(message => message.role !== "system");
     if (last?.role !== "user" && last?.role !== "toolResult" && last?.role !== "custom") throw new OperationRefused("operation_busy");
@@ -85,7 +90,7 @@ export class JobModelSegments {
   }
   async claimStart(db: PoolClient, input: unknown) {
     const value = target.parse(input), saved = await this.current(db, value);
-    if (saved.state.kind === "completed" || saved.state.kind === "abandoned") return { kind: "settled", segment: saved } as const;
+    if (saved.state.kind !== "reserved" && saved.state.kind !== "started") return { kind: "settled", segment: saved } as const;
     if (saved.state.kind === "started") return { kind: "reconcile", segment: saved } as const;
     await this.eligible(db, value);
     if (canonicalDigest(await this.checkpoint(db, saved)) !== saved.inputDigest) throw new OperationRefused("operation_conflict");
@@ -110,11 +115,16 @@ export class JobModelSegments {
   }
   async complete(db: PoolClient, input: unknown) {
     const value = target.extend({ checkpoint: z.unknown(), text: utf8Text(65536), usage: segmentUsage, termination: workerTermination }).parse(input);
-    const saved = await this.current(db, value), next = parseCodingCheckpoint(value.checkpoint);
-    const completed = state.parse({ kind: "completed", checkpointDigest: canonicalDigest(next), text: value.text, usage: value.usage, termination: value.termination });
+    const saved = await this.current(db, value), next = parseCodingCheckpoint(value.checkpoint), checkpointDigest = canonicalDigest(next);
+    const completed = state.parse({ kind: "completed", checkpointDigest, text: value.text, usage: value.usage, termination: value.termination });
     if (value.termination.workerId !== saved.workerId) throw new OperationRefused("operation_conflict");
     if (saved.state.kind === "completed") {
       if (canonicalDigest(saved.state) !== canonicalDigest(completed)) throw new OperationRefused("operation_conflict"); return saved;
+    }
+    if (saved.state.kind === "rejected") {
+      if (saved.state.checkpointDigest !== checkpointDigest || canonicalDigest(saved.state.usage) !== canonicalDigest(value.usage) ||
+          canonicalDigest(saved.state.termination) !== canonicalDigest(value.termination)) throw new OperationRefused("operation_conflict");
+      return saved;
     }
     if (saved.state.kind !== "started") throw new OperationRefused("operation_conflict");
     const { rows: [partial] } = await db.query<{ text: string }>("SELECT text FROM birbcrew_ts.job_model_streams WHERE segment_id=$1", [saved.segmentId]);
@@ -132,6 +142,20 @@ export class JobModelSegments {
         systems.some(message => message.role !== "system") || !response || response.role !== "assistant" || contentText(response.content, "") !== value.text ||
         (!next.pending && (!value.text || response.stopReason !== "stop")) || next.pending?.slots.some(slot => slot.kind !== "proposed") ||
         (value.usage.model !== null && value.usage.model !== prior.model.id)) throw new OperationRefused("operation_conflict");
+    if (planCodingSettlement(next).kind === "reject") {
+      const artifactId = randomUUID();
+      await db.query("INSERT INTO birbcrew_ts.job_artifacts(owner_id,job_id,artifact_id,body) VALUES($1,$2,$3,$4)",
+        [value.ownerId,value.jobId,artifactId,codingJson.stringify({ kind: "model_capacity_evidence", version: 1,
+          segmentId: saved.segmentId, inputDigest: saved.inputDigest, checkpointDigest, response })]);
+      const rejected = await this.setState(db, saved, { kind: "rejected", reason: "checkpoint_capacity", checkpointDigest,
+        artifactId, usage: value.usage, termination: value.termination });
+      const { rows: [stream] } = await db.query<{ text: string }>("DELETE FROM birbcrew_ts.job_model_streams WHERE segment_id=$1 RETURNING text", [saved.segmentId]);
+      if (stream) await this.jobs.append(db, saved.ownerId, saved.jobId, "model", { kind: "message_abandoned", messageId: `model:${saved.segmentId}`, text: stream.text });
+      await this.jobs.append(db, saved.ownerId, saved.jobId, "system", { kind: "message", commandId: null, messageId: `model-capacity:${saved.segmentId}`,
+        text: "The model's proposal cannot fit its results in this episode. No tools from that proposal ran. Send a follow-up asking for a smaller batch to continue." });
+      await this.jobs.transition(db, saved.ownerId, saved.jobId, { desired: job.desired, execution: job.execution, work: "blocked" });
+      return rejected;
+    }
     await db.query(`UPDATE birbcrew_ts.job_episodes SET checkpoint=$3 WHERE owner_id=$1 AND episode_id=$2`, [value.ownerId, saved.episodeId, codingJson.stringify(next)]);
     const result = await this.setState(db, saved, completed);
     if (value.text) await this.jobs.append(db, saved.ownerId, saved.jobId, "model", { kind: "message", messageId: `model:${saved.segmentId}`, commandId: null, text: value.text });
@@ -141,7 +165,7 @@ export class JobModelSegments {
   async abandon(db: PoolClient, input: unknown) {
     const value = target.extend({ reason, termination: workerTermination }).parse(input), saved = await this.current(db, value);
     if (value.termination.workerId !== saved.workerId) throw new OperationRefused("operation_conflict");
-    if (saved.state.kind === "completed") throw new OperationRefused("operation_conflict");
+    if (saved.state.kind === "completed" || saved.state.kind === "rejected") throw new OperationRefused("operation_conflict");
     if (saved.state.kind === "abandoned") {
       if (saved.state.reason !== value.reason || canonicalDigest(saved.state.termination) !== canonicalDigest(value.termination)) throw new OperationRefused("operation_conflict"); return saved;
     }

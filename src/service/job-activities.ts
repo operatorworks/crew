@@ -108,6 +108,10 @@ export class JobController {
       if (saved.job.execution.kind === "stopped" || ["merged", "closed_unmerged"].includes(saved.job.work)) return { kind: "terminal", revision };
       const checkpoint = saved.checkpoint;
       const ready = checkpoint && !checkpoint.pending?.slots.some(slot => slot.kind === "proposed") ? readyCodingCheckpoint(checkpoint) : null;
+      if (ready && (await this.store.transaction(db => db.query(`SELECT 1 FROM birbcrew_ts.job_model_segments WHERE owner_id=$1 AND job_id=$2
+        AND episode_id=$3 AND input_digest=$4 AND state->>'kind'='rejected' LIMIT 1`, [key.ownerId,key.jobId,ready.episodeId,canonicalDigest(ready)]))).rowCount) {
+        return { kind: "waiting", revision, delayMs: 10_000 };
+      }
       const last = ready?.messages.findLast(message => message.role !== "system");
       if (saved.job.desired === "running" && !["paused", "interrupted", "recovery_required"].includes(saved.job.execution.kind) &&
           !["waiting_owner", "watching_pr"].includes(saved.job.work) && (last?.role === "user" || last?.role === "toolResult" || last?.role === "custom")) return { kind: "ready", revision };
@@ -399,6 +403,8 @@ export class JobController {
         for (const row of completed) await this.relay.releaseResult({ ...key, generation: claim.generation, operationId: row.operation_id });
         saved = await this.read(key);
         if (!saved.pending.some(row => row.payload.kind === "stop" || row.payload.kind === "interrupt")) {
+          await this.store.transaction(db => this.questions.cancelUnfitBatch(db, key));
+          saved = await this.read(key);
           for (const slot of saved.checkpoint?.pending?.slots ?? []) if (slot.kind === "proposed" && slot.toolName === "ask_owner") {
             await this.store.transaction(db => this.questions.open(db, { ...key, episodeId: saved.job.activeEpisode, nativeCallId: slot.nativeCallId }));
           }

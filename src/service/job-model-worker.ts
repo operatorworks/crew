@@ -215,7 +215,9 @@ export async function withJobModelWorker<T>(input: unknown, store: Pick<MemberSt
         });
       }
       const output = saved.phase.outcome, termination = saved.phase.termination;
-      return store.transaction(db => models.complete(db, { ...target, checkpoint: output.checkpoint, text: output.text, usage: output.usage, termination }));
+      const committed = await store.transaction(db => models.complete(db, { ...target, checkpoint: output.checkpoint, text: output.text, usage: output.usage, termination }));
+      if (committed.state.kind === "rejected") console.error(JSON.stringify({ event: "coding_model_capacity_rejected", jobId: value.jobId, segmentId: committed.segmentId }));
+      return committed;
     }
     async function release(input: unknown, runtime: ReleaseRuntime, recovery?: z.infer<typeof recoveryCleanupRequest>["attempts"]) {
       assertActive(); const value = executionScope.parse(input), owner = { ownerId: value.ownerId, jobId: value.jobId };
@@ -248,7 +250,7 @@ export async function withJobModelWorker<T>(input: unknown, store: Pick<MemberSt
           device: lock.dev.toString(), inode: lock.ino.toString(), noModelStartIntent: model === null || model.state.kind === "reserved", at,
         }) });
         if (model && (model.jobId !== value.jobId || model.generation !== value.generation)) throw new OperationRefused("operation_conflict");
-        if (model?.state.kind === "completed" || model?.state.kind === "abandoned") proof = model.state.termination;
+        if (model?.state.kind === "completed" || model?.state.kind === "rejected" || model?.state.kind === "abandoned") proof = model.state.termination;
         else if (model) {
           const { rows: [urgent] } = await db.query(`SELECT payload->>'kind' AS kind FROM birbcrew_ts.job_commands WHERE job_id=$1
             AND receipt->'outcome'->>'kind'='admitted' AND payload->>'kind' IN ('stop','interrupt','message')

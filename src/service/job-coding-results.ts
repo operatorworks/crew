@@ -11,6 +11,7 @@ import { codingToolKind } from "./job-tools.ts";
 import { readNativeResult, saveNativeResult } from "./job-native-results.ts";
 import { appendToolObservation } from "./job-tool-observation.ts";
 import { toolDisplayText } from "./job-tool-text.ts";
+import { codingCapacityCancellation } from "./pi-coding-capacity.ts";
 
 const delivery = runtimeScope.extend({ ownerId: z.string().min(1).max(256), operationId: z.uuid(), attemptId: z.uuid() });
 const cancellationText = {
@@ -20,6 +21,7 @@ const cancellationText = {
   owner_question: "Not dispatched: the model yielded for an owner answer.",
   execution_cancelled: "Not dispatched: the execution was cancelled before this tool started.",
   input_limit: "Not dispatched: the encoded request exceeds the execution input limit. Reduce or split the requested input.",
+  capacity_limit: codingCapacityCancellation,
 };
 
 /** Native delivery and its SQL receipt commit together. A restarted model worker

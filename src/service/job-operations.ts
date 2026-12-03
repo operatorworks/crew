@@ -10,6 +10,7 @@ import { runtimeAttempt, runtimeCompletion, runtimeLinkedOperation, runtimeLinke
 import { JobStore } from "./job-store.ts";
 import { linkedScopeArtifact } from "./job-recovery-scope-schema.ts";
 import { appendToolObservation } from "./job-tool-observation.ts";
+import { planCodingSettlement } from "./pi-coding-capacity.ts";
 
 const uuid = z.uuid();
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
@@ -29,7 +30,7 @@ const exitEvidence = z.strictObject({
 });
 export const workerTermination = z.strictObject({ workerId: uuid, terminatedAt: z.iso.datetime(), evidenceDigest: digest });
 const uncertainReason = z.enum(["lost_reply", "handle_unproven", "termination_unproven", "result_unproven"]);
-const cancellationReason = z.enum(["owner_control", "owner_recovery", "owner_steering", "owner_question", "execution_cancelled", "input_limit"]);
+const cancellationReason = z.enum(["owner_control", "owner_recovery", "owner_steering", "owner_question", "execution_cancelled", "input_limit", "capacity_limit"]);
 const dispatched = z.strictObject({ kind: z.literal("dispatched") });
 const uncertain = z.strictObject({ kind: z.literal("uncertain"), reason: uncertainReason });
 const completed = z.strictObject({ kind: z.literal("completed"), result: operationResult, exit: exitEvidence });
@@ -193,6 +194,11 @@ export class JobOperations {
       if (saved.inputDigest !== hash) throw new OperationRefused("operation_conflict");
       return saved;
     }
+    if (!cancellation) {
+      const admission = await this.settlement(db, value);
+      if (admission.kind === "reject") throw new OperationRefused("operation_busy");
+      if (admission.kind === "cancel") cancellation = "capacity_limit";
+    }
     if (cancellation) await this.validateCancellation(db, value, cancellation, hash);
     else {
       await this.requireNoOtherOperation(db, value.jobId);
@@ -218,7 +224,12 @@ export class JobOperations {
     if (checkpoint.jobId !== value.jobId || checkpoint.episodeId !== value.episodeId || !call || slot?.kind !== "proposed") throw new OperationRefused("operation_conflict");
     const proposal = parseCodingProposal({ name: call.name, arguments: call.arguments });
     if (proposal.kind !== value.kind || canonicalDigest(proposal) !== hash ||
+        (reason === "capacity_limit" && planCodingSettlement(checkpoint).kind !== "cancel") ||
         (reason === "owner_question" && !calls.slice(0, index).some(call => call.name === "ask_owner"))) throw new OperationRefused("operation_conflict");
+  }
+  private async settlement(db: PoolClient, value: { ownerId: string; jobId: string; episodeId: string }) {
+    const { rows: [row] } = await db.query("SELECT checkpoint FROM birbcrew_ts.job_episodes WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3", [value.ownerId,value.jobId,value.episodeId]);
+    return row?.checkpoint ? planCodingSettlement(codingJson.read(row.checkpoint)) : { kind: "admit" } as const;
   }
   private async requireNoOtherOperation(db: PoolClient, jobId: string) {
     const { rowCount } = await db.query(`SELECT 1 WHERE birbcrew_ts.job_has_holding_operation($1) LIMIT 1`, [jobId]);
@@ -411,6 +422,13 @@ export class JobOperations {
     if (saved.state.kind !== "reserved") return { kind: "reconcile", operation: saved } as const;
     if (saved.generation !== value.generation) throw new OperationRefused("stale_generation");
     await this.requireSafeBoundary(db, value.jobId);
+    const admission = await this.settlement(db, saved);
+    if (admission.kind === "reject") throw new OperationRefused("operation_busy");
+    if (admission.kind === "cancel") {
+      await this.validateCancellation(db, { ownerId: saved.ownerId, jobId: saved.jobId, generation: saved.generation,
+        episodeId: saved.episodeId, nativeCallId: saved.origin.nativeCallId, kind: saved.kind, input: saved.input }, "capacity_limit", saved.inputDigest);
+      return { kind: "settled", operation: await this.cancelBeforeDispatch(db, { ...value, reason: "capacity_limit" }) } as const;
+    }
     const next = await this.setState(db, saved, { kind: "dispatched" });
     return { kind: "start", operation: next, containerName: `crew-attempt-${saved.attemptId}` } as const;
   }
