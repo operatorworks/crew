@@ -6,7 +6,7 @@ import { z } from "zod";
 import { canonicalDigest } from "./canonical-json.ts";
 import { effectScope } from "./job-operation-contract.ts";
 import { physicalStartDecision } from "./job-physical-start-contract.ts";
-import { brokerAdoption, brokerAttempt, brokerDeath, brokerExit, brokerHandle, brokerIntent, brokerRegistry, brokerRegistryIdentity, brokerTarget, type BrokerAttempt } from "./job-broker-contract.ts";
+import { brokerAdoption, brokerAttempt, brokerDeath, brokerExit, brokerHandle, brokerIntent, brokerRegistry, brokerRegistryIdentity, brokerScope, brokerTarget, type BrokerAttempt } from "./job-broker-contract.ts";
 import { operationResult } from "./job-operation-contract.ts";
 
 const identity = brokerRegistryIdentity;
@@ -188,6 +188,14 @@ export class BrokerState {
       const authority = this.authority(scope);
       if (authority.phase === "active") await this.persist({ ...this.value, jobs: this.value.jobs.map(job => job.jobId === scope.jobId ? { ...job, phase: "quiescing" } : job) });
       return this.value.attempts.filter(attempt => attempt.jobId === scope.jobId).map(attempt => structuredClone(attempt));
+    });
+  }
+  retainDiscoveredScope(input: unknown, scopeInput: unknown) {
+    const target = brokerTarget.parse(input), scope = brokerScope.parse(scopeInput);
+    return this.serial(async () => {
+      const attempt = this.find(target), phase = attempt.phase;
+      if (phase.kind !== "uncertain" || phase.launch.kind !== "intent" || phase.death) return refuse("broker_conflict");
+      return this.replace(brokerAttempt.parse({ ...attempt, phase: { ...phase, launch: { kind: "scoped", scope } } }));
     });
   }
   recordDeath(input: unknown, deathInput: unknown) {

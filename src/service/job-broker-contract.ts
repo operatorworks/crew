@@ -35,14 +35,17 @@ export const brokerIntent = brokerTarget.extend({ prepared: brokerPrepared }).re
 export const brokerAuthority = effectScope.extend({ adoptionId: uuid, phase: z.enum(["active", "quiescing", "quiesced"]) });
 export const brokerAdoption = z.strictObject({ jobId: uuid, previousGeneration: effectScope.shape.generation.or(z.literal(0)), adoptionId: uuid });
 export const brokerActor = z.strictObject({ bootId: uuid, pid: z.int().positive().max(4194304), birth: z.string().regex(/^[0-9]{1,20}$/) });
+export const brokerScope = z.strictObject({ attemptId: uuid, bootId: uuid, credentialUid: z.int().min(1000).max(60000),
+  cgroupInode: z.string().regex(/^[1-9][0-9]{0,19}$/) });
 export const brokerHandle = z.strictObject({ version: z.literal(1), attemptId: uuid, nonce: digest,
   supervisor: brokerActor, worker: brokerActor, credentialUid: z.int().min(1000).max(60000),
   cgroupInode: z.string().regex(/^[1-9][0-9]{0,19}$/) })
   .refine(value => value.supervisor.bootId === value.worker.bootId && value.supervisor.pid !== value.worker.pid);
 export const brokerDeath = z.strictObject({ version: z.literal(1), attemptId: uuid, bootId: uuid,
   cgroupInode: brokerHandle.shape.cgroupInode, observedBy: brokerActor, observedAt: z.iso.datetime(),
-  procsEmpty: z.literal(true), populated: z.literal(false), originalProcessesGone: z.literal(true), evidenceDigest: digest })
-  .refine(({ evidenceDigest, ...value }) => value.bootId === value.observedBy.bootId && evidenceDigest === canonicalDigest(value));
+  procsEmpty: z.literal(true), populated: z.literal(false), observedProcesses: z.array(brokerActor).max(65536), observedProcessesGone: z.literal(true), evidenceDigest: digest })
+  .refine(({ evidenceDigest, ...value }) => value.bootId === value.observedBy.bootId && value.observedProcesses.every(actor => actor.bootId === value.bootId) &&
+    new Set(value.observedProcesses.map(actor => actor.pid)).size === value.observedProcesses.length && evidenceDigest === canonicalDigest(value));
 export const brokerExit = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("exit"), code: z.int().min(0).max(255) }),
   z.strictObject({ kind: z.literal("signal"), signal: z.int().min(1).max(64) }),
@@ -50,6 +53,7 @@ export const brokerExit = z.discriminatedUnion("kind", [
 const launched = z.strictObject({ handle: brokerHandle, start: physicalStartReceipt });
 const launch = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("intent") }),
+  z.strictObject({ kind: z.literal("scoped"), scope: brokerScope }),
   z.strictObject({ kind: z.literal("gated"), handle: brokerHandle }),
   launched.extend({ kind: z.literal("spent") }),
 ]);
@@ -66,8 +70,17 @@ export const brokerAttempt = brokerIntent.safeExtend({ phase: brokerPhase }).ref
   const phase = value.phase, facts = phase.kind === "uncertain" ? phase.launch : phase;
   if ("handle" in facts && facts.handle.attemptId !== value.attemptId) return false;
   if ("start" in facts && (canonicalDigest(brokerTarget.strip().parse(facts.start)) !== canonicalDigest(brokerTarget.strip().parse(value)) || facts.start.nonce !== facts.handle.nonce)) return false;
-  if ("death" in phase && phase.death && (!("handle" in facts) || phase.death.attemptId !== value.attemptId ||
-    phase.death.bootId !== facts.handle.supervisor.bootId || phase.death.cgroupInode !== facts.handle.cgroupInode)) return false;
+  if ("scope" in facts && facts.scope.attemptId !== value.attemptId) return false;
+  if ("death" in phase && phase.death) {
+    const death = phase.death;
+    if (death.attemptId !== value.attemptId) return false;
+    if ("handle" in facts) {
+      if (death.bootId !== facts.handle.supervisor.bootId || death.cgroupInode !== facts.handle.cgroupInode ||
+        ![facts.handle.supervisor, facts.handle.worker].every(original => death.observedProcesses.some(actor => canonicalDigest(actor) === canonicalDigest(original)))) return false;
+    } else if ("scope" in facts) {
+      if (death.bootId !== facts.scope.bootId || death.cgroupInode !== facts.scope.cgroupInode) return false;
+    } else return false;
+  }
   return true;
 });
 export type BrokerAttempt = z.infer<typeof brokerAttempt>;

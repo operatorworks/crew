@@ -1,3 +1,4 @@
+import { BrokerProcesses } from "../../src/service/job-broker-processes.ts";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -17,4 +18,10 @@ test("an ordinary caller cannot start the Root broker service or open its state"
   await assert.rejects(promisify(execFile)(fileURLToPath(new URL("../../.proof/bin/job-broker-service-launch",import.meta.url)),
     ["/must-not-open-state","/must-not-read-node","/must-not-read-service","/must-not-read-config"]),
   error => error instanceof Error && "stderr" in error && typeof error.stderr === "string" && error.stderr.includes('"root_broker_required"'));
+});
+
+
+test("an ordinary caller cannot inspect or kill broker process scopes", async () => {
+  assert.notEqual(process.getuid?.(),0);
+  await assert.rejects(BrokerProcesses.open({ cgroupRoot: "/sys/fs/cgroup/must-not-open", credentialUid: 1000 }), /broker_process_unproven/);
 });

@@ -34,7 +34,9 @@ try {
     await activeVm.fs.mkdir(dirname(join(prefix,path)),{ recursive: true, mode: 0o755 }); await activeVm.fs.writeFile(join(prefix,path),bytes);
     inputs.push({ path, digest: hash(bytes) });
   }
-  for (const path of ["src/service/job-broker-launch-contract.ts","tests/proof/broker-scope-guest.mts","tests/proof/broker-scope-child.mjs"]) await stage(path,await readFile(new URL(path,repository)));
+  for (const path of ["src/service/job-broker-launch-contract.ts", "src/service/job-broker-processes.ts", "src/service/job-broker-contract.ts",
+    "src/service/job-operation-contract.ts", "src/service/job-physical-start-contract.ts", "src/service/job-git-network.ts", "src/service/job-git-objects.ts",
+    "src/service/job-github-contract.ts", "src/service/canonical-json.ts", "tests/proof/broker-scope-guest.mts", "tests/proof/broker-scope-child.mjs"]) await stage(path,await readFile(new URL(path,repository)));
   async function dependency(local: URL,destination: string) {
     for (const entry of await readdir(local,{ withFileTypes: true })) {
       if (entry.isDirectory()) await dependency(new URL(`${entry.name}/`,local),`${destination}/${entry.name}`);
@@ -43,12 +45,15 @@ try {
     }
   }
   await dependency(new URL("node_modules/zod/",repository),"node_modules/zod");
+  await dependency(new URL("packages/client/dist/", repository), "node_modules/@birbcrew/client/dist");
+  await stage("node_modules/@birbcrew/client/package.json", await readFile(new URL("packages/client/package.json", repository)));
   const source = new URL("native/job-broker-launch.c",repository), binary = join(directory,"job-broker-launch");
   inputs.push({ path: "native/job-broker-launch.c", digest: hash(await readFile(source)) });
   inputs.push({ path: "native/job-broker-path.h", digest: hash(await readFile(new URL("native/job-broker-path.h", repository))) });
   execFileSync("cc",["-static","-std=c11","-O2","-Wall","-Wextra","-Werror","-Wl,-z,relro,-z,now",fileURLToPath(source),"-o",binary],{ timeout: 30000 });
   await stage("bin/job-broker-launch",await readFile(binary)); await stage("package.json",Buffer.from('{"type":"module","private":true}'));
   const permissions = await vm.exec(["/bin/chmod","0555",`${prefix}/bin/job-broker-launch`]); assert.equal(permissions.exitCode,0,permissions.stderr);
+  const owners = await vm.exec(["/bin/chown", "-R", "0:0", prefix]); assert.equal(owners.exitCode, 0, owners.stderr);
   const token = randomUUID(); await vm.fs.writeFile("/run/crew-broker-scope-owned-guest.json",JSON.stringify({ token, imageId }));
   const result = await vm.exec(["/usr/bin/node",`${prefix}/tests/proof/broker-scope-guest.mts`,token],{ env: { NODE_OPTIONS: "", NODE_PATH: "" }, signal: AbortSignal.timeout(60000) });
   assert.equal(result.exitCode,0,result.stderr);
@@ -56,6 +61,7 @@ try {
     sqlAndCredentialedGitBroker: z.literal("not_exercised"), gateWithheldDidNotExecute: z.literal(true), incorrectAndExpiredGateRefused: z.literal(true),
     replaceableProgramAncestorRefused: z.literal(true), duplicateAttemptRefused: z.literal(true),
     outsideSameUidMigrationPositiveControl: z.literal(true), writableAncestorRefused: z.literal(true), protectedAncestorMigrationDenied: z.literal(true), outsideSameUidProcHidden: z.literal(true),
+    realHandleIndependentlyObserved: z.literal(true), productionScopeDeathReceipt: z.literal(true), liveAndWrongScopeDeathRefused: z.literal(true), lostReadyScopeTerminatedWithoutFakeHandle: z.literal(true),
     allCapabilitiesDropped: z.literal(true), readonlyCgroupMount: z.literal(true), pidNamespaceInit: z.literal(true),
     actualDetachedDoubleForkTerminated: z.literal(true), fullScopeEmpty: z.literal(true), unrelatedSameUidProcessSurvived: z.literal(true),
     noCredentialsBeforeGate: z.literal(true), inheritedEnvironmentCleared: z.literal(true) }).passthrough(), ownedProcessesReaped: z.literal(true),

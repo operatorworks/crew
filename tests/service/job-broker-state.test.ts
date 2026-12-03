@@ -58,7 +58,7 @@ function receipts(f: Awaited<ReturnType<typeof fixture>>, value: ReturnType<type
   const start = { ...brokerTarget.strip().parse(value), installationId: f.config.installationId, instanceId: f.config.instanceId, nonce,
     version: 1, catalogDigest: "f".repeat(64), claimedAt: new Date().toISOString() };
   const evidence = { version: 1, attemptId: value.attemptId, bootId, cgroupInode: handle.cgroupInode,
-    observedBy: { bootId, pid: 323, birth: "125" }, observedAt: new Date().toISOString(), procsEmpty: true, populated: false, originalProcessesGone: true };
+    observedBy: { bootId, pid: 323, birth: "125" }, observedAt: new Date().toISOString(), procsEmpty: true, populated: false, observedProcesses: [handle.supervisor, handle.worker], observedProcessesGone: true };
   return { handle, start, death: { ...evidence, evidenceDigest: canonicalDigest(evidence) } };
 }
 async function reopen(f: Awaited<ReturnType<typeof fixture>>) {
@@ -206,3 +206,19 @@ for (const corruption of ["broker.json", "broker-instance.json", "rollback"] as 
     } finally { await current.kill(); await rm(f.directory, { recursive: true, force: true }); }
   });
 }
+
+
+test("a discovered scope can settle physical cleanup while a lost Ready leaves the operation unknown", async () => {
+  const f = await fixture(); let current = await connect(f);
+  try {
+    assert.ok(current.ready, current.stderr());
+    const value = intent(), facts = receipts(f, value), target = brokerTarget.strip().parse(value), scope = { jobId: value.jobId, generation: 1 };
+    result(await current.call("adopt", { jobId: value.jobId, previousGeneration: 0, adoptionId: randomUUID() }));
+    result(await current.call("reserve", value)); await current.kill(); current = await reopen(f);
+    result(await current.call("discovered", target, { attemptId: value.attemptId, bootId: facts.handle.supervisor.bootId,
+      cgroupInode: facts.handle.cgroupInode, credentialUid: facts.handle.credentialUid }));
+    const saved = brokerAttempt.parse(result(await current.call("death", target, facts.death)));
+    assert.equal(saved.phase.kind, "uncertain"); result(await current.call("quiesce", scope));
+    assert.deepEqual(await current.call("adopt", { jobId: value.jobId, previousGeneration: 1, adoptionId: randomUUID() }), { code: "broker_recovery_required" });
+  } finally { await current.kill(); await rm(f.directory, { recursive: true, force: true }); }
+});

@@ -9,7 +9,7 @@ const state = await (config.create ? BrokerState.create : BrokerState.open).call
 });
 process.stdout.write('{"ready":true}\n');
 for await (const line of createInterface({ input: process.stdin })) {
-  const { action, value, extra } = z.strictObject({ action: z.enum(["environment", "snapshot", "adopt", "reserve", "status", "handle", "spend", "running", "complete", "ack", "seal", "death", "quiesce"]),
+  const { action, value, extra } = z.strictObject({ action: z.enum(["environment", "snapshot", "adopt", "reserve", "status", "handle", "spend", "running", "complete", "ack", "seal", "discovered", "death", "quiesce"]),
     value: z.unknown().optional(), extra: z.unknown().optional() }).parse(JSON.parse(line));
   try {
     let result: unknown;
@@ -27,6 +27,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       case "complete": result = await state.complete(value, extra); break;
       case "ack": result = await state.acknowledge(value, z.string().parse(extra)); break;
       case "seal": result = await state.beginTermination(value); break;
+      case "discovered": result = await state.retainDiscoveredScope(value, extra); break;
       case "death": result = await state.recordDeath(value, extra); break;
       case "quiesce": await state.quiesce(value); result = null; break;
     }

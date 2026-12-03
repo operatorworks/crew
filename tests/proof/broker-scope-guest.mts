@@ -5,6 +5,8 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { chmod, chown, copyFile, lstat, mkdir, readFile, rm, rmdir, stat, statfs, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { BrokerProcesses } from "../../src/service/job-broker-processes.ts";
+import { brokerDeath, brokerHandle } from "../../src/service/job-broker-contract.ts";
 import { brokerLaunchReceipt } from "../../src/service/job-broker-launch-contract.ts";
 import { z } from "zod";
 
@@ -45,7 +47,7 @@ async function launch(attemptId: string,token: string) {
   assert.ok(ids.includes(receipt.pid)); assert.ok(ids.includes(receipt.childPid));
   return { ...operation, receipt, scope, stderr: () => stderr };
 }
-let evidence: unknown;
+let evidence: unknown, processes: BrokerProcesses | null = null;
 try {
   for (const path of ["/","/opt",prefix,prefix + "/bin",prefix + "/tests",prefix + "/tests/proof"]) {
     await chown(path,0,0); await chmod(path,0o755);
@@ -74,10 +76,18 @@ try {
   let mutableError = ""; mutable.child.stdout?.resume(); mutable.child.stderr?.on("data",bytes => { mutableError += bytes.toString(); }); await mutable.closed;
   assert.ok(mutableError.includes("unsafe_broker_program_parent"));
 
+  processes = await BrokerProcesses.open({ cgroupRoot: brokerRoot, credentialUid: 1000 });
   const withheld = await launch(randomUUID(),randomBytes(32).toString("hex"));
+  const withheldHandle = await processes.observeReady(withheld.receipt);
   assert.equal(await exists(join(root,"output/worker.json")),false); withheld.child.stdin?.end(); await withheld.closed;
   assert.ok(withheld.stderr().includes("broker_gate_refused")); assert.ok(await empty(withheld.scope));
+  brokerDeath.parse(await processes.proveDeath(withheldHandle));
   assert.equal(await exists(join(root,"output/worker.json")),false);
+  const unretained = await launch(randomUUID(), randomBytes(32).toString("hex"));
+  const discovered = await processes.discoverScope({ attemptId: unretained.receipt.attemptId, cgroupInode: unretained.receipt.cgroupInode });
+  const unretainedDeath = brokerDeath.parse(await processes.terminateDiscovered(discovered)); await unretained.closed;
+  assert.equal(unretainedDeath.attemptId, discovered.attemptId); assert.ok(unretainedDeath.observedProcesses.length >= 2);
+  assert.ok(await empty(unretained.scope));
   const wrongGate = await launch(randomUUID(),randomBytes(32).toString("hex")); wrongGate.child.stdin?.end("invalid-gate\n"); await wrongGate.closed;
   assert.ok(wrongGate.stderr().includes("broker_gate_refused")); assert.ok(await empty(wrongGate.scope));
   const expiredGate = await launch(randomUUID(),randomBytes(32).toString("hex"));
@@ -85,6 +95,12 @@ try {
   assert.ok(await empty(expiredGate.scope)); assert.equal(await exists(join(root,"output/worker.json")),false);
 
   const attemptId = randomUUID(), token = randomBytes(32).toString("hex"), running = await launch(attemptId,token);
+  const handle = brokerHandle.parse(await processes.observeReady(running.receipt));
+  assert.equal(handle.supervisor.pid, running.receipt.pid); assert.equal(handle.worker.pid, running.receipt.childPid);
+  assert.equal(handle.attemptId, attemptId); assert.equal(handle.nonce, token);
+  await assert.rejects(processes.proveDeath(handle), /broker_process_unproven/);
+  await assert.rejects(processes.terminate({ ...handle, cgroupInode: "9999999999999999999" }), /broker_process_unproven/);
+  await assert.rejects(processes.observeReady({ ...running.receipt, childPid: peer.child.pid }), /broker_process_unproven/);
   const duplicate = track(spawn(binary,[brokerRoot,attemptId,"1000","1000",node,worker,token],{ env: {}, stdio: ["ignore","pipe","pipe"] }));
   let duplicateError = ""; duplicate.child.stdout?.resume(); duplicate.child.stderr?.on("data",bytes => { duplicateError += bytes.toString(); }); await duplicate.closed;
   assert.ok(duplicateError.includes("broker_attempt_already_exists")); assert.equal(await exists(join(root,"output/worker.json")),false);
@@ -97,7 +113,12 @@ try {
   assert.equal(observed.credentialDigest,createHash("sha256").update(secret).digest("hex"));
   const first = (await stat(join(root,"output/heartbeat"))).size; await until(async () => (await stat(join(root,"output/heartbeat"))).size > first);
   const members = (await readFile(join(running.scope,"cgroup.procs"),"utf8")).trim().split("\n").map(Number); assert.ok(members.length>=3);
-  await writeFile(join(running.scope,"cgroup.kill"),"1"); await running.closed; await until(() => empty(running.scope));
+  const inventory = await processes.inventory();
+  assert.equal(inventory.find(entry => entry.attemptId === attemptId)?.populated, true);
+  const death = brokerDeath.parse(await processes.terminate(handle)); await running.closed; await until(() => empty(running.scope));
+  assert.equal(death.attemptId, attemptId); assert.equal(death.cgroupInode, handle.cgroupInode);
+  assert.equal(death.bootId, handle.supervisor.bootId); assert.equal(death.observedBy.pid, process.pid);
+  brokerDeath.parse(await processes.proveDeath(handle));
   for (const pid of members) await assert.rejects(readFile(`/proc/${pid}/stat`));
   const stopped = (await stat(join(root,"output/heartbeat"))).size; await delay(100); assert.equal((await stat(join(root,"output/heartbeat"))).size,stopped);
   assert.equal(peer.child.exitCode,null,"The separate same-UID process must survive scope termination");
@@ -105,10 +126,12 @@ try {
     gateWithheldDidNotExecute: true, incorrectAndExpiredGateRefused: true, replaceableProgramAncestorRefused: true,
     duplicateAttemptRefused: true, outsideSameUidMigrationPositiveControl: true, writableAncestorRefused: true,
     protectedAncestorMigrationDenied: observed.ancestorMigrationDenied, outsideSameUidProcHidden: observed.outsideSameUidProcHidden,
+    realHandleIndependentlyObserved: true, productionScopeDeathReceipt: true, liveAndWrongScopeDeathRefused: true, lostReadyScopeTerminatedWithoutFakeHandle: true,
     allCapabilitiesDropped: observed.allCapabilitiesDropped, readonlyCgroupMount: observed.cgroupMountReadonly,
     pidNamespaceInit: observed.pidNamespaceInit, actualDetachedDoubleForkTerminated: true, fullScopeEmpty: true,
     unrelatedSameUidProcessSurvived: true, noCredentialsBeforeGate: true, inheritedEnvironmentCleared: true, receipt: running.receipt };
 } finally {
+  await processes?.close();
   for (const scope of scopes) if (await exists(scope)) { await writeFile(join(scope,"cgroup.kill"),"1"); await until(() => empty(scope)); }
   for (const { child } of children) if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
   await Promise.all(children.map(child => child.closed));

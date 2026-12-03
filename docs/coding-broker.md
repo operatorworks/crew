@@ -328,3 +328,28 @@ backend cleanup, and ACK-authorized receipt garbage collection remain required
 before enabling Native publication tools. The current registry retains at most
 4096 physical receipts and holds at its bound; indefinite watch must have safe
 receipt collection before using it.
+
+## Independent process observation
+
+`BrokerProcesses` reads actual boot identity, process birth times, UIDs,
+parentage and cgroup membership before returning a gated handle. It checks the
+retained cgroup inode and protected ancestors independently of the launcher's
+JSON. A live process, wrong inode, unrelated same-UID process or different
+boot cannot establish death. Termination writes only the retained scope's
+`cgroup.kill`; the resulting receipt requires two empty, unpopulated scope
+observations and all recorded process identities gone. Receipts retain the
+identities actually checked, including their birth times.
+
+A manager can crash before retaining Ready. Recovery discovers the original
+deterministic scope and records that narrower fact. It can terminate the scope
+and prove physical cleanup without inventing a supervisor handle or claiming
+that the operation did not run. The registry keeps its outcome uncertain and
+blocks fresh adoption until logical recovery resolves it.
+
+The current-host scope proof runs this module against the actual native
+launcher. It exercises gated handles, withheld input, rejected live/wrong-scope
+proofs, a lost-Ready scope, and a running worker with detached double-forked
+children. Scope termination stops their real heartbeat while an unrelated
+same-UID process survives. The fixture removes every owned scope and reaps its
+processes and VM. SQL admission and credentialed execution remain separate
+integration work.
