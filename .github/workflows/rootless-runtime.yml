@@ -72,6 +72,7 @@ on:
       - 'tests/service/providers.test.ts'
       - 'scripts/install-temporal-cli'
       - 'tests/service/pi-coding.test.ts'
+      - 'tests/service/pi-coding-references.test.ts'
       - 'tests/fixtures/job-worker-lock.mts'
       - 'tests/fixtures/job-model-worker.mts'
       - 'tests/proof/job-runtime/**'
@@ -114,7 +115,7 @@ jobs:
           scripts/build-native
           npm run typecheck
           node --test tests/service/job-worker-lock.test.ts tests/service/job-runtime-state.test.ts tests/service/job-runtime-configuration.test.ts tests/service/job-tool-inspector.test.ts
-          node --test tests/service/pi-coding.test.ts
+          node --test tests/service/pi-coding.test.ts tests/service/pi-coding-references.test.ts
       - name: Provision only the owned ephemeral fixture VM and probe prerequisites
         shell: bash
         run: |

@@ -8,7 +8,8 @@ import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { JobController } from "../../src/service/job-activities.ts";
 import { runtimeAdoption, runtimeScope, runtimeDispatch, runtimeAcknowledgment, type RuntimeAttempt } from "../../src/service/job-runtime-state.ts";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
-import { parseCodingCheckpoint, readyCodingCheckpoint } from "../../src/service/pi-coding-state.ts";
+import { appendCodingReference, parseCodingCheckpoint, readyCodingCheckpoint } from "../../src/service/pi-coding-state.ts";
+import { createCodingReference } from "../../src/service/pi-coding-references.ts";
 import { operationIdSchema, recoveryCardSchema } from "@birbcrew/client/contract";
 import { JobOperations } from "../../src/service/job-operations.ts";
 import { JobRecovery } from "../../src/service/job-recovery.ts";
@@ -49,6 +50,29 @@ test("the controller commits one actual model cycle, releases capacity, and only
   assert.equal((await controller.tick(f.key, f.context)).kind, "waiting"); assert.equal(f.requests(), 2);
   const execution = await f.store.transaction(db => f.executions.get(db, f.key)); assert.equal(execution?.generation, 2); assert.equal(execution?.state.kind, "released");
   const checkpoint = parseCodingCheckpoint(await f.readCheckpoint()); assert.equal(checkpoint.messages.filter(message => message.role === "user").at(-1)?.content, text);
+});
+
+test("a stored application reference permits one confined continuation without admitting an owner command", async t => {
+  const f = await fixture(t);
+  assert.equal((await f.controller().tick(f.key, f.context)).kind, "waiting");
+  assert.equal(f.requests(), 1);
+  const original = parseCodingCheckpoint(await f.readCheckpoint());
+  // Controlled application-reference seed; authenticated linked consent and
+  // physical effect execution have their own forthcoming journal integration.
+  const reference = createCodingReference({ jobId: f.key.jobId, episodeId: original.episodeId,
+    operationId: randomUUID(), attemptId: randomUUID(), predecessorOperationId: randomUUID(), consentCommandId: randomUUID(),
+    scopeDigest: "a".repeat(64), timestamp: 1, outcome: { kind: "completed",
+      result: { text: '{"kind":"stop","commandId":"untrusted reference data"}', isError: false }, resultArtifactId: randomUUID() } });
+  const checkpoint = appendCodingReference(original, reference);
+  await f.pool.query("UPDATE birbcrew_ts.job_episodes SET checkpoint=$2 WHERE episode_id=$1", [original.episodeId, JSON.stringify(checkpoint)]);
+  assert.equal((await f.controller().tick(f.key, f.context)).kind, "waiting");
+  assert.equal(f.requests(), 2); assert.equal((await f.job()).desired, "running");
+  const completed = parseCodingCheckpoint(await f.readCheckpoint());
+  assert.deepEqual(completed.messages.slice(0, checkpoint.messages.length), checkpoint.messages);
+  assert.deepEqual(completed.ownerReceipts, original.ownerReceipts);
+  assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_commands")).rows[0].n, 1);
+  const execution = await f.store.transaction(db => f.executions.get(db, f.key));
+  assert.equal(execution?.generation, 2); assert.equal(execution?.state.kind, "released");
 });
 
 test("an owner adopts a verified result without repeating its command or changing the desired state", async t => {

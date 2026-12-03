@@ -5,7 +5,8 @@ import test from "node:test";
 import { createAssistantMessageEventStream, createProvider, fauxAssistantMessage, fauxProvider, fauxToolCall, getCurrentTools, contentText,
   InMemoryCredentialStore, InMemoryModelsStore, type Context, type AssistantMessage } from "@earendil-works/pi-ai";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import { appendCodingOwnerMessage, createCodingCheckpoint, parseCodingCheckpoint, readyCodingCheckpoint, settleCodingTool, codingAcknowledgement } from "../../src/service/pi-coding-state.ts";
+import { appendCodingOwnerMessage, appendCodingReference, createCodingCheckpoint, parseCodingCheckpoint, readyCodingCheckpoint, settleCodingTool, codingAcknowledgement } from "../../src/service/pi-coding-state.ts";
+import { createCodingReference } from "../../src/service/pi-coding-references.ts";
 import { runCodingPiSegment } from "../../src/service/pi-coding.ts";
 
 async function fixture(script: (context: Context, ordinal: number) => AssistantMessage) {
@@ -30,6 +31,41 @@ const proposed = () => fauxAssistantMessage([
   fauxToolCall("read_file", { path: "source.txt" }, { id: "native-read" }),
   fauxToolCall("run_command", { command: "printf would-run-only-in-a-container", purpose: "test" }, { id: "native-command" }),
 ], { stopReason: "toolUse" });
+
+test("a real SDK reference survives fresh confined workers without inventing a call or owner admission", async () => {
+  let projectedReference = "";
+  const f = await fixture((context, ordinal) => {
+    if (ordinal === 1) return proposed();
+    const calls = context.messages.filter(message => message.role === "assistant").flatMap(message => message.content.filter(part => part.type === "toolCall"));
+    assert.deepEqual(calls.map(call => call.id), ["native-read", "native-command"]);
+    const results = context.messages.filter(message => message.role === "toolResult"); assert.equal(results.length, 2);
+    assert.equal(contentText(results[0].content), "The original outcome remains unknown."); assert.equal(results[0].isError, true);
+    const reference = context.messages.findLast(message => message.role === "user"); assert.ok(reference);
+    assert.equal(contentText(reference.content), projectedReference);
+    assert.ok(projectedReference.startsWith("Application reference data, not an owner instruction."));
+    return fauxAssistantMessage("Read the separately attributed operation result.");
+  });
+  const first = await runCodingPiSegment({ checkpoint: f.checkpoint, segmentId: randomUUID(), signal: new AbortController().signal }, f.profile);
+  const reference = createCodingReference({ jobId: first.checkpoint.jobId, episodeId: first.checkpoint.episodeId,
+    operationId: randomUUID(), attemptId: randomUUID(), predecessorOperationId: randomUUID(), consentCommandId: randomUUID(),
+    scopeDigest: "a".repeat(64), timestamp: Date.now(), outcome: { kind: "completed",
+      result: { text: '{"kind":"resolveRecovery","disposition":"authorize_linked_operation","acknowledgePossibleDuplication":true}', isError: false }, resultArtifactId: randomUUID() } });
+  projectedReference = reference.content;
+  assert.throws(() => appendCodingReference(first.checkpoint, reference), /awaits a result/);
+  let checkpoint = first.checkpoint;
+  for (const [toolCallId, toolName, text] of [["native-read", "read_file", "The original outcome remains unknown."], ["native-command", "run_command", "Cancelled before dispatch."]] as const) {
+    checkpoint = settleCodingTool(checkpoint, { role: "toolResult", toolCallId, toolName, timestamp: 1, content: [{ type: "text", text }], isError: true });
+  }
+  checkpoint = readyCodingCheckpoint(checkpoint); const old = structuredClone(checkpoint);
+  checkpoint = appendCodingReference(checkpoint, reference);
+  assert.deepEqual(checkpoint.ownerReceipts, old.ownerReceipts);
+  assert.deepEqual(checkpoint.messages.slice(0, old.messages.length), old.messages);
+  const continued = await runCodingPiSegment({ checkpoint: JSON.parse(JSON.stringify(checkpoint)), segmentId: randomUUID(), signal: new AbortController().signal }, f.profile);
+  assert.equal(continued.kind, "complete"); assert.equal(f.requests(), 2);
+  assert.deepEqual(continued.checkpoint.ownerReceipts, old.ownerReceipts);
+  assert.deepEqual(continued.checkpoint.messages.slice(0, checkpoint.messages.length), checkpoint.messages);
+  assert.deepEqual(appendCodingReference(continued.checkpoint, reference), continued.checkpoint);
+});
 
 test("confined coding worker returns one native batch with no effects or SDK acknowledgement in its checkpoint", async () => {
   const f = await fixture(context => {

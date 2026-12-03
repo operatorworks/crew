@@ -97,7 +97,7 @@ export class JobController {
       const ready = checkpoint && !checkpoint.pending?.slots.some(slot => slot.kind === "proposed") ? readyCodingCheckpoint(checkpoint) : null;
       const last = ready?.messages.findLast(message => message.role !== "system");
       if (saved.job.desired === "running" && !["paused", "interrupted", "recovery_required"].includes(saved.job.execution.kind) &&
-          !["waiting_owner", "watching_pr"].includes(saved.job.work) && (last?.role === "user" || last?.role === "toolResult")) return { kind: "ready", revision };
+          !["waiting_owner", "watching_pr"].includes(saved.job.work) && (last?.role === "user" || last?.role === "toolResult" || last?.role === "custom")) return { kind: "ready", revision };
     }
     return { kind: "waiting", revision, delayMs: saved.execution?.state.kind === "active" ? 2_000 : 10_000 };
   }

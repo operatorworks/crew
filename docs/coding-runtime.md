@@ -97,6 +97,22 @@ worker. It registers six explicit coding tools and `ask_owner`, with no ambient
 extensions or operator configuration. Tool callbacks acknowledge proposals
 without running effects. The SDK ends after one model cycle.
 
+Host-authored linked-operation reports use Pi's real `custom` message format
+with one allowed type, `crew.linked-effect-result.v1`. They add no owner receipt
+or invented assistant call. The provider sees a labeled data reference in its
+user-role transport; only authenticated SQL commands establish owner intent.
+The host still verifies the complete prior history prefix and rejects newly
+added worker messages other than the observed assistant response and known SDK
+system entries.
+
+References fit 32 KiB of encoded JSON, retain head/tail previews and the full
+result digest, and identify the stored full-result artifact. Their identities
+come from the messages themselves and the operation journal. Exact redelivery
+is idempotent. A pending tool batch or exhausted checkpoint budget blocks a new
+reference. Existing checkpoints keep their exact history without a second
+reference-receipt list. The remaining linked-recovery journal and owner-consent
+integration must establish the report's authority before using this projection.
+
 The checkpoint retains original native call IDs and arguments. Pending slots
 hold proposed calls or authoritative stored tool results. An unresolved batch
 cannot invoke the model. Once every slot is settled, a fresh worker restores

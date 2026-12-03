@@ -68,7 +68,7 @@ export class JobModelSegments {
     const prepared = readyCodingCheckpoint(await this.checkpoint(db, value));
     if (!prepared.messages.some(message => message.role === "user") || prepared.segmentIds.length >= 128) throw new OperationRefused("recovery_required");
     const last = prepared.messages.findLast(message => message.role !== "system");
-    if (last?.role !== "user" && last?.role !== "toolResult") throw new OperationRefused("operation_busy");
+    if (last?.role !== "user" && last?.role !== "toolResult" && last?.role !== "custom") throw new OperationRefused("operation_busy");
     const saved = segment.parse({ ...value, segmentId: randomUUID(), sessionId: prepared.sessionId, inputDigest: canonicalDigest(prepared), modelDigest: canonicalDigest(prepared.model), state: { kind: "reserved" } });
     await db.query(`UPDATE birbcrew_ts.job_episodes SET checkpoint=$3 WHERE owner_id=$1 AND episode_id=$2`, [value.ownerId, value.episodeId, JSON.stringify(prepared)]);
     await db.query(`INSERT INTO birbcrew_ts.job_model_segments(owner_id,job_id,generation,worker_id,episode_id,segment_id,session_id,input_digest,model_digest,state)

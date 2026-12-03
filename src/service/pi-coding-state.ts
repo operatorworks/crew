@@ -6,6 +6,7 @@ import { MODEL_THINKING_LEVELS } from "@earendil-works/pi-ai/providers/model-sch
 import { codingSessionToolName, parseCodingProposal } from "./pi-coding-tools.ts";
 import { systemEntrySchema } from "./pi-state.ts";
 import { canonicalDigest } from "./canonical-json.ts";
+import { codingReferenceMessage } from "./pi-coding-references.ts";
 
 export const codingCheckpointBytes = 2 * 1024 * 1024;
 export const codingSessionPrefix = "crew-pi-coding-";
@@ -24,7 +25,7 @@ export const codingUserMessage = z.looseObject({ role: z.literal("user"), timest
 const result = z.strictObject({ role: z.literal("toolResult"), timestamp: z.number().finite(), toolName: codingSessionToolName, toolCallId: z.string().min(1).max(256),
   isError: z.boolean(), content: z.array(text).length(1) }) satisfies z.ZodType<ToolResultMessage>;
 const system = systemEntrySchema(codingSessionToolName, text);
-const message = z.union([system, codingUserMessage, nativeAssistant, result]);
+const message = z.union([system, codingUserMessage, nativeAssistant, result, codingReferenceMessage]);
 const slot = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("proposed"), nativeCallId: z.string(), toolName: codingSessionToolName }),
   z.strictObject({ kind: z.literal("settled"), nativeCallId: z.string(), toolName: codingSessionToolName, result }),
@@ -45,8 +46,13 @@ export function parseCodingCheckpoint(input: unknown): CodingCheckpoint {
   if (new Set(state.segmentIds).size !== state.segmentIds.length || new Set(state.ownerReceipts.map(receipt => receipt.commandId)).size !== state.ownerReceipts.length) throw new Error("Duplicate coding admission");
   // Native calls and their results must remain paired across every committed
   // model cycle. An unresolved proposal lives only in `pending`.
-  const seen = new Set<string>(); let awaiting: ReturnType<typeof codingCalls> = [];
+  const seen = new Set<string>(), references = new Set<string>(); let awaiting: ReturnType<typeof codingCalls> = [];
   for (const entry of state.messages) {
+    if (entry.role === "custom") {
+      const report = entry.details.report;
+      if (report.jobId !== state.jobId || report.episodeId !== state.episodeId || references.has(report.operationId)) throw new Error("Coding reference identity conflict");
+      references.add(report.operationId);
+    }
     if (entry.role === "system") continue;
     if (entry.role === "toolResult") {
       const expected = awaiting.shift();
@@ -107,4 +113,15 @@ export function appendCodingOwnerMessage(input: unknown, value: unknown) {
   if (previous) { if (previous.digest !== digest) throw new Error("Coding owner message conflict"); return state; }
   return parseCodingCheckpoint({ ...state, ownerReceipts: [...state.ownerReceipts, { commandId: request.commandId, digest }],
     messages: [...state.messages, { role: "user", content: request.text, timestamp: request.timestamp }] });
+}
+
+/** One immutable reference per owner-origin operation. Its actual SDK custom
+ * message carries its own identity; it never adds an owner admission receipt. */
+export function appendCodingReference(input: unknown, value: unknown) {
+  const state = parseCodingCheckpoint(input), reference = codingReferenceMessage.parse(value), report = reference.details.report;
+  if (report.jobId !== state.jobId || report.episodeId !== state.episodeId) throw new Error("Coding reference identity conflict");
+  const prior = state.messages.find(message => message.role === "custom" && message.details.report.operationId === report.operationId);
+  if (prior) { if (!isDeepStrictEqual(prior, reference)) throw new Error("Coding reference delivery conflict"); return state; }
+  const ready = readyCodingCheckpoint(state);
+  return parseCodingCheckpoint({ ...ready, messages: [...ready.messages, reference] });
 }
