@@ -1,3 +1,4 @@
+import { workerTermination } from "./job-operation-contract.ts";
 import { codingJson } from "./coding-json.ts";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
@@ -7,7 +8,7 @@ import { contentText } from "@earendil-works/pi-ai";
 import { operationIdSchema, utf8Text } from "@birbcrew/client/contract";
 import { JobExecutions } from "./job-executions.ts";
 import { JobStore } from "./job-store.ts";
-import { OperationRefused, workerTermination } from "./job-operations.ts";
+import { OperationRefused } from "./job-operations.ts";
 import { canonicalDigest } from "./canonical-json.ts";
 import { parseCodingCheckpoint, readyCodingCheckpoint } from "./pi-coding-state.ts";
 import { segmentUsage } from "./usage-capture.ts";

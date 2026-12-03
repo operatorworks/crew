@@ -1,3 +1,4 @@
+import { effectScope } from "../../src/service/job-operation-contract.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -5,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { TestContext } from "node:test";
 import { JobController } from "../../src/service/job-activities.ts";
-import { runtimeAdoption, runtimeScope, runtimeProgress } from "../../src/service/job-runtime-state.ts";
+import { runtimeAdoption, runtimeProgress } from "../../src/service/job-runtime-state.ts";
 import { modelFixture } from "./job-model-fixtures.ts";
 
 export async function controllerFixture(t: TestContext, tools?: Parameters<typeof modelFixture>[1]) {
@@ -21,10 +22,10 @@ export async function controllerFixture(t: TestContext, tools?: Parameters<typeo
     async authorizeLinkedOperation():Promise<never>{throw new Error("No local linked operation authorized");},
     async adopt(input: unknown) { const value = runtimeAdoption.parse(input); assert.equal(value.jobId, f.scope.jobId); events.push("adopt"); return value.previousGeneration + 1; },
     async quiesce(input: unknown) {
-      runtimeScope.parse(input); events.push("quiesce");
+      effectScope.parse(input); events.push("quiesce");
       assert.equal((await f.pool.query("SELECT state->>'kind' AS kind FROM birbcrew_ts.job_executions ORDER BY generation DESC LIMIT 1")).rows[0].kind, "releasing");
     },
-    async terminate(input: unknown) { runtimeScope.parse(input); events.push("terminate"); return []; },
+    async terminate(input: unknown) { effectScope.parse(input); events.push("terminate"); return []; },
     async dispatch(): Promise<never> { throw new Error("No local repository dispatch authorized"); },
     async status(): Promise<never> { throw new Error("No local runtime attempt exists"); },
     async acknowledge(): Promise<never> { throw new Error("No local runtime result exists"); },

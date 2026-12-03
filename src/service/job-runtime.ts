@@ -1,3 +1,4 @@
+import { containerExitEvidence, effectScope } from "./job-operation-contract.ts";
 import { constants } from "node:fs";
 import { open, unlink } from "node:fs/promises";
 import { join } from "node:path";
@@ -8,7 +9,7 @@ import { JobDocker, type ContainerObservation } from "./job-docker.ts";
 import { JobWorkspaces } from "./job-workspace-client.ts";
 import { codingToolOutcome } from "./job-tools.ts";
 import { workspaceSnapshotRequest, runtimeWorkspaceSnapshotReceipt } from "./job-workspace-snapshot-contract.ts";
-import { RuntimeState, RuntimeRefused, runtimeDispatch, runtimeTarget, runtimeScope, runtimeExit, runtimeTermination, runtimeAcknowledgment, runtimeLinkedScope, runtimeProgress, type RuntimeAttempt } from "./job-runtime-state.ts";
+import { RuntimeState, RuntimeRefused, runtimeAdoption, runtimeDispatch, runtimeTarget, runtimeTermination, runtimeAcknowledgment, runtimeLinkedScope, runtimeProgress, type RuntimeAttempt } from "./job-runtime-state.ts";
 
 export const jobNetworkLease = z.strictObject({ jobId: z.uuid(), name: z.string().regex(/^crew-job-[a-f0-9-]{36}$/),
   proxy: z.string().url().refine(value => /^http:\/\/[0-9.]+:8080$/.test(value)) });
@@ -38,6 +39,10 @@ export class JobRuntime {
   }
   async preflight() {
     const { state, docker } = this.options, saved = state.snapshot();
+    for (const authority of saved.jobs) {
+      const physical = await this.options.workspaces.controlCandidates({ action: "synchronize", authority });
+      if (authority.phase === "active" && physical.authority?.phase !== "active") await state.serial(() => state.beginTermination({ jobId: authority.jobId, generation: authority.generation }));
+    }
     for (const id of await docker.managed({ installationId: saved.installationId, role: "attempt" })) {
       const observation = await docker.inspect(id);
       if (!observation) throw hold();
@@ -46,7 +51,7 @@ export class JobRuntime {
       if (["completed", "retired", "cancelled"].includes(attempt.phase.kind) || (attempt.phase.kind === "uncertain" && attempt.phase.termination)) throw hold();
       this.verify(attempt, observation);
     }
-    for (const job of saved.jobs) if (job.phase === "quiescing") await this.terminate({ jobId: job.jobId, generation: job.generation });
+    for (const job of state.snapshot().jobs) if (job.phase === "quiescing") await this.terminate({ jobId: job.jobId, generation: job.generation });
     if (!this.monitor) {
       this.monitor = setInterval(() => {
         if (this.monitoring) return;
@@ -69,12 +74,26 @@ export class JobRuntime {
     process.stderr.write(JSON.stringify({ event: "crew.runtime.reconciliation_failed", timestamp: new Date().toISOString(), jobId: attempt?.jobId,
       attemptId: attempt?.attemptId, code: error instanceof RuntimeRefused ? error.code : "runtime_recovery_required" }) + "\n");
   }
-  adopt(input: unknown) { return this.options.state.serial(() => this.options.state.adopt(input)); }
+  adopt(input: unknown) {
+    const value = runtimeAdoption.parse(input), { state, workspaces } = this.options;
+    return state.serial(async () => {
+      // Save the adoption before the RPC. First dispatch also checks the root
+      // fence, so a lost reply cannot authorize work on only one backend.
+      const generation = await state.adopt(value);
+      await workspaces.controlCandidates({ action: "adopt", adoption: value });
+      return generation;
+    });
+  }
+  private async activeAllocator(scope: z.infer<typeof effectScope>) {
+    const physical = await this.options.workspaces.controlCandidates({ action: "status", scope: { jobId: scope.jobId, generation: scope.generation } });
+    if (physical.authority?.phase !== "active") throw new RuntimeRefused("stale_generation");
+  }
   authorizeLinkedOperation(input: unknown) { return this.options.state.serial(() => this.options.state.authorizeLinkedOperation(input)); }
   captureWorkspace(input: unknown) {
     const value = workspaceSnapshotRequest.parse(input), { state, docker, workspaces } = this.options;
     return state.serial(async () => {
       state.current(value);
+      await this.activeAllocator(value);
       const saved = state.snapshot();
       // Runtime cleanup and the SQL result acknowledgment are distinct. A
       // completed but unacknowledged result is not a rollover boundary.
@@ -132,6 +151,8 @@ export class JobRuntime {
   async dispatch(input: unknown) {
     const value = runtimeDispatch.parse(input), { state, docker, workspaces, networks } = this.options;
     return state.serial(async () => {
+      state.current(value);
+      await this.activeAllocator(value);
       const { fresh, attempt } = await state.reserve(value);
       if (!fresh) return this.observe(attempt);
       try {
@@ -178,9 +199,12 @@ export class JobRuntime {
     }
   }
   async terminate(input: unknown) {
-    const value = runtimeScope.parse(input), { state, docker, networks } = this.options;
+    const value = effectScope.parse(input), { state, docker, networks, workspaces } = this.options;
     return state.serial(async () => {
       await state.beginTermination(value);
+      let allocatorFailure: unknown;
+      try { await workspaces.controlCandidates({ action: "seal", scope: value }); }
+      catch (error) { allocatorFailure = error; }
       await networks.release(value.jobId);
       const attempts = state.snapshot().attempts.filter(attempt => attempt.jobId === value.jobId);
       const results: RuntimeAttempt[] = [];
@@ -214,10 +238,17 @@ export class JobRuntime {
         results.push(await state.replace({ ...attempt, phase: { kind: "uncertain", containerId: observation.Id, reason: "result_unproven", termination } }));
       }
       await networks.release(value.jobId);
+      if (allocatorFailure) throw allocatorFailure;
       return results;
     });
   }
-  quiesce(input: unknown) { return this.options.state.serial(() => this.options.state.quiesce(input)); }
+  quiesce(input: unknown) {
+    const scope = effectScope.parse(input), { state, workspaces } = this.options;
+    return state.serial(async () => {
+      await workspaces.controlCandidates({ action: "seal", scope });
+      await state.quiesce(scope);
+    });
+  }
   async acknowledge(input: unknown) {
     const value = runtimeAcknowledgment.parse(input), { state, docker } = this.options;
     return state.serial(async () => {
@@ -282,7 +313,7 @@ export class JobRuntime {
   }
   private async finish(attempt: RuntimeAttempt, observation: ContainerObservation) {
     const { docker, state } = this.options, empty = await docker.confirmEmpty(observation.Id);
-    const exit = runtimeExit.parse({ containerId: observation.Id, finishedAt: observation.State.FinishedAt, exitCode: observation.State.ExitCode,
+    const exit = containerExitEvidence.parse({ containerId: observation.Id, finishedAt: observation.State.FinishedAt, exitCode: observation.State.ExitCode,
       noDescendants: true, evidenceDigest: canonicalDigest({ state: observation.State, empty }) });
     let result: { text: string; isError: boolean };
     try {

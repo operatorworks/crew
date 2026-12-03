@@ -1,3 +1,4 @@
+import { containerExitEvidence, effectScope, operationResult } from "./job-operation-contract.ts";
 import { constants, fstatSync, readFileSync } from "node:fs";
 import { open, lstat, readdir, rename, unlink, statfs } from "node:fs/promises";
 import { join } from "node:path";
@@ -12,8 +13,7 @@ const uuid = z.uuid().overwrite(value => value.toLowerCase());
 const generation = z.int().positive().max(Number.MAX_SAFE_INTEGER);
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const containerId = z.string().regex(/^[a-f0-9]{64}$/);
-export const runtimeScope = z.strictObject({ jobId: uuid, generation });
-export const runtimeTarget = runtimeScope.extend({ operationId: uuid, attemptId: uuid });
+export const runtimeTarget = effectScope.extend({ operationId: uuid, attemptId: uuid });
 export const runtimeDispatch = runtimeTarget.extend({ request: codingToolRequest });
 export const runtimeAdoption = z.strictObject({ jobId: uuid, previousGeneration: generation.or(z.literal(0)), adoptionId: uuid });
 export const runtimeAcknowledgment = runtimeTarget.extend({ resultDigest: digest });
@@ -26,25 +26,22 @@ export const runtimeProgress = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("unavailable") }),
   progressTarget.extend({ kind: z.literal("available"), toolKind: z.literal("command"), frame: commandProgressFrame }),
 ]);
-export const runtimeExit = z.strictObject({ containerId, finishedAt: z.iso.datetime(), exitCode: z.int().min(0).max(255),
-  noDescendants: z.literal(true), evidenceDigest: digest });
-export const runtimeTermination = runtimeExit.omit({ finishedAt: true, exitCode: true }).extend({ terminatedAt: z.iso.datetime() });
-const result = z.strictObject({ text: z.string().refine(value => Buffer.byteLength(value) <= 32768), isError: z.boolean() });
-export const runtimeCompletion = z.strictObject({ kind: z.literal("completed"), result, exit: runtimeExit });
+export const runtimeTermination = containerExitEvidence.omit({ finishedAt: true, exitCode: true }).extend({ terminatedAt: z.iso.datetime() });
+export const runtimeCompletion = z.strictObject({ kind: z.literal("completed"), result: operationResult, exit: containerExitEvidence });
 const phase = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("intent") }),
   z.strictObject({ kind: z.literal("prepared"), containerId }),
   z.strictObject({ kind: z.literal("starting"), containerId, deadline: z.iso.datetime() }),
   z.strictObject({ kind: z.literal("running"), containerId, deadline: z.iso.datetime() }),
-  z.strictObject({ kind: z.literal("finishing"), result, exit: runtimeExit }),
+  z.strictObject({ kind: z.literal("finishing"), result: operationResult, exit: containerExitEvidence }),
   runtimeCompletion,
-  z.strictObject({ kind: z.literal("retired"), resultDigest: digest, exit: runtimeExit }),
+  z.strictObject({ kind: z.literal("retired"), resultDigest: digest, exit: containerExitEvidence }),
   z.strictObject({ kind: z.literal("uncertain"), containerId: containerId.nullable(), reason: z.enum(["start_unproven", "handle_unproven", "result_unproven", "termination_unproven"]), termination: runtimeTermination.nullable() }),
   z.strictObject({ kind: z.literal("cancelled") }),
 ]);
 export const runtimeAttempt = runtimeTarget.extend({ inputDigest: digest, toolKind: codingToolKind, containerName: z.string().regex(/^crew-attempt-[a-f0-9-]{36}$/), phase });
 export type RuntimeAttempt = z.infer<typeof runtimeAttempt>;
-const authority = runtimeScope.extend({ adoptionId: uuid, phase: z.enum(["active", "quiescing", "quiesced"]) });
+const authority = effectScope.extend({ adoptionId: uuid, phase: z.enum(["active", "quiescing", "quiesced"]) });
 const registry = z.strictObject({ version: z.literal(2), installationId: uuid, policyDigest: digest,
   jobs: z.array(authority).max(1024), attempts: z.array(runtimeAttempt).max(4096),
   linkedOperations: z.array(runtimeLinkedOperation).max(4096).default([]), network: egressState.nullable() });
@@ -136,14 +133,14 @@ export class RuntimeState {
     if (this.broken) throw hold();
     return this.value.attempts.filter(attempt => ["running", "starting", "finishing"].includes(attempt.phase.kind)).map(attempt => structuredClone(attempt));
   }
-  current(input: z.infer<typeof runtimeScope>) {
+  current(input: z.infer<typeof effectScope>) {
     const authority = this.readScope(input);
     if (authority.phase !== "active") throw new RuntimeRefused("stale_generation");
     return authority;
   }
-  private readScope(input: z.infer<typeof runtimeScope>) {
+  private readScope(input: z.infer<typeof effectScope>) {
     if (this.broken) throw hold();
-    const value = runtimeScope.parse({ jobId: input.jobId, generation: input.generation }), authority = this.value.jobs.find(job => job.jobId === value.jobId);
+    const value = effectScope.parse({ jobId: input.jobId, generation: input.generation }), authority = this.value.jobs.find(job => job.jobId === value.jobId);
     if (!authority || authority.generation !== value.generation) throw new RuntimeRefused("stale_generation");
     return authority;
   }
@@ -222,7 +219,7 @@ export class RuntimeState {
     return structuredClone(value);
   }
   async quiesce(input: unknown) {
-    const value = runtimeScope.parse(input), authority = this.value.jobs.find(job => job.jobId === value.jobId);
+    const value = effectScope.parse(input), authority = this.value.jobs.find(job => job.jobId === value.jobId);
     if (!authority || authority.generation !== value.generation) throw new RuntimeRefused("stale_generation");
     if (authority.phase === "quiesced") return;
     if (this.value.attempts.some(attempt => attempt.jobId === value.jobId && this.holds(attempt) &&
@@ -230,7 +227,7 @@ export class RuntimeState {
     await this.persist({ ...this.value, jobs: this.value.jobs.map(job => job.jobId === value.jobId ? { ...job, phase: "quiesced" } : job) });
   }
   async beginTermination(input: unknown) {
-    const value = runtimeScope.parse(input), authority = this.readScope(value);
+    const value = effectScope.parse(input), authority = this.readScope(value);
     if (authority.phase !== "active") return;
     await this.persist({ ...this.value, jobs: this.value.jobs.map(job => job.jobId === value.jobId ? { ...job, phase: "quiescing" } : job) });
   }

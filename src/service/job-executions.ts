@@ -1,9 +1,10 @@
+import { workerTermination } from "./job-operation-contract.ts";
 import { codingJson } from "./coding-json.ts";
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { z } from "zod";
 import { JobStore } from "./job-store.ts";
-import { JobOperations, OperationRefused, workerTermination } from "./job-operations.ts";
+import { JobOperations, OperationRefused } from "./job-operations.ts";
 import { recoveryCleanupEvidence, recoveryCleanupPreparation, recoveryCleanupAttempts, prepareRecoveryCleanup, finalizeRecoveryCleanup } from "./job-recovery-cleanups.ts";
 import { canonicalDigest } from "./canonical-json.ts";
 import { parseCodingCheckpoint } from "./pi-coding-state.ts";

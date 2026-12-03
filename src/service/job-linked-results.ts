@@ -1,13 +1,14 @@
+import { containerExitEvidence, operationResult } from "./job-operation-contract.ts";
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { z } from "zod";
 import { jobArtifactSchema, artifactIdSchema } from "@birbcrew/client/contract";
 import { canonical, canonicalDigest } from "./canonical-json.ts";
 import { codingJson } from "./coding-json.ts";
-import { JobOperations, OperationRefused, operationResult } from "./job-operations.ts";
+import { JobOperations, OperationRefused } from "./job-operations.ts";
 import { JobStore } from "./job-store.ts";
 import { codingJobKey } from "./job-workflow-protocol.ts";
-import { runtimeExit } from "./job-runtime-state.ts";
+
 import { appendCodingReference, parseCodingCheckpoint } from "./pi-coding-state.ts";
 import { createCodingReference } from "./pi-coding-references.ts";
 import { jobStopProof } from "./job-stop-proofs.ts";
@@ -15,7 +16,7 @@ import { jobStopProof } from "./job-stop-proofs.ts";
 const target=codingJobKey.extend({operationId:z.uuid()});
 const bodyFields=target.extend({kind:z.literal("linked_operation_outcome"),episodeId:z.uuid(),attemptId:z.uuid(),predecessorOperationId:z.uuid(),
   consentCommandId:z.uuid(),scopeDigest:z.string().regex(/^[a-f0-9]{64}$/)});
-const completedBody=bodyFields.extend({resultDigest:z.string().regex(/^[a-f0-9]{64}$/),outcome:z.strictObject({kind:z.literal("completed"),result:operationResult,exit:runtimeExit})})
+const completedBody=bodyFields.extend({resultDigest:z.string().regex(/^[a-f0-9]{64}$/),outcome:z.strictObject({kind:z.literal("completed"),result:operationResult,exit:containerExitEvidence})})
   .refine(value=>canonicalDigest(value.outcome.result)===value.resultDigest);
 const cancelledBody=bodyFields.extend({outcome:z.strictObject({kind:z.literal("not_dispatched"),reason:z.literal("owner_stop"),commandId:z.uuid(),cancelledAt:z.iso.datetime()})});
 const retention=z.strictObject({kind:z.literal("retained_unknown"),retentionCommandId:z.uuid(),successorOperationId:z.uuid(),

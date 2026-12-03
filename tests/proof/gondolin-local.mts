@@ -95,7 +95,7 @@ async function workspaceCapture(vm: VM) {
   const files: Array<{ local: URL; path: string }> = [];
   for (const name of ["job-workspace-snapshot.ts", "job-workspace-snapshot-contract.ts", "job-workspace-client.ts", "job-runtime-state.ts",
     "canonical-json.ts", "job-tools.ts", "job-egress-contract.ts", "job-tool-progress-protocol.ts", "job-candidate-contract.ts",
-    "job-candidate-storage.ts", "job-candidates.ts", "job-candidate-tree.ts", "job-git-objects.ts"]) {
+    "job-candidate-storage.ts", "job-candidates.ts", "job-candidate-tree.ts", "job-git-objects.ts", "job-operation-contract.ts", "job-candidate-lifecycle.ts"]) {
     files.push({ local: new URL(`src/service/${name}`, repository), path: `src/service/${name}` });
   }
   files.push({ local: new URL("tests/proof/workspace-snapshot-guest.mts", repository), path: "tests/proof/workspace-snapshot-guest.mts" });

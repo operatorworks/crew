@@ -94,10 +94,11 @@ assert.equal(quota,${fill});console.log(JSON.stringify({writes:count,quota,uid:p
   writeFileSync(join(output, `${fill ? 'a' : 'b'}-container.json`), JSON.stringify(inspect));
   return JSON.parse(docker('logs', id));
 }
-function socketCall(jobId, body = '{}') {
+function socketCall(jobId, body = '{}', route = `/v1/workspaces/${jobId}`) {
   return new Promise((resolveDone, reject) => {
-    const req = request({ socketPath: '/run/crew-workspace/allocator.sock', path: `/v1/workspaces/${jobId}`, method: 'POST', headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) } }, response => {
+    const req = request({ socketPath: '/run/crew-workspace/allocator.sock', path: route, method: 'POST', headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) } }, response => {
       let text = ''; response.on('data', bytes => { text += bytes; }); response.on('end', () => resolveDone({ status: response.statusCode, body: JSON.parse(text) }));
+      response.once('aborted', () => reject(new Error('Unix API reply lost'))); response.once('error', reject);
     }); req.on('error', reject); req.setTimeout(10000, () => req.destroy(new Error('Unix API deadline'))); req.end(body);
   });
 }
@@ -216,6 +217,77 @@ try {
     assert.equal(runtimeEvidence.linkedAttemptCannotAuthorizeFurtherRetry, true);
     assert.equal(runtimeEvidence.linkedAuthorizationSurvivedUnstartedGeneration, true);
   }
+  // The runtime controller has stopped all of its producers and released its
+  // kernel lock. Exercise the allocator protocol using only this owned fixture.
+  const { prepareCandidateTree } = await import('./app/src/service/job-candidate-tree.ts');
+  const { canonicalDigest } = await import('./app/src/service/canonical-json.ts');
+  const candidateControl = value => socketCall(undefined,JSON.stringify(value),'/v1/candidate-control');
+  const captureCandidate = value => socketCall(undefined,JSON.stringify(value),'/v1/capture-candidate');
+  const authorities = JSON.parse(readFileSync(join(config.stateDirectory,'candidates.json')));
+  const previous = authorities.jobs.find(job => job.authority.jobId === jobA).authority;
+  assert.equal((await candidateControl({ action: 'seal', scope: { jobId: jobA, generation: previous.generation } })).status,200);
+  const adoption = { jobId: jobA, previousGeneration: previous.generation, adoptionId: randomUUID() };
+  const adopted = await candidateControl({ action: 'adopt', adoption }); assert.equal(adopted.status,200);
+  const generation = adopted.body.authority.generation, parent = prepareCandidateTree({ format: 'sha1', entries: [] });
+  const candidatePath = join(a.root,'workspace/candidate-private'), bytes = Buffer.alloc(256 * 1024,0x79);
+  writeFileSync(candidatePath,bytes,{ mode: 0o600 }); chownSync(candidatePath,config.execution.writableUid,config.execution.writableGid); chmodSync(candidatePath,0);
+  const capture = { jobId: jobA, generation, operationId: randomUUID(), attemptId: randomUUID(), candidateId: randomUUID(), bindingRevision: 1,
+    parentTreeDigest: parent.treeDigest, parentGitTree: parent.gitTree, format: 'sha1', tracked: [], newPaths: ['candidate-private'] };
+  const quotaBeforeCapture = usage(a.projectId), captured = await captureCandidate(capture); assert.equal(captured.status,200);
+  assert.equal(captured.body.phase.kind,'completed'); const receipt = captured.body.phase.receipt;
+  assert.equal(receipt.bytes,bytes.length); assert.equal(captured.body.phase.settlement.noActiveCopy,true);
+  const manifest = JSON.parse(readFileSync(join(a.root,'candidates',capture.candidateId + '.json')));
+  assert.deepEqual(readFileSync(join(a.root,'candidates/objects',manifest.entries[0].digest)),bytes);
+  assert.equal(statSync(candidatePath).mode & 0o7777,0); assert.equal(statSync(candidatePath).uid,config.execution.writableUid);
+  const quotaAfterCapture = usage(a.projectId); assert.ok(quotaAfterCapture.spaceBytes >= quotaBeforeCapture.spaceBytes + bytes.length);
+  const projectReadback = JSON.parse(command(realHelper,['verify-candidates',config.pool.path,config.pool.device,jobA,String(a.projectId)]));
+  assert.equal(projectReadback.projectId,a.projectId); assert.equal(projectReadback.projectQuota,true); assert.equal(projectReadback.manifests,1);
+  writeFileSync(candidatePath,'Later mutable workspace');
+  assert.deepEqual((await captureCandidate(capture)).body,captured.body);
+  assert.equal((await candidateControl({ action: 'acknowledge', acknowledgment: { jobId: jobA, generation, operationId: capture.operationId,
+    attemptId: capture.attemptId, candidateId: capture.candidateId, receiptDigest: canonicalDigest(receipt) } })).status,200);
+  await candidateControl({ action: 'seal', scope: { jobId: jobA, generation } });
+  assert.equal((await candidateControl({ action: 'adopt', adoption })).body.authority.phase,'quiesced');
+  const delayed = { ...capture, candidateId: randomUUID(), operationId: randomUUID(), attemptId: randomUUID() };
+  assert.equal((await captureCandidate(delayed)).status,409);
+
+  const second = await candidateControl({ action: 'adopt', adoption: { jobId: jobA, previousGeneration: generation, adoptionId: randomUUID() } });
+  assert.equal(second.status,200);
+  const interrupted = { ...delayed, generation: second.body.authority.generation };
+  const interruptedBytes = Buffer.from('Retained before the allocator lost its reply'); writeFileSync(candidatePath,interruptedBytes); chmodSync(candidatePath,0);
+  const candidateHelper = join(base,'candidate-pause-helper'), candidateObserved = join(config.stateDirectory,'candidate-pause-observed');
+  writeFileSync(candidateHelper,`#!/bin/sh
+set -eu
+if [ "$1" = verify-candidates ];then
+ /opt/crew/runtime/bin/job-workspace "$@" > ${config.stateDirectory}/candidate-project-readback.json
+ printf ready > ${candidateObserved}
+ while :;do sleep 1;done
+fi
+exec /opt/crew/runtime/bin/job-workspace "$@"
+`,{ mode: 0o555 });
+  configured(candidateHelper); command('/usr/bin/systemctl',['restart','crew-workspace-allocator.service']);
+  await until(() => existsSync('/run/crew-workspace/allocator.sock'));
+  const lostReply = captureCandidate(interrupted).then(() => ({ lost: false }),() => ({ lost: true }));
+  await until(() => existsSync(candidateObserved),8000);
+  command('/usr/bin/systemctl',['stop','crew-workspace-allocator.service']); assert.equal((await lostReply).lost,true);
+  const beforeRecovery = JSON.parse(readFileSync(join(config.stateDirectory,'candidates.json'))).jobs.find(job => job.authority.jobId === jobA);
+  assert.equal(beforeRecovery.attempts.find(attempt => attempt.attemptId === interrupted.attemptId).phase.kind,'intent');
+  writeFileSync(candidatePath,'Changes after the daemon died');
+  configured(); command('/usr/bin/systemctl',['start','crew-workspace-allocator.service']); await until(() => existsSync('/run/crew-workspace/allocator.sock'));
+  const recovered = await candidateControl({ action: 'status', scope: { jobId: jobA, generation: interrupted.generation } }); assert.equal(recovered.status,200);
+  const recoveredAttempt = recovered.body.attempts.find(attempt => attempt.attemptId === interrupted.attemptId);
+  assert.equal(recoveredAttempt.phase.kind,'completed'); assert.equal(recoveredAttempt.phase.receipt.bytes,interruptedBytes.length);
+  assert.notEqual(recoveredAttempt.actor.pid,recoveredAttempt.phase.settlement.observedBy.pid);
+  const recoveredManifest = JSON.parse(readFileSync(join(a.root,'candidates',interrupted.candidateId + '.json')));
+  assert.deepEqual(readFileSync(join(a.root,'candidates/objects',recoveredManifest.entries[0].digest)),interruptedBytes);
+  const registryFile = join(config.stateDirectory,'candidates.json'), movedRegistry = join(config.stateDirectory,'candidates.saved');
+  renameSync(registryFile,movedRegistry);
+  try { assert.equal((await candidateControl({ action: 'status', scope: { jobId: jobA, generation: interrupted.generation } })).status,503); }
+  finally { renameSync(movedRegistry,registryFile); }
+  writeFileSync(join(output,'candidate-protocol.json'),JSON.stringify({ candidateAllocatorProtocol: 'passed', privateZeroPermissionBytes: true,
+    sourcePermissionsUnchanged: true, retainedBytesChargedToActualProjectQuota: true, projectReadback, quotaBeforeCapture, quotaAfterCapture,
+    immutableReplay: true, delayedFirstDispatchFenced: true, adoptionReplayCannotReactivate: true,
+    daemonDeathAfterManifestRecoversOriginalBytes: true, recoveredAttempt, lostRegistryHeld: true }));
   await dnsCapture.finish();
   evidence = { privilegedWorkspaceAllocator: 'passed', actualKernelPoolLock: true, competingOwnerRefused: true, beforeAndAfterPhysicalSetupCrashRecovered: true, stableProjectIds: true, unusedByteReservationsEnforced: true, noCapacityOvercommitOnRetry: true, actualRootlessWritesUnderAssignedUid: true, actualProjectEDQUOT: true, siblingWritableAtQuota: true, unknownPhysicalDirectoryHeld: true, lostRegistryHeld: true, incompleteAtomicWritesDiscarded: true, actualSystemdUnitAndPrivateUnixApi: true, productionHostQualification: 'unrun', runtimeOperationIntegration: 'passed-offline' };
 } finally {

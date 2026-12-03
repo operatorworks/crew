@@ -1,3 +1,4 @@
+import { workerTermination } from "./job-operation-contract.ts";
 import { codingJson } from "./coding-json.ts";
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
@@ -5,7 +6,7 @@ import { z } from "zod";
 import { canonicalDigest } from "./canonical-json.ts";
 import { codingJobKey } from "./job-workflow-protocol.ts";
 import { runtimeAttempt } from "./job-runtime-state.ts";
-import { JobOperations, OperationRefused, workerTermination } from "./job-operations.ts";
+import { JobOperations, OperationRefused } from "./job-operations.ts";
 import { JobStore } from "./job-store.ts";
 import { JobToolProgress } from "./job-tool-progress.ts";
 

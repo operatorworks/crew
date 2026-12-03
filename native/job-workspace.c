@@ -57,6 +57,36 @@ static void require_empty(int fd) {
   while((entry=readdir(directory))) require(!strcmp(entry->d_name,".")||!strcmp(entry->d_name,".."),"unexpected_existing_files");
   require(errno==0&&closedir(directory)==0,"directory_unreadable");
 }
+static int hex_name(const char *name,size_t length) {
+  if(strlen(name)!=length) return 0;
+  for(size_t i=0;i<length;i++) if(!((name[i]>='0'&&name[i]<='9')||(name[i]>='a'&&name[i]<='f'))) return 0;
+  return 1;
+}
+static int manifest_name(const char *name) {
+  if(strlen(name)!=41||strcmp(name+36,".json")) return 0;
+  for(int i=0;i<36;i++) if((i==8||i==13||i==18||i==23)?name[i]!='-':!((name[i]>='0'&&name[i]<='9')||(name[i]>='a'&&name[i]<='f'))) return 0;
+  return 1;
+}
+static void candidate_directory(int fd,unsigned int project) {
+  struct stat info;struct fsxattr metadata=project_metadata(fd);
+  require(fstat(fd,&info)==0&&info.st_uid==0&&(info.st_mode&07777)==0700&&metadata.fsx_projid==project&&
+    (metadata.fsx_xflags&FS_XFLAG_PROJINHERIT),"candidate_directory_project_conflict");
+}
+static unsigned int candidate_files(int parent,dev_t device,unsigned int project,int objects) {
+  DIR *directory=fdopendir(dup(parent));require(directory!=NULL,"candidate_directory_unavailable");
+  struct dirent *entry;unsigned int count=0;
+  errno=0;
+  while((entry=readdir(directory))) {
+    const char *name=entry->d_name;
+    if(!strcmp(name,".")||!strcmp(name,"..")||(!objects&&!strcmp(name,"objects"))) continue;
+    require((objects?hex_name(name,64):manifest_name(name))&&++count<=1000000,"candidate_name_conflict");
+    int fd=openat(parent,name,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);struct stat info;
+    require(fd>=0&&fstat(fd,&info)==0&&S_ISREG(info.st_mode)&&info.st_dev==device&&info.st_uid==0&&info.st_nlink==1&&
+      (info.st_mode&07777)==0400&&project_metadata(fd).fsx_projid==project,"candidate_file_project_conflict");
+    require(close(fd)==0,"candidate_file_close_failed");errno=0;
+  }
+  require(errno==0&&closedir(directory)==0,"candidate_directory_unavailable");return count;
+}
 static void require_reserved_backing(int pool,const char *backing,const char *loop,uintmax_t bytes) {
   struct stat root,file,block;require(fstat(pool,&root)==0,"pool_unavailable");
   int source=open(backing,O_RDONLY|O_NOFOLLOW|O_CLOEXEC),device=open(loop,O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
@@ -124,6 +154,15 @@ int main(int argc,char **argv) {
   } else if(!strcmp(argv[1],"usage")) {
     require(argc==5,"invalid_arguments");unsigned int id=(unsigned int)number(argv[4],1,INT_MAX);int exists=0;
     struct dqblk current=quota(pool,id,&exists);print_quota(id,current,exists);
+  } else if(!strcmp(argv[1],"verify-candidates")) {
+    require(argc==6,"invalid_arguments");uuid(argv[4]);unsigned int project=(unsigned int)number(argv[5],1,INT_MAX);
+    int job=open_directory_at(pool,argv[4],root.st_dev);
+    require(project_metadata(job).fsx_projid==project,"candidate_job_project_conflict");
+    int candidates=open_directory_at(job,"candidates",root.st_dev),objects=open_directory_at(candidates,"objects",root.st_dev);
+    candidate_directory(candidates,project);candidate_directory(objects,project);
+    unsigned int manifests=candidate_files(candidates,root.st_dev,project,0),blobs=candidate_files(objects,root.st_dev,project,1);
+    require(close(objects)==0&&close(candidates)==0&&close(job)==0,"candidate_directory_close_failed");
+    printf("{\"projectId\":%u,\"projectQuota\":true,\"manifests\":%u,\"blobs\":%u}\n",project,manifests,blobs);
   } else if(!strcmp(argv[1],"prepare")||!strcmp(argv[1],"verify")) {
     require(argc==12,"invalid_arguments");uuid(argv[4]);unsigned int id=(unsigned int)number(argv[5],1,INT_MAX);
     uintmax_t bytes=number(argv[6],1048576,UINT64_C(5)*1024*1024*1024),inodes=number(argv[7],8,1000000);

@@ -1,3 +1,4 @@
+import { effectScope } from "../../src/service/job-operation-contract.ts";
 import { controllerFixture as fixture } from "./job-controller-fixtures.ts";
 import { codingJson } from "../../src/service/coding-json.ts";
 import assert from "node:assert/strict";
@@ -6,7 +7,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { JobController } from "../../src/service/job-activities.ts";
-import { runtimeAdoption, runtimeScope, runtimeDispatch, runtimeAcknowledgment, type RuntimeAttempt } from "../../src/service/job-runtime-state.ts";
+import { runtimeAdoption, runtimeDispatch, runtimeAcknowledgment, type RuntimeAttempt } from "../../src/service/job-runtime-state.ts";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { appendCodingReference, parseCodingCheckpoint, readyCodingCheckpoint } from "../../src/service/pi-coding-state.ts";
 import { createCodingReference } from "../../src/service/pi-coding-references.ts";
@@ -326,7 +327,7 @@ test("Interrupt admitted during recovery still requests termination without clea
     const receipt = await f.admit("interrupt"); let terminations = 0;
     const diagnostics: unknown[] = []; t.mock.method(console, "error", (value: unknown) => diagnostics.push(value));
     const controller = f.controller(f.profile, { ...f.runtime, async terminate(input) {
-      runtimeScope.parse(input); terminations++;
+      effectScope.parse(input); terminations++;
       if (lostReply) throw new Error("Private runtime transport diagnostic");
       return [];
     } });

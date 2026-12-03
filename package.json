@@ -65,7 +65,8 @@
     "test:delegation-control:sql": "node --test tests/service/delegation-control-races.test.ts",
     "test:delegation-control": "node --test tests/service/delegation-control.test.ts",
     "test:delegation-control:workflow": "node --test tests/service/delegation-control-workflow.test.ts",
-    "test:runtime:local": "node tests/proof/gondolin-local.mts"
+    "test:runtime:local": "node tests/proof/gondolin-local.mts",
+    "test:runtime:allocator": "node tests/proof/candidate-allocator-local.mts"
   },
   "dependencies": {
     "@ag-ui/claude-agent-sdk": "file:vendor/ag-ui/claude-agent-sdk-0.0.8.tgz",

@@ -9,6 +9,13 @@ import { canonicalDigest } from "./canonical-json.ts";
 import { captureWorkspaceSnapshot } from "./job-workspace-snapshot.ts";
 import { workspaceSnapshotRequest } from "./job-workspace-snapshot-contract.ts";
 import { RuntimeRefused } from "./job-runtime-state.ts";
+import { candidateCaptureRequest } from "./job-candidate-contract.ts";
+import { CandidateStorage } from "./job-candidate-storage.ts";
+import { captureCandidate, candidateReceiptFromManifest } from "./job-candidates.ts";
+import { candidateRegistry, candidateControlRequest, candidateAttempt, observeCandidateActor, observeCandidateSettlement,
+  adoptCandidateAuthority, synchronizeCandidateAuthority, sealCandidateAuthority, reserveCandidateCapture, replaceCandidateAttempt,
+  acknowledgeCandidate, type CandidateRegistry, type CandidateAttempt } from "./job-candidate-lifecycle.ts";
+import { workspaceLease, type WorkspaceLease } from "./job-workspace-client.ts";
 
 const execute = promisify(execFile);
 const absolute = z.string().refine(value => isAbsolute(value) && !value.includes("\0"));
@@ -27,9 +34,17 @@ export const workspaceAllocatorConfig = z.strictObject({
 });
 type Configuration = z.infer<typeof workspaceAllocatorConfig>;
 const registrySchema = z.strictObject({ version: z.literal(1), installationId: uuid, stateId: uuid, poolUuid: uuid, poolDevice: device,
-  initialAvailableBytes: safeInteger, initialFreeInodes: safeInteger, nextProjectId: z.int().min(1000000).max(2147483647), policyDigest: z.string().regex(/^[a-f0-9]{64}$/) });
+  initialAvailableBytes: safeInteger, initialFreeInodes: safeInteger, nextProjectId: z.int().min(1000000).max(2147483647), policyDigest: z.string().regex(/^[a-f0-9]{64}$/), candidateRegistryId: uuid.optional() });
 const reservationSchema = z.strictObject({ jobId: uuid, projectId: z.int().min(1000000).max(2147483647), phase: z.enum(["intent", "ready"]),
   policyDigest: z.string().regex(/^[a-f0-9]{64}$/), bytes: safeInteger, inodes: safeInteger });
+const candidateRegistryFile = z.strictObject({ version: z.literal(1), registryId: uuid, installationId: uuid,
+  policyDigest: z.string().regex(/^[a-f0-9]{64}$/), jobs: z.array(candidateRegistry).max(1024) })
+  .refine(value => {
+    const attempts = value.jobs.flatMap(job => job.attempts);
+    return value.jobs.every(job => job.authority !== null) && new Set(value.jobs.map(job => job.authority?.jobId)).size === value.jobs.length &&
+      attempts.length <= 4096 && new Set(attempts.map(attempt => attempt.operationId)).size === attempts.length &&
+      new Set(attempts.map(attempt => attempt.attemptId)).size === attempts.length && new Set(attempts.map(attempt => attempt.candidateId)).size === attempts.length;
+  });
 const poolObservation = z.strictObject({ device: safeInteger, rootInode: z.literal(2), projectQuotas: z.literal(true), availableBytes: safeInteger, freeInodes: safeInteger, totalInodes: safeInteger });
 const usageObservation = z.strictObject({ projectId: z.int().positive(), exists: z.boolean(), spaceBytes: safeInteger, inodes: safeInteger, hardBytes: safeInteger, hardInodes: safeInteger });
 const markerSchema = z.strictObject({ version: z.literal(1), phase: z.enum(["initializing", "active"]), initial: registrySchema });
@@ -40,15 +55,16 @@ export class WorkspaceAllocationRefused extends Error {
 }
 const refused = () => new WorkspaceAllocationRefused("allocator_recovery_required");
 const missing = (error: unknown) => error instanceof Error && "code" in error && error.code === "ENOENT";
-async function privateJson(path: string): Promise<unknown> {
+async function privateJson(path: string, maximum = 1024 * 1024): Promise<unknown> {
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
     const metadata = await file.stat();
-    if (!metadata.isFile() || metadata.uid !== 0 || metadata.nlink !== 1 || (metadata.mode & 0o077) || metadata.size > 1024 * 1024) throw refused();
+    if (!metadata.isFile() || metadata.uid !== 0 || metadata.nlink !== 1 || (metadata.mode & 0o077) || metadata.size > maximum) throw refused();
     return JSON.parse(await file.readFile("utf8"));
   } finally { await file.close(); }
 }
-async function persist(directory: string, name: string, value: unknown) {
+async function persist(directory: string, name: string, value: unknown, maximum = 1024 * 1024) {
+  if (Buffer.byteLength(JSON.stringify(value)) > maximum) throw refused();
   const temporary = join(directory, `.allocator-${randomUUID()}`);
   const file = await open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
   try {
@@ -61,7 +77,7 @@ async function persist(directory: string, name: string, value: unknown) {
 async function discardUncommittedWrites(directory: string) {
   for (const name of await readdir(directory)) if (/^\.(?:allocator|workspace-snapshot)-[a-f0-9-]{36}$/.test(name)) {
     const path = join(directory, name), metadata = await lstat(path);
-    const maximum = name.startsWith(".workspace-snapshot-") ? 16 * 1024 * 1024 : 1024 * 1024;
+    const maximum = 16 * 1024 * 1024;
     if (!metadata.isFile() || metadata.uid !== 0 || metadata.nlink !== 1 || (metadata.mode & 0o077) || metadata.size > maximum) throw refused();
     await unlink(path);
   }
@@ -101,6 +117,111 @@ export class WorkspaceAllocator {
         throw new WorkspaceAllocationRefused(error instanceof RuntimeRefused && error.code === "runtime_capacity" ? "workspace_capacity" : "allocator_recovery_required");
       }
     });
+  }
+  private candidateStorage(lease: WorkspaceLease) {
+    return CandidateStorage.open({ lease, installationId: this.config.installationId,
+      policy: { version: 1, maxBytes: lease.bytes, maxCandidates: 256, reserveBytes: this.config.limits.reserveBytes } });
+  }
+  private async candidateState() {
+    const state = await this.state(), { registry } = state;
+    let saved: z.infer<typeof candidateRegistryFile>;
+    try { saved = candidateRegistryFile.parse(await privateJson(join(this.config.stateDirectory,"candidates.json"),16 * 1024 * 1024)); }
+    catch (error) {
+      if (!missing(error) || registry.candidateRegistryId) throw refused();
+      saved = candidateRegistryFile.parse({ version: 1, registryId: randomUUID(), installationId: this.config.installationId, policyDigest: this.policyDigest, jobs: [] });
+      await persist(this.config.stateDirectory,"candidates.json",saved,16 * 1024 * 1024);
+    }
+    if (saved.installationId !== this.config.installationId || saved.policyDigest !== this.policyDigest ||
+        (registry.candidateRegistryId && registry.candidateRegistryId !== saved.registryId)) throw refused();
+    if (!registry.candidateRegistryId) {
+      if (saved.jobs.length) throw refused();
+      await persist(this.config.stateDirectory,"registry.json",{ ...registry, candidateRegistryId: saved.registryId });
+    }
+    return { ...state, saved };
+  }
+  private async saveCaptures(saved: z.infer<typeof candidateRegistryFile>, captures: CandidateRegistry) {
+    const authority = captures.authority; if (!authority) throw refused();
+    const next = candidateRegistryFile.parse({ ...saved, jobs: [...saved.jobs.filter(job => job.authority?.jobId !== authority.jobId),captures] });
+    await persist(this.config.stateDirectory,"candidates.json",next,16 * 1024 * 1024);
+    saved.jobs = next.jobs;
+  }
+  private async settleCapture(attempt: CandidateAttempt, lease: WorkspaceLease): Promise<CandidateAttempt> {
+    if (attempt.phase.kind !== "intent" && !(attempt.phase.kind === "uncertain" && !attempt.phase.settlement)) return attempt;
+    const settlement = await observeCandidateSettlement(attempt.actor);
+    if (!settlement) return candidateAttempt.parse({ ...attempt, phase: { kind: "uncertain", reason: "capture_interrupted", settlement: null } });
+    let receipt = null, reason: "capture_interrupted" | "artifact_unproven" = "capture_interrupted";
+    try {
+      const storage = await this.candidateStorage(lease);
+      try {
+        const manifest = await storage.inspect({ jobId: attempt.jobId, generation: attempt.generation, operationId: attempt.operationId,
+          attemptId: attempt.attemptId, candidateId: attempt.candidateId, requestDigest: attempt.requestDigest });
+        if (manifest) receipt = candidateReceiptFromManifest(manifest);
+      } finally { await storage.close(); }
+      const quota = z.strictObject({ projectId: z.int().positive(), projectQuota: z.literal(true), manifests: safeInteger, blobs: safeInteger })
+        .parse(await this.helper("verify-candidates",[lease.jobId,String(lease.projectId)]));
+      if (quota.projectId !== lease.projectId) throw refused();
+    } catch { receipt = null; reason = "artifact_unproven"; }
+    return candidateAttempt.parse({ ...attempt, phase: receipt && settlement ? { kind: "completed", receipt, settlement } :
+      { kind: "uncertain", reason, settlement } });
+  }
+  /** The pool queue covers copying and every storage close. A seal cannot return
+   * while an earlier copy is still active, even if its HTTP peer disconnected. */
+  async captureSelected(input: unknown) {
+    const request = candidateCaptureRequest.parse(input), lease = await this.allocate(request.jobId);
+    return this.serial(async () => {
+      const { saved } = await this.candidateState(), captures = saved.jobs.find(job => job.authority?.jobId === request.jobId);
+      if (!captures) throw refused();
+      const reserved = reserveCandidateCapture(captures,request,await observeCandidateActor());
+      if (!reserved.fresh) {
+        if (reserved.attempt.phase.kind !== "intent") return reserved.attempt;
+      } else {
+        await this.saveCaptures(saved,reserved.state);
+        try {
+          const storage = await this.candidateStorage(lease);
+          try { await captureCandidate(storage,request); } finally { await storage.close(); }
+        } catch (error) {
+          process.stderr.write(JSON.stringify({ event: "crew.allocator.capture_refused", jobId: request.jobId, attemptId: request.attemptId,
+            code: error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : error instanceof Error ? error.name : "capture_failed",
+            errno: error instanceof Error && "errno" in error && typeof error.errno === "number" ? error.errno : undefined }) + "\n");
+        }
+      }
+      const attempt = await this.settleCapture(reserved.attempt,lease);
+      await this.saveCaptures(saved,replaceCandidateAttempt(reserved.state,attempt));
+      return attempt;
+    });
+  }
+  async controlCandidates(input: unknown) {
+    const request = candidateControlRequest.parse(input);
+    const scope = request.action === "synchronize" ? request.authority : request.action === "adopt" ? request.adoption :
+      request.action === "acknowledge" ? request.acknowledgment : request.scope;
+    return this.serial(async () => {
+      const { saved, reservations } = await this.candidateState();
+      let captures = saved.jobs.find(job => job.authority?.jobId === scope.jobId) ?? candidateRegistry.parse({ version: 1, authority: null, attempts: [] });
+      // Startup synchronization never starts or retries a capture. It may only
+      // initialize a previously unused backend or advance the same fence.
+      for (const attempt of captures.attempts) if (attempt.phase.kind === "intent" || (attempt.phase.kind === "uncertain" && !attempt.phase.settlement)) {
+        const reservation = reservations.find(item => item.jobId === scope.jobId);
+        if (!reservation || reservation.phase !== "ready") throw refused();
+        const lease = this.lease(reservation);
+        captures = replaceCandidateAttempt(captures,await this.settleCapture(attempt,lease));
+        await this.saveCaptures(saved,captures);
+      }
+      switch (request.action) {
+        case "synchronize": captures = synchronizeCandidateAuthority(captures,request.authority); break;
+        case "adopt": captures = adoptCandidateAuthority(captures,request.adoption); break;
+        case "seal": captures = sealCandidateAuthority(captures,request.scope); break;
+        case "acknowledge": captures = acknowledgeCandidate(captures,request.acknowledgment); break;
+        case "status": {
+          if (!captures.authority || captures.authority.jobId !== request.scope.jobId || captures.authority.generation !== request.scope.generation) throw refused();
+          return captures;
+        }
+        default: { const unreachable: never = request; throw new Error(String(unreachable)); }
+      }
+      await this.saveCaptures(saved,captures); return captures;
+    });
+  }
+  private lease(reservation: z.infer<typeof reservationSchema>) {
+    return workspaceLease.parse({ ...reservation, poolUuid: this.config.pool.uuid, device: this.config.pool.device, root: join(this.config.pool.path,reservation.jobId) });
   }
   private serial<T>(run: () => Promise<T>) {
     const result = WorkspaceAllocator.tail.then(run);
@@ -206,7 +327,7 @@ export class WorkspaceAllocator {
         reservation = reservationSchema.parse({ ...reservation, phase: "ready" });
         await persist(join(this.config.stateDirectory, "jobs"), jobId + ".json", reservation);
       }
-      return { ...reservation, poolUuid: this.config.pool.uuid, device: this.config.pool.device, root: join(this.config.pool.path, jobId) };
+      return this.lease(reservation);
     });
   }
 }

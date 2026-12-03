@@ -1,3 +1,4 @@
+import { effectScope } from "./job-operation-contract.ts";
 import { codingJson } from "./coding-json.ts";
 import type { PoolClient } from "pg";
 import { z } from "zod";
@@ -5,7 +6,7 @@ import { JobOperations, OperationRefused } from "./job-operations.ts";
 import { canonicalDigest } from "./canonical-json.ts";
 import { codingCalls, parseCodingCheckpoint, settleCodingTool } from "./pi-coding-state.ts";
 import { parseCodingProposal } from "./job-tool-catalog.ts";
-import { runtimeScope } from "./job-runtime-state.ts";
+
 import { jobStopProof } from "./job-stop-proofs.ts";
 import { codingToolKind } from "./job-tools.ts";
 import { readNativeResult, saveNativeResult } from "./job-native-results.ts";
@@ -13,7 +14,7 @@ import { appendToolObservation } from "./job-tool-observation.ts";
 import { toolDisplayText } from "./job-tool-text.ts";
 import { codingCapacityCancellation } from "./pi-coding-capacity.ts";
 
-const delivery = runtimeScope.extend({ ownerId: z.string().min(1).max(256), operationId: z.uuid(), attemptId: z.uuid() });
+const delivery = effectScope.extend({ ownerId: z.string().min(1).max(256), operationId: z.uuid(), attemptId: z.uuid() });
 const cancellationText = {
   owner_control: "Cancelled before dispatch by owner control.",
   owner_recovery: "Not dispatched: the owner chose a separate recovery operation instead of the remaining model proposals.",

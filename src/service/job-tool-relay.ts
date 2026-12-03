@@ -1,13 +1,14 @@
+import { effectScope } from "./job-operation-contract.ts";
 import { z } from "zod";
 import type { MemberStore } from "./store.ts";
 import { JobOperations, OperationRefused, type JobOperation } from "./job-operations.ts";
 import type { JobRuntimeClient } from "./job-runtime-client.ts";
-import { RuntimeRefused, runtimeAttempt, runtimeScope, type RuntimeAttempt } from "./job-runtime-state.ts";
+import { RuntimeRefused, runtimeAttempt, type RuntimeAttempt } from "./job-runtime-state.ts";
 import { codingToolRequest } from "./job-tools.ts";
 import { canonicalDigest } from "./canonical-json.ts";
 import { captureToolProgress } from "./job-tool-progress.ts";
 
-const scope = runtimeScope.extend({ ownerId: z.string().min(1).max(256) });
+const scope = effectScope.extend({ ownerId: z.string().min(1).max(256) });
 const proposal = scope.extend({ episodeId: z.uuid(), nativeCallId: z.string().min(1).max(256), request: codingToolRequest });
 const target = scope.extend({ operationId: z.uuid() });
 const advanceInput=z.union([proposal,target.extend({kind:z.literal("owner_linked")})]);

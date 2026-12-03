@@ -1,3 +1,4 @@
+import { containerExitEvidence, operationResult, workerTermination } from "./job-operation-contract.ts";
 import { codingJson } from "./coding-json.ts";
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
@@ -19,21 +20,11 @@ const generation = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const scope = z.strictObject({ ownerId, jobId: uuid, generation });
 const operationInputBytes = 512 * 1024;
 export const operationKind = codingToolKind;
-const boundedText = z.string().refine(text => Buffer.byteLength(text) <= 32 * 1024, "Tool result exceeds 32 KiB");
-export const operationResult = z.strictObject({ text: boundedText, isError: z.boolean() });
-/** Only the trusted runtime manager supplies these observations after verified readback.
- * A caller's timeout, missing handle, or expired heartbeat cannot construct an exit. */
-const exitEvidence = z.strictObject({
-  containerId: z.string().regex(/^[a-f0-9]{64}$/),
-  finishedAt: z.iso.datetime(), exitCode: z.int().min(0).max(255),
-  noDescendants: z.literal(true), evidenceDigest: digest,
-});
-export const workerTermination = z.strictObject({ workerId: uuid, terminatedAt: z.iso.datetime(), evidenceDigest: digest });
 const uncertainReason = z.enum(["lost_reply", "handle_unproven", "termination_unproven", "result_unproven"]);
 const cancellationReason = z.enum(["owner_control", "owner_recovery", "owner_steering", "owner_question", "execution_cancelled", "input_limit", "capacity_limit"]);
 const dispatched = z.strictObject({ kind: z.literal("dispatched") });
 const uncertain = z.strictObject({ kind: z.literal("uncertain"), reason: uncertainReason });
-const completed = z.strictObject({ kind: z.literal("completed"), result: operationResult, exit: exitEvidence });
+const completed = z.strictObject({ kind: z.literal("completed"), result: operationResult, exit: containerExitEvidence });
 const state = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("reserved") }),
   dispatched, uncertain, completed,
@@ -469,7 +460,7 @@ export class JobOperations {
     return this.setState(db, saved, { kind: "uncertain", reason: value.reason });
   }
   async complete(db: PoolClient, input: unknown) {
-    const value = target.extend({ result: operationResult, exit: exitEvidence }).parse(input), saved = await this.forAttempt(db, value);
+    const value = target.extend({ result: operationResult, exit: containerExitEvidence }).parse(input), saved = await this.forAttempt(db, value);
     const next = state.parse({ kind: "completed", result: value.result, exit: value.exit });
     if (saved.state.kind === "completed") {
       if (canonical(saved.state) !== canonical(next)) throw new OperationRefused("operation_conflict");

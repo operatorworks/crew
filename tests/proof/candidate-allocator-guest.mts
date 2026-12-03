@@ -1,0 +1,151 @@
+import assert from "node:assert/strict";
+import { spawn, execFileSync } from "node:child_process";
+import { once } from "node:events";
+import { chmod, chown, copyFile, lstat, mkdir, readFile, rename, rm, statfs, symlink, unlink, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { request } from "node:http";
+import { join } from "node:path";
+import { constants } from "node:os";
+import { setTimeout as delay } from "node:timers/promises";
+import { canonicalDigest } from "../../src/service/canonical-json.ts";
+import { prepareCandidateTree } from "../../src/service/job-candidate-tree.ts";
+import { candidateManifest } from "../../src/service/job-candidate-contract.ts";
+import { candidateRegistry } from "../../src/service/job-candidate-lifecycle.ts";
+import { workspaceAllocatorConfig } from "../../src/service/job-workspace-allocation.ts";
+
+assert.equal(process.getuid?.(),0); assert.equal(process.versions.node,"24.22.3");
+const base = "/var/lib/crew-candidate-allocator-proof", programs = "/opt/crew-candidate-allocator/bin";
+const pool = join(base,"pool"), backing = join(base,"backing.img"), state = join(base,"state"), socket = join(base,"api/allocator.sock");
+const helper = join(programs,"job-workspace"), launcher = join(programs,"capabilities"), node = join(programs,"node"), configPath = join(base,"config.json");
+const command = (file: string,args: string[]) => execFileSync(file,args,{ encoding: "utf8", env: { PATH: "/usr/sbin:/usr/bin:/sbin:/bin" }, timeout: 20000, maxBuffer: 1024 * 1024 });
+async function until(check: () => Promise<boolean>) {
+  const deadline = Date.now() + 8000;
+  while (!await check()) { assert.ok(Date.now() < deadline,"Owned fixture deadline"); await delay(10); }
+}
+async function exists(path: string) { try { await lstat(path); return true; } catch (error) { if (error instanceof Error && "code" in error && error.code === "ENOENT") return false; throw error; } }
+function call(path: string,value: unknown) {
+  const body = JSON.stringify(value);
+  return new Promise<{ status: number | undefined; body: unknown }>((resolve,reject) => {
+    const operation = request({ socketPath: socket, path, method: "POST", headers: { "content-type": "application/json", "content-length": Buffer.byteLength(body), connection: "close" } },response => {
+      const chunks: Buffer[] = []; let bytes = 0;
+      response.on("data",(chunk: Buffer) => { bytes += chunk.length; if (bytes > 1024 * 1024) operation.destroy(new Error("Fixture response bound")); else chunks.push(chunk); });
+      response.once("error",reject); response.once("aborted",() => reject(new Error("Lost reply")));
+      response.once("end",() => { try { resolve({ status: response.statusCode, body: JSON.parse(Buffer.concat(chunks).toString("utf8")) }); } catch (error) { reject(error); } });
+    });
+    operation.once("error",reject); operation.setTimeout(15000,() => operation.destroy(new Error("Fixture request deadline"))); operation.end(body);
+  });
+}
+const control = (value: unknown) => call("/v1/candidate-control",value);
+let mounted = false, loopAttached = false;
+let daemon: { child: ReturnType<typeof spawn>; done: Promise<unknown[]> } | null = null;
+let daemonDiagnostics = "";
+let config: ReturnType<typeof workspaceAllocatorConfig.parse>;
+async function start() {
+  const child = spawn(launcher,[helper,"serve",pool,node,"/opt/crew-candidate-allocator/tests/proof/candidate-allocator-server.mts",configPath],
+    { detached: true, env: { CREW_CANDIDATE_ALLOCATOR_FIXTURE: "1" }, stdio: ["ignore","pipe","pipe"] });
+  const done = once(child,"close"); daemon = { child, done }; let stderr = "";
+  child.stdout?.resume(); child.stderr?.on("data",bytes => { stderr += bytes.toString(); daemonDiagnostics += bytes.toString(); });
+  await until(async () => { assert.equal(child.exitCode,null,stderr); return exists(socket); });
+  assert.ok(child.pid);
+  const status = await readFile(`/proc/${child.pid}/status`,"utf8");
+  assert.match(status,/^NoNewPrivs:\s+1$/m); assert.match(status,/^CapEff:\s+000000000020000b$/m);
+  return child.pid;
+}
+async function stop() {
+  if (!daemon) return;
+  const { child, done } = daemon; assert.ok(child.pid);
+  try { process.kill(-child.pid,"SIGKILL"); } catch (error) { if (!(error instanceof Error && "code" in error && error.code === "ESRCH")) throw error; }
+  await done; await assert.rejects(readFile(`/proc/${child.pid}/stat`)); daemon = null;
+  if (await exists(socket)) { assert.equal((await lstat(socket)).isSocket(),true); await unlink(socket); }
+}
+let evidence: unknown;
+try {
+  await mkdir(base,{ mode: 0o700 }); await mkdir(pool); await mkdir(state,{ mode: 0o700 }); await mkdir(join(state,"jobs"),{ mode: 0o700 }); await mkdir(join(base,"api"),{ mode: 0o750 });
+  await copyFile("/usr/bin/node",node); await chown(node,0,0); await chmod(node,0o555);
+  if (!await exists("/usr/sbin/blkid")) await symlink("/sbin/blkid","/usr/sbin/blkid");
+  command("/sbin/modprobe",["loop"]); command("/usr/bin/fallocate",["-l","268435456",backing]); await chmod(backing,0o600);
+  command("/sbin/losetup",["/dev/loop0",backing]); loopAttached = true;
+  await writeFile("/sys/block/loop0/queue/discard_max_bytes","0");
+  command("/sbin/mkfs.ext4",["-q","-O","project,quota","-E","quotatype=prjquota","/dev/loop0"]);
+  command("/bin/mount",["-t","ext4","-o","nodev,nosuid,prjquota","/dev/loop0",pool]); mounted = true; await chmod(pool,0o711);
+  const device = String((await lstat(pool)).dev), poolUuid = command("/usr/sbin/blkid",["-p","-s","UUID","-o","value","/dev/loop0"]).trim();
+  config = workspaceAllocatorConfig.parse({ version: 1, installationId: randomUUID(), pool: { path: pool, device, uuid: poolUuid },
+    backing: { path: backing, loopDevice: "/dev/loop0", bytes: 268435456 }, stateDirectory: state, helper, serviceDataPath: base,
+    execution: { uid: 1000, gid: 1000, writableUid: 65536, writableGid: 65536 },
+    limits: { bytes: 8 * 1024 ** 2, inodes: 512, reserveBytes: 64 * 1024 ** 2, reserveInodes: 32, maxJobs: 4, serviceReserveBytes: 64 * 1024 ** 2 } });
+  await writeFile(configPath,JSON.stringify(config),{ mode: 0o600 }); await start();
+  const jobId = randomUUID(), scope = { jobId, generation: 1 }, adoption = { jobId, previousGeneration: 0, adoptionId: randomUUID() };
+  assert.equal((await control({ action: "adopt", adoption })).status,200);
+  assert.equal(JSON.parse(await readFile(join(state,"registry.json"),"utf8")).nextProjectId,1000000,"Fencing must not reserve workspace capacity");
+  const allocated = await call(`/v1/workspaces/${jobId}`,{}); assert.equal(allocated.status,200);
+  const root = join(pool,jobId), source = join(root,"workspace/private"), bytes = Buffer.alloc(1024 ** 2,0x79);
+  const jobFree = await statfs(root,{ bigint: true }), poolFree = await statfs(pool,{ bigint: true });
+  assert.ok(jobFree.bavail * jobFree.bsize < 64n * 1024n ** 2n); assert.ok(poolFree.bavail * poolFree.bsize > 64n * 1024n ** 2n);
+  await writeFile(source,bytes,{ mode: 0o600 }); await chown(source,65536,65536); await chmod(source,0);
+  const parent = prepareCandidateTree({ format: "sha1", entries: [] });
+  const capture = { ...scope, operationId: randomUUID(), attemptId: randomUUID(), candidateId: randomUUID(), bindingRevision: 1,
+    parentTreeDigest: parent.treeDigest, parentGitTree: parent.gitTree, format: "sha1", tracked: [], newPaths: ["private"] };
+  const observed = join(state,"observed"), pauseHelper = join(programs,"pause-helper");
+  await writeFile(pauseHelper,`#!/bin/sh
+set -eu
+if [ "$1" = verify-candidates ];then
+ ${helper} "$@" > ${state}/readback.json
+ printf ready > ${observed}
+ while :;do sleep 1;done
+fi
+exec ${helper} "$@"
+`,{ mode: 0o555 });
+  await stop(); await writeFile(configPath,JSON.stringify({ ...config, helper: pauseHelper }),{ mode: 0o600 }); const originalPid = await start();
+  const pending = call("/v1/capture-candidate",capture).then(value => ({ lost: false, value }),() => ({ lost: true }));
+  await until(() => exists(observed));
+  const intent = JSON.parse(await readFile(join(state,"candidates.json"),"utf8")).jobs[0].attempts[0]; assert.equal(intent.phase.kind,"intent");
+  let sealReturned = false;
+  const pendingSeal = control({ action: "seal", scope }).finally(() => { sealReturned = true; }).catch(() => null);
+  await delay(50); assert.equal(sealReturned,false,"Seal must wait for the active capture callback");
+  await stop(); assert.equal((await pending).lost,true); await pendingSeal;
+  await writeFile(source,"Later mutable workspace");
+  await writeFile(configPath,JSON.stringify(config),{ mode: 0o600 }); const successorPid = await start(); assert.notEqual(successorPid,originalPid);
+  const reconciled = await control({ action: "status", scope }); assert.equal(reconciled.status,200);
+  const registry = candidateRegistry.parse(reconciled.body), attempt = registry.attempts[0];
+  assert.equal(attempt.phase.kind,"completed",JSON.stringify({ attempt, beforeCrash: JSON.parse(await readFile(join(state,"readback.json"),"utf8")) }));
+  assert.ok(attempt.phase.kind === "completed"); assert.equal(attempt.phase.settlement.noActiveCopy,true);
+  assert.equal(attempt.phase.settlement.actor.pid,originalPid); assert.equal(attempt.phase.settlement.observedBy.pid,successorPid);
+  const manifest = candidateManifest.parse(JSON.parse(await readFile(join(root,"candidates",`${capture.candidateId}.json`),"utf8")));
+  assert.deepEqual(await readFile(join(root,"candidates/objects",manifest.entries[0].digest)),bytes);
+  assert.equal((await lstat(source)).mode & 0o7777,0); assert.equal((await lstat(source)).uid,65536);
+  assert.deepEqual((await call("/v1/capture-candidate",capture)).body,attempt);
+  const projectReadback = JSON.parse(command(helper,["verify-candidates",pool,device,jobId,"1000000"])); assert.equal(projectReadback.projectQuota,true);
+  assert.equal((await control({ action: "acknowledge", acknowledgment: { ...scope, candidateId: capture.candidateId, operationId: capture.operationId,
+    attemptId: capture.attemptId, receiptDigest: canonicalDigest(attempt.phase.receipt) } })).status,200);
+  assert.equal((await control({ action: "seal", scope })).status,200);
+  assert.equal(candidateRegistry.parse((await control({ action: "adopt", adoption })).body).authority?.phase,"quiesced");
+  assert.equal((await call("/v1/capture-candidate",{ ...capture, operationId: randomUUID(), attemptId: randomUUID(), candidateId: randomUUID() })).status,409);
+  assert.equal((await control({ action: "adopt", adoption: { jobId, previousGeneration: 1, adoptionId: randomUUID() } })).status,200);
+  await writeFile(source,Buffer.alloc(6 * 1024 ** 2,0x71));
+  const quotaBefore = JSON.parse(command(helper,["usage",pool,device,"1000000"])); assert.ok(quotaBefore.spaceBytes < 8 * 1024 ** 2);
+  const capacity = await call("/v1/capture-candidate",{ ...capture, generation: 2, operationId: randomUUID(), attemptId: randomUUID(), candidateId: randomUUID() });
+  assert.equal(capacity.status,200);
+  const capacityState = candidateRegistry.parse((await control({ action: "status", scope: { ...scope, generation: 2 } })).body);
+  assert.equal(capacityState.attempts[1].phase.kind,"uncertain");
+  assert.ok(constants.errno.EDQUOT > 0);
+  const quotaError = new RegExp('"errno":' + String(-constants.errno.EDQUOT) + '[},]');
+  try { await until(async () => quotaError.test(daemonDiagnostics)); }
+  catch { throw new Error(`Expected actual retained-blob quota refusal: ${daemonDiagnostics}`); }
+  const quotaAfter = JSON.parse(command(helper,["usage",pool,device,"1000000"])); assert.ok(quotaAfter.spaceBytes <= quotaAfter.hardBytes);
+  await rename(join(state,"candidates.json"),join(state,"candidates.saved"));
+  try { assert.equal((await control({ action: "status", scope: { ...scope, generation: 2 } })).status,503); }
+  finally { await rename(join(state,"candidates.saved"),join(state,"candidates.json")); }
+  evidence = { privilegedCandidateAllocator: "passed", scope: "actual-allocator-and-private-unix-api", node: process.versions.node,
+    productionSystemdDockerStack: "not_exercised", noNewPrivilegesAndProductionCapabilityBound: true,
+    kernelProjectQuota: true, actualRetainedBlobEDQUOT: true, quotaWriteErrno: -constants.errno.EDQUOT,
+    poolReserveUsesFilesystemView: true, projectAvailableBytes: String(jobFree.bavail * jobFree.bsize),
+    poolAvailableBytes: String(poolFree.bavail * poolFree.bsize), projectReadback, quotaBefore, quotaAfter, quotaRefusesDuplicateRetainedBytes: true,
+    sameBootDaemonDeathAndLostReplyRecovered: true, pendingSealWaitedForCallback: true, immutablePrivateZeroPermissionBytes: true,
+    sourcePermissionsUnchanged: true, staleFirstDispatchRefused: true, sealedAdoptionCannotReactivate: true, missingRegistryHeld: true, attempt };
+} finally {
+  await stop();
+  if (mounted) command("/bin/umount",[pool]);
+  if (loopAttached) command("/sbin/losetup",["-d","/dev/loop0"]);
+  await rm(base,{ recursive: true, force: true });
+}
+process.stdout.write(JSON.stringify({ evidence, ownedDaemonReaped: true, ownedPoolUnmountedAndLoopDetached: true }) + "\n");

@@ -6,7 +6,7 @@ import { workspaceLease } from "./job-workspace-client.ts";
 import { canonicalDigest } from "./canonical-json.ts";
 import { prepareCandidateTree } from "./job-candidate-tree.ts";
 import { gitObjectFormat, gitObjectId } from "./job-git-objects.ts";
-import { candidateCaptureRequest, candidateManifest, candidateStoragePolicy } from "./job-candidate-contract.ts";
+import { candidateCaptureRequest, candidateInspection, candidateManifest, candidateStoragePolicy } from "./job-candidate-contract.ts";
 
 const absent = (error: unknown) => error instanceof Error && "code" in error && error.code === "ENOENT";
 const exists = (error: unknown) => error instanceof Error && "code" in error && error.code === "EEXIST";
@@ -101,7 +101,12 @@ export class CandidateStorage {
       selectionDigest: canonicalDigest({ tracked: [...request.tracked].sort(), newPaths: [...request.newPaths].sort(), parentTreeDigest: request.parentTreeDigest, parentGitTree: request.parentGitTree }) };
   }
   private async reserve(bytes: number) {
-    const free = await statfs(path(this.directory), { bigint: true });
+    // Linux statfs on a project-inherited directory reports that project's
+    // remaining quota. The pool reserve belongs to the containing filesystem;
+    // actual CAS writes still obey the job's kernel-enforced project quota.
+    const parent = path(this.root,".."), metadata = await lstat(parent,{ bigint: true });
+    if (!metadata.isDirectory() || metadata.dev.toString() !== this.config.lease.device) throw conflict();
+    const free = await statfs(parent, { bigint: true });
     if (free.bavail * free.bsize < BigInt(bytes + this.config.policy.reserveBytes)) throw capacity();
   }
   async verifyBlob(hash: string, bytes: number, format: z.infer<typeof gitObjectFormat>) {
@@ -163,13 +168,25 @@ export class CandidateStorage {
   }
   async load(input: unknown) {
     const request = candidateCaptureRequest.parse(input); if (request.jobId !== this.config.lease.jobId) throw conflict();
+    const manifest = await this.inspect({ requestDigest: canonicalDigest(request),
+      candidateId: request.candidateId, operationId: request.operationId, attemptId: request.attemptId,
+      jobId: request.jobId, generation: request.generation });
+    if (manifest && canonicalDigest(manifest.request) !== canonicalDigest(request)) throw conflict();
+    return manifest;
+  }
+  async inspect(input: unknown) {
+    const target = candidateInspection.parse(input); if (target.jobId !== this.config.lease.jobId) throw conflict();
     let file: FileHandle;
-    try { file = await open(path(this.directory,`${request.candidateId}.json`), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }
+    try { file = await open(path(this.directory,`${target.candidateId}.json`), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); }
     catch (error) { if (absent(error)) return null; throw error; }
     try {
       const metadata = await file.stat();
       if (!metadata.isFile() || metadata.uid !== process.getuid?.() || metadata.nlink !== 1 || (metadata.mode & 0o7777) !== 0o400 || metadata.size > maximumManifestBytes) throw conflict();
-      return await this.validate(JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(await file.readFile())),request);
+      const manifest = candidateManifest.parse(JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(await file.readFile())));
+      const request = manifest.request;
+      if (request.jobId !== target.jobId || request.generation !== target.generation || request.candidateId !== target.candidateId ||
+          request.operationId !== target.operationId || request.attemptId !== target.attemptId || manifest.requestDigest !== target.requestDigest) throw conflict();
+      return await this.validate(manifest,request);
     } finally { await file.close(); }
   }
   async save(input: unknown) {

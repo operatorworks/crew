@@ -1,3 +1,4 @@
+import { workerTermination } from "./job-operation-contract.ts";
 import { codingJson } from "./coding-json.ts";
 import { randomUUID, createHash } from "node:crypto";
 import { constants, openSync, closeSync, readFileSync, writeFileSync, fstatSync, fsyncSync, renameSync, unlinkSync, readdirSync } from "node:fs";
@@ -11,7 +12,7 @@ import { parseCodingCheckpoint } from "./pi-coding-state.ts";
 import { JobModelSegments, type JobModelSegment } from "./job-model-segments.ts";
 import { JobExecutions, type JobExecution } from "./job-executions.ts";
 import { JobStore } from "./job-store.ts";
-import { OperationRefused, workerTermination } from "./job-operations.ts";
+import { OperationRefused } from "./job-operations.ts";
 import type { JobRuntimeClient } from "./job-runtime-client.ts";
 import { withJobWorkerLock } from "./job-worker-lock.ts";
 import { canonicalDigest } from "./canonical-json.ts";

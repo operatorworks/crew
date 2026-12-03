@@ -4,6 +4,7 @@ import { dirname } from "node:path";
 import { parseArgs } from "node:util";
 import { z } from "zod";
 import { WorkspaceAllocator, WorkspaceAllocationRefused } from "./job-workspace-allocation.ts";
+import { CandidateLifecycleRefused } from "./job-candidate-lifecycle.ts";
 
 /** Private Unix API. The parent directory and socket grant access only to the
  * rootless execution account. This process never listens on a network address. */
@@ -16,6 +17,14 @@ export async function workspaceAllocatorServer(allocator: WorkspaceAllocator, so
     const send = (status: number, body: unknown) => { if (response.destroyed) return; response.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", connection: "close" }); response.end(JSON.stringify(body)); };
     try {
       const match = /^\/v1\/workspaces\/([a-f0-9-]{36})(?:\/snapshots\/([a-f0-9-]{36}))?$/.exec(request.url ?? "");
+      const candidateAction = request.url === "/v1/candidate-control" || request.url === "/v1/capture-candidate";
+      if (candidateAction && request.method === "POST") {
+        let size = 0; const chunks: Buffer[] = [];
+        for await (const chunk of request) { size += chunk.length; if (size > 16 * 1024 * 1024) { send(413, { code: "request_too_large" }); request.destroy(); return; } chunks.push(chunk); }
+        const body: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)));
+        send(200, request.url === "/v1/candidate-control" ? await allocator.controlCandidates(body) : await allocator.captureSelected(body));
+        return;
+      }
       if (!match || request.method !== "POST") { request.resume(); send(404, { code: "not_found" }); return; }
       const job = z.uuid().safeParse(match[1]);
       if (!job.success) { request.resume(); send(400, { code: "invalid_request" }); return; }
@@ -39,7 +48,8 @@ export async function workspaceAllocatorServer(allocator: WorkspaceAllocator, so
       }
     } catch (error) {
       // Root configuration paths, OS messages, and caller bodies never leave the API.
-      if (error instanceof WorkspaceAllocationRefused) send(error.code === "workspace_capacity" ? 429 : 503, { code: error.code });
+      if (error instanceof CandidateLifecycleRefused) send(error.code === "candidate_capacity" ? 429 : 409, { code: error.code });
+      else if (error instanceof WorkspaceAllocationRefused) send(error.code === "workspace_capacity" ? 429 : 503, { code: error.code });
       else send(400, { code: "invalid_request" });
     }
   });

@@ -4,6 +4,9 @@ import { dirname, join } from "node:path";
 import { z } from "zod";
 import { RuntimeRefused } from "./job-runtime-state.ts";
 import { workspaceSnapshotRequest, workspaceSnapshotReceipt } from "./job-workspace-snapshot-contract.ts";
+import { candidateCaptureRequest } from "./job-candidate-contract.ts";
+import { candidateAttempt, candidateRegistry, candidateControlRequest } from "./job-candidate-lifecycle.ts";
+import { canonicalDigest } from "./canonical-json.ts";
 
 const uuid = z.uuid();
 export const workspaceLease = z.strictObject({ jobId: uuid, projectId: z.int().min(1000000).max(2147483647), phase: z.literal("ready"),
@@ -25,19 +28,54 @@ export class JobWorkspaces {
     if (!parent.isDirectory() || parent.uid !== 0 || parent.gid !== config.executionGid || (parent.mode & 0o7777) !== 0o750 || await realpath(parentPath) !== parentPath ||
         !socket.isSocket() || socket.uid !== 0 || socket.gid !== config.executionGid || (socket.mode & 0o7777) !== 0o660 || await realpath(config.socket) !== config.socket) throw hold();
     const encoded = JSON.stringify(body);
+    if (Buffer.byteLength(encoded) > 16 * 1024 * 1024) throw new RuntimeRefused("runtime_conflict");
     return new Promise<z.output<T>>((resolve, reject) => {
       const operation = request({ socketPath: config.socket, path, method: "POST", headers: { "content-type": "application/json", "content-length": Buffer.byteLength(encoded), connection: "close" } }, response => {
         let size = 0; const chunks: Buffer[] = [];
-        response.on("data", (chunk: Buffer) => { size += chunk.length; if (size > 4096) operation.destroy(hold()); else chunks.push(chunk); });
+        response.on("data", (chunk: Buffer) => { size += chunk.length; if (size > 1024 * 1024) operation.destroy(hold()); else chunks.push(chunk); });
         response.once("error", () => reject(hold()));
         response.once("end", () => {
-          if (response.statusCode !== 200) { reject(new RuntimeRefused(response.statusCode === 429 ? "runtime_capacity" : "host_unqualified")); return; }
+          if (response.statusCode !== 200) {
+            try {
+              const failure = z.strictObject({ code: z.string() }).parse(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+              const code = failure.code === "stale_generation" ? "stale_generation" : failure.code === "candidate_conflict" ? "runtime_conflict" :
+                failure.code === "candidate_busy" ? "runtime_busy" : response.statusCode === 429 ? "runtime_capacity" : "host_unqualified";
+              reject(new RuntimeRefused(code));
+            } catch { reject(hold()); }
+            return;
+          }
           try { resolve(schema.parse(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks))))); } catch { reject(hold()); }
         });
       });
       const timer = setTimeout(() => operation.destroy(hold()), timeoutMs);
       operation.once("close", () => clearTimeout(timer)); operation.once("error", () => reject(hold())); operation.end(encoded);
     });
+  }
+  async controlCandidates(input: unknown) {
+    const request = candidateControlRequest.parse(input);
+    const result = await this.call("/v1/candidate-control",request,candidateRegistry,60000);
+    const target = request.action === "synchronize" ? request.authority : request.action === "adopt" ? request.adoption :
+      request.action === "acknowledge" ? request.acknowledgment : request.scope;
+    const authority = result.authority;
+    if (!authority || authority.jobId !== target.jobId) throw hold();
+    if (request.action === "adopt") {
+      if (authority.generation !== request.adoption.previousGeneration + 1 || authority.adoptionId !== request.adoption.adoptionId) throw hold();
+    } else if (request.action === "acknowledge") {
+      if (authority.generation < request.acknowledgment.generation) throw hold();
+    } else {
+      const generation = request.action === "synchronize" ? request.authority.generation :
+        request.scope.generation;
+      if (authority.generation !== generation) throw hold();
+    }
+    if (request.action === "synchronize" && authority.adoptionId !== request.authority.adoptionId) throw hold();
+    if (request.action === "seal" && authority.phase !== "quiesced") throw hold();
+    return result;
+  }
+  async captureSelected(input: unknown) {
+    const request = candidateCaptureRequest.parse(input), attempt = await this.call("/v1/capture-candidate",request,candidateAttempt,60000);
+    if (attempt.jobId !== request.jobId || attempt.generation !== request.generation || attempt.operationId !== request.operationId ||
+        attempt.attemptId !== request.attemptId || attempt.candidateId !== request.candidateId || attempt.requestDigest !== canonicalDigest(request)) throw hold();
+    return attempt;
   }
   async capture(input: unknown) {
     const value = workspaceSnapshotRequest.parse(input);

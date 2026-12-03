@@ -13,7 +13,7 @@ const conflict = () => new CandidateStorageRefused("candidate_conflict");
 const capacity = () => new CandidateStorageRefused("candidate_capacity");
 const decode = (bytes: Buffer) => new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
 
-function receipt(manifest: z.infer<typeof candidateManifest>) {
+export function candidateReceiptFromManifest(manifest: z.infer<typeof candidateManifest>) {
   const { jobId, generation, candidateId, operationId, attemptId, bindingRevision } = manifest.request;
   return candidateReceipt.parse({ jobId, generation, candidateId, operationId, attemptId, bindingRevision,
     version: 1, installationId: manifest.installationId, policyDigest: manifest.policyDigest, leaseDigest: manifest.leaseDigest,
@@ -26,7 +26,7 @@ function receipt(manifest: z.infer<typeof candidateManifest>) {
  * not. No caller-supplied host path or container Git metadata is consulted. */
 export async function captureCandidate(storage: CandidateStorage, input: unknown) {
   const request = candidateCaptureRequest.parse(input), saved = await storage.load(request);
-  if (saved) return receipt(saved);
+  if (saved) return candidateReceiptFromManifest(saved);
   const deadline = performance.now() + 45000, check = () => { if (performance.now() >= deadline) throw capacity(); };
   const selected = [...new Set([...request.tracked,...request.newPaths])].sort((a,b) => Buffer.compare(Buffer.from(a),Buffer.from(b)));
   const tracked = new Set(request.tracked), selection = new Set(selected), observations = new Map<string,BigIntStats | null>();
@@ -108,5 +108,5 @@ export async function captureCandidate(storage: CandidateStorage, input: unknown
   const tree = prepareCandidateTree({ format: request.format, entries });
   const manifest = candidateManifest.parse({ ...storage.binding(request), version: 1, entries: tree.entries, treeDigest: tree.treeDigest, gitTree: tree.gitTree,
     bytes, capturedAt: new Date().toISOString() });
-  return receipt(await storage.save(manifest));
+  return candidateReceiptFromManifest(await storage.save(manifest));
 }
