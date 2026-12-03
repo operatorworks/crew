@@ -9,6 +9,7 @@ import { parseCodingProposal } from "./pi-coding-tools.ts";
 import { runtimeAttempt, runtimeCompletion, runtimeLinkedOperation, runtimeLinkedScope } from "./job-runtime-state.ts";
 import { JobStore } from "./job-store.ts";
 import { linkedScopeArtifact } from "./job-recovery-scope-schema.ts";
+import { appendToolObservation } from "./job-tool-observation.ts";
 
 const uuid = z.uuid();
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
@@ -202,7 +203,9 @@ export class JobOperations {
       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
     [value.ownerId, value.jobId, value.episodeId, value.nativeCallId, value.kind, id, attempt, value.generation, codingJson.stringify(oversized ? null : value.input), hash,
       JSON.stringify(cancellation ? { kind: "cancelled", reason: cancellation } : { kind: "reserved" })]);
-    return nativeOperation.parse(await this.read(db, value.ownerId, id));
+    const saved = nativeOperation.parse(await this.read(db, value.ownerId, id));
+    if (saved.state.kind === "cancelled") await appendToolObservation(db, saved);
+    return saved;
   }
   private async validateCancellation(db: PoolClient, value: z.infer<typeof reserveInput>, reason: z.infer<typeof cancellationReason>, hash: string) {
     if (reason === "input_limit" && Buffer.byteLength(JSON.stringify(value.input)) <= operationInputBytes) throw new OperationRefused("operation_conflict");
@@ -377,7 +380,9 @@ export class JobOperations {
     if(saved.state.kind!=="authorized" || action.kind!=="stop" || !["admitted","applied"].includes(receipt.outcome.kind) ||
       receipt.payloadDigest!==canonicalDigest(action) || jobSchema.parse(row.state).desired!=="stopped")throw new OperationRefused("operation_conflict");
     await db.query("UPDATE birbcrew_ts.job_operations SET state=$2 WHERE operation_id=$1",[saved.operationId,JSON.stringify({kind:"cancelled_unstarted",reason:"owner_stop",commandId:value.commandId,cancelledAt:new Date().toISOString()})]);
-    return this.read(db,value.ownerId,value.operationId);
+    const cancelled=await this.read(db,value.ownerId,value.operationId);
+    await appendToolObservation(db,cancelled);
+    return cancelled;
   }
   async deliveredLinked(db:PoolClient,input:unknown) {
     const value=z.strictObject({ownerId,jobId:uuid,operationId:uuid}).parse(input);await this.lockJob(db,value);
@@ -433,6 +438,7 @@ export class JobOperations {
     await new JobStore().transition(db,value.ownerId,value.jobId,{desired:job.desired,work:job.work,
       execution:{kind:"running",operationId:operationIdSchema.parse(saved.operationId),generation:value.generation}});
     const assigned=assignedOperation.parse(await this.read(db,value.ownerId,value.operationId));
+    await appendToolObservation(db, assigned);
     return {kind:"start",operation:assigned,containerName:`crew-attempt-${saved.attemptId}`} as const;
   }
   async markUncertain(db: PoolClient, input: unknown) {
@@ -470,10 +476,13 @@ export class JobOperations {
       if (saved.state.kind !== "uncertain" || !codingToolKind.safeParse(saved.kind).success || row?.permitted !== true) throw new OperationRefused("recovery_required");
     }
     await db.query(`UPDATE birbcrew_ts.job_operations SET delivered_at=COALESCE(delivered_at,clock_timestamp()) WHERE operation_id=$1`, [saved.operationId]);
+    if (!saved.delivered && saved.state.kind === "uncertain") await appendToolObservation(db, saved);
     return { ...saved, delivered: true };
   }
   private async setState(db: PoolClient, saved: z.infer<typeof assignedOperation>, next: z.infer<typeof state>) {
     await db.query(`UPDATE birbcrew_ts.job_operations SET state=$2 WHERE operation_id=$1`, [saved.operationId, codingJson.stringify(next)]);
-    return assignedOperation.parse({ ...saved, state: next });
+    const updated = assignedOperation.parse({ ...saved, state: next });
+    if (saved.state.kind !== next.kind) await appendToolObservation(db, updated);
+    return updated;
   }
 }
