@@ -25,14 +25,20 @@ import XCTest
         add(attachment)
     }
     private func reveal(_ element: XCUIElement) {
-        for _ in 0..<8 where !element.isHittable {
+        let transcript = app.scrollViews["job-transcript"]
+        func visible() -> Bool {
+            element.exists && element.isHittable && transcript.frame.insetBy(dx: 0, dy: 8).contains(CGPoint(x: element.frame.midX, y: element.frame.midY))
+        }
+        for _ in 0..<12 where !visible() {
+            let above = element.exists && element.frame.midY < transcript.frame.midY
             #if os(macOS)
-            app.scrollViews["job-transcript"].scroll(byDeltaX: 0, deltaY: -500)
+            transcript.scroll(byDeltaX: 0, deltaY: above ? 120 : -120)
             #else
-            app.scrollViews["job-transcript"].swipeUp()
+            if above { transcript.swipeDown(velocity: .slow) }
+            else { transcript.swipeUp(velocity: .slow) }
             #endif
         }
-        XCTAssertTrue(element.waitForExistence(timeout: 5)); XCTAssertTrue(element.isHittable)
+        XCTAssertTrue(element.waitForExistence(timeout: 5)); XCTAssertTrue(visible())
     }
     func testRecoveryWithoutTerminationProofCannotOfferLinkedAttempt() {
         launch("recovery")
@@ -49,14 +55,22 @@ import XCTest
         let review = app.buttons["review-recovery-scope"]
         reveal(review); XCTAssertFalse(authorize.isEnabled)
         review.tap()
-        XCTAssertTrue(app.staticTexts["npm test"].waitForExistence(timeout: 10))
+        let command = app.staticTexts.matching(NSPredicate(format: "label == %@ OR value == %@", "npm test", "npm test")).firstMatch
+        XCTAssertTrue(command.waitForExistence(timeout: 10))
         #if os(macOS)
         let consent = app.checkBoxes["duplication-consent"]
         #else
         let consent = app.switches["duplication-consent"]
         #endif
         reveal(consent); XCTAssertTrue(consent.isEnabled); XCTAssertFalse(authorize.isEnabled)
-        consent.tap(); reveal(authorize); XCTAssertTrue(authorize.isEnabled)
+        #if os(macOS)
+        consent.tap()
+        #else
+        consent.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        #endif
+        let checked = NSPredicate(format: "value == %@", "1")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: checked, object: consent)], timeout: 5), .completed)
+        reveal(authorize); XCTAssertTrue(authorize.isEnabled)
         capture("Reviewed separate operation scope")
     }
     func testStoppedStateDisablesSending() {
