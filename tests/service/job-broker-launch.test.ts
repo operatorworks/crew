@@ -1,0 +1,12 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { fileURLToPath } from "node:url";
+import test from "node:test";
+
+test("an ordinary caller cannot start the broker launcher or inspect supplied credential/program paths", async () => {
+  assert.notEqual(process.getuid?.(),0,"Run this boundary test as an ordinary service user");
+  await assert.rejects(promisify(execFile)(fileURLToPath(new URL("../../.proof/bin/job-broker-launch",import.meta.url)),
+    ["/must-not-open","not-an-attempt","1000","1000","/must-not-read-node","/must-not-read-worker","not-a-gate"]),
+  error => error instanceof Error && "stderr" in error && typeof error.stderr === "string" && error.stderr.includes('"root_broker_required"'));
+});
