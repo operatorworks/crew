@@ -3,12 +3,16 @@ import Foundation
 import Observation
 
 @MainActor @Observable public final class JobScreenModel {
+    private struct LoadedArtifact {
+        let id: String
+        let value: Components.Schemas.JobArtifact
+    }
     public let jobID: String
     public private(set) var observation: JobObservationReducer
     public private(set) var draft = ""
     public private(set) var draftSaveFailed = false
     public private(set) var requests: [JournalEntry] = []
-    public private(set) var artifacts: [Components.Schemas.JobArtifact] = []
+    public var artifacts: [Components.Schemas.JobArtifact] { loadedArtifacts.map(\.value) }
     public private(set) var error: String?
     public private(set) var busy = false
     private let rest: NativeREST
@@ -22,7 +26,7 @@ import Observation
     private var connection: Task<Void, Never>?
     private var observers = 0
     private var connectionGeneration = 0
-    private var loadedArtifactIDs = Set<String>()
+    private var loadedArtifacts: [LoadedArtifact] = []
     private var historyLoaded = false
     public private(set) var historyLoading = false
     public private(set) var historyAfter = 0
@@ -171,12 +175,17 @@ import Observation
         }
     }
     public func loadArtifact(_ id: String) async {
-        guard !loadedArtifactIDs.contains(id.lowercased()) else { return }
+        let key = id.lowercased()
+        guard !loadedArtifacts.contains(where: { $0.id == key }) else { return }
         do {
             let artifact = try await rest.artifact(jobID: jobID, artifactID: id)
-            guard artifacts.count < 16 else { throw CrewFailure.capacity }
-            if loadedArtifactIDs.insert(id.lowercased()).inserted { artifacts.append(artifact) }
-        } catch { self.report(error) }
+            guard !Task.isCancelled, !loadedArtifacts.contains(where: { $0.id == key }) else { return }
+            if loadedArtifacts.count == 16 { loadedArtifacts.removeFirst() }
+            loadedArtifacts.append(.init(id: key, value: artifact)); error = nil
+        } catch {
+            guard !Task.isCancelled else { return }
+            self.report(error)
+        }
     }
     public func consumeFrame(_ data: Data, id: String?, generation: Int) throws {
         guard generation == connectionGeneration, !Task.isCancelled else { throw CancellationError() }

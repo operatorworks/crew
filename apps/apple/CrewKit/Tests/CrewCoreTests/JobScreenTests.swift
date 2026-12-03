@@ -18,8 +18,11 @@ private actor ScreenHTTP: ClientTransport {
     let snapshot: Data
     let history: [Components.Schemas.JobEvent]
     private var failHistory = false
+    private var failArtifact = false
+    var artifactReads: [String] = []
     init(snapshot: Data, history: [Components.Schemas.JobEvent] = []) { self.snapshot = snapshot; self.history = history }
     func failNextHistoryRead() { failHistory = true }
+    func failNextArtifactRead() { failArtifact = true }
     func send(_ request: HTTPRequest, body: HTTPBody?, baseURL: URL, operationID: String) async throws -> (HTTPResponse, HTTPBody?) {
         let bytes: Data?
         if let body { bytes = try await Data(collecting: body, upTo: 1_048_576) } else { bytes = nil }
@@ -42,6 +45,16 @@ private actor ScreenHTTP: ClientTransport {
             if remaining.count > events.count { next = try #require(events.last?.sequence) } else { next = NSNull() }
             let page: [String: Any] = ["events": rows, "next": next]
             return (.init(status: .ok, headerFields: [.contentType: "application/json"]), HTTPBody(try JSONSerialization.data(withJSONObject: page)))
+        }
+        if operationID == "jobArtifact" {
+            let parts = URLComponents(string: request.path ?? "")?.path.split(separator: "/") ?? []
+            try #require(parts.count == 5)
+            let id = String(parts[4]), content = "Recorded log \(id)"
+            artifactReads.append(id)
+            if failArtifact { failArtifact = false; return (.init(status: .serviceUnavailable), HTTPBody(Data("{}".utf8))) }
+            let artifact: [String: Any] = ["kind": "log", "artifactId": id, "jobId": String(parts[2]), "operationId": "20000000-0000-4000-8000-000000000001",
+                "content": content, "originalBytes": content.utf8.count, "truncated": false, "treeDigest": NSNull()]
+            return (.init(status: .ok, headerFields: [.contentType: "application/json"]), HTTPBody(try JSONSerialization.data(withJSONObject: artifact)))
         }
         let status = operationID == "job" ? 200 : operationID == "jobCommandStatus" ? 404 : 503
         return (.init(status: .init(code: status), headerFields: [.contentType: "application/json"]), HTTPBody(operationID == "job" ? snapshot : Data("{}".utf8)))
@@ -161,6 +174,34 @@ private func snapshotData(_ name: String) throws -> Data {
     let calls = await http.calls
     #expect(calls.allSatisfy { ["job", "jobHistory"].contains($0.operation) })
     #expect(calls.allSatisfy { $0.body == nil })
+}
+
+@Test @MainActor func olderArtifactsRemainReadableAfterTheBoundedCacheFills() async throws {
+    let directory = FileManager.default.temporaryDirectory.appending(path: "crew-artifact-cache-" + UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let (model, _, http, _) = try screen(directory)
+    let ids = (0..<20).map { _ in UUID().uuidString.lowercased() }
+    for id in ids {
+        await model.loadArtifact(id)
+        try #require(model.error == nil)
+        #expect(model.artifacts.count <= 16)
+    }
+    #expect(model.artifacts.count == 16)
+    await model.loadArtifact(ids[0])
+    #expect(model.error == nil)
+    #expect(model.artifacts.count == 16)
+    #expect(await http.artifactReads.filter { $0 == ids[0] }.count == 2)
+    await model.loadArtifact(ids[0])
+    #expect(await http.artifactReads.count == 21)
+    let retained = model.artifacts, extra = UUID().uuidString.lowercased()
+    await http.failNextArtifactRead()
+    await model.loadArtifact(extra)
+    #expect(model.error != nil)
+    #expect(model.artifacts == retained)
+    await model.loadArtifact(extra)
+    #expect(model.error == nil)
+    #expect(model.artifacts.count == 16)
+    #expect(await http.calls.allSatisfy { $0.operation == "jobArtifact" && $0.body == nil })
 }
 
 @Test @MainActor func uncertainCardReplyCannotCreateASecondDecisionIdentity() async throws {
