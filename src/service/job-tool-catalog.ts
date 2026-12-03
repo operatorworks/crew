@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { PoolClient } from "pg";
 import { codingToolRequests, codingToolRequest, questionCardSchema } from "@birbcrew/client/contract";
@@ -77,3 +78,7 @@ export async function jobToolCatalogMatches(db: PoolClient) {
   const { rows } = await db.query('SELECT kind, descriptor, descriptor_digest AS "descriptorDigest" FROM birbcrew_ts.job_operation_catalog ORDER BY kind');
   return canonicalDigest(rows) === canonicalDigest(jobOperationDescriptors);
 }
+
+export const physicalStartCatalogDigest = createHash("sha256").update(jobOperationDescriptors
+  .toSorted((a,b) => Buffer.compare(Buffer.from(a.kind),Buffer.from(b.kind)))
+  .map(value => `${value.kind}:${value.descriptorDigest}\n`).join("")).digest("hex");

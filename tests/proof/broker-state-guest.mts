@@ -1,0 +1,74 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { copyFile, chmod, chown, mkdir, open, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { createInterface } from "node:readline";
+import { randomUUID } from "node:crypto";
+import { z } from "zod";
+import { canonicalDigest } from "../../src/service/canonical-json.ts";
+import { brokerAttempt, brokerPrepared, brokerTarget } from "../../src/service/job-broker-contract.ts";
+
+const prefix = "/opt/crew-broker-state", root = "/var/lib/crew-broker-state-proof";
+assert.equal(process.getuid?.(),0); assert.equal(process.argv[1],prefix + "/tests/proof/broker-state-guest.mts");
+const attestation = z.strictObject({ token: z.uuid(), imageId: z.uuid() }).parse(JSON.parse(await readFile("/run/crew-broker-state-owned-guest.json","utf8")));
+assert.equal(attestation.token,process.argv[2]); assert.ok((await readFile("/proc/cmdline","utf8")).includes("gondolin.tmpfs=none"));
+for (const path of ["/", "/opt", "/var", "/var/lib"]) { await chown(path,0,0); await chmod(path,0o755); }
+const node = prefix + "/bin/node", binary = prefix + "/bin/job-broker-service-launch", driver = prefix + "/tests/fixtures/job-broker-state.mts";
+await mkdir(root,{ mode: 0o700 }); await mkdir(root + "/state",{ mode: 0o700 });
+await copyFile("/usr/bin/node",node); await chmod(node,0o555); await chown(node,0,0);
+const config = { directory: root + "/state", installationId: randomUUID(), instanceId: randomUUID(), policyDigest: "a".repeat(64), create: true };
+const configPath = root + "/config.json";
+await writeFile(configPath,JSON.stringify(config),{ mode: 0o600 });
+await writeFile(root + "/inherited-canary","owned fixture only",{ mode: 0o600 });
+const canary = await open(root + "/inherited-canary","r");
+const tracked: Array<{ child: ReturnType<typeof spawn>; closed: Promise<void> }> = [];
+async function connect(args = [config.directory,node,driver,configPath]) {
+  const child = spawn(binary,args,{ env: { CREW_BROKER_TEST_CANARY: "must disappear" }, stdio: ["pipe","pipe","pipe",canary.fd] });
+  let error = ""; child.stderr?.on("data",bytes => { error += bytes.toString(); });
+  const closed = new Promise<void>((resolve,reject) => { child.once("error",reject); child.once("close",() => resolve()); });
+  tracked.push({ child, closed });
+  assert.ok(child.stdout); assert.ok(child.stdin);
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator](), initial = await lines.next();
+  return { child, closed, ready: !initial.done && initial.value === '{"ready":true}', error: () => error,
+    async call(action: string,value?: unknown) {
+      child.stdin?.write(JSON.stringify({ action, value }) + "\n");
+      const line = await lines.next(); assert.equal(line.done,false,error);
+      return z.strictObject({ result: z.unknown() }).parse(JSON.parse(line.value)).result;
+    }, async kill() { child.kill("SIGKILL"); await closed; } };
+}
+let evidence: unknown;
+try {
+  await mkdir(root + "/replaceable",{ mode: 0o700 }); await chown(root + "/replaceable",1000,1000);
+  await copyFile(driver,root + "/replaceable/root-worker.mts");
+  const unsafe = await connect([config.directory,node,root + "/replaceable/root-worker.mts",configPath]);
+  assert.equal(unsafe.ready,false); await unsafe.closed; assert.match(unsafe.error(),/unsafe_broker_program_parent/);
+  await mkdir(root + "/replaceable/state",{ mode: 0o700 });
+  const unsafeState = await connect([root + "/replaceable/state",node,driver,configPath]);
+  assert.equal(unsafeState.ready,false); await unsafeState.closed; assert.match(unsafeState.error(),/unsafe_broker_state_parent/);
+  const first = await connect(); assert.ok(first.ready,first.error());
+  assert.deepEqual(await first.call("environment"),{ uid: 0, gid: 0, groups: [0], kernelGroups: "Groups:", canary: null, inheritedCanaryFd: false });
+  const jobId = randomUUID(), operationId = randomUUID();
+  const prepared = brokerPrepared.parse({ version: 1, bindingRevision: 1, authorizationDigest: "b".repeat(64),
+    recipe: { kind: "read_issue", plan: { repository: { host: "github.com", owner: "fixture", name: "fixture" }, number: 1 } } });
+  const value = { jobId, generation: 1, ownerId: "fixture", operationId, attemptId: randomUUID(), backend: "broker", inputDigest: "c".repeat(64),
+    preparedDigest: canonicalDigest(prepared), prepared };
+  assert.equal(await first.call("adopt",{ jobId, previousGeneration: 0, adoptionId: randomUUID() }),1);
+  const reserved = z.strictObject({ fresh: z.literal(true), attempt: brokerAttempt }).parse(await first.call("reserve",value));
+  assert.equal(reserved.attempt.phase.kind,"intent");
+  const competing = await connect(); assert.equal(competing.ready,false); await competing.closed; assert.match(competing.error(),/broker_already_running/);
+  await first.kill();
+  config.create = false; await writeFile(configPath,JSON.stringify(config));
+  const replacement = await connect(); assert.ok(replacement.ready,replacement.error());
+  const retained = brokerAttempt.parse(await replacement.call("status",brokerTarget.strip().parse(value)));
+  assert.equal(retained.phase.kind,"uncertain");
+  assert.deepEqual(z.strictObject({ fresh: z.literal(false), attempt: brokerAttempt }).parse(await replacement.call("reserve",value)).attempt,retained);
+  const metadata = await stat(config.directory + "/broker.json"); assert.equal(metadata.uid,0); assert.equal(metadata.mode & 0o777,0o600);
+  await replacement.kill();
+  evidence = { rootBrokerState: "passed", actualRootNativeLauncher: true, actualKernelLock: true, concurrentManagerRefused: true,
+    actualSigkillRecovery: true, generationSealedOnOpen: true, missingPermissionNeverReconstructed: true,
+    mutableProgramAndStateAncestorsRefused: true, inheritedEnvironmentAndDescriptorCleared: true,
+    sqlStartAndCredentialedWorker: "not_exercised", processReceipts: "no_synthetic_process_receipts_used" };
+} finally {
+  for (const operation of tracked) { operation.child.kill("SIGKILL"); await operation.closed; }
+  await canary.close(); await rm(root,{ recursive: true, force: true });
+}
+process.stdout.write(JSON.stringify({ evidence, ownedProcessesReaped: true, ownedStateRemoved: true }) + "\n");

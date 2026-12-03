@@ -36,20 +36,7 @@ static void nonce(const char *value) {
   require(strlen(value)==64,"invalid_gate");
   for(int i=0;i<64;i++) require((value[i]>='0'&&value[i]<='9')||(value[i]>='a'&&value[i]<='f'),"invalid_gate");
 }
-static void protected_path(const char *path,int program) {
-  char resolved[PATH_MAX],copy[PATH_MAX];struct stat info;
-  require(path[0]=='/'&&realpath(path,resolved)&&!strcmp(path,resolved)&&strlen(path)<sizeof(copy),"unsafe_broker_program");
-  strcpy(copy,path);
-  int file=open(path,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);
-  require(file>=0&&fstat(file,&info)==0&&S_ISREG(info.st_mode)&&info.st_uid==0&&info.st_nlink==1&&!(info.st_mode&0022)&&
-    (!program||(info.st_mode&0100)),"unsafe_broker_program");close(file);
-  char *slash;
-  while((slash=strrchr(copy,'/'))) {
-    if(slash==copy) copy[1]='\0'; else *slash='\0';
-    require(lstat(copy,&info)==0&&S_ISDIR(info.st_mode)&&info.st_uid==0&&!(info.st_mode&0022),"unsafe_broker_program_parent");
-    if(slash==copy) break;
-  }
-}
+#include "job-broker-path.h"
 static void attach(int scope) {
   int file=openat(scope,"cgroup.procs",O_WRONLY|O_NOFOLLOW|O_CLOEXEC);char text[32];
   int count=snprintf(text,sizeof(text),"%ld\n",(long)getpid());

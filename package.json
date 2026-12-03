@@ -67,6 +67,7 @@
     "test:delegation-control:workflow": "node --test tests/service/delegation-control-workflow.test.ts",
     "test:runtime:local": "node tests/proof/gondolin-local.mts",
     "test:runtime:allocator": "node tests/proof/candidate-allocator-local.mts",
+    "test:runtime:broker-state": "node tests/proof/broker-state-local.mts",
     "test:runtime:broker-scope": "node tests/proof/broker-scope-local.mts"
   },
   "dependencies": {

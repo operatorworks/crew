@@ -1,0 +1,208 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { mkdtemp, mkdir, readFile, writeFile, copyFile, chmod, rm, realpath, unlink, stat, symlink, rename } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { randomUUID } from "node:crypto";
+import test from "node:test";
+import { z } from "zod";
+import { canonicalDigest } from "../../src/service/canonical-json.ts";
+import { brokerAttempt, brokerIntent, brokerTarget, brokerHandle, brokerPrepared } from "../../src/service/job-broker-contract.ts";
+
+const executable = new URL("../../.proof/bin/job-runtime-launch", import.meta.url).pathname;
+const driver = new URL("../fixtures/job-broker-state.mts", import.meta.url);
+const response = z.union([z.strictObject({ result: z.unknown() }), z.strictObject({ code: z.string() })]);
+async function fixture() {
+  const directory = await mkdtemp(join(tmpdir(), "crew-broker-state-"));
+  await mkdir(join(directory, "state"), { mode: 0o700 });
+  await copyFile(await realpath(process.execPath), join(directory, "node")); await chmod(join(directory, "node"), 0o700);
+  const source = (await readFile(driver, "utf8"))
+    .replace('"../../src/service/job-broker-state.ts"', JSON.stringify(new URL("../../src/service/job-broker-state.ts", import.meta.url).href))
+    .replace('"zod"', JSON.stringify(new URL("../../node_modules/zod/index.js", import.meta.url).href));
+  await writeFile(join(directory, "driver.mts"), source, { mode: 0o600 });
+  const config = { directory: join(directory, "state"), installationId: randomUUID(), instanceId: randomUUID(), policyDigest: "a".repeat(64), create: true };
+  await writeFile(join(directory, "config.json"), JSON.stringify(config), { mode: 0o600 });
+  return { directory, config };
+}
+async function connect(f: Awaited<ReturnType<typeof fixture>>) {
+  const child = spawn(executable, [join(f.directory, "state"), join(f.directory, "node"), join(f.directory, "driver.mts"), join(f.directory, "config.json")], { env: {}, stdio: ["pipe", "pipe", "pipe"] });
+  let stderr = ""; child.stderr.on("data", bytes => { stderr += bytes.toString(); });
+  const closed = new Promise<void>((resolve, reject) => { child.once("error", reject); child.once("close", () => resolve()); });
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  const initial = await lines.next();
+  return { child, closed, ready: !initial.done && initial.value === '{"ready":true}', stderr: () => stderr,
+    async call(action: string, value?: unknown, extra?: unknown) {
+      child.stdin.write(JSON.stringify({ action, value, extra }) + "\n");
+      const line = await lines.next(); assert.equal(line.done, false, stderr);
+      return response.parse(JSON.parse(line.value));
+    },
+    async kill() { child.kill("SIGKILL"); await closed; },
+  };
+}
+const result = (input: z.infer<typeof response>) => { assert.ok("result" in input, JSON.stringify(input)); return input.result; };
+function intent() {
+  const jobId = randomUUID(), operationId = randomUUID();
+  const prepared = brokerPrepared.parse({ version: 1, bindingRevision: 1, authorizationDigest: "c".repeat(64), recipe: {
+    kind: "fetch", plan: { jobId, operationId, repository: { host: "github.com", owner: "owner", name: "repo" }, transport: "https", branch: "main", expected: { format: "sha1", hex: "d".repeat(40) } },
+  } });
+  return brokerIntent.parse({ ownerId: "owner", jobId, generation: 1, operationId, attemptId: randomUUID(), backend: "broker",
+    inputDigest: "b".repeat(64), preparedDigest: canonicalDigest(prepared), prepared });
+}
+// These are synthetic receipt values for registry transition tests. Actual
+// process/cgroup qualification belongs to the separately owned VM proof.
+function receipts(f: Awaited<ReturnType<typeof fixture>>, value: ReturnType<typeof intent>) {
+  const bootId = randomUUID(), nonce = "e".repeat(64);
+  const handle = brokerHandle.parse({ version: 1, attemptId: value.attemptId, nonce, cgroupInode: "12345678901234567890", credentialUid: 1000,
+    supervisor: { bootId, pid: 321, birth: "123" }, worker: { bootId, pid: 322, birth: "124" } });
+  const start = { ...brokerTarget.strip().parse(value), installationId: f.config.installationId, instanceId: f.config.instanceId, nonce,
+    version: 1, catalogDigest: "f".repeat(64), claimedAt: new Date().toISOString() };
+  const evidence = { version: 1, attemptId: value.attemptId, bootId, cgroupInode: handle.cgroupInode,
+    observedBy: { bootId, pid: 323, birth: "125" }, observedAt: new Date().toISOString(), procsEmpty: true, populated: false, originalProcessesGone: true };
+  return { handle, start, death: { ...evidence, evidenceDigest: canonicalDigest(evidence) } };
+}
+async function reopen(f: Awaited<ReturnType<typeof fixture>>) {
+  f.config.create = false; await writeFile(join(f.directory, "config.json"), JSON.stringify(f.config), { mode: 0o600 });
+  const connection = await connect(f); assert.ok(connection.ready, connection.stderr()); return connection;
+}
+
+test("broker retains a launch intent after SIGKILL, seals its generation, and refuses concurrent managers", async () => {
+  const f = await fixture(); let current = await connect(f);
+  try {
+    assert.ok(current.ready, current.stderr());
+    const value = intent(), adoption = { jobId: value.jobId, previousGeneration: 0, adoptionId: randomUUID() };
+    assert.equal(result(await current.call("adopt", adoption)), 1);
+    const saved = result(await current.call("reserve", value));
+    assert.deepEqual(saved, { fresh: true, attempt: { ...value, phase: { kind: "intent" } } });
+    const competing = await connect(f); assert.equal(competing.ready, false); await competing.closed; assert.match(competing.stderr(), /runtime_already_running/);
+    await current.kill(); current = await reopen(f);
+    const replay = z.strictObject({ fresh: z.literal(false), attempt: brokerAttempt }).parse(result(await current.call("reserve", value)));
+    assert.equal(replay.attempt.phase.kind, "uncertain");
+    assert.deepEqual(await current.call("adopt", adoption), { result: 1 });
+    const facts = receipts(f, value), target = brokerTarget.strip().parse(value);
+    assert.deepEqual(await current.call("handle", target, facts.handle), { code: "stale_generation" });
+    const prepared = brokerPrepared.parse({ ...value.prepared, recipe: { kind: "read_issue", plan: { repository: { host: "github.com", owner: "owner", name: "repo" }, number: 1 } } });
+    assert.deepEqual(await current.call("reserve", { ...value, operationId: randomUUID(), attemptId: randomUUID(), prepared, preparedDigest: canonicalDigest(prepared) }), { code: "stale_generation" });
+    assert.deepEqual(await current.call("quiesce", { jobId: value.jobId, generation: 1 }), { code: "broker_recovery_required" });
+    assert.equal((await stat(join(f.directory, "state/broker.json"))).mode & 0o777, 0o600);
+  } finally { await current.kill(); await rm(f.directory, { recursive: true, force: true }); }
+});
+
+test("spent gates never replay; retained completion and ACK survive replacement without rewriting evidence", async () => {
+  const f = await fixture(); let current = await connect(f);
+  try {
+    assert.ok(current.ready, current.stderr());
+    const value = intent(), facts = receipts(f, value), target = brokerTarget.strip().parse(value), scope = { jobId: value.jobId, generation: 1 };
+    result(await current.call("adopt", { jobId: value.jobId, previousGeneration: 0, adoptionId: randomUUID() }));
+    result(await current.call("reserve", value)); result(await current.call("handle", target, facts.handle));
+    assert.deepEqual(await current.call("spend", target, { kind: "spent", receipt: facts.start }), { code: "broker_recovery_required" });
+    const wrong = { ...facts.start, nonce: "a".repeat(64) };
+    assert.deepEqual(await current.call("spend", target, { kind: "claimed", receipt: wrong }), { code: "invalid_input" });
+    const spent = brokerAttempt.parse(result(await current.call("spend", target, { kind: "claimed", receipt: facts.start })));
+    assert.equal(spent.phase.kind, "gate_spent");
+    assert.deepEqual(await current.call("spend", target, { kind: "claimed", receipt: facts.start }), { code: "broker_recovery_required" });
+    result(await current.call("running", target));
+    const complete = { result: { text: "retained exact output", isError: false }, exit: { kind: "exit", code: 0 }, death: facts.death, outputDigest: "b".repeat(64) };
+    const completed = result(await current.call("complete", target, complete));
+    assert.deepEqual(result(await current.call("complete", target, complete)), completed);
+    await current.kill(); current = await reopen(f);
+    assert.deepEqual(result(await current.call("status", target)), completed);
+    assert.deepEqual(await current.call("ack", target, "0".repeat(64)), { code: "broker_conflict" });
+    result(await current.call("seal", scope)); result(await current.call("quiesce", scope));
+    const adoption = { jobId: value.jobId, previousGeneration: 1, adoptionId: randomUUID() };
+    assert.deepEqual(await current.call("adopt", adoption), { code: "broker_recovery_required" });
+    const retired = result(await current.call("ack", target, canonicalDigest(complete.result)));
+    await current.kill(); current = await reopen(f);
+    assert.deepEqual(result(await current.call("ack", target, canonicalDigest(complete.result))), retired);
+    assert.equal(result(await current.call("adopt", adoption)), 2);
+  } finally { await current.kill(); await rm(f.directory, { recursive: true, force: true }); }
+});
+
+test("a crash after spending the gate retains uncertainty and real scope identity without starting again", async () => {
+  const f = await fixture(); let current = await connect(f);
+  try {
+    assert.ok(current.ready, current.stderr());
+    const value = intent(), facts = receipts(f, value), target = brokerTarget.strip().parse(value), scope = { jobId: value.jobId, generation: 1 };
+    result(await current.call("adopt", { jobId: value.jobId, previousGeneration: 0, adoptionId: randomUUID() }));
+    result(await current.call("reserve", value)); result(await current.call("handle", target, facts.handle));
+    result(await current.call("spend", target, { kind: "claimed", receipt: facts.start }));
+    await current.kill(); current = await reopen(f);
+    const saved = brokerAttempt.parse(result(await current.call("status", target)));
+    assert.equal(saved.phase.kind, "uncertain");
+    if (saved.phase.kind !== "uncertain") assert.fail();
+    assert.deepEqual(saved.phase.launch, { kind: "spent", handle: facts.handle, start: facts.start });
+    assert.deepEqual(await current.call("spend", target, { kind: "claimed", receipt: facts.start }), { code: "stale_generation" });
+    assert.deepEqual(await current.call("quiesce", scope), { code: "broker_recovery_required" });
+    const wrong = { ...facts.death, cgroupInode: "3" }; const { evidenceDigest: _, ...body } = wrong;
+    assert.deepEqual(await current.call("death", target, { ...body, evidenceDigest: canonicalDigest(body) }), { code: "invalid_input" });
+    result(await current.call("death", target, facts.death)); result(await current.call("quiesce", scope));
+    assert.deepEqual(await current.call("adopt", { jobId: value.jobId, previousGeneration: 1, adoptionId: randomUUID() }), { code: "broker_recovery_required" });
+  } finally { await current.kill(); await rm(f.directory, { recursive: true, force: true }); }
+});
+
+for (const corruption of ["missing_registry", "symlink_registry", "missing_marker", "changed_instance", "changed_policy", "changed_directory"] as const) {
+  test(`broker refuses ${corruption} instead of initializing fresh authority`, async () => {
+    const f = await fixture(); const first = await connect(f); assert.ok(first.ready, first.stderr()); await first.kill();
+    try {
+      if (corruption === "missing_registry") await unlink(join(f.directory, "state/broker.json"));
+      if (corruption === "missing_marker") await unlink(join(f.directory, "state/broker-instance.json"));
+      if (corruption === "symlink_registry") { await rename(join(f.directory, "state/broker.json"), join(f.directory, "saved.json")); await symlink(join(f.directory, "saved.json"), join(f.directory, "state/broker.json")); }
+      if (corruption === "changed_instance") f.config.instanceId = randomUUID();
+      if (corruption === "changed_policy") f.config.policyDigest = "1".repeat(64);
+      if (corruption === "changed_directory") { await rename(join(f.directory, "state"), join(f.directory, "old")); await mkdir(join(f.directory, "state"), { mode: 0o700 }); }
+      f.config.create = false; await writeFile(join(f.directory, "config.json"), JSON.stringify(f.config), { mode: 0o600 });
+      const connection = await connect(f); assert.equal(connection.ready, false); await connection.closed;
+      assert.match(connection.stderr(), /broker_recovery_required/);
+      // Explicit provisioning also refuses every retained marker/state file.
+      if (corruption !== "changed_directory") {
+        f.config.create = true; await writeFile(join(f.directory, "config.json"), JSON.stringify(f.config), { mode: 0o600 });
+        const create = await connect(f); assert.equal(create.ready, false); await create.closed;
+      }
+    } finally { await rm(f.directory, { recursive: true, force: true }); }
+  });
+}
+
+test("a reported descriptor without a kernel lock cannot open broker state", async () => {
+  const f = await fixture();
+  try {
+    const source = (await readFile(join(f.directory, "driver.mts"), "utf8")).replace('Number(process.env.CREW_BROKER_STATE_FD ?? process.env.CREW_RUNTIME_STATE_FD)', '3');
+    await writeFile(join(f.directory, "driver.mts"), source);
+    const child = spawn(process.execPath, [join(f.directory, "driver.mts"), "--config", join(f.directory, "config.json")], { env: {}, stdio: ["ignore", "pipe", "pipe", "pipe"] });
+    assert.ok(child.stdout); assert.ok(child.stderr);
+    let output = "", error = ""; child.stdout.on("data", bytes => { output += bytes.toString(); }); child.stderr.on("data", bytes => { error += bytes.toString(); });
+    await new Promise<void>(resolve => child.once("close", () => resolve())); assert.equal(output, ""); assert.match(error, /broker_recovery_required/);
+  } finally { await rm(f.directory, { recursive: true, force: true }); }
+});
+
+
+test("sealing a generation blocks a delayed gate and rejects changed plans for an existing attempt", async () => {
+  const f = await fixture(), current = await connect(f);
+  try {
+    assert.ok(current.ready, current.stderr());
+    const value = intent(), facts = receipts(f, value), target = brokerTarget.strip().parse(value);
+    result(await current.call("adopt", { jobId: value.jobId, previousGeneration: 0, adoptionId: randomUUID() }));
+    result(await current.call("reserve", value));
+    const prepared = brokerPrepared.parse({ ...value.prepared, bindingRevision: 2 });
+    assert.deepEqual(await current.call("reserve", { ...value, prepared, preparedDigest: canonicalDigest(prepared) }), { code: "broker_conflict" });
+    assert.deepEqual(await current.call("reserve", { ...value, inputDigest: "1".repeat(64) }), { code: "broker_conflict" });
+    result(await current.call("handle", target, facts.handle)); result(await current.call("seal", { jobId: value.jobId, generation: 1 }));
+    assert.deepEqual(await current.call("spend", target, { kind: "claimed", receipt: facts.start }), { code: "stale_generation" });
+    assert.equal(brokerAttempt.parse(result(await current.call("status", target))).phase.kind, "gated");
+  } finally { await current.kill(); await rm(f.directory, { recursive: true, force: true }); }
+});
+
+for (const corruption of ["broker.json", "broker-instance.json", "rollback"] as const) {
+  test(`a running manager holds after ${corruption} loss without recreating state`, async () => {
+    const f = await fixture(), current = await connect(f);
+    try {
+      assert.ok(current.ready, current.stderr());
+      const before = await readFile(join(f.directory, "state/broker.json")), value = intent();
+      result(await current.call("adopt", { jobId: value.jobId, previousGeneration: 0, adoptionId: randomUUID() }));
+      if (corruption === "rollback") await writeFile(join(f.directory, "state/broker.json"), before);
+      else await unlink(join(f.directory, "state", corruption));
+      assert.deepEqual(await current.call("reserve", value), { code: "broker_recovery_required" });
+      assert.deepEqual(await current.call("snapshot"), { code: "broker_recovery_required" });
+      if (corruption !== "rollback") await assert.rejects(readFile(join(f.directory, "state", corruption)), { code: "ENOENT" });
+    } finally { await current.kill(); await rm(f.directory, { recursive: true, force: true }); }
+  });
+}

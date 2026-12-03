@@ -1,0 +1,83 @@
+import { z } from "zod";
+import { githubRepositorySchema } from "@birbcrew/client/contract";
+import { canonicalDigest } from "./canonical-json.ts";
+import { effectScope, operationResult } from "./job-operation-contract.ts";
+import { physicalStartReceipt, physicalStartTarget } from "./job-physical-start-contract.ts";
+import { gitFetchPlan, gitPushPlan } from "./job-git-network.ts";
+import { gitCommitPlan, gitObjectId } from "./job-git-objects.ts";
+import { draftPullPlan, conversationCommentPlan, githubBranch } from "./job-github-contract.ts";
+
+const uuid = z.uuid().overwrite(value => value.toLowerCase()), digest = z.string().regex(/^[a-f0-9]{64}$/);
+const positive = z.int().positive().max(Number.MAX_SAFE_INTEGER);
+const repository = z.strictObject({ repository: githubRepositorySchema });
+const numbered = repository.extend({ number: positive });
+/** Fixed worker recipes. Paths, credentials, programs, environment and arbitrary
+ * API endpoints are deliberately absent from persisted operation plans. */
+export const brokerRecipe = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("fetch"), plan: gitFetchPlan }),
+  z.strictObject({ kind: z.literal("commit"), plan: gitCommitPlan }),
+  z.strictObject({ kind: z.literal("push"), plan: gitPushPlan }),
+  z.strictObject({ kind: z.literal("export_bundle"), bundleId: uuid, tip: gitObjectId }),
+  z.strictObject({ kind: z.literal("create_draft"), plan: draftPullPlan }),
+  z.strictObject({ kind: z.literal("reply"), plan: conversationCommentPlan }),
+  z.strictObject({ kind: z.literal("read_issue"), plan: numbered }),
+  z.strictObject({ kind: z.literal("read_pull"), plan: numbered }),
+  z.strictObject({ kind: z.literal("read_pulls"), plan: repository.extend({ head: githubBranch, base: githubBranch }) }),
+  z.strictObject({ kind: z.literal("read_comments"), plan: numbered }),
+]);
+export const brokerPrepared = z.strictObject({ version: z.literal(1), bindingRevision: positive, authorizationDigest: digest, recipe: brokerRecipe });
+export const brokerTarget = physicalStartTarget.extend({ backend: z.literal("broker") });
+export const brokerIntent = brokerTarget.extend({ prepared: brokerPrepared }).refine(value => {
+  const recipe = value.prepared.recipe;
+  return canonicalDigest(value.prepared) === value.preparedDigest && (!("plan" in recipe) || !("jobId" in recipe.plan) ||
+    (recipe.plan.jobId === value.jobId && recipe.plan.operationId === value.operationId));
+});
+export const brokerAuthority = effectScope.extend({ adoptionId: uuid, phase: z.enum(["active", "quiescing", "quiesced"]) });
+export const brokerAdoption = z.strictObject({ jobId: uuid, previousGeneration: effectScope.shape.generation.or(z.literal(0)), adoptionId: uuid });
+export const brokerActor = z.strictObject({ bootId: uuid, pid: z.int().positive().max(4194304), birth: z.string().regex(/^[0-9]{1,20}$/) });
+export const brokerHandle = z.strictObject({ version: z.literal(1), attemptId: uuid, nonce: digest,
+  supervisor: brokerActor, worker: brokerActor, credentialUid: z.int().min(1000).max(60000),
+  cgroupInode: z.string().regex(/^[1-9][0-9]{0,19}$/) })
+  .refine(value => value.supervisor.bootId === value.worker.bootId && value.supervisor.pid !== value.worker.pid);
+export const brokerDeath = z.strictObject({ version: z.literal(1), attemptId: uuid, bootId: uuid,
+  cgroupInode: brokerHandle.shape.cgroupInode, observedBy: brokerActor, observedAt: z.iso.datetime(),
+  procsEmpty: z.literal(true), populated: z.literal(false), originalProcessesGone: z.literal(true), evidenceDigest: digest })
+  .refine(({ evidenceDigest, ...value }) => value.bootId === value.observedBy.bootId && evidenceDigest === canonicalDigest(value));
+export const brokerExit = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("exit"), code: z.int().min(0).max(255) }),
+  z.strictObject({ kind: z.literal("signal"), signal: z.int().min(1).max(64) }),
+]);
+const launched = z.strictObject({ handle: brokerHandle, start: physicalStartReceipt });
+const launch = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("intent") }),
+  z.strictObject({ kind: z.literal("gated"), handle: brokerHandle }),
+  launched.extend({ kind: z.literal("spent") }),
+]);
+export const brokerPhase = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("intent") }),
+  z.strictObject({ kind: z.literal("gated"), handle: brokerHandle }),
+  launched.extend({ kind: z.literal("gate_spent") }),
+  launched.extend({ kind: z.literal("running") }),
+  launched.extend({ kind: z.literal("completed"), result: operationResult, exit: brokerExit, death: brokerDeath, outputDigest: digest }),
+  launched.extend({ kind: z.literal("retired"), resultDigest: digest, evidenceDigest: digest, death: brokerDeath }),
+  z.strictObject({ kind: z.literal("uncertain"), launch, reason: z.enum(["service_restarted", "launch_unproven", "result_unproven", "termination_requested"]), death: brokerDeath.nullable() }),
+]);
+export const brokerAttempt = brokerIntent.safeExtend({ phase: brokerPhase }).refine(value => {
+  const phase = value.phase, facts = phase.kind === "uncertain" ? phase.launch : phase;
+  if ("handle" in facts && facts.handle.attemptId !== value.attemptId) return false;
+  if ("start" in facts && (canonicalDigest(brokerTarget.strip().parse(facts.start)) !== canonicalDigest(brokerTarget.strip().parse(value)) || facts.start.nonce !== facts.handle.nonce)) return false;
+  if ("death" in phase && phase.death && (!("handle" in facts) || phase.death.attemptId !== value.attemptId ||
+    phase.death.bootId !== facts.handle.supervisor.bootId || phase.death.cgroupInode !== facts.handle.cgroupInode)) return false;
+  return true;
+});
+export type BrokerAttempt = z.infer<typeof brokerAttempt>;
+export const brokerRegistryIdentity = z.strictObject({ installationId: uuid, instanceId: uuid, policyDigest: digest });
+export const brokerRegistry = brokerRegistryIdentity.extend({ version: z.literal(1),
+  jobs: z.array(brokerAuthority).max(1024), attempts: z.array(brokerAttempt).max(4096) }).refine(value =>
+  new Set(value.jobs.map(job => job.jobId)).size === value.jobs.length &&
+  new Set(value.attempts.map(attempt => attempt.operationId)).size === value.attempts.length &&
+  new Set(value.attempts.map(attempt => attempt.attemptId)).size === value.attempts.length &&
+  value.attempts.every(attempt => value.jobs.some(job => job.jobId === attempt.jobId && job.generation >= attempt.generation) &&
+    (!("start" in attempt.phase) || (attempt.phase.start.installationId === value.installationId && attempt.phase.start.instanceId === value.instanceId)) &&
+    (attempt.phase.kind !== "uncertain" || attempt.phase.launch.kind !== "spent" ||
+      (attempt.phase.launch.start.installationId === value.installationId && attempt.phase.launch.start.instanceId === value.instanceId))));

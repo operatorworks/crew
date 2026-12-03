@@ -1,3 +1,4 @@
+import { physicalStartCatalogDigest } from "../../src/service/job-tool-catalog.ts";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
@@ -7,7 +8,7 @@ import { enrolled, nativeDatabase } from "./native-fixtures.ts";
 import { JobStore } from "../../src/service/job-store.ts";
 import { JobOperations, OperationRefused } from "../../src/service/job-operations.ts";
 import { JobPhysicalStarts, PhysicalStartRefused } from "../../src/service/job-physical-start.ts";
-import { physicalStartCatalogDigest, physicalStartRequest, physicalStartTarget, physicalStartProtocol } from "../../src/service/job-physical-start-contract.ts";
+import { physicalStartRequest, physicalStartTarget, physicalStartProtocol } from "../../src/service/job-physical-start-contract.ts";
 
 async function fixture(t: TestContext,dispatch = true,firstStart: typeof physicalStartProtocol.options[number] = "sql_nonce_v1") {
   const { store, auth, pool } = await nativeDatabase(t), actor = await enrolled(auth), jobs = new JobStore(), journal = new JobOperations();

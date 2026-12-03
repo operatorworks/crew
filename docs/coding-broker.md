@@ -285,3 +285,46 @@ interactive prompts, forwarding, shared sessions or host-key updates. This
 does not qualify authenticated SSH transfer. The protected worker views,
 resource limits, credential loader and complete broker lifecycle still need
 integration before Native publication tools are enabled.
+
+## Durable broker receipts
+
+`BrokerState` retains the exact prepared recipe, original input digest and
+prepared digest under a kernel directory lock. Provisioning is explicit and
+requires an empty directory. Opening existing state requires its retained
+instance marker and the configured installation, instance and policy identity.
+A missing, replaced or rolled-back registry puts a running manager on hold.
+Writes use the held directory descriptor, exclusive temporary files, file sync,
+atomic rename and directory sync. Inodes are compared as integers without
+losing precision.
+
+Receipt transitions retain a gated handle, then the committed SQL start claim,
+then completion and whole-scope death evidence. Spending the gate is once-only:
+its receipt must match the target, both digests, nonce and installation identity.
+It is persisted before a caller can write gate bytes. A termination seal blocks
+a delayed gate. Reopening state seals every active generation and retains each
+interrupted launch as uncertain; neither status nor reservation replay grants
+another start. Completed results survive replacement until ACK. ACK retains a
+tombstone; it does not delete history or make an attempt UUID reusable.
+
+The Root service launcher checks program, configuration and state paths and
+all their ancestors before executing the service. It holds the actual state
+lock across execution, removes inherited descriptors, clears the environment
+and supplementary groups, and uses a private working environment. The scope
+launcher shares the same protected-program path policy.
+
+The ordinary-user tests exercise the storage mechanics with real locks and
+killed managers. Their process-receipt values are synthetic transition inputs.
+`npm run test:runtime:broker-state` separately exercises the unchanged storage
+module through the actual Root launcher in an owned KVM guest on this host. It
+proves Root file ownership, concurrent-manager refusal, killed-manager recovery,
+sealed replay, protected ancestors, and inherited environment/descriptor
+cleanup. That proof uses no synthetic process receipts and performs no SQL
+start claim or credentialed operation. The separate broker-scope proof covers
+actual gated processes and whole-cgroup termination.
+
+This registry is not yet the production broker service. Root SQL admission,
+physical handle observation, scoped worker views and resource limits, complete
+backend cleanup, and ACK-authorized receipt garbage collection remain required
+before enabling Native publication tools. The current registry retains at most
+4096 physical receipts and holds at its bound; indefinite watch must have safe
+receipt collection before using it.

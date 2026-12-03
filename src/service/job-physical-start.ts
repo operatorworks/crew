@@ -1,6 +1,7 @@
+import { physicalStartCatalogDigest } from "./job-tool-catalog.ts";
 import type { Pool } from "pg";
 import { canonicalDigest } from "./canonical-json.ts";
-import { physicalStartTarget, physicalStartRequest, physicalStartDecision, physicalStartInspection, physicalStartCatalogDigest } from "./job-physical-start-contract.ts";
+import { physicalStartTarget, physicalStartRequest, physicalStartDecision, physicalStartInspection } from "./job-physical-start-contract.ts";
 
 export class PhysicalStartRefused extends Error {
   constructor() { super("physical_start_unproven"); this.name = "PhysicalStartRefused"; }

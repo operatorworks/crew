@@ -45,6 +45,7 @@ try {
   await dependency(new URL("node_modules/zod/",repository),"node_modules/zod");
   const source = new URL("native/job-broker-launch.c",repository), binary = join(directory,"job-broker-launch");
   inputs.push({ path: "native/job-broker-launch.c", digest: hash(await readFile(source)) });
+  inputs.push({ path: "native/job-broker-path.h", digest: hash(await readFile(new URL("native/job-broker-path.h", repository))) });
   execFileSync("cc",["-static","-std=c11","-O2","-Wall","-Wextra","-Werror","-Wl,-z,relro,-z,now",fileURLToPath(source),"-o",binary],{ timeout: 30000 });
   await stage("bin/job-broker-launch",await readFile(binary)); await stage("package.json",Buffer.from('{"type":"module","private":true}'));
   const permissions = await vm.exec(["/bin/chmod","0555",`${prefix}/bin/job-broker-launch`]); assert.equal(permissions.exitCode,0,permissions.stderr);
