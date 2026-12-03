@@ -7,6 +7,7 @@ import { canonicalDigest } from "./canonical-json.ts";
 import { JobDocker, type ContainerObservation } from "./job-docker.ts";
 import { JobWorkspaces } from "./job-workspace-client.ts";
 import { codingToolOutcome } from "./job-tools.ts";
+import { workspaceSnapshotRequest, runtimeWorkspaceSnapshotReceipt } from "./job-workspace-snapshot-contract.ts";
 import { RuntimeState, RuntimeRefused, runtimeDispatch, runtimeTarget, runtimeScope, runtimeExit, runtimeTermination, runtimeAcknowledgment, runtimeLinkedScope, runtimeProgress, type RuntimeAttempt } from "./job-runtime-state.ts";
 
 export const jobNetworkLease = z.strictObject({ jobId: z.uuid(), name: z.string().regex(/^crew-job-[a-f0-9-]{36}$/),
@@ -70,6 +71,23 @@ export class JobRuntime {
   }
   adopt(input: unknown) { return this.options.state.serial(() => this.options.state.adopt(input)); }
   authorizeLinkedOperation(input: unknown) { return this.options.state.serial(() => this.options.state.authorizeLinkedOperation(input)); }
+  captureWorkspace(input: unknown) {
+    const value = workspaceSnapshotRequest.parse(input), { state, docker, workspaces } = this.options;
+    return state.serial(async () => {
+      state.current(value);
+      const saved = state.snapshot();
+      // Runtime cleanup and the SQL result acknowledgment are distinct. A
+      // completed but unacknowledged result is not a rollover boundary.
+      if (saved.attempts.some(attempt => attempt.jobId === value.jobId && attempt.phase.kind !== "retired" && attempt.phase.kind !== "cancelled")) throw hold();
+      for (const id of await docker.managed({ installationId: saved.installationId, role: "attempt" })) {
+        const observed = await docker.inspect(id);
+        if (!observed || observed.Config.Labels["crew.job"] === value.jobId) throw hold();
+      }
+      const lease = await workspaces.allocate(value.jobId), captured = await workspaces.capture(value);
+      if (captured.installationId !== saved.installationId || captured.leaseDigest !== canonicalDigest(lease) || captured.allocatorPolicyDigest !== lease.policyDigest) throw hold();
+      return runtimeWorkspaceSnapshotReceipt.parse({ ...captured, runtimePolicyDigest: saved.policyDigest });
+    });
+  }
   /** Read through the current generation, returning the original attempt's
    * generation. The lease identifies provisioned scope, not mutable file bytes. */
   inspectLinkedScope(input: unknown) {

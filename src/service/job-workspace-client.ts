@@ -3,6 +3,7 @@ import { lstat, realpath } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { RuntimeRefused } from "./job-runtime-state.ts";
+import { workspaceSnapshotRequest, workspaceSnapshotReceipt } from "./job-workspace-snapshot-contract.ts";
 
 const uuid = z.uuid();
 export const workspaceLease = z.strictObject({ jobId: uuid, projectId: z.int().min(1000000).max(2147483647), phase: z.literal("ready"),
@@ -18,24 +19,35 @@ const hold = () => new RuntimeRefused("host_unqualified");
 export class JobWorkspaces {
   readonly config: z.infer<typeof workspaceClientConfiguration>;
   constructor(input: unknown) { this.config = workspaceClientConfiguration.parse(input); }
-  async allocate(input: string) {
-    const jobId = uuid.parse(input), { config } = this;
+  private async call<T extends z.ZodType>(path: string, body: unknown, schema: T, timeoutMs = 10000): Promise<z.output<T>> {
+    const { config } = this;
     const parentPath = dirname(config.socket), parent = await lstat(parentPath), socket = await lstat(config.socket);
     if (!parent.isDirectory() || parent.uid !== 0 || parent.gid !== config.executionGid || (parent.mode & 0o7777) !== 0o750 || await realpath(parentPath) !== parentPath ||
         !socket.isSocket() || socket.uid !== 0 || socket.gid !== config.executionGid || (socket.mode & 0o7777) !== 0o660 || await realpath(config.socket) !== config.socket) throw hold();
-    const value = await new Promise<WorkspaceLease>((resolve, reject) => {
-      const operation = request({ socketPath: config.socket, path: `/v1/workspaces/${jobId}`, method: "POST", headers: { "content-type": "application/json", "content-length": 2, connection: "close" } }, response => {
+    const encoded = JSON.stringify(body);
+    return new Promise<z.output<T>>((resolve, reject) => {
+      const operation = request({ socketPath: config.socket, path, method: "POST", headers: { "content-type": "application/json", "content-length": Buffer.byteLength(encoded), connection: "close" } }, response => {
         let size = 0; const chunks: Buffer[] = [];
         response.on("data", (chunk: Buffer) => { size += chunk.length; if (size > 4096) operation.destroy(hold()); else chunks.push(chunk); });
         response.once("error", () => reject(hold()));
         response.once("end", () => {
           if (response.statusCode !== 200) { reject(new RuntimeRefused(response.statusCode === 429 ? "runtime_capacity" : "host_unqualified")); return; }
-          try { resolve(workspaceLease.parse(JSON.parse(Buffer.concat(chunks).toString("utf8")))); } catch { reject(hold()); }
+          try { resolve(schema.parse(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks))))); } catch { reject(hold()); }
         });
       });
-      const timer = setTimeout(() => operation.destroy(hold()), 10000);
-      operation.once("close", () => clearTimeout(timer)); operation.once("error", () => reject(hold())); operation.end("{}");
+      const timer = setTimeout(() => operation.destroy(hold()), timeoutMs);
+      operation.once("close", () => clearTimeout(timer)); operation.once("error", () => reject(hold())); operation.end(encoded);
     });
+  }
+  async capture(input: unknown) {
+    const value = workspaceSnapshotRequest.parse(input);
+    const saved = await this.call(`/v1/workspaces/${value.jobId}/snapshots/${value.captureId}`, { generation: value.generation }, workspaceSnapshotReceipt, 45000);
+    if (saved.jobId !== value.jobId || saved.generation !== value.generation || saved.captureId !== value.captureId || saved.allocatorPolicyDigest !== this.config.policyDigest) throw hold();
+    return saved;
+  }
+  async allocate(input: string) {
+    const jobId = uuid.parse(input), { config } = this;
+    const value = await this.call(`/v1/workspaces/${jobId}`, {}, workspaceLease);
     if (value.jobId !== jobId || value.poolUuid !== config.poolUuid || value.device !== config.device || value.policyDigest !== config.policyDigest || value.root !== join(config.poolPath, jobId)) throw hold();
     const root = await lstat(value.root);
     if (!root.isDirectory() || root.uid !== process.getuid?.() || root.gid !== config.executionGid || (root.mode & 0o7777) !== 0o700 || String(root.dev) !== value.device) throw hold();

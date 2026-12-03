@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { mkdtemp, readFile, writeFile, rm, stat, access, constants } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile, rm, stat, access, constants, readdir } from "node:fs/promises";
 import { dirname, join, isAbsolute } from "node:path";
 import { tmpdir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
@@ -78,8 +78,42 @@ async function close(vm: VM) {
   for (let count = 0; count < 100 && await birth(receipt.pid) === receipt.birth; count++) await delay(10);
   assert.notEqual(await birth(receipt.pid), receipt.birth, "The original QEMU process must be gone before declaring the guest stopped");
 }
+async function workspaceCapture(vm: VM) {
+  const repository = new URL("../../", import.meta.url), prefix = "/opt/crew-capture";
+  const files: Array<{ local: URL; path: string }> = [];
+  for (const name of ["job-workspace-snapshot.ts", "job-workspace-snapshot-contract.ts", "job-workspace-client.ts", "job-runtime-state.ts",
+    "canonical-json.ts", "job-tools.ts", "job-egress-contract.ts", "job-tool-progress-protocol.ts"]) {
+    files.push({ local: new URL(`src/service/${name}`, repository), path: `src/service/${name}` });
+  }
+  files.push({ local: new URL("tests/proof/workspace-snapshot-guest.mts", repository), path: "tests/proof/workspace-snapshot-guest.mts" });
+  async function dependency(directory: URL, destination: string) {
+    for (const file of await readdir(directory, { withFileTypes: true })) {
+      if (file.isDirectory()) await dependency(new URL(file.name + "/", directory), `${destination}/${file.name}`);
+      else if (file.name.endsWith(".js") || file.name === "package.json") files.push({ local: new URL(file.name, directory), path: `${destination}/${file.name}` });
+    }
+  }
+  await dependency(new URL("node_modules/zod/", repository), "node_modules/zod");
+  await dependency(new URL("packages/client/dist/", repository), "node_modules/@birbcrew/client/dist");
+  files.push({ local: new URL("packages/client/package.json", repository), path: "node_modules/@birbcrew/client/package.json" });
+  const sourceDigests: Array<{ path: string; digest: string }> = [];
+  for (const file of files) {
+    const contents = await readFile(file.local);
+    await vm.fs.mkdir(dirname(`${prefix}/${file.path}`), { recursive: true });
+    await vm.fs.writeFile(`${prefix}/${file.path}`, contents);
+    if (!file.path.startsWith("node_modules/")) sourceDigests.push({ path: file.path, digest: createHash("sha256").update(contents).digest("hex") });
+  }
+  await vm.fs.writeFile(`${prefix}/package.json`, '{"type":"module"}');
+  const result = await vm.exec(["/usr/bin/node", `${prefix}/tests/proof/workspace-snapshot-guest.mts`], { env: { NODE_OPTIONS: "", NODE_PATH: "" }, signal: AbortSignal.timeout(30000) });
+  assert.equal(result.exitCode, 0, result.stderr);
+  const receipt = z.object({ rootWorkspaceCapture: z.literal("passed"), node: z.string(), serviceAccountReadDenied: z.literal(true),
+    exactPrivateContentAndModes: z.literal(true), zeroPermissionFileCapturedWithoutMutation: z.literal(true), durableReplay: z.literal(true) })
+    .parse(JSON.parse(result.stdout));
+  checks.push("production workspace traversal reads private tool-owned files as the allocator, preserves modes, refuses aliases and replays its retained capture");
+  return { ...receipt, sourceDigests };
+}
 const evidence = await (async () => { try {
   const first = await create(), second = await create();
+  const workspaceCaptureReceipt = await workspaceCapture(first);
   const text = "\ufeff  Preserve e\u0301 exactly.\n\tsecond line\n";
   const created = await tool(first, { kind: "write", path: "exact.txt", text, expectedDigest: null }); assert.equal(created.isError, false);
   const read = z.object({ text: z.string(), digest: z.string() }).parse((await tool(first, { kind: "read", path: "exact.txt" })).output);
@@ -129,7 +163,7 @@ const evidence = await (async () => { try {
   await close(second); checks.push("detached guest work dies with its reaped VM; sibling remains usable");
   return { localGondolinTools: "passed", gondolinVersion: "0.14.0", nodeVersion: process.versions.node, qemuVersion, architecture,
     guestBuildId: manifest.buildId, guestChecksums: manifest.checksums, sourceDigest: createHash("sha256").update(source).digest("hex"),
-    backend: "qemu-kvm", checks, stoppedRunners: owned.map(({ pid, birth }) => ({ pid, birth, machineBoot: boot })) };
+    backend: "qemu-kvm", checks, workspaceCaptureReceipt, stoppedRunners: owned.map(({ pid, birth }) => ({ pid, birth, machineBoot: boot })) };
 } finally {
   const cleanup = await Promise.allSettled(owned.map(({ vm }) => close(vm)));
   const failed = cleanup.find(result => result.status === "rejected");

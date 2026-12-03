@@ -72,7 +72,7 @@ jobs:
           npm run build:client
           scripts/build-native
           npm run typecheck
-          node --test tests/service/job-worker-lock.test.ts tests/service/job-runtime-state.test.ts tests/service/job-runtime-configuration.test.ts tests/service/job-tool-inspector.test.ts
+          node --test tests/service/job-worker-lock.test.ts tests/service/job-runtime-state.test.ts tests/service/job-runtime-configuration.test.ts tests/service/job-tool-inspector.test.ts tests/service/job-workspace-snapshot.test.ts tests/service/job-workspace-allocation.test.ts
           node --test tests/service/pi-coding.test.ts tests/service/pi-coding-references.test.ts
       - name: Provision only the owned ephemeral fixture VM and probe prerequisites
         shell: bash

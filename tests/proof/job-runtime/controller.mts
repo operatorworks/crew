@@ -3,12 +3,13 @@ import { spawn, execFileSync } from "node:child_process";
 import { request as httpRequest } from "node:http";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { randomUUID } from "node:crypto";
+import { randomUUID, createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { runtimeAttempt, runtimeLinkedScope, RuntimeRefused, type RuntimeAttempt } from "../../../src/service/job-runtime-state.ts";
 import { JobRuntimeClient, runtimeClientConfiguration } from "../../../src/service/job-runtime-client.ts";
 import { canonicalDigest } from "../../../src/service/canonical-json.ts";
+import { runtimeWorkspaceSnapshotReceipt } from "../../../src/service/job-workspace-snapshot-contract.ts";
 import { networkFixtures } from "./network-fixtures.mts";
 
 const configPath = process.argv[2];
@@ -52,6 +53,7 @@ async function start(retry = 0): Promise<{ child: ReturnType<typeof spawn>; exit
           case "adopt": result = { result: await client.adopt(value) }; break;
           case "authorize-linked-operation": result = { result: await client.authorizeLinkedOperation(value) }; break;
           case "inspect-linked-scope": result = { result: await client.inspectLinkedScope(value) }; break;
+          case "capture-workspace": result = { result: await client.captureWorkspace(value) }; break;
           case "dispatch": result = { result: await client.dispatch(value) }; break;
           case "status": result = { result: await client.status(value) }; break;
           case "acknowledge": result = { result: await client.acknowledge(value) }; break;
@@ -135,7 +137,10 @@ try {
     // The combined SQL/Temporal fixture's saved receipts identify its released
     // generations. The direct adversarial journey begins after that boundary.
     assert.equal(await invoke("adopt", { jobId: jobA, previousGeneration: relayGeneration, adoptionId: randomUUID() }), directGeneration);
-    const once = { ...target(jobB), request: command("chmod 0755 .; printf once >> effect-count; printf finished") };
+    const emptyCapture = runtimeWorkspaceSnapshotReceipt.parse(await invoke("capture-workspace", { jobId: jobB, generation: 1, captureId: randomUUID() }));
+    assert.equal(emptyCapture.entries, 0); assert.equal(emptyCapture.bytes, 0);
+    assert.equal(emptyCapture.treeDigest, canonicalDigest({ version: 1, rootMode: 0o700, entries: [] }), "Capture can read the default private workspace without changing its permissions");
+    const once = { ...target(jobB), request: command("chmod 0755 .; printf once >> effect-count; chmod 0600 effect-count; printf finished") };
     const dispatched = runtimeAttempt.parse(await invoke("dispatch", once)); assert.equal(dispatched.phase.kind, "running");
     // Stop making runtime calls: the manager must enforce deadlines and retain a
     // completion even when the requesting worker no longer polls it.
@@ -148,9 +153,19 @@ try {
     assert.equal(observedWithoutPolling, true, "Manager must observe completion without worker polling");
     const first = await finished(once);
     assert.equal(first.phase.kind, "completed");
+    const capture = { jobId: jobB, generation: 1, captureId: randomUUID() };
+    assert.deepEqual(await manager.call("capture-workspace", capture), { code: "runtime_recovery_required" }, "An unacknowledged result prevents source capture");
     await restart();
     assert.deepEqual(await invoke("dispatch", once), first);
     const retired = await acknowledge(first); assert.equal(retired.phase.kind, "retired");
+    const captured = runtimeWorkspaceSnapshotReceipt.parse(await invoke("capture-workspace", capture));
+    const capturedTree = { version: 1, rootMode: 0o755, entries: [{ kind: "file", path: "effect-count", mode: 0o600, bytes: 4,
+      digest: createHash("sha256").update("once").digest("hex") }] };
+    assert.equal(captured.treeDigest, canonicalDigest(capturedTree));
+    assert.equal(captured.entries, 1); assert.equal(captured.bytes, 4);
+    assert.notEqual(captured.treeDigest, captured.leaseDigest);
+    await restart(); assert.deepEqual(await invoke("capture-workspace", capture), captured, "A manager restart replays the same retained workspace capture");
+    await writeFile(join(config.output, "workspace-snapshot.json"), JSON.stringify({ receipt: captured, expectedActualTree: capturedTree }));
     const read = { ...target(jobB), request: { kind: "read", path: "effect-count" } };
     await invoke("dispatch", read); const readBack = await finished(read);
     assert.equal(readBack.phase.kind, "completed");
@@ -297,6 +312,7 @@ try {
       lostTerminationReplyAndRestartRecovered: true, adoptionReplayAfterTerminationAndQuiescence: true, quiescedUnknownStillRefusesSuccessor: true,
       explicitLinkedRuntimeScope: true, originalUnknownPreservedAfterLinkedAttempt: true, linkedAttemptCannotAuthorizeFurtherRetry: true,
       linkedAuthorizationSurvivedUnstartedGeneration: true,
+      actualWorkspaceContentsCaptured: true, unacknowledgedResultPreventsSnapshot: true, workspaceSnapshotReplayAfterManagerRestart: true,
       linkedOperationScopeBound: true,
       ipv6ProxyAndLiteralBoundaryCases: true, sqlPiToolDeliveryIntegration: "passed", temporalWorkflowIntegration: "passed" }));
   }

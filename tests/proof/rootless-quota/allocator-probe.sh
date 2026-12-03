@@ -57,7 +57,7 @@ crew_bound=1
 install -m 0555 "$crew_programs/job-workspace" /opt/crew/runtime/bin/job-workspace
 install -m 0555 "$crew_runtime/coding-tools/node" /opt/crew/runtime/bin/node
 [[ $(/opt/crew/runtime/bin/node --version) == v24.22.3 ]] || fail 'wrong pinned Node'
-for source in job-workspace-allocation.ts job-workspace-service.ts canonical-json.ts job-runtime-state.ts job-runtime.ts job-runtime-service.ts job-runtime-client.ts job-docker.ts job-tools.ts job-tool-progress-protocol.ts job-workspace-client.ts job-network-namespace.ts job-egress-firewall.ts job-egress-contract.ts job-egress-policy.ts job-egress.ts webhook-target.ts;do
+for source in job-workspace-allocation.ts job-workspace-service.ts canonical-json.ts job-runtime-state.ts job-runtime.ts job-runtime-service.ts job-runtime-client.ts job-workspace-snapshot.ts job-workspace-snapshot-contract.ts job-docker.ts job-tools.ts job-tool-progress-protocol.ts job-workspace-client.ts job-network-namespace.ts job-egress-firewall.ts job-egress-contract.ts job-egress-policy.ts job-egress.ts webhook-target.ts;do
   install -m 0644 "$GITHUB_WORKSPACE/src/service/$source" "$crew_programs/app/src/service/$source"
 done
 install -m 0644 "$crew_source/allocator-child.mts" "$crew_programs/app/tests/proof/rootless-quota/allocator-child.mts"

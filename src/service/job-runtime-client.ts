@@ -2,6 +2,7 @@ import { request } from "node:http";
 import { lstat, realpath } from "node:fs/promises";
 import { dirname } from "node:path";
 import { z } from "zod";
+import { workspaceSnapshotRequest, runtimeWorkspaceSnapshotReceipt } from "./job-workspace-snapshot-contract.ts";
 import { RuntimeRefused, runtimeAdoption, runtimeDispatch, runtimeTarget, runtimeScope, runtimeAcknowledgment, runtimeAttempt, runtimeRefusalCode, runtimeLinkedOperation, runtimeLinkedScope, runtimeProgress } from "./job-runtime-state.ts";
 
 export const runtimeClientConfiguration = z.strictObject({ socket: z.string().startsWith("/"), executionUid: z.int().min(1000), executionGid: z.int().min(1000), clientGid: z.int().min(1000) })
@@ -18,13 +19,14 @@ export class JobRuntimeClient {
   adopt(input: unknown) { return this.call("adopt", runtimeAdoption.parse(input), z.strictObject({ generation: z.int().positive() })).then(value => value.generation); }
   authorizeLinkedOperation(input: unknown) { return this.call("authorize-linked-operation", runtimeLinkedOperation.parse(input), runtimeLinkedOperation); }
   inspectLinkedScope(input: unknown) { return this.call("inspect-linked-scope", runtimeTarget.parse(input), runtimeLinkedScope); }
+  captureWorkspace(input: unknown) { return this.call("capture-workspace", workspaceSnapshotRequest.parse(input), runtimeWorkspaceSnapshotReceipt, 45000); }
   dispatch(input: unknown) { return this.call("dispatch", runtimeDispatch.parse(input), runtimeAttempt); }
   status(input: unknown) { return this.call("status", runtimeTarget.parse(input), runtimeAttempt); }
   progress(input: unknown) { return this.call("progress", runtimeTarget.parse(input), runtimeProgress); }
   acknowledge(input: unknown) { return this.call("acknowledge", runtimeAcknowledgment.parse(input), runtimeAttempt); }
   terminate(input: unknown) { return this.call("terminate", runtimeScope.parse(input), z.strictObject({ attempts: z.array(runtimeAttempt), noDescendants: z.literal(true) })).then(value => value.attempts); }
   quiesce(input: unknown) { return this.call("quiesce", runtimeScope.parse(input), z.strictObject({})).then(() => {}); }
-  private async call<T extends z.ZodType>(action: string, body: unknown, schema: T): Promise<z.output<T>> {
+  private async call<T extends z.ZodType>(action: string, body: unknown, schema: T, timeoutMs = 15000): Promise<z.output<T>> {
     const { config } = this, parentPath = dirname(config.socket), parent = await lstat(parentPath), socket = await lstat(config.socket);
     if (!parent.isDirectory() || parent.uid !== config.executionUid || parent.gid !== config.clientGid || (parent.mode & 0o7777) !== 0o750 || await realpath(parentPath) !== parentPath ||
         !socket.isSocket() || socket.uid !== config.executionUid || socket.gid !== config.clientGid || (socket.mode & 0o7777) !== 0o660 || await realpath(config.socket) !== config.socket) throw hold();
@@ -45,7 +47,7 @@ export class JobRuntimeClient {
           } catch { reject(hold()); }
         });
       });
-      const timer = setTimeout(() => operation.destroy(hold()), 15000);
+      const timer = setTimeout(() => operation.destroy(hold()), timeoutMs);
       operation.once("close", () => clearTimeout(timer)); operation.once("error", () => reject(hold())); operation.end(encoded);
     });
   }

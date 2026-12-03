@@ -15,13 +15,22 @@ export async function workspaceAllocatorServer(allocator: WorkspaceAllocator, so
   const server = createServer({ maxHeaderSize: 4096 }, async (request, response) => {
     const send = (status: number, body: unknown) => { if (response.destroyed) return; response.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", connection: "close" }); response.end(JSON.stringify(body)); };
     try {
-      const match = /^\/v1\/workspaces\/([a-f0-9-]{36})$/.exec(request.url ?? "");
+      const match = /^\/v1\/workspaces\/([a-f0-9-]{36})(?:\/snapshots\/([a-f0-9-]{36}))?$/.exec(request.url ?? "");
       if (!match || request.method !== "POST") { request.resume(); send(404, { code: "not_found" }); return; }
       const job = z.uuid().safeParse(match[1]);
       if (!job.success) { request.resume(); send(400, { code: "invalid_request" }); return; }
       let size = 0; const chunks: Buffer[] = [];
       for await (const chunk of request) { size += chunk.length; if (size > 1024) { send(413, { code: "request_too_large" }); request.destroy(); return; } chunks.push(chunk); }
       const body: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      if (match[2]) {
+        const captureId = z.uuid().parse(match[2]), value = z.strictObject({ generation: z.int().positive().max(Number.MAX_SAFE_INTEGER) }).parse(body);
+        try { send(200, await allocator.capture({ jobId: job.data, captureId, generation: value.generation })); }
+        catch (error) {
+          if (error instanceof WorkspaceAllocationRefused) send(error.code === "workspace_capacity" ? 429 : 503, { code: error.code });
+          else send(503, { code: "allocator_recovery_required" });
+        }
+        return;
+      }
       if (typeof body !== "object" || body === null || Array.isArray(body) || Object.keys(body).length) { send(400, { code: "invalid_request" }); return; }
       try { send(200, await allocator.allocate(job.data)); }
       catch (error) {

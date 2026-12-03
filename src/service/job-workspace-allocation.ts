@@ -6,6 +6,9 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { z } from "zod";
 import { canonicalDigest } from "./canonical-json.ts";
+import { captureWorkspaceSnapshot } from "./job-workspace-snapshot.ts";
+import { workspaceSnapshotRequest } from "./job-workspace-snapshot-contract.ts";
+import { RuntimeRefused } from "./job-runtime-state.ts";
 
 const execute = promisify(execFile);
 const absolute = z.string().refine(value => isAbsolute(value) && !value.includes("\0"));
@@ -56,9 +59,10 @@ async function persist(directory: string, name: string, value: unknown) {
   } finally { await unlink(temporary).catch(error => { if (!missing(error)) throw error; }); }
 }
 async function discardUncommittedWrites(directory: string) {
-  for (const name of await readdir(directory)) if (/^\.allocator-[a-f0-9-]{36}$/.test(name)) {
+  for (const name of await readdir(directory)) if (/^\.(?:allocator|workspace-snapshot)-[a-f0-9-]{36}$/.test(name)) {
     const path = join(directory, name), metadata = await lstat(path);
-    if (!metadata.isFile() || metadata.uid !== 0 || metadata.nlink !== 1 || (metadata.mode & 0o077) || metadata.size > 1024 * 1024) throw refused();
+    const maximum = name.startsWith(".workspace-snapshot-") ? 16 * 1024 * 1024 : 1024 * 1024;
+    if (!metadata.isFile() || metadata.uid !== 0 || metadata.nlink !== 1 || (metadata.mode & 0o077) || metadata.size > maximum) throw refused();
     await unlink(path);
   }
 }
@@ -87,6 +91,17 @@ export class WorkspaceAllocator {
     return new WorkspaceAllocator(await privateJson(absolute.parse(path)));
   }
   preflight() { return this.serial(async () => { const { reservations } = await this.state(); return { reservedWorkspaces: reservations.length }; }); }
+  async capture(input: unknown) {
+    const request = workspaceSnapshotRequest.parse(input), lease = await this.allocate(request.jobId);
+    return this.serial(async () => {
+      await this.state();
+      try {
+        return await captureWorkspaceSnapshot({ request, lease, directory: this.config.stateDirectory, installationId: this.config.installationId });
+      } catch (error) {
+        throw new WorkspaceAllocationRefused(error instanceof RuntimeRefused && error.code === "runtime_capacity" ? "workspace_capacity" : "allocator_recovery_required");
+      }
+    });
+  }
   private serial<T>(run: () => Promise<T>) {
     const result = WorkspaceAllocator.tail.then(run);
     WorkspaceAllocator.tail = result.then(() => {}, () => {});
