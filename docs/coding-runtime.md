@@ -157,6 +157,12 @@ records terminal consent for the old generation. Only the original observed
 tool slots receive unknown/cancelled delivery; no effect starts and no worker
 authority reopens. A preparation without the runtime acknowledgment is insufficient.
 
+Encoded dispatch input fits 512 KiB. A larger observed Native proposal receives
+a saved `input_limit` cancellation and error result before dispatch. Its exact
+arguments remain in Native history and its full digest remains in the journal;
+the cancelled row omits the oversized payload. Owner cancellation follows the
+same path, so escaping overhead cannot strand Stop behind an unrecordable call.
+
 The checkpoint retains original native call IDs and arguments. Pending slots
 hold proposed calls or authoritative stored tool results. An unresolved batch
 cannot invoke the model. Once every slot is settled, a fresh worker restores

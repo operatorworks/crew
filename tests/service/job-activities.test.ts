@@ -191,6 +191,44 @@ test("execution cancellation between tools retains the completed result and neve
   assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_commands WHERE payload->>'kind' IN ('stop','interrupt','pause')")).rows[0].n, 0);
 });
 
+test("a valid Native file proposal beyond the encoded dispatch budget receives an honest result and remains stoppable", async t => {
+  const text = "\n".repeat(256 * 1024);
+  const f = await fixture(t, () => fauxAssistantMessage([
+    fauxToolCall("write_file", { path: "escaped.txt", text, expectedDigest: null }, { id: "escaped-file" }),
+  ], { stopReason: "toolUse" }));
+  let dispatches = 0;
+  const controller = f.controller(f.profile, { ...f.runtime, async dispatch() { dispatches++; throw new Error("An oversized request must not dispatch"); } });
+  assert.equal((await controller.tick(f.key, f.context)).kind, "ready");
+  assert.equal(dispatches, 0); assert.equal(f.requests(), 1);
+  const checkpoint = readyCodingCheckpoint(parseCodingCheckpoint(await f.readCheckpoint()));
+  const assistant = checkpoint.messages.find(message => message.role === "assistant"); assert.ok(assistant);
+  const call = assistant.content.find(block => block.type === "toolCall"); assert.ok(call);
+  assert.equal(call.arguments.text, text);
+  const result = checkpoint.messages.find(message => message.role === "toolResult");
+  assert.ok(result?.isError); assert.match(result.content[0].text, /encoded.*limit/i);
+  const { rows: [operation] } = await f.pool.query("SELECT state,input,input_digest,delivered_at FROM birbcrew_ts.job_operations");
+  assert.deepEqual(operation.state, { kind: "cancelled", reason: "input_limit" });
+  assert.equal(operation.input, null); assert.ok(operation.delivered_at);
+  assert.equal(operation.input_digest, canonicalDigest({ kind: "write", path: "escaped.txt", text, expectedDigest: null }));
+  await f.admit("stop"); assert.equal((await controller.tick(f.key, f.context)).kind, "terminal");
+  assert.equal(dispatches, 0); assert.equal(f.requests(), 1);
+});
+
+test("Stop cancels a committed oversized Native proposal after a lost SQL cancellation without executing it", async t => {
+  const text = "\n".repeat(256 * 1024), f = await fixture(t, () => fauxAssistantMessage([
+    fauxToolCall("write_file", { path: "escaped.txt", text, expectedDigest: null }, { id: "escaped-stop" }),
+  ], { stopReason: "toolUse" }));
+  const controller = f.controller();
+  await f.pool.query("ALTER TABLE birbcrew_ts.job_operations ADD CONSTRAINT lose_cancellation CHECK(state->>'kind'<>'cancelled')");
+  await assert.rejects(controller.tick(f.key, f.context), { code: "23514" });
+  assert.equal(parseCodingCheckpoint(await f.readCheckpoint()).pending?.slots[0].kind, "proposed");
+  await f.pool.query("ALTER TABLE birbcrew_ts.job_operations DROP CONSTRAINT lose_cancellation");
+  await f.admit("stop"); assert.equal((await controller.tick(f.key, f.context)).kind, "terminal");
+  const { rows: [operation] } = await f.pool.query("SELECT input,state,delivered_at FROM birbcrew_ts.job_operations");
+  assert.equal(operation.input, null); assert.deepEqual(operation.state, { kind: "cancelled", reason: "owner_control" });
+  assert.ok(operation.delivered_at); assert.equal(f.requests(), 1);
+});
+
 test("a lost cleanup reply retries the existing release without another model", async t => {
   const f = await fixture(t), controller = f.controller(f.profile, { ...f.runtime, async quiesce() { throw new Error("Lost cleanup reply"); } });
   await assert.rejects(controller.tick(f.key, f.context), /Lost cleanup/); assert.equal(f.requests(), 1);

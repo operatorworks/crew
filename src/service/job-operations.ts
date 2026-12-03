@@ -12,6 +12,7 @@ const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const ownerId = z.string().min(1).max(256);
 const generation = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const scope = z.strictObject({ ownerId, jobId: uuid, generation });
+const operationInputBytes = 512 * 1024;
 export const operationKind = codingToolKind;
 const boundedText = z.string().refine(text => Buffer.byteLength(text) <= 32 * 1024, "Tool result exceeds 32 KiB");
 export const operationResult = z.strictObject({ text: boundedText, isError: z.boolean() });
@@ -24,7 +25,7 @@ const exitEvidence = z.strictObject({
 });
 export const workerTermination = z.strictObject({ workerId: uuid, terminatedAt: z.iso.datetime(), evidenceDigest: digest });
 const uncertainReason = z.enum(["lost_reply", "handle_unproven", "termination_unproven", "result_unproven"]);
-const cancellationReason = z.enum(["owner_control", "owner_steering", "owner_question", "execution_cancelled"]);
+const cancellationReason = z.enum(["owner_control", "owner_steering", "owner_question", "execution_cancelled", "input_limit"]);
 const dispatched = z.strictObject({ kind: z.literal("dispatched") });
 const uncertain = z.strictObject({ kind: z.literal("uncertain"), reason: uncertainReason });
 const completed = z.strictObject({ kind: z.literal("completed"), result: operationResult, exit: exitEvidence });
@@ -158,7 +159,9 @@ export class JobOperations {
       operationId: saved.operationId, attemptId: saved.attemptId, reason });
   }
   private async reserveIntent(db: PoolClient, value: z.infer<typeof reserveInput>, cancellation?: z.infer<typeof cancellationReason>) {
-    if (Buffer.byteLength(value.nativeCallId) > 256 || Buffer.byteLength(JSON.stringify(value.input)) > 512 * 1024) throw new OperationRefused("operation_conflict");
+    if (Buffer.byteLength(value.nativeCallId) > 256) throw new OperationRefused("operation_conflict");
+    const oversized = Buffer.byteLength(JSON.stringify(value.input)) > operationInputBytes;
+    if (oversized) cancellation ??= "input_limit";
     try { await this.authority(db, value); }
     catch (error) {
       if (!(error instanceof OperationRefused) || error.code !== "stale_generation" || cancellation !== "owner_control") throw error;
@@ -180,11 +183,12 @@ export class JobOperations {
     const id = randomUUID(), attempt = randomUUID();
     await db.query(`INSERT INTO birbcrew_ts.job_operations(owner_id,job_id,episode_id,native_call_id,kind,operation_id,attempt_id,generation,input,input_digest,state)
       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
-    [value.ownerId, value.jobId, value.episodeId, value.nativeCallId, value.kind, id, attempt, value.generation, JSON.stringify(value.input), hash,
+    [value.ownerId, value.jobId, value.episodeId, value.nativeCallId, value.kind, id, attempt, value.generation, JSON.stringify(oversized ? null : value.input), hash,
       JSON.stringify(cancellation ? { kind: "cancelled", reason: cancellation } : { kind: "reserved" })]);
     return nativeOperation.parse(await this.read(db, value.ownerId, id));
   }
   private async validateCancellation(db: PoolClient, value: z.infer<typeof reserveInput>, reason: z.infer<typeof cancellationReason>, hash: string) {
+    if (reason === "input_limit" && Buffer.byteLength(JSON.stringify(value.input)) <= operationInputBytes) throw new OperationRefused("operation_conflict");
     const { rows: [row] } = await db.query(`SELECT checkpoint FROM birbcrew_ts.job_episodes WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3`,
       [value.ownerId, value.jobId, value.episodeId]);
     if (!row?.checkpoint) throw new OperationRefused("operation_conflict");

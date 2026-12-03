@@ -14,6 +14,7 @@ const cancellationText = {
   owner_steering: "Cancelled before dispatch by owner steering.",
   owner_question: "Not dispatched: the model yielded for an owner answer.",
   execution_cancelled: "Not dispatched: the execution was cancelled before this tool started.",
+  input_limit: "Not dispatched: the encoded request exceeds the execution input limit. Reduce or split the requested input.",
 };
 
 /** Native delivery and its SQL receipt commit together. A restarted model worker
