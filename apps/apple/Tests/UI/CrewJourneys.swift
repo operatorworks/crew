@@ -34,8 +34,9 @@ import XCTest
             #if os(macOS)
             transcript.scroll(byDeltaX: 0, deltaY: above ? 120 : -120)
             #else
-            if above { transcript.swipeDown(velocity: .slow) }
-            else { transcript.swipeUp(velocity: .slow) }
+            let start = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: above ? 0.2 : 0.8))
+            let end = transcript.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: above ? 0.8 : 0.2))
+            start.press(forDuration: 0.01, thenDragTo: end)
             #endif
         }
         XCTAssertTrue(element.waitForExistence(timeout: 5)); XCTAssertTrue(visible())
