@@ -1,5 +1,6 @@
 #if canImport(SwiftUI)
 import CrewAPI
+import CrewCore
 import SwiftUI
 
 struct CrewArtifactView: View {
@@ -54,7 +55,7 @@ struct CrewArtifactView: View {
         }
     }
     private func content(_ text: String, originalBytes: Int, truncated: Bool, tree: String?) -> some View {
-        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        let lines = JobPresentation.fileText(text).split(separator: "\n", omittingEmptySubsequences: false)
         return VStack(alignment: .leading) {
             if let tree { Text("Candidate \(tree)").font(.caption.monospaced()).textSelection(.enabled) }
             ForEach(Array(lines.prefix(visibleLines).enumerated()), id: \.offset) { _, line in
