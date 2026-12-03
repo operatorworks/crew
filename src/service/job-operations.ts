@@ -2,11 +2,12 @@ import { codingJson } from "./coding-json.ts";
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { z } from "zod";
-import { jobSchema, jobActionSchema, commandReceiptSchema, codingToolKind } from "@birbcrew/client/contract";
+import { jobSchema, jobActionSchema, commandReceiptSchema, codingToolKind, operationIdSchema } from "@birbcrew/client/contract";
 import { canonical, canonicalDigest, hasProtoKey } from "./canonical-json.ts";
 import { codingCalls, parseCodingCheckpoint, requireCodingReferenceCapacity } from "./pi-coding-state.ts";
 import { parseCodingProposal } from "./pi-coding-tools.ts";
 import { runtimeAttempt, runtimeCompletion, runtimeLinkedOperation, runtimeLinkedScope } from "./job-runtime-state.ts";
+import { JobStore } from "./job-store.ts";
 import { linkedScopeArtifact } from "./job-recovery-scope-schema.ts";
 
 const uuid = z.uuid();
@@ -231,6 +232,7 @@ export class JobOperations {
       UNION ALL SELECT 1 FROM birbcrew_ts.job_commands WHERE job_id=$1 AND payload->>'kind'<>'create'
         AND receipt->'outcome'->>'kind'='admitted' LIMIT 1`, [jobId]);
     if (rowCount) throw new OperationRefused("operation_busy");
+    return job;
   }
   private async forAttempt(db: PoolClient, value: z.infer<typeof target>) {
     try { await this.authority(db, value); }
@@ -424,10 +426,12 @@ export class JobOperations {
       return {kind:assigned.state.kind==="completed" ? "settled" : "reconcile",operation:assigned} as const;
     }
     if(saved.state.kind!=="authorized")throw new OperationRefused("operation_busy");
-    await this.requireSafeBoundary(db,value.jobId);
+    const job=await this.requireSafeBoundary(db,value.jobId);
     const {rows:[episode]}=await db.query("SELECT checkpoint FROM birbcrew_ts.job_episodes WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3",[saved.ownerId,saved.jobId,saved.episodeId]);
     requireCodingReferenceCapacity(codingJson.read(episode?.checkpoint));
     await db.query("UPDATE birbcrew_ts.job_operations SET generation=$2,state=$3 WHERE operation_id=$1",[saved.operationId,value.generation,JSON.stringify({kind:"dispatched"})]);
+    await new JobStore().transition(db,value.ownerId,value.jobId,{desired:job.desired,work:job.work,
+      execution:{kind:"running",operationId:operationIdSchema.parse(saved.operationId),generation:value.generation}});
     const assigned=assignedOperation.parse(await this.read(db,value.ownerId,value.operationId));
     return {kind:"start",operation:assigned,containerName:`crew-attempt-${saved.attemptId}`} as const;
   }

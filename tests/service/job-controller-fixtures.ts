@@ -15,6 +15,8 @@ export async function controllerFixture(t: TestContext, tools?: Parameters<typeo
   // These local tests run actual SQL and confined Pi. External runtime replies
   // are controlled here; the privileged rootless fixture qualifies real tools.
   const runtime = {
+    async inspectLinkedScope():Promise<never>{throw new Error("No local linked scope exists");},
+    async authorizeLinkedOperation():Promise<never>{throw new Error("No local linked operation authorized");},
     async adopt(input: unknown) { const value = runtimeAdoption.parse(input); assert.equal(value.jobId, f.scope.jobId); events.push("adopt"); return value.previousGeneration + 1; },
     async quiesce(input: unknown) {
       runtimeScope.parse(input); events.push("quiesce");
@@ -26,7 +28,7 @@ export async function controllerFixture(t: TestContext, tools?: Parameters<typeo
     async acknowledge(): Promise<never> { throw new Error("No local runtime result exists"); },
   };
   const key = { ownerId: f.scope.ownerId, jobId: f.scope.jobId }, context = { signal: new AbortController().signal, heartbeat() {} };
-  const controller = (profile = f.profile, root = runtime) => new JobController(config, { store: f.store, runtime: root, profile: async () => profile });
+  const controller = (profile = f.profile, root: ConstructorParameters<typeof JobController>[1]["runtime"] = runtime) => new JobController(config, { store: f.store, runtime: root, profile: async () => profile });
   return { ...f, config, runtime, events, key, context, controller,
     admit: (kind: "pause" | "resume" | "interrupt" | "stop") => f.auth.within(f.actor.header, (db, actor) => f.jobs.admit(db, actor, key.jobId, { commandId: randomUUID(), action: { kind } })),
     job: () => f.store.transaction(db => f.jobs.get(db, key.ownerId, key.jobId)) };

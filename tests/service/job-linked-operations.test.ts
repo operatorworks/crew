@@ -6,7 +6,7 @@ import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { operationIdSchema, recoveryCardSchema } from "@birbcrew/client/contract";
 import { codingJson } from "../../src/service/coding-json.ts";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
-import { runtimeDispatch, runtimeAcknowledgment, type RuntimeAttempt } from "../../src/service/job-runtime-state.ts";
+import { runtimeDispatch, runtimeAcknowledgment, runtimeTarget, runtimeLinkedOperation, type RuntimeAttempt } from "../../src/service/job-runtime-state.ts";
 import { parseCodingCheckpoint, appendCodingOwnerMessage, requireCodingReferenceCapacity, CodingCapacityError } from "../../src/service/pi-coding-state.ts";
 import { JobOperations } from "../../src/service/job-operations.ts";
 import { JobRecovery } from "../../src/service/job-recovery.ts";
@@ -21,7 +21,7 @@ import { withJobModelWorker } from "../../src/service/job-model-worker.ts";
 import { controllerFixture as fixture } from "./job-controller-fixtures.ts";
 
 test("fresh linked consent atomically retains the real Native outcome, cancels siblings and queues a generation-free operation",async t=>{
-  for(const mode of ["running","paused","queued message","queued message rejected","interrupted","stop before permission","stop after permission","stop after unstarted generations","second unknown completed","second unknown stopped","owner result adopted","owner unknown retained","owner released unknown retained"] as const)await t.test(mode,async t=>{
+  for(const mode of ["running","paused","queued message","queued message rejected","interrupted","stop before permission","stop after permission","stop after unstarted generations","second unknown completed","second unknown stopped","owner result adopted","owner unknown retained","owner released unknown retained","controller completed","controller lost dispatch","controller lost acknowledgment","controller paused grant","controller stopped grant","controller interrupted adoption","controller lost permission reply","controller consent","controller changed scope","controller Stop during dispatch","controller Pause during dispatch","controller queued message"] as const)await t.test(mode,async t=>{
     const paused=mode==="paused";
     const secondUnknown=mode.startsWith("second unknown") || mode==="owner unknown retained" || mode==="owner released unknown retained";
     let expectedReference:string|undefined;
@@ -69,6 +69,8 @@ test("fresh linked consent atomically retains the real Native outcome, cancels s
     assert.deepEqual(codingJson.read(await f.readCheckpoint()),checkpoint);assert.deepEqual(await f.job(),job);
     assert.equal((await f.store.transaction(db=>f.jobs.receipt(db,f.key.ownerId,f.key.jobId,commandId))).outcome.kind,"admitted");
     assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_operations WHERE origin_kind='owner_linked'")).rows[0].n,0);
+    if(mode==="controller consent")await new JobController(f.config,{store:f.store,runtime:f.runtime,
+      profile:async()=>{throw new Error("Applying consent must not load a model profile");}}).tick(f.key,f.context);
     const receipt=await f.store.transaction(db=>recovery.resolve(db,{...f.key,commandId}));assert.equal(receipt.outcome.kind,"applied");
     assert.deepEqual(await f.store.transaction(db=>recovery.resolve(db,{...f.key,commandId})),receipt);
     const childRow=(await f.pool.query("SELECT operation_id FROM birbcrew_ts.job_operations WHERE origin_kind='owner_linked'")).rows[0];
@@ -138,6 +140,72 @@ test("fresh linked consent atomically retains the real Native outcome, cancels s
     if(mode==="stop before permission"){await stopQueued();return;}
     const permissionKey={...f.key,operationId:child.operationId,installationId:f.config.installationId};
     const expected=await f.store.transaction(db=>operations.linkedPermissionRequest(db,permissionKey));
+    if(mode.startsWith("controller ")) {
+      if(mode==="controller queued message") {
+        expectedOwnerMessage="Run the already authorized request, then read this message.";
+        await admit(randomUUID(),{kind:"message",text:expectedOwnerMessage});
+      }
+      let dispatches=0,acks=0,inspections=0,grants=0,observation:RuntimeAttempt|undefined;
+      const runtime={...f.runtime,
+        async inspectLinkedScope(input:unknown){const value=runtimeTarget.parse(input);inspections++;assert.equal(value.operationId,original.operationId);
+          return mode==="controller changed scope" && inspections===1 ? {...expected.scope,workspaceDigest:"0".repeat(64)} : expected.scope;},
+        async authorizeLinkedOperation(input:unknown){grants++;const permission=runtimeLinkedOperation.parse(input);assert.deepEqual(permission,expected.permission);
+          if(mode==="controller paused grant" && grants===1)await f.admit("pause");
+          if(mode==="controller stopped grant" && grants===1)await f.admit("stop");
+          if(mode==="controller lost permission reply" && grants===1)throw new Error("Lost permission reply");
+          return permission;},
+        async adopt(input:unknown){const generation=await f.runtime.adopt(input);
+          if(mode==="controller interrupted adoption" && generation===claim.generation+1)await f.admit("interrupt");return generation;},
+        async dispatch(input:unknown){const value=runtimeDispatch.parse(input);dispatches++;assert.deepEqual(value.request,original.input);
+          if(mode==="controller Stop during dispatch")await f.admit("stop");
+          if(mode==="controller Pause during dispatch")await f.admit("pause");
+          const job=await f.job();assert.equal(job.execution.kind,"running");if(job.execution.kind==="running")assert.equal(job.execution.operationId,child.operationId);
+          observation={jobId:f.key.jobId,generation:value.generation,operationId:child.operationId,attemptId:child.attemptId,inputDigest:child.inputDigest,
+            toolKind:child.kind,containerName:`crew-attempt-${child.attemptId}`,phase:{kind:"completed",result:{text:"Controller result\u0000exact",isError:false},
+              exit:{containerId:"f".repeat(64),finishedAt:new Date().toISOString(),exitCode:0,noDescendants:true,evidenceDigest:"e".repeat(64)}}};
+          if(mode==="controller lost dispatch")throw new Error("Lost controller dispatch reply");return observation;},
+        async status(input:unknown){const value=runtimeTarget.parse(input);assert.equal(value.operationId,child.operationId);assert.ok(observation);return observation;},
+        async acknowledge(input:unknown){const value=runtimeAcknowledgment.parse(input);acks++;assert.ok(observation);
+          if(observation.phase.kind==="completed")observation={...observation,phase:{kind:"retired",resultDigest:value.resultDigest,exit:observation.phase.exit}};
+          if(mode==="controller lost acknowledgment" && acks===1)throw new Error("Lost controller acknowledgment reply");return observation;},
+      };
+      const controller=new JobController(f.config,{store:f.store,runtime,profile:async()=>{throw new Error("Direct owner execution must not load a model profile");}});
+      if(mode==="controller changed scope") {
+        await assert.rejects(controller.tick(f.key,f.context),{code:"operation_conflict"});assert.equal(grants,0);assert.equal(dispatches,0);
+      }
+      if(mode==="controller lost permission reply") {
+        await assert.rejects(controller.tick(f.key,f.context),/Lost permission reply/);assert.equal(dispatches,0);
+        assert.equal((await f.store.transaction(db=>operations.get(db,{ownerId:f.key.ownerId,operationId:child.operationId}))).generation,null);
+      }
+      if(mode==="controller lost acknowledgment")await assert.rejects(controller.tick(f.key,f.context),/Lost controller acknowledgment reply/);
+      else await controller.tick(f.key,f.context);
+      if(mode==="controller stopped grant") {
+        assert.equal((await f.job()).execution.kind,"stopped");assert.equal(dispatches,0);assert.equal(acks,0);
+        assert.equal((await f.store.transaction(db=>operations.get(db,{ownerId:f.key.ownerId,operationId:child.operationId}))).state.kind,"cancelled_unstarted");return;
+      }
+      if(mode==="controller paused grant" || mode==="controller interrupted adoption") {
+        assert.equal(dispatches,0);assert.equal(f.requests(),1);
+        const queued=await f.store.transaction(db=>operations.get(db,{ownerId:f.key.ownerId,operationId:child.operationId}));assert.equal(queued.generation,null);
+        assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_execution_slots WHERE job_id IS NOT NULL")).rows[0].n,0);
+        await f.admit("resume");await controller.tick(f.key,f.context);assert.equal(inspections,1);assert.equal(grants,1);
+      }
+      if(mode==="controller lost acknowledgment")await controller.tick(f.key,f.context);
+      if(mode==="controller lost dispatch") {
+        assert.equal((await f.job()).execution.kind,"recovery_required");assert.equal(dispatches,1);assert.equal(f.requests(),1);
+        await controller.tick(f.key,f.context);const offered=await f.store.transaction(db=>recovery.open(db,f.key));assert.ok(offered);
+        await admit(randomUUID(),{kind:"resolveRecovery",disposition:"adopt_verified_result",acknowledgePossibleDuplication:false,
+          cardId:offered.cardId,version:offered.version,jobRevision:offered.jobRevision,operationId:child.operationId,evidenceDigest:offered.evidenceDigest});
+        await controller.tick(f.key,f.context);
+      }
+      assert.equal(dispatches,1);assert.equal(f.requests(),1);assert.equal(acks,mode==="controller lost acknowledgment" ? 2 : 1);
+      const completed=await f.store.transaction(db=>operations.get(db,{ownerId:f.key.ownerId,operationId:child.operationId}));
+      assert.equal(completed.state.kind,"completed");assert.equal(completed.delivered,true);
+      assert.equal((await f.store.transaction(db=>f.executions.get(db,f.key)))?.state.kind,"released");
+      if(mode==="controller Stop during dispatch") {assert.equal((await f.job()).execution.kind,"stopped");return;}
+      if(mode==="controller Pause during dispatch") {assert.equal((await f.job()).desired,"paused");await f.admit("resume");}
+      expectedReference=child.operationId;await f.controller(f.profile,runtime).tick(f.key,f.context);assert.equal(f.requests(),2);assert.equal(dispatches,1);return;
+    }
+
     await assert.rejects(f.pool.query("UPDATE birbcrew_ts.job_operations SET linked_successor_id=$2 WHERE operation_id=$1",[original.operationId,child.operationId]),{code:"23514"});
     await assert.rejects(f.store.transaction(db=>operations.saveLinkedPermission(db,{...permissionKey,...expected,
       scope:{...expected.scope,workspaceDigest:"e".repeat(64)}})),{code:"operation_conflict"});
