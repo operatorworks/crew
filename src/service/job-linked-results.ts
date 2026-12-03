@@ -17,7 +17,11 @@ const bodyFields=target.extend({kind:z.literal("linked_operation_outcome"),episo
 const completedBody=bodyFields.extend({resultDigest:z.string().regex(/^[a-f0-9]{64}$/),outcome:z.strictObject({kind:z.literal("completed"),result:operationResult,exit:runtimeExit})})
   .refine(value=>canonicalDigest(value.outcome.result)===value.resultDigest);
 const cancelledBody=bodyFields.extend({outcome:z.strictObject({kind:z.literal("not_dispatched"),reason:z.literal("owner_stop"),commandId:z.uuid(),cancelledAt:z.iso.datetime()})});
-const bodySchema=z.union([completedBody,cancelledBody]);
+const retention=z.strictObject({kind:z.literal("retained_unknown"),retentionCommandId:z.uuid(),successorOperationId:z.uuid(),
+  scopeArtifactId:z.uuid(),scopeDigest:z.string().regex(/^[a-f0-9]{64}$/),cleanupDigest:z.string().regex(/^[a-f0-9]{64}$/),retainedAt:z.iso.datetime()});
+const retainedBody=bodyFields.extend({outcome:retention.extend({evidenceDigest:z.string().regex(/^[a-f0-9]{64}$/)})})
+  .refine(value=>{const {evidenceDigest,...evidence}=value.outcome;return canonicalDigest(evidence)===evidenceDigest;});
+const bodySchema=z.union([completedBody,cancelledBody,retainedBody]);
 
 /** Full immutable outcome plus its real SDK custom reference. No Native call
  * or owner message is invented for an operation that the owner authorized. */
@@ -40,8 +44,19 @@ export class JobLinkedResults {
     const identity={...value,kind:"linked_operation_outcome",episodeId:saved.episodeId,attemptId:saved.attemptId,
       predecessorOperationId:saved.origin.predecessorOperationId,consentCommandId:saved.origin.commandId,scopeDigest:saved.origin.scopeDigest};
     const state=saved.state;
-    const body=state.kind==="completed" ? completedBody.parse({...identity,resultDigest:canonicalDigest(state.result),outcome:{kind:"completed",result:state.result,exit:state.exit}}) :
+    let body:z.infer<typeof bodySchema>|null=state.kind==="completed" ? completedBody.parse({...identity,resultDigest:canonicalDigest(state.result),outcome:{kind:"completed",result:state.result,exit:state.exit}}) :
       state.kind==="cancelled_unstarted" ? cancelledBody.parse({...identity,outcome:{kind:"not_dispatched",reason:"owner_stop",commandId:state.commandId,cancelledAt:state.cancelledAt}}) : null;
+    if(state.kind==="uncertain") {
+      const {rows:[successor]}=await db.query(`SELECT operation_id,created_at FROM birbcrew_ts.job_operations WHERE owner_id=$1 AND job_id=$2
+        AND parent_operation_id=$3 AND origin_kind='owner_linked'`,[value.ownerId,value.jobId,value.operationId]);
+      if(!successor)throw new OperationRefused("recovery_required");
+      const child=await operations.get(db,{ownerId:value.ownerId,operationId:successor.operation_id});
+      if(child.origin.kind!=="owner_linked")throw new OperationRefused("operation_conflict");
+      const evidence=retention.parse({kind:"retained_unknown",retentionCommandId:child.origin.commandId,successorOperationId:child.operationId,
+        scopeArtifactId:child.origin.scopeArtifactId,scopeDigest:child.origin.scopeDigest,cleanupDigest:child.origin.cleanupDigest,
+        retainedAt:z.coerce.date().parse(successor.created_at).toISOString()});
+      body=retainedBody.parse({...identity,outcome:{...evidence,evidenceDigest:canonicalDigest(evidence)}});
+    }
     if(!body)throw new OperationRefused("operation_conflict");
     const {rows:[row]}=await db.query("SELECT linked_outcome_artifact_id FROM birbcrew_ts.job_operations WHERE operation_id=$1",[saved.operationId]);
     const artifactId=artifactIdSchema.parse(row.linked_outcome_artifact_id??randomUUID());
@@ -53,8 +68,9 @@ export class JobLinkedResults {
     }
     const reference=createCodingReference({jobId:value.jobId,operationId:value.operationId,episodeId:saved.episodeId,attemptId:saved.attemptId,
       predecessorOperationId:saved.origin.predecessorOperationId,consentCommandId:saved.origin.commandId,scopeDigest:saved.origin.scopeDigest,
-      timestamp:Date.parse(body.outcome.kind==="completed" ? body.outcome.exit.finishedAt : body.outcome.cancelledAt),
-      outcome:body.outcome.kind==="completed" ? {kind:"completed",result:body.outcome.result,resultArtifactId:artifactId} : {kind:"not_dispatched",reason:"owner_stop"}});
+      timestamp:Date.parse(body.outcome.kind==="completed" ? body.outcome.exit.finishedAt : body.outcome.kind==="not_dispatched" ? body.outcome.cancelledAt : body.outcome.retainedAt),
+      outcome:body.outcome.kind==="completed" ? {kind:"completed",result:body.outcome.result,resultArtifactId:artifactId} :
+        body.outcome.kind==="not_dispatched" ? {kind:"not_dispatched",reason:"owner_stop"} : {kind:"retained_unknown",evidenceDigest:body.outcome.evidenceDigest}});
     const {rows:[episode]}=await db.query("SELECT checkpoint FROM birbcrew_ts.job_episodes WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3",[value.ownerId,value.jobId,saved.episodeId]);
     const checkpoint=parseCodingCheckpoint(codingJson.read(episode?.checkpoint)),next=appendCodingReference(checkpoint,reference);
     if(saved.delivered) {

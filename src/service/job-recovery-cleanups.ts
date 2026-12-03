@@ -30,7 +30,8 @@ export async function prepareRecoveryCleanup(db: PoolClient, value: unknown) {
   if (job.execution.kind !== "recovery_required" || request.termination.workerId !== request.workerId) throw new OperationRefused("recovery_required");
   const { rows } = await db.query<{ operation_id: string }>(`SELECT operation_id FROM birbcrew_ts.job_operations
     WHERE owner_id=$1 AND job_id=$2 AND generation<=$3 ORDER BY operation_id`, [request.ownerId, request.jobId, request.generation]);
-  const saved = await Promise.all(rows.map(row => operations.get(db, { ownerId: request.ownerId, operationId: row.operation_id })));
+  const saved:Awaited<ReturnType<JobOperations["get"]>>[]=[];
+  for(const row of rows)saved.push(await operations.get(db,{ownerId:request.ownerId,operationId:row.operation_id}));
   const seen = new Set<string>();
   for (const attempt of request.attempts) {
     const operation = saved.find(operation => operation.operationId === attempt.operationId), phase = attempt.phase;

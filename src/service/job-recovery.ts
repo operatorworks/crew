@@ -15,6 +15,7 @@ import { parseCodingProposal } from "./pi-coding-tools.ts";
 import { deliverCodingResult } from "./job-coding-results.ts";
 import { closeOwnerInteractions } from "./job-owner-interactions.ts";
 import { JobRecoveryResults } from "./job-recovery-results.ts";
+import { JobLinkedResults } from "./job-linked-results.ts";
 
 const executionScope = codingJobKey.extend({ generation: z.int().positive().max(Number.MAX_SAFE_INTEGER), workerId: z.uuid() });
 
@@ -142,6 +143,8 @@ export class JobRecovery {
       if(original.generation===null || original.episodeId!==job.activeEpisode)throw new OperationRefused("operation_conflict");
       const {rows:[episode]}=await db.query("SELECT checkpoint FROM birbcrew_ts.job_episodes WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3",[key.ownerId,key.jobId,original.episodeId]);
       let checkpoint=parseCodingCheckpoint(codingJson.read(episode?.checkpoint));
+      checkpoint=original.origin.kind==="native" ? await deliverCodingResult(db,{...key,generation:original.generation,operationId:original.operationId,attemptId:original.attemptId}) :
+        (await new JobLinkedResults().deliver(db,{...key,operationId:original.operationId})).checkpoint;
       for(const call of checkpoint.pending ? codingCalls(checkpoint.pending.proposal) : []) {
         const slot=checkpoint.pending?.slots.find(slot=>slot.nativeCallId===call.id);
         if(slot?.kind!=="proposed" || call.name==="ask_owner")continue;

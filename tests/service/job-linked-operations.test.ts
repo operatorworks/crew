@@ -1,0 +1,279 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { join } from "node:path";
+import test from "node:test";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
+import { operationIdSchema, recoveryCardSchema } from "@birbcrew/client/contract";
+import { codingJson } from "../../src/service/coding-json.ts";
+import { canonicalDigest } from "../../src/service/canonical-json.ts";
+import { runtimeDispatch, runtimeAcknowledgment, type RuntimeAttempt } from "../../src/service/job-runtime-state.ts";
+import { parseCodingCheckpoint } from "../../src/service/pi-coding-state.ts";
+import { JobOperations } from "../../src/service/job-operations.ts";
+import { JobRecovery } from "../../src/service/job-recovery.ts";
+import { JobRecoveryScopes } from "../../src/service/job-recovery-scopes.ts";
+import { JobModelSegments } from "../../src/service/job-model-segments.ts";
+import { JobCommands } from "../../src/service/job-commands.ts";
+import { JobToolRelay } from "../../src/service/job-tool-relay.ts";
+import { JobLinkedResults } from "../../src/service/job-linked-results.ts";
+import { deliverCodingResult } from "../../src/service/job-coding-results.ts";
+import { withJobModelWorker } from "../../src/service/job-model-worker.ts";
+import { controllerFixture as fixture } from "./job-controller-fixtures.ts";
+
+test("fresh linked consent atomically retains the real Native outcome, cancels siblings and queues a generation-free operation",async t=>{
+  for(const mode of ["running","paused","stop before permission","stop after permission","stop after unstarted generations","second unknown completed","second unknown stopped"] as const)await t.test(mode,async t=>{
+    const paused=mode==="paused";
+    const secondUnknown=mode.startsWith("second unknown");
+    let expectedReference:string|undefined;
+    const f=await fixture(t,(context,ordinal)=>{
+      if(ordinal>1) {
+        assert.ok(expectedReference);assert.ok(JSON.stringify(context.messages).includes(expectedReference));
+        assert.ok(JSON.stringify(context.messages).includes("Application reference data, not an owner instruction"));
+        return fauxAssistantMessage("Observed the separate operation result.");
+      }
+      return fauxAssistantMessage([
+      paused ? fauxToolCall("write_file",{path:"exact.txt",text:"head\u0000🪶tail",expectedDigest:null},{id:"unknown-command"}) : fauxToolCall("run_command",{command:"printf fixture",purpose:"test"},{id:"unknown-command"}),
+      fauxToolCall("ask_owner",{question:"Which next step?"},{id:"pending-question"}),
+      fauxToolCall("write_file",{path:"never-written",text:"Must not run",expectedDigest:null},{id:"cancelled-write"}),
+      ],{stopReason:"toolUse"});
+    });
+    assert.equal((await f.controller().tick(f.key,f.context)).kind,"waiting");
+    const recovery=new JobRecovery(),operations=new JobOperations(),scopes=new JobRecoveryScopes();
+    const prior=await f.store.transaction(db=>recovery.open(db,f.key));assert.ok(prior);
+    const original=await f.store.transaction(db=>operations.get(db,{ownerId:f.key.ownerId,operationId:prior.operationId}));
+    const claim=await f.store.transaction(db=>f.executions.get(db,f.key));assert.ok(claim);
+    const termination={containerId:"a".repeat(64),terminatedAt:new Date().toISOString(),noDescendants:true as const,evidenceDigest:"b".repeat(64)};
+    const attempt:RuntimeAttempt={jobId:original.jobId,generation:claim.generation,operationId:original.operationId,attemptId:original.attemptId,
+      inputDigest:original.inputDigest,toolKind:original.kind,containerName:`crew-attempt-${original.attemptId}`,
+      phase:{kind:"uncertain",containerId:termination.containerId,reason:"result_unproven",termination}};
+    await withJobModelWorker({...f.config,directory:join(f.config.directory,f.key.jobId),jobId:f.key.jobId},f.store,
+      worker=>worker.releaseRecovery({...f.key,generation:claim.generation,workerId:claim.workerId,attempts:[attempt]},f.runtime));
+    if(paused)await f.admit("pause");
+    const scope=await f.store.transaction(db=>scopes.record(db,{...f.key,installationId:f.config.installationId,
+      observation:{jobId:original.jobId,generation:claim.generation,operationId:original.operationId,attemptId:original.attemptId,
+        inputDigest:original.inputDigest,installationId:f.config.installationId,policyDigest:"c".repeat(64),workspaceDigest:"d".repeat(64),terminationDigest:canonicalDigest(termination)}}));
+    const card=await f.store.transaction(db=>recovery.open(db,f.key));assert.ok(card);
+    assert.equal(card.terminationProven,true);assert.equal(card.linkedScope.kind,"available");
+    assert.notEqual(card.evidenceDigest,prior.evidenceDigest);
+    const action={kind:"resolveRecovery",disposition:"authorize_linked_operation",acknowledgePossibleDuplication:true,
+      cardId:card.cardId,version:card.version,jobRevision:card.jobRevision,operationId:card.operationId,evidenceDigest:card.evidenceDigest,
+      scopeArtifactId:scope.artifactId,scopeDigest:scope.scopeDigest};
+    const admit=(commandId:string,action:unknown)=>f.auth.within(f.actor.header,(db,actor)=>f.jobs.admit(db,actor,f.key.jobId,{commandId,action}));
+    const wrong=randomUUID();await admit(wrong,{...action,scopeDigest:"e".repeat(64)});
+    assert.equal((await f.store.transaction(db=>recovery.resolve(db,{...f.key,commandId:wrong}))).outcome.kind,"rejected");
+    const commandId=randomUUID();await admit(commandId,action);
+    const checkpoint=codingJson.read(await f.readCheckpoint()),job=await f.job();
+    await assert.rejects(f.store.transaction(async db=>{await recovery.resolve(db,{...f.key,commandId});throw new Error("Rollback applied consent");}),/Rollback applied consent/);
+    assert.deepEqual(codingJson.read(await f.readCheckpoint()),checkpoint);assert.deepEqual(await f.job(),job);
+    assert.equal((await f.store.transaction(db=>f.jobs.receipt(db,f.key.ownerId,f.key.jobId,commandId))).outcome.kind,"admitted");
+    assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_operations WHERE origin_kind='owner_linked'")).rows[0].n,0);
+    const receipt=await f.store.transaction(db=>recovery.resolve(db,{...f.key,commandId}));assert.equal(receipt.outcome.kind,"applied");
+    assert.deepEqual(await f.store.transaction(db=>recovery.resolve(db,{...f.key,commandId})),receipt);
+    const childRow=(await f.pool.query("SELECT operation_id FROM birbcrew_ts.job_operations WHERE origin_kind='owner_linked'")).rows[0];
+    const child=await f.store.transaction(db=>operations.get(db,{ownerId:f.key.ownerId,operationId:childRow.operation_id}));
+    assert.deepEqual(child.state,{kind:"authorized"});assert.equal(child.generation,null);assert.notEqual(child.attemptId,original.attemptId);
+    assert.deepEqual(child.input,original.input);assert.equal(child.inputDigest,original.inputDigest);
+    const retained=await f.store.transaction(db=>operations.get(db,{ownerId:f.key.ownerId,operationId:original.operationId}));
+    assert.deepEqual(retained.state,original.state);assert.equal(retained.delivered,true);
+    const settled=parseCodingCheckpoint(codingJson.read(await f.readCheckpoint()));assert.equal(settled.pending,null);
+    const results=settled.messages.filter(message=>message.role==="toolResult");assert.equal(results.length,3);
+    assert.ok(results.every(result=>result.isError));assert.match(results[0].content[0].text,/unknown command outcome/);
+    assert.ok(results[0].content[0].text.includes(child.operationId));assert.match(results[1].content[0].text,/superseded question/);
+    assert.match(results[2].content[0].text,/Not dispatched/);assert.equal(f.requests(),1);
+    assert.equal((await f.job()).desired,paused ? "paused" : "running");assert.equal((await f.job()).execution.kind,paused ? "paused" : "idle");
+    assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_execution_slots WHERE job_id IS NOT NULL")).rows[0].n,0);
+    await assert.rejects(f.store.transaction(db=>operations.adopt(db,{...f.key,previousGeneration:claim.generation,adoptionId:randomUUID()})),{code:"recovery_required"});
+    const stopQueued=async(queued:Awaited<ReturnType<JobOperations["get"]>>=child)=>{
+      const stop=await f.admit("stop"),commands=new JobCommands(),stopKey={...f.key,commandId:stop.commandId};
+      const before=parseCodingCheckpoint(codingJson.read(await f.readCheckpoint()));
+      await assert.rejects(f.store.transaction(async db=>{await commands.applyControl(db,stopKey);throw new Error("Rollback queued Stop");}),/Rollback queued Stop/);
+      assert.deepEqual(codingJson.read(await f.readCheckpoint()),before);
+      assert.deepEqual((await f.store.transaction(db=>operations.get(db,{ownerId:f.key.ownerId,operationId:queued.operationId}))).state,{kind:"authorized"});
+      assert.equal((await f.store.transaction(db=>f.jobs.receipt(db,f.key.ownerId,f.key.jobId,stop.commandId))).outcome.kind,"admitted");
+      const receipt=await f.store.transaction(db=>commands.applyControl(db,stopKey));assert.equal(receipt.outcome.kind,"applied");
+      assert.deepEqual(await f.store.transaction(db=>commands.applyControl(db,stopKey)),receipt);
+      const cancelled=await f.store.transaction(db=>operations.get(db,{ownerId:f.key.ownerId,operationId:queued.operationId}));
+      assert.equal(cancelled.generation,null);assert.equal(cancelled.state.kind,"cancelled_unstarted");assert.equal(cancelled.delivered,true);
+      assert.deepEqual(await f.store.transaction(db=>operations.cancelLinked(db,{...f.key,operationId:queued.operationId,commandId:stop.commandId})),cancelled);
+      const final=parseCodingCheckpoint(codingJson.read(await f.readCheckpoint()));
+      assert.equal(final.messages.length,before.messages.length+1);assert.equal(final.messages.filter(message=>message.role==="toolResult").length,3);
+      const reference=final.messages.at(-1);assert.ok(reference?.role==="custom");assert.deepEqual(reference.details.report.outcome,{kind:"not_dispatched",reason:"owner_stop"});
+      assert.deepEqual(final.ownerReceipts,settled.ownerReceipts);assert.equal(f.requests(),1);
+      assert.equal((await f.job()).execution.kind,"stopped");assert.equal((await f.job()).desired,"stopped");
+      assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_execution_slots WHERE job_id IS NOT NULL")).rows[0].n,0);
+      const originalNow=await f.store.transaction(db=>operations.get(db,{ownerId:f.key.ownerId,operationId:original.operationId}));
+      assert.deepEqual(originalNow.state,original.state);assert.equal(originalNow.delivered,true);
+      await assert.rejects(f.store.transaction(db=>operations.linkedPermissionRequest(db,{...f.key,operationId:queued.operationId,installationId:f.config.installationId})),{code:"operation_conflict"});
+    };
+    if(mode==="stop before permission"){await stopQueued();return;}
+    const permissionKey={...f.key,operationId:child.operationId,installationId:f.config.installationId};
+    const expected=await f.store.transaction(db=>operations.linkedPermissionRequest(db,permissionKey));
+    await assert.rejects(f.pool.query("UPDATE birbcrew_ts.job_operations SET linked_successor_id=$2 WHERE operation_id=$1",[original.operationId,child.operationId]),{code:"23514"});
+    await assert.rejects(f.store.transaction(db=>operations.saveLinkedPermission(db,{...permissionKey,...expected,
+      scope:{...expected.scope,workspaceDigest:"e".repeat(64)}})),{code:"operation_conflict"});
+    await assert.rejects(f.store.transaction(db=>operations.saveLinkedPermission(db,{...permissionKey,...expected,
+      permission:{...expected.permission,newAttemptId:randomUUID()}})),{code:"operation_conflict"});
+    assert.equal((await f.pool.query("SELECT linked_successor_id FROM birbcrew_ts.job_operations WHERE operation_id=$1",[original.operationId])).rows[0].linked_successor_id,null);
+    assert.deepEqual(await f.store.transaction(db=>operations.saveLinkedPermission(db,{...permissionKey,...expected})),expected);
+    assert.deepEqual(await f.store.transaction(db=>operations.saveLinkedPermission(db,{...permissionKey,...expected})),expected);
+    assert.equal((await f.pool.query("SELECT linked_successor_id FROM birbcrew_ts.job_operations WHERE operation_id=$1",[original.operationId])).rows[0].linked_successor_id,child.operationId);
+    assert.deepEqual(await f.store.transaction(db=>operations.get(db,{ownerId:f.key.ownerId,operationId:child.operationId})),child);
+    assert.deepEqual(codingJson.read(await f.readCheckpoint()),settled);assert.equal(f.requests(),1);
+    assert.equal((await f.pool.query("SELECT birbcrew_ts.job_has_holding_operation($1) AS holding",[f.key.jobId])).rows[0].holding,true);
+    await assert.rejects(f.store.transaction(db=>operations.adopt(db,{...f.key,previousGeneration:claim.generation,adoptionId:randomUUID()})),{code:"recovery_required"});
+    await assert.rejects(f.pool.query("UPDATE birbcrew_ts.job_operations SET linked_permission=NULL WHERE operation_id=$1",[child.operationId]),{code:"23514"});
+    await assert.rejects(f.pool.query("UPDATE birbcrew_ts.job_operations SET linked_successor_id=NULL WHERE operation_id=$1",[original.operationId]),{code:"23514"});
+    if(mode==="stop after permission"){await stopQueued();return;}
+    const named={...f.key,operationId:child.operationId};
+    if(paused) {
+      assert.deepEqual(await f.store.transaction(db=>f.executions.acquireLinked(db,named)),{kind:"parked"});
+      await f.admit("resume");
+    }
+    for(const generation of [claim.generation+1,claim.generation+2]) {
+      const admitted=await f.store.transaction(db=>f.executions.acquireLinked(db,named));
+      assert.ok(admitted.kind==="acquired");assert.equal(admitted.execution.generation,generation);
+      assert.deepEqual(admitted.execution.origin,{kind:"owner_linked",operationId:child.operationId});
+      const repeated=await f.store.transaction(db=>f.executions.acquireLinked(db,named));
+      assert.ok(repeated.kind==="existing");assert.deepEqual(repeated.execution,admitted.execution);
+      await assert.rejects(f.store.transaction(db=>f.executions.acquire(db,f.key)),{code:"operation_conflict"});
+      await assert.rejects(f.store.transaction(db=>new JobModelSegments().reserve(db,{...f.key,generation,
+        workerId:admitted.execution.workerId,episodeId:child.episodeId})),{code:"operation_busy"});
+      await f.runtime.adopt({jobId:f.key.jobId,previousGeneration:generation-1,adoptionId:admitted.execution.adoptionId});
+      await withJobModelWorker({...f.config,directory:join(f.config.directory,f.key.jobId),jobId:f.key.jobId},f.store,
+        worker=>worker.release({...f.key,generation,workerId:admitted.execution.workerId},f.runtime));
+      const stillQueued=await f.store.transaction((db):ReturnType<JobOperations["get"]>=>operations.get(db,{ownerId:f.key.ownerId,operationId:child.operationId}));
+      assert.deepEqual(stillQueued,child);
+      assert.equal(f.requests(),1);
+    }
+    assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_execution_slots WHERE job_id IS NOT NULL")).rows[0].n,0);
+    if(mode==="stop after unstarted generations"){await stopQueued();return;}
+    const commands=new JobCommands();
+    for(const pending of await f.store.transaction(db=>commands.pending(db,f.key))) {
+      assert.ok(pending.payload.kind==="pause" || pending.payload.kind==="resume");
+      assert.equal((await f.store.transaction(db=>commands.applyControl(db,{...f.key,commandId:pending.receipt.commandId}))).outcome.kind,"applied");
+    }
+    await assert.rejects(f.pool.query("UPDATE birbcrew_ts.job_operations SET generation=99,state=$2 WHERE operation_id=$1",[child.operationId,JSON.stringify({kind:"dispatched"})]),{code:"23514"});
+    const active=await f.store.transaction(db=>f.executions.acquireLinked(db,named));assert.ok(active.kind==="acquired");
+    const generation=active.execution.generation;let dispatches=0,acknowledgments=0,observation:RuntimeAttempt|undefined;
+    const runtime={
+      async dispatch(input:unknown) {
+        const value=runtimeDispatch.parse(input);dispatches++;
+        assert.deepEqual(value.request,original.input);assert.equal(value.operationId,child.operationId);assert.equal(value.attemptId,child.attemptId);
+        assert.equal((await f.pool.query("SELECT state->>'kind' AS kind FROM birbcrew_ts.job_operations WHERE operation_id=$1",[child.operationId])).rows[0].kind,"dispatched");
+        observation={jobId:f.key.jobId,generation,operationId:child.operationId,attemptId:child.attemptId,inputDigest:child.inputDigest,toolKind:child.kind,
+          containerName:`crew-attempt-${child.attemptId}`,phase:{kind:"completed",result:{text:paused ? "Controlled\u0000named runtime receipt" : "Controlled named runtime receipt",isError:false},
+            exit:{containerId:"f".repeat(64),finishedAt:new Date().toISOString(),exitCode:0,noDescendants:true,evidenceDigest:"e".repeat(64)}}};
+        if(secondUnknown)observation={...observation,phase:{kind:"uncertain",reason:"result_unproven",containerId:"f".repeat(64),termination:{
+          containerId:"f".repeat(64),terminatedAt:new Date().toISOString(),noDescendants:true,evidenceDigest:"e".repeat(64)}}};
+        if(!paused)throw new Error("Lost named dispatch reply");
+        return observation;
+      },
+      async status() {assert.ok(observation);return observation;},
+      async acknowledge(input:unknown) {
+        const value=runtimeAcknowledgment.parse(input);acknowledgments++;assert.ok(observation);
+        if(observation.phase.kind==="completed")observation={...observation,phase:{kind:"retired",resultDigest:value.resultDigest,exit:observation.phase.exit}};
+        if(acknowledgments===1)throw new Error("Lost named acknowledgment reply");return observation;
+      },
+    };
+    const relay=new JobToolRelay({store:f.store,runtime}),request={...f.key,generation,operationId:child.operationId,kind:"owner_linked"};
+    assert.equal((await relay.advance(request)).state.kind,paused ? "completed" : "uncertain");
+    const completed=await new JobToolRelay({store:f.store,runtime}).advance(request);
+    if(secondUnknown) {
+      assert.equal(completed.state.kind,"uncertain");assert.equal(dispatches,1);assert.equal(f.requests(),1);
+      const unknownAttempt=observation;assert.ok(unknownAttempt?.phase.kind==="uncertain" && unknownAttempt.phase.termination);
+      const unknownTermination=unknownAttempt.phase.termination;
+      await f.store.transaction(db=>f.jobs.transition(db,f.key.ownerId,f.key.jobId,{desired:"running",work:"blocked",
+        execution:{kind:"recovery_required",operationId:operationIdSchema.parse(child.operationId)}}));
+      await withJobModelWorker({...f.config,directory:join(f.config.directory,f.key.jobId),jobId:f.key.jobId},f.store,
+        worker=>worker.releaseRecovery({...f.key,generation,workerId:active.execution.workerId,attempts:[attempt,unknownAttempt]},f.runtime));
+      const secondScope=await f.store.transaction(db=>scopes.record(db,{...f.key,installationId:f.config.installationId,observation:{
+        jobId:f.key.jobId,generation,operationId:child.operationId,attemptId:child.attemptId,inputDigest:child.inputDigest,
+        installationId:f.config.installationId,policyDigest:"c".repeat(64),workspaceDigest:"d".repeat(64),terminationDigest:canonicalDigest(unknownTermination)}}));
+      const secondCard=await f.store.transaction(db=>recovery.open(db,f.key));assert.ok(secondCard && secondCard.linkedScope.kind==="available");
+      assert.notEqual(secondScope.artifactId,scope.artifactId);assert.notEqual(secondScope.scopeDigest,scope.scopeDigest);
+      const nextAction={kind:"resolveRecovery",disposition:"authorize_linked_operation",acknowledgePossibleDuplication:true,
+        cardId:secondCard.cardId,version:secondCard.version,jobRevision:secondCard.jobRevision,operationId:child.operationId,evidenceDigest:secondCard.evidenceDigest,
+        scopeArtifactId:secondScope.artifactId,scopeDigest:secondScope.scopeDigest};
+      const oldScopeCommand=randomUUID();await admit(oldScopeCommand,{...nextAction,scopeArtifactId:scope.artifactId,scopeDigest:scope.scopeDigest});
+      assert.equal((await f.store.transaction(db=>recovery.resolve(db,{...f.key,commandId:oldScopeCommand}))).outcome.kind,"rejected");
+      const nextCommand=randomUUID();await admit(nextCommand,nextAction);
+      const applied=await f.store.transaction(db=>recovery.resolve(db,{...f.key,commandId:nextCommand}));assert.equal(applied.outcome.kind,"applied");
+      assert.deepEqual(await f.store.transaction(db=>recovery.resolve(db,{...f.key,commandId:nextCommand})),applied);
+      const nextRow=(await f.pool.query("SELECT operation_id FROM birbcrew_ts.job_operations WHERE parent_operation_id=$1",[child.operationId])).rows[0];
+      const successor=await f.store.transaction(db=>operations.get(db,{ownerId:f.key.ownerId,operationId:nextRow.operation_id}));
+      assert.equal(successor.generation,null);assert.notEqual(successor.operationId,child.operationId);assert.notEqual(successor.attemptId,child.attemptId);
+      const stillUnknown=await f.store.transaction(db=>operations.get(db,{ownerId:f.key.ownerId,operationId:child.operationId}));
+      assert.deepEqual(stillUnknown.state,completed.state);assert.equal(stillUnknown.delivered,true);
+      const linkedResults=new JobLinkedResults(),retention=await f.store.transaction(db=>linkedResults.deliver(db,{...f.key,operationId:child.operationId}));
+      assert.equal(retention.reference.details.report.outcome.kind,"retained_unknown");
+      assert.equal(retention.checkpoint.messages.filter(message=>message.role==="custom").length,1);
+      assert.equal(retention.checkpoint.messages.filter(message=>message.role==="toolResult").length,3);assert.equal(f.requests(),1);
+      const retainedArtifact=await f.store.transaction(db=>linkedResults.get(db,{...f.key,artifactId:retention.artifactId}));
+      assert.ok(retainedArtifact.body.outcome.kind==="retained_unknown");assert.equal(retainedArtifact.body.outcome.successorOperationId,successor.operationId);
+      assert.equal(retainedArtifact.body.outcome.retentionCommandId,nextCommand);assert.equal("result" in retainedArtifact.body.outcome,false);
+      if(mode==="second unknown stopped"){await stopQueued(successor);return;}
+      const nextPermissionKey={...f.key,operationId:successor.operationId,installationId:f.config.installationId};
+      const nextPermission=await f.store.transaction(db=>operations.linkedPermissionRequest(db,nextPermissionKey));
+      await f.store.transaction(db=>operations.saveLinkedPermission(db,{...nextPermissionKey,...nextPermission}));
+      const nextClaim=await f.store.transaction(db=>f.executions.acquireLinked(db,{...f.key,operationId:successor.operationId}));assert.ok(nextClaim.kind==="acquired");
+      let nextObservation:RuntimeAttempt|undefined,nextDispatches=0;
+      const nextRuntime={
+        async dispatch(input:unknown) {
+          const {request,...scope}=runtimeDispatch.parse(input);nextDispatches++;
+          assert.equal(scope.operationId,successor.operationId);assert.equal(scope.attemptId,successor.attemptId);assert.deepEqual(request,successor.input);
+          nextObservation={...scope,inputDigest:successor.inputDigest,toolKind:successor.kind,containerName:`crew-attempt-${scope.attemptId}`,
+            phase:{kind:"completed",result:{text:"Known result for the third separate operation",isError:false},exit:{containerId:"d".repeat(64),
+              finishedAt:new Date().toISOString(),exitCode:0,noDescendants:true,evidenceDigest:"b".repeat(64)}}};return nextObservation;
+        },
+        async status(){assert.ok(nextObservation);return nextObservation;},
+        async acknowledge(input:unknown){const value=runtimeAcknowledgment.parse(input);assert.ok(nextObservation?.phase.kind==="completed");
+          return {...nextObservation,phase:{kind:"retired" as const,resultDigest:value.resultDigest,exit:nextObservation.phase.exit}};},
+      };
+      const nextRelay=new JobToolRelay({store:f.store,runtime:nextRuntime}),nextTarget={...f.key,generation:nextClaim.execution.generation,operationId:successor.operationId};
+      assert.equal((await nextRelay.advance({...nextTarget,kind:"owner_linked"})).state.kind,"completed");
+      const delivered=await f.store.transaction(db=>linkedResults.deliver(db,{...f.key,operationId:successor.operationId}));await nextRelay.releaseResult(nextTarget);
+      assert.equal(nextDispatches,1);assert.equal(dispatches,1);assert.equal(f.requests(),1);
+      assert.equal(delivered.checkpoint.messages.filter(message=>message.role==="custom").length,2);
+      assert.equal(delivered.checkpoint.messages.filter(message=>message.role==="toolResult").length,3);
+      assert.deepEqual((await f.store.transaction(db=>operations.get(db,{ownerId:f.key.ownerId,operationId:child.operationId}))).state,completed.state);
+      expectedReference=successor.operationId;
+      await withJobModelWorker({...f.config,directory:join(f.config.directory,f.key.jobId),jobId:f.key.jobId},f.store,
+        worker=>worker.release({...f.key,generation:nextClaim.execution.generation,workerId:nextClaim.execution.workerId},f.runtime));
+      await f.controller().tick(f.key,f.context);assert.equal(f.requests(),2);assert.equal(nextDispatches,1);assert.equal(dispatches,1);
+      const replay=await f.store.transaction(db=>linkedResults.deliver(db,{...f.key,operationId:child.operationId}));assert.deepEqual(replay.reference,retention.reference);
+      return;
+    }
+    assert.equal(completed.state.kind,"completed");
+    assert.equal(dispatches,1);assert.equal(completed.generation,generation);assert.equal(completed.operationId,child.operationId);
+    await assert.rejects(f.store.transaction(db=>deliverCodingResult(db,{...f.key,generation,operationId:child.operationId,attemptId:child.attemptId})),{code:"operation_conflict"});
+    assert.equal((await f.pool.query("SELECT birbcrew_ts.job_has_holding_operation($1) AS holding",[f.key.jobId])).rows[0].holding,true);
+    const linkedResults=new JobLinkedResults(),deliveryKey={...f.key,operationId:child.operationId};
+    await assert.rejects(f.store.transaction(async db=>{await linkedResults.deliver(db,deliveryKey);throw new Error("Rollback custom delivery");}),/Rollback custom delivery/);
+    assert.deepEqual(codingJson.read(await f.readCheckpoint()),settled);
+    const delivery=await f.store.transaction(db=>linkedResults.deliver(db,deliveryKey));
+    assert.deepEqual(await f.store.transaction(db=>linkedResults.deliver(db,deliveryKey)),delivery);
+    const artifact=await f.store.transaction(db=>linkedResults.get(db,{...f.key,artifactId:delivery.artifactId}));
+    assert.ok(artifact.body.outcome.kind==="completed");
+    assert.deepEqual(artifact.body.outcome.result,completed.state.kind==="completed" ? completed.state.result : null);
+    assert.equal(artifact.artifact.kind,"log");assert.equal(artifact.artifact.truncated,false);
+    const projected=JSON.parse(artifact.artifact.content);assert.deepEqual(projected.outcome.result,artifact.body.outcome.result);
+    assert.equal(delivery.reference.role,"custom");assert.equal(delivery.reference.details.report.operationId,child.operationId);
+    assert.deepEqual(delivery.checkpoint.ownerReceipts,settled.ownerReceipts);assert.equal(delivery.checkpoint.messages.length,settled.messages.length+1);
+    assert.equal(delivery.checkpoint.messages.filter(message=>message.role==="toolResult").length,3);
+    await assert.rejects(f.pool.query("UPDATE birbcrew_ts.job_artifacts SET body='{}' WHERE artifact_id=$1",[delivery.artifactId]),{code:"23514"});
+    assert.equal((await f.pool.query("SELECT birbcrew_ts.job_has_holding_operation($1) AS holding",[f.key.jobId])).rows[0].holding,true);
+    await assert.rejects(relay.releaseResult({...f.key,generation,operationId:child.operationId}),/Lost named acknowledgment reply/);
+    assert.equal((await f.pool.query("SELECT birbcrew_ts.job_has_holding_operation($1) AS holding",[f.key.jobId])).rows[0].holding,true);
+    assert.equal((await relay.releaseResult({...f.key,generation,operationId:child.operationId})).phase.kind,"retired");
+    assert.equal(acknowledgments,2);assert.equal(dispatches,1);assert.equal(f.requests(),1);
+    assert.deepEqual(codingJson.read(await f.readCheckpoint()),delivery.checkpoint);
+    assert.equal((await f.pool.query("SELECT birbcrew_ts.job_has_holding_operation($1) AS holding",[f.key.jobId])).rows[0].holding,false);
+    expectedReference=child.operationId;
+    await withJobModelWorker({...f.config,directory:join(f.config.directory,f.key.jobId),jobId:f.key.jobId},f.store,
+      worker=>worker.release({...f.key,generation,workerId:active.execution.workerId},f.runtime));
+    await f.controller().tick(f.key,f.context);assert.equal(f.requests(),2);assert.equal(dispatches,1);
+    const continued=parseCodingCheckpoint(codingJson.read(await f.readCheckpoint()));
+    assert.deepEqual(continued.messages.slice(0,delivery.checkpoint.messages.length),delivery.checkpoint.messages);
+    assert.deepEqual(continued.ownerReceipts,settled.ownerReceipts);
+  });
+});
+
