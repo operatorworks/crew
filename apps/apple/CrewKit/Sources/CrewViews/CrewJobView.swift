@@ -133,7 +133,14 @@ struct CrewJobView: View {
     }
     private var history: some View {
         VStack(alignment: .leading) {
-            Button("Load more history") { Task { await model.loadHistory() } }.disabled(!model.hasMoreHistory).accessibilityIdentifier("load-history")
+            HStack {
+                if model.hasPreviousHistory {
+                    Button("Start of history") { Task { await model.firstHistory() } }.accessibilityIdentifier("history-start")
+                    Button("Previous history page") { Task { await model.previousHistory() } }.accessibilityIdentifier("history-previous")
+                }
+                Button("Load more history") { Task { await model.loadHistory() } }.disabled(!model.hasMoreHistory).accessibilityIdentifier("load-history")
+            }.disabled(model.historyLoading)
+            if model.hasPreviousHistory { Text("Use the history buttons to move between earlier messages.").font(.caption).foregroundStyle(.secondary) }
             ForEach(model.observation.history, id: \.sequence) { event in
                 if case .case6(let ref) = event.payload {
                     Button("Open file or test result") { Task { await model.loadArtifact(ref.artifactId) } }.accessibilityIdentifier("artifact-\(ref.artifactId)")

@@ -16,11 +16,33 @@ private actor ScreenHTTP: ClientTransport {
     struct Call: Sendable { let operation: String; let body: Data? }
     var calls: [Call] = []
     let snapshot: Data
-    init(snapshot: Data) { self.snapshot = snapshot }
+    let history: [Components.Schemas.JobEvent]
+    private var failHistory = false
+    init(snapshot: Data, history: [Components.Schemas.JobEvent] = []) { self.snapshot = snapshot; self.history = history }
+    func failNextHistoryRead() { failHistory = true }
     func send(_ request: HTTPRequest, body: HTTPBody?, baseURL: URL, operationID: String) async throws -> (HTTPResponse, HTTPBody?) {
         let bytes: Data?
         if let body { bytes = try await Data(collecting: body, upTo: 1_048_576) } else { bytes = nil }
         calls.append(.init(operation: operationID, body: bytes))
+        if operationID == "jobHistory" {
+            if failHistory { failHistory = false; return (.init(status: .serviceUnavailable), HTTPBody(Data("{}".utf8))) }
+            let query = URLComponents(string: request.path ?? "")?.queryItems ?? []
+            let after = query.first { $0.name == "after" }.flatMap { Int($0.value ?? "") } ?? 0
+            let limit = query.first { $0.name == "limit" }.flatMap { Int($0.value ?? "") } ?? 100
+            let remaining = history.filter { $0.sequence > after }, events = Array(remaining.prefix(limit))
+            let rows = try events.map { event -> [String: Any] in
+                var row = try #require(JSONSerialization.jsonObject(with: CrewJSON.encoder().encode(event)) as? [String: Any])
+                if case .case1(let message) = event.payload, message.commandId == nil {
+                    var payload = try #require(row["payload"] as? [String: Any])
+                    payload["commandId"] = NSNull(); row["payload"] = payload
+                }
+                return row
+            }
+            let next: Any
+            if remaining.count > events.count { next = try #require(events.last?.sequence) } else { next = NSNull() }
+            let page: [String: Any] = ["events": rows, "next": next]
+            return (.init(status: .ok, headerFields: [.contentType: "application/json"]), HTTPBody(try JSONSerialization.data(withJSONObject: page)))
+        }
         let status = operationID == "job" ? 200 : operationID == "jobCommandStatus" ? 404 : 503
         return (.init(status: .init(code: status), headerFields: [.contentType: "application/json"]), HTTPBody(operationID == "job" ? snapshot : Data("{}".utf8)))
     }
@@ -83,6 +105,62 @@ private func snapshotData(_ name: String) throws -> Data {
     #expect(reopened.draft.isEmpty)
     #expect(reopened.requests[0].phase == .dispatchedUnknown)
     #expect(JobPresentation.requestText(reopened.requests[0]).map { Data($0.utf8) } == Data(exact.utf8))
+}
+
+@Test @MainActor func historyPagesStayReadableBeyondOneThousandEventsWithoutLosingLiveMessagesOrFailedReads() async throws {
+    let fixture = try NativeFixtures.load(), jobID = try fixture.id("job")
+    let directory = FileManager.default.temporaryDirectory.appending(path: "crew-history-pages-" + UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    var snapshot = fixture.snapshots[0].value
+    snapshot.cursor = 1_205; snapshot.job.latestEventSequence = 1_205; snapshot.job.revision = 1_205
+    // Stored history projection coverage; this does not claim 1,205 model turns.
+    let events = (1...1_205).map { sequence in
+        Components.Schemas.JobEvent(jobId: jobID, sequence: sequence, provenance: .model, at: Date(timeIntervalSince1970: 0),
+            payload: .case1(.init(kind: .message, messageId: "paged-\(sequence)", text: "Recorded message \(sequence)")))
+    }
+    var wire = try #require(JSONSerialization.jsonObject(with: snapshotData("running")) as? [String: Any])
+    var job = try #require(wire["job"] as? [String: Any])
+    wire["cursor"] = snapshot.cursor; job["latestEventSequence"] = snapshot.cursor; job["revision"] = snapshot.job.revision; wire["job"] = job
+    let http = ScreenHTTP(snapshot: try JSONSerialization.data(withJSONObject: wire), history: events)
+    let credentials = CredentialSession(endpoint: try CrewEndpoint("https://crew.example"), vault: ScreenVault(deviceID: try fixture.id("device")))
+    let rest = NativeREST(session: credentials, transport: http)
+    let journal = try CommandJournal(directory: directory, endpoint: CrewEndpoint("https://crew.example"), deviceID: fixture.id("device"), digest: { _ in String(repeating: "c", count: 64) })
+    let model = try JobScreenModel(jobID: jobID, rest: rest, journal: journal, commands: NativeCommands(journal: journal, rest: rest), observer: ScreenObserver())
+    await model.refresh()
+    var seen = Set<Int>(), reads = 0
+    while model.hasMoreHistory && reads < 70 {
+        await model.loadHistory(); reads += 1
+        try #require(model.error == nil)
+        #expect(model.observation.history.count <= 20)
+        for event in model.observation.history { seen.insert(event.sequence) }
+        #expect(model.observation.snapshot?.messages == snapshot.messages)
+        #expect(!model.historyLoading)
+    }
+    #expect(reads == 61)
+    #expect(seen == Set(1...1_205))
+    #expect(!model.hasMoreHistory)
+    #expect(model.hasPreviousHistory)
+    await model.previousHistory()
+    #expect(model.observation.history.first?.sequence == 1_181)
+    #expect(model.observation.history.last?.sequence == 1_200)
+    #expect(model.hasMoreHistory)
+    let retained = model.observation.history, retainedAfter = model.historyAfter
+    await http.failNextHistoryRead()
+    await model.loadHistory()
+    #expect(model.error != nil)
+    #expect(model.observation.history == retained)
+    #expect(model.historyAfter == retainedAfter)
+    await model.refresh()
+    #expect(model.observation.history == retained)
+    #expect(model.observation.snapshot?.messages == snapshot.messages)
+    await model.firstHistory()
+    #expect(model.historyAfter == 0)
+    #expect(model.observation.history.first?.sequence == 1)
+    #expect(!model.hasPreviousHistory)
+    #expect(model.error == nil)
+    let calls = await http.calls
+    #expect(calls.allSatisfy { ["job", "jobHistory"].contains($0.operation) })
+    #expect(calls.allSatisfy { $0.body == nil })
 }
 
 @Test @MainActor func uncertainCardReplyCannotCreateASecondDecisionIdentity() async throws {

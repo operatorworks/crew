@@ -24,6 +24,9 @@ import Observation
     private var connectionGeneration = 0
     private var loadedArtifactIDs = Set<String>()
     private var historyLoaded = false
+    public private(set) var historyLoading = false
+    public private(set) var historyAfter = 0
+    private static let historyPageSize = 20
     public var draftIsSaved: Bool {
         guard let draftID, let entry = requests.first(where: { $0.commandID == draftID && $0.phase == .draft }),
               let body = try? CrewJSON.decoder().decode(Components.Schemas.JobCommand.self, from: entry.exactBody), case .case1(let message) = body.action else { return draft.isEmpty }
@@ -32,6 +35,7 @@ import Observation
     public var hasMoreHistory: Bool {
         !historyLoaded || observation.historyNext != nil || (observation.history.last?.sequence ?? 0) < (observation.watermark ?? 0)
     }
+    public var hasPreviousHistory: Bool { historyLoaded && historyAfter > 0 }
     public func pendingControl(_ control: JobControl) -> Bool {
         pendingActions.contains { if case .case2(let value) = $0 { return value.kind.rawValue == control.rawValue }; return false }
     }
@@ -143,8 +147,28 @@ import Observation
     public func loadHistory() async {
         guard hasMoreHistory else { return }
         let after = observation.historyNext ?? observation.history.last?.sequence ?? 0
-        do { try observation.appendHistory(await rest.history(jobID: jobID, after: after, limit: 20), after: after); historyLoaded = true }
-        catch { self.report(error) }
+        await loadHistory(after: after)
+    }
+    public func previousHistory() async {
+        guard hasPreviousHistory else { return }
+        await loadHistory(after: max(0, historyAfter - Self.historyPageSize))
+    }
+    public func firstHistory() async { await loadHistory(after: 0) }
+    private func loadHistory(after: Int) async {
+        guard !historyLoading else { return }
+        historyLoading = true
+        defer { historyLoading = false }
+        do {
+            let page = try await rest.history(jobID: jobID, after: after, limit: Self.historyPageSize)
+            guard !Task.isCancelled else { return }
+            var next = observation
+            try next.beginHistory(after: after)
+            try next.appendHistory(page, after: after)
+            observation = next; historyAfter = after; historyLoaded = true; error = nil
+        } catch {
+            guard !Task.isCancelled else { return }
+            self.report(error)
+        }
     }
     public func loadArtifact(_ id: String) async {
         guard !loadedArtifactIDs.contains(id.lowercased()) else { return }
