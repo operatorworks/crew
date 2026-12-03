@@ -21,7 +21,9 @@ export async function modelFixture(t: TestContext, tools: boolean | ((context: C
   const claim = await store.transaction(db => executions.acquire(db, { ownerId: actor.ownerId, jobId }));
   assert.equal(claim.kind, "acquired"); if (claim.kind !== "acquired") throw new Error("No execution claim");
   const execution = claim.execution, scope = { ownerId: actor.ownerId, jobId, workerId: execution.workerId, generation: execution.generation };
-  const model = fauxProvider({ api: "crew-durable-model-cycle" }).getModel();
+  // This synthetic model isolates the 2 MiB checkpoint contract. The actual
+  // exposed Go windows and payload encoding are qualified separately.
+  const model = { ...fauxProvider({ api: "crew-durable-model-cycle" }).getModel(), contextWindow: 4_000_000 };
   const modelRuntime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsStore: new InMemoryModelsStore(), modelsPath: null, refreshOnCreate: false, allowModelNetwork: false });
   let requests = 0;
   const stream = (_model: unknown, context: Context) => {

@@ -9,6 +9,7 @@ import { ModelRuntime, type ExtensionFactory } from "@earendil-works/pi-coding-a
 import { z } from "zod";
 import type { MemberProfile } from "./profiles.ts";
 import { readGoCatalog } from "./model-catalog.ts";
+import { codingResponseTokens } from "./pi-coding-context.ts";
 
 const profileVariants = {
   crew: {delegateTask:true,protectedTool:"record_work_item"},
@@ -39,6 +40,9 @@ export async function configureGo(key: string, transport: typeof fetch, selected
         !req.headers.get("x-opencode-session")) throw new Error("Missing BirbCrew request identity");
     const body = await req.text();
     if (JSON.parse(body).model !== goModel) throw new Error("Unexpected OpenCode Go model");
+    const budget = z.object({ max_tokens: z.int().positive().max(codingResponseTokens).optional(),
+      max_completion_tokens: z.int().positive().max(codingResponseTokens).optional() }).parse(JSON.parse(body));
+    if (budget.max_tokens === undefined && budget.max_completion_tokens === undefined) throw new Error("Missing OpenCode Go output-token budget");
     const headers = new Headers();
     for (const name of ["authorization", "content-type", "accept", "user-agent", "x-opencode-session"]) {
       const value = req.headers.get(name);
@@ -48,7 +52,7 @@ export async function configureGo(key: string, transport: typeof fetch, selected
   };
   const api = withOpenCodeSessionHeader(openAICompletionsApi());
   const options = (opts?: StreamOptions) => ({
-    ...opts, apiKey: key, fetch: guardedFetch, maxRetries: 0, maxTokens: 1200,
+    ...opts, apiKey: key, fetch: guardedFetch, maxRetries: 0, maxTokens: codingResponseTokens,
   });
   const modelRuntime = await ModelRuntime.create({
     credentials: new InMemoryCredentialStore(), modelsStore: new InMemoryModelsStore(),

@@ -17,11 +17,13 @@ import { withJobWorkerLock } from "./job-worker-lock.ts";
 import { canonicalDigest } from "./canonical-json.ts";
 import { segmentUsage } from "./usage-capture.ts";
 import { recoveryCleanupRequest } from "./job-recovery-cleanups.ts";
+import { CodingContextRejected, codingContextRefusal } from "./pi-coding-context.ts";
 
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const identity = z.strictObject({ machine: digest, boot: z.uuid(), pid: z.int().positive(), ticks: z.string().regex(/^[0-9]+$/), uid: z.int().nonnegative() });
 const success = z.strictObject({ kind: z.literal("result"), checkpoint: z.unknown().transform(parseCodingCheckpoint), text: utf8Text(65536), usage: segmentUsage });
-const outcome = z.discriminatedUnion("kind", [success, z.strictObject({ kind: z.literal("failed") })]);
+const outcome = z.discriminatedUnion("kind", [success, z.strictObject({ kind: z.literal("failed") }),
+  z.strictObject({ kind: z.literal("input_rejected"), budget: codingContextRefusal })]);
 const record = z.strictObject({ version: z.literal(1), installationId: z.uuid(), jobId: z.uuid(), generation: z.int().positive().max(Number.MAX_SAFE_INTEGER),
   workerId: z.uuid(), segmentId: z.uuid(), inputDigest: digest,
   phase: z.discriminatedUnion("kind", [
@@ -157,7 +159,7 @@ export async function withJobModelWorker<T>(input: unknown, store: Pick<MemberSt
           },
         }, options.profile);
         output = success.parse({ kind: "result", checkpoint: result.checkpoint, text: result.text, usage: result.usage });
-      } catch { output = { kind: "failed" }; }
+      } catch (error) { output = error instanceof CodingContextRejected ? { kind: "input_rejected", budget: error.budget } : { kind: "failed" }; }
       // runCodingPiSegment settles after native close, including launch refusal
       // and cancellation. Neither a timeout nor heartbeat manufactures this proof.
       const settled = settle(segment, saved, child, output, "native_child_closed");
@@ -197,6 +199,12 @@ export async function withJobModelWorker<T>(input: unknown, store: Pick<MemberSt
       catch (error) { await markRecovery(); throw error; }
       if (saved.phase.kind !== "settled") throw hold();
       const target = { ...scope, segmentId: claim.segment.segmentId };
+      if (saved.phase.outcome.kind === "input_rejected") {
+        const budget = saved.phase.outcome.budget, termination = saved.phase.termination;
+        const committed = await store.transaction(db => models.refuseInput(db, { ...target, budget, termination }));
+        console.error(JSON.stringify({ event: "coding_model_input_rejected", jobId: value.jobId, segmentId: committed.segmentId, stage: budget.stage, providerRequests: 0 }));
+        return committed;
+      }
       if (saved.phase.outcome.kind === "failed") {
         // Unknown usage and partial model text remain abandoned. Recovery and
         // controls decide whether this execution may be released or resumed.
@@ -250,7 +258,7 @@ export async function withJobModelWorker<T>(input: unknown, store: Pick<MemberSt
           device: lock.dev.toString(), inode: lock.ino.toString(), noModelStartIntent: model === null || model.state.kind === "reserved", at,
         }) });
         if (model && (model.jobId !== value.jobId || model.generation !== value.generation)) throw new OperationRefused("operation_conflict");
-        if (model?.state.kind === "completed" || model?.state.kind === "rejected" || model?.state.kind === "abandoned") proof = model.state.termination;
+        if (model && model.state.kind !== "reserved" && model.state.kind !== "started") proof = model.state.termination;
         else if (model) {
           const { rows: [urgent] } = await db.query(`SELECT payload->>'kind' AS kind FROM birbcrew_ts.job_commands WHERE job_id=$1
             AND receipt->'outcome'->>'kind'='admitted' AND payload->>'kind' IN ('stop','interrupt','message')

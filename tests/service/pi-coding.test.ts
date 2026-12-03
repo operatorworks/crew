@@ -10,7 +10,7 @@ import { createCodingReference } from "../../src/service/pi-coding-references.ts
 import { runCodingPiSegment } from "../../src/service/pi-coding.ts";
 
 async function fixture(script: (context: Context, ordinal: number) => AssistantMessage) {
-  const model = fauxProvider({ api: "crew-coding-test" }).getModel();
+  const model = { ...fauxProvider({ api: "crew-coding-test" }).getModel(), contextWindow: 4_000_000 };
   const modelRuntime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsStore: new InMemoryModelsStore(), modelsPath: null, refreshOnCreate: false, allowModelNetwork: false });
   let requests = 0;
   const stream = (_model: unknown, context: Context) => {

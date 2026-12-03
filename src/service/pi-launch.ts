@@ -12,6 +12,7 @@ import type { PiProfile } from "./pi.ts";
 import { removePrivate } from "./private-directory.ts";
 import { replyBytes } from "./pi-state.ts";
 import { toolPreviewReporter } from "./tool-preview.ts";
+import { codingResponseTokens, requireCodingInput } from "./pi-coding-context.ts";
 
 const source = fileURLToPath(new URL("../..", import.meta.url)).replace(/\/$/, "");
 const launcher = join(source, ".proof/bin/member-launch");
@@ -203,9 +204,18 @@ function supervise(directory: string, command: PiCommand, host: PiHost) {
       let settled = false;
       const sent = new Map<number, number>();
       try {
+        if (command.kind === "coding") requireCodingInput(context, profile.model);
         const extension = await (hooks ??= providerHooks(profile));
         const events = profile.modelRuntime.streamSimple(profile.model, context, {
           ...options, maxRetries: 0, identity: identity(), ...extension.options, signal: AbortSignal.any([working(), controller.signal]),
+          ...(command.kind === "coding" ? { maxTokens: Math.min(codingResponseTokens, profile.model.maxTokens),
+            async onPayload(payload: unknown) {
+              const projected = await extension.options.onPayload?.(payload) ?? payload;
+              try { requireCodingInput(projected, profile.model, "payload"); }
+              catch (error) { fail(error); throw error; }
+              return projected;
+            },
+          } : {}),
         });
         for await (const event of events) {
           publish(event, sent);
