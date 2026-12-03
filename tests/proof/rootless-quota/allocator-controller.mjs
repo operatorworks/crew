@@ -192,6 +192,9 @@ try {
   assert.equal(relayResult.temporalWorkflowIntegration, 'passed'); assert.equal(relayResult.actualModelProcessReceiptAndScopedCleanup, true);
   assert.equal(relayResult.actualOwnerAdoptedVerifiedResult, true); assert.equal(relayResult.lostDispatchReplyHeldForOwnerDecision, true);
   assert.equal(relayResult.scenario, scenario);
+  assert.equal(relayResult.linkedOperation.kind, 'passed');
+  assert.equal(relayResult.linkedOperation.exactNamedOperationCompleted, true);
+  assert.equal(relayResult.linkedOperation.realCustomReferenceReachedLaterModel, true);
   if (scenario === 'retained-stop') {
     assert.equal(relayResult.retainedStop.kind, 'passed');
     assert.equal(relayResult.retainedStop.ownerRetainedUnknownAfterActualTermination, true);
