@@ -1,3 +1,4 @@
+import { brokerResourcePolicy } from "../../src/service/job-broker-launch-contract.ts";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtemp, mkdir, readFile, writeFile, copyFile, chmod, rm, realpath, unlink, stat, symlink, rename } from "node:fs/promises";
@@ -53,7 +54,7 @@ function intent() {
 // process/cgroup qualification belongs to the separately owned VM proof.
 function receipts(f: Awaited<ReturnType<typeof fixture>>, value: ReturnType<typeof intent>) {
   const bootId = randomUUID(), nonce = "e".repeat(64);
-  const handle = brokerHandle.parse({ version: 1, attemptId: value.attemptId, nonce, cgroupInode: "12345678901234567890", credentialUid: 1000,
+  const handle = brokerHandle.parse({ version: 1, resourcePolicyDigest: canonicalDigest(brokerResourcePolicy), attemptId: value.attemptId, nonce, cgroupInode: "12345678901234567890", credentialUid: 1000,
     supervisor: { bootId, pid: 321, birth: "123" }, worker: { bootId, pid: 322, birth: "124" } });
   const start = { ...brokerTarget.strip().parse(value), installationId: f.config.installationId, instanceId: f.config.instanceId, nonce,
     version: 1, catalogDigest: "f".repeat(64), claimedAt: new Date().toISOString() };

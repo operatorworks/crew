@@ -32,9 +32,9 @@ async function empty(path: string) {
 function track(child: ReturnType<typeof spawn>) {
   const closed = once(child,"close"); children.push({ child, closed }); return { child, closed };
 }
-async function launch(attemptId: string,token: string) {
+async function launch(attemptId: string,token: string, program = worker) {
   const scope = join(brokerRoot,`crew-attempt-${attemptId}`); scopes.push(scope);
-  const operation = track(spawn(binary,[brokerRoot,attemptId,"1000","1000",node,worker,token],
+  const operation = track(spawn(binary,[brokerRoot,attemptId,"1000","1000",node,program,token],
     { env: { CREW_BROKER_PROOF_SECRET: "synthetic-inherited-value-must-be-cleared" }, stdio: ["pipe","pipe","pipe"] }));
   let text = "", stderr = "";
   operation.child.stdout?.on("data",bytes => { text += bytes.toString(); assert.ok(Buffer.byteLength(text)<16384); });
@@ -47,6 +47,7 @@ async function launch(attemptId: string,token: string) {
   assert.ok(ids.includes(receipt.pid)); assert.ok(ids.includes(receipt.childPid));
   return { ...operation, receipt, scope, stderr: () => stderr };
 }
+const resourceEvidence: unknown[] = [];
 let evidence: unknown, processes: BrokerProcesses | null = null;
 try {
   for (const path of ["/","/opt",prefix,prefix + "/bin",prefix + "/tests",prefix + "/tests/proof"]) {
@@ -56,7 +57,9 @@ try {
   await copyFile("/usr/bin/node",node); await chown(node,0,0); await chmod(node,0o555);
   const credential = join(root,"credential"), secret = randomBytes(32); await writeFile(credential,secret,{ mode: 0o400 }); await chown(credential,1000,1000);
   command("/bin/mount",["-t","cgroup2","none",cgroups]); mounted = true;
-  await mkdir(brokerRoot,{ mode: 0o700 }); await mkdir(escape,{ mode: 0o700 }); await chown(escape,1000,1000);
+  await writeFile(join(cgroups,"cgroup.subtree_control"),"+cpu +memory +pids");
+  await mkdir(brokerRoot,{ mode: 0o700 });
+  await mkdir(escape,{ mode: 0o700 }); await chown(escape,1000,1000);
   original = await stat(join(cgroups,"cgroup.procs")); await chown(join(cgroups,"cgroup.procs"),1000,1000);
   await chown(join(escape,"cgroup.procs"),1000,1000);
   // Positive control: the same credential UID really can migrate through the
@@ -76,6 +79,13 @@ try {
   let mutableError = ""; mutable.child.stdout?.resume(); mutable.child.stderr?.on("data",bytes => { mutableError += bytes.toString(); }); await mutable.closed;
   assert.ok(mutableError.includes("unsafe_broker_program_parent"));
 
+  const unavailableAttempt = randomUUID(), unavailableScope = join(brokerRoot, `crew-attempt-${unavailableAttempt}`); scopes.push(unavailableScope);
+  const unavailable = track(spawn(binary, [brokerRoot, unavailableAttempt, "1000", "1000", node, worker, randomBytes(32).toString("hex")], { env: {}, stdio: ["ignore", "pipe", "pipe"] }));
+  let unavailableOutput = "", unavailableError = "";
+  unavailable.child.stdout?.on("data", bytes => { unavailableOutput += bytes.toString(); });
+  unavailable.child.stderr?.on("data", bytes => { unavailableError += bytes.toString(); }); await unavailable.closed;
+  assert.equal(unavailableOutput, ""); assert.match(unavailableError, /broker_resource_limit_failed/); assert.ok(await empty(unavailableScope));
+  await writeFile(join(brokerRoot,"cgroup.subtree_control"),"+cpu +memory +pids");
   processes = await BrokerProcesses.open({ cgroupRoot: brokerRoot, credentialUid: 1000 });
   const withheld = await launch(randomUUID(),randomBytes(32).toString("hex"));
   const withheldHandle = await processes.observeReady(withheld.receipt);
@@ -93,6 +103,44 @@ try {
   const expiredGate = await launch(randomUUID(),randomBytes(32).toString("hex"));
   await expiredGate.closed; assert.equal(expiredGate.child.exitCode,76);
   assert.ok(await empty(expiredGate.scope)); assert.equal(await exists(join(root,"output/worker.json")),false);
+
+  const resourceWorker = prefix + "/tests/proof/broker-resource-entry.cjs";
+  for (const mode of ["pids", "cpu", "memory"] satisfies string[]) {
+    await rm(join(root,"output/resource.json"), { force: true });
+    const token = randomBytes(32).toString("hex"), originalScore = await readFile("/proc/self/oom_score_adj", "utf8");
+    await writeFile("/proc/self/oom_score_adj", "-1000");
+    let limited: Awaited<ReturnType<typeof launch>>;
+    try { limited = await launch(randomUUID(), token, resourceWorker); }
+    finally { await writeFile("/proc/self/oom_score_adj", originalScore); }
+    const handle = await processes.observeReady(limited.receipt);
+    assert.equal((await readFile(join(limited.scope,"memory.max"),"utf8")).trim(), "536870912");
+    assert.equal((await readFile(join(limited.scope,"memory.swap.max"),"utf8")).trim(), "0");
+    assert.equal((await readFile(join(limited.scope,"memory.oom.group"),"utf8")).trim(), "1");
+    assert.equal((await readFile(join(limited.scope,"pids.max"),"utf8")).trim(), "128");
+    assert.equal((await readFile(join(limited.scope,"cpu.max"),"utf8")).trim(), "100000 100000");
+    limited.child.stdin?.end(token + "\n" + JSON.stringify({ mode }));
+    await until(async () => {
+      if (limited.child.exitCode !== null) assert.fail(JSON.stringify({ mode, exit: limited.child.exitCode, stderr: limited.stderr(),
+        memory: await readFile(join(limited.scope,"memory.events"),"utf8"), pids: await readFile(join(limited.scope,"pids.events"),"utf8") }));
+      return exists(join(root,"output/resource.json"));
+    });
+    if (mode === "pids") {
+      const result = z.strictObject({ mode: z.literal("pids"), limited: z.literal(true), started: z.int().positive() }).parse(JSON.parse(await readFile(join(root,"output/resource.json"),"utf8")));
+      assert.ok(result.started < 128); assert.match(await readFile(join(limited.scope,"pids.events"),"utf8"), /^max [1-9][0-9]*$/m);
+      brokerDeath.parse(await processes.terminate(handle)); await limited.closed;
+    } else if (mode === "cpu") {
+      await until(async () => /^nr_throttled [1-9][0-9]*$/m.test(await readFile(join(limited.scope,"cpu.stat"),"utf8")));
+      brokerDeath.parse(await processes.terminate(handle)); await limited.closed;
+    } else {
+      await limited.closed; assert.equal(limited.child.signalCode, "SIGKILL");
+      assert.match(await readFile(join(limited.scope,"memory.events"),"utf8"), /^oom_group_kill [1-9][0-9]*$/m);
+      brokerDeath.parse(await processes.proveDeath(handle));
+    }
+    assert.ok(await empty(limited.scope)); assert.equal(peer.child.exitCode, null);
+    resourceEvidence.push({ mode, exitCode: limited.child.exitCode, signal: limited.child.signalCode,
+      pidsEvents: await readFile(join(limited.scope,"pids.events"),"utf8"), cpu: await readFile(join(limited.scope,"cpu.stat"),"utf8"),
+      memoryEvents: await readFile(join(limited.scope,"memory.events"),"utf8"), inheritedOomExemptionCleared: true });
+  }
 
   const attemptId = randomUUID(), token = randomBytes(32).toString("hex"), running = await launch(attemptId,token);
   const handle = brokerHandle.parse(await processes.observeReady(running.receipt));
@@ -127,6 +175,7 @@ try {
     duplicateAttemptRefused: true, outsideSameUidMigrationPositiveControl: true, writableAncestorRefused: true,
     protectedAncestorMigrationDenied: observed.ancestorMigrationDenied, outsideSameUidProcHidden: observed.outsideSameUidProcHidden,
     realHandleIndependentlyObserved: true, productionScopeDeathReceipt: true, liveAndWrongScopeDeathRefused: true, lostReadyScopeTerminatedWithoutFakeHandle: true,
+    missingControllerPolicyRefused: true, fixedResourcePolicy: true, inheritedOomExemptionCleared: true, resourceEvidence, actualPidsLimit: true, actualCpuThrottling: true, actualMemoryOomGroupKill: true,
     allCapabilitiesDropped: observed.allCapabilitiesDropped, readonlyCgroupMount: observed.cgroupMountReadonly,
     pidNamespaceInit: observed.pidNamespaceInit, actualDetachedDoubleForkTerminated: true, fullScopeEmpty: true,
     unrelatedSameUidProcessSurvived: true, noCredentialsBeforeGate: true, inheritedEnvironmentCleared: true, receipt: running.receipt };

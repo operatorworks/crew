@@ -37,6 +37,16 @@ static void nonce(const char *value) {
   for(int i=0;i<64;i++) require((value[i]>='0'&&value[i]<='9')||(value[i]>='a'&&value[i]<='f'),"invalid_gate");
 }
 #include "job-broker-path.h"
+static void limit(int scope,const char *name,const char *value) {
+  int file=openat(scope,name,O_WRONLY|O_NOFOLLOW|O_CLOEXEC);size_t length=strlen(value);
+  require(file>=0&&write(file,value,length)==(ssize_t)length&&close(file)==0,"broker_resource_limit_failed");
+}
+static void resource_limits(int scope) {
+  int score=open("/proc/self/oom_score_adj",O_WRONLY|O_NOFOLLOW|O_CLOEXEC);
+  require(score>=0&&write(score,"0",1)==1&&close(score)==0,"broker_oom_policy_failed");
+  limit(scope,"memory.max","536870912");limit(scope,"memory.swap.max","0");limit(scope,"memory.oom.group","1");
+  limit(scope,"pids.max","128");limit(scope,"cpu.max","100000 100000");
+}
 static void attach(int scope) {
   int file=openat(scope,"cgroup.procs",O_WRONLY|O_NOFOLLOW|O_CLOEXEC);char text[32];
   int count=snprintf(text,sizeof(text),"%ld\n",(long)getpid());
@@ -105,7 +115,7 @@ int main(int argc,char **argv) {
   require(snprintf(name,sizeof(name),"crew-attempt-%s",argv[2])>0&&mkdirat(root,name,0700)==0,"broker_attempt_already_exists");
   int scope=openat(root,name,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
   require(scope>=0&&fstat(scope,&info)==0&&info.st_uid==0&&(info.st_mode&07777)==0700,"unsafe_broker_scope");
-  unsigned long long inode=(unsigned long long)info.st_ino;attach(scope);close(scope);close(root);
+  unsigned long long inode=(unsigned long long)info.st_ino;resource_limits(scope);attach(scope);close(scope);close(root);
   // Only the forked child enters the new PID namespace. Its private /proc hides
   // same-UID processes outside this scope, including their writable cgroup views.
   require(unshare(CLONE_NEWPID)==0,"broker_pid_namespace_failed");
@@ -124,7 +134,7 @@ int main(int argc,char **argv) {
   do { count=read(ready[0],&value,1); } while(count<0&&errno==EINTR);
   close(ready[0]);
   if(count==1&&value=='R') {
-    printf("{\"kind\":\"broker_ready\",\"attemptId\":\"%s\",\"nonce\":\"%s\",\"pid\":%ld,\"childPid\":%ld,\"cgroupInode\":\"%llu\"}\n",
+    printf("{\"kind\":\"broker_ready\",\"resourceProfile\":\"publication_v1\",\"attemptId\":\"%s\",\"nonce\":\"%s\",\"pid\":%ld,\"childPid\":%ld,\"cgroupInode\":\"%llu\"}\n",
       argv[2],argv[7],(long)getpid(),(long)child,inode);require(fflush(stdout)==0,"broker_ready_publish_failed");
   }
   int status=0;pid_t waited;

@@ -26,7 +26,7 @@ async function observedBirth(target: number) {
 let evidence: unknown;
 try {
   vm = await VM.create({ sandbox: { vmm: "qemu", qemuPath: qemu, accel: "kvm", cpu: "host", imagePath: image.assetDir, netEnabled: false, autoRestart: false },
-    httpHooks, vfs: null, rootfs: { mode: "cow", size: "8G" }, tmpfs: {}, env: {}, cpus: 1, memory: "1G", startTimeoutMs: 60000 });
+    httpHooks, vfs: null, rootfs: { mode: "cow", size: "8G" }, tmpfs: {}, env: {}, cpus: 2, memory: "1G", startTimeoutMs: 60000 });
   await vm.start(); pid = z.int().positive().parse(vm.getHostPid()); birth = await observedBirth(pid); assert.ok(birth);
   assert.equal((await stat(`/proc/${pid}`)).uid,process.getuid?.());
   const activeVm = vm;
@@ -36,7 +36,7 @@ try {
   }
   for (const path of ["src/service/job-broker-launch-contract.ts", "src/service/job-broker-processes.ts", "src/service/job-broker-contract.ts",
     "src/service/job-operation-contract.ts", "src/service/job-physical-start-contract.ts", "src/service/job-git-network.ts", "src/service/job-git-objects.ts",
-    "src/service/job-github-contract.ts", "src/service/canonical-json.ts", "tests/proof/broker-scope-guest.mts", "tests/proof/broker-scope-child.mjs"]) await stage(path,await readFile(new URL(path,repository)));
+    "src/service/job-github-contract.ts", "src/service/canonical-json.ts", "tests/proof/broker-scope-guest.mts", "tests/proof/broker-scope-child.mjs", "tests/proof/broker-resource-child.mjs", "tests/proof/broker-resource-entry.cjs"]) await stage(path,await readFile(new URL(path,repository)));
   async function dependency(local: URL,destination: string) {
     for (const entry of await readdir(local,{ withFileTypes: true })) {
       if (entry.isDirectory()) await dependency(new URL(`${entry.name}/`,local),`${destination}/${entry.name}`);
@@ -51,8 +51,12 @@ try {
   inputs.push({ path: "native/job-broker-launch.c", digest: hash(await readFile(source)) });
   inputs.push({ path: "native/job-broker-path.h", digest: hash(await readFile(new URL("native/job-broker-path.h", repository))) });
   execFileSync("cc",["-static","-std=c11","-O2","-Wall","-Wextra","-Werror","-Wl,-z,relro,-z,now",fileURLToPath(source),"-o",binary],{ timeout: 30000 });
+  const resourceSource = new URL("tests/proof/broker-resource-probe.c", repository), resourceBinary = join(directory, "broker-resource-probe");
+  inputs.push({ path: "tests/proof/broker-resource-probe.c", digest: hash(await readFile(resourceSource)) });
+  execFileSync("cc", ["-static", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", fileURLToPath(resourceSource), "-o", resourceBinary], { timeout: 30000 });
+  await stage("bin/broker-resource-probe", await readFile(resourceBinary));
   await stage("bin/job-broker-launch",await readFile(binary)); await stage("package.json",Buffer.from('{"type":"module","private":true}'));
-  const permissions = await vm.exec(["/bin/chmod","0555",`${prefix}/bin/job-broker-launch`]); assert.equal(permissions.exitCode,0,permissions.stderr);
+  const permissions = await vm.exec(["/bin/chmod","0555",`${prefix}/bin/job-broker-launch`, `${prefix}/bin/broker-resource-probe`]); assert.equal(permissions.exitCode,0,permissions.stderr);
   const owners = await vm.exec(["/bin/chown", "-R", "0:0", prefix]); assert.equal(owners.exitCode, 0, owners.stderr);
   const token = randomUUID(); await vm.fs.writeFile("/run/crew-broker-scope-owned-guest.json",JSON.stringify({ token, imageId }));
   const result = await vm.exec(["/usr/bin/node",`${prefix}/tests/proof/broker-scope-guest.mts`,token],{ env: { NODE_OPTIONS: "", NODE_PATH: "" }, signal: AbortSignal.timeout(60000) });
@@ -62,6 +66,7 @@ try {
     replaceableProgramAncestorRefused: z.literal(true), duplicateAttemptRefused: z.literal(true),
     outsideSameUidMigrationPositiveControl: z.literal(true), writableAncestorRefused: z.literal(true), protectedAncestorMigrationDenied: z.literal(true), outsideSameUidProcHidden: z.literal(true),
     realHandleIndependentlyObserved: z.literal(true), productionScopeDeathReceipt: z.literal(true), liveAndWrongScopeDeathRefused: z.literal(true), lostReadyScopeTerminatedWithoutFakeHandle: z.literal(true),
+    missingControllerPolicyRefused: z.literal(true), fixedResourcePolicy: z.literal(true), inheritedOomExemptionCleared: z.literal(true), resourceEvidence: z.array(z.object({ mode: z.enum(["pids", "cpu", "memory"]) }).passthrough()).length(3), actualPidsLimit: z.literal(true), actualCpuThrottling: z.literal(true), actualMemoryOomGroupKill: z.literal(true),
     allCapabilitiesDropped: z.literal(true), readonlyCgroupMount: z.literal(true), pidNamespaceInit: z.literal(true),
     actualDetachedDoubleForkTerminated: z.literal(true), fullScopeEmpty: z.literal(true), unrelatedSameUidProcessSurvived: z.literal(true),
     noCredentialsBeforeGate: z.literal(true), inheritedEnvironmentCleared: z.literal(true) }).passthrough(), ownedProcessesReaped: z.literal(true),

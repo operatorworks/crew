@@ -283,7 +283,7 @@ changed source refs, redirects, unavailable reads and untrusted TLS. Effective
 SSH settings are also checked without a connection: no user config,
 interactive prompts, forwarding, shared sessions or host-key updates. This
 does not qualify authenticated SSH transfer. The protected worker views,
-resource limits, credential loader and complete broker lifecycle still need
+credential loader and complete broker lifecycle still need
 integration before Native publication tools are enabled.
 
 ## Durable broker receipts
@@ -323,8 +323,7 @@ start claim or credentialed operation. The separate broker-scope proof covers
 actual gated processes and whole-cgroup termination.
 
 This registry is not yet the production broker service. Root SQL admission,
-physical handle observation, scoped worker views and resource limits, complete
-backend cleanup, and ACK-authorized receipt garbage collection remain required
+scoped worker views, complete backend cleanup, and ACK-authorized receipt garbage collection remain required
 before enabling Native publication tools. The current registry retains at most
 4096 physical receipts and holds at its bound; indefinite watch must have safe
 receipt collection before using it.
@@ -380,3 +379,29 @@ allocator qualification remain the separate current-host proofs. The enabled
 catalog is still the six workspace tools. All-backend ACK, cleanup, recovery
 and episode-source coverage remain integration requirements before enabling
 publication tools.
+
+
+## Fixed broker scope resources
+
+The native launcher applies the `publication_v1` profile before attaching any
+process or publishing Ready: 512 MiB of memory, no swap, one CPU, and 128 tasks
+including threads and descendants. It enables whole-group OOM termination and
+clears inherited OOM exemptions before forking. Missing controllers or failed
+limit writes refuse launch before input or credentials can be read.
+
+`BrokerProcesses.observeReady` independently checks the actual kernel values
+and both processes' OOM policy. The retained handle binds the policy digest.
+A matching label alone cannot qualify a differently configured scope.
+
+The current-host KVM proof uses actual process exhaustion, CPU throttling
+counters and whole-group memory OOM. It starts each resource scope from an
+OOM-exempt parent and verifies the exemption is cleared. The process probe
+uses native forks and synchronous reporting: creating a reporting thread at
+an exhausted task limit can itself crash Node before it writes its witness.
+Kernel event counters, real scope death and cleanup are retained independently.
+These are enforcement tests, not throughput measurements.
+
+This qualifies the fixed resource profile and existing namespace boundary.
+Writable views still need project-quota accounting, and the remaining host
+filesystem must be made read-only before production credentialed execution.
+The complete broker service will also need to enforce operation deadlines.

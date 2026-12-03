@@ -1,3 +1,4 @@
+import { brokerResourcePolicy } from "../../src/service/job-broker-launch-contract.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
@@ -10,7 +11,7 @@ function target() { return { ownerId: "owner", jobId: randomUUID(), generation: 
   backend: "broker", inputDigest: "a".repeat(64), preparedDigest: "b".repeat(64) }; }
 function broker() {
   const key = target(), bootId = randomUUID(), nonce = "c".repeat(64), at = new Date().toISOString();
-  const handle = { version: 1, attemptId: key.attemptId, nonce, cgroupInode: "9999999999999999999", credentialUid: 1000,
+  const handle = { version: 1, resourcePolicyDigest: canonicalDigest(brokerResourcePolicy), attemptId: key.attemptId, nonce, cgroupInode: "9999999999999999999", credentialUid: 1000,
     supervisor: { bootId, pid: 101, birth: "1" }, worker: { bootId, pid: 102, birth: "2" } };
   const death = { version: 1, attemptId: key.attemptId, bootId, cgroupInode: handle.cgroupInode, observedBy: { bootId, pid: 103, birth: "3" },
     observedAt: at, procsEmpty: true, populated: false, observedProcesses: [handle.supervisor, handle.worker], observedProcessesGone: true };
@@ -22,6 +23,7 @@ function broker() {
 test("broker completion retains its own real evidence shape and never projects a container exit", () => {
   const input = broker(), completion = effectCompletion.parse(input);
   assert.deepEqual(completion, input); assert.equal(completionContainerExit(completion), null);
+  assert.equal(effectCompletion.safeParse({ ...input, evidence: { ...input.evidence, handle: { ...input.evidence.handle, resourcePolicyDigest: "0".repeat(64) } } }).success, false);
   assert.equal(completionFinishedAt(completion), input.evidence.death.observedAt);
   for (const changed of [{ backend: "runtime" }, { preparedDigest: "0".repeat(64) }, { inputDigest: "1".repeat(64) }, { attemptId: randomUUID() }])
     assert.equal(effectCompletion.safeParse({ ...input, target: { ...input.target, ...changed } }).success, false);
