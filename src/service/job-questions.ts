@@ -22,7 +22,7 @@ const savedCard = z.strictObject({ cardId: z.uuid(), version: z.int().positive()
 export class JobQuestions {
   private readonly jobs = new JobStore();
   private async settled(db: PoolClient, jobId: string) {
-    const { rowCount } = await db.query(`SELECT 1 FROM birbcrew_ts.job_operations WHERE job_id=$1 AND state->>'kind' IN ('reserved','dispatched','uncertain')
+    const { rowCount } = await db.query(`SELECT 1 WHERE birbcrew_ts.job_has_holding_operation($1)
       UNION ALL SELECT 1 FROM birbcrew_ts.job_model_segments WHERE job_id=$1 AND state->>'kind' IN ('reserved','started') LIMIT 1`, [jobId]);
     if (rowCount) throw new OperationRefused("operation_busy");
   }
@@ -34,10 +34,10 @@ export class JobQuestions {
   }
   async cancelUnfitBatch(db: PoolClient, input: unknown) {
     const value = scope.parse(input), job = await this.jobs.get(db, value.ownerId, value.jobId, true);
-    await this.settled(db, value.jobId);
     let checkpoint = await this.checkpoint(db, value, job.activeEpisode);
     const pending = checkpoint.pending;
     if (!pending || planCodingSettlement(checkpoint).kind !== "cancel") return;
+    await this.settled(db, value.jobId);
     if ((await db.query("SELECT 1 FROM birbcrew_ts.job_cards WHERE job_id=$1 AND closed_at IS NULL LIMIT 1", [value.jobId])).rowCount) throw new OperationRefused("operation_busy");
     for (const slot of checkpoint.pending?.slots ?? []) if (slot.kind === "proposed" && slot.toolName === "ask_owner") {
       checkpoint = settleCodingTool(checkpoint, { role: "toolResult", toolCallId: slot.nativeCallId, toolName: slot.toolName,

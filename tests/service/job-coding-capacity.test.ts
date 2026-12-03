@@ -9,6 +9,8 @@ import { appendCodingOwnerMessage, createCodingCheckpoint, parseCodingCheckpoint
 import { controllerFixture } from "./job-controller-fixtures.ts";
 import { JobObservation } from "../../src/service/job-observation.ts";
 import { JobQuestions } from "../../src/service/job-questions.ts";
+import { JobOperations } from "../../src/service/job-operations.ts";
+import { codingToolRequest } from "../../src/service/job-tools.ts";
 
 function proposal(kind: "read_file" | "ask_owner", count: number, messages = 1) {
   const model = fauxProvider().getModel();
@@ -128,4 +130,20 @@ test("Stop closes an unfit batch after a lost cancellation without starting an e
   const { rows: [operation] } = await f.pool.query("SELECT state FROM birbcrew_ts.job_operations");
   assert.deepEqual(operation.state, { kind: "cancelled", reason: "owner_control" });
   assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_cards")).rows[0].n, 0);
+});
+
+test("a question-capacity no-op preserves unresolved repository work without requiring its settlement", async t => {
+  const f = await controllerFixture(t, true), started = await f.start();
+  await f.store.transaction(db => f.models.complete(db, started.completion));
+  const checkpoint = await f.readCheckpoint(), journal = new JobOperations();
+  const scope = { ownerId: f.key.ownerId, jobId: f.key.jobId, generation: f.scope.generation };
+  const operation = await f.store.transaction(db => journal.reserve(db, { ...scope, episodeId: f.input.episodeId, nativeCallId: "native-read",
+    kind: "read", input: codingToolRequest.parse({ kind: "read", path: "source.txt" }) }));
+  const target = { ...scope, operationId: operation.operationId, attemptId: operation.attemptId };
+  await f.store.transaction(db => journal.claimStart(db, target));
+  await f.store.transaction(db => journal.markUncertain(db, { ...target, reason: "lost_reply" }));
+  await f.store.transaction(db => new JobQuestions().cancelUnfitBatch(db, f.key));
+  assert.deepEqual(await f.readCheckpoint(), checkpoint);
+  const saved = await f.store.transaction(db => journal.get(db, { ownerId: f.key.ownerId, operationId: operation.operationId }));
+  assert.equal(saved.state.kind, "uncertain"); assert.equal(saved.delivered, false); assert.equal(f.requests(), 1);
 });
