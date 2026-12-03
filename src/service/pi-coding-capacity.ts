@@ -1,7 +1,10 @@
-import { codingCheckpointBytes, codingMessageLimit, codingToolResult, parseCodingCheckpoint } from "./pi-coding-state.ts";
+import { codingCheckpointBytes, codingMessageLimit, codingToolResult, codingOwnerTextBytes, parseCodingCheckpoint } from "./pi-coding-state.ts";
 import { nativeResultBytes } from "./job-native-results.ts";
 
 export const codingCapacityCancellation = "Not dispatched: the complete proposed batch cannot fit its results. Propose a smaller batch.";
+// Even an otherwise empty checkpoint cannot hold more complete worst-case
+// answers than this. Wrappers and the actual proposal can only lower the bound.
+export const maximumCodingOwnerAnswers = Math.floor(codingCheckpointBytes / Buffer.byteLength(JSON.stringify("\u0000".repeat(codingOwnerTextBytes))));
 
 /** Reserve the actual proposal's complete closure before any operation starts.
  * Replacing every slot, including settled ones, makes the admission decision
@@ -14,7 +17,7 @@ export function planCodingSettlement(input: unknown) {
   const maximum = pending.slots.map(slot => {
     const message = codingToolResult.parse({ role: "toolResult", toolCallId: slot.nativeCallId, toolName: slot.toolName,
       timestamp: Number.MIN_SAFE_INTEGER, isError: true, content: [{ type: "text", text: "" }] });
-    if (slot.toolName === "ask_owner") message.content[0].text = "\u0000".repeat(65536);
+    if (slot.toolName === "ask_owner") message.content[0].text = "\u0000".repeat(codingOwnerTextBytes);
     else {
       message.content[0].text = "x".repeat(Math.max(0, nativeResultBytes - bytes(message)));
       if (slot.kind === "settled" && bytes(slot.result) > bytes(message)) return slot.result;

@@ -9,6 +9,8 @@ import { JobStopProofs } from "../../src/service/job-stop-proofs.ts";
 import { JobRecoveryResults } from "../../src/service/job-recovery-results.ts";
 import { JobToolProgress } from "../../src/service/job-tool-progress.ts";
 import { codingJson } from "../../src/service/coding-json.ts";
+import { episodeContext } from "../../src/service/job-episode-state.ts";
+import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { commandProgressFrame } from "../../src/service/job-tool-progress-protocol.ts";
 import { operationIdSchema } from "@birbcrew/client/contract";
 import { appendCodingOwnerMessage, createCodingCheckpoint } from "../../src/service/pi-coding-state.ts";
@@ -230,6 +232,10 @@ test('real archive preserves occupied coding slots and worker identities while r
    {commandId,text:'Preserve this claim',timestamp:Date.now()});
   await t.store.transaction(async db=>{
    await db.query('UPDATE birbcrew_ts.job_episodes SET checkpoint=$2 WHERE episode_id=$1',[job.activeEpisode,JSON.stringify(checkpoint)]);
+   const fixedContext=episodeContext.parse({version:1,instructions:'Archive exact context \u0000 e\u0301 🪶',
+    policy:{model:checkpoint.model,contextWindow:1000000,maxTokens:1200,maxRequestBytes:null},jobSnapshotDigest:'a'.repeat(64),sdkVersion:'controlled-archive-fixture'});
+   await db.query('INSERT INTO birbcrew_ts.job_context_snapshots(owner_id,job_id,snapshot_id,body) VALUES($1,$2,$3,$4)',
+    [actor.ownerId,jobId,canonicalDigest(fixedContext),JSON.stringify(fixedContext)]);
    await db.query("UPDATE birbcrew_ts.job_commands SET receipt=jsonb_set(receipt,'{outcome}',$2::jsonb) WHERE command_id=$1",[commandId,JSON.stringify({kind:'applied',eventSequence:job.latestEventSequence})]);
    if(i===0) {
     const saved=await models.reserve(db,{ownerId:actor.ownerId,jobId,generation:claimed.execution.generation,workerId:claimed.execution.workerId,episodeId:job.activeEpisode});
@@ -290,7 +296,7 @@ test('real archive preserves occupied coding slots and worker identities while r
  }});
  const restored=await restoreBundle(t), recovery=new InstallationRecovery(restored,t.fence), store=new MemberStore(restored);
  await recovery.acceptRestore(t.bundle,pins,randomUUID());
- for(const table of ['job_executions','job_execution_slots','job_execution_authority','job_model_segments','job_model_streams','job_tool_streams','job_cards','job_stop_proofs','job_operations','job_native_results','job_recovery_results','job_recovery_cleanups','job_artifacts']){
+ for(const table of ['job_executions','job_execution_slots','job_execution_authority','job_model_segments','job_model_streams','job_tool_streams','job_cards','job_stop_proofs','job_operations','job_native_results','job_recovery_results','job_recovery_cleanups','job_artifacts','job_context_snapshots']){
   const order=table==='job_execution_slots'?'slot':table==='job_cards'?'job_id,card_id':table==='job_operations'||table==='job_native_results'?'job_id,operation_id':table==='job_artifacts'?'job_id,artifact_id':'job_id';
   const query=`SELECT * FROM birbcrew_ts.${table} ORDER BY ${order}`;
   assert.deepEqual((await restored.query(query)).rows,(await t.pool.query(query)).rows);

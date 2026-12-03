@@ -166,7 +166,7 @@ test("fresh linked consent atomically retains the real Native outcome, cancels s
       assert.deepEqual(await f.store.transaction(db=>operations.cancelLinked(db,{...f.key,operationId:queued.operationId,commandId:stop.commandId})),cancelled);
       const final=parseCodingCheckpoint(codingJson.read(await f.readCheckpoint()));
       assert.equal(final.messages.length,before.messages.length+1);assert.equal(final.messages.filter(message=>message.role==="toolResult").length,3);
-      const reference=final.messages.at(-1);assert.ok(reference?.role==="custom");assert.deepEqual(reference.details.report.outcome,{kind:"not_dispatched",reason:"owner_stop"});
+      const reference=final.messages.at(-1);assert.ok(reference?.role==="custom" && reference.customType==="crew.linked-effect-result.v1");assert.deepEqual(reference.details.report.outcome,{kind:"not_dispatched",reason:"owner_stop"});
       assert.deepEqual(final.ownerReceipts,settled.ownerReceipts);assert.equal(f.requests(),1);
       assert.equal((await f.job()).execution.kind,"stopped");assert.equal((await f.job()).desired,"stopped");
       assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_execution_slots WHERE job_id IS NOT NULL")).rows[0].n,0);

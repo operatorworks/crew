@@ -86,7 +86,9 @@ export class JobCommands {
     if (first?.receipt.commandId !== value.commandId || saved.job.execution.kind === "recovery_required") throw busy();
     const {rowCount:queued}=await db.query("SELECT 1 FROM birbcrew_ts.job_operations WHERE owner_id=$1 AND job_id=$2 AND origin_kind='owner_linked' AND state->>'kind'='authorized' AND generation IS NULL",[value.ownerId,value.jobId]);
     await this.settled(db, value.jobId,queued ? "retained_control" : "ordinary");
-    if ((await db.query("SELECT 1 FROM birbcrew_ts.job_model_segments WHERE job_id=$1 AND episode_id=$2 AND purpose->>'kind'='episode_summary'", [value.jobId,saved.job.activeEpisode])).rowCount) throw busy();
+    if ((await db.query(`SELECT 1 FROM birbcrew_ts.job_episodes WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3 AND rollover->>'kind'<>'open'
+      UNION ALL SELECT 1 FROM birbcrew_ts.job_model_segments WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3 AND purpose->>'kind'='episode_summary' LIMIT 1`,
+      [value.ownerId,value.jobId,saved.job.activeEpisode])).rowCount) throw busy();
     const prior = await this.checkpoint(db, value, saved.job.activeEpisode); if (!prior) throw new OperationRefused("recovery_required");
     if (prior.pending?.slots.some(slot => slot.kind === "proposed")) throw busy();
     const { rows: [source] } = await db.query(`SELECT event->>'at' AS at FROM birbcrew_ts.job_events WHERE owner_id=$1 AND job_id=$2

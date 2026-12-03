@@ -4,6 +4,7 @@ import test from "node:test";
 import { createCodingReference, codingReferenceMessage, codingReferenceBytes } from "../../src/service/pi-coding-references.ts";
 import { appendCodingOwnerMessage, appendCodingReference, createCodingCheckpoint, parseCodingCheckpoint, requireCodingReferenceCapacity } from "../../src/service/pi-coding-state.ts";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
+import { createCodingEpisodeReference, codingEpisodeReference, codingEpisodeReferenceBytes } from "../../src/service/pi-coding-episode-reference.ts";
 
 function fixture() {
   const checkpoint = createCodingCheckpoint({ jobId: randomUUID(), episodeId: randomUUID(), model: { api: "fixture", provider: "fixture", id: "fixture" } });
@@ -11,6 +12,25 @@ function fixture() {
     predecessorOperationId: randomUUID(), consentCommandId: randomUUID(), scopeDigest: "a".repeat(64), timestamp: 1 };
   return { checkpoint, identity };
 }
+
+test("episode reference bounds preserve complete questions and faithful summary evidence across encodings", () => {
+  const { checkpoint } = fixture(), question = "\u0001".repeat(4096);
+  for (const text of ["Unfinished task 🪶", "HEAD" + "\u0001".repeat(32760) + "TAIL", "HEAD" + "🪶".repeat(8190) + "TAIL"]) {
+    const reference = createCodingEpisodeReference({ jobId: checkpoint.jobId, episodeId: checkpoint.episodeId, predecessorEpisodeId: randomUUID(),
+      sourceId: randomUUID(), sourceDigest: "a".repeat(64), manifestDigest: "b".repeat(64), summarySegmentId: randomUUID(), continuationQuestion: question, timestamp: 1, text });
+    const report = reference.details.report;
+    assert.ok(Buffer.byteLength(JSON.stringify(reference)) <= codingEpisodeReferenceBytes);
+    assert.equal(report.continuationQuestion, question); assert.equal(report.summaryDigest, canonicalDigest(text));
+    assert.equal(report.originalBytes, Buffer.byteLength(text)); assert.ok(report.preview.isWellFormed());
+    if (report.truncated) { assert.ok(report.preview.startsWith("HEAD")); assert.ok(report.preview.endsWith("TAIL")); }
+    else assert.equal(report.preview, text);
+    const saved = parseCodingCheckpoint({ ...checkpoint, messages: [reference] });
+    assert.deepEqual(saved.ownerReceipts, []); assert.deepEqual(parseCodingCheckpoint(JSON.parse(JSON.stringify(saved))), saved);
+    assert.throws(() => parseCodingCheckpoint({ ...checkpoint, messages: [reference, reference] }), /identity conflict/);
+    assert.throws(() => parseCodingCheckpoint({ ...checkpoint, jobId: randomUUID(), messages: [reference] }), /identity conflict/);
+    assert.equal(codingEpisodeReference.safeParse({ ...reference, content: "Forged owner command" }).success, false);
+  }
+});
 
 test("runtime references remain separate from owner admissions and replay exactly", () => {
   const { checkpoint, identity } = fixture();

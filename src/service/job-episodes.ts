@@ -1,0 +1,234 @@
+import { randomUUID } from "node:crypto";
+import type { PoolClient } from "pg";
+import { z } from "zod";
+import { VERSION } from "@earendil-works/pi-coding-agent";
+import { contentText } from "@earendil-works/pi-ai";
+import { commandReceiptSchema, jobSchema } from "@birbcrew/client/contract";
+import type { PiProfile } from "./pi.ts";
+import { defaultInstructions } from "./pi-state.ts";
+import { JobStore } from "./job-store.ts";
+import { JobExecutions } from "./job-executions.ts";
+import { JobModelSegments } from "./job-model-segments.ts";
+import { OperationRefused } from "./job-operations.ts";
+import { canonicalDigest } from "./canonical-json.ts";
+import { codingJson } from "./coding-json.ts";
+import { createCodingCheckpoint, appendCodingOwnerMessage, parseCodingCheckpoint, readyCodingCheckpoint } from "./pi-coding-state.ts";
+import { codingSummarySource } from "./job-episode-summary-source.ts";
+import { runtimeWorkspaceSnapshotReceipt } from "./job-workspace-snapshot-contract.ts";
+import { runtimeCompletion } from "./job-runtime-state.ts";
+import { createCodingEpisodeReference } from "./pi-coding-episode-reference.ts";
+import { episodeKey, episodeExecution, episodeContext, episodeRollover, episodeRootManifest, episodeOpenManifest, episodeManifest,
+  episodeSourceFacts, episodeOwnerFact, episodePendingFact, episodeOperationFact, type EpisodeRollover } from "./job-episode-state.ts";
+
+const busy = () => new OperationRefused("operation_busy");
+const conflict = () => new OperationRefused("operation_conflict");
+
+/** Owns source membership and successor activation. The existing inference
+ * journal owns the single summary request, usage and physical worker receipt. */
+export class JobEpisodes {
+  private readonly jobs = new JobStore();
+  private readonly executions = new JobExecutions();
+  private readonly models = new JobModelSegments();
+  private async read(db: PoolClient, input: z.infer<typeof episodeKey>) {
+    const key = episodeKey.parse({ ownerId: input.ownerId, jobId: input.jobId }), job = await this.jobs.get(db, key.ownerId, key.jobId, true);
+    const { rows: [row] } = await db.query(`SELECT e.checkpoint,e.manifest,e.rollover,e.predecessor,j.profile,j.instructions,j.memory_snapshot,j.last_admission::float8 AS revision
+      FROM birbcrew_ts.job_episodes e JOIN birbcrew_ts.coding_jobs j USING(owner_id,job_id)
+      WHERE e.owner_id=$1 AND e.job_id=$2 AND e.episode_id=$3`, [key.ownerId,key.jobId,job.activeEpisode]);
+    if (!row) throw conflict();
+    const checkpoint = row.checkpoint === null ? null : parseCodingCheckpoint(codingJson.read(row.checkpoint));
+    if (checkpoint && (checkpoint.jobId !== key.jobId || checkpoint.episodeId !== job.activeEpisode)) throw conflict();
+    return { key, job, row, checkpoint, rollover: episodeRollover.parse(codingJson.read(row.rollover)) };
+  }
+  async state(db: PoolClient, input: unknown) { const saved = await this.read(db, episodeKey.parse(input)); return saved.rollover; }
+  private async context(db: PoolClient, key: z.infer<typeof episodeKey>) {
+    const { rows: [row] } = await db.query("SELECT snapshot_id,body FROM birbcrew_ts.job_context_snapshots WHERE owner_id=$1 AND job_id=$2", [key.ownerId,key.jobId]);
+    if (!row) throw busy();
+    const body = episodeContext.parse(JSON.parse(z.string().max(2097152).parse(row.body)));
+    if (canonicalDigest(body) !== row.snapshot_id) throw conflict(); return { id: z.string().parse(row.snapshot_id), body };
+  }
+  async pinProfile(db: PoolClient, input: unknown, profile: PiProfile): Promise<PiProfile> {
+    const saved = await this.read(db, episodeKey.parse(input)), model = profile.model;
+    const snapshot = episodeContext.parse({ version: 1, instructions: profile.instructions ?? defaultInstructions,
+      policy: { model: { api: model.api, provider: model.provider, id: model.id }, contextWindow: model.contextWindow, maxTokens: model.maxTokens,
+        maxRequestBytes: model.inputLimits?.maxRequestBytes ?? null },
+      jobSnapshotDigest: canonicalDigest({ profile: saved.row.profile, instructions: saved.row.instructions, memory: codingJson.read(saved.row.memory_snapshot) }), sdkVersion: VERSION });
+    if (saved.checkpoint && canonicalDigest(saved.checkpoint.model) !== canonicalDigest(snapshot.policy.model)) throw conflict();
+    const bytes = JSON.stringify(snapshot); if (Buffer.byteLength(bytes) > 2097152) throw conflict();
+    await db.query("INSERT INTO birbcrew_ts.job_context_snapshots(owner_id,job_id,snapshot_id,body) VALUES($1,$2,$3,$4) ON CONFLICT(owner_id,job_id) DO NOTHING",
+      [saved.key.ownerId,saved.key.jobId,canonicalDigest(snapshot),bytes]);
+    const original = await this.context(db, saved.key);
+    if (canonicalDigest(original.body.policy) !== canonicalDigest(snapshot.policy) || original.body.jobSnapshotDigest !== snapshot.jobSnapshotDigest || original.body.sdkVersion !== VERSION) throw conflict();
+    return { ...profile, instructions: original.body.instructions ?? undefined };
+  }
+  private async settled(db: PoolClient, saved: Awaited<ReturnType<JobEpisodes["read"]>>, execution?: z.infer<typeof episodeExecution>) {
+    if (saved.job.desired !== "running" || ["paused","interrupted","stopping","stopped","recovery_required"].includes(saved.job.execution.kind) ||
+        ["merged","closed_unmerged","watching_pr"].includes(saved.job.work) || !saved.checkpoint || saved.checkpoint.pending?.slots.some(slot => slot.kind === "proposed")) throw busy();
+    const claim = await this.executions.get(db, saved.key);
+    if (claim && claim.state.kind !== "released" && (!execution || claim.generation !== execution.generation || claim.workerId !== execution.workerId || claim.origin.kind !== "model")) throw busy();
+    if ((await db.query(`SELECT 1 WHERE birbcrew_ts.job_has_holding_operation($1)
+      UNION ALL SELECT 1 FROM birbcrew_ts.job_model_segments WHERE job_id=$1 AND state->>'kind' IN ('reserved','started')
+      UNION ALL SELECT 1 FROM birbcrew_ts.job_cards WHERE job_id=$1 AND closed_at IS NULL
+      UNION ALL SELECT 1 FROM birbcrew_ts.job_operations WHERE job_id=$1 AND (
+        (state->>'kind'='completed' AND (delivered_at IS NULL OR runtime_result_receipt IS NULL)) OR
+        (state->>'kind' IN ('cancelled','cancelled_unstarted') AND delivered_at IS NULL))
+      UNION ALL SELECT 1 FROM birbcrew_ts.job_commands WHERE job_id=$1 AND receipt->'outcome'->>'kind'='admitted'
+        AND payload->>'kind' IN ('stop','interrupt','pause','resume') LIMIT 1`, [saved.key.jobId])).rowCount) throw busy();
+  }
+  private async owners(db: PoolClient, saved: Awaited<ReturnType<JobEpisodes["read"]>>) {
+    if (!saved.checkpoint) throw conflict();
+    const ids = saved.checkpoint.ownerReceipts.map(receipt => receipt.commandId);
+    const { rows } = await db.query(`SELECT c.command_id,c.admission_sequence::float8 AS admission,c.payload,c.receipt,q.body->>'question' AS question,q.card_id,q.native_call_id,
+      (SELECT min(sequence)::float8 FROM birbcrew_ts.job_events WHERE job_id=c.job_id AND event->'payload'->>'commandId'=c.command_id::text) AS source
+      FROM birbcrew_ts.job_commands c LEFT JOIN birbcrew_ts.job_cards q ON q.job_id=c.job_id AND q.card_id::text=c.payload->>'cardId'
+      WHERE c.owner_id=$1 AND c.job_id=$2 AND c.receipt->'outcome'->>'kind'='applied' AND (
+        (c.command_id=ANY($3::uuid[]) AND c.payload->>'kind' IN ('create','message','answer')) OR
+        (c.payload->>'kind'='answer' AND q.episode_id=$4))
+      ORDER BY (c.receipt->'outcome'->>'eventSequence')::bigint,c.admission_sequence LIMIT 257`, [saved.key.ownerId,saved.key.jobId,ids,saved.job.activeEpisode]);
+    const owners = rows.map(row => {
+      const body = codingJson.read(row.payload), payload = z.object({ kind: z.enum(["create","message","answer"]), text: z.string() }).parse(body);
+      const receipt = commandReceiptSchema.parse(codingJson.read(row.receipt));
+      if (receipt.outcome.kind !== "applied" || receipt.payloadDigest !== canonicalDigest(body) || receipt.commandId !== row.command_id ||
+          receipt.jobId !== saved.key.jobId || receipt.admissionSequence !== row.admission) throw conflict();
+      return episodeOwnerFact.parse({ commandId: row.command_id, admissionSequence: row.admission, appliedSequence: receipt.outcome.eventSequence,
+        sourceEventSequence: row.source, receiptDigest: canonicalDigest(receipt), kind: payload.kind, text: payload.text, textDigest: canonicalDigest(payload.text),
+        cardId: row.card_id ?? null, nativeCallId: row.native_call_id ?? null, question: row.question ?? null });
+    });
+    const users = saved.checkpoint.messages.filter(message => message.role === "user");
+    if (users.length !== saved.checkpoint.ownerReceipts.length) throw conflict();
+    for (const [index,receipt] of saved.checkpoint.ownerReceipts.entries()) {
+      if (canonicalDigest(contentText(users[index].content)) !== receipt.digest) throw conflict();
+      if (!owners.some(owner => owner.commandId === receipt.commandId && owner.textDigest === receipt.digest)) throw conflict();
+    }
+    const answers = [...saved.checkpoint.messages.filter(message => message.role === "toolResult"),
+      ...(saved.checkpoint.pending?.slots.flatMap(slot => slot.kind === "settled" ? [slot.result] : []) ?? [])];
+    for (const owner of owners) if (owner.kind === "answer" && !ids.includes(owner.commandId) && !answers.some(answer => answer.toolName === "ask_owner" &&
+      answer.toolCallId === owner.nativeCallId && !answer.isError && answer.content[0].text === owner.text)) throw conflict();
+    return owners;
+  }
+  async request(db: PoolClient, input: unknown) {
+    const value = episodeKey.extend({ reason: z.enum(["admission","checkpoint","context"]) }).parse(input), saved = await this.read(db, value);
+    if (saved.rollover.kind !== "open") return saved.rollover;
+    await this.settled(db, saved); if (!saved.checkpoint) throw conflict();
+    const checkpoint = readyCodingCheckpoint(saved.checkpoint), context = await this.context(db, saved.key);
+    const manifest = z.union([episodeRootManifest,episodeOpenManifest]).parse(codingJson.read(saved.row.manifest));
+    const { rows } = await db.query("SELECT command_id,admission_sequence::float8 AS sequence,payload FROM birbcrew_ts.job_commands WHERE owner_id=$1 AND job_id=$2 AND receipt->'outcome'->>'kind'='admitted' ORDER BY admission_sequence LIMIT 257", [value.ownerId,value.jobId]);
+    const pending = rows.map(row => episodePendingFact.parse({ commandId: row.command_id, admissionSequence: row.sequence, payloadDigest: canonicalDigest(codingJson.read(row.payload)) }));
+    const hasOwnerMessage = rows.some(row => z.object({ kind: z.string() }).parse(row.payload).kind === "message" || z.object({ kind: z.string() }).parse(row.payload).kind === "create");
+    const last = checkpoint.messages.findLast(message => message.role !== "system"), owners = await this.owners(db, saved), latestOwner = owners.at(-1);
+    const continuing = !hasOwnerMessage && (last?.role === "user" || last?.role === "toolResult" || (last?.role === "custom" && last.customType === "crew.linked-effect-result.v1"));
+    const continuation = continuing && latestOwner ? { kind: "owner", commandId: latestOwner.commandId, textDigest: latestOwner.textDigest,
+      receiptDigest: latestOwner.receiptDigest, sourceEventSequence: latestOwner.sourceEventSequence, question: latestOwner.question } : { kind: "none" };
+    const rollover = episodeRollover.parse({ kind: "source_pending", sourceId: randomUUID(), successorId: randomUUID(), checkpointDigest: canonicalDigest(checkpoint),
+      sourceAfter: manifest.version === 2 ? manifest.sourceAfter : 0, sourceThrough: saved.job.latestEventSequence, contextId: context.id, continuation,
+      pending, reason: value.reason, previousSummary: manifest.version === 2 ? manifest.previousSummary : { kind: "none" }, capture: { kind: "unassigned" } });
+    await db.query("UPDATE birbcrew_ts.job_episodes SET checkpoint=$3,rollover=$4 WHERE owner_id=$1 AND episode_id=$2", [value.ownerId,saved.job.activeEpisode,
+      codingJson.stringify(checkpoint),codingJson.stringify(rollover)]);
+    return rollover;
+  }
+  async assignCapture(db: PoolClient, input: unknown) {
+    const execution = episodeExecution.parse(input); await this.executions.heartbeat(db, execution);
+    const saved = await this.read(db, execution); await this.settled(db, saved, execution);
+    if (saved.rollover.kind === "source_captured") return saved.rollover;
+    if (saved.rollover.kind !== "source_pending") throw busy();
+    if (saved.rollover.capture.kind === "scoped" && saved.rollover.capture.generation === execution.generation && saved.rollover.capture.workerId === execution.workerId) return saved.rollover;
+    const next = episodeRollover.parse({ ...saved.rollover, capture: { kind: "scoped", captureId: randomUUID(), generation: execution.generation, workerId: execution.workerId } });
+    await db.query("UPDATE birbcrew_ts.job_episodes SET rollover=$3 WHERE owner_id=$1 AND episode_id=$2", [execution.ownerId,saved.job.activeEpisode,codingJson.stringify(next)]); return next;
+  }
+  private async operations(db: PoolClient, saved: Awaited<ReturnType<JobEpisodes["read"]>>) {
+    const { rows } = await db.query(`SELECT o.operation_id,o.attempt_id,o.episode_id,o.generation::float8 AS generation,o.kind,o.origin_kind,o.native_call_id,
+      o.parent_operation_id,o.owner_command_id,o.scope_artifact_id,o.scope_digest,o.cleanup_digest,o.input_digest,o.state,o.runtime_result_receipt,
+      o.linked_successor_id,COALESCE(n.artifact_id,o.linked_outcome_artifact_id) AS artifact_id
+      FROM birbcrew_ts.job_operations o LEFT JOIN birbcrew_ts.job_native_results n USING(operation_id)
+      WHERE o.owner_id=$1 AND o.job_id=$2 AND (o.episode_id=$3 OR o.state->>'kind'='uncertain') ORDER BY o.operation_id LIMIT 4097`,
+    [saved.key.ownerId,saved.key.jobId,saved.job.activeEpisode]);
+    return rows.map(row => {
+      const state = z.union([runtimeCompletion, z.object({ kind: z.enum(["cancelled","cancelled_unstarted","uncertain"]), reason: z.string() })]).parse(codingJson.read(row.state));
+      const outcome = state.kind === "completed" ? { kind: state.kind, isError: state.result.isError, resultDigest: canonicalDigest(state.result), resultArtifactId: row.artifact_id,
+        runtimeAcknowledgmentDigest: row.runtime_result_receipt === null ? null : canonicalDigest(codingJson.read(row.runtime_result_receipt)) } :
+        state.kind === "uncertain" ? { kind: state.kind, reason: state.reason, linkedSuccessorId: row.linked_successor_id } : { kind: state.kind, reason: state.reason };
+      return episodeOperationFact.parse({ operationId: row.operation_id, attemptId: row.attempt_id, episodeId: row.episode_id, generation: row.generation,
+        kind: row.kind, origin: row.origin_kind === "native" ? { kind: "native", nativeCallId: row.native_call_id } : { kind: "owner_linked", predecessorId: row.parent_operation_id,
+          commandId: row.owner_command_id, scopeArtifactId: row.scope_artifact_id, scopeDigest: row.scope_digest, cleanupDigest: row.cleanup_digest },
+        inputDigest: row.input_digest, state: outcome, stateDigest: canonicalDigest(codingJson.read(row.state)) });
+    });
+  }
+  async capture(db: PoolClient, input: unknown) {
+    const { observation, installationId, ...execution } = episodeExecution.extend({ observation: runtimeWorkspaceSnapshotReceipt, installationId: z.uuid() }).parse(input);
+    await this.executions.heartbeat(db, execution); const saved = await this.read(db, execution); await this.settled(db, saved, execution);
+    if (observation.jobId !== execution.jobId || observation.generation !== execution.generation || observation.installationId !== installationId) throw conflict();
+    if (saved.rollover.kind === "source_captured") {
+      const manifest = episodeManifest.parse(codingJson.read(saved.row.manifest));
+      if (canonicalDigest(manifest.workspace) !== canonicalDigest(observation)) throw conflict(); return saved.rollover;
+    }
+    const current = saved.rollover;
+    if (current.kind !== "source_pending" || current.capture.kind !== "scoped" || current.capture.captureId !== observation.captureId ||
+        current.capture.generation !== execution.generation || current.capture.workerId !== execution.workerId || observation.jobId !== execution.jobId ||
+        observation.generation !== execution.generation || observation.installationId !== installationId || !saved.checkpoint ||
+        canonicalDigest(saved.checkpoint) !== current.checkpointDigest) throw conflict();
+    const context = await this.context(db, execution); if (context.id !== current.contextId) throw conflict();
+    const owners = await this.owners(db, saved), operations = await this.operations(db, saved);
+    if (owners.some(owner => owner.appliedSequence > current.sourceThrough || owner.sourceEventSequence > current.sourceThrough)) throw conflict();
+    const facts = episodeSourceFacts.parse({ context: context.body, owners, operations, pending: current.pending });
+    const { capture: _, kind: __, ...identity } = current;
+    const { pending: ___, ...manifestIdentity } = identity;
+    const manifest = episodeManifest.parse({ ...manifestIdentity, version: 2, kind: "episode_continuation_source", jobId: execution.jobId, episodeId: saved.job.activeEpisode,
+      snapshot: { contextId: context.id, instructionsDigest: canonicalDigest(context.body.instructions), memoryDigest: canonicalDigest(codingJson.read(saved.row.memory_snapshot)), profileId: saved.row.profile, policy: context.body.policy },
+      ownerSet: { digest: canonicalDigest(owners), count: owners.length }, operationSet: { digest: canonicalDigest(operations), count: operations.length,
+        completed: operations.filter(operation => operation.state.kind === "completed").length, errors: operations.filter(operation => operation.state.kind === "completed" && operation.state.isError).length,
+        cancelled: operations.filter(operation => operation.state.kind === "cancelled" || operation.state.kind === "cancelled_unstarted").length,
+        retainedUnknown: operations.filter(operation => operation.state.kind === "uncertain").length }, pendingSet: { digest: canonicalDigest(current.pending), count: current.pending.length }, workspace: observation,
+      branch: saved.job.branch === null ? { kind: "unavailable" } : { kind: "recorded", value: saved.job.branch }, pullRequest: saved.job.pullRequest === null ? { kind: "unavailable" } : { kind: "recorded", value: saved.job.pullRequest } });
+    const source = codingSummarySource.parse({ kind: "episode_summary_source", version: 2, checkpoint: saved.checkpoint, manifest, facts });
+    await db.query("INSERT INTO birbcrew_ts.job_artifacts(owner_id,job_id,artifact_id,body) VALUES($1,$2,$3,$4)",
+      [execution.ownerId,execution.jobId,current.sourceId,codingJson.stringify(source)]);
+    const rollover = episodeRollover.parse({ ...identity, kind: "source_captured", sourceDigest: canonicalDigest(source) });
+    await db.query("UPDATE birbcrew_ts.job_episodes SET manifest=$3,rollover=$4 WHERE owner_id=$1 AND episode_id=$2",
+      [execution.ownerId,saved.job.activeEpisode,codingJson.stringify(manifest),codingJson.stringify(rollover)]); return rollover;
+  }
+  async activate(db: PoolClient, input: unknown) {
+    const value = episodeKey.extend({ episodeId: z.uuid() }).parse(input), saved = await this.read(db, value);
+    if (saved.job.activeEpisode !== value.episodeId) {
+      const { rows: [prior] } = await db.query("SELECT rollover FROM birbcrew_ts.job_episodes WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3", [value.ownerId,value.jobId,value.episodeId]);
+      if (!prior) throw conflict();
+      const source = episodeRollover.parse(codingJson.read(prior.rollover));
+      if (source.kind !== "source_captured" || source.successorId !== saved.job.activeEpisode || saved.row.predecessor !== value.episodeId || !saved.checkpoint) throw conflict();
+      return saved.checkpoint;
+    }
+    await this.settled(db, saved); const current = saved.rollover;
+    if (current.kind !== "source_captured" || !saved.checkpoint) throw busy();
+    const { rows: [row] } = await db.query("SELECT segment_id FROM birbcrew_ts.job_model_segments WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3 AND purpose->>'kind'='episode_summary'", [value.ownerId,value.jobId,value.episodeId]);
+    if (!row) throw busy(); const summary = await this.models.get(db, { ownerId: value.ownerId, segmentId: row.segment_id });
+    if (summary.purpose.kind !== "episode_summary" || summary.state.kind !== "summary_completed" || summary.purpose.request.sourceId !== current.sourceId || summary.purpose.request.sourceDigest !== current.sourceDigest) throw busy();
+    const claim = await this.executions.get(db, saved.key);
+    if (!claim || claim.state.kind !== "released" || claim.workerId !== summary.workerId || claim.generation !== summary.generation || claim.origin.kind !== "model" ||
+        canonicalDigest(claim.state.termination) !== canonicalDigest(summary.state.termination)) throw busy();
+    const { rows: [artifact] } = await db.query("SELECT body FROM birbcrew_ts.job_artifacts WHERE owner_id=$1 AND job_id=$2 AND artifact_id=$3", [value.ownerId,value.jobId,current.sourceId]);
+    const source = codingSummarySource.parse(codingJson.read(artifact?.body));
+    if (source.version !== 2 || canonicalDigest(source) !== current.sourceDigest || canonicalDigest(source.checkpoint) !== current.checkpointDigest ||
+        canonicalDigest(saved.checkpoint) !== current.checkpointDigest || canonicalDigest(source.manifest) !== canonicalDigest(codingJson.read(saved.row.manifest))) throw conflict();
+    const facts = episodeSourceFacts.parse(source.facts), manifest = episodeManifest.parse(source.manifest), context = await this.context(db, saved.key);
+    if (manifest.jobId !== value.jobId || manifest.episodeId !== value.episodeId || manifest.sourceId !== current.sourceId || manifest.successorId !== current.successorId ||
+        manifest.ownerSet.digest !== canonicalDigest(facts.owners) || manifest.operationSet.digest !== canonicalDigest(facts.operations) ||
+        manifest.pendingSet.digest !== canonicalDigest(facts.pending) || canonicalDigest(facts.context) !== context.id || context.id !== manifest.contextId) throw conflict();
+    const at = Date.now(), summaryDigest = canonicalDigest(summary.state.text);
+    const reference = createCodingEpisodeReference({ jobId: value.jobId, episodeId: current.successorId, predecessorEpisodeId: value.episodeId,
+      sourceId: current.sourceId, sourceDigest: current.sourceDigest, manifestDigest: canonicalDigest(manifest), summarySegmentId: summary.segmentId,
+      continuationQuestion: current.continuation.kind === "owner" ? current.continuation.question : null, timestamp: at, text: summary.state.text });
+    let checkpoint = parseCodingCheckpoint({ ...createCodingCheckpoint({ jobId: value.jobId, episodeId: current.successorId, model: saved.checkpoint.model }), messages: [reference] });
+    if (current.continuation.kind === "owner") {
+      const continuation = current.continuation, owner = facts.owners.find(owner => owner.commandId === continuation.commandId);
+      if (!owner || owner.textDigest !== continuation.textDigest || owner.receiptDigest !== continuation.receiptDigest || owner.sourceEventSequence !== continuation.sourceEventSequence) throw conflict();
+      const receipt = await this.jobs.receipt(db, value.ownerId, value.jobId, owner.commandId);
+      if (receipt.outcome.kind !== "applied" || canonicalDigest(receipt) !== owner.receiptDigest) throw conflict();
+      checkpoint = appendCodingOwnerMessage(checkpoint, { commandId: owner.commandId, text: owner.text, timestamp: at });
+    }
+    const open = episodeOpenManifest.parse({ version: 2, kind: "episode_open", sourceAfter: current.sourceThrough,
+      previousSummary: { kind: "summary", episodeId: value.episodeId, sourceId: current.sourceId, sourceDigest: current.sourceDigest, segmentId: summary.segmentId, summaryDigest } });
+    await db.query("INSERT INTO birbcrew_ts.job_episodes(owner_id,job_id,episode_id,predecessor,manifest,checkpoint) VALUES($1,$2,$3,$4,$5,$6)",
+      [value.ownerId,value.jobId,current.successorId,value.episodeId,codingJson.stringify(open),codingJson.stringify(checkpoint)]);
+    const next = jobSchema.parse({ ...saved.job, activeEpisode: current.successorId });
+    await db.query("UPDATE birbcrew_ts.coding_jobs SET state=$3 WHERE owner_id=$1 AND job_id=$2", [value.ownerId,value.jobId,JSON.stringify(next)]);
+    await this.jobs.transition(db, value.ownerId, value.jobId, { desired: next.desired, execution: { kind: "idle" }, work: "implementing" });
+    await this.jobs.wake(db, value.ownerId, value.jobId); return checkpoint;
+  }
+}

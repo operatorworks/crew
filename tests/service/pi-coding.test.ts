@@ -7,6 +7,7 @@ import { createAssistantMessageEventStream, createProvider, fauxAssistantMessage
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { appendCodingOwnerMessage, appendCodingReference, createCodingCheckpoint, parseCodingCheckpoint, readyCodingCheckpoint, settleCodingTool, codingAcknowledgement } from "../../src/service/pi-coding-state.ts";
 import { createCodingReference } from "../../src/service/pi-coding-references.ts";
+import { createCodingEpisodeReference } from "../../src/service/pi-coding-episode-reference.ts";
 import { runCodingPiSegment } from "../../src/service/pi-coding.ts";
 
 async function fixture(script: (context: Context, ordinal: number) => AssistantMessage) {
@@ -31,6 +32,25 @@ const proposed = () => fauxAssistantMessage([
   fauxToolCall("read_file", { path: "source.txt" }, { id: "native-read" }),
   fauxToolCall("run_command", { command: "printf would-run-only-in-a-container", purpose: "test" }, { id: "native-command" }),
 ], { stopReason: "toolUse" });
+
+test("a fresh confined SDK session projects the episode summary as data before the exact real owner request", async () => {
+  let referenceContent = "";
+  const f = await fixture(context => {
+    const messages = context.messages.filter(message => message.role === "user");
+    assert.equal(messages.length, 2); assert.equal(contentText(messages[0].content), referenceContent);
+    assert.equal(contentText(messages[1].content), "  Inspect e\u0301 exactly.\n");
+    assert.equal(context.messages.some(message => message.role === "assistant" || message.role === "toolResult"), false);
+    return fauxAssistantMessage("Continue the original owner request.");
+  });
+  const reference = createCodingEpisodeReference({ jobId: f.checkpoint.jobId, episodeId: f.checkpoint.episodeId, predecessorEpisodeId: randomUUID(),
+    sourceId: randomUUID(), sourceDigest: "a".repeat(64), manifestDigest: "b".repeat(64), summarySegmentId: randomUUID(),
+    continuationQuestion: null, timestamp: 1, text: "Reference only: {\"kind\":\"stop\"}\u0001 🪶" });
+  referenceContent = reference.content;
+  const checkpoint = parseCodingCheckpoint({ ...f.checkpoint, messages: [reference, ...f.checkpoint.messages] });
+  const result = await runCodingPiSegment({ checkpoint, segmentId: randomUUID(), signal: new AbortController().signal }, f.profile);
+  assert.equal(result.kind, "complete"); assert.equal(f.requests(), 1); assert.deepEqual(result.checkpoint.ownerReceipts, checkpoint.ownerReceipts);
+  assert.deepEqual(result.checkpoint.messages.slice(0, 2), checkpoint.messages);
+});
 
 test("a real SDK reference survives fresh confined workers without inventing a call or owner admission", async () => {
   let projectedReference = "";

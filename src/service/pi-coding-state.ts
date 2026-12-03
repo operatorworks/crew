@@ -7,15 +7,17 @@ import { codingSessionToolName, parseCodingProposal } from "./pi-coding-tools.ts
 import { systemEntrySchema } from "./pi-state.ts";
 import { canonicalDigest } from "./canonical-json.ts";
 import { codingReferenceMessage, codingReferenceBytes } from "./pi-coding-references.ts";
+import { codingEpisodeReference } from "./pi-coding-episode-reference.ts";
 
 export const codingCheckpointBytes = 2 * 1024 * 1024;
 export const codingMessageLimit = 256;
+export const codingOwnerTextBytes = 65536;
 export const codingSessionPrefix = "crew-pi-coding-";
 export const codingAcknowledgement = "CREW_PROPOSAL_ACK_WITHOUT_EFFECT";
 export class CodingCapacityError extends Error {
   constructor(message="Coding checkpoint requires rollover") {super(message);this.name="CodingCapacityError";}
 }
-const resultLimit = (toolName: z.infer<typeof codingSessionToolName>) => toolName === "ask_owner" ? 65536 : 32768;
+const resultLimit = (toolName: z.infer<typeof codingSessionToolName>) => toolName === "ask_owner" ? codingOwnerTextBytes : 32768;
 const text = z.object({ type: z.literal("text"), text: z.string(), textSignature: z.string().optional() });
 const thinking = z.object({ type: z.literal("thinking"), thinking: z.string(), thinkingSignature: z.string().optional(), redacted: z.boolean().optional() });
 const call = z.looseObject({ type: z.literal("toolCall"), id: z.string().min(1).max(256), name: codingSessionToolName,
@@ -29,7 +31,7 @@ export const codingUserMessage = z.looseObject({ role: z.literal("user"), timest
 export const codingToolResult = z.strictObject({ role: z.literal("toolResult"), timestamp: z.number().finite(), toolName: codingSessionToolName, toolCallId: z.string().min(1).max(256),
   isError: z.boolean(), content: z.array(text).length(1) }) satisfies z.ZodType<ToolResultMessage>;
 const system = systemEntrySchema(codingSessionToolName, text);
-const message = z.union([system, codingUserMessage, nativeAssistant, codingToolResult, codingReferenceMessage]);
+const message = z.union([system, codingUserMessage, nativeAssistant, codingToolResult, codingReferenceMessage, codingEpisodeReference]);
 const slot = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("proposed"), nativeCallId: z.string(), toolName: codingSessionToolName }),
   z.strictObject({ kind: z.literal("settled"), nativeCallId: z.string(), toolName: codingSessionToolName, result: codingToolResult }),
@@ -54,8 +56,9 @@ export function parseCodingCheckpoint(input: unknown): CodingCheckpoint {
   for (const entry of state.messages) {
     if (entry.role === "custom") {
       const report = entry.details.report;
-      if (report.jobId !== state.jobId || report.episodeId !== state.episodeId || references.has(report.operationId)) throw new Error("Coding reference identity conflict");
-      references.add(report.operationId);
+      const key = entry.customType + ":" + (entry.customType === "crew.linked-effect-result.v1" ? entry.details.report.operationId : entry.details.report.sourceId);
+      if (report.jobId !== state.jobId || report.episodeId !== state.episodeId || references.has(key)) throw new Error("Coding reference identity conflict");
+      references.add(key);
     }
     if (entry.role === "system") continue;
     if (entry.role === "toolResult") {
@@ -119,7 +122,7 @@ export function settleCodingTool(input: unknown, value: unknown) {
 export function appendCodingOwnerMessage(input: unknown, value: unknown) {
   const state = readyCodingCheckpoint(input);
   const request = z.strictObject({ commandId: z.uuid(), text: z.string().min(1), timestamp: z.number().finite() }).parse(value);
-  if (Buffer.byteLength(request.text) > 65536) throw new Error("Coding owner message exceeds its limit");
+  if (Buffer.byteLength(request.text) > codingOwnerTextBytes) throw new Error("Coding owner message exceeds its limit");
   const digest = canonicalDigest(request.text), previous = state.ownerReceipts.find(receipt => receipt.commandId === request.commandId);
   if (previous) { if (previous.digest !== digest) throw new Error("Coding owner message conflict"); return state; }
   if(state.ownerReceipts.length>=32 || state.messages.length>=codingMessageLimit)throw new CodingCapacityError();
@@ -132,7 +135,7 @@ export function appendCodingOwnerMessage(input: unknown, value: unknown) {
 export function appendCodingReference(input: unknown, value: unknown) {
   const state = parseCodingCheckpoint(input), reference = codingReferenceMessage.parse(value), report = reference.details.report;
   if (report.jobId !== state.jobId || report.episodeId !== state.episodeId) throw new Error("Coding reference identity conflict");
-  const prior = state.messages.find(message => message.role === "custom" && message.details.report.operationId === report.operationId);
+  const prior = state.messages.find(message => message.role === "custom" && message.customType === "crew.linked-effect-result.v1" && message.details.report.operationId === report.operationId);
   if (prior) { if (!isDeepStrictEqual(prior, reference)) throw new Error("Coding reference delivery conflict"); return state; }
   const ready = readyCodingCheckpoint(state);
   if(ready.messages.length>=codingMessageLimit)throw new CodingCapacityError();

@@ -85,13 +85,16 @@ export class JobModelSegments {
     }
     const job = await this.eligible(db, value);
     if (job.activeEpisode !== value.episodeId) throw new OperationRefused("operation_conflict");
-    if ((await db.query("SELECT 1 FROM birbcrew_ts.job_model_segments WHERE job_id=$1 AND episode_id=$2 AND purpose->>'kind'='episode_summary'", [value.jobId,value.episodeId])).rowCount) throw new OperationRefused("operation_busy");
+    if ((await db.query(`SELECT 1 FROM birbcrew_ts.job_episodes WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3 AND rollover->>'kind'<>'open'
+      UNION ALL SELECT 1 FROM birbcrew_ts.job_model_segments WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3 AND purpose->>'kind'='episode_summary' LIMIT 1`,
+      [value.ownerId,value.jobId,value.episodeId])).rowCount) throw new OperationRefused("operation_busy");
     const prepared = readyCodingCheckpoint(await this.checkpoint(db, value));
     if ((await db.query(`SELECT 1 FROM birbcrew_ts.job_model_segments WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3
       AND input_digest=$4 AND state->>'kind' IN ('rejected','input_rejected') LIMIT 1`, [value.ownerId,value.jobId,value.episodeId,canonicalDigest(prepared)])).rowCount) throw new OperationRefused("operation_busy");
-    if (!prepared.messages.some(message => message.role === "user") || prepared.segmentIds.length >= 128) throw new OperationRefused("recovery_required");
     const last = prepared.messages.findLast(message => message.role !== "system");
-    if (last?.role !== "user" && last?.role !== "toolResult" && last?.role !== "custom") throw new OperationRefused("operation_busy");
+    if (last?.role === "custom" && last.customType === "crew.episode-summary.v1") throw new OperationRefused("operation_busy");
+    if (!prepared.messages.some(message => message.role === "user") || prepared.segmentIds.length >= 128) throw new OperationRefused("recovery_required");
+    if (last?.role !== "user" && last?.role !== "toolResult" && !(last?.role === "custom" && last.customType === "crew.linked-effect-result.v1")) throw new OperationRefused("operation_busy");
     const saved = segment.parse({ ...value, segmentId: randomUUID(), sessionId: prepared.sessionId, inputDigest: canonicalDigest(prepared), modelDigest: canonicalDigest(prepared.model), purpose: { kind: "coding" }, state: { kind: "reserved" } });
     await db.query(`UPDATE birbcrew_ts.job_episodes SET checkpoint=$3 WHERE owner_id=$1 AND episode_id=$2`, [value.ownerId, value.episodeId, codingJson.stringify(prepared)]);
     await db.query(`INSERT INTO birbcrew_ts.job_model_segments(owner_id,job_id,generation,worker_id,episode_id,segment_id,session_id,input_digest,model_digest,state)

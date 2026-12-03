@@ -5,8 +5,10 @@ import { codingSummaryInput } from "./pi-coding-summary-state.ts";
 
 // The episode owner supplies its sealed manifest. It remains reference data;
 // the inference journal binds the full source without interpreting its prose.
-export const codingSummarySource = z.strictObject({ kind: z.literal("episode_summary_source"), version: z.literal(1),
-  checkpoint: z.unknown().transform(parseCodingCheckpoint), manifest: z.json().refine(value => Buffer.byteLength(JSON.stringify(value)) <= 65536) });
+const sourceFields = { kind: z.literal("episode_summary_source"), checkpoint: z.unknown().transform(parseCodingCheckpoint),
+  manifest: z.json().refine(value => Buffer.byteLength(JSON.stringify(value)) <= 65536) };
+export const codingSummarySource = z.discriminatedUnion("version", [z.strictObject({ ...sourceFields, version: z.literal(1) }),
+  z.strictObject({ ...sourceFields, version: z.literal(2), facts: z.json().refine(value => Buffer.byteLength(JSON.stringify(value)) <= 8 * 1024 * 1024) })]);
 
 function excerpt(bytes: Buffer, edge: "head" | "tail", count: number) {
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
