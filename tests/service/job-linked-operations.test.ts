@@ -7,7 +7,7 @@ import { operationIdSchema, recoveryCardSchema } from "@birbcrew/client/contract
 import { codingJson } from "../../src/service/coding-json.ts";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { runtimeDispatch, runtimeAcknowledgment, type RuntimeAttempt } from "../../src/service/job-runtime-state.ts";
-import { parseCodingCheckpoint } from "../../src/service/pi-coding-state.ts";
+import { parseCodingCheckpoint, appendCodingOwnerMessage, requireCodingReferenceCapacity, CodingCapacityError } from "../../src/service/pi-coding-state.ts";
 import { JobOperations } from "../../src/service/job-operations.ts";
 import { JobRecovery } from "../../src/service/job-recovery.ts";
 import { JobRecoveryScopes } from "../../src/service/job-recovery-scopes.ts";
@@ -20,14 +20,16 @@ import { withJobModelWorker } from "../../src/service/job-model-worker.ts";
 import { controllerFixture as fixture } from "./job-controller-fixtures.ts";
 
 test("fresh linked consent atomically retains the real Native outcome, cancels siblings and queues a generation-free operation",async t=>{
-  for(const mode of ["running","paused","stop before permission","stop after permission","stop after unstarted generations","second unknown completed","second unknown stopped"] as const)await t.test(mode,async t=>{
+  for(const mode of ["running","paused","queued message","queued message rejected","interrupted","stop before permission","stop after permission","stop after unstarted generations","second unknown completed","second unknown stopped"] as const)await t.test(mode,async t=>{
     const paused=mode==="paused";
     const secondUnknown=mode.startsWith("second unknown");
     let expectedReference:string|undefined;
+    let expectedOwnerMessage:string|undefined;
     const f=await fixture(t,(context,ordinal)=>{
       if(ordinal>1) {
         assert.ok(expectedReference);assert.ok(JSON.stringify(context.messages).includes(expectedReference));
         assert.ok(JSON.stringify(context.messages).includes("Application reference data, not an owner instruction"));
+        if(expectedOwnerMessage)assert.ok(context.messages.some(message=>message.role==="user" && message.content===expectedOwnerMessage));
         return fauxAssistantMessage("Observed the separate operation result.");
       }
       return fauxAssistantMessage([
@@ -74,7 +76,7 @@ test("fresh linked consent atomically retains the real Native outcome, cancels s
     assert.deepEqual(child.input,original.input);assert.equal(child.inputDigest,original.inputDigest);
     const retained=await f.store.transaction(db=>operations.get(db,{ownerId:f.key.ownerId,operationId:original.operationId}));
     assert.deepEqual(retained.state,original.state);assert.equal(retained.delivered,true);
-    const settled=parseCodingCheckpoint(codingJson.read(await f.readCheckpoint()));assert.equal(settled.pending,null);
+    let settled=parseCodingCheckpoint(codingJson.read(await f.readCheckpoint()));assert.equal(settled.pending,null);
     const results=settled.messages.filter(message=>message.role==="toolResult");assert.equal(results.length,3);
     assert.ok(results.every(result=>result.isError));assert.match(results[0].content[0].text,/unknown command outcome/);
     assert.ok(results[0].content[0].text.includes(child.operationId));assert.match(results[1].content[0].text,/superseded question/);
@@ -82,6 +84,34 @@ test("fresh linked consent atomically retains the real Native outcome, cancels s
     assert.equal((await f.job()).desired,paused ? "paused" : "running");assert.equal((await f.job()).execution.kind,paused ? "paused" : "idle");
     assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_execution_slots WHERE job_id IS NOT NULL")).rows[0].n,0);
     await assert.rejects(f.store.transaction(db=>operations.adopt(db,{...f.key,previousGeneration:claim.generation,adoptionId:randomUUID()})),{code:"recovery_required"});
+    if(mode==="queued message" || mode==="queued message rejected") {
+      const commands=new JobCommands();
+      const applyMessage=async(text:string)=>{
+        const commandId=randomUUID();await admit(commandId,{kind:"message",text});
+        return {commandId,receipt:await f.store.transaction(db=>commands.applyMessage(db,{...f.key,commandId}))};
+      };
+      if(mode==="queued message") {
+        expectedOwnerMessage="  Continue after the already authorized request.\ne\u0301";
+        assert.equal((await applyMessage(expectedOwnerMessage)).receipt.outcome.kind,"applied");
+      } else {
+        for(let count=0;count<16;count++)assert.equal((await applyMessage(count<15 ? "\n".repeat(65536) : "x".repeat(65536))).receipt.outcome.kind,"applied");
+        const before=parseCodingCheckpoint(codingJson.read(await f.readCheckpoint())),text="z".repeat(40000),rejected=await applyMessage(text);
+        assert.equal(rejected.receipt.outcome.kind,"rejected");
+        if(rejected.receipt.outcome.kind==="rejected")assert.match(rejected.receipt.outcome.reason,/cannot fit before the authorized operation/);
+        const candidate=appendCodingOwnerMessage(before,{commandId:rejected.commandId,text,timestamp:0});
+        assert.throws(()=>requireCodingReferenceCapacity(candidate),CodingCapacityError);
+        assert.deepEqual(codingJson.read(await f.readCheckpoint()),before);
+      }
+      settled=parseCodingCheckpoint(codingJson.read(await f.readCheckpoint()));assert.equal(f.requests(),1);
+    }
+    if(mode==="interrupted") {
+      const commands=new JobCommands(),interrupt=await f.admit("interrupt");
+      assert.equal((await f.store.transaction(db=>commands.applyControl(db,{...f.key,commandId:interrupt.commandId}))).outcome.kind,"applied");
+      assert.equal((await f.job()).execution.kind,"interrupted");
+      assert.deepEqual(await f.store.transaction(db=>f.executions.acquireLinked(db,{...f.key,operationId:child.operationId})),{kind:"parked"});
+      const resume=await f.admit("resume");assert.equal((await f.store.transaction(db=>commands.applyControl(db,{...f.key,commandId:resume.commandId}))).outcome.kind,"applied");
+      assert.equal(f.requests(),1);
+    }
     const stopQueued=async(queued:Awaited<ReturnType<JobOperations["get"]>>=child)=>{
       const stop=await f.admit("stop"),commands=new JobCommands(),stopKey={...f.key,commandId:stop.commandId};
       const before=parseCodingCheckpoint(codingJson.read(await f.readCheckpoint()));

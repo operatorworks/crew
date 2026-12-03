@@ -6,7 +6,7 @@ import { JobStore } from "./job-store.ts";
 import { OperationRefused, JobOperations } from "./job-operations.ts";
 import { JobLinkedResults } from "./job-linked-results.ts";
 import { appendCodingOwnerMessage, createCodingCheckpoint, parseCodingCheckpoint, readyCodingCheckpoint,
-  type CodingCheckpoint } from "./pi-coding-state.ts";
+  requireCodingReferenceCapacity, CodingCapacityError, type CodingCheckpoint } from "./pi-coding-state.ts";
 import { canonicalDigest } from "./canonical-json.ts";
 import { closeOwnerInteractions } from "./job-owner-interactions.ts";
 
@@ -71,8 +71,8 @@ export class JobCommands {
     await db.query(`UPDATE birbcrew_ts.job_commands SET receipt=$3 WHERE owner_id=$1 AND command_id=$2`, [value.ownerId, value.commandId, codingJson.stringify(next)]);
     return next;
   }
-  private async rejectTerminal(db: PoolClient, value: z.infer<typeof target>, saved: Awaited<ReturnType<JobCommands["current"]>>) {
-    const next = commandReceiptSchema.parse({ ...saved.receipt, outcome: { kind: "rejected", reason: "Job terminal" } });
+  private async reject(db: PoolClient, value: z.infer<typeof target>, saved: Awaited<ReturnType<JobCommands["current"]>>,reason:string) {
+    const next = commandReceiptSchema.parse({ ...saved.receipt, outcome: { kind: "rejected", reason } });
     await this.jobs.transition(db, value.ownerId, value.jobId, { desired: saved.job.desired, execution: saved.job.execution, work: saved.job.work });
     await db.query("UPDATE birbcrew_ts.job_commands SET receipt=$3 WHERE owner_id=$1 AND command_id=$2", [value.ownerId, value.commandId, codingJson.stringify(next)]);
     return next;
@@ -81,17 +81,25 @@ export class JobCommands {
     const value = target.parse(input), saved = await this.current(db, value);
     if (saved.receipt.outcome.kind !== "admitted") return saved.receipt;
     if (saved.payload.kind !== "create" && saved.payload.kind !== "message") throw new OperationRefused("operation_conflict");
-    if (saved.job.desired === "stopped" || saved.job.execution.kind === "stopped" || ["merged", "closed_unmerged"].includes(saved.job.work)) return this.rejectTerminal(db, value, saved);
+    if (saved.job.desired === "stopped" || saved.job.execution.kind === "stopped" || ["merged", "closed_unmerged"].includes(saved.job.work)) return this.reject(db, value, saved,"Job terminal");
     const first = (await this.pending(db, { ownerId: value.ownerId, jobId: value.jobId }))[0];
     if (first?.receipt.commandId !== value.commandId || saved.job.execution.kind === "recovery_required") throw busy();
-    await this.settled(db, value.jobId);
+    const {rowCount:queued}=await db.query("SELECT 1 FROM birbcrew_ts.job_operations WHERE owner_id=$1 AND job_id=$2 AND origin_kind='owner_linked' AND state->>'kind'='authorized' AND generation IS NULL",[value.ownerId,value.jobId]);
+    await this.settled(db, value.jobId,queued ? "retained_control" : "ordinary");
     const prior = await this.checkpoint(db, value, saved.job.activeEpisode); if (!prior) throw new OperationRefused("recovery_required");
     if (prior.pending?.slots.some(slot => slot.kind === "proposed")) throw busy();
     const { rows: [source] } = await db.query(`SELECT event->>'at' AS at FROM birbcrew_ts.job_events WHERE owner_id=$1 AND job_id=$2
       AND event->'payload'->>'commandId'=$3 ORDER BY sequence LIMIT 1`, [value.ownerId, value.jobId, value.commandId]);
     if (!source) throw new OperationRefused("recovery_required");
     const timestamp = Date.parse(z.iso.datetime().parse(source.at));
-    const next = appendCodingOwnerMessage(prior, { commandId: value.commandId, text: saved.payload.text, timestamp });
+    let next:CodingCheckpoint;
+    try {
+      next=appendCodingOwnerMessage(prior,{commandId:value.commandId,text:saved.payload.text,timestamp});
+      if(queued)requireCodingReferenceCapacity(next);
+    } catch(error) {
+      if(queued && error instanceof CodingCapacityError)return this.reject(db,value,saved,"Message cannot fit before the authorized operation's outcome. Send it again after that operation settles.");
+      throw error;
+    }
     await this.saveCheckpoint(db, value, next);
     let execution = saved.job.execution;
     if (execution.kind === "interrupted" && saved.job.desired === "running") {
@@ -112,7 +120,7 @@ export class JobCommands {
     if (saved.receipt.outcome.kind !== "admitted") return saved.receipt;
     const kind = saved.payload.kind;
     if (kind !== "pause" && kind !== "resume" && kind !== "interrupt" && kind !== "stop") throw new OperationRefused("operation_conflict");
-    if (["merged", "closed_unmerged"].includes(saved.job.work) || (kind !== "stop" && (saved.job.desired === "stopped" || saved.job.execution.kind === "stopped"))) return this.rejectTerminal(db, value, saved);
+    if (["merged", "closed_unmerged"].includes(saved.job.work) || (kind !== "stop" && (saved.job.desired === "stopped" || saved.job.execution.kind === "stopped"))) return this.reject(db, value, saved,"Job terminal");
     const pending = await this.pending(db, { ownerId: value.ownerId, jobId: value.jobId });
     const first = pending.find(row => ["pause", "resume", "interrupt", "stop"].includes(row.payload.kind));
     if (first?.receipt.commandId !== value.commandId || saved.job.execution.kind === "recovery_required") throw busy();
@@ -124,7 +132,7 @@ export class JobCommands {
         await new JobLinkedResults().deliver(db,queued);
       }
     }
-    await this.settled(db, value.jobId,kind==="pause" || kind==="resume" || kind==="stop" ? "retained_control" : "ordinary");
+    await this.settled(db, value.jobId,"retained_control");
     let checkpoint = await this.checkpoint(db, value, saved.job.activeEpisode);
     if (checkpoint?.pending?.slots.some(slot => slot.kind === "proposed" && slot.toolName !== "ask_owner")) throw busy();
     if (kind === "stop") {
