@@ -74,7 +74,11 @@ async function invoke(action: string, value: unknown) {
 async function finished(value: ReturnType<typeof target>) {
   const { jobId, generation, operationId, attemptId } = value;
   for (let i = 0; i < 600; i++) {
-    const attempt = runtimeAttempt.parse(await invoke("status", { jobId, generation, operationId, attemptId }));
+    assert.ok(manager);
+    const reply = await manager.call("status", { jobId, generation, operationId, attemptId });
+    if ("code" in reply && reply.code === "runtime_recovery_required") { await delay(100); continue; }
+    assert.ok("result" in reply, JSON.stringify(reply));
+    const attempt = runtimeAttempt.parse(reply.result);
     if (attempt.phase.kind === "completed") return attempt;
     assert.ok(["running", "starting", "finishing"].includes(attempt.phase.kind), JSON.stringify(attempt)); await delay(100);
   }
