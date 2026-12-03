@@ -11,26 +11,27 @@ import { candidateManifest } from "./job-candidate-contract.ts";
 import { candidateEntry, prepareCandidateTree } from "./job-candidate-tree.ts";
 import { encodeGitCommit, gitCommitPlan, gitObjectFormat, gitObjectId } from "./job-git-objects.ts";
 import { gitBundleHeader, gitBundleReceipt, gitBundleRef, gitBundleRequest } from "./job-git-bundle-contract.ts";
+import { gitFetchPlan, gitFetchRef, gitNetworkCredentials, gitNetworkPolicy, gitPushConfiguration, gitPushPlan, gitPushRef } from "./job-git-network.ts";
 
 const execute = promisify(execFile), maximumMetadataBytes = 32 * 1024 * 1024;
 const configuration = z.strictObject({ directory: z.string().refine(value => isAbsolute(value) && value !== "/" && !value.includes("\0")),
   format: gitObjectFormat, maxBytes: z.int().min(1048576).max(5 * 1024 ** 3) });
 const absent = (error: unknown) => error instanceof Error && "code" in error && error.code === "ENOENT";
-export class BrokerObjectsRefused extends Error {
-  readonly code: "broker_objects_conflict" | "broker_objects_capacity" | "broker_git_failed";
-  constructor(code: BrokerObjectsRefused["code"]) { super(code); this.name = "BrokerObjectsRefused"; this.code = code; }
+export class BrokerGitRefused extends Error {
+  readonly code: "broker_git_conflict" | "broker_git_capacity" | "broker_git_failed";
+  constructor(code: BrokerGitRefused["code"]) { super(code); this.name = "BrokerGitRefused"; this.code = code; }
 }
-const conflict = () => new BrokerObjectsRefused("broker_objects_conflict");
-const failed = () => new BrokerObjectsRefused("broker_git_failed");
+const conflict = () => new BrokerGitRefused("broker_git_conflict");
+const failed = () => new BrokerGitRefused("broker_git_failed");
 
 function policy(format: z.infer<typeof gitObjectFormat>) {
   return Buffer.from(`[core]\n\trepositoryformatversion = ${format === "sha1" ? "0" : "1"}\n\tbare = true\n\tfilemode = true\n\tsharedRepository = 0600\n\tlogallrefupdates = false\n\thooksPath = /dev/null\n\tfsmonitor = false\n\tuntrackedCache = false\n\tattributesFile = /dev/null\n[gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n[commit]\n\tgpgSign = false\n[tag]\n\tgpgSign = false\n[protocol]\n\tallow = never\n${format === "sha256" ? "[extensions]\n\tobjectformat = sha256\n" : ""}`);
 }
 
-/** Offline Git mechanics only. Callers serialize this job's broker scope and
- * supply verified retained bytes. No container .git directory, credential,
- * caller-provided command, worktree, or remote is accepted by this module. */
-export class BrokerGitObjects {
+/** Independent Git storage and fixed credentialed recipes. The caller owns
+ * job authorization, serialized scope and selected credentials after the
+ * durable gate. No container .git data or arbitrary command is accepted. */
+export class BrokerGitRepository {
   readonly config: Readonly<z.infer<typeof configuration>>;
   private readonly root: FileHandle;
   private readonly expectedConfig: Buffer;
@@ -51,7 +52,7 @@ export class BrokerGitObjects {
     try {
       const metadata = await root.stat();
       if (metadata.uid !== uid || (metadata.mode & 0o7777) !== 0o700 || await realpath(config.directory) !== config.directory) throw conflict();
-      const store = new BrokerGitObjects(config,root);
+      const store = new BrokerGitRepository(config,root);
       if (fresh) {
         await mkdir(join(config.directory,"crew-home"),{ mode: 0o700 });
         await store.command(["init","--bare","--shared=0600","--template=","--initial-branch=crew-unborn",`--object-format=${config.format}`,config.directory],false);
@@ -88,7 +89,7 @@ export class BrokerGitObjects {
       if (!metadata.isFile() || metadata.uid !== process.getuid?.() || metadata.nlink !== 1 || (metadata.mode & 0o022) || metadata.size > 1024 ||
           await head.readFile("utf8") !== "ref: refs/heads/crew-unborn\n") throw conflict();
     } finally { await head.close(); }
-    for (const relative of ["objects","objects/info","objects/pack","refs","refs/heads","refs/tags","refs/crew","refs/crew/export","info"]) {
+    for (const relative of ["objects","objects/info","objects/pack","refs","refs/heads","refs/tags","refs/crew","refs/crew/export","refs/crew/fetch","info"]) {
       let directory;
       try { directory = await lstat(join(path,relative)); }
       catch (error) { if (absent(error) && relative !== "objects" && relative !== "refs") continue; throw error; }
@@ -103,18 +104,19 @@ export class BrokerGitObjects {
       const file = await lstat(join(path,"objects/pack",name));
       if (!file.isFile() || file.uid !== process.getuid?.() || file.nlink !== 1 || file.dev !== pinned.dev || (file.mode & 0o022)) throw conflict();
     }
-    for (const relative of ["commondir","gitdir","shallow","info/grafts","objects/info/alternates","objects/info/http-alternates","refs/replace"]) {
+    for (const relative of ["commondir","gitdir","shallow","packed-refs","info/grafts","objects/info/alternates","objects/info/http-alternates","refs/replace"]) {
       try { await lstat(join(path,relative)); throw conflict(); } catch (error) { if (!absent(error)) throw error; }
     }
     const home = await lstat(join(path,"crew-home"));
     if (!home.isDirectory() || home.uid !== process.getuid?.() || (home.mode & 0o7777) !== 0o700 || (await readdir(join(path,"crew-home"))).length) throw conflict();
   }
   private arguments(args: string[]) {
-    return ["--no-pager","--no-replace-objects",`--git-dir=${this.config.directory}`,"-c","core.hooksPath=/dev/null","-c","core.fsmonitor=false",...args];
+    return ["--no-pager","--no-replace-objects",`--git-dir=${this.config.directory}`,"-c","core.hooksPath=/dev/null","-c","core.fsmonitor=false",
+      "-c","core.commitGraph=false","-c","core.multiPackIndex=false",...args];
   }
-  private async command(args: string[],verify = true) {
+  private async command(args: string[],verify = true,environment: NodeJS.ProcessEnv = {}) {
     if (verify) await this.verify();
-    try { return (await execute("/usr/bin/git",this.arguments(args),{ env: this.environment(), encoding: "buffer", maxBuffer: maximumMetadataBytes, timeout: 30000, killSignal: "SIGKILL" })).stdout; }
+    try { return (await execute("/usr/bin/git",this.arguments(args),{ env: { ...this.environment(), ...environment }, encoding: "buffer", maxBuffer: maximumMetadataBytes, timeout: 30000, killSignal: "SIGKILL" })).stdout; }
     catch { throw failed(); }
   }
   private requireFormat(id: z.infer<typeof gitObjectId>) { if (id.format !== this.config.format) throw conflict(); }
@@ -128,7 +130,7 @@ export class BrokerGitObjects {
   private async importObject(input: { kind: "blob" | "tree" | "commit"; object: z.infer<typeof gitObjectId>; bytes: number;
     digest: string; source: AsyncIterable<Uint8Array> }) {
     this.requireFormat(input.object);
-    if (input.bytes > this.config.maxBytes) throw new BrokerObjectsRefused("broker_objects_capacity");
+    if (input.bytes > this.config.maxBytes) throw new BrokerGitRefused("broker_git_capacity");
     await this.verify();
     const temporary = join(this.config.directory,`.crew-object-${randomUUID()}`);
     try {
@@ -209,7 +211,7 @@ export class BrokerGitObjects {
     const object = encodeGitCommit(plan);
     try { await this.command(["cat-file","-e",object.id.hex]); }
     catch (error) {
-      if (!(error instanceof BrokerObjectsRefused) || error.code !== "broker_git_failed") throw error;
+      if (!(error instanceof BrokerGitRefused) || error.code !== "broker_git_failed") throw error;
       // Unavailable readback never authorizes creating the object again.
       return { kind: "unproven", commit: object.id } as const;
     }
@@ -227,7 +229,7 @@ export class BrokerGitObjects {
     const digest = createHash("sha256"); let bytes = 0;
     for await (const chunk of file.createReadStream({ start: 0, autoClose: false })) {
       if (!Buffer.isBuffer(chunk)) throw failed(); bytes += chunk.length;
-      if (bytes > this.config.maxBytes) throw new BrokerObjectsRefused("broker_objects_capacity");
+      if (bytes > this.config.maxBytes) throw new BrokerGitRefused("broker_git_capacity");
       digest.update(chunk);
     }
     if (bytes !== metadata.size) throw conflict();
@@ -235,7 +237,7 @@ export class BrokerGitObjects {
     // into an empty repository, then check the entire expected history graph.
     const temporary = await mkdtemp(join(this.config.directory,".crew-bundle-check-"));
     try {
-      const verifier = await BrokerGitObjects.create({ ...this.config, directory: join(temporary,"verify.git") });
+      const verifier = await BrokerGitRepository.create({ ...this.config, directory: join(temporary,"verify.git") });
       try {
         await verifier.command(["-c","transfer.fsckObjects=true","bundle","unbundle",this.bundlePath(request)]);
         await verifier.command(["cat-file","-e",`${request.commit.hex}^{commit}`]);
@@ -263,7 +265,7 @@ export class BrokerGitObjects {
       try {
         for await (const chunk of child.stdout) {
           if (!Buffer.isBuffer(chunk)) throw failed(); bytes += chunk.length;
-          if (bytes > this.config.maxBytes) throw new BrokerObjectsRefused("broker_objects_capacity");
+          if (bytes > this.config.maxBytes) throw new BrokerGitRefused("broker_git_capacity");
           await file.writeFile(chunk);
         }
         const status = await closed; if (status.kind !== "closed" || status.code !== 0) throw failed();
@@ -287,5 +289,65 @@ export class BrokerGitObjects {
       if (((await file.stat()).mode & 0o7777) !== 0o400) return { kind: "unproven" } as const;
       return { kind: "verified", receipt: await this.verifyBundle(request,file) } as const;
     } finally { await file.close(); }
+  }
+  async fetch(input: unknown,credentialInput: unknown) {
+    const plan = gitFetchPlan.parse(input); this.requireFormat(plan.expected); await this.verify();
+    const credentials = gitNetworkCredentials.parse(credentialInput), policy = gitNetworkPolicy(plan,credentials), ref = gitFetchRef(plan);
+    try { await lstat(join(this.config.directory,ref)); throw conflict(); } catch (error) { if (!absent(error)) throw error; }
+    await this.command([...policy.args,"fetch","--no-tags","--no-recurse-submodules","--no-write-fetch-head","--no-auto-maintenance","--no-write-commit-graph",
+      "--refmap=","--",policy.remote,`refs/heads/${plan.branch}:${ref}`],true,policy.env);
+    const observed = (await this.command(["rev-parse","--verify",`${ref}^{commit}`])).toString("ascii").trim();
+    if (observed !== plan.expected.hex) throw conflict();
+    await this.command(["fsck","--strict","--no-reflogs","--no-dangling",plan.expected.hex]);
+    for (const name of await readdir(join(this.config.directory,"objects/pack"))) {
+      const file = await open(join(this.config.directory,"objects/pack",name),constants.O_RDONLY | constants.O_NOFOLLOW);
+      try { await file.sync(); } finally { await file.close(); }
+    }
+    for (const relative of [ref,"refs/crew/fetch","refs/crew","refs","objects/pack","objects"]) {
+      const file = await open(join(this.config.directory,relative),constants.O_RDONLY | constants.O_NOFOLLOW);
+      try { await file.sync(); } finally { await file.close(); }
+    }
+    await this.root.sync();
+    return { commit: plan.expected, ref };
+  }
+  async inspectFetch(input: unknown) {
+    const plan = gitFetchPlan.parse(input); this.requireFormat(plan.expected); await this.verify();
+    let file;
+    try { file = await open(join(this.config.directory,gitFetchRef(plan)),constants.O_RDONLY | constants.O_NOFOLLOW); }
+    catch (error) { if (absent(error)) return { kind: "unproven" } as const; throw error; }
+    try {
+      const metadata = await file.stat();
+      if (!metadata.isFile() || metadata.uid !== process.getuid?.() || metadata.nlink !== 1 || metadata.size !== plan.expected.hex.length + 1 ||
+          (metadata.mode & 0o022) || await file.readFile("utf8") !== plan.expected.hex + "\n") throw conflict();
+    } finally { await file.close(); }
+    await this.command(["cat-file","-e",`${plan.expected.hex}^{commit}`]);
+    await this.command(["fsck","--strict","--no-reflogs","--no-dangling",plan.expected.hex]);
+    return { kind: "verified", commit: plan.expected, ref: gitFetchRef(plan) } as const;
+  }
+  async push(input: unknown,configurationInput: unknown) {
+    const plan = gitPushPlan.parse(input), configuration = gitPushConfiguration.parse(configurationInput); this.requireFormat(plan.target);
+    const policy = gitNetworkPolicy(plan,configuration.credentials), ref = gitPushRef(plan);
+    await this.command(["cat-file","-e",`${plan.target.hex}^{commit}`]);
+    if (plan.expectedOld) {
+      await this.command(["cat-file","-e",`${plan.expectedOld.hex}^{commit}`]);
+      await this.command(["merge-base","--is-ancestor",plan.expectedOld.hex,plan.target.hex]);
+    }
+    const env = { ...policy.env, CREW_GIT_PUSH_JOB_ID: plan.jobId, CREW_GIT_PUSH_REMOTE: policy.remote,
+      CREW_GIT_PUSH_OLD: plan.expectedOld?.hex ?? "0".repeat(plan.target.hex.length), CREW_GIT_PUSH_TARGET: plan.target.hex };
+    await this.command([...policy.args,"-c",`core.hooksPath=${configuration.hooksDirectory}`,"push","--porcelain","--no-follow-tags","--recurse-submodules=no",
+      "--",policy.remote,`${plan.target.hex}:${ref}`],true,env);
+    return { target: plan.target, ref };
+  }
+  async inspectPush(input: unknown,credentialInput: unknown) {
+    const plan = gitPushPlan.parse(input), credentials = gitNetworkCredentials.parse(credentialInput); this.requireFormat(plan.target);
+    const policy = gitNetworkPolicy(plan,credentials), ref = gitPushRef(plan);
+    const bytes = await this.command([...policy.args,"ls-remote","--refs","--",policy.remote,ref],true,policy.env);
+    if (!bytes.length) return { kind: "absent" } as const;
+    const text = new TextDecoder("utf-8",{ fatal: true }).decode(bytes), expected = new RegExp(`^([a-f0-9]{${plan.target.hex.length}})\\t${ref}\\n$`).exec(text);
+    if (!expected) throw conflict();
+    const observed = gitObjectId.parse({ format: plan.target.format, hex: expected[1] });
+    if (observed.hex === plan.target.hex) return { kind: "verified", target: observed, ref } as const;
+    if (observed.hex === plan.expectedOld?.hex) return { kind: "unchanged", observed, ref } as const;
+    return { kind: "conflict", observed, ref } as const;
   }
 }

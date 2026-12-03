@@ -57,10 +57,11 @@ limits, or the combined production systemd/Docker deployment.
 
 ## Offline object import
 
-`job-broker-objects.ts` imports a verified candidate into a separate private
-bare repository. It accepts manifest data and retained byte streams, and has
-no network, worktree, arbitrary-command, or credential interface. Repository
-binding and SQL permission remain the caller's responsibility.
+`job-broker-git.ts` owns a separate private bare repository. Its local import
+and commit methods accept manifest data and retained byte streams without
+using network credentials. Repository binding, SQL permission and the selected
+credentials for network methods remain the caller's responsibility. No method
+accepts an arbitrary command, remote URL or container Git directory.
 
 Git runs with a new environment and an empty private home. Its exact config and
 unborn HEAD are checked before commands. Shared permissions are explicitly
@@ -241,8 +242,46 @@ disable prompting and redirects, and select this protected helper explicitly.
 
 Tests exercise the compiled helper and the actual Git credential machinery
 with synthetic tokens and an empty private home. They prove scope checks and
-cache behavior. Authenticated HTTPS transfer and the broker credential loader
-still need integration; no operator login files are read by these tests.
+cache behavior. Production dispatch and the broker credential loader still
+need integration; no operator login files are read by these tests.
 
 The helper follows Git's [credential protocol](https://git-scm.com/docs/git-credential)
 and [helper configuration](https://git-scm.com/docs/gitcredentials).
+
+## Fixed Git transfers
+
+`BrokerGitRepository` owns local object storage and fixed fetch, push and
+readback methods. `job-git-network.ts` constructs normalized GitHub remotes and
+the selected transport settings. Credentials and helper paths are trusted
+worker context; methods accept no arbitrary remote URL, argv or shell body.
+
+Fetch writes one unique operation ref, compares its actual commit with the
+prepared source identity, checks the complete object graph, and syncs packs,
+the ref and containing directories. An existing operation ref cannot be
+overwritten. Readback verifies the original ref and graph without fetching
+again. Packed refs, grafts, alternates, replacements and configuration changes
+cannot redirect this private store.
+
+Push checks ancestry and uses one literal target object and the derived job
+branch. It selects the broker policy hook and uses normal push flags. Remote
+readback distinguishes matching target, unchanged old value, other movement
+and absence. A failed read throws instead of becoming absence; none of these
+read methods sends a write.
+
+HTTPS clears inherited credential helpers and headers, verifies TLS, and
+disables redirects, cookie persistence, prompting and connection reuse. The actual Git
+fixture exposed libcurl replaying an update after a lost reply on a reused
+connection. HTTP/1.1 with `Connection: close` removes that replay in the
+qualification: one authenticated update changes the real remote ref, its
+reply is dropped, and readback observes the expected target without another
+update request.
+
+The owned HTTPS fixture uses real Git and `git-http-backend`, a loopback
+CONNECT proxy, synthetic credentials and an owned certificate for `github.com`.
+It covers fetch, commit, normal push, exact remote-old checks, missing replies,
+changed source refs, redirects, unavailable reads and untrusted TLS. Effective
+SSH settings are also checked without a connection: no user config,
+interactive prompts, forwarding, shared sessions or host-key updates. This
+does not qualify authenticated SSH transfer. The protected worker views,
+resource limits, credential loader and complete broker lifecycle still need
+integration before Native publication tools are enabled.
