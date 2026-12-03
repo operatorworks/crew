@@ -32,9 +32,11 @@ export class JobCommands {
     if (!row) throw new OperationRefused("not_found");
     const saved = command.parse(row); return { job, ...saved };
   }
-  private async settled(db: PoolClient, jobId: string) {
-    const { rowCount } = await db.query(`SELECT 1 FROM birbcrew_ts.job_operations WHERE job_id=$1 AND state->>'kind' IN ('reserved','dispatched','uncertain')
-      UNION ALL SELECT 1 FROM birbcrew_ts.job_model_segments WHERE job_id=$1 AND state->>'kind' IN ('reserved','started') LIMIT 1`, [jobId]);
+  private async settled(db: PoolClient, jobId: string,control:"ordinary"|"pause_resume"="ordinary") {
+    const { rowCount } = await db.query(`SELECT 1 WHERE ($2='ordinary' AND birbcrew_ts.job_has_holding_operation($1)) OR ($2='pause_resume' AND EXISTS(
+      SELECT 1 FROM birbcrew_ts.job_operations op WHERE op.job_id=$1 AND op.state->>'kind' IN ('reserved','dispatched','uncertain')
+        AND NOT(op.state->>'kind'='uncertain' AND op.delivered_at IS NOT NULL AND birbcrew_ts.repository_retained_for_owner(op.job_id,op.generation))))
+      UNION ALL SELECT 1 FROM birbcrew_ts.job_model_segments WHERE job_id=$1 AND state->>'kind' IN ('reserved','started') LIMIT 1`, [jobId,control]);
     if (rowCount) throw busy();
   }
   private async checkpoint(db: PoolClient, value: z.infer<typeof scope>, episodeId: string) {
@@ -109,7 +111,7 @@ export class JobCommands {
     const pending = await this.pending(db, { ownerId: value.ownerId, jobId: value.jobId });
     const first = pending.find(row => ["pause", "resume", "interrupt", "stop"].includes(row.payload.kind));
     if (first?.receipt.commandId !== value.commandId || saved.job.execution.kind === "recovery_required") throw busy();
-    await this.settled(db, value.jobId);
+    await this.settled(db, value.jobId,kind==="pause" || kind==="resume" ? "pause_resume" : "ordinary");
     let checkpoint = await this.checkpoint(db, value, saved.job.activeEpisode);
     if (checkpoint?.pending?.slots.some(slot => slot.kind === "proposed" && slot.toolName !== "ask_owner")) throw busy();
     if (kind === "stop") {

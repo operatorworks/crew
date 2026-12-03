@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { createCodingReference, codingReferenceMessage, codingReferenceBytes } from "../../src/service/pi-coding-references.ts";
-import { appendCodingOwnerMessage, appendCodingReference, createCodingCheckpoint, parseCodingCheckpoint } from "../../src/service/pi-coding-state.ts";
+import { appendCodingOwnerMessage, appendCodingReference, createCodingCheckpoint, parseCodingCheckpoint, requireCodingReferenceCapacity } from "../../src/service/pi-coding-state.ts";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
 
 function fixture() {
@@ -48,6 +48,16 @@ test("an oversized reference cannot cross the checkpoint capacity boundary", () 
   checkpoint = appendCodingOwnerMessage(checkpoint, { commandId: randomUUID(), text: "x".repeat(50000), timestamp: 31 });
   const reference = createCodingReference({ ...f.identity, outcome: { kind: "completed", result: { text: "y".repeat(32768), isError: false }, resultArtifactId: randomUUID() } });
   const original = JSON.stringify(checkpoint);
+  assert.throws(()=>requireCodingReferenceCapacity(checkpoint),/requires rollover before a linked operation/);
   assert.throws(() => appendCodingReference(checkpoint, reference), /requires rollover/);
   assert.equal(JSON.stringify(checkpoint), original);
+});
+
+test("reference admission reserves both encoded bytes and one message slot before an effect",()=>{
+  const f=fixture();assert.deepEqual(requireCodingReferenceCapacity(f.checkpoint),f.checkpoint);
+  const nearCount=parseCodingCheckpoint({...f.checkpoint,messages:Array.from({length:255},(_,timestamp)=>({role:"user",content:"Prior history",timestamp}))});
+  const ready=requireCodingReferenceCapacity(nearCount);
+  const reference=createCodingReference({...f.identity,outcome:{kind:"completed",result:{text:"\u0000".repeat(32768),isError:false},resultArtifactId:randomUUID()}});
+  const full=appendCodingReference(ready,reference);assert.equal(full.messages.length,256);
+  assert.throws(()=>requireCodingReferenceCapacity(full),/requires rollover before a linked operation/);
 });

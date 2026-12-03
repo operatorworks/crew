@@ -3,7 +3,7 @@ import type { PoolClient } from "pg";
 import { z } from "zod";
 import { jobSchema, jobActionSchema, commandReceiptSchema, codingToolKind } from "@birbcrew/client/contract";
 import { canonical, canonicalDigest, hasProtoKey } from "./canonical-json.ts";
-import { codingCalls, parseCodingCheckpoint } from "./pi-coding-state.ts";
+import { codingCalls, parseCodingCheckpoint, requireCodingReferenceCapacity } from "./pi-coding-state.ts";
 import { parseCodingProposal } from "./pi-coding-tools.ts";
 import { runtimeAttempt, runtimeCompletion, runtimeLinkedOperation, runtimeLinkedScope } from "./job-runtime-state.ts";
 import { linkedScopeArtifact } from "./job-recovery-scope-schema.ts";
@@ -45,12 +45,12 @@ const nativeOperation = identity.extend({ generation, state,
 const linkedOrigin = z.strictObject({ kind: z.literal("owner_linked"), commandId: uuid, predecessorOperationId: uuid,
   scopeArtifactId: uuid, scopeDigest: digest, cleanupDigest: digest });
 const linkedOperation = identity.extend({ origin: linkedOrigin });
-const operation = z.union([nativeOperation,
+const assignedOperation = z.union([nativeOperation,linkedOperation.extend({ generation, state: z.discriminatedUnion("kind", [dispatched, uncertain, completed]) })]);
+const operation = z.union([assignedOperation,
   linkedOperation.extend({ generation: z.null(), state: z.discriminatedUnion("kind", [
     z.strictObject({ kind: z.literal("authorized") }),
     z.strictObject({ kind: z.literal("cancelled_unstarted"), reason: z.literal("owner_stop") }),
   ]) }),
-  linkedOperation.extend({ generation, state: z.discriminatedUnion("kind", [dispatched, uncertain, completed]) }),
 ]);
 export type JobOperation = z.infer<typeof operation>;
 const reserveInput = scope.extend({ episodeId: uuid, nativeCallId: z.string().min(1).max(256), kind: operationKind, input: z.json() });
@@ -243,10 +243,11 @@ export class JobOperations {
     }
     const saved = await this.read(db, value.ownerId, value.operationId);
     if (saved.jobId !== value.jobId || saved.attemptId !== value.attemptId) throw new OperationRefused("operation_conflict");
-    // Owner-origin starts require the forthcoming named-consent admission path.
-    // They cannot enter the ordinary Native reservation/dispatch path.
-    if (saved.origin.kind !== "native") throw new OperationRefused("recovery_required");
-    return nativeOperation.parse(saved);
+    if(saved.origin.kind==="owner_linked") {
+      if(saved.generation!==value.generation || !(await db.query(`SELECT 1 FROM birbcrew_ts.job_executions
+        WHERE owner_id=$1 AND job_id=$2 AND generation=$3 AND owner_operation_id=$4`,[value.ownerId,value.jobId,value.generation,saved.operationId])).rowCount)throw new OperationRefused("operation_conflict");
+    }
+    return assignedOperation.parse(saved);
   }
   async currentAttempt(db: PoolClient, input: unknown) {
     return this.forAttempt(db, target.parse(input));
@@ -270,7 +271,7 @@ export class JobOperations {
    * passes this authority to ordinary first-dispatch or completion methods. */
   async recoveryAttempt(db: PoolClient, input: unknown) {
     const value = target.parse(input); await this.lockJob(db, value);
-    const saved = nativeOperation.parse(await this.read(db, value.ownerId, value.operationId));
+    const saved = assignedOperation.parse(await this.read(db, value.ownerId, value.operationId));
     if (saved.jobId !== value.jobId || saved.generation !== value.generation || saved.attemptId !== value.attemptId) throw new OperationRefused("operation_conflict");
     const { rows: [row] } = await db.query("SELECT state FROM birbcrew_ts.coding_jobs WHERE owner_id=$1 AND job_id=$2", [value.ownerId, value.jobId]);
     const job = jobSchema.parse(row.state);
@@ -372,12 +373,37 @@ export class JobOperations {
   }
   async claimStart(db: PoolClient, input: unknown) {
     const value = target.parse(input), saved = await this.forAttempt(db, value);
+    if(saved.origin.kind!=="native")throw new OperationRefused("operation_conflict");
     if (saved.state.kind === "completed" || saved.state.kind === "cancelled") return { kind: "settled", operation: saved } as const;
     if (saved.state.kind !== "reserved") return { kind: "reconcile", operation: saved } as const;
     if (saved.generation !== value.generation) throw new OperationRefused("stale_generation");
     await this.requireSafeBoundary(db, value.jobId);
     const next = await this.setState(db, saved, { kind: "dispatched" });
     return { kind: "start", operation: next, containerName: `crew-attempt-${saved.attemptId}` } as const;
+  }
+  async claimLinkedStart(db:PoolClient,input:unknown) {
+    const value=scope.extend({operationId:uuid}).parse(input);await this.authority(db,value);
+    const saved=await this.read(db,value.ownerId,value.operationId);
+    if(saved.jobId!==value.jobId || saved.origin.kind!=="owner_linked")throw new OperationRefused("operation_conflict");
+    const {rowCount}=await db.query(`SELECT 1 FROM birbcrew_ts.job_executions e JOIN birbcrew_ts.job_execution_slots s
+      ON s.job_id=e.job_id AND s.generation=e.generation AND s.worker_id=e.worker_id AND NOT s.termination_proven
+      JOIN birbcrew_ts.job_operations child ON child.operation_id=e.owner_operation_id
+      JOIN birbcrew_ts.job_operations parent ON parent.operation_id=child.parent_operation_id
+      WHERE e.owner_id=$1 AND e.job_id=$2 AND e.generation=$3 AND e.owner_operation_id=$4 AND e.state->>'kind'='active'
+        AND child.linked_permission IS NOT NULL AND parent.linked_successor_id=child.operation_id`,[value.ownerId,value.jobId,value.generation,value.operationId]);
+    if(!rowCount)throw new OperationRefused("recovery_required");
+    if(saved.generation!==null) {
+      if(saved.generation!==value.generation)throw new OperationRefused("stale_generation");
+      const assigned=assignedOperation.parse(saved);
+      return {kind:assigned.state.kind==="completed" ? "settled" : "reconcile",operation:assigned} as const;
+    }
+    if(saved.state.kind!=="authorized")throw new OperationRefused("operation_busy");
+    await this.requireSafeBoundary(db,value.jobId);
+    const {rows:[episode]}=await db.query("SELECT checkpoint FROM birbcrew_ts.job_episodes WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3",[saved.ownerId,saved.jobId,saved.episodeId]);
+    requireCodingReferenceCapacity(episode?.checkpoint);
+    await db.query("UPDATE birbcrew_ts.job_operations SET generation=$2,state=$3 WHERE operation_id=$1",[saved.operationId,value.generation,JSON.stringify({kind:"dispatched"})]);
+    const assigned=assignedOperation.parse(await this.read(db,value.ownerId,value.operationId));
+    return {kind:"start",operation:assigned,containerName:`crew-attempt-${saved.attemptId}`} as const;
   }
   async markUncertain(db: PoolClient, input: unknown) {
     const value = target.extend({ reason: uncertainReason }).parse(input), saved = await this.forAttempt(db, value);
@@ -416,8 +442,8 @@ export class JobOperations {
     await db.query(`UPDATE birbcrew_ts.job_operations SET delivered_at=COALESCE(delivered_at,clock_timestamp()) WHERE operation_id=$1`, [saved.operationId]);
     return { ...saved, delivered: true };
   }
-  private async setState(db: PoolClient, saved: z.infer<typeof nativeOperation>, next: z.infer<typeof state>) {
+  private async setState(db: PoolClient, saved: z.infer<typeof assignedOperation>, next: z.infer<typeof state>) {
     await db.query(`UPDATE birbcrew_ts.job_operations SET state=$2 WHERE operation_id=$1`, [saved.operationId, JSON.stringify(next)]);
-    return { ...saved, state: next };
+    return assignedOperation.parse({ ...saved, state: next });
   }
 }

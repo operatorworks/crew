@@ -15,6 +15,9 @@ import { JobOperations } from "../../src/service/job-operations.ts";
 import { JobRecovery } from "../../src/service/job-recovery.ts";
 import { JobRecoveryScopes } from "../../src/service/job-recovery-scopes.ts";
 import { JobModelSegments } from "../../src/service/job-model-segments.ts";
+import { JobCommands } from "../../src/service/job-commands.ts";
+import { JobToolRelay } from "../../src/service/job-tool-relay.ts";
+import { deliverCodingResult } from "../../src/service/job-coding-results.ts";
 import { withJobModelWorker } from "../../src/service/job-model-worker.ts";
 import { modelFixture } from "./job-model-fixtures.ts";
 
@@ -544,5 +547,40 @@ test("fresh linked consent atomically retains the real Native outcome, cancels s
       assert.equal(f.requests(),1);
     }
     assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_execution_slots WHERE job_id IS NOT NULL")).rows[0].n,0);
+    const commands=new JobCommands();
+    for(const pending of await f.store.transaction(db=>commands.pending(db,f.key))) {
+      assert.ok(pending.payload.kind==="pause" || pending.payload.kind==="resume");
+      assert.equal((await f.store.transaction(db=>commands.applyControl(db,{...f.key,commandId:pending.receipt.commandId}))).outcome.kind,"applied");
+    }
+    await assert.rejects(f.pool.query("UPDATE birbcrew_ts.job_operations SET generation=99,state=$2 WHERE operation_id=$1",[child.operationId,JSON.stringify({kind:"dispatched"})]),{code:"23514"});
+    const active=await f.store.transaction(db=>f.executions.acquireLinked(db,named));assert.ok(active.kind==="acquired");
+    const generation=active.execution.generation;let dispatches=0,acknowledgments=0,observation:RuntimeAttempt|undefined;
+    const runtime={
+      async dispatch(input:unknown) {
+        const value=runtimeDispatch.parse(input);dispatches++;
+        assert.deepEqual(value.request,original.input);assert.equal(value.operationId,child.operationId);assert.equal(value.attemptId,child.attemptId);
+        assert.equal((await f.pool.query("SELECT state->>'kind' AS kind FROM birbcrew_ts.job_operations WHERE operation_id=$1",[child.operationId])).rows[0].kind,"dispatched");
+        observation={jobId:f.key.jobId,generation,operationId:child.operationId,attemptId:child.attemptId,inputDigest:child.inputDigest,toolKind:child.kind,
+          containerName:`crew-attempt-${child.attemptId}`,phase:{kind:"completed",result:{text:"Controlled named runtime receipt",isError:false},
+            exit:{containerId:"f".repeat(64),finishedAt:new Date().toISOString(),exitCode:0,noDescendants:true,evidenceDigest:"e".repeat(64)}}};
+        if(!paused)throw new Error("Lost named dispatch reply");
+        return observation;
+      },
+      async status() {assert.ok(observation);return observation;},
+      async acknowledge(input:unknown) {
+        const value=runtimeAcknowledgment.parse(input);acknowledgments++;assert.ok(observation);
+        if(observation.phase.kind==="completed")observation={...observation,phase:{kind:"retired",resultDigest:value.resultDigest,exit:observation.phase.exit}};
+        if(acknowledgments===1)throw new Error("Lost named acknowledgment reply");return observation;
+      },
+    };
+    const relay=new JobToolRelay({store:f.store,runtime}),request={...f.key,generation,operationId:child.operationId,kind:"owner_linked"};
+    assert.equal((await relay.advance(request)).state.kind,paused ? "completed" : "uncertain");
+    const completed=await new JobToolRelay({store:f.store,runtime}).advance(request);assert.equal(completed.state.kind,"completed");
+    assert.equal(dispatches,1);assert.equal(completed.generation,generation);assert.equal(completed.operationId,child.operationId);
+    await assert.rejects(f.store.transaction(db=>deliverCodingResult(db,{...f.key,generation,operationId:child.operationId,attemptId:child.attemptId})),{code:"operation_conflict"});
+    await assert.rejects(relay.releaseResult({...f.key,generation,operationId:child.operationId}),/Lost named acknowledgment reply/);
+    assert.equal((await relay.releaseResult({...f.key,generation,operationId:child.operationId})).phase.kind,"retired");
+    assert.equal(acknowledgments,2);assert.equal(dispatches,1);assert.equal(f.requests(),1);
+    assert.deepEqual(await f.readCheckpoint(),settled);
   });
 });

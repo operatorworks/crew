@@ -23,6 +23,8 @@ const cancellationText = {
 export async function deliverCodingResult(db: PoolClient, input: unknown) {
   const value = delivery.parse(input), journal = new JobOperations();
   const saved = await journal.currentAttempt(db, value);
+  if(saved.origin.kind!=="native")throw new OperationRefused("operation_conflict");
+  const nativeCallId=saved.origin.nativeCallId;
   let retainedAt: number | undefined;
   let linkedOperationId: string | undefined;
   if (saved.state.kind !== "completed" && saved.state.kind !== "cancelled") {
@@ -42,14 +44,14 @@ export async function deliverCodingResult(db: PoolClient, input: unknown) {
   if (checkpoint.jobId !== saved.jobId || checkpoint.episodeId !== saved.episodeId) throw new OperationRefused("operation_conflict");
   const calls = [...checkpoint.messages.flatMap(message => message.role === "assistant" ? codingCalls(message) : []),
     ...(checkpoint.pending ? codingCalls(checkpoint.pending.proposal) : [])];
-  const call = calls.find(call => call.id === saved.origin.nativeCallId);
+  const call = calls.find(call => call.id === nativeCallId);
   if (!call || canonicalDigest(parseCodingProposal({ name: call.name, arguments: call.arguments })) !== saved.inputDigest) throw new OperationRefused("operation_conflict");
-  const slot = checkpoint.pending?.slots.find(slot => slot.nativeCallId === saved.origin.nativeCallId);
-  const prior = slot?.kind === "settled" ? slot.result : checkpoint.messages.find(message => message.role === "toolResult" && message.toolCallId === saved.origin.nativeCallId);
+  const slot = checkpoint.pending?.slots.find(slot => slot.nativeCallId === nativeCallId);
+  const prior = slot?.kind === "settled" ? slot.result : checkpoint.messages.find(message => message.role === "toolResult" && message.toolCallId === nativeCallId);
   const text = saved.state.kind === "completed" ? saved.state.result.text : saved.state.kind === "cancelled" ? cancellationText[saved.state.reason] :
     linkedOperationId ? `The owner retained the unknown command outcome and authorized separate operation ${linkedOperationId}. The earlier effect may already have happened. No result is available for this original attempt.` :
       "The owner retained the unknown command outcome and stopped this job. No command result is available.";
-  const result = { role: "toolResult", toolCallId: saved.origin.nativeCallId, toolName: call.name,
+  const result = { role: "toolResult", toolCallId: nativeCallId, toolName: call.name,
     timestamp: saved.state.kind === "completed" ? Date.parse(saved.state.exit.finishedAt) : retainedAt ?? (saved.delivered ? prior?.timestamp : Date.now()),
     content: [{ type: "text", text }], isError: saved.state.kind !== "completed" || saved.state.result.isError } as const;
   if (saved.delivered) {

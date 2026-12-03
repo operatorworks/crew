@@ -6,7 +6,7 @@ import { MODEL_THINKING_LEVELS } from "@earendil-works/pi-ai/providers/model-sch
 import { codingSessionToolName, parseCodingProposal } from "./pi-coding-tools.ts";
 import { systemEntrySchema } from "./pi-state.ts";
 import { canonicalDigest } from "./canonical-json.ts";
-import { codingReferenceMessage } from "./pi-coding-references.ts";
+import { codingReferenceMessage, codingReferenceBytes } from "./pi-coding-references.ts";
 
 export const codingCheckpointBytes = 2 * 1024 * 1024;
 export const codingSessionPrefix = "crew-pi-coding-";
@@ -90,6 +90,13 @@ export function readyCodingCheckpoint(input: unknown) {
   if (!state.pending) return state;
   const results = state.pending.slots.map(saved => { if (saved.kind !== "settled") throw new Error("Coding batch still awaits a result"); return saved.result; });
   return parseCodingCheckpoint({ ...state, messages: [...state.messages, state.pending.proposal, ...results], pending: null });
+}
+/** A named effect cannot start unless its bounded custom outcome can be saved.
+ * Admission of later owner messages must preserve the same reserved headroom. */
+export function requireCodingReferenceCapacity(input:unknown) {
+  const ready=readyCodingCheckpoint(input);
+  if(ready.messages.length>=256 || Buffer.byteLength(JSON.stringify(ready))+codingReferenceBytes+1>codingCheckpointBytes)throw new Error("Coding checkpoint requires rollover before a linked operation");
+  return ready;
 }
 /** Called with the authoritative stored tool result, never an SDK acknowledgement. */
 export function settleCodingTool(input: unknown, value: unknown) {

@@ -9,6 +9,7 @@ import { canonicalDigest } from "./canonical-json.ts";
 const scope = runtimeScope.extend({ ownerId: z.string().min(1).max(256) });
 const proposal = scope.extend({ episodeId: z.uuid(), nativeCallId: z.string().min(1).max(256), request: codingToolRequest });
 const target = scope.extend({ operationId: z.uuid() });
+const advanceInput=z.union([proposal,target.extend({kind:z.literal("owner_linked")})]);
 
 /** The committed SQL start decision is the only path to dispatch. Every later
  * invocation asks about the same attempt, including after a lost dispatch reply.
@@ -21,8 +22,9 @@ export class JobToolRelay {
     this.store = input.store; this.runtime = input.runtime;
   }
   async advance(input: unknown): Promise<JobOperation> {
-    const value = proposal.parse(input);
+    const value = advanceInput.parse(input);
     const claim = await this.store.transaction(async db => {
+      if("kind" in value)return this.journal.claimLinkedStart(db,{ownerId:value.ownerId,jobId:value.jobId,generation:value.generation,operationId:value.operationId});
       const saved = await this.journal.reserve(db, { ownerId: value.ownerId, jobId: value.jobId, generation: value.generation,
         episodeId: value.episodeId, nativeCallId: value.nativeCallId, kind: value.request.kind, input: value.request });
       return this.journal.claimStart(db, { ownerId: value.ownerId, jobId: value.jobId, generation: value.generation,
@@ -30,12 +32,13 @@ export class JobToolRelay {
     });
     if (claim.kind === "settled") return claim.operation;
     const saved = claim.operation;
+    const request=codingToolRequest.parse(saved.input);
     const attemptTarget = { jobId: value.jobId, generation: value.generation, operationId: saved.operationId, attemptId: saved.attemptId };
     const journalTarget = { ...attemptTarget, ownerId: value.ownerId };
     let observation: RuntimeAttempt;
     try {
       observation = runtimeAttempt.parse(claim.kind === "start"
-        ? await this.runtime.dispatch({ ...attemptTarget, request: value.request })
+        ? await this.runtime.dispatch({ ...attemptTarget, request })
         : await this.runtime.status(attemptTarget));
     } catch (error) {
       // A transport failure cannot distinguish a lost request from a lost reply.
