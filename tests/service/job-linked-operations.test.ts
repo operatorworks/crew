@@ -15,14 +15,15 @@ import { JobModelSegments } from "../../src/service/job-model-segments.ts";
 import { JobCommands } from "../../src/service/job-commands.ts";
 import { JobToolRelay } from "../../src/service/job-tool-relay.ts";
 import { JobLinkedResults } from "../../src/service/job-linked-results.ts";
+import { JobController } from "../../src/service/job-activities.ts";
 import { deliverCodingResult } from "../../src/service/job-coding-results.ts";
 import { withJobModelWorker } from "../../src/service/job-model-worker.ts";
 import { controllerFixture as fixture } from "./job-controller-fixtures.ts";
 
 test("fresh linked consent atomically retains the real Native outcome, cancels siblings and queues a generation-free operation",async t=>{
-  for(const mode of ["running","paused","queued message","queued message rejected","interrupted","stop before permission","stop after permission","stop after unstarted generations","second unknown completed","second unknown stopped"] as const)await t.test(mode,async t=>{
+  for(const mode of ["running","paused","queued message","queued message rejected","interrupted","stop before permission","stop after permission","stop after unstarted generations","second unknown completed","second unknown stopped","owner result adopted","owner unknown retained","owner released unknown retained"] as const)await t.test(mode,async t=>{
     const paused=mode==="paused";
-    const secondUnknown=mode.startsWith("second unknown");
+    const secondUnknown=mode.startsWith("second unknown") || mode==="owner unknown retained" || mode==="owner released unknown retained";
     let expectedReference:string|undefined;
     let expectedOwnerMessage:string|undefined;
     const f=await fixture(t,(context,ordinal)=>{
@@ -190,7 +191,7 @@ test("fresh linked consent atomically retains the real Native outcome, cancels s
         assert.deepEqual(value.request,original.input);assert.equal(value.operationId,child.operationId);assert.equal(value.attemptId,child.attemptId);
         assert.equal((await f.pool.query("SELECT state->>'kind' AS kind FROM birbcrew_ts.job_operations WHERE operation_id=$1",[child.operationId])).rows[0].kind,"dispatched");
         observation={jobId:f.key.jobId,generation,operationId:child.operationId,attemptId:child.attemptId,inputDigest:child.inputDigest,toolKind:child.kind,
-          containerName:`crew-attempt-${child.attemptId}`,phase:{kind:"completed",result:{text:paused ? "Controlled\u0000named runtime receipt" : "Controlled named runtime receipt",isError:false},
+          containerName:`crew-attempt-${child.attemptId}`,phase:{kind:"completed",result:{text:paused || mode==="owner result adopted" ? "Controlled\u0000named runtime receipt" : "Controlled named runtime receipt",isError:false},
             exit:{containerId:"f".repeat(64),finishedAt:new Date().toISOString(),exitCode:0,noDescendants:true,evidenceDigest:"e".repeat(64)}}};
         if(secondUnknown)observation={...observation,phase:{kind:"uncertain",reason:"result_unproven",containerId:"f".repeat(64),termination:{
           containerId:"f".repeat(64),terminatedAt:new Date().toISOString(),noDescendants:true,evidenceDigest:"e".repeat(64)}}};
@@ -201,11 +202,27 @@ test("fresh linked consent atomically retains the real Native outcome, cancels s
       async acknowledge(input:unknown) {
         const value=runtimeAcknowledgment.parse(input);acknowledgments++;assert.ok(observation);
         if(observation.phase.kind==="completed")observation={...observation,phase:{kind:"retired",resultDigest:value.resultDigest,exit:observation.phase.exit}};
-        if(acknowledgments===1)throw new Error("Lost named acknowledgment reply");return observation;
+        if(acknowledgments===1 && mode!=="owner result adopted")throw new Error("Lost named acknowledgment reply");return observation;
       },
     };
     const relay=new JobToolRelay({store:f.store,runtime}),request={...f.key,generation,operationId:child.operationId,kind:"owner_linked"};
     assert.equal((await relay.advance(request)).state.kind,paused ? "completed" : "uncertain");
+    if(mode==="owner result adopted") {
+      await f.store.transaction(db=>f.jobs.transition(db,f.key.ownerId,f.key.jobId,{desired:"running",work:"blocked",
+        execution:{kind:"recovery_required",operationId:operationIdSchema.parse(child.operationId)}}));
+      const controller=new JobController(f.config,{store:f.store,runtime:{...f.runtime,...runtime},profile:async()=>{throw new Error("Owner recovery must not load a model profile");}});
+      await controller.tick(f.key,f.context);
+      const card=await f.store.transaction(db=>recovery.open(db,f.key));assert.ok(card && card.terminationProven);
+      const adoptedCommand=randomUUID();await admit(adoptedCommand,{kind:"resolveRecovery",disposition:"adopt_verified_result",acknowledgePossibleDuplication:false,
+        cardId:card.cardId,version:card.version,jobRevision:card.jobRevision,operationId:child.operationId,evidenceDigest:card.evidenceDigest});
+      await controller.tick(f.key,f.context);assert.equal(f.requests(),1);assert.equal(dispatches,1);assert.equal(acknowledgments,1);
+      assert.equal((await f.store.transaction(db=>f.jobs.receipt(db,f.key.ownerId,f.key.jobId,adoptedCommand))).outcome.kind,"applied");
+      const adopted=await f.store.transaction(db=>operations.get(db,{ownerId:f.key.ownerId,operationId:child.operationId}));
+      assert.equal(adopted.state.kind,"completed");assert.equal(adopted.delivered,true);
+      const checkpoint=parseCodingCheckpoint(codingJson.read(await f.readCheckpoint()));
+      assert.equal(checkpoint.messages.filter(message=>message.role==="custom").length,1);assert.equal(checkpoint.messages.filter(message=>message.role==="toolResult").length,3);
+      expectedReference=child.operationId;await f.controller().tick(f.key,f.context);assert.equal(f.requests(),2);assert.equal(dispatches,1);return;
+    }
     const completed=await new JobToolRelay({store:f.store,runtime}).advance(request);
     if(secondUnknown) {
       assert.equal(completed.state.kind,"uncertain");assert.equal(dispatches,1);assert.equal(f.requests(),1);
@@ -213,6 +230,31 @@ test("fresh linked consent atomically retains the real Native outcome, cancels s
       const unknownTermination=unknownAttempt.phase.termination;
       await f.store.transaction(db=>f.jobs.transition(db,f.key.ownerId,f.key.jobId,{desired:"running",work:"blocked",
         execution:{kind:"recovery_required",operationId:operationIdSchema.parse(child.operationId)}}));
+      if(mode==="owner unknown retained" || mode==="owner released unknown retained") {
+        if(mode==="owner released unknown retained")await withJobModelWorker({...f.config,directory:join(f.config.directory,f.key.jobId),jobId:f.key.jobId},f.store,
+          worker=>worker.releaseRecovery({...f.key,generation,workerId:active.execution.workerId,attempts:[attempt,unknownAttempt]},f.runtime));
+        const card=await f.store.transaction(db=>recovery.open(db,f.key));assert.ok(card);
+        const retainedCommand=randomUUID();await admit(retainedCommand,{kind:"resolveRecovery",disposition:"retain_uncertainty_and_stop",acknowledgePossibleDuplication:false,
+          cardId:card.cardId,version:card.version,jobRevision:card.jobRevision,operationId:child.operationId,evidenceDigest:card.evidenceDigest});
+        let terminations=0;
+        const controller=new JobController(f.config,{store:f.store,runtime:{...f.runtime,...runtime,async terminate(input:unknown){
+          const scope=runtimeDispatch.omit({operationId:true,attemptId:true,request:true}).parse(input);assert.equal(scope.generation,generation);terminations++;return [attempt,unknownAttempt];}},
+          profile:async()=>{throw new Error("Owner Stop must not load a model profile");}});
+        assert.equal((await controller.tick(f.key,f.context)).kind,"terminal");
+        assert.equal(terminations,mode==="owner unknown retained" ? 1 : 0);assert.equal(dispatches,1);assert.equal(f.requests(),1);
+        const unknown=await f.store.transaction(db=>operations.get(db,{ownerId:f.key.ownerId,operationId:child.operationId}));
+        assert.deepEqual(unknown.state,completed.state);assert.equal(unknown.delivered,true);
+        const outcome=await f.store.transaction(db=>new JobLinkedResults().deliver(db,{...f.key,operationId:child.operationId}));
+        assert.equal(outcome.reference.details.report.outcome.kind,"retained_unknown");
+        const artifact=await f.store.transaction(db=>new JobLinkedResults().get(db,{...f.key,artifactId:outcome.artifactId}));
+        assert.ok(artifact.body.outcome.kind==="retained_unknown" && "stopProof" in artifact.body.outcome);
+        assert.equal(artifact.body.outcome.stopProof.commandId,retainedCommand);assert.equal(artifact.body.outcome.stopProof.generation,generation);
+        assert.equal((await f.job()).execution.kind,"stopped");assert.equal((await f.job()).desired,"stopped");
+        assert.equal(outcome.checkpoint.messages.filter(message=>message.role==="custom").length,1);
+        assert.equal(outcome.checkpoint.messages.filter(message=>message.role==="toolResult").length,3);
+        await assert.rejects(f.pool.query("UPDATE birbcrew_ts.job_stop_proofs SET record='{}' WHERE job_id=$1",[f.key.jobId]),{code:"23514"});
+        return;
+      }
       await withJobModelWorker({...f.config,directory:join(f.config.directory,f.key.jobId),jobId:f.key.jobId},f.store,
         worker=>worker.releaseRecovery({...f.key,generation,workerId:active.execution.workerId,attempts:[attempt,unknownAttempt]},f.runtime));
       const secondScope=await f.store.transaction(db=>scopes.record(db,{...f.key,installationId:f.config.installationId,observation:{
@@ -238,7 +280,7 @@ test("fresh linked consent atomically retains the real Native outcome, cancels s
       assert.equal(retention.checkpoint.messages.filter(message=>message.role==="custom").length,1);
       assert.equal(retention.checkpoint.messages.filter(message=>message.role==="toolResult").length,3);assert.equal(f.requests(),1);
       const retainedArtifact=await f.store.transaction(db=>linkedResults.get(db,{...f.key,artifactId:retention.artifactId}));
-      assert.ok(retainedArtifact.body.outcome.kind==="retained_unknown");assert.equal(retainedArtifact.body.outcome.successorOperationId,successor.operationId);
+      assert.ok(retainedArtifact.body.outcome.kind==="retained_unknown" && "successorOperationId" in retainedArtifact.body.outcome);assert.equal(retainedArtifact.body.outcome.successorOperationId,successor.operationId);
       assert.equal(retainedArtifact.body.outcome.retentionCommandId,nextCommand);assert.equal("result" in retainedArtifact.body.outcome,false);
       if(mode==="second unknown stopped"){await stopQueued(successor);return;}
       const nextPermissionKey={...f.key,operationId:successor.operationId,installationId:f.config.installationId};
@@ -285,7 +327,9 @@ test("fresh linked consent atomically retains the real Native outcome, cancels s
     assert.ok(artifact.body.outcome.kind==="completed");
     assert.deepEqual(artifact.body.outcome.result,completed.state.kind==="completed" ? completed.state.result : null);
     assert.equal(artifact.artifact.kind,"log");assert.equal(artifact.artifact.truncated,false);
-    const projected=JSON.parse(artifact.artifact.content);assert.deepEqual(projected.outcome.result,artifact.body.outcome.result);
+    const raw=artifact.body.outcome.result.text;
+    assert.equal(raw.includes("\u0000") ? JSON.parse(artifact.artifact.content.slice(artifact.artifact.content.indexOf("\n")+1)) : artifact.artifact.content,raw);
+    assert.equal(artifact.artifact.content.includes(f.config.installationId),false);
     assert.equal(delivery.reference.role,"custom");assert.equal(delivery.reference.details.report.operationId,child.operationId);
     assert.deepEqual(delivery.checkpoint.ownerReceipts,settled.ownerReceipts);assert.equal(delivery.checkpoint.messages.length,settled.messages.length+1);
     assert.equal(delivery.checkpoint.messages.filter(message=>message.role==="toolResult").length,3);
