@@ -26,7 +26,7 @@ import { captureToolProgress } from "./job-tool-progress.ts";
 import { deliverCodingResult } from "./job-coding-results.ts";
 import { withJobModelWorker } from "./job-model-worker.ts";
 import { codingCalls, parseCodingCheckpoint, readyCodingCheckpoint, requireCodingReferenceCapacity, CodingCapacityError } from "./pi-coding-state.ts";
-import { parseCodingProposal } from "./pi-coding-tools.ts";
+import { parseCodingProposal } from "./job-tool-catalog.ts";
 import { codingJobKey, jobWakeRevision, type CodingJobActivities, type CodingJobKey, type JobTickResult } from "./job-workflow-protocol.ts";
 
 const configuration = z.strictObject({ directory: z.string().startsWith("/"), helper: z.string().startsWith("/"), installationId: z.uuid() });

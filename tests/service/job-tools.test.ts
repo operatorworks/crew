@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { codingToolDefinitions, parseCodingTool, codingToolOutcome } from "../../src/service/job-tools.ts";
+import { codingToolOutcome } from "../../src/service/job-tools.ts";
+import { codingToolDefinitions, parseCodingTool } from "../../src/service/job-tool-catalog.ts";
 
 test("coding tool proposals preserve exact file and shell text with explicit guarded edits", () => {
   const body = "\ufeff  e\u0301\n\tKeep this exactly.\n";

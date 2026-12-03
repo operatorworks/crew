@@ -2,7 +2,7 @@ import { codingCheckpointBytes, codingMessageLimit, codingToolResult, codingOwne
 import { nativeResultBytes } from "./job-native-results.ts";
 import { codingInputBudget } from "./pi-coding-context.ts";
 import { codingEpisodeReferenceBytes } from "./pi-coding-episode-reference.ts";
-import { codingSessionTools } from "./pi-coding-tools.ts";
+import { codingSessionTools } from "./job-tool-catalog.ts";
 
 export type CodingSettlementPolicy = { kind: "unqualified" } | {
   kind: "qualified"; instructions: string; model: Parameters<typeof codingInputBudget>[1];

@@ -6,7 +6,7 @@ import { questionCardSchema, jobCardSchema, jobActionSchema, commandReceiptSchem
 import { JobStore } from "./job-store.ts";
 import { OperationRefused } from "./job-operations.ts";
 import { codingCalls, parseCodingCheckpoint, settleCodingTool } from "./pi-coding-state.ts";
-import { parseCodingProposal } from "./pi-coding-tools.ts";
+import { parseCodingProposal } from "./job-tool-catalog.ts";
 import { codingCapacityCancellation } from "./pi-coding-capacity.ts";
 import { JobCodingCapacity } from "./job-coding-capacity.ts";
 import { canonicalDigest } from "./canonical-json.ts";

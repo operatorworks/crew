@@ -3,7 +3,7 @@ import { z } from "zod";
 import { clampThinkingLevel, contentText } from "@earendil-works/pi-ai";
 import { runPiWorker, type PiHost } from "./pi-launch.ts";
 import { sdkSystemEntries, type PiProfile } from "./pi.ts";
-import { codingSessionTools, parseCodingProposal } from "./pi-coding-tools.ts";
+import { codingSessionTools, parseCodingProposal } from "./job-tool-catalog.ts";
 import { codingCalls, codingSessionPrefix, parseCodingCheckpoint, readyCodingCheckpoint } from "./pi-coding-state.ts";
 import { piUsage } from "./usage-capture.ts";
 

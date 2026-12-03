@@ -5,7 +5,7 @@ import { z } from "zod";
 import { jobSchema, jobActionSchema, commandReceiptSchema, codingToolKind, operationIdSchema } from "@birbcrew/client/contract";
 import { canonical, canonicalDigest, hasProtoKey } from "./canonical-json.ts";
 import { codingCalls, parseCodingCheckpoint, requireCodingReferenceCapacity } from "./pi-coding-state.ts";
-import { parseCodingProposal } from "./pi-coding-tools.ts";
+import { jobToolCatalogMatches, parseCodingProposal } from "./job-tool-catalog.ts";
 import { runtimeAttempt, runtimeCompletion, runtimeLinkedOperation, runtimeLinkedScope } from "./job-runtime-state.ts";
 import { JobStore } from "./job-store.ts";
 import { linkedScopeArtifact } from "./job-recovery-scope-schema.ts";
@@ -77,6 +77,7 @@ export class JobOperations {
   }
   private async authority(db: PoolClient, input: z.infer<typeof scope>) {
     await this.lockJob(db, input);
+    if (!await jobToolCatalogMatches(db)) throw new OperationRefused("operation_conflict");
     const { rows: [row] } = await db.query(`SELECT generation::float8 AS generation, adoption_id AS "adoptionId", phase, termination
       FROM birbcrew_ts.job_execution_authority WHERE owner_id=$1 AND job_id=$2`, [input.ownerId, input.jobId]);
     if (!row) throw new OperationRefused("stale_generation");

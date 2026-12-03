@@ -14,6 +14,6 @@ export const codingToolRequests = {
   patch: z.strictObject({ kind: z.literal("patch"), path, oldText: body.refine(value => value.length > 0), newText: body, expectedDigest: digest }),
   command: z.strictObject({ kind: z.literal("command"), cwd: path.default("."), command: unicode.min(1).max(32768).refine(value => new TextEncoder().encode(value).length <= 32768 && !value.includes("\0")), purpose: z.enum(["inspect", "test", "build", "other"]), timeoutMs: z.int().min(1).max(600000).default(600000) }),
 };
-export const codingToolRequest = z.discriminatedUnion("kind", [codingToolRequests.read, codingToolRequests.list, codingToolRequests.search, codingToolRequests.write, codingToolRequests.patch, codingToolRequests.command]);
+export const codingToolRequest = z.discriminatedUnion("kind", [codingToolRequests.read, ...Object.values(codingToolRequests).filter(request => request !== codingToolRequests.read)]);
 export type CodingToolRequest = z.infer<typeof codingToolRequest>;
 export const codingToolKind = z.enum(codingToolRequest.options.map(option => option.shape.kind.value));

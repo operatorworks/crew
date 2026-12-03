@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { contentText } from "@earendil-works/pi-ai";
-import { codingSessionTools, parseCodingProposal } from "./pi-coding-tools.ts";
+import { codingSessionTools, parseCodingProposal } from "./job-tool-catalog.ts";
 import { codingAcknowledgement, codingCalls, codingSessionPrefix, parseCodingCheckpoint, readyCodingCheckpoint } from "./pi-coding-state.ts";
 import { continueSession } from "./pi-tools.ts";
 import { defaultInstructions, type SessionProfile } from "./pi-state.ts";

@@ -24,6 +24,22 @@ async function fixture(t: TestContext) {
   return { store, pool, journal, scope, request, target, op, adoptionId, auth, actor, jobs, member };
 }
 
+test("catalog drift blocks the first dispatch and operation schemas cannot change outside a migration", async t => {
+  const { store, pool, journal, target } = await fixture(t);
+  for (const sql of [
+    "UPDATE birbcrew_ts.job_operation_catalog SET descriptor=descriptor WHERE kind='command'",
+    "DELETE FROM birbcrew_ts.job_operation_catalog WHERE kind='command'",
+    "TRUNCATE birbcrew_ts.job_operation_catalog CASCADE",
+    "INSERT INTO birbcrew_ts.job_operation_catalog(kind,descriptor) VALUES('merge','{}')",
+  ]) await assert.rejects(pool.query(sql), /operation catalog changes require a migration/);
+  // This disposable database deliberately simulates a mismatched deployed migration.
+  await pool.query("ALTER TABLE birbcrew_ts.job_operation_catalog DISABLE TRIGGER job_operation_catalog_sealed");
+  await pool.query("UPDATE birbcrew_ts.job_operation_catalog SET descriptor=jsonb_set(descriptor,'{backend}','\"broker\"') WHERE kind='command'");
+  await pool.query("ALTER TABLE birbcrew_ts.job_operation_catalog ENABLE TRIGGER job_operation_catalog_sealed");
+  await assert.rejects(store.transaction(db => journal.claimStart(db, target)), refused("operation_conflict"));
+  assert.equal((await store.transaction(db => journal.get(db, { ownerId: target.ownerId, operationId: target.operationId }))).state.kind, "reserved");
+});
+
 test("an admitted owner message blocks the first dispatch without erasing its reservation", async t => {
   const { store, journal, scope, request, target, auth, actor, jobs } = await fixture(t);
   await auth.within(actor.header, (db, device) => jobs.admit(db, device, scope.jobId,

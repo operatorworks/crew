@@ -8,7 +8,7 @@ import { JobCommands } from "../../src/service/job-commands.ts";
 import { OperationRefused } from "../../src/service/job-operations.ts";
 import { JobOperations } from "../../src/service/job-operations.ts";
 import { deliverCodingResult } from "../../src/service/job-coding-results.ts";
-import { parseCodingProposal } from "../../src/service/pi-coding-tools.ts";
+import { parseCodingProposal } from "../../src/service/job-tool-catalog.ts";
 import { appendCodingOwnerMessage, createCodingCheckpoint, parseCodingCheckpoint } from "../../src/service/pi-coding-state.ts";
 import { runCodingPiSegment } from "../../src/service/pi-coding.ts";
 import { enrolled } from "./native-fixtures.ts";

@@ -11,7 +11,7 @@ import { codingJobKey } from "./job-workflow-protocol.ts";
 import { JobStopProofs } from "./job-stop-proofs.ts";
 import { JobExecutions } from "./job-executions.ts";
 import { codingCalls, parseCodingCheckpoint, readyCodingCheckpoint } from "./pi-coding-state.ts";
-import { parseCodingProposal } from "./pi-coding-tools.ts";
+import { parseCodingProposal } from "./job-tool-catalog.ts";
 import { deliverCodingResult } from "./job-coding-results.ts";
 import { closeOwnerInteractions } from "./job-owner-interactions.ts";
 import { JobRecoveryResults } from "./job-recovery-results.ts";

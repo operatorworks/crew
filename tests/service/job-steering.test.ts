@@ -5,7 +5,7 @@ import { contentText, fauxAssistantMessage, fauxToolCall } from "@earendil-works
 import { JobOperations, OperationRefused, type JobOperation } from "../../src/service/job-operations.ts";
 import { deliverCodingResult } from "../../src/service/job-coding-results.ts";
 import { appendCodingOwnerMessage, parseCodingCheckpoint, readyCodingCheckpoint } from "../../src/service/pi-coding-state.ts";
-import { parseCodingProposal } from "../../src/service/pi-coding-tools.ts";
+import { parseCodingProposal } from "../../src/service/job-tool-catalog.ts";
 import { runCodingPiSegment } from "../../src/service/pi-coding.ts";
 import { modelFixture } from "./job-model-fixtures.ts";
 import { releaseSqlFixture } from "./job-execution-fixtures.ts";

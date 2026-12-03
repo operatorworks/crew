@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import type { AssistantMessage, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai";
 import { MODEL_THINKING_LEVELS } from "@earendil-works/pi-ai/providers/model-schema";
-import { codingSessionToolName, parseCodingProposal } from "./pi-coding-tools.ts";
+import { codingSessionToolName, parseCodingProposal } from "./job-tool-catalog.ts";
 import { systemEntrySchema } from "./pi-state.ts";
 import { canonicalDigest } from "./canonical-json.ts";
 import { codingReferenceMessage, codingReferenceBytes } from "./pi-coding-references.ts";

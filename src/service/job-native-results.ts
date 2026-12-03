@@ -3,7 +3,7 @@ import { z } from "zod";
 import { canonical, canonicalDigest } from "./canonical-json.ts";
 import { codingJson } from "./coding-json.ts";
 import { codingToolResult } from "./pi-coding-state.ts";
-import { codingToolNameFor } from "./job-tools.ts";
+import { codingToolNameFor } from "./job-tool-catalog.ts";
 import type { JobOperation } from "./job-operations.ts";
 
 export const nativeResultBytes = 4096;

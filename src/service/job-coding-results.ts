@@ -4,7 +4,7 @@ import { z } from "zod";
 import { JobOperations, OperationRefused } from "./job-operations.ts";
 import { canonicalDigest } from "./canonical-json.ts";
 import { codingCalls, parseCodingCheckpoint, settleCodingTool } from "./pi-coding-state.ts";
-import { parseCodingProposal } from "./pi-coding-tools.ts";
+import { parseCodingProposal } from "./job-tool-catalog.ts";
 import { runtimeScope } from "./job-runtime-state.ts";
 import { jobStopProof } from "./job-stop-proofs.ts";
 import { codingToolKind } from "./job-tools.ts";
