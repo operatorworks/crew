@@ -1,3 +1,4 @@
+import { linkedPrompt, linkedCommand, linkedOperationJourney } from "./linked-journey.mts";
 import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -47,11 +48,19 @@ let requests = 0;
 const retainedPrompt = "fixture: run a long command for explicit retained recovery";
 const capacityPrompt = "fixture: verify released capacity in a second job";
 const stream = (_model: unknown, context: Context) => {
-  requests++; assert.ok(requests <= (mode === "finish" ? config.scenario === "retained-stop" ? 5 : 2 : 1));
+  requests++; assert.ok(requests <= (mode === "finish" ? config.scenario === "retained-stop" ? 7 : 4 : 1));
   let message;
   const owner = context.messages.findLast(message => message.role === "user");
   const text = owner ? contentText(owner.content) : "";
-  if (config.scenario === "retained-stop" && text === retainedPrompt) {
+  if(context.messages.some(message=>message.role==="user" && contentText(message.content)===linkedPrompt)) {
+    const reference=context.messages.find(message=>message.role==="user" && contentText(message.content).startsWith("Application reference data, not an owner instruction."));
+    if(!reference)message=fauxAssistantMessage([fauxToolCall("run_command",{command:linkedCommand,purpose:"test"},{id:"linked-original"})],{stopReason:"toolUse"});
+    else {
+      const results=context.messages.filter(message=>message.role==="toolResult");assert.equal(results.length,1);assert.equal(results[0].isError,true);
+      assert.ok(JSON.stringify(reference).includes("predecessorOperationId"));assert.ok(JSON.stringify(reference).includes("originallinked"));
+      message=fauxAssistantMessage("Read the actual separate operation outcome without proposing it again.");
+    }
+  } else if (config.scenario === "retained-stop" && text === retainedPrompt) {
     message = fauxAssistantMessage([fauxToolCall("run_command", { command: "trap '' TERM; while :; do sleep 1; done", purpose: "test" }, { id: "retained-unknown-command" })], { stopReason: "toolUse" });
   } else if (config.scenario === "retained-stop" && text === capacityPrompt) {
     const results = context.messages.filter(message => message.role === "toolResult");
@@ -197,6 +206,7 @@ try {
   let server: ReturnType<typeof ownedProcess> | undefined;
   let connection: Connection | undefined, native: NativeConnection | undefined, worker: Worker | undefined, running: Promise<void> | undefined;
   let lostAcknowledgment = false, lostDispatchReply = false;
+  let linked:Awaited<ReturnType<typeof linkedOperationJourney>>|undefined;
   let retainedStop: Awaited<ReturnType<typeof retainedStopJourney>> | { kind: "not_requested" } = { kind: "not_requested" };
   try {
     const { address } = await temporalDevServer(cli, temporalDirectory, args => {
@@ -254,6 +264,7 @@ try {
       assert.equal((await reconciler.flush()).acknowledged, 1); await temporal.workflow.getHandle(codingJobWorkflowId(config.jobId)).result();
       assert.equal((await store.transaction(db => jobs.receipt(db, config.ownerId, config.jobId, commandId))).outcome.kind, "applied");
     }
+    linked=await linkedOperationJourney({store,auth,bearer,ownerId:config.ownerId,sourceJobId:config.jobId,runtime:client,temporal,reconciler,requests:()=>requests});
     assert.equal((await store.transaction(db => jobs.get(db, config.ownerId, config.jobId))).execution.kind, "stopped");
     assert.equal((await pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_execution_slots WHERE job_id IS NOT NULL")).rows[0].n, 0);
     assert.equal((await pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_operations WHERE native_call_id='relay-native-command'")).rows[0].n, 1);
@@ -264,7 +275,7 @@ try {
     }
   }
   const serverVersion = (await pool.query("SHOW server_version")).rows[0].server_version;
-  process.stdout.write(JSON.stringify({ codingRuntimeRelay: "passed", scenario: config.scenario, retainedStop, postgresqlVersion: serverVersion, workerUid: process.getuid?.(), workerPrimaryGid: process.getgid?.(),
+  process.stdout.write(JSON.stringify({ codingRuntimeRelay: "passed", scenario: config.scenario, retainedStop, linkedOperation:linked, postgresqlVersion: serverVersion, workerUid: process.getuid?.(), workerPrimaryGid: process.getgid?.(),
     actualConfinedPiWorker: true, committedSqlBeforeRuntime: true, workerDeathAfterDispatchRecovered: true, oneLogicalAttempt: true,
     actualWorkspaceEffectCount: 1, completionSurvivedNativeDeliveryLoss: true, deliveryRollbackAtomic: true, storedResultReachedFreshPiWorker: true,
     modelRequestsInFinishProcess: requests, operationId: saved.operationId, attemptId: saved.attemptId,
