@@ -2,7 +2,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 mkdir -p .proof/bin
-for program in member-launch job-workspace job-runtime-launch job-network-guard job-worker-lock job-broker-launch; do
+for program in member-launch job-workspace job-runtime-launch job-network-guard job-worker-lock job-broker-launch job-git-push-guard; do
   binary=$(mktemp ".proof/bin/$program.XXXXXX")
   trap 'rm -f "$binary"' EXIT
   cc -std=c11 -O2 -Wall -Wextra -Werror -Wl,-z,relro,-z,now "native/$program.c" -o "$binary"

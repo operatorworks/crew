@@ -197,3 +197,29 @@ launch no process. The broker registry must still retain its actual supervised
 handle before claiming, release the gate only for a fresh committed claim,
 and preserve unknown outcomes after crashes. Production runtime and broker
 dispatch do not use this helper yet.
+
+## Remote branch preconditions
+
+`native/job-git-push-guard.c` is a broker-owned pre-push policy hook. It compares
+Git's actual remote advertisement with the prepared remote, job branch, old
+object ID and target object ID. It accepts one exact update from a literal
+object ID to `refs/heads/codex/crew-<jobId>`. Deletion, extra updates, another
+source or destination, changed remote arguments and malformed input fail.
+An empty update list is allowed only when the prepared old and target IDs
+already agree.
+
+An earlier `ls-remote` check would leave a gap before the push connection.
+The pre-push check sees that connection's advertisement. Git's normal server
+comparison then rejects a change during transfer. This permits normal
+fast-forward pushes with an exact old-ref precondition, without force or lease
+flags. Repository-provided hooks stay outside the selected policy directory.
+
+Actual disposable-Git tests cover SHA-1 and SHA-256, creation, fast-forward and
+unchanged tips, a rewind that would otherwise allow fast-forward, rejected
+non-fast-forward updates, wrong refs, extra tags, hostile repository hooks,
+and deletion of the remote ref after advertisement. This helper starts no
+subprocess and accepts no command. The broker's push recipe must still select
+and verify its protected hook directory; credential handling, durable result
+retention and SQL reconciliation remain pending integration.
+
+The policy uses Git's documented [pre-push hook contract](https://git-scm.com/docs/githooks#_pre_push).
