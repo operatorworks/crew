@@ -22,11 +22,13 @@ export const recoveryResolutionSchema = z.discriminatedUnion("disposition", [
     scopeArtifactId:artifactIdSchema,scopeDigest:digestSchema}),
   z.strictObject({...recoveryResolutionFields,disposition:recoveryDispositionSchema.exclude(["authorize_linked_operation"]),acknowledgePossibleDuplication:z.boolean()}),
 ]);
+export const jobMessageActionSchema = z.strictObject({ kind: z.literal("message"), text: utf8Text(65_536).min(1) });
+export const jobAnswerActionSchema = z.strictObject({ kind: z.literal("answer"), cardId: cardIdSchema, version: z.int().positive(), text: utf8Text(65_536).min(1) });
 export const jobActionSchema = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("message"), text: utf8Text(65_536).min(1) }),
+  jobMessageActionSchema,
   z.strictObject({ kind: z.enum(["interrupt", "pause", "resume", "stop"]) }),
   z.strictObject({ kind: z.literal("decide"), cardId: cardIdSchema, version: z.int().positive(), choice: z.enum(["approve", "reject"]) }),
-  z.strictObject({ kind: z.literal("answer"), cardId: cardIdSchema, version: z.int().positive(), text: utf8Text(65_536).min(1) }),
+  jobAnswerActionSchema,
   recoveryResolutionSchema,
 ]);
 export const jobCommandSchema = z.strictObject({ commandId: commandIdSchema, action: jobActionSchema });

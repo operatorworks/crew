@@ -3,7 +3,7 @@ import type { PoolClient } from "pg";
 import { z } from "zod";
 import { VERSION } from "@earendil-works/pi-coding-agent";
 import { contentText } from "@earendil-works/pi-ai";
-import { commandReceiptSchema, jobSchema } from "@birbcrew/client/contract";
+import { jobSchema } from "@birbcrew/client/contract";
 import type { PiProfile } from "./pi.ts";
 import { defaultInstructions } from "./pi-state.ts";
 import { JobStore } from "./job-store.ts";
@@ -13,13 +13,14 @@ import { OperationRefused } from "./job-operations.ts";
 import { canonicalDigest } from "./canonical-json.ts";
 import { codingJson } from "./coding-json.ts";
 import { createCodingCheckpoint, appendCodingOwnerMessage, parseCodingCheckpoint, readyCodingCheckpoint, CodingCapacityError } from "./pi-coding-state.ts";
+import { JobOwnerEvidence, OwnerEvidenceConflict } from "./job-owner-evidence.ts";
 import { JobEpisodeBudget } from "./job-episode-budget.ts";
 import { codingSummarySource } from "./job-episode-summary-source.ts";
 import { runtimeWorkspaceSnapshotReceipt } from "./job-workspace-snapshot-contract.ts";
 import { runtimeCompletion } from "./job-runtime-state.ts";
 import { createCodingEpisodeReference } from "./pi-coding-episode-reference.ts";
 import { episodeKey, episodeExecution, episodeContext, episodeRollover, episodeRootManifest, episodeOpenManifest, episodeManifest,
-  episodeSourceFacts, episodeOwnerFact, episodePendingFact, episodeOperationFact, type EpisodeRollover } from "./job-episode-state.ts";
+  episodeSourceFacts, episodePendingFact, episodeOperationFact, type EpisodeRollover } from "./job-episode-state.ts";
 
 const busy = () => new OperationRefused("operation_busy");
 const conflict = () => new OperationRefused("operation_conflict");
@@ -129,22 +130,9 @@ export class JobEpisodes {
   private async owners(db: PoolClient, saved: Awaited<ReturnType<JobEpisodes["read"]>>) {
     if (!saved.checkpoint) throw conflict();
     const ids = saved.checkpoint.ownerReceipts.map(receipt => receipt.commandId);
-    const { rows } = await db.query(`SELECT c.command_id,c.admission_sequence::float8 AS admission,c.payload,c.receipt,q.body->>'question' AS question,q.card_id,q.native_call_id,
-      (SELECT min(sequence)::float8 FROM birbcrew_ts.job_events WHERE job_id=c.job_id AND event->'payload'->>'commandId'=c.command_id::text) AS source
-      FROM birbcrew_ts.job_commands c LEFT JOIN birbcrew_ts.job_cards q ON q.job_id=c.job_id AND q.card_id::text=c.payload->>'cardId'
-      WHERE c.owner_id=$1 AND c.job_id=$2 AND c.receipt->'outcome'->>'kind'='applied' AND (
-        (c.command_id=ANY($3::uuid[]) AND c.payload->>'kind' IN ('create','message','answer')) OR
-        (c.payload->>'kind'='answer' AND q.episode_id=$4))
-      ORDER BY (c.receipt->'outcome'->>'eventSequence')::bigint,c.admission_sequence LIMIT 257`, [saved.key.ownerId,saved.key.jobId,ids,saved.job.activeEpisode]);
-    const owners = rows.map(row => {
-      const body = codingJson.read(row.payload), payload = z.object({ kind: z.enum(["create","message","answer"]), text: z.string() }).parse(body);
-      const receipt = commandReceiptSchema.parse(codingJson.read(row.receipt));
-      if (receipt.outcome.kind !== "applied" || receipt.payloadDigest !== canonicalDigest(body) || receipt.commandId !== row.command_id ||
-          receipt.jobId !== saved.key.jobId || receipt.admissionSequence !== row.admission) throw conflict();
-      return episodeOwnerFact.parse({ commandId: row.command_id, admissionSequence: row.admission, appliedSequence: receipt.outcome.eventSequence,
-        sourceEventSequence: row.source, receiptDigest: canonicalDigest(receipt), kind: payload.kind, text: payload.text, textDigest: canonicalDigest(payload.text),
-        cardId: row.card_id ?? null, nativeCallId: row.native_call_id ?? null, question: row.question ?? null });
-    });
+    let owners: Awaited<ReturnType<JobOwnerEvidence["episode"]>>;
+    try { owners = await new JobOwnerEvidence().episode(db, { ...saved.key, episodeId: saved.job.activeEpisode, ownerCommandIds: ids }); }
+    catch (error) { if (error instanceof OwnerEvidenceConflict) throw conflict(); throw error; }
     const users = saved.checkpoint.messages.filter(message => message.role === "user");
     if (users.length !== saved.checkpoint.ownerReceipts.length) throw conflict();
     for (const [index,receipt] of saved.checkpoint.ownerReceipts.entries()) {

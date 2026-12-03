@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { runtimeWorkspaceSnapshotReceipt } from "./job-workspace-snapshot-contract.ts";
 import { codingToolKind } from "@birbcrew/client/contract";
+import { ownerTextFact } from "./job-owner-evidence.ts";
 
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const integer = z.int().nonnegative().max(Number.MAX_SAFE_INTEGER);
@@ -34,9 +35,7 @@ export const episodeOperationFact = z.strictObject({ operationId: z.uuid(), atte
     z.strictObject({ kind: z.enum(["cancelled", "cancelled_unstarted"]), reason: z.string().min(1).max(64) }),
     z.strictObject({ kind: z.literal("uncertain"), reason: z.string().min(1).max(64), linkedSuccessorId: z.uuid().nullable() }),
   ]) });
-export const episodeOwnerFact = z.strictObject({ commandId: z.uuid(), admissionSequence: integer.positive(), appliedSequence: integer.positive(),
-  sourceEventSequence: integer.positive(), receiptDigest: digest, kind: z.enum(["create", "message", "answer"]), text: z.string(), textDigest: digest,
-  cardId: z.uuid().nullable(), nativeCallId: z.string().nullable(), question: z.string().nullable() });
+export const episodeOwnerFact = ownerTextFact;
 export const episodeSourceFacts = z.strictObject({ context: episodeContext, owners: z.array(episodeOwnerFact).max(256), operations: z.array(episodeOperationFact).max(4096),
   pending: z.array(episodePendingFact).max(256) }).refine(value => Buffer.byteLength(JSON.stringify(value)) <= 8 * 1024 * 1024);
 const publicationValue = z.discriminatedUnion("kind", [z.strictObject({ kind: z.literal("unavailable") }), z.strictObject({ kind: z.literal("recorded"), value: z.string().min(1) })]);

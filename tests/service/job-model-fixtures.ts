@@ -6,9 +6,10 @@ import { createAssistantMessageEventStream, createProvider, fauxAssistantMessage
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { JobExecutions } from "../../src/service/job-executions.ts";
 import { JobModelSegments } from "../../src/service/job-model-segments.ts";
+import { JobCommands } from "../../src/service/job-commands.ts";
 import { JobEpisodes } from "../../src/service/job-episodes.ts";
 import { JobStore } from "../../src/service/job-store.ts";
-import { appendCodingOwnerMessage, createCodingCheckpoint } from "../../src/service/pi-coding-state.ts";
+import { parseCodingCheckpoint } from "../../src/service/pi-coding-state.ts";
 import { runCodingPiSegment } from "../../src/service/pi-coding.ts";
 import { enrolled, nativeDatabase } from "./native-fixtures.ts";
 
@@ -38,10 +39,12 @@ export async function modelFixture(t: TestContext, tools: boolean | ((context: C
     return output;
   };
   modelRuntime.registerNativeProvider(createProvider({ id: model.provider, models: [model], auth: { apiKey: { name: "Offline fixture", resolve: async () => ({ auth: {} }) } }, api: { stream, streamSimple: stream } }));
-  const checkpoint = appendCodingOwnerMessage(createCodingCheckpoint({ jobId, episodeId: job.activeEpisode, model: { api: model.api, provider: model.provider, id: model.id } }), { commandId, text, timestamp: Date.now() });
-  await store.transaction(async db => {
-    await db.query("UPDATE birbcrew_ts.job_episodes SET checkpoint=$2 WHERE episode_id=$1", [job.activeEpisode, JSON.stringify(checkpoint)]);
-    await db.query("UPDATE birbcrew_ts.job_commands SET receipt=jsonb_set(receipt,'{outcome}',$2::jsonb) WHERE command_id=$1", [commandId, JSON.stringify({ kind: "applied", eventSequence: job.latestEventSequence })]);
+  const checkpoint = await store.transaction(async db => {
+    const commands = new JobCommands(), key = { ownerId: actor.ownerId, jobId };
+    await commands.initialize(db, key, { api: model.api, provider: model.provider, id: model.id });
+    await commands.applyMessage(db, { ...key, commandId });
+    const { rows: [row] } = await db.query("SELECT checkpoint FROM birbcrew_ts.job_episodes WHERE episode_id=$1", [job.activeEpisode]);
+    return parseCodingCheckpoint(row.checkpoint);
   });
   const input = { ...scope, episodeId: job.activeEpisode };
   const proof = { workerId: scope.workerId, terminatedAt: new Date().toISOString(), evidenceDigest: "a".repeat(64) };
