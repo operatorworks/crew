@@ -21,11 +21,14 @@ test("episode admission counts consumed owner receipts rather than already-visib
     await f.store.transaction(db => commands.applyMessage(db, { ...key, commandId }));
   }
   const before = await read(); assert.equal(before.used, 31); assert.equal(before.ownerFits, false); assert.equal(before.modelFits, false);
+  await assert.rejects(f.store.transaction(db => f.models.reserve(db, f.input)), CodingCapacityError);
+  assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_model_segments")).rows[0].n, 0);
   const commandId = randomUUID();
   await f.auth.within(f.actor.header, (db, actor) => f.jobs.admit(db, actor, key.jobId, { commandId, action: { kind: "message", text: "Still durably queued" } }));
   assert.deepEqual(await read(), before);
   await assert.rejects(f.store.transaction(db => budgets.admitOwner(db, key)), CodingCapacityError);
   await assert.rejects(f.store.transaction(db => budgets.admitModel(db, key)), CodingCapacityError);
+  await assert.rejects(f.store.transaction(db => commands.applyMessage(db, { ...key, commandId })), CodingCapacityError);
   assert.equal((await f.store.transaction(db => f.jobs.receipt(db, key.ownerId, key.jobId, commandId))).outcome.kind, "admitted");
   assert.equal(f.requests(), 0);
 });

@@ -9,6 +9,7 @@ import { appendCodingOwnerMessage, createCodingCheckpoint, parseCodingCheckpoint
   requireCodingReferenceCapacity, CodingCapacityError, type CodingCheckpoint } from "./pi-coding-state.ts";
 import { canonicalDigest } from "./canonical-json.ts";
 import { closeOwnerInteractions } from "./job-owner-interactions.ts";
+import { JobEpisodeBudget } from "./job-episode-budget.ts";
 
 const scope = z.strictObject({ ownerId: z.string().min(1).max(256), jobId: z.uuid() });
 const target = scope.extend({ commandId: z.uuid() });
@@ -20,6 +21,7 @@ const busy = () => new OperationRefused("operation_busy");
  * kills a process, or treats lease expiry as physical evidence. */
 export class JobCommands {
   private readonly jobs = new JobStore();
+  private readonly budgets = new JobEpisodeBudget();
   async pending(db: PoolClient, input: unknown) {
     const value = scope.parse(input); await this.jobs.get(db, value.ownerId, value.jobId);
     const { rows } = await db.query(`SELECT payload,receipt FROM birbcrew_ts.job_commands WHERE owner_id=$1 AND job_id=$2
@@ -97,6 +99,7 @@ export class JobCommands {
     const timestamp = Date.parse(z.iso.datetime().parse(source.at));
     let next:CodingCheckpoint;
     try {
+      await this.budgets.admitOwner(db, { ownerId: value.ownerId, jobId: value.jobId });
       next=appendCodingOwnerMessage(prior,{commandId:value.commandId,text:saved.payload.text,timestamp});
       if(queued)requireCodingReferenceCapacity(next);
     } catch(error) {

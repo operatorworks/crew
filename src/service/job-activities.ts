@@ -56,6 +56,10 @@ export class JobController {
     this.config = configuration.parse(input); this.store = dependencies.store; this.runtime = dependencies.runtime; this.profile = dependencies.profile;
     this.relay = new JobToolRelay({ store: this.store, runtime: this.runtime });
   }
+  private async resolveProfile(key: CodingJobKey, saved: z.infer<typeof snapshot>) {
+    const profile = await this.profile(key, saved);
+    return this.store.transaction(db => this.episodes.pinProfile(db, key, profile));
+  }
   private async read(key: CodingJobKey) {
     return this.store.transaction(async db => {
       if (!(await db.query("SELECT 1 FROM birbcrew_ts.recovery_control WHERE singleton AND phase='active' FOR SHARE")).rowCount) throw new OperationRefused("recovery_required");
@@ -95,6 +99,7 @@ export class JobController {
           default: return; // Publication decisions require their own effect handler.
         }
       } catch (error) {
+        if (error instanceof CodingCapacityError) return;
         if (error instanceof OperationRefused && error.code === "operation_busy") return;
         throw error;
       }
@@ -155,8 +160,7 @@ export class JobController {
     let profile: PiProfile | undefined;
     if (!urgent && source.kind !== "source_blocked" && (summary?.state.kind === "started" || !summary || summary.state.kind === "reserved")) {
       try {
-        const resolved = await this.profile(key, saved.snapshot);
-        profile = await this.store.transaction(db => this.episodes.pinProfile(db, key, resolved));
+        profile = await this.resolveProfile(key, saved.snapshot);
       } catch (error) { if (summary?.state.kind !== "started") await worker.release(scope, this.runtime); throw error; }
     }
     const adopted = await this.runtime.adopt({ jobId: key.jobId, previousGeneration: claim.generation - 1, adoptionId: claim.adoptionId });
@@ -387,14 +391,18 @@ export class JobController {
       if ((await this.store.transaction(db => this.episodes.state(db, key))).kind !== "open") return this.runEpisode(key, worker, context);
       if (!saved.execution || saved.execution.state.kind === "released") {
         if (!saved.checkpoint && !saved.pending.some(command => command.payload.kind === "stop")) {
-          profile = await this.profile(key, saved.snapshot);
+          profile = await this.resolveProfile(key, saved.snapshot);
           const model = { api: profile.model.api, provider: profile.model.provider, id: profile.model.id };
           await this.store.transaction(db => this.commands.initialize(db, key, model));
         }
         await this.apply(key); saved = await this.read(key);
         const outcome = await this.result(key);
+        if (outcome.kind === "ready" || (saved.job.desired === "running" && saved.pending.some(row => row.payload.kind === "create" || row.payload.kind === "message"))) {
+          profile ??= await this.resolveProfile(key, saved.snapshot);
+        }
+        if ((await this.store.transaction(db => this.episodes.prepare(db, key))).kind !== "open") return this.runEpisode(key, worker, context);
         if (outcome.kind !== "ready") return outcome;
-        profile ??= await this.profile(key, saved.snapshot);
+        profile ??= await this.resolveProfile(key, saved.snapshot);
       }
       const admission = await this.store.transaction(db => this.executions.acquire(db, key));
       if (admission.kind === "parked") return this.result(key);
@@ -414,7 +422,7 @@ export class JobController {
       });
       const urgent = saved.job.desired === "stopped" || saved.pending.some(row => row.payload.kind === "stop" || row.payload.kind === "interrupt");
       if (!urgent && (model?.unsettled || (!model && !saved.pending.length && saved.job.desired === "running"))) {
-        try { profile ??= await this.profile(key, saved.snapshot); }
+        try { profile ??= await this.resolveProfile(key, saved.snapshot); }
         catch (error) {
           // A missing credential/model cannot strand a known never-started
           // cycle. Started inference still requires its physical reconciliation.
@@ -428,7 +436,7 @@ export class JobController {
         saved = await this.read(key);
         if (profile && !signal.aborted && (model?.unsettled || (!model && !saved.pending.length && saved.job.desired === "running"))) {
           try { await worker.advance({ ...scope, episodeId: saved.job.activeEpisode }, { profile, signal }); }
-          catch (error) { if (!(error instanceof OperationRefused) || error.code !== "operation_busy") throw error; }
+          catch (error) { if (!(error instanceof CodingCapacityError) && (!(error instanceof OperationRefused) || error.code !== "operation_busy")) throw error; }
         }
         for (let i = 0; i < 24; i++) {
           saved = await this.read(key);

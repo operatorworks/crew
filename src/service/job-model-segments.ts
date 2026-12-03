@@ -15,6 +15,7 @@ import { planCodingSettlement } from "./pi-coding-capacity.ts";
 import { codingContextRefusal } from "./pi-coding-context.ts";
 import { codingSummaryInput } from "./pi-coding-summary-state.ts";
 import { codingSummarySource, codingSummaryRequest } from "./job-episode-summary-source.ts";
+import { JobEpisodeBudget } from "./job-episode-budget.ts";
 
 const scope = z.strictObject({ ownerId: z.string().min(1).max(256), jobId: z.uuid(), generation: z.int().positive().max(Number.MAX_SAFE_INTEGER), workerId: z.uuid() });
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
@@ -50,6 +51,7 @@ const columns = `owner_id AS "ownerId",job_id AS "jobId",generation::float8 AS g
 export class JobModelSegments {
   private readonly executions = new JobExecutions();
   private readonly jobs = new JobStore();
+  private readonly budgets = new JobEpisodeBudget();
   private async authority(db: PoolClient, value: z.infer<typeof scope>) {
     const execution=await this.executions.heartbeat(db, { ownerId: value.ownerId, jobId: value.jobId, generation: value.generation, workerId: value.workerId });
     if(execution.origin.kind!=="model")throw new OperationRefused("operation_busy");
@@ -95,6 +97,7 @@ export class JobModelSegments {
     if (last?.role === "custom" && last.customType === "crew.episode-summary.v1") throw new OperationRefused("operation_busy");
     if (!prepared.messages.some(message => message.role === "user") || prepared.segmentIds.length >= 128) throw new OperationRefused("recovery_required");
     if (last?.role !== "user" && last?.role !== "toolResult" && !(last?.role === "custom" && last.customType === "crew.linked-effect-result.v1")) throw new OperationRefused("operation_busy");
+    await this.budgets.admitModel(db, { ownerId: value.ownerId, jobId: value.jobId });
     const saved = segment.parse({ ...value, segmentId: randomUUID(), sessionId: prepared.sessionId, inputDigest: canonicalDigest(prepared), modelDigest: canonicalDigest(prepared.model), purpose: { kind: "coding" }, state: { kind: "reserved" } });
     await db.query(`UPDATE birbcrew_ts.job_episodes SET checkpoint=$3 WHERE owner_id=$1 AND episode_id=$2`, [value.ownerId, value.episodeId, codingJson.stringify(prepared)]);
     await db.query(`INSERT INTO birbcrew_ts.job_model_segments(owner_id,job_id,generation,worker_id,episode_id,segment_id,session_id,input_digest,model_digest,state)

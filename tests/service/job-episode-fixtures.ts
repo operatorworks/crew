@@ -25,15 +25,7 @@ export async function episodeFixture(t: TestContext, queued: boolean | null = tr
   const scope = { ...f.key, generation: claim.execution.generation, workerId: claim.execution.workerId };
   const assigned = await f.store.transaction(db => episodes.assignCapture(db, scope));
   if (assigned.kind !== "source_pending" || assigned.capture.kind !== "scoped") throw new Error("Missing capture identity");
-  const root = await mkdtemp(join(tmpdir(), "crew-episode-tree-")); t.after(() => rm(root, { recursive: true, force: true }));
-  await mkdir(join(root, "workspace"), { mode: 0o700 }); await mkdir(join(root, "private"), { mode: 0o700 });
-  await writeFile(join(root, "workspace", "exact.txt"), "\u0000e\u0301 🪶\r\n", { mode: 0o600 });
-  const lease = { jobId: f.scope.jobId, root, projectId: 1000000, phase: "ready", policyDigest: "a".repeat(64), poolUuid: randomUUID(),
-    device: String((await stat(root)).dev), bytes: 1048576, inodes: 1000 };
-  // Actual local content traversal with controlled runtime metadata. The
-  // privileged CI and current-host KVM gates qualify the runtime boundary.
-  const captureRuntime = async (input: unknown) => ({ ...await captureWorkspaceSnapshot({ request: workspaceSnapshotRequest.parse(input),
-    lease, directory: join(root, "private"), installationId: f.config.installationId }), runtimePolicyDigest: "b".repeat(64) });
+  const captureRuntime = await localEpisodeCapture(t, f.scope.jobId, f.config.installationId);
   const observation = await captureRuntime({ jobId: f.scope.jobId, generation: scope.generation, captureId: assigned.capture.captureId });
   const capture = () => f.store.transaction(db => episodes.capture(db, { ...scope, observation, installationId: f.config.installationId }));
   const workerConfig = { ...f.config, directory: join(f.config.directory, f.scope.jobId), jobId: f.scope.jobId };
@@ -46,4 +38,17 @@ export async function episodeFixture(t: TestContext, queued: boolean | null = tr
   };
   return { ...f, episodes, predecessorId, before, commandId, pending, assigned, scope, observation, capture, captureRuntime, summarize,
     activate: () => f.store.transaction(db => episodes.activate(db, { ...f.key, episodeId: predecessorId })) };
+}
+
+export async function localEpisodeCapture(t: TestContext, jobId: string, installationId: string) {
+  const root = await mkdtemp(join(tmpdir(), "crew-episode-tree-")); t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, "workspace"), { mode: 0o700 }); await mkdir(join(root, "private"), { mode: 0o700 });
+  await writeFile(join(root, "workspace", "exact.txt"), "\u0000e\u0301 🪶\r\n", { mode: 0o600 });
+  const lease = { jobId: jobId, root, projectId: 1000000, phase: "ready", policyDigest: "a".repeat(64), poolUuid: randomUUID(),
+    device: String((await stat(root)).dev), bytes: 1048576, inodes: 1000 };
+  // Actual local content traversal with controlled runtime metadata. The
+  // privileged CI and current-host KVM gates qualify the runtime boundary.
+  const captureRuntime = async (input: unknown) => ({ ...await captureWorkspaceSnapshot({ request: workspaceSnapshotRequest.parse(input),
+    lease, directory: join(root, "private"), installationId: installationId }), runtimePolicyDigest: "b".repeat(64) });
+  return captureRuntime;
 }

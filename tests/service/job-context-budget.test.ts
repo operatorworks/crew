@@ -157,5 +157,6 @@ test("a durable input refusal records zero provider requests and releases capaci
   assert.deepEqual(await f.readCheckpoint(), checkpoint);
   for (let i = 0; i < 3; i++) await f.controller(profile).tick(f.key, f.context);
   assert.equal(f.requests(), 0); assert.equal(prepared, 0);
+  assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_episodes")).rows[0].n, 1, "An impossible fresh context cannot pay for repeated summaries");
   await f.admit("stop"); assert.equal((await f.controller(profile).tick(f.key, f.context)).kind, "terminal");
 });

@@ -12,7 +12,8 @@ import { JobModelSegments } from "./job-model-segments.ts";
 import { OperationRefused } from "./job-operations.ts";
 import { canonicalDigest } from "./canonical-json.ts";
 import { codingJson } from "./coding-json.ts";
-import { createCodingCheckpoint, appendCodingOwnerMessage, parseCodingCheckpoint, readyCodingCheckpoint } from "./pi-coding-state.ts";
+import { createCodingCheckpoint, appendCodingOwnerMessage, parseCodingCheckpoint, readyCodingCheckpoint, CodingCapacityError } from "./pi-coding-state.ts";
+import { JobEpisodeBudget } from "./job-episode-budget.ts";
 import { codingSummarySource } from "./job-episode-summary-source.ts";
 import { runtimeWorkspaceSnapshotReceipt } from "./job-workspace-snapshot-contract.ts";
 import { runtimeCompletion } from "./job-runtime-state.ts";
@@ -29,6 +30,7 @@ export class JobEpisodes {
   private readonly jobs = new JobStore();
   private readonly executions = new JobExecutions();
   private readonly models = new JobModelSegments();
+  private readonly budgets = new JobEpisodeBudget();
   private async read(db: PoolClient, input: z.infer<typeof episodeKey>) {
     const key = episodeKey.parse({ ownerId: input.ownerId, jobId: input.jobId }), job = await this.jobs.get(db, key.ownerId, key.jobId, true);
     const { rows: [row] } = await db.query(`SELECT e.checkpoint,e.manifest,e.rollover,e.predecessor,j.profile,j.instructions,j.memory_snapshot,j.last_admission::float8 AS revision
@@ -40,6 +42,28 @@ export class JobEpisodes {
     return { key, job, row, checkpoint, rollover: episodeRollover.parse(codingJson.read(row.rollover)) };
   }
   async state(db: PoolClient, input: unknown) { const saved = await this.read(db, episodeKey.parse(input)); return saved.rollover; }
+  async prepare(db: PoolClient, input: unknown) {
+    const key = episodeKey.parse(input), saved = await this.read(db, key);
+    if (saved.rollover.kind !== "open" || !saved.checkpoint || saved.checkpoint.pending?.slots.some(slot => slot.kind === "proposed") ||
+        saved.job.desired !== "running" || ["paused","interrupted","stopping","stopped","recovery_required"].includes(saved.job.execution.kind) ||
+        ["waiting_owner","watching_pr","merged","closed_unmerged"].includes(saved.job.work)) return saved.rollover;
+    const execution = await this.executions.get(db, key); if (execution && execution.state.kind !== "released") return saved.rollover;
+    const checkpoint = readyCodingCheckpoint(saved.checkpoint), last = checkpoint.messages.findLast(message => message.role !== "system");
+    const continuing = last?.role === "user" || last?.role === "toolResult" || (last?.role === "custom" && last.customType === "crew.linked-effect-result.v1");
+    const budget = await this.budgets.read(db, key);
+    let reason: "admission" | "checkpoint" | "context" | null = continuing && !budget.modelFits ? "admission" : null;
+    const { rows: [pending] } = await db.query("SELECT command_id,payload FROM birbcrew_ts.job_commands WHERE owner_id=$1 AND job_id=$2 AND receipt->'outcome'->>'kind'='admitted' AND payload->>'kind' IN ('create','message') ORDER BY admission_sequence LIMIT 1", [key.ownerId,key.jobId]);
+    if (pending) {
+      if (!budget.ownerFits) reason = "admission";
+      else try { appendCodingOwnerMessage(checkpoint, { commandId: pending.command_id, text: z.object({ text: z.string() }).parse(pending.payload).text, timestamp: Date.now() }); }
+      catch (error) { if (!(error instanceof CodingCapacityError)) throw error; reason = "checkpoint"; }
+    }
+    if (!reason && continuing && checkpoint.messages.some(message => message.role === "assistant" || message.role === "toolResult")) {
+      const { rows: [rejected] } = await db.query("SELECT state->>'kind' AS kind FROM birbcrew_ts.job_model_segments WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3 AND input_digest=$4 AND state->>'kind' IN ('input_rejected','rejected') LIMIT 1", [key.ownerId,key.jobId,saved.job.activeEpisode,canonicalDigest(checkpoint)]);
+      if (rejected) reason = rejected.kind === "input_rejected" ? "context" : "checkpoint";
+    }
+    return reason ? this.request(db, { ...key, reason }) : saved.rollover;
+  }
   async summary(db: PoolClient, input: unknown) {
     const saved = await this.read(db, episodeKey.parse(input));
     const { rows: [row] } = await db.query("SELECT segment_id FROM birbcrew_ts.job_model_segments WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3 AND purpose->>'kind'='episode_summary'", [saved.key.ownerId,saved.key.jobId,saved.job.activeEpisode]);
