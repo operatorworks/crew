@@ -107,6 +107,7 @@ export class JobController {
     if (!saved.execution || saved.execution.state.kind === "released") {
       if (saved.job.execution.kind === "stopped" || ["merged", "closed_unmerged"].includes(saved.job.work)) return { kind: "terminal", revision };
       const checkpoint = saved.checkpoint;
+      if ((await this.store.transaction(db => db.query("SELECT 1 FROM birbcrew_ts.job_model_segments WHERE job_id=$1 AND episode_id=$2 AND purpose->>'kind'='episode_summary'", [key.jobId,saved.job.activeEpisode]))).rowCount) return { kind: "waiting", revision, delayMs: 10_000 };
       const ready = checkpoint && !checkpoint.pending?.slots.some(slot => slot.kind === "proposed") ? readyCodingCheckpoint(checkpoint) : null;
       if (ready && (await this.store.transaction(db => db.query(`SELECT 1 FROM birbcrew_ts.job_model_segments WHERE owner_id=$1 AND job_id=$2
         AND episode_id=$3 AND input_digest=$4 AND state->>'kind' IN ('rejected','input_rejected') LIMIT 1`, [key.ownerId,key.jobId,ready.episodeId,canonicalDigest(ready)]))).rowCount) {

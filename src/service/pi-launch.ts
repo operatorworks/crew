@@ -204,11 +204,11 @@ function supervise(directory: string, command: PiCommand, host: PiHost) {
       let settled = false;
       const sent = new Map<number, number>();
       try {
-        if (command.kind === "coding") requireCodingInput(context, profile.model);
+        if (command.kind === "coding" || command.kind === "coding_summary") requireCodingInput(context, profile.model);
         const extension = await (hooks ??= providerHooks(profile));
         const events = profile.modelRuntime.streamSimple(profile.model, context, {
           ...options, maxRetries: 0, identity: identity(), ...extension.options, signal: AbortSignal.any([working(), controller.signal]),
-          ...(command.kind === "coding" ? { maxTokens: Math.min(codingResponseTokens, profile.model.maxTokens),
+          ...(command.kind === "coding" || command.kind === "coding_summary" ? { maxTokens: Math.min(codingResponseTokens, profile.model.maxTokens),
             async onPayload(payload: unknown) {
               const projected = await extension.options.onPayload?.(payload) ?? payload;
               try { requireCodingInput(projected, profile.model, "payload"); }

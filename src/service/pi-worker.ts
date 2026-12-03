@@ -9,6 +9,7 @@ import { runSegment } from "./pi-session.ts";
 import type { SessionProfile } from "./pi-state.ts";
 import { runTrustedSession } from "./trusted-pi-session.ts";
 import { runCodingSession } from "./pi-coding-session.ts";
+import { runCodingSummarySession } from "./pi-coding-summary-session.ts";
 
 // Started only by pi-launch.ts through the member launcher: no credentials, no sockets, only descriptor 3.
 // Pi sessions here must stay in memory: file-backed Pi storage locks with utimes, which the launcher refuses.
@@ -66,6 +67,7 @@ async function run(command: PiStart) {
     return runTrustedSession({ ...command.input, signal, dispatch, onToolDelivered: (delivered) => send({ delivered }) }, profile);
   }
   if (command.kind === "coding") return runCodingSession(command.input, profile);
+  if (command.kind === "coding_summary") return runCodingSummarySession(command.input, profile);
   return runSegment({ ...command.input, signal }, profile, command.mode);
 }
 

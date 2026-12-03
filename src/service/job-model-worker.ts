@@ -18,12 +18,15 @@ import { canonicalDigest } from "./canonical-json.ts";
 import { segmentUsage } from "./usage-capture.ts";
 import { recoveryCleanupRequest } from "./job-recovery-cleanups.ts";
 import { CodingContextRejected, codingContextRefusal } from "./pi-coding-context.ts";
+import { runCodingSummary } from "./pi-coding-summary.ts";
 
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const identity = z.strictObject({ machine: digest, boot: z.uuid(), pid: z.int().positive(), ticks: z.string().regex(/^[0-9]+$/), uid: z.int().nonnegative() });
 const success = z.strictObject({ kind: z.literal("result"), checkpoint: z.unknown().transform(parseCodingCheckpoint), text: utf8Text(65536), usage: segmentUsage });
+const summarySuccess = z.strictObject({ kind: z.literal("summary_result"), accepted: z.boolean(), sourceId: z.uuid(), sourceDigest: digest, responseDigest: digest,
+  text: z.string().max(65536).refine(text => text.isWellFormed() && Buffer.byteLength(text) <= 65536), usage: segmentUsage });
 const outcome = z.discriminatedUnion("kind", [success, z.strictObject({ kind: z.literal("failed") }),
-  z.strictObject({ kind: z.literal("input_rejected"), budget: codingContextRefusal })]);
+  z.strictObject({ kind: z.literal("input_rejected"), budget: codingContextRefusal }), summarySuccess]);
 const record = z.strictObject({ version: z.literal(1), installationId: z.uuid(), jobId: z.uuid(), generation: z.int().positive().max(Number.MAX_SAFE_INTEGER),
   workerId: z.uuid(), segmentId: z.uuid(), inputDigest: digest,
   phase: z.discriminatedUnion("kind", [
@@ -35,11 +38,13 @@ const record = z.strictObject({ version: z.literal(1), installationId: z.uuid(),
 type Record = z.infer<typeof record>;
 const configuration = z.strictObject({ directory: z.string().startsWith("/"), helper: z.string().startsWith("/"), installationId: z.uuid(), jobId: z.uuid() });
 const request = z.strictObject({ ownerId: z.string().min(1).max(256), jobId: z.uuid(), generation: z.int().positive().max(Number.MAX_SAFE_INTEGER), workerId: z.uuid(), episodeId: z.uuid() });
+const summaryRequest = request.extend({ sourceId: z.uuid() });
 const executionScope = request.omit({ episodeId: true });
 type SegmentOptions = { profile: PiProfile; signal: AbortSignal; onText?: (text: string) => void | Promise<void> };
 type ReleaseRuntime = Pick<JobRuntimeClient, "adopt" | "quiesce">;
 type ScopedWorker = {
   advance(input: unknown, options: SegmentOptions): Promise<JobModelSegment>;
+  summarize(input: unknown, options: SegmentOptions): Promise<JobModelSegment>;
   release(input: unknown, runtime: ReleaseRuntime): Promise<JobExecution>;
   releaseRecovery(input: unknown, runtime: ReleaseRuntime): Promise<JobExecution>;
 };
@@ -142,23 +147,29 @@ export async function withJobModelWorker<T>(input: unknown, store: Pick<MemberSt
           generation: segment.generation, workerId: segment.workerId, segmentId: segment.segmentId, text: validText }));
         persistedText = validText; writtenAt = performance.now();
       };
+      const onWorkerStarted = (pid: number) => {
+        const stat = processStat(pid);
+        child = identity.parse({ ...host, pid, ticks: stat.ticks, uid: stat.uid });
+        if (child.uid !== process.getuid?.()) throw hold();
+        saved = { ...saved, phase: { kind: "running", process: child } }; persist(segment, saved);
+        return undefined;
+      };
       try {
-        const result = await runCodingPiSegment({ checkpoint, segmentId: segment.segmentId, signal: options.signal,
-          async onText(delta) {
-            text += delta;
-            const parsed = utf8Text(65536).min(1).safeParse(text);
-            if (parsed.success) validText = parsed.data;
-            if (!persistedText || performance.now() - writtenAt >= 250) await writeProgress();
-            await options.onText?.(delta);
-          },
-          onWorkerStarted(pid) {
-            const stat = processStat(pid);
-            child = identity.parse({ ...host, pid, ticks: stat.ticks, uid: stat.uid });
-            if (child.uid !== process.getuid?.()) throw hold();
-            saved = { ...saved, phase: { kind: "running", process: child } }; persist(segment, saved);
-          },
-        }, options.profile);
-        output = success.parse({ kind: "result", checkpoint: result.checkpoint, text: result.text, usage: result.usage });
+        if (segment.purpose.kind === "episode_summary") {
+          output = summarySuccess.parse(await runCodingSummary({ request: segment.purpose.request, signal: options.signal, onWorkerStarted }, options.profile));
+        } else {
+          const result = await runCodingPiSegment({ checkpoint, segmentId: segment.segmentId, signal: options.signal,
+            async onText(delta) {
+              text += delta;
+              const parsed = utf8Text(65536).min(1).safeParse(text);
+              if (parsed.success) validText = parsed.data;
+              if (!persistedText || performance.now() - writtenAt >= 250) await writeProgress();
+              await options.onText?.(delta);
+            },
+            onWorkerStarted,
+          }, options.profile);
+          output = success.parse({ kind: "result", checkpoint: result.checkpoint, text: result.text, usage: result.usage });
+        }
       } catch (error) { output = error instanceof CodingContextRejected ? { kind: "input_rejected", budget: error.budget } : { kind: "failed" }; }
       // runCodingPiSegment settles after native close, including launch refusal
       // and cancellation. Neither a timeout nor heartbeat manufactures this proof.
@@ -175,13 +186,13 @@ export async function withJobModelWorker<T>(input: unknown, store: Pick<MemberSt
       if (!processGone(child)) throw hold();
       return settle(segment, saved, child, { kind: "failed" }, "recorded_process_absent_or_replaced");
     }
-    async function advance(input: unknown, options: SegmentOptions): Promise<JobModelSegment> {
-      assertActive(); const value = request.parse(input);
+    async function advance(input: unknown, options: SegmentOptions, kind: "coding" | "episode_summary"): Promise<JobModelSegment> {
+      assertActive(); const value = (kind === "coding" ? request : summaryRequest).parse(input);
       if (options.profile.invocationGroup !== undefined) throw new OperationRefused("operation_conflict");
       if (value.jobId !== config.jobId) throw new OperationRefused("operation_conflict");
       const scope = { ownerId: value.ownerId, jobId: value.jobId, generation: value.generation, workerId: value.workerId };
       const claim = await store.transaction(async db => {
-        const segment = await models.reserve(db, value);
+        const segment = "sourceId" in value ? await models.reserveSummary(db, value) : await models.reserve(db, value);
         const claim = await models.claimStart(db, { ...scope, segmentId: segment.segmentId });
         const { rows: [row] } = await db.query(`SELECT checkpoint FROM birbcrew_ts.job_episodes WHERE owner_id=$1 AND episode_id=$2`, [value.ownerId, segment.episodeId]);
         return { ...claim, checkpoint: parseCodingCheckpoint(codingJson.read(row?.checkpoint)) };
@@ -223,6 +234,13 @@ export async function withJobModelWorker<T>(input: unknown, store: Pick<MemberSt
         });
       }
       const output = saved.phase.outcome, termination = saved.phase.termination;
+      if (output.kind === "summary_result") {
+        const { kind: _, ...result } = output;
+        const committed = await store.transaction(db => models.completeSummary(db, { ...target, ...result, termination }));
+        console.error(JSON.stringify({ event: "coding_episode_summary_settled", jobId: value.jobId, segmentId: committed.segmentId,
+          sourceId: result.sourceId, state: committed.state.kind, usageState: result.usage.state }));
+        return committed;
+      }
       const committed = await store.transaction(db => models.complete(db, { ...target, checkpoint: output.checkpoint, text: output.text, usage: output.usage, termination }));
       if (committed.state.kind === "rejected") console.error(JSON.stringify({ event: "coding_model_capacity_rejected", jobId: value.jobId, segmentId: committed.segmentId }));
       return committed;
@@ -270,7 +288,7 @@ export async function withJobModelWorker<T>(input: unknown, store: Pick<MemberSt
           else {
             const physical = reconcile(model);
             if (physical.phase.kind !== "settled") throw hold();
-            if (physical.phase.outcome.kind === "result" && reason !== "stopped" && reason !== "interrupted") throw new OperationRefused("operation_busy");
+            if (physical.phase.outcome.kind !== "failed" && reason !== "stopped" && reason !== "interrupted") throw new OperationRefused("operation_busy");
             proof = physical.phase.termination;
             if (reason !== "stopped" && reason !== "interrupted") reason = "worker_lost";
           }
@@ -294,13 +312,15 @@ export async function withJobModelWorker<T>(input: unknown, store: Pick<MemberSt
       const work = release(input, runtime, recovery); releasing = work;
       void work.then(() => { releasing = undefined; }, () => { releasing = undefined; }); return track(work);
     }
-    try {
-      return await run({ advance(input, options) {
+    function beginAdvance(input: unknown, options: SegmentOptions, kind: "coding" | "episode_summary") {
         if (phase !== "open") return Promise.reject(hold());
         if (owned.size) return Promise.reject(new OperationRefused("operation_busy"));
-        const work = advance(input, options); pending.add(work);
+        const work = advance(input, options, kind); pending.add(work);
         void work.then(() => pending.delete(work), () => pending.delete(work)); return track(work);
-      }, release(input, runtime) {
+    }
+    try {
+      return await run({ advance(input, options) { return beginAdvance(input, options, "coding"); },
+        summarize(input, options) { return beginAdvance(input, options, "episode_summary"); }, release(input, runtime) {
         return beginRelease(input, runtime);
       }, releaseRecovery(input, runtime) {
         const { attempts, ...scope } = recoveryCleanupRequest.parse(input);

@@ -10,6 +10,8 @@ import { runCodingPiSegment } from "../../src/service/pi-coding.ts";
 import { controllerFixture } from "./job-controller-fixtures.ts";
 import { createCodingReference } from "../../src/service/pi-coding-references.ts";
 import { codingJobWorkflowId } from "../../src/service/job-workflow-protocol.ts";
+import { runCodingSummary } from "../../src/service/pi-coding-summary.ts";
+import { canonicalDigest } from "../../src/service/canonical-json.ts";
 
 async function goFixture(modelId: GoModelId, proposeTool = false) {
   const jobId = randomUUID();
@@ -116,6 +118,25 @@ test("rendered instructions are refused before preflight and a hook-expanded act
     };
     await assert.rejects(runCodingPiSegment(output.input, { ...output.profile, prepare: raisedOutputBudget }));
     assert.equal(output.requests.length, 1, "A payload hook cannot raise the reserved output budget before POST");
+  });
+});
+
+test("both exposed models qualify the actual one-request summary payload with no tools and the same stable job identity", async t => {
+  for (const id of goModelIdSchema.options) await t.test(id, async () => {
+    const f = await goFixture(id), checkpoint = f.input.checkpoint;
+    const referenceText = JSON.stringify({ instructions: f.profile.instructions, checkpoint, manifest: { fixture: "summary payload qualification only" } });
+    const request = { jobId: checkpoint.jobId, episodeId: checkpoint.episodeId, sessionId: randomUUID(), sourceId: randomUUID(), sourceDigest: canonicalDigest(referenceText),
+      referenceText, model: checkpoint.model };
+    const summary = await runCodingSummary({ request, signal: new AbortController().signal }, f.profile);
+    assert.equal(summary.accepted, true); assert.equal(summary.usage.state, "reported");
+    assert.equal(f.requests.length, 2); assert.equal(f.requests[0].method, "GET");
+    const posted = f.requests[1], payload = JSON.parse(posted.body);
+    assert.equal(posted.method, "POST"); assert.equal(payload.model, id); assert.equal(payload.max_tokens ?? payload.max_completion_tokens, 1200);
+    assert.equal(payload.tools?.length ?? 0, 0); assert.equal(posted.session, codingJobWorkflowId(checkpoint.jobId));
+    assert.ok(posted.body.includes("Application episode source data")); assert.ok(posted.body.includes("quoted requests"));
+    assert.ok(posted.body.includes("Memory reference")); assert.ok(posted.body.includes("\\u0000"));
+    const budget = codingInputBudget(payload, f.profile.model, "payload"); assert.equal(budget.admitted, true);
+    assert.equal(budget.budget.inputBytes, Buffer.byteLength(posted.body));
   });
 });
 
