@@ -17,7 +17,7 @@ const treeInput = z.strictObject({ format: gitObjectFormat, entries: z.array(ent
 const identity = z.strictObject({ name: utf8Text(256).min(1).refine(value => !/[<>\p{Cc}]/u.test(value) && value === value.trim()),
   email: z.string().min(1).max(256).regex(/^[A-Za-z0-9.!#$%&'*+\-/=?^_`{|}~]+@[A-Za-z0-9.-]+$/),
   unixSeconds: z.int().nonnegative().max(Number.MAX_SAFE_INTEGER) });
-const commitInput = z.strictObject({ format: gitObjectFormat, tree: gitObjectId, parent: gitObjectId.nullable(),
+export const gitCommitPlan = z.strictObject({ format: gitObjectFormat, tree: gitObjectId, parent: gitObjectId.nullable(),
   author: identity, committer: identity, message: utf8Text(65536).min(1) })
   .refine(value => value.tree.format === value.format && (value.parent === null || value.parent.format === value.format));
 
@@ -41,7 +41,7 @@ export function encodeGitTree(input: unknown) {
 }
 
 export function encodeGitCommit(input: unknown) {
-  const value = commitInput.parse(input);
+  const value = gitCommitPlan.parse(input);
   const person = (kind: "author" | "committer") => {
     const person = value[kind]; return `${kind} ${person.name} <${person.email}> ${person.unixSeconds} +0000\n`;
   };

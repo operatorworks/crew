@@ -54,3 +54,31 @@ The report records actual KVM observation and source/binary hashes. It qualifies
 the launch gate and full process scope. It does not qualify SQL first-start
 authorization, Git/GitHub reconciliation, credential handling, broker resource
 limits, or the combined production systemd/Docker deployment.
+
+## Offline object import
+
+`job-broker-objects.ts` imports a verified candidate into a separate private
+bare repository. It accepts manifest data and retained byte streams, and has
+no network, worktree, arbitrary-command, or credential interface. Repository
+binding and SQL permission remain the caller's responsibility.
+
+Git runs with a new environment and an empty private home. Its exact config and
+unborn HEAD are checked before commands. Shared permissions are explicitly
+private, independent of the caller's umask. The module refuses configuration
+changes, alternates, grafts, common-directory redirection, replacement refs,
+symbolic object directories, and substituted object files. Git receives no
+container index, config, hooks, or object directory.
+
+Retained bytes stream into private temporary files, with exact byte counts,
+SHA-256, and Git object hashes checked before import. Git's stored objects are
+read back and checked, and the object files and containing directories are
+synced before returning. Commits use the exact prepared raw object bytes,
+including author, committer, parent, timestamp, and unchanged message endings.
+Readback can verify an expected commit after a missing result. Missing or
+incomplete object graphs remain unproven and never cause automatic recreation.
+
+The disposable-Git tests cover SHA-1 and SHA-256, binary content, Unicode names,
+executable modes, safe links, exact commit metadata, interrupted or changed
+streams, hostile metadata, inherited object-directory overrides, and missing
+source objects. They qualify local Git mechanics; publication authorization
+and supervised broker integration remain separate work.

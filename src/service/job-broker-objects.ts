@@ -1,0 +1,219 @@
+import { constants } from "node:fs";
+import { lstat, mkdir, open, realpath, readdir, unlink, type FileHandle } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
+import { isAbsolute, join } from "node:path";
+import { promisify } from "node:util";
+import { z } from "zod";
+import { canonicalDigest } from "./canonical-json.ts";
+import { candidateManifest } from "./job-candidate-contract.ts";
+import { candidateEntry, prepareCandidateTree } from "./job-candidate-tree.ts";
+import { encodeGitCommit, gitCommitPlan, gitObjectFormat, gitObjectId } from "./job-git-objects.ts";
+
+const execute = promisify(execFile), maximumMetadataBytes = 32 * 1024 * 1024;
+const configuration = z.strictObject({ directory: z.string().refine(value => isAbsolute(value) && value !== "/" && !value.includes("\0")),
+  format: gitObjectFormat, maxBytes: z.int().min(1048576).max(5 * 1024 ** 3) });
+const absent = (error: unknown) => error instanceof Error && "code" in error && error.code === "ENOENT";
+export class BrokerObjectsRefused extends Error {
+  readonly code: "broker_objects_conflict" | "broker_objects_capacity" | "broker_git_failed";
+  constructor(code: BrokerObjectsRefused["code"]) { super(code); this.name = "BrokerObjectsRefused"; this.code = code; }
+}
+const conflict = () => new BrokerObjectsRefused("broker_objects_conflict");
+const failed = () => new BrokerObjectsRefused("broker_git_failed");
+
+function policy(format: z.infer<typeof gitObjectFormat>) {
+  return Buffer.from(`[core]\n\trepositoryformatversion = ${format === "sha1" ? "0" : "1"}\n\tbare = true\n\tfilemode = true\n\tsharedRepository = 0600\n\tlogallrefupdates = false\n\thooksPath = /dev/null\n\tfsmonitor = false\n\tuntrackedCache = false\n\tattributesFile = /dev/null\n[gc]\n\tauto = 0\n[maintenance]\n\tauto = false\n[commit]\n\tgpgSign = false\n[tag]\n\tgpgSign = false\n[protocol]\n\tallow = never\n${format === "sha256" ? "[extensions]\n\tobjectformat = sha256\n" : ""}`);
+}
+
+/** Offline Git mechanics only. Callers serialize this job's broker scope and
+ * supply verified retained bytes. No container .git directory, credential,
+ * caller-provided command, worktree, or remote is accepted by this module. */
+export class BrokerGitObjects {
+  readonly config: Readonly<z.infer<typeof configuration>>;
+  private readonly root: FileHandle;
+  private readonly expectedConfig: Buffer;
+  private constructor(config: z.infer<typeof configuration>,root: FileHandle) {
+    this.config = config; this.root = root; this.expectedConfig = policy(config.format);
+  }
+  static create(input: unknown) { return this.acquire(input,"create"); }
+  static open(input: unknown) { return this.acquire(input,"read"); }
+  private static async acquire(input: unknown,mode: "create" | "read") {
+    const config = configuration.parse(input), uid = process.getuid?.();
+    if (uid === undefined || uid < 1000 || process.geteuid?.() !== uid) throw conflict();
+    let fresh = false;
+    if (mode === "create") {
+      try { await mkdir(config.directory,{ mode: 0o700 }); fresh = true; }
+      catch (error) { if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error; }
+    }
+    const root = await open(config.directory,constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    try {
+      const metadata = await root.stat();
+      if (metadata.uid !== uid || (metadata.mode & 0o7777) !== 0o700 || await realpath(config.directory) !== config.directory) throw conflict();
+      const store = new BrokerGitObjects(config,root);
+      if (fresh) {
+        await mkdir(join(config.directory,"crew-home"),{ mode: 0o700 });
+        await store.command(["init","--bare","--shared=0600","--template=","--initial-branch=crew-unborn",`--object-format=${config.format}`,config.directory],false);
+        const file = await open(join(config.directory,"config"),constants.O_WRONLY | constants.O_TRUNC | constants.O_NOFOLLOW);
+        try { await file.chmod(0o600); await file.writeFile(store.expectedConfig); await file.sync(); } finally { await file.close(); }
+        await root.sync();
+      }
+      await store.verify();
+      const actual = (await store.command(["rev-parse","--show-object-format"])).toString("ascii").trim();
+      if (actual !== config.format) throw conflict();
+      return store;
+    } catch (error) { await root.close(); throw error; }
+  }
+  close() { return this.root.close(); }
+  private environment() {
+    const home = join(this.config.directory,"crew-home");
+    return { PATH: "/usr/bin:/bin", HOME: home, XDG_CONFIG_HOME: home, LANG: "C.UTF-8", LC_ALL: "C.UTF-8", TZ: "UTC",
+      GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null", GIT_CONFIG_COUNT: "0",
+      GIT_ATTR_NOSYSTEM: "1", GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: "/dev/null", GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0",
+      GIT_PAGER: "/bin/cat", GIT_EDITOR: "/bin/false", GIT_SEQUENCE_EDITOR: "/bin/false" };
+  }
+  private async verify() {
+    const path = this.config.directory, metadata = await lstat(path), pinned = await this.root.stat();
+    if (!metadata.isDirectory() || metadata.uid !== process.getuid?.() || (metadata.mode & 0o7777) !== 0o700 || metadata.dev !== pinned.dev || metadata.ino !== pinned.ino) throw conflict();
+    const file = await open(join(path,"config"),constants.O_RDONLY | constants.O_NOFOLLOW);
+    try {
+      const metadata = await file.stat();
+      if (!metadata.isFile() || metadata.uid !== process.getuid?.() || metadata.nlink !== 1 || (metadata.mode & 0o7777) !== 0o600 || metadata.size !== this.expectedConfig.length ||
+          !(await file.readFile()).equals(this.expectedConfig)) throw conflict();
+    } finally { await file.close(); }
+    const head = await open(join(path,"HEAD"),constants.O_RDONLY | constants.O_NOFOLLOW);
+    try {
+      const metadata = await head.stat();
+      if (!metadata.isFile() || metadata.uid !== process.getuid?.() || metadata.nlink !== 1 || (metadata.mode & 0o022) || metadata.size > 1024 ||
+          await head.readFile("utf8") !== "ref: refs/heads/crew-unborn\n") throw conflict();
+    } finally { await head.close(); }
+    for (const relative of ["objects","objects/info","objects/pack","refs","refs/heads","refs/tags","info"]) {
+      let directory;
+      try { directory = await lstat(join(path,relative)); }
+      catch (error) { if (absent(error) && relative !== "objects" && relative !== "refs") continue; throw error; }
+      if (!directory.isDirectory() || directory.uid !== process.getuid?.() || directory.dev !== pinned.dev || (directory.mode & 0o022)) throw conflict();
+    }
+    for (const name of await readdir(join(path,"objects"))) {
+      if (name === "info" || name === "pack") continue;
+      const directory = await lstat(join(path,"objects",name));
+      if (!/^[a-f0-9]{2}$/.test(name) || !directory.isDirectory() || directory.uid !== process.getuid?.() || directory.dev !== pinned.dev || (directory.mode & 0o022)) throw conflict();
+    }
+    for (const name of await readdir(join(path,"objects/pack"))) {
+      const file = await lstat(join(path,"objects/pack",name));
+      if (!file.isFile() || file.uid !== process.getuid?.() || file.nlink !== 1 || file.dev !== pinned.dev || (file.mode & 0o022)) throw conflict();
+    }
+    for (const relative of ["commondir","gitdir","shallow","info/grafts","objects/info/alternates","objects/info/http-alternates","refs/replace"]) {
+      try { await lstat(join(path,relative)); throw conflict(); } catch (error) { if (!absent(error)) throw error; }
+    }
+    const home = await lstat(join(path,"crew-home"));
+    if (!home.isDirectory() || home.uid !== process.getuid?.() || (home.mode & 0o7777) !== 0o700 || (await readdir(join(path,"crew-home"))).length) throw conflict();
+  }
+  private arguments(args: string[]) {
+    return ["--no-pager","--no-replace-objects",`--git-dir=${this.config.directory}`,"-c","core.hooksPath=/dev/null","-c","core.fsmonitor=false",...args];
+  }
+  private async command(args: string[],verify = true) {
+    if (verify) await this.verify();
+    try { return (await execute("/usr/bin/git",this.arguments(args),{ env: this.environment(), encoding: "buffer", maxBuffer: maximumMetadataBytes, timeout: 30000, killSignal: "SIGKILL" })).stdout; }
+    catch { throw failed(); }
+  }
+  private requireFormat(id: z.infer<typeof gitObjectId>) { if (id.format !== this.config.format) throw conflict(); }
+  private async verifyObjectLocation(id: z.infer<typeof gitObjectId>) {
+    this.requireFormat(id);
+    let file;
+    try { file = await lstat(join(this.config.directory,"objects",id.hex.slice(0,2),id.hex.slice(2))); }
+    catch (error) { if (absent(error)) return; throw error; }
+    if (!file.isFile() || file.uid !== process.getuid?.() || file.nlink !== 1 || file.dev !== (await this.root.stat()).dev || (file.mode & 0o022)) throw conflict();
+  }
+  private async importObject(input: { kind: "blob" | "tree" | "commit"; object: z.infer<typeof gitObjectId>; bytes: number;
+    digest: string; source: AsyncIterable<Uint8Array> }) {
+    this.requireFormat(input.object);
+    if (input.bytes > this.config.maxBytes) throw new BrokerObjectsRefused("broker_objects_capacity");
+    await this.verify();
+    const temporary = join(this.config.directory,`.crew-object-${randomUUID()}`);
+    try {
+      const file = await open(temporary,constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,0o600);
+      const content = createHash("sha256"), git = createHash(input.object.format).update(`${input.kind} ${input.bytes}\0`); let bytes = 0;
+      try {
+        for await (const chunk of input.source) {
+          bytes += chunk.byteLength; if (bytes > input.bytes) throw conflict();
+          content.update(chunk); git.update(chunk); await file.writeFile(chunk);
+        }
+        if (bytes !== input.bytes || content.digest("hex") !== input.digest || git.digest("hex") !== input.object.hex) throw conflict();
+        await file.sync();
+      } finally { await file.close(); }
+      await this.verifyObjectLocation(input.object);
+      const oid = (await this.command(["hash-object","--no-filters","-t",input.kind,"-w","--",temporary])).toString("ascii").trim();
+      if (oid !== input.object.hex) throw conflict();
+      await this.syncObject(input.object);
+      await this.verifyStored(input);
+      return input.object;
+    } finally { await unlink(temporary).catch(error => { if (!absent(error)) throw error; }); }
+  }
+  private async syncObject(id: z.infer<typeof gitObjectId>) {
+    const objects = join(this.config.directory,"objects"), prefix = join(objects,id.hex.slice(0,2));
+    const sync = async (path: string,directory = false) => {
+      const file = await open(path,constants.O_RDONLY | constants.O_NOFOLLOW | (directory ? constants.O_DIRECTORY : 0));
+      try { await file.sync(); } finally { await file.close(); }
+    };
+    try { await sync(join(prefix,id.hex.slice(2))); await sync(prefix,true); }
+    catch (error) {
+      if (!absent(error)) throw error;
+      // Git may reuse an object already in a fetched pack. Keep its bytes and
+      // index durable too; a receipt must survive more than a worker exit.
+      for (const name of await readdir(join(objects,"pack"))) await sync(join(objects,"pack",name));
+      await sync(join(objects,"pack"),true);
+    }
+    await sync(objects,true);
+  }
+  private async verifyStored(input: { kind: "blob" | "tree" | "commit"; object: z.infer<typeof gitObjectId>; bytes: number; digest: string }) {
+    await this.verify();
+    await this.verifyObjectLocation(input.object);
+    const child = spawn("/usr/bin/git",this.arguments(["cat-file",input.kind,input.object.hex]),{ env: this.environment(), stdio: ["ignore","pipe","pipe"] });
+    const closed = once(child,"close").then(([code]) => ({ kind: "closed", code }) satisfies { kind: "closed"; code: unknown },
+      () => ({ kind: "failed" }) satisfies { kind: "failed" });
+    const content = createHash("sha256"); let bytes = 0;
+    child.stderr.resume();
+    try {
+      for await (const chunk of child.stdout) {
+        if (!Buffer.isBuffer(chunk)) throw failed(); bytes += chunk.length; if (bytes > input.bytes) throw conflict(); content.update(chunk);
+      }
+      const status = await closed; if (status.kind !== "closed" || status.code !== 0) throw failed();
+      if (bytes !== input.bytes || content.digest("hex") !== input.digest) throw conflict();
+    } catch (error) { child.kill("SIGKILL"); await closed; throw error; }
+  }
+  async importCandidate(input: unknown,readBlob: (entry: z.infer<typeof candidateEntry>) => AsyncIterable<Uint8Array>) {
+    const manifest = candidateManifest.parse(input), tree = prepareCandidateTree({ format: manifest.request.format, entries: manifest.entries });
+    if (manifest.request.format !== this.config.format || tree.treeDigest !== manifest.treeDigest || canonicalDigest(tree.gitTree) !== canonicalDigest(manifest.gitTree) ||
+        tree.entries.reduce((total,entry) => total + entry.bytes,0) !== manifest.bytes || manifest.bytes > this.config.maxBytes) throw conflict();
+    for (const entry of tree.entries) await this.importObject({ kind: "blob", object: entry.gitBlob, bytes: entry.bytes, digest: entry.digest, source: readBlob(entry) });
+    for (const object of tree.trees) await this.importObject({ kind: "tree", object: object.id, bytes: object.bytes.length,
+      digest: createHash("sha256").update(object.bytes).digest("hex"), source: (async function* () { yield object.bytes; })() });
+    return { manifestDigest: canonicalDigest(manifest), treeDigest: tree.treeDigest, gitTree: tree.gitTree };
+  }
+  async commit(input: unknown) {
+    const plan = gitCommitPlan.parse(input); if (plan.format !== this.config.format) throw conflict();
+    const object = encodeGitCommit(plan);
+    await this.verifyGraph(plan);
+    await this.importObject({ kind: "commit", object: object.id, bytes: object.bytes.length,
+      digest: createHash("sha256").update(object.bytes).digest("hex"), source: (async function* () { yield object.bytes; })() });
+    return { commit: object.id, tree: plan.tree, parent: plan.parent, metadataDigest: canonicalDigest(plan) };
+  }
+  private async verifyGraph(plan: z.infer<typeof gitCommitPlan>) {
+    await this.command(["cat-file","-e",`${plan.tree.hex}^{tree}`]);
+    if (plan.parent) await this.command(["cat-file","-e",`${plan.parent.hex}^{commit}`]);
+    await this.command(["fsck","--strict","--no-reflogs","--no-dangling",plan.tree.hex,...(plan.parent ? [plan.parent.hex] : [])]);
+  }
+  async inspectCommit(input: unknown) {
+    const plan = gitCommitPlan.parse(input); if (plan.format !== this.config.format) throw conflict();
+    const object = encodeGitCommit(plan);
+    try { await this.command(["cat-file","-e",object.id.hex]); }
+    catch (error) {
+      if (!(error instanceof BrokerObjectsRefused) || error.code !== "broker_git_failed") throw error;
+      // Unavailable readback never authorizes creating the object again.
+      return { kind: "unproven", commit: object.id } as const;
+    }
+    await this.verifyStored({ kind: "commit", object: object.id, bytes: object.bytes.length, digest: createHash("sha256").update(object.bytes).digest("hex") });
+    await this.verifyGraph(plan);
+    return { kind: "verified", commit: object.id, tree: plan.tree, parent: plan.parent, metadataDigest: canonicalDigest(plan) } as const;
+  }
+}
