@@ -1,3 +1,4 @@
+import { codingJson } from "./coding-json.ts";
 import { mkdir, lstat, realpath } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -56,7 +57,7 @@ export class JobController {
       if (!episode) throw new OperationRefused("recovery_required");
       return { job, revision: jobWakeRevision.parse(Number(row.last_admission)),
         snapshot: snapshot.parse({ profile: row.profile, instructions: row.instructions, memorySnapshot: row.memory_snapshot }),
-        checkpoint: episode.checkpoint === null ? null : parseCodingCheckpoint(episode.checkpoint),
+        checkpoint: episode.checkpoint === null ? null : parseCodingCheckpoint(codingJson.read(episode.checkpoint)),
         pending: await this.commands.pending(db, key), execution: await this.executions.get(db, key) };
     });
   }

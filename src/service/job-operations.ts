@@ -1,3 +1,4 @@
+import { codingJson } from "./coding-json.ts";
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { z } from "zod";
@@ -152,7 +153,7 @@ export class JobOperations {
         'scopeArtifactId',scope_artifact_id,'scopeDigest',scope_digest,'cleanupDigest',cleanup_digest) END AS origin,
       delivered_at IS NOT NULL AS delivered FROM birbcrew_ts.job_operations WHERE owner_id=$1 AND operation_id=$2`, [owner, id]);
     if (!row) throw new OperationRefused("not_found");
-    return operation.parse(row);
+    return operation.parse(codingJson.read(row));
   }
   async get(db: PoolClient, input: unknown) {
     const value = z.strictObject({ ownerId, operationId: uuid }).parse(input);
@@ -198,7 +199,7 @@ export class JobOperations {
     const id = randomUUID(), attempt = randomUUID();
     await db.query(`INSERT INTO birbcrew_ts.job_operations(owner_id,job_id,episode_id,native_call_id,kind,operation_id,attempt_id,generation,input,input_digest,state)
       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
-    [value.ownerId, value.jobId, value.episodeId, value.nativeCallId, value.kind, id, attempt, value.generation, JSON.stringify(oversized ? null : value.input), hash,
+    [value.ownerId, value.jobId, value.episodeId, value.nativeCallId, value.kind, id, attempt, value.generation, codingJson.stringify(oversized ? null : value.input), hash,
       JSON.stringify(cancellation ? { kind: "cancelled", reason: cancellation } : { kind: "reserved" })]);
     return nativeOperation.parse(await this.read(db, value.ownerId, id));
   }
@@ -207,7 +208,7 @@ export class JobOperations {
     const { rows: [row] } = await db.query(`SELECT checkpoint FROM birbcrew_ts.job_episodes WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3`,
       [value.ownerId, value.jobId, value.episodeId]);
     if (!row?.checkpoint) throw new OperationRefused("operation_conflict");
-    const checkpoint = parseCodingCheckpoint(row.checkpoint), calls = checkpoint.pending ? codingCalls(checkpoint.pending.proposal) : [];
+    const checkpoint = parseCodingCheckpoint(codingJson.read(row.checkpoint)), calls = checkpoint.pending ? codingCalls(checkpoint.pending.proposal) : [];
     const index = calls.findIndex(call => call.id === value.nativeCallId), call = calls[index];
     const slot = checkpoint.pending?.slots.find(slot => slot.nativeCallId === value.nativeCallId);
     if (checkpoint.jobId !== value.jobId || checkpoint.episodeId !== value.episodeId || !call || slot?.kind !== "proposed") throw new OperationRefused("operation_conflict");
@@ -287,7 +288,7 @@ export class JobOperations {
     if (action.kind !== "resolveRecovery" || action.disposition !== "adopt_verified_result" || action.operationId !== saved.operationId ||
         receipt.outcome.kind !== "admitted" || saved.delivered || !["uncertain", "dispatched"].includes(saved.state.kind)) throw new OperationRefused("operation_conflict");
     const { rows: [row] } = await db.query("SELECT observation FROM birbcrew_ts.job_recovery_results WHERE owner_id=$1 AND job_id=$2 AND operation_id=$3", [value.ownerId, value.jobId, value.operationId]);
-    const observed = runtimeAttempt.extend({ phase: runtimeCompletion }).parse(row?.observation);
+    const observed = runtimeAttempt.extend({ phase: runtimeCompletion }).parse(codingJson.read(row?.observation));
     if (observed.jobId !== saved.jobId || observed.generation !== saved.generation || observed.operationId !== saved.operationId || observed.attemptId !== saved.attemptId ||
         observed.inputDigest !== saved.inputDigest || observed.toolKind !== saved.kind || observed.containerName !== `crew-attempt-${saved.attemptId}`) throw new OperationRefused("operation_conflict");
     return this.setState(db, saved, { kind: "completed", result: observed.phase.result, exit: observed.phase.exit });
@@ -308,7 +309,7 @@ export class JobOperations {
     if(action.kind!=="resolveRecovery" || action.disposition!=="authorize_linked_operation" || receipt.outcome.kind!=="applied" ||
       action.scopeArtifactId!==value.scopeArtifactId || action.scopeDigest!==value.scopeDigest || receipt.payloadDigest!==canonicalDigest(action))throw new OperationRefused("operation_conflict");
     const {rows:[artifact]}=await db.query("SELECT body FROM birbcrew_ts.job_artifacts WHERE owner_id=$1 AND job_id=$2 AND artifact_id=$3",[value.ownerId,value.jobId,value.scopeArtifactId]);
-    const body=linkedScopeArtifact.parse(artifact?.body);
+    const body=linkedScopeArtifact.parse(codingJson.read(artifact?.body));
     if(body.ownerId!==value.ownerId || body.jobId!==value.jobId || body.predecessorOperationId!==action.operationId || canonicalDigest(body)!==value.scopeDigest)throw new OperationRefused("operation_conflict");
     const parent=await this.read(db,value.ownerId,body.predecessorOperationId);
     const {rows:[jobRow]}=await db.query("SELECT state FROM birbcrew_ts.coding_jobs WHERE owner_id=$1 AND job_id=$2",[value.ownerId,value.jobId]);
@@ -327,7 +328,7 @@ export class JobOperations {
     await db.query(`INSERT INTO birbcrew_ts.job_operations(owner_id,job_id,episode_id,kind,operation_id,attempt_id,generation,input,input_digest,state,
       origin_kind,owner_command_id,parent_operation_id,scope_artifact_id,scope_digest,cleanup_digest)
       VALUES($1,$2,$3,$4,$5,$6,NULL,$7,$8,'{"kind":"authorized"}','owner_linked',$9,$10,$11,$12,$13)`,
-    [value.ownerId,value.jobId,parent.episodeId,parent.kind,id,attempt,JSON.stringify(body.request),body.inputDigest,value.commandId,parent.operationId,value.scopeArtifactId,value.scopeDigest,body.cleanupDigest]);
+    [value.ownerId,value.jobId,parent.episodeId,parent.kind,id,attempt,codingJson.stringify(body.request),body.inputDigest,value.commandId,parent.operationId,value.scopeArtifactId,value.scopeDigest,body.cleanupDigest]);
     return this.read(db,value.ownerId,id);
   }
   /** Prepare one named private request without changing holding capacity. */
@@ -339,7 +340,7 @@ export class JobOperations {
     const {rows:[job]}=await db.query("SELECT state FROM birbcrew_ts.coding_jobs WHERE owner_id=$1 AND job_id=$2",[value.ownerId,value.jobId]);
     if(jobSchema.parse(job.state).desired==="stopped")throw new OperationRefused("operation_busy");
     const {rows:[artifact]}=await db.query("SELECT body FROM birbcrew_ts.job_artifacts WHERE owner_id=$1 AND job_id=$2 AND artifact_id=$3",[value.ownerId,value.jobId,saved.origin.scopeArtifactId]);
-    const body=linkedScopeArtifact.parse(artifact?.body),parent=await this.read(db,value.ownerId,saved.origin.predecessorOperationId);
+    const body=linkedScopeArtifact.parse(codingJson.read(artifact?.body)),parent=await this.read(db,value.ownerId,saved.origin.predecessorOperationId);
     if(canonicalDigest(body)!==saved.origin.scopeDigest || body.physicalScope.installationId!==value.installationId || parent.generation===null ||
       parent.state.kind!=="uncertain" || !parent.delivered || parent.inputDigest!==saved.inputDigest)throw new OperationRefused("operation_conflict");
     return {scope:body.physicalScope,permission:runtimeLinkedOperation.parse({jobId:value.jobId,generation:parent.generation,
@@ -400,7 +401,7 @@ export class JobOperations {
     if(saved.state.kind!=="authorized")throw new OperationRefused("operation_busy");
     await this.requireSafeBoundary(db,value.jobId);
     const {rows:[episode]}=await db.query("SELECT checkpoint FROM birbcrew_ts.job_episodes WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3",[saved.ownerId,saved.jobId,saved.episodeId]);
-    requireCodingReferenceCapacity(episode?.checkpoint);
+    requireCodingReferenceCapacity(codingJson.read(episode?.checkpoint));
     await db.query("UPDATE birbcrew_ts.job_operations SET generation=$2,state=$3 WHERE operation_id=$1",[saved.operationId,value.generation,JSON.stringify({kind:"dispatched"})]);
     const assigned=assignedOperation.parse(await this.read(db,value.ownerId,value.operationId));
     return {kind:"start",operation:assigned,containerName:`crew-attempt-${saved.attemptId}`} as const;
@@ -443,7 +444,7 @@ export class JobOperations {
     return { ...saved, delivered: true };
   }
   private async setState(db: PoolClient, saved: z.infer<typeof assignedOperation>, next: z.infer<typeof state>) {
-    await db.query(`UPDATE birbcrew_ts.job_operations SET state=$2 WHERE operation_id=$1`, [saved.operationId, JSON.stringify(next)]);
+    await db.query(`UPDATE birbcrew_ts.job_operations SET state=$2 WHERE operation_id=$1`, [saved.operationId, codingJson.stringify(next)]);
     return assignedOperation.parse({ ...saved, state: next });
   }
 }

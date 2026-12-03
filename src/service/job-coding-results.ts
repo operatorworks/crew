@@ -1,3 +1,4 @@
+import { codingJson } from "./coding-json.ts";
 import type { PoolClient } from "pg";
 import { z } from "zod";
 import { JobOperations, OperationRefused } from "./job-operations.ts";
@@ -40,7 +41,7 @@ export async function deliverCodingResult(db: PoolClient, input: unknown) {
   const { rows: [row] } = await db.query(`SELECT checkpoint FROM birbcrew_ts.job_episodes WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3`,
     [value.ownerId, value.jobId, saved.episodeId]);
   if (!row?.checkpoint) throw new OperationRefused("recovery_required");
-  const checkpoint = parseCodingCheckpoint(row.checkpoint);
+  const checkpoint = parseCodingCheckpoint(codingJson.read(row.checkpoint));
   if (checkpoint.jobId !== saved.jobId || checkpoint.episodeId !== saved.episodeId) throw new OperationRefused("operation_conflict");
   const calls = [...checkpoint.messages.flatMap(message => message.role === "assistant" ? codingCalls(message) : []),
     ...(checkpoint.pending ? codingCalls(checkpoint.pending.proposal) : [])];
@@ -60,7 +61,7 @@ export async function deliverCodingResult(db: PoolClient, input: unknown) {
   }
   const next = settleCodingTool(checkpoint, result);
   await db.query(`UPDATE birbcrew_ts.job_episodes SET checkpoint=$4 WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3`,
-    [value.ownerId, value.jobId, saved.episodeId, JSON.stringify(next)]);
+    [value.ownerId, value.jobId, saved.episodeId, codingJson.stringify(next)]);
   await journal.delivered(db, value);
   return next;
 }

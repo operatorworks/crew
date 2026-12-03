@@ -1,9 +1,10 @@
+import { codingJson } from "./coding-json.ts";
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { z } from "zod";
 import { JobStore } from "./job-store.ts";
 import { JobOperations, OperationRefused, workerTermination } from "./job-operations.ts";
-import { recoveryCleanupEvidence, recoveryCleanupPreparation, prepareRecoveryCleanup, finalizeRecoveryCleanup } from "./job-recovery-cleanups.ts";
+import { recoveryCleanupEvidence, recoveryCleanupPreparation, recoveryCleanupAttempts, prepareRecoveryCleanup, finalizeRecoveryCleanup } from "./job-recovery-cleanups.ts";
 import { canonicalDigest } from "./canonical-json.ts";
 import { parseCodingCheckpoint } from "./pi-coding-state.ts";
 
@@ -105,7 +106,7 @@ export class JobExecutions {
         if (!("cleanup" in saved.state) || saved.state.cleanup.installationId !== value.cleanup.installationId) throw new OperationRefused("operation_conflict");
         const { rows: [artifact] } = await db.query("SELECT body FROM birbcrew_ts.job_artifacts WHERE artifact_id=$1", [saved.state.cleanup.attemptsArtifactId]);
         const attempts = [...value.cleanup.attempts].sort((a, b) => a.operationId.localeCompare(b.operationId));
-        if (!artifact || canonicalDigest(artifact.body.attempts) !== canonicalDigest(attempts)) throw new OperationRefused("operation_conflict");
+        if (!artifact || canonicalDigest(recoveryCleanupAttempts.parse(codingJson.read(artifact.body)).attempts) !== canonicalDigest(attempts)) throw new OperationRefused("operation_conflict");
       }
       return saved;
     }
@@ -115,7 +116,7 @@ export class JobExecutions {
       [value.ownerId, value.jobId, job.activeEpisode]);
     if (!episode) throw new OperationRefused("recovery_required");
     if (episode.checkpoint && !("cleanup" in value)) {
-      const checkpoint = parseCodingCheckpoint(episode.checkpoint);
+      const checkpoint = parseCodingCheckpoint(codingJson.read(episode.checkpoint));
       if (checkpoint.jobId !== value.jobId || checkpoint.episodeId !== job.activeEpisode) throw new OperationRefused("operation_conflict");
       if (checkpoint.pending?.slots.some(slot => slot.kind === "proposed" && slot.toolName !== "ask_owner")) throw new OperationRefused("operation_busy");
     }

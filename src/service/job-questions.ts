@@ -1,3 +1,4 @@
+import { codingJson } from "./coding-json.ts";
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { z } from "zod";
@@ -26,7 +27,7 @@ export class JobQuestions {
   private async checkpoint(db: PoolClient, value: z.infer<typeof scope>, episodeId: string) {
     const { rows: [row] } = await db.query(`SELECT checkpoint FROM birbcrew_ts.job_episodes WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3`, [value.ownerId, value.jobId, episodeId]);
     if (!row?.checkpoint) throw new OperationRefused("recovery_required");
-    const checkpoint = parseCodingCheckpoint(row.checkpoint);
+    const checkpoint = parseCodingCheckpoint(codingJson.read(row.checkpoint));
     if (checkpoint.jobId !== value.jobId || checkpoint.episodeId !== episodeId) throw new OperationRefused("operation_conflict"); return checkpoint;
   }
   async open(db: PoolClient, input: unknown) {
@@ -52,7 +53,7 @@ export class JobQuestions {
     const card = questionCardSchema.parse({ kind: "question", cardId: randomUUID(), version: 1, operationId: randomUUID(), nativeCallId: value.nativeCallId,
       question: proposal.question, createdAt: new Date().toISOString(), expiresAt: null });
     await db.query(`INSERT INTO birbcrew_ts.job_cards(owner_id,job_id,card_id,version,body,episode_id,native_call_id) VALUES($1,$2,$3,$4,$5,$6,$7)`,
-      [value.ownerId, value.jobId, card.cardId, card.version, JSON.stringify(card), value.episodeId, value.nativeCallId]);
+      [value.ownerId, value.jobId, card.cardId, card.version, codingJson.stringify(card), value.episodeId, value.nativeCallId]);
     await this.jobs.append(db, value.ownerId, value.jobId, "model", { kind: "card", card });
     if (job.work !== "waiting_owner") await this.jobs.transition(db, value.ownerId, value.jobId, { desired: job.desired, execution: job.execution, work: "waiting_owner" });
     return savedCard.parse({ cardId: card.cardId, version: card.version, body: card, episodeId: value.episodeId, nativeCallId: value.nativeCallId, closed: false });
@@ -67,7 +68,7 @@ export class JobQuestions {
     const reject = async (reason: string) => {
       const next = commandReceiptSchema.parse({ ...receipt, outcome: { kind: "rejected", reason } });
       await this.jobs.transition(db, value.ownerId, value.jobId, { desired: job.desired, execution: job.execution, work: job.work });
-      await db.query(`UPDATE birbcrew_ts.job_commands SET receipt=$3 WHERE owner_id=$1 AND command_id=$2`, [value.ownerId, value.commandId, JSON.stringify(next)]); return next;
+      await db.query(`UPDATE birbcrew_ts.job_commands SET receipt=$3 WHERE owner_id=$1 AND command_id=$2`, [value.ownerId, value.commandId, codingJson.stringify(next)]); return next;
     };
     if (job.desired === "stopped" || ["merged", "closed_unmerged"].includes(job.work)) return reject("Job terminal");
     if (job.execution.kind === "recovery_required") throw new OperationRefused("operation_busy");
@@ -96,13 +97,13 @@ export class JobQuestions {
     if (!event) throw new OperationRefused("recovery_required");
     const next = settleCodingTool(checkpoint, { role: "toolResult", toolName: "ask_owner", toolCallId: card.nativeCallId,
       timestamp: Date.parse(z.iso.datetime().parse(event.at)), content: [{ type: "text", text: expired ? "Owner question expired before an answer was accepted." : action.text }], isError: expired });
-    await db.query(`UPDATE birbcrew_ts.job_episodes SET checkpoint=$4 WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3`, [value.ownerId, value.jobId, card.episodeId, JSON.stringify(next)]);
+    await db.query(`UPDATE birbcrew_ts.job_episodes SET checkpoint=$4 WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3`, [value.ownerId, value.jobId, card.episodeId, codingJson.stringify(next)]);
     await db.query(`UPDATE birbcrew_ts.job_cards SET closed_at=clock_timestamp() WHERE owner_id=$1 AND job_id=$2 AND card_id=$3`, [value.ownerId, value.jobId, card.cardId]);
     await this.jobs.append(db, value.ownerId, value.jobId, expired ? "system" : "owner", { kind: "card_closed", cardId: card.body.cardId, version: card.version, resolution: expired ? "expired" : "answered" });
     const { rows: [remaining] } = await db.query(`SELECT count(*)::int AS n FROM birbcrew_ts.job_cards WHERE job_id=$1 AND closed_at IS NULL`, [value.jobId]);
     const state = await this.jobs.transition(db, value.ownerId, value.jobId, { desired: job.desired, execution: job.execution, work: expired || remaining.n ? "waiting_owner" : "implementing" });
     const applied = commandReceiptSchema.parse({ ...receipt, outcome: expired ? { kind: "rejected", reason: "Card expired" } : { kind: "applied", eventSequence: state.latestEventSequence } });
-    await db.query(`UPDATE birbcrew_ts.job_commands SET receipt=$3 WHERE owner_id=$1 AND command_id=$2`, [value.ownerId, value.commandId, JSON.stringify(applied)]);
+    await db.query(`UPDATE birbcrew_ts.job_commands SET receipt=$3 WHERE owner_id=$1 AND command_id=$2`, [value.ownerId, value.commandId, codingJson.stringify(applied)]);
     return applied;
   }
 }

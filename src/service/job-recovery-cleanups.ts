@@ -1,3 +1,4 @@
+import { codingJson } from "./coding-json.ts";
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { z } from "zod";
@@ -55,7 +56,7 @@ export async function prepareRecoveryCleanup(db: PoolClient, value: unknown) {
     workerId: request.workerId, installationId: request.installationId, termination: request.termination,
     attemptsArtifactId: randomUUID(), attemptsDigest: canonicalDigest(body), preparedAt: new Date().toISOString() });
   await db.query("INSERT INTO birbcrew_ts.job_artifacts(owner_id,job_id,artifact_id,body) VALUES($1,$2,$3,$4)",
-    [request.ownerId, request.jobId, record.attemptsArtifactId, JSON.stringify(body)]);
+    [request.ownerId, request.jobId, record.attemptsArtifactId, codingJson.stringify(body)]);
   return recoveryCleanupPreparation.parse({ ...record, cleanupDigest: canonicalDigest(record) });
 }
 

@@ -1,3 +1,4 @@
+import { codingJson } from "./coding-json.ts";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import type { PoolClient } from "pg";
@@ -41,12 +42,12 @@ export class JobModelSegments {
   async get(db: PoolClient, input: unknown) {
     const value = z.strictObject({ ownerId: z.string(), segmentId: z.uuid() }).parse(input);
     const { rows: [row] } = await db.query(`SELECT ${columns} FROM birbcrew_ts.job_model_segments WHERE owner_id=$1 AND segment_id=$2`, [value.ownerId, value.segmentId]);
-    if (!row) throw new OperationRefused("not_found"); return segment.parse(row);
+    if (!row) throw new OperationRefused("not_found"); return segment.parse(codingJson.read(row));
   }
   private async checkpoint(db: PoolClient, value: { ownerId: string; jobId: string; episodeId: string }) {
     const { rows: [row] } = await db.query(`SELECT checkpoint FROM birbcrew_ts.job_episodes WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3`, [value.ownerId, value.jobId, value.episodeId]);
     if (!row?.checkpoint) throw new OperationRefused("recovery_required");
-    const saved = parseCodingCheckpoint(row.checkpoint);
+    const saved = parseCodingCheckpoint(codingJson.read(row.checkpoint));
     if (saved.jobId !== value.jobId || saved.episodeId !== value.episodeId) throw new OperationRefused("operation_conflict"); return saved;
   }
   private async eligible(db: PoolClient, value: z.infer<typeof scope>) {
@@ -61,7 +62,7 @@ export class JobModelSegments {
     const value = scope.extend({ episodeId: z.uuid() }).parse(input); await this.authority(db, value);
     const { rows: [prior] } = await db.query(`SELECT ${columns} FROM birbcrew_ts.job_model_segments WHERE worker_id=$1`, [value.workerId]);
     if (prior) {
-      const saved = segment.parse(prior);
+      const saved = segment.parse(codingJson.read(prior));
       if (saved.ownerId !== value.ownerId || saved.jobId !== value.jobId || saved.generation !== value.generation || saved.episodeId !== value.episodeId) throw new OperationRefused("operation_conflict");
       return saved;
     }
@@ -72,9 +73,9 @@ export class JobModelSegments {
     const last = prepared.messages.findLast(message => message.role !== "system");
     if (last?.role !== "user" && last?.role !== "toolResult" && last?.role !== "custom") throw new OperationRefused("operation_busy");
     const saved = segment.parse({ ...value, segmentId: randomUUID(), sessionId: prepared.sessionId, inputDigest: canonicalDigest(prepared), modelDigest: canonicalDigest(prepared.model), state: { kind: "reserved" } });
-    await db.query(`UPDATE birbcrew_ts.job_episodes SET checkpoint=$3 WHERE owner_id=$1 AND episode_id=$2`, [value.ownerId, value.episodeId, JSON.stringify(prepared)]);
+    await db.query(`UPDATE birbcrew_ts.job_episodes SET checkpoint=$3 WHERE owner_id=$1 AND episode_id=$2`, [value.ownerId, value.episodeId, codingJson.stringify(prepared)]);
     await db.query(`INSERT INTO birbcrew_ts.job_model_segments(owner_id,job_id,generation,worker_id,episode_id,segment_id,session_id,input_digest,model_digest,state)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, [saved.ownerId, saved.jobId, saved.generation, saved.workerId, saved.episodeId, saved.segmentId, saved.sessionId, saved.inputDigest, saved.modelDigest, JSON.stringify(saved.state)]);
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, [saved.ownerId, saved.jobId, saved.generation, saved.workerId, saved.episodeId, saved.segmentId, saved.sessionId, saved.inputDigest, saved.modelDigest, codingJson.stringify(saved.state)]);
     return saved;
   }
   private async current(db: PoolClient, value: z.infer<typeof target>) {
@@ -115,7 +116,7 @@ export class JobModelSegments {
         systems.some(message => message.role !== "system") || !response || response.role !== "assistant" || contentText(response.content, "") !== value.text ||
         (!next.pending && (!value.text || response.stopReason !== "stop")) || next.pending?.slots.some(slot => slot.kind !== "proposed") ||
         (value.usage.model !== null && value.usage.model !== prior.model.id)) throw new OperationRefused("operation_conflict");
-    await db.query(`UPDATE birbcrew_ts.job_episodes SET checkpoint=$3 WHERE owner_id=$1 AND episode_id=$2`, [value.ownerId, saved.episodeId, JSON.stringify(next)]);
+    await db.query(`UPDATE birbcrew_ts.job_episodes SET checkpoint=$3 WHERE owner_id=$1 AND episode_id=$2`, [value.ownerId, saved.episodeId, codingJson.stringify(next)]);
     const result = await this.setState(db, saved, completed);
     if (value.text) await this.jobs.append(db, saved.ownerId, saved.jobId, "model", { kind: "message", messageId: `model:${saved.segmentId}`, commandId: null, text: value.text });
     return result;
@@ -133,7 +134,7 @@ export class JobModelSegments {
   }
   private async setState(db: PoolClient, saved: JobModelSegment, next: JobModelSegment["state"]) {
     const updated = segment.parse({ ...saved, state: next });
-    await db.query(`UPDATE birbcrew_ts.job_model_segments SET state=$2 WHERE segment_id=$1`, [saved.segmentId, JSON.stringify(updated.state)]);
+    await db.query(`UPDATE birbcrew_ts.job_model_segments SET state=$2 WHERE segment_id=$1`, [saved.segmentId, codingJson.stringify(updated.state)]);
     return updated;
   }
 }

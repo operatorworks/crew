@@ -1,3 +1,4 @@
+import { codingJson } from "./coding-json.ts";
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { z } from "zod";
@@ -45,7 +46,7 @@ export class JobRecoveryScopes {
       AND body->>'kind'='linked_operation_scope' AND body->>'predecessorOperationId'=$3 ORDER BY artifact_id`,[operation.ownerId,operation.jobId,operation.operationId]);
     const candidates=[];
     for(const row of rows) {
-      const body=linkedScopeArtifact.parse(row.body);
+      const body=linkedScopeArtifact.parse(codingJson.read(row.body));
       if(body.ownerId!==operation.ownerId || body.jobId!==operation.jobId || body.request.kind!==operation.kind)throw new OperationRefused("operation_conflict");
       if(body.inputDigest!==operation.inputDigest || body.physicalScope.generation!==operation.generation || body.physicalScope.attemptId!==operation.attemptId)continue;
       const {rowCount}=await db.query(`SELECT 1 FROM birbcrew_ts.job_recovery_cleanups c JOIN birbcrew_ts.job_executions e
@@ -62,7 +63,7 @@ export class JobRecoveryScopes {
     const value=key.parse(input);
     const {rows:[row]}=await db.query("SELECT body FROM birbcrew_ts.job_artifacts WHERE owner_id=$1 AND job_id=$2 AND artifact_id=$3",[value.ownerId,value.jobId,value.artifactId]);
     if(!row)throw new OperationRefused("not_found");
-    const body=linkedScopeArtifact.parse(row.body);
+    const body=linkedScopeArtifact.parse(codingJson.read(row.body));
     if(body.ownerId!==value.ownerId || body.jobId!==value.jobId)throw new OperationRefused("operation_conflict");
     return projection(value.artifactId,body);
   }
@@ -83,7 +84,7 @@ export class JobRecoveryScopes {
     const cleanup=recoveryCleanupPreparation.parse(released.record);
     if(cleanup.installationId!==value.installationId || cleanup.generation<observed.generation)throw new OperationRefused("operation_conflict");
     const {rows:[row]}=await db.query("SELECT body FROM birbcrew_ts.job_artifacts WHERE owner_id=$1 AND job_id=$2 AND artifact_id=$3",[value.ownerId,value.jobId,cleanup.attemptsArtifactId]);
-    const enumeration=recoveryCleanupAttempts.parse(row?.body),attempt=enumeration.attempts.find(attempt=>attempt.operationId===operation.operationId);
+    const enumeration=recoveryCleanupAttempts.parse(codingJson.read(row?.body)),attempt=enumeration.attempts.find(attempt=>attempt.operationId===operation.operationId);
     if(canonicalDigest(enumeration)!==cleanup.attemptsDigest || enumeration.ownerId!==cleanup.ownerId || enumeration.jobId!==cleanup.jobId ||
       enumeration.generation!==cleanup.generation || enumeration.workerId!==cleanup.workerId || enumeration.installationId!==cleanup.installationId ||
       !attempt || attempt.jobId!==operation.jobId || attempt.generation!==operation.generation || attempt.attemptId!==operation.attemptId ||
@@ -95,10 +96,10 @@ export class JobRecoveryScopes {
       physicalScope:observed,warning:duplicationWarning});
     const {rows:prior}=await db.query(`SELECT artifact_id,body FROM birbcrew_ts.job_artifacts WHERE owner_id=$1 AND job_id=$2
       AND body->>'kind'='linked_operation_scope' AND body->>'predecessorOperationId'=$3`,[value.ownerId,value.jobId,operation.operationId]);
-    const same=prior.find(row=>canonical(row.body)===canonical(body));
+    const same=prior.find(row=>canonical(codingJson.read(row.body))===canonical(body));
     if(same)return projection(z.uuid().parse(same.artifact_id),body);
     const artifactId=randomUUID();
-    await db.query("INSERT INTO birbcrew_ts.job_artifacts(owner_id,job_id,artifact_id,body) VALUES($1,$2,$3,$4)",[value.ownerId,value.jobId,artifactId,JSON.stringify(body)]);
+    await db.query("INSERT INTO birbcrew_ts.job_artifacts(owner_id,job_id,artifact_id,body) VALUES($1,$2,$3,$4)",[value.ownerId,value.jobId,artifactId,codingJson.stringify(body)]);
     return projection(artifactId,body);
   }
 }

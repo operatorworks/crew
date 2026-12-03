@@ -1,3 +1,4 @@
+import { codingJson } from "./coding-json.ts";
 import type { PoolClient } from "pg";
 import { z } from "zod";
 import { commandReceiptSchema, createJobSchema, jobActionSchema } from "@birbcrew/client/contract";
@@ -44,12 +45,12 @@ export class JobCommands {
       [value.ownerId, value.jobId, episodeId]);
     if (!row) throw new OperationRefused("recovery_required");
     if (row.checkpoint === null) return null;
-    const checkpoint = parseCodingCheckpoint(row.checkpoint);
+    const checkpoint = parseCodingCheckpoint(codingJson.read(row.checkpoint));
     if (checkpoint.jobId !== value.jobId || checkpoint.episodeId !== episodeId) throw new OperationRefused("operation_conflict"); return checkpoint;
   }
   private async saveCheckpoint(db: PoolClient, value: z.infer<typeof scope>, checkpoint: CodingCheckpoint) {
     await db.query(`UPDATE birbcrew_ts.job_episodes SET checkpoint=$4 WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3`,
-      [value.ownerId, value.jobId, checkpoint.episodeId, JSON.stringify(checkpoint)]);
+      [value.ownerId, value.jobId, checkpoint.episodeId, codingJson.stringify(checkpoint)]);
   }
   async initialize(db: PoolClient, input: unknown, model: CodingCheckpoint["model"]) {
     const value = scope.parse(input), job = await this.jobs.get(db, value.ownerId, value.jobId, true);
@@ -63,13 +64,13 @@ export class JobCommands {
   }
   private async receipt(db: PoolClient, value: z.infer<typeof target>, saved: z.infer<typeof commandReceiptSchema>, eventSequence: number) {
     const next = commandReceiptSchema.parse({ ...saved, outcome: { kind: "applied", eventSequence } });
-    await db.query(`UPDATE birbcrew_ts.job_commands SET receipt=$3 WHERE owner_id=$1 AND command_id=$2`, [value.ownerId, value.commandId, JSON.stringify(next)]);
+    await db.query(`UPDATE birbcrew_ts.job_commands SET receipt=$3 WHERE owner_id=$1 AND command_id=$2`, [value.ownerId, value.commandId, codingJson.stringify(next)]);
     return next;
   }
   private async rejectTerminal(db: PoolClient, value: z.infer<typeof target>, saved: Awaited<ReturnType<JobCommands["current"]>>) {
     const next = commandReceiptSchema.parse({ ...saved.receipt, outcome: { kind: "rejected", reason: "Job terminal" } });
     await this.jobs.transition(db, value.ownerId, value.jobId, { desired: saved.job.desired, execution: saved.job.execution, work: saved.job.work });
-    await db.query("UPDATE birbcrew_ts.job_commands SET receipt=$3 WHERE owner_id=$1 AND command_id=$2", [value.ownerId, value.commandId, JSON.stringify(next)]);
+    await db.query("UPDATE birbcrew_ts.job_commands SET receipt=$3 WHERE owner_id=$1 AND command_id=$2", [value.ownerId, value.commandId, codingJson.stringify(next)]);
     return next;
   }
   async applyMessage(db: PoolClient, input: unknown) {
@@ -130,7 +131,7 @@ export class JobCommands {
     if (kind === "stop" || kind === "interrupt") await db.query(`UPDATE birbcrew_ts.job_commands SET receipt=jsonb_set(receipt,'{outcome}',$3::jsonb)
       WHERE owner_id=$1 AND job_id=$2 AND command_id<>$4 AND receipt->'outcome'->>'kind'='admitted'
         AND ($5='stop' OR (payload->>'kind' IN ('pause','resume') AND admission_sequence<$6))`,
-    [value.ownerId, value.jobId, JSON.stringify({ kind: "rejected", reason: kind === "stop" ? "Superseded by Stop" : "Superseded by Interrupt" }), value.commandId, kind, saved.receipt.admissionSequence]);
+    [value.ownerId, value.jobId, codingJson.stringify({ kind: "rejected", reason: kind === "stop" ? "Superseded by Stop" : "Superseded by Interrupt" }), value.commandId, kind, saved.receipt.admissionSequence]);
     return this.receipt(db, value, saved.receipt, job.latestEventSequence);
   }
 }

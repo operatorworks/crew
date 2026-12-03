@@ -1,3 +1,4 @@
+import { codingJson } from "./coding-json.ts";
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { z } from "zod";
@@ -27,7 +28,7 @@ export class JobRecovery {
     if (!saved || saved.commandId !== commandId) throw new OperationRefused("recovery_required");
     const { rows: [episode] } = await db.query("SELECT checkpoint FROM birbcrew_ts.job_episodes WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3", [key.ownerId, key.jobId, job.activeEpisode]);
     if (!episode) throw new OperationRefused("recovery_required");
-    let checkpoint = episode.checkpoint === null ? null : parseCodingCheckpoint(episode.checkpoint);
+    let checkpoint = episode.checkpoint === null ? null : parseCodingCheckpoint(codingJson.read(episode.checkpoint));
     const operations = new JobOperations();
     for (const call of checkpoint?.pending ? codingCalls(checkpoint.pending.proposal) : []) {
       const slot = checkpoint?.pending?.slots.find(slot => slot.nativeCallId === call.id);
@@ -42,7 +43,7 @@ export class JobRecovery {
     }
     checkpoint = await closeOwnerInteractions(db, key, checkpoint, "stop");
     if (checkpoint && !checkpoint.pending?.slots.some(slot => slot.kind === "proposed")) checkpoint = readyCodingCheckpoint(checkpoint);
-    if (checkpoint) await db.query("UPDATE birbcrew_ts.job_episodes SET checkpoint=$4 WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3", [key.ownerId, key.jobId, job.activeEpisode, JSON.stringify(checkpoint)]);
+    if (checkpoint) await db.query("UPDATE birbcrew_ts.job_episodes SET checkpoint=$4 WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3", [key.ownerId, key.jobId, job.activeEpisode, codingJson.stringify(checkpoint)]);
   }
   async confirmStop(db: PoolClient, input: unknown) {
     const scope = executionScope.parse(input), key = { ownerId: scope.ownerId, jobId: scope.jobId };
@@ -78,7 +79,7 @@ export class JobRecovery {
       const evidence = await new JobRecoveryResults().evidence(db, saved);
       evidenceDigest = evidence.digest; verifiedResult = evidence.result !== null; linkedScope=job.desired==="stopped" ? null : evidence.scope; attemptHandles = ["crew-attempt-" + saved.attemptId];
       partialEffect = "The command outcome is unknown. It may have changed files or affected external services. No retry is authorized.";
-      if (evidence.result) partialEffect = "The runtime verified this exact command's result and that its container has no descendants. Adopting records the result without repeating the command. Result preview:\n" + Array.from(evidence.result.phase.result.text).slice(0, 800).join("");
+      if (evidence.result) partialEffect = "The runtime verified this exact command's result and that its container has no descendants. Adopting records the result without repeating the command. Escaped result preview:\n" + JSON.stringify(Array.from(evidence.result.phase.result.text).slice(0, 800).join(""));
     } else {
       const saved = await new JobModelSegments().get(db, { ownerId: key.ownerId, segmentId: operationId });
       if (saved.jobId !== key.jobId || !["reserved", "started", "abandoned"].includes(saved.state.kind)) throw new OperationRefused("operation_conflict");
@@ -97,7 +98,7 @@ export class JobRecovery {
         ...(linkedScope ? ["authorize_linked_operation"] : []), "retain_uncertainty_and_stop"] } :
         { terminationProven: false, dispositions: ["retain_uncertainty_and_stop"] }) });
     await db.query(`INSERT INTO birbcrew_ts.job_cards(owner_id,job_id,card_id,version,body) VALUES($1,$2,$3,$4,$5)
-      ON CONFLICT(card_id) DO UPDATE SET version=excluded.version,body=excluded.body`, [key.ownerId, key.jobId, card.cardId, card.version, JSON.stringify(card)]);
+      ON CONFLICT(card_id) DO UPDATE SET version=excluded.version,body=excluded.body`, [key.ownerId, key.jobId, card.cardId, card.version, codingJson.stringify(card)]);
     await this.jobs.append(db, key.ownerId, key.jobId, "system", { kind: "card", card });
     return card;
   }
@@ -110,7 +111,7 @@ export class JobRecovery {
     if (action.kind !== "resolveRecovery") throw new OperationRefused("operation_conflict");
     const reject = async (reason: string) => {
       const next = commandReceiptSchema.parse({ ...receipt, outcome: { kind: "rejected", reason } });
-      await db.query("UPDATE birbcrew_ts.job_commands SET receipt=$3 WHERE owner_id=$1 AND command_id=$2", [key.ownerId, commandId, JSON.stringify(next)]);
+      await db.query("UPDATE birbcrew_ts.job_commands SET receipt=$3 WHERE owner_id=$1 AND command_id=$2", [key.ownerId, commandId, codingJson.stringify(next)]);
       return next;
     };
     const { rows: [row] } = await db.query("SELECT body,closed_at FROM birbcrew_ts.job_cards WHERE owner_id=$1 AND job_id=$2 AND card_id=$3", [key.ownerId, key.jobId, action.cardId]);
@@ -134,13 +135,13 @@ export class JobRecovery {
       await db.query("UPDATE birbcrew_ts.job_cards SET closed_at=clock_timestamp() WHERE owner_id=$1 AND job_id=$2 AND card_id=$3",[key.ownerId,key.jobId,card.cardId]);
       const event=await this.jobs.append(db,key.ownerId,key.jobId,"owner",{kind:"card_closed",cardId:card.cardId,version:card.version,resolution:"recovered"});
       const next=commandReceiptSchema.parse({...receipt,outcome:{kind:"applied",eventSequence:event.sequence}});
-      await db.query("UPDATE birbcrew_ts.job_commands SET receipt=$3 WHERE owner_id=$1 AND command_id=$2",[key.ownerId,commandId,JSON.stringify(next)]);
+      await db.query("UPDATE birbcrew_ts.job_commands SET receipt=$3 WHERE owner_id=$1 AND command_id=$2",[key.ownerId,commandId,codingJson.stringify(next)]);
       const operations=new JobOperations();
       const child=await operations.authorizeLinked(db,{...key,commandId,scopeArtifactId:scope.artifactId,scopeDigest:scope.scopeDigest});
       const original=await operations.get(db,{ownerId:key.ownerId,operationId:action.operationId});
       if(original.generation===null || original.episodeId!==job.activeEpisode)throw new OperationRefused("operation_conflict");
       const {rows:[episode]}=await db.query("SELECT checkpoint FROM birbcrew_ts.job_episodes WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3",[key.ownerId,key.jobId,original.episodeId]);
-      let checkpoint=parseCodingCheckpoint(episode?.checkpoint);
+      let checkpoint=parseCodingCheckpoint(codingJson.read(episode?.checkpoint));
       for(const call of checkpoint.pending ? codingCalls(checkpoint.pending.proposal) : []) {
         const slot=checkpoint.pending?.slots.find(slot=>slot.nativeCallId===call.id);
         if(slot?.kind!=="proposed" || call.name==="ask_owner")continue;
@@ -151,10 +152,10 @@ export class JobRecovery {
         checkpoint=await deliverCodingResult(db,{...key,generation:original.generation,operationId:operation.operationId,attemptId:operation.attemptId});
       }
       checkpoint=readyCodingCheckpoint(await closeOwnerInteractions(db,key,checkpoint,"recovery"));
-      await db.query("UPDATE birbcrew_ts.job_episodes SET checkpoint=$4 WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3",[key.ownerId,key.jobId,child.episodeId,JSON.stringify(checkpoint)]);
+      await db.query("UPDATE birbcrew_ts.job_episodes SET checkpoint=$4 WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3",[key.ownerId,key.jobId,child.episodeId,codingJson.stringify(checkpoint)]);
       await db.query(`UPDATE birbcrew_ts.job_commands SET receipt=jsonb_set(receipt,'{outcome}',$3::jsonb) WHERE owner_id=$1 AND job_id=$2
         AND command_id<>$4 AND payload->>'kind' IN ('answer','resolveRecovery') AND receipt->'outcome'->>'kind'='admitted'`,
-      [key.ownerId,key.jobId,JSON.stringify({kind:"rejected",reason:"Superseded by owner recovery consent"}),commandId]);
+      [key.ownerId,key.jobId,codingJson.stringify({kind:"rejected",reason:"Superseded by owner recovery consent"}),commandId]);
       await this.jobs.transition(db,key.ownerId,key.jobId,{desired:job.desired,work:"implementing",execution:{kind:job.desired==="paused" ? "paused" : "idle"}});
       return next;
     }
@@ -168,7 +169,7 @@ export class JobRecovery {
       await db.query("UPDATE birbcrew_ts.job_cards SET closed_at=clock_timestamp() WHERE owner_id=$1 AND job_id=$2 AND card_id=$3", [key.ownerId, key.jobId, card.cardId]);
       const event = await this.jobs.append(db, key.ownerId, key.jobId, "owner", { kind: "card_closed", cardId: card.cardId, version: card.version, resolution: "recovered" });
       const next = commandReceiptSchema.parse({ ...receipt, outcome: { kind: "applied", eventSequence: event.sequence } });
-      await db.query("UPDATE birbcrew_ts.job_commands SET receipt=$3 WHERE owner_id=$1 AND command_id=$2", [key.ownerId, commandId, JSON.stringify(next)]);
+      await db.query("UPDATE birbcrew_ts.job_commands SET receipt=$3 WHERE owner_id=$1 AND command_id=$2", [key.ownerId, commandId, codingJson.stringify(next)]);
       return next;
     }
     if (action.disposition !== "retain_uncertainty_and_stop" || !card.dispositions.includes(action.disposition)) return reject("Disposition requires verified termination and result evidence");
@@ -178,9 +179,9 @@ export class JobRecovery {
     await db.query("UPDATE birbcrew_ts.job_cards SET closed_at=clock_timestamp() WHERE owner_id=$1 AND job_id=$2 AND card_id=$3", [key.ownerId, key.jobId, card.cardId]);
     const event = await this.jobs.append(db, key.ownerId, key.jobId, "owner", { kind: "card_closed", cardId: card.cardId, version: card.version, resolution: "stopped" });
     await db.query(`UPDATE birbcrew_ts.job_commands SET receipt=jsonb_set(receipt,'{outcome}',$3::jsonb) WHERE owner_id=$1 AND job_id=$2
-      AND command_id<>$4 AND receipt->'outcome'->>'kind'='admitted'`, [key.ownerId, key.jobId, JSON.stringify({ kind: "rejected", reason: "Superseded by recovery Stop" }), commandId]);
+      AND command_id<>$4 AND receipt->'outcome'->>'kind'='admitted'`, [key.ownerId, key.jobId, codingJson.stringify({ kind: "rejected", reason: "Superseded by recovery Stop" }), commandId]);
     const next = commandReceiptSchema.parse({ ...receipt, outcome: { kind: "applied", eventSequence: event.sequence } });
-    await db.query("UPDATE birbcrew_ts.job_commands SET receipt=$3 WHERE owner_id=$1 AND command_id=$2", [key.ownerId, commandId, JSON.stringify(next)]);
+    await db.query("UPDATE birbcrew_ts.job_commands SET receipt=$3 WHERE owner_id=$1 AND command_id=$2", [key.ownerId, commandId, codingJson.stringify(next)]);
     return next;
   }
 }

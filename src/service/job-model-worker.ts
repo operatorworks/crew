@@ -1,3 +1,4 @@
+import { codingJson } from "./coding-json.ts";
 import { randomUUID, createHash } from "node:crypto";
 import { constants, openSync, closeSync, readFileSync, writeFileSync, fstatSync, fsyncSync, renameSync, unlinkSync, readdirSync } from "node:fs";
 import { join } from "node:path";
@@ -165,7 +166,7 @@ export async function withJobModelWorker<T>(input: unknown, store: Pick<MemberSt
         const segment = await models.reserve(db, value);
         const claim = await models.claimStart(db, { ...scope, segmentId: segment.segmentId });
         const { rows: [row] } = await db.query(`SELECT checkpoint FROM birbcrew_ts.job_episodes WHERE owner_id=$1 AND episode_id=$2`, [value.ownerId, segment.episodeId]);
-        return { ...claim, checkpoint: parseCodingCheckpoint(row?.checkpoint) };
+        return { ...claim, checkpoint: parseCodingCheckpoint(codingJson.read(row?.checkpoint)) };
       });
       if (claim.kind === "settled") return claim.segment;
       const operationId = operationIdSchema.parse(claim.segment.segmentId);

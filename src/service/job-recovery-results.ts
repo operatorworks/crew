@@ -6,6 +6,7 @@ import { canonicalDigest } from "./canonical-json.ts";
 import { runtimeAttempt, runtimeCompletion } from "./job-runtime-state.ts";
 import { codingJobKey } from "./job-workflow-protocol.ts";
 import { JobRecoveryScopes } from "./job-recovery-scopes.ts";
+import { codingJson } from "./coding-json.ts";
 
 const completed = runtimeAttempt.extend({ phase: runtimeCompletion });
 
@@ -14,7 +15,7 @@ const completed = runtimeAttempt.extend({ phase: runtimeCompletion });
 export class JobRecoveryResults {
   async get(db: PoolClient, operation: JobOperation) {
     const { rows: [row] } = await db.query("SELECT observation FROM birbcrew_ts.job_recovery_results WHERE owner_id=$1 AND job_id=$2 AND operation_id=$3", [operation.ownerId, operation.jobId, operation.operationId]);
-    return row ? completed.parse(row.observation) : null;
+    return row ? completed.parse(codingJson.read(row.observation)) : null;
   }
   async evidence(db: PoolClient, operation: JobOperation) {
     const result = await this.get(db, operation);
@@ -34,7 +35,7 @@ export class JobRecoveryResults {
       if (canonicalDigest(prior) !== canonicalDigest(observation)) throw new OperationRefused("operation_conflict");
       return prior;
     }
-    await db.query("INSERT INTO birbcrew_ts.job_recovery_results(owner_id,job_id,operation_id,observation) VALUES($1,$2,$3,$4)", [key.ownerId, key.jobId, operation.operationId, JSON.stringify(observation)]);
+    await db.query("INSERT INTO birbcrew_ts.job_recovery_results(owner_id,job_id,operation_id,observation) VALUES($1,$2,$3,$4)", [key.ownerId, key.jobId, operation.operationId, codingJson.stringify(observation)]);
     return observation;
   }
 }

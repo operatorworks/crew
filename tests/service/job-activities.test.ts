@@ -1,3 +1,4 @@
+import { codingJson } from "../../src/service/coding-json.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -458,7 +459,7 @@ test("explicit retained uncertainty stops at the physical boundary and preserves
 test("fresh linked consent atomically retains the real Native outcome, cancels siblings and queues a generation-free operation",async t=>{
   for(const paused of [false,true])await t.test(paused ? "preserves Pause" : "rollback and exact replay",async t=>{
     const f=await fixture(t,()=>fauxAssistantMessage([
-      fauxToolCall("run_command",{command:"printf fixture",purpose:"test"},{id:"unknown-command"}),
+      paused ? fauxToolCall("write_file",{path:"exact.txt",text:"head\u0000🪶tail",expectedDigest:null},{id:"unknown-command"}) : fauxToolCall("run_command",{command:"printf fixture",purpose:"test"},{id:"unknown-command"}),
       fauxToolCall("ask_owner",{question:"Which next step?"},{id:"pending-question"}),
       fauxToolCall("write_file",{path:"never-written",text:"Must not run",expectedDigest:null},{id:"cancelled-write"}),
     ],{stopReason:"toolUse"}));
@@ -487,9 +488,9 @@ test("fresh linked consent atomically retains the real Native outcome, cancels s
     const wrong=randomUUID();await admit(wrong,{...action,scopeDigest:"e".repeat(64)});
     assert.equal((await f.store.transaction(db=>recovery.resolve(db,{...f.key,commandId:wrong}))).outcome.kind,"rejected");
     const commandId=randomUUID();await admit(commandId,action);
-    const checkpoint=await f.readCheckpoint(),job=await f.job();
+    const checkpoint=codingJson.read(await f.readCheckpoint()),job=await f.job();
     await assert.rejects(f.store.transaction(async db=>{await recovery.resolve(db,{...f.key,commandId});throw new Error("Rollback applied consent");}),/Rollback applied consent/);
-    assert.deepEqual(await f.readCheckpoint(),checkpoint);assert.deepEqual(await f.job(),job);
+    assert.deepEqual(codingJson.read(await f.readCheckpoint()),checkpoint);assert.deepEqual(await f.job(),job);
     assert.equal((await f.store.transaction(db=>f.jobs.receipt(db,f.key.ownerId,f.key.jobId,commandId))).outcome.kind,"admitted");
     assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_operations WHERE origin_kind='owner_linked'")).rows[0].n,0);
     const receipt=await f.store.transaction(db=>recovery.resolve(db,{...f.key,commandId}));assert.equal(receipt.outcome.kind,"applied");
@@ -500,7 +501,7 @@ test("fresh linked consent atomically retains the real Native outcome, cancels s
     assert.deepEqual(child.input,original.input);assert.equal(child.inputDigest,original.inputDigest);
     const retained=await f.store.transaction(db=>operations.get(db,{ownerId:f.key.ownerId,operationId:original.operationId}));
     assert.deepEqual(retained.state,original.state);assert.equal(retained.delivered,true);
-    const settled=parseCodingCheckpoint(await f.readCheckpoint());assert.equal(settled.pending,null);
+    const settled=parseCodingCheckpoint(codingJson.read(await f.readCheckpoint()));assert.equal(settled.pending,null);
     const results=settled.messages.filter(message=>message.role==="toolResult");assert.equal(results.length,3);
     assert.ok(results.every(result=>result.isError));assert.match(results[0].content[0].text,/unknown command outcome/);
     assert.ok(results[0].content[0].text.includes(child.operationId));assert.match(results[1].content[0].text,/superseded question/);
@@ -520,7 +521,7 @@ test("fresh linked consent atomically retains the real Native outcome, cancels s
     assert.deepEqual(await f.store.transaction(db=>operations.saveLinkedPermission(db,{...permissionKey,...expected})),expected);
     assert.equal((await f.pool.query("SELECT linked_successor_id FROM birbcrew_ts.job_operations WHERE operation_id=$1",[original.operationId])).rows[0].linked_successor_id,child.operationId);
     assert.deepEqual(await f.store.transaction(db=>operations.get(db,{ownerId:f.key.ownerId,operationId:child.operationId})),child);
-    assert.deepEqual(await f.readCheckpoint(),settled);assert.equal(f.requests(),1);
+    assert.deepEqual(codingJson.read(await f.readCheckpoint()),settled);assert.equal(f.requests(),1);
     assert.equal((await f.pool.query("SELECT birbcrew_ts.job_has_holding_operation($1) AS holding",[f.key.jobId])).rows[0].holding,true);
     await assert.rejects(f.store.transaction(db=>operations.adopt(db,{...f.key,previousGeneration:claim.generation,adoptionId:randomUUID()})),{code:"recovery_required"});
     await assert.rejects(f.pool.query("UPDATE birbcrew_ts.job_operations SET linked_permission=NULL WHERE operation_id=$1",[child.operationId]),{code:"23514"});
@@ -581,6 +582,55 @@ test("fresh linked consent atomically retains the real Native outcome, cancels s
     await assert.rejects(relay.releaseResult({...f.key,generation,operationId:child.operationId}),/Lost named acknowledgment reply/);
     assert.equal((await relay.releaseResult({...f.key,generation,operationId:child.operationId})).phase.kind,"retired");
     assert.equal(acknowledgments,2);assert.equal(dispatches,1);assert.equal(f.requests(),1);
-    assert.deepEqual(await f.readCheckpoint(),settled);
+    assert.deepEqual(codingJson.read(await f.readCheckpoint()),settled);
+  });
+});
+
+test("valid NUL characters survive a real Native file request and its saved tool result",async t=>{
+  for(const lost of [false,true])await t.test(lost ? "owner adopts the retained result" : "direct result",async t=>{
+  const text="head\u0000🪶tail",result="stored\u0000exactly";
+  const f=await fixture(t,(context,ordinal)=>{
+    if(ordinal===1)return fauxAssistantMessage([fauxToolCall("write_file",{path:"nul.txt",text,expectedDigest:null},{id:"native-nul-write"})],{stopReason:"toolUse"});
+    const response=context.messages.find(message=>message.role==="toolResult" && message.toolCallId==="native-nul-write");
+    assert.ok(response?.role==="toolResult");const part=response.content[0];assert.ok(part?.type==="text");assert.equal(part.text,result);
+    return fauxAssistantMessage("Observed the exact saved result.");
+  });
+  let observation:RuntimeAttempt|undefined,dispatches=0,readable=!lost;
+  const runtime={...f.runtime,
+    async dispatch(input:unknown) {
+      const {request,...scope}=runtimeDispatch.parse(input);dispatches++;
+      assert.ok(request.kind==="write");assert.equal(request.text,text);
+      observation={...scope,inputDigest:canonicalDigest(request),toolKind:request.kind,containerName:`crew-attempt-${scope.attemptId}`,
+        phase:{kind:"completed",result:{text:result,isError:false},exit:{containerId:"b".repeat(64),finishedAt:new Date().toISOString(),exitCode:0,noDescendants:true,evidenceDigest:"a".repeat(64)}}};
+      if(lost)throw new Error("Lost NUL result reply");
+      return observation;
+    },
+    async status() {if(!readable)throw new Error("Readback unavailable");assert.ok(observation);return observation;},
+    async acknowledge(input:unknown) {
+      const value=runtimeAcknowledgment.parse(input);assert.ok(observation);
+      if(observation.phase.kind==="completed")observation={...observation,phase:{kind:"retired",resultDigest:value.resultDigest,exit:observation.phase.exit}};
+      return observation;
+    },
+  };
+  const controller=new JobController(f.config,{store:f.store,runtime,profile:async()=>f.profile});
+  await controller.tick(f.key,f.context);
+  if(lost) {
+    readable=true;await controller.tick(f.key,f.context);
+    const card=recoveryCardSchema.parse((await f.pool.query("SELECT body FROM birbcrew_ts.job_cards WHERE closed_at IS NULL")).rows[0].body);
+    assert.equal(card.terminationProven,true);assert.ok(card.partialEffect.includes("\\u0000"));
+    await f.auth.within(f.actor.header,(db,actor)=>f.jobs.admit(db,actor,f.key.jobId,{commandId:randomUUID(),action:{kind:"resolveRecovery",
+      disposition:"adopt_verified_result",acknowledgePossibleDuplication:false,cardId:card.cardId,version:card.version,
+      operationId:card.operationId,evidenceDigest:card.evidenceDigest,jobRevision:card.jobRevision}}));
+    await controller.tick(f.key,f.context);
+  }
+  assert.equal(dispatches,1);assert.equal(f.requests(),1);
+  const checkpoint=readyCodingCheckpoint(codingJson.read(await f.readCheckpoint()));
+  const response=checkpoint.messages.find(message=>message.role==="toolResult" && message.toolCallId==="native-nul-write");
+  assert.ok(response?.role==="toolResult");assert.equal(response.content[0].text,result);
+  const {rows:[row]}=await f.pool.query("SELECT operation_id FROM birbcrew_ts.job_operations WHERE native_call_id='native-nul-write'");
+  const operation=await f.store.transaction(db=>new JobOperations().get(db,{ownerId:f.key.ownerId,operationId:row.operation_id}));
+  assert.deepEqual(operation.input,{kind:"write",path:"nul.txt",text,expectedDigest:null});
+  assert.ok(operation.state.kind==="completed");assert.equal(operation.state.result.text,result);assert.equal(operation.delivered,true);
+  await controller.tick(f.key,f.context);assert.equal(f.requests(),2);assert.equal(dispatches,1);
   });
 });
