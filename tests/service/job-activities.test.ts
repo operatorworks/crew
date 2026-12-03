@@ -504,5 +504,22 @@ test("fresh linked consent atomically retains the real Native outcome, cancels s
     assert.equal((await f.job()).desired,paused ? "paused" : "running");assert.equal((await f.job()).execution.kind,paused ? "paused" : "idle");
     assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_execution_slots WHERE job_id IS NOT NULL")).rows[0].n,0);
     await assert.rejects(f.store.transaction(db=>operations.adopt(db,{...f.key,previousGeneration:claim.generation,adoptionId:randomUUID()})),{code:"recovery_required"});
+    const permissionKey={...f.key,operationId:child.operationId,installationId:f.config.installationId};
+    const expected=await f.store.transaction(db=>operations.linkedPermissionRequest(db,permissionKey));
+    await assert.rejects(f.pool.query("UPDATE birbcrew_ts.job_operations SET linked_successor_id=$2 WHERE operation_id=$1",[original.operationId,child.operationId]),{code:"23514"});
+    await assert.rejects(f.store.transaction(db=>operations.saveLinkedPermission(db,{...permissionKey,...expected,
+      scope:{...expected.scope,workspaceDigest:"e".repeat(64)}})),{code:"operation_conflict"});
+    await assert.rejects(f.store.transaction(db=>operations.saveLinkedPermission(db,{...permissionKey,...expected,
+      permission:{...expected.permission,newAttemptId:randomUUID()}})),{code:"operation_conflict"});
+    assert.equal((await f.pool.query("SELECT linked_successor_id FROM birbcrew_ts.job_operations WHERE operation_id=$1",[original.operationId])).rows[0].linked_successor_id,null);
+    assert.deepEqual(await f.store.transaction(db=>operations.saveLinkedPermission(db,{...permissionKey,...expected})),expected);
+    assert.deepEqual(await f.store.transaction(db=>operations.saveLinkedPermission(db,{...permissionKey,...expected})),expected);
+    assert.equal((await f.pool.query("SELECT linked_successor_id FROM birbcrew_ts.job_operations WHERE operation_id=$1",[original.operationId])).rows[0].linked_successor_id,child.operationId);
+    assert.deepEqual(await f.store.transaction(db=>operations.get(db,{ownerId:f.key.ownerId,operationId:child.operationId})),child);
+    assert.deepEqual(await f.readCheckpoint(),settled);assert.equal(f.requests(),1);
+    assert.equal((await f.pool.query("SELECT birbcrew_ts.job_has_holding_operation($1) AS holding",[f.key.jobId])).rows[0].holding,true);
+    await assert.rejects(f.store.transaction(db=>operations.adopt(db,{...f.key,previousGeneration:claim.generation,adoptionId:randomUUID()})),{code:"recovery_required"});
+    await assert.rejects(f.pool.query("UPDATE birbcrew_ts.job_operations SET linked_permission=NULL WHERE operation_id=$1",[child.operationId]),{code:"23514"});
+    await assert.rejects(f.pool.query("UPDATE birbcrew_ts.job_operations SET linked_successor_id=NULL WHERE operation_id=$1",[original.operationId]),{code:"23514"});
   });
 });

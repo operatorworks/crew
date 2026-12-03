@@ -5,7 +5,7 @@ import { jobSchema, jobActionSchema, commandReceiptSchema, codingToolKind } from
 import { canonical, canonicalDigest, hasProtoKey } from "./canonical-json.ts";
 import { codingCalls, parseCodingCheckpoint } from "./pi-coding-state.ts";
 import { parseCodingProposal } from "./pi-coding-tools.ts";
-import { runtimeAttempt, runtimeCompletion } from "./job-runtime-state.ts";
+import { runtimeAttempt, runtimeCompletion, runtimeLinkedOperation, runtimeLinkedScope } from "./job-runtime-state.ts";
 import { linkedScopeArtifact } from "./job-recovery-scope-schema.ts";
 
 const uuid = z.uuid();
@@ -314,6 +314,36 @@ export class JobOperations {
       VALUES($1,$2,$3,$4,$5,$6,NULL,$7,$8,'{"kind":"authorized"}','owner_linked',$9,$10,$11,$12,$13)`,
     [value.ownerId,value.jobId,parent.episodeId,parent.kind,id,attempt,JSON.stringify(body.request),body.inputDigest,value.commandId,parent.operationId,value.scopeArtifactId,value.scopeDigest,body.cleanupDigest]);
     return this.read(db,value.ownerId,id);
+  }
+  /** Prepare one named private request without changing holding capacity. */
+  async linkedPermissionRequest(db:PoolClient,input:unknown) {
+    const value=z.strictObject({ownerId,jobId:uuid,operationId:uuid,installationId:uuid}).parse(input);
+    await this.lockJob(db,value);
+    const saved=await this.read(db,value.ownerId,value.operationId);
+    if(saved.jobId!==value.jobId || saved.origin.kind!=="owner_linked" || saved.state.kind!=="authorized")throw new OperationRefused("operation_conflict");
+    const {rows:[job]}=await db.query("SELECT state FROM birbcrew_ts.coding_jobs WHERE owner_id=$1 AND job_id=$2",[value.ownerId,value.jobId]);
+    if(jobSchema.parse(job.state).desired==="stopped")throw new OperationRefused("operation_busy");
+    const {rows:[artifact]}=await db.query("SELECT body FROM birbcrew_ts.job_artifacts WHERE owner_id=$1 AND job_id=$2 AND artifact_id=$3",[value.ownerId,value.jobId,saved.origin.scopeArtifactId]);
+    const body=linkedScopeArtifact.parse(artifact?.body),parent=await this.read(db,value.ownerId,saved.origin.predecessorOperationId);
+    if(canonicalDigest(body)!==saved.origin.scopeDigest || body.physicalScope.installationId!==value.installationId || parent.generation===null ||
+      parent.state.kind!=="uncertain" || !parent.delivered || parent.inputDigest!==saved.inputDigest)throw new OperationRefused("operation_conflict");
+    return {scope:body.physicalScope,permission:runtimeLinkedOperation.parse({jobId:value.jobId,generation:parent.generation,
+      operationId:parent.operationId,attemptId:parent.attemptId,commandId:saved.origin.commandId,newOperationId:saved.operationId,
+      newAttemptId:saved.attemptId,inputDigest:saved.inputDigest,terminationDigest:body.physicalScope.terminationDigest})};
+  }
+  /** Save exact private readbacks, then exempt only their named predecessor.
+   * The authorized child still blocks ordinary generation/model admission. */
+  async saveLinkedPermission(db:PoolClient,input:unknown) {
+    const {permission,scope:observed,...key}=z.strictObject({ownerId,jobId:uuid,operationId:uuid,installationId:uuid,
+      permission:runtimeLinkedOperation,scope:runtimeLinkedScope}).parse(input);
+    const expected=await this.linkedPermissionRequest(db,key);
+    if(canonicalDigest(permission)!==canonicalDigest(expected.permission) || canonicalDigest(observed)!==canonicalDigest(expected.scope))throw new OperationRefused("operation_conflict");
+    const {rows:[row]}=await db.query("SELECT linked_permission FROM birbcrew_ts.job_operations WHERE operation_id=$1",[key.operationId]);
+    const receipt={permission,scope:observed};
+    if(row.linked_permission && canonicalDigest(row.linked_permission)!==canonicalDigest(receipt))throw new OperationRefused("operation_conflict");
+    await db.query("UPDATE birbcrew_ts.job_operations SET linked_permission=$2 WHERE operation_id=$1",[key.operationId,JSON.stringify(receipt)]);
+    await db.query("UPDATE birbcrew_ts.job_operations SET linked_successor_id=$2 WHERE operation_id=$1",[permission.operationId,key.operationId]);
+    return receipt;
   }
   async acknowledgeResult(db: PoolClient, input: unknown) {
     const value = z.strictObject({ ownerId, observation: runtimeAttempt }).parse(input), observed = value.observation;
