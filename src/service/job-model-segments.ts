@@ -50,7 +50,7 @@ export class JobModelSegments {
   private async eligible(db: PoolClient, value: z.infer<typeof scope>) {
     const job = await this.jobs.get(db, value.ownerId, value.jobId);
     const { rowCount } = await db.query(`SELECT 1 FROM birbcrew_ts.job_commands WHERE job_id=$1 AND receipt->'outcome'->>'kind'='admitted'
-      UNION ALL SELECT 1 FROM birbcrew_ts.job_operations WHERE job_id=$1 AND state->>'kind' IN ('reserved','dispatched','uncertain') LIMIT 1`, [value.jobId]);
+      UNION ALL SELECT 1 WHERE birbcrew_ts.job_has_holding_operation($1) LIMIT 1`, [value.jobId]);
     if (rowCount || job.desired !== "running" || ["waiting_owner", "watching_pr", "merged", "closed_unmerged"].includes(job.work) ||
         ["stopping", "paused", "interrupted", "stopped", "recovery_required"].includes(job.execution.kind)) throw new OperationRefused("operation_busy");
     return job;

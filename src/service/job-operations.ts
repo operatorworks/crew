@@ -25,18 +25,31 @@ const exitEvidence = z.strictObject({
 export const workerTermination = z.strictObject({ workerId: uuid, terminatedAt: z.iso.datetime(), evidenceDigest: digest });
 const uncertainReason = z.enum(["lost_reply", "handle_unproven", "termination_unproven", "result_unproven"]);
 const cancellationReason = z.enum(["owner_control", "owner_steering", "owner_question", "execution_cancelled"]);
+const dispatched = z.strictObject({ kind: z.literal("dispatched") });
+const uncertain = z.strictObject({ kind: z.literal("uncertain"), reason: uncertainReason });
+const completed = z.strictObject({ kind: z.literal("completed"), result: operationResult, exit: exitEvidence });
 const state = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("reserved") }),
-  z.strictObject({ kind: z.literal("dispatched") }),
-  z.strictObject({ kind: z.literal("uncertain"), reason: uncertainReason }),
-  z.strictObject({ kind: z.literal("completed"), result: operationResult, exit: exitEvidence }),
+  dispatched, uncertain, completed,
   z.strictObject({ kind: z.literal("cancelled"), reason: cancellationReason }),
 ]);
-const operation = z.strictObject({
-  ownerId, jobId: uuid, episodeId: uuid, nativeCallId: z.string().min(1).max(256), kind: operationKind,
-  operationId: uuid, attemptId: uuid, generation, input: z.json(), inputDigest: digest, state,
+const identity = z.strictObject({
+  ownerId, jobId: uuid, episodeId: uuid, kind: operationKind,
+  operationId: uuid, attemptId: uuid, input: z.json(), inputDigest: digest,
   delivered: z.boolean(),
 });
+const nativeOperation = identity.extend({ generation, state,
+  origin: z.strictObject({ kind: z.literal("native"), nativeCallId: z.string().min(1).max(256) }) });
+const linkedOrigin = z.strictObject({ kind: z.literal("owner_linked"), commandId: uuid, predecessorOperationId: uuid,
+  scopeArtifactId: uuid, scopeDigest: digest, cleanupDigest: digest });
+const linkedOperation = identity.extend({ origin: linkedOrigin });
+const operation = z.union([nativeOperation,
+  linkedOperation.extend({ generation: z.null(), state: z.discriminatedUnion("kind", [
+    z.strictObject({ kind: z.literal("authorized") }),
+    z.strictObject({ kind: z.literal("cancelled_unstarted"), reason: z.literal("owner_stop") }),
+  ]) }),
+  linkedOperation.extend({ generation, state: z.discriminatedUnion("kind", [dispatched, uncertain, completed]) }),
+]);
 export type JobOperation = z.infer<typeof operation>;
 const reserveInput = scope.extend({ episodeId: uuid, nativeCallId: z.string().min(1).max(256), kind: operationKind, input: z.json() });
 const target = scope.extend({ operationId: uuid, attemptId: uuid });
@@ -88,7 +101,7 @@ export class JobOperations {
     return next;
   }
   private async requireSettled(db: PoolClient, jobId: string) {
-    const { rowCount } = await db.query(`SELECT 1 FROM birbcrew_ts.job_operations WHERE job_id=$1 AND state->>'kind' IN ('reserved','dispatched','uncertain')
+    const { rowCount } = await db.query(`SELECT 1 WHERE birbcrew_ts.job_has_holding_operation($1)
       UNION ALL SELECT 1 FROM birbcrew_ts.job_model_segments WHERE job_id=$1 AND state->>'kind' IN ('reserved','started') LIMIT 1`, [jobId]);
     if (rowCount) throw new OperationRefused("recovery_required");
   }
@@ -105,7 +118,7 @@ export class JobOperations {
       return;
     }
     const { rowCount } = await db.query(`SELECT 1 FROM birbcrew_ts.job_operations op WHERE op.job_id=$1
-      AND op.state->>'kind' IN ('reserved','dispatched','uncertain')
+      AND op.state->>'kind' IN ('authorized','reserved','dispatched','uncertain')
       AND NOT(op.state->>'kind'='uncertain' AND op.generation=$2 AND op.kind IN ('read','list','search','write','patch','command')
         AND birbcrew_ts.repository_stopped_for_owner(op.job_id,op.generation))
       UNION ALL SELECT 1 FROM birbcrew_ts.job_model_segments WHERE job_id=$1 AND state->>'kind' IN ('reserved','started') LIMIT 1`, [value.jobId, value.generation]);
@@ -114,8 +127,11 @@ export class JobOperations {
       [value.ownerId, value.jobId, JSON.stringify(value.termination)]);
   }
   private async read(db: PoolClient, owner: string, id: string) {
-    const { rows: [row] } = await db.query(`SELECT owner_id AS "ownerId",job_id AS "jobId",episode_id AS "episodeId",native_call_id AS "nativeCallId",
+    const { rows: [row] } = await db.query(`SELECT owner_id AS "ownerId",job_id AS "jobId",episode_id AS "episodeId",
       kind,operation_id AS "operationId",attempt_id AS "attemptId",generation::float8 AS generation,input,input_digest AS "inputDigest",state,
+      CASE WHEN origin_kind='native' THEN jsonb_build_object('kind','native','nativeCallId',native_call_id)
+      ELSE jsonb_build_object('kind','owner_linked','commandId',owner_command_id,'predecessorOperationId',parent_operation_id,
+        'scopeArtifactId',scope_artifact_id,'scopeDigest',scope_digest,'cleanupDigest',cleanup_digest) END AS origin,
       delivered_at IS NOT NULL AS delivered FROM birbcrew_ts.job_operations WHERE owner_id=$1 AND operation_id=$2`, [owner, id]);
     if (!row) throw new OperationRefused("not_found");
     return operation.parse(row);
@@ -146,7 +162,7 @@ export class JobOperations {
     const { rows: [prior] } = await db.query<{ operation_id: string }>(`SELECT operation_id FROM birbcrew_ts.job_operations
       WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3 AND native_call_id=$4 AND kind=$5`, [value.ownerId, value.jobId, value.episodeId, value.nativeCallId, value.kind]);
     if (prior) {
-      const saved = await this.read(db, value.ownerId, prior.operation_id);
+      const saved = nativeOperation.parse(await this.read(db, value.ownerId, prior.operation_id));
       if (saved.inputDigest !== hash) throw new OperationRefused("operation_conflict");
       return saved;
     }
@@ -160,7 +176,7 @@ export class JobOperations {
       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
     [value.ownerId, value.jobId, value.episodeId, value.nativeCallId, value.kind, id, attempt, value.generation, JSON.stringify(value.input), hash,
       JSON.stringify(cancellation ? { kind: "cancelled", reason: cancellation } : { kind: "reserved" })]);
-    return this.read(db, value.ownerId, id);
+    return nativeOperation.parse(await this.read(db, value.ownerId, id));
   }
   private async validateCancellation(db: PoolClient, value: z.infer<typeof reserveInput>, reason: z.infer<typeof cancellationReason>, hash: string) {
     const { rows: [row] } = await db.query(`SELECT checkpoint FROM birbcrew_ts.job_episodes WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3`,
@@ -175,7 +191,7 @@ export class JobOperations {
         (reason === "owner_question" && !calls.slice(0, index).some(call => call.name === "ask_owner"))) throw new OperationRefused("operation_conflict");
   }
   private async requireNoOtherOperation(db: PoolClient, jobId: string) {
-    const { rowCount } = await db.query(`SELECT 1 FROM birbcrew_ts.job_operations WHERE job_id=$1 AND state->>'kind' IN ('reserved','dispatched','uncertain') LIMIT 1`, [jobId]);
+    const { rowCount } = await db.query(`SELECT 1 WHERE birbcrew_ts.job_has_holding_operation($1) LIMIT 1`, [jobId]);
     if (rowCount) throw new OperationRefused("operation_busy");
   }
   private async requireSafeBoundary(db: PoolClient, jobId: string) {
@@ -194,7 +210,10 @@ export class JobOperations {
     await this.authority(db, value);
     const saved = await this.read(db, value.ownerId, value.operationId);
     if (saved.jobId !== value.jobId || saved.attemptId !== value.attemptId) throw new OperationRefused("operation_conflict");
-    return saved;
+    // Owner-origin starts require the forthcoming named-consent admission path.
+    // They cannot enter the ordinary Native reservation/dispatch path.
+    if (saved.origin.kind !== "native") throw new OperationRefused("recovery_required");
+    return nativeOperation.parse(saved);
   }
   async currentAttempt(db: PoolClient, input: unknown) {
     return this.forAttempt(db, target.parse(input));
@@ -245,7 +264,7 @@ export class JobOperations {
     await db.query(`UPDATE birbcrew_ts.job_operations SET delivered_at=COALESCE(delivered_at,clock_timestamp()) WHERE operation_id=$1`, [saved.operationId]);
     return { ...saved, delivered: true };
   }
-  private async setState(db: PoolClient, saved: JobOperation, next: JobOperation["state"]) {
+  private async setState(db: PoolClient, saved: z.infer<typeof nativeOperation>, next: z.infer<typeof state>) {
     await db.query(`UPDATE birbcrew_ts.job_operations SET state=$2 WHERE operation_id=$1`, [saved.operationId, JSON.stringify(next)]);
     return { ...saved, state: next };
   }

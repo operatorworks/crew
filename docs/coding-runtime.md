@@ -113,6 +113,14 @@ reference. Existing checkpoints keep their exact history without a second
 reference-receipt list. The remaining linked-recovery journal and owner-consent
 integration must establish the report's authority before using this projection.
 
+The sole operation journal distinguishes observed Native calls from owner-linked
+intent. A queued owner-linked operation has no Native call ID, execution generation,
+or worker-slot claim. Its immutable identity binds the applied duplication consent,
+original unknown operation, and exact request artifact. The original unknown still
+holds ordinary admission; the link alone cannot authorize replacement execution.
+Ordinary Native dispatch also refuses owner-linked rows. Physical cleanup and named
+permission integration remain required before enabling that owner action.
+
 The checkpoint retains original native call IDs and arguments. Pending slots
 hold proposed calls or authoritative stored tool results. An unresolved batch
 cannot invoke the model. Once every slot is settled, a fresh worker restores

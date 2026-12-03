@@ -61,6 +61,7 @@ test("late activity replies cannot rewrite an owner-retained unknown receipt aft
 test("a claimed termination acknowledgment cannot contain a running, unproven, foreign or newer attempt", async t => {
   const f = await recoveryFixture(t), proofs = new JobStopProofs(), command = f.resolution(); await f.admit(command); await f.resolve(command.commandId);
   const operation = await f.store.transaction(db => f.operations.get(db, { ownerId: f.key.ownerId, operationId: f.operationId }));
+  assert.ok(operation.generation !== null);
   const attempt = { jobId: f.key.jobId, generation: operation.generation, operationId: operation.operationId, attemptId: operation.attemptId,
     inputDigest: operation.inputDigest, toolKind: "command", containerName: "crew-attempt-" + operation.attemptId };
   const input = { ...f.scope, commandId: command.commandId, installationId: randomUUID(), noDescendants: true };
