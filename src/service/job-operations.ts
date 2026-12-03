@@ -160,7 +160,11 @@ export class JobOperations {
   }
   private async reserveIntent(db: PoolClient, value: z.infer<typeof reserveInput>, cancellation?: z.infer<typeof cancellationReason>) {
     if (Buffer.byteLength(value.nativeCallId) > 256 || Buffer.byteLength(JSON.stringify(value.input)) > 512 * 1024) throw new OperationRefused("operation_conflict");
-    await this.authority(db, value);
+    try { await this.authority(db, value); }
+    catch (error) {
+      if (!(error instanceof OperationRefused) || error.code !== "stale_generation" || cancellation !== "owner_control") throw error;
+      await this.terminalRecoveryAuthority(db, value);
+    }
     const hash = canonicalDigest(value.input);
     const { rows: [prior] } = await db.query<{ operation_id: string }>(`SELECT operation_id FROM birbcrew_ts.job_operations
       WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3 AND native_call_id=$4 AND kind=$5`, [value.ownerId, value.jobId, value.episodeId, value.nativeCallId, value.kind]);
@@ -214,8 +218,10 @@ export class JobOperations {
     catch (error) {
       if (!(error instanceof OperationRefused) || error.code !== "stale_generation") throw error;
       const historical = await this.read(db, value.ownerId, value.operationId);
-      if (historical.generation !== value.generation || !["completed", "cancelled"].includes(historical.state.kind)) throw error;
-      await this.recoveryAuthority(db, value);
+      if (historical.generation !== value.generation) throw error;
+      if (historical.state.kind === "uncertain") await this.terminalRecoveryAuthority(db, value);
+      else if (["completed", "cancelled"].includes(historical.state.kind)) await this.recoveryAuthority(db, value);
+      else throw error;
     }
     const saved = await this.read(db, value.ownerId, value.operationId);
     if (saved.jobId !== value.jobId || saved.attemptId !== value.attemptId) throw new OperationRefused("operation_conflict");
@@ -227,7 +233,12 @@ export class JobOperations {
   async currentAttempt(db: PoolClient, input: unknown) {
     return this.forAttempt(db, target.parse(input));
   }
-  private async recoveryAuthority(db: PoolClient, value: z.infer<typeof target>) {
+  private async terminalRecoveryAuthority(db: PoolClient, value: z.infer<typeof scope>) {
+    await this.recoveryAuthority(db, value);
+    const { rows: [row] } = await db.query("SELECT birbcrew_ts.repository_stopped_for_owner($1,$2) AS permitted", [value.jobId, value.generation]);
+    if (row?.permitted !== true) throw new OperationRefused("recovery_required");
+  }
+  private async recoveryAuthority(db: PoolClient, value: z.infer<typeof scope>) {
     const { rows: [row] } = await db.query(`SELECT generation::float8 AS generation,phase FROM birbcrew_ts.job_execution_authority WHERE owner_id=$1 AND job_id=$2`, [value.ownerId, value.jobId]);
     if (!row || row.generation !== value.generation) throw new OperationRefused("stale_generation");
     if (row.phase === "active") return;

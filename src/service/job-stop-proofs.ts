@@ -6,6 +6,7 @@ import { codingJobKey } from "./job-workflow-protocol.ts";
 import { JobStore } from "./job-store.ts";
 import { OperationRefused } from "./job-operations.ts";
 import { runtimeAttempt } from "./job-runtime-state.ts";
+import { recoveryCleanupPreparation } from "./job-recovery-cleanups.ts";
 
 const scope = codingJobKey.extend({ generation: z.int().positive().max(Number.MAX_SAFE_INTEGER), workerId: z.uuid() });
 export const jobStopProof = scope.extend({ commandId: z.uuid(), installationId: z.uuid(), observedAt: z.iso.datetime(), noDescendants: z.literal(true), runtimeDigest: z.string().regex(/^[a-f0-9]{64}$/) });
@@ -47,10 +48,19 @@ export class JobStopProofs {
       if (prior.installationId !== value.installationId || prior.commandId !== value.commandId) throw new OperationRefused("operation_conflict");
       return prior;
     }
-    const { rows: [execution] } = await db.query(`SELECT generation::float8 AS generation,worker_id,state->>'kind' AS phase
+    const { rows: [execution] } = await db.query(`SELECT generation::float8 AS generation,worker_id,state->>'kind' AS phase,state->'cleanup' AS cleanup
       FROM birbcrew_ts.job_executions WHERE owner_id=$1 AND job_id=$2 ORDER BY generation DESC LIMIT 1 FOR UPDATE`, [value.ownerId, value.jobId]);
-    if (!execution || execution.generation !== value.generation || execution.worker_id !== value.workerId || execution.phase !== "active") throw new OperationRefused("stale_generation");
-    const saved = jobStopProof.parse({ ...value, observedAt: new Date().toISOString(), runtimeDigest: canonicalDigest({ scope: value, attempts }) });
+    if (!execution || execution.generation !== value.generation || execution.worker_id !== value.workerId) throw new OperationRefused("stale_generation");
+    let cleanupDigest: string | null = null;
+    if (execution.phase !== "active") {
+      const cleanup = recoveryCleanupPreparation.safeParse(execution.cleanup);
+      if (execution.phase !== "released" || !cleanup.success || cleanup.data.installationId !== value.installationId ||
+          !(await db.query("SELECT 1 FROM birbcrew_ts.job_recovery_cleanups WHERE owner_id=$1 AND job_id=$2 AND generation=$3 AND worker_id=$4 AND record=$5::jsonb",
+            [value.ownerId, value.jobId, value.generation, value.workerId, JSON.stringify(cleanup.data)])).rowCount) throw new OperationRefused("recovery_required");
+      cleanupDigest = cleanup.data.cleanupDigest;
+    }
+    const saved = jobStopProof.parse({ ...value, observedAt: new Date().toISOString(), runtimeDigest: canonicalDigest({ scope: value, attempts,
+      ...(cleanupDigest ? { cleanupDigest } : {}) }) });
     await db.query("INSERT INTO birbcrew_ts.job_stop_proofs(owner_id,job_id,generation,worker_id,resolution_command_id,record) VALUES($1,$2,$3,$4,$5,$6)",
       [value.ownerId, value.jobId, value.generation, value.workerId, value.commandId, JSON.stringify(saved)]);
     return saved;

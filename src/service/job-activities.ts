@@ -159,6 +159,12 @@ export class JobController {
               await this.store.transaction(db => this.recovery.settleStoppedGeneration(db, scope));
             }
             if (commandId) {
+              if (claim.state.kind === "released" && "cleanup" in claim.state) {
+                // The finalized certificate already binds complete effect and
+                // model death. The new applied Stop supplies terminal consent.
+                await this.store.transaction(db => proofs.record(db, { ...scope, commandId, installationId: this.config.installationId, noDescendants: true, attempts: [] }));
+                await this.store.transaction(db => this.recovery.settleStoppedGeneration(db, scope));
+              }
               if (claim.state.kind !== "released") await worker.release(scope, this.runtime);
               await this.store.transaction(db => this.recovery.confirmStop(db, scope));
             }

@@ -137,6 +137,12 @@ only the saved verified result and commits its actual Native delivery. Result
 retirement has a separate immutable runtime acknowledgment. A lost acknowledgment
 must be retried for the original attempt before a successor generation can start.
 
+An owner may also retain the unknown result and stop after cleanup has released
+the worker. That applied decision binds the finalized cleanup certificate and
+records terminal consent for the old generation. Only the original observed
+tool slots receive unknown/cancelled delivery; no effect starts and no worker
+authority reopens. A preparation without the runtime acknowledgment is insufficient.
+
 The checkpoint retains original native call IDs and arguments. Pending slots
 hold proposed calls or authoritative stored tool results. An unresolved batch
 cannot invoke the model. Once every slot is settled, a fresh worker restores
