@@ -70,6 +70,10 @@ done
 chmod 0555 /opt/crew/runtime/bin/job-runtime-launch
 printf '%s\n' '{"type":"module","private":true}' > "$crew_programs/app/package.json"
 /bin/bash "$GITHUB_WORKSPACE/scripts/stage-zod" "$crew_programs/app/node_modules/zod"
+crew_client="$crew_programs/app/node_modules/@birbcrew/client"
+install -d -m 0755 "$crew_client/dist"
+install -m 0644 "$GITHUB_WORKSPACE/packages/client/package.json" "$crew_client/package.json"
+install -m 0644 "$GITHUB_WORKSPACE/packages/client/dist/"*.js "$crew_client/dist/"
 ln -s "$crew_programs/app" /opt/crew/current
 install -m 0644 "$GITHUB_WORKSPACE/deploy/vm/crew-workspace-allocator.service" /etc/systemd/system/crew-workspace-allocator.service
 crew_child_pid=$(cat "/run/user/$crew_uid/dockerd-rootless/child_pid")
@@ -109,7 +113,7 @@ fi
 exec /opt/crew/runtime/bin/job-workspace "$@" 2>> "$root/helper-error-trace"
 SH
 chmod 0555 "$crew_programs/pause-helper"
-sha256sum /opt/crew/runtime/bin/job-workspace /opt/crew/runtime/bin/node "$crew_programs/app/src/service/"* "$crew_programs/allocator-controller.mjs" > "$crew_out/source-and-binary-hashes.txt"
+sha256sum /opt/crew/runtime/bin/job-workspace /opt/crew/runtime/bin/node "$crew_programs/app/src/service/"* "$crew_programs/allocator-controller.mjs" "$crew_client/package.json" "$crew_client/dist/"*.js > "$crew_out/source-and-binary-hashes.txt"
 CREW_ALLOCATOR_PROOF_ROOT="$crew_programs" CREW_ALLOCATOR_PROOF_OUTPUT="$crew_out" CREW_RELAY_DATABASE_URL="$CREW_RELAY_DATABASE_URL" \
   /opt/crew/runtime/bin/node "$crew_programs/allocator-controller.mjs"
 jq -e '.privilegedWorkspaceAllocator=="passed" and .allocatorUnitStopped==true and .allKnownContainersRemoved==true' "$crew_out/result.json" >/dev/null || fail 'allocator proof incomplete'
