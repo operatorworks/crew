@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -9,7 +9,8 @@ import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { BrokerGitObjects, BrokerObjectsRefused } from "../../src/service/job-broker-objects.ts";
 import { candidateEntry, prepareCandidateTree } from "../../src/service/job-candidate-tree.ts";
 import { candidateManifest } from "../../src/service/job-candidate-contract.ts";
-import { encodeGitBlob, encodeGitCommit, gitObjectFormat } from "../../src/service/job-git-objects.ts";
+import { encodeGitBlob, encodeGitCommit, gitObjectFormat, gitObjectId } from "../../src/service/job-git-objects.ts";
+import { gitBundleHeader, gitBundleRef } from "../../src/service/job-git-bundle-contract.ts";
 
 async function fixture(t: TestContext,format: typeof gitObjectFormat.options[number]) {
   const root = await mkdtemp(join(tmpdir(),"crew-broker-objects-")), directory = join(root,"broker.git");
@@ -120,4 +121,98 @@ test("readback refuses a missing repository without initializing one", async t =
   await assert.rejects(BrokerGitObjects.open({ ...f.store.config, directory: missing }));
   await assert.rejects(readFile(join(missing,"HEAD")),{ code: "ENOENT" });
   assert.ok(!(await readdir(f.root)).includes("missing.git"));
+});
+
+for (const format of gitObjectFormat.options) test(`${format} bundles carry exact history into an independent credential-free Git repository`, async t => {
+  const f = await fixture(t,format); await f.store.importCandidate(f.manifest,f.source);
+  const first = await f.store.commit(f.plan), secondPlan = { ...f.plan, parent: first.commit, message: "Second history entry\n" };
+  const second = await f.store.commit(secondPlan), request = { bundleId: randomUUID(), commit: second.commit };
+  assert.equal((await f.store.inspectBundle(request)).kind,"unproven");
+  const receipt = await f.store.exportBundle(request), bundle = join(f.directory,`crew-bundle-${request.bundleId}.bundle`), bytes = await readFile(bundle);
+  assert.equal(receipt.bytes,bytes.length); assert.equal(receipt.digest,createHash("sha256").update(bytes).digest("hex"));
+  assert.ok(bytes.subarray(0,gitBundleHeader(request).length).equals(gitBundleHeader(request)));
+  assert.equal((await lstat(bundle)).mode & 0o7777,0o400);
+  assert.equal(f.git(["for-each-ref","--format=%(refname)"]).toString(),"");
+  assert.deepEqual(await f.store.inspectBundle(request),{ kind: "verified", receipt });
+  const receiver = join(f.root,"receiver.git"), home = join(f.root,"receiver-home"); await mkdir(home);
+  const git = (args: string[]) => execFileSync("/usr/bin/git",["--no-replace-objects",`--git-dir=${receiver}`,"-c","core.hooksPath=/dev/null",...args],
+    { env: { PATH: "/usr/bin:/bin", HOME: home, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" }, stdio: "pipe" });
+  git(["init","--bare","--template=",`--object-format=${format}`,receiver]);
+  assert.equal(git(["bundle","list-heads",bundle]).toString(),`${second.commit.hex} ${gitBundleRef(request)}\n`);
+  git(["-c","transfer.fsckObjects=true","bundle","unbundle",bundle]);
+  assert.deepEqual(git(["cat-file","commit",second.commit.hex]),encodeGitCommit(secondPlan).bytes);
+  assert.deepEqual(git(["cat-file","commit",first.commit.hex]),encodeGitCommit(f.plan).bytes);
+  assert.deepEqual(git(["ls-tree","-rz",second.commit.hex]),f.git(["ls-tree","-rz",second.commit.hex]));
+  for (const entry of f.entries) assert.deepEqual(git(["cat-file","blob",entry.gitBlob.hex]),f.files.get(entry.path));
+  git(["fsck","--strict","--no-reflogs",second.commit.hex]);
+  assert.equal(git(["remote"]).toString(),""); assert.deepEqual(await readdir(home),[]);
+  await assert.rejects(f.store.exportBundle(request),{ code: "EEXIST" });
+  assert.deepEqual(await readFile(bundle),bytes);
+});
+
+test("bundle readback cannot repair a partial export, change its prepared tip or adopt a corrupt pack", async t => {
+  const f = await fixture(t,"sha1"); await f.store.importCandidate(f.manifest,f.source);
+  const committed = await f.store.commit(f.plan), request = { bundleId: randomUUID(), commit: committed.commit };
+  const bundle = join(f.directory,`crew-bundle-${request.bundleId}.bundle`);
+  await writeFile(bundle,"Interrupted export",{ mode: 0o600 });
+  assert.equal((await f.store.inspectBundle(request)).kind,"unproven");
+  await assert.rejects(f.store.exportBundle(request),{ code: "EEXIST" });
+  assert.equal(await readFile(bundle,"utf8"),"Interrupted export"); await rm(bundle);
+  await f.store.exportBundle(request); const saved = await readFile(bundle);
+  const other = await f.store.commit({ ...f.plan, parent: committed.commit, message: "Another tip" });
+  await assert.rejects(f.store.inspectBundle({ ...request, commit: other.commit }),BrokerObjectsRefused);
+  await chmod(bundle,0o600); const corrupt = Buffer.from(saved); corrupt[corrupt.length - 1] ^= 1;
+  await writeFile(bundle,corrupt); await chmod(bundle,0o400);
+  await assert.rejects(f.store.inspectBundle(request),BrokerObjectsRefused);
+  assert.deepEqual(await readFile(bundle),corrupt);
+  assert.ok(!(await readdir(f.directory)).some(name => name.startsWith(".crew-bundle-check-")));
+});
+
+test("bundle validation refuses extra refs, prerequisites and alternate capabilities before Git sees the pack", async t => {
+  const f = await fixture(t,"sha256"); await f.store.importCandidate(f.manifest,f.source);
+  const committed = await f.store.commit(f.plan), request = { bundleId: randomUUID(), commit: committed.commit };
+  const bundle = join(f.directory,`crew-bundle-${request.bundleId}.bundle`);
+  await f.store.exportBundle(request); const bytes = await readFile(bundle), header = gitBundleHeader(request);
+  for (const line of [`${committed.commit.hex} refs/heads/other\n`,`-${committed.commit.hex} missing parent\n`,`@filter=blob:none\n`]) {
+    await chmod(bundle,0o600);
+    await writeFile(bundle,Buffer.concat([header.subarray(0,header.length - 1),Buffer.from(line),bytes.subarray(header.length - 1)]));
+    await chmod(bundle,0o400); await assert.rejects(f.store.inspectBundle(request),BrokerObjectsRefused);
+  }
+});
+
+test("bundle readback requires its own complete graph even when the broker already has every source object", async t => {
+  const f = await fixture(t,"sha1"); await f.store.importCandidate(f.manifest,f.source);
+  const committed = await f.store.commit(f.plan), request = { bundleId: randomUUID(), commit: committed.commit };
+  const bundle = join(f.directory,`crew-bundle-${request.bundleId}.bundle`); await f.store.exportBundle(request);
+  // Valid empty PACK, including its real checksum. The bundle header advertises
+  // a tip which is present only in the broker's original object directory.
+  const pack = Buffer.alloc(12); pack.write("PACK"); pack.writeUInt32BE(2,4);
+  const incomplete = Buffer.concat([gitBundleHeader(request),pack,createHash("sha1").update(pack).digest()]);
+  await chmod(bundle,0o600); await writeFile(bundle,incomplete); await chmod(bundle,0o400);
+  await assert.rejects(f.store.inspectBundle(request),BrokerObjectsRefused);
+  assert.equal((await f.store.inspectCommit(f.plan)).kind,"verified");
+});
+
+test("an export ref directory cannot redirect Git writes outside the broker repository", async t => {
+  const f = await fixture(t,"sha1"); await f.store.importCandidate(f.manifest,f.source);
+  const committed = await f.store.commit(f.plan), outside = join(f.root,"outside-refs"); await mkdir(outside);
+  await symlink(outside,join(f.directory,"refs/crew"));
+  await assert.rejects(f.store.exportBundle({ bundleId: randomUUID(), commit: committed.commit }),BrokerObjectsRefused);
+  assert.deepEqual(await readdir(outside),[]);
+});
+
+test("a bundle larger than its configured byte allowance is retained as incomplete and cannot be retried", async t => {
+  const f = await fixture(t,"sha1"); await f.store.importCandidate(f.manifest,f.source); const committed = await f.store.commit(f.plan);
+  // A real valid but poorly compressible Git object keeps this an actual pack
+  // limit check, without a fake Git executable or a production-sized fixture.
+  const large = Buffer.from(`tree ${f.plan.tree.hex}\nparent ${committed.commit.hex}\nauthor Fixture <fixture@example.invalid> 1700000000 +0000\ncommitter Fixture <fixture@example.invalid> 1700000000 +0000\n\n${randomBytes(1200000).toString("hex")}`);
+  const file = join(f.root,"large-commit"); await writeFile(file,large);
+  const tip = gitObjectId.parse({ format: "sha1", hex: f.git(["hash-object","-t","commit","-w",file]).toString().trim() });
+  const bounded = await BrokerGitObjects.open({ ...f.store.config, maxBytes: 1048576 }), request = { bundleId: randomUUID(), commit: tip };
+  try {
+    await assert.rejects(bounded.exportBundle(request),error => error instanceof BrokerObjectsRefused && error.code === "broker_objects_capacity");
+    assert.equal((await bounded.inspectBundle(request)).kind,"unproven");
+    await assert.rejects(bounded.exportBundle(request),{ code: "EEXIST" });
+  } finally { await bounded.close(); }
+  assert.equal(f.git(["for-each-ref","--format=%(refname)"]).toString(),"");
 });

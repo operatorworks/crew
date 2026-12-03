@@ -1,5 +1,5 @@
 import { constants } from "node:fs";
-import { lstat, mkdir, open, realpath, readdir, unlink, type FileHandle } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, open, realpath, readdir, rm, unlink, type FileHandle } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
@@ -10,6 +10,7 @@ import { canonicalDigest } from "./canonical-json.ts";
 import { candidateManifest } from "./job-candidate-contract.ts";
 import { candidateEntry, prepareCandidateTree } from "./job-candidate-tree.ts";
 import { encodeGitCommit, gitCommitPlan, gitObjectFormat, gitObjectId } from "./job-git-objects.ts";
+import { gitBundleHeader, gitBundleReceipt, gitBundleRef, gitBundleRequest } from "./job-git-bundle-contract.ts";
 
 const execute = promisify(execFile), maximumMetadataBytes = 32 * 1024 * 1024;
 const configuration = z.strictObject({ directory: z.string().refine(value => isAbsolute(value) && value !== "/" && !value.includes("\0")),
@@ -87,7 +88,7 @@ export class BrokerGitObjects {
       if (!metadata.isFile() || metadata.uid !== process.getuid?.() || metadata.nlink !== 1 || (metadata.mode & 0o022) || metadata.size > 1024 ||
           await head.readFile("utf8") !== "ref: refs/heads/crew-unborn\n") throw conflict();
     } finally { await head.close(); }
-    for (const relative of ["objects","objects/info","objects/pack","refs","refs/heads","refs/tags","info"]) {
+    for (const relative of ["objects","objects/info","objects/pack","refs","refs/heads","refs/tags","refs/crew","refs/crew/export","info"]) {
       let directory;
       try { directory = await lstat(join(path,relative)); }
       catch (error) { if (absent(error) && relative !== "objects" && relative !== "refs") continue; throw error; }
@@ -215,5 +216,76 @@ export class BrokerGitObjects {
     await this.verifyStored({ kind: "commit", object: object.id, bytes: object.bytes.length, digest: createHash("sha256").update(object.bytes).digest("hex") });
     await this.verifyGraph(plan);
     return { kind: "verified", commit: object.id, tree: plan.tree, parent: plan.parent, metadataDigest: canonicalDigest(plan) } as const;
+  }
+  private bundlePath(request: z.infer<typeof gitBundleRequest>) { return join(this.config.directory,`crew-bundle-${request.bundleId}.bundle`); }
+  private async verifyBundle(request: z.infer<typeof gitBundleRequest>,file: FileHandle) {
+    const header = gitBundleHeader(request), actual = Buffer.alloc(header.length), metadata = await file.stat();
+    if (!metadata.isFile() || metadata.uid !== process.getuid?.() || metadata.nlink !== 1 || metadata.dev !== (await this.root.stat()).dev ||
+        metadata.size <= header.length || metadata.size > this.config.maxBytes) throw conflict();
+    const read = await file.read(actual,0,actual.length,0);
+    if (read.bytesRead !== actual.length || !actual.equals(header)) throw conflict();
+    const digest = createHash("sha256"); let bytes = 0;
+    for await (const chunk of file.createReadStream({ start: 0, autoClose: false })) {
+      if (!Buffer.isBuffer(chunk)) throw failed(); bytes += chunk.length;
+      if (bytes > this.config.maxBytes) throw new BrokerObjectsRefused("broker_objects_capacity");
+      digest.update(chunk);
+    }
+    if (bytes !== metadata.size) throw conflict();
+    // `bundle verify` alone only checks the header and prerequisites. Unpack
+    // into an empty repository, then check the entire expected history graph.
+    const temporary = await mkdtemp(join(this.config.directory,".crew-bundle-check-"));
+    try {
+      const verifier = await BrokerGitObjects.create({ ...this.config, directory: join(temporary,"verify.git") });
+      try {
+        await verifier.command(["-c","transfer.fsckObjects=true","bundle","unbundle",this.bundlePath(request)]);
+        await verifier.command(["cat-file","-e",`${request.commit.hex}^{commit}`]);
+        await verifier.command(["fsck","--strict","--no-reflogs","--no-dangling",request.commit.hex]);
+      } finally { await verifier.close(); }
+    } finally { await rm(temporary,{ recursive: true, force: true }); }
+    return gitBundleReceipt.parse({ version: 1, ...request, bytes, digest: digest.digest("hex") });
+  }
+  async exportBundle(input: unknown) {
+    const request = gitBundleRequest.parse(input); this.requireFormat(request.commit); await this.verify();
+    await this.command(["cat-file","-e",`${request.commit.hex}^{commit}`]);
+    await this.command(["fsck","--strict","--no-reflogs","--no-dangling",request.commit.hex]);
+    const file = await open(this.bundlePath(request),constants.O_RDWR | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,0o600);
+    let refCreated = false;
+    try {
+      const ref = gitBundleRef(request);
+      await this.command(["update-ref",ref,request.commit.hex,"0".repeat(request.commit.hex.length)]); refCreated = true;
+      const child = spawn("/usr/bin/git",this.arguments(["bundle","create","--quiet","--version=3","-",ref]),
+        { env: this.environment(), stdio: ["ignore","pipe","pipe"], detached: true });
+      const closed = once(child,"close").then(([code]) => ({ kind: "closed", code }) satisfies { kind: "closed"; code: unknown },
+        () => ({ kind: "failed" }) satisfies { kind: "failed" });
+      const kill = () => { if (child.pid) { try { process.kill(-child.pid,"SIGKILL"); } catch (error) { if (!(error instanceof Error && "code" in error && error.code === "ESRCH")) throw error; } } };
+      const deadline = setTimeout(kill,30000); child.stderr.resume();
+      let bytes = 0;
+      try {
+        for await (const chunk of child.stdout) {
+          if (!Buffer.isBuffer(chunk)) throw failed(); bytes += chunk.length;
+          if (bytes > this.config.maxBytes) throw new BrokerObjectsRefused("broker_objects_capacity");
+          await file.writeFile(chunk);
+        }
+        const status = await closed; if (status.kind !== "closed" || status.code !== 0) throw failed();
+      } catch (error) { kill(); await closed; throw error; }
+      finally { clearTimeout(deadline); }
+      await file.sync();
+      const receipt = await this.verifyBundle(request,file);
+      await file.chmod(0o400); await file.sync(); await this.root.sync();
+      return receipt;
+    } finally {
+      await file.close();
+      if (refCreated) await this.command(["update-ref","-d",gitBundleRef(request),request.commit.hex]);
+    }
+  }
+  async inspectBundle(input: unknown) {
+    const request = gitBundleRequest.parse(input); this.requireFormat(request.commit); await this.verify();
+    let file;
+    try { file = await open(this.bundlePath(request),constants.O_RDONLY | constants.O_NOFOLLOW); }
+    catch (error) { if (absent(error)) return { kind: "unproven" } as const; throw error; }
+    try {
+      if (((await file.stat()).mode & 0o7777) !== 0o400) return { kind: "unproven" } as const;
+      return { kind: "verified", receipt: await this.verifyBundle(request,file) } as const;
+    } finally { await file.close(); }
   }
 }

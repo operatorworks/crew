@@ -82,3 +82,30 @@ executable modes, safe links, exact commit metadata, interrupted or changed
 streams, hostile metadata, inherited object-directory overrides, and missing
 source objects. They qualify local Git mechanics; publication authorization
 and supervised broker integration remain separate work.
+
+## Credential-free history bundles
+
+The same object store exports a full version 3 bundle for one prepared commit
+and bundle ID. It streams Git's output into an exclusive private file under a
+byte limit. Its header must advertise only the pinned tip and object format,
+with no prerequisites or other capabilities. Exported bundles contain Git
+objects and a controlled reference; they contain no repository configuration,
+hooks, credential helper, or authenticated remote.
+
+Validation unpacks the bundle into a new empty private repository and checks
+the expected commit and complete graph with Git. Checking the bundle header
+alone would miss a corrupt pack or missing history already present in the
+broker. The file becomes read-only only after validation, file sync and directory
+sync. Readback verifies those retained bytes without exporting again. Partial
+files remain incomplete, and an existing bundle ID cannot be overwritten.
+
+Tests import both SHA-1 and SHA-256 bundles into independent repositories and
+compare both history entries, tree modes, links and blob bytes. They also cover
+corrupt packs, a checksum-valid pack missing its advertised tip, extra refs,
+prerequisites, alternate capabilities, ref-directory redirection, and the byte
+limit. Runtime checkout and privileged transfer of the retained bundle still
+need integration. The byte limit bounds the packed file; operating-system
+quotas and resource limits must also bound unpacked storage and Git's memory.
+
+The fixed recipes follow Git's [bundle format](https://git-scm.com/docs/bundle-format)
+and [bundle commands](https://git-scm.com/docs/git-bundle).
