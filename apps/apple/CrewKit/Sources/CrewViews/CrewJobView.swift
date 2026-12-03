@@ -25,7 +25,7 @@ struct CrewJobView: View {
                 }.frame(maxWidth: .infinity, alignment: .leading).padding()
                 controls(snapshot.job)
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 14) {
                         ForEach(Array(model.observation.displayedMessages.enumerated()), id: \.offset) { _, message in
                             VStack(alignment: message.role == .owner ? .trailing : .leading, spacing: 4) {
                                 Text(message.role == .owner ? "You" : message.role == .model ? "Agent" : "System").font(.caption.bold()).foregroundStyle(.secondary)
