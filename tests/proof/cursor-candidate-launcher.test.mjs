@@ -2,12 +2,11 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, watch, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { setTimeout } from 'node:timers/promises';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const launcher = join(root, 'scripts/qualify-cursor-restricted-text.mjs');
@@ -81,8 +80,12 @@ const mode = process.env.FAKE_MODE;
 appendFileSync(root + '/commands.jsonl', JSON.stringify(args) + '\\n');
 if (args[0] === 'build') {
   writeFileSync(root + '/context.txt', args.at(-1));
-  console.log('synthetic-build-started');
-  if (mode === 'signal') await new Promise(resolve => setTimeout(resolve, 30000));
+  writeFileSync(1, 'synthetic-build-started\\n');
+  if (mode === 'signal') {
+    writeFileSync(root + '/build-log-emitted', '');
+    // The launcher leaves stdin open until it interrupts the build.
+    process.stdin.resume();
+  }
 } else if (args[0] === 'image' && args[1] === 'inspect') {
   console.log(JSON.stringify({Id:'sha256:synthetic',Os:'linux',Architecture:'arm64'}));
 } else if (args[0] === 'inspect') {
@@ -97,6 +100,14 @@ if (args[0] === 'build') {
 }
 `;
   await writeFile(join(workspace, 'bin/docker'), wrapper, { mode: 0o700 });
+  // Arm the watcher before spawn so even an immediate build cannot outrun it.
+  async function waitForBuildLog() {
+    const signal = AbortSignal.any([t.signal, AbortSignal.timeout(5000)]);
+    for await (const { filename } of watch(directory, { signal })) {
+      if (filename === 'build-log-emitted') return;
+    }
+  }
+  const buildReady = mode === 'signal' ? waitForBuildLog() : undefined;
   const child = spawn(process.execPath, [join(workspace, 'scripts/qualify-cursor-restricted-text.mjs'),
     '--candidate', join(directory, 'candidate.tgz'), '--node-image', image, '--out', join(directory, 'evidence')], {
     env: { PATH: join(workspace, 'bin'), FAKE_ROOT: directory, FAKE_MODE: mode },
@@ -108,7 +119,7 @@ if (args[0] === 'build') {
   child.stderr.on('data', (chunk) => { stderr += chunk; });
   const done = once(child, 'close').then(([status]) => ({ status, stdout, stderr }));
   t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); });
-  return { directory, child, done };
+  return { directory, child, done, buildReady };
 }
 
 for (const mode of ['empty', 'supported']) {
@@ -145,13 +156,12 @@ test('unexpected container credentials are rejected before startup and excluded 
 });
 
 test('SIGTERM preserves partial logs and cleans the build context and resources', { timeout: 10_000 }, async (t) => {
-  const { directory, child, done } = await dockerFixture(t, 'signal');
-  let context;
-  for (let attempt = 0; attempt < 100; attempt++) {
-    context = await readFile(join(directory, 'context.txt'), 'utf8').catch(() => undefined);
-    if (context) break;
-    await setTimeout(25);
-  }
+  const { directory, child, done, buildReady } = await dockerFixture(t, 'signal');
+  await Promise.race([
+    buildReady,
+    done.then(({ status, stderr }) => assert.fail(`launcher exited before build readiness (${status}): ${stderr}`)),
+  ]);
+  const context = await readFile(join(directory, 'context.txt'), 'utf8');
   assert.ok(context);
   child.kill('SIGTERM');
   const result = await done;
