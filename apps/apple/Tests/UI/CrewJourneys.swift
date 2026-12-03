@@ -68,7 +68,7 @@ import XCTest
         #else
         consent.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
         #endif
-        let checked = NSPredicate(format: "value == %@", "1")
+        let checked = NSPredicate(format: "value == %@ OR value == %@", "1", NSNumber(value: true))
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: checked, object: consent)], timeout: 5), .completed)
         reveal(authorize); XCTAssertTrue(authorize.isEnabled)
         capture("Reviewed separate operation scope")
