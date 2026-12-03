@@ -58,6 +58,8 @@ import XCTest
         review.tap()
         let command = app.staticTexts.matching(NSPredicate(format: "label == %@ OR value == %@", "npm test", "npm test")).firstMatch
         XCTAssertTrue(command.waitForExistence(timeout: 10))
+        let done = app.buttons["close-recovery-scope"]
+        XCTAssertTrue(done.waitForExistence(timeout: 5)); done.tap()
         #if os(macOS)
         let consent = app.checkBoxes["duplication-consent"]
         #else

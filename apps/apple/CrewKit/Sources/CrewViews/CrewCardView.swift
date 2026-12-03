@@ -11,6 +11,8 @@ struct CrewCardView: View {
     let send: (Components.Schemas.JobCommand.ActionPayload) -> Void
     @State private var answer = ""
     @State private var acknowledge = false
+    @State private var reviewingScope = false
+    @State private var reviewedScopeIdentity: String?
     @State private var error: String?
     var body: some View {
         GroupBox {
@@ -50,18 +52,46 @@ struct CrewCardView: View {
             if let scope = fields.linkedScope {
                 Text(verbatim: scope.preview).textSelection(.enabled)
                 if scope.truncated { Text("Preview · review the complete request below before consenting.").font(.caption) }
-                Button("Review full request") { openArtifact(scope.artifactId) }.accessibilityIdentifier("review-recovery-scope")
-                if let artifact = matchingScope(fields) { CrewArtifactView(artifact: artifact) }
+                Button("Review full request") { reviewingScope = true; openArtifact(scope.artifactId) }
+                    .accessibilityIdentifier("review-recovery-scope")
+                    .sheet(isPresented: $reviewingScope) { scopeReview(fields) }
             }
             Toggle("I understand that a linked attempt may duplicate an earlier effect", isOn: $acknowledge).accessibilityIdentifier("duplication-consent")
-                .disabled(matchingScope(fields) == nil)
+                .disabled(!scopeReviewed(fields))
         }
         ForEach(RecoveryChoice.allCases.filter { fields.dispositions.contains($0.rawValue) }, id: \.rawValue) { choice in
             Button(label(choice)) {
                 do { send(try JobActions.recover(card, choice: choice, acknowledged: acknowledge)) }
                 catch { self.error = JobPresentation.failure(error) }
-            }.disabled(choice == .authorizeLinkedOperation && (!acknowledge || matchingScope(fields) == nil)).accessibilityIdentifier("recovery-\(choice.rawValue)")
+            }.disabled(choice == .authorizeLinkedOperation && (!acknowledge || !scopeReviewed(fields))).accessibilityIdentifier("recovery-\(choice.rawValue)")
         }
+    }
+    private func scopeReview(_ fields: RecoveryFields) -> some View {
+        NavigationStack {
+            ScrollView {
+                if let artifact = matchingScope(fields) { CrewArtifactView(artifact: artifact).padding() }
+                else {
+                    VStack(spacing: 12) {
+                        ProgressView("Loading the complete request")
+                        Button("Try loading again") { if let scope = fields.linkedScope { openArtifact(scope.artifactId) } }
+                    }.padding()
+                }
+            }
+            .navigationTitle("Review full request")
+            .toolbar {
+                Button("Close") { reviewingScope = false }.accessibilityIdentifier("cancel-recovery-scope")
+                Button("Done") {
+                    if let scope = fields.linkedScope, matchingScope(fields) != nil {
+                        reviewedScopeIdentity = scope.artifactId + ":" + scope.scopeDigest
+                        reviewingScope = false
+                    }
+                }.disabled(matchingScope(fields) == nil).accessibilityIdentifier("close-recovery-scope")
+            }
+        }.frame(minWidth: 320, minHeight: 320)
+    }
+    private func scopeReviewed(_ fields: RecoveryFields) -> Bool {
+        guard let scope = fields.linkedScope else { return false }
+        return reviewedScopeIdentity == scope.artifactId + ":" + scope.scopeDigest && matchingScope(fields) != nil
     }
     private func matchingScope(_ fields: RecoveryFields) -> Components.Schemas.JobArtifact? {
         guard let offer = fields.linkedScope else { return nil }

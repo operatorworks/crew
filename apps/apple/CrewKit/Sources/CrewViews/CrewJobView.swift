@@ -93,12 +93,12 @@ struct CrewJobView: View {
     private var standaloneArtifacts: [Components.Schemas.JobArtifact] {
         model.artifacts.filter { artifact in
             guard case .case5(let scope) = artifact else { return true }
-            let inline = model.observation.snapshot?.cards.contains { card in
+            let presentedByCard = model.observation.snapshot?.cards.contains { card in
                 guard case .RecoveryCard(let recovery) = card else { return false }
                 let fields = RecoveryFields(recovery)
                 return fields.linkedScope?.artifactId == scope.artifactId && fields.linkedScope?.scopeDigest == scope.scopeDigest && fields.operationID == scope.operationId
             } ?? false
-            return !inline
+            return !presentedByCard
         }
     }
     private func controls(_ job: Components.Schemas.Job) -> some View {
