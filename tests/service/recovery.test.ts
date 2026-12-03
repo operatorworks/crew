@@ -247,6 +247,14 @@ test('real archive preserves occupied coding slots and worker identities while r
   if(i===1){
    const operations=new JobOperations(), recovery=new JobRecovery(), proofs=new JobStopProofs();
    const key={ownerId:actor.ownerId,jobId}, scope={...key,generation:claimed.execution.generation,workerId:claimed.execution.workerId};
+   // A completed, undelivered SQL fixture result must retain its exact Native
+   // representation and full public artifact through backup and freeze.
+   const completed=await t.store.transaction(db=>operations.reserve(db,{...key,generation:scope.generation,episodeId:job.activeEpisode,
+    nativeCallId:'archive-completed-read',kind:'read',input:{kind:'read',path:'archive.txt'}}));
+   const completedTarget={...key,generation:scope.generation,operationId:completed.operationId,attemptId:completed.attemptId};
+   await t.store.transaction(db=>operations.claimStart(db,completedTarget));
+   await t.store.transaction(db=>operations.complete(db,{...completedTarget,result:{text:'\u0000'.repeat(32768),isError:false},
+    exit:{containerId:'c'.repeat(64),finishedAt:new Date().toISOString(),exitCode:0,noDescendants:true,evidenceDigest:'e'.repeat(64)}}));
    const operation=await t.store.transaction(db=>operations.reserve(db,{...key,generation:scope.generation,episodeId:job.activeEpisode,
     nativeCallId:'archive-unknown-command',kind:'command',input:{kind:'command',command:'printf archive-only',purpose:'test'}}));
    const target={...key,generation:scope.generation,operationId:operation.operationId,attemptId:operation.attemptId};
@@ -282,8 +290,8 @@ test('real archive preserves occupied coding slots and worker identities while r
  }});
  const restored=await restoreBundle(t), recovery=new InstallationRecovery(restored,t.fence), store=new MemberStore(restored);
  await recovery.acceptRestore(t.bundle,pins,randomUUID());
- for(const table of ['job_executions','job_execution_slots','job_execution_authority','job_model_segments','job_model_streams','job_tool_streams','job_cards','job_stop_proofs','job_operations','job_recovery_results','job_recovery_cleanups','job_artifacts']){
-  const order=table==='job_execution_slots'?'slot':table==='job_cards'?'job_id,card_id':'job_id';
+ for(const table of ['job_executions','job_execution_slots','job_execution_authority','job_model_segments','job_model_streams','job_tool_streams','job_cards','job_stop_proofs','job_operations','job_native_results','job_recovery_results','job_recovery_cleanups','job_artifacts']){
+  const order=table==='job_execution_slots'?'slot':table==='job_cards'?'job_id,card_id':table==='job_operations'||table==='job_native_results'?'job_id,operation_id':table==='job_artifacts'?'job_id,artifact_id':'job_id';
   const query=`SELECT * FROM birbcrew_ts.${table} ORDER BY ${order}`;
   assert.deepEqual((await restored.query(query)).rows,(await t.pool.query(query)).rows);
  }
@@ -295,6 +303,15 @@ test('real archive preserves occupied coding slots and worker identities while r
  await assert.rejects(store.transaction(db=>models.recordText(db,{...model,text:'Durable incomplete e\u0301 reply extended'})),{code:'55000'});
  await assert.rejects(restored.query('DELETE FROM birbcrew_ts.job_model_streams'),{code:'55000'});
  await assert.rejects(restored.query('DELETE FROM birbcrew_ts.job_tool_streams'),{code:'55000'});
+ await assert.rejects(restored.query('DELETE FROM birbcrew_ts.job_native_results'),{code:'55000'});
+ await assert.rejects(restored.query('TRUNCATE birbcrew_ts.job_native_results'),{code:'55000'});
+ const native=(await restored.query('SELECT owner_id,operation_id,message_json FROM birbcrew_ts.job_native_results')).rows[0];
+ assert.ok(Buffer.byteLength(native.message_json)<=4096);
+ assert.equal(JSON.parse(native.message_json).content[0].text.includes('tool_result_reference'),true);
+ const restoredResult=await store.transaction(db=>new JobOperations().get(db,{ownerId:native.owner_id,operationId:native.operation_id}));
+ assert.equal(restoredResult.state.kind,'completed');
+ if(restoredResult.state.kind!=='completed')throw new Error('Missing restored completed result');
+ assert.equal(restoredResult.state.result.text,'\u0000'.repeat(32768));
  const stream=(await restored.query('SELECT phase,progress FROM birbcrew_ts.job_tool_streams')).rows[0];
  assert.equal(stream.phase,'abandoned');
  assert.equal(commandProgressFrame.parse(codingJson.read(stream.progress)).stdout.text,'Archive partial \u0000 e\u0301');
@@ -304,7 +321,7 @@ test('real archive preserves occupied coding slots and worker identities while r
  await assert.rejects(restored.query("DELETE FROM birbcrew_ts.job_recovery_results"),{code:'55000'});
  assert.equal((await restored.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_recovery_results")).rows[0].n,1);
  assert.equal((await restored.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_stop_proofs")).rows[0].n,1);
- assert.equal((await restored.query("SELECT state->>'kind' AS kind FROM birbcrew_ts.job_operations")).rows[0].kind,'uncertain');
+ assert.equal((await restored.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_operations WHERE state->>'kind'='uncertain'")).rows[0].n,1);
  const releasing=(await restored.query(`SELECT owner_id AS "ownerId",job_id AS "jobId",generation::float8 AS generation,worker_id AS "workerId",state->'termination' AS termination
   FROM birbcrew_ts.job_executions WHERE state->>'kind'='releasing'`)).rows[0];
  assert.ok(releasing);

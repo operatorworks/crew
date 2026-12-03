@@ -31,6 +31,7 @@ test("tool start, exact full output artifact and bounded result history commit o
   const text = "\u0000".repeat(32768), completion = { ...f.target, result: { text, isError: false }, exit: f.exit };
   await assert.rejects(f.store.transaction(async db => { await f.journal.complete(db, completion); throw new Error("Rollback output projection"); }), /Rollback output projection/);
   assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_artifacts")).rows[0].n, 0);
+  assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_native_results")).rows[0].n, 0);
   assert.equal((await f.history()).events.filter(event => event.payload.kind === "tool" && event.payload.phase === "result").length, 0);
   await f.store.transaction(db => f.journal.complete(db, completion));
   await f.store.transaction(db => f.journal.complete(db, completion));

@@ -25,6 +25,9 @@ const tools = {
   run_command: { schema: requests.command.omit({ kind: true }), kind: "command", description: "Run a shell command inside this job's isolated container. Mark test and build commands with their purpose. Output and execution time are bounded." },
 } as const;
 export const codingToolName = z.enum(["read_file", "list_files", "search_files", "write_file", "patch_file", "run_command"]);
+export function codingToolNameFor(kind: CodingToolRequest["kind"]) {
+  return codingToolName.parse(Object.entries(tools).find(([, tool]) => tool.kind === kind)?.[0]);
+}
 export function parseCodingTool(input: unknown): CodingToolRequest {
   const call = z.strictObject({ name: codingToolName, arguments: z.unknown() }).parse(input);
   const tool = tools[call.name];

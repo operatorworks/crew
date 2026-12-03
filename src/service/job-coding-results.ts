@@ -8,6 +8,9 @@ import { parseCodingProposal } from "./pi-coding-tools.ts";
 import { runtimeScope } from "./job-runtime-state.ts";
 import { jobStopProof } from "./job-stop-proofs.ts";
 import { codingToolKind } from "./job-tools.ts";
+import { readNativeResult, saveNativeResult } from "./job-native-results.ts";
+import { appendToolObservation } from "./job-tool-observation.ts";
+import { toolDisplayText } from "./job-tool-text.ts";
 
 const delivery = runtimeScope.extend({ ownerId: z.string().min(1).max(256), operationId: z.uuid(), attemptId: z.uuid() });
 const cancellationText = {
@@ -52,7 +55,24 @@ export async function deliverCodingResult(db: PoolClient, input: unknown) {
   const text = saved.state.kind === "completed" ? saved.state.result.text : saved.state.kind === "cancelled" ? cancellationText[saved.state.reason] :
     linkedOperationId ? `The owner retained the unknown command outcome and authorized separate operation ${linkedOperationId}. The earlier effect may already have happened. No result is available for this original attempt.` :
       "The owner retained the unknown command outcome and stopped this job. No command result is available.";
-  const result = { role: "toolResult", toolCallId: nativeCallId, toolName: call.name,
+  let projected = saved.state.kind === "completed" ? await readNativeResult(db, saved) : null;
+  if (saved.state.kind === "completed" && !saved.delivered && !projected) {
+    // Previously completed, not yet delivered results can acquire their first
+    // representation without repeating the operation or altering old delivery.
+    const { rows: [artifact] } = await db.query(`SELECT a.artifact_id AS "artifactId",a.body->>'content' AS content
+      FROM birbcrew_ts.job_events e JOIN birbcrew_ts.job_events n ON n.job_id=e.job_id AND n.sequence=e.sequence+1
+      JOIN birbcrew_ts.job_artifacts a ON a.owner_id=e.owner_id AND a.job_id=e.job_id AND a.artifact_id::text=n.event->'payload'->>'artifactId'
+      WHERE e.owner_id=$1 AND e.job_id=$2 AND e.event->'payload'->>'kind'='tool' AND e.event->'payload'->>'phase'='result'
+        AND e.event->'payload'->>'operationId'=$3 AND n.event->'payload'->>'kind'='artifact' ORDER BY e.sequence DESC LIMIT 1`,
+      [saved.ownerId,saved.jobId,saved.operationId]);
+    if (artifact) {
+      if (artifact.content !== toolDisplayText(saved.state.result.text)) throw new OperationRefused("operation_conflict");
+      await saveNativeResult(db, saved, z.uuid().parse(artifact.artifactId));
+    } else await appendToolObservation(db, saved);
+    projected = await readNativeResult(db, saved);
+    if (!projected) throw new OperationRefused("recovery_required");
+  }
+  const result = projected ?? { role: "toolResult", toolCallId: nativeCallId, toolName: call.name,
     timestamp: saved.state.kind === "completed" ? Date.parse(saved.state.exit.finishedAt) : retainedAt ?? (saved.delivered ? prior?.timestamp : Date.now()),
     content: [{ type: "text", text }], isError: saved.state.kind !== "completed" || saved.state.result.isError } as const;
   if (saved.delivered) {

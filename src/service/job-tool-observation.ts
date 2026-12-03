@@ -5,6 +5,7 @@ import { z } from "zod";
 import type { JobOperation } from "./job-operations.ts";
 import { JobStore } from "./job-store.ts";
 import { toolDisplayText, toolTextPreview } from "./job-tool-text.ts";
+import { saveNativeResult } from "./job-native-results.ts";
 
 const commandResult = z.object({ kind: z.literal("command"), exitCode: z.int().min(0).max(255).nullable(), signal: z.string().nullable(), timedOut: z.boolean() });
 function parsedCommand(text: string) {
@@ -40,5 +41,6 @@ export async function appendToolObservation(db: PoolClient, operation: JobOperat
   await db.query("INSERT INTO birbcrew_ts.job_artifacts(owner_id,job_id,artifact_id,body) VALUES($1,$2,$3,$4)", [ownerId, jobId, artifactId, JSON.stringify(artifact)]);
   await jobs.append(db, ownerId, jobId, "tool", { kind: "tool", operationId, phase: "result", ...toolTextPreview((state.result.isError ? "Tool failed:\n" : "Tool result:\n") + content) });
   await jobs.append(db, ownerId, jobId, "tool", { kind: "artifact", artifactId: artifact.artifactId });
+  await saveNativeResult(db, operation, artifactId);
   await db.query("DELETE FROM birbcrew_ts.job_tool_streams WHERE operation_id=$1", [operation.operationId]);
 }

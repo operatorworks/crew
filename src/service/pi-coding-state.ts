@@ -25,13 +25,13 @@ const usage = z.looseObject({ input: tokens, output: tokens, cacheRead: tokens, 
 const nativeAssistant = z.looseObject({ role: z.literal("assistant"), timestamp: z.number().finite(), api: z.string(), provider: z.string(), model: z.string(),
   content: z.array(z.union([text, thinking, call])).max(48), usage, stopReason: z.enum(["stop", "toolUse"]), thinkingLevel: z.enum(MODEL_THINKING_LEVELS) }) satisfies z.ZodType<AssistantMessage>;
 export const codingUserMessage = z.looseObject({ role: z.literal("user"), timestamp: z.number().finite(), content: z.union([z.string(), z.array(text)]) }) satisfies z.ZodType<UserMessage>;
-const result = z.strictObject({ role: z.literal("toolResult"), timestamp: z.number().finite(), toolName: codingSessionToolName, toolCallId: z.string().min(1).max(256),
+export const codingToolResult = z.strictObject({ role: z.literal("toolResult"), timestamp: z.number().finite(), toolName: codingSessionToolName, toolCallId: z.string().min(1).max(256),
   isError: z.boolean(), content: z.array(text).length(1) }) satisfies z.ZodType<ToolResultMessage>;
 const system = systemEntrySchema(codingSessionToolName, text);
-const message = z.union([system, codingUserMessage, nativeAssistant, result, codingReferenceMessage]);
+const message = z.union([system, codingUserMessage, nativeAssistant, codingToolResult, codingReferenceMessage]);
 const slot = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("proposed"), nativeCallId: z.string(), toolName: codingSessionToolName }),
-  z.strictObject({ kind: z.literal("settled"), nativeCallId: z.string(), toolName: codingSessionToolName, result }),
+  z.strictObject({ kind: z.literal("settled"), nativeCallId: z.string(), toolName: codingSessionToolName, result: codingToolResult }),
 ]);
 const model = z.strictObject({ api: z.string(), provider: z.string(), id: z.string() });
 const checkpointSchema = z.strictObject({
@@ -103,7 +103,7 @@ export function requireCodingReferenceCapacity(input:unknown) {
 }
 /** Called with the authoritative stored tool result, never an SDK acknowledgement. */
 export function settleCodingTool(input: unknown, value: unknown) {
-  const state = parseCodingCheckpoint(input), answer = result.parse(value);
+  const state = parseCodingCheckpoint(input), answer = codingToolResult.parse(value);
   if (!state.pending) throw new Error("Coding batch is not pending");
   let found = false;
   const slots = state.pending.slots.map(saved => {
