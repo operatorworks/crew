@@ -157,3 +157,43 @@ The response contracts follow GitHub's [pull request API](https://docs.github.co
 [issue comment API](https://docs.github.com/en/rest/issues/comments?apiVersion=2026-03-10),
 [pagination rules](https://docs.github.com/en/rest/using-the-rest-api/using-pagination-in-the-rest-api),
 and [API versions](https://docs.github.com/en/rest/about-the-rest-api/api-versions).
+
+## Durable first-start claims
+
+Migration 079 adds a once-only physical-start claim to `job_operations`.
+The logical operation remains the only journal. Existing operations receive no
+invented claim, and their saved JSON, result and acknowledgment formats remain
+unchanged. A claim is permission to open a retained launch gate; it does not
+prove that a process started or stopped.
+
+Reservation fixes the launch protocol before dispatch. Existing operations and
+ordinary runtime callers use `legacy_runtime`; they cannot acquire a nonce or
+change their protocol later. A reservation for `sql_nonce_v1` requires that same
+explicit protocol at logical dispatch, so the ordinary runtime path refuses it.
+The protocol is private service metadata, outside model tool arguments.
+
+`JobPhysicalStarts` uses a separate database connection. SQL checks the exact
+owner, job, operation, attempt, generation, backend, input digest and prepared
+digest. It also checks the compiled catalog digest, installation and recovery
+instance, active authority, owner desired state, pending owner commands and
+active model segments. Claiming locks the same job row as owner control and
+logical dispatch. An uncommitted dispatch cannot pass that check.
+
+The helper returns `claimed` only after its own transaction commits. Every
+later call returns `spent`, including a call with a different nonce. Inspection
+returns facts only. Claimed metadata cannot be cleared or replaced, and the
+existing journal deletion/truncation guards preserve it. This durable guard
+will permit physical receipt cleanup without granting another first start.
+
+The claim and inspection functions deny public execution by default. A physical
+service login needs explicit execution grants; it does not need table reads or
+updates. The disposable PostgreSQL tests use a real restricted login, compete
+for the same claim, roll back an uncommitted dispatch, and force a deferred
+commit failure. Backup/restore retains two nonempty claims and the restricted
+function privileges while restored execution stays held.
+
+These checks qualify SQL permission using the current runtime catalog. They
+launch no process. The broker registry must still retain its actual supervised
+handle before claiming, release the gate only for a fresh committed claim,
+and preserve unknown outcomes after crashes. Production runtime and broker
+dispatch do not use this helper yet.

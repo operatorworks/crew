@@ -6,6 +6,8 @@ import { JobStore } from "../../src/service/job-store.ts";
 import { JobExecutions } from "../../src/service/job-executions.ts";
 import { JobModelSegments } from "../../src/service/job-model-segments.ts";
 import { JobOperations } from "../../src/service/job-operations.ts";
+import { JobPhysicalStarts } from "../../src/service/job-physical-start.ts";
+import { physicalStartRequest, physicalStartTarget } from "../../src/service/job-physical-start-contract.ts";
 import { JobRecovery } from "../../src/service/job-recovery.ts";
 import { JobStopProofs } from "../../src/service/job-stop-proofs.ts";
 import { JobRecoveryResults } from "../../src/service/job-recovery-results.ts";
@@ -224,6 +226,7 @@ test('real archive preserves occupied coding slots and worker identities while r
  const t=await setup(context), auth=new DeviceAuth(t.store), actor=await enrolled(auth);
  const member=await t.store.spawn({ownerId:actor.ownerId,requestId:randomUUID(),engine:'pi',profile:'fixture.v1'});
  const jobs=new JobStore(), executions=new JobExecutions(), models=new JobModelSegments();
+ const startReceipts: Awaited<ReturnType<JobPhysicalStarts['claim']>>[]=[];
  for(let i=0;i<2;i++){
   const jobId=randomUUID(),commandId=randomUUID();
   await auth.within(actor.header,(db,device)=>jobs.create(db,device,member.memberId,{jobId,commandId,title:'Occupied slot',text:'Preserve this claim for acme/widget'}));
@@ -261,18 +264,27 @@ test('real archive preserves occupied coding slots and worker identities while r
   if(i===1){
    const operations=new JobOperations(), recovery=new JobRecovery(), proofs=new JobStopProofs();
    const key={ownerId:actor.ownerId,jobId}, scope={...key,generation:claimed.execution.generation,workerId:claimed.execution.workerId};
+   const recordStart=async(operation:Awaited<ReturnType<JobOperations['reserve']>>)=>{
+    const {rows:[control]}=await t.pool.query('SELECT installation_id AS "installationId",instance_id AS "instanceId" FROM birbcrew_ts.recovery_control WHERE singleton');
+    // A real committed SQL grant only, with no corresponding process launch.
+    startReceipts.push(await new JobPhysicalStarts(t.pool).claim({...key,generation:scope.generation,operationId:operation.operationId,
+     attemptId:operation.attemptId,backend:operation.backend,inputDigest:operation.inputDigest,preparedDigest:operation.preparedDigest,
+     ...control,nonce:canonicalDigest({operationId:operation.operationId,fixture:'archive-first-start'})}));
+   };
    // A completed, undelivered SQL fixture result must retain its exact Native
    // representation and full public artifact through backup and freeze.
    const completed=await t.store.transaction(db=>operations.reserve(db,{...key,generation:scope.generation,episodeId:job.activeEpisode,
-    nativeCallId:'archive-completed-read',kind:'read',input:{kind:'read',path:'archive.txt'}}));
+    nativeCallId:'archive-completed-read',kind:'read',input:{kind:'read',path:'archive.txt'},firstStart:'sql_nonce_v1'}));
    const completedTarget={...key,generation:scope.generation,operationId:completed.operationId,attemptId:completed.attemptId};
-   await t.store.transaction(db=>operations.claimStart(db,completedTarget));
+   await t.store.transaction(db=>operations.claimStart(db,{...completedTarget,firstStart:'sql_nonce_v1'}));
+   await recordStart(completed);
    await t.store.transaction(db=>operations.complete(db,{...completedTarget,result:{text:'\u0000'.repeat(32768),isError:false},
     exit:{containerId:'c'.repeat(64),finishedAt:new Date().toISOString(),exitCode:0,noDescendants:true,evidenceDigest:'e'.repeat(64)}}));
    const operation=await t.store.transaction(db=>operations.reserve(db,{...key,generation:scope.generation,episodeId:job.activeEpisode,
-    nativeCallId:'archive-unknown-command',kind:'command',input:{kind:'command',command:'printf archive-only',purpose:'test'}}));
+    nativeCallId:'archive-unknown-command',kind:'command',input:{kind:'command',command:'printf archive-only',purpose:'test'},firstStart:'sql_nonce_v1'}));
    const target={...key,generation:scope.generation,operationId:operation.operationId,attemptId:operation.attemptId};
-   await t.store.transaction(db=>operations.claimStart(db,target));
+   await t.store.transaction(db=>operations.claimStart(db,{...target,firstStart:'sql_nonce_v1'}));
+   await recordStart(operation);
    await t.store.transaction(db=>new JobToolProgress().record(db,{ownerId:key.ownerId,observation:{kind:'available',toolKind:'command',
     jobId,generation:scope.generation,operationId:operation.operationId,attemptId:operation.attemptId,inputDigest:operation.inputDigest,
     frame:{version:1,kind:'command_progress',stdout:{text:'Archive partial \u0000 e\u0301',totalBytes:21,truncated:false},stderr:{text:'',totalBytes:0,truncated:false}}}}));
@@ -310,6 +322,16 @@ test('real archive preserves occupied coding slots and worker identities while r
   assert.deepEqual((await restored.query(query)).rows,(await t.pool.query(query)).rows);
  }
  assert.equal((await restored.query('SELECT count(*)::int AS n FROM birbcrew_ts.job_repository_bindings')).rows[0].n,2);
+ assert.equal((await restored.query('SELECT count(*)::int AS n FROM birbcrew_ts.job_operations WHERE physical_start_nonce IS NOT NULL')).rows[0].n,2);
+ for(const saved of startReceipts){
+  const starts=new JobPhysicalStarts(restored);
+  assert.deepEqual(await starts.inspect(physicalStartTarget.strip().parse(saved.receipt)),{kind:'spent',receipt:saved.receipt});
+  assert.deepEqual(await starts.claim(physicalStartRequest.strip().parse(saved.receipt)),{kind:'spent',receipt:saved.receipt});
+ }
+ const publicStarts=await restored.query(`SELECT p.proname FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace,
+  LATERAL aclexplode(COALESCE(p.proacl,acldefault('f',p.proowner))) acl WHERE n.nspname='birbcrew_ts'
+  AND p.proname IN ('job_physical_start_receipt','inspect_job_physical_start','claim_job_physical_start') AND acl.grantee=0 AND acl.privilege_type='EXECUTE'`);
+ assert.equal(publicStarts.rowCount,0);
  await assert.rejects(restored.query('INSERT INTO birbcrew_ts.job_repository_bindings SELECT * FROM birbcrew_ts.job_repository_bindings'),{code:'55000'});
  const rows=(await restored.query('SELECT owner_id AS "ownerId",job_id AS "jobId",generation::float8 AS generation,worker_id AS "workerId" FROM birbcrew_ts.job_executions')).rows;
  assert.equal(rows.length,2);

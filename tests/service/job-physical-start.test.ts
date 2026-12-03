@@ -1,0 +1,148 @@
+import assert from "node:assert/strict";
+import { randomBytes, randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
+import test, { type TestContext } from "node:test";
+import { Pool } from "pg";
+import { enrolled, nativeDatabase } from "./native-fixtures.ts";
+import { JobStore } from "../../src/service/job-store.ts";
+import { JobOperations, OperationRefused } from "../../src/service/job-operations.ts";
+import { JobPhysicalStarts, PhysicalStartRefused } from "../../src/service/job-physical-start.ts";
+import { physicalStartCatalogDigest, physicalStartRequest, physicalStartTarget, physicalStartProtocol } from "../../src/service/job-physical-start-contract.ts";
+
+async function fixture(t: TestContext,dispatch = true,firstStart: typeof physicalStartProtocol.options[number] = "sql_nonce_v1") {
+  const { store, auth, pool } = await nativeDatabase(t), actor = await enrolled(auth), jobs = new JobStore(), journal = new JobOperations();
+  const member = await store.spawn({ ownerId: actor.ownerId, requestId: randomUUID(), engine: "pi", profile: "fixture.v1" }), jobId = randomUUID();
+  await auth.within(actor.header,(db,device) => jobs.create(db,device,member.memberId,{ jobId, commandId: randomUUID(), title: "First start", text: "Controlled SQL fixture; no process is launched" }));
+  const job = await store.transaction(db => jobs.get(db,actor.ownerId,jobId));
+  const generation = await store.transaction(db => journal.adopt(db,{ ownerId: actor.ownerId, jobId, previousGeneration: 0, adoptionId: randomUUID() }));
+  const scope = { ownerId: actor.ownerId, jobId, generation };
+  const operation = await store.transaction(db => journal.reserve(db,{ ...scope, episodeId: job.activeEpisode, nativeCallId: "first-start", kind: "command",
+    input: { command: "printf fixture", purpose: "test", cwd: "." }, firstStart }));
+  const target = { ...scope, operationId: operation.operationId, attemptId: operation.attemptId };
+  if (dispatch) await store.transaction(db => journal.claimStart(db,{ ...target, firstStart }));
+  const { rows: [control] } = await pool.query('SELECT installation_id AS "installationId",instance_id AS "instanceId" FROM birbcrew_ts.recovery_control WHERE singleton');
+  const request = physicalStartRequest.parse({ ...target, backend: operation.backend, inputDigest: operation.inputDigest, preparedDigest: operation.preparedDigest,
+    ...control, nonce: randomBytes(32).toString("hex") });
+  const starts = new JobPhysicalStarts(pool), probe = physicalStartTarget.strip().parse(request);
+  return { pool, store, auth, actor, jobs, journal, scope, target, request, probe, starts };
+}
+
+test("independent SQL first start commits one immutable claim without changing logical operation facts", async t => {
+  const f = await fixture(t), key = { ownerId: f.scope.ownerId, operationId: f.target.operationId }, before = await f.store.transaction(db => f.journal.get(db,key));
+  assert.deepEqual(await f.starts.inspect(f.probe),{ kind: "unclaimed" });
+  const claimed = await f.starts.claim(f.request); assert.equal(claimed.kind,"claimed");
+  assert.equal(claimed.receipt.catalogDigest,physicalStartCatalogDigest);
+  assert.deepEqual(await f.starts.inspect(f.probe),{ kind: "spent", receipt: claimed.receipt });
+  const repeated = await new JobPhysicalStarts(f.pool).claim({ ...f.request, nonce: "f".repeat(64) });
+  assert.deepEqual(repeated,{ kind: "spent", receipt: claimed.receipt });
+  assert.deepEqual(await f.store.transaction(db => f.journal.get(db,key)),before);
+  const { rows: [actual] } = await f.pool.query("SELECT physical_start_nonce,count(*) OVER()::int AS operations FROM birbcrew_ts.job_operations");
+  assert.equal(actual.physical_start_nonce,f.request.nonce); assert.equal(actual.operations,1);
+});
+
+test("competing physical first-start requests produce one grant and one spent receipt", async t => {
+  const f = await fixture(t), decisions = await Promise.all([f.starts.claim(f.request),f.starts.claim({ ...f.request, nonce: "e".repeat(64) })]);
+  assert.equal(decisions.filter(value => value.kind === "claimed").length,1);
+  assert.equal(decisions.filter(value => value.kind === "spent").length,1);
+  assert.deepEqual(decisions[0].receipt,decisions[1].receipt);
+});
+
+test("a legacy runtime dispatch cannot acquire a new first-start grant", async t => {
+  const f = await fixture(t,true,"legacy_runtime");
+  await assert.rejects(f.starts.claim(f.request),PhysicalStartRefused);
+  await assert.rejects(f.starts.inspect(f.probe),PhysicalStartRefused);
+  await assert.rejects(f.pool.query("UPDATE birbcrew_ts.job_operations SET physical_start_protocol='sql_nonce_v1' WHERE operation_id=$1",[f.target.operationId]),{ code: "23514" });
+});
+
+test("the ordinary runtime dispatch path cannot start a reservation for the SQL-gated protocol", async t => {
+  const f = await fixture(t,false);
+  await assert.rejects(f.store.transaction(db => f.journal.claimStart(db,f.target)),error => error instanceof OperationRefused && error.code === "operation_conflict");
+  assert.deepEqual(await f.starts.inspect(f.probe),{ kind: "unclaimed" });
+  await f.store.transaction(db => f.journal.claimStart(db,{ ...f.target, firstStart: "sql_nonce_v1" }));
+  assert.equal((await f.starts.claim(f.request)).kind,"claimed");
+});
+
+test("both digests, stable target, backend and installation epoch are checked before any claim", async t => {
+  const f = await fixture(t);
+  for (const request of [
+    { ...f.request, inputDigest: "0".repeat(64) }, { ...f.request, preparedDigest: "0".repeat(64) },
+    { ...f.request, attemptId: randomUUID() }, { ...f.request, operationId: randomUUID() },
+    { ...f.request, jobId: randomUUID() }, { ...f.request, generation: 2 },
+    { ...f.request, installationId: randomUUID() }, { ...f.request, instanceId: randomUUID() },
+  ]) await assert.rejects(f.starts.claim(request),PhysicalStartRefused);
+  await assert.rejects(f.pool.query("SELECT birbcrew_ts.claim_job_physical_start($1::jsonb,$2)",
+    [JSON.stringify({ ...f.request, backend: "broker" }),physicalStartCatalogDigest]),{ code: "55000" });
+  await assert.rejects(f.pool.query("SELECT birbcrew_ts.claim_job_physical_start($1::jsonb,$2)",[JSON.stringify(f.request),"0".repeat(64)]),{ code: "55000" });
+  assert.deepEqual(await f.starts.inspect(f.probe),{ kind: "unclaimed" });
+});
+
+test("an uncommitted logical dispatch cannot authorize physical work", async t => {
+  const f = await fixture(t,false), writer = await f.pool.connect(); let decision;
+  try {
+    await writer.query("BEGIN"); await f.journal.claimStart(writer,{ ...f.target, firstStart: "sql_nonce_v1" });
+    const pending = f.starts.claim(f.request).then(value => ({ kind: "returned", value }),() => ({ kind: "refused" }));
+    let waiting = false;
+    for (let i = 0; i < 100; i++) {
+      const { rowCount } = await f.pool.query("SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid() AND wait_event_type='Lock' AND query LIKE '%claim_job_physical_start%' LIMIT 1");
+      if (rowCount) { waiting = true; break; } await delay(10);
+    }
+    assert.equal(waiting,true); await writer.query("ROLLBACK"); decision = await pending;
+  } finally { await writer.query("ROLLBACK"); writer.release(); }
+  assert.deepEqual(decision,{ kind: "refused" }); assert.deepEqual(await f.starts.inspect(f.probe),{ kind: "unclaimed" });
+});
+
+test("a failed commit cannot return launch permission even after SQL produced a claimed row", async t => {
+  const f = await fixture(t);
+  await f.pool.query("CREATE TABLE birbcrew_ts.fixture_committed_nonce(nonce text PRIMARY KEY)");
+  await f.pool.query(`ALTER TABLE birbcrew_ts.job_operations ADD CONSTRAINT fixture_commit_nonce
+    FOREIGN KEY(physical_start_nonce) REFERENCES birbcrew_ts.fixture_committed_nonce(nonce) DEFERRABLE INITIALLY DEFERRED`);
+  await assert.rejects(f.starts.claim(f.request),PhysicalStartRefused);
+  assert.deepEqual(await f.starts.inspect(f.probe),{ kind: "unclaimed" });
+  await f.pool.query("INSERT INTO birbcrew_ts.fixture_committed_nonce VALUES($1)",[f.request.nonce]);
+  assert.equal((await f.starts.claim(f.request)).kind,"claimed");
+});
+
+test("owner steering, Pause, a higher generation and recovery holds stop a fresh physical claim", async t => {
+  for (const action of ["message","pause","generation","recovery"] as const) await t.test(action,async t => {
+    const f = await fixture(t);
+    if (action === "message" || action === "pause") await f.auth.within(f.actor.header,(db,device) => f.jobs.admit(db,device,f.scope.jobId,
+      { commandId: randomUUID(), action: action === "pause" ? { kind: "pause" } : { kind: "message", text: "New owner steering" } }));
+    if (action === "generation") await f.pool.query("UPDATE birbcrew_ts.job_execution_authority SET generation=generation+1 WHERE job_id=$1",[f.scope.jobId]);
+    if (action === "recovery") await f.pool.query("UPDATE birbcrew_ts.recovery_control SET phase='frozen',generation=$1 WHERE singleton",[randomUUID()]);
+    await assert.rejects(f.starts.claim(f.request),PhysicalStartRefused);
+    assert.deepEqual(await f.starts.inspect(f.probe),{ kind: "unclaimed" });
+  });
+});
+
+test("claimed metadata cannot be cleared or replaced and remains read-only evidence under a recovery hold", async t => {
+  const f = await fixture(t), first = await f.starts.claim(f.request);
+  for (const update of [
+    "physical_start_protocol='legacy_runtime'",
+    "physical_start_nonce=NULL,physical_start_installation_id=NULL,physical_start_instance_id=NULL,physical_start_catalog_digest=NULL,physical_start_claimed_at=NULL",
+    "physical_start_nonce=repeat('0',64)","physical_start_installation_id=gen_random_uuid()","physical_start_instance_id=gen_random_uuid()",
+    "physical_start_catalog_digest=repeat('0',64)","physical_start_claimed_at=clock_timestamp()",
+  ]) await assert.rejects(f.pool.query(`UPDATE birbcrew_ts.job_operations SET ${update} WHERE operation_id=$1`,[f.target.operationId]),{ code: "23514" });
+  await f.pool.query("UPDATE birbcrew_ts.recovery_control SET phase='frozen',generation=$1 WHERE singleton",[randomUUID()]);
+  assert.deepEqual(await f.starts.inspect(f.probe),{ kind: "spent", receipt: first.receipt });
+  assert.deepEqual(await f.starts.claim(f.request),{ kind: "spent", receipt: first.receipt });
+});
+
+test("a narrowly granted physical-service login can claim and inspect, but cannot read or rewrite the journal", async t => {
+  const f = await fixture(t), role = "crew_first_start_" + randomUUID().replaceAll("-","");
+  const { rows: [database] } = await f.pool.query("SELECT current_database() AS name");
+  const url = new URL(process.env.BIRBCREW_TEST_DATABASE_URL ?? ""); url.pathname = "/" + database.name; url.username = role; url.password = "fixture-only-first-start";
+  await f.pool.query(`CREATE ROLE "${role}" LOGIN PASSWORD 'fixture-only-first-start'`);
+  try {
+    await f.pool.query(`GRANT USAGE ON SCHEMA birbcrew_ts TO "${role}"`);
+    const limited = new Pool({ connectionString: url.toString() });
+    try {
+      const starts = new JobPhysicalStarts(limited);
+      await assert.rejects(starts.inspect(f.probe),PhysicalStartRefused);
+      await assert.rejects(starts.claim(f.request),PhysicalStartRefused);
+      await f.pool.query(`GRANT EXECUTE ON FUNCTION birbcrew_ts.inspect_job_physical_start(jsonb),birbcrew_ts.claim_job_physical_start(jsonb,text) TO "${role}"`);
+      assert.equal((await starts.claim(f.request)).kind,"claimed"); assert.equal((await starts.inspect(f.probe)).kind,"spent");
+      await assert.rejects(limited.query("SELECT input FROM birbcrew_ts.job_operations"),{ code: "42501" });
+      await assert.rejects(limited.query("UPDATE birbcrew_ts.job_operations SET physical_start_nonce=NULL"),{ code: "42501" });
+    } finally { await limited.end(); }
+  } finally { await f.pool.query(`DROP OWNED BY "${role}"`); await f.pool.query(`DROP ROLE "${role}"`); }
+});

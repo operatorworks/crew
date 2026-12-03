@@ -9,9 +9,10 @@ test("controllers cannot import credentialed broker mechanics, while the gated w
   const root = await mkdtemp(join(tmpdir(),"crew-broker-boundary-")); t.after(() => rm(root,{ recursive: true, force: true }));
   await mkdir(join(root,"src/service"),{ recursive: true }); await mkdir(join(root,"tests/service"),{ recursive: true });
   await writeFile(join(root,"tsconfig.json"),JSON.stringify({ compilerOptions: { module: "nodenext", moduleResolution: "nodenext" } }));
-  for (const name of ["job-github.ts","job-broker-objects.ts"]) await writeFile(join(root,"src/service",name),"export {};\n");
+  for (const name of ["job-github.ts","job-broker-objects.ts","job-physical-start.ts"]) await writeFile(join(root,"src/service",name),"export {};\n");
   const script = new URL("../../scripts/check-deskhand-boundary-imports.mjs",import.meta.url).pathname;
   await writeFile(join(root,"src/service/job-broker-worker.ts"),'import "./job-github.ts"; import "./job-broker-objects.ts";\n');
+  await writeFile(join(root,"src/service/job-broker.ts"),'import "./job-physical-start.ts";\n');
   await writeFile(join(root,"tests/service/job-github.test.ts"),'import "../../src/service/job-github.ts";\n');
   execFileSync(process.execPath,[script,"--root",root],{ stdio: "pipe" });
   // Inject the forbidden edge into a scratch copy of the actual controller,
@@ -22,7 +23,8 @@ test("controllers cannot import credentialed broker mechanics, while the gated w
     ['const broker = import("./job-broker-objects.ts");','broker-worker-only-edge'],
     ['import "./job-broker-worker.ts";','broker-entry-only-edge'],
     ['import "../../tests/service/job-github.test.ts";','broker-entry-only-edge'],
-  ]) {
+    ['import "./job-physical-start.ts";','physical-service-only-edge'],
+  ] satisfies [string,string][]) {
     await writeFile(join(root,"src/service/job-activities.ts"),edge + "\n" + controller);
     const result = spawnSync(process.execPath,[script,"--root",root],{ encoding: "utf8" });
     assert.equal(result.status,1);

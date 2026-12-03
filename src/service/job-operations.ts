@@ -8,6 +8,7 @@ import { canonical, canonicalDigest, hasProtoKey } from "./canonical-json.ts";
 import { codingCalls, parseCodingCheckpoint, requireCodingReferenceCapacity } from "./pi-coding-state.ts";
 import { jobToolCatalogMatches, jobOperationDescriptor, operationBackend, operationCapability, parseCodingProposal } from "./job-tool-catalog.ts";
 import { operationPreparation, prepareWorkspaceOperation } from "./job-operation-preparation.ts";
+import { physicalStartProtocol } from "./job-physical-start-contract.ts";
 import { runtimeAttempt, runtimeCompletion, runtimeLinkedOperation, runtimeLinkedScope } from "./job-runtime-state.ts";
 import { JobStore } from "./job-store.ts";
 import { linkedScopeArtifact } from "./job-recovery-scope-schema.ts";
@@ -51,7 +52,8 @@ const operation = z.union([assignedOperation,
 ]).refine(value => value.prepared === null ? value.preparedDigest === null : value.prepared.backend === value.backend &&
   value.prepared.kind === value.kind && canonicalDigest(value.prepared) === value.preparedDigest);
 export type JobOperation = z.infer<typeof operation>;
-const reserveInput = scope.extend({ episodeId: uuid, nativeCallId: z.string().min(1).max(256), kind: operationKind, input: z.json() });
+const reserveInput = scope.extend({ episodeId: uuid, nativeCallId: z.string().min(1).max(256), kind: operationKind, input: z.json(),
+  firstStart: physicalStartProtocol.default("legacy_runtime") });
 const target = scope.extend({ operationId: uuid, attemptId: uuid });
 const authority = z.strictObject({ generation, adoptionId: uuid, phase: z.enum(["active", "quiesced"]), termination: workerTermination.nullable() });
 export class OperationRefused extends Error {
@@ -184,11 +186,12 @@ export class JobOperations {
       await this.retainedRecoveryAuthority(db, value);
     }
     const hash = canonicalDigest(value.input);
-    const { rows: [prior] } = await db.query<{ operation_id: string }>(`SELECT operation_id FROM birbcrew_ts.job_operations
+    const { rows: [priorRow] } = await db.query(`SELECT operation_id AS "operationId",physical_start_protocol AS "firstStart" FROM birbcrew_ts.job_operations
       WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3 AND native_call_id=$4 AND kind=$5`, [value.ownerId, value.jobId, value.episodeId, value.nativeCallId, value.kind]);
+    const prior = z.strictObject({ operationId: uuid, firstStart: physicalStartProtocol }).optional().parse(priorRow);
     if (prior) {
-      const saved = nativeOperation.parse(await this.read(db, value.ownerId, prior.operation_id));
-      if (saved.inputDigest !== hash) throw new OperationRefused("operation_conflict");
+      const saved = nativeOperation.parse(await this.read(db, value.ownerId, prior.operationId));
+      if (saved.inputDigest !== hash || prior.firstStart !== value.firstStart) throw new OperationRefused("operation_conflict");
       return saved;
     }
     if (!cancellation) {
@@ -202,16 +205,16 @@ export class JobOperations {
       await this.requireSafeBoundary(db, value.jobId);
     }
     const id = randomUUID(), attempt = randomUUID(), descriptor = jobOperationDescriptor(value.kind), preparation = prepareWorkspaceOperation(value.kind);
-    await db.query(`INSERT INTO birbcrew_ts.job_operations(owner_id,job_id,episode_id,native_call_id,kind,operation_id,attempt_id,generation,input,input_digest,state,backend,capability,prepared_json)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
+    await db.query(`INSERT INTO birbcrew_ts.job_operations(owner_id,job_id,episode_id,native_call_id,kind,operation_id,attempt_id,generation,input,input_digest,state,backend,capability,prepared_json,physical_start_protocol)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
     [value.ownerId, value.jobId, value.episodeId, value.nativeCallId, value.kind, id, attempt, value.generation, codingJson.stringify(oversized ? null : value.input), hash,
       JSON.stringify(cancellation ? { kind: "cancelled", reason: cancellation } : { kind: "reserved" }),
-      descriptor.descriptor.backend,descriptor.descriptor.capability,canonical(preparation.prepared)]);
+      descriptor.descriptor.backend,descriptor.descriptor.capability,canonical(preparation.prepared),value.firstStart]);
     const saved = nativeOperation.parse(await this.read(db, value.ownerId, id));
     if (saved.state.kind === "cancelled") await appendToolObservation(db, saved);
     return saved;
   }
-  private async validateCancellation(db: PoolClient, value: z.infer<typeof reserveInput>, reason: z.infer<typeof cancellationReason>, hash: string) {
+  private async validateCancellation(db: PoolClient, value: Omit<z.infer<typeof reserveInput>,"firstStart">, reason: z.infer<typeof cancellationReason>, hash: string) {
     if (reason === "input_limit" && Buffer.byteLength(JSON.stringify(value.input)) <= operationInputBytes) throw new OperationRefused("operation_conflict");
     const { rows: [row] } = await db.query(`SELECT checkpoint FROM birbcrew_ts.job_episodes WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3`,
       [value.ownerId, value.jobId, value.episodeId]);
@@ -415,11 +418,12 @@ export class JobOperations {
     return observed;
   }
   async claimStart(db: PoolClient, input: unknown) {
-    const value = target.parse(input); let saved = await this.forAttempt(db, value);
+    const { firstStart, ...value } = target.extend({ firstStart: physicalStartProtocol.default("legacy_runtime") }).parse(input); let saved = await this.forAttempt(db, value);
     if(saved.origin.kind!=="native")throw new OperationRefused("operation_conflict");
     if (saved.state.kind === "completed" || saved.state.kind === "cancelled") return { kind: "settled", operation: saved } as const;
     if (saved.state.kind !== "reserved") return { kind: "reconcile", operation: saved } as const;
     if (saved.generation !== value.generation) throw new OperationRefused("stale_generation");
+    await this.requireStartProtocol(db,saved.operationId,firstStart);
     await this.requireSafeBoundary(db, value.jobId);
     const admission = await this.settlement(db, saved);
     if (admission.kind === "reject") throw new OperationRefused("operation_busy");
@@ -433,7 +437,7 @@ export class JobOperations {
     return { kind: "start", operation: next, containerName: `crew-attempt-${saved.attemptId}` } as const;
   }
   async claimLinkedStart(db:PoolClient,input:unknown) {
-    const value=scope.extend({operationId:uuid}).parse(input);await this.authority(db,value);
+    const {firstStart,...value}=scope.extend({operationId:uuid,firstStart:physicalStartProtocol.default("legacy_runtime")}).parse(input);await this.authority(db,value);
     let saved=await this.read(db,value.ownerId,value.operationId);
     if(saved.jobId!==value.jobId || saved.origin.kind!=="owner_linked")throw new OperationRefused("operation_conflict");
     const {rowCount}=await db.query(`SELECT 1 FROM birbcrew_ts.job_executions e JOIN birbcrew_ts.job_execution_slots s
@@ -449,6 +453,7 @@ export class JobOperations {
       return {kind:assigned.state.kind==="completed" ? "settled" : "reconcile",operation:assigned} as const;
     }
     if(saved.state.kind!=="authorized")throw new OperationRefused("operation_busy");
+    await this.requireStartProtocol(db,saved.operationId,firstStart);
     const job=await this.requireSafeBoundary(db,value.jobId);
     const {rows:[episode]}=await db.query("SELECT checkpoint FROM birbcrew_ts.job_episodes WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3",[saved.ownerId,saved.jobId,saved.episodeId]);
     requireCodingReferenceCapacity(codingJson.read(episode?.checkpoint));
@@ -469,6 +474,9 @@ export class JobOperations {
     if (saved.state.kind !== "reserved" && saved.state.kind !== "authorized") throw new OperationRefused("operation_conflict");
     await db.query("UPDATE birbcrew_ts.job_operations SET prepared_json=$2 WHERE operation_id=$1",[saved.operationId,canonical(expected.prepared)]);
     return this.read(db,saved.ownerId,saved.operationId);
+  }
+  private async requireStartProtocol(db: PoolClient,operationId: string,protocol: z.infer<typeof physicalStartProtocol>) {
+    if (!(await db.query("SELECT 1 FROM birbcrew_ts.job_operations WHERE operation_id=$1 AND physical_start_protocol=$2",[operationId,protocol])).rowCount) throw new OperationRefused("operation_conflict");
   }
   async markUncertain(db: PoolClient, input: unknown) {
     const value = target.extend({ reason: uncertainReason }).parse(input), saved = await this.forAttempt(db, value);

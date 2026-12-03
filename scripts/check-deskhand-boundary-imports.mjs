@@ -22,6 +22,10 @@ const brokerConsumers = new Set([
   'src/service/job-broker-worker.ts', 'tests/service/job-github.test.ts', 'tests/service/job-broker-objects.test.ts',
   'tests/proof/job-publication.mts',
 ].map(path => canonical(join(root, path))));
+const physicalStartModule = canonical(join(root, 'src/service/job-physical-start.ts'));
+const physicalStartConsumers = new Set([
+  'src/service/job-broker.ts', 'tests/service/job-physical-start.test.ts', 'tests/service/recovery.test.ts',
+].map(path => canonical(join(root, path))));
 const inside = (path) => path === protectedRoot || path.startsWith(`${protectedRoot}${sep}`);
 const configFile = ts.readConfigFile(join(root, 'tsconfig.json'), ts.sys.readFile);
 if (configFile.error) throw new Error('boundary-config');
@@ -50,6 +54,7 @@ for (const file of files) {
     if (!target) return;
     if (brokerModules.has(target) && !brokerConsumers.has(importer)) report(file, 'broker-worker-only-edge');
     if (brokerConsumers.has(target)) report(file, 'broker-entry-only-edge');
+    if (target === physicalStartModule && !physicalStartConsumers.has(importer)) report(file, 'physical-service-only-edge');
     if (inside(target) && !inside(importer) && !privateConsumers.has(importer)) report(file, 'private-edge');
     if (target === support && !behaviorSuites.has(importer)) report(file, 'private-support-edge');
     if (tests.has(target) && !tests.has(importer)) report(file, 'private-test-edge');
