@@ -56,7 +56,7 @@ test('a recovery card without termination proof permits only retaining uncertain
  for(const dispositions of [['authorize_linked_operation'],['adopt_verified_result'],['retain_uncertainty_and_stop','authorize_linked_operation']]) assert.equal(recoveryCardSchema.safeParse({...card,dispositions}).success,false);
 });
 test('generated observation input is valid JSON Schema and rejects nonempty submission arrays',async()=>{
- const doc=JSON.parse(await readFile(new URL('../../packages/client/openapi.json',import.meta.url),'utf8'));
+ const doc=JSON.parse(await readFile(new URL(import.meta.resolve('@birbcrew/client/openapi.json')),'utf8'));
  const validate=new Ajv2020({strict:false}).compile(doc.components.schemas.ObservationInput);
  const input={threadId:jobId,runId:randomUUID(),messages:[],tools:[],context:[]};assert.equal(validate(input),true);
  for(const field of ['messages','tools','context','resume']) assert.equal(validate({...input,[field]:[{}]}),false,field);
@@ -66,7 +66,7 @@ test('generated observation input is valid JSON Schema and rejects nonempty subm
 
  test('canonical invitation encodings and NUL restrictions are represented in generated pairing schemas',async()=>{
   assert.equal(pairingSecretSchema.safeParse('A'.repeat(42)+'B').success,false);
-  const doc=JSON.parse(await readFile(new URL('../../packages/client/openapi.json',import.meta.url),'utf8'));
+  const doc=JSON.parse(await readFile(new URL(import.meta.resolve('@birbcrew/client/openapi.json')),'utf8'));
   const validate=new Ajv2020({strict:false,formats:{uuid:true,'date-time':true}}).compile(doc.components.schemas.PairDevice);
   assert.equal(validate(pair),true);
   assert.equal(validate({...pair,name:'Desk\0Mac'}),false);

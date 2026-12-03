@@ -22,7 +22,9 @@ run(node22, ["scripts/generate-openapi.mjs", "--check"]);
 const evidence = await mkdtemp(join(tmpdir(), "crew-client-package-"));
 const packed = JSON.parse(run(npm, ["pack", "./packages/client", "--json", "--pack-destination", evidence]));
 const tarball = join(evidence, packed[0].filename);
-const clientTests = (await readdir(join(root, "tests/client"))).filter(file => file.endsWith(".test.mts")).sort();
+// Apple fixture/generator parity needs repository sources and runs in test:client.
+const repositoryTests = new Set(["apple-contracts.test.mts"]);
+const clientTests = (await readdir(join(root, "tests/client"))).filter(file => file.endsWith(".test.mts") && !repositoryTests.has(file)).sort();
 assert.ok(clientTests.length > 0, "Portable client tests must be present");
 await writeFile(join(evidence, "pack.json"), JSON.stringify(packed, null, 2));
 assert.ok(packed[0].files.every(({ path }) => path.startsWith("dist/") || ["README.md", "LICENSE", "package.json", "openapi.json"].includes(path)));
@@ -33,6 +35,7 @@ for (const [label, runtime] of [["node22", node22], ["node24", node24]]) {
   assert.equal(await readFile(join(consumer, "node_modules/@birbcrew/client/LICENSE"), "utf8"), await readFile(join(root, "packages/client/LICENSE"), "utf8"));
   const installed = JSON.parse(await readFile(join(consumer, "package-lock.json"), "utf8"));
   assert.deepEqual(Object.keys(installed.packages).filter(path => path.startsWith("node_modules/")).sort(), ["node_modules/@birbcrew/client", "node_modules/zod"]);
+  run(npm, ["install", "--save-dev", "--ignore-scripts", "--no-audit", "--no-fund", "ajv@8.20.0"], consumer);
   for (const file of clientTests) await copyFile(join(root, "tests/client", file), join(consumer, file));
   const output = run(runtime, ["--test", ...clientTests], consumer);
   await writeFile(join(evidence, `${label}-transport.log`), output);

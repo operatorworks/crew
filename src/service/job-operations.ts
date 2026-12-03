@@ -1,11 +1,10 @@
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { z } from "zod";
-import { jobSchema, jobActionSchema, commandReceiptSchema } from "@birbcrew/client/contract";
+import { jobSchema, jobActionSchema, commandReceiptSchema, codingToolKind } from "@birbcrew/client/contract";
 import { canonical, canonicalDigest, hasProtoKey } from "./canonical-json.ts";
 import { codingCalls, parseCodingCheckpoint } from "./pi-coding-state.ts";
 import { parseCodingProposal } from "./pi-coding-tools.ts";
-import { codingToolKind } from "./job-tools.ts";
 import { runtimeAttempt, runtimeCompletion } from "./job-runtime-state.ts";
 
 const uuid = z.uuid();
@@ -13,7 +12,7 @@ const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const ownerId = z.string().min(1).max(256);
 const generation = z.number().int().positive().max(Number.MAX_SAFE_INTEGER);
 const scope = z.strictObject({ ownerId, jobId: uuid, generation });
-export const operationKind = z.enum(["read", "list", "search", "write", "patch", "command"]);
+export const operationKind = codingToolKind;
 const boundedText = z.string().refine(text => Buffer.byteLength(text) <= 32 * 1024, "Tool result exceeds 32 KiB");
 export const operationResult = z.strictObject({ text: boundedText, isError: z.boolean() });
 /** Only the trusted runtime manager supplies these observations after verified readback.

@@ -3,6 +3,7 @@ import { utf8Text, jobRoutes } from "./jobs.ts";
 import { deviceRoutes } from "./devices.ts";
 import { modelRoutes } from "./models.ts";
 export * from "./jobs.ts";
+export * from "./coding-tools.ts";
 export * from "./devices.ts";
 export * from "./models.ts";
 

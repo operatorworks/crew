@@ -27,7 +27,7 @@ test("lost command replies remain unknown; explicit retry reuses original job, c
 });
 
 test("native route OpenAPI coverage includes explicit read-only POST AG-UI and only pairing removes auth",async()=>{
-  const document=JSON.parse(await readFile(new URL("../../packages/client/openapi.json",import.meta.url),"utf8"));
+  const document=JSON.parse(await readFile(new URL(import.meta.resolve("@birbcrew/client/openapi.json")),"utf8"));
   for(const [name,route] of Object.entries({...jobRoutes,...deviceRoutes,...modelRoutes})) {
     const operation=document.paths[route.path]?.[route.method.toLowerCase()];assert.ok(operation,name);
     assert.equal(operation.operationId,name);
