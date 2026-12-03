@@ -2,8 +2,10 @@
 
 `src/service/job-operations.ts` owns the coding operation journal introduced by
 migration 048. It stores logical operation identity, input, one attempt, its
-outcome, and native delivery status. It does not launch containers. The coding
-runtime, workflow, and publication broker still need integration.
+outcome, and native delivery status. `job-tool-relay.ts` commits dispatch intent
+before contacting the physical runtime. `JobController` and `codingJobWorkflow`
+coordinate bounded native model cycles, tools, owner controls and cleanup.
+Publication effects still need their broker integration.
 
 ## Identity and dispatch
 
@@ -36,9 +38,10 @@ An uncertain operation retains capacity and blocks generation replacement.
 
 Replacement requires all operations to be settled and a persisted observation
 that the previous model worker terminated. `quiesce` records that observation.
-`adopt` advances the generation and checks settlement again. The runtime
-manager and broker must also persist and enforce their adopted generation
-before this journal is connected to execution.
+`adopt` advances the generation and checks settlement again. The physical
+runtime also persists and enforces the adopted generation. An explicit owner
+retain-and-stop decision can release a proven stopped generation while keeping
+its unknown outcome; that exception never authorizes a successor generation.
 
 Installation recovery barriers protect both tables. Held installations can
 read saved evidence but cannot write a dispatch intent.
@@ -62,6 +65,29 @@ Pi SDK's pause and continuation behavior across fresh processes. Hosted
 `rootless-runtime.yml` probes resource limits, descendant termination, isolated
 public egress, and project quotas on an owned disposable VM. Those probes do
 not qualify a production host or complete the coding runtime.
+
+## Local micro-VM validation
+
+`npm run test:runtime:local` runs the production tool program in two Gondolin
+guests on the current Linux host. It checks exact file edits, stale digests,
+independent workspaces, command failures, timeout, inspector denial and absence
+of synthetic host files and credentials. Closing a guest must reap its original
+QEMU process before the proof reports termination. The other guest must remain
+usable. The report records content-derived guest image IDs and checksums.
+
+This check needs Node 24.22.3, dependencies, readable/writable `/dev/kvm`, native
+QEMU and `qemu-img`. It does not need host user namespaces or a separate host.
+On APT based Linux, prepare private QEMU binaries and run it with:
+
+```sh
+CREW_GONDOLIN_QEMU_PATH="$(scripts/prepare-local-qemu)" npm run test:runtime:local
+```
+
+The helper unpacks packages under `.proof/local-qemu` and leaves system package
+state unchanged. Existing system QEMU installations can run the npm command
+directly. Gondolin is pinned to 0.14.0, with separate pinned ARM64 and x86_64
+guest builds. The local proof exercises tool execution and VM termination;
+the combined SQL/Temporal/physical-runtime journey remains a separate gate.
 
 ## Confined Pi cycles
 

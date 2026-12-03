@@ -63,7 +63,8 @@
     "delegation-control": "node src/service/delegation-control-cli.ts",
     "test:delegation-control:sql": "node --test tests/service/delegation-control-races.test.ts",
     "test:delegation-control": "node --test tests/service/delegation-control.test.ts",
-    "test:delegation-control:workflow": "node --test tests/service/delegation-control-workflow.test.ts"
+    "test:delegation-control:workflow": "node --test tests/service/delegation-control-workflow.test.ts",
+    "test:runtime:local": "node tests/proof/gondolin-local.mts"
   },
   "dependencies": {
     "@ag-ui/claude-agent-sdk": "file:vendor/ag-ui/claude-agent-sdk-0.0.8.tgz",
@@ -99,6 +100,7 @@
     "zod": "4.4.3"
   },
   "devDependencies": {
+    "@earendil-works/gondolin": "0.14.0",
     "@types/node": "24.19.2",
     "@types/pg": "8.23.1",
     "ajv": "8.20.0",

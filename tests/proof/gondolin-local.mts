@@ -1,0 +1,114 @@
+import assert from "node:assert/strict";
+import { createHash, randomUUID } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { mkdtemp, readFile, writeFile, rm, stat, access, constants } from "node:fs/promises";
+import { dirname, join, isAbsolute } from "node:path";
+import { tmpdir } from "node:os";
+import { setTimeout as delay } from "node:timers/promises";
+import { VM, createHttpHooks, ensureImageSelector, loadAssetManifest } from "@earendil-works/gondolin";
+import { z } from "zod";
+import { codingToolRequest, codingToolOutcome } from "../../src/service/job-tools.ts";
+
+assert.equal(process.platform, "linux");
+const architecture = z.enum(["arm64", "x64"]).parse(process.arch);
+await access("/dev/kvm", constants.R_OK | constants.W_OK);
+const qemuName = architecture === "arm64" ? "qemu-system-aarch64" : "qemu-system-x86_64";
+const qemu = process.env.CREW_GONDOLIN_QEMU_PATH ?? qemuName;
+if (isAbsolute(qemu)) process.env.PATH = dirname(qemu) + ":" + (process.env.PATH ?? "");
+const qemuVersion = execFileSync(qemu, ["--version"], { encoding: "utf8", timeout: 5000 }).split("\n")[0];
+const builds = { arm64: "54dcf475-f250-58af-9aec-79b62dab0ad1", x64: "4f070f59-d228-53fd-bdcc-0ad0c8c9e7f9" };
+const image = await ensureImageSelector(builds[architecture], architecture === "arm64" ? "aarch64" : "x86_64");
+const manifest = loadAssetManifest(image.assetDir);
+assert.ok(manifest); assert.ok(manifest.buildId); assert.ok(manifest.checksums);
+assert.equal(manifest.buildId, builds[architecture]);
+const directory = await mkdtemp(join(tmpdir(), "crew-local-vm-"));
+const source = await readFile(new URL("../../packaging/coding-tools/tool.mjs", import.meta.url), "utf8");
+const dockerfile = await readFile(new URL("../../packaging/coding-tools/Dockerfile", import.meta.url), "utf8");
+const entrypointLine = /^ENTRYPOINT (.+)$/m.exec(dockerfile); assert.ok(entrypointLine);
+const entrypoint = z.array(z.string()).min(2).parse(JSON.parse(entrypointLine[1]));
+assert.equal(entrypoint[0], "/usr/local/bin/node"); assert.equal(entrypoint.at(-1), "/opt/crew-tool.mjs");
+const hostCanary = join(directory, "host-only"), canary = randomUUID(); await writeFile(hostCanary, canary, { mode: 0o600 });
+const boot = (await readFile("/proc/sys/kernel/random/boot_id", "utf8")).trim();
+const owned: Array<{ vm: VM; pid: number; birth: string }> = [];
+const checks: string[] = [];
+async function birth(pid: number) {
+  try {
+    const record = await readFile(`/proc/${pid}/stat`, "utf8");
+    return z.string().regex(/^\d+$/).parse(record.slice(record.lastIndexOf(")") + 2).split(" ")[19]);
+  } catch (error) { if (error instanceof Error && "code" in error && error.code === "ENOENT") return null; throw error; }
+}
+const quote = (text: string) => "'" + text.replaceAll("'", "'\\''") + "'";
+async function create() {
+  const { httpHooks } = createHttpHooks({ allowedHosts: [] });
+  const vm = await VM.create({ sandbox: { vmm: "qemu", qemuPath: qemu, accel: "kvm", cpu: "host",
+    imagePath: image.assetDir, netEnabled: false, autoRestart: false }, httpHooks, vfs: null, env: {}, cpus: 1, memory: "512M", startTimeoutMs: 60_000 });
+  try {
+    await vm.start();
+    const pid = z.int().positive().parse(vm.getHostPid()), started = await birth(pid); assert.ok(started);
+    assert.equal((await stat(`/proc/${pid}`)).uid, process.getuid?.());
+    const argv = (await readFile(`/proc/${pid}/cmdline`, "utf8")).split("\0");
+    assert.ok(argv.some(argument => argument === "kvm" || argument.includes("accel=kvm")));
+    owned.push({ vm, pid, birth: started });
+    await vm.fs.mkdir("/workspace", { mode: 0o700, recursive: true });
+    await vm.fs.writeFile("/opt/crew-tool.mjs", source);
+    const setup = await vm.exec(["/bin/sh", "-c", "chown 65534:65534 /workspace; chmod 0444 /opt/crew-tool.mjs"]); assert.equal(setup.exitCode, 0);
+    return vm;
+  } catch (error) { await vm.close(); throw error; }
+}
+async function tool(vm: VM, input: unknown) {
+  const request = codingToolRequest.parse(input);
+  // The production tool reads a root-owned, read-only input. Repository code
+  // runs as nobody, with no host mount, network, or inherited host environment.
+  await vm.fs.writeFile("/run/crew-input.json", JSON.stringify(request));
+  assert.equal((await vm.exec(["/bin/chmod", "0444", "/run/crew-input.json"])).exitCode, 0);
+  const launch = ["/usr/bin/node", ...entrypoint.slice(1)].map(quote).join(" ");
+  const result = await vm.exec(["/bin/su", "-s", "/bin/sh", "nobody", "-c", launch], {
+    env: { CREW_JOB_TOOL_RUNNER: "1", HOME: "/tmp", NODE_OPTIONS: "", NODE_PATH: "" }, signal: AbortSignal.timeout(20_000) });
+  const output: unknown = JSON.parse(result.stdout);
+  assert.ok(Buffer.byteLength(result.stdout) <= 32 * 1024);
+  return { output, ...codingToolOutcome(output, request.kind, result.exitCode) };
+}
+async function close(vm: VM) {
+  const receipt = owned.find(item => item.vm === vm); assert.ok(receipt);
+  await vm.close();
+  for (let count = 0; count < 100 && await birth(receipt.pid) === receipt.birth; count++) await delay(10);
+  assert.notEqual(await birth(receipt.pid), receipt.birth, "The original QEMU process must be gone before declaring the guest stopped");
+}
+const evidence = await (async () => { try {
+  const first = await create(), second = await create();
+  const text = "\ufeff  Preserve e\u0301 exactly.\n\tsecond line\n";
+  const created = await tool(first, { kind: "write", path: "exact.txt", text, expectedDigest: null }); assert.equal(created.isError, false);
+  const read = z.object({ text: z.string(), digest: z.string() }).parse((await tool(first, { kind: "read", path: "exact.txt" })).output);
+  assert.equal(read.text, text);
+  assert.equal((await tool(first, { kind: "patch", path: "exact.txt", oldText: "second", newText: "patched", expectedDigest: read.digest })).isError, false);
+  assert.equal((await tool(first, { kind: "write", path: "exact.txt", text: "stale", expectedDigest: read.digest })).isError, true);
+  assert.equal((await tool(second, { kind: "read", path: "exact.txt" })).isError, true);
+  assert.equal((await tool(first, { kind: "list" })).isError, false);
+  assert.equal((await tool(first, { kind: "search", text: "patched" })).isError, false);
+  checks.push("exact UTF-8, guarded edits, stale write refusal, isolated sibling workspace, list and search");
+  const isolated = await tool(first, { kind: "command", purpose: "test", command: `test ! -e ${quote(hostCanary)} && test -z "$OPENCODE_GO_API_KEY" && test -z "$GH_TOKEN" && test -z "$SSH_AUTH_SOCK" && test ! -e /var/run/docker.sock && printf isolated` });
+  assert.equal(isolated.isError, false); checks.push("synthetic host canary, credentials and Docker socket absent");
+  const inspector = `const http=require('node:http');setTimeout(()=>{const request=http.get('http://127.0.0.1:9229/json/list',response=>{response.resume();process.exit(42)});request.on('error',error=>{if(error.code!=='ECONNREFUSED')process.exit(43);process.stdout.write('inspector_denied');process.exit(37)});request.setTimeout(1500,()=>process.exit(44))},100)`;
+  const denied = await tool(first, { kind: "command", purpose: "test", command: `kill -USR1 "$PPID" || exit 45; node -e ${quote(inspector)}` });
+  const commandResult = z.object({ exitCode: z.number(), stdout: z.object({ text: z.string() }) }).parse(denied.output);
+  assert.equal(commandResult.exitCode, 37); assert.equal(commandResult.stdout.text, "inspector_denied");
+  checks.push("repository signals cannot activate the trusted Node wrapper's inspector");
+  assert.equal((await tool(first, { kind: "command", purpose: "test", command: "exit 42" })).isError, true);
+  const timeout = await tool(first, { kind: "command", purpose: "test", command: "trap '' TERM; while :; do sleep 1; done", timeoutMs: 50 });
+  assert.equal(timeout.isError, true); assert.equal(z.object({ timedOut: z.boolean() }).parse(timeout.output).timedOut, true);
+  checks.push("nonzero command and TERM-ignoring timeout remain errors");
+  assert.equal((await tool(first, { kind: "command", purpose: "test", command: "node -e 'setInterval(()=>require(\"node:fs\").appendFileSync(\"heartbeat\",\"x\"),20)' >/dev/null 2>&1 & printf launched" })).isError, false);
+  await delay(200); assert.ok((await first.fs.stat("/workspace/heartbeat")).size > 0);
+  await close(first);
+  assert.equal((await tool(second, { kind: "write", path: "still-live.txt", text: "Sibling survived", expectedDigest: null })).isError, false);
+  await close(second); checks.push("detached guest work dies with its reaped VM; sibling remains usable");
+  return { localGondolinTools: "passed", gondolinVersion: "0.14.0", nodeVersion: process.versions.node, qemuVersion, architecture,
+    guestBuildId: manifest.buildId, guestChecksums: manifest.checksums, sourceDigest: createHash("sha256").update(source).digest("hex"),
+    backend: "qemu-kvm", checks, stoppedRunners: owned.map(({ pid, birth }) => ({ pid, birth, machineBoot: boot })) };
+} finally {
+  const cleanup = await Promise.allSettled(owned.map(({ vm }) => close(vm)));
+  const failed = cleanup.find(result => result.status === "rejected");
+  if (failed?.status === "rejected") throw failed.reason;
+  await rm(directory, { recursive: true, force: true });
+} })();
+process.stdout.write(JSON.stringify(evidence) + "\n");

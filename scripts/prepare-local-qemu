@@ -1,0 +1,69 @@
+#!/usr/bin/python3
+"""Unpack native QEMU packages into this checkout without changing the host."""
+import hashlib
+import json
+import os
+import pathlib
+import platform
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+
+choices = {
+    "aarch64": ("qemu-system-arm", "qemu-system-aarch64", "aarch64-linux-gnu"),
+    "x86_64": ("qemu-system-x86", "qemu-system-x86_64", "x86_64-linux-gnu"),
+}
+architecture = platform.machine()
+if platform.system() != "Linux" or architecture not in choices:
+    sys.exit("Use an installed QEMU binary through CREW_GONDOLIN_QEMU_PATH on this platform.")
+package, binary, libraries = choices[architecture]
+root = pathlib.Path(__file__).resolve().parent.parent / ".proof"
+root.mkdir(exist_ok=True)
+destination = root / "local-qemu"
+if destination.is_symlink():
+    sys.exit("Refusing a linked local QEMU directory.")
+if destination.exists():
+    metadata = json.loads((destination / "install.json").read_text())
+    if metadata["architecture"] != architecture:
+        sys.exit("The local QEMU directory belongs to another architecture.")
+    for program in (binary, "qemu-img"):
+        subprocess.run([str(destination / "bin" / program), "--version"], check=True, stdout=subprocess.DEVNULL)
+    print(destination / "bin" / binary)
+    sys.exit(0)
+
+stage = pathlib.Path(tempfile.mkdtemp(prefix="local-qemu-", dir=root))
+packages = stage / "packages"
+packages.mkdir()
+log = stage / "install.log"
+try:
+    simulation = subprocess.check_output(["apt-get", "--simulate", "install", "--no-install-recommends", package, "qemu-utils"],
+                                         text=True, stderr=subprocess.STDOUT, timeout=60)
+    names = {line.split()[1] for line in simulation.splitlines() if line.startswith("Inst ")}
+    names.update((package, "qemu-utils", "qemu-system-common", "qemu-system-data"))
+    if not all(re.fullmatch(r"[A-Za-z0-9.+-]+", name) for name in names):
+        raise ValueError("Unexpected APT package name")
+    with log.open("w") as output:
+        subprocess.run(["apt-get", "download", *sorted(names)], cwd=packages, check=True,
+                       stdout=output, stderr=subprocess.STDOUT, timeout=300)
+        for archive in sorted(packages.glob("*.deb")):
+            subprocess.run(["dpkg-deb", "--extract", str(archive), str(stage)], check=True,
+                           stdout=output, stderr=subprocess.STDOUT, timeout=60)
+    executables = stage / "bin"
+    executables.mkdir(exist_ok=True)
+    for program in (binary, "qemu-img"):
+        arguments = " -L " + shlex.quote(str(destination / "usr/share/qemu")) if program == binary else ""
+        script = executables / program
+        script.write_text("#!/bin/sh\nset -eu\nexport LD_LIBRARY_PATH=" + shlex.quote(str(destination / "usr/lib" / libraries)) +
+                          "\nexec " + shlex.quote(str(destination / "usr/bin" / program)) + arguments + ' "$@"\n')
+        script.chmod(0o700)
+    metadata = {"architecture": architecture, "packages": {
+        archive.name: hashlib.sha256(archive.read_bytes()).hexdigest() for archive in sorted(packages.glob("*.deb"))}}
+    (stage / "install.json").write_text(json.dumps(metadata, indent=2) + "\n")
+    os.rename(stage, destination)
+    for program in (binary, "qemu-img"):
+        subprocess.run([str(destination / "bin" / program), "--version"], check=True, stdout=subprocess.DEVNULL)
+    print(destination / "bin" / binary)
+except (OSError, ValueError, subprocess.SubprocessError) as error:
+    sys.exit(f"Local QEMU preparation failed ({type(error).__name__}); inspect {log} or {destination / 'install.log'}.")
