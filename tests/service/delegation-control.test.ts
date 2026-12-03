@@ -888,3 +888,113 @@ test("SQL settlement failures reject reconciliation after independent parent dis
   assert.equal((await flushChild(worker, key.childId)).settlement, "settled");
   record("actual PostgreSQL settlement failure is not expected native pending", { childId: key.childId, rejectedPasses: failed });
 });
+
+for (const phase of ["failed", "cancelled"] as const) {
+  test(`drain closes an unanswered retired recorder card after terminal ${phase} projection`, async () => {
+    const f = await delegation({ roles: ["recorder"] }), [key] = f.keys;
+    const { approval, execution } = await waiting(key);
+    const observeOpen = { kind: "open", runId: execution.workflowRunId, status: "RUNNING" } as const;
+    const worker = workflowFixture();
+    worker.workflows.observe = async () => observeOpen;
+    const read = () => readSnapshot(pool, key.ownerId, key.conversationId);
+    assert.deepEqual((await read()).state.pendingApprovals.map(card => card.approvalId), [approval.approvalId]);
+    const { commandId } = await change(targetScope(f.profile));
+    const pending = await drainDelegation(worker, commandId);
+    assert.ok(pending.blockers.some(b => b.kind === "card_open" && b.childId === key.childId
+      && b.approvalId === approval.approvalId));
+
+    if (phase === "failed") {
+      await children.quarantineDelegation({ ...f.member, ...f.conversation }, f.request, f.execution.workflowRunId);
+    } else {
+      // cancelTurn would publish the card result first. Stage the cancellation
+      // marker only, as if recorded before the confirmed-stop reconciliation.
+      // No native launches exist in this store fixture.
+      await pool.query("INSERT INTO birbcrew_ts.tool_cancellations VALUES ($1,$2)", [key.conversationId, key.requestId]);
+      assert.ok((await drainDelegation(worker, commandId)).blockers.some(b => b.kind === "card_open"));
+      await members.reconcileTurn(f.request, f.execution.workflowRunId, true);
+    }
+    const snapshot = await read();
+    // The ordinary test cleanup resumes the parent, which this fixture has deliberately terminalized.
+    fixtures.splice(fixtures.indexOf(f), 1);
+    assert.equal(snapshot.state.phase, phase);
+    assert.deepEqual(snapshot.state.pendingApprovals, []);
+    await children.closeExitedChild(key, false);
+    assert.deepEqual(await approvals.pending(f.conversation), []);
+    await assert.rejects(approvals.decide({ ...address(approval), argumentDigest: approval.argumentDigest,
+      version: approval.version, choice: "approve" }));
+
+    const durableCard = async () => (await pool.query(`SELECT j.approval_id,j.outcome,m.retire,p.decision,p.decision_version,s.cursor,
+      ARRAY(SELECT logical_key FROM birbcrew_ts.public_publications o
+        WHERE o.conversation_id=j.conversation_id ORDER BY logical_key) AS publications,
+      EXISTS(SELECT 1 FROM birbcrew_ts.work_items w WHERE w.conversation_id=j.conversation_id) AS effect
+      FROM birbcrew_ts.pi_children j JOIN birbcrew_ts.deferred_calls p USING(approval_id)
+      JOIN birbcrew_ts.delegation_control_children m USING(child_id)
+      JOIN birbcrew_ts.public_snapshots s ON s.conversation_id=j.conversation_id
+      WHERE j.child_id=$1 AND m.command_id=$2`, [key.childId, commandId])).rows[0];
+    const initial = await durableCard();
+    assert.equal(initial.approval_id, approval.approvalId);
+    assert.notEqual(initial.outcome, null);
+    assert.equal(initial.retire, true);
+    assert.equal(initial.decision, null);
+    assert.equal(initial.effect, false);
+    assert.equal(initial.publications.includes("result/" + approval.approvalId), false);
+
+    for (const reader of [worker, workflowFixture()]) {
+      reader.workflows.observe = async () => observeOpen;
+      const report = await drainDelegation(reader, commandId);
+      const child = report.children.find(c => c.childId === key.childId);
+      assert.equal(child?.cardClosed, true, "The terminal snapshot proved closure without a card result");
+      assert.equal(child.terminal, true);
+      assert.equal(report.blockers.some(b => b.kind === "card_open"), false);
+      assert.ok(report.blockers.some(b => b.kind === "child_workflow" && b.childId === key.childId));
+      assert.equal(report.complete, false);
+    }
+    assert.deepEqual(await durableCard(), initial);
+
+    if (phase === "failed") {
+      // This conversation's terminal snapshot cannot close a different recorder's pending card.
+      const other = await delegation({ roles: ["recorder"] }), [otherKey] = other.keys;
+      const { approval: otherApproval } = await waiting(otherKey);
+      const otherCommand = await change(targetScope(other.profile));
+      const otherReport = await drainDelegation(workflowFixture(), otherCommand.commandId);
+      assert.ok(otherReport.blockers.some(b => b.kind === "card_open" && b.childId === otherKey.childId
+        && b.approvalId === otherApproval.approvalId), "Another conversation cannot close this card");
+      await flushChild(workflowFixture(), otherKey.childId);
+
+      // Malformed / stale observation states cannot be emitted by the terminal writer.
+      // Force them only as negative controls, then restore the actual projection.
+      const { rows: [persisted] } = await pool.query(
+        "SELECT state FROM birbcrew_ts.public_snapshots WHERE conversation_id=$1", [key.conversationId]);
+      try {
+        const { pendingApprovals: _omitted, ...missingField } = persisted.state;
+        for (const [description, state, complete] of [
+          ["nonterminal", { ...persisted.state, phase: "running" }, true],
+          ["incomplete", persisted.state, false],
+          ["missing field", missingField, true],
+          ["malformed", { ...persisted.state, pendingApprovals: {} }, true],
+          ["pending card", { ...persisted.state, pendingApprovals: [{ approvalId: approval.approvalId }] }, true],
+        ] as const) {
+          await pool.query("UPDATE birbcrew_ts.public_snapshots SET state=$2,history_complete=$3 WHERE conversation_id=$1",
+            [key.conversationId, JSON.stringify(state), complete]);
+          const report = await drainDelegation(worker, commandId);
+          assert.equal(report.children.find(c => c.childId === key.childId)?.cardClosed, false, description);
+          assert.ok(report.blockers.some(b => b.kind === "card_open" && b.childId === key.childId
+            && b.approvalId === approval.approvalId), description);
+        }
+      } finally {
+        await pool.query("UPDATE birbcrew_ts.public_snapshots SET state=$2,history_complete=true WHERE conversation_id=$1",
+          [key.conversationId, JSON.stringify(persisted.state)]);
+      }
+    } else {
+      // The snapshot and its observation rows are disposable test evidence.
+      // With no persisted projection there is no alternative closure proof.
+      for (const table of ["public_events", "public_publications", "public_snapshots"]) {
+        await pool.query(`DELETE FROM birbcrew_ts.${table} WHERE conversation_id=$1`, [key.conversationId]);
+      }
+      const report = await drainDelegation(worker, commandId);
+      assert.equal(report.children.find(c => c.childId === key.childId)?.cardClosed, false);
+      assert.ok(report.blockers.some(b => b.kind === "card_open" && b.childId === key.childId
+        && b.approvalId === approval.approvalId));
+    }
+  });
+}

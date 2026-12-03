@@ -137,7 +137,11 @@ Check that the result has `kind: "observed_snapshot"`, `valid: true`,
 the result with its `startedAt`, `completedAt`, and receipt. Completion requires
 terminal child rows, closed retired-child cards, closed child workflows,
 committed parent replies, observed parent follow-up results, and confirmed native
-stops. A terminal database row or an accepted workflow signal is insufficient.
+stops. A retired child's card is closed if its result was published, or if the
+same conversation has a complete, non-erased failed or cancelled observation
+snapshot that explicitly lists no pending approvals. This does not imply that
+the owner answered or that native execution stopped. A terminal database row
+or an accepted workflow signal is insufficient.
 
 Use each blocker to decide what remains:
 
