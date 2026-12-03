@@ -19,7 +19,7 @@ async function fixture(t: TestContext) {
   await f.pool.query(`INSERT INTO birbcrew_ts.job_commands(owner_id,job_id,command_id,device_id,admission_sequence,payload,receipt)
     SELECT owner_id,job_id,$2::uuid,device_id,admission_sequence+1,$3,
       jsonb_set(jsonb_set(jsonb_set(receipt,'{commandId}',to_jsonb(($2::uuid)::text)),'{payloadDigest}',to_jsonb($4::text)),
-      '{outcome}','{"kind":"applied","atRevision":1}'::jsonb)
+      '{outcome}','{"kind":"applied","eventSequence":1}'::jsonb)
     FROM birbcrew_ts.job_commands WHERE job_id=$1 AND payload->>'kind'='create'`, [f.key.jobId, commandId, payload, canonicalDigest(payload)]);
   await f.pool.query("INSERT INTO birbcrew_ts.job_artifacts(owner_id,job_id,artifact_id,body) VALUES($1,$2,$3,$4)",
     [f.key.ownerId, f.key.jobId, artifactId, body]);

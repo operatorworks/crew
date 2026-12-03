@@ -86,6 +86,7 @@ export class JobToolRelay {
         receipt.phase.kind !== "retired" || receipt.phase.resultDigest !== resultDigest || canonicalDigest(receipt.phase.exit) !== canonicalDigest(saved.state.exit)) {
       throw new OperationRefused("operation_conflict");
     }
+    await this.store.transaction(db => this.journal.acknowledgeResult(db, { ownerId: value.ownerId, observation: receipt }));
     return receipt;
   }
 }

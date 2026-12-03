@@ -128,7 +128,14 @@ slot if that acknowledgment is unavailable. A successful release records immutab
 cleanup evidence and frees the slot while leaving the job blocked, its unknown
 operations unchanged, and its Native history intact. This resource-release path
 does not grant a successor generation or linked dispatch permission. Controller
-policy will connect it to owner recovery after historical result adoption is wired.
+policy will connect automatic cleanup to the remaining owner-recovery flow.
+
+Verified-result adoption also accepts a released execution with its matching
+cleanup certificate. The original generation stays quiesced; ordinary late
+completion cannot use that authority. The fresh-card owner transaction adopts
+only the saved verified result and commits its actual Native delivery. Result
+retirement has a separate immutable runtime acknowledgment. A lost acknowledgment
+must be retried for the original attempt before a successor generation can start.
 
 The checkpoint retains original native call IDs and arguments. Pending slots
 hold proposed calls or authoritative stored tool results. An unresolved batch

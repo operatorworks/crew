@@ -13,6 +13,7 @@ import { createCodingReference } from "../../src/service/pi-coding-references.ts
 import { operationIdSchema, recoveryCardSchema } from "@birbcrew/client/contract";
 import { JobOperations } from "../../src/service/job-operations.ts";
 import { JobRecovery } from "../../src/service/job-recovery.ts";
+import { withJobModelWorker } from "../../src/service/job-model-worker.ts";
 import { modelFixture } from "./job-model-fixtures.ts";
 
 async function fixture(t: TestContext, tools?: Parameters<typeof modelFixture>[1]) {
@@ -76,9 +77,9 @@ test("a stored application reference permits one confined continuation without a
 });
 
 test("an owner adopts a verified result without repeating its command or changing the desired state", async t => {
-  for (const control of ["running", "pause", "stop", "interrupt", "lost acknowledgment"] as const) await t.test(control, async t => {
+  for (const control of ["running", "pause", "stop", "interrupt", "lost acknowledgment", "released cleanup", "released lost acknowledgment"] as const) await t.test(control, async t => {
     const f = await fixture(t, true);
-    let observation: RuntimeAttempt | undefined, readable = false, dispatches = 0, lose = control === "lost acknowledgment";
+    let observation: RuntimeAttempt | undefined, readable = false, dispatches = 0, lose = control.endsWith("lost acknowledgment");
     const runtime = { ...f.runtime,
       async dispatch(input: unknown) {
         const { request, ...value } = runtimeDispatch.parse(input); dispatches++;
@@ -109,6 +110,14 @@ test("an owner adopts a verified result without repeating its command or changin
     const verified = await card(); assert.equal(verified.terminationProven, true); assert.ok(verified.dispositions.some(value => value === "adopt_verified_result"));
     assert.notEqual(verified.evidenceDigest, original.evidenceDigest);
     assert.equal((await f.pool.query("SELECT state->>'kind' AS kind FROM birbcrew_ts.job_operations")).rows[0].kind, "uncertain", "Readback alone cannot adopt a result");
+    if (control.startsWith("released")) {
+      assert.ok(observation);
+      const claim = await f.store.transaction(db => f.executions.get(db, f.key)); assert.ok(claim);
+      await withJobModelWorker({ ...f.config, directory: join(f.config.directory, f.key.jobId), jobId: f.key.jobId }, f.store,
+        worker => worker.releaseRecovery({ ...f.key, generation: claim.generation, workerId: claim.workerId, attempts: [observation] }, runtime));
+      assert.equal((await f.store.transaction(db => f.executions.get(db, f.key)))?.state.kind, "released");
+      await controller.tick(f.key, f.context);
+    }
     const resolution = { commandId: randomUUID(), action: { kind: "resolveRecovery", disposition: "adopt_verified_result", acknowledgePossibleDuplication: false,
       cardId: verified.cardId, version: verified.version, operationId: verified.operationId, evidenceDigest: verified.evidenceDigest, jobRevision: verified.jobRevision } };
     await f.auth.within(f.actor.header, (db, actor) => f.jobs.admit(db, actor, f.key.jobId, resolution));
@@ -122,9 +131,12 @@ test("an owner adopts a verified result without repeating its command or changin
       assert.equal((await f.store.transaction(db => f.jobs.receipt(db, f.key.ownerId, f.key.jobId, resolution.commandId))).outcome.kind, "admitted");
       assert.equal(parseCodingCheckpoint(await f.readCheckpoint()).pending?.slots[0].kind, "proposed");
     }
-    if (control === "lost acknowledgment") await assert.rejects(controller.tick(f.key, f.context), /Lost recovery result acknowledgment/);
+    if (control.endsWith("lost acknowledgment")) {
+      await assert.rejects(controller.tick(f.key, f.context), /Lost recovery result acknowledgment/);
+      if (control.startsWith("released")) await assert.rejects(f.store.transaction(db => f.executions.acquire(db, f.key)), { code: "recovery_required" });
+    }
     const outcome = await controller.tick(f.key, f.context);
-    assert.equal(outcome.kind, control === "stop" ? "terminal" : control === "running" || control === "lost acknowledgment" ? "ready" : "waiting");
+    assert.equal(outcome.kind, control === "stop" ? "terminal" : control === "running" || control.endsWith("lost acknowledgment") || control === "released cleanup" ? "ready" : "waiting");
     assert.equal((await f.job()).desired, control === "stop" ? "stopped" : control === "pause" ? "paused" : "running");
     assert.equal((await f.job()).execution.kind, control === "stop" ? "stopped" : control === "pause" ? "paused" : control === "interrupt" ? "interrupted" : "idle");
     assert.equal((await f.store.transaction(db => f.executions.get(db, f.key)))?.state.kind, "released");
@@ -133,6 +145,9 @@ test("an owner adopts a verified result without repeating its command or changin
     assert.deepEqual(await f.auth.within(f.actor.header, (db, actor) => f.jobs.admit(db, actor, f.key.jobId, resolution)), receipt);
     const checkpoint = readyCodingCheckpoint(parseCodingCheckpoint(await f.readCheckpoint()));
     const result = checkpoint.messages.find(message => message.role === "toolResult"); assert.equal(result?.content[0].text, "Verified source content");
+    const acknowledged = (await f.pool.query("SELECT runtime_result_receipt FROM birbcrew_ts.job_operations")).rows[0].runtime_result_receipt;
+    assert.equal(acknowledged.phase.kind, "retired");
+    await assert.rejects(f.pool.query("UPDATE birbcrew_ts.job_operations SET runtime_result_receipt=NULL"), { code: "23514" });
   });
 });
 
@@ -152,9 +167,10 @@ test("execution cancellation between tools retains the completed result and neve
       cancellation.abort(new Error("The execution context was cancelled")); return receipt;
     },
     async acknowledge(input: unknown): Promise<RuntimeAttempt> {
-      const value = runtimeAcknowledgment.parse(input);
+      const { resultDigest, ...value } = runtimeAcknowledgment.parse(input);
       const operation = await f.store.transaction(db => new JobOperations().get(db, { ownerId: f.key.ownerId, operationId: value.operationId }));
       assert.equal(operation.state.kind, "completed"); if (operation.state.kind !== "completed") throw new Error("Missing completion");
+      assert.equal(resultDigest, canonicalDigest(operation.state.result));
       return { ...value, inputDigest: operation.inputDigest, toolKind: operation.kind, containerName: `crew-attempt-${value.attemptId}`,
         phase: { kind: "retired", resultDigest: canonicalDigest(operation.state.result), exit: operation.state.exit } };
     },

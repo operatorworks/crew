@@ -116,6 +116,14 @@ export class JobController {
     return withJobModelWorker({ ...this.config, directory, jobId: key.jobId }, this.store, async worker => {
       let saved = await this.read(key);
       let profile: PiProfile | undefined;
+      if (saved.execution?.state.kind === "released") {
+        const generation = saved.execution.generation;
+        const completed = await this.store.transaction(db => db.query<{ operation_id: string }>(`SELECT operation_id FROM birbcrew_ts.job_operations
+          WHERE owner_id=$1 AND job_id=$2 AND generation=$3 AND state->>'kind'='completed' AND delivered_at IS NOT NULL AND runtime_result_receipt IS NULL`,
+        [key.ownerId, key.jobId, generation]));
+        for (const row of completed.rows) await this.relay.releaseResult({ ...key, generation, operationId: row.operation_id });
+        if (completed.rows.length) return this.finish(key);
+      }
       if (saved.job.execution.kind === "recovery_required") {
         const operationId = saved.job.execution.operationId;
         const operation = await this.store.transaction(async db => {

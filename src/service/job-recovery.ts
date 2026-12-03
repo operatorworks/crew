@@ -125,8 +125,8 @@ export class JobRecovery {
       const observed = evidence.result, scope = { ...key, generation: observed.generation, operationId: observed.operationId, attemptId: observed.attemptId };
       const nextExecution = job.desired === "stopped" ? { kind: "stopping", operationId: action.operationId, generation: observed.generation } as const :
         { kind: job.desired === "paused" ? "paused" : "idle" } as const;
+      await new JobOperations().adoptRecoveryResult(db, { ...scope, commandId });
       await this.jobs.transition(db, key.ownerId, key.jobId, { desired: job.desired, work: "implementing", execution: nextExecution });
-      await new JobOperations().complete(db, { ...scope, result: observed.phase.result, exit: observed.phase.exit });
       await deliverCodingResult(db, scope);
       await db.query("UPDATE birbcrew_ts.job_cards SET closed_at=clock_timestamp() WHERE owner_id=$1 AND job_id=$2 AND card_id=$3", [key.ownerId, key.jobId, card.cardId]);
       const event = await this.jobs.append(db, key.ownerId, key.jobId, "owner", { kind: "card_closed", cardId: card.cardId, version: card.version, resolution: "recovered" });

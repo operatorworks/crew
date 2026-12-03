@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { z } from "zod";
-import { jobSchema } from "@birbcrew/client/contract";
+import { jobSchema, jobActionSchema, commandReceiptSchema } from "@birbcrew/client/contract";
 import { canonical, canonicalDigest, hasProtoKey } from "./canonical-json.ts";
 import { codingCalls, parseCodingCheckpoint } from "./pi-coding-state.ts";
 import { parseCodingProposal } from "./pi-coding-tools.ts";
 import { codingToolKind } from "./job-tools.ts";
+import { runtimeAttempt, runtimeCompletion } from "./job-runtime-state.ts";
 
 const uuid = z.uuid();
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
@@ -102,6 +103,8 @@ export class JobOperations {
   }
   private async requireSettled(db: PoolClient, jobId: string) {
     const { rowCount } = await db.query(`SELECT 1 WHERE birbcrew_ts.job_has_holding_operation($1)
+      UNION ALL SELECT 1 FROM birbcrew_ts.job_operations op JOIN birbcrew_ts.job_recovery_cleanups c ON c.job_id=op.job_id AND c.generation=op.generation
+        WHERE op.job_id=$1 AND op.state->>'kind'='completed' AND op.delivered_at IS NOT NULL AND op.runtime_result_receipt IS NULL
       UNION ALL SELECT 1 FROM birbcrew_ts.job_model_segments WHERE job_id=$1 AND state->>'kind' IN ('reserved','started') LIMIT 1`, [jobId]);
     if (rowCount) throw new OperationRefused("recovery_required");
   }
@@ -207,7 +210,13 @@ export class JobOperations {
     if (rowCount) throw new OperationRefused("operation_busy");
   }
   private async forAttempt(db: PoolClient, value: z.infer<typeof target>) {
-    await this.authority(db, value);
+    try { await this.authority(db, value); }
+    catch (error) {
+      if (!(error instanceof OperationRefused) || error.code !== "stale_generation") throw error;
+      const historical = await this.read(db, value.ownerId, value.operationId);
+      if (historical.generation !== value.generation || !["completed", "cancelled"].includes(historical.state.kind)) throw error;
+      await this.recoveryAuthority(db, value);
+    }
     const saved = await this.read(db, value.ownerId, value.operationId);
     if (saved.jobId !== value.jobId || saved.attemptId !== value.attemptId) throw new OperationRefused("operation_conflict");
     // Owner-origin starts require the forthcoming named-consent admission path.
@@ -217,6 +226,52 @@ export class JobOperations {
   }
   async currentAttempt(db: PoolClient, input: unknown) {
     return this.forAttempt(db, target.parse(input));
+  }
+  private async recoveryAuthority(db: PoolClient, value: z.infer<typeof target>) {
+    const { rows: [row] } = await db.query(`SELECT generation::float8 AS generation,phase FROM birbcrew_ts.job_execution_authority WHERE owner_id=$1 AND job_id=$2`, [value.ownerId, value.jobId]);
+    if (!row || row.generation !== value.generation) throw new OperationRefused("stale_generation");
+    if (row.phase === "active") return;
+    const { rowCount } = await db.query(`SELECT 1 FROM birbcrew_ts.job_executions e JOIN birbcrew_ts.job_recovery_cleanups c
+      ON c.owner_id=e.owner_id AND c.job_id=e.job_id AND c.generation=e.generation AND c.worker_id=e.worker_id
+      WHERE e.owner_id=$1 AND e.job_id=$2 AND e.generation=$3 AND e.state->>'kind'='released' AND e.state->'cleanup'=c.record`,
+    [value.ownerId, value.jobId, value.generation]);
+    if (!rowCount) throw new OperationRefused("recovery_required");
+  }
+  /** Read-only reconciliation can inspect a released recovery claim. It never
+   * passes this authority to ordinary first-dispatch or completion methods. */
+  async recoveryAttempt(db: PoolClient, input: unknown) {
+    const value = target.parse(input); await this.lockJob(db, value);
+    const saved = nativeOperation.parse(await this.read(db, value.ownerId, value.operationId));
+    if (saved.jobId !== value.jobId || saved.generation !== value.generation || saved.attemptId !== value.attemptId) throw new OperationRefused("operation_conflict");
+    const { rows: [row] } = await db.query("SELECT state FROM birbcrew_ts.coding_jobs WHERE owner_id=$1 AND job_id=$2", [value.ownerId, value.jobId]);
+    const job = jobSchema.parse(row.state);
+    if (job.execution.kind !== "recovery_required" || job.execution.operationId !== saved.operationId) throw new OperationRefused("operation_conflict");
+    await this.recoveryAuthority(db, value); return saved;
+  }
+  /** Called only inside the fresh-card owner resolution transaction. The result
+   * comes from saved private readback, never from the command or model text. */
+  async adoptRecoveryResult(db: PoolClient, input: unknown) {
+    const { commandId, ...value } = target.extend({ commandId: uuid }).parse(input), saved = await this.recoveryAttempt(db, value);
+    const { rows: [command] } = await db.query("SELECT payload,receipt FROM birbcrew_ts.job_commands WHERE owner_id=$1 AND job_id=$2 AND command_id=$3", [value.ownerId, value.jobId, commandId]);
+    const action = jobActionSchema.parse(command?.payload), receipt = commandReceiptSchema.parse(command?.receipt);
+    if (action.kind !== "resolveRecovery" || action.disposition !== "adopt_verified_result" || action.operationId !== saved.operationId ||
+        receipt.outcome.kind !== "admitted" || saved.delivered || !["uncertain", "dispatched"].includes(saved.state.kind)) throw new OperationRefused("operation_conflict");
+    const { rows: [row] } = await db.query("SELECT observation FROM birbcrew_ts.job_recovery_results WHERE owner_id=$1 AND job_id=$2 AND operation_id=$3", [value.ownerId, value.jobId, value.operationId]);
+    const observed = runtimeAttempt.extend({ phase: runtimeCompletion }).parse(row?.observation);
+    if (observed.jobId !== saved.jobId || observed.generation !== saved.generation || observed.operationId !== saved.operationId || observed.attemptId !== saved.attemptId ||
+        observed.inputDigest !== saved.inputDigest || observed.toolKind !== saved.kind || observed.containerName !== `crew-attempt-${saved.attemptId}`) throw new OperationRefused("operation_conflict");
+    return this.setState(db, saved, { kind: "completed", result: observed.phase.result, exit: observed.phase.exit });
+  }
+  async acknowledgeResult(db: PoolClient, input: unknown) {
+    const value = z.strictObject({ ownerId, observation: runtimeAttempt }).parse(input), observed = value.observation;
+    const saved = await this.forAttempt(db, { ownerId: value.ownerId, jobId: observed.jobId, generation: observed.generation, operationId: observed.operationId, attemptId: observed.attemptId });
+    if (saved.state.kind !== "completed" || observed.phase.kind !== "retired" || saved.inputDigest !== observed.inputDigest || saved.kind !== observed.toolKind ||
+        observed.containerName !== `crew-attempt-${saved.attemptId}` || observed.phase.resultDigest !== canonicalDigest(saved.state.result) ||
+        canonicalDigest(observed.phase.exit) !== canonicalDigest(saved.state.exit)) throw new OperationRefused("operation_conflict");
+    const { rows: [row] } = await db.query("SELECT runtime_result_receipt FROM birbcrew_ts.job_operations WHERE operation_id=$1", [saved.operationId]);
+    if (row.runtime_result_receipt && canonicalDigest(row.runtime_result_receipt) !== canonicalDigest(observed)) throw new OperationRefused("operation_conflict");
+    await db.query("UPDATE birbcrew_ts.job_operations SET runtime_result_receipt=$2 WHERE operation_id=$1", [saved.operationId, JSON.stringify(observed)]);
+    return observed;
   }
   async claimStart(db: PoolClient, input: unknown) {
     const value = target.parse(input), saved = await this.forAttempt(db, value);

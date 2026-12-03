@@ -23,7 +23,7 @@ export class JobRecoveryResults {
     const { observation, ...key } = codingJobKey.extend({ observation: completed }).parse(input);
     const job = await new JobStore().get(db, key.ownerId, key.jobId, true);
     if (job.execution.kind !== "recovery_required" || job.execution.operationId !== observation.operationId) throw new OperationRefused("operation_conflict");
-    const operation = await new JobOperations().currentAttempt(db, { ...key, generation: observation.generation, operationId: observation.operationId, attemptId: observation.attemptId });
+    const operation = await new JobOperations().recoveryAttempt(db, { ...key, generation: observation.generation, operationId: observation.operationId, attemptId: observation.attemptId });
     if (operation.delivered || !["dispatched", "uncertain"].includes(operation.state.kind) || observation.jobId !== key.jobId ||
         operation.generation !== observation.generation || operation.inputDigest !== observation.inputDigest || operation.kind !== observation.toolKind ||
         observation.containerName !== `crew-attempt-${operation.attemptId}`) throw new OperationRefused("operation_conflict");
