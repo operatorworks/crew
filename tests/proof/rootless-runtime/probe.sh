@@ -54,6 +54,12 @@ cleanup() {
   local status=$? cleanup_failed=0
   trap - EXIT
   for name in "${crew_created[@]}"; do
+    if [[ ! -e $crew_out/$name.inspect.json ]]; then
+      as_exec timeout --kill-after=2s 10s docker inspect "$name" > "$crew_out/$name.inspect.json" 2>&1 || true
+    fi
+    if [[ ! -e $crew_out/$name.log ]]; then
+      as_exec timeout --kill-after=2s 10s docker logs --tail 100 "$name" > "$crew_out/$name.log" 2>&1 || true
+    fi
     as_exec timeout --kill-after=2s 10s docker rm --force "$name" >/dev/null 2>&1 || cleanup_failed=1
   done
   if [[ $status == 0 && $cleanup_failed == 0 && $crew_complete == 1 ]]; then
