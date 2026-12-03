@@ -242,6 +242,9 @@ try {
     const longB = { ...target(jobB, 2), request: command(`node -e ${quotedHeartbeat}`) };
     const activeA = runtimeAttempt.parse(await invoke("dispatch", longA)), activeB = runtimeAttempt.parse(await invoke("dispatch", longB));
     assert.equal(activeA.phase.kind, "running"); assert.equal(activeB.phase.kind, "running");
+    const retainedCaptureId = randomUUID();
+    assert.deepEqual(await manager.call("capture-workspace", { jobId: jobB, generation: 2, captureId: retainedCaptureId }), { code: "runtime_recovery_required" },
+      "Content capture cannot run while repository processes are still alive");
     assert.deepEqual(await manager.call("inspect-linked-scope", { jobId: jobB, generation: 2, operationId: longB.operationId, attemptId: longB.attemptId }), { code: "runtime_recovery_required" });
     const thirdJob = randomUUID(); await invoke("adopt", { jobId: thirdJob, previousGeneration: 0, adoptionId: randomUUID() });
     assert.deepEqual(await manager.call("dispatch", { ...target(thirdJob), request: command("false") }), { code: "runtime_busy" });
@@ -291,6 +294,12 @@ try {
     await restart(); assert.deepEqual(await invoke("authorize-linked-operation", linked), linked);
     assert.equal(await invoke("adopt", { jobId: jobB, previousGeneration: 2, adoptionId: randomUUID() }), 3);
     assert.deepEqual(await manager.call("dispatch", { ...target(jobB, 3), request: longB.request }), { code: "runtime_conflict" });
+    const beforeCapture = await readFile(join(config.directory, "runtime.json"));
+    const retainedCapture = runtimeWorkspaceSnapshotReceipt.parse(await invoke("capture-workspace", { jobId: jobB, generation: 3, captureId: retainedCaptureId }));
+    assert.ok(retainedCapture.bytes > 0); assert.equal(retainedCapture.jobId, jobB);
+    assert.deepEqual(await readFile(join(config.directory, "runtime.json")), beforeCapture, "Capturing a stopped uncertain attempt cannot change the attempt or its linked authority");
+    assert.deepEqual(await client.status({ ...scopeTarget, generation: 3 }), killed);
+    await writeFile(join(config.output, "workspace-snapshot-retained-unknown.json"), JSON.stringify({ receipt: retainedCapture, original: killed }));
     await invoke("quiesce", { jobId: jobB, generation: 3 });
     assert.deepEqual(await invoke("inspect-linked-scope", { ...scopeTarget, generation: 3 }), linkedScope);
     assert.equal(await invoke("adopt", { jobId: jobB, previousGeneration: 3, adoptionId: randomUUID() }), 4);
@@ -316,6 +325,7 @@ try {
       explicitLinkedRuntimeScope: true, originalUnknownPreservedAfterLinkedAttempt: true, linkedAttemptCannotAuthorizeFurtherRetry: true,
       linkedAuthorizationSurvivedUnstartedGeneration: true,
       actualWorkspaceContentsCaptured: true, unacknowledgedResultPreventsSnapshot: true, workspaceSnapshotReplayAfterManagerRestart: true,
+      activeProcessesPreventSnapshot: true, physicallyStoppedUnknownAllowsReadOnlySnapshot: true, snapshotPreservesOriginalUnknownAndAuthority: true,
       linkedOperationScopeBound: true,
       ipv6ProxyAndLiteralBoundaryCases: true, sqlPiToolDeliveryIntegration: "passed", temporalWorkflowIntegration: "passed" }));
   }

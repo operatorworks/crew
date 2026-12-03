@@ -78,10 +78,19 @@ export class JobRuntime {
       const saved = state.snapshot();
       // Runtime cleanup and the SQL result acknowledgment are distinct. A
       // completed but unacknowledged result is not a rollover boundary.
-      if (saved.attempts.some(attempt => attempt.jobId === value.jobId && attempt.phase.kind !== "retired" && attempt.phase.kind !== "cancelled")) throw hold();
+      const attempts = saved.attempts.filter(attempt => attempt.jobId === value.jobId);
+      if (attempts.some(attempt => attempt.phase.kind !== "retired" && attempt.phase.kind !== "cancelled" &&
+          !(attempt.phase.kind === "uncertain" && attempt.phase.termination))) throw hold();
       for (const id of await docker.managed({ installationId: saved.installationId, role: "attempt" })) {
         const observed = await docker.inspect(id);
         if (!observed || observed.Config.Labels["crew.job"] === value.jobId) throw hold();
+      }
+      // A read-only content capture preserves unknown outcomes. Reconfirm the
+      // physical death of retained attempts without changing their results or
+      // granting any permission to run another operation.
+      for (const attempt of attempts) if (attempt.phase.kind === "uncertain" && attempt.phase.termination) {
+        if (await docker.inspect(attempt.phase.termination.containerId)) throw hold();
+        await docker.confirmEmpty(attempt.phase.termination.containerId);
       }
       const lease = await workspaces.allocate(value.jobId), captured = await workspaces.capture(value);
       if (captured.installationId !== saved.installationId || captured.leaseDigest !== canonicalDigest(lease) || captured.allocatorPolicyDigest !== lease.policyDigest) throw hold();
