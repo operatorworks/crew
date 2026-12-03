@@ -6,7 +6,8 @@ import { z } from "zod";
 import { jobSchema, jobActionSchema, commandReceiptSchema, codingToolKind, operationIdSchema } from "@birbcrew/client/contract";
 import { canonical, canonicalDigest, hasProtoKey } from "./canonical-json.ts";
 import { codingCalls, parseCodingCheckpoint, requireCodingReferenceCapacity } from "./pi-coding-state.ts";
-import { jobToolCatalogMatches, parseCodingProposal } from "./job-tool-catalog.ts";
+import { jobToolCatalogMatches, jobOperationDescriptor, operationBackend, operationCapability, parseCodingProposal } from "./job-tool-catalog.ts";
+import { operationPreparation, prepareWorkspaceOperation } from "./job-operation-preparation.ts";
 import { runtimeAttempt, runtimeCompletion, runtimeLinkedOperation, runtimeLinkedScope } from "./job-runtime-state.ts";
 import { JobStore } from "./job-store.ts";
 import { linkedScopeArtifact } from "./job-recovery-scope-schema.ts";
@@ -33,6 +34,7 @@ const state = z.discriminatedUnion("kind", [
 const identity = z.strictObject({
   ownerId, jobId: uuid, episodeId: uuid, kind: operationKind,
   operationId: uuid, attemptId: uuid, input: z.json(), inputDigest: digest,
+  backend: operationBackend, capability: operationCapability, prepared: operationPreparation.nullable(), preparedDigest: digest.nullable(),
   delivered: z.boolean(),
 });
 const nativeOperation = identity.extend({ generation, state,
@@ -46,7 +48,8 @@ const operation = z.union([assignedOperation,
     z.strictObject({ kind: z.literal("authorized") }),
     z.strictObject({ kind: z.literal("cancelled_unstarted"), reason: z.literal("owner_stop"), commandId:uuid, cancelledAt:z.iso.datetime() }),
   ]) }),
-]);
+]).refine(value => value.prepared === null ? value.preparedDigest === null : value.prepared.backend === value.backend &&
+  value.prepared.kind === value.kind && canonicalDigest(value.prepared) === value.preparedDigest);
 export type JobOperation = z.infer<typeof operation>;
 const reserveInput = scope.extend({ episodeId: uuid, nativeCallId: z.string().min(1).max(256), kind: operationKind, input: z.json() });
 const target = scope.extend({ operationId: uuid, attemptId: uuid });
@@ -144,6 +147,7 @@ export class JobOperations {
   private async read(db: PoolClient, owner: string, id: string) {
     const { rows: [row] } = await db.query(`SELECT owner_id AS "ownerId",job_id AS "jobId",episode_id AS "episodeId",
       kind,operation_id AS "operationId",attempt_id AS "attemptId",generation::float8 AS generation,input,input_digest AS "inputDigest",state,
+      backend,capability,prepared_json::jsonb AS prepared,prepared_digest AS "preparedDigest",
       CASE WHEN origin_kind='native' THEN jsonb_build_object('kind','native','nativeCallId',native_call_id)
       ELSE jsonb_build_object('kind','owner_linked','commandId',owner_command_id,'predecessorOperationId',parent_operation_id,
         'scopeArtifactId',scope_artifact_id,'scopeDigest',scope_digest,'cleanupDigest',cleanup_digest) END AS origin,
@@ -197,11 +201,12 @@ export class JobOperations {
       await this.requireNoOtherOperation(db, value.jobId);
       await this.requireSafeBoundary(db, value.jobId);
     }
-    const id = randomUUID(), attempt = randomUUID();
-    await db.query(`INSERT INTO birbcrew_ts.job_operations(owner_id,job_id,episode_id,native_call_id,kind,operation_id,attempt_id,generation,input,input_digest,state)
-      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+    const id = randomUUID(), attempt = randomUUID(), descriptor = jobOperationDescriptor(value.kind), preparation = prepareWorkspaceOperation(value.kind);
+    await db.query(`INSERT INTO birbcrew_ts.job_operations(owner_id,job_id,episode_id,native_call_id,kind,operation_id,attempt_id,generation,input,input_digest,state,backend,capability,prepared_json)
+      VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)`,
     [value.ownerId, value.jobId, value.episodeId, value.nativeCallId, value.kind, id, attempt, value.generation, codingJson.stringify(oversized ? null : value.input), hash,
-      JSON.stringify(cancellation ? { kind: "cancelled", reason: cancellation } : { kind: "reserved" })]);
+      JSON.stringify(cancellation ? { kind: "cancelled", reason: cancellation } : { kind: "reserved" }),
+      descriptor.descriptor.backend,descriptor.descriptor.capability,canonical(preparation.prepared)]);
     const saved = nativeOperation.parse(await this.read(db, value.ownerId, id));
     if (saved.state.kind === "cancelled") await appendToolObservation(db, saved);
     return saved;
@@ -334,11 +339,12 @@ export class JobOperations {
         AND c.generation>=$4 AND c.record->>'installationId'=$5`,[value.ownerId,value.jobId,body.cleanupDigest,parent.generation,body.physicalScope.installationId]);
     if(!released)throw new OperationRefused("recovery_required");
     if((await db.query("SELECT 1 FROM birbcrew_ts.job_operations WHERE owner_id=$1 AND job_id=$2 AND parent_operation_id=$3",[value.ownerId,value.jobId,parent.operationId])).rowCount)throw new OperationRefused("operation_conflict");
-    const id=randomUUID(),attempt=randomUUID();
+    const id=randomUUID(),attempt=randomUUID(),descriptor=jobOperationDescriptor(parent.kind),preparation=prepareWorkspaceOperation(parent.kind);
     await db.query(`INSERT INTO birbcrew_ts.job_operations(owner_id,job_id,episode_id,kind,operation_id,attempt_id,generation,input,input_digest,state,
-      origin_kind,owner_command_id,parent_operation_id,scope_artifact_id,scope_digest,cleanup_digest)
-      VALUES($1,$2,$3,$4,$5,$6,NULL,$7,$8,'{"kind":"authorized"}','owner_linked',$9,$10,$11,$12,$13)`,
-    [value.ownerId,value.jobId,parent.episodeId,parent.kind,id,attempt,codingJson.stringify(body.request),body.inputDigest,value.commandId,parent.operationId,value.scopeArtifactId,value.scopeDigest,body.cleanupDigest]);
+      origin_kind,owner_command_id,parent_operation_id,scope_artifact_id,scope_digest,cleanup_digest,backend,capability,prepared_json)
+      VALUES($1,$2,$3,$4,$5,$6,NULL,$7,$8,'{"kind":"authorized"}','owner_linked',$9,$10,$11,$12,$13,$14,$15,$16)`,
+    [value.ownerId,value.jobId,parent.episodeId,parent.kind,id,attempt,codingJson.stringify(body.request),body.inputDigest,value.commandId,parent.operationId,value.scopeArtifactId,value.scopeDigest,body.cleanupDigest,
+      descriptor.descriptor.backend,descriptor.descriptor.capability,canonical(preparation.prepared)]);
     return this.read(db,value.ownerId,id);
   }
   /** Prepare one named private request without changing holding capacity. */
@@ -409,7 +415,7 @@ export class JobOperations {
     return observed;
   }
   async claimStart(db: PoolClient, input: unknown) {
-    const value = target.parse(input), saved = await this.forAttempt(db, value);
+    const value = target.parse(input); let saved = await this.forAttempt(db, value);
     if(saved.origin.kind!=="native")throw new OperationRefused("operation_conflict");
     if (saved.state.kind === "completed" || saved.state.kind === "cancelled") return { kind: "settled", operation: saved } as const;
     if (saved.state.kind !== "reserved") return { kind: "reconcile", operation: saved } as const;
@@ -422,12 +428,13 @@ export class JobOperations {
         episodeId: saved.episodeId, nativeCallId: saved.origin.nativeCallId, kind: saved.kind, input: saved.input }, "capacity_limit", saved.inputDigest);
       return { kind: "settled", operation: await this.cancelBeforeDispatch(db, { ...value, reason: "capacity_limit" }) } as const;
     }
+    saved = assignedOperation.parse(await this.prepareNeverStarted(db,saved));
     const next = await this.setState(db, saved, { kind: "dispatched" });
     return { kind: "start", operation: next, containerName: `crew-attempt-${saved.attemptId}` } as const;
   }
   async claimLinkedStart(db:PoolClient,input:unknown) {
     const value=scope.extend({operationId:uuid}).parse(input);await this.authority(db,value);
-    const saved=await this.read(db,value.ownerId,value.operationId);
+    let saved=await this.read(db,value.ownerId,value.operationId);
     if(saved.jobId!==value.jobId || saved.origin.kind!=="owner_linked")throw new OperationRefused("operation_conflict");
     const {rowCount}=await db.query(`SELECT 1 FROM birbcrew_ts.job_executions e JOIN birbcrew_ts.job_execution_slots s
       ON s.job_id=e.job_id AND s.generation=e.generation AND s.worker_id=e.worker_id AND NOT s.termination_proven
@@ -445,12 +452,23 @@ export class JobOperations {
     const job=await this.requireSafeBoundary(db,value.jobId);
     const {rows:[episode]}=await db.query("SELECT checkpoint FROM birbcrew_ts.job_episodes WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3",[saved.ownerId,saved.jobId,saved.episodeId]);
     requireCodingReferenceCapacity(codingJson.read(episode?.checkpoint));
+    saved=await this.prepareNeverStarted(db,saved);
     await db.query("UPDATE birbcrew_ts.job_operations SET generation=$2,state=$3 WHERE operation_id=$1",[saved.operationId,value.generation,JSON.stringify({kind:"dispatched"})]);
     await new JobStore().transition(db,value.ownerId,value.jobId,{desired:job.desired,work:job.work,
       execution:{kind:"running",operationId:operationIdSchema.parse(saved.operationId),generation:value.generation}});
     const assigned=assignedOperation.parse(await this.read(db,value.ownerId,value.operationId));
     await appendToolObservation(db, assigned);
     return {kind:"start",operation:assigned,containerName:`crew-attempt-${saved.attemptId}`} as const;
+  }
+  private async prepareNeverStarted(db: PoolClient, saved: JobOperation) {
+    const expected = prepareWorkspaceOperation(saved.kind);
+    if (saved.prepared !== null) {
+      if (saved.preparedDigest !== expected.preparedDigest) throw new OperationRefused("operation_conflict");
+      return saved;
+    }
+    if (saved.state.kind !== "reserved" && saved.state.kind !== "authorized") throw new OperationRefused("operation_conflict");
+    await db.query("UPDATE birbcrew_ts.job_operations SET prepared_json=$2 WHERE operation_id=$1",[saved.operationId,canonical(expected.prepared)]);
+    return this.read(db,saved.ownerId,saved.operationId);
   }
   async markUncertain(db: PoolClient, input: unknown) {
     const value = target.extend({ reason: uncertainReason }).parse(input), saved = await this.forAttempt(db, value);

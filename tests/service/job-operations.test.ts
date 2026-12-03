@@ -5,6 +5,9 @@ import type { TestContext } from "node:test";
 import { JobOperations, OperationRefused } from "../../src/service/job-operations.ts";
 import { JobStore } from "../../src/service/job-store.ts";
 import { enrolled, nativeDatabase } from "./native-fixtures.ts";
+import { canonical, canonicalDigest } from "../../src/service/canonical-json.ts";
+import { prepareWorkspaceOperation } from "../../src/service/job-operation-preparation.ts";
+import { jobOperationDescriptors } from "../../src/service/job-tool-catalog.ts";
 
 const refused = (code: OperationRefused["code"]) => (error: unknown) => error instanceof OperationRefused && error.code === code;
 const termination = () => ({ workerId: randomUUID(), terminatedAt: new Date().toISOString(), evidenceDigest: "a".repeat(64) });
@@ -24,6 +27,67 @@ async function fixture(t: TestContext) {
   return { store, pool, journal, scope, request, target, op, adoptionId, auth, actor, jobs, member };
 }
 
+test("reservation binds model input and immutable executable preparation with separate exact digests", async t => {
+  const f = await fixture(t), expected = prepareWorkspaceOperation("command");
+  assert.equal(f.op.backend,"runtime"); assert.equal(f.op.capability,"workspace_command");
+  assert.equal(f.op.inputDigest,canonicalDigest(f.request.input));
+  assert.deepEqual(f.op.prepared,expected.prepared); assert.equal(f.op.preparedDigest,expected.preparedDigest);
+  assert.notEqual(f.op.inputDigest,f.op.preparedDigest);
+  const catalog = await f.pool.query('SELECT kind,descriptor,descriptor_digest AS "descriptorDigest" FROM birbcrew_ts.job_operation_catalog ORDER BY kind');
+  assert.deepEqual(catalog.rows,jobOperationDescriptors);
+  const { rows: [row] } = await f.pool.query('SELECT prepared_json,prepared_digest FROM birbcrew_ts.job_operations WHERE operation_id=$1',[f.op.operationId]);
+  assert.equal(row.prepared_json,canonical(expected.prepared)); assert.equal(row.prepared_digest,canonicalDigest(expected.prepared));
+  assert.deepEqual(await f.store.transaction(db => f.journal.reserve(db,f.request)),f.op);
+});
+
+test("SQL refuses preparation changes, backend reassignment and forgetting a logical operation", async t => {
+  const f = await fixture(t);
+  for (const [sql,args] of [
+    ["UPDATE birbcrew_ts.job_operations SET prepared_json=NULL WHERE operation_id=$1",[f.op.operationId]],
+    ["UPDATE birbcrew_ts.job_operations SET prepared_json=prepared_json || ' ' WHERE operation_id=$1",[f.op.operationId]],
+    ["UPDATE birbcrew_ts.job_operations SET backend='broker' WHERE operation_id=$1",[f.op.operationId]],
+    ["UPDATE birbcrew_ts.job_operations SET capability='workspace_read' WHERE operation_id=$1",[f.op.operationId]],
+    ["DELETE FROM birbcrew_ts.job_operations WHERE operation_id=$1",[f.op.operationId]],
+    ["TRUNCATE birbcrew_ts.job_operations CASCADE",[]],
+  ] satisfies [string,string[]][]) await assert.rejects(f.pool.query(sql,args),{ code: "23514" });
+  assert.deepEqual(await f.store.transaction(db => f.journal.get(db,{ ownerId: f.scope.ownerId, operationId: f.op.operationId })),f.op);
+});
+
+async function historicalPreparationGap(pool: Awaited<ReturnType<typeof fixture>>["pool"],operationId: string) {
+  // Controlled pre-migration row format. Historical execution facts never gain
+  // an invented preparation merely because the current software knows a catalog.
+  await pool.query("ALTER TABLE birbcrew_ts.job_operations DISABLE TRIGGER job_operation_preparation");
+  try { await pool.query("UPDATE birbcrew_ts.job_operations SET prepared_json=NULL WHERE operation_id=$1",[operationId]); }
+  finally { await pool.query("ALTER TABLE birbcrew_ts.job_operations ENABLE TRIGGER job_operation_preparation"); }
+}
+
+test("a historical never-started reservation prepares atomically before first dispatch", async t => {
+  const f = await fixture(t); await historicalPreparationGap(f.pool,f.op.operationId);
+  const old = await f.store.transaction(db => f.journal.get(db,{ ownerId: f.scope.ownerId, operationId: f.op.operationId }));
+  assert.equal(old.prepared,null); assert.equal(old.preparedDigest,null);
+  await assert.rejects(f.pool.query("UPDATE birbcrew_ts.job_operations SET state=$2 WHERE operation_id=$1",
+    [f.op.operationId,JSON.stringify({ kind: "dispatched" })]),{ code: "23514" });
+  const claimed = await f.store.transaction(db => f.journal.claimStart(db,f.target)); assert.equal(claimed.kind,"start");
+  assert.deepEqual(claimed.operation.prepared,prepareWorkspaceOperation("command").prepared);
+  assert.equal((await f.store.transaction(db => f.journal.claimStart(db,f.target))).kind,"reconcile");
+});
+
+test("historical dispatched and completed operations retain null preparation during readback and delivery", async t => {
+  const f = await fixture(t); await f.store.transaction(db => f.journal.claimStart(db,f.target));
+  await historicalPreparationGap(f.pool,f.op.operationId);
+  const reconciled = await f.store.transaction(db => f.journal.claimStart(db,f.target)); assert.equal(reconciled.kind,"reconcile");
+  assert.equal(reconciled.operation.prepared,null);
+  await assert.rejects(f.pool.query("UPDATE birbcrew_ts.job_operations SET prepared_json=$2 WHERE operation_id=$1",
+    [f.op.operationId,canonical(prepareWorkspaceOperation("command").prepared)]),{ code: "23514" });
+  const completion = { ...f.target, result: { text: "Historical result", isError: false }, exit: exit() };
+  const completed = await f.store.transaction(db => f.journal.complete(db,completion)); assert.equal(completed.prepared,null);
+  const stateDigest = canonicalDigest(completed.state);
+  await f.store.transaction(db => f.journal.delivered(db,f.target));
+  const saved = await f.store.transaction(db => f.journal.get(db,{ ownerId: f.scope.ownerId, operationId: f.op.operationId }));
+  assert.equal(saved.prepared,null); assert.equal(saved.preparedDigest,null); assert.equal(saved.delivered,true);
+  assert.equal(canonicalDigest(saved.state),stateDigest);
+});
+
 test("catalog drift blocks the first dispatch and operation schemas cannot change outside a migration", async t => {
   const { store, pool, journal, target } = await fixture(t);
   for (const sql of [
@@ -34,7 +98,7 @@ test("catalog drift blocks the first dispatch and operation schemas cannot chang
   ]) await assert.rejects(pool.query(sql), /operation catalog changes require a migration/);
   // This disposable database deliberately simulates a mismatched deployed migration.
   await pool.query("ALTER TABLE birbcrew_ts.job_operation_catalog DISABLE TRIGGER job_operation_catalog_sealed");
-  await pool.query("UPDATE birbcrew_ts.job_operation_catalog SET descriptor=jsonb_set(descriptor,'{backend}','\"broker\"') WHERE kind='command'");
+  await pool.query("UPDATE birbcrew_ts.job_operation_catalog SET descriptor=jsonb_set(descriptor,'{requestSchemaDigest}',to_jsonb(repeat('0',64))) WHERE kind='command'");
   await pool.query("ALTER TABLE birbcrew_ts.job_operation_catalog ENABLE TRIGGER job_operation_catalog_sealed");
   await assert.rejects(store.transaction(db => journal.claimStart(db, target)), refused("operation_conflict"));
   assert.equal((await store.transaction(db => journal.get(db, { ownerId: target.ownerId, operationId: target.operationId }))).state.kind, "reserved");

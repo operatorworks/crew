@@ -5,6 +5,8 @@ import type { TestContext } from "node:test";
 import type { PoolClient } from "pg";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { recoveryFixture } from "./job-recovery-fixtures.ts";
+import { prepareWorkspaceOperation } from "../../src/service/job-operation-preparation.ts";
+import { canonical } from "../../src/service/canonical-json.ts";
 
 async function fixture(t: TestContext) {
   const f = await recoveryFixture(t);
@@ -25,11 +27,12 @@ async function fixture(t: TestContext) {
     [f.key.ownerId, f.key.jobId, artifactId, body]);
   const insert = (db: PoolClient, changes: { generation?: number; nativeCallId?: string; state?: unknown; input?: unknown; commandId?: string } = {}) => db.query(`
     INSERT INTO birbcrew_ts.job_operations(owner_id,job_id,episode_id,kind,operation_id,attempt_id,input,input_digest,
-      origin_kind,owner_command_id,parent_operation_id,scope_artifact_id,scope_digest,cleanup_digest,state,generation,native_call_id)
-    VALUES($1,$2,$3,$4,$5,$6,$7,$8,'owner_linked',$9,$10,$11,$12,$13,$14,$15,$16)`,
+      origin_kind,owner_command_id,parent_operation_id,scope_artifact_id,scope_digest,cleanup_digest,state,generation,native_call_id,backend,capability,prepared_json)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8,'owner_linked',$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`,
   [parent.ownerId, parent.jobId, parent.episodeId, parent.kind, operationId, attemptId, JSON.stringify(changes.input ?? parent.input), parent.inputDigest,
     changes.commandId ?? commandId, parent.operationId, artifactId, scopeDigest, body.cleanupDigest,
-    JSON.stringify(changes.state ?? { kind: "authorized" }), changes.generation ?? null, changes.nativeCallId ?? null]);
+    JSON.stringify(changes.state ?? { kind: "authorized" }), changes.generation ?? null, changes.nativeCallId ?? null,
+    parent.backend,parent.capability,canonical(prepareWorkspaceOperation(parent.kind).prepared)]);
   return { ...f, parent, operationId, attemptId, commandId, artifactId, payload, insert };
 }
 

@@ -25,6 +25,19 @@ is `start`, with the saved attempt ID and deterministic
 `crew-attempt-<attempt UUID>` container name. Later calls return `reconcile` or
 `settled`. A missing container handle does not grant a new start decision.
 
+Each new reservation also stores its catalog-derived backend, capability, and
+prepared execution contract. The original input digest and preparation digest
+are separate immutable facts. PostgreSQL derives the preparation digest from
+the exact canonical JSON bytes. First dispatch checks the saved descriptor
+against the installed catalog. A catalog mismatch blocks execution.
+
+Migration 078 classifies existing container operations without inventing their
+preparation. An old never-started reservation can bind preparation before its
+first dispatch. An already dispatched or completed operation keeps null
+preparation during reconciliation and delivery. Its existing completion and
+acknowledgment bodies keep their original format. SQL refuses preparation
+replacement, backend reassignment, deletion, and truncation of operation history.
+
 ## Results and replacement
 
 The trusted runtime supplies completion evidence only after it has verified

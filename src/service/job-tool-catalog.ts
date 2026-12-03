@@ -61,10 +61,19 @@ export const jobOperationDescriptors = workspaceTools.map(tool => ({ kind: tool.
   version: 1, name: tool.name, backend: tool.backend, capability: tool.capability, reconciliation: tool.reconciliation,
   reservation: tool.reservation, ownerLinkedRecovery: tool.ownerLinkedRecovery,
   requestSchemaDigest: canonicalDigest(z.toJSONSchema(tool.request, { io: "input" })),
-} })).sort((a, b) => a.kind.localeCompare(b.kind));
+} })).map(value => ({ ...value, descriptorDigest: canonicalDigest(value.descriptor) })).sort((a, b) => a.kind.localeCompare(b.kind));
+
+export const operationBackend = z.enum(workspaceTools.map(tool => tool.backend));
+export const operationCapability = z.enum(workspaceTools.map(tool => tool.capability));
+
+export function jobOperationDescriptor(kind: keyof typeof workspaceToolCatalog) {
+  const descriptor = jobOperationDescriptors.find(value => value.kind === kind);
+  if (!descriptor) throw new Error("Operation descriptor is missing");
+  return descriptor;
+}
 
 /** Migration and executable schemas must agree before admitting physical work. */
 export async function jobToolCatalogMatches(db: PoolClient) {
-  const { rows } = await db.query("SELECT kind, descriptor FROM birbcrew_ts.job_operation_catalog ORDER BY kind");
+  const { rows } = await db.query('SELECT kind, descriptor, descriptor_digest AS "descriptorDigest" FROM birbcrew_ts.job_operation_catalog ORDER BY kind');
   return canonicalDigest(rows) === canonicalDigest(jobOperationDescriptors);
 }
