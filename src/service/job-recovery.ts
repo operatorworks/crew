@@ -91,6 +91,7 @@ export class JobRecovery {
     if (prior?.evidenceDigest === evidenceDigest && prior.jobRevision === job.revision) return prior;
     const card = recoveryCardSchema.parse({ kind: "recovery", cardId: prior?.cardId ?? randomUUID(), version: (prior?.version ?? 0) + 1,
       jobRevision: job.revision + 1, operationId, evidenceDigest, attemptHandles, partialEffect,
+      linkedScope: {kind:"unavailable",reason:operation ? "runtime_ineligible" : "unsupported_model_recovery"},
       ...(verifiedResult ? { terminationProven: true, dispositions: ["adopt_verified_result", "retain_uncertainty_and_stop"] } :
         { terminationProven: false, dispositions: ["retain_uncertainty_and_stop"] }) });
     await db.query(`INSERT INTO birbcrew_ts.job_cards(owner_id,job_id,card_id,version,body) VALUES($1,$2,$3,$4,$5)

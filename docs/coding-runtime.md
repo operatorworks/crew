@@ -128,6 +128,13 @@ no assertion about mutable file contents. Readback uses the current generation a
 returns the original attempt's generation, so the same scope can be rechecked
 after an empty paused generation. A scope readback supplies no dispatch permission.
 
+The shared recovery contract carries an explicit scope offer. Linked consent
+requires its artifact ID and digest plus literal duplication acknowledgment. The
+full typed request is a separate, untruncated recovery-scope artifact. Native
+clients require that matching artifact before enabling consent and echo its scope
+in the saved command. These contracts do not enable server-side linked dispatch;
+the authenticated journal transaction and private permission still need integration.
+
 Recovery cleanup has a separate durable release preparation. It requires a complete
 matching enumeration of unknown runtime attempts and independent model-worker
 termination. It fences SQL before requesting runtime quiescence, and retains the

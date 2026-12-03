@@ -438,8 +438,81 @@
             "evidenceDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             "partialEffect": "The prior attempt may have changed files. Process termination is not proven.",
             "terminationProven": false,
+            "linkedScope": {
+              "kind": "unavailable",
+              "reason": "cleanup_pending"
+            },
             "dispositions": [
               "retain_uncertainty_and_stop"
+            ]
+          }
+        ],
+        "omittedMessages": 3
+      }
+    },
+    {
+      "name": "recovery-linked",
+      "value": {
+        "job": {
+          "jobId": "10000000-0000-4000-8000-000000000001",
+          "memberId": "10000000-0000-4000-8000-000000000002",
+          "title": "Fixture issue",
+          "revision": 4,
+          "desired": "running",
+          "execution": {
+            "kind": "recovery_required",
+            "operationId": "10000000-0000-4000-8000-000000000004"
+          },
+          "work": "blocked",
+          "activeEpisode": "10000000-0000-4000-8000-000000000003",
+          "latestEventSequence": 40,
+          "repository": "example/fixture",
+          "branch": "crew/fixture",
+          "pullRequest": null
+        },
+        "cursor": 40,
+        "observedAt": "2026-12-01T12:00:00.000Z",
+        "messages": [
+          {
+            "messageId": "10000000-0000-4000-8000-000000000006",
+            "role": "owner",
+            "text": "  Fix https://github.com/example/fixture/issues/42\r\nKeep é and é distinct. 🐦\n  ",
+            "phase": "committed",
+            "truncated": false
+          },
+          {
+            "messageId": "model-1",
+            "role": "model",
+            "text": "I’m checking the fixture.",
+            "phase": "partial",
+            "truncated": false
+          }
+        ],
+        "activeTools": [],
+        "cards": [
+          {
+            "kind": "recovery",
+            "cardId": "10000000-0000-4000-8000-000000000005",
+            "version": 4,
+            "jobRevision": 4,
+            "operationId": "10000000-0000-4000-8000-000000000004",
+            "attemptHandles": [
+              "fixture-attempt-2"
+            ],
+            "evidenceDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "partialEffect": "The earlier result remains unknown. A separate operation may duplicate an earlier effect.",
+            "terminationProven": true,
+            "linkedScope": {
+              "kind": "available",
+              "artifactId": "10000000-0000-4000-8000-000000000010",
+              "scopeDigest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+              "preview": "Run npm test in this job’s workspace.",
+              "originalBytes": 39,
+              "truncated": false
+            },
+            "dispositions": [
+              "retain_uncertainty_and_stop",
+              "authorize_linked_operation"
             ]
           }
         ],
@@ -492,6 +565,12 @@
       "bodyCanonical": "{\"commandId\":\"10000000-0000-4000-8000-000000000006\",\"jobId\":\"10000000-0000-4000-8000-000000000001\",\"text\":\"  Fix https://github.com/example/fixture/issues/42\\r\\nKeep é and é distinct. 🐦\\n  \",\"title\":\"Fixture issue\"}",
       "payloadCanonical": "{\"commandId\":\"10000000-0000-4000-8000-000000000006\",\"jobId\":\"10000000-0000-4000-8000-000000000001\",\"kind\":\"create\",\"memberId\":\"10000000-0000-4000-8000-000000000002\",\"text\":\"  Fix https://github.com/example/fixture/issues/42\\r\\nKeep é and é distinct. 🐦\\n  \",\"title\":\"Fixture issue\"}",
       "payloadDigest": "5651a8d1a34dab1d8105030d8d06fb6ada615c2939dfb0d987731127eedab51c"
+    },
+    {
+      "name": "linked",
+      "bodyCanonical": "{\"action\":{\"acknowledgePossibleDuplication\":true,\"cardId\":\"10000000-0000-4000-8000-000000000005\",\"disposition\":\"authorize_linked_operation\",\"evidenceDigest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"jobRevision\":4,\"kind\":\"resolveRecovery\",\"operationId\":\"10000000-0000-4000-8000-000000000004\",\"scopeArtifactId\":\"10000000-0000-4000-8000-000000000010\",\"scopeDigest\":\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"version\":4},\"commandId\":\"10000000-0000-4000-8000-000000000006\"}",
+      "payloadCanonical": "{\"acknowledgePossibleDuplication\":true,\"cardId\":\"10000000-0000-4000-8000-000000000005\",\"disposition\":\"authorize_linked_operation\",\"evidenceDigest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"jobRevision\":4,\"kind\":\"resolveRecovery\",\"operationId\":\"10000000-0000-4000-8000-000000000004\",\"scopeArtifactId\":\"10000000-0000-4000-8000-000000000010\",\"scopeDigest\":\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"version\":4}",
+      "payloadDigest": "e71e116ea6e0c0214c509468323f17d245d5618dad4c460a78251dc082976200"
     }
   ],
   "artifacts": [
@@ -519,6 +598,24 @@
       "files": [
         "example.txt"
       ]
+    },
+    {
+      "artifactId": "10000000-0000-4000-8000-000000000010",
+      "jobId": "10000000-0000-4000-8000-000000000001",
+      "content": "Run npm test in this job’s workspace.",
+      "originalBytes": 39,
+      "truncated": false,
+      "treeDigest": null,
+      "kind": "recovery_scope",
+      "operationId": "10000000-0000-4000-8000-000000000004",
+      "scopeDigest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "request": {
+        "kind": "command",
+        "cwd": ".",
+        "command": "npm test",
+        "purpose": "test",
+        "timeoutMs": 600000
+      }
     }
   ]
 }

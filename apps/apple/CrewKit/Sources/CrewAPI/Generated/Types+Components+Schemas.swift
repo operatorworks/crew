@@ -1940,6 +1940,138 @@ extension Components {
             }
             /// - Remark: Generated from `#/components/schemas/JobArtifact/case4`.
             case case4(Components.Schemas.JobArtifact.Case4Payload)
+            /// - Remark: Generated from `#/components/schemas/JobArtifact/case5`.
+            public struct Case5Payload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/JobArtifact/case5/artifactId`.
+                public var artifactId: Swift.String
+                /// - Remark: Generated from `#/components/schemas/JobArtifact/case5/jobId`.
+                public var jobId: Swift.String
+                /// - Remark: Generated from `#/components/schemas/JobArtifact/case5/content`.
+                public var content: Swift.String
+                /// - Remark: Generated from `#/components/schemas/JobArtifact/case5/originalBytes`.
+                public var originalBytes: Swift.Int
+                /// - Remark: Generated from `#/components/schemas/JobArtifact/case5/truncated`.
+                public var truncated: Swift.Bool
+                /// - Remark: Generated from `#/components/schemas/JobArtifact/case5/treeDigest`.
+                public var treeDigest: Swift.String?
+                /// - Remark: Generated from `#/components/schemas/JobArtifact/case5/kind`.
+                @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case recoveryScope = "recovery_scope"
+                }
+                /// - Remark: Generated from `#/components/schemas/JobArtifact/case5/kind`.
+                public var kind: Components.Schemas.JobArtifact.Case5Payload.KindPayload
+                /// - Remark: Generated from `#/components/schemas/JobArtifact/case5/operationId`.
+                public var operationId: Swift.String
+                /// - Remark: Generated from `#/components/schemas/JobArtifact/case5/scopeDigest`.
+                public var scopeDigest: Swift.String
+                /// - Remark: Generated from `#/components/schemas/JobArtifact/case5/request`.
+                public var request: Components.Schemas.CodingToolRequest
+                /// Creates a new `Case5Payload`.
+                ///
+                /// - Parameters:
+                ///   - artifactId:
+                ///   - jobId:
+                ///   - content:
+                ///   - originalBytes:
+                ///   - truncated:
+                ///   - treeDigest:
+                ///   - kind:
+                ///   - operationId:
+                ///   - scopeDigest:
+                ///   - request:
+                public init(
+                    artifactId: Swift.String,
+                    jobId: Swift.String,
+                    content: Swift.String,
+                    originalBytes: Swift.Int,
+                    truncated: Swift.Bool,
+                    treeDigest: Swift.String? = nil,
+                    kind: Components.Schemas.JobArtifact.Case5Payload.KindPayload,
+                    operationId: Swift.String,
+                    scopeDigest: Swift.String,
+                    request: Components.Schemas.CodingToolRequest
+                ) {
+                    self.artifactId = artifactId
+                    self.jobId = jobId
+                    self.content = content
+                    self.originalBytes = originalBytes
+                    self.truncated = truncated
+                    self.treeDigest = treeDigest
+                    self.kind = kind
+                    self.operationId = operationId
+                    self.scopeDigest = scopeDigest
+                    self.request = request
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case artifactId
+                    case jobId
+                    case content
+                    case originalBytes
+                    case truncated
+                    case treeDigest
+                    case kind
+                    case operationId
+                    case scopeDigest
+                    case request
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.artifactId = try container.decode(
+                        Swift.String.self,
+                        forKey: .artifactId
+                    )
+                    self.jobId = try container.decode(
+                        Swift.String.self,
+                        forKey: .jobId
+                    )
+                    self.content = try container.decode(
+                        Swift.String.self,
+                        forKey: .content
+                    )
+                    self.originalBytes = try container.decode(
+                        Swift.Int.self,
+                        forKey: .originalBytes
+                    )
+                    self.truncated = try container.decode(
+                        Swift.Bool.self,
+                        forKey: .truncated
+                    )
+                    self.treeDigest = try container.decodeIfPresent(
+                        Swift.String.self,
+                        forKey: .treeDigest
+                    )
+                    self.kind = try container.decode(
+                        Components.Schemas.JobArtifact.Case5Payload.KindPayload.self,
+                        forKey: .kind
+                    )
+                    self.operationId = try container.decode(
+                        Swift.String.self,
+                        forKey: .operationId
+                    )
+                    self.scopeDigest = try container.decode(
+                        Swift.String.self,
+                        forKey: .scopeDigest
+                    )
+                    self.request = try container.decode(
+                        Components.Schemas.CodingToolRequest.self,
+                        forKey: .request
+                    )
+                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                        "artifactId",
+                        "jobId",
+                        "content",
+                        "originalBytes",
+                        "truncated",
+                        "treeDigest",
+                        "kind",
+                        "operationId",
+                        "scopeDigest",
+                        "request"
+                    ])
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/JobArtifact/case5`.
+            case case5(Components.Schemas.JobArtifact.Case5Payload)
             public init(from decoder: any Swift.Decoder) throws {
                 var errors: [any Swift.Error] = []
                 do {
@@ -1966,6 +2098,12 @@ extension Components {
                 } catch {
                     errors.append(error)
                 }
+                do {
+                    self = .case5(try .init(from: decoder))
+                    return
+                } catch {
+                    errors.append(error)
+                }
                 throw Swift.DecodingError.failedToDecodeOneOfSchema(
                     type: Self.self,
                     codingPath: decoder.codingPath,
@@ -1981,6 +2119,8 @@ extension Components {
                 case let .case3(value):
                     try value.encode(to: encoder)
                 case let .case4(value):
+                    try value.encode(to: encoder)
+                case let .case5(value):
                     try value.encode(to: encoder)
                 }
             }
@@ -2673,6 +2813,57 @@ extension Components {
                 public var partialEffect: Swift.String
                 /// - Remark: Generated from `#/components/schemas/RecoveryCard/case1/terminationProven`.
                 public var terminationProven: Swift.Bool
+                /// - Remark: Generated from `#/components/schemas/RecoveryCard/case1/linkedScope`.
+                public struct LinkedScopePayload: Codable, Hashable, Sendable {
+                    /// - Remark: Generated from `#/components/schemas/RecoveryCard/case1/linkedScope/kind`.
+                    @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                        case unavailable = "unavailable"
+                    }
+                    /// - Remark: Generated from `#/components/schemas/RecoveryCard/case1/linkedScope/kind`.
+                    public var kind: Components.Schemas.RecoveryCard.Case1Payload.LinkedScopePayload.KindPayload
+                    /// - Remark: Generated from `#/components/schemas/RecoveryCard/case1/linkedScope/reason`.
+                    @frozen public enum ReasonPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                        case cleanupPending = "cleanup_pending"
+                        case unsupportedModelRecovery = "unsupported_model_recovery"
+                        case runtimeIneligible = "runtime_ineligible"
+                        case evidenceLimit = "evidence_limit"
+                    }
+                    /// - Remark: Generated from `#/components/schemas/RecoveryCard/case1/linkedScope/reason`.
+                    public var reason: Components.Schemas.RecoveryCard.Case1Payload.LinkedScopePayload.ReasonPayload
+                    /// Creates a new `LinkedScopePayload`.
+                    ///
+                    /// - Parameters:
+                    ///   - kind:
+                    ///   - reason:
+                    public init(
+                        kind: Components.Schemas.RecoveryCard.Case1Payload.LinkedScopePayload.KindPayload,
+                        reason: Components.Schemas.RecoveryCard.Case1Payload.LinkedScopePayload.ReasonPayload
+                    ) {
+                        self.kind = kind
+                        self.reason = reason
+                    }
+                    public enum CodingKeys: String, CodingKey {
+                        case kind
+                        case reason
+                    }
+                    public init(from decoder: any Swift.Decoder) throws {
+                        let container = try decoder.container(keyedBy: CodingKeys.self)
+                        self.kind = try container.decode(
+                            Components.Schemas.RecoveryCard.Case1Payload.LinkedScopePayload.KindPayload.self,
+                            forKey: .kind
+                        )
+                        self.reason = try container.decode(
+                            Components.Schemas.RecoveryCard.Case1Payload.LinkedScopePayload.ReasonPayload.self,
+                            forKey: .reason
+                        )
+                        try decoder.ensureNoAdditionalProperties(knownKeys: [
+                            "kind",
+                            "reason"
+                        ])
+                    }
+                }
+                /// - Remark: Generated from `#/components/schemas/RecoveryCard/case1/linkedScope`.
+                public var linkedScope: Components.Schemas.RecoveryCard.Case1Payload.LinkedScopePayload
                 /// - Remark: Generated from `#/components/schemas/RecoveryCard/case1/DispositionsPayload`.
                 @frozen public enum DispositionsPayloadPayload: String, Codable, Hashable, Sendable, CaseIterable {
                     case retainUncertaintyAndStop = "retain_uncertainty_and_stop"
@@ -2693,6 +2884,7 @@ extension Components {
                 ///   - evidenceDigest:
                 ///   - partialEffect:
                 ///   - terminationProven:
+                ///   - linkedScope:
                 ///   - dispositions:
                 public init(
                     kind: Components.Schemas.RecoveryCard.Case1Payload.KindPayload,
@@ -2704,6 +2896,7 @@ extension Components {
                     evidenceDigest: Swift.String,
                     partialEffect: Swift.String,
                     terminationProven: Swift.Bool,
+                    linkedScope: Components.Schemas.RecoveryCard.Case1Payload.LinkedScopePayload,
                     dispositions: Components.Schemas.RecoveryCard.Case1Payload.DispositionsPayload
                 ) {
                     self.kind = kind
@@ -2715,6 +2908,7 @@ extension Components {
                     self.evidenceDigest = evidenceDigest
                     self.partialEffect = partialEffect
                     self.terminationProven = terminationProven
+                    self.linkedScope = linkedScope
                     self.dispositions = dispositions
                 }
                 public enum CodingKeys: String, CodingKey {
@@ -2727,6 +2921,7 @@ extension Components {
                     case evidenceDigest
                     case partialEffect
                     case terminationProven
+                    case linkedScope
                     case dispositions
                 }
                 public init(from decoder: any Swift.Decoder) throws {
@@ -2767,6 +2962,10 @@ extension Components {
                         Swift.Bool.self,
                         forKey: .terminationProven
                     )
+                    self.linkedScope = try container.decode(
+                        Components.Schemas.RecoveryCard.Case1Payload.LinkedScopePayload.self,
+                        forKey: .linkedScope
+                    )
                     self.dispositions = try container.decode(
                         Components.Schemas.RecoveryCard.Case1Payload.DispositionsPayload.self,
                         forKey: .dispositions
@@ -2781,6 +2980,7 @@ extension Components {
                         "evidenceDigest",
                         "partialEffect",
                         "terminationProven",
+                        "linkedScope",
                         "dispositions"
                     ])
                 }
@@ -2811,6 +3011,8 @@ extension Components {
                 public var partialEffect: Swift.String
                 /// - Remark: Generated from `#/components/schemas/RecoveryCard/case2/terminationProven`.
                 public var terminationProven: Swift.Bool
+                /// - Remark: Generated from `#/components/schemas/RecoveryCard/case2/linkedScope`.
+                public var linkedScope: Components.Schemas.LinkedScopeOffer
                 /// - Remark: Generated from `#/components/schemas/RecoveryCard/case2/DispositionsPayload`.
                 @frozen public enum DispositionsPayloadPayload: String, Codable, Hashable, Sendable, CaseIterable {
                     case adoptVerifiedResult = "adopt_verified_result"
@@ -2833,6 +3035,7 @@ extension Components {
                 ///   - evidenceDigest:
                 ///   - partialEffect:
                 ///   - terminationProven:
+                ///   - linkedScope:
                 ///   - dispositions:
                 public init(
                     kind: Components.Schemas.RecoveryCard.Case2Payload.KindPayload,
@@ -2844,6 +3047,7 @@ extension Components {
                     evidenceDigest: Swift.String,
                     partialEffect: Swift.String,
                     terminationProven: Swift.Bool,
+                    linkedScope: Components.Schemas.LinkedScopeOffer,
                     dispositions: Components.Schemas.RecoveryCard.Case2Payload.DispositionsPayload
                 ) {
                     self.kind = kind
@@ -2855,6 +3059,7 @@ extension Components {
                     self.evidenceDigest = evidenceDigest
                     self.partialEffect = partialEffect
                     self.terminationProven = terminationProven
+                    self.linkedScope = linkedScope
                     self.dispositions = dispositions
                 }
                 public enum CodingKeys: String, CodingKey {
@@ -2867,6 +3072,7 @@ extension Components {
                     case evidenceDigest
                     case partialEffect
                     case terminationProven
+                    case linkedScope
                     case dispositions
                 }
                 public init(from decoder: any Swift.Decoder) throws {
@@ -2907,6 +3113,10 @@ extension Components {
                         Swift.Bool.self,
                         forKey: .terminationProven
                     )
+                    self.linkedScope = try container.decode(
+                        Components.Schemas.LinkedScopeOffer.self,
+                        forKey: .linkedScope
+                    )
                     self.dispositions = try container.decode(
                         Components.Schemas.RecoveryCard.Case2Payload.DispositionsPayload.self,
                         forKey: .dispositions
@@ -2921,6 +3131,7 @@ extension Components {
                         "evidenceDigest",
                         "partialEffect",
                         "terminationProven",
+                        "linkedScope",
                         "dispositions"
                     ])
                 }
@@ -2984,6 +3195,10 @@ extension Components {
                 public var disposition: Components.Schemas.RecoveryResolution.Case1Payload.DispositionPayload
                 /// - Remark: Generated from `#/components/schemas/RecoveryResolution/case1/acknowledgePossibleDuplication`.
                 public var acknowledgePossibleDuplication: Swift.Bool
+                /// - Remark: Generated from `#/components/schemas/RecoveryResolution/case1/scopeArtifactId`.
+                public var scopeArtifactId: Swift.String
+                /// - Remark: Generated from `#/components/schemas/RecoveryResolution/case1/scopeDigest`.
+                public var scopeDigest: Swift.String
                 /// Creates a new `Case1Payload`.
                 ///
                 /// - Parameters:
@@ -2995,6 +3210,8 @@ extension Components {
                 ///   - jobRevision:
                 ///   - disposition:
                 ///   - acknowledgePossibleDuplication:
+                ///   - scopeArtifactId:
+                ///   - scopeDigest:
                 public init(
                     kind: Components.Schemas.RecoveryResolution.Case1Payload.KindPayload,
                     cardId: Swift.String,
@@ -3003,7 +3220,9 @@ extension Components {
                     evidenceDigest: Swift.String,
                     jobRevision: Swift.Int,
                     disposition: Components.Schemas.RecoveryResolution.Case1Payload.DispositionPayload,
-                    acknowledgePossibleDuplication: Swift.Bool
+                    acknowledgePossibleDuplication: Swift.Bool,
+                    scopeArtifactId: Swift.String,
+                    scopeDigest: Swift.String
                 ) {
                     self.kind = kind
                     self.cardId = cardId
@@ -3013,6 +3232,8 @@ extension Components {
                     self.jobRevision = jobRevision
                     self.disposition = disposition
                     self.acknowledgePossibleDuplication = acknowledgePossibleDuplication
+                    self.scopeArtifactId = scopeArtifactId
+                    self.scopeDigest = scopeDigest
                 }
                 public enum CodingKeys: String, CodingKey {
                     case kind
@@ -3023,6 +3244,8 @@ extension Components {
                     case jobRevision
                     case disposition
                     case acknowledgePossibleDuplication
+                    case scopeArtifactId
+                    case scopeDigest
                 }
                 public init(from decoder: any Swift.Decoder) throws {
                     let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -3058,6 +3281,14 @@ extension Components {
                         Swift.Bool.self,
                         forKey: .acknowledgePossibleDuplication
                     )
+                    self.scopeArtifactId = try container.decode(
+                        Swift.String.self,
+                        forKey: .scopeArtifactId
+                    )
+                    self.scopeDigest = try container.decode(
+                        Swift.String.self,
+                        forKey: .scopeDigest
+                    )
                     try decoder.ensureNoAdditionalProperties(knownKeys: [
                         "kind",
                         "cardId",
@@ -3066,7 +3297,9 @@ extension Components {
                         "evidenceDigest",
                         "jobRevision",
                         "disposition",
-                        "acknowledgePossibleDuplication"
+                        "acknowledgePossibleDuplication",
+                        "scopeArtifactId",
+                        "scopeDigest"
                     ])
                 }
             }
@@ -3187,6 +3420,669 @@ extension Components {
             }
             /// - Remark: Generated from `#/components/schemas/RecoveryResolution/case2`.
             case case2(Components.Schemas.RecoveryResolution.Case2Payload)
+            public init(from decoder: any Swift.Decoder) throws {
+                var errors: [any Swift.Error] = []
+                do {
+                    self = .case1(try .init(from: decoder))
+                    return
+                } catch {
+                    errors.append(error)
+                }
+                do {
+                    self = .case2(try .init(from: decoder))
+                    return
+                } catch {
+                    errors.append(error)
+                }
+                throw Swift.DecodingError.failedToDecodeOneOfSchema(
+                    type: Self.self,
+                    codingPath: decoder.codingPath,
+                    errors: errors
+                )
+            }
+            public func encode(to encoder: any Swift.Encoder) throws {
+                switch self {
+                case let .case1(value):
+                    try value.encode(to: encoder)
+                case let .case2(value):
+                    try value.encode(to: encoder)
+                }
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/CodingToolRequest`.
+        @frozen public enum CodingToolRequest: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case1`.
+            public struct Case1Payload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case1/kind`.
+                @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case read = "read"
+                }
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case1/kind`.
+                public var kind: Components.Schemas.CodingToolRequest.Case1Payload.KindPayload
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case1/path`.
+                public var path: Swift.String
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case1/offset`.
+                public var offset: Swift.Int?
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case1/maxBytes`.
+                public var maxBytes: Swift.Int?
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case1/encoding`.
+                @frozen public enum EncodingPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case utf8 = "utf8"
+                    case base64 = "base64"
+                }
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case1/encoding`.
+                public var encoding: Components.Schemas.CodingToolRequest.Case1Payload.EncodingPayload?
+                /// Creates a new `Case1Payload`.
+                ///
+                /// - Parameters:
+                ///   - kind:
+                ///   - path:
+                ///   - offset:
+                ///   - maxBytes:
+                ///   - encoding:
+                public init(
+                    kind: Components.Schemas.CodingToolRequest.Case1Payload.KindPayload,
+                    path: Swift.String,
+                    offset: Swift.Int? = nil,
+                    maxBytes: Swift.Int? = nil,
+                    encoding: Components.Schemas.CodingToolRequest.Case1Payload.EncodingPayload? = nil
+                ) {
+                    self.kind = kind
+                    self.path = path
+                    self.offset = offset
+                    self.maxBytes = maxBytes
+                    self.encoding = encoding
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case kind
+                    case path
+                    case offset
+                    case maxBytes
+                    case encoding
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.kind = try container.decode(
+                        Components.Schemas.CodingToolRequest.Case1Payload.KindPayload.self,
+                        forKey: .kind
+                    )
+                    self.path = try container.decode(
+                        Swift.String.self,
+                        forKey: .path
+                    )
+                    self.offset = try container.decodeIfPresent(
+                        Swift.Int.self,
+                        forKey: .offset
+                    )
+                    self.maxBytes = try container.decodeIfPresent(
+                        Swift.Int.self,
+                        forKey: .maxBytes
+                    )
+                    self.encoding = try container.decodeIfPresent(
+                        Components.Schemas.CodingToolRequest.Case1Payload.EncodingPayload.self,
+                        forKey: .encoding
+                    )
+                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                        "kind",
+                        "path",
+                        "offset",
+                        "maxBytes",
+                        "encoding"
+                    ])
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case1`.
+            case case1(Components.Schemas.CodingToolRequest.Case1Payload)
+            /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case2`.
+            public struct Case2Payload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case2/kind`.
+                @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case list = "list"
+                }
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case2/kind`.
+                public var kind: Components.Schemas.CodingToolRequest.Case2Payload.KindPayload
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case2/path`.
+                public var path: Swift.String?
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case2/limit`.
+                public var limit: Swift.Int?
+                /// Creates a new `Case2Payload`.
+                ///
+                /// - Parameters:
+                ///   - kind:
+                ///   - path:
+                ///   - limit:
+                public init(
+                    kind: Components.Schemas.CodingToolRequest.Case2Payload.KindPayload,
+                    path: Swift.String? = nil,
+                    limit: Swift.Int? = nil
+                ) {
+                    self.kind = kind
+                    self.path = path
+                    self.limit = limit
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case kind
+                    case path
+                    case limit
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.kind = try container.decode(
+                        Components.Schemas.CodingToolRequest.Case2Payload.KindPayload.self,
+                        forKey: .kind
+                    )
+                    self.path = try container.decodeIfPresent(
+                        Swift.String.self,
+                        forKey: .path
+                    )
+                    self.limit = try container.decodeIfPresent(
+                        Swift.Int.self,
+                        forKey: .limit
+                    )
+                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                        "kind",
+                        "path",
+                        "limit"
+                    ])
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case2`.
+            case case2(Components.Schemas.CodingToolRequest.Case2Payload)
+            /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case3`.
+            public struct Case3Payload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case3/kind`.
+                @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case search = "search"
+                }
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case3/kind`.
+                public var kind: Components.Schemas.CodingToolRequest.Case3Payload.KindPayload
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case3/path`.
+                public var path: Swift.String?
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case3/text`.
+                public var text: Swift.String
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case3/limit`.
+                public var limit: Swift.Int?
+                /// Creates a new `Case3Payload`.
+                ///
+                /// - Parameters:
+                ///   - kind:
+                ///   - path:
+                ///   - text:
+                ///   - limit:
+                public init(
+                    kind: Components.Schemas.CodingToolRequest.Case3Payload.KindPayload,
+                    path: Swift.String? = nil,
+                    text: Swift.String,
+                    limit: Swift.Int? = nil
+                ) {
+                    self.kind = kind
+                    self.path = path
+                    self.text = text
+                    self.limit = limit
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case kind
+                    case path
+                    case text
+                    case limit
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.kind = try container.decode(
+                        Components.Schemas.CodingToolRequest.Case3Payload.KindPayload.self,
+                        forKey: .kind
+                    )
+                    self.path = try container.decodeIfPresent(
+                        Swift.String.self,
+                        forKey: .path
+                    )
+                    self.text = try container.decode(
+                        Swift.String.self,
+                        forKey: .text
+                    )
+                    self.limit = try container.decodeIfPresent(
+                        Swift.Int.self,
+                        forKey: .limit
+                    )
+                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                        "kind",
+                        "path",
+                        "text",
+                        "limit"
+                    ])
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case3`.
+            case case3(Components.Schemas.CodingToolRequest.Case3Payload)
+            /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case4`.
+            public struct Case4Payload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case4/kind`.
+                @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case write = "write"
+                }
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case4/kind`.
+                public var kind: Components.Schemas.CodingToolRequest.Case4Payload.KindPayload
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case4/path`.
+                public var path: Swift.String
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case4/text`.
+                public var text: Swift.String
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case4/expectedDigest`.
+                public var expectedDigest: Swift.String?
+                /// Creates a new `Case4Payload`.
+                ///
+                /// - Parameters:
+                ///   - kind:
+                ///   - path:
+                ///   - text:
+                ///   - expectedDigest:
+                public init(
+                    kind: Components.Schemas.CodingToolRequest.Case4Payload.KindPayload,
+                    path: Swift.String,
+                    text: Swift.String,
+                    expectedDigest: Swift.String? = nil
+                ) {
+                    self.kind = kind
+                    self.path = path
+                    self.text = text
+                    self.expectedDigest = expectedDigest
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case kind
+                    case path
+                    case text
+                    case expectedDigest
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.kind = try container.decode(
+                        Components.Schemas.CodingToolRequest.Case4Payload.KindPayload.self,
+                        forKey: .kind
+                    )
+                    self.path = try container.decode(
+                        Swift.String.self,
+                        forKey: .path
+                    )
+                    self.text = try container.decode(
+                        Swift.String.self,
+                        forKey: .text
+                    )
+                    self.expectedDigest = try container.decodeIfPresent(
+                        Swift.String.self,
+                        forKey: .expectedDigest
+                    )
+                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                        "kind",
+                        "path",
+                        "text",
+                        "expectedDigest"
+                    ])
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case4`.
+            case case4(Components.Schemas.CodingToolRequest.Case4Payload)
+            /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case5`.
+            public struct Case5Payload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case5/kind`.
+                @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case patch = "patch"
+                }
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case5/kind`.
+                public var kind: Components.Schemas.CodingToolRequest.Case5Payload.KindPayload
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case5/path`.
+                public var path: Swift.String
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case5/oldText`.
+                public var oldText: Swift.String
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case5/newText`.
+                public var newText: Swift.String
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case5/expectedDigest`.
+                public var expectedDigest: Swift.String
+                /// Creates a new `Case5Payload`.
+                ///
+                /// - Parameters:
+                ///   - kind:
+                ///   - path:
+                ///   - oldText:
+                ///   - newText:
+                ///   - expectedDigest:
+                public init(
+                    kind: Components.Schemas.CodingToolRequest.Case5Payload.KindPayload,
+                    path: Swift.String,
+                    oldText: Swift.String,
+                    newText: Swift.String,
+                    expectedDigest: Swift.String
+                ) {
+                    self.kind = kind
+                    self.path = path
+                    self.oldText = oldText
+                    self.newText = newText
+                    self.expectedDigest = expectedDigest
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case kind
+                    case path
+                    case oldText
+                    case newText
+                    case expectedDigest
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.kind = try container.decode(
+                        Components.Schemas.CodingToolRequest.Case5Payload.KindPayload.self,
+                        forKey: .kind
+                    )
+                    self.path = try container.decode(
+                        Swift.String.self,
+                        forKey: .path
+                    )
+                    self.oldText = try container.decode(
+                        Swift.String.self,
+                        forKey: .oldText
+                    )
+                    self.newText = try container.decode(
+                        Swift.String.self,
+                        forKey: .newText
+                    )
+                    self.expectedDigest = try container.decode(
+                        Swift.String.self,
+                        forKey: .expectedDigest
+                    )
+                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                        "kind",
+                        "path",
+                        "oldText",
+                        "newText",
+                        "expectedDigest"
+                    ])
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case5`.
+            case case5(Components.Schemas.CodingToolRequest.Case5Payload)
+            /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case6`.
+            public struct Case6Payload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case6/kind`.
+                @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case command = "command"
+                }
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case6/kind`.
+                public var kind: Components.Schemas.CodingToolRequest.Case6Payload.KindPayload
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case6/cwd`.
+                public var cwd: Swift.String?
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case6/command`.
+                public var command: Swift.String
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case6/purpose`.
+                @frozen public enum PurposePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case inspect = "inspect"
+                    case test = "test"
+                    case build = "build"
+                    case other = "other"
+                }
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case6/purpose`.
+                public var purpose: Components.Schemas.CodingToolRequest.Case6Payload.PurposePayload
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case6/timeoutMs`.
+                public var timeoutMs: Swift.Int?
+                /// Creates a new `Case6Payload`.
+                ///
+                /// - Parameters:
+                ///   - kind:
+                ///   - cwd:
+                ///   - command:
+                ///   - purpose:
+                ///   - timeoutMs:
+                public init(
+                    kind: Components.Schemas.CodingToolRequest.Case6Payload.KindPayload,
+                    cwd: Swift.String? = nil,
+                    command: Swift.String,
+                    purpose: Components.Schemas.CodingToolRequest.Case6Payload.PurposePayload,
+                    timeoutMs: Swift.Int? = nil
+                ) {
+                    self.kind = kind
+                    self.cwd = cwd
+                    self.command = command
+                    self.purpose = purpose
+                    self.timeoutMs = timeoutMs
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case kind
+                    case cwd
+                    case command
+                    case purpose
+                    case timeoutMs
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.kind = try container.decode(
+                        Components.Schemas.CodingToolRequest.Case6Payload.KindPayload.self,
+                        forKey: .kind
+                    )
+                    self.cwd = try container.decodeIfPresent(
+                        Swift.String.self,
+                        forKey: .cwd
+                    )
+                    self.command = try container.decode(
+                        Swift.String.self,
+                        forKey: .command
+                    )
+                    self.purpose = try container.decode(
+                        Components.Schemas.CodingToolRequest.Case6Payload.PurposePayload.self,
+                        forKey: .purpose
+                    )
+                    self.timeoutMs = try container.decodeIfPresent(
+                        Swift.Int.self,
+                        forKey: .timeoutMs
+                    )
+                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                        "kind",
+                        "cwd",
+                        "command",
+                        "purpose",
+                        "timeoutMs"
+                    ])
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case6`.
+            case case6(Components.Schemas.CodingToolRequest.Case6Payload)
+            public init(from decoder: any Swift.Decoder) throws {
+                var errors: [any Swift.Error] = []
+                do {
+                    self = .case1(try .init(from: decoder))
+                    return
+                } catch {
+                    errors.append(error)
+                }
+                do {
+                    self = .case2(try .init(from: decoder))
+                    return
+                } catch {
+                    errors.append(error)
+                }
+                do {
+                    self = .case3(try .init(from: decoder))
+                    return
+                } catch {
+                    errors.append(error)
+                }
+                do {
+                    self = .case4(try .init(from: decoder))
+                    return
+                } catch {
+                    errors.append(error)
+                }
+                do {
+                    self = .case5(try .init(from: decoder))
+                    return
+                } catch {
+                    errors.append(error)
+                }
+                do {
+                    self = .case6(try .init(from: decoder))
+                    return
+                } catch {
+                    errors.append(error)
+                }
+                throw Swift.DecodingError.failedToDecodeOneOfSchema(
+                    type: Self.self,
+                    codingPath: decoder.codingPath,
+                    errors: errors
+                )
+            }
+            public func encode(to encoder: any Swift.Encoder) throws {
+                switch self {
+                case let .case1(value):
+                    try value.encode(to: encoder)
+                case let .case2(value):
+                    try value.encode(to: encoder)
+                case let .case3(value):
+                    try value.encode(to: encoder)
+                case let .case4(value):
+                    try value.encode(to: encoder)
+                case let .case5(value):
+                    try value.encode(to: encoder)
+                case let .case6(value):
+                    try value.encode(to: encoder)
+                }
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/LinkedScopeOffer`.
+        @frozen public enum LinkedScopeOffer: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/LinkedScopeOffer/case1`.
+            public struct Case1Payload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/LinkedScopeOffer/case1/kind`.
+                @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case unavailable = "unavailable"
+                }
+                /// - Remark: Generated from `#/components/schemas/LinkedScopeOffer/case1/kind`.
+                public var kind: Components.Schemas.LinkedScopeOffer.Case1Payload.KindPayload
+                /// - Remark: Generated from `#/components/schemas/LinkedScopeOffer/case1/reason`.
+                @frozen public enum ReasonPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case cleanupPending = "cleanup_pending"
+                    case unsupportedModelRecovery = "unsupported_model_recovery"
+                    case runtimeIneligible = "runtime_ineligible"
+                    case evidenceLimit = "evidence_limit"
+                }
+                /// - Remark: Generated from `#/components/schemas/LinkedScopeOffer/case1/reason`.
+                public var reason: Components.Schemas.LinkedScopeOffer.Case1Payload.ReasonPayload
+                /// Creates a new `Case1Payload`.
+                ///
+                /// - Parameters:
+                ///   - kind:
+                ///   - reason:
+                public init(
+                    kind: Components.Schemas.LinkedScopeOffer.Case1Payload.KindPayload,
+                    reason: Components.Schemas.LinkedScopeOffer.Case1Payload.ReasonPayload
+                ) {
+                    self.kind = kind
+                    self.reason = reason
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case kind
+                    case reason
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.kind = try container.decode(
+                        Components.Schemas.LinkedScopeOffer.Case1Payload.KindPayload.self,
+                        forKey: .kind
+                    )
+                    self.reason = try container.decode(
+                        Components.Schemas.LinkedScopeOffer.Case1Payload.ReasonPayload.self,
+                        forKey: .reason
+                    )
+                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                        "kind",
+                        "reason"
+                    ])
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/LinkedScopeOffer/case1`.
+            case case1(Components.Schemas.LinkedScopeOffer.Case1Payload)
+            /// - Remark: Generated from `#/components/schemas/LinkedScopeOffer/case2`.
+            public struct Case2Payload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/LinkedScopeOffer/case2/kind`.
+                @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case available = "available"
+                }
+                /// - Remark: Generated from `#/components/schemas/LinkedScopeOffer/case2/kind`.
+                public var kind: Components.Schemas.LinkedScopeOffer.Case2Payload.KindPayload
+                /// - Remark: Generated from `#/components/schemas/LinkedScopeOffer/case2/artifactId`.
+                public var artifactId: Swift.String
+                /// - Remark: Generated from `#/components/schemas/LinkedScopeOffer/case2/scopeDigest`.
+                public var scopeDigest: Swift.String
+                /// - Remark: Generated from `#/components/schemas/LinkedScopeOffer/case2/preview`.
+                public var preview: Swift.String
+                /// - Remark: Generated from `#/components/schemas/LinkedScopeOffer/case2/originalBytes`.
+                public var originalBytes: Swift.Int
+                /// - Remark: Generated from `#/components/schemas/LinkedScopeOffer/case2/truncated`.
+                public var truncated: Swift.Bool
+                /// Creates a new `Case2Payload`.
+                ///
+                /// - Parameters:
+                ///   - kind:
+                ///   - artifactId:
+                ///   - scopeDigest:
+                ///   - preview:
+                ///   - originalBytes:
+                ///   - truncated:
+                public init(
+                    kind: Components.Schemas.LinkedScopeOffer.Case2Payload.KindPayload,
+                    artifactId: Swift.String,
+                    scopeDigest: Swift.String,
+                    preview: Swift.String,
+                    originalBytes: Swift.Int,
+                    truncated: Swift.Bool
+                ) {
+                    self.kind = kind
+                    self.artifactId = artifactId
+                    self.scopeDigest = scopeDigest
+                    self.preview = preview
+                    self.originalBytes = originalBytes
+                    self.truncated = truncated
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case kind
+                    case artifactId
+                    case scopeDigest
+                    case preview
+                    case originalBytes
+                    case truncated
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.kind = try container.decode(
+                        Components.Schemas.LinkedScopeOffer.Case2Payload.KindPayload.self,
+                        forKey: .kind
+                    )
+                    self.artifactId = try container.decode(
+                        Swift.String.self,
+                        forKey: .artifactId
+                    )
+                    self.scopeDigest = try container.decode(
+                        Swift.String.self,
+                        forKey: .scopeDigest
+                    )
+                    self.preview = try container.decode(
+                        Swift.String.self,
+                        forKey: .preview
+                    )
+                    self.originalBytes = try container.decode(
+                        Swift.Int.self,
+                        forKey: .originalBytes
+                    )
+                    self.truncated = try container.decode(
+                        Swift.Bool.self,
+                        forKey: .truncated
+                    )
+                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                        "kind",
+                        "artifactId",
+                        "scopeDigest",
+                        "preview",
+                        "originalBytes",
+                        "truncated"
+                    ])
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/LinkedScopeOffer/case2`.
+            case case2(Components.Schemas.LinkedScopeOffer.Case2Payload)
             public init(from decoder: any Swift.Decoder) throws {
                 var errors: [any Swift.Error] = []
                 do {

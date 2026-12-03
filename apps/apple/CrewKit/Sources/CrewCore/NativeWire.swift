@@ -37,6 +37,9 @@ public enum NativeWire {
             case "jobArtifact":
                 try require(["treeDigest"], in: root)
                 if (root["kind"] as? String) == "test" { try require(["exitCode", "durationMillis"], in: root) }
+                if (root["kind"] as? String) == "recovery_scope", let request = root["request"] as? [String: Any], (request["kind"] as? String) == "write" {
+                    try require(["expectedDigest"], in: request)
+                }
             default: break
             }
         } catch { throw CrewFailure.invalidResponse }

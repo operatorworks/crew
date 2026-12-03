@@ -54,10 +54,10 @@ public enum JobActions {
         let value = RecoveryFields(card)
         guard value.dispositions.contains(choice.rawValue) else { throw CrewFailure.conflict }
         if choice == .authorizeLinkedOperation {
-            guard value.terminationProven, acknowledged else { throw CrewFailure.invalidInput }
+            guard value.terminationProven, acknowledged, let scope = value.linkedScope else { throw CrewFailure.invalidInput }
             return .RecoveryResolution(.case1(.init(kind: .resolveRecovery, cardId: value.cardID, version: value.version,
                 operationId: value.operationID, evidenceDigest: value.evidenceDigest, jobRevision: value.revision,
-                disposition: .authorizeLinkedOperation, acknowledgePossibleDuplication: true)))
+                disposition: .authorizeLinkedOperation, acknowledgePossibleDuplication: true, scopeArtifactId: scope.artifactId, scopeDigest: scope.scopeDigest)))
         }
         return .RecoveryResolution(.case2(.init(kind: .resolveRecovery, cardId: value.cardID, version: value.version,
             operationId: value.operationID, evidenceDigest: value.evidenceDigest, jobRevision: value.revision,
@@ -73,16 +73,20 @@ public enum JobActions {
             guard snapshot.cards.contains(where: { if case .case1(let card) = $0 { return card.cardId == answer.cardId && card.version == answer.version }; return false }) else { throw CrewFailure.conflict }
         case .RecoveryResolution(let resolution):
             let id: String, version: Int, operation: String, digest: String, revision: Int, disposition: String
+            let linked: (String, String)?
             switch resolution {
             case .case1(let value):
                 guard value.acknowledgePossibleDuplication else { throw CrewFailure.invalidInput }
                 id = value.cardId; version = value.version; operation = value.operationId; digest = value.evidenceDigest; revision = value.jobRevision; disposition = value.disposition.rawValue
+                linked = (value.scopeArtifactId, value.scopeDigest)
             case .case2(let value):
                 id = value.cardId; version = value.version; operation = value.operationId; digest = value.evidenceDigest; revision = value.jobRevision; disposition = value.disposition.rawValue
+                linked = nil
             }
             guard revision == snapshot.job.revision, snapshot.cards.contains(where: {
                 guard case .RecoveryCard(let card) = $0 else { return false }
                 let value = RecoveryFields(card)
+                if let linked { guard value.linkedScope?.artifactId == linked.0, value.linkedScope?.scopeDigest == linked.1 else { return false } }
                 return value.cardID == id && value.version == version && value.operationID == operation && value.evidenceDigest == digest && value.revision == revision && value.dispositions.contains(disposition)
             }) else { throw CrewFailure.conflict }
         }

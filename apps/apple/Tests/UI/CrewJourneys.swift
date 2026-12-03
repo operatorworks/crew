@@ -24,21 +24,40 @@ import XCTest
         attachment.name = name; attachment.lifetime = .keepAlways
         add(attachment)
     }
-    func testRecoveryWithoutTerminationProofCannotOfferLinkedAttempt() {
-        launch("recovery")
-        XCTAssertEqual(text(app.staticTexts["execution-state"]), "Recovery required")
-        let stop = app.buttons["recovery-retain_uncertainty_and_stop"]
-        for _ in 0..<8 where !stop.isHittable {
+    private func reveal(_ element: XCUIElement) {
+        for _ in 0..<8 where !element.isHittable {
             #if os(macOS)
             app.scrollViews["job-transcript"].scroll(byDeltaX: 0, deltaY: -500)
             #else
             app.scrollViews["job-transcript"].swipeUp()
             #endif
         }
-        XCTAssertTrue(stop.waitForExistence(timeout: 5)); XCTAssertTrue(stop.isHittable)
+        XCTAssertTrue(element.waitForExistence(timeout: 5)); XCTAssertTrue(element.isHittable)
+    }
+    func testRecoveryWithoutTerminationProofCannotOfferLinkedAttempt() {
+        launch("recovery")
+        XCTAssertEqual(text(app.staticTexts["execution-state"]), "Recovery required")
+        let stop = app.buttons["recovery-retain_uncertainty_and_stop"]
+        reveal(stop)
         XCTAssertFalse(app.buttons["recovery-authorize_linked_operation"].exists)
         XCTAssertFalse(app.switches["duplication-consent"].exists)
         capture("Recovery requires proof")
+    }
+    func testLinkedRecoveryRequiresReviewingItsFullScopeAndExplicitConsent() {
+        launch("recovery-linked")
+        let authorize = app.buttons["recovery-authorize_linked_operation"]
+        let review = app.buttons["review-recovery-scope"]
+        reveal(review); XCTAssertFalse(authorize.isEnabled)
+        review.tap()
+        XCTAssertTrue(app.staticTexts["npm test"].waitForExistence(timeout: 10))
+        #if os(macOS)
+        let consent = app.checkBoxes["duplication-consent"]
+        #else
+        let consent = app.switches["duplication-consent"]
+        #endif
+        reveal(consent); XCTAssertTrue(consent.isEnabled); XCTAssertFalse(authorize.isEnabled)
+        consent.tap(); reveal(authorize); XCTAssertTrue(authorize.isEnabled)
+        capture("Reviewed separate operation scope")
     }
     func testStoppedStateDisablesSending() {
         launch("stopped")

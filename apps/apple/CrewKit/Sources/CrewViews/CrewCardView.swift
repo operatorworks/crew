@@ -6,6 +6,8 @@ import SwiftUI
 struct CrewCardView: View {
     let card: Components.Schemas.JobCard
     let disabled: Bool
+    let artifacts: [Components.Schemas.JobArtifact]
+    let openArtifact: (String) -> Void
     let send: (Components.Schemas.JobCommand.ActionPayload) -> Void
     @State private var answer = ""
     @State private var acknowledge = false
@@ -45,13 +47,27 @@ struct CrewCardView: View {
             ForEach(fields.attempts, id: \.self) { attempt in Text(verbatim: attempt).font(.caption).textSelection(.enabled) }
         }
         if fields.dispositions.contains(RecoveryChoice.authorizeLinkedOperation.rawValue) {
+            if let scope = fields.linkedScope {
+                Text(verbatim: scope.preview).textSelection(.enabled)
+                if scope.truncated { Text("Preview · review the complete request below before consenting.").font(.caption) }
+                Button("Review full request") { openArtifact(scope.artifactId) }.accessibilityIdentifier("review-recovery-scope")
+                if let artifact = matchingScope(fields) { CrewArtifactView(artifact: artifact) }
+            }
             Toggle("I understand that a linked attempt may duplicate an earlier effect", isOn: $acknowledge).accessibilityIdentifier("duplication-consent")
+                .disabled(matchingScope(fields) == nil)
         }
         ForEach(RecoveryChoice.allCases.filter { fields.dispositions.contains($0.rawValue) }, id: \.rawValue) { choice in
             Button(label(choice)) {
                 do { send(try JobActions.recover(card, choice: choice, acknowledged: acknowledge)) }
                 catch { self.error = JobPresentation.failure(error) }
-            }.disabled(choice == .authorizeLinkedOperation && !acknowledge).accessibilityIdentifier("recovery-\(choice.rawValue)")
+            }.disabled(choice == .authorizeLinkedOperation && (!acknowledge || matchingScope(fields) == nil)).accessibilityIdentifier("recovery-\(choice.rawValue)")
+        }
+    }
+    private func matchingScope(_ fields: RecoveryFields) -> Components.Schemas.JobArtifact? {
+        guard let offer = fields.linkedScope else { return nil }
+        return artifacts.first { artifact in
+            guard case .case5(let scope) = artifact else { return false }
+            return scope.artifactId == offer.artifactId && scope.scopeDigest == offer.scopeDigest && scope.operationId == fields.operationID
         }
     }
     private func label(_ choice: RecoveryChoice) -> String {

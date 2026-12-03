@@ -47,11 +47,12 @@ struct CrewJobView: View {
                             }
                         }
                         ForEach(Array(snapshot.cards.enumerated()), id: \.offset) { _, card in
-                            CrewCardView(card: card, disabled: model.busy || model.observation.isStale || model.pendingCard(card)) { action in Task { await model.send(action) } }
+                            CrewCardView(card: card, disabled: model.busy || model.observation.isStale || model.pendingCard(card), artifacts: model.artifacts,
+                                openArtifact: { id in Task { await model.loadArtifact(id) } }) { action in Task { await model.send(action) } }
                                 .id(cardIdentity(card))
                         }
                         history
-                        ForEach(Array(model.artifacts.enumerated()), id: \.offset) { _, artifact in CrewArtifactView(artifact: artifact) }
+                        ForEach(Array(standaloneArtifacts.enumerated()), id: \.offset) { _, artifact in CrewArtifactView(artifact: artifact) }
                         if !model.requests.isEmpty {
                             GroupBox("Saved requests") {
                                 VStack(alignment: .leading) {
@@ -88,6 +89,17 @@ struct CrewJobView: View {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
+    }
+    private var standaloneArtifacts: [Components.Schemas.JobArtifact] {
+        model.artifacts.filter { artifact in
+            guard case .case5(let scope) = artifact else { return true }
+            let inline = model.observation.snapshot?.cards.contains { card in
+                guard case .RecoveryCard(let recovery) = card else { return false }
+                let fields = RecoveryFields(recovery)
+                return fields.linkedScope?.artifactId == scope.artifactId && fields.linkedScope?.scopeDigest == scope.scopeDigest && fields.operationID == scope.operationId
+            } ?? false
+            return !inline
+        }
     }
     private func controls(_ job: Components.Schemas.Job) -> some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 100))]) {

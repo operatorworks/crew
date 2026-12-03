@@ -51,7 +51,7 @@ test('a maximally escaped valid history page fits the documented client wire bud
  assert.equal((await client.jobHistory(jobId)).events.length,100);
 });
 test('a recovery card without termination proof permits only retaining uncertainty and stopping',()=>{
- const card={kind:'recovery',cardId:randomUUID(),version:1,jobRevision:1,operationId:randomUUID(),attemptHandles:[],evidenceDigest:'a'.repeat(64),partialEffect:'unknown',terminationProven:false};
+ const card={kind:'recovery',cardId:randomUUID(),version:1,jobRevision:1,operationId:randomUUID(),attemptHandles:[],evidenceDigest:'a'.repeat(64),partialEffect:'unknown',terminationProven:false,linkedScope:{kind:'unavailable',reason:'cleanup_pending'}};
  assert.equal(recoveryCardSchema.safeParse({...card,dispositions:['retain_uncertainty_and_stop']}).success,true);
  for(const dispositions of [['authorize_linked_operation'],['adopt_verified_result'],['retain_uncertainty_and_stop','authorize_linked_operation']]) assert.equal(recoveryCardSchema.safeParse({...card,dispositions}).success,false);
 });
@@ -74,10 +74,11 @@ test('generated observation input is valid JSON Schema and rejects nonempty subm
  });
 
  test('authorizing a linked uncertain operation requires explicit duplication consent',()=>{
-  const action={kind:'resolveRecovery',cardId:randomUUID(),version:1,operationId:randomUUID(),evidenceDigest:'a'.repeat(64),jobRevision:1,disposition:'authorize_linked_operation',acknowledgePossibleDuplication:false};
+  const action={kind:'resolveRecovery',cardId:randomUUID(),version:1,operationId:randomUUID(),evidenceDigest:'a'.repeat(64),jobRevision:1,disposition:'authorize_linked_operation',acknowledgePossibleDuplication:false,scopeArtifactId:randomUUID(),scopeDigest:'b'.repeat(64)};
   assert.equal(jobCommandSchema.safeParse({commandId:randomUUID(),action}).success,false);
   assert.equal(jobCommandSchema.safeParse({commandId:randomUUID(),action:{...action,acknowledgePossibleDuplication:true}}).success,true);
-  assert.equal(jobCommandSchema.safeParse({commandId:randomUUID(),action:{...action,disposition:'retain_uncertainty_and_stop'}}).success,true);
+  const {scopeArtifactId,scopeDigest,...stopping}=action;
+  assert.equal(jobCommandSchema.safeParse({commandId:randomUUID(),action:{...stopping,disposition:'retain_uncertainty_and_stop'}}).success,true);
  });
 
  test('history refuses a nested state snapshot from another job',async()=>{

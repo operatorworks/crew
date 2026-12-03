@@ -24,8 +24,33 @@ struct CrewArtifactView: View {
                 case .case4(let summary):
                     Text("Summary").font(.headline)
                     content(summary.content, originalBytes: summary.originalBytes, truncated: summary.truncated, tree: summary.treeDigest)
+                case .case5(let scope):
+                    Label("Separate operation", systemImage: "doc.text.magnifyingglass").font(.headline)
+                    Text(verbatim: scope.content)
+                    request(scope.request)
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+    @ViewBuilder private func request(_ request: Components.Schemas.CodingToolRequest) -> some View {
+        switch request {
+        case .case1(let read): Text("Read \(read.path)")
+        case .case2(let list): Text("List files in \(list.path ?? ".")")
+        case .case3(let search):
+            Text("Search \(search.path ?? ".") for:")
+            content(search.text, originalBytes: search.text.utf8.count, truncated: false, tree: nil)
+        case .case4(let write):
+            Text(write.expectedDigest == nil ? "Create \(write.path)" : "Replace \(write.path) if unchanged")
+            content(write.text, originalBytes: write.text.utf8.count, truncated: false, tree: nil)
+        case .case5(let patch):
+            Text("Edit \(patch.path) if unchanged")
+            Text("Replace:").font(.caption)
+            content(patch.oldText, originalBytes: patch.oldText.utf8.count, truncated: false, tree: nil)
+            Text("With:").font(.caption)
+            content(patch.newText, originalBytes: patch.newText.utf8.count, truncated: false, tree: nil)
+        case .case6(let command):
+            Text("Run in \(command.cwd ?? ".") · up to \((command.timeoutMs ?? 600000) / 1000) seconds").font(.caption)
+            content(command.command, originalBytes: command.command.utf8.count, truncated: false, tree: nil)
         }
     }
     private func content(_ text: String, originalBytes: Int, truncated: Bool, tree: String?) -> some View {

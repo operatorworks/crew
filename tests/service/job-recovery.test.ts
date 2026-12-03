@@ -40,7 +40,8 @@ test("changed job/evidence and closed cards reject stale cross-device resolution
 test("no unproven card can authorize a replacement effect or adopt a fabricated result", async t => {
   const f = await fixture(t);
   for (const disposition of ["authorize_linked_operation", "adopt_verified_result"]) {
-    const input = { ...f.resolution(), action: { ...f.resolution().action, disposition, acknowledgePossibleDuplication: true } };
+    const input = { ...f.resolution(), action: { ...f.resolution().action, disposition, acknowledgePossibleDuplication: true,
+      ...(disposition === "authorize_linked_operation" ? {scopeArtifactId:randomUUID(),scopeDigest:"b".repeat(64)} : {}) } };
     await f.admit(input); const saved = await f.resolve(input.commandId); assert.equal(saved.outcome.kind, "rejected"); assert.deepEqual(await f.resolve(input.commandId), saved);
   }
   assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_operations")).rows[0].n, 1);

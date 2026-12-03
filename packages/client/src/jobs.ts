@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { codingToolRequest } from "./coding-tools.ts";
 
 export const utf8Text = (bytes: number) => z.string().max(bytes).regex(/^[^\u0000]*$/u).refine(text =>
   text.isWellFormed() && new TextEncoder().encode(text).length <= bytes,
@@ -17,7 +18,8 @@ export const recoveryDispositionSchema = z.enum([
 const recoveryResolutionFields = { kind: z.literal("resolveRecovery"), cardId: cardIdSchema, version: z.int().positive(),
   operationId: operationIdSchema, evidenceDigest: digestSchema, jobRevision: sequenceSchema };
 export const recoveryResolutionSchema = z.discriminatedUnion("disposition", [
-  z.strictObject({...recoveryResolutionFields,disposition:z.literal("authorize_linked_operation"),acknowledgePossibleDuplication:z.literal(true)}),
+  z.strictObject({...recoveryResolutionFields,disposition:z.literal("authorize_linked_operation"),acknowledgePossibleDuplication:z.literal(true),
+    scopeArtifactId:artifactIdSchema,scopeDigest:digestSchema}),
   z.strictObject({...recoveryResolutionFields,disposition:recoveryDispositionSchema.exclude(["authorize_linked_operation"]),acknowledgePossibleDuplication:z.boolean()}),
 ]);
 export const jobActionSchema = z.discriminatedUnion("kind", [
@@ -54,11 +56,26 @@ export const jobSchema = z.strictObject({ jobId: jobIdSchema, memberId: z.uuid()
 const recoveryCardFields = { kind: z.literal("recovery"), cardId: cardIdSchema,
   version: z.int().positive(), jobRevision: sequenceSchema, operationId: operationIdSchema,
   attemptHandles: z.array(utf8Text(256)).max(24), evidenceDigest: digestSchema, partialEffect: utf8Text(4096) };
+const unavailableScope = z.strictObject({ kind:z.literal("unavailable"), reason:z.enum([
+  "cleanup_pending","unsupported_model_recovery","runtime_ineligible","evidence_limit",
+]) });
+export const linkedScopeOfferSchema = z.discriminatedUnion("kind",[unavailableScope,
+  z.strictObject({kind:z.literal("available"),artifactId:artifactIdSchema,scopeDigest:digestSchema,
+    preview:utf8Text(4096),originalBytes:sequenceSchema,truncated:z.boolean()})
+    .refine(value=>value.truncated ? new TextEncoder().encode(value.preview).length<value.originalBytes : new TextEncoder().encode(value.preview).length===value.originalBytes),
+]);
+const linkedOfferConstraint = {
+  if:{properties:{linkedScope:{properties:{kind:{const:"available"}}}}},
+  then:{properties:{dispositions:{contains:{const:"authorize_linked_operation"}}}},
+  else:{properties:{dispositions:{items:{enum:["adopt_verified_result","retain_uncertainty_and_stop"]}}}},
+};
 export const recoveryCardSchema = z.discriminatedUnion("terminationProven", [
-  z.strictObject({...recoveryCardFields,terminationProven:z.literal(false),
+  z.strictObject({...recoveryCardFields,terminationProven:z.literal(false),linkedScope:unavailableScope,
     dispositions:z.tuple([z.literal("retain_uncertainty_and_stop")]).meta({minItems:1,maxItems:1})}),
-  z.strictObject({...recoveryCardFields,terminationProven:z.literal(true),
-    dispositions:z.array(recoveryDispositionSchema).min(1).max(3)}),
+  z.strictObject({...recoveryCardFields,terminationProven:z.literal(true),linkedScope:linkedScopeOfferSchema,
+    dispositions:z.array(recoveryDispositionSchema).min(1).max(3)})
+    .refine(value=>(value.linkedScope.kind==="available")===value.dispositions.includes("authorize_linked_operation"),"Linked disposition requires its exact scope offer")
+    .meta(linkedOfferConstraint),
 ]);
 const ownerCardFields = { cardId: cardIdSchema, version: z.int().positive(), operationId: operationIdSchema,
   nativeCallId: utf8Text(256).min(1), createdAt: z.iso.datetime(), expiresAt: z.iso.datetime().nullable() };
@@ -100,6 +117,8 @@ export const jobArtifactSchema = z.discriminatedUnion("kind",[
     status:z.enum(["passed","failed","running","cancelled","not_run"]),exitCode:z.int().nullable(),durationMillis:sequenceSchema.nullable()}),
   z.strictObject({...artifactFields,kind:z.literal("log"),operationId:operationIdSchema}),
   z.strictObject({...artifactFields,kind:z.literal("summary")}),
+  z.strictObject({...artifactFields,kind:z.literal("recovery_scope"),truncated:z.literal(false),treeDigest:digestSchema.nullable().meta({const:null}),operationId:operationIdSchema,scopeDigest:digestSchema,request:codingToolRequest})
+    .refine(value=>value.treeDigest===null && value.originalBytes===new TextEncoder().encode(value.content).length),
 ]);
 export const jobPageQuerySchema = z.strictObject({ limit: z.int().min(1).max(100).optional(), after: jobIdSchema.optional() });
 export const historyQuerySchema = z.strictObject({ limit: z.int().min(1).max(100).optional(), after: sequenceSchema.optional() });

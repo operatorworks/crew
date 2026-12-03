@@ -31,14 +31,14 @@ struct NativeFixtures: Decodable, Sendable {
 @Test func sharedContractSnapshotsDecodeAndValidate() throws {
     let fixture = try NativeFixtures.load()
     #expect(fixture.version == 1)
-    #expect(fixture.snapshots.count == 8)
+    #expect(fixture.snapshots.count == 9)
     for snapshot in fixture.snapshots {
         try ContractValidation.snapshot(snapshot.value, jobID: fixture.id("job"))
         let roundtrip = try CrewJSON.decoder().decode(Components.Schemas.JobSnapshot.self, from: CrewJSON.encoder().encode(snapshot.value))
         #expect(roundtrip == snapshot.value)
     }
     #expect(fixture.events.count == 2)
-    #expect(fixture.artifacts.count == 2)
+    #expect(fixture.artifacts.count == 3)
 }
 
 @Test func publishedAGUIDecoderReadsRecordedSnapshotFrame() throws {
@@ -84,6 +84,33 @@ struct NativeFixtures: Decodable, Sendable {
     let unsafe = text.replacingOccurrences(of: "retain_uncertainty_and_stop", with: "authorize_linked_operation")
     snapshot = try CrewJSON.decoder().decode(Components.Schemas.JobSnapshot.self, from: Data(unsafe.utf8))
     #expect(throws: CrewFailure.invalidResponse) { try ContractValidation.snapshot(snapshot, jobID: fixture.id("job")) }
+}
+
+@Test func linkedConsentEchoesTheDisplayedScopeAndRejectsADifferentArtifact() throws {
+    let fixture = try NativeFixtures.load()
+    let snapshot = try #require(fixture.snapshots.first { $0.name == "recovery-linked" }).value
+    guard case .RecoveryCard(let card) = snapshot.cards[0] else { Issue.record("Missing linked recovery"); return }
+    let offered = try #require(RecoveryFields(card).linkedScope)
+    try ContractValidation.snapshot(snapshot, jobID: fixture.id("job"))
+    #expect(throws: CrewFailure.invalidInput) { try JobActions.recover(card, choice: .authorizeLinkedOperation, acknowledged: false) }
+    let action = try JobActions.recover(card, choice: .authorizeLinkedOperation, acknowledged: true)
+    try JobActions.validate(action, snapshot: snapshot)
+    #expect(try CanonicalCommandJSON.encode(action) == Data(fixture.command("linked").payloadCanonical.utf8))
+    guard case .RecoveryResolution(.case1(var decision)) = action else { Issue.record("Missing scoped consent"); return }
+    decision.scopeDigest = String(repeating: "f", count: 64)
+    #expect(throws: CrewFailure.conflict) { try JobActions.validate(.RecoveryResolution(.case1(decision)), snapshot: snapshot) }
+    decision.scopeDigest = offered.scopeDigest; decision.scopeArtifactId = UUID().uuidString.lowercased()
+    #expect(throws: CrewFailure.conflict) { try JobActions.validate(.RecoveryResolution(.case1(decision)), snapshot: snapshot) }
+    guard case .case5(let scope) = fixture.artifacts[2] else { Issue.record("Missing scope artifact"); return }
+    try ContractValidation.artifact(.case5(scope), jobID: fixture.id("job"), artifactID: scope.artifactId)
+    #expect(scope.scopeDigest == offered.scopeDigest)
+    var invalid = snapshot
+    guard case .case2(var wire) = card else { Issue.record("Missing proven recovery"); return }
+    wire.linkedScope = .case1(.init(kind: .unavailable, reason: .cleanupPending))
+    invalid.cards[0] = .RecoveryCard(.case2(wire))
+    #expect(throws: CrewFailure.invalidResponse) { try ContractValidation.snapshot(invalid, jobID: fixture.id("job")) }
+    let missingGuard = Data("{\"kind\":\"recovery_scope\",\"treeDigest\":null,\"request\":{\"kind\":\"write\"}}".utf8)
+    #expect(throws: CrewFailure.invalidResponse) { try NativeWire.validateResponse(missingGuard, operationID: "jobArtifact") }
 }
 
 @Test func projectionAndIdentityBoundsAreEnforced() throws {

@@ -1009,6 +1009,77 @@
               "kind"
             ],
             "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "artifactId": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "jobId": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "content": {
+                "type": "string",
+                "maxLength": 1048576,
+                "pattern": "^[^\\u0000]*$",
+                "x-maxUtf8Bytes": 1048576
+              },
+              "originalBytes": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "truncated": {
+                "type": "boolean",
+                "const": false
+              },
+              "treeDigest": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "const": null
+              },
+              "kind": {
+                "type": "string",
+                "const": "recovery_scope"
+              },
+              "operationId": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "scopeDigest": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "request": {
+                "$ref": "#/components/schemas/CodingToolRequest"
+              }
+            },
+            "required": [
+              "artifactId",
+              "jobId",
+              "content",
+              "originalBytes",
+              "truncated",
+              "treeDigest",
+              "kind",
+              "operationId",
+              "scopeDigest",
+              "request"
+            ],
+            "additionalProperties": false
           }
         ]
       },
@@ -1341,6 +1412,29 @@
                 "type": "boolean",
                 "const": false
               },
+              "linkedScope": {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "const": "unavailable"
+                  },
+                  "reason": {
+                    "type": "string",
+                    "enum": [
+                      "cleanup_pending",
+                      "unsupported_model_recovery",
+                      "runtime_ineligible",
+                      "evidence_limit"
+                    ]
+                  }
+                },
+                "required": [
+                  "kind",
+                  "reason"
+                ],
+                "additionalProperties": false
+              },
               "dispositions": {
                 "type": "array",
                 "prefixItems": [
@@ -1363,6 +1457,7 @@
               "evidenceDigest",
               "partialEffect",
               "terminationProven",
+              "linkedScope",
               "dispositions"
             ],
             "additionalProperties": false
@@ -1418,6 +1513,9 @@
                 "type": "boolean",
                 "const": true
               },
+              "linkedScope": {
+                "$ref": "#/components/schemas/LinkedScopeOffer"
+              },
               "dispositions": {
                 "minItems": 1,
                 "maxItems": 3,
@@ -1442,9 +1540,42 @@
               "evidenceDigest",
               "partialEffect",
               "terminationProven",
+              "linkedScope",
               "dispositions"
             ],
-            "additionalProperties": false
+            "additionalProperties": false,
+            "if": {
+              "properties": {
+                "linkedScope": {
+                  "properties": {
+                    "kind": {
+                      "const": "available"
+                    }
+                  }
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "dispositions": {
+                  "contains": {
+                    "const": "authorize_linked_operation"
+                  }
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "dispositions": {
+                  "items": {
+                    "enum": [
+                      "adopt_verified_result",
+                      "retain_uncertainty_and_stop"
+                    ]
+                  }
+                }
+              }
+            }
           }
         ]
       },
@@ -1488,6 +1619,15 @@
               "acknowledgePossibleDuplication": {
                 "type": "boolean",
                 "const": true
+              },
+              "scopeArtifactId": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "scopeDigest": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
               }
             },
             "required": [
@@ -1498,7 +1638,9 @@
               "evidenceDigest",
               "jobRevision",
               "disposition",
-              "acknowledgePossibleDuplication"
+              "acknowledgePossibleDuplication",
+              "scopeArtifactId",
+              "scopeDigest"
             ],
             "additionalProperties": false
           },
@@ -1553,6 +1695,284 @@
               "jobRevision",
               "disposition",
               "acknowledgePossibleDuplication"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "CodingToolRequest": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "read"
+              },
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
+              },
+              "offset": {
+                "default": 0,
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 8388608
+              },
+              "maxBytes": {
+                "default": 16384,
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 16384
+              },
+              "encoding": {
+                "default": "utf8",
+                "type": "string",
+                "enum": [
+                  "utf8",
+                  "base64"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "path"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "list"
+              },
+              "path": {
+                "default": ".",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
+              },
+              "limit": {
+                "default": 200,
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 200
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "search"
+              },
+              "path": {
+                "default": ".",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
+              },
+              "text": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "limit": {
+                "default": 100,
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 100
+              }
+            },
+            "required": [
+              "kind",
+              "text"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "write"
+              },
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
+              },
+              "text": {
+                "type": "string",
+                "maxLength": 262144
+              },
+              "expectedDigest": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "path",
+              "text",
+              "expectedDigest"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "patch"
+              },
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
+              },
+              "oldText": {
+                "type": "string",
+                "maxLength": 262144
+              },
+              "newText": {
+                "type": "string",
+                "maxLength": 262144
+              },
+              "expectedDigest": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              }
+            },
+            "required": [
+              "kind",
+              "path",
+              "oldText",
+              "newText",
+              "expectedDigest"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "command"
+              },
+              "cwd": {
+                "default": ".",
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
+              },
+              "command": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 32768
+              },
+              "purpose": {
+                "type": "string",
+                "enum": [
+                  "inspect",
+                  "test",
+                  "build",
+                  "other"
+                ]
+              },
+              "timeoutMs": {
+                "default": 600000,
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 600000
+              }
+            },
+            "required": [
+              "kind",
+              "command",
+              "purpose"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "LinkedScopeOffer": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "unavailable"
+              },
+              "reason": {
+                "type": "string",
+                "enum": [
+                  "cleanup_pending",
+                  "unsupported_model_recovery",
+                  "runtime_ineligible",
+                  "evidence_limit"
+                ]
+              }
+            },
+            "required": [
+              "kind",
+              "reason"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "available"
+              },
+              "artifactId": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "scopeDigest": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "preview": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^[^\\u0000]*$",
+                "x-maxUtf8Bytes": 4096
+              },
+              "originalBytes": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "truncated": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "kind",
+              "artifactId",
+              "scopeDigest",
+              "preview",
+              "originalBytes",
+              "truncated"
             ],
             "additionalProperties": false
           }

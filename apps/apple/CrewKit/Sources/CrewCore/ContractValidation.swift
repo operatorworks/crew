@@ -82,6 +82,13 @@ public enum ContractValidation {
                   fields.terminationProven || fields.dispositions == [RecoveryChoice.retainUncertaintyAndStop.rawValue] else { throw CrewFailure.invalidResponse }
             for handle in fields.attempts { try text(handle, bytes: 256) }
             try digest(fields.evidenceDigest); try text(fields.partialEffect, bytes: 4096)
+            guard (fields.linkedScope != nil) == fields.dispositions.contains(RecoveryChoice.authorizeLinkedOperation.rawValue) else { throw CrewFailure.invalidResponse }
+            if let scope = fields.linkedScope {
+                guard fields.terminationProven else { throw CrewFailure.invalidResponse }
+                _ = try identifier(scope.artifactId); try digest(scope.scopeDigest)
+                try text(scope.preview, bytes: 4096); try sequence(scope.originalBytes)
+                guard scope.truncated ? scope.preview.utf8.count < scope.originalBytes : scope.preview.utf8.count == scope.originalBytes else { throw CrewFailure.invalidResponse }
+            }
             return try identifier(fields.cardID)
         }
     }
@@ -106,6 +113,35 @@ public enum ContractValidation {
             _ = try identifier(log.operationId)
         case .case4(let summary):
             try common(id: summary.artifactId, owner: summary.jobId, content: summary.content, originalBytes: summary.originalBytes, tree: summary.treeDigest)
+        case .case5(let scope):
+            try common(id: scope.artifactId, owner: scope.jobId, content: scope.content, originalBytes: scope.originalBytes, tree: scope.treeDigest)
+            _ = try identifier(scope.operationId); try digest(scope.scopeDigest); try codingRequest(scope.request)
+            guard !scope.truncated, scope.treeDigest == nil, scope.originalBytes == scope.content.utf8.count else { throw CrewFailure.invalidResponse }
+        }
+    }
+    public static func codingRequest(_ value: Components.Schemas.CodingToolRequest) throws {
+        func path(_ value: String) throws {
+            guard !value.isEmpty, value.utf16.count <= 1024, !value.hasPrefix("/"), !value.contains("\\"), !value.utf8.contains(0),
+                  value == "." || value.split(separator: "/", omittingEmptySubsequences: false).allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else { throw CrewFailure.invalidResponse }
+        }
+        func fileBody(_ value: String) throws { guard value.utf8.count <= 256 * 1024 else { throw CrewFailure.invalidResponse } }
+        switch value {
+        case .case1(let read):
+            try path(read.path)
+            guard (0...8 * 1024 * 1024).contains(read.offset ?? 0), (1...16384).contains(read.maxBytes ?? 16384) else { throw CrewFailure.invalidResponse }
+        case .case2(let list):
+            try path(list.path ?? "."); guard (1...200).contains(list.limit ?? 200) else { throw CrewFailure.invalidResponse }
+        case .case3(let search):
+            try path(search.path ?? ".")
+            guard !search.text.isEmpty, search.text.utf16.count <= 256, (1...100).contains(search.limit ?? 100) else { throw CrewFailure.invalidResponse }
+        case .case4(let write):
+            try path(write.path); try fileBody(write.text); if let hash = write.expectedDigest { try digest(hash) }
+        case .case5(let patch):
+            try path(patch.path); try fileBody(patch.oldText); try fileBody(patch.newText); try digest(patch.expectedDigest)
+            guard !patch.oldText.isEmpty else { throw CrewFailure.invalidResponse }
+        case .case6(let command):
+            try path(command.cwd ?? "."); try text(command.command, bytes: 32768, nonempty: true)
+            guard (1...600000).contains(command.timeoutMs ?? 600000) else { throw CrewFailure.invalidResponse }
         }
     }
     public static func member(_ value: Components.Schemas.Member) throws {
@@ -235,6 +271,7 @@ public struct RecoveryFields: Sendable {
     public let attempts: [String]
     public let terminationProven: Bool
     public let dispositions: [String]
+    public let linkedScope: Components.Schemas.LinkedScopeOffer.Case2Payload?
 
     public init(_ card: Components.Schemas.RecoveryCard) {
         switch card {
@@ -242,10 +279,12 @@ public struct RecoveryFields: Sendable {
             cardID=value.cardId; version=value.version; revision=value.jobRevision; operationID=value.operationId
             evidenceDigest=value.evidenceDigest; partialEffect=value.partialEffect; attempts=value.attemptHandles
             terminationProven=value.terminationProven; dispositions=value.dispositions.map(\.rawValue)
+            linkedScope = nil
         case .case2(let value):
             cardID=value.cardId; version=value.version; revision=value.jobRevision; operationID=value.operationId
             evidenceDigest=value.evidenceDigest; partialEffect=value.partialEffect; attempts=value.attemptHandles
             terminationProven=value.terminationProven; dispositions=value.dispositions.map(\.rawValue)
+            if case .case2(let scope) = value.linkedScope { linkedScope = scope } else { linkedScope = nil }
         }
     }
 }
