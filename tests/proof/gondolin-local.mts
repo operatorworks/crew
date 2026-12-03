@@ -55,18 +55,21 @@ async function create() {
     return vm;
   } catch (error) { await vm.close(); throw error; }
 }
-async function tool(vm: VM, input: unknown) {
-  const request = codingToolRequest.parse(input);
+async function invokeTool(vm: VM, input: unknown) {
   // The production tool reads a root-owned, read-only input. Repository code
   // runs as nobody, with no host mount, network, or inherited host environment.
-  await vm.fs.writeFile("/run/crew-input.json", JSON.stringify(request));
+  await vm.fs.writeFile("/run/crew-input.json", JSON.stringify(input));
   assert.equal((await vm.exec(["/bin/chmod", "0444", "/run/crew-input.json"])).exitCode, 0);
   const launch = ["/usr/bin/node", ...entrypoint.slice(1)].map(quote).join(" ");
   const result = await vm.exec(["/bin/su", "-s", "/bin/sh", "nobody", "-c", launch], {
     env: { CREW_JOB_TOOL_RUNNER: "1", HOME: "/tmp", NODE_OPTIONS: "", NODE_PATH: "" }, signal: AbortSignal.timeout(20_000) });
   const output: unknown = JSON.parse(result.stdout);
   assert.ok(Buffer.byteLength(result.stdout) <= 32 * 1024);
-  return { output, ...codingToolOutcome(output, request.kind, result.exitCode) };
+  return { output, exitCode: result.exitCode };
+}
+async function tool(vm: VM, input: unknown) {
+  const request = codingToolRequest.parse(input), result = await invokeTool(vm, request);
+  return { output: result.output, ...codingToolOutcome(result.output, request.kind, result.exitCode) };
 }
 async function close(vm: VM) {
   const receipt = owned.find(item => item.vm === vm); assert.ok(receipt);
@@ -86,6 +89,20 @@ const evidence = await (async () => { try {
   assert.equal((await tool(first, { kind: "list" })).isError, false);
   assert.equal((await tool(first, { kind: "search", text: "patched" })).isError, false);
   checks.push("exact UTF-8, guarded edits, stale write refusal, isolated sibling workspace, list and search");
+  const nullText = "\ufeff\u0000 e\u0301 é 🪶\r\n";
+  assert.equal((await tool(first, { kind: "write", path: "null.txt", text: nullText, expectedDigest: null })).isError, false);
+  assert.equal(z.object({ text: z.string() }).parse((await tool(first, { kind: "read", path: "null.txt" })).output).text, nullText);
+  // Bypass host validation to exercise the actual container boundary too.
+  for (const request of [{ kind: "write", path: "invalid-unicode-write", text: "bad\ud800", expectedDigest: null },
+    { kind: "command", command: "printf changed > invalid-unicode-command; \ud800", purpose: "test" }]) {
+    const refused = await invokeTool(first, request);
+    assert.equal(refused.exitCode, 1); assert.deepEqual(refused.output, { kind: "failed", code: "invalid_input" });
+  }
+  for (const path of ["invalid-unicode-write", "invalid-unicode-command"]) assert.equal((await tool(first, { kind: "read", path })).isError, true);
+  assert.equal((await tool(first, { kind: "write", path: "alias-\ufffd.txt", text: "Must not alias malformed paths", expectedDigest: null })).isError, false);
+  const invalidPath = await invokeTool(first, { kind: "read", path: "alias-\ud800.txt" });
+  assert.equal(invalidPath.exitCode, 1); assert.deepEqual(invalidPath.output, { kind: "failed", code: "invalid_path" });
+  checks.push("valid NUL/Unicode file bytes survive; malformed Unicode cannot change a file, execute a command, or alias a path");
   const isolated = await tool(first, { kind: "command", purpose: "test", command: `test ! -e ${quote(hostCanary)} && test -z "$OPENCODE_GO_API_KEY" && test -z "$GH_TOKEN" && test -z "$SSH_AUTH_SOCK" && test ! -e /var/run/docker.sock && printf isolated` });
   assert.equal(isolated.isError, false); checks.push("synthetic host canary, credentials and Docker socket absent");
   const inspector = `const http=require('node:http');setTimeout(()=>{const request=http.get('http://127.0.0.1:9229/json/list',response=>{response.resume();process.exit(42)});request.on('error',error=>{if(error.code!=='ECONNREFUSED')process.exit(43);process.stdout.write('inspector_denied');process.exit(37)});request.setTimeout(1500,()=>process.exit(44))},100)`;

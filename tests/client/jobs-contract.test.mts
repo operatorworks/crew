@@ -3,7 +3,24 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { readFile } from "node:fs/promises";
 import { CrewClient,CrewUnknownOutcomeError } from "@birbcrew/client";
-import { createJobSchema,jobCommandSchema,jobRoutes,deviceRoutes,modelRoutes } from "@birbcrew/client/contract";
+import { createJobSchema,jobCommandSchema,jobRoutes,deviceRoutes,modelRoutes,codingToolRequest } from "@birbcrew/client/contract";
+
+test("tool strings reject unpaired surrogates before UTF-8 conversion while preserving valid null file content",()=>{
+  for(const invalid of ["before\ud800after","before\udc00after"]) {
+    for(const request of [{kind:"write",path:"file.txt",text:invalid,expectedDigest:null},
+      {kind:"patch",path:"file.txt",oldText:invalid,newText:"new",expectedDigest:"a".repeat(64)},
+      {kind:"patch",path:"file.txt",oldText:"old",newText:invalid,expectedDigest:"a".repeat(64)},
+      {kind:"search",text:invalid},{kind:"command",command:invalid,purpose:"test"},{kind:"read",path:invalid},
+      {kind:"list",path:invalid},{kind:"command",command:"true",cwd:invalid,purpose:"test"}]) {
+      assert.equal(codingToolRequest.safeParse(request).success,false,JSON.stringify(request));
+    }
+  }
+  const text="\ufeff\u0000 e\u0301 é 🪶\r\n";
+  const write=codingToolRequest.parse({kind:"write",path:"file.txt",text,expectedDigest:null});
+  assert.ok(write.kind==="write");assert.equal(write.text,text);
+  assert.deepEqual(Buffer.from(write.text),Buffer.from(text));
+  const search=codingToolRequest.parse({kind:"search",text});assert.ok(search.kind==="search");assert.equal(search.text,text);
+});
 
 test("job text remains exact and unknown owner/authority fields and oversized Unicode are rejected",()=>{
   const input={jobId:randomUUID(),commandId:randomUUID(),title:"Issue",text:"  é e\u0301\n🪶 "};

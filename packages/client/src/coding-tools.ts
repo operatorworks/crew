@@ -1,17 +1,18 @@
 import { z } from "zod";
 
-const path = z.string().min(1).max(1024).refine(value =>
+const unicode = z.string().refine(value => value.isWellFormed(), "Use well-formed Unicode text");
+const path = unicode.min(1).max(1024).refine(value =>
   !value.startsWith("/") && !value.includes("\\") && !value.includes("\0") &&
   (value === "." || value.split("/").every(part => part !== "" && part !== "." && part !== "..")), "Use a relative workspace path");
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
-const body = z.string().max(256 * 1024).refine(value => new TextEncoder().encode(value).length <= 256 * 1024, "File input exceeds 256 KiB");
+const body = unicode.max(256 * 1024).refine(value => new TextEncoder().encode(value).length <= 256 * 1024, "File input exceeds 256 KiB");
 export const codingToolRequests = {
   read: z.strictObject({ kind: z.literal("read"), path, offset: z.int().min(0).max(8 * 1024 * 1024).default(0), maxBytes: z.int().min(1).max(16384).default(16384), encoding: z.enum(["utf8", "base64"]).default("utf8") }),
   list: z.strictObject({ kind: z.literal("list"), path: path.default("."), limit: z.int().min(1).max(200).default(200) }),
-  search: z.strictObject({ kind: z.literal("search"), path: path.default("."), text: z.string().min(1).max(256), limit: z.int().min(1).max(100).default(100) }),
+  search: z.strictObject({ kind: z.literal("search"), path: path.default("."), text: unicode.min(1).max(256), limit: z.int().min(1).max(100).default(100) }),
   write: z.strictObject({ kind: z.literal("write"), path, text: body, expectedDigest: digest.nullable() }),
   patch: z.strictObject({ kind: z.literal("patch"), path, oldText: body.refine(value => value.length > 0), newText: body, expectedDigest: digest }),
-  command: z.strictObject({ kind: z.literal("command"), cwd: path.default("."), command: z.string().min(1).max(32768).refine(value => new TextEncoder().encode(value).length <= 32768 && !value.includes("\0")), purpose: z.enum(["inspect", "test", "build", "other"]), timeoutMs: z.int().min(1).max(600000).default(600000) }),
+  command: z.strictObject({ kind: z.literal("command"), cwd: path.default("."), command: unicode.min(1).max(32768).refine(value => new TextEncoder().encode(value).length <= 32768 && !value.includes("\0")), purpose: z.enum(["inspect", "test", "build", "other"]), timeoutMs: z.int().min(1).max(600000).default(600000) }),
 };
 export const codingToolRequest = z.discriminatedUnion("kind", [codingToolRequests.read, codingToolRequests.list, codingToolRequests.search, codingToolRequests.write, codingToolRequests.patch, codingToolRequests.command]);
 export type CodingToolRequest = z.infer<typeof codingToolRequest>;

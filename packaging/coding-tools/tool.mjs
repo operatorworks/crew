@@ -12,12 +12,12 @@ const hash = value => createHash('sha256').update(value).digest('hex');
 class Refused extends Error { constructor(code) { super(code); this.code = code; } }
 const refuse = code => { throw new Refused(code); };
 function validPath(value) {
-  if (typeof value !== 'string' || !value || value.length > 1024 || value.startsWith('/') || value.includes('\\') || value.includes('\0') ||
+  if (typeof value !== 'string' || !value.isWellFormed() || !value || value.length > 1024 || value.startsWith('/') || value.includes('\\') || value.includes('\0') ||
       (value !== '.' && value.split('/').some(part => !part || part === '.' || part === '..'))) refuse('invalid_path');
   return value;
 }
 function boundedString(value, max, nonempty = false) {
-  if (typeof value !== 'string' || Buffer.byteLength(value) > max || (nonempty && !value.length)) refuse('invalid_input');
+  if (typeof value !== 'string' || !value.isWellFormed() || Buffer.byteLength(value) > max || (nonempty && !value.length)) refuse('invalid_input');
   return value;
 }
 function integer(value, fallback, max, min = 0) {
