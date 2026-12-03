@@ -31,8 +31,15 @@ export class DeviceAuth {
   constructor(store: MemberStore) { this.store=store; }
 
   async within<T>(authorization: string | undefined, action: (db: PoolClient, actor: DeviceActor) => Promise<T>): Promise<T> {
+    return this.authorized(authorization,action,"read committed");
+  }
+  async withinSnapshot<T>(authorization: string | undefined, action: (db: PoolClient, actor: DeviceActor) => Promise<T>): Promise<T> {
+    return this.authorized(authorization,action,"repeatable read");
+  }
+  private async authorized<T>(authorization:string|undefined,action:(db:PoolClient,actor:DeviceActor)=>Promise<T>,isolation:"read committed"|"repeatable read"):Promise<T> {
     const token = parseDeviceBearer(authorization);
     return this.store.transaction(async db => {
+      if(isolation==="repeatable read")await db.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
       if (!(await db.query("SELECT 1 FROM birbcrew_ts.recovery_control WHERE singleton AND phase='active' FOR SHARE")).rowCount) throw new NativeApiError(503,"service_held");
       const { rows: [raw] } = await db.query(`SELECT owner_id,bearer_digest,
         revoked_at IS NULL AND last_seen_at > clock_timestamp()-interval '180 days' AS valid

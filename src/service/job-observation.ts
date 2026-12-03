@@ -1,0 +1,90 @@
+import { z } from "zod";
+import type { PoolClient } from "pg";
+import { jobSnapshotSchema, jobMessageSchema, jobToolSchema, jobCardSchema, jobEventSchema, jobArtifactSchema, codingToolRequest, type JobMessage } from "@birbcrew/client/contract";
+import { codingJson } from "./coding-json.ts";
+import { NativeApiError } from "./device-auth.ts";
+import { JobStore } from "./job-store.ts";
+import { JobRecoveryScopes } from "./job-recovery-scopes.ts";
+import { JobLinkedResults } from "./job-linked-results.ts";
+import { codingJobKey } from "./job-workflow-protocol.ts";
+
+const projectionLimit=1_048_576;
+const bytes=(value:unknown)=>Buffer.byteLength(JSON.stringify(value));
+const display=(text:string)=>text.includes("\u0000") ? "Text shown as a JSON string to preserve null characters:\n"+JSON.stringify(text) : text;
+
+function requestText(input:unknown) {
+  const request=codingToolRequest.parse(input);
+  switch(request.kind) {
+    case "command":return "Command:\n"+request.command;
+    case "read":return "Read file: "+request.path;
+    case "list":return "List directory: "+(request.path ?? ".");
+    case "search":return "Search in "+(request.path ?? ".")+":\n"+request.text;
+    case "write":return "Write file: "+request.path;
+    case "patch":return "Edit file: "+request.path;
+    default:{const exhaustive:never=request;return exhaustive;}
+  }
+}
+
+/** A canonical window from one repeatable-read view of the committed ledger and
+ * current journal. Reading never applies a command or starts execution. */
+export class JobObservation {
+  private readonly jobs=new JobStore();
+  async snapshot(db:PoolClient,input:unknown) {
+    const key=codingJobKey.parse(input);
+    const isolation=(await db.query("SHOW transaction_isolation")).rows[0].transaction_isolation;
+    if(isolation!=="repeatable read" && isolation!=="serializable")throw new NativeApiError(503,"consistent_snapshot_required");
+    const job=await this.jobs.get(db,key.ownerId,key.jobId);
+    const cards=(await db.query(`SELECT body FROM birbcrew_ts.job_cards WHERE owner_id=$1 AND job_id=$2 AND closed_at IS NULL ORDER BY card_id LIMIT 33`,
+      [key.ownerId,key.jobId])).rows.map(row=>jobCardSchema.parse(codingJson.read(row.body)));
+    if(cards.length>32)throw new NativeApiError(503,"snapshot_capacity");
+    const operations=(await db.query(`SELECT operation_id,generation::float8 AS generation,kind,input,state FROM birbcrew_ts.job_operations
+      WHERE owner_id=$1 AND job_id=$2 AND generation IS NOT NULL AND
+        (state->>'kind'='dispatched' OR (state->>'kind'='uncertain' AND delivered_at IS NULL)) ORDER BY operation_id LIMIT 25`,[key.ownerId,key.jobId])).rows;
+    if(operations.length>24)throw new NativeApiError(503,"snapshot_capacity");
+    const sources=operations.map(row=>display(requestText(codingJson.read(row.input))));
+    const activeTools=operations.map((row,index)=>jobToolSchema.parse({operationId:row.operation_id,generation:row.generation,name:row.kind,
+      phase:row.state.kind==="uncertain" ? "recovery_required" : job.desired==="stopped" ? "stopping" : "running",
+      text:"",originalBytes:Buffer.byteLength(sources[index]),truncated:sources[index].length>0}));
+    const messages:JobMessage[]=[];
+    const size=()=>bytes([messages,activeTools,cards]);
+    if(size()>projectionLimit)throw new NativeApiError(503,"snapshot_capacity");
+    // Tools and cards remain present even when older chat messages must be paged.
+    // Budget encoded JSON, since control characters may expand during encoding.
+    for(const [index,tool] of activeTools.entries()) {
+      const points=Array.from(sources[index]);let low=0,high=Math.min(points.length,16_384);
+      const budget=Math.floor((projectionLimit-size())/(activeTools.length-index));
+      while(low<high) {
+        const count=Math.ceil((low+high)/2),candidate=points.slice(0,count).join("");
+        if(Buffer.byteLength(candidate)<=16_384 && bytes(candidate)-bytes("")<=budget)low=count;else high=count-1;
+      }
+      tool.text=points.slice(0,low).join("");tool.truncated=tool.text!==sources[index];
+    }
+    const {rows:[count]}=await db.query(`SELECT count(*)::float8 AS total FROM birbcrew_ts.job_events
+      WHERE owner_id=$1 AND job_id=$2 AND event->'payload'->>'kind'='message'`,[key.ownerId,key.jobId]);
+    const total=z.int().nonnegative().max(Number.MAX_SAFE_INTEGER).parse(count.total);
+    const recent=await db.query(`SELECT event FROM birbcrew_ts.job_events WHERE owner_id=$1 AND job_id=$2
+      AND event->'payload'->>'kind'='message' ORDER BY sequence DESC LIMIT 100`,[key.ownerId,key.jobId]);
+    for(const row of recent.rows) {
+      const event=jobEventSchema.parse(row.event);
+      if(event.payload.kind!=="message")throw new NativeApiError(503,"observation_unavailable");
+      const message=jobMessageSchema.parse({messageId:event.payload.messageId,role:event.provenance==="owner" ? "owner" : event.provenance==="model" ? "model" : "system",
+        text:event.payload.text,phase:"committed",truncated:false});
+      messages.unshift(message);
+      if(size()>projectionLimit){messages.shift();break;}
+    }
+    return jobSnapshotSchema.parse({job,cursor:job.latestEventSequence,observedAt:new Date().toISOString(),messages,activeTools,cards,omittedMessages:total-messages.length});
+  }
+  async artifact(db:PoolClient,input:unknown) {
+    const value=codingJobKey.extend({artifactId:z.uuid()}).parse(input);
+    await this.jobs.get(db,value.ownerId,value.jobId);
+    const {rows:[row]}=await db.query("SELECT body FROM birbcrew_ts.job_artifacts WHERE owner_id=$1 AND job_id=$2 AND artifact_id=$3",[value.ownerId,value.jobId,value.artifactId]);
+    if(!row)throw new NativeApiError(404,"not_found");
+    const body=codingJson.read(row.body),kind=z.looseObject({kind:z.string()}).parse(body).kind;
+    if(kind==="linked_operation_scope")return (await new JobRecoveryScopes().get(db,value)).artifact;
+    if(kind==="linked_operation_outcome")return (await new JobLinkedResults().get(db,value)).artifact;
+    if(!["diff","test","log","summary"].includes(kind))throw new NativeApiError(404,"not_found");
+    const artifact=jobArtifactSchema.parse(body);
+    if(artifact.jobId!==value.jobId || artifact.artifactId!==value.artifactId)throw new NativeApiError(503,"observation_unavailable");
+    return artifact;
+  }
+}
