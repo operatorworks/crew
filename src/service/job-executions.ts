@@ -3,16 +3,20 @@ import type { PoolClient } from "pg";
 import { z } from "zod";
 import { JobStore } from "./job-store.ts";
 import { JobOperations, OperationRefused, workerTermination } from "./job-operations.ts";
+import { recoveryCleanupEvidence, recoveryCleanupPreparation, prepareRecoveryCleanup, finalizeRecoveryCleanup } from "./job-recovery-cleanups.ts";
 import { canonicalDigest } from "./canonical-json.ts";
 import { parseCodingCheckpoint } from "./pi-coding-state.ts";
 
 const scope = z.strictObject({ ownerId: z.string().min(1).max(256), jobId: z.uuid() });
 const target = scope.extend({ generation: z.int().positive().max(Number.MAX_SAFE_INTEGER), workerId: z.uuid() });
-const execution = target.extend({ slot: z.int().positive(), adoptionId: z.uuid(), state: z.discriminatedUnion("kind", [
+const releasing = z.strictObject({ kind: z.enum(["releasing", "released"]), termination: workerTermination });
+const execution = target.extend({ slot: z.int().positive(), adoptionId: z.uuid(), state: z.union([
   z.strictObject({ kind: z.literal("active") }),
-  z.strictObject({ kind: z.literal("releasing"), termination: workerTermination }),
-  z.strictObject({ kind: z.literal("released"), termination: workerTermination }),
-]) }).refine(value => value.state.kind === "active" || value.state.termination.workerId === value.workerId);
+  releasing, releasing.extend({ cleanup: recoveryCleanupPreparation }),
+]) }).refine(value => (value.state.kind === "active" || value.state.termination.workerId === value.workerId) &&
+  (!("cleanup" in value.state) || (value.state.cleanup.ownerId === value.ownerId && value.state.cleanup.jobId === value.jobId &&
+    value.state.cleanup.generation === value.generation && value.state.cleanup.workerId === value.workerId &&
+    canonicalDigest(value.state.cleanup.termination) === canonicalDigest(value.state.termination))));
 export type JobExecution = z.infer<typeof execution>;
 const columns = `owner_id AS "ownerId",job_id AS "jobId",generation::float8 AS generation,worker_id AS "workerId",adoption_id AS "adoptionId",slot,state`;
 
@@ -79,10 +83,17 @@ export class JobExecutions {
   /** Commit this intent before runtime quiescence. It fences all new SQL work
    * while retaining the slot until that physical acknowledgment is obtained. */
   async prepareRelease(db: PoolClient, input: unknown) {
-    const value = target.extend({ termination: workerTermination }).parse(input), saved = await this.current(db, value);
+    const value = z.union([target.extend({ termination: workerTermination }),
+      target.extend({ termination: workerTermination, cleanup: recoveryCleanupEvidence })]).parse(input), saved = await this.current(db, value);
     if (value.termination.workerId !== value.workerId) throw new OperationRefused("operation_conflict");
     if (saved.state.kind !== "active") {
       if (canonicalDigest(saved.state.termination) !== canonicalDigest(value.termination)) throw new OperationRefused("operation_conflict");
+      if ("cleanup" in value) {
+        if (!("cleanup" in saved.state) || saved.state.cleanup.installationId !== value.cleanup.installationId) throw new OperationRefused("operation_conflict");
+        const { rows: [artifact] } = await db.query("SELECT body FROM birbcrew_ts.job_artifacts WHERE artifact_id=$1", [saved.state.cleanup.attemptsArtifactId]);
+        const attempts = [...value.cleanup.attempts].sort((a, b) => a.operationId.localeCompare(b.operationId));
+        if (!artifact || canonicalDigest(artifact.body.attempts) !== canonicalDigest(attempts)) throw new OperationRefused("operation_conflict");
+      }
       return saved;
     }
     await this.assigned(db, saved);
@@ -90,14 +101,16 @@ export class JobExecutions {
     const { rows: [episode] } = await db.query(`SELECT checkpoint FROM birbcrew_ts.job_episodes WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3`,
       [value.ownerId, value.jobId, job.activeEpisode]);
     if (!episode) throw new OperationRefused("recovery_required");
-    if (episode.checkpoint) {
+    if (episode.checkpoint && !("cleanup" in value)) {
       const checkpoint = parseCodingCheckpoint(episode.checkpoint);
       if (checkpoint.jobId !== value.jobId || checkpoint.episodeId !== job.activeEpisode) throw new OperationRefused("operation_conflict");
       if (checkpoint.pending?.slots.some(slot => slot.kind === "proposed" && slot.toolName !== "ask_owner")) throw new OperationRefused("operation_busy");
     }
-    await this.operations.quiesce(db, { ownerId: value.ownerId, jobId: value.jobId, generation: value.generation, termination: value.termination });
-    const next = execution.parse({ ...saved, state: { kind: "releasing", termination: value.termination } });
+    const cleanup = "cleanup" in value ? await prepareRecoveryCleanup(db, { ...value.cleanup,
+      ownerId: value.ownerId, jobId: value.jobId, generation: value.generation, workerId: value.workerId, termination: value.termination }) : null;
+    const next = execution.parse({ ...saved, state: { kind: "releasing", termination: value.termination, ...(cleanup ? { cleanup } : {}) } });
     await db.query(`UPDATE birbcrew_ts.job_executions SET state=$3 WHERE job_id=$1 AND generation=$2`, [saved.jobId, saved.generation, JSON.stringify(next.state)]);
+    await this.operations.quiesce(db, { ownerId: value.ownerId, jobId: value.jobId, generation: value.generation, termination: value.termination });
     return next;
   }
   /** The supervisor calls this only after the same generation's runtime has
@@ -110,9 +123,10 @@ export class JobExecutions {
     if (saved.state.kind === "released") return saved;
     await this.assigned(db, saved);
     await this.operations.quiesce(db, { ownerId: value.ownerId, jobId: value.jobId, generation: value.generation, termination: value.termination });
-    const next = execution.parse({ ...saved, state: { kind: "released", termination: value.termination } });
+    const next = execution.parse({ ...saved, state: { ...saved.state, kind: "released" } });
     await db.query(`UPDATE birbcrew_ts.job_execution_slots SET job_id=NULL,worker_id=NULL,heartbeat_at=NULL,termination_proven=true WHERE slot=$1`, [saved.slot]);
     await db.query(`UPDATE birbcrew_ts.job_executions SET state=$3 WHERE job_id=$1 AND generation=$2`, [saved.jobId, saved.generation, JSON.stringify(next.state)]);
+    if ("cleanup" in next.state) await finalizeRecoveryCleanup(db, next.state.cleanup);
     return next;
   }
 }

@@ -258,8 +258,10 @@ test('real archive preserves occupied coding slots and worker identities while r
    // controlled. The privileged runtime journey qualifies physical evidence.
    await t.store.transaction(db=>proofs.record(db,{...scope,commandId:decision,installationId:randomUUID(),noDescendants:true,attempts:[]}));
    await t.store.transaction(db=>recovery.settleStoppedGeneration(db,scope));
+   const observed=await t.store.transaction(db=>new JobRecoveryResults().get(db,operation));assert.ok(observed);
    await t.store.transaction(db=>executions.prepareRelease(db,{...scope,
-    termination:{workerId:scope.workerId,terminatedAt:new Date().toISOString(),evidenceDigest:'d'.repeat(64)}}));
+    termination:{workerId:scope.workerId,terminatedAt:new Date().toISOString(),evidenceDigest:'d'.repeat(64)},
+    cleanup:{installationId:randomUUID(),attempts:[observed]}}));
   }
  }
  const sourceUrl=new URL(url!);sourceUrl.pathname='/'+t.name;
@@ -269,7 +271,7 @@ test('real archive preserves occupied coding slots and worker identities while r
  }});
  const restored=await restoreBundle(t), recovery=new InstallationRecovery(restored,t.fence), store=new MemberStore(restored);
  await recovery.acceptRestore(t.bundle,pins,randomUUID());
- for(const table of ['job_executions','job_execution_slots','job_execution_authority','job_model_segments','job_cards','job_stop_proofs','job_operations','job_recovery_results']){
+ for(const table of ['job_executions','job_execution_slots','job_execution_authority','job_model_segments','job_cards','job_stop_proofs','job_operations','job_recovery_results','job_recovery_cleanups','job_artifacts']){
   const order=table==='job_execution_slots'?'slot':table==='job_cards'?'job_id,card_id':'job_id';
   const query=`SELECT * FROM birbcrew_ts.${table} ORDER BY ${order}`;
   assert.deepEqual((await restored.query(query)).rows,(await t.pool.query(query)).rows);

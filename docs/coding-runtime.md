@@ -121,6 +121,15 @@ holds ordinary admission; the link alone cannot authorize replacement execution.
 Ordinary Native dispatch also refuses owner-linked rows. Physical cleanup and named
 permission integration remain required before enabling that owner action.
 
+Recovery cleanup has a separate durable release preparation. It requires a complete
+matching enumeration of unknown runtime attempts and independent model-worker
+termination. It fences SQL before requesting runtime quiescence, and retains the
+slot if that acknowledgment is unavailable. A successful release records immutable
+cleanup evidence and frees the slot while leaving the job blocked, its unknown
+operations unchanged, and its Native history intact. This resource-release path
+does not grant a successor generation or linked dispatch permission. Controller
+policy will connect it to owner recovery after historical result adoption is wired.
+
 The checkpoint retains original native call IDs and arguments. Pending slots
 hold proposed calls or authoritative stored tool results. An unresolved batch
 cannot invoke the model. Once every slot is settled, a fresh worker restores

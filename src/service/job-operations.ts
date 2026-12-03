@@ -119,8 +119,8 @@ export class JobOperations {
     }
     const { rowCount } = await db.query(`SELECT 1 FROM birbcrew_ts.job_operations op WHERE op.job_id=$1
       AND op.state->>'kind' IN ('authorized','reserved','dispatched','uncertain')
-      AND NOT(op.state->>'kind'='uncertain' AND op.generation=$2 AND op.kind IN ('read','list','search','write','patch','command')
-        AND birbcrew_ts.repository_stopped_for_owner(op.job_id,op.generation))
+      AND NOT(op.state->>'kind'='uncertain' AND op.generation<=$2 AND op.kind IN ('read','list','search','write','patch','command')
+        AND ((op.generation=$2 AND birbcrew_ts.repository_stopped_for_owner(op.job_id,op.generation)) OR birbcrew_ts.recovery_cleanup_prepared(op.job_id,$2)))
       UNION ALL SELECT 1 FROM birbcrew_ts.job_model_segments WHERE job_id=$1 AND state->>'kind' IN ('reserved','started') LIMIT 1`, [value.jobId, value.generation]);
     if (rowCount) throw new OperationRefused("recovery_required");
     await db.query(`UPDATE birbcrew_ts.job_execution_authority SET phase='quiesced',termination=$3 WHERE owner_id=$1 AND job_id=$2`,

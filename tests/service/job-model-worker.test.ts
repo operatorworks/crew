@@ -7,6 +7,7 @@ import { readFileSync, readdirSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test, { type TestContext } from "node:test";
+import { operationIdSchema } from "@birbcrew/client/contract";
 import { withJobModelWorker } from "../../src/service/job-model-worker.ts";
 import { withJobWorkerLock } from "../../src/service/job-worker-lock.ts";
 import { OperationRefused } from "../../src/service/job-operations.ts";
@@ -58,6 +59,23 @@ test("a lost SQL completion replays the physically saved output and proof after 
   const result = await f.advance(); assert.equal(result.state.kind, "completed"); assert.equal(f.requests(), 1);
   assert.deepEqual(await f.readCheckpoint(), receipt.phase.outcome.checkpoint);
   assert.deepEqual(result.state.kind === "completed" ? result.state.termination : null, receipt.phase.termination);
+});
+
+test("recovery resource cleanup retains the actual Native termination receipt and history", async t => {
+  const f = await fixture(t), model = await f.advance(); assert.equal(model.state.kind, "completed");
+  const checkpoint = await f.readCheckpoint();
+  await f.store.transaction(async db => {
+    const job = await f.jobs.get(db, f.scope.ownerId, f.scope.jobId, true);
+    await f.jobs.transition(db, f.scope.ownerId, f.scope.jobId, { desired: job.desired, work: "blocked",
+      execution: { kind: "recovery_required", operationId: operationIdSchema.parse(model.segmentId) } });
+  });
+  const released = await withJobModelWorker(f.config, f.store, worker => worker.releaseRecovery({ ...f.scope, attempts: [] },
+    { ...runtimeAcknowledgment(f.scope.generation), async quiesce() {} }));
+  assert.equal(released.state.kind, "released");
+  assert.ok("cleanup" in released.state);
+  assert.deepEqual(released.state.termination, model.state.kind === "completed" ? model.state.termination : null);
+  assert.deepEqual(await f.readCheckpoint(), checkpoint); assert.equal(f.requests(), 1);
+  assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_recovery_cleanups")).rows[0].n, 1);
 });
 
 test("a committed model start without a process receipt is held, never relaunched", async t => {
