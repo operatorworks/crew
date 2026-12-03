@@ -135,6 +135,13 @@ clients require that matching artifact before enabling consent and echo its scop
 in the saved command. These contracts do not enable server-side linked dispatch;
 the authenticated journal transaction and private permission still need integration.
 
+Scope artifacts are created only from a matching unknown journal operation,
+finalized cleanup certificate, complete saved attempt enumeration, and private
+runtime scope readback. Repeated readback reuses the same immutable artifact.
+Its public projection retains the full typed request beside a bounded UTF-8
+preview. Recording this data leaves the unknown result, Native history, owner
+receipts and execution capacity unchanged.
+
 Recovery cleanup has a separate durable release preparation. It requires a complete
 matching enumeration of unknown runtime attempts and independent model-worker
 termination. It fences SQL before requesting runtime quiescence, and retains the

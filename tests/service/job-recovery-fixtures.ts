@@ -6,14 +6,14 @@ import { JobRecovery } from "../../src/service/job-recovery.ts";
 import { JobOperations } from "../../src/service/job-operations.ts";
 import { modelFixture } from "./job-model-fixtures.ts";
 
-export async function recoveryFixture(t: TestContext, kind: "command" | "model" = "command") {
+export async function recoveryFixture(t: TestContext, kind: "command" | "model" = "command", command = "printf fixture") {
   const f = await modelFixture(t), recovery = new JobRecovery(), operations = new JobOperations(), key = { ownerId: f.scope.ownerId, jobId: f.scope.jobId };
   let operationId: string;
   // SQL admission/uncertainty only: these tests do not start a repository
   // process or infer physical termination from a database row.
   if (kind === "command") {
     const operation = await f.store.transaction(db => operations.reserve(db, { ...key, generation: 1, episodeId: f.input.episodeId,
-      nativeCallId: "recovery-fixture", kind: "command", input: { kind: "command", command: "printf fixture", purpose: "test" } }));
+      nativeCallId: "recovery-fixture", kind: "command", input: { kind: "command", cwd: ".", command, purpose: "test", timeoutMs: 600000 } }));
     const target = { ...key, generation: 1, operationId: operation.operationId, attemptId: operation.attemptId };
     await f.store.transaction(db => operations.claimStart(db, target));
     await f.store.transaction(db => operations.markUncertain(db, { ...target, reason: "lost_reply" })); operationId = operation.operationId;

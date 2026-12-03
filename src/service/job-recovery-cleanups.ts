@@ -9,6 +9,8 @@ import { JobStore } from "./job-store.ts";
 
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const scope = codingJobKey.extend({ generation: z.int().positive().max(Number.MAX_SAFE_INTEGER), workerId: z.uuid() });
+export const recoveryCleanupAttempts = scope.extend({kind:z.literal("recovery_cleanup_attempts"),installationId:z.uuid(),attempts:z.array(runtimeAttempt)})
+  .refine(value=>Buffer.byteLength(JSON.stringify(value))<=1024*1024);
 export const recoveryCleanupEvidence = z.strictObject({ installationId: z.uuid(), attempts: z.array(runtimeAttempt) });
 export const recoveryCleanupRequest = scope.extend({ attempts: z.array(runtimeAttempt) })
   .refine(value => Buffer.byteLength(JSON.stringify(value)) <= 1024 * 1024, "Cleanup enumeration exceeds its evidence limit");
@@ -47,9 +49,8 @@ export async function prepareRecoveryCleanup(db: PoolClient, value: unknown) {
   if ((await db.query(`SELECT 1 FROM birbcrew_ts.job_model_segments WHERE worker_id=$1 AND state->'termination' IS DISTINCT FROM $2::jsonb`,
     [request.workerId, JSON.stringify(request.termination)])).rowCount) throw new OperationRefused("operation_conflict");
   const attempts = [...request.attempts].sort((a, b) => a.operationId.localeCompare(b.operationId));
-  const body = { kind: "recovery_cleanup_attempts", ownerId: request.ownerId, jobId: request.jobId, generation: request.generation,
-    workerId: request.workerId, installationId: request.installationId, attempts };
-  if (Buffer.byteLength(JSON.stringify(body)) > 1024 * 1024) throw new OperationRefused("recovery_required");
+  const body = recoveryCleanupAttempts.parse({ kind: "recovery_cleanup_attempts", ownerId: request.ownerId, jobId: request.jobId, generation: request.generation,
+    workerId: request.workerId, installationId: request.installationId, attempts });
   const record = preparation.parse({ ownerId: request.ownerId, jobId: request.jobId, generation: request.generation,
     workerId: request.workerId, installationId: request.installationId, termination: request.termination,
     attemptsArtifactId: randomUUID(), attemptsDigest: canonicalDigest(body), preparedAt: new Date().toISOString() });
