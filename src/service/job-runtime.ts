@@ -7,7 +7,7 @@ import { canonicalDigest } from "./canonical-json.ts";
 import { JobDocker, type ContainerObservation } from "./job-docker.ts";
 import { JobWorkspaces } from "./job-workspace-client.ts";
 import { codingToolOutcome } from "./job-tools.ts";
-import { RuntimeState, RuntimeRefused, runtimeDispatch, runtimeTarget, runtimeScope, runtimeExit, runtimeTermination, runtimeAcknowledgment, type RuntimeAttempt } from "./job-runtime-state.ts";
+import { RuntimeState, RuntimeRefused, runtimeDispatch, runtimeTarget, runtimeScope, runtimeExit, runtimeTermination, runtimeAcknowledgment, runtimeLinkedScope, type RuntimeAttempt } from "./job-runtime-state.ts";
 
 export const jobNetworkLease = z.strictObject({ jobId: z.uuid(), name: z.string().regex(/^crew-job-[a-f0-9-]{36}$/),
   proxy: z.string().url().refine(value => /^http:\/\/[0-9.]+:8080$/.test(value)) });
@@ -70,6 +70,18 @@ export class JobRuntime {
   }
   adopt(input: unknown) { return this.options.state.serial(() => this.options.state.adopt(input)); }
   authorizeLinkedOperation(input: unknown) { return this.options.state.serial(() => this.options.state.authorizeLinkedOperation(input)); }
+  /** Read through the current generation, returning the original attempt's
+   * generation. The lease identifies provisioned scope, not mutable file bytes. */
+  inspectLinkedScope(input: unknown) {
+    const value = runtimeTarget.parse(input), { state, workspaces } = this.options;
+    return state.serial(async () => {
+      const original = state.get(value), saved = state.snapshot();
+      if (original.generation > value.generation || original.phase.kind !== "uncertain" || !original.phase.termination) throw hold();
+      const workspace = await workspaces.allocate(value.jobId);
+      return runtimeLinkedScope.parse({ ...value, generation: original.generation, installationId: saved.installationId, policyDigest: saved.policyDigest,
+        workspaceDigest: canonicalDigest(workspace), inputDigest: original.inputDigest, terminationDigest: canonicalDigest(original.phase.termination) });
+    });
+  }
   status(input: unknown) {
     const value = runtimeTarget.parse(input);
     return this.options.state.serial(async () => this.observe(this.options.state.get(value)));

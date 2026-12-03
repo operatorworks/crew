@@ -18,6 +18,8 @@ export const runtimeAdoption = z.strictObject({ jobId: uuid, previousGeneration:
 export const runtimeAcknowledgment = runtimeTarget.extend({ resultDigest: digest });
 export const runtimeLinkedOperation = runtimeTarget.extend({ commandId: uuid, newOperationId: uuid, newAttemptId: uuid,
   inputDigest: digest, terminationDigest: digest });
+export const runtimeLinkedScope = runtimeTarget.extend({ installationId: uuid, policyDigest: digest, workspaceDigest: digest,
+  inputDigest: digest, terminationDigest: digest });
 export const runtimeExit = z.strictObject({ containerId, finishedAt: z.iso.datetime(), exitCode: z.int().min(0).max(255),
   noDescendants: z.literal(true), evidenceDigest: digest });
 export const runtimeTermination = runtimeExit.omit({ finishedAt: true, exitCode: true }).extend({ terminatedAt: z.iso.datetime() });

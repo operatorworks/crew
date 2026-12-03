@@ -121,6 +121,13 @@ holds ordinary admission; the link alone cannot authorize replacement execution.
 Ordinary Native dispatch also refuses owner-linked rows. Physical cleanup and named
 permission integration remain required before enabling that owner action.
 
+The private runtime's linked-scope readback binds the original attempt and input,
+its termination proof, installation, runtime policy, and verified workspace lease.
+The lease digest identifies the provisioned workspace and security limits; it makes
+no assertion about mutable file contents. Readback uses the current generation and
+returns the original attempt's generation, so the same scope can be rechecked
+after an empty paused generation. A scope readback supplies no dispatch permission.
+
 Recovery cleanup has a separate durable release preparation. It requires a complete
 matching enumeration of unknown runtime attempts and independent model-worker
 termination. It fences SQL before requesting runtime quiescence, and retains the

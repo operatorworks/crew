@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
-import { runtimeAttempt, RuntimeRefused, type RuntimeAttempt } from "../../../src/service/job-runtime-state.ts";
+import { runtimeAttempt, runtimeLinkedScope, RuntimeRefused, type RuntimeAttempt } from "../../../src/service/job-runtime-state.ts";
 import { JobRuntimeClient, runtimeClientConfiguration } from "../../../src/service/job-runtime-client.ts";
 import { canonicalDigest } from "../../../src/service/canonical-json.ts";
 import { networkFixtures } from "./network-fixtures.mts";
@@ -51,6 +51,7 @@ async function start(retry = 0): Promise<{ child: ReturnType<typeof spawn>; exit
         switch (action) {
           case "adopt": result = { result: await client.adopt(value) }; break;
           case "authorize-linked-operation": result = { result: await client.authorizeLinkedOperation(value) }; break;
+          case "inspect-linked-scope": result = { result: await client.inspectLinkedScope(value) }; break;
           case "dispatch": result = { result: await client.dispatch(value) }; break;
           case "status": result = { result: await client.status(value) }; break;
           case "acknowledge": result = { result: await client.acknowledge(value) }; break;
@@ -214,6 +215,7 @@ try {
     const longB = { ...target(jobB, 2), request: command(`node -e ${quotedHeartbeat}`) };
     const activeA = runtimeAttempt.parse(await invoke("dispatch", longA)), activeB = runtimeAttempt.parse(await invoke("dispatch", longB));
     assert.equal(activeA.phase.kind, "running"); assert.equal(activeB.phase.kind, "running");
+    assert.deepEqual(await manager.call("inspect-linked-scope", { jobId: jobB, generation: 2, operationId: longB.operationId, attemptId: longB.attemptId }), { code: "runtime_recovery_required" });
     const thirdJob = randomUUID(); await invoke("adopt", { jobId: thirdJob, previousGeneration: 0, adoptionId: randomUUID() });
     assert.deepEqual(await manager.call("dispatch", { ...target(thirdJob), request: command("false") }), { code: "runtime_busy" });
     await delay(500);
@@ -246,6 +248,13 @@ try {
     await invoke("terminate", { jobId: jobA, generation: 4 });
     assert.deepEqual(await invoke("terminate", { jobId: jobB, generation: 2 }), terminated);
     if (killed.phase.kind !== "uncertain" || !killed.phase.termination) throw new Error("Missing actual termination proof");
+    const scopeTarget = { jobId: jobB, generation: 2, operationId: killed.operationId, attemptId: killed.attemptId };
+    const linkedScope = runtimeLinkedScope.parse(await invoke("inspect-linked-scope", scopeTarget));
+    assert.equal(linkedScope.installationId, config.installationId); assert.equal(linkedScope.policyDigest, config.policyDigest);
+    assert.equal(linkedScope.inputDigest, killed.inputDigest); assert.equal(linkedScope.terminationDigest, canonicalDigest(killed.phase.termination));
+    assert.deepEqual(await invoke("inspect-linked-scope", scopeTarget), linkedScope);
+    assert.deepEqual(await manager.call("inspect-linked-scope", { ...scopeTarget, operationId: randomUUID() }), { code: "runtime_conflict" });
+    await writeFile(join(config.output, "linked-operation-scope.json"), JSON.stringify(linkedScope));
     const linked = { jobId: jobB, generation: 2, operationId: killed.operationId, attemptId: killed.attemptId,
       commandId: randomUUID(), newOperationId: randomUUID(), newAttemptId: randomUUID(), inputDigest: killed.inputDigest,
       terminationDigest: canonicalDigest(killed.phase.termination) };
@@ -256,7 +265,9 @@ try {
     assert.equal(await invoke("adopt", { jobId: jobB, previousGeneration: 2, adoptionId: randomUUID() }), 3);
     assert.deepEqual(await manager.call("dispatch", { ...target(jobB, 3), request: longB.request }), { code: "runtime_conflict" });
     await invoke("quiesce", { jobId: jobB, generation: 3 });
+    assert.deepEqual(await invoke("inspect-linked-scope", { ...scopeTarget, generation: 3 }), linkedScope);
     assert.equal(await invoke("adopt", { jobId: jobB, previousGeneration: 3, adoptionId: randomUUID() }), 4);
+    assert.deepEqual(await invoke("inspect-linked-scope", { ...scopeTarget, generation: 4 }), linkedScope);
     const successor = { jobId: jobB, generation: 4, operationId: linked.newOperationId, attemptId: linked.newAttemptId, request: longB.request };
     assert.deepEqual(await manager.call("dispatch", { ...successor, request: command("printf changed_scope_must_not_run") }), { code: "runtime_conflict" });
     assert.equal(runtimeAttempt.parse(await invoke("dispatch", successor)).phase.kind, "running");
@@ -277,6 +288,7 @@ try {
       lostTerminationReplyAndRestartRecovered: true, adoptionReplayAfterTerminationAndQuiescence: true, quiescedUnknownStillRefusesSuccessor: true,
       explicitLinkedRuntimeScope: true, originalUnknownPreservedAfterLinkedAttempt: true, linkedAttemptCannotAuthorizeFurtherRetry: true,
       linkedAuthorizationSurvivedUnstartedGeneration: true,
+      linkedOperationScopeBound: true,
       ipv6ProxyAndLiteralBoundaryCases: true, sqlPiToolDeliveryIntegration: "passed", temporalWorkflowIntegration: "passed" }));
   }
 } catch (error) {
