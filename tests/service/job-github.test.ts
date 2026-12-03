@@ -1,0 +1,204 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { Agent, createServer } from "node:https";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { connect } from "node:tls";
+import test, { type TestContext } from "node:test";
+import { githubRepositorySchema } from "@birbcrew/client/contract";
+import { JobGitHub, GitHubBrokerRefused, githubApiVersion } from "../../src/service/job-github.ts";
+import { draftPullPlan, conversationCommentPlan, githubPublicationBody, reconcileDraftPull, reconcileConversationComment } from "../../src/service/job-github-contract.ts";
+
+const token = "fixture_only_gh_token_without_live_access";
+const repository = githubRepositorySchema.parse({ host: "github.com", owner: "crew-fixture", name: "repository" });
+const principal = { id: 1234, login: "fixture-principal" }, timestamp = "2026-12-03T00:00:00Z";
+function prepared() {
+  const jobId = randomUUID();
+  return draftPullPlan.parse({ repository, repositoryId: 99, jobId, operationId: randomUUID(), principalId: principal.id,
+    head: `codex/crew-${jobId}`, base: "main", target: { format: "sha1", hex: "a".repeat(40) },
+    title: "Exact title", text: 'Literal `$(touch never)` and "quotes"\n🪶' });
+}
+function pull(plan: ReturnType<typeof prepared>) {
+  const repo = { id: 99, full_name: `${repository.owner}/${repository.name}` };
+  return { id: 4321, number: 17, node_id: "PR_fixture", state: "open", draft: true, title: plan.title, body: githubPublicationBody(plan), user: principal,
+    head: { ref: plan.head, sha: plan.target.hex, repo }, base: { ref: plan.base, sha: "b".repeat(40), repo },
+    html_url: `https://github.com/${repo.full_name}/pull/17`, created_at: timestamp, updated_at: timestamp, merged_at: null } satisfies Parameters<typeof reconcileDraftPull>[1][number];
+}
+type Received = { path: string; method: string; authorization: string | undefined; version: string | string[] | undefined; body: unknown };
+type Reply = { status: number; body: unknown; headers?: Record<string,string>; disconnect?: boolean };
+async function fixture(t: TestContext,handler: (request: Received) => Reply) {
+  const directory = await mkdtemp(join(tmpdir(),"crew-gh-")), key = join(directory,"key.pem"), certificate = join(directory,"cert.pem");
+  execFileSync("/usr/bin/openssl",["req","-x509","-newkey","rsa:2048","-nodes","-keyout",key,"-out",certificate,"-days","1",
+    "-subj","/CN=api.github.com","-addext","subjectAltName=DNS:api.github.com"],{ stdio: "ignore" });
+  const cert = await readFile(certificate), received: Received[] = [];
+  const server = createServer({ key: await readFile(key), cert },(request,response) => {
+    void (async () => {
+      const chunks = []; for await (const chunk of request) { assert.ok(Buffer.isBuffer(chunk)); chunks.push(chunk); }
+      const raw = Buffer.concat(chunks).toString(), body: unknown = raw ? JSON.parse(raw) : null;
+      const record = { path: request.url ?? "", method: request.method ?? "", authorization: request.headers.authorization,
+        version: request.headers["x-github-api-version"], body }; received.push(record);
+      const reply = handler(record); if (reply.disconnect) { request.socket.destroy(); return; }
+      response.writeHead(reply.status,{ "Content-Type": "application/json", ...reply.headers }); response.end(JSON.stringify(reply.body));
+    })().catch(error => response.destroy(error));
+  });
+  await new Promise<void>(resolve => server.listen(0,"127.0.0.1",resolve));
+  const address = server.address(); assert.ok(address && typeof address !== "string");
+  const agent = new Agent({ keepAlive: false });
+  // Real TLS, certificate validation and gh requests; only the network address
+  // is routed into this owned fixture. No DNS or external connection occurs.
+  agent.createConnection = () => connect({ host: "127.0.0.1", port: address.port, servername: "api.github.com", ca: cert });
+  t.after(async () => { agent.destroy(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); await rm(directory,{ recursive: true, force: true }); });
+  const api = await JobGitHub.open({ directory, token },{ agent });
+  t.after(() => api.close());
+  return { api, received, directory, assertClean: async () => assert.ok(!(await readdir(directory)).some(name => name.startsWith(".crew-gh-"))) };
+}
+
+test("fixed GitHub reads use the actual gh binary with synthetic private config, pinned version and owned TLS", async t => {
+  const f = await fixture(t,request => { assert.equal(request.path,"/user"); return { status: 200, body: { ...principal, ignored_private_field: "not retained" } }; });
+  assert.deepEqual(await f.api.principal(),principal);
+  assert.deepEqual(f.received,[{ path: "/user", method: "GET", authorization: `Bearer ${token}`, version: githubApiVersion, body: null }]);
+  await f.assertClean();
+});
+
+test("draft creation sends only the fixed draft recipe and literal body bytes, then validates its returned binding", async t => {
+  const plan = prepared(), expected = pull(plan);
+  const f = await fixture(t,request => {
+    if (request.path === "/user") return { status: 200, body: principal };
+    if (request.path === `/repos/${repository.owner}/${repository.name}`) return { status: 200, body: { id: 99, full_name: `${repository.owner}/${repository.name}`, html_url: `https://github.com/${repository.owner}/${repository.name}`, default_branch: "main" } };
+    return { status: 201, body: expected };
+  });
+  assert.deepEqual(await f.api.createDraft(plan),expected);
+  assert.deepEqual(f.received[2],{ path: `/repos/${repository.owner}/${repository.name}/pulls`, method: "POST", authorization: `Bearer ${token}`, version: githubApiVersion,
+    body: { head: plan.head, base: plan.base, title: plan.title, body: githubPublicationBody(plan), draft: true, maintainer_can_modify: false } });
+  assert.equal(f.received.length,3); await f.assertClean();
+});
+
+test("draft readback follows all open and closed pages without sending another publication", async t => {
+  const plan = prepared(), expected = { ...pull(plan), state: "closed" } satisfies Parameters<typeof reconcileDraftPull>[1][number];
+  const f = await fixture(t,request => {
+    assert.equal(request.method,"GET"); const url = new URL(`https://api.github.com${request.path}`);
+    assert.equal(url.searchParams.get("state"),"all"); assert.equal(url.searchParams.get("head"),`${repository.owner}:${plan.head}`);
+    if (url.searchParams.get("page") === "1") {
+      url.searchParams.set("page","2"); return { status: 200, body: [], headers: { Link: `<${url}>; rel="next"` } };
+    }
+    return { status: 200, body: [expected] };
+  });
+  assert.deepEqual(await f.api.inspectDraft(plan),{ kind: "verified", pull: expected });
+  assert.equal(f.received.length,2); await f.assertClean();
+});
+
+test("a lost draft reply is read back as one object without repeating its write", async t => {
+  const plan = prepared(), expected = pull(plan); let created = 0;
+  const f = await fixture(t,request => {
+    if (request.path === "/user") return { status: 200, body: principal };
+    if (request.path === `/repos/${repository.owner}/${repository.name}`) return { status: 200, body: { id: 99, full_name: `${repository.owner}/${repository.name}`, html_url: `https://github.com/${repository.owner}/${repository.name}`, default_branch: "main" } };
+    if (request.method === "POST") { created++; return { status: 201, body: expected, disconnect: true }; }
+    return { status: 200, body: [expected] };
+  });
+  await assert.rejects(f.api.createDraft(plan),GitHubBrokerRefused);
+  assert.deepEqual(await f.api.inspectDraft(plan),{ kind: "verified", pull: expected });
+  assert.equal(created,1); assert.equal(f.received.filter(value => value.method === "POST").length,1); await f.assertClean();
+});
+
+test("copied markers, changed content, advanced heads and multiple matching PRs remain conflicts", () => {
+  const plan = prepared(), expected = pull(plan);
+  for (const other of [
+    { ...expected, user: { ...principal, id: principal.id + 1 } },
+    { ...expected, body: expected.body + "\nEdited" },
+    { ...expected, head: { ...expected.head, sha: "c".repeat(40) } },
+    { ...expected, draft: false },
+    { ...expected, head: { ...expected.head, repo: { ...expected.head.repo, full_name: "foreign/repository" } } },
+  ]) assert.deepEqual(reconcileDraftPull(plan,[other]),{ kind: "conflict" });
+  assert.deepEqual(reconcileDraftPull(plan,[expected,{ ...expected, id: 4322, number: 18, html_url: expected.html_url.replace("17","18") }]),{ kind: "conflict" });
+  assert.deepEqual(reconcileDraftPull(plan,[]),{ kind: "absent" });
+});
+
+test("redirects and foreign pagination links cannot send credentials or requests to another route", async t => {
+  const plan = prepared(); let mode = "redirect";
+  const f = await fixture(t,(): Reply => mode === "redirect" ? { status: 307, body: {}, headers: { Location: "https://api.github.com/unexpected" } } :
+    { status: 200, body: [], headers: { Link: '<https://attacker.invalid/repos/crew-fixture/repository/pulls?page=2>; rel="next"' } });
+  await assert.rejects(f.api.principal(),GitHubBrokerRefused); assert.equal(f.received.length,1);
+  mode = "pagination"; await assert.rejects(f.api.inspectDraft(plan),GitHubBrokerRefused); assert.equal(f.received.length,2);
+  assert.ok(f.received.every(request => !request.path.includes("unexpected"))); await f.assertClean();
+});
+
+test("conversation replies use the issue comment feed with exact principal, PR and marked content", async t => {
+  const original = prepared(), expected = pull(original), plan = conversationCommentPlan.parse({ repository, repositoryId: 99, jobId: original.jobId, operationId: randomUUID(),
+    principalId: principal.id, number: expected.number, pullId: expected.id, text: "Literal conversation reply" });
+  const comment = { id: 551, node_id: "IC_fixture", body: githubPublicationBody(plan), user: principal,
+    issue_url: `https://api.github.com/repos/${repository.owner}/${repository.name}/issues/17`,
+    html_url: `https://github.com/${repository.owner}/${repository.name}/pull/17#issuecomment-551`, created_at: timestamp, updated_at: timestamp };
+  const f = await fixture(t,request => {
+    if (request.path === "/user") return { status: 200, body: principal };
+    if (request.path.endsWith("/pulls/17")) return { status: 200, body: expected };
+    assert.ok(request.path.startsWith(`/repos/${repository.owner}/${repository.name}/issues/17/comments`));
+    return request.method === "POST" ? { status: 201, body: comment } : { status: 200, body: [comment] };
+  });
+  assert.deepEqual(await f.api.createComment(plan),comment);
+  assert.deepEqual(await f.api.inspectComment(plan),{ kind: "verified", comment });
+  assert.deepEqual(reconcileConversationComment(plan,[{ ...comment, user: { ...principal, id: 22 } }]),{ kind: "conflict" });
+  assert.deepEqual(reconcileConversationComment(plan,[{ ...comment, body: comment.body + "Edited" }]),{ kind: "conflict" });
+  assert.deepEqual(reconcileConversationComment(plan,[{ ...comment, issue_url: comment.issue_url.replace("issues/17","issues/18") }]),{ kind: "conflict" });
+  assert.equal(f.received.filter(value => value.method === "POST").length,1); await f.assertClean();
+});
+
+test("a changed authenticated principal refuses publication before the POST", async t => {
+  const f = await fixture(t,() => ({ status: 200, body: { ...principal, id: 17 } }));
+  await assert.rejects(f.api.createDraft(prepared()),GitHubBrokerRefused);
+  assert.equal(f.received.length,1); assert.equal(f.received[0].method,"GET"); await f.assertClean();
+});
+
+test("a failed later page and the bounded pagination ceiling never become an absent publication", async t => {
+  const plan = prepared(); let ceiling = false;
+  const f = await fixture(t,request => {
+    const url = new URL(`https://api.github.com${request.path}`), page = Number(url.searchParams.get("page"));
+    if (!ceiling && page === 2) return { status: 503, body: { message: "Owned fixture unavailable" } };
+    url.searchParams.set("page",String(page + 1)); url.searchParams.sort();
+    return { status: 200, body: [], headers: { Link: `<${url}>; rel="next"` } };
+  });
+  await assert.rejects(f.api.inspectDraft(plan),GitHubBrokerRefused); assert.equal(f.received.length,2);
+  ceiling = true;
+  await assert.rejects(f.api.inspectDraft(plan),error => error instanceof GitHubBrokerRefused && error.code === "github_read_limit");
+  assert.equal(f.received.length,66); assert.ok(f.received.every(value => value.method === "GET")); await f.assertClean();
+});
+
+test("recreated repository identity and unavailable remote data refuse writes and readback", async t => {
+  const plan = prepared(); let mode = "recreated";
+  const f = await fixture(t,request => {
+    if (request.path === "/user") return { status: 200, body: principal };
+    if (mode === "recreated") return { status: 200, body: { id: 100, full_name: `${repository.owner}/${repository.name}`, html_url: `https://github.com/${repository.owner}/${repository.name}`, default_branch: "main" } };
+    return { status: 200, body: "x".repeat(8 * 1024 ** 2) };
+  });
+  await assert.rejects(f.api.createDraft(plan),GitHubBrokerRefused);
+  assert.ok(f.received.every(value => value.method === "GET")); mode = "oversize";
+  await assert.rejects(f.api.inspectDraft(plan),GitHubBrokerRefused); await f.assertClean();
+});
+
+test("JSON escaping preserves a bounded literal publication body instead of changing its bytes", async t => {
+  const plan = draftPullPlan.parse({ ...prepared(), text: "\v".repeat(59999) }), expected = pull(plan);
+  const f = await fixture(t,request => {
+    if (request.path === "/user") return { status: 200, body: principal };
+    if (request.method === "GET") return { status: 200, body: { id: 99, full_name: `${repository.owner}/${repository.name}`, html_url: `https://github.com/${repository.owner}/${repository.name}`, default_branch: "main" } };
+    return { status: 201, body: expected };
+  });
+  assert.deepEqual(await f.api.createDraft(plan),expected);
+  assert.equal(f.received.filter(value => value.method === "POST").length,1); await f.assertClean();
+});
+
+test("a lost conversation reply is reconciled through its own feed, without posting twice", async t => {
+  const original = prepared(), expected = pull(original), plan = conversationCommentPlan.parse({ repository, repositoryId: 99, jobId: original.jobId,
+    operationId: randomUUID(), principalId: principal.id, number: 17, pullId: expected.id, text: "One reply only" });
+  const comment = { id: 552, node_id: "IC_lost_reply", body: githubPublicationBody(plan), user: principal,
+    issue_url: `https://api.github.com/repos/${repository.owner}/${repository.name}/issues/17`,
+    html_url: `https://github.com/${repository.owner}/${repository.name}/pull/17#issuecomment-552`, created_at: timestamp, updated_at: timestamp };
+  const f = await fixture(t,request => {
+    if (request.path === "/user") return { status: 200, body: principal };
+    if (request.path.endsWith("/pulls/17")) return { status: 200, body: expected };
+    return request.method === "POST" ? { status: 201, body: comment, disconnect: true } : { status: 200, body: [comment] };
+  });
+  await assert.rejects(f.api.createComment(plan),GitHubBrokerRefused);
+  assert.deepEqual(await f.api.inspectComment(plan),{ kind: "verified", comment });
+  assert.equal(f.received.filter(value => value.method === "POST").length,1); await f.assertClean();
+});

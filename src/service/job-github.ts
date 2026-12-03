@@ -1,0 +1,181 @@
+import { execFile } from "node:child_process";
+import { once } from "node:events";
+import { constants } from "node:fs";
+import { createServer, type IncomingMessage, type ServerResponse, type ClientRequest } from "node:http";
+import { request as httpsRequest, Agent } from "node:https";
+import { lstat, mkdtemp, open, realpath, rm, writeFile, type FileHandle } from "node:fs/promises";
+import { isAbsolute, join } from "node:path";
+import { z } from "zod";
+import { githubRepositorySchema } from "@birbcrew/client/contract";
+import { draftPullPlan, conversationCommentPlan, githubBranch, githubPrincipal, githubIssue, githubPull, githubConversationComment,
+  githubRepositoryName, githubPullBinding, githubRepositoryFacts, githubPublicationBody, reconcileDraftPull, reconcileConversationComment } from "./job-github-contract.ts";
+
+export const githubApiVersion = "2026-03-10";
+const maximumResponseBytes = 8 * 1024 ** 2, maximumRequestBytes = 512 * 1024, maximumPages = 64;
+const number = z.int().positive().max(Number.MAX_SAFE_INTEGER);
+const repositoryNumber = z.strictObject({ repository: githubRepositorySchema, number });
+const configuration = z.strictObject({ directory: z.string().refine(value => isAbsolute(value) && value !== "/" && !value.includes("\0")),
+  token: z.string().regex(/^[A-Za-z0-9_-]{20,512}$/) });
+export class GitHubBrokerRefused extends Error {
+  readonly code: "github_unavailable" | "github_conflict" | "github_read_limit";
+  constructor(code: GitHubBrokerRefused["code"]) { super(code); this.name = "GitHubBrokerRefused"; this.code = code; }
+}
+const unavailable = () => new GitHubBrokerRefused("github_unavailable");
+const conflict = () => new GitHubBrokerRefused("github_conflict");
+
+/** Credentialed recipes run only inside the gated broker worker. The token
+ * comes from its trusted credential loader, never IPC or model arguments.
+ * There is no public endpoint, arbitrary gh argv, or automatic write retry. */
+export class JobGitHub {
+  private readonly config: z.infer<typeof configuration>;
+  private readonly agent: Agent;
+  private readonly root: FileHandle;
+  private readonly ownAgent: boolean;
+  private constructor(config: z.infer<typeof configuration>,root: FileHandle,agent: Agent | undefined) {
+    this.config = config; this.root = root; this.ownAgent = agent === undefined; this.agent = agent ?? new Agent({ keepAlive: false });
+  }
+  static async open(input: unknown,network?: { agent: Agent }) {
+    const config = configuration.parse(input), root = await open(config.directory,constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    try {
+      const client = new JobGitHub(config,root,network?.agent); await client.verifyDirectory(); return client;
+    } catch (error) { await root.close(); throw error; }
+  }
+  async close() { if (this.ownAgent) this.agent.destroy(); await this.root.close(); }
+  private async verifyDirectory() {
+    const metadata = await lstat(this.config.directory), pinned = await this.root.stat();
+    const uid = process.getuid?.();
+    if (uid === undefined || uid < 1000 || process.geteuid?.() !== uid ||
+        !metadata.isDirectory() || metadata.uid !== uid || (metadata.mode & 0o7777) !== 0o700 ||
+        metadata.dev !== pinned.dev || metadata.ino !== pinned.ino || await realpath(this.config.directory) !== this.config.directory) throw conflict();
+  }
+  private async invoke(method: "GET" | "POST",path: string,body: object | null = null) {
+    await this.verifyDirectory();
+    const directory = await mkdtemp(join(this.config.directory,".crew-gh-")), socket = join(directory,"api.sock");
+    const payload = body === null ? Buffer.alloc(0) : Buffer.from(JSON.stringify(body)), token = this.config.token;
+    let calls = 0, response: { status: number; link: string | null; body: Buffer } | null = null;
+    const active = new Set<ClientRequest>();
+    const server = createServer((request,reply) => { void forward(request,reply).catch(() => { if (!reply.headersSent) reply.writeHead(502); reply.end(); }); });
+    const forward = async (incoming: IncomingMessage,reply: ServerResponse) => {
+      // gh follows redirects itself. Its private Unix transport therefore goes
+      // through this one-request adapter, whose fixed HTTPS request cannot.
+      if (++calls !== 1 || incoming.method !== method || incoming.url !== path || incoming.headers.host !== "api.github.com" ||
+          incoming.headers.authorization !== `token ${token}` || incoming.headers["x-github-api-version"] !== githubApiVersion) throw conflict();
+      const chunks: Buffer[] = []; let bytes = 0;
+      for await (const chunk of incoming) {
+        if (!Buffer.isBuffer(chunk)) throw conflict(); bytes += chunk.length; if (bytes > maximumRequestBytes) throw conflict(); chunks.push(chunk);
+      }
+      if (!Buffer.concat(chunks).equals(payload)) throw conflict();
+      const observed = await new Promise<{ status: number; link: string | null; body: Buffer }>((resolve,reject) => {
+        const upstream = httpsRequest({ hostname: "api.github.com", port: 443, method, path, agent: this.agent, rejectUnauthorized: true,
+          headers: { Accept: "application/vnd.github+json", "X-GitHub-Api-Version": githubApiVersion, Authorization: `Bearer ${token}`,
+            "User-Agent": "Crew-Broker", ...(body === null ? {} : { "Content-Type": "application/json", "Content-Length": payload.length }) } },result => {
+          const status = result.statusCode ?? 0;
+          if (status < 200 || status >= 300) { result.resume(); reject(unavailable()); return; }
+          const chunks: Buffer[] = []; let bytes = 0;
+          result.on("data",(chunk: unknown) => {
+            if (!Buffer.isBuffer(chunk)) { upstream.destroy(unavailable()); return; }
+            bytes += chunk.length; if (bytes > maximumResponseBytes) { upstream.destroy(new GitHubBrokerRefused("github_read_limit")); return; } chunks.push(chunk);
+          });
+          result.once("error",reject);
+          result.once("end",() => {
+            const link = result.headers.link ?? null;
+            if (link !== null && typeof link !== "string") { reject(conflict()); return; }
+            resolve({ status, link, body: Buffer.concat(chunks) });
+          });
+        });
+        active.add(upstream); upstream.once("close",() => active.delete(upstream)); upstream.once("error",reject);
+        upstream.setTimeout(20000,() => upstream.destroy(unavailable())); upstream.end(payload);
+      });
+      response = observed; reply.writeHead(observed.status,{ "Content-Type": "application/json" }); reply.end(observed.body);
+    };
+    try {
+      await writeFile(join(directory,"config.yml"),`http_unix_socket: ${JSON.stringify(socket)}\n`,{ mode: 0o600 });
+      server.listen(socket); await once(server,"listening");
+      const args = ["api","--hostname","github.com","--method",method,"--silent","-H","Accept: application/vnd.github+json","-H",`X-GitHub-Api-Version: ${githubApiVersion}`,
+        ...(body === null ? [] : ["--input","-"]),path.slice(1)];
+      await new Promise<void>((resolve,reject) => {
+        const child = execFile("/usr/bin/gh",args,{ cwd: directory, env: { PATH: "/usr/bin:/bin", HOME: directory, XDG_CONFIG_HOME: directory,
+          GH_CONFIG_DIR: directory, GH_TOKEN: token, GH_HOST: "github.com", GH_PROMPT_DISABLED: "1", GH_PAGER: "/bin/cat",
+          GH_NO_UPDATE_NOTIFIER: "1", GH_NO_EXTENSION_UPDATE_NOTIFIER: "1", LANG: "C.UTF-8", TZ: "UTC" },
+          timeout: 30000, killSignal: "SIGKILL", maxBuffer: maximumResponseBytes },error => error ? reject(unavailable()) : resolve());
+        child.stdin?.on("error",() => {}); child.stdin?.end(payload);
+      });
+      // The response is assigned by the async request handler, before gh exits.
+      const observed = z.object({ status: number, link: z.string().max(16384).nullable(), body: z.instanceof(Buffer) }).parse(response);
+      if (calls !== 1) throw conflict();
+      const parsed: unknown = JSON.parse(new TextDecoder("utf-8",{ fatal: true }).decode(observed.body));
+      return { status: observed.status, link: observed.link, body: parsed };
+    } catch (error) { if (error instanceof GitHubBrokerRefused) throw error; throw unavailable(); }
+    finally {
+      for (const request of active) request.destroy();
+      server.closeAllConnections(); if (server.listening) await new Promise<void>(resolve => server.close(() => resolve()));
+      await rm(directory,{ recursive: true, force: true });
+    }
+  }
+  private nextPage(link: string | null,path: string,page: number) {
+    if (!link) return false;
+    const links = link.split(",").map(part => /^\s*<([^<>]+)>;\s*rel="(next|prev|first|last)"\s*$/.exec(part));
+    if (links.some(value => !value)) throw conflict();
+    const next = links.filter(value => value?.[2] === "next");
+    if (next.length > 1) throw conflict();
+    if (!next.length) return false;
+    const target = new URL(next[0]?.[1] ?? ""), expected = new URL(`https://api.github.com${path}`);
+    expected.searchParams.set("page",String(page + 1));
+    target.searchParams.sort(); expected.searchParams.sort();
+    if (target.href !== expected.href) throw conflict();
+    if (page >= maximumPages) throw new GitHubBrokerRefused("github_read_limit");
+    return true;
+  }
+  async principal() { return githubPrincipal.parse((await this.invoke("GET","/user")).body); }
+  async repository(input: unknown) {
+    const repository = githubRepositorySchema.parse(input), name = githubRepositoryName(repository);
+    const facts = githubRepositoryFacts.parse((await this.invoke("GET",`/repos/${name}`)).body);
+    if (facts.full_name.toLowerCase() !== name || facts.html_url !== `https://github.com/${facts.full_name}`) throw conflict(); return facts;
+  }
+  async issue(input: unknown) {
+    const value = repositoryNumber.parse(input), name = githubRepositoryName(value.repository);
+    const issue = githubIssue.parse((await this.invoke("GET",`/repos/${name}/issues/${value.number}`)).body);
+    if (issue.number !== value.number || issue.html_url.toLowerCase() !== `https://github.com/${name}/issues/${value.number}`) throw conflict();
+    return issue;
+  }
+  async pull(input: unknown) {
+    const value = repositoryNumber.parse(input), pull = githubPull.parse((await this.invoke("GET",`/repos/${githubRepositoryName(value.repository)}/pulls/${value.number}`)).body);
+    if (pull.number !== value.number || !githubPullBinding(pull,value.repository)) throw conflict(); return pull;
+  }
+  async inspectDraft(input: unknown) {
+    const plan = draftPullPlan.parse(input), query = new URLSearchParams({ state: "all", head: `${plan.repository.owner}:${plan.head}`, base: plan.base,
+      sort: "created", direction: "asc", per_page: "100", page: "1" });
+    const path = `/repos/${githubRepositoryName(plan.repository)}/pulls?${query}`, observations: z.infer<typeof githubPull>[] = [];
+    for (let page = 1;;page++) {
+      const target = new URL(`https://api.github.com${path}`); target.searchParams.set("page",String(page));
+      const result = await this.invoke("GET",target.pathname + target.search), values = z.array(githubPull).max(100).parse(result.body); observations.push(...values);
+      if (!this.nextPage(result.link,path,page)) return reconcileDraftPull(plan,observations);
+    }
+  }
+  async inspectComment(input: unknown) {
+    const plan = conversationCommentPlan.parse(input), path = `/repos/${githubRepositoryName(plan.repository)}/issues/${plan.number}/comments?per_page=100&page=1`;
+    const pull = await this.pull({ repository: plan.repository, number: plan.number });
+    if (pull.id !== plan.pullId || pull.base.repo?.id !== plan.repositoryId) throw conflict();
+    const observations: z.infer<typeof githubConversationComment>[] = [];
+    for (let page = 1;;page++) {
+      const result = await this.invoke("GET",path.replace(/page=1$/u,`page=${page}`));
+      observations.push(...z.array(githubConversationComment).max(100).parse(result.body));
+      if (!this.nextPage(result.link,path,page)) return reconcileConversationComment(plan,observations);
+    }
+  }
+  async createDraft(input: unknown) {
+    const plan = draftPullPlan.parse(input); if ((await this.principal()).id !== plan.principalId) throw conflict();
+    if ((await this.repository(plan.repository)).id !== plan.repositoryId) throw conflict();
+    const result = await this.invoke("POST",`/repos/${githubRepositoryName(plan.repository)}/pulls`,
+      { head: plan.head, base: plan.base, title: plan.title, body: githubPublicationBody(plan), draft: true, maintainer_can_modify: false });
+    const readback = reconcileDraftPull(plan,[githubPull.parse(result.body)]); if (result.status !== 201 || readback.kind !== "verified") throw conflict(); return readback.pull;
+  }
+  async createComment(input: unknown) {
+    const plan = conversationCommentPlan.parse(input); if ((await this.principal()).id !== plan.principalId) throw conflict();
+    const pull = await this.pull({ repository: plan.repository, number: plan.number });
+    if (pull.id !== plan.pullId || pull.base.repo?.id !== plan.repositoryId || pull.state !== "open" || pull.merged_at !== null) throw conflict();
+    const result = await this.invoke("POST",`/repos/${githubRepositoryName(plan.repository)}/issues/${plan.number}/comments`,{ body: githubPublicationBody(plan) });
+    const readback = reconcileConversationComment(plan,[githubConversationComment.parse(result.body)]);
+    if (result.status !== 201 || readback.kind !== "verified") throw conflict(); return readback.comment;
+  }
+}

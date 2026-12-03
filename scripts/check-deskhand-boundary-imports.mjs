@@ -17,6 +17,11 @@ const typeSpecimen = canonical(join(root, 'tests/service/deskhand-results.types.
 const tests = new Set([...behaviorSuites, typeSpecimen, canonical(join(root, 'tests/service/deskhand-results/tooling.test.ts'))]);
 const support = canonical(join(root, 'tests/service/deskhand-results/support.ts'));
 const privateConsumers = new Set([...behaviorSuites, typeSpecimen, support]);
+const brokerModules = new Set(['job-github.ts', 'job-broker-objects.ts'].map(path => canonical(join(root, 'src/service', path))));
+const brokerConsumers = new Set([
+  'src/service/job-broker-worker.ts', 'tests/service/job-github.test.ts', 'tests/service/job-broker-objects.test.ts',
+  'tests/proof/job-publication.mts',
+].map(path => canonical(join(root, path))));
 const inside = (path) => path === protectedRoot || path.startsWith(`${protectedRoot}${sep}`);
 const configFile = ts.readConfigFile(join(root, 'tsconfig.json'), ts.sys.readFile);
 if (configFile.error) throw new Error('boundary-config');
@@ -43,6 +48,8 @@ for (const file of files) {
     const direct = specifier.text.startsWith('.') || isAbsolute(specifier.text) ? resolve(dirname(file), specifier.text) : undefined;
     const target = resolved ? canonical(resolved) : direct && existsSync(direct) ? canonical(direct) : undefined;
     if (!target) return;
+    if (brokerModules.has(target) && !brokerConsumers.has(importer)) report(file, 'broker-worker-only-edge');
+    if (brokerConsumers.has(target)) report(file, 'broker-entry-only-edge');
     if (inside(target) && !inside(importer) && !privateConsumers.has(importer)) report(file, 'private-edge');
     if (target === support && !behaviorSuites.has(importer)) report(file, 'private-support-edge');
     if (tests.has(target) && !tests.has(importer)) report(file, 'private-test-edge');

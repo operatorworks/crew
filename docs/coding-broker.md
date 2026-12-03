@@ -109,3 +109,45 @@ quotas and resource limits must also bound unpacked storage and Git's memory.
 
 The fixed recipes follow Git's [bundle format](https://git-scm.com/docs/bundle-format)
 and [bundle commands](https://git-scm.com/docs/git-bundle).
+
+## Fixed GitHub requests
+
+`JobGitHub` provides authenticated identity, repository, issue and PR reads,
+draft creation, and PR conversation replies. Its methods construct fixed
+routes and bodies. No generic endpoint, merge, ready-for-review, administration
+or authenticated shell interface exists. Only the gated broker worker and
+explicit fixtures can import credentialed GitHub or Git mechanics; the import
+check rejects those dependencies in controllers and relays.
+
+The trusted worker must supply its selected credential after durable launch
+authorization. This module does not load operator credentials. Each request
+runs the actual `gh api` command with a private config, an empty private home,
+and a new environment. Tokens use the child environment; bodies use standard
+input. Neither appears in command arguments or error output.
+
+GitHub CLI's private Unix-socket transport connects to a local adapter that
+forwards one exact method, path, and body to `api.github.com` over validated
+HTTPS. The adapter refuses redirects before GitHub CLI can follow them, and
+caps response size and request duration. Pagination validates the next URL
+against the same route, filters and next page. A failed page or the 64-page
+limit blocks reconciliation instead of reporting absence. API requests pin
+version `2026-03-10`.
+
+Prepared publication facts include numeric repository and authenticated user
+IDs. Readback checks those identities, branch/base, target commit, exact marked
+content and draft status. A copied marker, changed author or content, advanced
+head, or multiple candidates is a conflict. Conversation replies use the issue
+comment feed and verify the PR identity. An absent result is a fact only; it
+never authorizes another write.
+
+The local TLS fixtures exercise the actual GitHub CLI with synthetic tokens,
+certificate validation, all-page reads, failed pages, redirects, oversized
+responses, exact body bytes, and lost PR/comment replies followed by readback.
+They contact only owned loopback endpoints and remove the temporary sockets
+and config. They do not qualify the pending SQL first-start gate, retained
+physical receipts, operator credential loader, or production broker wiring.
+
+The response contracts follow GitHub's [pull request API](https://docs.github.com/en/rest/pulls/pulls?apiVersion=2026-03-10),
+[issue comment API](https://docs.github.com/en/rest/issues/comments?apiVersion=2026-03-10),
+[pagination rules](https://docs.github.com/en/rest/using-the-rest-api/using-pagination-in-the-rest-api),
+and [API versions](https://docs.github.com/en/rest/about-the-rest-api/api-versions).
