@@ -115,9 +115,15 @@ static int deadline_event(int event,int timer,int child) {
   }
   require(watches[0].revents&(POLLIN|POLLHUP),"broker_deadline_wait_failed");return 1;
 }
+static void parent_alive(int descriptor) {
+  struct pollfd watch={.fd=descriptor,.events=POLLIN};
+  require(poll(&watch,1,0)==0,"broker_parent_lost");
+}
 int main(int argc,char **argv) {
   require(getuid()==0&&geteuid()==0,"root_broker_required");
-  require(argc==12,"invalid_broker_launch_arguments");
+  require(argc==13,"invalid_broker_launch_arguments");
+  pid_t parent=(pid_t)view_number(argv[12],2,4194304);
+  require(prctl(PR_SET_PDEATHSIG,SIGKILL,0,0,0)==0&&getppid()==parent,"broker_parent_lost");
   uuid(argv[2]);nonce(argv[7]);uid_t uid=(uid_t)identity(argv[3]);gid_t gid=(gid_t)identity(argv[4]);
   protected_path(argv[5],1);protected_path(argv[6],0);
   require(syscall(SYS_close_range,3u,~0u,0)==0,"broker_inherited_descriptor_close_failed");
@@ -132,13 +138,18 @@ int main(int argc,char **argv) {
   require(scope>=0&&fstat(scope,&info)==0&&info.st_uid==0&&(info.st_mode&07777)==0700,"unsafe_broker_scope");
   unsigned long long inode=(unsigned long long)info.st_ino;resource_limits(scope);attach(scope);close(scope);close(root);
   struct broker_views views=prepare_views(argv[8],argv[9],argv[10],argv[11],argv[2],uid,gid);
+  int parent_watch=(int)syscall(SYS_pidfd_open,getpid(),0);require(parent_watch>=3,"broker_parent_watch_failed");
   // Only the forked child enters the new PID namespace. Its private /proc hides
   // same-UID processes outside this scope, including their writable cgroup views.
   require(unshare(CLONE_NEWPID)==0,"broker_pid_namespace_failed");
   int ready[2];require(pipe2(ready,O_CLOEXEC)==0,"broker_ready_pipe_failed");
   pid_t child=fork();require(child>=0,"broker_fork_failed");
   if(!child) {
-    close(ready[0]);private_mounts();private_views(&views,argv[8],argv[2],uid,gid);umask(0077);drop_identity(uid,gid);
+    close(ready[0]);require(prctl(PR_SET_PDEATHSIG,SIGKILL,0,0,0)==0,"broker_parent_watch_failed");parent_alive(parent_watch);
+    private_mounts();private_views(&views,argv[8],argv[2],uid,gid);umask(0077);drop_identity(uid,gid);
+    // setresuid clears PDEATHSIG; drop_identity rearms it. The retained pidfd
+    // closes the race if the supervisor died during that identity change.
+    parent_alive(parent_watch);require(close(parent_watch)==0,"broker_parent_watch_close_failed");
     require(install_job_quota_guard()==0,"broker_quota_guard_failed");
     require(write(ready[1],"R",1)==1&&close(ready[1])==0,"broker_ready_write_failed");
     require(syscall(SYS_close_range,3u,~0u,0)==0,"broker_descriptor_close_failed");
@@ -148,6 +159,7 @@ int main(int argc,char **argv) {
       setenv("TMPDIR","/run/crew-worker/tmp",1)==0&&setenv("XDG_CACHE_HOME","/run/crew-worker/home/.cache",1)==0,"broker_environment_failed");
     char *arguments[]={argv[5],"--disable-sigusr1",argv[6],NULL};execv(argv[5],arguments);require(0,"broker_worker_exec_failed");
   }
+  require(close(parent_watch)==0,"broker_parent_watch_close_failed");
   for(int i=0;i<4;i++) close(views.files[i]);
   int child_handle=(int)syscall(SYS_pidfd_open,child,0),timer=timerfd_create(CLOCK_MONOTONIC,TFD_CLOEXEC|TFD_NONBLOCK);
   struct timespec now;require(child_handle>=0&&timer>=0&&clock_gettime(CLOCK_MONOTONIC,&now)==0,"broker_deadline_unavailable");
@@ -159,7 +171,7 @@ int main(int argc,char **argv) {
   if(!timed_out) do { count=read(ready[0],&value,1); } while(count<0&&errno==EINTR);
   close(ready[0]);
   if(count==1&&value=='R') {
-    printf("{\"kind\":\"broker_ready\",\"resourceProfile\":\"publication_v1\",\"quotaGuard\":\"fileattr_v1\",\"attemptId\":\"%s\",\"nonce\":\"%s\",\"pid\":%ld,\"childPid\":%ld,\"cgroupInode\":\"%llu\",\"deadlineFd\":%d,\"deadlineNs\":\"%llu\","
+    printf("{\"kind\":\"broker_ready\",\"resourceProfile\":\"publication_v1\",\"quotaGuard\":\"fileattr_v1\",\"parentGuard\":\"pdeath_pidfd_v1\",\"attemptId\":\"%s\",\"nonce\":\"%s\",\"pid\":%ld,\"childPid\":%ld,\"cgroupInode\":\"%llu\",\"deadlineFd\":%d,\"deadlineNs\":\"%llu\","
       "\"views\":{\"layout\":\"private_quota_v1\",\"mode\":\"%s\",\"device\":\"%llu\",\"projectId\":%u,\"hardBytes\":%llu,\"hardInodes\":%llu,\"rootInode\":\"%llu\",\"workInode\":\"%llu\",\"homeInode\":\"%llu\",\"tmpInode\":\"%llu\",\"outputInode\":\"%llu\"}}\n",
       argv[2],argv[7],(long)getpid(),(long)child,inode,timer,deadline_ns,argv[11],views.device,views.project,views.hard_bytes,views.hard_inodes,views.root_inode,views.inodes[0],views.inodes[1],views.inodes[2],views.inodes[3]);
     require(fflush(stdout)==0,"broker_ready_publish_failed");

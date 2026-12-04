@@ -167,7 +167,7 @@ export class BrokerProcesses {
         if (!ids || ids.slice(1).some(value => Number(value) !== uid) ||
           await readFile(`/proc/${observed.identity.pid}/cgroup`, "utf8") !== `0::${this.config.cgroupRoot.slice("/sys/fs/cgroup".length)}/crew-attempt-${ready.attemptId}\n`) return hold();
       }
-      if (worker.parentPid !== ready.pid || !/^NSpid:\s+\d+\s+1$/m.test(await readFile(`/proc/${ready.childPid}/status`, "utf8"))) return hold();
+      if (supervisor.parentPid !== process.pid || worker.parentPid !== ready.pid || !/^NSpid:\s+\d+\s+1$/m.test(await readFile(`/proc/${ready.childPid}/status`, "utf8"))) return hold();
       const members = await this.members(file);
       if (!members.populated || !members.pids.includes(ready.pid) || !members.pids.includes(ready.childPid)) return hold();
       const workspaceLeaseDigest = await this.observeViews(ready, context);

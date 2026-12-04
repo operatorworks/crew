@@ -526,6 +526,20 @@ without sending a service termination request. It waits for the unchanged
 death, verifies that the heartbeat stopped, and confirms the outside same-UID
 peer survived. The proof does not use a shorter compiled test deadline.
 
+The launcher also binds its lifetime to the creating Root service. Its trusted
+argument identifies that service PID; the launcher arms `PDEATHSIG` and checks
+the parent before opening workspace or program paths. The namespace child arms
+the same death signal and checks a retained supervisor pidfd before and after
+dropping identity, because changing UID clears the signal. That descriptor
+closes before Ready or worker execution. Ready observation requires the
+supervisor's actual parent to be the observing service.
+
+The owned proof kills the service after Ready and synthetic input, then requires
+independent whole-cgroup death, a stopped heartbeat and a surviving unrelated
+peer. A wrong expected parent is refused before scope creation. These signals
+do not replace death evidence or prove that a missing pre-Ready launch never ran;
+an unresolved launch remains held for recovery.
+
 
 ## Result retirement and continuation sources
 

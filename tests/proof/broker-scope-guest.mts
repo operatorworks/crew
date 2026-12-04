@@ -24,7 +24,7 @@ const scopes: string[] = [], children: Array<{ child: ReturnType<typeof spawn>; 
 const pool = join(root, "pool"), backing = join(root, "backing.img"), jobId = randomUUID();
 let poolMounted = false, loopAttached = false;
 let lease: z.infer<typeof brokerWorkspaceLease>;
-const launchArgs = (attempt: string, token: string, program: string, mode = "mutation") => [brokerRoot, attempt, "2000", "2000", node, program, token, lease.root, String(lease.projectId), lease.rootInode, mode];
+const launchArgs = (attempt: string, token: string, program: string, mode = "mutation") => [brokerRoot, attempt, "2000", "2000", node, program, token, lease.root, String(lease.projectId), lease.rootInode, mode, String(process.pid)];
 const outputFor = (attempt: string) => join(lease.root, "output", attempt);
 let mounted = false, original: Awaited<ReturnType<typeof stat>> | null = null;
 const command = (name: string,args: string[]) => execFileSync(name,args,{ encoding: "utf8", env: {}, timeout: 20000 });
@@ -108,8 +108,33 @@ try {
   unavailable.child.stderr?.on("data", bytes => { unavailableError += bytes.toString(); }); await unavailable.closed;
   assert.equal(unavailableOutput, ""); assert.match(unavailableError, /broker_resource_limit_failed/); assert.ok(await empty(unavailableScope));
   await writeFile(join(brokerRoot,"cgroup.subtree_control"),"+cpu +memory +pids");
+  const wrongParentAttempt = randomUUID(), wrongParentArgs = launchArgs(wrongParentAttempt, randomBytes(32).toString("hex"), worker);
+  wrongParentArgs[11] = String(process.pid + 100000);
+  const wrongParent = track(spawn(binary, wrongParentArgs, { env: {}, stdio: ["ignore", "pipe", "pipe"] }));
+  let wrongParentOutput = "", wrongParentError = "";
+  wrongParent.child.stdout?.on("data", bytes => { wrongParentOutput += bytes.toString(); });
+  wrongParent.child.stderr?.on("data", bytes => { wrongParentError += bytes.toString(); }); await wrongParent.closed;
+  assert.equal(wrongParentOutput, ""); assert.match(wrongParentError, /broker_parent_lost/);
+  assert.equal(await exists(join(brokerRoot, `crew-attempt-${wrongParentAttempt}`)), false);
   processes = await BrokerProcesses.open({ cgroupRoot: brokerRoot, credentialUid: 2000 });
   const activeProcesses = processes;
+  const parentAttempt = randomUUID(), parentToken = randomBytes(32).toString("hex");
+  const parentScope = join(brokerRoot, `crew-attempt-${parentAttempt}`); scopes.push(parentScope);
+  const parent = track(spawn(node, [prefix + "/tests/proof/broker-parent-child.mjs", attestation.token], { env: {}, stdio: ["pipe", "pipe", "pipe"] }));
+  let parentOutput = "", parentError = "";
+  parent.child.stdout?.on("data", bytes => { parentOutput += bytes.toString(); assert.ok(Buffer.byteLength(parentOutput) < 16384); });
+  parent.child.stderr?.on("data", bytes => { parentError += bytes.toString(); });
+  parent.child.stdin?.write(JSON.stringify({ args: launchArgs(parentAttempt, parentToken, worker).slice(0, 11), lease }) + "\n");
+  await until(async () => { assert.equal(parent.child.exitCode, null, parentError); return parentOutput.includes("\n"); });
+  const parentReady = z.strictObject({ receipt: brokerLaunchReceipt, handle: brokerHandle }).parse(JSON.parse(parentOutput.trim()));
+  parent.child.stdin?.write(JSON.stringify({ mode: "mutation", root, secret: randomBytes(32).toString("hex"), otherJobFile, escape, peerPid: peer.child.pid }) + "\n");
+  const parentOutputDirectory = outputFor(parentAttempt);
+  await until(async () => { assert.equal(parent.child.exitCode, null, parentError); return exists(join(parentOutputDirectory, "heartbeat")); });
+  parent.child.kill("SIGKILL"); await parent.closed;
+  await until(async () => { try { await activeProcesses.proveDeath(parentReady.handle); return true; } catch (error) { if (error instanceof Error && error.message === "broker_process_unproven") return false; throw error; } });
+  const parentStopped = (await stat(join(parentOutputDirectory, "heartbeat"))).size;
+  await delay(100); assert.equal((await stat(join(parentOutputDirectory, "heartbeat"))).size, parentStopped);
+  assert.equal(peer.child.exitCode, null);
   const withheld = await launch(randomUUID(),randomBytes(32).toString("hex"));
   const withheldHandle = await processes.observeReady(withheld.receipt, { lease, mode: "mutation" }).catch(async error => {
     process.stderr.write(JSON.stringify({ ready: withheld.receipt, lease, mounts: await readFile(`/proc/${withheld.receipt.childPid}/mountinfo`, "utf8"), error: String(error), cause: String(error.cause) }) + "\n"); throw error;
@@ -246,7 +271,7 @@ try {
     otherJobDenied: observed.otherJobDenied, maskedHostCredentials: observed.maskedHostCredentials, attemptPrivateHomeTmpOutput: true, readOnlyWorkMutationDenied: true, forgedViewOrQuotaRefused: true,
     allCapabilitiesDropped: observed.allCapabilitiesDropped, readonlyCgroupMount: observed.cgroupMountReadonly,
     pidNamespaceInit: observed.pidNamespaceInit, actualDetachedDoubleForkTerminated: true, fullScopeEmpty: true,
-    nativeHardDeadline: true, forgedDeadlineRefused: true, deadlineEvidence: { deadlineNs: deadlineHandle.deadlineNs, timeoutExitCode: timed.child.exitCode, detachedHeartbeatStopped: true, wholeScopeEmpty: true },
+    managerDeathKilledNativeScope: true, wrongParentRefusedBeforeScope: true, nativeHardDeadline: true, forgedDeadlineRefused: true, deadlineEvidence: { deadlineNs: deadlineHandle.deadlineNs, timeoutExitCode: timed.child.exitCode, detachedHeartbeatStopped: true, wholeScopeEmpty: true },
     unrelatedSameUidProcessSurvived: true, noCredentialsBeforeGate: true, inheritedEnvironmentCleared: true, receipt: running.receipt };
 } finally {
   await processes?.close();
