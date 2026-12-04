@@ -189,3 +189,21 @@ struct NativeFixtures: Decodable, Sendable {
     }
     #expect(throws: (any Error).self) { try ContractValidation.codingRequest(decode("main", transport: "file")) }
 }
+
+@Test func repositoryCheckoutUsesOnlyItsOriginalFetchIdentity() throws {
+    func decode(_ fetch: String, extra: [String: Any] = [:]) throws -> Components.Schemas.CodingToolRequest {
+        var value: [String: Any] = ["kind": "checkout_repository", "fetchOperationId": fetch]
+        for (key, entry) in extra { value[key] = entry }
+        return try CrewJSON.decoder().decode(Components.Schemas.CodingToolRequest.self, from: JSONSerialization.data(withJSONObject: value))
+    }
+    let fetch = "ffffffff-ffff-ffff-ffff-ffffffffffff", request = try decode(fetch)
+    try ContractValidation.codingRequest(request)
+    guard case .case9(let checkout) = request else { Issue.record("Expected a repository checkout"); return }
+    #expect(checkout.fetchOperationId == fetch)
+    for invalid in ["", "../repository", "not-an-operation", "10000000-0000-9000-8000-000000000001"] {
+        #expect(throws: (any Error).self) { try ContractValidation.codingRequest(decode(invalid)) }
+    }
+    for extra in [["path": "/tmp/repository"], ["repository": "other/repository"], ["command": "git clone"]] {
+        #expect(throws: (any Error).self) { try decode(fetch, extra: extra) }
+    }
+}

@@ -8,7 +8,10 @@ import { z } from "zod";
 import { jobSchema, jobActionSchema, commandReceiptSchema, codingToolKind, workspaceToolKind, operationIdSchema } from "@birbcrew/client/contract";
 import { canonical, canonicalDigest, hasProtoKey } from "./canonical-json.ts";
 import { codingCalls, parseCodingCheckpoint, requireCodingReferenceCapacity } from "./pi-coding-state.ts";
-import { jobToolCatalogMatches, jobOperationDescriptor, operationBackend, operationCapability, parseCodingProposal } from "./job-tool-catalog.ts";
+import { jobToolCatalogMatches, jobOperationDescriptor, operationFirstStartProtocol, operationBackend, operationCapability, parseCodingProposal } from "./job-tool-catalog.ts";
+import { prepareCheckoutSource } from "./job-checkout-source.ts";
+import { checkoutOperationPreparation, runtimeCheckoutRequest } from "./job-runtime-checkout-contract.ts";
+import { runtimeCheckoutAttempt } from "./job-runtime-contract.ts";
 import { operationPreparation, prepareWorkspaceOperation } from "./job-operation-preparation.ts";
 import { physicalStartTarget, physicalStartProtocol } from "./job-physical-start-contract.ts";
 import { runtimeWorkspaceAttempt, runtimeLinkedOperation, runtimeLinkedScope } from "./job-runtime-state.ts";
@@ -65,7 +68,8 @@ export type JobOperation = z.infer<typeof operation>;
 const reserveInput = scope.extend({ episodeId: uuid, nativeCallId: z.string().min(1).max(256), kind: operationKind, input: z.json(),
   firstStart: physicalStartProtocol.optional() });
 function preparedReserve(value: z.infer<typeof reserveInput>) {
-  return { ...value, firstStart: physicalStartProtocol.parse(value.firstStart ?? (jobOperationDescriptor(value.kind).descriptor.backend === "broker" ? "sql_nonce_v1" : "legacy_runtime")) };
+  if (value.kind === "checkout_repository" && value.firstStart !== undefined && value.firstStart !== "sql_nonce_v1") throw new OperationRefused("operation_conflict");
+  return { ...value, firstStart: physicalStartProtocol.parse(value.firstStart ?? operationFirstStartProtocol(value.kind)) };
 }
 const target = scope.extend({ operationId: uuid, attemptId: uuid });
 const authority = z.strictObject({ generation, adoptionId: uuid, phase: z.enum(["active", "quiesced"]), termination: workerTermination.nullable() });
@@ -219,7 +223,7 @@ export class JobOperations {
     }
     const id = randomUUID(), attempt = randomUUID(), descriptor = jobOperationDescriptor(value.kind);
     const publication = new JobPublication();
-    const prepared = value.kind === "read_github_issue" || value.kind === "fetch_repository" ? (cancellation ? null : await publication.prepare(db, { ...value, operationId: id, request: value.input })) :
+    const prepared = value.kind === "checkout_repository" ? (cancellation ? null : { kind: "prepared", prepared: await this.prepareCheckout(db, value) } as const) : value.kind === "read_github_issue" || value.kind === "fetch_repository" ? (cancellation ? null : await publication.prepare(db, { ...value, operationId: id, request: value.input })) :
       { kind: "prepared", prepared: prepareWorkspaceOperation(value.kind).prepared } as const;
     if (prepared?.kind === "approval_required") cancellation = "owner_approval";
     const preparation = prepared?.kind === "prepared" ? prepared.prepared : null;
@@ -232,6 +236,11 @@ export class JobOperations {
     if (prepared?.kind === "approval_required") await publication.openRepositoryApproval(db, { ...value, operationId: id, scope: prepared.scope });
     if (saved.state.kind === "cancelled") await appendToolObservation(db, saved);
     return saved;
+  }
+  private async prepareCheckout(db: PoolClient, value: { ownerId: string; jobId: string; generation: number; input: unknown }) {
+    const request = runtimeCheckoutRequest.parse(value.input), descriptor = jobOperationDescriptor("checkout_repository");
+    const source = await prepareCheckoutSource(db, { ownerId: value.ownerId, jobId: value.jobId, generation: value.generation, fetchOperationId: request.fetchOperationId });
+    return checkoutOperationPreparation.parse({ version: 1, backend: "runtime", kind: "checkout_repository", descriptorDigest: descriptor.descriptorDigest, source });
   }
   private async validateCancellation(db: PoolClient, value: Omit<z.infer<typeof reserveInput>,"firstStart">, reason: z.infer<typeof cancellationReason>, hash: string) {
     if (reason === "input_limit" && Buffer.byteLength(JSON.stringify(value.input)) <= operationInputBytes) throw new OperationRefused("operation_conflict");
@@ -330,7 +339,7 @@ export class JobOperations {
       if (canonicalDigest(effect.data.target) !== canonicalDigest(physicalStartTarget.strip().parse(saved))) throw new OperationRefused("operation_conflict");
       // Older saved readback can lack full worker facts. Adopting preserves
       // that exact bounded evidence; it cannot invent a publication receipt.
-      if (effect.data.evidence.backend !== "broker" || effect.data.evidence.worker) this.requireBrokerFacts(saved,effect.data);
+      if (effect.data.evidence.backend !== "broker" || effect.data.evidence.worker) this.validateCompletionEvidence(saved,effect.data);
       return this.setState(db,saved,effect.data);
     }
     const observed = runtimeWorkspaceAttempt.extend({ phase: containerCompletion }).parse(raw);
@@ -513,6 +522,10 @@ export class JobOperations {
     return {kind:"start",operation:assigned,containerName:`crew-attempt-${saved.attemptId}`} as const;
   }
   private async prepareNeverStarted(db: PoolClient, saved: JobOperation) {
+    if (saved.kind === "checkout_repository") {
+      if (!saved.prepared || canonicalDigest(await this.prepareCheckout(db, { ...saved, generation: generation.parse(saved.generation) })) !== saved.preparedDigest) throw new OperationRefused("operation_conflict");
+      return saved;
+    }
     if (saved.kind === "read_github_issue" || saved.kind === "fetch_repository") {
       if (!saved.prepared || saved.prepared.backend !== "broker") throw new OperationRefused("operation_conflict");
       const current = await new JobPublication().prepare(db, { ...saved, generation: generation.parse(saved.generation), request: saved.input });
@@ -540,16 +553,25 @@ export class JobOperations {
   }
   async complete(db: PoolClient, input: unknown) {
     const value = target.extend({ result: operationResult, exit: containerExitEvidence }).parse(input), saved = await this.forAttempt(db, value);
+    if (saved.kind === "checkout_repository") throw new OperationRefused("operation_conflict");
     const next = containerCompletion.parse({ kind: "completed", result: value.result, exit: value.exit });
     return this.finish(db, saved, next);
   }
   async completeEvidence(db: PoolClient, input: unknown) {
     const next = effectCompletion.parse(input), saved = await this.forAttempt(db, next.target);
     if (next.target.backend !== saved.backend || next.target.inputDigest !== saved.inputDigest || next.target.preparedDigest !== saved.preparedDigest) throw new OperationRefused("operation_conflict");
-    this.requireBrokerFacts(saved,next);
+    this.validateCompletionEvidence(saved,next);
     return this.finish(db, saved, next);
   }
-  private requireBrokerFacts(saved: JobOperation, next: z.infer<typeof effectCompletion>) {
+  validateCompletionEvidence(saved: JobOperation, next: z.infer<typeof effectCompletion>) {
+    if (saved.kind === "checkout_repository") {
+      if (next.evidence.backend !== "runtime" || !("kind" in next.evidence)) throw new OperationRefused("operation_conflict");
+      const { backend: _, kind: _kind, ...phase } = next.evidence;
+      runtimeCheckoutAttempt.parse({ ...next.target, request: saved.input, prepared: saved.prepared, version: 3, toolKind: saved.kind,
+        nonce: next.evidence.start.nonce, containerName: `crew-attempt-${saved.attemptId}`, phase: { ...phase, kind: "completed", result: next.result } });
+      return;
+    }
+    if (next.evidence.backend === "runtime" && "kind" in next.evidence) throw new OperationRefused("operation_conflict");
     if (next.evidence.backend !== "broker") return;
     if (!next.evidence.worker) throw new OperationRefused("operation_conflict");
     const { backend: _, ...facts } = next.evidence;

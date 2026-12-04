@@ -26,9 +26,10 @@ export async function prepareCheckoutSource(db: PoolClient, input: unknown) {
   const { backend: _, ...evidence } = completion.evidence;
   if (!brokerAttempt.safeParse({ ...completion.target, prepared, phase: { ...evidence, kind: "completed", result: completion.result } }).success || canonicalDigest(request) !== saved.inputDigest ||
       canonicalDigest(prepared.recipe.plan) !== canonicalDigest({ jobId: value.jobId, operationId: saved.operationId, repository: request.repository, branch: request.branch, transport: request.transport })) throw hold();
-  const { rows: [retirement] } = await db.query(`SELECT effect_result_receipt AS receipt, runtime_result_receipt AS legacy
-    FROM birbcrew_ts.job_operations WHERE owner_id=$1 AND job_id=$2 AND operation_id=$3`, [value.ownerId, value.jobId, value.fetchOperationId]);
-  if (!retirement?.receipt || retirement.legacy !== null) throw hold();
+  const { rows: [retirement] } = await db.query(`SELECT effect_result_receipt AS receipt, runtime_result_receipt AS legacy, physical_start_nonce IS NOT NULL AS claimed,
+      birbcrew_ts.job_physical_start_receipt(operation) AS start
+    FROM birbcrew_ts.job_operations operation WHERE owner_id=$1 AND job_id=$2 AND operation_id=$3`, [value.ownerId, value.jobId, value.fetchOperationId]);
+  if (!retirement?.receipt || retirement.legacy !== null || retirement.claimed !== true || canonicalDigest(retirement.start) !== canonicalDigest(completion.evidence.start)) throw hold();
   const retired = effectRetirement.safeParse(codingJson.read(retirement.receipt)); if (!retired.success) throw hold();
   const acknowledgment = retired.data;
   if (!retirementMatchesCompletion(completion, acknowledgment)) throw hold();

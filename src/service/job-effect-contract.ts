@@ -1,15 +1,19 @@
 import { z } from "zod";
 import { canonicalDigest } from "./canonical-json.ts";
 import { containerCompletion, containerExitEvidence, operationResult } from "./job-operation-contract.ts";
-import { physicalStartTarget } from "./job-physical-start-contract.ts";
+import { physicalStartTarget, physicalStartReceipt } from "./job-physical-start-contract.ts";
 import { brokerCompletedPhase, brokerRetirement } from "./job-broker-contract.ts";
 import { candidateReceipt } from "./job-candidate-contract.ts";
 import { candidateSettlement, candidateRetirement } from "./job-candidate-lifecycle.ts";
+import { runtimeCheckoutOutcome } from "./job-runtime-checkout-contract.ts";
 import { runtimeRetirement } from "./job-runtime-state.ts";
 import { brokerCompletionEvidence, brokerCompletionMatches } from "./job-broker-completion-contract.ts";
 
-export const operationEvidence = z.discriminatedUnion("backend", [
+export const checkoutCompletionEvidence = z.strictObject({ backend: z.literal("runtime"), kind: z.literal("checkout_repository"),
+  exit: containerExitEvidence, start: physicalStartReceipt, outcome: runtimeCheckoutOutcome });
+export const operationEvidence = z.union([
   z.strictObject({ backend: z.literal("runtime"), exit: containerExitEvidence }),
+  checkoutCompletionEvidence,
   brokerCompletionEvidence,
   z.strictObject({ backend: z.literal("allocator"), receipt: candidateReceipt, settlement: candidateSettlement }),
 ]);
@@ -18,7 +22,14 @@ export const effectCompletion = z.strictObject({ kind: z.literal("completed"), v
   const { evidence, target } = value;
   if (evidence.backend !== target.backend) return false;
   switch (evidence.backend) {
-    case "runtime": return true;
+    case "runtime": {
+      if (!("kind" in evidence)) return true;
+      const outcome = evidence.outcome;
+      if (canonicalDigest(physicalStartTarget.strip().parse(evidence.start)) !== canonicalDigest(target) ||
+          evidence.exit.exitCode !== (outcome.kind === "import_refused" ? 1 : 0) || value.result.isError !== (outcome.kind !== "installed")) return false;
+      return outcome.kind === "installed" ? canonicalDigest(outcome.installation.plan.target) === canonicalDigest(target) && outcome.installation.installationId === evidence.start.installationId :
+        outcome.stage.jobId === target.jobId && outcome.stage.operationId === target.operationId && outcome.stage.attemptId === target.attemptId;
+    }
     case "broker": return brokerCompletionMatches(target, evidence);
     case "allocator": return evidence.receipt.jobId === target.jobId && evidence.receipt.operationId === target.operationId &&
       evidence.receipt.attemptId === target.attemptId && evidence.receipt.generation === target.generation;
@@ -40,7 +51,8 @@ export const effectRetirement = z.strictObject({ version: z.literal(2), target: 
   const { target, retired } = value;
   if (target.backend !== retired.backend || canonicalDigest(attemptTarget.strip().parse(target)) !== canonicalDigest(attemptTarget.strip().parse(retired.receipt))) return false;
   switch (retired.backend) {
-    case "runtime": return retired.receipt.inputDigest === target.inputDigest && retired.receipt.containerName === `crew-attempt-${target.attemptId}` && retired.receipt.phase.resultDigest === value.resultDigest;
+    case "runtime": return (retired.receipt.toolKind !== "checkout_repository" || canonicalDigest(physicalStartTarget.strip().parse(retired.receipt)) === canonicalDigest(target)) &&
+      retired.receipt.inputDigest === target.inputDigest && retired.receipt.containerName === `crew-attempt-${target.attemptId}` && retired.receipt.phase.resultDigest === value.resultDigest;
     case "broker": return canonicalDigest(physicalStartTarget.strip().parse(retired.receipt)) === canonicalDigest(target) && retired.receipt.phase.resultDigest === value.resultDigest;
     case "allocator": return true;
     default: { const exhaustive: never = retired; return exhaustive; }
@@ -54,7 +66,12 @@ export function retirementMatchesCompletion(completion: z.infer<typeof effectCom
     canonicalDigest(completion.result) !== acknowledgment.resultDigest) return false;
   const { evidence } = completion, { retired } = acknowledgment;
   switch (retired.backend) {
-    case "runtime": return evidence.backend === "runtime" && canonicalDigest(retired.receipt.phase.exit) === canonicalDigest(evidence.exit);
+    case "runtime": {
+      if (evidence.backend !== "runtime" || canonicalDigest(retired.receipt.phase.exit) !== canonicalDigest(evidence.exit)) return false;
+      if (retired.receipt.toolKind !== "checkout_repository") return !("kind" in evidence);
+      return "kind" in evidence && canonicalDigest(retired.receipt.phase.start) === canonicalDigest(evidence.start) &&
+        canonicalDigest(retired.receipt.phase.outcome) === canonicalDigest(evidence.outcome);
+    }
     case "broker": {
       if (evidence.backend !== "broker") return false;
       const { backend: _, ...facts } = evidence;

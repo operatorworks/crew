@@ -4176,6 +4176,50 @@ extension Components {
             }
             /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case8`.
             case case8(Components.Schemas.CodingToolRequest.Case8Payload)
+            /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case9`.
+            public struct Case9Payload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case9/kind`.
+                @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case checkoutRepository = "checkout_repository"
+                }
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case9/kind`.
+                public var kind: Components.Schemas.CodingToolRequest.Case9Payload.KindPayload
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case9/fetchOperationId`.
+                public var fetchOperationId: Swift.String
+                /// Creates a new `Case9Payload`.
+                ///
+                /// - Parameters:
+                ///   - kind:
+                ///   - fetchOperationId:
+                public init(
+                    kind: Components.Schemas.CodingToolRequest.Case9Payload.KindPayload,
+                    fetchOperationId: Swift.String
+                ) {
+                    self.kind = kind
+                    self.fetchOperationId = fetchOperationId
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case kind
+                    case fetchOperationId
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.kind = try container.decode(
+                        Components.Schemas.CodingToolRequest.Case9Payload.KindPayload.self,
+                        forKey: .kind
+                    )
+                    self.fetchOperationId = try container.decode(
+                        Swift.String.self,
+                        forKey: .fetchOperationId
+                    )
+                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                        "kind",
+                        "fetchOperationId"
+                    ])
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case9`.
+            case case9(Components.Schemas.CodingToolRequest.Case9Payload)
             public init(from decoder: any Swift.Decoder) throws {
                 var errors: [any Swift.Error] = []
                 do {
@@ -4226,6 +4270,12 @@ extension Components {
                 } catch {
                     errors.append(error)
                 }
+                do {
+                    self = .case9(try .init(from: decoder))
+                    return
+                } catch {
+                    errors.append(error)
+                }
                 throw Swift.DecodingError.failedToDecodeOneOfSchema(
                     type: Self.self,
                     codingPath: decoder.codingPath,
@@ -4249,6 +4299,8 @@ extension Components {
                 case let .case7(value):
                     try value.encode(to: encoder)
                 case let .case8(value):
+                    try value.encode(to: encoder)
+                case let .case9(value):
                     try value.encode(to: encoder)
                 }
             }

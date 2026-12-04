@@ -1,4 +1,4 @@
-import { publicationToolRequest } from "@birbcrew/client/contract";
+import { publicationToolRequests } from "@birbcrew/client/contract";
 import { gitObjectId } from "../../src/service/job-git-objects.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -33,7 +33,7 @@ const rpc=z.discriminatedUnion("action",[
 /** Fixture-only coordinator: the normal journal runs on this host while the
  * actual Root service uses its independent SQL connection inside the owned VM.
  * The Native proposal is controlled data; no model provider is contacted. */
-export async function positiveBrokerJournal(input:{store:MemberStore;pool:Pool;auth:DeviceAuth;authorization:string;ownerId:string;memberId:string;installationId:string;request:z.infer<typeof publicationToolRequest>}) {
+export async function positiveBrokerJournal(input:{store:MemberStore;pool:Pool;auth:DeviceAuth;authorization:string;ownerId:string;memberId:string;installationId:string;request:z.infer<typeof publicationToolRequests.read_github_issue> | z.infer<typeof publicationToolRequests.fetch_repository>}) {
   const jobs=new JobStore(),commands=new JobCommands(),executions=new JobExecutions(),journal=new JobOperations();
   const key={ownerId:input.ownerId,jobId:randomUUID()},commandId=randomUUID(),request=input.request;
   const ownerText = request.kind === "read_github_issue" ? "Read fixture/repository#1" : "Fetch fixture/repository main";

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { publicationToolRequests } from "@birbcrew/client/contract";
 import { canonicalDigest } from "./canonical-json.ts";
 import { physicalStartTarget, physicalStartReceipt } from "./job-physical-start-contract.ts";
 import { checkoutSourceSelection } from "./job-checkout-source-contract.ts";
@@ -7,7 +8,7 @@ import { workspaceLease } from "./job-workspace-contract.ts";
 import { containerExitEvidence } from "./job-operation-contract.ts";
 
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
-export const runtimeCheckoutRequest = z.strictObject({ kind: z.literal("checkout_repository"), fetchOperationId: z.uuid().overwrite(value => value.toLowerCase()) });
+export const runtimeCheckoutRequest = publicationToolRequests.checkout_repository;
 export const checkoutOperationPreparation = z.strictObject({ version: z.literal(1), backend: z.literal("runtime"), kind: z.literal("checkout_repository"),
   descriptorDigest: digest, source: checkoutSourceSelection });
 export const runtimeCheckoutDispatch = physicalStartTarget.extend({ backend: z.literal("runtime"), request: runtimeCheckoutRequest, prepared: checkoutOperationPreparation })

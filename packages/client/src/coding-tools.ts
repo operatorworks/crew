@@ -21,8 +21,9 @@ export type WorkspaceToolRequest = z.infer<typeof workspaceToolRequest>;
 export const publicationToolRequests = {
   read_github_issue: z.strictObject({ kind: z.literal("read_github_issue"), repository: githubRepositorySchema, number: z.int().positive().max(Number.MAX_SAFE_INTEGER) }),
   fetch_repository: z.strictObject({ kind: z.literal("fetch_repository"), repository: githubRepositorySchema, branch: githubBranchSchema, transport: z.enum(["ssh", "https"]) }),
+  checkout_repository: z.strictObject({ kind: z.literal("checkout_repository"), fetchOperationId: z.uuid().overwrite(value => value.toLowerCase()) }),
 };
-export const publicationToolRequest = z.discriminatedUnion("kind", [publicationToolRequests.read_github_issue, publicationToolRequests.fetch_repository]);
+export const publicationToolRequest = z.discriminatedUnion("kind", [publicationToolRequests.read_github_issue, publicationToolRequests.fetch_repository, publicationToolRequests.checkout_repository]);
 export const publicationToolKind = z.enum(publicationToolRequest.options.map(option => option.shape.kind.value));
 export const codingToolRequests = { ...workspaceToolRequests, ...publicationToolRequests };
 export const codingToolRequest = z.discriminatedUnion("kind", [codingToolRequests.read, ...Object.values(codingToolRequests).filter(request => request !== codingToolRequests.read)]);

@@ -1,7 +1,7 @@
 import type { PoolClient } from "pg";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { approvalCardSchema, commandReceiptSchema, githubRepositorySchema, jobActionSchema, publicationToolKind, publicationToolRequest } from "@birbcrew/client/contract";
+import { approvalCardSchema, commandReceiptSchema, githubRepositorySchema, jobActionSchema, publicationToolKind, publicationToolRequests } from "@birbcrew/client/contract";
 import { canonicalDigest } from "./canonical-json.ts";
 import { codingJson } from "./coding-json.ts";
 import { codingJobKey } from "./job-workflow-protocol.ts";
@@ -14,6 +14,7 @@ import { jobOperationDescriptor } from "./job-tool-catalog.ts";
 import { repositoryApprovalWaits } from "./job-approval-waits.ts";
 import { parseCodingCheckpoint, settleCodingTool } from "./pi-coding-state.ts";
 
+const publicationToolRequest = z.discriminatedUnion("kind", [publicationToolRequests.read_github_issue, publicationToolRequests.fetch_repository]);
 const integer = z.int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const defaultRepositoryTransport = "ssh";

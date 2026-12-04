@@ -32,6 +32,15 @@ test("untrusted proposals cannot supply host paths, runtime flags, credentials o
   }
   for (const name of ["exec_host", "merge", "push", "checkout", "read_credentials"]) assert.throws(() => parseCodingTool({ name, arguments: {} }));
   assert.throws(() => parseCodingTool({ name: "write_file", arguments: { path: "large", text: "💥".repeat(65537), expectedDigest: null } }));
-  assert.equal(codingToolDefinitions.length, 8);
+  assert.equal(codingToolDefinitions.length, 9);
   assert.ok(codingToolDefinitions.every(tool => tool.parameters.additionalProperties === false));
+});
+
+test("checkout accepts only a completed fetch reference and no clone options", () => {
+  const fetchOperationId = "ffffffff-ffff-ffff-ffff-ffffffffffff";
+  assert.deepEqual(parseCodingTool({ name: "checkout_repository", arguments: { fetchOperationId } }), { kind: "checkout_repository", fetchOperationId });
+  for (const extra of [{ path: "/tmp/repository" }, { repository: { host: "github.com", owner: "other", name: "repository" } }, { command: "git clone" }, { remote: "ssh://other" }]) {
+    assert.throws(() => parseCodingTool({ name: "checkout_repository", arguments: { fetchOperationId, ...extra } }));
+  }
+  assert.throws(() => parseCodingTool({ name: "checkout_repository", arguments: { fetchOperationId: "not-a-fetch" } }));
 });

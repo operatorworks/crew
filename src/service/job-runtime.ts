@@ -255,12 +255,12 @@ export class JobRuntime {
     return this.preparing(value.jobId, async () => {
       await state.serial(async () => {
         const original = state.get(value);
-        if (original.generation > value.generation || original.phase.kind !== "uncertain" || !original.phase.termination) throw hold();
+        if (original.toolKind === "checkout_repository" || original.generation > value.generation || original.phase.kind !== "uncertain" || !original.phase.termination) throw hold();
       });
       const workspace = await workspaces.allocate(value.jobId);
       return state.serial(async () => {
         const original = state.get(value), saved = state.snapshot();
-        if (original.generation > value.generation || original.phase.kind !== "uncertain" || !original.phase.termination) throw hold();
+        if (original.toolKind === "checkout_repository" || original.generation > value.generation || original.phase.kind !== "uncertain" || !original.phase.termination) throw hold();
         return runtimeLinkedScope.parse({ ...value, generation: original.generation, installationId: saved.installationId, policyDigest: saved.policyDigest,
           workspaceDigest: canonicalDigest(workspace), inputDigest: original.inputDigest, terminationDigest: canonicalDigest(original.phase.termination) });
       });

@@ -6,7 +6,7 @@ import { candidateCaptureRequest } from "./job-candidate-contract.ts";
 import { effectsDispatch, effectsTarget, effectsAcknowledgment, effectsObservation, effectsObservationMatches } from "./job-effects-contract.ts";
 import { effectCompletion, effectRetirement } from "./job-effect-contract.ts";
 import { containerCompletion } from "./job-operation-contract.ts";
-import { codingToolRequest } from "./job-tools.ts";
+import { codingToolRequest } from "@birbcrew/client/contract";
 
 export function operationEffectTarget(operation: JobOperation) {
   const { ownerId, jobId, generation, operationId, attemptId, inputDigest, preparedDigest, backend } = operation;
@@ -48,6 +48,11 @@ export function operationEffectCompletion(operation: JobOperation, observed: z.i
   switch (observed.backend) {
     case "runtime": {
       if (observed.attempt.phase.kind !== "completed") return null;
+      if (observed.attempt.toolKind === "checkout_repository") {
+        const { result, exit, start, outcome } = observed.attempt.phase;
+        return effectCompletion.parse({ kind: "completed", version: 2, target: physicalStartTarget.parse(target.input), result,
+          evidence: { backend: "runtime", kind: "checkout_repository", exit, start, outcome } });
+      }
       const { result, exit } = observed.attempt.phase;
       if (operation.preparedDigest === null) return containerCompletion.parse({ kind: "completed", result, exit });
       return effectCompletion.parse({ kind: "completed", version: 2, target: physicalStartTarget.parse(target.input), result, evidence: { backend: "runtime", exit } });

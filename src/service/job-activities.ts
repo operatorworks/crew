@@ -31,7 +31,7 @@ import { captureToolProgress } from "./job-tool-progress.ts";
 import { deliverCodingResult } from "./job-coding-results.ts";
 import { withJobModelWorker } from "./job-model-worker.ts";
 import { codingCalls, parseCodingCheckpoint, settleCodingTool, readyCodingCheckpoint, requireCodingReferenceCapacity, CodingCapacityError } from "./pi-coding-state.ts";
-import { parseCodingProposal } from "./job-tool-catalog.ts";
+import { jobOperationDescriptor, parseCodingProposal } from "./job-tool-catalog.ts";
 import { codingJobKey, jobWakeRevision, type CodingJobActivities, type CodingJobKey, type JobTickResult } from "./job-workflow-protocol.ts";
 
 const configuration = z.strictObject({ directory: z.string().startsWith("/"), helper: z.string().startsWith("/"), installationId: z.uuid() });
@@ -330,7 +330,7 @@ export class JobController {
       }
       return; // The worker is sealed. A fresh tick may inspect the released scope.
     }
-    if(operation.backend!=="runtime" || operation.state.kind!=="uncertain" || operation.delivered || !("cleanup" in claim.state))return;
+    if(operation.backend!=="runtime" || jobOperationDescriptor(operation.kind).descriptor.ownerLinkedRecovery!=="same_scope" || operation.state.kind!=="uncertain" || operation.delivered || !("cleanup" in claim.state))return;
     const scopes=new JobRecoveryScopes();
     if(await this.store.transaction(db=>scopes.current(db,operation)))return;
     const observation=await this.runtime.inspectLinkedScope({jobId:key.jobId,generation:claim.generation,
@@ -361,7 +361,7 @@ export class JobController {
         if (operation) {
           try {
             const observed = await this.relay.inspect(operation);
-            if (observed.backend !== "runtime") {
+            if (observed.backend !== "runtime" || observed.attempt.toolKind === "checkout_repository") {
               const completion = operationEffectCompletion(operation,observed);
               if (completion && "version" in completion) {
                 await this.store.transaction(db => new JobRecoveryResults().record(db,{...key,observation:completion}));

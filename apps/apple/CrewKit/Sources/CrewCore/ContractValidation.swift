@@ -151,6 +151,8 @@ public enum ContractValidation {
         case .case7(let issue):
             try repository(issue.repository.owner, issue.repository.name)
             guard (1...9_007_199_254_740_991).contains(issue.number) else { throw CrewFailure.invalidResponse }
+        case .case9(let checkout):
+            _ = try identifier(checkout.fetchOperationId)
         case .case8(let fetch):
             try repository(fetch.repository.owner, fetch.repository.name)
             try text(fetch.branch, bytes: 240, nonempty: true)

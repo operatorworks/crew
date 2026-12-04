@@ -1,4 +1,4 @@
-import { jobOperationDescriptor } from "./job-tool-catalog.ts";
+import { operationFirstStartProtocol } from "./job-tool-catalog.ts";
 import { completionContainerExit } from "./job-effect-contract.ts";
 import { effectScope } from "./job-operation-contract.ts";
 import { z } from "zod";
@@ -34,9 +34,9 @@ export class JobToolRelay {
     const claim = await this.store.transaction(async db => {
       if("kind" in value)return this.journal.claimLinkedStart(db,{ownerId:value.ownerId,jobId:value.jobId,generation:value.generation,operationId:value.operationId});
       const saved = await this.journal.reserve(db, { ownerId: value.ownerId, jobId: value.jobId, generation: value.generation,
-        episodeId: value.episodeId, nativeCallId: value.nativeCallId, kind: value.request.kind, input: value.request, firstStart: jobOperationDescriptor(value.request.kind).descriptor.backend === "broker" ? "sql_nonce_v1" : "legacy_runtime" });
+        episodeId: value.episodeId, nativeCallId: value.nativeCallId, kind: value.request.kind, input: value.request, firstStart: operationFirstStartProtocol(value.request.kind) });
       return this.journal.claimStart(db, { ownerId: value.ownerId, jobId: value.jobId, generation: value.generation,
-        operationId: saved.operationId, attemptId: saved.attemptId, firstStart: jobOperationDescriptor(value.request.kind).descriptor.backend === "broker" ? "sql_nonce_v1" : "legacy_runtime" });
+        operationId: saved.operationId, attemptId: saved.attemptId, firstStart: operationFirstStartProtocol(value.request.kind) });
     });
     if (claim.kind === "settled") return claim.operation;
     const saved = claim.operation;

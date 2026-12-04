@@ -12,7 +12,7 @@ import { effectsConfiguration, effectsCoverage, effectsCoverageActive, effectsCo
   effectsDispatch, effectsTarget, effectsAcknowledgment, effectsObservation, effectsObservationMatches } from "./job-effects-contract.ts";
 
 type Dependencies = {
-  runtime: Pick<JobRuntimeClient, "inventory" | "adopt" | "dispatch" | "status" | "acknowledge" | "terminate" | "quiesce" | "captureWorkspace">;
+  runtime: Pick<JobRuntimeClient, "inventory" | "adopt" | "dispatchCheckout" | "dispatch" | "status" | "acknowledge" | "terminate" | "quiesce" | "captureWorkspace">;
   broker: Pick<JobBrokerClient, "inventory" | "adopt" | "prepareWorkspace" | "dispatch" | "status" | "acknowledge" | "terminate" | "quiesce">;
   allocator: Pick<JobWorkspaces, "controlCandidates" | "captureSelected"> & { readonly config: Pick<JobWorkspaces["config"], "policyDigest" | "poolUuid" | "device"> };
 };
@@ -62,7 +62,13 @@ export class JobEffects {
     return { ...runtimeTarget.strip().parse(request.input), generation: authority.generation };
   }
   private observation(request: z.infer<typeof effectsDispatch> | z.infer<typeof effectsTarget> | z.infer<typeof effectsAcknowledgment>, attempt: unknown) {
-    const reply = effectsObservation.parse({ backend: request.backend, attempt }); if (!effectsObservationMatches(request, reply)) throw hold(); return reply;
+    const reply = effectsObservation.parse({ backend: request.backend, attempt }); if (!effectsObservationMatches(request, reply)) throw hold();
+    if (reply.backend === "runtime" && reply.attempt.toolKind === "checkout_repository") {
+      const phase = reply.attempt.phase;
+      if ((phase.kind === "completed" || phase.kind === "retired") && phase.outcome.kind === "installed" &&
+          (phase.outcome.installation.installationId !== this.identity.installationId || phase.outcome.installation.runtimePolicyDigest !== this.identity.runtimePolicyDigest)) throw hold();
+    }
+    return reply;
   }
   adopt(input: unknown) {
     const value = runtimeAdoption.parse(input), scope = { jobId: value.jobId, generation: value.previousGeneration + 1 };
@@ -95,7 +101,8 @@ export class JobEffects {
       this.admitted(request.input); const coverage = await this.inventory(effectScope.strip().parse(request.input));
       if (!effectsCoverageActive(coverage)) throw hold(); this.admitted(request.input);
       switch (request.backend) {
-        case "runtime": return this.observation(request, await this.backends.runtime.dispatch(runtimeDispatch.strip().parse(request.input)));
+        case "runtime": return this.observation(request, request.input.request.kind === "checkout_repository" ?
+          await this.backends.runtime.dispatchCheckout(request.input) : await this.backends.runtime.dispatch(runtimeDispatch.strip().parse(request.input)));
         case "broker": return this.observation(request, await this.backends.broker.dispatch(request.input));
         case "allocator": return this.observation(request, await this.backends.allocator.captureSelected(request.input));
         default: { const exhaustive: never = request; return exhaustive; }
