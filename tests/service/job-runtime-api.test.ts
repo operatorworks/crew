@@ -98,7 +98,7 @@ test("native-locked runtime cleanup attempts every remaining scope after allocat
     await copyFile(await realpath(process.execPath), join(directory, "node")); await chmod(join(directory, "node"), 0o700);
     let driver = await readFile(new URL("../fixtures/job-runtime-supervision.mts", import.meta.url), "utf8");
     driver = driver.replace('"zod"', JSON.stringify(new URL("../../node_modules/zod/index.js", import.meta.url).href));
-    for (const name of ["job-runtime-state.ts", "job-runtime.ts", "job-docker.ts", "job-candidate-lifecycle.ts", "canonical-json.ts"])
+    for (const name of ["job-runtime-state.ts", "job-runtime.ts", "job-docker.ts", "job-candidate-lifecycle.ts", "canonical-json.ts", "job-effects.ts"])
       driver = driver.replace(JSON.stringify("../../src/service/" + name), JSON.stringify(new URL("../../src/service/" + name, import.meta.url).href));
     await writeFile(join(directory, "driver.mts"), driver, { mode: 0o600 });
     await writeFile(join(directory, "config.json"), JSON.stringify({ directory: join(directory, "state") }), { mode: 0o600 });
@@ -110,6 +110,6 @@ test("native-locked runtime cleanup attempts every remaining scope after allocat
     assert.deepEqual(JSON.parse(stdout), { controlledFaultInjection: "passed", actualNativeLockAndJournal: true, allRemainingCleanupsAttempted: true,
       unrecognizedContainersPreserved: true, allocatorAndNetworkFailuresHeld: true, fabricatedPhysicalQualification: false,
       candidateProxyQueueIndependent: true, candidateProxyWrongEpochHeld: true,
-      candidateCaptureBeforeAsyncFence: true, candidateCaptureLostReplyHeld: true, candidateSealQueueIndependent: true });
+      candidateCaptureBeforeAsyncFence: true, candidateCaptureLostReplyHeld: true, candidateSealQueueIndependent: true, runtimeOriginalTargetAfterAdoption: true });
   } finally { child?.kill("SIGKILL"); if (closed) await closed; await rm(directory, { recursive: true, force: true }); }
 });

@@ -8,7 +8,7 @@ import { JobEffects } from "../../src/service/job-effects.ts";
 import { effectsCleanup, effectsCoverageActive, effectsDispatch, effectsTarget, effectsObservation, effectsObservationMatches } from "../../src/service/job-effects-contract.ts";
 import { physicalStartTarget } from "../../src/service/job-physical-start-contract.ts";
 import { runtimeCoverage } from "../../src/service/job-runtime-api-contract.ts";
-import { runtimeAdoption } from "../../src/service/job-runtime-state.ts";
+import { runtimeAdoption, runtimeAttempt, runtimeTarget, runtimeAcknowledgment } from "../../src/service/job-runtime-state.ts";
 import { brokerCoverage, brokerApiReplies } from "../../src/service/job-broker-api-contract.ts";
 import { candidateRegistry, candidateServiceCoverage, candidateControlRequest, candidateControlReplyMatches, adoptCandidateAuthority, sealCandidateAuthority, acknowledgeCandidate } from "../../src/service/job-candidate-lifecycle.ts";
 
@@ -27,6 +27,7 @@ function fixture() {
   let allocator = candidateRegistry.parse({ version: 1, authority: null, attempts: [] });
   const calls: string[] = []; let brokerUnavailable = false, runtimeAdoptionBarrier: Promise<unknown> | null = null;
   const unused = async () => { throw new Error("Unexpected physical dispatch in a controlled lifecycle test"); };
+  const runtimeReplies: Pick<ConstructorParameters<typeof JobEffects>[1]["runtime"], "status" | "acknowledge"> = { status: unused, acknowledge: unused };
   const effects = new JobEffects(identity, {
     runtime: {
       async inventory() { return structuredClone(runtime); },
@@ -36,7 +37,7 @@ function fixture() {
       },
       async terminate() { calls.push("runtime.terminate"); const job = runtime.registry.jobs[0]; if (!job) throw new Error("Not adopted"); job.phase = "quiescing"; return []; },
       async quiesce() { calls.push("runtime.quiesce"); runtime.registry.jobs[0].phase = "quiesced"; },
-      dispatch: unused, status: unused, acknowledge: unused,
+      dispatch: unused, status: input => runtimeReplies.status(input), acknowledge: input => runtimeReplies.acknowledge(input),
     },
     broker: {
       async inventory() { if (brokerUnavailable) throw new Error("Controlled broker outage"); return structuredClone(broker); },
@@ -61,7 +62,7 @@ function fixture() {
         return reply;
       }, captureSelected: unused },
   });
-  return { effects, scope, adoption, runtime, broker, identity, calls,
+  return { effects, scope, adoption, runtime, runtimeReplies, broker, identity, calls,
     retainedAllocator(input: unknown) { allocator = candidateRegistry.parse(input); },
     brokerOutage(value: boolean) { brokerUnavailable = value; }, blockRuntimeAdoption(value: Promise<unknown>) { runtimeAdoptionBarrier = value; } };
 }
@@ -129,4 +130,27 @@ test("allocator readback and result ACK retain the original attempt generation a
   const retired = await f.effects.acknowledge({ backend: "allocator", input: { ...target, receiptDigest: attempt.phase.receiptDigest } });
   assert.equal(retired.attempt.generation, 1); assert.equal(retired.attempt.phase.kind, "retired");
   assert.equal(f.calls.includes("allocator.inspect"), true); assert.equal(f.calls.includes("allocator.status"), true);
+});
+
+test("runtime historical readback and ACK use current query authority while validating the original target before retirement", async () => {
+  const f = fixture(); await f.effects.adopt(f.adoption);
+  const request = effectsDispatch.parse(runtimeRequest(f.scope)); if (request.backend !== "runtime") assert.fail();
+  const target = physicalStartTarget.strip().parse(request.input), result = { text: "controlled result", isError: false };
+  const exit = { containerId: "e".repeat(64), exitCode: 0, finishedAt: new Date().toISOString(), noDescendants: true, evidenceDigest: "f".repeat(64) };
+  const completed = runtimeAttempt.parse({ ...f.scope, operationId: target.operationId, attemptId: target.attemptId, inputDigest: target.inputDigest,
+    toolKind: "read", containerName: "crew-attempt-" + target.attemptId, phase: { kind: "completed", result, exit } });
+  f.runtime.registry.attempts = [completed]; f.runtime.registry.jobs[0].generation = 2;
+  let acknowledgments = 0;
+  f.runtimeReplies.status = async input => { assert.equal(runtimeTarget.parse(input).generation, 2); return structuredClone(completed); };
+  f.runtimeReplies.acknowledge = async input => {
+    const query = runtimeAcknowledgment.parse(input); assert.equal(query.generation, 2); assert.equal(query.resultDigest, canonicalDigest(result)); acknowledgments++;
+    return runtimeAttempt.parse({ ...completed, phase: { kind: "retired", exit, resultDigest: query.resultDigest } });
+  };
+  const observed = await f.effects.status({ backend: "runtime", input: target }); assert.equal(observed.attempt.generation, 1);
+  for (const wrong of [{ inputDigest: "0".repeat(64) }, { preparedDigest: "0".repeat(64) }, { generation: 2 }, { operationId: randomUUID() }, { attemptId: randomUUID() }]) {
+    await assert.rejects(f.effects.acknowledge({ backend: "runtime", input: { ...target, ...wrong, resultDigest: canonicalDigest(result) } }), /effects_recovery_required/);
+  }
+  assert.equal(acknowledgments, 0);
+  const retired = await f.effects.acknowledge({ backend: "runtime", input: { ...target, resultDigest: canonicalDigest(result) } });
+  assert.equal(retired.attempt.generation, 1); assert.equal(retired.attempt.phase.kind, "retired"); assert.equal(acknowledgments, 1);
 });

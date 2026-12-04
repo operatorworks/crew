@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { canonicalDigest } from "./canonical-json.ts";
 import { effectScope } from "./job-operation-contract.ts";
-import { runtimeAdoption, runtimeDispatch, runtimeTarget, runtimeAcknowledgment } from "./job-runtime-state.ts";
+import { runtimeAdoption, runtimeDispatch, runtimeTarget } from "./job-runtime-state.ts";
 import { brokerRegistryIdentity } from "./job-broker-contract.ts";
 import { candidateTarget } from "./job-candidate-contract.ts";
 import type { JobRuntimeClient } from "./job-runtime-client.ts";
@@ -50,6 +50,16 @@ export class JobEffects {
     if (coverage.registry.installationId !== this.identity.installationId || coverage.registry.policyDigest !== this.identity.runtimePolicyDigest) throw hold();
     return coverage;
   }
+  private async runtimeQuery(request: Extract<z.infer<typeof effectsTarget> | z.infer<typeof effectsAcknowledgment>, { backend: "runtime" }>) {
+    const coverage = await this.checkedRuntime(), authority = coverage.registry.jobs.find(job => job.jobId === request.input.jobId);
+    const original = coverage.registry.attempts.find(attempt => attempt.attemptId === request.input.attemptId);
+    if (!authority || authority.generation < request.input.generation || !original) throw hold();
+    // Runtime queries use current authority; the physical target and returned
+    // receipt keep the original generation. Validate it before any retirement.
+    const reference = "resultDigest" in request.input ? (({ resultDigest: _, ...target }) => target)(request.input) : request.input;
+    this.observation({ backend: "runtime", input: reference }, original);
+    return { ...runtimeTarget.strip().parse(request.input), generation: authority.generation };
+  }
   private observation(request: z.infer<typeof effectsDispatch> | z.infer<typeof effectsTarget> | z.infer<typeof effectsAcknowledgment>, attempt: unknown) {
     const reply = effectsObservation.parse({ backend: request.backend, attempt }); if (!effectsObservationMatches(request, reply)) throw hold(); return reply;
   }
@@ -94,7 +104,7 @@ export class JobEffects {
   async status(input: unknown) {
     const request = effectsTarget.parse(input);
     switch (request.backend) {
-      case "runtime": await this.checkedRuntime(); return this.observation(request, await this.backends.runtime.status(runtimeTarget.strip().parse(request.input)));
+      case "runtime": return this.observation(request, await this.backends.runtime.status(await this.runtimeQuery(request)));
       case "broker": return this.observation(request, await this.backends.broker.status(request.input));
       case "allocator": {
         const coverage = await this.backends.allocator.controlCandidates({ action: "inspect", target: candidateTarget.strip().parse(request.input) });
@@ -108,7 +118,7 @@ export class JobEffects {
   async acknowledge(input: unknown) {
     const request = effectsAcknowledgment.parse(input);
     switch (request.backend) {
-      case "runtime": await this.checkedRuntime(); return this.observation(request, await this.backends.runtime.acknowledge(runtimeAcknowledgment.strip().parse(request.input)));
+      case "runtime": return this.observation(request, await this.backends.runtime.acknowledge({ ...await this.runtimeQuery(request), resultDigest: request.input.resultDigest }));
       case "broker": return this.observation(request, await this.backends.broker.acknowledge(request.input));
       case "allocator": {
         const before = await this.backends.allocator.controlCandidates({ action: "inspect", target: candidateTarget.strip().parse(request.input) });

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
+import { JobEffects } from "../../src/service/job-effects.ts";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { RuntimeState } from "../../src/service/job-runtime-state.ts";
 import { JobRuntime, runtimePolicyDigest } from "../../src/service/job-runtime.ts";
@@ -151,7 +152,22 @@ try {
   assert.equal(await Promise.race([state.serial(async () => state.snapshot().jobs.find(job => job.jobId === captureJob)?.phase),
     delay(1000).then(() => "blocked")]), "quiescing");
 } finally { sealReady.resolve(); await stopping; }
+// The private runtime read is fenced by current authority but returns the
+// original attempt. This case uses a real journal and a never-launched attempt.
+const readJob = randomUUID(); await state.adopt({ jobId: readJob, previousGeneration: 0, adoptionId: randomUUID() });
+const { attempt: historical } = await state.reserve({ jobId: readJob, generation: 1, operationId: randomUUID(), attemptId: randomUUID(), request: { kind: "read", path: "README.md" } });
+await state.replace({ ...historical, phase: { kind: "cancelled" } });
+await state.beginTermination({ jobId: readJob, generation: 1 }); await state.quiesce({ jobId: readJob, generation: 1 });
+await state.adopt({ jobId: readJob, previousGeneration: 1, adoptionId: randomUUID() });
+const effects = new JobEffects({ installationId, runtimePolicyDigest: policyDigest,
+  broker: { installationId, instanceId: randomUUID(), policyDigest: "f".repeat(64) }, allocator: identity }, {
+  runtime: captureRuntime,
+  broker: { inventory: unused, adopt: unused, dispatch: unused, status: unused, acknowledge: unused, terminate: unused, quiesce: unused },
+  allocator: { config: workspaceConfig, controlCandidates: unused, captureSelected: unused } });
+const historicalRead = await effects.status({ backend: "runtime", input: { version: "legacy_runtime", ownerId: "fixture", jobId: readJob,
+  generation: 1, operationId: historical.operationId, attemptId: historical.attemptId, inputDigest: historical.inputDigest } });
+assert.equal(historicalRead.attempt.generation, 1); assert.equal(historicalRead.attempt.phase.kind, "cancelled");
 process.stdout.write(JSON.stringify({ controlledFaultInjection: "passed", actualNativeLockAndJournal: true, allRemainingCleanupsAttempted: true,
   unrecognizedContainersPreserved: true, allocatorAndNetworkFailuresHeld: true, fabricatedPhysicalQualification: false,
   candidateProxyQueueIndependent: true, candidateProxyWrongEpochHeld: true,
-  candidateCaptureBeforeAsyncFence: true, candidateCaptureLostReplyHeld: true, candidateSealQueueIndependent: true }) + "\n");
+  candidateCaptureBeforeAsyncFence: true, candidateCaptureLostReplyHeld: true, candidateSealQueueIndependent: true, runtimeOriginalTargetAfterAdoption: true }) + "\n");
