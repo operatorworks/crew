@@ -38,7 +38,7 @@ export async function ownedCheckoutReceiver(input: { ownerUid: number; output: s
   try {
     const seed = await brokerFetchSeed(); await receiver.seed(seed.commit.format, seed.bundle, seed.commit);
     iptables(["-N", chain]);
-    iptables(["-A", chain, "-j", "REDIRECT", "--to-ports", "4222"]);
+    iptables(["-A", chain, "-p", "tcp", "-j", "REDIRECT", "--to-ports", "4222"]);
     iptables(["-A", ...jump]);
     await writeFile(join(input.output, "checkout-ssh-route.txt"), iptables(["-S", "OUTPUT"]).split("\n").filter(line => line.includes(chain)).join("\n") + "\n" + iptables(["-S", chain]));
     return { close, credentialSource: receiver.credentialSource, commit: seed.commit };
