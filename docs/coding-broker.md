@@ -405,3 +405,33 @@ This qualifies the fixed resource profile and existing namespace boundary.
 Writable views still need project-quota accounting, and the remaining host
 filesystem must be made read-only before production credentialed execution.
 The complete broker service will also need to enforce operation deadlines.
+
+
+## Protecting quota metadata
+
+The owned EXT4 test exposed a quota escape: an unprivileged directory owner
+with no capabilities could clear project inheritance, change the project ID
+to zero, and create an unaccounted file. Hitting `EDQUOT` during ordinary writes
+alone did not prove that the job could not undo its accounting.
+
+The shared native quota guard denies the file-attribute and file-flag mutation
+ioctls before repository code starts. It preserves the container's existing
+seccomp policy and follows every fork and exec. Inspection remains allowed.
+The broker installs it after dropping identity and capabilities, before Ready
+or gate input. The command image installs it before its fixed Node entrypoint;
+container adoption also checks that entrypoint and rejects extra arguments.
+
+The current-host EXT4 proof retains both the successful unprotected escape and
+the denied guarded attempt, using the same directory and unprivileged actor.
+Its Root parent restores all probe metadata and deletes the owned probe file.
+The actual command-entrypoint proof executes an independent syscall probe in
+a shell descendant: all three mutation requests return `EPERM`, while an
+inspection of an invalid descriptor still returns `EBADF`. The guarded image
+is also built without network access and tested with its actual entrypoint.
+The local Docker check uses an owned rootful fixture with explicit `runc`;
+full production rootless/systemd qualification remains separate.
+
+The source header is shared by the image and broker launchers. The image build,
+current-host VM proofs and rootless CI record the sources used. Commands that
+exit or exhaust resources still require independent scope cleanup; the guard
+never turns an unknown operation into a successful result.

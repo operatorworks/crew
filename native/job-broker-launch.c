@@ -37,6 +37,7 @@ static void nonce(const char *value) {
   for(int i=0;i<64;i++) require((value[i]>='0'&&value[i]<='9')||(value[i]>='a'&&value[i]<='f'),"invalid_gate");
 }
 #include "job-broker-path.h"
+#include "../packaging/coding-tools/quota-guard.h"
 static void limit(int scope,const char *name,const char *value) {
   int file=openat(scope,name,O_WRONLY|O_NOFOLLOW|O_CLOEXEC);size_t length=strlen(value);
   require(file>=0&&write(file,value,length)==(ssize_t)length&&close(file)==0,"broker_resource_limit_failed");
@@ -123,6 +124,7 @@ int main(int argc,char **argv) {
   pid_t child=fork();require(child>=0,"broker_fork_failed");
   if(!child) {
     close(ready[0]);private_mounts();require(chdir("/")==0,"broker_working_directory_failed");umask(0077);drop_identity(uid,gid);
+    require(install_job_quota_guard()==0,"broker_quota_guard_failed");
     require(write(ready[1],"R",1)==1&&close(ready[1])==0,"broker_ready_write_failed");
     require(syscall(SYS_close_range,3u,~0u,0)==0,"broker_descriptor_close_failed");
     wait_gate(argv[7]);
@@ -134,7 +136,7 @@ int main(int argc,char **argv) {
   do { count=read(ready[0],&value,1); } while(count<0&&errno==EINTR);
   close(ready[0]);
   if(count==1&&value=='R') {
-    printf("{\"kind\":\"broker_ready\",\"resourceProfile\":\"publication_v1\",\"attemptId\":\"%s\",\"nonce\":\"%s\",\"pid\":%ld,\"childPid\":%ld,\"cgroupInode\":\"%llu\"}\n",
+    printf("{\"kind\":\"broker_ready\",\"resourceProfile\":\"publication_v1\",\"quotaGuard\":\"fileattr_v1\",\"attemptId\":\"%s\",\"nonce\":\"%s\",\"pid\":%ld,\"childPid\":%ld,\"cgroupInode\":\"%llu\"}\n",
       argv[2],argv[7],(long)getpid(),(long)child,inode);require(fflush(stdout)==0,"broker_ready_publish_failed");
   }
   int status=0;pid_t waited;

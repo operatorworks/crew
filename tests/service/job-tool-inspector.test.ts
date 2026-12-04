@@ -9,10 +9,10 @@ test("a command cannot activate the trusted tool wrapper's inspector by signal",
   const dockerfile = await readFile(new URL("../../packaging/coding-tools/Dockerfile", import.meta.url), "utf8");
   const line = /^ENTRYPOINT (.+)$/m.exec(dockerfile); assert.ok(line);
   const entrypoint = z.array(z.string()).min(2).parse(JSON.parse(line[1]));
-  assert.equal(entrypoint[0], "/usr/local/bin/node"); assert.equal(entrypoint.at(-1), "/opt/crew-tool.mjs");
+  assert.equal(entrypoint[0], "/usr/local/bin/crew-tool-launch"); assert.equal(entrypoint[1], "/usr/local/bin/node"); assert.equal(entrypoint.at(-1), "/opt/crew-tool.mjs");
   // Use the production wrapper's actual Node flags in a disposable process.
   // No repository command, credentials, or other process is inspected.
-  const child = spawn(process.execPath, [...entrypoint.slice(1, -1), "--inspect-port=0", "-e",
+  const child = spawn(process.execPath, [...entrypoint.slice(2, -1), "--inspect-port=0", "-e",
     'process.stdout.write("ready\\n");setInterval(()=>{},1000)'], { env: {}, stdio: ["ignore", "pipe", "pipe"] });
   let output = "", diagnostics = "";
   child.stdout.on("data", chunk => { output += chunk.toString(); }); child.stderr.on("data", chunk => { diagnostics += chunk.toString(); });

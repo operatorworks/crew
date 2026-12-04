@@ -38,11 +38,12 @@ cleanup() {
   exit "$status"
 }
 trap cleanup EXIT
-for source in Dockerfile .dockerignore tool.mjs; do
+for source in Dockerfile .dockerignore tool.mjs tool-launch.c quota-guard.h; do
   install -m 0644 "$GITHUB_WORKSPACE/packaging/coding-tools/$source" "$crew_programs/image/$source"
 done
 install -m 0644 "$crew_source/driver.mjs" "$crew_programs/driver.mjs"
-sha256sum "$crew_programs/image/"* "$crew_programs/driver.mjs" > "$crew_out/sources.sha256"
+install -m 0644 "$crew_source/../quota-guard-syscalls.c" "$crew_programs/quota-guard-syscalls.c"
+sha256sum "$crew_programs/image/"* "$crew_programs/driver.mjs" "$crew_programs/quota-guard-syscalls.c" > "$crew_out/sources.sha256"
 as_exec docker build --network none --pull=false --no-cache --quiet "$crew_programs/image" > "$crew_out/image-id.txt"
 crew_image=$(tail -n 1 "$crew_out/image-id.txt")
 [[ $crew_image =~ ^sha256:[a-f0-9]{64}$ ]] || fail 'image ID missing'

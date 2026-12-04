@@ -27,7 +27,14 @@ const source = await readFile(new URL("../../packaging/coding-tools/tool.mjs", i
 const dockerfile = await readFile(new URL("../../packaging/coding-tools/Dockerfile", import.meta.url), "utf8");
 const entrypointLine = /^ENTRYPOINT (.+)$/m.exec(dockerfile); assert.ok(entrypointLine);
 const entrypoint = z.array(z.string()).min(2).parse(JSON.parse(entrypointLine[1]));
-assert.equal(entrypoint[0], "/usr/local/bin/node"); assert.equal(entrypoint.at(-1), "/opt/crew-tool.mjs");
+assert.equal(entrypoint[0], "/usr/local/bin/crew-tool-launch"); assert.equal(entrypoint[1], "/usr/local/bin/node"); assert.equal(entrypoint.at(-1), "/opt/crew-tool.mjs");
+const launcherSource = new URL("../../packaging/coding-tools/tool-launch.c", import.meta.url), quotaHeader = new URL("../../packaging/coding-tools/quota-guard.h", import.meta.url);
+const launcher = join(directory, "crew-tool-launch");
+execFileSync("cc", ["-static", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-Wl,-z,relro,-z,now", launcherSource.pathname, "-o", launcher], { timeout: 30000 });
+const launcherBytes = await readFile(launcher), syscallSource = new URL("tests/proof/quota-guard-syscalls.c", new URL("../../", import.meta.url));
+const syscallProbe = join(directory, "quota-guard-probe");
+execFileSync("cc", ["-static", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", syscallSource.pathname, "-o", syscallProbe], { timeout: 30000 });
+const syscallBytes = await readFile(syscallProbe);
 const hostCanary = join(directory, "host-only"), canary = randomUUID(); await writeFile(hostCanary, canary, { mode: 0o600 });
 const boot = (await readFile("/proc/sys/kernel/random/boot_id", "utf8")).trim();
 const owned: Array<{ vm: VM; pid: number; birth: string }> = [];
@@ -53,6 +60,12 @@ async function create() {
     owned.push({ vm, pid, birth: started });
     await vm.fs.mkdir("/workspace", { mode: 0o700, recursive: true });
     await vm.fs.writeFile("/opt/crew-tool.mjs", source);
+    await vm.fs.writeFile("/opt/crew-quota-probe", syscallBytes);
+    assert.equal((await vm.exec(["/bin/chmod", "0555", "/opt/crew-quota-probe"])).exitCode, 0);
+    await vm.fs.mkdir("/usr/local/bin", { recursive: true });
+    await vm.fs.writeFile("/usr/local/bin/crew-tool-launch", launcherBytes);
+    assert.equal((await vm.exec(["/bin/cp", "/usr/bin/node", "/usr/local/bin/node"])).exitCode, 0);
+    assert.equal((await vm.exec(["/bin/chmod", "0555", "/usr/local/bin/crew-tool-launch", "/usr/local/bin/node"])).exitCode, 0);
     const setup = await vm.exec(["/bin/sh", "-c", "chown 65534:65534 /workspace; chmod 0444 /opt/crew-tool.mjs"]); assert.equal(setup.exitCode, 0);
     // Observe the running guest after actual I/O, rather than sampling a
     // launcher/exec transition's command line immediately after start().
@@ -73,7 +86,7 @@ async function invokeTool(vm: VM, input: unknown) {
   // runs as nobody, with no host mount, network, or inherited host environment.
   await vm.fs.writeFile("/run/crew-input.json", JSON.stringify(input));
   assert.equal((await vm.exec(["/bin/chmod", "0444", "/run/crew-input.json"])).exitCode, 0);
-  const launch = ["/usr/bin/node", ...entrypoint.slice(1)].map(quote).join(" ");
+  const launch = entrypoint.map(quote).join(" ");
   const result = await vm.exec(["/bin/su", "-s", "/bin/sh", "nobody", "-c", launch], {
     env: { CREW_JOB_TOOL_RUNNER: "1", HOME: "/tmp", NODE_OPTIONS: "", NODE_PATH: "" }, signal: AbortSignal.timeout(20_000) });
   const output: unknown = JSON.parse(result.stdout);
@@ -134,6 +147,11 @@ async function workspaceCapture(vm: VM) {
 }
 const evidence = await (async () => { try {
   const first = await create(), second = await create();
+  const quotaGuard = await tool(first, { kind: "command", purpose: "test", command: "/opt/crew-quota-probe" });
+  assert.equal(quotaGuard.isError, false);
+  const quotaOutput = z.object({ stdout: z.object({ text: z.string() }) }).parse(quotaGuard.output);
+  z.strictObject({ project: z.literal(1), flags: z.literal(1), compat: z.literal(1), inspection: z.literal(9) }).parse(JSON.parse(quotaOutput.stdout.text));
+  checks.push("quota metadata mutation is denied in actual command descendants while inspection remains available");
   const workspaceCaptureReceipt = await workspaceCapture(first);
   const text = "\ufeff  Preserve e\u0301 exactly.\n\tsecond line\n";
   const created = await tool(first, { kind: "write", path: "exact.txt", text, expectedDigest: null }); assert.equal(created.isError, false);
@@ -184,6 +202,10 @@ const evidence = await (async () => { try {
   await close(second); checks.push("detached guest work dies with its reaped VM; sibling remains usable");
   return { localGondolinTools: "passed", gondolinVersion: "0.14.0", nodeVersion: process.versions.node, qemuVersion, architecture,
     guestBuildId: manifest.buildId, guestChecksums: manifest.checksums, sourceDigest: createHash("sha256").update(source).digest("hex"),
+    quotaGuardSourceDigest: createHash("sha256").update(await readFile(quotaHeader)).digest("hex"),
+    launcherSourceDigest: createHash("sha256").update(await readFile(launcherSource)).digest("hex"),
+    launcherDigest: createHash("sha256").update(launcherBytes).digest("hex"),
+    syscallProbeSourceDigest: createHash("sha256").update(await readFile(syscallSource)).digest("hex"),
     backend: "qemu-kvm", accelerationReceipts, checks, workspaceCaptureReceipt, stoppedRunners: owned.map(({ pid, birth }) => ({ pid, birth, machineBoot: boot })) };
 } finally {
   const cleanup = await Promise.allSettled(owned.map(({ vm }) => close(vm)));

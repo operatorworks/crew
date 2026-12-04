@@ -1,3 +1,5 @@
 *
 !Dockerfile
 !tool.mjs
+!tool-launch.c
+!quota-guard.h

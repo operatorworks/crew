@@ -49,6 +49,7 @@ try {
     "job-candidate-tree.ts","job-git-objects.ts","job-tools.ts","job-egress-contract.ts","job-tool-progress-protocol.ts","canonical-json.ts"]) await source(`src/service/${name}`);
   await source("tests/proof/candidate-allocator-guest.mts");
   await source("tests/proof/candidate-allocator-server.mts");
+  inputs.push({ path: "packaging/coding-tools/quota-guard.h", digest: hash(await readFile(new URL("packaging/coding-tools/quota-guard.h", repository))) });
   async function dependency(local: URL,destination: string) {
     for (const entry of await readdir(local,{ withFileTypes: true })) {
       if (entry.isDirectory()) await dependency(new URL(`${entry.name}/`,local),`${destination}/${entry.name}`);
@@ -61,14 +62,14 @@ try {
   for (const entry of await readdir(new URL("packages/client/dist/",repository))) if (entry.endsWith(".js")) {
     await stage(`node_modules/@birbcrew/client/dist/${entry}`,await readFile(new URL(`packages/client/dist/${entry}`,repository)));
   }
-  for (const [path,name] of [["native/job-workspace.c","job-workspace"],["tests/proof/candidate-allocator-capabilities.c","capabilities"]]) {
+  for (const [path,name] of [["native/job-workspace.c","job-workspace"],["tests/proof/candidate-allocator-capabilities.c","capabilities"],["tests/proof/project-quota-owner-probe.c","project-quota-owner-probe"]]) {
     const bytes = await readFile(new URL(path,repository)); inputs.push({ path, digest: hash(bytes) });
     const binary = join(directory,name);
     execFileSync("cc",["-static","-std=c11","-O2","-Wall","-Wextra","-Werror","-Wl,-z,relro,-z,now",fileURLToPath(new URL(path,repository)),"-o",binary],{ timeout: 30000 });
     await stage(`bin/${name}`,await readFile(binary));
   }
   await stage("package.json",Buffer.from('{"type":"module","private":true}'));
-  const permissions = await vm.exec(["/bin/chmod","0555",`${prefix}/bin/job-workspace`,`${prefix}/bin/capabilities`]); assert.equal(permissions.exitCode,0,permissions.stderr);
+  const permissions = await vm.exec(["/bin/chmod","0555",`${prefix}/bin/job-workspace`,`${prefix}/bin/capabilities`,`${prefix}/bin/project-quota-owner-probe`]); assert.equal(permissions.exitCode,0,permissions.stderr);
   const result = await vm.exec(["/usr/bin/node",`${prefix}/tests/proof/candidate-allocator-guest.mts`],{ env: { NODE_OPTIONS: "", NODE_PATH: "" }, signal: AbortSignal.timeout(120000) });
   assert.equal(result.exitCode,0,result.stderr);
   const verified = z.object({ evidence: z.object({ privilegedCandidateAllocator: z.literal("passed"), scope: z.literal("actual-allocator-and-private-unix-api"),

@@ -1,3 +1,4 @@
+import { z } from "zod";
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
 import { once } from "node:events";
@@ -82,6 +83,13 @@ try {
   const jobFree = await statfs(root,{ bigint: true }), poolFree = await statfs(pool,{ bigint: true });
   assert.ok(jobFree.bavail * jobFree.bsize < 64n * 1024n ** 2n); assert.ok(poolFree.bavail * poolFree.bsize > 64n * 1024n ** 2n);
   await writeFile(source,bytes,{ mode: 0o600 }); await chown(source,65536,65536); await chmod(source,0);
+  const projectProbe = z.strictObject({ originalProjectId: z.int().positive(), fileProjectId: z.int().nonnegative(),
+    flagChanged: z.boolean(), flagErrno: z.int(), projectChanged: z.boolean(), projectErrno: z.int() });
+  const unguardedProjectOwner = projectProbe.parse(JSON.parse(command(join(programs, "project-quota-owner-probe"), [join(root, "workspace")])));
+  assert.equal(unguardedProjectOwner.projectChanged, true); assert.equal(unguardedProjectOwner.fileProjectId, 0);
+  const projectOwnerProbe = projectProbe.parse(JSON.parse(command(join(programs, "project-quota-owner-probe"), [join(root, "workspace"), "--guarded"])));
+  assert.equal(projectOwnerProbe.projectChanged, false, JSON.stringify(projectOwnerProbe)); assert.equal(projectOwnerProbe.flagChanged, false);
+  assert.equal(projectOwnerProbe.fileProjectId, projectOwnerProbe.originalProjectId, JSON.stringify(projectOwnerProbe));
   const parent = prepareCandidateTree({ format: "sha1", entries: [] });
   const capture = { ...scope, operationId: randomUUID(), attemptId: randomUUID(), candidateId: randomUUID(), bindingRevision: 1,
     parentTreeDigest: parent.treeDigest, parentGitTree: parent.gitTree, format: "sha1", tracked: [], newPaths: ["private"] };
@@ -137,7 +145,7 @@ exec ${helper} "$@"
   finally { await rename(join(state,"candidates.saved"),join(state,"candidates.json")); }
   evidence = { privilegedCandidateAllocator: "passed", scope: "actual-allocator-and-private-unix-api", node: process.versions.node,
     productionSystemdDockerStack: "not_exercised", noNewPrivilegesAndProductionCapabilityBound: true,
-    kernelProjectQuota: true, actualRetainedBlobEDQUOT: true, quotaWriteErrno: -constants.errno.EDQUOT,
+    kernelProjectQuota: true, unguardedProjectOwner, projectOwnerProbe, actualRetainedBlobEDQUOT: true, quotaWriteErrno: -constants.errno.EDQUOT,
     poolReserveUsesFilesystemView: true, projectAvailableBytes: String(jobFree.bavail * jobFree.bsize),
     poolAvailableBytes: String(poolFree.bavail * poolFree.bsize), projectReadback, quotaBefore, quotaAfter, quotaRefusesDuplicateRetainedBytes: true,
     sameBootDaemonDeathAndLostReplyRecovered: true, pendingSealWaitedForCallback: true, immutablePrivateZeroPermissionBytes: true,

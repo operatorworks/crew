@@ -87,6 +87,7 @@ try {
   assert.equal(unavailableOutput, ""); assert.match(unavailableError, /broker_resource_limit_failed/); assert.ok(await empty(unavailableScope));
   await writeFile(join(brokerRoot,"cgroup.subtree_control"),"+cpu +memory +pids");
   processes = await BrokerProcesses.open({ cgroupRoot: brokerRoot, credentialUid: 1000 });
+  const activeProcesses = processes;
   const withheld = await launch(randomUUID(),randomBytes(32).toString("hex"));
   const withheldHandle = await processes.observeReady(withheld.receipt);
   assert.equal(await exists(join(root,"output/worker.json")),false); withheld.child.stdin?.end(); await withheld.closed;
@@ -124,17 +125,30 @@ try {
         memory: await readFile(join(limited.scope,"memory.events"),"utf8"), pids: await readFile(join(limited.scope,"pids.events"),"utf8") }));
       return exists(join(root,"output/resource.json"));
     });
+    const terminate = async () => {
+      const started = Date.now();
+      try { return await activeProcesses.terminate(handle); }
+      catch (error) {
+        const actors = [];
+        for (const identity of [handle.supervisor, handle.worker]) {
+          try { actors.push({ identity, stat: await readFile(`/proc/${identity.pid}/stat`, "utf8"), status: await readFile(`/proc/${identity.pid}/status`, "utf8") }); }
+          catch (readError) { actors.push({ identity, error: String(readError) }); }
+        }
+        throw new Error(JSON.stringify({ mode, elapsedMs: Date.now() - started, cause: String(error), detail: error instanceof Error ? String(error.cause) : null,
+          members: await readFile(join(limited.scope, "cgroup.procs"), "utf8"), events: await readFile(join(limited.scope, "cgroup.events"), "utf8"), actors }));
+      }
+    };
     if (mode === "pids") {
       const result = z.strictObject({ mode: z.literal("pids"), limited: z.literal(true), started: z.int().positive() }).parse(JSON.parse(await readFile(join(root,"output/resource.json"),"utf8")));
       assert.ok(result.started < 128); assert.match(await readFile(join(limited.scope,"pids.events"),"utf8"), /^max [1-9][0-9]*$/m);
-      brokerDeath.parse(await processes.terminate(handle)); await limited.closed;
+      brokerDeath.parse(await terminate()); await limited.closed;
     } else if (mode === "cpu") {
       await until(async () => /^nr_throttled [1-9][0-9]*$/m.test(await readFile(join(limited.scope,"cpu.stat"),"utf8")));
-      brokerDeath.parse(await processes.terminate(handle)); await limited.closed;
+      brokerDeath.parse(await terminate()); await limited.closed;
     } else {
       await limited.closed; assert.equal(limited.child.signalCode, "SIGKILL");
       assert.match(await readFile(join(limited.scope,"memory.events"),"utf8"), /^oom_group_kill [1-9][0-9]*$/m);
-      brokerDeath.parse(await processes.proveDeath(handle));
+      await until(async () => { try { await activeProcesses.proveDeath(handle); return true; } catch (error) { if (error instanceof Error && error.message === "broker_process_unproven") return false; throw error; } });
     }
     assert.ok(await empty(limited.scope)); assert.equal(peer.child.exitCode, null);
     resourceEvidence.push({ mode, exitCode: limited.child.exitCode, signal: limited.child.signalCode,

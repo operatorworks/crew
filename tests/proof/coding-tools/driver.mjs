@@ -54,6 +54,8 @@ async function invoke(job, request, expect = 0) {
   assert.equal(inspect.State.Running, false); assert.equal(inspect.State.Pid, 0); assert.equal(inspect.State.ExitCode, expect);
   assert.equal(inspect.HostConfig.ReadonlyRootfs, true); assert.equal(inspect.HostConfig.NetworkMode, 'none');
   assert.equal(inspect.Config.OpenStdin, false);
+  assert.deepEqual(inspect.Config.Entrypoint, ['/usr/local/bin/crew-tool-launch', '/usr/local/bin/node', '--disable-sigusr1', '/opt/crew-tool.mjs']);
+  assert.ok((inspect.Config.Cmd ?? []).length === 0);
   const mountedInput = inspect.Mounts.find(mount => mount.Destination === '/run/crew-input.json');
   assert.equal(mountedInput.Source, input); assert.equal(mountedInput.RW, false);
   assert.deepEqual(inspect.HostConfig.CapDrop, ['ALL']); assert.equal(inspect.Config.User, '65534:65534');
@@ -64,6 +66,9 @@ async function invoke(job, request, expect = 0) {
   return result;
 }
 try {
+  writeFileSync(join(root, 'a/workspace/quota-probe.c'), readFileSync(new URL('./quota-guard-syscalls.c', import.meta.url)));
+  const quota = await invoke('a', { kind: 'command', purpose: 'test', command: 'cc -static -std=c11 -O2 -Wall -Wextra -Werror quota-probe.c -o quota-probe && ./quota-probe' });
+  assert.equal(quota.exitCode, 0); assert.deepEqual(JSON.parse(quota.stdout.text), { project: 1, flags: 1, compat: 1, inspection: 9 });
   const body = '\ufeff  e\u0301 exact\n\tsecond line\n';
   const created = await invoke('a', { kind: 'write', path: 'exact.txt', text: body, expectedDigest: null }); assert.equal(created.afterDigest, digest(body));
   const read = await invoke('a', { kind: 'read', path: 'exact.txt' }); assert.equal(read.text, body); assert.equal(read.digest, digest(body));

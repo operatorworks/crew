@@ -165,7 +165,7 @@ export class JobRuntime {
         try { await directory.sync(); } finally { await directory.close(); }
         const labels = this.labels(attempt);
         const id = await docker.create(attempt.containerName, {
-          Image: docker.config.imageId, User: "65534:65534", WorkingDir: "/workspace", OpenStdin: false, Tty: false,
+          Image: docker.config.imageId, Cmd: [], User: "65534:65534", WorkingDir: "/workspace", OpenStdin: false, Tty: false,
           Env: ["CREW_JOB_TOOL_RUNNER=1", "HOME=/home/job", "TMPDIR=/tmp", "XDG_CACHE_HOME=/cache", "NODE_OPTIONS=", "NODE_PATH=", "NO_PROXY=", "no_proxy=",
             ...["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"].map(name => `${name}=${network.proxy}`)], Labels: labels,
           HostConfig: { NetworkMode: network.name, Dns: ["192.0.2.1"], ReadonlyRootfs: true, Privileged: false, CapDrop: ["ALL"], SecurityOpt: ["no-new-privileges"],
@@ -272,6 +272,8 @@ export class JobRuntime {
     const expectedId = containerOf(attempt), config = observation.HostConfig;
     if ((expectedId && observation.Id !== expectedId) || observation.Name !== `/${attempt.containerName}` || observation.Image !== this.options.docker.config.imageId ||
         Object.entries(this.labels(attempt)).some(([key, value]) => observation.Config.Labels[key] !== value) || observation.Config.User !== "65534:65534" || observation.Config.OpenStdin || observation.Config.Tty ||
+        JSON.stringify(observation.Config.Entrypoint) !== JSON.stringify(["/usr/local/bin/crew-tool-launch", "/usr/local/bin/node", "--disable-sigusr1", "/opt/crew-tool.mjs"]) ||
+        (observation.Config.Cmd !== null && observation.Config.Cmd.length !== 0) ||
         !config.ReadonlyRootfs || config.Privileged || config.AutoRemove || config.RestartPolicy.Name !== "no" || config.PidMode !== "" || config.IpcMode !== "private" ||
         config.NetworkMode !== `crew-job-${attempt.jobId}` || config.Memory !== 2 * 1024 ** 3 || config.MemorySwap !== 2 * 1024 ** 3 || config.NanoCpus !== 1000000000 || config.PidsLimit !== 256 ||
         config.CapDrop.length !== 1 || config.CapDrop[0] !== "ALL" || !config.SecurityOpt.includes("no-new-privileges")) throw hold();

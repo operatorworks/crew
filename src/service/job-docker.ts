@@ -9,7 +9,7 @@ const containerId = z.string().regex(/^[a-f0-9]{64}$/);
 const absolute = z.string().startsWith("/").refine(value => !value.includes("\0"));
 export const dockerConfiguration = z.strictObject({ socket: absolute, imageId: z.string().regex(/^sha256:[a-f0-9]{64}$/) });
 export const containerObservation = z.object({ Id: containerId, Name: z.string(), Image: z.string(),
-  Config: z.object({ User: z.string(), Labels: z.record(z.string(), z.string()), OpenStdin: z.boolean(), Tty: z.boolean(), Entrypoint: z.array(z.string()) }),
+  Config: z.object({ User: z.string(), Labels: z.record(z.string(), z.string()), OpenStdin: z.boolean(), Tty: z.boolean(), Entrypoint: z.array(z.string()), Cmd: z.array(z.string()).nullable().default(null) }),
   State: z.object({ Status: z.string(), Running: z.boolean(), Restarting: z.boolean(), Dead: z.boolean(), Pid: z.int().nonnegative(), ExitCode: z.int(), FinishedAt: z.string(), StartedAt: z.string(), OOMKilled: z.boolean(), Health: z.object({ Status: z.string() }).optional() }),
   HostConfig: z.object({ ReadonlyRootfs: z.boolean(), Privileged: z.boolean(), NetworkMode: z.string(), PidMode: z.string(), IpcMode: z.string(), AutoRemove: z.boolean(),
     Memory: z.number(), MemorySwap: z.number(), NanoCpus: z.number(), PidsLimit: z.number(), CapDrop: z.array(z.string()), SecurityOpt: z.array(z.string()), RestartPolicy: z.object({ Name: z.string() }) }),
@@ -40,7 +40,7 @@ export class JobDocker {
     const info = z.object({ ServerVersion: z.literal("29.10.1"), SecurityOptions: z.array(z.string()), CgroupVersion: z.literal("2"), CgroupDriver: z.literal("systemd") })
       .parse(JSON.parse((await docker.call("GET", "/info")).toString("utf8")));
     if (!info.SecurityOptions.some(value => value.startsWith("name=rootless")) || !info.SecurityOptions.some(value => value.startsWith("name=seccomp"))) throw new RuntimeRefused("host_unqualified");
-    z.object({ Id: z.literal(config.imageId), Config: z.object({ User: z.literal("65534:65534"), Entrypoint: z.tuple([z.literal("/usr/local/bin/node"), z.literal("--disable-sigusr1"), z.literal("/opt/crew-tool.mjs")]) }) })
+    z.object({ Id: z.literal(config.imageId), Config: z.object({ User: z.literal("65534:65534"), Entrypoint: z.tuple([z.literal("/usr/local/bin/crew-tool-launch"), z.literal("/usr/local/bin/node"), z.literal("--disable-sigusr1"), z.literal("/opt/crew-tool.mjs")]) }) })
       .parse(JSON.parse((await docker.call("GET", `/images/${config.imageId}/json`)).toString("utf8")));
     await docker.qualifyCgroup(z.uuid().parse(installationId));
     return docker;

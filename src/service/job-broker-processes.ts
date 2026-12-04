@@ -15,9 +15,9 @@ const pidList = z.string().refine(value => value === "" || /^(?:[1-9][0-9]*\n)+$
   .transform(value => value === "" ? [] : value.trimEnd().split("\n").map(value => brokerActor.shape.pid.parse(Number(value))));
 const missing = (error: unknown) => error instanceof Error && "code" in error && error.code === "ENOENT";
 export class BrokerProcessRefused extends Error {
-  constructor() { super("broker_process_unproven"); this.name = "BrokerProcessRefused"; }
+  constructor(cause?: unknown) { super("broker_process_unproven", { cause }); this.name = "BrokerProcessRefused"; }
 }
-const hold = (): never => { throw new BrokerProcessRefused(); };
+const hold = (cause?: unknown): never => { throw new BrokerProcessRefused(cause); };
 async function actor(pid: number) {
   const text = await readFile(`/proc/${pid}/stat`, "utf8"), end = text.lastIndexOf(")");
   if (!text.startsWith(`${pid} (`) || end < 0) return hold();
@@ -103,6 +103,7 @@ export class BrokerProcesses {
         if (["Z", "X"].includes(observed.state)) return hold();
         if ((await readFile(`/proc/${observed.identity.pid}/oom_score_adj`, "utf8")).trim() !== String(policy.oomScoreAdj)) return hold();
         const status = await readFile(`/proc/${observed.identity.pid}/status`, "utf8");
+        if (observed.identity.pid === ready.childPid && (!/^Seccomp:\s+2$/m.test(status) || !/^Seccomp_filters:\s+[1-9][0-9]*$/m.test(status))) return hold();
         const ids = /^Uid:\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)$/m.exec(status);
         if (!ids || ids.slice(1).some(value => Number(value) !== uid) ||
           await readFile(`/proc/${observed.identity.pid}/cgroup`, "utf8") !== `0::${this.config.cgroupRoot.slice("/sys/fs/cgroup".length)}/crew-attempt-${ready.attemptId}\n`) return hold();
@@ -162,6 +163,6 @@ export class BrokerProcesses {
         observedBy: (await actor(process.pid)).identity, observedAt: new Date().toISOString(), procsEmpty: true, populated: false,
         observedProcesses: originals, observedProcessesGone: true };
       return brokerDeath.parse({ ...evidence, evidenceDigest: canonicalDigest(evidence) });
-    } catch { return hold(); } finally { await file.close(); }
+    } catch (error) { return hold(error); } finally { await file.close(); }
   }
 }
