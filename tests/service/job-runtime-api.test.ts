@@ -50,14 +50,16 @@ test("adoption replies bind the saved adoption id and generation, including hist
   assert.equal(runtimeAdoptionMatches({ ...request, adoptionId: randomUUID() }, { generation: 1, coverage }), false);
   assert.equal(runtimeAdoptionMatches(request, { generation: 2, coverage }), false);
 });
-test("network leases, leftover job bridges and unrecognized endpoints hold runtime quiescence", () => {
+test("network leases, leftover job bridges and unrecognized private endpoints hold runtime quiescence", () => {
   const { scope, coverage } = fixture();
   const id = "a".repeat(64);
   for (const network of [
     { proxies: [{ id, name: "/leftover", jobId: scope.jobId, verified: true, running: false, pid: 0 }], networks: [], unverifiedResources: [] },
     { proxies: [], networks: [{ id, name: "leftover", jobId: scope.jobId, verified: true, containerIds: [] }], unverifiedResources: [] },
-    { proxies: [], networks: [{ id, name: "shared", jobId: null, verified: true, containerIds: ["b".repeat(64)] }], unverifiedResources: [] },
+    { proxies: [], networks: [{ id, name: "other-private-job", jobId: randomUUID(), verified: true, containerIds: ["b".repeat(64)] }], unverifiedResources: [] },
   ]) assert.equal(runtimeCoverageSettledFor(runtimeCoverage.parse({ ...coverage, network }), scope, true), false);
+  const external = runtimeCoverage.parse({ ...coverage, network: { proxies: [], networks: [{ id, name: "shared", jobId: null, verified: true, containerIds: ["b".repeat(64)] }], unverifiedResources: [] } });
+  assert.equal(runtimeCoverageSettledFor(external, scope, true), true, "An external shared-bridge service is visible without being claimed as a job descendant");
   const retained = runtimeCoverage.parse({ ...coverage, registry: { ...coverage.registry, network: { sharedNetworkId: null,
     leases: [{ jobId: scope.jobId, index: 1, phase: "revoking", networkId: null, proxyId: null }] } } });
   assert.equal(runtimeCoverageSettledFor(retained, scope, true), false);

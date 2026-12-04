@@ -11,11 +11,11 @@ import { setTimeout as delay } from "node:timers/promises";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { prepareCandidateTree } from "../../src/service/job-candidate-tree.ts";
 import { candidateManifest } from "../../src/service/job-candidate-contract.ts";
-import { candidateRegistry } from "../../src/service/job-candidate-lifecycle.ts";
+import { candidateRegistry, candidateServiceCoverage } from "../../src/service/job-candidate-lifecycle.ts";
 import { JobWorkspaces } from "../../src/service/job-workspace-client.ts";
 import { JobBrokerCandidates } from "../../src/service/job-broker-candidates.ts";
 import { workspaceLease } from "../../src/service/job-workspace-contract.ts";
-import { workspaceAllocatorConfig } from "../../src/service/job-workspace-allocation.ts";
+import { workspaceAllocatorConfig, workspaceAllocatorPolicyDigest } from "../../src/service/job-workspace-allocation.ts";
 import { qualifyBrokerDispatch } from "./broker-dispatch-guest.mts";
 
 assert.equal(process.getuid?.(),0); assert.equal(process.versions.node,"24.22.3");
@@ -28,7 +28,9 @@ async function until(check: () => Promise<boolean>) {
   while (!await check()) { assert.ok(Date.now() < deadline,"Owned fixture deadline"); await delay(10); }
 }
 async function exists(path: string) { try { await lstat(path); return true; } catch (error) { if (error instanceof Error && "code" in error && error.code === "ENOENT") return false; throw error; } }
-function call(path: string,value: unknown) {
+function call(path: string,value: unknown, expectedPolicyDigest = workspaceAllocatorPolicyDigest(config)) {
+  if (path === "/v1/candidate-control" || path === "/v1/capture-candidate")
+    value = { version: 1, expectedPool: { poolUuid: config.pool.uuid, device: config.pool.device, policyDigest: expectedPolicyDigest }, input: value };
   const body = JSON.stringify(value);
   return new Promise<{ status: number | undefined; body: unknown }>((resolve,reject) => {
     const operation = request({ socketPath: socket, path, method: "POST", headers: { "content-type": "application/json", "content-length": Buffer.byteLength(body), connection: "close" } },response => {
@@ -40,7 +42,17 @@ function call(path: string,value: unknown) {
     operation.once("error",reject); operation.setTimeout(15000,() => operation.destroy(new Error("Fixture request deadline"))); operation.end(body);
   });
 }
-const control = (value: unknown) => call("/v1/candidate-control",value);
+const control = async (value: unknown) => {
+  const reply = await call("/v1/candidate-control",value);
+  if (reply.status !== 200) return reply;
+  const coverage = candidateServiceCoverage.parse(reply.body);
+  assert.equal(coverage.identity.installationId, config.installationId);
+  assert.equal(coverage.identity.poolUuid, config.pool.uuid);
+  assert.equal(coverage.identity.device, config.pool.device);
+  assert.equal(coverage.identity.policyDigest, workspaceAllocatorPolicyDigest(config));
+  assert.equal(coverage.identity.registryId, JSON.parse(await readFile(join(state, "candidates.json"), "utf8")).registryId);
+  return { ...reply, body: coverage.registry };
+};
 let mounted = false, loopAttached = false;
 let daemon: { child: ReturnType<typeof spawn>; done: Promise<unknown[]> } | null = null;
 let daemonDiagnostics = "";
@@ -86,6 +98,10 @@ try {
     limits: { bytes: 8 * 1024 ** 2, inodes: 512, reserveBytes: 64 * 1024 ** 2, reserveInodes: 32, maxJobs: 4, serviceReserveBytes: 64 * 1024 ** 2 } });
   await writeFile(configPath,JSON.stringify(config),{ mode: 0o600 }); await start();
   const jobId = sqlFixture?.jobId ?? randomUUID(), scope = { jobId, generation: 1 }, adoption = { jobId, previousGeneration: 0, adoptionId: randomUUID() };
+  const beforeWrongPool = await readFile(join(state, "registry.json"));
+  assert.equal((await call("/v1/candidate-control", { action: "adopt", adoption }, "0".repeat(64))).status, 503);
+  assert.deepEqual(await readFile(join(state, "registry.json")), beforeWrongPool);
+  assert.equal(await exists(join(state, "candidates.json")), false, "Wrong-pool admission cannot initialize or mutate the candidate registry");
   assert.equal((await control({ action: "adopt", adoption })).status,200);
   assert.equal(JSON.parse(await readFile(join(state,"registry.json"),"utf8")).nextProjectId,1000000,"Fencing must not reserve workspace capacity");
   const beforeMissingInspection = await readFile(join(state, "registry.json"));

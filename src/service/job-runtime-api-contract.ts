@@ -26,9 +26,12 @@ export const runtimeCoverage = z.strictObject({ registry: runtimeRegistry, netwo
 });
 export const runtimeAdoptionReply = z.strictObject({ generation: z.int().positive(), coverage: runtimeCoverage });
 export const runtimeLifecycleReply = z.strictObject({ scope: effectScope, coverage: runtimeCoverage });
-export function runtimeUnrecognizedEndpoints(value: z.infer<typeof runtimeCoverage>) {
+// The shared egress bridge can have external DNS/services. Attaching to that
+// bridge does not put an external service in a job's process scope. Private job
+// bridges and installation-labelled execution/proxy containers remain owned.
+export function runtimeUnrecognizedJobEndpoints(value: z.infer<typeof runtimeCoverage>) {
   const known = new Set([...value.containers.map(container => container.containerId), ...value.network.proxies.map(proxy => proxy.id)]);
-  return [...new Set(value.network.networks.flatMap(network => network.containerIds).filter(id => !known.has(id)))];
+  return [...new Set(value.network.networks.filter(network => network.jobId !== null).flatMap(network => network.containerIds).filter(id => !known.has(id)))];
 }
 export function runtimeCoverageSettledFor(value: z.infer<typeof runtimeCoverage>, scope: z.infer<typeof effectScope>, quiesced: boolean) {
   const authority = value.registry.jobs.find(job => job.jobId === scope.jobId);
@@ -38,7 +41,7 @@ export function runtimeCoverageSettledFor(value: z.infer<typeof runtimeCoverage>
 }
 export function runtimeCoverageHasNoJobWriters(value: z.infer<typeof runtimeCoverage>, scope: z.infer<typeof effectScope>) {
   const attempts = value.registry.attempts.filter(attempt => attempt.jobId === scope.jobId);
-  return !value.orphanedContainerIds.length && !value.changedContainerIds.length && !value.network.unverifiedResources.length && !runtimeUnrecognizedEndpoints(value).length &&
+  return !value.orphanedContainerIds.length && !value.changedContainerIds.length && !value.network.unverifiedResources.length && !runtimeUnrecognizedJobEndpoints(value).length &&
     !value.network.proxies.some(proxy => proxy.jobId === scope.jobId) && !value.network.networks.some(network => network.jobId === scope.jobId) &&
     !value.registry.network?.leases.some(lease => lease.jobId === scope.jobId) && attempts.every(attempt =>
     ["completed", "retired", "cancelled"].includes(attempt.phase.kind) || (attempt.phase.kind === "uncertain" && attempt.phase.termination)) &&
@@ -49,5 +52,5 @@ export function runtimeCoverageHasNoJobWriters(value: z.infer<typeof runtimeCove
 export function runtimeAdoptionMatches(request: z.infer<typeof runtimeAdoption>, reply: z.infer<typeof runtimeAdoptionReply>) {
   const authority = reply.coverage.registry.jobs.find(job => job.jobId === request.jobId);
   return reply.generation === request.previousGeneration + 1 && authority?.generation === reply.generation && authority.adoptionId === request.adoptionId &&
-    !reply.coverage.orphanedContainerIds.length && !reply.coverage.changedContainerIds.length && !reply.coverage.network.unverifiedResources.length && !runtimeUnrecognizedEndpoints(reply.coverage).length;
+    !reply.coverage.orphanedContainerIds.length && !reply.coverage.changedContainerIds.length && !reply.coverage.network.unverifiedResources.length && !runtimeUnrecognizedJobEndpoints(reply.coverage).length;
 }

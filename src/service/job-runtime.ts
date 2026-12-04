@@ -10,7 +10,7 @@ import { JobWorkspaces } from "./job-workspace-client.ts";
 import { codingToolOutcome } from "./job-tools.ts";
 import { workspaceSnapshotRequest, runtimeWorkspaceSnapshotReceipt } from "./job-workspace-snapshot-contract.ts";
 import { RuntimeState, RuntimeRefused, runtimeAdoption, runtimeDispatch, runtimeTarget, runtimeTermination, runtimeAcknowledgment, runtimeLinkedScope, runtimeProgress, type RuntimeAttempt } from "./job-runtime-state.ts";
-import { runtimeContainerId, runtimeCoverage, runtimeCoverageHasNoJobWriters, runtimeUnrecognizedEndpoints } from "./job-runtime-api-contract.ts";
+import { runtimeContainerId, runtimeCoverage, runtimeCoverageHasNoJobWriters, runtimeUnrecognizedJobEndpoints } from "./job-runtime-api-contract.ts";
 import { egressCoverage } from "./job-egress-coverage.ts";
 
 export const jobNetworkLease = z.strictObject({ jobId: z.uuid(), name: z.string().regex(/^crew-job-[a-f0-9-]{36}$/),
@@ -46,7 +46,7 @@ export class JobRuntime {
     const { state, docker } = this.options, saved = state.snapshot();
     for (const authority of saved.jobs) {
       const physical = await this.options.workspaces.controlCandidates({ action: "synchronize", authority });
-      if (authority.phase === "active" && physical.authority?.phase !== "active") await state.serial(() => state.beginTermination({ jobId: authority.jobId, generation: authority.generation }));
+      if (authority.phase === "active" && physical.registry.authority?.phase !== "active") await state.serial(() => state.beginTermination({ jobId: authority.jobId, generation: authority.generation }));
     }
     for (const id of await docker.managed({ installationId: saved.installationId, role: "attempt" })) {
       const observation = await docker.inspect(id);
@@ -109,7 +109,7 @@ export class JobRuntime {
     const value = runtimeAdoption.parse(input), { state, workspaces } = this.options;
     return state.serial(async () => {
       const coverage = await this.inventoryNow();
-      if (coverage.orphanedContainerIds.length || coverage.changedContainerIds.length || coverage.network.unverifiedResources.length || runtimeUnrecognizedEndpoints(coverage).length) throw hold();
+      if (coverage.orphanedContainerIds.length || coverage.changedContainerIds.length || coverage.network.unverifiedResources.length || runtimeUnrecognizedJobEndpoints(coverage).length) throw hold();
       const prior = coverage.registry.jobs.find(job => job.jobId === value.jobId);
       const replay = prior?.generation === value.previousGeneration + 1 && prior.adoptionId === value.adoptionId;
       if (!replay && prior && !runtimeCoverageHasNoJobWriters(coverage, prior)) throw hold();
@@ -122,7 +122,7 @@ export class JobRuntime {
   }
   private async activeAllocator(scope: z.infer<typeof effectScope>) {
     const physical = await this.options.workspaces.controlCandidates({ action: "status", scope: { jobId: scope.jobId, generation: scope.generation } });
-    if (physical.authority?.phase !== "active") throw new RuntimeRefused("stale_generation");
+    if (physical.registry.authority?.phase !== "active") throw new RuntimeRefused("stale_generation");
   }
   authorizeLinkedOperation(input: unknown) { return this.options.state.serial(() => this.options.state.authorizeLinkedOperation(input)); }
   captureWorkspace(input: unknown) {

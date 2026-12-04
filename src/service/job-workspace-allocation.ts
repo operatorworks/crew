@@ -9,11 +9,11 @@ import { canonicalDigest } from "./canonical-json.ts";
 import { captureWorkspaceSnapshot } from "./job-workspace-snapshot.ts";
 import { workspaceSnapshotRequest } from "./job-workspace-snapshot-contract.ts";
 import { RuntimeRefused } from "./job-runtime-state.ts";
-import { candidateCaptureRequest } from "./job-candidate-contract.ts";
+import { candidateCaptureRequest, candidateStoragePolicy } from "./job-candidate-contract.ts";
 import { CandidateStorage } from "./job-candidate-storage.ts";
 import { captureCandidate } from "./job-candidates.ts";
 import { candidateReceiptFromManifest } from "./job-candidate-contract.ts";
-import { candidateRegistry, candidateControlRequest, candidateAttempt, observeCandidateActor, observeCandidateSettlement,
+import { candidateRegistry, candidateServiceCoverage, candidateControlServiceRequest, candidateCaptureServiceRequest, candidateAttempt, observeCandidateActor, observeCandidateSettlement,
   adoptCandidateAuthority, synchronizeCandidateAuthority, sealCandidateAuthority, reserveCandidateCapture, replaceCandidateAttempt,
   acknowledgeCandidate, type CandidateRegistry, type CandidateAttempt } from "./job-candidate-lifecycle.ts";
 import { workspaceLease, brokerWorkspaceLease, type WorkspaceLease } from "./job-workspace-contract.ts";
@@ -38,6 +38,10 @@ export const workspaceAllocatorConfig = z.discriminatedUnion("version", [allocat
     .refine(value => value.broker.uid !== value.execution.uid && value.broker.gid !== value.execution.gid && value.limits.inodes >= 16),
 ]);
 type Configuration = z.infer<typeof workspaceAllocatorConfig>;
+export function workspaceAllocatorPolicyDigest(config: Configuration) {
+  const policy = { installationId: config.installationId, pool: config.pool, backing: config.backing, serviceDataPath: config.serviceDataPath, execution: config.execution, limits: config.limits };
+  return canonicalDigest(config.version === 1 ? policy : { version: 2, ...policy, broker: config.broker });
+}
 const registrySchema = z.strictObject({ version: z.literal(1), installationId: uuid, stateId: uuid, poolUuid: uuid, poolDevice: device,
   initialAvailableBytes: safeInteger, initialFreeInodes: safeInteger, nextProjectId: z.int().min(1000000).max(2147483647), policyDigest: z.string().regex(/^[a-f0-9]{64}$/), candidateRegistryId: uuid.optional() });
 const reservationV1 = z.strictObject({ jobId: uuid, projectId: z.int().min(1000000).max(2147483647), phase: z.enum(["intent", "ready"]),
@@ -125,8 +129,18 @@ export class WorkspaceAllocator {
     });
   }
   private candidateStorage(lease: WorkspaceLease) {
-    return CandidateStorage.open({ lease, installationId: this.config.installationId,
-      policy: { version: 1, maxBytes: lease.bytes, maxCandidates: 256, reserveBytes: this.config.limits.reserveBytes } });
+    return CandidateStorage.open({ lease, installationId: this.config.installationId, policy: this.candidatePolicy });
+  }
+  private get candidatePolicy() {
+    return candidateStoragePolicy.parse({ version: 1, maxBytes: this.config.limits.bytes, maxCandidates: 256, reserveBytes: this.config.limits.reserveBytes });
+  }
+  private candidateCoverage(saved: z.infer<typeof candidateRegistryFile>, registry: CandidateRegistry) {
+    return candidateServiceCoverage.parse({ version: 1, identity: { installationId: this.config.installationId, registryId: saved.registryId,
+      poolUuid: this.config.pool.uuid, device: this.config.pool.device, policyDigest: this.policyDigest,
+      candidatePolicyDigest: canonicalDigest({ allocator: this.policyDigest, storage: this.candidatePolicy }) }, registry });
+  }
+  private checkCandidatePool(expected: z.infer<typeof candidateControlServiceRequest>["expectedPool"]) {
+    if (expected.poolUuid !== this.config.pool.uuid || expected.device !== this.config.pool.device || expected.policyDigest !== this.policyDigest) throw refused();
   }
   private async candidateState() {
     const state = await this.state(), { registry } = state;
@@ -173,7 +187,8 @@ export class WorkspaceAllocator {
   /** The pool queue covers copying and every storage close. A seal cannot return
    * while an earlier copy is still active, even if its HTTP peer disconnected. */
   async captureSelected(input: unknown) {
-    const request = candidateCaptureRequest.parse(input), lease = await this.allocate(request.jobId);
+    const call = candidateCaptureServiceRequest.parse(input); this.checkCandidatePool(call.expectedPool);
+    const request = call.input, lease = await this.allocate(request.jobId);
     return this.serial(async () => {
       const { saved } = await this.candidateState(), captures = saved.jobs.find(job => job.authority?.jobId === request.jobId);
       if (!captures) throw refused();
@@ -197,7 +212,8 @@ export class WorkspaceAllocator {
     });
   }
   async controlCandidates(input: unknown) {
-    const request = candidateControlRequest.parse(input);
+    const call = candidateControlServiceRequest.parse(input); this.checkCandidatePool(call.expectedPool);
+    const request = call.input;
     const scope = request.action === "synchronize" ? request.authority : request.action === "adopt" ? request.adoption :
       request.action === "acknowledge" ? request.acknowledgment : request.scope;
     return this.serial(async () => {
@@ -219,11 +235,11 @@ export class WorkspaceAllocator {
         case "acknowledge": captures = acknowledgeCandidate(captures,request.acknowledgment); break;
         case "status": {
           if (!captures.authority || captures.authority.jobId !== request.scope.jobId || captures.authority.generation !== request.scope.generation) throw refused();
-          return captures;
+          return this.candidateCoverage(saved, captures);
         }
         default: { const unreachable: never = request; throw new Error(String(unreachable)); }
       }
-      await this.saveCaptures(saved,captures); return captures;
+      await this.saveCaptures(saved,captures); return this.candidateCoverage(saved, captures);
     });
   }
   private lease(reservation: z.infer<typeof reservationSchema>) {
@@ -234,7 +250,7 @@ export class WorkspaceAllocator {
     WorkspaceAllocator.tail = result.then(() => {}, () => {});
     return result;
   }
-  private get policyDigest() { const policy = { installationId: this.config.installationId, pool: this.config.pool, backing: this.config.backing, serviceDataPath: this.config.serviceDataPath, execution: this.config.execution, limits: this.config.limits }; return canonicalDigest(this.config.version === 1 ? policy : { version: 2, ...policy, broker: this.config.broker }); }
+  private get policyDigest() { return workspaceAllocatorPolicyDigest(this.config); }
   private async helper(operation: string, args: string[] = []) {
     const metadata = await lstat(this.config.helper);
     if (!metadata.isFile() || metadata.uid !== 0 || metadata.nlink !== 1 || (metadata.mode & 0o022) || await realpath(this.config.helper) !== this.config.helper) throw new WorkspaceAllocationRefused("host_unqualified");

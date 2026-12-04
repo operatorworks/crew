@@ -5,7 +5,7 @@ import { z } from "zod";
 import { RuntimeRefused } from "./job-runtime-state.ts";
 import { workspaceSnapshotRequest, workspaceSnapshotReceipt } from "./job-workspace-snapshot-contract.ts";
 import { candidateCaptureRequest } from "./job-candidate-contract.ts";
-import { candidateAttempt, candidateRegistry, candidateControlRequest } from "./job-candidate-lifecycle.ts";
+import { candidateAttempt, candidateServiceCoverage, candidateControlRequest, candidateControlServiceRequest, candidateCaptureServiceRequest } from "./job-candidate-lifecycle.ts";
 import { canonicalDigest } from "./canonical-json.ts";
 
 import { workspaceLease, brokerWorkspaceLease } from "./job-workspace-contract.ts";
@@ -51,10 +51,12 @@ export class JobWorkspaces {
   }
   async controlCandidates(input: unknown) {
     const request = candidateControlRequest.parse(input);
-    const result = await this.call("/v1/candidate-control",request,candidateRegistry,60000);
+    const call = candidateControlServiceRequest.parse({ version: 1, expectedPool: this.candidatePool(), input: request });
+    const result = await this.call("/v1/candidate-control",call,candidateServiceCoverage,60000);
+    if (result.identity.poolUuid !== this.config.poolUuid || result.identity.device !== this.config.device || result.identity.policyDigest !== this.config.policyDigest) throw hold();
     const target = request.action === "synchronize" ? request.authority : request.action === "adopt" ? request.adoption :
       request.action === "acknowledge" ? request.acknowledgment : request.scope;
-    const authority = result.authority;
+    const authority = result.registry.authority;
     if (!authority || authority.jobId !== target.jobId) throw hold();
     if (request.action === "adopt") {
       if (authority.generation !== request.adoption.previousGeneration + 1 || authority.adoptionId !== request.adoption.adoptionId) throw hold();
@@ -70,11 +72,14 @@ export class JobWorkspaces {
     return result;
   }
   async captureSelected(input: unknown) {
-    const request = candidateCaptureRequest.parse(input), attempt = await this.call("/v1/capture-candidate",request,candidateAttempt,60000);
+    const request = candidateCaptureRequest.parse(input);
+    const call = candidateCaptureServiceRequest.parse({ version: 1, expectedPool: this.candidatePool(), input: request });
+    const attempt = await this.call("/v1/capture-candidate",call,candidateAttempt,60000);
     if (attempt.jobId !== request.jobId || attempt.generation !== request.generation || attempt.operationId !== request.operationId ||
         attempt.attemptId !== request.attemptId || attempt.candidateId !== request.candidateId || attempt.requestDigest !== canonicalDigest(request)) throw hold();
     return attempt;
   }
+  private candidatePool() { return { poolUuid: this.config.poolUuid, device: this.config.device, policyDigest: this.config.policyDigest }; }
   async capture(input: unknown) {
     const value = workspaceSnapshotRequest.parse(input);
     const saved = await this.call(`/v1/workspaces/${value.jobId}/snapshots/${value.captureId}`, { generation: value.generation }, workspaceSnapshotReceipt, 45000);

@@ -42,6 +42,11 @@ export const candidateRegistry = z.strictObject({ version: z.literal(1), authori
       return phase.kind === "intent" || !phase.settlement || canonicalDigest(phase.settlement.actor) === canonicalDigest(attempt.actor);
     });
   });
+export const candidateServiceIdentity = z.strictObject({ installationId: uuid, registryId: uuid, poolUuid: uuid,
+  device: z.string().regex(/^[1-9][0-9]{0,19}$/), policyDigest: digest, candidatePolicyDigest: digest });
+export const candidateServiceCoverage = z.strictObject({ version: z.literal(1), identity: candidateServiceIdentity, registry: candidateRegistry })
+  .refine(value => value.registry.attempts.every(attempt => attempt.phase.kind !== "completed" ||
+    (attempt.phase.receipt.installationId === value.identity.installationId && attempt.phase.receipt.policyDigest === value.identity.candidatePolicyDigest)));
 export const candidateControlRequest = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("synchronize"), authority: candidateAuthority }),
   z.strictObject({ action: z.literal("adopt"), adoption: candidateAdoption }),
@@ -49,6 +54,9 @@ export const candidateControlRequest = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("status"), scope: effectScope }),
   z.strictObject({ action: z.literal("acknowledge"), acknowledgment: candidateTarget.extend({ receiptDigest: digest }) }),
 ]);
+export const candidateExpectedPool = candidateServiceIdentity.pick({ poolUuid: true, device: true, policyDigest: true });
+export const candidateControlServiceRequest = z.strictObject({ version: z.literal(1), expectedPool: candidateExpectedPool, input: candidateControlRequest });
+export const candidateCaptureServiceRequest = z.strictObject({ version: z.literal(1), expectedPool: candidateExpectedPool, input: candidateCaptureRequest });
 export type CandidateRegistry = z.infer<typeof candidateRegistry>;
 export type CandidateAttempt = z.infer<typeof candidateAttempt>;
 export class CandidateLifecycleRefused extends Error {
