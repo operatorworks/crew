@@ -12,6 +12,8 @@ const uuid = z.uuid();
 export const workspaceLease = z.strictObject({ jobId: uuid, projectId: z.int().min(1000000).max(2147483647), phase: z.literal("ready"),
   policyDigest: z.string().regex(/^[a-f0-9]{64}$/), bytes: z.int().min(1048576).max(5 * 1024 ** 3), inodes: z.int().min(8).max(1000000),
   poolUuid: uuid, device: z.string().regex(/^[1-9][0-9]{0,19}$/), root: z.string().startsWith("/") });
+export const brokerWorkspaceLease = workspaceLease.extend({ rootInode: z.string().regex(/^[1-9][0-9]{0,19}$/),
+  credentialUid: z.int().min(1000).max(60000), credentialGid: z.int().min(1000).max(60000) });
 export const workspaceClientConfiguration = z.strictObject({ socket: z.string().startsWith("/"), poolPath: z.string().startsWith("/"), poolUuid: uuid,
   device: z.string(), policyDigest: z.string().regex(/^[a-f0-9]{64}$/), executionGid: z.int().min(1000), writableUid: z.int().min(65536), writableGid: z.int().min(65536) });
 export type WorkspaceLease = z.infer<typeof workspaceLease>;
@@ -82,6 +84,17 @@ export class JobWorkspaces {
     const saved = await this.call(`/v1/workspaces/${value.jobId}/snapshots/${value.captureId}`, { generation: value.generation }, workspaceSnapshotReceipt, 45000);
     if (saved.jobId !== value.jobId || saved.generation !== value.generation || saved.captureId !== value.captureId || saved.allocatorPolicyDigest !== this.config.policyDigest) throw hold();
     return saved;
+  }
+  async allocateBroker(input: string) {
+    if (process.getuid?.() !== 0 || process.geteuid?.() !== 0) throw hold();
+    const jobId = uuid.parse(input), { config } = this;
+    const value = await this.call(`/v1/broker-workspaces/${jobId}`, {}, brokerWorkspaceLease);
+    if (value.jobId !== jobId || value.poolUuid !== config.poolUuid || value.device !== config.device || value.policyDigest !== config.policyDigest ||
+      value.root !== join(config.poolPath, ".brokers", jobId)) throw hold();
+    const metadata = await lstat(value.root, { bigint: true });
+    if (!metadata.isDirectory() || metadata.uid !== 0n || (metadata.mode & 0o7777n) !== 0o700n || metadata.ino.toString() !== value.rootInode ||
+      metadata.dev.toString() !== value.device || await realpath(value.root) !== value.root) throw hold();
+    return value;
   }
   async allocate(input: string) {
     const jobId = uuid.parse(input), { config } = this;

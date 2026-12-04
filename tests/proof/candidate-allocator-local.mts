@@ -78,10 +78,16 @@ try {
     pendingSealWaitedForCallback: z.literal(true), immutablePrivateZeroPermissionBytes: z.literal(true), sourcePermissionsUnchanged: z.literal(true),
     staleFirstDispatchRefused: z.literal(true), sealedAdoptionCannotReactivate: z.literal(true), missingRegistryHeld: z.literal(true) }).passthrough(),
     ownedDaemonReaped: z.literal(true), ownedPoolUnmountedAndLoopDetached: z.literal(true) }).parse(JSON.parse(result.stdout));
+  const brokerResult = await vm.exec(["/usr/bin/node", `${prefix}/tests/proof/candidate-allocator-guest.mts`, "--broker-workspaces"], { env: { NODE_OPTIONS: "", NODE_PATH: "" }, signal: AbortSignal.timeout(120000) });
+  assert.equal(brokerResult.exitCode, 0, brokerResult.stderr);
+  const brokerVerified = z.strictObject({ evidence: z.object({ privilegedCandidateAllocator: z.literal("passed"),
+    brokerEvidence: z.object({ sharedProjectAndBudget: z.literal(true), exactPrivateRootAndCredentialOwnership: z.literal(true),
+      kernelBrokerWriteEDQUOT: z.literal(true), clientUid: z.literal(2000), missingKnownViewRefused: z.literal(true), repeatedAllocationSameLease: z.literal(true), inputCannotSelectUidOrPath: z.literal(true) }).passthrough() }).passthrough(),
+    ownedDaemonReaped: z.literal(true), ownedPoolUnmountedAndLoopDetached: z.literal(true) }).parse(JSON.parse(brokerResult.stdout));
   const descriptors = await Promise.allSettled((await readdir(`/proc/${pid}/fd`)).map(fd => readlink(`/proc/${pid}/fd/${fd}`)));
   assert.ok(descriptors.some(result => result.status === "fulfilled" && result.value.includes("kvm-vm")));
   assert.equal(await observedBirth(pid),birth);
-  evidence = { currentHostAllocatorVm: "passed", imageId, qemuPid: pid, qemuBirth: birth, actualKvmDescriptorObserved: true, ...verified, inputs };
+  evidence = { currentHostAllocatorVm: "passed", imageId, qemuPid: pid, qemuBirth: birth, actualKvmDescriptorObserved: true, ...verified, brokerWorkspaceProof: brokerVerified, inputs };
 } finally {
   await vm?.close();
   if (pid) { for (let count = 0; count < 100 && await observedBirth(pid) === birth; count++) await delay(10); assert.notEqual(await observedBirth(pid),birth); }

@@ -16,6 +16,13 @@ export async function workspaceAllocatorServer(allocator: WorkspaceAllocator, so
   const server = createServer({ maxHeaderSize: 4096 }, async (request, response) => {
     const send = (status: number, body: unknown) => { if (response.destroyed) return; response.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", connection: "close" }); response.end(JSON.stringify(body)); };
     try {
+      const broker = /^\/v1\/broker-workspaces\/([a-f0-9-]{36})$/.exec(request.url ?? "");
+      if (broker && request.method === "POST") {
+        let size = 0; const chunks: Buffer[] = [];
+        for await (const chunk of request) { size += chunk.length; if (size > 1024) { send(413, { code: "request_too_large" }); request.destroy(); return; } chunks.push(chunk); }
+        z.strictObject({}).parse(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks))));
+        send(200, await allocator.allocateBroker(z.uuid().parse(broker[1]))); return;
+      }
       const match = /^\/v1\/workspaces\/([a-f0-9-]{36})(?:\/snapshots\/([a-f0-9-]{36}))?$/.exec(request.url ?? "");
       const candidateAction = request.url === "/v1/candidate-control" || request.url === "/v1/capture-candidate";
       if (candidateAction && request.method === "POST") {

@@ -57,6 +57,23 @@ static void require_empty(int fd) {
   while((entry=readdir(directory))) require(!strcmp(entry->d_name,".")||!strcmp(entry->d_name,".."),"unexpected_existing_files");
   require(errno==0&&closedir(directory)==0,"directory_unreadable");
 }
+static int broker_directory(int parent,const char *name,dev_t device,unsigned int project,uid_t uid,gid_t gid,int create) {
+  if(create) require(mkdirat(parent,name,0700)==0||errno==EEXIST,"broker_directory_unavailable");
+  int fd=open_directory_at(parent,name,device);struct stat info;struct fsxattr metadata=project_metadata(fd);
+  require(fstat(fd,&info)==0&&(info.st_mode&07777)==0700,"broker_directory_mode_conflict");
+  if(create&&metadata.fsx_projid!=project) {
+    require(info.st_uid==0&&metadata.fsx_projid==0,"broker_project_conflict");require_empty(fd);
+    metadata.fsx_projid=project;metadata.fsx_xflags|=FS_XFLAG_PROJINHERIT;
+    require(ioctl(fd,FS_IOC_FSSETXATTR,&metadata)==0,"broker_project_set_failed");
+  }
+  metadata=project_metadata(fd);
+  require(metadata.fsx_projid==project&&(metadata.fsx_xflags&FS_XFLAG_PROJINHERIT),"broker_project_conflict");
+  if(create) {
+    require(info.st_uid==0||(info.st_uid==uid&&info.st_gid==gid),"broker_directory_owner_conflict");
+    require(fchown(fd,uid,gid)==0&&fsync(fd)==0&&fsync(parent)==0,"broker_directory_persistence_failed");
+  } else require(info.st_uid==uid&&info.st_gid==gid,"broker_directory_owner_conflict");
+  return fd;
+}
 static int hex_name(const char *name,size_t length) {
   if(strlen(name)!=length) return 0;
   for(size_t i=0;i<length;i++) if(!((name[i]>='0'&&name[i]<='9')||(name[i]>='a'&&name[i]<='f'))) return 0;
@@ -163,6 +180,21 @@ int main(int argc,char **argv) {
     unsigned int manifests=candidate_files(candidates,root.st_dev,project,0),blobs=candidate_files(objects,root.st_dev,project,1);
     require(close(objects)==0&&close(candidates)==0&&close(job)==0,"candidate_directory_close_failed");
     printf("{\"projectId\":%u,\"projectQuota\":true,\"manifests\":%u,\"blobs\":%u}\n",project,manifests,blobs);
+  } else if(!strcmp(argv[1],"prepare-broker")||!strcmp(argv[1],"verify-broker")) {
+    require(argc==8,"invalid_arguments");uuid(argv[4]);unsigned int project=(unsigned int)number(argv[5],1000000,INT_MAX);
+    uid_t uid=(uid_t)number(argv[6],1000,60000);gid_t gid=(gid_t)number(argv[7],1000,60000);int create=!strcmp(argv[1],"prepare-broker");
+    int exists=0;struct dqblk current=quota(pool,project,&exists);
+    require(exists&&current.dqb_bhardlimit&&!current.dqb_bsoftlimit&&current.dqb_ihardlimit&&!current.dqb_isoftlimit,"broker_quota_unproven");
+    if(create) require(mkdirat(pool,".brokers",0700)==0||errno==EEXIST,"broker_pool_unavailable");
+    int base=open_directory_at(pool,".brokers",root.st_dev);struct stat info;
+    require(fstat(base,&info)==0&&info.st_uid==0&&info.st_gid==0&&(info.st_mode&07777)==0700&&project_metadata(base).fsx_projid==0,"broker_pool_conflict");
+    int job=broker_directory(base,argv[4],root.st_dev,project,0,0,create);
+    const char *names[]={"work","home","tmp","output"};
+    for(size_t i=0;i<4;i++) { int child=broker_directory(job,names[i],root.st_dev,project,uid,gid,create);close(child); }
+    require(fstat(job,&info)==0&&fsync(job)==0&&fsync(base)==0&&fsync(pool)==0,"broker_directory_persistence_failed");
+    unsigned long long inode=(unsigned long long)info.st_ino;close(job);close(base);
+    printf("{\"projectId\":%u,\"exists\":true,\"spaceBytes\":%ju,\"inodes\":%ju,\"hardBytes\":%ju,\"hardInodes\":%ju,\"rootInode\":\"%llu\"}\n",project,
+      (uintmax_t)current.dqb_curspace,(uintmax_t)current.dqb_curinodes,(uintmax_t)current.dqb_bhardlimit*1024,(uintmax_t)current.dqb_ihardlimit,inode);
   } else if(!strcmp(argv[1],"prepare")||!strcmp(argv[1],"verify")) {
     require(argc==12,"invalid_arguments");uuid(argv[4]);unsigned int id=(unsigned int)number(argv[5],1,INT_MAX);
     uintmax_t bytes=number(argv[6],1048576,UINT64_C(5)*1024*1024*1024),inodes=number(argv[7],8,1000000);

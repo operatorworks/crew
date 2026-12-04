@@ -435,3 +435,30 @@ The source header is shared by the image and broker launchers. The image build,
 current-host VM proofs and rootless CI record the sources used. Commands that
 exit or exhaust resources still require independent scope cleanup; the guard
 never turns an unknown operation into a successful result.
+
+
+## Broker storage leases
+
+Allocator policy version 2 explicitly configures a credential UID and GID
+separate from execution. Its digest includes that policy. Version 1 keeps its
+existing digest and does not provision broker views.
+
+The allocator creates private per-job broker roots beneath its protected pool.
+Their `work`, `home`, `tmp` and `output` directories belong to the configured
+credential identity. All share the existing job project ID, byte limit and
+inode limit with its workspace and retained candidates. Broker storage does
+not reserve a second budget. Root-owned parents prevent execution and command
+accounts from traversing the private roots directly.
+
+The reservation records broker intent before creating directories and records
+readiness after syncing them. A repeated allocation verifies the retained
+root inode, ownership, project and limits. A missing ready view is refused;
+it is never initialized again. Request bodies cannot choose paths or UIDs.
+
+The current-host allocator proof runs both policy versions through the actual
+private Unix service on EXT4. It verifies shared accounting, exact directory
+ownership, duplicate allocation, malformed input and missing-view refusal.
+An actual UID 2000 writer reaches `EDQUOT` under the same job budget. Both
+journeys also repeat the retained-candidate, daemon-loss and registry-loss
+checks. All owned mounts, daemons, loops and VM are removed. Mounting these
+leases into the broker's private namespace is the next integration step.

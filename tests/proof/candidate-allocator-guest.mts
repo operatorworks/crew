@@ -12,6 +12,7 @@ import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { prepareCandidateTree } from "../../src/service/job-candidate-tree.ts";
 import { candidateManifest } from "../../src/service/job-candidate-contract.ts";
 import { candidateRegistry } from "../../src/service/job-candidate-lifecycle.ts";
+import { JobWorkspaces, workspaceLease } from "../../src/service/job-workspace-client.ts";
 import { workspaceAllocatorConfig } from "../../src/service/job-workspace-allocation.ts";
 
 assert.equal(process.getuid?.(),0); assert.equal(process.versions.node,"24.22.3");
@@ -59,6 +60,10 @@ async function stop() {
   await done; await assert.rejects(readFile(`/proc/${child.pid}/stat`)); daemon = null;
   if (await exists(socket)) { assert.equal((await lstat(socket)).isSocket(),true); await unlink(socket); }
 }
+const brokerMode = process.argv[2] === "--broker-workspaces";
+let publicBrokerMount: string | null = null;
+let publicBrokerMounted = false;
+let brokerEvidence: unknown = null;
 let evidence: unknown;
 try {
   await mkdir(base,{ mode: 0o700 }); await mkdir(pool); await mkdir(state,{ mode: 0o700 }); await mkdir(join(state,"jobs"),{ mode: 0o700 }); await mkdir(join(base,"api"),{ mode: 0o750 });
@@ -70,7 +75,7 @@ try {
   command("/sbin/mkfs.ext4",["-q","-O","project,quota","-E","quotatype=prjquota","/dev/loop0"]);
   command("/bin/mount",["-t","ext4","-o","nodev,nosuid,prjquota","/dev/loop0",pool]); mounted = true; await chmod(pool,0o711);
   const device = String((await lstat(pool)).dev), poolUuid = command("/usr/sbin/blkid",["-p","-s","UUID","-o","value","/dev/loop0"]).trim();
-  config = workspaceAllocatorConfig.parse({ version: 1, installationId: randomUUID(), pool: { path: pool, device, uuid: poolUuid },
+  config = workspaceAllocatorConfig.parse({ version: brokerMode ? 2 : 1, ...(brokerMode ? { broker: { uid: 2000, gid: 2000 } } : {}), installationId: randomUUID(), pool: { path: pool, device, uuid: poolUuid },
     backing: { path: backing, loopDevice: "/dev/loop0", bytes: 268435456 }, stateDirectory: state, helper, serviceDataPath: base,
     execution: { uid: 1000, gid: 1000, writableUid: 65536, writableGid: 65536 },
     limits: { bytes: 8 * 1024 ** 2, inodes: 512, reserveBytes: 64 * 1024 ** 2, reserveInodes: 32, maxJobs: 4, serviceReserveBytes: 64 * 1024 ** 2 } });
@@ -78,7 +83,8 @@ try {
   const jobId = randomUUID(), scope = { jobId, generation: 1 }, adoption = { jobId, previousGeneration: 0, adoptionId: randomUUID() };
   assert.equal((await control({ action: "adopt", adoption })).status,200);
   assert.equal(JSON.parse(await readFile(join(state,"registry.json"),"utf8")).nextProjectId,1000000,"Fencing must not reserve workspace capacity");
-  const allocated = await call(`/v1/workspaces/${jobId}`,{}); assert.equal(allocated.status,200);
+  const allocated = await call(`/v1/workspaces/${jobId}`,{}); assert.equal(allocated.status,200, JSON.stringify({ body: allocated.body, daemon: daemonDiagnostics }));
+  const allocatedLease = workspaceLease.parse(allocated.body);
   const root = join(pool,jobId), source = join(root,"workspace/private"), bytes = Buffer.alloc(1024 ** 2,0x79);
   const jobFree = await statfs(root,{ bigint: true }), poolFree = await statfs(pool,{ bigint: true });
   assert.ok(jobFree.bavail * jobFree.bsize < 64n * 1024n ** 2n); assert.ok(poolFree.bavail * poolFree.bsize > 64n * 1024n ** 2n);
@@ -90,6 +96,35 @@ try {
   const projectOwnerProbe = projectProbe.parse(JSON.parse(command(join(programs, "project-quota-owner-probe"), [join(root, "workspace"), "--guarded"])));
   assert.equal(projectOwnerProbe.projectChanged, false, JSON.stringify(projectOwnerProbe)); assert.equal(projectOwnerProbe.flagChanged, false);
   assert.equal(projectOwnerProbe.fileProjectId, projectOwnerProbe.originalProjectId, JSON.stringify(projectOwnerProbe));
+  if (brokerMode) {
+    const client = new JobWorkspaces({ socket, poolPath: pool, poolUuid, device, policyDigest: allocatedLease.policyDigest,
+      executionGid: 1000, writableUid: 65536, writableGid: 65536 });
+    const broker = await client.allocateBroker(jobId);
+    assert.equal(broker.projectId, allocatedLease.projectId); assert.equal(broker.bytes, allocatedLease.bytes);
+    assert.equal(broker.credentialUid, 2000); assert.equal(broker.credentialGid, 2000);
+    assert.equal((await lstat(broker.root)).uid, 0); assert.equal((await lstat(broker.root)).mode & 0o7777, 0o700);
+    for (const name of ["work", "home", "tmp", "output"]) {
+      const metadata = await lstat(join(broker.root, name)); assert.equal(metadata.uid, 2000); assert.equal(metadata.gid, 2000); assert.equal(metadata.mode & 0o7777, 0o700);
+    }
+    assert.deepEqual(await client.allocateBroker(jobId), broker);
+    assert.equal((await call(`/v1/broker-workspaces/${jobId}`, { credentialUid: 0, root: "/" })).status, 400);
+    await rename(join(broker.root, "work"), join(broker.root, "work.saved"));
+    try {
+      await assert.rejects(client.allocateBroker(jobId)); assert.equal(await exists(join(broker.root, "work")), false);
+    } finally { await rename(join(broker.root, "work.saved"), join(broker.root, "work")); }
+    publicBrokerMount = "/tmp/crew-broker-workspace-" + randomUUID(); await mkdir(publicBrokerMount, { mode: 0o755 });
+    command("/bin/mount", ["--bind", join(broker.root, "work"), publicBrokerMount]); publicBrokerMounted = true;
+    const writer = spawn(node, ["-e", `const fs=require('node:fs/promises');const file=${JSON.stringify(publicBrokerMount + "/quota-write")};(async()=>{let error=null;try{await fs.writeFile(file,Buffer.alloc(9*1024**2,7));}catch(value){error=value;}finally{await fs.unlink(file).catch(()=>{});}if(error?.errno!==-122)throw new Error('Expected kernel quota refusal: '+String(error));process.stdout.write(JSON.stringify({uid:process.getuid(),errno:error.errno}));})().catch(error=>{process.stderr.write(String(error));process.exitCode=1;})`],
+      { uid: 2000, gid: 2000, env: {}, stdio: ["ignore", "pipe", "pipe"] });
+    let output = "", diagnostics = ""; writer.stdout?.on("data", bytes => { output += bytes.toString(); }); writer.stderr?.on("data", bytes => { diagnostics += bytes.toString(); });
+    const [code] = await once(writer, "close"); assert.equal(code, 0, diagnostics);
+    z.strictObject({ uid: z.literal(2000), errno: z.literal(-122) }).parse(JSON.parse(output));
+    command("/bin/umount", [publicBrokerMount]); publicBrokerMounted = false; await rm(publicBrokerMount, { recursive: true }); publicBrokerMount = null;
+    brokerEvidence = { lease: broker, sharedProjectAndBudget: true, exactPrivateRootAndCredentialOwnership: true,
+      kernelBrokerWriteEDQUOT: true, clientUid: 2000, missingKnownViewRefused: true, repeatedAllocationSameLease: true, inputCannotSelectUidOrPath: true };
+  } else {
+    assert.equal((await call(`/v1/broker-workspaces/${jobId}`, {})).status, 503);
+  }
   const parent = prepareCandidateTree({ format: "sha1", entries: [] });
   const capture = { ...scope, operationId: randomUUID(), attemptId: randomUUID(), candidateId: randomUUID(), bindingRevision: 1,
     parentTreeDigest: parent.treeDigest, parentGitTree: parent.gitTree, format: "sha1", tracked: [], newPaths: ["private"] };
@@ -145,12 +180,13 @@ exec ${helper} "$@"
   finally { await rename(join(state,"candidates.saved"),join(state,"candidates.json")); }
   evidence = { privilegedCandidateAllocator: "passed", scope: "actual-allocator-and-private-unix-api", node: process.versions.node,
     productionSystemdDockerStack: "not_exercised", noNewPrivilegesAndProductionCapabilityBound: true,
-    kernelProjectQuota: true, unguardedProjectOwner, projectOwnerProbe, actualRetainedBlobEDQUOT: true, quotaWriteErrno: -constants.errno.EDQUOT,
+    kernelProjectQuota: true, brokerEvidence, unguardedProjectOwner, projectOwnerProbe, actualRetainedBlobEDQUOT: true, quotaWriteErrno: -constants.errno.EDQUOT,
     poolReserveUsesFilesystemView: true, projectAvailableBytes: String(jobFree.bavail * jobFree.bsize),
     poolAvailableBytes: String(poolFree.bavail * poolFree.bsize), projectReadback, quotaBefore, quotaAfter, quotaRefusesDuplicateRetainedBytes: true,
     sameBootDaemonDeathAndLostReplyRecovered: true, pendingSealWaitedForCallback: true, immutablePrivateZeroPermissionBytes: true,
     sourcePermissionsUnchanged: true, staleFirstDispatchRefused: true, sealedAdoptionCannotReactivate: true, missingRegistryHeld: true, attempt };
 } finally {
+  if (publicBrokerMount) { if (publicBrokerMounted) command("/bin/umount", [publicBrokerMount]); await rm(publicBrokerMount, { recursive: true, force: true }); }
   await stop();
   if (mounted) command("/bin/umount",[pool]);
   if (loopAttached) command("/sbin/losetup",["-d","/dev/loop0"]);
