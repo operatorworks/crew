@@ -38,10 +38,19 @@ cleanup() {
   exit "$status"
 }
 trap cleanup EXIT
+# The clean Root environment has no runner Node on PATH. Bootstrap the same
+# pinned runtime from the already cached base before staging the offline image.
+crew_copy_id=$(as_exec docker create --name crew-coding-bootstrap-node --pull never --network none --entrypoint /usr/local/bin/node "$crew_base" --version)
+[[ $crew_copy_id =~ ^[a-f0-9]{64}$ ]] || fail 'bootstrap handle missing'
+as_exec docker cp "$crew_copy_id:/usr/local/bin/node" - | tar -xOf - > "$crew_programs/node"
+chmod 0555 "$crew_programs/node"
+as_exec docker rm "$crew_copy_id" >/dev/null
+crew_copy_id=''
+[[ $("$crew_programs/node" --version) == v24.22.3 ]] || fail 'wrong staging Node version'
 for source in Dockerfile .dockerignore tool.mjs tool-launch.c checkout-launch.c quota-guard.h; do
   install -m 0644 "$GITHUB_WORKSPACE/packaging/coding-tools/$source" "$crew_programs/image/$source"
 done
-node "$GITHUB_WORKSPACE/scripts/stage-checkout-worker.mjs" "$crew_programs/image/checkout" > "$crew_out/checkout-sources.json"
+"$crew_programs/node" "$GITHUB_WORKSPACE/scripts/stage-checkout-worker.mjs" "$crew_programs/image/checkout" > "$crew_out/checkout-sources.json"
 install -m 0644 "$crew_source/driver.mjs" "$crew_programs/driver.mjs"
 install -m 0644 "$crew_source/checkout.mjs" "$crew_programs/checkout.mjs"
 install -m 0644 "$crew_source/../quota-guard-syscalls.c" "$crew_programs/quota-guard-syscalls.c"
