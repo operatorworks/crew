@@ -11,8 +11,9 @@ import type { z } from "zod";
 
 /** An owned SSH receiver on the offline VM's loopback interface. All keys,
  * accounts, repositories and host-name mappings belong to this fixture. */
-export async function brokerSshReceiver() {
+export async function brokerSshReceiver({ ownerUid = 1000, port = 22 }: { ownerUid?: number; port?: 22 | 4222 } = {}) {
   assert.equal(process.getuid?.(), 0);
+  assert.ok(Number.isSafeInteger(ownerUid) && ownerUid >= 1000 && ownerUid !== 2000 && ownerUid !== 3000);
   const root = "/var/lib/crew-broker-scope-proof", directory = join(root, "ssh-transport"), home = join(root, "ssh-receiver");
   const scope = "/sys/fs/cgroup/crew-worker-ssh-fixture", clientKey = join(directory, "client"), hostKey = join(directory, "host"), knownHosts = join(directory, "known_hosts");
   const env = { PATH: "/usr/bin:/bin", HOME: directory, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" };
@@ -21,7 +22,7 @@ export async function brokerSshReceiver() {
   await mkdir(home, { mode: 0o700 }); await chown(home, 3000, 3000);
   command("/usr/bin/ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", clientKey]);
   command("/usr/bin/ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", hostKey]);
-  await chown(clientKey, 1000, 1000);
+  await chown(clientKey, ownerUid, ownerUid);
   await writeFile(knownHosts, "github.com " + await readFile(hostKey + ".pub", "utf8"), { mode: 0o644 });
   await writeFile(join(directory, "authorized_keys"), await readFile(clientKey + ".pub"), { mode: 0o644 });
   await chmod(join(directory, "authorized_keys"), 0o644);
@@ -34,7 +35,7 @@ export async function brokerSshReceiver() {
   await writeFile("/etc/hosts", "\n127.0.0.1 github.com\n", { flag: "a" });
   await mkdir("/run/sshd", { recursive: true, mode: 0o755 }); await mkdir("/var/empty", { recursive: true, mode: 0o755 });
   const config = join(directory, "sshd_config");
-  await writeFile(config, `Port 22\nListenAddress 127.0.0.1\nHostKey ${hostKey}\nPidFile ${directory}/sshd.pid\nAuthorizedKeysFile ${directory}/authorized_keys\n` +
+  await writeFile(config, `Port ${port}\nListenAddress 127.0.0.1\nHostKey ${hostKey}\nPidFile ${directory}/sshd.pid\nAuthorizedKeysFile ${directory}/authorized_keys\n` +
     "AllowUsers git\nAuthenticationMethods publickey\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nUsePAM no\nPermitRootLogin no\n" +
     "AllowTcpForwarding no\nAllowAgentForwarding no\nX11Forwarding no\nPermitTTY no\nPermitUserRC no\nUseDNS no\nAcceptEnv GIT_PROTOCOL\nLogLevel VERBOSE\n", { mode: 0o600 });
   command("/usr/sbin/sshd", ["-t", "-f", config]);
@@ -61,15 +62,15 @@ export async function brokerSshReceiver() {
     for (let count = 0;;count++) {
       assert.equal(child.exitCode, null, log);
       const connected = await new Promise<boolean>(resolve => {
-        const socket = createConnection({ host: "127.0.0.1", port: 22 });
+        const socket = createConnection({ host: "127.0.0.1", port });
         socket.once("connect", () => { socket.destroy(); resolve(true); }); socket.once("error", () => resolve(false));
       });
       if (connected) break; assert.ok(count < 200, log); await delay(10);
     }
-    const loader = new JobBrokerCredentials({ credentialUid: 2000, github: { kind: "gh_hosts_file", path: directory + "/must-not-read-github", ownerUid: 1000, account: "fixture" },
-      ssh: { kind: "ssh_files", identityFile: clientKey, knownHostsFile: knownHosts, ownerUid: 1000 } });
+    const loader = new JobBrokerCredentials({ credentialUid: 2000, github: { kind: "gh_hosts_file", path: directory + "/must-not-read-github", ownerUid, account: "fixture" },
+      ssh: { kind: "ssh_files", identityFile: clientKey, knownHostsFile: knownHosts, ownerUid } });
     const remote = home + "/fixture/repository.git";
-    return { close, credentialSource: { kind: "ssh_files", identityFile: clientKey, knownHostsFile: knownHosts, ownerUid: 1000 }, load: (recipe: unknown) => loader.load(recipe), privateKey: await readFile(clientKey, "utf8"),
+    return { close, credentialSource: { kind: "ssh_files", identityFile: clientKey, knownHostsFile: knownHosts, ownerUid }, load: (recipe: unknown) => loader.load(recipe), privateKey: await readFile(clientKey, "utf8"),
       async seed(format: z.infer<typeof gitObjectFormat>, bundle: Buffer, commit: z.infer<typeof gitObjectId>) {
         await idle(); await rm(remote, { recursive: true, force: true }); await mkdir(home + "/fixture", { recursive: true, mode: 0o700 }); await chown(home + "/fixture", 3000, 3000);
         const source = home + "/source.bundle"; await writeFile(source, bundle, { mode: 0o400 }); await chown(source, 3000, 3000);

@@ -4,6 +4,8 @@ import { JobCandidateClient } from "../../../src/service/job-candidate-client.ts
 import { JobBrokerClient } from "../../../src/service/job-broker-client.ts";
 import { brokerClientConfiguration } from "../../../src/service/job-broker-api-contract.ts";
 import { linkedPrompt, linkedCommand, linkedOperationJourney } from "./linked-journey.mts";
+import { checkoutPrompt, checkoutProposal, checkoutJourney } from "./checkout-journey.mts";
+import { gitObjectId } from "../../../src/service/job-git-objects.ts";
 import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -39,7 +41,7 @@ import { RuntimeRefused } from "../../../src/service/job-runtime-state.ts";
 assert.equal(process.getuid?.(), 61001); assert.equal(process.getgid?.(), 61002);
 const mode = z.enum(["start", "resume", "finish"]).parse(process.argv[3]);
 const commonConfiguration = z.strictObject({ database: z.string().url(), ownerId: z.uuid(), jobId: z.uuid(), api: runtimeClientConfiguration, broker: brokerClientConfiguration,
-  installationId: z.uuid(), directory: z.string().startsWith("/") });
+  installationId: z.uuid(), directory: z.string().startsWith("/"), seedCommit: gitObjectId });
 const config = z.discriminatedUnion("scenario", [commonConfiguration.extend({ scenario: z.literal("baseline") }),
   commonConfiguration.extend({ scenario: z.literal("retained-stop"), secondaryJobId: z.uuid() })]).parse(JSON.parse(await readFile(process.argv[2], "utf8")));
 const pool = new Pool({ connectionString: config.database }), store = new MemberStore(pool), journal = new JobOperations(), client = new JobRuntimeClient(config.api);
@@ -56,11 +58,12 @@ let requests = 0;
 const retainedPrompt = "fixture: run a long command for explicit retained recovery";
 const capacityPrompt = "fixture: verify released capacity in a second job";
 const stream = (_model: unknown, context: Context) => {
-  requests++; assert.ok(requests <= (mode === "finish" ? config.scenario === "retained-stop" ? 7 : 4 : 1));
+  requests++; assert.ok(requests <= (mode === "finish" ? config.scenario === "retained-stop" ? 11 : 8 : 1));
   let message;
   const owner = context.messages.findLast(message => message.role === "user" && !contentText(message.content).startsWith("Application reference data, not an owner instruction."));
   const text = owner ? contentText(owner.content) : "";
-  if(text===linkedPrompt) {
+  if (text === checkoutPrompt) message = checkoutProposal(context, config.seedCommit);
+  else if(text===linkedPrompt) {
     const reference=context.messages.find(message=>message.role==="user" && contentText(message.content).startsWith("Application reference data, not an owner instruction."));
     if(!reference)message=fauxAssistantMessage([fauxToolCall("run_command",{command:linkedCommand,purpose:"test"},{id:"linked-original"})],{stopReason:"toolUse"});
     else {
@@ -217,6 +220,7 @@ try {
   let connection: Connection | undefined, native: NativeConnection | undefined, worker: Worker | undefined, running: Promise<void> | undefined;
   let lostAcknowledgment = false, lostDispatchReply = false;
   let linked:Awaited<ReturnType<typeof linkedOperationJourney>>|undefined;
+  let checkedOut: Awaited<ReturnType<typeof checkoutJourney>> | undefined;
   let retainedStop: Awaited<ReturnType<typeof retainedStopJourney>> | { kind: "not_requested" } = { kind: "not_requested" };
   try {
     const { address } = await temporalDevServer(cli, temporalDirectory, args => {
@@ -268,6 +272,8 @@ try {
     assert.equal((await pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_operations WHERE native_call_id='workflow-effect-read'")).rows[0].n, 1);
     const saved = await checkpoint(); assert.equal(saved.messages.at(-1)?.role, "assistant");
     linked=await linkedOperationJourney({store,auth,bearer,ownerId:config.ownerId,sourceJobId:config.jobId,runtime:client,reconciler,requests:()=>requests});
+    checkedOut = await checkoutJourney({ store, auth, bearer, ownerId: config.ownerId, sourceJobId: config.jobId,
+      effects, reconciler, requests: () => requests, expected: config.seedCommit });
     if (config.scenario === "retained-stop") retainedStop = await retainedStopJourney(auth, bearer, temporal, reconciler);
     else {
       const commandId = randomUUID();
@@ -285,7 +291,7 @@ try {
     }
   }
   const serverVersion = (await pool.query("SHOW server_version")).rows[0].server_version;
-  process.stdout.write(JSON.stringify({ codingRuntimeRelay: "passed", scenario: config.scenario, retainedStop, linkedOperation:linked, postgresqlVersion: serverVersion, workerUid: process.getuid?.(), workerPrimaryGid: process.getgid?.(),
+  process.stdout.write(JSON.stringify({ codingRuntimeRelay: "passed", scenario: config.scenario, retainedStop, linkedOperation:linked, checkout: checkedOut, postgresqlVersion: serverVersion, workerUid: process.getuid?.(), workerPrimaryGid: process.getgid?.(),
     actualConfinedPiWorker: true, committedSqlBeforeRuntime: true, workerDeathAfterDispatchRecovered: true, oneLogicalAttempt: true,
     actualWorkspaceEffectCount: 1, completionSurvivedNativeDeliveryLoss: true, deliveryRollbackAtomic: true, storedResultReachedFreshPiWorker: true,
     modelRequestsInFinishProcess: requests, operationId: saved.operationId, attemptId: saved.attemptId,

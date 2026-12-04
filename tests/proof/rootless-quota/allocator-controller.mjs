@@ -211,7 +211,7 @@ try {
   const relayDirectory = '/run/crew-job-runtime-proof/worker/models';
   mkdirSync(relayDirectory, { mode: 0o700 }); chownSync(relayDirectory, 61001, 61002);
   writeFileSync(relayConfigPath, JSON.stringify({ database: process.env.CREW_RELAY_DATABASE_URL, ownerId: randomUUID(), jobId: jobA, api: runtimeConfig.api, broker: ownedBroker.client,
-    installationId: config.installationId, directory: relayDirectory, scenario,
+    installationId: config.installationId, directory: relayDirectory, scenario, seedCommit: ownedBroker.seedCommit,
     ...(scenario === 'retained-stop' ? { secondaryJobId: jobB } : {}) }), { mode: 0o600 });
   chownSync(relayConfigPath, 61001, 61002);
   command('/usr/sbin/runuser', ['--user', 'crew-rootless-probe', '--', node, '-e', `require('node:assert/strict').throws(()=>require('node:fs').readFileSync('${relayConfigPath}'),e=>e.code==='EACCES')`]);
@@ -219,7 +219,7 @@ try {
     const args = ['--user', 'crew-runtime-proof-client', '--', '/usr/bin/env', '-i', 'PATH=/usr/sbin:/usr/bin:/sbin:/bin', node,
       '/opt/crew-relay-proof-source/tests/proof/job-runtime/relay.mts', relayConfigPath, mode];
     try {
-      const stdout = command('/usr/sbin/runuser', args, { timeout: mode === 'finish' ? 150000 : 90000, cwd: '/opt/crew-relay-proof-source' });
+      const stdout = command('/usr/sbin/runuser', args, { timeout: mode === 'finish' ? 300000 : 90000, cwd: '/opt/crew-relay-proof-source' });
       assert.equal(expectedStatus, 0); return stdout;
     } catch (error) {
       writeFileSync(join(runtimeRoot, `output/relay-${mode}-stderr.txt`), String(error.stderr ?? error.message));

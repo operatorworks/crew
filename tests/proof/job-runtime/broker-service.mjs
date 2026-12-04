@@ -50,52 +50,57 @@ export async function startOwnedBroker({ workspaces, installationId, executionUi
   const programs = [brokerNode, ...['job-broker-service-launch', 'job-broker-launch', 'job-git-credential'].map(name => join(bin, name)),
     join(hooks, 'pre-push'), ...(await readdir(join(source, 'src/service'))).filter(name => name.endsWith('.ts')).map(name => join(source, 'src/service', name))];
   await writeFile(join(output, 'broker-source-and-binary-hashes.txt'), command('/usr/bin/sha256sum', programs));
-  const config = { version: 1, ...epoch, directory: state, databaseUrl, executionUid, workspaces,
-    credentials: { credentialUid: 2000, github: { kind: 'gh_hosts_file', path: credentialsPath, ownerUid, account: 'fixture' }, ssh: null },
-    dispatch: { cgroupRoot, credentialUid: 2000, credentialGid: 2000, launcher: join(bin, 'job-broker-launch'), node: brokerNode,
-      worker: join(source, 'src/service/job-broker-worker.ts'), programs: { credentialHelper: join(bin, 'job-git-credential'), hooksDirectory: hooks } },
-    api: { socket: join(apiDirectory, 'broker.sock'), clientGid: 4000 } };
-  await writeFile(configPath, JSON.stringify(config), { mode: 0o600 });
-  const paths = new Set();
-  for (const file of [brokerNode, join(source, 'src/service/job-broker-initialize.ts'), configPath]) {
-    let path = file;
-    for (;;) { paths.add(path); if (path === '/') break; path = dirname(path); }
-  }
-  const permissions = [];
-  for (const path of paths) { const stat = await lstat(path); permissions.push({ path, uid: stat.uid, gid: stat.gid, mode: (stat.mode & 0o7777).toString(8) }); }
-  await writeFile(join(output, 'broker-program-paths.json'), JSON.stringify(permissions));
-  const launcher = join(bin, 'job-broker-service-launch');
-  const initialized = JSON.parse(command(launcher, [state, brokerNode, join(source, 'src/service/job-broker-initialize.ts'), configPath]));
-  assert.equal(initialized.event, 'crew.broker.initialized');
-  const client = { ...config.api, identity: initialized.identity };
-  const child = spawn(launcher, [state, brokerNode, join(source, 'src/service/job-broker-service.ts'), configPath],
-    { env: {}, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
-  let stdout = '', stderr = '', closed = false;
-  child.stdout.on('data', bytes => { stdout += bytes.toString(); }); child.stderr.on('data', bytes => { stderr += bytes.toString(); });
-  const done = new Promise((resolve, reject) => { child.once('error', reject); child.once('close', (code, signal) => { closed = true; resolve({ code, signal }); }); });
-  let closing;
-  const close = () => closing ??= (async () => {
-    try {
-      if (!closed) process.kill(-child.pid, 'SIGTERM');
-      const result = await Promise.race([done, delay(15000, undefined, { ref: false }).then(() => { throw new Error('Owned broker did not stop'); })]);
-      assert.equal(result.code, 0, stderr); assert.equal(result.signal, null); assert.equal(stdout, '');
-      assert.equal((await readFile(join(cgroupRoot, 'cgroup.procs'), 'utf8')).trim(), '');
-      assert.match(await readFile(join(cgroupRoot, 'cgroup.events'), 'utf8'), /^populated 0$/m);
-      for (const entry of await readdir(cgroupRoot)) assert.equal((await lstat(join(cgroupRoot, entry))).isDirectory(), false);
-      await rmdir(cgroupRoot);
-      await writeFile(join(output, 'broker-lifecycle.json'), JSON.stringify({ actualRootBrokerService: true, productionNativeLock: true,
-        client, ownedServiceReaped: true, emptyOwnedCgroupRemoved: true, generatedCredentialsOnly: true, brokerDispatchQualification: 'separate_proof' }));
-    } finally {
-      if (!closed) { try { process.kill(-child.pid, 'SIGKILL'); } catch (error) { if (error.code !== 'ESRCH') throw error; } await done; }
-      await writeFile(join(output, 'broker-service-stderr.log'), stderr);
-    }
-  })();
+  const { ownedCheckoutReceiver } = await import(pathToFileURL(join(source, 'tests/proof/job-runtime/ssh-receiver.mts')).href);
+  const receiver = await ownedCheckoutReceiver({ ownerUid, output });
   try {
-    for (let count = 0; count < 300; count++) {
-      if (closed) throw new Error('Owned broker exited before ready: ' + stderr);
-      if (stderr.includes('"event":"crew.broker.ready"')) return { client, close };
-      await delay(100);
+    const config = { version: 1, ...epoch, directory: state, databaseUrl, executionUid, workspaces,
+      credentials: { credentialUid: 2000, github: { kind: 'gh_hosts_file', path: credentialsPath, ownerUid, account: 'fixture' }, ssh: receiver.credentialSource },
+      dispatch: { cgroupRoot, credentialUid: 2000, credentialGid: 2000, launcher: join(bin, 'job-broker-launch'), node: brokerNode,
+        worker: join(source, 'src/service/job-broker-worker.ts'), programs: { credentialHelper: join(bin, 'job-git-credential'), hooksDirectory: hooks } },
+      api: { socket: join(apiDirectory, 'broker.sock'), clientGid: 4000 } };
+    await writeFile(configPath, JSON.stringify(config), { mode: 0o600 });
+    const paths = new Set();
+    for (const file of [brokerNode, join(source, 'src/service/job-broker-initialize.ts'), configPath]) {
+      let path = file;
+      for (;;) { paths.add(path); if (path === '/') break; path = dirname(path); }
     }
-    throw new Error('Owned broker readiness timeout');
-  } catch (error) { await close(); throw error; }
+    const permissions = [];
+    for (const path of paths) { const stat = await lstat(path); permissions.push({ path, uid: stat.uid, gid: stat.gid, mode: (stat.mode & 0o7777).toString(8) }); }
+    await writeFile(join(output, 'broker-program-paths.json'), JSON.stringify(permissions));
+    const launcher = join(bin, 'job-broker-service-launch');
+    const initialized = JSON.parse(command(launcher, [state, brokerNode, join(source, 'src/service/job-broker-initialize.ts'), configPath]));
+    assert.equal(initialized.event, 'crew.broker.initialized');
+    const client = { ...config.api, identity: initialized.identity };
+    const child = spawn(launcher, [state, brokerNode, join(source, 'src/service/job-broker-service.ts'), configPath],
+      { env: {}, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '', stderr = '', closed = false;
+    child.stdout.on('data', bytes => { stdout += bytes.toString(); }); child.stderr.on('data', bytes => { stderr += bytes.toString(); });
+    const done = new Promise((resolve, reject) => { child.once('error', reject); child.once('close', (code, signal) => { closed = true; resolve({ code, signal }); }); });
+    let closing;
+    const close = () => closing ??= (async () => {
+      try {
+        if (!closed) process.kill(-child.pid, 'SIGTERM');
+        const result = await Promise.race([done, delay(15000, undefined, { ref: false }).then(() => { throw new Error('Owned broker did not stop'); })]);
+        assert.equal(result.code, 0, stderr); assert.equal(result.signal, null); assert.equal(stdout, '');
+        assert.equal((await readFile(join(cgroupRoot, 'cgroup.procs'), 'utf8')).trim(), '');
+        assert.match(await readFile(join(cgroupRoot, 'cgroup.events'), 'utf8'), /^populated 0$/m);
+        for (const entry of await readdir(cgroupRoot)) assert.equal((await lstat(join(cgroupRoot, entry))).isDirectory(), false);
+        await rmdir(cgroupRoot);
+        await writeFile(join(output, 'broker-lifecycle.json'), JSON.stringify({ actualRootBrokerService: true, productionNativeLock: true,
+          client, ownedServiceReaped: true, emptyOwnedCgroupRemoved: true, generatedCredentialsOnly: true, brokerDispatchQualification: 'separate_proof' }));
+      } finally {
+        if (!closed) { try { process.kill(-child.pid, 'SIGKILL'); } catch (error) { if (error.code !== 'ESRCH') throw error; } await done; }
+        try { await writeFile(join(output, 'broker-service-stderr.log'), stderr); }
+        finally { await receiver.close(); }
+      }
+    })();
+    try {
+      for (let count = 0; count < 300; count++) {
+        if (closed) throw new Error('Owned broker exited before ready: ' + stderr);
+        if (stderr.includes('"event":"crew.broker.ready"')) return { client, close, seedCommit: receiver.commit };
+        await delay(100);
+      }
+      throw new Error('Owned broker readiness timeout');
+    } catch (error) { await close(); throw error; }
+  } catch (error) { await receiver.close(); throw error; }
 }

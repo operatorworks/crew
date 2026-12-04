@@ -127,18 +127,24 @@ try {
   if (config.scenario === "baseline") assert.equal(await invoke("adopt", originalAdoption), 1);
   await writeFile(join(config.output, "relay-ready"), "ready");
   let relayVerified = false;
-  for (let i = 0; i < 2400; i++) {
+  for (let i = 0; i < 4200; i++) {
     try { if ((await readFile(join(config.output, "relay-verified"), "utf8")) === "verified") { relayVerified = true; break; } }
     catch (error) { if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error; }
     await delay(100);
   }
   assert.equal(relayVerified, true, "Actual SQL/Pi/runtime delivery gate must finish before the remaining runtime journey");
-  const relayEvidence=z.object({releasedGenerations:z.array(z.int().positive()).min(1),linkedOperation:z.object({kind:z.literal("passed"),
+  const relayEvidence=z.object({releasedGenerations:z.array(z.int().positive()).min(1),checkout:z.object({kind:z.literal("passed"),
+    realRootFetch:z.literal(true),realRuntimeCheckout:z.literal(true),independentGitReadback:z.literal(true),actualSqlPhysicalReceipts:z.literal(2),
+    nativeModelCalls:z.literal(4),fullInstalledResultDeliveredAndAcknowledged:z.literal(true),retiredReadbackAndRepeatedAckPreservedResult:z.literal(true),
+    stopped:z.literal(true),containerId:z.string().regex(/^[a-f0-9]{64}$/)}),linkedOperation:z.object({kind:z.literal("passed"),
     originalEffectActuallyInterrupted:z.literal(true),automaticCleanupAndFullScope:z.literal(true),interruptPreservedThroughConsent:z.literal(true),
     exactNamedOperationCompleted:z.literal(true),originalUnknownPreserved:z.literal(true),realCustomReferenceReachedLaterModel:z.literal(true),modelRequests:z.literal(2),
     actualToolProgressObserved:z.literal(true),twoAuthenticatedObservers:z.literal(true),midCommandJoin:z.literal(true),disconnectPreservedRunning:z.literal(true),
     abandonedPartialRetained:z.literal(true),completionRemovedProvisional:z.literal(true)})})
     .parse(JSON.parse(await readFile(join(config.output,"relay-result.json"),"utf8")));
+  assert.throws(() => docker("inspect", relayEvidence.checkout.containerId), error => error instanceof Error &&
+    "stderr" in error && /No such (?:object|container)/i.test(String(error.stderr)));
+  await writeFile(join(config.output, "checkout-physical.json"), JSON.stringify({ ...relayEvidence.checkout, helperContainerRemoved: true }));
   assert.ok(relayEvidence.releasedGenerations.every((generation,index)=>generation===index+1));
   const relayGeneration=z.int().positive().parse(relayEvidence.releasedGenerations.at(-1)),directGeneration=relayGeneration+1;
 
