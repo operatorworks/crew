@@ -12,7 +12,7 @@ import { effectsConfiguration, effectsCoverage, effectsCoverageActive, effectsCo
 type Dependencies = {
   runtime: Pick<JobRuntimeClient, "inventory" | "adopt" | "dispatch" | "status" | "acknowledge" | "terminate" | "quiesce">;
   broker: Pick<JobBrokerClient, "inventory" | "adopt" | "dispatch" | "status" | "acknowledge" | "terminate" | "quiesce">;
-  allocator: Pick<JobWorkspaces, "config" | "controlCandidates" | "captureSelected">;
+  allocator: Pick<JobWorkspaces, "controlCandidates" | "captureSelected"> & { readonly config: Pick<JobWorkspaces["config"], "policyDigest" | "poolUuid" | "device"> };
 };
 export class EffectsRefused extends Error {
   constructor() { super("effects_recovery_required"); this.name = "EffectsRefused"; }

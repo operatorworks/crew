@@ -12,6 +12,7 @@ import { workspaceSnapshotRequest, runtimeWorkspaceSnapshotReceipt } from "./job
 import { RuntimeState, RuntimeRefused, runtimeAdoption, runtimeDispatch, runtimeTarget, runtimeTermination, runtimeAcknowledgment, runtimeLinkedScope, runtimeProgress, type RuntimeAttempt } from "./job-runtime-state.ts";
 import { runtimeContainerId, runtimeCoverage, runtimeCoverageHasNoJobWriters, runtimeUnrecognizedJobEndpoints } from "./job-runtime-api-contract.ts";
 import { egressCoverage } from "./job-egress-coverage.ts";
+import { candidateProxyControl } from "./job-candidate-lifecycle.ts";
 
 export const jobNetworkLease = z.strictObject({ jobId: z.uuid(), name: z.string().regex(/^crew-job-[a-f0-9-]{36}$/),
   proxy: z.string().url().refine(value => /^http:\/\/[0-9.]+:8080$/.test(value)) });
@@ -23,7 +24,7 @@ export interface JobNetworks {
 }
 type Options = { state: RuntimeState;
   docker: Pick<JobDocker, "config" | "managed" | "inspect" | "confirmEmpty" | "confirmProcessScope" | "commandProgress" | "create" | "start" | "stop" | "remove" | "logs">;
-  workspaces: Pick<JobWorkspaces, "config" | "controlCandidates" | "allocate" | "capture">; networks: JobNetworks };
+  workspaces: Pick<JobWorkspaces, "config" | "controlCandidates" | "provisionCandidates" | "allocate" | "capture">; networks: JobNetworks };
 export const runtimePolicyDigest = (input: { docker: JobDocker["config"]; workspaces: JobWorkspaces["config"]; networkPolicyDigest: string }) =>
   canonicalDigest({ version: 1, ...input, limits: { memory: 2 * 1024 ** 3, cpus: 1, pids: 256, timeoutMs: 600000, termGraceMs: 5000, slots: 2 } });
 const hold = () => new RuntimeRefused("runtime_recovery_required");
@@ -72,6 +73,14 @@ export class JobRuntime {
     }
   }
   close() { if (this.monitor) clearInterval(this.monitor); this.monitor = undefined; }
+  provisionCandidates(input: unknown) { z.strictObject({}).parse(input); return this.options.workspaces.provisionCandidates(); }
+  /** Transport only. These waits never occupy the runtime queue that must
+   * terminate command containers. Root owns candidate state and its queue. */
+  async candidateControl(input: unknown) {
+    const request = candidateProxyControl.parse(input);
+    if (canonicalDigest(await this.options.workspaces.provisionCandidates()) !== canonicalDigest(request.expectedIdentity)) throw hold();
+    return this.options.workspaces.controlCandidates(request.input);
+  }
   inventory() { return this.options.state.serial(() => this.inventoryNow()); }
   private async inventoryNow() {
     const { state, docker } = this.options, registry = state.snapshot();

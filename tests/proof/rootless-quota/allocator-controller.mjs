@@ -169,7 +169,14 @@ try {
   const clientAccess = command('/usr/sbin/runuser', ['--user', 'crew-runtime-proof-client', '--', '/usr/bin/env', '-i', node, '-e',
     `const assert=require('node:assert/strict');const fs=require('node:fs');const net=require('node:net');assert.throws(()=>fs.readFileSync('${runtimeConfig.directory}/runtime.json'),e=>e.code==='EACCES');const denied=path=>new Promise((ok,bad)=>{const s=net.createConnection(path);s.once('connect',()=>{s.destroy();bad(new Error('private control socket reachable'))});s.once('error',e=>e.code==='EACCES'?ok():bad(e))});Promise.all([denied('${runtimeConfig.docker.socket}'),denied('/run/crew-workspace/allocator.sock')]).then(()=>{require('node:http').request({socketPath:'${runtimeConfig.api.socket}',path:'/v1/fixture-no-effects',method:'POST'},r=>{r.resume();r.once('end',()=>{assert.equal(r.statusCode,404);process.stdout.write('worker_api_only')})}).on('error',e=>{throw e}).end('{}')})`]);
   assert.equal(clientAccess, 'worker_api_only');
-  writeFileSync(join(runtimeRoot, 'output/client-access.json'), JSON.stringify({ runtimeApiReachable: true, runtimeStateDenied: true, dockerSocketDenied: true, rootAllocatorSocketDenied: true, clientUid: 61001 }));
+  const beforeProxyProjectId = JSON.parse(readFileSync(join(config.stateDirectory, 'registry.json'))).nextProjectId;
+  const candidateAccess = JSON.parse(command('/usr/sbin/runuser', ['--user', 'crew-runtime-proof-client', '--', '/usr/bin/env', '-i', node,
+    join(base, 'app/tests/proof/job-runtime/candidate-client.mts'), JSON.stringify(runtimeConfig.api), runtimeConfig.installationId]));
+  assert.equal(candidateAccess.allocatorControlViaRuntime, true); assert.equal(candidateAccess.executionGroupAbsent, true);
+  assert.equal(JSON.parse(readFileSync(join(config.stateDirectory, 'registry.json'))).nextProjectId, beforeProxyProjectId, 'Control proxy cannot reserve workspace capacity');
+  writeFileSync(join(runtimeRoot, 'output/candidate-client-access.json'), JSON.stringify(candidateAccess));
+  writeFileSync(join(runtimeRoot, 'output/client-access.json'), JSON.stringify({ runtimeApiReachable: true, runtimeStateDenied: true, dockerSocketDenied: true,
+    rootAllocatorSocketDenied: true, allocatorControlViaRuntime: true, allocatorEpochChecked: true, clientUid: 61001 }));
   writeFileSync(join(runtimeRoot, 'output/client-verified'), 'verified');
   await Promise.race([until(() => existsSync(join(runtimeRoot, 'output/relay-ready')), 30000), runtimeDone.then(result => { throw new Error(`Runtime exited before relay ready: ${JSON.stringify(result)}`); })]);
   const relayConfigPath = '/run/crew-job-runtime-proof/worker/config.json';

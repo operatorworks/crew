@@ -49,8 +49,7 @@ function fixture() {
       async quiesce() { calls.push("broker.quiesce"); broker.registry.jobs[0].phase = "quiesced"; return structuredClone(broker); },
       dispatch: unused, status: unused, acknowledge: unused,
     },
-    allocator: { config: { socket: "/controlled/socket", poolPath: "/controlled/pool", poolUuid: identity.allocator.poolUuid, device: identity.allocator.device, policyDigest: identity.allocator.policyDigest,
-      executionGid: 1000, writableUid: 65536, writableGid: 65536 },
+    allocator: { config: identity.allocator,
       async controlCandidates(input) {
         const request = candidateControlRequest.parse(input); calls.push("allocator." + request.action);
         if (request.action === "adopt") allocator = adoptCandidateAuthority(allocator, request.adoption);

@@ -5,6 +5,8 @@ import { z } from "zod";
 import { RuntimeState } from "../../src/service/job-runtime-state.ts";
 import { JobRuntime, runtimePolicyDigest } from "../../src/service/job-runtime.ts";
 import { containerObservation } from "../../src/service/job-docker.ts";
+import { candidateServiceIdentity, candidateServiceCoverage } from "../../src/service/job-candidate-lifecycle.ts";
+import { setTimeout as delay } from "node:timers/promises";
 
 // Docker and allocator replies are controlled fault injection. Only the native
 // state lock, journal writes and production supervision are real here.
@@ -44,14 +46,16 @@ const original = observations.get(attempts[1].phase.containerId); assert.ok(orig
 const orphanId = "f".repeat(64); observations.set(orphanId, { ...original, Id: orphanId, Name: "/crew-attempt-" + randomUUID() });
 const removed: string[] = [], stopped: string[] = [], empty: string[] = []; let releaseCalls = 0;
 const unused = async () => { throw new Error("Unexpected dispatch in a cleanup test"); };
-const runtime = new JobRuntime({ state, docker: { config: dockerConfig,
+const options: ConstructorParameters<typeof JobRuntime>[0] = { state, docker: { config: dockerConfig,
   async managed() { return [...observations.keys()]; }, async inspect(identity) { return observations.get(identity) ?? [...observations.values()].find(value => value.Name === "/" + identity) ?? null; },
   async confirmEmpty(id) { assert.equal(observations.has(id), false); empty.push(id); return { path: "/controlled/" + id, observation: "absent" }; },
   async stop(id) { stopped.push(id); }, async remove(id) { removed.push(id); observations.delete(id); },
   confirmProcessScope: unused, commandProgress: unused, create: unused, start: unused, logs: unused },
-  workspaces: { config: workspaceConfig, async controlCandidates() { throw new Error("Controlled allocator failure"); }, allocate: unused, capture: unused },
+  workspaces: { config: workspaceConfig, async controlCandidates() { throw new Error("Controlled allocator failure"); },
+    provisionCandidates: unused, allocate: unused, capture: unused },
   networks: { policyDigest: "c".repeat(64), acquire: unused, async release() { releaseCalls++; throw new Error("Controlled network failure"); },
-    async inventory() { return { proxies: [], networks: [], unverifiedResources: [] }; } } });
+    async inventory() { return { proxies: [], networks: [], unverifiedResources: [] }; } } };
+const runtime = new JobRuntime(options);
 await assert.rejects(runtime.terminate({ jobId, generation: 1 }));
 assert.deepEqual(removed, attempts.slice(1).map(attempt => attempt.phase.containerId));
 assert.deepEqual(stopped, removed); assert.equal(releaseCalls, 2);
@@ -62,5 +66,20 @@ await assert.rejects(runtime.quiesce({ jobId, generation: 1 }));
 const saved = JSON.parse(await readFile(config.directory + "/runtime.json", "utf8")); assert.equal(saved.jobs[0].phase, "quiescing");
 assert.equal(saved.attempts.filter((attempt: { phase: { kind: string } }) => attempt.phase.kind === "uncertain").length, 2);
 assert.deepEqual([...new Set(empty)].sort(), removed.toSorted());
+const identity = candidateServiceIdentity.parse({ installationId, registryId: randomUUID(), poolUuid: workspaceConfig.poolUuid, device: workspaceConfig.device,
+  policyDigest: workspaceConfig.policyDigest, candidatePolicyDigest: "e".repeat(64) });
+const proxyStarted = Promise.withResolvers<void>(), proxyReply = Promise.withResolvers<z.infer<typeof candidateServiceCoverage>>(); let forwarded = 0;
+options.workspaces.provisionCandidates = async () => identity;
+options.workspaces.controlCandidates = async () => { forwarded++; proxyStarted.resolve(); return proxyReply.promise; };
+const input = { version: 1, expectedIdentity: identity, input: { action: "status", scope: { jobId, generation: 1 } } };
+await assert.rejects(runtime.candidateControl({ ...input, expectedIdentity: { ...identity, registryId: randomUUID() } }), /runtime_recovery_required/);
+assert.equal(forwarded, 0);
+const pendingProxy = runtime.candidateControl(input); await proxyStarted.promise;
+const response = candidateServiceCoverage.parse({ version: 1, identity, registry: { version: 1, authority: { jobId, generation: 1,
+  adoptionId: state.snapshot().jobs[0].adoptionId, phase: "quiesced" }, attempts: [] } });
+try {
+  assert.equal(await Promise.race([state.serial(async () => "runtime_queue_available"), delay(1000).then(() => "blocked")]), "runtime_queue_available");
+} finally { proxyReply.resolve(response); await pendingProxy; }
 process.stdout.write(JSON.stringify({ controlledFaultInjection: "passed", actualNativeLockAndJournal: true, allRemainingCleanupsAttempted: true,
-  unrecognizedContainersPreserved: true, allocatorAndNetworkFailuresHeld: true, fabricatedPhysicalQualification: false }) + "\n");
+  unrecognizedContainersPreserved: true, allocatorAndNetworkFailuresHeld: true, fabricatedPhysicalQualification: false,
+  candidateProxyQueueIndependent: true, candidateProxyWrongEpochHeld: true }) + "\n");

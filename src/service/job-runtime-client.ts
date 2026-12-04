@@ -7,6 +7,7 @@ import { workspaceSnapshotRequest, runtimeWorkspaceSnapshotReceipt } from "./job
 import { RuntimeRefused, runtimeAdoption, runtimeDispatch, runtimeTarget, runtimeAcknowledgment, runtimeAttempt, runtimeRefusalCode, runtimeLinkedOperation, runtimeLinkedScope, runtimeProgress } from "./job-runtime-state.ts";
 import { runtimeCoverage, runtimeAdoptionReply, runtimeAdoptionMatches, runtimeLifecycleReply, runtimeCoverageSettledFor, maximumRuntimeReplyBytes } from "./job-runtime-api-contract.ts";
 import { canonicalDigest } from "./canonical-json.ts";
+import { candidateServiceIdentity, candidateServiceCoverage, candidateProxyControl } from "./job-candidate-lifecycle.ts";
 
 export const runtimeClientConfiguration = z.strictObject({ socket: z.string().startsWith("/"), executionUid: z.int().min(1000), executionGid: z.int().min(1000), clientGid: z.int().min(1000) })
   .refine(value => value.clientGid !== value.executionGid);
@@ -20,6 +21,8 @@ export class JobRuntimeClient {
   readonly config: z.infer<typeof runtimeClientConfiguration>;
   constructor(input: unknown) { this.config = runtimeClientConfiguration.parse(input); }
   inventory() { return this.call("inventory", {}, runtimeCoverage, 60000); }
+  provisionCandidates(input: unknown) { return this.call("provision-candidates", z.strictObject({}).parse(input), candidateServiceIdentity, 60000); }
+  candidateControl(input: unknown) { return this.call("candidate-control", candidateProxyControl.parse(input), candidateServiceCoverage, 60000); }
   async adopt(input: unknown) {
     const request = runtimeAdoption.parse(input), reply = await this.call("adopt", request, runtimeAdoptionReply, 60000);
     if (!runtimeAdoptionMatches(request, reply)) throw hold(); return reply.generation;

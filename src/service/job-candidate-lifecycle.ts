@@ -47,16 +47,44 @@ export const candidateServiceIdentity = z.strictObject({ installationId: uuid, r
 export const candidateServiceCoverage = z.strictObject({ version: z.literal(1), identity: candidateServiceIdentity, registry: candidateRegistry })
   .refine(value => value.registry.attempts.every(attempt => attempt.phase.kind !== "completed" ||
     (attempt.phase.receipt.installationId === value.identity.installationId && attempt.phase.receipt.policyDigest === value.identity.candidatePolicyDigest)));
-export const candidateControlRequest = z.discriminatedUnion("action", [
-  z.strictObject({ action: z.literal("synchronize"), authority: candidateAuthority }),
+export const candidateControllerRequest = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("adopt"), adoption: candidateAdoption }),
   z.strictObject({ action: z.literal("seal"), scope: effectScope }),
   z.strictObject({ action: z.literal("status"), scope: effectScope }),
   z.strictObject({ action: z.literal("acknowledge"), acknowledgment: candidateTarget.extend({ receiptDigest: digest }) }),
 ]);
+export const candidateControlRequest = z.discriminatedUnion("action", [
+  z.strictObject({ action: z.literal("synchronize"), authority: candidateAuthority }), ...candidateControllerRequest.options,
+]);
 export const candidateExpectedPool = candidateServiceIdentity.pick({ poolUuid: true, device: true, policyDigest: true });
 export const candidateControlServiceRequest = z.strictObject({ version: z.literal(1), expectedPool: candidateExpectedPool, input: candidateControlRequest });
 export const candidateCaptureServiceRequest = z.strictObject({ version: z.literal(1), expectedPool: candidateExpectedPool, input: candidateCaptureRequest });
+export const candidateProvisionRequest = z.strictObject({ version: z.literal(1), expectedPool: candidateExpectedPool });
+export const candidateProxyControl = z.strictObject({ version: z.literal(1), expectedIdentity: candidateServiceIdentity, input: candidateControllerRequest });
+export function candidateControlReplyMatches(request: z.infer<typeof candidateControlRequest>, reply: z.infer<typeof candidateServiceCoverage>) {
+  const target = request.action === "synchronize" ? request.authority : request.action === "adopt" ? request.adoption :
+    request.action === "acknowledge" ? request.acknowledgment : request.scope;
+  const authority = reply.registry.authority;
+  if (!authority || authority.jobId !== target.jobId) return false;
+  switch (request.action) {
+    case "adopt": return authority.generation === request.adoption.previousGeneration + 1 && authority.adoptionId === request.adoption.adoptionId;
+    case "synchronize": return authority.generation === request.authority.generation && authority.adoptionId === request.authority.adoptionId;
+    case "seal": return authority.generation === request.scope.generation && authority.phase === "quiesced";
+    case "status": return authority.generation === request.scope.generation;
+    case "acknowledge": {
+      const attempt = reply.registry.attempts.find(attempt => attempt.attemptId === request.acknowledgment.attemptId);
+      return authority.generation >= request.acknowledgment.generation && !!attempt &&
+        canonicalDigest(candidateTarget.strip().parse(attempt)) === canonicalDigest(candidateTarget.strip().parse(request.acknowledgment)) &&
+        attempt.phase.kind === "retired" && attempt.phase.receiptDigest === request.acknowledgment.receiptDigest;
+    }
+    default: { const exhaustive: never = request; return exhaustive; }
+  }
+}
+export function candidateCaptureReplyMatches(request: z.infer<typeof candidateCaptureRequest>, reply: z.infer<typeof candidateAttempt>) {
+  const expected = { ...candidateTarget.strip().parse(request), requestDigest: canonicalDigest(request) };
+  if (canonicalDigest(candidateInspection.strip().parse(reply)) !== canonicalDigest(expected)) return false;
+  return reply.phase.kind !== "completed" || canonicalDigest(candidateInspection.strip().parse(reply.phase.receipt)) === canonicalDigest(expected);
+}
 export type CandidateRegistry = z.infer<typeof candidateRegistry>;
 export type CandidateAttempt = z.infer<typeof candidateAttempt>;
 export class CandidateLifecycleRefused extends Error {

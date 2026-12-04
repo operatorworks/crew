@@ -102,6 +102,15 @@ try {
   assert.equal((await call("/v1/candidate-control", { action: "adopt", adoption }, "0".repeat(64))).status, 503);
   assert.deepEqual(await readFile(join(state, "registry.json")), beforeWrongPool);
   assert.equal(await exists(join(state, "candidates.json")), false, "Wrong-pool admission cannot initialize or mutate the candidate registry");
+  const provisioningConfiguration = { socket, poolPath: pool, poolUuid, device, policyDigest: workspaceAllocatorPolicyDigest(config),
+    executionGid: config.execution.gid, writableUid: config.execution.writableUid, writableGid: config.execution.writableGid };
+  await assert.rejects(new JobWorkspaces({ ...provisioningConfiguration, policyDigest: "0".repeat(64) }).provisionCandidates(), /host_unqualified/);
+  assert.equal(await exists(join(state, "candidates.json")), false);
+  const provisioningClient = new JobWorkspaces(provisioningConfiguration), provisionedIdentity = await provisioningClient.provisionCandidates();
+  const provisionedBytes = await readFile(join(state, "candidates.json"));
+  assert.deepEqual(await provisioningClient.provisionCandidates(), provisionedIdentity);
+  assert.deepEqual(await readFile(join(state, "candidates.json")), provisionedBytes, "Repeated provisioning cannot rewrite the retained registry");
+  assert.equal(JSON.parse(await readFile(join(state, "registry.json"), "utf8")).nextProjectId, 1000000);
   assert.equal((await control({ action: "adopt", adoption })).status,200);
   assert.equal(JSON.parse(await readFile(join(state,"registry.json"),"utf8")).nextProjectId,1000000,"Fencing must not reserve workspace capacity");
   const beforeMissingInspection = await readFile(join(state, "registry.json"));
@@ -239,7 +248,11 @@ exec ${helper} "$@"
   catch { throw new Error(`Expected actual retained-blob quota refusal: ${daemonDiagnostics}`); }
   const quotaAfter = JSON.parse(command(helper,["usage",pool,device,"1000000"])); assert.ok(quotaAfter.spaceBytes <= quotaAfter.hardBytes);
   await rename(join(state,"candidates.json"),join(state,"candidates.saved"));
-  try { assert.equal((await control({ action: "status", scope: { ...scope, generation: 2 } })).status,503); }
+  try {
+    assert.equal((await control({ action: "status", scope: { ...scope, generation: 2 } })).status,503);
+    await assert.rejects(provisioningClient.provisionCandidates(), /host_unqualified/);
+    assert.equal(await exists(join(state, "candidates.json")), false, "Provisioning cannot replace a lost retained registry");
+  }
   finally { await rename(join(state,"candidates.saved"),join(state,"candidates.json")); }
   evidence = { privilegedCandidateAllocator: "passed", scope: "actual-allocator-and-private-unix-api", node: process.versions.node,
     productionSystemdDockerStack: "not_exercised", noNewPrivilegesAndProductionCapabilityBound: true,
@@ -247,7 +260,8 @@ exec ${helper} "$@"
     poolReserveUsesFilesystemView: true, projectAvailableBytes: String(jobFree.bavail * jobFree.bsize),
     poolAvailableBytes: String(poolFree.bavail * poolFree.bsize), projectReadback, quotaBefore, quotaAfter, quotaRefusesDuplicateRetainedBytes: true,
     sameBootDaemonDeathAndLostReplyRecovered: true, pendingSealWaitedForCallback: true, immutablePrivateZeroPermissionBytes: true,
-    sourcePermissionsUnchanged: true, staleFirstDispatchRefused: true, sealedAdoptionCannotReactivate: true, missingRegistryHeld: true, attempt };
+    sourcePermissionsUnchanged: true, staleFirstDispatchRefused: true, sealedAdoptionCannotReactivate: true, missingRegistryHeld: true,
+    candidateProvisioningStable: true, candidateProvisioningMissingMarkerHeld: true, attempt };
 } finally {
   if (publicBrokerMount) { if (publicBrokerMounted) command("/bin/umount", [publicBrokerMount]); await rm(publicBrokerMount, { recursive: true, force: true }); }
   await stop();

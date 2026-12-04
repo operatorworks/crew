@@ -5,7 +5,8 @@ import { z } from "zod";
 import { RuntimeRefused } from "./job-runtime-state.ts";
 import { workspaceSnapshotRequest, workspaceSnapshotReceipt } from "./job-workspace-snapshot-contract.ts";
 import { candidateCaptureRequest } from "./job-candidate-contract.ts";
-import { candidateAttempt, candidateServiceCoverage, candidateControlRequest, candidateControlServiceRequest, candidateCaptureServiceRequest } from "./job-candidate-lifecycle.ts";
+import { candidateAttempt, candidateServiceCoverage, candidateControlRequest, candidateControlServiceRequest, candidateCaptureServiceRequest,
+  candidateProvisionRequest, candidateServiceIdentity, candidateControlReplyMatches, candidateCaptureReplyMatches } from "./job-candidate-lifecycle.ts";
 import { canonicalDigest } from "./canonical-json.ts";
 
 import { workspaceLease, brokerWorkspaceLease } from "./job-workspace-contract.ts";
@@ -54,30 +55,21 @@ export class JobWorkspaces {
     const call = candidateControlServiceRequest.parse({ version: 1, expectedPool: this.candidatePool(), input: request });
     const result = await this.call("/v1/candidate-control",call,candidateServiceCoverage,60000);
     if (result.identity.poolUuid !== this.config.poolUuid || result.identity.device !== this.config.device || result.identity.policyDigest !== this.config.policyDigest) throw hold();
-    const target = request.action === "synchronize" ? request.authority : request.action === "adopt" ? request.adoption :
-      request.action === "acknowledge" ? request.acknowledgment : request.scope;
-    const authority = result.registry.authority;
-    if (!authority || authority.jobId !== target.jobId) throw hold();
-    if (request.action === "adopt") {
-      if (authority.generation !== request.adoption.previousGeneration + 1 || authority.adoptionId !== request.adoption.adoptionId) throw hold();
-    } else if (request.action === "acknowledge") {
-      if (authority.generation < request.acknowledgment.generation) throw hold();
-    } else {
-      const generation = request.action === "synchronize" ? request.authority.generation :
-        request.scope.generation;
-      if (authority.generation !== generation) throw hold();
-    }
-    if (request.action === "synchronize" && authority.adoptionId !== request.authority.adoptionId) throw hold();
-    if (request.action === "seal" && authority.phase !== "quiesced") throw hold();
+    if (!candidateControlReplyMatches(request, result)) throw hold();
     return result;
   }
   async captureSelected(input: unknown) {
     const request = candidateCaptureRequest.parse(input);
     const call = candidateCaptureServiceRequest.parse({ version: 1, expectedPool: this.candidatePool(), input: request });
     const attempt = await this.call("/v1/capture-candidate",call,candidateAttempt,60000);
-    if (attempt.jobId !== request.jobId || attempt.generation !== request.generation || attempt.operationId !== request.operationId ||
-        attempt.attemptId !== request.attemptId || attempt.candidateId !== request.candidateId || attempt.requestDigest !== canonicalDigest(request)) throw hold();
+    if (!candidateCaptureReplyMatches(request, attempt)) throw hold();
     return attempt;
+  }
+  async provisionCandidates() {
+    const request = candidateProvisionRequest.parse({ version: 1, expectedPool: this.candidatePool() });
+    const identity = await this.call("/v1/candidate-provision", request, candidateServiceIdentity, 60000);
+    if (identity.poolUuid !== this.config.poolUuid || identity.device !== this.config.device || identity.policyDigest !== this.config.policyDigest) throw hold();
+    return identity;
   }
   private candidatePool() { return { poolUuid: this.config.poolUuid, device: this.config.device, policyDigest: this.config.policyDigest }; }
   async capture(input: unknown) {

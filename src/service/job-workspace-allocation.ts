@@ -13,7 +13,7 @@ import { candidateStoragePolicy } from "./job-candidate-contract.ts";
 import { CandidateStorage } from "./job-candidate-storage.ts";
 import { captureCandidate } from "./job-candidates.ts";
 import { candidateReceiptFromManifest } from "./job-candidate-contract.ts";
-import { candidateRegistry, candidateServiceCoverage, candidateControlServiceRequest, candidateCaptureServiceRequest, candidateAttempt, observeCandidateActor, observeCandidateSettlement,
+import { candidateRegistry, candidateServiceIdentity, candidateServiceCoverage, candidateControlServiceRequest, candidateCaptureServiceRequest, candidateProvisionRequest, candidateAttempt, observeCandidateActor, observeCandidateSettlement,
   adoptCandidateAuthority, synchronizeCandidateAuthority, sealCandidateAuthority, reserveCandidateCapture, replaceCandidateAttempt,
   acknowledgeCandidate, type CandidateRegistry, type CandidateAttempt } from "./job-candidate-lifecycle.ts";
 import { workspaceLease, brokerWorkspaceLease, type WorkspaceLease } from "./job-workspace-contract.ts";
@@ -135,9 +135,18 @@ export class WorkspaceAllocator {
     return candidateStoragePolicy.parse({ version: 1, maxBytes: this.config.limits.bytes, maxCandidates: 256, reserveBytes: this.config.limits.reserveBytes });
   }
   private candidateCoverage(saved: z.infer<typeof candidateRegistryFile>, registry: CandidateRegistry) {
-    return candidateServiceCoverage.parse({ version: 1, identity: { installationId: this.config.installationId, registryId: saved.registryId,
+    return candidateServiceCoverage.parse({ version: 1, identity: this.candidateIdentity(saved), registry });
+  }
+  private candidateIdentity(saved: z.infer<typeof candidateRegistryFile>) {
+    return candidateServiceIdentity.parse({ installationId: this.config.installationId, registryId: saved.registryId,
       poolUuid: this.config.pool.uuid, device: this.config.pool.device, policyDigest: this.policyDigest,
-      candidatePolicyDigest: canonicalDigest({ allocator: this.policyDigest, storage: this.candidatePolicy }) }, registry });
+      candidatePolicyDigest: canonicalDigest({ allocator: this.policyDigest, storage: this.candidatePolicy }) });
+  }
+  /** Idempotent first provisioning. The retained pool marker prevents creating
+   * another registry after loss; this grants no job authority or capacity. */
+  provisionCandidates(input: unknown) {
+    const request = candidateProvisionRequest.parse(input); this.checkCandidatePool(request.expectedPool);
+    return this.serial(async () => this.candidateIdentity((await this.candidateState()).saved));
   }
   private checkCandidatePool(expected: z.infer<typeof candidateControlServiceRequest>["expectedPool"]) {
     if (expected.poolUuid !== this.config.pool.uuid || expected.device !== this.config.pool.device || expected.policyDigest !== this.policyDigest) throw refused();
