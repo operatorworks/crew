@@ -8,6 +8,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { runtimeWorkspaceAttempt } from "../../src/service/job-runtime-state.ts";
 import { runtimeCoverage, runtimeCoverageSettledFor, runtimeAdoptionMatches } from "../../src/service/job-runtime-api-contract.ts";
+import { containerObservation } from "../../src/service/job-docker.ts";
 import { JobRuntimeClient } from "../../src/service/job-runtime-client.ts";
 
 function fixture() {
@@ -114,4 +115,16 @@ test("native-locked runtime cleanup attempts every remaining scope after network
       candidateCaptureBeforeAsyncFence: true, candidateCaptureLostReplyHeld: true, candidateSealQueueIndependent: true, runtimeOriginalTargetAfterAdoption: true,
       preparationDoesNotBlockSiblingStop: true, sameJobPreparationSealedBeforeWaiting: true, latePreparationCannotStartContainer: true, lostSnapshotReplyFenced: true, preparedDispatchStartedOnce: true });
   } finally { child?.kill("SIGKILL"); if (closed) await closed; await rm(directory, { recursive: true, force: true }); }
+});
+
+test("Docker observations preserve null unconfigured options without qualifying a helper", () => {
+  const observed = containerObservation.parse({ Id: "a".repeat(64), Name: "/crew-preflight-" + randomUUID(), Image: "sha256:" + "b".repeat(64),
+    Config: { User: "65534:65534", Labels: {}, OpenStdin: false, Tty: false, Entrypoint: ["/usr/local/bin/node"], Cmd: [] },
+    State: { Status: "created", Running: false, Restarting: false, Dead: false, Pid: 0, ExitCode: 0, FinishedAt: "", StartedAt: "", OOMKilled: false },
+    HostConfig: { ReadonlyRootfs: true, Privileged: false, NetworkMode: "none", PidMode: "", IpcMode: "private", AutoRemove: false,
+      Memory: 134217728, MemorySwap: 134217728, NanoCpus: 250000000, PidsLimit: 32, CapDrop: ["ALL"], SecurityOpt: ["no-new-privileges"], RestartPolicy: { Name: "no" },
+      CapAdd: null, GroupAdd: null, Devices: null, DeviceRequests: null, UsernsMode: "", UTSMode: "", CgroupnsMode: "private", Init: null, Tmpfs: null },
+    Mounts: [], NetworkSettings: { Networks: {} } });
+  assert.equal(observed.HostConfig.Devices, null); assert.equal(observed.HostConfig.Tmpfs, null);
+  assert.deepEqual(observed.Mounts, []); assert.equal(observed.State.Running, false);
 });

@@ -81,7 +81,7 @@ export class RuntimeCheckout {
         config.Memory !== 2 * 1024 ** 3 || config.MemorySwap !== 2 * 1024 ** 3 || config.NanoCpus !== 1000000000 || config.PidsLimit !== 256 ||
         config.CapDrop.length !== 1 || config.CapDrop[0] !== "ALL" || canonicalDigest(config.SecurityOpt) !== canonicalDigest(["no-new-privileges"]) ||
         config.CapAdd === undefined || (config.CapAdd !== null && config.CapAdd.length !== 0) || config.GroupAdd === undefined || (config.GroupAdd !== null && config.GroupAdd.length !== 0) ||
-        !config.Devices || config.Devices.length !== 0 || config.DeviceRequests === undefined || (config.DeviceRequests !== null && config.DeviceRequests.length !== 0) ||
+        config.Devices === undefined || (config.Devices !== null && config.Devices.length !== 0) || config.DeviceRequests === undefined || (config.DeviceRequests !== null && config.DeviceRequests.length !== 0) ||
         config.UsernsMode !== "" || config.UTSMode !== "" || config.CgroupnsMode !== "private" || config.Init !== true ||
         canonicalDigest(config.Tmpfs) !== canonicalDigest({ "/tmp": "rw,nosuid,nodev,size=64m,mode=1777" }) || Object.keys(observed.NetworkSettings.Networks).some(name => name !== "none")) throw hold();
     const mounts = [[checkoutStageName(attempt.attemptId), "/workspace", true], [checkoutInputName(attempt.attemptId), "/run/crew-checkout", false]] as const;

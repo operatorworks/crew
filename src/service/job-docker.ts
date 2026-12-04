@@ -13,8 +13,8 @@ export const containerObservation = z.object({ Id: containerId, Name: z.string()
   State: z.object({ Status: z.string(), Running: z.boolean(), Restarting: z.boolean(), Dead: z.boolean(), Pid: z.int().nonnegative(), ExitCode: z.int(), FinishedAt: z.string(), StartedAt: z.string(), OOMKilled: z.boolean(), Health: z.object({ Status: z.string() }).optional() }),
   HostConfig: z.object({ ReadonlyRootfs: z.boolean(), Privileged: z.boolean(), NetworkMode: z.string(), PidMode: z.string(), IpcMode: z.string(), AutoRemove: z.boolean(),
     Memory: z.number(), MemorySwap: z.number(), NanoCpus: z.number(), PidsLimit: z.number(), CapDrop: z.array(z.string()), SecurityOpt: z.array(z.string()), RestartPolicy: z.object({ Name: z.string() }),
-    CapAdd: z.array(z.string()).nullable().optional(), GroupAdd: z.array(z.string()).nullable().optional(), Devices: z.array(z.unknown()).optional(), DeviceRequests: z.array(z.unknown()).nullable().optional(),
-    UsernsMode: z.string().optional(), UTSMode: z.string().optional(), CgroupnsMode: z.string().optional(), Init: z.boolean().nullable().optional(), Tmpfs: z.record(z.string(), z.string()).optional() }),
+    CapAdd: z.array(z.string()).nullable().optional(), GroupAdd: z.array(z.string()).nullable().optional(), Devices: z.array(z.unknown()).nullable().optional(), DeviceRequests: z.array(z.unknown()).nullable().optional(),
+    UsernsMode: z.string().optional(), UTSMode: z.string().optional(), CgroupnsMode: z.string().optional(), Init: z.boolean().nullable().optional(), Tmpfs: z.record(z.string(), z.string()).nullable().optional() }),
   Mounts: z.array(z.object({ Type: z.string(), Source: z.string(), Destination: z.string(), RW: z.boolean() })),
   NetworkSettings: z.object({ Networks: z.record(z.string(), z.object({ NetworkID: z.string(), IPAddress: z.string(), GlobalIPv6Address: z.string() })) }),
 });
@@ -77,6 +77,7 @@ export class JobDocker {
     if (observed.success) return observed.data;
     // Docker's exact missing-container response has no successful inspect shape.
     if (z.object({ message: z.string().startsWith("No such container:") }).safeParse(value).success) return null;
+    process.stderr.write(JSON.stringify({ event: "crew.runtime.inspect_refused", fields: observed.error.issues.map(issue => ({ path: issue.path, code: issue.code })) }) + "\n");
     throw hold();
   }
   async create(name: string, body: unknown) {
