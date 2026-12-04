@@ -45,3 +45,21 @@ test("safe symbolic links may use parents inside the tree, but composed escapes,
     [{ ...entry(format, "link", "sibling", "symlink").value, digest: "0".repeat(64) }],
   ]) assert.throws(() => prepareCandidateTree({ format, entries }), CandidateTreeRefused);
 });
+
+test("frozen trees reject case and Unicode aliases in files and directory components", () => {
+  for (const paths of [["source", "SOURCE"], ["src/one", "SRC/two"], ["e\u0301/source", "é/other"], ["nested/e\u0301", "nested/é"]]) {
+    assert.throws(() => prepareCandidateTree({ format: "sha1", entries: paths.map(path => entry("sha1", path, "retained bytes").value) }), CandidateTreeRefused);
+  }
+  const path = "nested/e\u0301 🪶";
+  assert.equal(prepareCandidateTree({ format: "sha1", entries: [entry("sha1", path, "retained bytes").value] }).entries[0].path, path);
+});
+
+test("portable symbolic-link lookup refuses alias-based escapes and cycles", () => {
+  for (const entries of [
+    [entry("sha1", "Link", "LINK", "symlink").value],
+    [entry("sha1", "é", "e\u0301", "symlink").value],
+    [entry("sha1", "dir/Up", "..", "symlink").value, entry("sha1", "link", "dir/UP/../outside", "symlink").value],
+  ]) assert.throws(() => prepareCandidateTree({ format: "sha1", entries }), CandidateTreeRefused);
+  assert.doesNotThrow(() => prepareCandidateTree({ format: "sha1", entries: [entry("sha1", "dir/File", "bytes").value,
+    entry("sha1", "link", "DIR/file", "symlink").value] }));
+});

@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { deflateSync } from "node:zlib";
 import { z } from "zod";
-import { canonical } from "../../src/service/canonical-json.ts";
+import { canonical, canonicalDigest } from "../../src/service/canonical-json.ts";
 import { candidateEntry, prepareCandidateTree } from "../../src/service/job-candidate-tree.ts";
 import { gitObjectId, gitObjectFormat } from "../../src/service/job-git-objects.ts";
 import { gitSourceTree, gitSourceTreeReceiptFor, gitSourceTreeRequest } from "../../src/service/job-git-source-tree.ts";
@@ -32,13 +32,18 @@ async function fixture(t: TestContext, format: z.infer<typeof gitObjectFormat> =
     return candidateEntry.parse(path === "link" ? { ...common, kind: "symlink", mode: "120000", target: bytes.toString("utf8") } :
       { ...common, kind: "file", mode: path.endsWith(".sh") ? "100755" : "100644" });
   });
-  const tree = prepareCandidateTree({ format, entries });
-  for (const object of tree.trees) assert.equal(git(["hash-object", "-w", "-t", "tree", "--stdin"], object.bytes), object.id.hex);
+  // Construct peer input with independent Git, including paths our producer
+  // refuses. Running it through the producer validator would hide bad inputs.
+  for (const entry of entries) git(["-c", "core.protectHFS=false", "-c", "core.protectNTFS=false", "update-index", "--add", "--cacheinfo", entry.mode, entry.gitBlob.hex, entry.path]);
+  const tree = { entries: entries.sort((a, b) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path))),
+    gitTree: gitObjectId.parse({ format, hex: git(["write-tree"]) }),
+    treeDigest: canonicalDigest(entries.map(entry => ({ path: entry.path, mode: entry.mode, bytes: entry.bytes, digest: entry.digest }))) };
   const parent = git(["commit-tree", tree.gitTree.hex], "Parent\n"), hex = git(["commit-tree", tree.gitTree.hex, "-p", parent], "Imported tip\n"), commit = gitObjectId.parse({ format, hex });
   const producerId = randomUUID(), bundlePath = join(inputs, "repository.bundle");
   git(["update-ref", gitBundleRef({ bundleId: producerId, commit }), hex]); git(["bundle", "create", "--version=3", bundlePath, gitBundleRef({ bundleId: producerId, commit })]); await chmod(bundlePath, 0o444);
   const bytes = await readFile(bundlePath), bundle = gitBundleReceipt.parse({ version: 1, bundleId: producerId, commit, bytes: bytes.length, digest: createHash("sha256").update(bytes).digest("hex") });
-  const source = gitSourceTree.parse({ version: 1, commit, gitTree: tree.gitTree, treeDigest: tree.treeDigest, entries: tree.entries, bytes: entries.reduce((sum, entry) => sum + entry.bytes, 0) });
+  const source = { version: 1, commit, gitTree: tree.gitTree, treeDigest: tree.treeDigest, entries: tree.entries,
+    bytes: entries.reduce((sum, entry) => sum + entry.bytes, 0) } satisfies z.infer<typeof gitSourceTree>;
   const sourceId = gitSourceTreeRequest.shape.sourceId.parse(producerId), receipt = gitSourceTreeReceiptFor({ sourceId, source });
   await writeFile(join(inputs, "source.json"), canonical(source), { mode: 0o444 });
   const request = checkoutImport.parse({ version: 1, operationId: randomUUID(), bundle, source: receipt });

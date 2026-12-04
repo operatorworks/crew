@@ -24,9 +24,10 @@ export class CandidateTreeRefused extends Error {
   constructor() { super("Candidate paths, symbolic links or content identities are inconsistent"); this.name = "CandidateTreeRefused"; }
 }
 const refused = () => new CandidateTreeRefused();
+const portableKey = (value: string) => value.normalize("NFC").toUpperCase();
 
 function safeLinks(entries: Entry[]) {
-  const byPath = new Map(entries.map(entry => [entry.path, entry]));
+  const byPath = new Map(entries.map(entry => [portableKey(entry.path), entry]));
   for (const entry of entries) if (entry.kind === "symlink") {
     const pending = entry.path.split("/").reverse(), resolved: string[] = [];
     let expansions = 0, steps = 0;
@@ -36,7 +37,7 @@ function safeLinks(entries: Entry[]) {
       if (!part || part === ".") continue;
       if (part.toLowerCase() === ".git") throw refused();
       if (part === "..") { if (!resolved.length) throw refused(); resolved.pop(); continue; }
-      const target = byPath.get([...resolved, part].join("/"));
+      const target = byPath.get(portableKey([...resolved, part].join("/")));
       if (target?.kind !== "symlink") { resolved.push(part); if (resolved.length > 64) throw refused(); continue; }
       if (++expansions > 64 || target.target.startsWith("/") || target.target.includes("\\")) throw refused();
       pending.push(...target.target.split("/").reverse());
@@ -49,7 +50,13 @@ function safeLinks(entries: Entry[]) {
 export function prepareCandidateTree(value: unknown) {
   const parsed = input.parse(value), entries = parsed.entries.sort((a, b) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path)));
   const root: Directory = new Map();
+  const portable = new Map<string, string>();
   for (const entry of entries) {
+    const parts = entry.path.split("/");
+    for (let count = 1; count <= parts.length; count++) {
+      const path = parts.slice(0, count).join("/"), key = portableKey(path), prior = portable.get(key);
+      if (prior && prior !== path) throw refused(); portable.set(key, path);
+    }
     if (entry.gitBlob.format !== parsed.format) throw refused();
     if (entry.kind === "symlink") {
       const bytes = Buffer.from(entry.target), blob = encodeGitBlob({ format: parsed.format, bytes });

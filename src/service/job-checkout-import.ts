@@ -59,15 +59,6 @@ export async function importCheckout(input: unknown, trustedConfiguration: unkno
     while (sourceSize < sourceBytes.length) { const part = await sourceFile.file.read(sourceBytes, sourceSize, sourceBytes.length - sourceSize, sourceSize); if (!part.bytesRead) throw hold(); sourceSize += part.bytesRead; }
     const source = gitSourceTree.parse(JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(sourceBytes)));
     if (!sourceBytes.equals(Buffer.from(canonical(source))) || canonicalDigest(gitSourceTreeReceiptFor({ sourceId: request.source.sourceId, source })) !== canonicalDigest(request.source)) throw hold();
-    // Refuse aliases before writing any tracked file, including directory aliases.
-    const portable = new Map<string, string>();
-    for (const entry of source.entries) {
-      const parts = entry.path.split("/");
-      for (let count = 1; count <= parts.length; count++) {
-        const path = parts.slice(0, count).join("/"), key = path.normalize("NFC").toUpperCase(), prior = portable.get(key);
-        if (prior && prior !== path) throw hold(); portable.set(key, path);
-      }
-    }
     const bundle = await readInput("repository.bundle", request.bundle.bytes, request.bundle.digest), header = gitBundleHeader(request.bundle), pack = Buffer.alloc(header.length + 12);
     const first = await bundle.file.read(pack, 0, pack.length, 0);
     if (first.bytesRead !== pack.length || !pack.subarray(0, header.length).equals(header) || pack.toString("ascii", header.length, header.length + 4) !== "PACK" ||
