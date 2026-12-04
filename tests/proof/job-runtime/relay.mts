@@ -271,9 +271,9 @@ try {
     assert.equal(adopted.state.kind, "completed"); assert.equal(adopted.delivered, true); assert.equal(adopted.attemptId, unknown.attemptId);
     assert.equal((await pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_operations WHERE native_call_id='workflow-effect-read'")).rows[0].n, 1);
     const saved = await checkpoint(); assert.equal(saved.messages.at(-1)?.role, "assistant");
-    linked=await linkedOperationJourney({store,auth,bearer,ownerId:config.ownerId,sourceJobId:config.jobId,runtime:client,reconciler,requests:()=>requests});
     checkedOut = await checkoutJourney({ store, auth, bearer, ownerId: config.ownerId, sourceJobId: config.jobId,
       effects, reconciler, requests: () => requests, expected: config.seedCommit });
+    linked=await linkedOperationJourney({store,auth,bearer,ownerId:config.ownerId,sourceJobId:config.jobId,runtime:client,reconciler,requests:()=>requests});
     if (config.scenario === "retained-stop") retainedStop = await retainedStopJourney(auth, bearer, temporal, reconciler);
     else {
       const commandId = randomUUID();

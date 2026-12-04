@@ -58,6 +58,9 @@ export async function checkoutJourney(input: { store: MemberStore; auth: DeviceA
   const key = { ownerId: input.ownerId, jobId: input.sourceJobId }, before = input.requests();
   const previous = await input.store.transaction(db => executions.get(db, key)); assert.equal(previous?.state.kind, "released");
   if (!previous) throw new Error("Missing existing fixture execution");
+  const coverage = await input.effects.inventory({ jobId: key.jobId, generation: previous.generation });
+  assert.deepEqual(coverage.runtime.registry.attempts.filter(attempt => attempt.jobId === key.jobId && !["retired", "cancelled"].includes(attempt.phase.kind))
+    .map(attempt => ({ tool: attempt.toolKind, phase: attempt.phase.kind })), [], "Checkout fixture must run before intentionally retained unknown effects");
   const firstGeneration = previous.generation + 1;
   await input.auth.within(`Bearer ${input.bearer}`, (db, actor) => jobs.admit(db, actor, key.jobId, {
     commandId: randomUUID(), action: { kind: "message", text: checkoutPrompt },
