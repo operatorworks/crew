@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
 import { chmod, chown, lstat, mkdir, readFile, readdir, rmdir, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -19,6 +19,10 @@ export async function startOwnedBroker({ workspaces, installationId, executionUi
     await assert.rejects(lstat(path), error => error.code === 'ENOENT');
   // The copy is fixture-owned. Never follow its symlinks into the checkout.
   command('/usr/bin/chown', ['-R', '-h', '0:0', source]);
+  command('/usr/bin/chmod', ['-R', 'go-w', source]);
+  for (const directory of ['/opt/crew', '/opt/crew/runtime', '/opt/crew/runtime/bin']) {
+    await chown(directory, 0, 0); await chmod(directory, 0o755);
+  }
   assert.throws(() => command('/usr/bin/getent', ['group', '3000']));
   command('/usr/sbin/groupadd', ['--gid', '3000', 'crew-proof-broker-clients']);
   command('/usr/sbin/usermod', ['--append', '--groups', 'crew-proof-broker-clients', 'crew-runtime-proof-client']);
@@ -43,6 +47,14 @@ export async function startOwnedBroker({ workspaces, installationId, executionUi
       worker: join(source, 'src/service/job-broker-worker.ts'), programs: { credentialHelper: '/opt/crew/runtime/bin/job-git-credential', hooksDirectory: hooks } },
     api: { socket: join(apiDirectory, 'broker.sock'), clientGid: 3000 } };
   await writeFile(configPath, JSON.stringify(config), { mode: 0o600 });
+  const paths = new Set();
+  for (const file of [node, join(source, 'src/service/job-broker-initialize.ts'), configPath]) {
+    let path = file;
+    for (;;) { paths.add(path); if (path === '/') break; path = dirname(path); }
+  }
+  const permissions = [];
+  for (const path of paths) { const stat = await lstat(path); permissions.push({ path, uid: stat.uid, gid: stat.gid, mode: (stat.mode & 0o7777).toString(8) }); }
+  await writeFile(join(output, 'broker-program-paths.json'), JSON.stringify(permissions));
   const launcher = '/opt/crew/runtime/bin/job-broker-service-launch';
   const initialized = JSON.parse(command(launcher, [state, node, join(source, 'src/service/job-broker-initialize.ts'), configPath]));
   assert.equal(initialized.event, 'crew.broker.initialized');
