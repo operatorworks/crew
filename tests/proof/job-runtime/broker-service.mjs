@@ -11,18 +11,19 @@ export async function startOwnedBroker({ workspaces, installationId, executionUi
   assert.equal(process.getuid(), 0); assert.equal(process.env.CREW_EPHEMERAL_ROOTLESS_PROBE, '1');
   assert.equal(process.env.GITHUB_ACTIONS, 'true'); assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted');
   assert.equal(process.env.ImageOS, 'ubuntu24'); assert.match(databaseUrl, /^postgres:\/\/postgres:fixture-only@127\.0\.0\.1:/);
-  const source = '/opt/crew-relay-proof-source', root = '/var/lib/crew/broker-proof', state = join(root, 'state');
+  const source = '/usr/lib/crew-broker-proof', root = '/var/lib/crew/broker-proof', state = join(root, 'state');
   const apiDirectory = '/var/lib/crew/broker-api-proof', cgroupRoot = '/sys/fs/cgroup/crew-broker-native-proof';
   const configPath = '/etc/crew/proof-broker.json', credentialsPath = '/etc/crew/proof-broker-hosts.yml';
   const command = (file, args) => execFileSync(file, args, { env: {}, encoding: 'utf8', timeout: 30000, maxBuffer: 1024 * 1024 });
-  for (const path of [root, apiDirectory, cgroupRoot, configPath, credentialsPath])
+  for (const path of [source, root, apiDirectory, cgroupRoot, configPath, credentialsPath])
     await assert.rejects(lstat(path), error => error.code === 'ENOENT');
-  // The copy is fixture-owned. Never follow its symlinks into the checkout.
+  // /opt is world-writable on the hosted image. Root executables use a
+  // separate protected copy; the existing application fixture keeps its path.
+  command('/usr/bin/cp', ['-a', '--reflink=auto', '--', '/opt/crew-relay-proof-source', source]);
   command('/usr/bin/chown', ['-R', '-h', '0:0', source]);
   command('/usr/bin/chmod', ['-R', 'go-w', source]);
-  for (const directory of ['/opt/crew', '/opt/crew/runtime', '/opt/crew/runtime/bin']) {
-    await chown(directory, 0, 0); await chmod(directory, 0o755);
-  }
+  const bin = join(source, '.proof/broker-bin'); await mkdir(bin, { mode: 0o755 });
+  const brokerNode = join(bin, 'node'); command('/usr/bin/install', ['-m', '0555', node, brokerNode]);
   assert.throws(() => command('/usr/bin/getent', ['group', '3000']));
   command('/usr/sbin/groupadd', ['--gid', '3000', 'crew-proof-broker-clients']);
   command('/usr/sbin/usermod', ['--append', '--groups', 'crew-proof-broker-clients', 'crew-runtime-proof-client']);
@@ -37,29 +38,29 @@ export async function startOwnedBroker({ workspaces, installationId, executionUi
   const hooks = join(source, '.proof/broker-hooks'); await mkdir(hooks, { mode: 0o755 });
   command('/usr/bin/install', ['-m', '0555', join(process.env.GITHUB_WORKSPACE, '.proof/bin/job-git-push-guard'), join(hooks, 'pre-push')]);
   for (const name of ['job-broker-service-launch', 'job-broker-launch', 'job-git-credential'])
-    command('/usr/bin/install', ['-m', '0555', join(process.env.GITHUB_WORKSPACE, '.proof/bin', name), '/opt/crew/runtime/bin/' + name]);
-  const programs = [node, ...['job-broker-service-launch', 'job-broker-launch', 'job-git-credential'].map(name => '/opt/crew/runtime/bin/' + name),
+    command('/usr/bin/install', ['-m', '0555', join(process.env.GITHUB_WORKSPACE, '.proof/bin', name), join(bin, name)]);
+  const programs = [brokerNode, ...['job-broker-service-launch', 'job-broker-launch', 'job-git-credential'].map(name => join(bin, name)),
     join(hooks, 'pre-push'), ...(await readdir(join(source, 'src/service'))).filter(name => name.endsWith('.ts')).map(name => join(source, 'src/service', name))];
   await writeFile(join(output, 'broker-source-and-binary-hashes.txt'), command('/usr/bin/sha256sum', programs));
   const config = { version: 1, installationId, instanceId: randomUUID(), directory: state, databaseUrl, executionUid, workspaces,
     credentials: { credentialUid: 2000, github: { kind: 'gh_hosts_file', path: credentialsPath, ownerUid, account: 'fixture' }, ssh: null },
-    dispatch: { cgroupRoot, credentialUid: 2000, credentialGid: 2000, launcher: '/opt/crew/runtime/bin/job-broker-launch', node,
-      worker: join(source, 'src/service/job-broker-worker.ts'), programs: { credentialHelper: '/opt/crew/runtime/bin/job-git-credential', hooksDirectory: hooks } },
+    dispatch: { cgroupRoot, credentialUid: 2000, credentialGid: 2000, launcher: join(bin, 'job-broker-launch'), node: brokerNode,
+      worker: join(source, 'src/service/job-broker-worker.ts'), programs: { credentialHelper: join(bin, 'job-git-credential'), hooksDirectory: hooks } },
     api: { socket: join(apiDirectory, 'broker.sock'), clientGid: 3000 } };
   await writeFile(configPath, JSON.stringify(config), { mode: 0o600 });
   const paths = new Set();
-  for (const file of [node, join(source, 'src/service/job-broker-initialize.ts'), configPath]) {
+  for (const file of [brokerNode, join(source, 'src/service/job-broker-initialize.ts'), configPath]) {
     let path = file;
     for (;;) { paths.add(path); if (path === '/') break; path = dirname(path); }
   }
   const permissions = [];
   for (const path of paths) { const stat = await lstat(path); permissions.push({ path, uid: stat.uid, gid: stat.gid, mode: (stat.mode & 0o7777).toString(8) }); }
   await writeFile(join(output, 'broker-program-paths.json'), JSON.stringify(permissions));
-  const launcher = '/opt/crew/runtime/bin/job-broker-service-launch';
-  const initialized = JSON.parse(command(launcher, [state, node, join(source, 'src/service/job-broker-initialize.ts'), configPath]));
+  const launcher = join(bin, 'job-broker-service-launch');
+  const initialized = JSON.parse(command(launcher, [state, brokerNode, join(source, 'src/service/job-broker-initialize.ts'), configPath]));
   assert.equal(initialized.event, 'crew.broker.initialized');
   const client = { ...config.api, identity: initialized.identity };
-  const child = spawn(launcher, [state, node, join(source, 'src/service/job-broker-service.ts'), configPath],
+  const child = spawn(launcher, [state, brokerNode, join(source, 'src/service/job-broker-service.ts'), configPath],
     { env: {}, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
   let stdout = '', stderr = '', closed = false;
   child.stdout.on('data', bytes => { stdout += bytes.toString(); }); child.stderr.on('data', bytes => { stderr += bytes.toString(); });
