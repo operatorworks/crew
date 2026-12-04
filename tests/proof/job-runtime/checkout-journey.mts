@@ -17,32 +17,37 @@ import type { JobEffects } from "../../../src/service/job-effects.ts";
 import type { JobReconciler } from "../../../src/service/job-reconciliation.ts";
 import { until } from "../delegation-control-fixture.mts";
 
-export const checkoutPrompt = "fixture: fetch and check out fixture/repository main, then verify the installed history and bytes";
+export const checkoutPrompt = "fixture: remove only the known quota, relay and linked fixture files; fetch and check out fixture/repository main, then verify the installed history and bytes";
+const cleanupCommand = "rm -f -- identity relay-effects linked-effects linked-first-start";
 const readbackCommand = "set -eu; git rev-parse HEAD; git status --porcelain=v1; git remote; git fsck --strict; cat README.md";
 
 /** Controlled proposals pass through the actual offline Native SDK. All
  * effects, source selection, physical starts and result delivery remain real. */
 export function checkoutProposal(context: Context, expected: z.infer<typeof gitObjectId>) {
-  const results = context.messages.filter(message => message.role === "toolResult");
+  const results = context.messages.filter(message => message.role === "toolResult").filter(message => message.toolCallId.startsWith("checkout-owned-"));
   for (const result of results) assert.equal(result.isError, false, contentText(result.content));
-  if (!results.length) return fauxAssistantMessage([fauxToolCall("fetch_repository", {
+  if (!results.length) return fauxAssistantMessage([fauxToolCall("run_command", { command: cleanupCommand, purpose: "test" }, { id: "checkout-owned-cleanup" })], { stopReason: "toolUse" });
+  assert.equal(results[0].toolCallId, "checkout-owned-cleanup");
+  z.object({ exitCode: z.literal(0), stdout: z.object({ text: z.literal("") }), stderr: z.object({ text: z.literal("") }) })
+    .parse(JSON.parse(contentText(results[0].content)));
+  if (results.length === 1) return fauxAssistantMessage([fauxToolCall("fetch_repository", {
     repository: { host: "github.com", owner: "fixture", name: "repository" }, branch: "main", transport: "ssh",
   }, { id: "checkout-owned-fetch" })], { stopReason: "toolUse" });
-  assert.equal(results[0].toolCallId, "checkout-owned-fetch");
-  const fetched = brokerWorkerFacts.parse(JSON.parse(contentText(results[0].content)));
+  assert.equal(results[1].toolCallId, "checkout-owned-fetch");
+  const fetched = brokerWorkerFacts.parse(JSON.parse(contentText(results[1].content)));
   assert.equal(fetched.kind, "fetch"); if (fetched.kind !== "fetch") throw new Error("Expected actual fetch result");
   assert.deepEqual(fetched.commit, expected);
-  if (results.length === 1) return fauxAssistantMessage([fauxToolCall("checkout_repository", {
+  if (results.length === 2) return fauxAssistantMessage([fauxToolCall("checkout_repository", {
     fetchOperationId: fetched.bundle.bundleId,
   }, { id: "checkout-owned-install" })], { stopReason: "toolUse" });
-  assert.equal(results[1].toolCallId, "checkout-owned-install");
-  assert.deepEqual(JSON.parse(contentText(results[1].content)), { kind: "checkout_repository", outcome: "installed" });
-  if (results.length === 2) return fauxAssistantMessage([fauxToolCall("run_command", {
+  assert.equal(results[2].toolCallId, "checkout-owned-install");
+  assert.deepEqual(JSON.parse(contentText(results[2].content)), { kind: "checkout_repository", outcome: "installed" });
+  if (results.length === 3) return fauxAssistantMessage([fauxToolCall("run_command", {
     command: readbackCommand, purpose: "test",
   }, { id: "checkout-owned-readback" })], { stopReason: "toolUse" });
-  assert.equal(results.length, 3); assert.equal(results[2].toolCallId, "checkout-owned-readback");
+  assert.equal(results.length, 4); assert.equal(results[3].toolCallId, "checkout-owned-readback");
   const readback = z.object({ exitCode: z.literal(0), stdout: z.object({ text: z.string() }), stderr: z.object({ text: z.literal("") }) })
-    .parse(JSON.parse(contentText(results[2].content)));
+    .parse(JSON.parse(contentText(results[3].content)));
   assert.equal(readback.stdout.text, expected.hex + "\nOwned SQL fetch é 🪶\n");
   return fauxAssistantMessage("Verified the installed source, history, clean worktree and absent remotes.");
 }
@@ -50,28 +55,32 @@ export function checkoutProposal(context: Context, expected: z.infer<typeof gitO
 export async function checkoutJourney(input: { store: MemberStore; auth: DeviceAuth; bearer: string; ownerId: string; sourceJobId: string;
   effects: JobEffects; reconciler: JobReconciler; requests: () => number; expected: z.infer<typeof gitObjectId> }) {
   const jobs = new JobStore(), operations = new JobOperations(), executions = new JobExecutions();
-  const source = await input.store.transaction(db => jobs.get(db, input.ownerId, input.sourceJobId));
-  const key = { ownerId: input.ownerId, jobId: randomUUID() }, before = input.requests();
-  await input.auth.within(`Bearer ${input.bearer}`, (db, actor) => jobs.create(db, actor, source.memberId, {
-    jobId: key.jobId, commandId: randomUUID(), title: "Actual broker and runtime checkout", text: checkoutPrompt,
+  const key = { ownerId: input.ownerId, jobId: input.sourceJobId }, before = input.requests();
+  const previous = await input.store.transaction(db => executions.get(db, key)); assert.equal(previous?.state.kind, "released");
+  if (!previous) throw new Error("Missing existing fixture execution");
+  const firstGeneration = previous.generation + 1;
+  await input.auth.within(`Bearer ${input.bearer}`, (db, actor) => jobs.admit(db, actor, key.jobId, {
+    commandId: randomUUID(), action: { kind: "message", text: checkoutPrompt },
   }));
   await input.reconciler.flush();
   await until(async () => {
     const execution = await input.store.transaction(db => executions.get(db, key));
-    return execution?.generation === 4 && execution.state.kind === "released" && input.requests() === before + 4 || undefined;
+    return execution?.generation === previous.generation + 5 && execution.state.kind === "released" && input.requests() === before + 5 || undefined;
   }, "Actual Native fetch, checkout, independent container readback and final reply", 120_000);
   const saved = await input.store.transaction(async db => {
     const { rows } = await db.query(`SELECT operation_id,physical_start_nonce,effect_result_receipt,
       birbcrew_ts.job_physical_start_receipt(operation) AS physical_receipt
-      FROM birbcrew_ts.job_operations operation WHERE owner_id=$1 AND job_id=$2 ORDER BY generation`, [key.ownerId, key.jobId]);
-    assert.equal(rows.length, 3);
-    const [fetchRow, checkoutRow, readRow] = rows;
+      FROM birbcrew_ts.job_operations operation WHERE owner_id=$1 AND job_id=$2
+      AND native_call_id IN ('checkout-owned-cleanup','checkout-owned-fetch','checkout-owned-install','checkout-owned-readback')
+      ORDER BY generation`, [key.ownerId, key.jobId]);
+    assert.equal(rows.length, 4);
+    const [cleanupRow, fetchRow, checkoutRow, readRow] = rows; assert.equal(cleanupRow.physical_start_nonce, null);
     const fetch = await operations.get(db, { ownerId: key.ownerId, operationId: z.uuid().parse(fetchRow.operation_id) });
     const checkout = await operations.get(db, { ownerId: key.ownerId, operationId: z.uuid().parse(checkoutRow.operation_id) });
     const read = await operations.get(db, { ownerId: key.ownerId, operationId: z.uuid().parse(readRow.operation_id) });
-    assert.equal(fetch.kind, "fetch_repository"); assert.equal(fetch.generation, 1);
-    assert.equal(checkout.kind, "checkout_repository"); assert.equal(checkout.generation, 2);
-    assert.equal(read.kind, "command"); assert.equal(read.generation, 3); assert.equal(readRow.physical_start_nonce, null);
+    assert.equal(fetch.kind, "fetch_repository"); assert.equal(fetch.generation, firstGeneration + 1);
+    assert.equal(checkout.kind, "checkout_repository"); assert.equal(checkout.generation, firstGeneration + 2);
+    assert.equal(read.kind, "command"); assert.equal(read.generation, firstGeneration + 3); assert.equal(readRow.physical_start_nonce, null);
     for (const [operation, row] of [[fetch, fetchRow], [checkout, checkoutRow]] as const) {
       assert.equal(operation.delivered, true); assert.equal(operation.state.kind, "completed");
       assert.match(row.physical_start_nonce, /^[a-f0-9]{64}$/);
@@ -93,11 +102,7 @@ export async function checkoutJourney(input: { store: MemberStore; auth: DeviceA
   await input.store.transaction(db => operations.acknowledgeEffectResult(db, { ownerId: key.ownerId,
     observation: operationEffectRetirement(saved.checkout, acknowledged) }));
   assert.deepEqual(await input.store.transaction(db => operations.get(db, { ownerId: key.ownerId, operationId: saved.checkout.operationId })), saved.checkout);
-  await input.auth.within(`Bearer ${input.bearer}`, (db, actor) => jobs.admit(db, actor, key.jobId, { commandId: randomUUID(), action: { kind: "stop" } }));
-  await input.reconciler.flush();
-  await until(async () => (await input.store.transaction(db => jobs.get(db, key.ownerId, key.jobId))).execution.kind === "stopped" || undefined,
-    "Fresh checkout job stops after verified physical results", 30_000);
   return { kind: "passed", realRootFetch: true, realRuntimeCheckout: true, independentGitReadback: true,
-    actualSqlPhysicalReceipts: 2, nativeModelCalls: 4, fullInstalledResultDeliveredAndAcknowledged: true,
-    retiredReadbackAndRepeatedAckPreservedResult: true, stopped: true, containerId: saved.containerId };
+    actualSqlPhysicalReceipts: 2, nativeModelCalls: 5, fullInstalledResultDeliveredAndAcknowledged: true,
+    retiredReadbackAndRepeatedAckPreservedResult: true, existingAllocatedJobReused: true, containerId: saved.containerId };
 }

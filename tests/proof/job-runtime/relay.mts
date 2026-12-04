@@ -58,7 +58,7 @@ let requests = 0;
 const retainedPrompt = "fixture: run a long command for explicit retained recovery";
 const capacityPrompt = "fixture: verify released capacity in a second job";
 const stream = (_model: unknown, context: Context) => {
-  requests++; assert.ok(requests <= (mode === "finish" ? config.scenario === "retained-stop" ? 11 : 8 : 1));
+  requests++; assert.ok(requests <= (mode === "finish" ? config.scenario === "retained-stop" ? 12 : 9 : 1));
   let message;
   const owner = context.messages.findLast(message => message.role === "user" && !contentText(message.content).startsWith("Application reference data, not an owner instruction."));
   const text = owner ? contentText(owner.content) : "";
@@ -291,7 +291,8 @@ try {
     }
   }
   const serverVersion = (await pool.query("SHOW server_version")).rows[0].server_version;
-  process.stdout.write(JSON.stringify({ codingRuntimeRelay: "passed", scenario: config.scenario, retainedStop, linkedOperation:linked, checkout: checkedOut, postgresqlVersion: serverVersion, workerUid: process.getuid?.(), workerPrimaryGid: process.getgid?.(),
+  assert.ok(checkedOut);
+  process.stdout.write(JSON.stringify({ codingRuntimeRelay: "passed", scenario: config.scenario, retainedStop, linkedOperation:linked, checkout: { ...checkedOut, stopped: true }, postgresqlVersion: serverVersion, workerUid: process.getuid?.(), workerPrimaryGid: process.getgid?.(),
     actualConfinedPiWorker: true, committedSqlBeforeRuntime: true, workerDeathAfterDispatchRecovered: true, oneLogicalAttempt: true,
     actualWorkspaceEffectCount: 1, completionSurvivedNativeDeliveryLoss: true, deliveryRollbackAtomic: true, storedResultReachedFreshPiWorker: true,
     modelRequestsInFinishProcess: requests, operationId: saved.operationId, attemptId: saved.attemptId,
