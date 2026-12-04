@@ -99,7 +99,7 @@ async function run(input: z.infer<typeof brokerWorkerInput>, reader: BrokerWireR
           if (recipe.kind === "fetch") {
             phase = "fetch";
             const fetched = await git.fetch(recipe.plan, network.value);
-            return brokerWorkerFacts.parse({ kind: recipe.kind, ...fetched, bundle: await git.exportBundle({ bundleId: recipe.plan.operationId, commit: recipe.plan.expected }) });
+            return brokerWorkerFacts.parse({ kind: recipe.kind, ...fetched, sourceTree: await git.retainSourceTree({ sourceId: recipe.plan.operationId, commit: fetched.commit }), bundle: await git.exportBundle({ bundleId: recipe.plan.operationId, commit: recipe.plan.expected }) });
           }
           await program(input.programs.hooksDirectory, false); await program(join(input.programs.hooksDirectory, "pre-push"), true);
           phase = "push";

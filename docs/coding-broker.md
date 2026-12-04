@@ -123,6 +123,40 @@ quotas and resource limits must also bound unpacked storage and Git's memory.
 The fixed recipes follow Git's [bundle format](https://git-scm.com/docs/bundle-format)
 and [bundle commands](https://git-scm.com/docs/git-bundle).
 
+## Verified source inventories
+
+A fetched parent tree has its own retained manifest. `BrokerGitRepository`
+reads the exact commit and its recursive NUL-delimited tree, then hashes blob
+bytes through one `cat-file --batch` process. Large ordinary files stream through
+the hashes; only safe symlink targets are retained as content. The normalized
+entries must reconstruct the commit's actual Git tree. Submodules, unsafe link
+graphs, malformed names, missing objects and exceeded content limits refuse the
+inventory. Both SHA-1 and SHA-256 are explicit formats.
+
+The canonical manifest records paths, normalized modes, content hashes, Git blob
+identities, the commit and reconstructed tree. It is bounded to 32768 entries and
+16 MiB of metadata, with content bounded by the broker's configured byte budget.
+The broker syncs a read-only private manifest and its directory before returning
+a compact receipt under its operation-scoped source UUID. Repeating that
+identity verifies the same file; a partial, changed or substituted file is held
+instead of repaired or overwritten. A new explicit fetch gets a separate source
+identity, so it cannot overwrite or borrow its predecessor's partial artifact.
+
+New native fetch workers retain that receipt alongside the validated bundle.
+Historical fetch facts still decode without an invented source inventory. When
+present, the source receipt and bundle must name the same fetched commit. The
+complete inventory remains a private file rather than expanding the bounded
+worker-result facts. Runtime bundle delivery, atomic checkout, and admission of
+the model's fetch/checkout tools remain separate integration work.
+
+Disposable real Git tests compare exact binary bytes, executable modes, Unicode
+names and links with both object formats. They also exercise malformed trees,
+changed or partial retained manifests, wrong object types, interrupted batch
+output and actual content-budget refusal. The owned native SSH fetch proof
+checks the retained parent manifest and its digest after real gated workers.
+The fixed recipes follow Git's [tree listing](https://git-scm.com/docs/git-ls-tree)
+and [object streaming](https://git-scm.com/docs/git-cat-file) contracts.
+
 ## Fixed GitHub requests
 
 `JobGitHub` provides authenticated identity, repository, issue and PR reads,

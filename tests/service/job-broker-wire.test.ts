@@ -76,3 +76,16 @@ test("broker read diagnostics retain only bounded public codes", () => {
     { ...diagnostic, phase: "arbitrary subprocess error" },
   ]) assert.equal(brokerWorkerDiagnostic.safeParse(value).success, false);
 });
+
+test("fetch facts preserve historical bundles and bind new source inventories to the fetched commit", () => {
+  const { input, plan } = fixture("sha1"), commit = encodeGitCommit(plan).id;
+  const legacy = { kind: "fetch", commit, ref: `refs/crew/fetch/${input.intent.operationId}`,
+    bundle: { version: 1, bundleId: input.intent.operationId, commit, bytes: 100, digest: "a".repeat(64) } };
+  assert.deepEqual(brokerWorkerFacts.parse(legacy), legacy);
+  const sourceTree = { version: 1, sourceId: input.intent.operationId, commit, gitTree: plan.tree, treeDigest: input.manifest.treeDigest,
+    manifestDigest: "b".repeat(64), metadataBytes: 1024, bytes: input.manifest.bytes, entries: input.manifest.entries.length };
+  assert.equal(brokerWorkerFacts.safeParse({ ...legacy, sourceTree }).success, true);
+  assert.equal(brokerWorkerFacts.safeParse({ ...legacy, sourceTree: { ...sourceTree, commit: plan.tree } }).success, false);
+  assert.equal(brokerWorkerFacts.safeParse({ ...legacy, sourceTree: { ...sourceTree, sourceId: randomUUID() } }).success, false);
+  assert.equal(brokerWorkerFacts.safeParse({ ...legacy, bundle: { ...legacy.bundle, commit: plan.tree } }).success, false);
+});

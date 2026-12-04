@@ -34,6 +34,7 @@ function safeLinks(entries: Entry[]) {
       if (++steps > 65536) throw refused();
       const part = pending.pop();
       if (!part || part === ".") continue;
+      if (part.toLowerCase() === ".git") throw refused();
       if (part === "..") { if (!resolved.length) throw refused(); resolved.pop(); continue; }
       const target = byPath.get([...resolved, part].join("/"));
       if (target?.kind !== "symlink") { resolved.push(part); if (resolved.length > 64) throw refused(); continue; }

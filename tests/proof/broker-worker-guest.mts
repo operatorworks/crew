@@ -120,6 +120,11 @@ export async function qualifyBrokerWorker(leases: z.infer<typeof brokerWorkspace
       const selected = await receiver.load(fetch); assert.equal(selected.kind, "ssh");
       const fetched = await run(inputFor(fetch, "recipe", selected), lease, Buffer.alloc(0), true);
       assert.ok(fetched?.facts.kind === "fetch"); assert.deepEqual(fetched.facts.commit, expected.id);
+      assert.ok(fetched.facts.sourceTree); assert.equal(fetched.facts.sourceTree.sourceId, fetch.plan.operationId); assert.deepEqual(fetched.facts.sourceTree.gitTree, tree.gitTree);
+      assert.equal(fetched.facts.sourceTree.treeDigest, tree.treeDigest);
+      const parentBytes = await readFile(join(lease.root, "work/repository", `crew-source-${fetched.facts.sourceTree.sourceId}.json`));
+      assert.equal(createHash("sha256").update(parentBytes).digest("hex"), fetched.facts.sourceTree.manifestDigest);
+      const parentSource = JSON.parse(parentBytes.toString("utf8")); assert.deepEqual(parentSource.entries, tree.entries);
       const descendant = { ...plan, parent: expected.id, message: "Owned authenticated SSH descendant" };
       const next = await run(inputFor({ kind: "commit", candidate: candidateReceiptFromManifest(manifest), plan: descendant }, "candidate_commit"), lease, body, true);
       assert.ok(next?.facts.kind === "commit");

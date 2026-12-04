@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { gitObjectId } from "./job-git-objects.ts";
+import { gitSourceTreeReceipt } from "./job-git-source-tree.ts";
 import { gitBundleReceipt } from "./job-git-bundle-contract.ts";
 import { githubPrincipal, githubRepositoryFacts, githubIssue, githubPull, githubConversationComment } from "./job-github-contract.ts";
 import { operationResult } from "./job-operation-contract.ts";
@@ -10,7 +11,9 @@ export const brokerWorkerFactsBytes = 4 * 1024 ** 2;
 const github = { principal: githubPrincipal, repository: githubRepositoryFacts };
 const reference = z.string().min(1).max(512);
 export const brokerWorkerFacts = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("fetch"), commit: gitObjectId, ref: reference, bundle: gitBundleReceipt }),
+  z.strictObject({ kind: z.literal("fetch"), commit: gitObjectId, ref: reference, bundle: gitBundleReceipt, sourceTree: gitSourceTreeReceipt.optional() })
+    .refine(value => canonicalDigest(value.commit) === canonicalDigest(value.bundle.commit) &&
+      (!value.sourceTree || (canonicalDigest(value.commit) === canonicalDigest(value.sourceTree.commit) && value.sourceTree.sourceId === value.bundle.bundleId))),
   z.strictObject({ kind: z.literal("commit"), commit: gitObjectId, tree: gitObjectId, parent: gitObjectId.nullable(), metadataDigest: digest, manifestDigest: digest }),
   z.strictObject({ kind: z.literal("export_bundle"), bundle: gitBundleReceipt }),
   z.strictObject({ kind: z.literal("push"), target: gitObjectId, ref: reference, readback: z.strictObject({ kind: z.literal("verified"), target: gitObjectId, ref: reference }) }),

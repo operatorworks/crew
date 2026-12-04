@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { deflateSync } from "node:zlib";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -10,6 +11,7 @@ import { BrokerGitRepository, BrokerGitRefused } from "../../src/service/job-bro
 import { candidateEntry, prepareCandidateTree } from "../../src/service/job-candidate-tree.ts";
 import { candidateManifest } from "../../src/service/job-candidate-contract.ts";
 import { encodeGitBlob, encodeGitCommit, gitObjectFormat, gitObjectId } from "../../src/service/job-git-objects.ts";
+import { gitSourceTree, GitSourceBatch, GitSourceRefused, parseGitSourceListing } from "../../src/service/job-git-source-tree.ts";
 import { gitBundleHeader, gitBundleRef } from "../../src/service/job-git-bundle-contract.ts";
 
 async function fixture(t: TestContext,format: typeof gitObjectFormat.options[number]) {
@@ -31,8 +33,8 @@ async function fixture(t: TestContext,format: typeof gitObjectFormat.options[num
     const bytes = files.get(entry.path); assert.ok(bytes);
     for (let offset = 0; offset < bytes.length; offset += 3) yield bytes.subarray(offset,offset + 3);
   })();
-  const git = (args: string[]) => execFileSync("/usr/bin/git",["--no-replace-objects",`--git-dir=${directory}`, ...args],
-    { env: { PATH: "/usr/bin:/bin", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" }, stdio: "pipe", maxBuffer: 2 * 1024 ** 2 });
+  const git = (args: string[], input?: Buffer) => execFileSync("/usr/bin/git",["--no-replace-objects",`--git-dir=${directory}`, ...args],
+    { env: { PATH: "/usr/bin:/bin", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" }, input, stdio: "pipe", maxBuffer: 2 * 1024 ** 2 });
   const author = { name: "Crew fixture e\u0301", email: "crew@example.invalid", unixSeconds: 1700000000 };
   const plan = { format, tree: tree.gitTree, parent: null, author, committer: author, message: "Literal 🪶 message without final newline" };
   return { root, directory, store, files, entries, manifest, source, git, plan };
@@ -135,7 +137,7 @@ for (const format of gitObjectFormat.options) test(`${format} bundles carry exac
   assert.equal(f.git(["for-each-ref","--format=%(refname)"]).toString(),"");
   assert.deepEqual(await f.store.inspectBundle(request),{ kind: "verified", receipt });
   const receiver = join(f.root,"receiver.git"), home = join(f.root,"receiver-home"); await mkdir(home);
-  const git = (args: string[]) => execFileSync("/usr/bin/git",["--no-replace-objects",`--git-dir=${receiver}`,"-c","core.hooksPath=/dev/null",...args],
+  const git = (args: string[], input?: Buffer) => execFileSync("/usr/bin/git",["--no-replace-objects",`--git-dir=${receiver}`,"-c","core.hooksPath=/dev/null",...args],
     { env: { PATH: "/usr/bin:/bin", HOME: home, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" }, stdio: "pipe" });
   git(["init","--bare","--template=",`--object-format=${format}`,receiver]);
   assert.equal(git(["bundle","list-heads",bundle]).toString(),`${second.commit.hex} ${gitBundleRef(request)}\n`);
@@ -215,4 +217,112 @@ test("a bundle larger than its configured byte allowance is retained as incomple
     await assert.rejects(bounded.exportBundle(request),{ code: "EEXIST" });
   } finally { await bounded.close(); }
   assert.equal(f.git(["for-each-ref","--format=%(refname)"]).toString(),"");
+});
+
+for (const format of gitObjectFormat.options) test(`actual ${format} Git source manifests bind every byte, mode, safe link and parent tree`, async t => {
+  const f = await fixture(t, format); await f.store.importCandidate(f.manifest, f.source);
+  const committed = await f.store.commit(f.plan), observed = await f.store.sourceTree(committed.commit);
+  assert.deepEqual(observed, { version: 1, commit: committed.commit, gitTree: f.manifest.gitTree,
+    treeDigest: f.manifest.treeDigest, entries: f.manifest.entries, bytes: f.manifest.bytes });
+  for (const altered of [
+    { ...observed, bytes: observed.bytes + 1 },
+    { ...observed, entries: [...observed.entries].reverse() },
+    { ...observed, treeDigest: "0".repeat(64) },
+    { ...observed, gitTree: committed.commit },
+  ]) assert.equal(gitSourceTree.safeParse(altered).success, false);
+  const request = { sourceId: randomUUID(), commit: committed.commit }, receipt = await f.store.retainSourceTree(request);
+  assert.deepEqual(await f.store.inspectSourceTree(receipt), observed);
+  const path = join(f.directory, `crew-source-${receipt.sourceId}.json`), before = await lstat(path, { bigint: true });
+  assert.equal(before.mode & 0o7777n, 0o444n);
+  assert.deepEqual(await f.store.retainSourceTree(request), receipt);
+  assert.equal((await lstat(path, { bigint: true })).ino, before.ino);
+  await assert.rejects(f.store.inspectSourceTree({ ...receipt, manifestDigest: "0".repeat(64) }), BrokerGitRefused);
+  await chmod(path, 0o600); await writeFile(path, "incomplete"); await chmod(path, 0o444);
+  await assert.rejects(f.store.retainSourceTree(request), BrokerGitRefused);
+  assert.equal(await readFile(path, "utf8"), "incomplete", "A partial retained manifest must never be repaired or overwritten");
+  const fresh = await f.store.retainSourceTree({ sourceId: randomUUID(), commit: committed.commit });
+  assert.notEqual(fresh.sourceId, receipt.sourceId); assert.deepEqual(await f.store.inspectSourceTree(fresh), observed);
+  assert.equal(await readFile(path, "utf8"), "incomplete", "A fresh explicit operation cannot alter its predecessor's partial artifact");
+  await assert.rejects(f.store.sourceTree(f.manifest.gitTree), BrokerGitRefused);
+  const tag = Buffer.from(`object ${committed.commit.hex}\ntype commit\ntag fixture\ntagger Fixture <fixture@example.invalid> 1700000000 +0000\n\nA tag is not the requested commit\n`);
+  const tagId = gitObjectId.parse({ format, hex: f.git(["hash-object", "-t", "tag", "-w", "--stdin"], tag).toString().trim() });
+  await assert.rejects(f.store.sourceTree(tagId), BrokerGitRefused);
+  const blob = f.entries[0].gitBlob;
+  await rm(join(f.directory, "objects", blob.hex.slice(0, 2), blob.hex.slice(2)));
+  await assert.rejects(f.store.sourceTree(committed.commit));
+});
+
+test("real Git trees with submodules, unsafe symlinks or non-UTF8 paths cannot become trusted checkout manifests", async t => {
+  const f = await fixture(t, "sha1"); await f.store.importCandidate(f.manifest, f.source);
+  const base = await f.store.commit(f.plan);
+  const blob = (bytes: Buffer) => gitObjectId.parse({ format: "sha1", hex: f.git(["hash-object", "-t", "blob", "-w", "--stdin"], bytes).toString().trim() });
+  const unsafeLink = blob(Buffer.from("../outside")), cyclicLink = blob(Buffer.from("link"));
+  const metadataLink = blob(Buffer.from(".git/config")), mixedMetadataLink = blob(Buffer.from("dir/.GiT/config"));
+  const trees = [
+    Buffer.from(`160000 commit ${base.commit.hex}\tmodule\0`),
+    Buffer.from(`120000 blob ${unsafeLink.hex}\tlink\0`),
+    Buffer.from(`120000 blob ${cyclicLink.hex}\tlink\0`),
+    Buffer.from(`120000 blob ${metadataLink.hex}\tlink\0`),
+    Buffer.from(`120000 blob ${mixedMetadataLink.hex}\tlink\0`),
+    Buffer.from(`100644 blob ${f.entries[0].gitBlob.hex}\t.git/config\0`),
+    Buffer.concat([Buffer.from(`100644 blob ${f.entries[0].gitBlob.hex}\t`), Buffer.from([255, 0])]),
+  ];
+  for (const raw of trees) {
+    // --literally permits constructing malformed Git objects for the boundary
+    // proof; the production code never uses this option.
+    const fields = raw.subarray(0, raw.indexOf(9)).toString().split(" ");
+    const rawTree = Buffer.concat([Buffer.from(`${fields[0]} `), raw.subarray(raw.indexOf(9) + 1, -1), Buffer.from([0]), Buffer.from(fields[2], "hex")]);
+    const tree = gitObjectId.parse({ format: "sha1", hex: f.git(["hash-object", "--literally", "-t", "tree", "-w", "--stdin"], rawTree).toString().trim() });
+    const commit = encodeGitCommit({ ...f.plan, tree });
+    f.git(["hash-object", "-t", "commit", "-w", "--stdin"], commit.bytes);
+    await assert.rejects(f.store.sourceTree(commit.id));
+  }
+});
+
+test("source inventory enforces total content budget while hashing actual large Git blobs", { timeout: 10000 }, async t => {
+  const f = await fixture(t, "sha1"), bytes = Buffer.alloc(2 * 1024 ** 2, 0xab);
+  const blob = gitObjectId.parse({ format: "sha1", hex: f.git(["hash-object", "-w", "--stdin"], bytes).toString().trim() });
+  const tree = gitObjectId.parse({ format: "sha1", hex: f.git(["mktree"], Buffer.from(`100644 blob ${blob.hex}\tlarge\n`)).toString().trim() });
+  const commit = encodeGitCommit({ ...f.plan, tree }); f.git(["hash-object", "-t", "commit", "-w", "--stdin"], commit.bytes);
+  const source = await f.store.sourceTree(commit.id);
+  assert.equal(source.bytes, bytes.length); assert.equal(source.entries[0].digest, createHash("sha256").update(bytes).digest("hex"));
+  const bounded = await BrokerGitRepository.open({ ...f.store.config, maxBytes: 1048576 });
+  try { await assert.rejects(bounded.sourceTree(commit.id), GitSourceRefused); } finally { await bounded.close(); }
+});
+
+test("Git batch decoding preserves fragmented binary bytes and refuses truncation, trailing data and wrong identities", async () => {
+  const bytes = Buffer.from([0, 255, 10, 0, 13]), object = encodeGitBlob({ format: "sha1", bytes }).id;
+  const entry = parseGitSourceListing(Buffer.from(`100644 blob ${object.hex}\tfile\0`), "sha1")[0];
+  const packet = Buffer.concat([Buffer.from(`${object.hex} blob ${bytes.length}\n`), bytes, Buffer.from("\n")]);
+  async function* fragmented(input: Buffer) { for (const byte of input) yield Buffer.from([byte]); }
+  const reader = new GitSourceBatch(fragmented(packet)), observed = await reader.blob(entry, 10); await reader.end();
+  assert.equal(observed.digest, createHash("sha256").update(bytes).digest("hex")); assert.equal(observed.bytes, bytes.length);
+  for (const bad of [packet.subarray(0, -1), Buffer.concat([packet, Buffer.from("unexpected")]),
+    Buffer.from(packet.toString("latin1").replace(object.hex, "0".repeat(40)), "latin1")]) {
+    const broken = new GitSourceBatch(fragmented(bad));
+    await assert.rejects(async () => { await broken.blob(entry, 10); await broken.end(); }, GitSourceRefused);
+  }
+});
+
+test("source inventory preserves leading Unicode BOM characters in real Git names and symlink targets", async t => {
+  const f = await fixture(t, "sha1"), files = new Map([["\uFEFFfile", Buffer.from([0, 255, 1])], ["link", Buffer.from("\uFEFFfile")]]);
+  const entries = [...files].map(([path, bytes]) => {
+    const gitBlob = gitObjectId.parse({ format: "sha1", hex: f.git(["hash-object", "-w", "--stdin"], bytes).toString().trim() });
+    const common = { path, gitBlob, bytes: bytes.length, digest: createHash("sha256").update(bytes).digest("hex") };
+    return candidateEntry.parse(path === "link" ? { ...common, kind: "symlink", mode: "120000", target: "\uFEFFfile" } : { ...common, kind: "file", mode: "100644" });
+  });
+  const tree = prepareCandidateTree({ format: "sha1", entries });
+  const raw = Buffer.concat(tree.entries.map(entry => Buffer.from(`${entry.mode} blob ${entry.gitBlob.hex}\t${entry.path}\0`)));
+  const actualTree = gitObjectId.parse({ format: "sha1", hex: f.git(["mktree", "-z"], raw).toString().trim() });
+  assert.deepEqual(actualTree, tree.gitTree);
+  const commit = encodeGitCommit({ ...f.plan, tree: actualTree }); f.git(["hash-object", "-t", "commit", "-w", "--stdin"], commit.bytes);
+  assert.deepEqual((await f.store.sourceTree(commit.id)).entries, tree.entries);
+});
+
+test("source inventory refuses a loose commit whose bytes no longer hash to its recorded identity", async t => {
+  const f = await fixture(t, "sha1"); await f.store.importCandidate(f.manifest, f.source);
+  const original = await f.store.commit(f.plan), other = encodeGitCommit({ ...f.plan, message: "Changed committed bytes" });
+  const path = join(f.directory, "objects", original.commit.hex.slice(0, 2), original.commit.hex.slice(2));
+  await chmod(path, 0o600); await writeFile(path, deflateSync(Buffer.concat([Buffer.from(`commit ${other.bytes.length}\0`), other.bytes])));
+  await assert.rejects(f.store.sourceTree(original.commit), BrokerGitRefused);
 });

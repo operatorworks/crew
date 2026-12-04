@@ -6,7 +6,8 @@ import { once } from "node:events";
 import { isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
-import { canonicalDigest } from "./canonical-json.ts";
+import { canonical, canonicalDigest } from "./canonical-json.ts";
+import { GitSourceBatch, gitSourceTree, gitSourceTreeRequest, gitSourceTreeReceipt, gitSourceTreeReceiptFor, parseGitSourceListing } from "./job-git-source-tree.ts";
 import { candidateManifest } from "./job-candidate-contract.ts";
 import { candidateEntry, prepareCandidateTree } from "./job-candidate-tree.ts";
 import { encodeGitCommit, gitCommitPlan, gitObjectFormat, gitObjectId } from "./job-git-objects.ts";
@@ -183,6 +184,63 @@ export class BrokerGitRepository {
       const status = await closed; if (status.kind !== "closed" || status.code !== 0) throw failed();
       if (bytes !== input.bytes || content.digest("hex") !== input.digest) throw conflict();
     } catch (error) { child.kill("SIGKILL"); await closed; throw error; }
+  }
+  async sourceTree(input: unknown) {
+    const commit = gitObjectId.parse(input); this.requireFormat(commit); await this.verify();
+    if (!(await this.command(["cat-file", "-t", commit.hex])).equals(Buffer.from("commit\n"))) throw conflict();
+    const tree = gitObjectId.parse({ format: commit.format, hex: (await this.command(["rev-parse", "--verify", `${commit.hex}^{tree}`])).toString("ascii").trim() });
+    const listing = parseGitSourceListing(await this.command(["ls-tree", "-rz", "--full-tree", commit.hex]), commit.format);
+    const child = spawn("/usr/bin/git", this.arguments(["cat-file", "--batch"]), { env: this.environment(), stdio: ["pipe", "pipe", "pipe"] });
+    const closed = once(child, "close").then(([code]) => code, () => null);
+    child.stderr.resume(); child.stdin.on("error", () => {});
+    const reader = new GitSourceBatch(child.stdout), entries: Array<z.infer<typeof candidateEntry>> = [];
+    let bytes = 0;
+    try {
+      for (const entry of listing) {
+        await this.verifyObjectLocation(entry.object);
+        await new Promise<void>((resolve, reject) => child.stdin.write(entry.object.hex + "\n", error => error ? reject(error) : resolve()));
+        const observed = await reader.blob(entry, this.config.maxBytes - bytes); bytes += observed.bytes; entries.push(observed);
+      }
+      child.stdin.end(); await reader.end(); if (await closed !== 0) throw failed();
+      const normalized = prepareCandidateTree({ format: commit.format, entries });
+      if (canonicalDigest(normalized.gitTree) !== canonicalDigest(tree)) throw conflict();
+      return gitSourceTree.parse({ version: 1, commit, gitTree: tree, treeDigest: normalized.treeDigest, entries: normalized.entries, bytes });
+    } catch (error) {
+      child.stdin.destroy(); child.stdout.destroy(); child.kill("SIGKILL"); await closed; throw error;
+    }
+  }
+  async retainSourceTree(input: unknown) {
+    const request = gitSourceTreeRequest.parse(input), source = await this.sourceTree(request.commit);
+    const receipt = gitSourceTreeReceiptFor({ sourceId: request.sourceId, source }), bytes = Buffer.from(canonical(source));
+    const path = `/proc/self/fd/${this.root.fd}/crew-source-${request.sourceId}.json`;
+    let file: FileHandle;
+    try { file = await open(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600); }
+    catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
+      await this.inspectSourceTree(receipt); return receipt;
+    }
+    try { await file.writeFile(bytes); await file.chmod(0o444); await file.sync(); } finally { await file.close(); }
+    await this.root.sync(); await this.inspectSourceTree(receipt); return receipt;
+  }
+  async inspectSourceTree(input: unknown) {
+    const receipt = gitSourceTreeReceipt.parse(input); this.requireFormat(receipt.commit); await this.verify();
+    const file = await open(`/proc/self/fd/${this.root.fd}/crew-source-${receipt.sourceId}.json`, constants.O_RDONLY | constants.O_NOFOLLOW);
+    try {
+      const before = await file.stat({ bigint: true });
+      if (!before.isFile() || before.uid !== (await this.root.stat({ bigint: true })).uid || before.nlink !== 1n ||
+          before.dev !== (await this.root.stat({ bigint: true })).dev || (before.mode & 0o7777n) !== 0o444n || before.size !== BigInt(receipt.metadataBytes)) throw conflict();
+      const buffer = Buffer.alloc(receipt.metadataBytes + 1); let length = 0;
+      while (length < buffer.length) {
+        const read = await file.read(buffer, length, buffer.length - length, length); if (!read.bytesRead) break; length += read.bytesRead;
+      }
+      if (length !== receipt.metadataBytes) throw conflict();
+      const bytes = buffer.subarray(0, length), source = gitSourceTree.parse(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)));
+      const after = await file.stat({ bigint: true });
+      if (before.ino !== after.ino || before.dev !== after.dev || before.mode !== after.mode || before.size !== after.size ||
+          before.ctimeNs !== after.ctimeNs || before.mtimeNs !== after.mtimeNs ||
+          !bytes.equals(Buffer.from(canonical(source))) || canonicalDigest(gitSourceTreeReceiptFor({ sourceId: receipt.sourceId, source })) !== canonicalDigest(receipt)) throw conflict();
+      return source;
+    } finally { await file.close(); }
   }
   async importCandidate(input: unknown,readBlob: (entry: z.infer<typeof candidateEntry>) => AsyncIterable<Uint8Array>) {
     const manifest = candidateManifest.parse(input), tree = prepareCandidateTree({ format: manifest.request.format, entries: manifest.entries });
