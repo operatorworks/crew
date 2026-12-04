@@ -566,6 +566,31 @@ The production dispatch, private service and credential loader still require
 integration before new model tools are enabled.
 
 
+## Selected credential files
+
+The private Root credential loader reads only the source selected by the fixed
+recipe. Local commit and bundle recipes read neither source. GitHub and HTTPS
+Git use the configured account in a file-backed `gh` hosts file; SSH Git uses
+the configured identity and known-hosts files. It does not scan accounts,
+profiles or SSH agents, switch accounts, or fall back to another source.
+
+Both legacy and current `gh` file formats require the configured active account.
+Conflicting active tokens, missing selected tokens, YAML aliases, duplicate keys,
+unsupported tags and oversized input are refused. File reads are bounded and
+check ownership, permissions, link count, ancestors and unchanged metadata.
+Private credential files require the configured operator owner; public known
+hosts may also belong to Root. The broker credential UID must differ from the
+source owner. Returned material belongs only in the freshly gated worker pipe,
+with no credential fields in prepared plans, state or result receipts.
+
+The owned Root VM proof uses synthetic files and checks both accepted formats,
+twelve rejected GitHub sources, source selection, local-only work and SSH file
+material. It reads no operator credentials and makes no authenticated network
+request. Keyring-only logins and SSH agents are not supported by this loader.
+Dispatch integration must enforce the SQL claim and durable gate spend before
+calling it; this file-reading proof does not qualify that integration or an
+authenticated SSH transfer.
+
 ## Result retirement and continuation sources
 
 Version-2 retirement binds the complete journal target, result digest and

@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { brokerAttempt, brokerPrepared, brokerTarget } from "../../src/service/job-broker-contract.ts";
+import { qualifyBrokerCredentials } from "./broker-credentials-guest.mts";
 
 const prefix = "/opt/crew-broker-state", root = "/var/lib/crew-broker-state-proof";
 assert.equal(process.getuid?.(),0); assert.equal(process.argv[1],prefix + "/tests/proof/broker-state-guest.mts");
@@ -66,7 +67,7 @@ try {
   evidence = { rootBrokerState: "passed", actualRootNativeLauncher: true, actualKernelLock: true, concurrentManagerRefused: true,
     actualSigkillRecovery: true, generationSealedOnOpen: true, missingPermissionNeverReconstructed: true,
     mutableProgramAndStateAncestorsRefused: true, inheritedEnvironmentAndDescriptorCleared: true,
-    sqlStartAndCredentialedWorker: "not_exercised", processReceipts: "no_synthetic_process_receipts_used" };
+    credentials: await qualifyBrokerCredentials(), sqlStartAndCredentialedWorker: "not_exercised", processReceipts: "no_synthetic_process_receipts_used" };
 } finally {
   for (const operation of tracked) { operation.child.kill("SIGKILL"); await operation.closed; }
   await canary.close(); await rm(root,{ recursive: true, force: true });

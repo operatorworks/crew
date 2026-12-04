@@ -36,7 +36,7 @@ try {
   }
   for (const path of ["src/service/canonical-json.ts", "src/service/job-broker-state.ts", "src/service/job-broker.ts", "src/service/job-broker-processes.ts", "src/service/job-workspace-contract.ts", "src/service/job-broker-contract.ts", "src/service/job-broker-launch-contract.ts",
     "src/service/job-physical-start-contract.ts", "src/service/job-operation-contract.ts", "src/service/job-git-network.ts",
-    "src/service/job-git-objects.ts", "src/service/job-github-contract.ts", "tests/fixtures/job-broker-state.mts", "tests/proof/broker-state-guest.mts"])
+    "src/service/job-git-objects.ts", "src/service/job-github-contract.ts", "src/service/job-broker-credentials.ts", "src/service/job-broker-credential-contract.ts", "tests/proof/broker-credentials-guest.mts", "tests/fixtures/job-broker-state.mts", "tests/proof/broker-state-guest.mts"])
     await stage(path, await readFile(new URL(path, repository)));
   async function dependency(local: URL,destination: string) {
     for (const entry of await readdir(local,{ withFileTypes: true })) {
@@ -46,6 +46,7 @@ try {
     }
   }
   await dependency(new URL("node_modules/zod/",repository),"node_modules/zod");
+  await dependency(new URL("node_modules/yaml/",repository),"node_modules/yaml");
   await dependency(new URL("packages/client/dist/", repository), "node_modules/@birbcrew/client/dist");
   await stage("node_modules/@birbcrew/client/package.json", await readFile(new URL("packages/client/package.json", repository)));
   const source = new URL("native/job-broker-service-launch.c",repository), binary = join(directory,"job-broker-service-launch");
@@ -62,6 +63,10 @@ try {
     actualKernelLock: z.literal(true), actualSigkillRecovery: z.literal(true), generationSealedOnOpen: z.literal(true),
     concurrentManagerRefused: z.literal(true), missingPermissionNeverReconstructed: z.literal(true),
     mutableProgramAndStateAncestorsRefused: z.literal(true), inheritedEnvironmentAndDescriptorCleared: z.literal(true),
+    credentials: z.strictObject({ selectedCredentialFiles: z.literal("passed"), selectedAccountOnly: z.literal(true), legacyAndCurrentGhFiles: z.literal(true),
+      noAlternativeSourceFallback: z.literal(true), noSourceReadsForLocalRecipe: z.literal(true), actualOwnershipAndSymlinkChecks: z.literal(true),
+      yamlAliasesAndDuplicateKeysRefused: z.literal(true), refusedGithubSources: z.int().min(12), sshFileMaterialOnly: z.literal(true),
+      actualAuthenticatedSshTransfer: z.literal("not_exercised"), actualSqlGateOrOperatorCredentials: z.literal("not_exercised") }),
     sqlStartAndCredentialedWorker: z.literal("not_exercised"), processReceipts: z.literal("no_synthetic_process_receipts_used") }),
     ownedProcessesReaped: z.literal(true), ownedStateRemoved: z.literal(true) }).parse(JSON.parse(result.stdout));
   const descriptors = await Promise.allSettled((await readdir(`/proc/${pid}/fd`)).map(fd => readlink(`/proc/${pid}/fd/${fd}`)));
