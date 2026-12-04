@@ -169,7 +169,66 @@ const effects = new JobEffects({ installationId, runtimePolicyDigest: policyDige
 const historicalRead = await effects.status({ backend: "runtime", input: { version: "legacy_runtime", ownerId: "fixture", jobId: readJob,
   generation: 1, operationId: historical.operationId, attemptId: historical.attemptId, inputDigest: historical.inputDigest } });
 assert.equal(historicalRead.attempt.generation, 1); assert.equal(historicalRead.attempt.phase.kind, "cancelled");
+// Controlled slow Root callbacks exercise runtime scheduling with the real
+// locked journal. They do not qualify physical copy or container death.
+for (const mode of ["status", "allocation", "snapshot", "inspection"] as const) {
+  const preparingJob = randomUUID(), siblingJob = randomUUID();
+  for (const jobId of [preparingJob, siblingJob]) await state.adopt({ jobId, previousGeneration: 0, adoptionId: randomUUID() });
+  const scope = { jobId: preparingJob, generation: 1 }, request = { ...scope, operationId: randomUUID(), attemptId: randomUUID(), request: { kind: "read", path: "README.md" } };
+  if (mode === "inspection") {
+    const { attempt } = await state.reserve(request);
+    await state.replace({ ...attempt, phase: { kind: "uncertain", containerId: "a".repeat(64), reason: "result_unproven", termination: {
+      containerId: "a".repeat(64), terminatedAt: new Date().toISOString(), noDescendants: true, evidenceDigest: "b".repeat(64) } } });
+  }
+  const started = Promise.withResolvers<void>(), ready = Promise.withResolvers<void>();
+  const barrier = async () => { started.resolve(); await ready.promise; };
+  const prior = { ...captureOptions.workspaces }, priorAcquire = captureOptions.networks.acquire, priorCreate = captureOptions.docker.create;
+  let allocations = 0, launches = 0;
+  captureOptions.networks.acquire = async () => { launches++; return unused(); };
+  captureOptions.docker.create = async () => { launches++; return unused(); };
+  captureOptions.workspaces.controlCandidates = async input => {
+    const value = z.object({ action: z.string(), scope: z.object({ jobId: z.uuid(), generation: z.int() }) }).parse(input);
+    if (mode === "status" && value.action === "status") await barrier();
+    return candidateServiceCoverage.parse({ version: 1, identity, registry: { version: 1,
+      authority: { ...value.scope, adoptionId: state.snapshot().jobs.find(job => job.jobId === value.scope.jobId)?.adoptionId,
+        phase: value.action === "seal" ? "quiesced" : "active" }, attempts: [] } });
+  };
+  captureOptions.workspaces.allocate = async jobId => {
+    allocations++; if (mode === "allocation" || mode === "inspection") await barrier();
+    return { jobId, phase: "ready", projectId: 1000000, policyDigest: workspaceConfig.policyDigest, poolUuid: workspaceConfig.poolUuid,
+      device: workspaceConfig.device, bytes: 1048576, inodes: 512, root: workspaceConfig.poolPath + "/" + jobId };
+  };
+  captureOptions.workspaces.capture = async () => { await barrier(); throw new Error("Controlled lost snapshot reply"); };
+  const preparing = mode === "snapshot" ? captureRuntime.captureWorkspace({ ...scope, captureId: randomUUID() }) : mode === "inspection"
+    ? captureRuntime.inspectLinkedScope({ ...scope, operationId: request.operationId, attemptId: request.attemptId }) : captureRuntime.dispatch(request);
+  const outcome = Promise.allSettled([preparing]); await started.promise;
+  const siblingStop = captureRuntime.terminate({ jobId: siblingJob, generation: 1 }); let ownStop: Promise<unknown> | undefined;
+  try {
+    assert.equal(await Promise.race([siblingStop.then(() => "stopped"), delay(500).then(() => "blocked")]), "stopped", mode);
+    if (mode === "status" || mode === "allocation") {
+      assert.equal((await captureRuntime.status({ ...scope, operationId: request.operationId, attemptId: request.attemptId })).phase.kind, "intent");
+      assert.equal((await captureRuntime.dispatch(request)).phase.kind, "intent", "Readback during preparation cannot corrupt its retained intent");
+    }
+    await assert.rejects(captureRuntime.quiesce(scope), /runtime_recovery_required/);
+    let stopped = false; ownStop = captureRuntime.terminate(scope).then(value => { stopped = true; return value; });
+    assert.equal(await state.serial(async () => state.snapshot().jobs.find(job => job.jobId === preparingJob)?.phase), "quiescing");
+    await delay(20); assert.equal(stopped, false, "Same-job cleanup waits after sealing its command authority");
+  } finally { ready.resolve(); await Promise.all([outcome, siblingStop, ownStop]); }
+  assert.equal(state.snapshot().attempts.find(attempt => attempt.attemptId === request.attemptId)?.phase.kind,
+    mode === "snapshot" ? undefined : mode === "inspection" ? "uncertain" : "cancelled");
+  if (mode === "snapshot") {
+    const adoptionId = state.snapshot().jobs.find(job => job.jobId === preparingJob)?.adoptionId; assert.ok(adoptionId);
+    await assert.rejects(captureRuntime.adopt({ jobId: preparingJob, previousGeneration: 0, adoptionId }), /runtime_recovery_required/);
+    await captureRuntime.candidateControl({ version: 1, expectedIdentity: identity, input: { action: "seal", scope } });
+    assert.equal(await captureRuntime.adopt({ jobId: preparingJob, previousGeneration: 0, adoptionId }), 1);
+  }
+  assert.equal(allocations, mode === "status" ? 0 : 1);
+  assert.equal(launches, 0, "A late preparation cannot acquire connectivity or create a container after Stop");
+  Object.assign(captureOptions.workspaces, prior);
+  captureOptions.networks.acquire = priorAcquire; captureOptions.docker.create = priorCreate;
+}
 process.stdout.write(JSON.stringify({ controlledFaultInjection: "passed", actualNativeLockAndJournal: true, allRemainingCleanupsAttempted: true,
   unrecognizedContainersPreserved: true, allocatorLifecycleOwnedByFacade: true, networkFailureHeld: true, fabricatedPhysicalQualification: false,
   candidateProxyQueueIndependent: true, candidateProxyWrongEpochHeld: true,
-  candidateCaptureBeforeAsyncFence: true, candidateCaptureLostReplyHeld: true, candidateSealQueueIndependent: true, runtimeOriginalTargetAfterAdoption: true }) + "\n");
+  candidateCaptureBeforeAsyncFence: true, candidateCaptureLostReplyHeld: true, candidateSealQueueIndependent: true, runtimeOriginalTargetAfterAdoption: true,
+  preparationDoesNotBlockSiblingStop: true, sameJobPreparationSealedBeforeWaiting: true, latePreparationCannotStartContainer: true, lostSnapshotReplyFenced: true }) + "\n");

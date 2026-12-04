@@ -111,6 +111,7 @@ test("native-locked runtime cleanup attempts every remaining scope after network
     assert.deepEqual(JSON.parse(stdout), { controlledFaultInjection: "passed", actualNativeLockAndJournal: true, allRemainingCleanupsAttempted: true,
       unrecognizedContainersPreserved: true, allocatorLifecycleOwnedByFacade: true, networkFailureHeld: true, fabricatedPhysicalQualification: false,
       candidateProxyQueueIndependent: true, candidateProxyWrongEpochHeld: true,
-      candidateCaptureBeforeAsyncFence: true, candidateCaptureLostReplyHeld: true, candidateSealQueueIndependent: true, runtimeOriginalTargetAfterAdoption: true });
+      candidateCaptureBeforeAsyncFence: true, candidateCaptureLostReplyHeld: true, candidateSealQueueIndependent: true, runtimeOriginalTargetAfterAdoption: true,
+      preparationDoesNotBlockSiblingStop: true, sameJobPreparationSealedBeforeWaiting: true, latePreparationCannotStartContainer: true, lostSnapshotReplyFenced: true });
   } finally { child?.kill("SIGKILL"); if (closed) await closed; await rm(directory, { recursive: true, force: true }); }
 });

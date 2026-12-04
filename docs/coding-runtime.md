@@ -247,6 +247,15 @@ copy fence after a matching Root seal. Runtime startup does not adopt or seal
 allocator authority. Replaying an adoption reports the saved phase. The controller
 releases an inactive generation before requesting a fresh execution claim.
 
+Allocator status, workspace allocation, recovery inspection, and snapshot waits
+run outside the runtime's shared queue. The runtime tracks pending preparation
+per job. Stop seals command authority and cleans up known containers before
+waiting for that job's preparation, then checks cleanup again. A delayed reply
+cannot start a container after the seal or delay cleanup of a sibling job.
+Snapshot preparation fences workspace writers before its first asynchronous
+step. A lost snapshot reply keeps that fence until a matching Root seal. Root
+checks snapshot authority inside its pool queue before allocating storage.
+
 Completion has two durable steps: retain the bounded result and observed exit,
 then remove the container and revoke connectivity. A replacement manager can
 finish this cleanup from the retained receipt. Only then does the attempt

@@ -27,8 +27,8 @@ const same = (a: BigIntStats, b: BigIntStats) => a.dev === b.dev && a.ino === b.
   a.gid === b.gid && a.nlink === b.nlink && a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
 const decode = (bytes: Buffer) => new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
 
-/** Called only inside the runtime's serial queue after every attempt is retired
- * or cancelled. Walk pinned directory descriptors, never symlink targets. The
+/** The runtime fences writers before Root captures under its pool queue.
+ * Walk pinned directory descriptors, never symlink targets. The
  * retained manifest contains actual file hashes; the lease hash is separate. */
 export async function captureWorkspaceSnapshot(input: { request: unknown; lease: unknown; directory: string; installationId: string }) {
   const request = workspaceSnapshotRequest.parse(input.request), lease = workspaceLease.parse(input.lease);

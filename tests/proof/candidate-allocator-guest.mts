@@ -235,6 +235,10 @@ exec ${helper} "$@"
   const beforeLateCapture = await readFile(join(state, "registry.json")), beforeLateCaptures = await readFile(join(state, "candidates.json"));
   const late = await call("/v1/capture-candidate", { ...capture, ...sealedScope, candidateId: randomUUID(), operationId: randomUUID(), attemptId: randomUUID() });
   assert.equal(late.status, 409);
+  const lateSnapshotId = randomUUID();
+  assert.deepEqual(await call(`/v1/workspaces/${sealedJobId}/snapshots/${lateSnapshotId}`, { generation: 1 }),
+    { status: 503, body: { code: "allocator_recovery_required" } });
+  assert.equal(await exists(join(state, `workspace-snapshot-${lateSnapshotId}.json`)), false);
   assert.deepEqual(await readFile(join(state, "registry.json")), beforeLateCapture, "A request arriving after seal cannot reserve quota");
   assert.deepEqual(await readFile(join(state, "candidates.json")), beforeLateCaptures);
   assert.equal(await exists(join(pool, sealedJobId)), false);
@@ -246,6 +250,10 @@ exec ${helper} "$@"
   assert.equal(candidateRegistry.parse((await control({ action: "adopt", adoption })).body).authority?.phase,"quiesced");
   assert.equal((await call("/v1/capture-candidate",{ ...capture, operationId: randomUUID(), attemptId: randomUUID(), candidateId: randomUUID() })).status,409);
   assert.equal((await control({ action: "adopt", adoption: { jobId, previousGeneration: 1, adoptionId: randomUUID() } })).status,200);
+  const snapshotId = randomUUID(), activeSnapshot = await call(`/v1/workspaces/${jobId}/snapshots/${snapshotId}`, { generation: 2 });
+  assert.equal(activeSnapshot.status, 200);
+  const snapshot = z.object({ jobId: z.uuid(), generation: z.int(), captureId: z.uuid(), treeDigest: z.string().regex(/^[a-f0-9]{64}$/) }).parse(activeSnapshot.body);
+  assert.equal(snapshot.jobId, jobId); assert.equal(snapshot.generation, 2); assert.equal(snapshot.captureId, snapshotId);
   const originalTarget = { ...scope, operationId: capture.operationId, attemptId: capture.attemptId, candidateId: capture.candidateId };
   const beforeOriginalRead = await readFile(join(state, "candidates.json"));
   const originalRead = await client.controlCandidates({ action: "inspect", target: originalTarget });
@@ -281,7 +289,7 @@ exec ${helper} "$@"
     poolAvailableBytes: String(poolFree.bavail * poolFree.bsize), projectReadback, quotaBefore, quotaAfter, quotaRefusesDuplicateRetainedBytes: true,
     sameBootDaemonDeathAndLostReplyRecovered: true, pendingSealWaitedForCallback: true, immutablePrivateZeroPermissionBytes: true,
     sourcePermissionsUnchanged: true, staleFirstDispatchRefused: true, sealedAdoptionCannotReactivate: true, missingRegistryHeld: true,
-    candidateProvisioningStable: true, candidateProvisioningMissingMarkerHeld: true, lateCaptureDidNotAllocate: true,
+    candidateProvisioningStable: true, candidateProvisioningMissingMarkerHeld: true, lateCaptureDidNotAllocate: true, lateSnapshotDidNotAllocate: true, activeSnapshotGuarded: true,
     originalCaptureReadableAndAcknowledgedAfterAdoption: true, attempt };
 } finally {
   if (publicBrokerMount) { if (publicBrokerMounted) command("/bin/umount", [publicBrokerMount]); await rm(publicBrokerMount, { recursive: true, force: true }); }

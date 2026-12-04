@@ -118,9 +118,11 @@ export class WorkspaceAllocator {
   }
   preflight() { return this.serial(async () => { const { reservations } = await this.state(); return { reservedWorkspaces: reservations.length }; }); }
   async capture(input: unknown) {
-    const request = workspaceSnapshotRequest.parse(input), lease = await this.allocate(request.jobId);
+    const request = workspaceSnapshotRequest.parse(input);
     return this.serial(async () => {
-      await this.state();
+      const { saved } = await this.candidateState(), authority = saved.jobs.find(job => job.authority?.jobId === request.jobId)?.authority;
+      if (!authority || authority.generation !== request.generation || authority.phase !== "active") throw refused();
+      const lease = await this.allocateNow(request.jobId);
       try {
         return await captureWorkspaceSnapshot({ request, lease, directory: this.config.stateDirectory, installationId: this.config.installationId });
       } catch (error) {

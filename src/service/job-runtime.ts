@@ -40,6 +40,9 @@ export class JobRuntime {
   private monitoring = false;
   private reported = new Set<string>();
   private readonly candidateCopies = new Map<string, z.infer<typeof candidateProxyCapture>>();
+  private readonly workspaceCopies = new Map<string, z.infer<typeof workspaceSnapshotRequest>>();
+  private readonly preparations = new Map<Promise<unknown>, string>();
+  private readonly dispatching = new Set<string>();
   constructor(options: Options) {
     this.options = options;
     if (options.state.snapshot().policyDigest !== runtimePolicyDigest({ docker: options.docker.config, workspaces: options.workspaces.config, networkPolicyDigest: options.networks.policyDigest })) throw new RuntimeRefused("host_unqualified");
@@ -81,12 +84,20 @@ export class JobRuntime {
     if (request.input.action === "seal") this.releaseCandidateFence(request.input.scope, reply);
     return reply;
   }
-  private noCandidateCopy(jobId: string) { if (this.candidateCopies.has(jobId)) throw hold(); }
+  private noCandidateCopy(jobId: string) { if (this.candidateCopies.has(jobId) || this.workspaceCopies.has(jobId)) throw hold(); }
+  private preparing<T>(jobId: string, run: () => Promise<T>) {
+    const result = Promise.resolve().then(run); this.preparations.set(result, jobId);
+    void result.then(() => this.preparations.delete(result), () => this.preparations.delete(result)); return result;
+  }
+  private pendingPreparations(jobId: string) { return [...this.preparations].filter(([, job]) => job === jobId).map(([pending]) => pending); }
   private releaseCandidateFence(scope: z.infer<typeof effectScope>, reply: Awaited<ReturnType<JobWorkspaces["controlCandidates"]>>) {
     const copy = this.candidateCopies.get(scope.jobId);
+    const workspaceCopy = this.workspaceCopies.get(scope.jobId);
     if (!candidateControlReplyMatches({ action: "seal", scope }, reply) ||
-        (copy && (copy.input.generation !== scope.generation || canonicalDigest(copy.expectedIdentity) !== canonicalDigest(reply.identity)))) throw hold();
+        (copy && (copy.input.generation !== scope.generation || canonicalDigest(copy.expectedIdentity) !== canonicalDigest(reply.identity))) ||
+        (workspaceCopy && workspaceCopy.generation !== scope.generation)) throw hold();
     this.candidateCopies.delete(scope.jobId);
+    this.workspaceCopies.delete(scope.jobId);
   }
   /** The fence is registered before any asynchronous preparation. Root's durable
    * intent is the physical journal; a lost reply keeps this process fenced until
@@ -153,6 +164,7 @@ export class JobRuntime {
     const value = runtimeAdoption.parse(input), { state } = this.options;
     return state.serial(async () => {
       this.noCandidateCopy(value.jobId);
+      if (this.pendingPreparations(value.jobId).length) throw hold();
       const coverage = await this.inventoryNow();
       if (coverage.orphanedContainerIds.length || coverage.changedContainerIds.length || coverage.network.unverifiedResources.length || runtimeUnrecognizedJobEndpoints(coverage).length) throw hold();
       const prior = coverage.registry.jobs.find(job => job.jobId === value.jobId);
@@ -166,44 +178,66 @@ export class JobRuntime {
     if (physical.registry.authority?.phase !== "active") throw new RuntimeRefused("stale_generation");
   }
   authorizeLinkedOperation(input: unknown) { return this.options.state.serial(() => this.options.state.authorizeLinkedOperation(input)); }
-  captureWorkspace(input: unknown) {
+  async captureWorkspace(input: unknown) {
     const value = workspaceSnapshotRequest.parse(input), { state, docker, workspaces } = this.options;
-    return state.serial(async () => {
-      state.current(value);
-      this.noCandidateCopy(value.jobId);
-      await this.activeAllocator(value);
-      const saved = state.snapshot();
-      // Runtime cleanup and the SQL result acknowledgment are distinct. A
-      // completed but unacknowledged result is not a rollover boundary.
-      const attempts = saved.attempts.filter(attempt => attempt.jobId === value.jobId);
-      if (attempts.some(attempt => attempt.phase.kind !== "retired" && attempt.phase.kind !== "cancelled" &&
-          !(attempt.phase.kind === "uncertain" && attempt.phase.termination))) throw hold();
-      for (const id of await docker.managed({ installationId: saved.installationId, role: "attempt" })) {
-        const observed = await docker.inspect(id);
-        if (!observed || observed.Config.Labels["crew.job"] === value.jobId) throw hold();
+    this.noCandidateCopy(value.jobId); this.workspaceCopies.set(value.jobId, value);
+    return this.preparing(value.jobId, async () => {
+      let sent = false;
+      try {
+        const saved = await state.serial(async () => {
+          state.current(value);
+          const saved = state.snapshot();
+          // Runtime cleanup and the SQL result acknowledgment are distinct. A
+          // completed but unacknowledged result is not a rollover boundary.
+          const attempts = saved.attempts.filter(attempt => attempt.jobId === value.jobId);
+          if (attempts.some(attempt => attempt.phase.kind !== "retired" && attempt.phase.kind !== "cancelled" &&
+              !(attempt.phase.kind === "uncertain" && attempt.phase.termination))) throw hold();
+          for (const id of await docker.managed({ installationId: saved.installationId, role: "attempt" })) {
+            const observed = await docker.inspect(id);
+            if (!observed || observed.Config.Labels["crew.job"] === value.jobId) throw hold();
+          }
+          // A read-only content capture preserves unknown outcomes. Reconfirm the
+          // physical death of retained attempts without changing their results or
+          // granting any permission to run another operation.
+          for (const attempt of attempts) if (attempt.phase.kind === "uncertain" && attempt.phase.termination) {
+            if (await docker.inspect(attempt.phase.termination.containerId)) throw hold();
+            await docker.confirmEmpty(attempt.phase.termination.containerId);
+          }
+          return saved;
+        });
+        await this.activeAllocator(value);
+        await state.serial(async () => { state.current(value); });
+        const lease = await workspaces.allocate(value.jobId);
+        await state.serial(async () => { state.current(value); });
+        sent = true;
+        const captured = await workspaces.capture(value);
+        if (captured.installationId !== saved.installationId || captured.leaseDigest !== canonicalDigest(lease) || captured.allocatorPolicyDigest !== lease.policyDigest) throw hold();
+        const receipt = runtimeWorkspaceSnapshotReceipt.parse({ ...captured, runtimePolicyDigest: saved.policyDigest });
+        await state.serial(async () => { state.current(value); });
+        if (this.workspaceCopies.get(value.jobId) === value) this.workspaceCopies.delete(value.jobId);
+        return receipt;
+      } catch (error) {
+        if (!sent && this.workspaceCopies.get(value.jobId) === value) this.workspaceCopies.delete(value.jobId);
+        throw error;
       }
-      // A read-only content capture preserves unknown outcomes. Reconfirm the
-      // physical death of retained attempts without changing their results or
-      // granting any permission to run another operation.
-      for (const attempt of attempts) if (attempt.phase.kind === "uncertain" && attempt.phase.termination) {
-        if (await docker.inspect(attempt.phase.termination.containerId)) throw hold();
-        await docker.confirmEmpty(attempt.phase.termination.containerId);
-      }
-      const lease = await workspaces.allocate(value.jobId), captured = await workspaces.capture(value);
-      if (captured.installationId !== saved.installationId || captured.leaseDigest !== canonicalDigest(lease) || captured.allocatorPolicyDigest !== lease.policyDigest) throw hold();
-      return runtimeWorkspaceSnapshotReceipt.parse({ ...captured, runtimePolicyDigest: saved.policyDigest });
     });
   }
   /** Read through the current generation, returning the original attempt's
    * generation. The lease identifies provisioned scope, not mutable file bytes. */
   inspectLinkedScope(input: unknown) {
     const value = runtimeTarget.parse(input), { state, workspaces } = this.options;
-    return state.serial(async () => {
-      const original = state.get(value), saved = state.snapshot();
-      if (original.generation > value.generation || original.phase.kind !== "uncertain" || !original.phase.termination) throw hold();
+    return this.preparing(value.jobId, async () => {
+      await state.serial(async () => {
+        const original = state.get(value);
+        if (original.generation > value.generation || original.phase.kind !== "uncertain" || !original.phase.termination) throw hold();
+      });
       const workspace = await workspaces.allocate(value.jobId);
-      return runtimeLinkedScope.parse({ ...value, generation: original.generation, installationId: saved.installationId, policyDigest: saved.policyDigest,
-        workspaceDigest: canonicalDigest(workspace), inputDigest: original.inputDigest, terminationDigest: canonicalDigest(original.phase.termination) });
+      return state.serial(async () => {
+        const original = state.get(value), saved = state.snapshot();
+        if (original.generation > value.generation || original.phase.kind !== "uncertain" || !original.phase.termination) throw hold();
+        return runtimeLinkedScope.parse({ ...value, generation: original.generation, installationId: saved.installationId, policyDigest: saved.policyDigest,
+          workspaceDigest: canonicalDigest(workspace), inputDigest: original.inputDigest, terminationDigest: canonicalDigest(original.phase.termination) });
+      });
     });
   }
   status(input: unknown) {
@@ -228,45 +262,58 @@ export class JobRuntime {
   }
   async dispatch(input: unknown) {
     const value = runtimeDispatch.parse(input), { state, docker, workspaces, networks } = this.options;
-    return state.serial(async () => {
-      state.current(value);
-      this.noCandidateCopy(value.jobId);
-      await this.activeAllocator(value);
-      const { fresh, attempt } = await state.reserve(value);
-      if (!fresh) return this.observe(attempt);
+    return this.preparing(value.jobId, async () => {
+      const claimed = await state.serial(async () => {
+        state.current(value);
+        this.noCandidateCopy(value.jobId);
+        const { fresh, attempt } = await state.reserve(value);
+        if (fresh) this.dispatching.add(attempt.attemptId);
+        return { fresh, attempt: fresh ? attempt : await this.observe(attempt) };
+      });
+      if (!claimed.fresh) return claimed.attempt;
+      const { attempt } = claimed;
       try {
-        const workspace = await workspaces.allocate(value.jobId), network = jobNetworkLease.parse(await networks.acquire(value.jobId));
-        if (network.jobId !== value.jobId) throw hold();
-        const inputFile = join(state.directory, `${attempt.attemptId}.input.json`);
-        const file = await open(inputFile, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
-        try { await file.writeFile(JSON.stringify(value.request)); await file.chmod(0o444); await file.sync(); } finally { await file.close(); }
-        const directory = await open(state.directory, constants.O_RDONLY | constants.O_DIRECTORY);
-        try { await directory.sync(); } finally { await directory.close(); }
-        const labels = this.labels(attempt);
-        const id = await docker.create(attempt.containerName, {
-          Image: docker.config.imageId, Cmd: [], User: "65534:65534", WorkingDir: "/workspace", OpenStdin: false, Tty: false,
-          Env: ["CREW_JOB_TOOL_RUNNER=1", "HOME=/home/job", "TMPDIR=/tmp", "XDG_CACHE_HOME=/cache", "NODE_OPTIONS=", "NODE_PATH=", "NO_PROXY=", "no_proxy=",
-            ...["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"].map(name => `${name}=${network.proxy}`)], Labels: labels,
-          HostConfig: { NetworkMode: network.name, Dns: ["192.0.2.1"], ReadonlyRootfs: true, Privileged: false, CapDrop: ["ALL"], SecurityOpt: ["no-new-privileges"],
-            Memory: 2 * 1024 ** 3, MemorySwap: 2 * 1024 ** 3, NanoCpus: 1000000000, PidsLimit: 256, AutoRemove: false,
-            RestartPolicy: { Name: "no" }, IpcMode: "private", Init: true, StopTimeout: 5,
-            LogConfig: { Type: "json-file", Config: { "max-size": "1m", "max-file": "1" } },
-            Tmpfs: { "/tmp": "rw,nosuid,nodev,size=64m,mode=1777" },
-            Mounts: [ ...[["workspace", "/workspace"], ["home", "/home/job"], ["cache", "/cache"]].map(([source, target]) => ({ Type: "bind", Source: join(workspace.root, source), Target: target, ReadOnly: false, BindOptions: { Propagation: "rprivate" } })),
-              { Type: "bind", Source: inputFile, Target: "/run/crew-input.json", ReadOnly: true, BindOptions: { Propagation: "rprivate" } } ],
-          },
+        await this.activeAllocator(value);
+        await state.serial(async () => { state.current(value); });
+        const workspace = await workspaces.allocate(value.jobId);
+        return await state.serial(async () => {
+          state.current(value); this.noCandidateCopy(value.jobId);
+          const current = state.get(value);
+          if (current.phase.kind !== "intent") return this.observe(current);
+          const network = jobNetworkLease.parse(await networks.acquire(value.jobId));
+          if (network.jobId !== value.jobId) throw hold();
+          const inputFile = join(state.directory, `${attempt.attemptId}.input.json`);
+          const file = await open(inputFile, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+          try { await file.writeFile(JSON.stringify(value.request)); await file.chmod(0o444); await file.sync(); } finally { await file.close(); }
+          const directory = await open(state.directory, constants.O_RDONLY | constants.O_DIRECTORY);
+          try { await directory.sync(); } finally { await directory.close(); }
+          const labels = this.labels(attempt);
+          const id = await docker.create(attempt.containerName, {
+            Image: docker.config.imageId, Cmd: [], User: "65534:65534", WorkingDir: "/workspace", OpenStdin: false, Tty: false,
+            Env: ["CREW_JOB_TOOL_RUNNER=1", "HOME=/home/job", "TMPDIR=/tmp", "XDG_CACHE_HOME=/cache", "NODE_OPTIONS=", "NODE_PATH=", "NO_PROXY=", "no_proxy=",
+              ...["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"].map(name => `${name}=${network.proxy}`)], Labels: labels,
+            HostConfig: { NetworkMode: network.name, Dns: ["192.0.2.1"], ReadonlyRootfs: true, Privileged: false, CapDrop: ["ALL"], SecurityOpt: ["no-new-privileges"],
+              Memory: 2 * 1024 ** 3, MemorySwap: 2 * 1024 ** 3, NanoCpus: 1000000000, PidsLimit: 256, AutoRemove: false,
+              RestartPolicy: { Name: "no" }, IpcMode: "private", Init: true, StopTimeout: 5,
+              LogConfig: { Type: "json-file", Config: { "max-size": "1m", "max-file": "1" } },
+              Tmpfs: { "/tmp": "rw,nosuid,nodev,size=64m,mode=1777" },
+              Mounts: [ ...[["workspace", "/workspace"], ["home", "/home/job"], ["cache", "/cache"]].map(([source, target]) => ({ Type: "bind", Source: join(workspace.root, source), Target: target, ReadOnly: false, BindOptions: { Propagation: "rprivate" } })),
+                { Type: "bind", Source: inputFile, Target: "/run/crew-input.json", ReadOnly: true, BindOptions: { Propagation: "rprivate" } } ],
+            },
+          });
+          const prepared = await state.replace({ ...attempt, phase: { kind: "prepared", containerId: id } });
+          const observation = await docker.inspect(id); if (!observation) throw hold(); this.verify(prepared, observation);
+          if (observation.State.Status !== "created") throw hold();
+          const deadline = new Date(Date.now() + 600000).toISOString();
+          const starting = await state.replace({ ...attempt, phase: { kind: "starting", containerId: id, deadline } });
+          await docker.start(id);
+          return state.replace({ ...starting, phase: { kind: "running", containerId: id, deadline } });
         });
-        const prepared = await state.replace({ ...attempt, phase: { kind: "prepared", containerId: id } });
-        const observation = await docker.inspect(id); if (!observation) throw hold(); this.verify(prepared, observation);
-        if (observation.State.Status !== "created") throw hold();
-        const deadline = new Date(Date.now() + 600000).toISOString();
-        const starting = await state.replace({ ...attempt, phase: { kind: "starting", containerId: id, deadline } });
-        await docker.start(id);
-        return state.replace({ ...starting, phase: { kind: "running", containerId: id, deadline } });
       } catch {
         // Neither a transport failure nor lack of a handle proves no effect.
-        return this.observe(state.get(value));
-      }
+        this.dispatching.delete(attempt.attemptId);
+        return state.serial(() => this.observe(state.get(value)));
+      } finally { this.dispatching.delete(attempt.attemptId); }
     });
   }
   async wait(input: unknown, signal?: AbortSignal) {
@@ -278,7 +325,15 @@ export class JobRuntime {
     }
   }
   async terminate(input: unknown) {
-    const value = effectScope.parse(input), { state, docker, networks } = this.options;
+    const value = effectScope.parse(input), pending = this.pendingPreparations(value.jobId);
+    const [initial] = await Promise.all([Promise.allSettled([this.terminateNow(value)]), Promise.allSettled(pending)]);
+    if (pending.length) return this.terminateNow(value);
+    const result = initial[0];
+    if (result.status === "rejected") throw result.reason;
+    return result.value;
+  }
+  private async terminateNow(value: z.infer<typeof effectScope>) {
+    const { state, docker, networks } = this.options;
     return state.serial(async () => {
       await state.beginTermination(value);
       const failures: unknown[] = [];
@@ -325,6 +380,8 @@ export class JobRuntime {
   async quiesce(input: unknown) {
     const scope = effectScope.parse(input), { state } = this.options;
     return state.serial(async () => {
+      this.noCandidateCopy(scope.jobId);
+      if (this.pendingPreparations(scope.jobId).length) throw hold();
       if (!runtimeCoverageHasNoJobWriters(await this.inventoryNow(), scope)) throw hold();
       await state.quiesce(scope);
     });
@@ -365,6 +422,7 @@ export class JobRuntime {
     }
   }
   private async observe(attempt: RuntimeAttempt): Promise<RuntimeAttempt> {
+    if (attempt.phase.kind === "intent" && this.dispatching.has(attempt.attemptId)) return attempt;
     if (completed(attempt)) return attempt;
     if (attempt.phase.kind === "finishing") return this.cleanup(attempt);
     const { docker, state } = this.options;
