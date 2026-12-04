@@ -11,7 +11,10 @@ import { Pool } from "pg";
 import { z } from "zod";
 import { JobBrokerClient, BrokerClientRefused } from "../../src/service/job-broker-client.ts";
 import { openJobBroker, readJobBrokerConfiguration, jobBrokerServer } from "../../src/service/job-broker-service.ts";
-import { workspaceClientConfiguration } from "../../src/service/job-workspace-client.ts";
+import { JobWorkspaces, workspaceClientConfiguration } from "../../src/service/job-workspace-client.ts";
+import { JobEffects } from "../../src/service/job-effects.ts";
+import { runtimeCoverage } from "../../src/service/job-runtime-api-contract.ts";
+import { runtimeAdoption } from "../../src/service/job-runtime-state.ts";
 import { brokerDispatchConfiguration } from "../../src/service/job-broker-program-contract.ts";
 import { brokerIntent, brokerTarget, brokerPrepared } from "../../src/service/job-broker-contract.ts";
 import { candidateReceipt } from "../../src/service/job-candidate-contract.ts";
@@ -122,6 +125,39 @@ try {
   assert.deepEqual(ordinary, { uid: 3000, attempts: 3, phase: "quiesced" });
   const denied = await role(2000, `import {createConnection} from 'node:net';const socket=createConnection(${JSON.stringify(opened.api.socket)});socket.once('connect',()=>{socket.destroy();process.exitCode=1;});socket.once('error',error=>process.stdout.write(JSON.stringify({uid:process.getuid(),code:error.code})));`);
   assert.deepEqual(denied, { uid: 2000, code: "EACCES" });
+  // The runtime metadata in this composition is controlled. Broker IPC,
+  // allocator IPC, the SQL denial and the native broker scope are actual.
+  const allocator = new JobWorkspaces(config.workspaces), originalAllocator = await allocator.controlCandidates({ action: "status", scope: { jobId: config.sql.jobId, generation: 1 } });
+  const facadeJob = randomUUID(), facadeScope = { jobId: facadeJob, generation: 1 };
+  const controlledRuntime = runtimeCoverage.parse({ registry: { version: 2, installationId: config.sql.installationId, policyDigest: "8".repeat(64),
+    jobs: [], attempts: [], network: null }, containers: [], orphanedContainerIds: [], changedContainerIds: [], network: { proxies: [], networks: [], unverifiedResources: [] } });
+  const unusedRuntime = async () => { throw new Error("This Root composition does not dispatch a Docker runtime"); };
+  const effects = new JobEffects({ installationId: config.sql.installationId, runtimePolicyDigest: controlledRuntime.registry.policyDigest,
+    broker: opened.api.identity, allocator: originalAllocator.identity }, { broker, allocator, runtime: {
+      async inventory() { return structuredClone(controlledRuntime); },
+      async adopt(input) {
+        const value = runtimeAdoption.parse(input); controlledRuntime.registry.jobs = [{ jobId: value.jobId, generation: value.previousGeneration + 1, adoptionId: value.adoptionId, phase: "active" }]; return value.previousGeneration + 1;
+      },
+      async terminate() { controlledRuntime.registry.jobs[0].phase = "quiescing"; return []; },
+      async quiesce() { controlledRuntime.registry.jobs[0].phase = "quiesced"; },
+      dispatch: unusedRuntime, status: unusedRuntime, acknowledge: unusedRuntime,
+    } });
+  await effects.adopt({ jobId: facadeJob, previousGeneration: 0, adoptionId: randomUUID() });
+  const facadeLease = await allocator.allocateBroker(facadeJob), facadeBase = intent(false);
+  const facadePrepared = { ...facadeBase.prepared, workspaceLeaseDigest: canonicalDigest(facadeLease) };
+  const facadeIntent = brokerIntent.parse({ ...facadeBase, ...facadeScope, prepared: facadePrepared, preparedDigest: canonicalDigest(facadePrepared) });
+  const facadeTarget = brokerTarget.strip().parse(facadeIntent);
+  assert.equal((await effects.dispatch({ backend: "broker", input: facadeIntent })).attempt.phase.kind, "intent");
+  await until(async () => {
+    const observation = await effects.status({ backend: "broker", input: facadeTarget });
+    return observation.backend === "broker" && observation.attempt.phase.kind === "uncertain" && !!observation.attempt.phase.death;
+  });
+  const facadeCleanup = await effects.quiesce(facadeScope); assert.equal(facadeCleanup.kind, "quiesced");
+  const actualFacadeAttempt = facadeCleanup.coverage.broker.registry.attempts.find(attempt => attempt.attemptId === facadeIntent.attemptId);
+  assert.ok(actualFacadeAttempt?.phase.kind === "uncertain" && actualFacadeAttempt.phase.death);
+  assert.equal(facadeCleanup.coverage.allocator.registry.authority?.phase, "quiesced");
+  await assert.rejects(effects.dispatch({ backend: "broker", input: facadeIntent }), /effects_recovery_required/);
+  assert.equal((await lstat(config.credentialsFile, { bigint: true })).atimeNs, before.atimeNs);
   const orphanId = randomUUID(), nonce = "a".repeat(64), orphanScope = join(config.dispatch.cgroupRoot, "crew-attempt-" + orphanId);
   orphan = spawn(config.dispatch.launcher, [config.dispatch.cgroupRoot, orphanId, "2000", "2000", config.dispatch.node, config.dispatch.worker, nonce,
     config.lease.root, String(config.lease.projectId), config.lease.rootInode, "mutation", String(process.pid)], { env: {}, stdio: ["pipe", "pipe", "pipe"] });
@@ -140,7 +176,8 @@ try {
     noWorkerRepositoryOrResult: true, duplicateDidNotLaunch: true, stopWaitedForActualSqlAndCandidateDescriptors: true,
     sourceDescriptorsClosed: true, allThreeScopesPhysicallyDead: true, newBrokerCatalogTools: "not_enabled",
     actualPrivateUnixApi: true, configurationPrivacyEnforced: true, wrongEpochRejectedBeforeMutation: true, ordinaryControlGroupClientWorked: true, credentialUidSocketAccessDenied: true,
-    activeSocketNeverReplaced: true, lostReplyDidNotRetry: true, journalOutsideWorkspaceQuota: true, shutdownHeldWithoutKillingOrphan: true };
+    activeSocketNeverReplaced: true, lostReplyDidNotRetry: true, journalOutsideWorkspaceQuota: true, shutdownHeldWithoutKillingOrphan: true,
+    actualFacadeBrokerAndAllocator: true, facadeGatedNativeScopes: 1, facadeRuntimeCoverage: "controlled" };
 } finally {
   const results = await Promise.allSettled([opened.close(), stopTransport(), pool.end(), (async () => { if (orphan) { orphan.stdin?.destroy(); orphan.kill("SIGKILL"); if (orphanClosed) await orphanClosed; } })()]);
   for (const [index, result] of results.entries()) if (result.status === "rejected" && !(index === 0 && shutdownHeld)) throw result.reason;

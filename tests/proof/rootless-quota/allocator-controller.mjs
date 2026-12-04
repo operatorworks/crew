@@ -221,8 +221,22 @@ try {
   // kernel lock. Exercise the allocator protocol using only this owned fixture.
   const { prepareCandidateTree } = await import('./app/src/service/job-candidate-tree.ts');
   const { canonicalDigest } = await import('./app/src/service/canonical-json.ts');
-  const candidateControl = value => socketCall(undefined,JSON.stringify(value),'/v1/candidate-control');
-  const captureCandidate = value => socketCall(undefined,JSON.stringify(value),'/v1/capture-candidate');
+  const { workspaceAllocatorConfig, workspaceAllocatorPolicyDigest } = await import('./app/src/service/job-workspace-allocation.ts');
+  const { candidateServiceCoverage } = await import('./app/src/service/job-candidate-lifecycle.ts');
+  const expectedPool = { poolUuid: config.pool.uuid, device: config.pool.device, policyDigest: workspaceAllocatorPolicyDigest(workspaceAllocatorConfig.parse(config)) };
+  const candidateCall = input => JSON.stringify({ version: 1, expectedPool, input });
+  const candidateControl = async value => {
+    const response = await socketCall(undefined,candidateCall(value),'/v1/candidate-control');
+    if (response.status !== 200) return response;
+    const coverage = candidateServiceCoverage.parse(response.body);
+    assert.equal(coverage.identity.installationId, config.installationId);
+    assert.equal(coverage.identity.registryId, authorities.registryId);
+    assert.equal(coverage.identity.policyDigest, expectedPool.policyDigest);
+    assert.equal(coverage.identity.poolUuid, expectedPool.poolUuid);
+    assert.equal(coverage.identity.device, expectedPool.device);
+    return { ...response, body: coverage.registry };
+  };
+  const captureCandidate = value => socketCall(undefined,candidateCall(value),'/v1/capture-candidate');
   const authorities = JSON.parse(readFileSync(join(config.stateDirectory,'candidates.json')));
   const previous = authorities.jobs.find(job => job.authority.jobId === jobA).authority;
   assert.equal((await candidateControl({ action: 'seal', scope: { jobId: jobA, generation: previous.generation } })).status,200);

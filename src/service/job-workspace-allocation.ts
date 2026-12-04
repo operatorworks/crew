@@ -9,7 +9,7 @@ import { canonicalDigest } from "./canonical-json.ts";
 import { captureWorkspaceSnapshot } from "./job-workspace-snapshot.ts";
 import { workspaceSnapshotRequest } from "./job-workspace-snapshot-contract.ts";
 import { RuntimeRefused } from "./job-runtime-state.ts";
-import { candidateCaptureRequest, candidateStoragePolicy } from "./job-candidate-contract.ts";
+import { candidateStoragePolicy } from "./job-candidate-contract.ts";
 import { CandidateStorage } from "./job-candidate-storage.ts";
 import { captureCandidate } from "./job-candidates.ts";
 import { candidateReceiptFromManifest } from "./job-candidate-contract.ts";

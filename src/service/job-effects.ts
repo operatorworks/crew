@@ -1,0 +1,146 @@
+import { z } from "zod";
+import { canonicalDigest } from "./canonical-json.ts";
+import { effectScope } from "./job-operation-contract.ts";
+import { runtimeAdoption, runtimeDispatch, runtimeTarget, runtimeAcknowledgment } from "./job-runtime-state.ts";
+import { brokerRegistryIdentity } from "./job-broker-contract.ts";
+import type { JobRuntimeClient } from "./job-runtime-client.ts";
+import type { JobBrokerClient } from "./job-broker-client.ts";
+import type { JobWorkspaces } from "./job-workspace-client.ts";
+import { effectsConfiguration, effectsCoverage, effectsCoverageActive, effectsCoverageRecognized, effectsCleanup,
+  effectsDispatch, effectsTarget, effectsAcknowledgment, effectsObservation, effectsObservationMatches } from "./job-effects-contract.ts";
+
+type Dependencies = {
+  runtime: Pick<JobRuntimeClient, "inventory" | "adopt" | "dispatch" | "status" | "acknowledge" | "terminate" | "quiesce">;
+  broker: Pick<JobBrokerClient, "inventory" | "adopt" | "dispatch" | "status" | "acknowledge" | "terminate" | "quiesce">;
+  allocator: Pick<JobWorkspaces, "config" | "controlCandidates" | "captureSelected">;
+};
+export class EffectsRefused extends Error {
+  constructor() { super("effects_recovery_required"); this.name = "EffectsRefused"; }
+}
+const hold = () => new EffectsRefused();
+
+/** A fixed physical backend set. SQL owns operation identity and first-start
+ * decisions; this class retains only current-process admission and pending IO. */
+export class JobEffects {
+  private readonly identity: z.infer<typeof effectsConfiguration>;
+  private readonly backends: Dependencies;
+  private readonly sealed = new Map<string, number>();
+  private readonly pending = new Map<Promise<unknown>, string>();
+  constructor(configuration: unknown, dependencies: Dependencies) {
+    this.identity = effectsConfiguration.parse(configuration); this.backends = dependencies;
+    if (dependencies.allocator.config.policyDigest !== this.identity.allocator.policyDigest || dependencies.allocator.config.poolUuid !== this.identity.allocator.poolUuid ||
+      dependencies.allocator.config.device !== this.identity.allocator.device) throw hold();
+  }
+  async inventory(input: unknown) {
+    const scope = effectScope.parse(input), { runtime, broker, allocator } = this.backends;
+    const results = await Promise.allSettled([runtime.inventory(), broker.inventory(), allocator.controlCandidates({ action: "status", scope })]);
+    const [runtimeResult, brokerResult, allocatorResult] = results;
+    if (runtimeResult.status !== "fulfilled" || brokerResult.status !== "fulfilled" || allocatorResult.status !== "fulfilled") throw hold();
+    return effectsCoverage.parse({ version: 1, scope, identity: this.identity, runtime: runtimeResult.value, broker: brokerResult.value, allocator: allocatorResult.value });
+  }
+  private tracked<T>(jobId: string, work: () => Promise<T>) {
+    // Register before running any async preparation or sending a mutation.
+    const result = Promise.resolve().then(work); this.pending.set(result, jobId);
+    void result.then(() => this.pending.delete(result), () => this.pending.delete(result)); return result;
+  }
+  private admitted(scope: z.infer<typeof effectScope>) { if ((this.sealed.get(scope.jobId) ?? 0) >= scope.generation) throw hold(); }
+  private async checkedRuntime() {
+    const coverage = await this.backends.runtime.inventory();
+    if (coverage.registry.installationId !== this.identity.installationId || coverage.registry.policyDigest !== this.identity.runtimePolicyDigest) throw hold();
+    return coverage;
+  }
+  private observation(request: z.infer<typeof effectsDispatch> | z.infer<typeof effectsTarget> | z.infer<typeof effectsAcknowledgment>, attempt: unknown) {
+    const reply = effectsObservation.parse({ backend: request.backend, attempt }); if (!effectsObservationMatches(request, reply)) throw hold(); return reply;
+  }
+  adopt(input: unknown) {
+    const value = runtimeAdoption.parse(input), scope = { jobId: value.jobId, generation: value.previousGeneration + 1 };
+    return this.tracked(value.jobId, async () => {
+      const { runtime, broker, allocator } = this.backends;
+      // Broker adoption cannot reopen a sealed replay. Inspect its saved
+      // receipt first; a historical adoption is a fact, never dispatch permission.
+      const adoptingBroker = async () => {
+        const coverage = await broker.inventory();
+        if (canonicalDigest(brokerRegistryIdentity.strip().parse(coverage.registry)) !== canonicalDigest(this.identity.broker)) throw hold();
+        const prior = coverage.registry.jobs.find(job => job.jobId === value.jobId);
+        if (prior?.generation === scope.generation && prior.adoptionId === value.adoptionId) return;
+        await broker.adopt(value);
+      };
+      const adoptingRuntime = async () => {
+        await this.checkedRuntime();
+        await runtime.adopt(value);
+      };
+      const results = await Promise.allSettled([adoptingRuntime(), adoptingBroker(), allocator.controlCandidates({ action: "adopt", adoption: value })]);
+      if (results.some(result => result.status === "rejected")) throw hold();
+      const coverage = await this.inventory(scope), authorities = [coverage.runtime.registry.jobs.find(job => job.jobId === value.jobId),
+        coverage.broker.registry.jobs.find(job => job.jobId === value.jobId), coverage.allocator.registry.authority];
+      if (!effectsCoverageRecognized(coverage) || authorities.some(authority => !authority || authority.generation !== scope.generation || authority.adoptionId !== value.adoptionId)) throw hold();
+      return { generation: scope.generation, coverage };
+    });
+  }
+  dispatch(input: unknown) {
+    const request = effectsDispatch.parse(input);
+    return this.tracked(request.input.jobId, async () => {
+      this.admitted(request.input); const coverage = await this.inventory(effectScope.strip().parse(request.input));
+      if (!effectsCoverageActive(coverage)) throw hold(); this.admitted(request.input);
+      switch (request.backend) {
+        case "runtime": return this.observation(request, await this.backends.runtime.dispatch(runtimeDispatch.strip().parse(request.input)));
+        case "broker": return this.observation(request, await this.backends.broker.dispatch(request.input));
+        case "allocator": return this.observation(request, await this.backends.allocator.captureSelected(request.input));
+        default: { const exhaustive: never = request; return exhaustive; }
+      }
+    });
+  }
+  async status(input: unknown) {
+    const request = effectsTarget.parse(input);
+    switch (request.backend) {
+      case "runtime": await this.checkedRuntime(); return this.observation(request, await this.backends.runtime.status(runtimeTarget.strip().parse(request.input)));
+      case "broker": return this.observation(request, await this.backends.broker.status(request.input));
+      case "allocator": {
+        const coverage = await this.backends.allocator.controlCandidates({ action: "status", scope: effectScope.strip().parse(request.input) });
+        if (canonicalDigest(coverage.identity) !== canonicalDigest(this.identity.allocator)) throw hold();
+        const attempt = coverage.registry.attempts.find(attempt => attempt.attemptId === request.input.attemptId);
+        return this.observation(request, attempt);
+      }
+      default: { const exhaustive: never = request; return exhaustive; }
+    }
+  }
+  async acknowledge(input: unknown) {
+    const request = effectsAcknowledgment.parse(input);
+    switch (request.backend) {
+      case "runtime": await this.checkedRuntime(); return this.observation(request, await this.backends.runtime.acknowledge(runtimeAcknowledgment.strip().parse(request.input)));
+      case "broker": return this.observation(request, await this.backends.broker.acknowledge(request.input));
+      case "allocator": {
+        const before = await this.backends.allocator.controlCandidates({ action: "status", scope: effectScope.strip().parse(request.input) });
+        if (canonicalDigest(before.identity) !== canonicalDigest(this.identity.allocator)) throw hold();
+        const coverage = await this.backends.allocator.controlCandidates({ action: "acknowledge", acknowledgment: request.input });
+        if (canonicalDigest(coverage.identity) !== canonicalDigest(this.identity.allocator)) throw hold();
+        const attempt = coverage.registry.attempts.find(attempt => attempt.attemptId === request.input.attemptId);
+        return this.observation(request, attempt);
+      }
+      default: { const exhaustive: never = request; return exhaustive; }
+    }
+  }
+  private async stopBackends(scope: z.infer<typeof effectScope>) {
+    const { runtime, broker, allocator } = this.backends;
+    return Promise.allSettled([runtime.terminate(scope), broker.terminate(scope), allocator.controlCandidates({ action: "seal", scope })]);
+  }
+  async terminate(input: unknown) {
+    const scope = effectScope.parse(input); this.sealed.set(scope.jobId, Math.max(this.sealed.get(scope.jobId) ?? 0, scope.generation));
+    // Begin every cleanup immediately, including when an adoption or dispatch
+    // reply is pending. After it settles, cover any authority created late.
+    const initial = this.stopBackends(scope), pending = [...this.pending].filter(([, jobId]) => jobId === scope.jobId).map(([work]) => work);
+    const [first] = await Promise.all([initial, Promise.allSettled(pending)]);
+    const results = pending.length ? await this.stopBackends(scope) : first;
+    if (results.some(result => result.status === "rejected")) throw hold();
+    const value = { version: 1, kind: "terminated", coverage: await this.inventory(scope), observedAt: new Date().toISOString() };
+    return effectsCleanup.parse({ ...value, evidenceDigest: canonicalDigest(value) });
+  }
+  async quiesce(input: unknown) {
+    const scope = effectScope.parse(input); await this.terminate(scope);
+    const { runtime, broker, allocator } = this.backends;
+    const results = await Promise.allSettled([runtime.quiesce(scope), broker.quiesce(scope), allocator.controlCandidates({ action: "seal", scope })]);
+    if (results.some(result => result.status === "rejected")) throw hold();
+    const value = { version: 1, kind: "quiesced", coverage: await this.inventory(scope), observedAt: new Date().toISOString() };
+    return effectsCleanup.parse({ ...value, evidenceDigest: canonicalDigest(value) });
+  }
+}

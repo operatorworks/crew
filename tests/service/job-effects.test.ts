@@ -1,0 +1,116 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import test from "node:test";
+import { codingToolRequest } from "../../src/service/job-tools.ts";
+import { canonicalDigest } from "../../src/service/canonical-json.ts";
+import { prepareWorkspaceOperation } from "../../src/service/job-operation-preparation.ts";
+import { JobEffects } from "../../src/service/job-effects.ts";
+import { effectsCleanup, effectsCoverageActive, effectsDispatch, effectsTarget, effectsObservation, effectsObservationMatches } from "../../src/service/job-effects-contract.ts";
+import { physicalStartTarget } from "../../src/service/job-physical-start-contract.ts";
+import { runtimeCoverage } from "../../src/service/job-runtime-api-contract.ts";
+import { runtimeAdoption } from "../../src/service/job-runtime-state.ts";
+import { brokerCoverage, brokerApiReplies } from "../../src/service/job-broker-api-contract.ts";
+import { candidateRegistry, candidateControlRequest, adoptCandidateAuthority, sealCandidateAuthority } from "../../src/service/job-candidate-lifecycle.ts";
+
+function runtimeRequest(scope: { jobId: string; generation: number }) {
+  const request = codingToolRequest.parse({ kind: "read", path: "README.md" }), prepared = prepareWorkspaceOperation("read");
+  return { backend: "runtime", input: { ...scope, ownerId: "fixture", operationId: randomUUID(), attemptId: randomUUID(), backend: "runtime",
+    inputDigest: canonicalDigest(request), ...prepared, request } };
+}
+function fixture() {
+  const installationId = randomUUID(), jobId = randomUUID(), scope = { jobId, generation: 1 }, adoption = { jobId, previousGeneration: 0, adoptionId: randomUUID() };
+  const identity = { installationId, runtimePolicyDigest: "a".repeat(64), broker: { installationId, instanceId: randomUUID(), policyDigest: "b".repeat(64) },
+    allocator: { installationId, registryId: randomUUID(), poolUuid: randomUUID(), device: "7", policyDigest: "c".repeat(64), candidatePolicyDigest: "d".repeat(64) } };
+  const runtime = runtimeCoverage.parse({ registry: { version: 2, installationId, policyDigest: identity.runtimePolicyDigest, jobs: [], attempts: [], network: null },
+    containers: [], orphanedContainerIds: [], changedContainerIds: [], network: { proxies: [], networks: [], unverifiedResources: [] } });
+  const broker = brokerCoverage.parse({ registry: { version: 1, ...identity.broker, jobs: [], attempts: [] }, scopes: [], orphanedScopes: [], changedScopes: [], inflight: [] });
+  let allocator = candidateRegistry.parse({ version: 1, authority: null, attempts: [] });
+  const calls: string[] = []; let brokerUnavailable = false, runtimeAdoptionBarrier: Promise<unknown> | null = null;
+  const unused = async () => { throw new Error("Unexpected physical dispatch in a controlled lifecycle test"); };
+  const effects = new JobEffects(identity, {
+    runtime: {
+      async inventory() { return structuredClone(runtime); },
+      async adopt(input) {
+        calls.push("runtime.adopt"); const request = runtimeAdoption.parse(input); if (runtimeAdoptionBarrier) await runtimeAdoptionBarrier;
+        runtime.registry.jobs = [{ jobId, generation: request.previousGeneration + 1, adoptionId: request.adoptionId, phase: "active" }]; return request.previousGeneration + 1;
+      },
+      async terminate() { calls.push("runtime.terminate"); const job = runtime.registry.jobs[0]; if (!job) throw new Error("Not adopted"); job.phase = "quiescing"; return []; },
+      async quiesce() { calls.push("runtime.quiesce"); runtime.registry.jobs[0].phase = "quiesced"; },
+      dispatch: unused, status: unused, acknowledge: unused,
+    },
+    broker: {
+      async inventory() { if (brokerUnavailable) throw new Error("Controlled broker outage"); return structuredClone(broker); },
+      async adopt(input) {
+        calls.push("broker.adopt"); if (brokerUnavailable) throw new Error("Controlled broker outage"); const request = runtimeAdoption.parse(input);
+        broker.registry.jobs = [{ jobId, generation: request.previousGeneration + 1, adoptionId: request.adoptionId, phase: "active" }];
+        return brokerApiReplies.adopt.parse({ version: 1, action: "adopt", identity: identity.broker, generation: request.previousGeneration + 1, coverage: broker });
+      },
+      async terminate() { calls.push("broker.terminate"); if (brokerUnavailable) throw new Error("Controlled broker outage"); broker.registry.jobs[0].phase = "quiescing"; return structuredClone(broker); },
+      async quiesce() { calls.push("broker.quiesce"); broker.registry.jobs[0].phase = "quiesced"; return structuredClone(broker); },
+      dispatch: unused, status: unused, acknowledge: unused,
+    },
+    allocator: { config: { socket: "/controlled/socket", poolPath: "/controlled/pool", poolUuid: identity.allocator.poolUuid, device: identity.allocator.device, policyDigest: identity.allocator.policyDigest,
+      executionGid: 1000, writableUid: 65536, writableGid: 65536 },
+      async controlCandidates(input) {
+        const request = candidateControlRequest.parse(input); calls.push("allocator." + request.action);
+        if (request.action === "adopt") allocator = adoptCandidateAuthority(allocator, request.adoption);
+        else if (request.action === "seal") allocator = sealCandidateAuthority(allocator, request.scope);
+        else if (request.action !== "status") throw new Error("Unexpected allocator operation");
+        return { version: 1, identity: identity.allocator, registry: structuredClone(allocator) };
+      }, captureSelected: unused },
+  });
+  return { effects, scope, adoption, runtime, broker, identity, calls,
+    brokerOutage(value: boolean) { brokerUnavailable = value; }, blockRuntimeAdoption(value: Promise<unknown>) { runtimeAdoptionBarrier = value; } };
+}
+test("one adoption spans every backend, and one sealed backend prevents dispatch admission", async () => {
+  const f = fixture(), receipt = await f.effects.adopt(f.adoption);
+  assert.equal(receipt.generation, 1); assert.equal(effectsCoverageActive(receipt.coverage), true);
+  f.broker.registry.jobs[0].phase = "quiescing";
+  assert.equal(effectsCoverageActive(await f.effects.inventory(f.scope)), false);
+  await assert.rejects(f.effects.dispatch(runtimeRequest(f.scope)), /effects_recovery_required/);
+});
+test("a broker outage cannot become empty cleanup and does not skip other backend cleanup", async () => {
+  const f = fixture(); await f.effects.adopt(f.adoption); f.brokerOutage(true);
+  await assert.rejects(f.effects.terminate(f.scope), /effects_recovery_required/);
+  assert.ok(f.calls.includes("runtime.terminate")); assert.ok(f.calls.includes("broker.terminate")); assert.ok(f.calls.includes("allocator.seal"));
+  assert.equal(f.runtime.registry.jobs[0].phase, "quiescing");
+  f.brokerOutage(false); const receipt = await f.effects.quiesce(f.scope);
+  assert.equal(effectsCleanup.parse(receipt).kind, "quiesced");
+});
+test("partial adoption stays visible and cannot authorize an effect", async () => {
+  const f = fixture(); f.brokerOutage(true); await assert.rejects(f.effects.adopt(f.adoption), /effects_recovery_required/);
+  assert.equal(f.runtime.registry.jobs[0].generation, 1);
+  await assert.rejects(f.effects.dispatch(runtimeRequest(f.scope)));
+  f.brokerOutage(false); assert.equal(effectsCoverageActive((await f.effects.adopt(f.adoption)).coverage), true);
+});
+test("Stop begins all cleanups while adoption is pending, then covers authority created by the late reply", async () => {
+  const f = fixture(), barrier = Promise.withResolvers<void>(); f.blockRuntimeAdoption(barrier.promise);
+  const adopting = f.effects.adopt(f.adoption);
+  for (let i = 0; !f.calls.includes("runtime.adopt"); i++) { assert.ok(i < 100); await Promise.resolve(); }
+  const stopping = f.effects.terminate(f.scope);
+  for (let i = 0; !f.calls.includes("allocator.seal"); i++) { assert.ok(i < 100); await Promise.resolve(); }
+  assert.ok(f.calls.includes("runtime.terminate")); assert.ok(f.calls.includes("broker.terminate"));
+  barrier.resolve(); await Promise.allSettled([adopting]);
+  const receipt = await stopping; assert.equal(receipt.kind, "terminated"); assert.equal(effectsCoverageActive(receipt.coverage), false);
+  assert.ok(f.calls.filter(call => call === "runtime.terminate").length >= 2);
+});
+test("runtime dispatch binds both immutable digests, and historical targets preserve the missing preparation explicitly", () => {
+  const f = fixture(), request = effectsDispatch.parse(runtimeRequest(f.scope));
+  assert.equal(request.backend, "runtime"); if (request.backend !== "runtime") assert.fail();
+  const reply = effectsObservation.parse({ backend: "runtime", attempt: { ...f.scope, operationId: request.input.operationId, attemptId: request.input.attemptId,
+    inputDigest: request.input.inputDigest, toolKind: "read", containerName: "crew-attempt-" + request.input.attemptId, phase: { kind: "intent" } } });
+  assert.equal(effectsObservationMatches(request, reply), true);
+  const target = physicalStartTarget.strip().parse(request.input);
+  assert.equal(effectsObservationMatches(effectsTarget.parse({ backend: "runtime", input: { ...target, inputDigest: "0".repeat(64) } }), reply), false);
+  assert.equal(effectsObservationMatches(effectsTarget.parse({ backend: "runtime", input: { ...target, preparedDigest: "0".repeat(64) } }), reply), false);
+  const legacy = effectsTarget.parse({ backend: "runtime", input: { version: "legacy_runtime", ...f.scope, ownerId: "fixture",
+    operationId: target.operationId, attemptId: target.attemptId, inputDigest: target.inputDigest } });
+  assert.equal("preparedDigest" in legacy.input, false); assert.equal(effectsObservationMatches(legacy, reply), true);
+  assert.equal(effectsDispatch.safeParse({ backend: "runtime", input: { ...request.input, preparedDigest: "0".repeat(64) } }).success, false);
+});
+test("mixed adoption receipts cannot become a successful cleanup even when all backends report empty scopes", async () => {
+  const f = fixture(); await f.effects.adopt(f.adoption); f.broker.registry.jobs[0].adoptionId = randomUUID();
+  assert.equal(effectsCoverageActive(await f.effects.inventory(f.scope)), false);
+  await assert.rejects(f.effects.quiesce(f.scope));
+  assert.ok(f.calls.includes("runtime.terminate")); assert.ok(f.calls.includes("broker.terminate")); assert.ok(f.calls.includes("allocator.seal"));
+});
