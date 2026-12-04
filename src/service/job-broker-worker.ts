@@ -88,7 +88,7 @@ async function run(input: z.infer<typeof brokerWorkerInput>, reader: BrokerWireR
   switch (recipe.kind) {
     case "commit": throw refused();
     case "fetch": case "push": case "export_bundle": {
-      const format = recipe.kind === "fetch" ? recipe.plan.expected.format : recipe.kind === "push" ? recipe.plan.target.format : recipe.tip.format;
+      const format = recipe.kind === "fetch" ? ("expected" in recipe.plan ? recipe.plan.expected.format : "sha1") : recipe.kind === "push" ? recipe.plan.target.format : recipe.tip.format;
       phase = "repository";
       const git = await (recipe.kind === "fetch" ? BrokerGitRepository.create : BrokerGitRepository.open).call(BrokerGitRepository,
         { directory: repository, format, maxBytes: input.maxBytes });
@@ -98,8 +98,11 @@ async function run(input: z.infer<typeof brokerWorkerInput>, reader: BrokerWireR
         try {
           if (recipe.kind === "fetch") {
             phase = "fetch";
-            const fetched = await git.fetch(recipe.plan, network.value);
-            return brokerWorkerFacts.parse({ kind: recipe.kind, ...fetched, sourceTree: await git.retainSourceTree({ sourceId: recipe.plan.operationId, commit: fetched.commit }), bundle: await git.exportBundle({ bundleId: recipe.plan.operationId, commit: recipe.plan.expected }) });
+            const plan = "expected" in recipe.plan ? recipe.plan : await git.resolveFetch(recipe.plan, network.value);
+            const { expected: _expected, ...selection } = plan;
+            const jobBranch = await git.inspectBranch({ ...selection, branch: `codex/crew-${plan.jobId}` }, network.value);
+            const fetched = await git.fetch(plan, network.value);
+            return brokerWorkerFacts.parse({ kind: recipe.kind, ...fetched, jobBranch, sourceTree: await git.retainSourceTree({ sourceId: recipe.plan.operationId, commit: fetched.commit }), bundle: await git.exportBundle({ bundleId: recipe.plan.operationId, commit: fetched.commit }) });
           }
           await program(input.programs.hooksDirectory, false); await program(join(input.programs.hooksDirectory, "pre-push"), true);
           phase = "push";

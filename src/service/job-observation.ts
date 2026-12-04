@@ -18,6 +18,7 @@ function requestText(input:unknown) {
   const request=codingToolRequest.parse(input);
   switch(request.kind) {
     case "read_github_issue":return `Read GitHub issue: ${request.repository.owner}/${request.repository.name}#${request.number}`;
+    case "fetch_repository":return `Fetch repository: ${request.repository.owner}/${request.repository.name} at ${request.branch} over ${request.transport}`;
     case "command":return "Command:\n"+request.command;
     case "read":return "Read file: "+request.path;
     case "list":return "List directory: "+(request.path ?? ".");

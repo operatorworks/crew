@@ -7,7 +7,7 @@ import type { VM } from "@earendil-works/gondolin";
 
 /** Install the exact host CLI bytes in an owned, offline VM. Only system
  * executables and their ELF dependencies are eligible; no operator files. */
-export async function stageBrokerPrograms(vm: VM) {
+export async function stageBrokerPrograms(vm: VM, githubCli: "system" | "pinned" = "system") {
   // The pinned development image gives its system tree to UID1001. The owned
   // qualification installation must model Root-owned production OS packages.
   const ownership = await vm.exec(["/bin/chown", "-R", "0:0", "/usr", "/bin", "/lib", "/sbin", "/etc"]);
@@ -17,7 +17,7 @@ export async function stageBrokerPrograms(vm: VM) {
   assert.match(gitDirectory, /^\/usr\/lib(?:exec)?\/git-core$/);
   const programs = ["/usr/bin/git", "/usr/bin/git-shell", gitDirectory + "/git-remote-http", gitDirectory + "/git-remote-https",
     gitDirectory + "/git-upload-pack", gitDirectory + "/git-receive-pack",
-    "/usr/bin/ssh", "/usr/bin/ssh-agent", "/usr/bin/ssh-add", "/usr/bin/ssh-keygen", "/usr/sbin/sshd", "/usr/bin/gh"];
+    "/usr/bin/ssh", "/usr/bin/ssh-agent", "/usr/bin/ssh-add", "/usr/bin/ssh-keygen", "/usr/sbin/sshd", ...(githubCli === "system" ? ["/usr/bin/gh"] : [])];
   const installed = new Set<string>(), facts: Array<{ source: string; destination: string; digest: string }> = [];
   async function install(path: string, executable: boolean) {
     if (installed.has(path)) return;

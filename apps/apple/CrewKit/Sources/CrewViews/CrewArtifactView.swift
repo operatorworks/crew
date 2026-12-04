@@ -54,6 +54,8 @@ struct CrewArtifactView: View {
             content(command.command, originalBytes: command.command.utf8.count, truncated: false, tree: nil)
         case .case7(let issue):
             Text(verbatim: "Read GitHub issue \(issue.repository.owner)/\(issue.repository.name)#\(issue.number)")
+        case .case8(let fetch):
+            Text(verbatim: "Fetch \(fetch.repository.owner)/\(fetch.repository.name) at \(fetch.branch)")
         }
     }
     private func content(_ text: String, originalBytes: Int, truncated: Bool, tree: String?) -> some View {

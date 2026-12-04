@@ -116,10 +116,11 @@ export async function qualifyBrokerWorker(leases: z.infer<typeof brokerWorkspace
       assert.equal(bundle.length, exported.facts.bundle.bytes); assert.equal(createHash("sha256").update(bundle).digest("hex"), exported.facts.bundle.digest);
       await receiver.seed(format, bundle, expected.id);
       const fetch = { kind: "fetch", plan: { jobId: lease.jobId, operationId: randomUUID(), repository: { host: "github.com", owner: "fixture", name: "repository" },
-        transport: "ssh", branch: "main", expected: expected.id } };
+        transport: "ssh", branch: "main", ...(format === "sha256" ? { expected: expected.id } : {}) } };
       const selected = await receiver.load(fetch); assert.equal(selected.kind, "ssh");
       const fetched = await run(inputFor(fetch, "recipe", selected), lease, Buffer.alloc(0), true);
       assert.ok(fetched?.facts.kind === "fetch"); assert.deepEqual(fetched.facts.commit, expected.id);
+      assert.deepEqual(fetched.facts.jobBranch,{ref:`refs/heads/codex/crew-${lease.jobId}`,tip:null});
       assert.ok(fetched.facts.sourceTree); assert.equal(fetched.facts.sourceTree.sourceId, fetch.plan.operationId); assert.deepEqual(fetched.facts.sourceTree.gitTree, tree.gitTree);
       assert.equal(fetched.facts.sourceTree.treeDigest, tree.treeDigest);
       const parentBytes = await readFile(join(lease.root, "work/repository", `crew-source-${fetched.facts.sourceTree.sourceId}.json`));

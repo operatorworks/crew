@@ -34,7 +34,7 @@ const brokerCandidateConsumers = new Set(['src/service/job-broker.ts', 'src/serv
 const brokerCredentialConsumers = new Set(['src/service/job-broker.ts', 'src/service/job-broker-service.ts', 'tests/proof/broker-credentials-guest.mts', 'tests/proof/broker-ssh-guest.mts', 'tests/service/job-broker-credentials.test.ts'].map(path => canonical(join(root, path))));
 const physicalStartModule = canonical(join(root, 'src/service/job-physical-start.ts'));
 const physicalStartConsumers = new Set([
-  'src/service/job-broker.ts', 'tests/service/job-physical-start.test.ts', 'tests/service/job-publication-read.test.ts', 'tests/service/recovery.test.ts',
+  'src/service/job-broker.ts', 'tests/service/job-physical-start.test.ts', 'tests/service/job-publication-read.test.ts', 'tests/service/job-publication-fetch.test.ts', 'tests/service/recovery.test.ts',
 ].map(path => canonical(join(root, path))));
 const brokerDispatcher = canonical(join(root, 'src/service/job-broker-dispatch.ts'));
 const brokerDispatchConsumers = new Set(['src/service/job-broker.ts', 'src/service/job-broker-service.ts', 'tests/proof/broker-dispatch-driver.mts', 'tests/service/job-broker-dispatch.test.ts'].map(path => canonical(join(root, path))));

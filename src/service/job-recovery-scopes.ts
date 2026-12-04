@@ -16,7 +16,7 @@ const key = codingJobKey.extend({artifactId:z.uuid()});
 
 function preview(request:z.infer<typeof codingToolRequest>) {
   switch(request.kind) {
-    case "read_github_issue":throw new OperationRefused("operation_conflict");
+    case "read_github_issue":case "fetch_repository":throw new OperationRefused("operation_conflict");
     case "command":return `Run in ${request.cwd}:\n${request.command}`;
     case "write":return `${request.expectedDigest===null ? "Create" : "Replace if unchanged"}: ${request.path}`;
     case "patch":return `Apply the shown exact replacement if unchanged: ${request.path}`;

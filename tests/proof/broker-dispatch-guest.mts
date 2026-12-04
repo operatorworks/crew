@@ -1,3 +1,5 @@
+import { brokerSshReceiver } from "./broker-ssh-guest.mts";
+import { gitObjectId } from "../../src/service/job-git-objects.ts";
 import { qualifyPublicResolver } from "./broker-resolver-guest.mts";
 import { githubCliTransport } from "./broker-gh-transport-guest.mts";
 import assert from "node:assert/strict";
@@ -30,20 +32,26 @@ export async function qualifyBrokerDispatch(workspaces: z.infer<typeof workspace
   await qualifyPublicResolver(prefix);
   await githubCliTransport();
   const client = new JobWorkspaces(workspaces), lease = await client.allocateBroker(candidate.jobId);
-  await writeFile(path, JSON.stringify({ sql, directory: state, executionUid: 1000, credentialsFile, workspaces, lease, candidate,
+  const fixtureConfig = { sql, directory: state, executionUid: 1000, credentialsFile, workspaces, lease, candidate,
     dispatch: { cgroupRoot, credentialUid: 2000, credentialGid: 2000, launcher: prefix + "/bin/job-broker-launch", node: prefix + "/bin/node",
-      worker: prefix + "/src/service/job-broker-worker.ts", programs: { credentialHelper: prefix + "/bin/job-git-credential", hooksDirectory: prefix + "/hooks" } } }), { mode: 0o600 });
+      worker: prefix + "/src/service/job-broker-worker.ts", programs: { credentialHelper: prefix + "/bin/job-git-credential", hooksDirectory: prefix + "/hooks" } } };
   command("/bin/mount", ["-t", "cgroup2", "none", cgroups]);
-  let child: ReturnType<typeof spawn> | null = null, closed: Promise<unknown[]> | null = null;
+  let child: ReturnType<typeof spawn> | null = null, closed: Promise<unknown[]> | null = null, receiver: Awaited<ReturnType<typeof brokerSshReceiver>> | null = null;
   try {
     await writeFile(join(cgroups, "cgroup.subtree_control"), "+cpu +memory +pids");
     await mkdir(cgroupRoot, { mode: 0o700 }); await writeFile(join(cgroupRoot, "cgroup.subtree_control"), "+cpu +memory +pids");
+    await mkdir("/var/lib/crew-broker-scope-proof", {mode:0o755});
+    receiver = await brokerSshReceiver();
+    await utimes(receiver.credentialSource.identityFile,1,new Date());
+    await utimes(receiver.credentialSource.knownHostsFile,1,new Date());
+    await receiver.seed("sha1", await readFile("/run/crew-fetch-owned.bundle"), gitObjectId.parse(sql.seedCommit));
+    await writeFile(path, JSON.stringify({...fixtureConfig,ssh:receiver.credentialSource}), {mode:0o600});
     const initializedConfig = join(base, "initialize-config.json");
     const serviceConfig = { version: 1, installationId: sql.installationId, instanceId: sql.instanceId, directory: state, databaseUrl: sql.connectionString,
-      executionUid: 1000, workspaces, credentials: { credentialUid: 2000, github: { kind: "gh_hosts_file", path: credentialsFile, ownerUid: 1000, account: "fixture" }, ssh: null },
+      executionUid: 1000, workspaces, credentials: { credentialUid: 2000, github: { kind: "gh_hosts_file", path: credentialsFile, ownerUid: 1000, account: "fixture" }, ssh: receiver.credentialSource },
       dispatch: { cgroupRoot, credentialUid: 2000, credentialGid: 2000, launcher: prefix + "/bin/job-broker-launch", node: prefix + "/bin/node",
         worker: prefix + "/src/service/job-broker-worker.ts", programs: { credentialHelper: prefix + "/bin/job-git-credential", hooksDirectory: prefix + "/hooks" } },
-      api: { socket: "/var/lib/crew-broker-api-proof/broker.sock", clientGid: 3000 } };
+      api: { socket: "/var/lib/crew-broker-api-proof/broker.sock", clientGid: 4000 } };
     async function initialize(value: unknown) {
       await writeFile(initializedConfig, JSON.stringify(value), { mode: 0o600 });
       const child = spawn(prefix + "/bin/job-broker-service-launch", [state, prefix + "/bin/node", prefix + "/src/service/job-broker-initialize.ts", initializedConfig], { env: {}, stdio: ["ignore", "pipe", "pipe"] });
@@ -64,13 +72,13 @@ export async function qualifyBrokerDispatch(workspaces: z.infer<typeof workspace
     await closed; assert.equal(child.exitCode, 0, stderr);
     const verified = z.strictObject({ productionDispatch: z.literal("passed"), actualSqlClaimRefused: z.literal(true), gatedNativeScopes: z.literal(3), deniedRequestsDidNotReadCredential: z.literal(true),
       deniedRequestsMadeNoWorkerResult: z.literal(true), duplicateDidNotLaunch: z.literal(true), stopWaitedForActualSqlAndCandidateDescriptors: z.literal(true),
-      sourceDescriptorsClosed: z.literal(true), allThreeScopesPhysicallyDead: z.literal(true), newBrokerCatalogTools: z.literal("read_github_issue"),
+      sourceDescriptorsClosed: z.literal(true), allThreeScopesPhysicallyDead: z.literal(true), newBrokerCatalogTools: z.literal("read_github_issue,fetch_repository"),
       actualPrivateUnixApi: z.literal(true), configurationPrivacyEnforced: z.literal(true), wrongEpochRejectedBeforeMutation: z.literal(true),
       ordinaryControlGroupClientWorked: z.literal(true), credentialUidSocketAccessDenied: z.literal(true), activeSocketNeverReplaced: z.literal(true), lostReplyDidNotRetry: z.literal(true),
       journalOutsideWorkspaceQuota: z.literal(true), shutdownHeldWithoutKillingOrphan: z.literal(true),
       actualFacadeBrokerAndAllocator: z.literal(true), facadeGatedNativeScopes: z.literal(1), facadeRuntimeCoverage: z.literal("controlled"),
       gracefulMultiJobShutdown: z.literal(true), workspacePreparationIdentityBound: z.literal(true), sealedWorkspacePreparationDidNotAllocate: z.literal(true),
-      workspacePreparationStopWaitedForAllocation: z.literal(true),actualPositiveSqlBrokerRead:z.literal(true),realPinnedGhAndTls:z.literal(true),positiveCompletionCommittedBeforeAck:z.literal(true) }).parse(JSON.parse(stdout));
+      workspacePreparationStopWaitedForAllocation: z.literal(true),actualPositiveSqlBrokerRead:z.literal(true),actualPositiveSqlBrokerFetch:z.literal(true),realPinnedGhAndTls:z.literal(true),positiveCompletionCommittedBeforeAck:z.literal(true) }).parse(JSON.parse(stdout));
     return { ...verified, publicResolverReadOnlyAndRuntimeMasked: true, unsafeResolverSourcesRefused: true, explicitNativeInitialization: true, repeatedInitializationRefused: true };
   } finally {
     child?.kill("SIGKILL"); if (closed) await closed;
@@ -82,6 +90,7 @@ export async function qualifyBrokerDispatch(workspaces: z.infer<typeof workspace
       }
       await rmdir(scope);
     }
+    await receiver?.close();
     await rmdir(cgroupRoot); command("/bin/umount", [cgroups]); await rm(credentialsFile); await rm(path); await rm(state, { recursive: true });
   }
 }

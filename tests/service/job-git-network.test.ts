@@ -91,17 +91,26 @@ async function fixture(t: TestContext) {
 
 test("actual HTTPS Git fetch and normal push use scoped credentials and exact prepared object identities", async t => {
   const f = await fixture(t); assert.equal((await f.store.inspectFetch(f.plan)).kind,"unproven");
+  const {expected: _expected,...selection}=f.plan;
+  f.git(["update-ref","refs/heads/refs/heads/main",f.plan.expected.hex]);
+  assert.deepEqual(await f.store.resolveFetch(selection,f.credentials),f.plan);
+  assert.deepEqual(await f.store.inspectBranch({...selection,branch:`codex/crew-${selection.jobId}`},f.credentials),{ref:`refs/heads/codex/crew-${selection.jobId}`,tip:null});
+  await assert.rejects(f.store.resolveFetch({...selection,branch:"missing"},f.credentials),BrokerGitRefused);
   const fetched = await f.store.fetch(f.plan,f.credentials); assert.deepEqual(fetched.commit,f.plan.expected);
   assert.equal((await f.store.inspectFetch(f.plan)).kind,"verified");
   const committed = await f.store.commit(f.commit), push = { ...f.plan, target: committed.commit, expectedOld: null };
   const { branch: _, expected: __, ...prepared } = push;
   await f.store.push(prepared,{ credentials: f.credentials, hooksDirectory: f.hooks });
+  assert.deepEqual(await f.store.inspectBranch({...selection,branch:`codex/crew-${selection.jobId}`},f.credentials),{ref:`refs/heads/codex/crew-${selection.jobId}`,tip:committed.commit});
   assert.equal((await f.store.inspectPush(prepared,f.credentials)).kind,"verified"); assert.equal(f.git(["rev-parse",gitPushRef(prepared)]),committed.commit.hex);
   assert.ok(f.requests.some(value => value.authenticated && value.path.endsWith("/git-upload-pack")));
   assert.ok(f.requests.some(value => value.authenticated && value.path.endsWith("/git-receive-pack")));
   assert.ok(f.tunnels.length > 0 && f.tunnels.every(value => value === "github.com:443"));
   assert.deepEqual(await readdir(join(f.store.config.directory,"crew-home")),[]);
   await assert.rejects(f.store.fetch(f.plan,f.credentials),BrokerGitRefused);
+  f.git(["update-ref","-d","refs/heads/main"]);
+  assert.deepEqual(await f.store.inspectBranch(selection,f.credentials),{ref:"refs/heads/main",tip:null});
+  await assert.rejects(f.store.resolveFetch(selection,f.credentials),BrokerGitRefused);
 });
 
 test("a lost HTTPS push reply is verified with read-only remote state and never sends another push", async t => {

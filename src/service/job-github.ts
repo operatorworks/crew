@@ -6,8 +6,8 @@ import { request as httpsRequest, Agent } from "node:https";
 import { lstat, mkdtemp, open, realpath, rm, writeFile, type FileHandle } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { z } from "zod";
-import { githubRepositorySchema } from "@birbcrew/client/contract";
-import { draftPullPlan, conversationCommentPlan, githubBranch, githubPrincipal, githubIssue, githubPull, githubConversationComment,
+import { githubRepositorySchema, githubBranchSchema as githubBranch } from "@birbcrew/client/contract";
+import { draftPullPlan, conversationCommentPlan, githubPrincipal, githubIssue, githubPull, githubConversationComment,
   githubNetworkFailure, githubRepositoryName, githubPullBinding, githubRepositoryFacts, githubPublicationBody, reconcileDraftPull, reconcileConversationComment } from "./job-github-contract.ts";
 
 export const githubApiVersion = "2026-03-10";

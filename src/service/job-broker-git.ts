@@ -12,7 +12,7 @@ import { candidateManifest } from "./job-candidate-contract.ts";
 import { candidateEntry, prepareCandidateTree } from "./job-candidate-tree.ts";
 import { encodeGitCommit, gitCommitPlan, gitObjectFormat, gitObjectId } from "./job-git-objects.ts";
 import { gitBundleHeader, gitBundleReceipt, gitBundleRef, gitBundleRequest } from "./job-git-bundle-contract.ts";
-import { gitFetchPlan, gitFetchRef, gitNetworkCredentials, gitNetworkPolicy, gitPushConfiguration, gitPushPlan, gitPushRef } from "./job-git-network.ts";
+import { gitBranchFetchRequest, gitFetchPlan, gitFetchRef, gitNetworkCredentials, gitNetworkPolicy, gitPushConfiguration, gitPushPlan, gitPushRef } from "./job-git-network.ts";
 
 const execute = promisify(execFile), maximumMetadataBytes = 32 * 1024 * 1024;
 const configuration = z.strictObject({ directory: z.string().refine(value => isAbsolute(value) && value !== "/" && !value.includes("\0")),
@@ -347,6 +347,29 @@ export class BrokerGitRepository {
       if (((await file.stat()).mode & 0o7777) !== 0o400) return { kind: "unproven" } as const;
       return { kind: "verified", receipt: await this.verifyBundle(request,file) } as const;
     } finally { await file.close(); }
+  }
+  async inspectBranch(input: unknown, credentialInput: unknown) {
+    const request = gitBranchFetchRequest.parse(input), credentials = gitNetworkCredentials.parse(credentialInput);
+    const policy = gitNetworkPolicy(request, credentials), ref = `refs/heads/${request.branch}`;
+    const bytes = await this.command([...policy.args, "ls-remote", "--heads", "--refs", "--", policy.remote, ref], true, policy.env);
+    if (!bytes.length) return { ref, tip: null };
+    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+    if (!text.endsWith("\n")) throw conflict();
+    let tip: z.infer<typeof gitObjectId> | null = null;
+    for (const line of text.slice(0, -1).split("\n")) {
+      const match = /^([a-f0-9]+)\t(refs\/heads\/[^\p{Cc}]+)$/u.exec(line);
+      if (!match) throw conflict();
+      const object = gitObjectId.parse({ format: this.config.format, hex: match[1] });
+      // ls-remote patterns match ref tails too. Only the complete requested
+      // ref can supply authority; a similarly named nested branch cannot.
+      if (match[2] === ref) { if (tip) throw conflict(); tip = object; }
+    }
+    return { ref, tip };
+  }
+  async resolveFetch(input: unknown, credentialInput: unknown) {
+    const request = gitBranchFetchRequest.parse(input), observed = await this.inspectBranch(request, credentialInput);
+    if (!observed.tip) throw conflict();
+    return gitFetchPlan.parse({ ...request, expected: observed.tip });
   }
   async fetch(input: unknown,credentialInput: unknown) {
     const plan = gitFetchPlan.parse(input); this.requireFormat(plan.expected); await this.verify();

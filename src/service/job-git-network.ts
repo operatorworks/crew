@@ -1,14 +1,15 @@
 import { isAbsolute } from "node:path";
 import { z } from "zod";
-import { githubRepositorySchema } from "@birbcrew/client/contract";
+import { githubRepositorySchema, githubBranchSchema as githubBranch } from "@birbcrew/client/contract";
 import { gitObjectId } from "./job-git-objects.ts";
-import { githubBranch, githubRepositoryName } from "./job-github-contract.ts";
+import { githubRepositoryName } from "./job-github-contract.ts";
 
 const path = z.string().min(1).max(4096).refine(value => isAbsolute(value) && !/[\p{Cc}]/u.test(value));
 const helper = path.refine(value => /^\/[A-Za-z0-9_./-]+$/.test(value));
 const uuid = z.uuid().overwrite(value => value.toLowerCase());
 const identity = z.strictObject({ jobId: uuid, operationId: uuid, repository: githubRepositorySchema, transport: z.enum(["https","ssh"]) });
-export const gitFetchPlan = identity.extend({ branch: githubBranch, expected: gitObjectId });
+export const gitBranchFetchRequest = identity.extend({ branch: githubBranch });
+export const gitFetchPlan = gitBranchFetchRequest.extend({ expected: gitObjectId });
 export const gitPushPlan = identity.extend({ expectedOld: gitObjectId.nullable(), target: gitObjectId })
   .refine(value => value.expectedOld === null || value.expectedOld.format === value.target.format);
 export const gitNetworkCredentials = z.discriminatedUnion("kind",[

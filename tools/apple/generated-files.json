@@ -1,20 +1,20 @@
 {
   "configSha256": "bbe8108808c5d6251a4dc7d593fd534305973e93ee8c08068affccb0988b8f83",
-  "contractSha256": "f8467e197f610ffc4bce041d703c06fbd7803a78d8016654e43167751aeeb183",
+  "contractSha256": "1c0a4d112f15002627f21c01c1dbe465410676025f071a72d97b9bce3cc134b7",
   "files": {
     "Client.swift": "7ab552afaf8e5a1e700ea0ca47d7fa76c7a5ea130ff2294b2bb20ed992a4effd",
     "Types+Components+Headers.swift": "b98a3f97c4cb97176fe979d198d2a3705972f99e4346887f0af4a266c6de8365",
     "Types+Components+Parameters.swift": "d595dcdbd4f83d327e4c2ac0afd0c24e1f480a8a51080b3317e3705ecfc805d4",
     "Types+Components+RequestBodies.swift": "00a9569f70ba89057fd5fd14b4ecbbad8a34d6941e8bb905c57dc198873116d5",
     "Types+Components+Responses.swift": "2b39fa73f6b9c15385e650dfd389592c0641b398fd441521861a48fab72dbef9",
-    "Types+Components+Schemas.swift": "5465bf02274a6b0a117668a3f1b32b128fa92c8aa4c925bea17d6fe224a19ea2",
+    "Types+Components+Schemas.swift": "674cbef35d05f04d83a53194ca4ac05129862b66e3eae935e5d7f8bb96fe66ff",
     "Types+Components.swift": "a823627f9eccdb71d20853743709c54609c76fe51096cd751aa2493f3f828a38",
     "Types+Operations.swift": "2ca4053e59f15b9914875a3b67ff6feadb79e69f93d3962ce9846a6c7c993593",
     "Types.swift": "55a235edab2d4f40e851f2779f0d20982aadd72f55bfdf37d65d6fefec676a26"
   },
   "generatorCommit": "39d49cf22abab58a07f02bb76808b5d2839b294a",
   "generatorLockSha256": "4ca3031b18b034654380c44c4f6170465dfaccd02f6bc3187a64e8548058ef59",
-  "normalizedContractSha256": "4fd26e488c02901a4ae16f0bbc4ead3745466e57bbff3c61289424425d1e6e1e",
+  "normalizedContractSha256": "183f1d140a9a05f05d4fcc9f80d11ef4e3111f42fa53f9599796a7c15b0fb495",
   "normalizerSha256": "2c326c4de7177008a1eb3b2daa735c7b76f6126f86a973f9598210f0d59bea68",
   "pinsSha256": "0abd2b145c2a278f0653cf5ca1b0c98c350c321fd1c705ff804b1881dc06d477"
 }

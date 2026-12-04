@@ -11,8 +11,9 @@ export const brokerWorkerFactsBytes = 4 * 1024 ** 2;
 const github = { principal: githubPrincipal, repository: githubRepositoryFacts };
 const reference = z.string().min(1).max(512);
 export const brokerWorkerFacts = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("fetch"), commit: gitObjectId, ref: reference, bundle: gitBundleReceipt, sourceTree: gitSourceTreeReceipt.optional() })
+  z.strictObject({ kind: z.literal("fetch"), commit: gitObjectId, ref: reference, bundle: gitBundleReceipt, sourceTree: gitSourceTreeReceipt.optional(), jobBranch: z.strictObject({ ref: reference, tip: gitObjectId.nullable() }).optional() })
     .refine(value => canonicalDigest(value.commit) === canonicalDigest(value.bundle.commit) &&
+      (!value.jobBranch?.tip || value.jobBranch.tip.format === value.commit.format) &&
       (!value.sourceTree || (canonicalDigest(value.commit) === canonicalDigest(value.sourceTree.commit) && value.sourceTree.sourceId === value.bundle.bundleId))),
   z.strictObject({ kind: z.literal("commit"), commit: gitObjectId, tree: gitObjectId, parent: gitObjectId.nullable(), metadataDigest: digest, manifestDigest: digest }),
   z.strictObject({ kind: z.literal("export_bundle"), bundle: gitBundleReceipt }),

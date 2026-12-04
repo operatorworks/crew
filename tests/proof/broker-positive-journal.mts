@@ -1,3 +1,5 @@
+import { publicationToolRequest } from "@birbcrew/client/contract";
+import { gitObjectId } from "../../src/service/job-git-objects.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
@@ -27,19 +29,20 @@ const rpc=z.discriminatedUnion("action",[
 /** Fixture-only coordinator: the normal journal runs on this host while the
  * actual Root service uses its independent SQL connection inside the owned VM.
  * The Native proposal is controlled data; no model provider is contacted. */
-export async function positiveBrokerJournal(input:{store:MemberStore;pool:Pool;auth:DeviceAuth;authorization:string;ownerId:string;memberId:string;installationId:string}) {
+export async function positiveBrokerJournal(input:{store:MemberStore;pool:Pool;auth:DeviceAuth;authorization:string;ownerId:string;memberId:string;installationId:string;request:z.infer<typeof publicationToolRequest>}) {
   const jobs=new JobStore(),commands=new JobCommands(),executions=new JobExecutions(),journal=new JobOperations();
-  const key={ownerId:input.ownerId,jobId:randomUUID()},commandId=randomUUID();
-  await input.auth.within(input.authorization,(db,actor)=>jobs.create(db,actor,input.memberId,{jobId:key.jobId,commandId,title:"Actual SQL-authorized broker read",text:"Read fixture/repository#1"}));
+  const key={ownerId:input.ownerId,jobId:randomUUID()},commandId=randomUUID(),request=input.request;
+  const ownerText = request.kind === "read_github_issue" ? "Read fixture/repository#1" : "Fetch fixture/repository main";
+  await input.auth.within(input.authorization,(db,actor)=>jobs.create(db,actor,input.memberId,{jobId:key.jobId,commandId,title:"Actual SQL-authorized broker operation",text:ownerText}));
   const acquired=await input.store.transaction(db=>executions.acquire(db,key));assert.equal(acquired.kind,"acquired");if(acquired.kind!=="acquired")throw new Error("No fixture execution");
-  const execution=acquired.execution,model={api:"fixture",provider:"fixture",id:"fixture"},nativeCallId="owned-actual-broker-read";
-  const request={kind:"read_github_issue",repository:{host:"github.com",owner:"fixture",name:"repository"},number:1};
+  const execution=acquired.execution,model={api:"fixture",provider:"fixture",id:"fixture"},nativeCallId="owned-actual-broker-"+request.kind;
   await input.store.transaction(async db=>{
     await commands.initialize(db,key,model);await commands.applyMessage(db,{...key,commandId});
     const job=await jobs.get(db,key.ownerId,key.jobId),{rows:[row]}=await db.query("SELECT checkpoint FROM birbcrew_ts.job_episodes WHERE episode_id=$1",[job.activeEpisode]);
     const checkpoint=parseCodingCheckpoint(codingJson.read(row.checkpoint));
-    const proposal={...fauxAssistantMessage([fauxToolCall("read_github_issue",{repository:request.repository,number:1},{id:nativeCallId})],{stopReason:"toolUse"}),api:model.api,provider:model.provider,model:model.id,thinkingLevel:"off"};
-    const next=parseCodingCheckpoint({...checkpoint,pending:{proposal,slots:[{kind:"proposed",nativeCallId,toolName:"read_github_issue"}]}});
+    const {kind: _kind,...toolInput}=request;
+    const proposal={...fauxAssistantMessage([fauxToolCall(request.kind,toolInput,{id:nativeCallId})],{stopReason:"toolUse"}),api:model.api,provider:model.provider,model:model.id,thinkingLevel:"off"};
+    const next=parseCodingCheckpoint({...checkpoint,pending:{proposal,slots:[{kind:"proposed",nativeCallId,toolName:request.kind}]}});
     await db.query("UPDATE birbcrew_ts.job_episodes SET checkpoint=$2 WHERE episode_id=$1",[job.activeEpisode,codingJson.stringify(next)]);
   });
   const token=randomUUID(),counts={prepare:0,complete:0,acknowledge:0},failures:unknown[]=[];
@@ -71,13 +74,17 @@ export async function positiveBrokerJournal(input:{store:MemberStore;pool:Pool;a
     reply.writeHead(200,{"Content-Type":"application/json"});reply.end(JSON.stringify(result));
   })().catch(error=>{failures.push(error);process.stderr.write(JSON.stringify({event:"owned_broker_journal_refused",error:error instanceof Error?error.message:"unknown"})+"\n");if(!reply.headersSent)reply.writeHead(500);reply.end();});});
   server.listen(0,"127.0.0.1");await once(server,"listening");const address=server.address();assert.ok(address && typeof address!=="string");
-  return {configuration:{jobId:key.jobId,generation:execution.generation,adoptionId:execution.adoptionId,endpoint:"http://proof-journal.internal:8743/journal",token},mapping:{"proof-journal.internal:8743":`127.0.0.1:${address.port}`},
-    async verify(expectedBody:string){
+  const hostname=request.kind === "read_github_issue" ? "proof-journal.internal" : "proof-fetch-journal.internal";
+  return {configuration:{jobId:key.jobId,generation:execution.generation,adoptionId:execution.adoptionId,endpoint:`http://${hostname}:8743/journal`,token},mapping:{[hostname+":8743"]:`127.0.0.1:${address.port}`},
+    async verify(expected:{kind:"read_issue";body:string}|{kind:"fetch";commit:z.infer<typeof gitObjectId>}){
       assert.deepEqual(failures,[]);assert.deepEqual(counts,{prepare:2,complete:2,acknowledge:2});assert.ok(operationId);
       const operation=await input.store.transaction(db=>journal.get(db,{ownerId:key.ownerId,operationId}));
       assert.equal(operation.state.kind,"completed");assert.equal(operation.delivered,true);
-      if(operation.state.kind!=="completed" || !("version" in operation.state) || operation.state.evidence.backend!=="broker" || operation.state.evidence.worker?.facts.kind!=="read_issue")throw new Error("Missing exact committed broker facts");
-      assert.equal(operation.state.evidence.worker.facts.issue.body,expectedBody);assert.equal(operation.state.result.isError,false);
+      if(operation.state.kind!=="completed" || !("version" in operation.state) || operation.state.evidence.backend!=="broker" || !operation.state.evidence.worker)throw new Error("Missing exact committed broker facts");
+      const facts=operation.state.evidence.worker.facts;
+      if(expected.kind==="read_issue") {assert.equal(facts.kind,"read_issue");if(facts.kind!=="read_issue")throw new Error("Wrong read facts");assert.equal(facts.issue.body,expected.body);}
+      else {assert.equal(facts.kind,"fetch");if(facts.kind!=="fetch")throw new Error("Wrong fetch facts");assert.deepEqual(facts.commit,expected.commit);assert.ok(facts.sourceTree);assert.equal(facts.sourceTree.sourceId,operationId);assert.deepEqual(facts.jobBranch,{ref:`refs/heads/codex/crew-${key.jobId}`,tip:null});}
+      assert.equal(operation.state.result.isError,false);
       const row=(await input.pool.query("SELECT count(*)::int AS operations,count(physical_start_nonce)::int AS starts,count(effect_result_receipt)::int AS acknowledgments FROM birbcrew_ts.job_operations WHERE job_id=$1",[key.jobId])).rows[0];
       assert.deepEqual(row,{operations:1,starts:1,acknowledgments:1});
       assert.equal((await input.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_native_results WHERE job_id=$1",[key.jobId])).rows[0].n,1);

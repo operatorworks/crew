@@ -1,13 +1,10 @@
 import { z } from "zod";
-import { githubRepositorySchema, utf8Text } from "@birbcrew/client/contract";
+import { githubRepositorySchema, githubBranchSchema as githubBranch, utf8Text } from "@birbcrew/client/contract";
 import { gitObjectId } from "./job-git-objects.ts";
 
 const identifier = z.int().positive().max(Number.MAX_SAFE_INTEGER);
 const timestamp = z.iso.datetime();
 export const githubPrincipal = z.object({ id: identifier, login: z.string().min(1).max(100) });
-export const githubBranch = utf8Text(240).min(1).refine(value => !/[\p{Cc}\s~^:?*\[\\]/u.test(value) &&
-  !value.startsWith("-") && !value.includes("..") && !value.includes("@{") && value !== "@" &&
-  value.split("/").every(part => part.length > 0 && !part.startsWith(".") && !part.endsWith(".") && !part.endsWith(".lock")));
 const repository = z.object({ id: identifier, full_name: z.string().min(3).max(256) });
 const tip = z.object({ ref: githubBranch, sha: z.string().regex(/^[a-f0-9]{40}$/), repo: repository.nullable() });
 export const githubPull = z.object({ id: identifier, number: identifier, node_id: z.string().min(1).max(256),

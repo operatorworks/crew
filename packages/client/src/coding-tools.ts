@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { githubRepositorySchema } from "./publication.ts";
+import { githubRepositorySchema, githubBranchSchema } from "./publication.ts";
 
 const unicode = z.string().refine(value => value.isWellFormed(), "Use well-formed Unicode text");
 const path = unicode.min(1).max(1024).refine(value =>
@@ -20,7 +20,10 @@ export const workspaceToolKind = z.enum(workspaceToolRequest.options.map(option 
 export type WorkspaceToolRequest = z.infer<typeof workspaceToolRequest>;
 export const publicationToolRequests = {
   read_github_issue: z.strictObject({ kind: z.literal("read_github_issue"), repository: githubRepositorySchema, number: z.int().positive().max(Number.MAX_SAFE_INTEGER) }),
+  fetch_repository: z.strictObject({ kind: z.literal("fetch_repository"), repository: githubRepositorySchema, branch: githubBranchSchema, transport: z.enum(["ssh", "https"]) }),
 };
+export const publicationToolRequest = z.discriminatedUnion("kind", [publicationToolRequests.read_github_issue, publicationToolRequests.fetch_repository]);
+export const publicationToolKind = z.enum(publicationToolRequest.options.map(option => option.shape.kind.value));
 export const codingToolRequests = { ...workspaceToolRequests, ...publicationToolRequests };
 export const codingToolRequest = z.discriminatedUnion("kind", [codingToolRequests.read, ...Object.values(codingToolRequests).filter(request => request !== codingToolRequests.read)]);
 export type CodingToolRequest = z.infer<typeof codingToolRequest>;

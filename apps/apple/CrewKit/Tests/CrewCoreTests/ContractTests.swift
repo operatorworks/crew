@@ -172,3 +172,20 @@ struct NativeFixtures: Decodable, Sendable {
         #expect(throws: (any Error).self) { try ContractValidation.codingRequest(decode("acme", number)) }
     }
 }
+
+@Test func repositoryFetchContractPreservesBranchesAndRejectsExpandedScope() throws {
+    func decode(_ branch: String, transport: String = "ssh") throws -> Components.Schemas.CodingToolRequest {
+        let value: [String: Any] = ["kind": "fetch_repository", "repository": ["host": "github.com", "owner": "acme", "name": "widget"],
+                                    "branch": branch, "transport": transport]
+        return try CrewJSON.decoder().decode(Components.Schemas.CodingToolRequest.self, from: JSONSerialization.data(withJSONObject: value))
+    }
+    let request = try decode("feature/e\u{301}-🪶")
+    try ContractValidation.codingRequest(request)
+    guard case .case8(let fetch) = request else { Issue.record("Expected a repository fetch"); return }
+    #expect(fetch.branch == "feature/e\u{301}-🪶")
+    try ContractValidation.codingRequest(decode(String(repeating: "🪶", count: 60), transport: "https"))
+    for branch in ["", "-upload-pack", "main..other", "main@{1}", "foo//bar", "foo/.git", "foo.lock", "foo.", "foo bar", "foo\\bar", "x\u{FEFF}", String(repeating: "🪶", count: 61)] {
+        #expect(throws: (any Error).self) { try ContractValidation.codingRequest(decode(branch)) }
+    }
+    #expect(throws: (any Error).self) { try ContractValidation.codingRequest(decode("main", transport: "file")) }
+}

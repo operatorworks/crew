@@ -1,3 +1,4 @@
+import { stageBrokerPrograms } from "./broker-programs-local.mts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -20,7 +21,7 @@ const image = await ensureImageSelector(imageId,arch === "arm64" ? "aarch64" : "
 const repository = new URL("../../",import.meta.url), prefix = "/opt/crew-candidate-allocator";
 const inputs: Array<{ path: string; digest: string }> = [];
 const hash = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
-for (const path of ["tests/proof/candidate-allocator-local.mts", "tests/proof/broker-dispatch-fixture.mts", "tests/proof/broker-positive-journal.mts", "tests/proof/broker-github-witness.mts"]) inputs.push({ path, digest: hash(await readFile(new URL(path, repository))) });
+for (const path of ["tests/proof/candidate-allocator-local.mts", "tests/proof/broker-dispatch-fixture.mts", "tests/proof/broker-positive-journal.mts", "tests/proof/broker-programs-local.mts", "tests/proof/broker-fetch-seed.mts", "tests/proof/broker-github-witness.mts"]) inputs.push({ path, digest: hash(await readFile(new URL(path, repository))) });
 const { httpHooks } = createHttpHooks({ allowedHosts: [] });
 let vm: VM | null = null, pid: number | null = null, birth: string | null = null;
 async function observedBirth(target: number) {
@@ -38,6 +39,7 @@ try {
   await vm.start(); pid = z.int().positive().parse(vm.getHostPid()); birth = await observedBirth(pid); assert.ok(birth);
   assert.equal((await stat(`/proc/${pid}`)).uid,process.getuid?.());
   const activeVm = vm;
+  const hostPrograms = sqlFixture ? await stageBrokerPrograms(vm, "pinned") : [];
   async function stage(path: string,bytes: Buffer) {
     await activeVm.fs.mkdir(dirname(join(prefix,path)),{ recursive: true, mode: 0o755 });
     await activeVm.fs.writeFile(join(prefix,path),bytes); inputs.push({ path, digest: hash(bytes) });
@@ -58,6 +60,7 @@ try {
   await source("tests/proof/candidate-allocator-server.mts");
   await source("tests/proof/broker-dispatch-guest.mts");
   await source("tests/proof/broker-gh-transport-guest.mts");
+  await source("tests/proof/broker-ssh-guest.mts");
   await source("tests/proof/broker-resolver-guest.mts");
   inputs.push({ path: "packaging/coding-tools/quota-guard.h", digest: hash(await readFile(new URL("packaging/coding-tools/quota-guard.h", repository))) });
   async function dependency(local: URL,destination: string) {
@@ -92,6 +95,7 @@ try {
     }
     await packageFiles("pg");
     await vm.fs.writeFile("/run/crew-broker-dispatch-owned.json", JSON.stringify(sqlFixture.configuration));
+    await vm.fs.writeFile("/run/crew-fetch-owned.bundle", sqlFixture.qualificationPrograms.seedBundle);
     await vm.fs.writeFile("/usr/bin/gh",sqlFixture.qualificationPrograms.gh);
     inputs.push({path:"qualified-gh-2.106.0",digest:hash(sqlFixture.qualificationPrograms.gh)});
     await vm.fs.mkdir("/usr/local/share/ca-certificates",{recursive:true,mode:0o755});
@@ -153,7 +157,7 @@ try {
   const descriptors = await Promise.allSettled((await readdir(`/proc/${pid}/fd`)).map(fd => readlink(`/proc/${pid}/fd/${fd}`)));
   assert.ok(descriptors.some(result => result.status === "fulfilled" && result.value.includes("kvm-vm")));
   assert.equal(await observedBirth(pid),birth);
-  evidence = { currentHostAllocatorVm: "passed", imageId, qemuPid: pid, qemuBirth: birth, actualKvmDescriptorObserved: true, ...verified, brokerWorkspaceProof: brokerVerified,
+  evidence = { hostPrograms, currentHostAllocatorVm: "passed", imageId, qemuPid: pid, qemuBirth: birth, actualKvmDescriptorObserved: true, ...verified, brokerWorkspaceProof: brokerVerified,
     ...(sqlFixture ? { actualSqlProof: await sqlFixture.verify() } : {}), inputs };
 } finally {
   await vm?.close();

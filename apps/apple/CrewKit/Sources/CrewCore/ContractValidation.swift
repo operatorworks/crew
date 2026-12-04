@@ -124,6 +124,12 @@ public enum ContractValidation {
             guard !value.isEmpty, value.utf16.count <= 1024, !value.hasPrefix("/"), !value.contains("\\"), !value.utf8.contains(0),
                   value == "." || value.split(separator: "/", omittingEmptySubsequences: false).allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." }) else { throw CrewFailure.invalidResponse }
         }
+        func repository(_ owner: String, _ name: String) throws {
+            for component in [owner, name] {
+                guard (1...100).contains(component.utf8.count), component != ".", component != "..",
+                      component.range(of: "^[a-z0-9_.-]+$", options: .regularExpression) != nil else { throw CrewFailure.invalidResponse }
+            }
+        }
         func fileBody(_ value: String) throws { guard value.utf8.count <= 256 * 1024 else { throw CrewFailure.invalidResponse } }
         switch value {
         case .case1(let read):
@@ -143,11 +149,17 @@ public enum ContractValidation {
             try path(command.cwd ?? "."); try text(command.command, bytes: 32768, nonempty: true)
             guard (1...600000).contains(command.timeoutMs ?? 600000) else { throw CrewFailure.invalidResponse }
         case .case7(let issue):
-            for component in [issue.repository.owner, issue.repository.name] {
-                guard (1...100).contains(component.utf8.count), component != ".", component != "..",
-                      component.range(of: "^[a-z0-9_.-]+$", options: .regularExpression) != nil else { throw CrewFailure.invalidResponse }
-            }
+            try repository(issue.repository.owner, issue.repository.name)
             guard (1...9_007_199_254_740_991).contains(issue.number) else { throw CrewFailure.invalidResponse }
+        case .case8(let fetch):
+            try repository(fetch.repository.owner, fetch.repository.name)
+            try text(fetch.branch, bytes: 240, nonempty: true)
+            guard fetch.branch.range(of: #"[\p{Cc}\s~^:?*\[\\]"#, options: .regularExpression) == nil,
+                  !fetch.branch.contains("\u{FEFF}"), !fetch.branch.hasPrefix("-"), !fetch.branch.contains(".."),
+                  !fetch.branch.contains("@{"), fetch.branch != "@",
+                  fetch.branch.split(separator: "/", omittingEmptySubsequences: false).allSatisfy({
+                      !$0.isEmpty && !$0.hasPrefix(".") && !$0.hasSuffix(".") && !$0.hasSuffix(".lock")
+                  }) else { throw CrewFailure.invalidResponse }
         }
     }
     public static func member(_ value: Components.Schemas.Member) throws {

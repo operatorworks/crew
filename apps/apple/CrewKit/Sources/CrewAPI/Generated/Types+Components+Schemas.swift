@@ -4052,6 +4052,130 @@ extension Components {
             }
             /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case7`.
             case case7(Components.Schemas.CodingToolRequest.Case7Payload)
+            /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case8`.
+            public struct Case8Payload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case8/kind`.
+                @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case fetchRepository = "fetch_repository"
+                }
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case8/kind`.
+                public var kind: Components.Schemas.CodingToolRequest.Case8Payload.KindPayload
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case8/repository`.
+                public struct RepositoryPayload: Codable, Hashable, Sendable {
+                    /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case8/repository/host`.
+                    @frozen public enum HostPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                        case github_com = "github.com"
+                    }
+                    /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case8/repository/host`.
+                    public var host: Components.Schemas.CodingToolRequest.Case8Payload.RepositoryPayload.HostPayload
+                    /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case8/repository/owner`.
+                    public var owner: Swift.String
+                    /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case8/repository/name`.
+                    public var name: Swift.String
+                    /// Creates a new `RepositoryPayload`.
+                    ///
+                    /// - Parameters:
+                    ///   - host:
+                    ///   - owner:
+                    ///   - name:
+                    public init(
+                        host: Components.Schemas.CodingToolRequest.Case8Payload.RepositoryPayload.HostPayload,
+                        owner: Swift.String,
+                        name: Swift.String
+                    ) {
+                        self.host = host
+                        self.owner = owner
+                        self.name = name
+                    }
+                    public enum CodingKeys: String, CodingKey {
+                        case host
+                        case owner
+                        case name
+                    }
+                    public init(from decoder: any Swift.Decoder) throws {
+                        let container = try decoder.container(keyedBy: CodingKeys.self)
+                        self.host = try container.decode(
+                            Components.Schemas.CodingToolRequest.Case8Payload.RepositoryPayload.HostPayload.self,
+                            forKey: .host
+                        )
+                        self.owner = try container.decode(
+                            Swift.String.self,
+                            forKey: .owner
+                        )
+                        self.name = try container.decode(
+                            Swift.String.self,
+                            forKey: .name
+                        )
+                        try decoder.ensureNoAdditionalProperties(knownKeys: [
+                            "host",
+                            "owner",
+                            "name"
+                        ])
+                    }
+                }
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case8/repository`.
+                public var repository: Components.Schemas.CodingToolRequest.Case8Payload.RepositoryPayload
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case8/branch`.
+                public var branch: Swift.String
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case8/transport`.
+                @frozen public enum TransportPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case ssh = "ssh"
+                    case https = "https"
+                }
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case8/transport`.
+                public var transport: Components.Schemas.CodingToolRequest.Case8Payload.TransportPayload
+                /// Creates a new `Case8Payload`.
+                ///
+                /// - Parameters:
+                ///   - kind:
+                ///   - repository:
+                ///   - branch:
+                ///   - transport:
+                public init(
+                    kind: Components.Schemas.CodingToolRequest.Case8Payload.KindPayload,
+                    repository: Components.Schemas.CodingToolRequest.Case8Payload.RepositoryPayload,
+                    branch: Swift.String,
+                    transport: Components.Schemas.CodingToolRequest.Case8Payload.TransportPayload
+                ) {
+                    self.kind = kind
+                    self.repository = repository
+                    self.branch = branch
+                    self.transport = transport
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case kind
+                    case repository
+                    case branch
+                    case transport
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.kind = try container.decode(
+                        Components.Schemas.CodingToolRequest.Case8Payload.KindPayload.self,
+                        forKey: .kind
+                    )
+                    self.repository = try container.decode(
+                        Components.Schemas.CodingToolRequest.Case8Payload.RepositoryPayload.self,
+                        forKey: .repository
+                    )
+                    self.branch = try container.decode(
+                        Swift.String.self,
+                        forKey: .branch
+                    )
+                    self.transport = try container.decode(
+                        Components.Schemas.CodingToolRequest.Case8Payload.TransportPayload.self,
+                        forKey: .transport
+                    )
+                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                        "kind",
+                        "repository",
+                        "branch",
+                        "transport"
+                    ])
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case8`.
+            case case8(Components.Schemas.CodingToolRequest.Case8Payload)
             public init(from decoder: any Swift.Decoder) throws {
                 var errors: [any Swift.Error] = []
                 do {
@@ -4096,6 +4220,12 @@ extension Components {
                 } catch {
                     errors.append(error)
                 }
+                do {
+                    self = .case8(try .init(from: decoder))
+                    return
+                } catch {
+                    errors.append(error)
+                }
                 throw Swift.DecodingError.failedToDecodeOneOfSchema(
                     type: Self.self,
                     codingPath: decoder.codingPath,
@@ -4117,6 +4247,8 @@ extension Components {
                 case let .case6(value):
                     try value.encode(to: encoder)
                 case let .case7(value):
+                    try value.encode(to: encoder)
+                case let .case8(value):
                     try value.encode(to: encoder)
                 }
             }

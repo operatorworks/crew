@@ -1,3 +1,4 @@
+import { publicationToolRequests } from "@birbcrew/client/contract";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
@@ -56,10 +57,15 @@ test("repository and transport changes require new approval even when later owne
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { codingJson } from "../../src/service/coding-json.ts";
 
-test("repository cards cancel the original effect, release capacity, and apply only the exact owner choice", async t => {
+const repositoryRequests = [
+  publicationToolRequests.read_github_issue.parse({kind:"read_github_issue",repository,number:17}),
+  publicationToolRequests.fetch_repository.parse({kind:"fetch_repository",repository,branch:"main",transport:"ssh"}),
+];
+for (const request of repositoryRequests) test(`repository cards for ${request.kind} cancel the original effect, release capacity, and apply only the exact owner choice`, async t => {
+  const {kind,...toolInput}=request;
   for (const mode of ["approve", "reject", "paused approval", "interrupted approval", "stop", "rollback", "stale version"] as const) await t.test(mode, async t => {
     const f = await controllerFixture(t, (_context, ordinal) => ordinal === 1 ? fauxAssistantMessage([
-      fauxToolCall("read_github_issue", {repository,number:17}, {id:"issue-needs-permission"}),
+      fauxToolCall(kind, toolInput, {id:"issue-needs-permission"}),
       fauxToolCall("write_file", {path:"must-not-run",text:"untrusted",expectedDigest:null}, {id:"later-write"}),
       fauxToolCall("ask_owner", {question:"Later question"}, {id:"later-question"}),
     ], {stopReason:"toolUse"}) : fauxAssistantMessage("Observed owner decision."));
@@ -113,8 +119,9 @@ test("repository cards cancel the original effect, release capacity, and apply o
   });
 });
 
-test("repository approval expires on the service clock without an app decision or physical dispatch", async t => {
-  const f = await controllerFixture(t, () => fauxAssistantMessage([fauxToolCall("read_github_issue", {repository,number:17}, {id:"expired-issue"})],{stopReason:"toolUse"}));
+for (const request of repositoryRequests) test(`repository approval for ${request.kind} expires on the service clock without an app decision or physical dispatch`, async t => {
+  const {kind,...toolInput}=request;
+  const f = await controllerFixture(t, () => fauxAssistantMessage([fauxToolCall(kind, toolInput, {id:"expired-issue"})],{stopReason:"toolUse"}));
   t.mock.timers.enable({apis:["Date"],now:Date.now()-25*60*60*1000});
   try { await f.controller().tick(f.key,f.context); } finally { t.mock.timers.reset(); }
   const card = (await f.pool.query("SELECT body,closed_at FROM birbcrew_ts.job_cards")).rows[0];

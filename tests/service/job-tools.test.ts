@@ -32,6 +32,6 @@ test("untrusted proposals cannot supply host paths, runtime flags, credentials o
   }
   for (const name of ["exec_host", "merge", "push", "checkout", "read_credentials"]) assert.throws(() => parseCodingTool({ name, arguments: {} }));
   assert.throws(() => parseCodingTool({ name: "write_file", arguments: { path: "large", text: "💥".repeat(65537), expectedDigest: null } }));
-  assert.equal(codingToolDefinitions.length, 7);
+  assert.equal(codingToolDefinitions.length, 8);
   assert.ok(codingToolDefinitions.every(tool => tool.parameters.additionalProperties === false));
 });

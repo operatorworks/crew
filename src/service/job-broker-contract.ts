@@ -1,13 +1,13 @@
 import { brokerWorkerEvidence, brokerWorkerResult } from "./job-broker-facts.ts";
 import { z } from "zod";
-import { githubRepositorySchema } from "@birbcrew/client/contract";
+import { githubRepositorySchema, githubBranchSchema as githubBranch } from "@birbcrew/client/contract";
 import { canonicalDigest } from "./canonical-json.ts";
 import { effectScope, operationResult } from "./job-operation-contract.ts";
 import { physicalStartReceipt, physicalStartTarget } from "./job-physical-start-contract.ts";
 import { brokerLaunchReceipt, brokerResourcePolicy, brokerViewReceipt } from "./job-broker-launch-contract.ts";
-import { gitFetchPlan, gitPushPlan } from "./job-git-network.ts";
+import { gitFetchPlan, gitBranchFetchRequest, gitPushPlan } from "./job-git-network.ts";
 import { gitCommitPlan, gitObjectId } from "./job-git-objects.ts";
-import { draftPullPlan, conversationCommentPlan, githubBranch } from "./job-github-contract.ts";
+import { draftPullPlan, conversationCommentPlan } from "./job-github-contract.ts";
 import { candidateReceipt } from "./job-candidate-contract.ts";
 
 const uuid = z.uuid().overwrite(value => value.toLowerCase()), digest = z.string().regex(/^[a-f0-9]{64}$/);
@@ -17,7 +17,7 @@ const numbered = repository.extend({ number: positive });
 /** Fixed worker recipes. Paths, credentials, programs, environment and arbitrary
  * API endpoints are deliberately absent from persisted operation plans. */
 export const brokerRecipe = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("fetch"), plan: gitFetchPlan }),
+  z.strictObject({ kind: z.literal("fetch"), plan: z.union([gitFetchPlan, gitBranchFetchRequest]) }),
   z.strictObject({ kind: z.literal("commit"), plan: gitCommitPlan, candidate: candidateReceipt }),
   z.strictObject({ kind: z.literal("push"), plan: gitPushPlan }),
   z.strictObject({ kind: z.literal("export_bundle"), bundleId: uuid, tip: gitObjectId }),

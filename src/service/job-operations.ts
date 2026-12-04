@@ -65,7 +65,7 @@ export type JobOperation = z.infer<typeof operation>;
 const reserveInput = scope.extend({ episodeId: uuid, nativeCallId: z.string().min(1).max(256), kind: operationKind, input: z.json(),
   firstStart: physicalStartProtocol.optional() });
 function preparedReserve(value: z.infer<typeof reserveInput>) {
-  return { ...value, firstStart: physicalStartProtocol.parse(value.firstStart ?? (value.kind === "read_github_issue" ? "sql_nonce_v1" : "legacy_runtime")) };
+  return { ...value, firstStart: physicalStartProtocol.parse(value.firstStart ?? (jobOperationDescriptor(value.kind).descriptor.backend === "broker" ? "sql_nonce_v1" : "legacy_runtime")) };
 }
 const target = scope.extend({ operationId: uuid, attemptId: uuid });
 const authority = z.strictObject({ generation, adoptionId: uuid, phase: z.enum(["active", "quiesced"]), termination: workerTermination.nullable() });
@@ -219,7 +219,7 @@ export class JobOperations {
     }
     const id = randomUUID(), attempt = randomUUID(), descriptor = jobOperationDescriptor(value.kind);
     const publication = new JobPublication();
-    const prepared = value.kind === "read_github_issue" ? (cancellation ? null : await publication.prepareIssue(db, { ...value, request: value.input })) :
+    const prepared = value.kind === "read_github_issue" || value.kind === "fetch_repository" ? (cancellation ? null : await publication.prepare(db, { ...value, operationId: id, request: value.input })) :
       { kind: "prepared", prepared: prepareWorkspaceOperation(value.kind).prepared } as const;
     if (prepared?.kind === "approval_required") cancellation = "owner_approval";
     const preparation = prepared?.kind === "prepared" ? prepared.prepared : null;
@@ -513,9 +513,9 @@ export class JobOperations {
     return {kind:"start",operation:assigned,containerName:`crew-attempt-${saved.attemptId}`} as const;
   }
   private async prepareNeverStarted(db: PoolClient, saved: JobOperation) {
-    if (saved.kind === "read_github_issue") {
+    if (saved.kind === "read_github_issue" || saved.kind === "fetch_repository") {
       if (!saved.prepared || saved.prepared.backend !== "broker") throw new OperationRefused("operation_conflict");
-      const current = await new JobPublication().prepareIssue(db, { ...saved, generation: generation.parse(saved.generation), request: saved.input });
+      const current = await new JobPublication().prepare(db, { ...saved, generation: generation.parse(saved.generation), request: saved.input });
       if (current.kind !== "prepared" || canonicalDigest(current.prepared) !== saved.preparedDigest) throw new OperationRefused("operation_conflict");
       return saved;
     }

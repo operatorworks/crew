@@ -5,13 +5,14 @@ broker. The broker retains a supervised handle, obtains an independent SQL
 first-start grant, and opens that handle's gate once. The operation journal
 commits the complete result before acknowledging the broker receipt.
 
-The model can request `read_github_issue`. Repository permission comes from an
+The model can request `read_github_issue` and `fetch_repository`. Repository permission comes from an
 applied authenticated owner message naming that exact repository, or an exact
-owner approval card. A changed repository requires another card. Approval
+owner approval card. Initial owner-text binding uses SSH; another transport and
+a changed repository require an owner card. Approval
 settles the original request as never executed; the model must make a fresh
 request. Pause and Interrupt retain the card, Stop closes it, and the service
-expires unanswered cards without an app connection. Checkout and mutation
-recipes still need their publication orchestration before they become tools.
+expires unanswered cards without an app connection. Checkout and publication writes still need their orchestration before they
+become tools.
 
 The launcher accepts a protected cgroup root, attempt UUID, credential UID/GID,
 root-owned Node and worker files, a random gate nonce, and a trusted allocator
@@ -123,6 +124,35 @@ quotas and resource limits must also bound unpacked storage and Git's memory.
 The fixed recipes follow Git's [bundle format](https://git-scm.com/docs/bundle-format)
 and [bundle commands](https://git-scm.com/docs/git-bundle).
 
+## Journaled branch fetching
+
+`fetch_repository` takes an exact repository, branch and SSH/HTTPS transport.
+It uses the same operation journal, owner binding, scoped approval lifecycle,
+workspace preparation and independent SQL first-start protocol as issue reads.
+The service chooses its operation UUID and prepares the fixed recipe without
+contacting Git. SQL independently checks the repository, transport, branch,
+operation identity and actual workspace receipt. Changing the transport away
+from the initial SSH default requires an owner card even when owner text names
+the repository. Approval never executes the original cancelled request.
+
+Inside the gated worker, a fixed `ls-remote` request resolves the requested
+branch, and the existing pinned fetch must return that exact commit. Movement
+between those reads refuses the result. The worker also records the derived
+job branch's observed tip or absence; a failed read never becomes absence.
+These are observations, and later publication must obtain fresh readback.
+The model cannot choose a remote URL, process arguments, credential source or
+output path. Branch selection currently supports GitHub SHA-1 repositories;
+the separate internal pinned recipes also qualify SHA-256.
+
+An authorized fetch retains one validated credential-free history bundle and a
+verified source manifest under its operation UUID. Its full completion reaches
+SQL and the Native tool result before the physical receipt is acknowledged.
+Replayed preparation, dispatch and completion preserve one operation and start.
+The owned PostgreSQL/KVM proof performs both an actual issue read and an SSH
+branch fetch, using generated credentials and an owned Git server. Its Native
+proposals are controlled fixture data. No live GitHub publication or paid model
+request is part of that proof. Runtime checkout is the next separate operation.
+
 ## Verified source inventories
 
 A fetched parent tree has its own retained manifest. `BrokerGitRepository`
@@ -147,7 +177,7 @@ Historical fetch facts still decode without an invented source inventory. When
 present, the source receipt and bundle must name the same fetched commit. The
 complete inventory remains a private file rather than expanding the bounded
 worker-result facts. Runtime bundle delivery, atomic checkout, and admission of
-the model's fetch/checkout tools remain separate integration work.
+the model's checkout tool remain separate integration work.
 
 Disposable real Git tests compare exact binary bytes, executable modes, Unicode
 names and links with both object formats. They also exercise malformed trees,
@@ -679,8 +709,8 @@ Private prepared values include the SQL header: backend, logical kind and
 descriptor digest. Their digest covers that complete value, including the
 recipe and candidate receipt. Each logical kind must match its fixed recipe.
 SQL additionally checks the committed descriptor, exact repository authority
-and saved workspace receipt before dispatch. Only the issue-read recipe is
-currently exposed through the model's publication tool catalog.
+and saved workspace receipt before dispatch. The issue-read and repository-fetch
+recipes are exposed through the model's publication tool catalog.
 
 Fixed recipes cover commit, bundle, fetch, ordinary push, draft creation,
 conversation reply and bounded reads. A push requires its remote readback.
@@ -756,7 +786,7 @@ facts, encoded display and process evidence before starting another worker.
 `npm run test:runtime:broker-dispatch` uses an owned PostgreSQL database and
 pinned KVM guest. Its refused-start cases must leave the original runtime row
 unchanged and never read the selected synthetic credential. Its authorized
-read uses a second job, an actual Root workspace receipt, and the production
+read and fetch use separate jobs, an actual Root workspace receipt, and the production
 journal's preparation and first dispatch. The Root service claims SQL authority
 through a separate connection before running the unmodified GitHub CLI.
 
@@ -765,7 +795,9 @@ installed only inside that guest. The receiver accepts exactly the principal,
 repository and issue GETs and rejects writes or other paths. The coordinator
 commits the real worker's complete facts and Native result before the broker
 retires its receipt. Repeated preparation, completion and acknowledgment must
-preserve one SQL operation, one physical start and one Native result. The Native
+preserve one SQL operation, one physical start and one Native result per job.
+An owned SSH receiver supplies the fetch branch; its user is separate from the
+private control-socket group. The Native
 proposal in this broker-specific proof is controlled data; it does not qualify
 an actual model request. The proof uses generated credentials and contacts no
 live GitHub API. It does not qualify the combined systemd/Docker deployment.

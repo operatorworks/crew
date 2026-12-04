@@ -69,7 +69,7 @@ export async function brokerSshReceiver() {
     const loader = new JobBrokerCredentials({ credentialUid: 2000, github: { kind: "gh_hosts_file", path: directory + "/must-not-read-github", ownerUid: 1000, account: "fixture" },
       ssh: { kind: "ssh_files", identityFile: clientKey, knownHostsFile: knownHosts, ownerUid: 1000 } });
     const remote = home + "/fixture/repository.git";
-    return { close, load: (recipe: unknown) => loader.load(recipe), privateKey: await readFile(clientKey, "utf8"),
+    return { close, credentialSource: { kind: "ssh_files", identityFile: clientKey, knownHostsFile: knownHosts, ownerUid: 1000 }, load: (recipe: unknown) => loader.load(recipe), privateKey: await readFile(clientKey, "utf8"),
       async seed(format: z.infer<typeof gitObjectFormat>, bundle: Buffer, commit: z.infer<typeof gitObjectId>) {
         await idle(); await rm(remote, { recursive: true, force: true }); await mkdir(home + "/fixture", { recursive: true, mode: 0o700 }); await chown(home + "/fixture", 3000, 3000);
         const source = home + "/source.bundle"; await writeFile(source, bundle, { mode: 0o400 }); await chown(source, 3000, 3000);
