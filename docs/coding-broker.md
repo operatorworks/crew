@@ -144,8 +144,38 @@ readers. Cleanup coverage includes every open read and retains cleanup failures.
 The owned KVM proof reads a real multichunk SSH fetch bundle after SQL completion
 and acknowledgment. It checks source identity, rejects linked, changed and
 truncated files and malformed responses, and verifies that Stop closes actual
-file descriptors before quiescence. The runtime's independent bundle import,
-checkout installation and replacement reconciliation remain separate work.
+file descriptors before quiescence. Runtime orchestration, checkout installation
+and replacement reconciliation remain separate work.
+
+## Independent checkout import
+
+`job-checkout-import.ts` builds a fresh local repository inside the supervised,
+unprivileged checkout helper. It accepts typed bundle/source receipts and fixed
+input filenames in a trusted private stage. It refuses a nonempty stage and
+never erases or repairs one after failure. The helper validates input ownership,
+read-only modes, length and SHA-256, the exact bundle header and object-count
+limit, and the complete Git graph in a new repository. It independently compares
+that graph's tree and blob identities with the source manifest.
+
+Tracked files are copied from raw verified blobs, with executable modes and safe
+symlink targets preserved. Repository attributes cannot change those bytes.
+The local index and HEAD retain history; controlled configuration disables
+hooks, filters, global configuration and network protocols. The helper reads
+back stored files, checks the complete directory listing, and syncs source and
+Git metadata before returning an import receipt. Directory traversal keeps a
+bounded number of descriptors open. The fixed recipes follow Git's
+[batch object format](https://git-scm.com/docs/git-cat-file),
+[index import](https://git-scm.com/docs/git-read-tree), and
+[attribute precedence](https://git-scm.com/docs/gitattributes).
+
+Disposable Git tests cover both object formats, binary and decomposed Unicode
+bytes, links, executable modes, inherited hook injection, conflicting manifests,
+corrupt or incomplete history, extra refs, path aliases and a 64-descriptor limit.
+The owned KVM proof imports an actual SQL-authorized SSH fetch as UID 65534 under
+the quota guard, with read-only inputs and no access to a protected root canary.
+This qualifies the import primitive. The runtime still needs its own journaled
+checkout operation, private stage/installation marker, Docker integration and
+atomic installation into a verified empty workspace.
 
 ## Journaled branch fetching
 

@@ -166,7 +166,10 @@ try {
   let runtimeStdout = '', runtimeStderr = '';
   runtimeProbe.stdout.on('data', bytes => { runtimeStdout += bytes.toString(); }); runtimeProbe.stderr.on('data', bytes => { runtimeStderr += bytes.toString(); });
   const runtimeDone = new Promise((resolveDone, reject) => { runtimeProbe.once('error', reject); runtimeProbe.once('close', (code, signal) => {
-    children.delete(runtimeProbe); resolveDone({ code, signal, stdout: runtimeStdout, stderr: runtimeStderr });
+    children.delete(runtimeProbe);
+    writeFileSync(join(runtimeRoot, 'output/runtime-controller-stdout.log'), runtimeStdout);
+    writeFileSync(join(runtimeRoot, 'output/runtime-controller-stderr.log'), runtimeStderr);
+    resolveDone({ code, signal, stdout: runtimeStdout, stderr: runtimeStderr });
   }); });
   children.set(runtimeProbe, runtimeDone);
   await Promise.race([until(() => existsSync(join(runtimeRoot, 'output/api-ready')), 30000), runtimeDone.then(result => { throw new Error(`Runtime exited before API ready: ${JSON.stringify(result)}`); })]);

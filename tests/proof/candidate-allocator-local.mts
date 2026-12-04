@@ -72,13 +72,15 @@ try {
   }
   await dependency(new URL("node_modules/zod/",repository),"node_modules/zod");
   if (sqlFixture) {
-    for (const name of ["job-broker-artifact-contract.ts", "job-broker-artifacts.ts", "job-effect-contract.ts", "job-broker.ts", "job-broker-dispatch.ts", "job-broker-state.ts", "job-broker-processes.ts", "job-broker-facts.ts", "job-broker-contract.ts", "job-broker-launch-contract.ts", "job-broker-worker-contract.ts", "job-broker-wire.ts",
+    for (const name of ["job-checkout-contract.ts", "job-checkout-import.ts", "job-broker-artifact-contract.ts", "job-broker-artifacts.ts", "job-effect-contract.ts", "job-broker.ts", "job-broker-dispatch.ts", "job-broker-state.ts", "job-broker-processes.ts", "job-broker-facts.ts", "job-broker-contract.ts", "job-broker-launch-contract.ts", "job-broker-worker-contract.ts", "job-broker-wire.ts",
       "job-broker-program-contract.ts", "job-broker-api-contract.ts", "job-broker-client.ts", "job-broker-configuration.ts", "job-broker-service.ts", "job-broker-initialize.ts",
       "job-effects.ts", "job-effects-contract.ts", "job-runtime-api-contract.ts", "job-egress-coverage.ts", "job-operation-preparation.ts",
       "job-broker-worker.ts", "job-broker-git.ts", "job-git-source-tree.ts", "job-github.ts", "job-broker-credentials.ts", "job-broker-credential-contract.ts", "job-git-network.ts", "job-git-bundle-contract.ts", "job-github-contract.ts", "job-physical-start.ts", "job-physical-start-contract.ts", "job-tool-catalog.ts"])
       await source(`src/service/${name}`);
     await source("tests/proof/broker-dispatch-driver.mts");
     await source("tests/proof/broker-artifacts-guest.mts");
+    await source("tests/proof/checkout-import-guest.mts");
+    await source("tests/proof/checkout-import-child.mts");
     await dependency(new URL("node_modules/yaml/", repository), "node_modules/yaml");
     const seen = new Set<string>();
     async function packageFiles(name: string, require = createRequire(import.meta.url)) {
@@ -112,7 +114,7 @@ try {
   for (const entry of await readdir(new URL("packages/client/dist/",repository))) if (entry.endsWith(".js")) {
     await stage(`node_modules/@birbcrew/client/dist/${entry}`,await readFile(new URL(`packages/client/dist/${entry}`,repository)));
   }
-  for (const [path,name] of [["native/job-workspace.c","job-workspace"],["tests/proof/candidate-allocator-capabilities.c","capabilities"],["tests/proof/project-quota-owner-probe.c","project-quota-owner-probe"]]) {
+  for (const [path,name] of [["tests/proof/checkout-import-launch.c","checkout-import-launch"],["native/job-workspace.c","job-workspace"],["tests/proof/candidate-allocator-capabilities.c","capabilities"],["tests/proof/project-quota-owner-probe.c","project-quota-owner-probe"]]) {
     const bytes = await readFile(new URL(path,repository)); inputs.push({ path, digest: hash(bytes) });
     const binary = join(directory,name);
     execFileSync("cc",["-static","-std=c11","-O2","-Wall","-Wextra","-Werror","-Wl,-z,relro,-z,now",fileURLToPath(new URL(path,repository)),"-o",binary],{ timeout: 30000 });
@@ -133,7 +135,7 @@ try {
     }
   }
   await stage("package.json",Buffer.from('{"type":"module","private":true}'));
-  const permissions = await vm.exec(["/bin/chmod","0555",`${prefix}/bin/job-workspace`,`${prefix}/bin/capabilities`,`${prefix}/bin/project-quota-owner-probe`]); assert.equal(permissions.exitCode,0,permissions.stderr);
+  const permissions = await vm.exec(["/bin/chmod","0555",`${prefix}/bin/checkout-import-launch`, `${prefix}/bin/job-workspace`,`${prefix}/bin/capabilities`,`${prefix}/bin/project-quota-owner-probe`]); assert.equal(permissions.exitCode,0,permissions.stderr);
   const result = await vm.exec(["/usr/bin/node",`${prefix}/tests/proof/candidate-allocator-guest.mts`],{ env: { NODE_OPTIONS: "", NODE_PATH: "" }, signal: AbortSignal.timeout(120000) });
   assert.equal(result.exitCode,0,result.stderr);
   const verified = z.object({ evidence: z.object({ privilegedCandidateAllocator: z.literal("passed"), scope: z.literal("actual-allocator-and-private-unix-api"),

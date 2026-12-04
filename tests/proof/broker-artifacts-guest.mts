@@ -11,6 +11,8 @@ import { brokerArtifactRead, brokerArtifactDescriptor, brokerArtifactSelection }
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { gitBundleHeader } from "../../src/service/job-git-bundle-contract.ts";
 import { gitSourceTree, gitSourceTreeReceiptFor } from "../../src/service/job-git-source-tree.ts";
+import { checkoutImport } from "../../src/service/job-checkout-contract.ts";
+import { qualifyCheckoutImport } from "./checkout-import-guest.mts";
 
 type DirectReader = { readArtifact(input: unknown, destination: Writable, hooks: { ready(): void; verified(): void }, signal: AbortSignal): Promise<z.infer<typeof brokerArtifactDescriptor>> };
 
@@ -66,11 +68,14 @@ export async function qualifyBrokerArtifacts(input: { client: JobBrokerClient; d
   const source = gitSourceTree.parse(JSON.parse((await collect({ ...read, artifact: "source" })).toString("utf8")));
   assert.deepEqual(gitSourceTreeReceiptFor({ sourceId: facts.sourceTree!.sourceId, source }), facts.sourceTree);
   assert.deepEqual(source.entries.map(entry => entry.path), ["README.md", "payload.bin"]);
+  const lease = await workspaces.inspectBroker(read.scope.jobId);
+  const imported = await qualifyCheckoutImport({ request: checkoutImport.parse({ version: 1, operationId: randomUUID(), bundle: facts.bundle, source: facts.sourceTree }),
+    source, bundle, lease });
   await assert.rejects(collect({ ...read, scope: { ...read.scope, adoptionId: randomUUID() } }));
   await assert.rejects(collect({ ...read, scope: { ...read.scope, generation: 2 } }));
   await assert.rejects(collect({ ...read, completion: { ...read.completion, evidence: { ...evidence, outputDigest: "0".repeat(64) } } }));
 
-  const lease = await workspaces.inspectBroker(read.scope.jobId), path = join(lease.root, "work/repository", `crew-bundle-${operationId}.bundle`), alias = path + ".owned-test";
+  const path = join(lease.root, "work/repository", `crew-bundle-${operationId}.bundle`), alias = path + ".owned-test";
   await link(path, alias);
   try { await assert.rejects(collect(read)); } finally { await unlink(alias); }
   await rename(path, alias); await symlink(alias, path);
@@ -117,5 +122,5 @@ export async function qualifyBrokerArtifacts(input: { client: JobBrokerClient; d
   assert.equal((await client.inventory()).registry.attempts.filter(attempt => attempt.jobId === read.scope.jobId).length, 1);
   return { completedProducerReadAfterAck: true, historicalProducerReadUnderCurrentFence: true, actualBundleAndSourceStream: true,
     tamperedOrLinkedArtifactsRefused: true, malformedResponsesRejectedWithoutRetry: true, consumerCancellationClosed: true, stopWaitedForActualArtifactDescriptors: true,
-    duplicateAdoptionPreservedRead: true, staleStopDidNotSealCurrentGeneration: true };
+    duplicateAdoptionPreservedRead: true, staleStopDidNotSealCurrentGeneration: true, checkoutImport: imported };
 }

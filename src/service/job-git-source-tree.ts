@@ -61,7 +61,7 @@ export class GitSourceBatch {
       if (newline >= 0) return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(Buffer.concat(chunks));
     }
   }
-  async blob(entry: z.infer<typeof sourceEntry>, availableBytes: number) {
+  async blob(entry: z.infer<typeof sourceEntry>, availableBytes: number, consume?: (bytes: Buffer) => Promise<void>) {
     const match = /^([a-f0-9]+) blob (0|[1-9][0-9]*)\n$/.exec(await this.line());
     if (!match || match[1] !== entry.object.hex) throw refused();
     const size = Number(match[2]);
@@ -70,6 +70,7 @@ export class GitSourceBatch {
     for (let remaining = size; remaining > 0;) {
       await this.fill(); const count = Math.min(remaining, this.pending.length), bytes = this.pending.subarray(0, count);
       content.update(bytes); object.update(bytes); if (entry.mode === "120000") target.push(bytes);
+      if (consume) await consume(bytes);
       this.pending = this.pending.subarray(count); remaining -= count;
     }
     await this.fill(); if (this.pending[0] !== 10) throw refused(); this.pending = this.pending.subarray(1);
