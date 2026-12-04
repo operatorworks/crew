@@ -45,7 +45,7 @@ try {
     inputs.push({ path: `guest-runtime:${path}`, digest: hash(bytes) });
   }
   for (const name of ["job-workspace-allocation.ts","job-workspace-service.ts","job-workspace-client.ts","job-workspace-contract.ts","job-workspace-snapshot.ts","job-workspace-snapshot-contract.ts",
-    "job-runtime-state.ts","job-operation-contract.ts","job-candidate-contract.ts","job-candidate-lifecycle.ts","job-candidate-storage.ts","job-candidates.ts",
+    "job-runtime-state.ts","job-operation-contract.ts","job-candidate-contract.ts","job-candidate-lifecycle.ts","job-candidate-storage.ts","job-candidates.ts","job-broker-candidates.ts",
     "job-candidate-tree.ts","job-git-objects.ts","job-tools.ts","job-egress-contract.ts","job-tool-progress-protocol.ts","canonical-json.ts"]) await source(`src/service/${name}`);
   await source("tests/proof/candidate-allocator-guest.mts");
   await source("tests/proof/candidate-allocator-server.mts");
@@ -76,7 +76,8 @@ try {
     productionSystemdDockerStack: z.literal("not_exercised"), noNewPrivilegesAndProductionCapabilityBound: z.literal(true),
     kernelProjectQuota: z.literal(true), actualRetainedBlobEDQUOT: z.literal(true), poolReserveUsesFilesystemView: z.literal(true), quotaRefusesDuplicateRetainedBytes: z.literal(true), sameBootDaemonDeathAndLostReplyRecovered: z.literal(true),
     pendingSealWaitedForCallback: z.literal(true), immutablePrivateZeroPermissionBytes: z.literal(true), sourcePermissionsUnchanged: z.literal(true),
-    staleFirstDispatchRefused: z.literal(true), sealedAdoptionCannotReactivate: z.literal(true), missingRegistryHeld: z.literal(true) }).passthrough(),
+    staleFirstDispatchRefused: z.literal(true), sealedAdoptionCannotReactivate: z.literal(true), missingRegistryHeld: z.literal(true),
+    brokerCandidateRead: z.object({ immutableOriginalBytes: z.literal(true), noWriterCleanup: z.literal(true), missingArtifactsHeld: z.literal(true), cancelledReaderClosed: z.literal(true), missingInspectionDidNotAllocate: z.literal(true) }) }).passthrough(),
     ownedDaemonReaped: z.literal(true), ownedPoolUnmountedAndLoopDetached: z.literal(true) }).parse(JSON.parse(result.stdout));
   const brokerResult = await vm.exec(["/usr/bin/node", `${prefix}/tests/proof/candidate-allocator-guest.mts`, "--broker-workspaces"], { env: { NODE_OPTIONS: "", NODE_PATH: "" }, signal: AbortSignal.timeout(120000) });
   assert.equal(brokerResult.exitCode, 0, brokerResult.stderr);

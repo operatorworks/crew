@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
-import { chmod, link, lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, unlink, writeFile } from "node:fs/promises";
+import { chmod, link, lstat, mkdir, mkdtemp, open, readFile, readdir, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { Readable } from "node:stream";
-import { CandidateStorage, CandidateStorageRefused } from "../../src/service/job-candidate-storage.ts";
+import { CandidateStorage, CandidateStorageRefused, readCandidateBlob } from "../../src/service/job-candidate-storage.ts";
 import { candidateCaptureRequest, candidateManifest } from "../../src/service/job-candidate-contract.ts";
 import { captureCandidate } from "../../src/service/job-candidates.ts";
 import { candidateEntry, prepareCandidateTree, CandidateTreeRefused } from "../../src/service/job-candidate-tree.ts";
@@ -13,6 +13,33 @@ import { encodeGitBlob } from "../../src/service/job-git-objects.ts";
 import { gitObjectsFixture } from "./job-git-fixtures.ts";
 
 const hash = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+test("pinned candidate streaming retains distinct chunks and verifies exact bytes in both Git formats", async t => {
+  const root = await mkdtemp(join(tmpdir(), "crew-candidate-reader-")); t.after(() => rm(root, { recursive: true, force: true }));
+  const bytes = Buffer.concat([Buffer.alloc(65536, 0x61), Buffer.alloc(65536, 0x62), Buffer.from([0, 255, 3])]);
+  const path = join(root, "object"); await writeFile(path, bytes, { mode: 0o400 });
+  const metadata = await lstat(path), device = String(metadata.dev);
+  for (const format of ["sha1", "sha256"] as const) {
+    const file = await open(path, "r");
+    try {
+      const reader = readCandidateBlob({ file, uid: metadata.uid, device, bytes: bytes.length, digest: hash(bytes), format });
+      const chunks: Buffer[] = [];
+      for (;;) { const next = await reader.next(); if (next.done) { assert.deepEqual(next.value, encodeGitBlob({ format, bytes }).id); break; } chunks.push(next.value); }
+      assert.equal(chunks.length, 3); assert.deepEqual(Buffer.concat(chunks), bytes);
+      assert.notEqual(chunks[0].buffer, chunks[1].buffer);
+    } finally { await file.close(); }
+  }
+  for (const scenario of ["abort", "metadata", "digest"] as const) {
+    const file = await open(path, "r"), cancellation = new AbortController();
+    try {
+      const reader = readCandidateBlob({ file, uid: metadata.uid, device, bytes: bytes.length,
+        digest: scenario === "digest" ? "0".repeat(64) : hash(bytes), format: "sha1", signal: cancellation.signal });
+      assert.equal((await reader.next()).done, false);
+      if (scenario === "abort") cancellation.abort();
+      if (scenario === "metadata") await chmod(path, 0o600);
+      await assert.rejects(async () => { for (;;) { if ((await reader.next()).done) return; } });
+    } finally { await file.close(); await chmod(path, 0o400); }
+  }
+});
 async function fixture(t: TestContext) {
   const root = await mkdtemp(join(tmpdir(), "crew-candidate-storage-")), workspace = join(root,"workspace");
   t.after(() => rm(root,{ recursive: true, force: true })); await mkdir(workspace);

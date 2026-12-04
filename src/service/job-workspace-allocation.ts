@@ -315,6 +315,19 @@ export class WorkspaceAllocator {
     }
     return { registry, reservations, observation };
   }
+  inspectWorkspace(input: unknown) {
+    const jobId = uuid.parse(input);
+    return this.serial(async () => {
+      const { reservations } = await this.state(), reservation = reservations.find(value => value.jobId === jobId);
+      if (!reservation) throw new WorkspaceAllocationRefused("workspace_not_found");
+      if (reservation.phase !== "ready") throw refused();
+      const { execution } = this.config;
+      const observed = usageObservation.parse(await this.helper("verify", [jobId, String(reservation.projectId), String(reservation.bytes), String(reservation.inodes),
+        String(execution.uid), String(execution.gid), String(execution.writableUid), String(execution.writableGid)]));
+      if (observed.projectId !== reservation.projectId || observed.hardBytes !== reservation.bytes || observed.hardInodes !== reservation.inodes) throw refused();
+      return this.lease(reservation);
+    });
+  }
   allocate(input: unknown) {
     const jobId = uuid.parse(input);
     return this.serial(async () => {

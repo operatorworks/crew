@@ -29,6 +29,8 @@ const brokerStateConsumers = new Set(['src/service/job-broker.ts', 'tests/fixtur
 const brokerSupervisor = canonical(join(root, 'src/service/job-broker.ts'));
 const brokerSupervisorConsumers = new Set(['src/service/job-broker-service.ts', 'tests/fixtures/job-broker-state.mts'].map(path => canonical(join(root, path))));
 const brokerCredentials = canonical(join(root, 'src/service/job-broker-credentials.ts'));
+const brokerCandidates = canonical(join(root, 'src/service/job-broker-candidates.ts'));
+const brokerCandidateConsumers = new Set(['src/service/job-broker.ts', 'src/service/job-broker-service.ts', 'tests/proof/candidate-allocator-guest.mts', 'tests/service/job-broker-candidates.test.ts'].map(path => canonical(join(root, path))));
 const brokerCredentialConsumers = new Set(['src/service/job-broker.ts', 'src/service/job-broker-service.ts', 'tests/proof/broker-credentials-guest.mts', 'tests/proof/broker-ssh-guest.mts', 'tests/service/job-broker-credentials.test.ts'].map(path => canonical(join(root, path))));
 const physicalStartModule = canonical(join(root, 'src/service/job-physical-start.ts'));
 const physicalStartConsumers = new Set([
@@ -66,6 +68,7 @@ for (const file of files) {
     if (target === brokerStateModule && !brokerStateConsumers.has(importer)) report(file, 'broker-state-only-edge');
     if (target === brokerSupervisor && !brokerSupervisorConsumers.has(importer)) report(file, 'broker-supervisor-only-edge');
     if (target === brokerCredentials && !brokerCredentialConsumers.has(importer)) report(file, 'broker-credential-only-edge');
+    if (target === brokerCandidates && !brokerCandidateConsumers.has(importer)) report(file, 'broker-candidate-only-edge');
     if (target === physicalStartModule && !physicalStartConsumers.has(importer)) report(file, 'physical-service-only-edge');
     if (inside(target) && !inside(importer) && !privateConsumers.has(importer)) report(file, 'private-edge');
     if (target === support && !behaviorSuites.has(importer)) report(file, 'private-support-edge');

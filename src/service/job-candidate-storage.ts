@@ -19,6 +19,30 @@ const temporaryName = /^\.candidate-[a-f0-9-]{36}$/;
 const configuration = z.strictObject({ lease: workspaceLease, installationId: candidateManifest.shape.installationId, policy: candidateStoragePolicy })
   .refine(value => value.policy.maxBytes <= value.lease.bytes);
 
+/** Read one pinned immutable object. Returned chunks own their bytes, so an
+ * asynchronous pipe cannot observe a buffer reused by a later file read. */
+export async function* readCandidateBlob(input: { file: FileHandle; uid: number; device: string; digest: string; bytes: number;
+  format: z.infer<typeof gitObjectFormat>; signal?: AbortSignal }) {
+  const { file, bytes, format } = input;
+  if (!digest.test(input.digest) || !Number.isSafeInteger(bytes) || bytes < 0 || bytes > 5 * 1024 ** 3) throw conflict();
+  input.signal?.throwIfAborted();
+  const before = await file.stat({ bigint: true });
+  if (!before.isFile() || before.uid !== BigInt(input.uid) || before.nlink !== 1n || (before.mode & 0o7777n) !== 0o400n ||
+    before.size !== BigInt(bytes) || before.dev.toString() !== input.device) throw conflict();
+  const content = createHash("sha256"), git = createHash(format).update(`blob ${bytes}\0`), buffer = Buffer.alloc(65536); let read = 0;
+  for (;;) {
+    input.signal?.throwIfAborted();
+    const chunk = await file.read(buffer, 0, buffer.length, null); if (!chunk.bytesRead) break;
+    read += chunk.bytesRead; if (read > bytes) throw conflict();
+    const owned = Buffer.from(buffer.subarray(0, chunk.bytesRead)); content.update(owned); git.update(owned); yield owned;
+  }
+  input.signal?.throwIfAborted(); const after = await file.stat({ bigint: true });
+  if (read !== bytes || content.digest("hex") !== input.digest || before.ino !== after.ino || before.dev !== after.dev || before.mode !== after.mode ||
+    before.uid !== after.uid || before.gid !== after.gid || before.nlink !== after.nlink || before.size !== after.size ||
+    before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs) throw conflict();
+  return gitObjectId.parse({ format, hex: git.digest("hex") });
+}
+
 export class CandidateStorageRefused extends Error {
   readonly code: "candidate_conflict" | "candidate_capacity";
   constructor(code: CandidateStorageRefused["code"]) { super(code); this.name = "CandidateStorageRefused"; this.code = code; }
@@ -113,17 +137,8 @@ export class CandidateStorage {
     if (!digest.test(hash) || !Number.isSafeInteger(bytes) || bytes < 0 || bytes > this.config.policy.maxBytes) throw conflict();
     const file = await open(path(this.objects,hash), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
-      const before = await file.stat({ bigint: true });
-      if (!before.isFile() || before.uid !== BigInt(callerUid) || before.nlink !== 1n || (before.mode & 0o7777n) !== 0o400n || before.size !== BigInt(bytes) || before.dev.toString() !== this.config.lease.device) throw conflict();
-      const content = createHash("sha256"), git = createHash(format).update(`blob ${bytes}\0`), buffer = Buffer.alloc(65536); let read = 0;
-      for (;;) {
-        const chunk = await file.read(buffer,0,buffer.length,null); if (!chunk.bytesRead) break;
-        read += chunk.bytesRead; if (read > bytes) throw conflict();
-        content.update(buffer.subarray(0,chunk.bytesRead)); git.update(buffer.subarray(0,chunk.bytesRead));
-      }
-      const after = await file.stat({ bigint: true });
-      if (read !== bytes || content.digest("hex") !== hash || before.ino !== after.ino || before.size !== after.size || before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs) throw conflict();
-      return gitObjectId.parse({ format, hex: git.digest("hex") });
+      const reader = readCandidateBlob({ file, uid: callerUid, device: this.config.lease.device, digest: hash, bytes, format });
+      for (;;) { const next = await reader.next(); if (next.done) return next.value; }
     } finally { await file.close(); }
   }
   async putBlob(source: AsyncIterable<Uint8Array>, bytes: number, format: z.infer<typeof gitObjectFormat>) {

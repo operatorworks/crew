@@ -36,4 +36,5 @@ test("ordinary callers cannot use the Root broker workspace client or inspect it
   const client = new JobWorkspaces({ socket: "/must-not-open/socket", poolPath: "/pool", poolUuid: randomUUID(), device: "7", policyDigest: "a".repeat(64),
     executionGid: 1000, writableUid: 65536, writableGid: 65536 });
   await assert.rejects(client.allocateBroker(randomUUID()), /host_unqualified/);
+  await assert.rejects(client.inspectForBroker(randomUUID(), 1000), /host_unqualified/);
 });

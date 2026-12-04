@@ -93,11 +93,19 @@ export class JobWorkspaces {
     return value;
   }
   async allocate(input: string) {
+    const uid = process.getuid?.(); if (uid === undefined) throw hold();
+    return this.workspace(input, uid, "allocate");
+  }
+  async inspectForBroker(input: string, executionUid: number) {
+    if (process.getuid?.() !== 0 || process.geteuid?.() !== 0) throw hold();
+    return this.workspace(input, z.int().min(1000).max(60000).parse(executionUid), "inspect");
+  }
+  private async workspace(input: string, expectedUid: number, action: "allocate" | "inspect") {
     const jobId = uuid.parse(input), { config } = this;
-    const value = await this.call(`/v1/workspaces/${jobId}`, {}, workspaceLease);
+    const value = await this.call(`/v1/workspaces/${jobId}${action === "inspect" ? "/inspect" : ""}`, {}, workspaceLease);
     if (value.jobId !== jobId || value.poolUuid !== config.poolUuid || value.device !== config.device || value.policyDigest !== config.policyDigest || value.root !== join(config.poolPath, jobId)) throw hold();
     const root = await lstat(value.root);
-    if (!root.isDirectory() || root.uid !== process.getuid?.() || root.gid !== config.executionGid || (root.mode & 0o7777) !== 0o700 || String(root.dev) !== value.device) throw hold();
+    if (!root.isDirectory() || root.uid !== expectedUid || root.gid !== config.executionGid || (root.mode & 0o7777) !== 0o700 || String(root.dev) !== value.device || await realpath(value.root) !== value.root) throw hold();
     for (const name of ["workspace", "home", "cache"]) {
       const metadata = await lstat(join(value.root, name));
       if (!metadata.isDirectory() || metadata.uid !== config.writableUid || metadata.gid !== config.writableGid || String(metadata.dev) !== value.device) throw hold();

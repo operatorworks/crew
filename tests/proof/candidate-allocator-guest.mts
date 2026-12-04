@@ -2,7 +2,7 @@ import { z } from "zod";
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { chmod, chown, copyFile, lstat, mkdir, readFile, rename, rm, statfs, symlink, unlink, writeFile } from "node:fs/promises";
+import { chmod, chown, copyFile, lstat, mkdir, readFile, readdir, readlink, rename, rm, statfs, symlink, unlink, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { request } from "node:http";
 import { join } from "node:path";
@@ -13,6 +13,7 @@ import { prepareCandidateTree } from "../../src/service/job-candidate-tree.ts";
 import { candidateManifest } from "../../src/service/job-candidate-contract.ts";
 import { candidateRegistry } from "../../src/service/job-candidate-lifecycle.ts";
 import { JobWorkspaces } from "../../src/service/job-workspace-client.ts";
+import { JobBrokerCandidates } from "../../src/service/job-broker-candidates.ts";
 import { workspaceLease } from "../../src/service/job-workspace-contract.ts";
 import { workspaceAllocatorConfig } from "../../src/service/job-workspace-allocation.ts";
 
@@ -84,6 +85,10 @@ try {
   const jobId = randomUUID(), scope = { jobId, generation: 1 }, adoption = { jobId, previousGeneration: 0, adoptionId: randomUUID() };
   assert.equal((await control({ action: "adopt", adoption })).status,200);
   assert.equal(JSON.parse(await readFile(join(state,"registry.json"),"utf8")).nextProjectId,1000000,"Fencing must not reserve workspace capacity");
+  const beforeMissingInspection = await readFile(join(state, "registry.json"));
+  assert.deepEqual(await call(`/v1/workspaces/${jobId}/inspect`, {}), { status: 503, body: { code: "workspace_not_found" } });
+  assert.deepEqual(await readFile(join(state, "registry.json")), beforeMissingInspection);
+  assert.equal(await exists(join(pool, jobId)), false);
   const allocated = await call(`/v1/workspaces/${jobId}`,{}); assert.equal(allocated.status,200, JSON.stringify({ body: allocated.body, daemon: daemonDiagnostics }));
   const allocatedLease = workspaceLease.parse(allocated.body);
   const root = join(pool,jobId), source = join(root,"workspace/private"), bytes = Buffer.alloc(1024 ** 2,0x79);
@@ -158,6 +163,43 @@ exec ${helper} "$@"
   assert.deepEqual(await readFile(join(root,"candidates/objects",manifest.entries[0].digest)),bytes);
   assert.equal((await lstat(source)).mode & 0o7777,0); assert.equal((await lstat(source)).uid,65536);
   assert.deepEqual((await call("/v1/capture-candidate",capture)).body,attempt);
+  const client = new JobWorkspaces({ socket, poolPath: pool, poolUuid, device, policyDigest: allocatedLease.policyDigest,
+    executionGid: 1000, writableUid: 65536, writableGid: 65536 });
+  const candidates = new JobBrokerCandidates({ workspaces: client, configuration: { installationId: config.installationId, executionUid: 1000 } });
+  const temporary = join(root, "candidates", `.candidate-${randomUUID()}`);
+  await writeFile(temporary, "Owned unfinished write must remain", { mode: 0o600 });
+  async function pinnedCandidateDescriptors() {
+    const links = await Promise.allSettled((await readdir("/proc/self/fd")).map(fd => readlink(`/proc/self/fd/${fd}`)));
+    return links.filter(result => result.status === "fulfilled" && (result.value === root || result.value.startsWith(root + "/candidates"))).length;
+  }
+  assert.equal(await pinnedCandidateDescriptors(), 0);
+  const cancellation = new AbortController(), retained = await candidates.open(attempt.phase.receipt, cancellation.signal);
+  const altered = retained.manifest; altered.entries[0].digest = "0".repeat(64);
+  assert.deepEqual(retained.manifest, manifest, "Callers cannot change the selected manifest");
+  const streamed: Buffer[] = []; for await (const chunk of retained.blobs()) streamed.push(chunk);
+  assert.equal(streamed.length, 16); assert.deepEqual(Buffer.concat(streamed), bytes);
+  const paused = retained.blobs(); assert.equal((await paused.next()).done, false);
+  assert.equal(await pinnedCandidateDescriptors(), 4);
+  const closing = retained.close(); assert.equal(retained.close(), closing); await closing;
+  assert.equal(await pinnedCandidateDescriptors(), 0);
+  assert.equal((await paused.next()).done, true); assert.throws(() => retained.blobs());
+  const aborted = new AbortController(), reading = await candidates.open(attempt.phase.receipt, aborted.signal), reader = reading.blobs();
+  assert.equal((await reader.next()).done, false); aborted.abort(); await assert.rejects(reader.next()); await reading.close();
+  assert.equal(await pinnedCandidateDescriptors(), 0);
+  const manifestPath = join(root, "candidates", `${capture.candidateId}.json`), blobPath = join(root, "candidates/objects", manifest.entries[0].digest);
+  for (const path of [manifestPath, blobPath]) {
+    await rename(path, `${path}.saved`);
+    try {
+      if (path === manifestPath) await assert.rejects(candidates.open(attempt.phase.receipt, new AbortController().signal));
+      else {
+        const missing = await candidates.open(attempt.phase.receipt, new AbortController().signal);
+        try { await assert.rejects(async () => { for await (const _chunk of missing.blobs()) {} }); } finally { await missing.close(); }
+      }
+      assert.equal(await exists(path), false);
+    } finally { await rename(`${path}.saved`, path); }
+  }
+  assert.equal(await readFile(temporary, "utf8"), "Owned unfinished write must remain"); await unlink(temporary);
+  const brokerCandidateRead = { immutableOriginalBytes: true, noWriterCleanup: true, missingArtifactsHeld: true, cancelledReaderClosed: true, missingInspectionDidNotAllocate: true };
   const projectReadback = JSON.parse(command(helper,["verify-candidates",pool,device,jobId,"1000000"])); assert.equal(projectReadback.projectQuota,true);
   assert.equal((await control({ action: "acknowledge", acknowledgment: { ...scope, candidateId: capture.candidateId, operationId: capture.operationId,
     attemptId: capture.attemptId, receiptDigest: canonicalDigest(attempt.phase.receipt) } })).status,200);
@@ -181,7 +223,7 @@ exec ${helper} "$@"
   finally { await rename(join(state,"candidates.saved"),join(state,"candidates.json")); }
   evidence = { privilegedCandidateAllocator: "passed", scope: "actual-allocator-and-private-unix-api", node: process.versions.node,
     productionSystemdDockerStack: "not_exercised", noNewPrivilegesAndProductionCapabilityBound: true,
-    kernelProjectQuota: true, brokerEvidence, unguardedProjectOwner, projectOwnerProbe, actualRetainedBlobEDQUOT: true, quotaWriteErrno: -constants.errno.EDQUOT,
+    kernelProjectQuota: true, brokerEvidence, brokerCandidateRead, unguardedProjectOwner, projectOwnerProbe, actualRetainedBlobEDQUOT: true, quotaWriteErrno: -constants.errno.EDQUOT,
     poolReserveUsesFilesystemView: true, projectAvailableBytes: String(jobFree.bavail * jobFree.bsize),
     poolAvailableBytes: String(poolFree.bavail * poolFree.bsize), projectReadback, quotaBefore, quotaAfter, quotaRefusesDuplicateRetainedBytes: true,
     sameBootDaemonDeathAndLostReplyRecovered: true, pendingSealWaitedForCallback: true, immutablePrivateZeroPermissionBytes: true,
