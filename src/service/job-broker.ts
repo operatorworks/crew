@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { canonicalDigest } from "./canonical-json.ts";
 import { effectScope } from "./job-operation-contract.ts";
-import { brokerAdoption, brokerTarget, brokerAttemptScope } from "./job-broker-contract.ts";
+import { brokerAdoption, brokerTarget, brokerAttemptScope, brokerRegistryIdentity, brokerWorkspaceScope, brokerWorkspacePreparation } from "./job-broker-contract.ts";
 import { BrokerState, BrokerStateRefused } from "./job-broker-state.ts";
 import { BrokerProcesses } from "./job-broker-processes.ts";
 import { BrokerDispatch, type BrokerDispatchOptions } from "./job-broker-dispatch.ts";
@@ -113,10 +113,14 @@ export class BrokerSupervision {
  * immutable candidate storage and the allocator alongside physical supervision. */
 export class JobBroker extends BrokerSupervision {
   private readonly execution: BrokerDispatch;
+  private readonly workspaces: BrokerDispatchOptions["workspaces"];
+  private readonly credentialIdentity: Pick<BrokerDispatchOptions["configuration"], "credentialUid" | "credentialGid">;
+  private readonly preparations = new Map<string, { scope: z.infer<typeof brokerWorkspaceScope>; work: Promise<z.infer<typeof brokerWorkspacePreparation>> }>();
   private closing: Promise<void> | null = null;
   constructor(options: BrokerDispatchOptions) {
     if (process.getuid?.() !== 0 || process.geteuid?.() !== 0) throw hold();
-    super(options); this.execution = new BrokerDispatch(options);
+    super(options); this.execution = new BrokerDispatch(options); this.workspaces = options.workspaces;
+    this.credentialIdentity = { credentialUid: options.configuration.credentialUid, credentialGid: options.configuration.credentialGid };
   }
   async preflight() {
     await this.execution.preflight();
@@ -124,20 +128,42 @@ export class JobBroker extends BrokerSupervision {
     if (coverage.orphanedScopes.length || coverage.changedScopes.length) throw hold();
   }
   dispatch(input: unknown) { return this.execution.dispatch(input); }
+  prepareWorkspace(input: unknown) {
+    if (this.closing) return Promise.reject(hold());
+    const scope = brokerWorkspaceScope.parse(input), prior = this.preparations.get(scope.jobId);
+    if (prior) return canonicalDigest(prior.scope) === canonicalDigest(scope) ? prior.work : Promise.reject(hold());
+    const active = async () => {
+      if (this.closing) throw hold();
+      const registry = await this.options.state.snapshot(), authority = registry.jobs.find(job => job.jobId === scope.jobId);
+      if (!authority || authority.phase !== "active" || canonicalDigest(brokerWorkspaceScope.strip().parse(authority)) !== canonicalDigest(scope)) throw hold();
+      return brokerRegistryIdentity.strip().parse(registry);
+    };
+    const work = Promise.resolve().then(async () => {
+      const identity = await active(), lease = await this.workspaces.allocateBroker(scope.jobId);
+      if (lease.credentialUid !== this.credentialIdentity.credentialUid || lease.credentialGid !== this.credentialIdentity.credentialGid ||
+          canonicalDigest(await active()) !== canonicalDigest(identity)) throw hold();
+      return brokerWorkspacePreparation.parse({ version: 1, ...scope, identity, workspaceLeaseDigest: canonicalDigest(lease), preparedAt: new Date().toISOString() });
+    });
+    this.preparations.set(scope.jobId, { scope, work });
+    const remove = () => { if (this.preparations.get(scope.jobId)?.work === work) this.preparations.delete(scope.jobId); };
+    void work.then(remove, remove); return work;
+  }
   override async adopt(input: unknown) {
     if (this.closing) throw hold();
     const value = brokerAdoption.parse(input); await this.execution.settle(value); if (this.closing) throw hold(); return super.adopt(value);
   }
-  override async inventory() { return { ...await super.inventory(), inflight: this.execution.inventory() }; }
+  override async inventory() { return { ...await super.inventory(), inflight: this.execution.inventory(), preparations: [...this.preparations.values()].map(preparation => preparation.scope) }; }
   override async acknowledge(input: unknown) {
     const target = brokerTarget.extend({ resultDigest: z.string().regex(/^[a-f0-9]{64}$/) }).parse(input);
     await this.execution.settle(target, target.attemptId); return super.acknowledge(input);
   }
   override async terminate(input: unknown) {
     const scope = effectScope.parse(input), failures: unknown[] = [];
+    const preparation = this.preparations.get(scope.jobId);
     try { await this.execution.seal(scope); } catch (error) { failures.push(error); }
     const results = await Promise.allSettled([super.terminate(scope), this.execution.settle(scope)]);
     failures.push(...results.flatMap(result => result.status === "rejected" ? [result.reason] : []));
+    if (preparation) await Promise.allSettled([preparation.work]);
     if (failures.length) throw new BrokerCleanupRefused(failures);
     return (await this.options.state.snapshot()).attempts.filter(attempt => attempt.jobId === scope.jobId);
   }

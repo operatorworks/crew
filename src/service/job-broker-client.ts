@@ -2,7 +2,7 @@ import { request } from "node:http";
 import { lstat, realpath } from "node:fs/promises";
 import { dirname } from "node:path";
 import { z } from "zod";
-import { brokerAdoption, brokerIntent, brokerTarget, brokerRefusalCode } from "./job-broker-contract.ts";
+import { brokerAdoption, brokerIntent, brokerTarget, brokerRefusalCode, brokerWorkspaceScope } from "./job-broker-contract.ts";
 import { effectScope } from "./job-operation-contract.ts";
 import { brokerAcknowledgment, brokerApiRequest, brokerApiReplies, brokerApiReply, brokerClientConfiguration, brokerReplyMatches, maximumBrokerReplyBytes, maximumBrokerRequestBytes } from "./job-broker-api-contract.ts";
 
@@ -19,6 +19,7 @@ export class JobBrokerClient {
   constructor(input: unknown) { this.config = brokerClientConfiguration.parse(input); }
   inventory() { return this.call({ action: "inventory", input: {} }, brokerApiReplies.inventory).then(value => value.coverage); }
   adopt(input: unknown) { return this.call({ action: "adopt", input: brokerAdoption.parse(input) }, brokerApiReplies.adopt); }
+  prepareWorkspace(input: unknown) { return this.call({ action: "prepare_workspace", input: brokerWorkspaceScope.parse(input) }, brokerApiReplies.prepare_workspace).then(value => value.preparation); }
   dispatch(input: unknown) { return this.call({ action: "dispatch", input: brokerIntent.parse(input) }, brokerApiReplies.dispatch).then(value => value.attempt); }
   status(input: unknown) { return this.call({ action: "status", input: brokerTarget.parse(input) }, brokerApiReplies.status).then(value => value.attempt); }
   acknowledge(input: unknown) { return this.call({ action: "acknowledge", input: brokerAcknowledgment.parse(input) }, brokerApiReplies.acknowledge).then(value => value.attempt); }

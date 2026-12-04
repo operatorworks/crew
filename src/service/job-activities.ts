@@ -36,7 +36,7 @@ const snapshot = z.strictObject({ profile: z.string().min(1), instructions: z.st
   memorySnapshot: z.array(z.strictObject({ memory_id: z.uuid(), body: z.string() })) });
 export type CodingJobProfile = (key: CodingJobKey, saved: z.infer<typeof snapshot>) => Promise<PiProfile>;
 type Runtime = Pick<JobRuntimeClient, "progress" | "inspectLinkedScope" | "authorizeLinkedOperation">;
-type Effects = Pick<JobEffects, "adopt" | "terminate" | "quiesce" | "dispatch" | "status" | "acknowledge" | "captureWorkspace">;
+type Effects = Pick<JobEffects, "adopt" | "prepareBrokerWorkspace" | "terminate" | "quiesce" | "dispatch" | "status" | "acknowledge" | "captureWorkspace">;
 type ModelWorker = Parameters<Parameters<typeof withJobModelWorker>[2]>[0];
 type ExecutionContext = { signal: AbortSignal; heartbeat: () => void };
 
@@ -167,8 +167,7 @@ export class JobController {
         profile = await this.resolveProfile(key, saved.snapshot);
       } catch (error) { if (summary?.state.kind !== "started") await worker.release(scope, this.effects); throw error; }
     }
-    const adopted = await this.effects.adopt({ jobId: key.jobId, previousGeneration: claim.generation - 1, adoptionId: claim.adoptionId });
-    if (adopted.generation !== claim.generation) throw new OperationRefused("operation_conflict");
+    const adopted = await this.adoptExecution(claim, !urgent && !context.signal.aborted);
     if (!effectsCoverageActive(adopted.coverage)) { await worker.release(scope, this.effects); return this.finish(key); }
     await this.inExecution(key, claim, context, async signal => {
       if (!profile || signal.aborted) return;
@@ -207,6 +206,21 @@ export class JobController {
     const [, result] = await Promise.allSettled([adopting, stopping]);
     if (result.status === "rejected") throw result.reason;
     return result.value;
+  }
+  private async adoptExecution(claim: JobExecution, prepareWorkspace: boolean) {
+    const adopted = await this.effects.adopt({ jobId: claim.jobId, previousGeneration: claim.generation - 1, adoptionId: claim.adoptionId });
+    if (adopted.generation !== claim.generation) throw new OperationRefused("operation_conflict");
+    if (effectsCoverageActive(adopted.coverage) && prepareWorkspace) {
+      const scope = { ownerId: claim.ownerId, jobId: claim.jobId, generation: claim.generation, workerId: claim.workerId };
+      const prior = await this.store.transaction(db => this.executions.brokerWorkspace(db, scope));
+      if (prior) {
+        if (canonicalDigest(prior.identity) !== canonicalDigest(adopted.coverage.identity.broker)) throw new OperationRefused("operation_conflict");
+        return adopted;
+      }
+      const preparation = await this.effects.prepareBrokerWorkspace({ jobId: claim.jobId, generation: claim.generation, adoptionId: claim.adoptionId });
+      await this.store.transaction(db => this.executions.recordBrokerWorkspace(db, { ...scope, installationId: this.config.installationId, preparation }));
+    }
+    return adopted;
   }
   private async inExecution<T>(key:CodingJobKey,claim:JobExecution,context:ExecutionContext,run:(signal:AbortSignal)=>Promise<T>):Promise<T> {
     const scope={...key,generation:claim.generation,workerId:claim.workerId};
@@ -275,8 +289,7 @@ export class JobController {
     if(admission.kind==="waiting_capacity")return {kind:"waiting",revision:saved.revision,delayMs:1_000};
     const claim=admission.execution,scope={...key,generation:claim.generation,workerId:claim.workerId};
     if(admission.kind==="releasing") {await worker.release(scope,this.effects);return this.finish(key);}
-    const adopted=await this.effects.adopt({jobId:key.jobId,previousGeneration:claim.generation-1,adoptionId:claim.adoptionId});
-    if(adopted.generation!==claim.generation)throw new OperationRefused("operation_conflict");
+    const adopted=await this.adoptExecution(claim,saved.job.desired==="running"&&!context.signal.aborted);
     if(!effectsCoverageActive(adopted.coverage)){await worker.release(scope,this.effects);return this.finish(key);}
     const pending=await this.inExecution(key,claim,context,async signal=>{
       let current=await this.store.transaction(db=>this.operations.get(db,{ownerId:key.ownerId,operationId:operation.operationId}));
@@ -439,8 +452,7 @@ export class JobController {
           throw error;
         }
       }
-      const adopted = await this.effects.adopt({ jobId: key.jobId, previousGeneration: claim.generation - 1, adoptionId: claim.adoptionId });
-      if (adopted.generation !== claim.generation) throw new OperationRefused("operation_conflict");
+      const adopted = await this.adoptExecution(claim, !urgent && !context.signal.aborted);
       if (!effectsCoverageActive(adopted.coverage)) { await worker.release(scope, this.effects); return this.finish(key); }
       const pending = await this.inExecution(key, claim, context, async signal => {
         saved = await this.read(key);

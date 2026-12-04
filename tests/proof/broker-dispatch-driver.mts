@@ -77,8 +77,41 @@ try {
   const original = await opened.state.snapshot(), alien = new JobBrokerClient({ ...opened.api, identity: { ...opened.api.identity, instanceId: randomUUID() } });
   await assert.rejects(alien.adopt({ jobId: randomUUID(), previousGeneration: 0, adoptionId: randomUUID() }), error => error instanceof BrokerClientRefused && error.code === "broker_conflict");
   assert.deepEqual(await opened.state.snapshot(), original, "A wrong service epoch must be rejected before changing authority");
-  const adopted = await broker.adopt({ jobId: config.sql.jobId, previousGeneration: 0, adoptionId: randomUUID() }); assert.equal(adopted.generation, 1);
+  const adoptionId = randomUUID(), adopted = await broker.adopt({ jobId: config.sql.jobId, previousGeneration: 0, adoptionId }); assert.equal(adopted.generation, 1);
   const before = await lstat(config.credentialsFile, { bigint: true });
+  const workspace = await broker.prepareWorkspace({ jobId: config.sql.jobId, generation: 1, adoptionId });
+  assert.equal(workspace.workspaceLeaseDigest, canonicalDigest(config.lease));
+  assert.deepEqual(workspace.identity, opened.api.identity);
+  const repeatedWorkspace = await broker.prepareWorkspace({ jobId: config.sql.jobId, generation: 1, adoptionId });
+  assert.equal(repeatedWorkspace.workspaceLeaseDigest, workspace.workspaceLeaseDigest);
+  const sealedResourceJob = randomUUID(), sealedResourceAdoption = randomUUID();
+  await broker.adopt({ jobId: sealedResourceJob, previousGeneration: 0, adoptionId: sealedResourceAdoption });
+  await broker.terminate({ jobId: sealedResourceJob, generation: 1 });
+  await assert.rejects(broker.prepareWorkspace({ jobId: sealedResourceJob, generation: 1, adoptionId: sealedResourceAdoption }), /broker_recovery_required/);
+  await assert.rejects(new JobWorkspaces(config.workspaces).inspectForBroker(sealedResourceJob, config.executionUid));
+  assert.equal((await lstat(config.credentialsFile, { bigint: true })).atimeNs, before.atimeNs);
+  const pendingJob = randomUUID(), pendingAdoption = randomUUID(), pendingScope = { jobId: pendingJob, generation: 1, adoptionId: pendingAdoption };
+  await broker.adopt({ jobId: pendingJob, previousGeneration: 0, adoptionId: pendingAdoption });
+  const allocationEntered = Promise.withResolvers<void>(), allocationReady = Promise.withResolvers<void>();
+  const originalAllocate = JobWorkspaces.prototype.allocateBroker;
+  let allocationCalls = 0;
+  JobWorkspaces.prototype.allocateBroker = async function(this: JobWorkspaces, jobId: string) {
+    if (jobId === pendingJob) { allocationCalls++; allocationEntered.resolve(); await allocationReady.promise; }
+    return originalAllocate.call(this, jobId);
+  };
+  const pendingPreparation = broker.prepareWorkspace(pendingScope), pendingOutcome = Promise.allSettled([pendingPreparation]);
+  let pendingStop: Promise<unknown> | undefined;
+  try {
+    await allocationEntered.promise;
+    assert.deepEqual((await broker.inventory()).preparations, [pendingScope]);
+    const repeated = broker.prepareWorkspace(pendingScope); const repeatedOutcome = Promise.allSettled([repeated]);
+    let stopped = false; pendingStop = broker.terminate({ jobId: pendingJob, generation: 1 }).then(value => { stopped = true; return value; });
+    await until(async () => (await opened.state.snapshot()).jobs.find(job => job.jobId === pendingJob)?.phase === "quiescing");
+    assert.equal(stopped, false); assert.equal(allocationCalls, 1);
+    allocationReady.resolve(); await repeatedOutcome;
+    assert.equal((await pendingOutcome)[0].status, "rejected"); await pendingStop;
+    assert.equal((await broker.inventory()).preparations.length, 0);
+  } finally { allocationReady.resolve(); await Promise.allSettled([pendingOutcome, pendingStop]); JobWorkspaces.prototype.allocateBroker = originalAllocate; }
   const originalIntent = intent(true, true);
   for (const value of [originalIntent, intent(false)]) {
     assert.equal((await broker.dispatch(value)).phase.kind, "intent");
@@ -186,7 +219,8 @@ try {
     sourceDescriptorsClosed: true, allThreeScopesPhysicallyDead: true, newBrokerCatalogTools: "not_enabled",
     actualPrivateUnixApi: true, configurationPrivacyEnforced: true, wrongEpochRejectedBeforeMutation: true, ordinaryControlGroupClientWorked: true, credentialUidSocketAccessDenied: true,
     activeSocketNeverReplaced: true, lostReplyDidNotRetry: true, journalOutsideWorkspaceQuota: true, shutdownHeldWithoutKillingOrphan: true,
-    actualFacadeBrokerAndAllocator: true, facadeGatedNativeScopes: 1, facadeRuntimeCoverage: "controlled", gracefulMultiJobShutdown: true };
+    actualFacadeBrokerAndAllocator: true, facadeGatedNativeScopes: 1, facadeRuntimeCoverage: "controlled", gracefulMultiJobShutdown: true,
+    workspacePreparationIdentityBound: true, sealedWorkspacePreparationDidNotAllocate: true, workspacePreparationStopWaitedForAllocation: true };
 } finally {
   const results = await Promise.allSettled([opened.close(), stopTransport(), pool.end(), (async () => { if (orphan) { orphan.stdin?.destroy(); orphan.kill("SIGKILL"); if (orphanClosed) await orphanClosed; } })()]);
   for (const [index, result] of results.entries()) if (result.status === "rejected" && !(index === 0 && shutdownHeld)) throw result.reason;

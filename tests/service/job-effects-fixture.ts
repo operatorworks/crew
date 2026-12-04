@@ -8,6 +8,7 @@ import type { JobEffects } from "../../src/service/job-effects.ts";
 import type { JobRuntimeClient } from "../../src/service/job-runtime-client.ts";
 import { runtimeAdoption, runtimeTarget, runtimeAcknowledgment, runtimeDispatch, runtimeAttempt } from "../../src/service/job-runtime-state.ts";
 import { effectsConfiguration, effectsCoverage, effectsCleanup, effectsDispatch, effectsTarget, effectsAcknowledgment, effectsObservation, effectsObservationMatches } from "../../src/service/job-effects-contract.ts";
+import { brokerWorkspaceScope, brokerWorkspacePreparation } from "../../src/service/job-broker-contract.ts";
 import { effectScope } from "../../src/service/job-operation-contract.ts";
 import { withJobModelWorker } from "../../src/service/job-model-worker.ts";
 
@@ -43,10 +44,10 @@ function coverageFor(installationId: string, jobId: string) {
   return effectsCoverage.parse({ version: 1, scope: { jobId, generation: job.generation }, identity: saved.identity,
     runtime: { registry: { version: 2, installationId, policyDigest: saved.identity.runtimePolicyDigest, jobs: [authority], attempts: job.attempts, network: null },
       containers: [], orphanedContainerIds: [], changedContainerIds: [], network: { proxies: [], networks: [], unverifiedResources: [] } },
-    broker: { registry: { version: 1, ...saved.identity.broker, jobs: [authority], attempts: [] }, scopes: [], orphanedScopes: [], changedScopes: [], inflight: [] },
+    broker: { registry: { version: 1, ...saved.identity.broker, jobs: [authority], attempts: [] }, scopes: [], orphanedScopes: [], changedScopes: [], preparations: [], inflight: [] },
     allocator: { version: 1, identity: saved.identity.allocator, registry: { version: 1, authority: { ...authority, phase: job.phase === "active" ? "active" : "quiesced" }, attempts: [] } } });
 }
-export function controlledEffects(installationId: string, raw: Callbacks): Pick<JobEffects, "adopt" | "terminate" | "quiesce" | "dispatch" | "status" | "acknowledge" | "captureWorkspace"> {
+export function controlledEffects(installationId: string, raw: Callbacks): Pick<JobEffects, "adopt" | "prepareBrokerWorkspace" | "terminate" | "quiesce" | "dispatch" | "status" | "acknowledge" | "captureWorkspace"> {
   const saved = installation(installationId);
   const record = (attempt: z.infer<typeof runtimeAttempt>) => {
     const job = saved.jobs.get(attempt.jobId); if (!job) return;
@@ -66,6 +67,12 @@ export function controlledEffects(installationId: string, raw: Callbacks): Pick<
       if (!prior || prior.generation !== generation || prior.adoptionId !== value.adoptionId)
         saved.jobs.set(value.jobId, { generation, adoptionId: value.adoptionId, phase: "active", attempts: prior?.attempts ?? [] });
       return { generation, coverage: coverageFor(installationId, value.jobId) };
+    },
+    async prepareBrokerWorkspace(input) {
+      const scope = brokerWorkspaceScope.parse(input), authority = saved.jobs.get(scope.jobId);
+      if (!authority || authority.phase !== "active" || authority.generation !== scope.generation || authority.adoptionId !== scope.adoptionId) throw new Error("Controlled preparation mismatch");
+      return brokerWorkspacePreparation.parse({ version: 1, ...scope, identity: saved.identity.broker,
+        workspaceLeaseDigest: canonicalDigest({ installationId, jobId: scope.jobId }), preparedAt: new Date().toISOString() });
     },
     async terminate(input) {
       const scope = effectScope.parse(input), prior = saved.jobs.get(scope.jobId);

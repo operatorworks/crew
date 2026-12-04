@@ -164,7 +164,7 @@ await state.adopt({ jobId: readJob, previousGeneration: 1, adoptionId: randomUUI
 const effects = new JobEffects({ installationId, runtimePolicyDigest: policyDigest,
   broker: { installationId, instanceId: randomUUID(), policyDigest: "f".repeat(64) }, allocator: identity }, {
   runtime: captureRuntime,
-  broker: { inventory: unused, adopt: unused, dispatch: unused, status: unused, acknowledge: unused, terminate: unused, quiesce: unused },
+  broker: { inventory: unused, adopt: unused, prepareWorkspace: unused, dispatch: unused, status: unused, acknowledge: unused, terminate: unused, quiesce: unused },
   allocator: { config: workspaceConfig, controlCandidates: unused, captureSelected: unused } });
 const historicalRead = await effects.status({ backend: "runtime", input: { version: "legacy_runtime", ownerId: "fixture", jobId: readJob,
   generation: 1, operationId: historical.operationId, attemptId: historical.attemptId, inputDigest: historical.inputDigest } });

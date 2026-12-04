@@ -7,6 +7,7 @@ import { JobStore } from "./job-store.ts";
 import { JobOperations, OperationRefused } from "./job-operations.ts";
 import { recoveryCleanupEvidence, recoveryCleanupPreparation, recoveryCleanupArtifact, prepareRecoveryCleanup, finalizeRecoveryCleanup } from "./job-recovery-cleanups.ts";
 import { effectsCleanup } from "./job-effects-contract.ts";
+import { brokerWorkspacePreparation } from "./job-broker-contract.ts";
 import { canonicalDigest } from "./canonical-json.ts";
 import { parseCodingCheckpoint } from "./pi-coding-state.ts";
 
@@ -49,6 +50,26 @@ export class JobExecutions {
   async get(db: PoolClient, input: unknown) {
     const value = scope.parse(input); await this.jobs.get(db, value.ownerId, value.jobId);
     return this.latest(db, value);
+  }
+  async brokerWorkspace(db: PoolClient, input: unknown) {
+    const value = target.parse(input); await this.current(db, value);
+    const { rows: [row] } = await db.query("SELECT broker_workspace FROM birbcrew_ts.job_executions WHERE owner_id=$1 AND job_id=$2 AND generation=$3", [value.ownerId, value.jobId, value.generation]);
+    return row?.broker_workspace ? brokerWorkspacePreparation.parse(row.broker_workspace) : null;
+  }
+  async recordBrokerWorkspace(db: PoolClient, input: unknown) {
+    const { preparation, installationId, ...value } = target.extend({ installationId: z.uuid(), preparation: brokerWorkspacePreparation }).parse(input);
+    const saved = await this.current(db, value);
+    if (saved.state.kind !== "active" || preparation.jobId !== saved.jobId || preparation.generation !== saved.generation ||
+        preparation.adoptionId !== saved.adoptionId || preparation.identity.installationId !== installationId) throw new OperationRefused("operation_conflict");
+    await this.assigned(db, saved); await this.operations.currentGeneration(db, { ownerId: value.ownerId, jobId: value.jobId, generation: value.generation });
+    const prior = await this.brokerWorkspace(db, value);
+    if (prior) {
+      const identity = brokerWorkspacePreparation.omit({ preparedAt: true }).strip();
+      if (canonicalDigest(identity.parse(prior)) !== canonicalDigest(identity.parse(preparation))) throw new OperationRefused("operation_conflict");
+      return prior;
+    }
+    await db.query("UPDATE birbcrew_ts.job_executions SET broker_workspace=$4 WHERE owner_id=$1 AND job_id=$2 AND generation=$3", [value.ownerId, value.jobId, value.generation, JSON.stringify(preparation)]);
+    return preparation;
   }
   async acquire(db: PoolClient, input: unknown) {
     return this.acquireClaim(db,scope.parse(input),null);

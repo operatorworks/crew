@@ -1,5 +1,6 @@
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { effectsCleanup } from "../../src/service/job-effects-contract.ts";
+import { brokerWorkspacePreparation } from "../../src/service/job-broker-contract.ts";
 import { controlledCleanup } from "./job-effects-fixture.ts";
 import { releaseSqlFixture, releaseInputFixture } from "./job-execution-fixtures.ts";
 import assert from "node:assert/strict";
@@ -172,4 +173,23 @@ test("released backend evidence preserves retained NUL results and their origina
   assert.deepEqual(read, released);
   assert.ok(read && "effects" in read.state);
   assert.deepEqual(read.state.effects, effects);
+});
+
+test("broker workspace preparation is immutable and bound to the current execution adoption", async t => {
+  const f = await fixture(t), saved = await f.acquire(), scope = target(saved), installationId = randomUUID();
+  // Controlled resource receipt for SQL storage. The Root proof qualifies the
+  // actual allocator lease and private broker API without credentials.
+  const preparation = brokerWorkspacePreparation.parse({ version: 1, jobId: saved.jobId, generation: saved.generation, adoptionId: saved.adoptionId,
+    identity: { installationId, instanceId: randomUUID(), policyDigest: "a".repeat(64) }, workspaceLeaseDigest: "b".repeat(64), preparedAt: new Date().toISOString() });
+  const record = (value: unknown) => f.store.transaction(db => f.executions.recordBrokerWorkspace(db, { ...scope, installationId, preparation: value }));
+  await assert.rejects(record({ ...preparation, adoptionId: randomUUID() }), refused("operation_conflict"));
+  assert.equal(await f.store.transaction(db => f.executions.brokerWorkspace(db, scope)), null);
+  assert.deepEqual(await record(preparation), preparation);
+  assert.deepEqual(await record({ ...preparation, preparedAt: new Date(Date.now() + 1000).toISOString() }), preparation);
+  await assert.rejects(record({ ...preparation, workspaceLeaseDigest: "c".repeat(64) }), refused("operation_conflict"));
+  await assert.rejects(record({ ...preparation, identity: { ...preparation.identity, instanceId: randomUUID() } }), refused("operation_conflict"));
+  await assert.rejects(f.pool.query("UPDATE birbcrew_ts.job_executions SET broker_workspace=NULL WHERE job_id=$1", [saved.jobId]), { code: "23514" });
+  assert.deepEqual(await f.store.transaction(db => f.executions.brokerWorkspace(db, scope)), preparation);
+  await f.store.transaction(db => f.executions.prepareRelease(db, { ...scope, termination: termination(saved) }));
+  await assert.rejects(record(preparation), refused("operation_conflict"));
 });

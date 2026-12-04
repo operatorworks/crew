@@ -599,6 +599,20 @@ authenticated SSH transfer.
 
 ## Fixed private worker
 
+Before new model work, the controller prepares the broker workspace through
+`JobEffects`. The private request names the exact job generation and adoption.
+The broker checks active authority before and after allocation. Its receipt
+contains the lease digest and service identity, with no paths or credentials.
+SQL retains that receipt immutably on the execution claim. Repeated observation
+of the same lease preserves the original saved receipt.
+
+Pending preparations appear in broker coverage. Stop seals the generation
+before waiting for its allocation, and an interrupted preparation cannot return
+an active receipt. A request arriving after seal cannot allocate storage. This
+resource preparation neither launches a worker nor grants physical first-start
+permission. Publication tools still require their trusted prepared operation
+and the independent SQL start decision.
+
 The worker accepts one bounded JSON header followed by the frozen manifest's
 ordered blob bytes. Commit preparation retains the exact candidate receipt and
 checks its job, generation, binding revision and Git tree. The worker checks the

@@ -63,7 +63,8 @@ export async function qualifyBrokerDispatch(workspaces: z.infer<typeof workspace
       ordinaryControlGroupClientWorked: z.literal(true), credentialUidSocketAccessDenied: z.literal(true), activeSocketNeverReplaced: z.literal(true), lostReplyDidNotRetry: z.literal(true),
       journalOutsideWorkspaceQuota: z.literal(true), shutdownHeldWithoutKillingOrphan: z.literal(true),
       actualFacadeBrokerAndAllocator: z.literal(true), facadeGatedNativeScopes: z.literal(1), facadeRuntimeCoverage: z.literal("controlled"),
-      gracefulMultiJobShutdown: z.literal(true) }).parse(JSON.parse(stdout));
+      gracefulMultiJobShutdown: z.literal(true), workspacePreparationIdentityBound: z.literal(true), sealedWorkspacePreparationDidNotAllocate: z.literal(true),
+      workspacePreparationStopWaitedForAllocation: z.literal(true) }).parse(JSON.parse(stdout));
     return { ...verified, explicitNativeInitialization: true, repeatedInitializationRefused: true };
   } finally {
     child?.kill("SIGKILL"); if (closed) await closed;

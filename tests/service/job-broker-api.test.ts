@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
-import { brokerIntent } from "../../src/service/job-broker-contract.ts";
+import { brokerIntent, brokerWorkspacePreparation } from "../../src/service/job-broker-contract.ts";
 import { brokerApiRequest, brokerApiReply, brokerCoverage, brokerCoverageSettledFor, brokerReplyMatches } from "../../src/service/job-broker-api-contract.ts";
 import { JobBrokerClient, BrokerClientRefused } from "../../src/service/job-broker-client.ts";
 import { jobBrokerConfiguration, jobBrokerPolicyDigest } from "../../src/service/job-broker-configuration.ts";
@@ -38,7 +38,7 @@ test("configuration pins credential and control identities while password rotati
 });
 test("coverage exposes orphan scopes and manager work, and quiescence is bound to the exact generation and service epoch", () => {
   const epoch = identity(), jobId = randomUUID(), scope = { jobId, generation: 1 }, empty = brokerCoverage.parse({ registry: { ...epoch, version: 1,
-    jobs: [{ ...scope, adoptionId: randomUUID(), phase: "quiesced" }], attempts: [] }, scopes: [], orphanedScopes: [], changedScopes: [], inflight: [] });
+    jobs: [{ ...scope, adoptionId: randomUUID(), phase: "quiesced" }], attempts: [] }, scopes: [], orphanedScopes: [], changedScopes: [], preparations: [], inflight: [] });
   assert.equal(brokerCoverageSettledFor(empty, scope, true), true);
   const orphan = { attemptId: randomUUID(), cgroupInode: "3", populated: false, pids: [] };
   assert.equal(brokerCoverage.safeParse({ ...empty, scopes: [orphan] }).success, false);
@@ -47,12 +47,27 @@ test("coverage exposes orphan scopes and manager work, and quiescence is bound t
   const target = { ...scope, ownerId: "fixture", operationId: randomUUID(), attemptId: randomUUID(), backend: "broker", inputDigest: "a".repeat(64), preparedDigest: "b".repeat(64) };
   const copying = brokerCoverage.parse({ ...empty, inflight: [{ target, cleanupFailed: false }] });
   assert.equal(brokerCoverageSettledFor(copying, scope, true), false);
+  const preparing = brokerCoverage.parse({ ...empty, preparations: [{ ...scope, adoptionId: empty.registry.jobs[0].adoptionId }] });
+  assert.equal(brokerCoverageSettledFor(preparing, scope, true), false);
+  assert.equal(brokerCoverage.safeParse({ ...empty, preparations: [{ ...scope, adoptionId: randomUUID() }] }).success, false);
   const request = brokerApiRequest.parse({ version: 1, expectedIdentity: epoch, action: "quiesce", input: scope });
   const reply = brokerApiReply.parse({ version: 1, identity: epoch, action: "quiesce", scope, coverage: empty });
   if (reply.action !== "quiesce") assert.fail();
   assert.equal(brokerReplyMatches(request, reply), true);
   assert.equal(brokerReplyMatches(request, { ...reply, scope: { ...scope, generation: 2 } }), false);
   assert.equal(brokerReplyMatches(request, { ...reply, identity: { ...epoch, instanceId: randomUUID() } }), false);
+});
+
+test("workspace preparation replies bind the exact adoption and Root epoch without exposing paths", () => {
+  const epoch = identity(), scope = { jobId: randomUUID(), generation: 1, adoptionId: randomUUID() };
+  const request = brokerApiRequest.parse({ version: 1, expectedIdentity: epoch, action: "prepare_workspace", input: scope });
+  const preparation = brokerWorkspacePreparation.parse({ version: 1, ...scope, identity: epoch, workspaceLeaseDigest: "a".repeat(64), preparedAt: new Date().toISOString() });
+  const reply = brokerApiReply.parse({ version: 1, identity: epoch, action: "prepare_workspace", preparation });
+  assert.equal(brokerReplyMatches(request, reply), true);
+  if (reply.action !== "prepare_workspace") assert.fail();
+  for (const wrong of [{ ...preparation, adoptionId: randomUUID() }, { ...preparation, generation: 2 },
+    { ...preparation, identity: { ...epoch, instanceId: randomUUID() } }]) assert.equal(brokerReplyMatches(request, { ...reply, preparation: wrong }), false);
+  assert.equal(brokerApiReply.safeParse({ ...reply, preparation: { ...preparation, root: "/private/repository" } }).success, false);
 });
 test("operation replies must retain the original owner, attempt and both compared digests", () => {
   const epoch = identity(), prepared = { version: 1, backend: "broker", kind: "read_github_issue", descriptorDigest: "c".repeat(64), bindingRevision: 1,

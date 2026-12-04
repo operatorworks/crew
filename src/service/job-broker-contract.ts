@@ -112,6 +112,9 @@ export function brokerAttemptScope(attempt: BrokerAttempt) {
 }
 export const brokerRetirement = brokerAttempt.safeExtend({ phase: brokerRetiredPhase });
 export const brokerRegistryIdentity = z.strictObject({ installationId: uuid, instanceId: uuid, policyDigest: digest });
+export const brokerWorkspaceScope = effectScope.extend({ adoptionId: uuid });
+export const brokerWorkspacePreparation = brokerWorkspaceScope.extend({ version: z.literal(1), identity: brokerRegistryIdentity,
+  workspaceLeaseDigest: digest, preparedAt: z.iso.datetime() });
 export const brokerRegistry = brokerRegistryIdentity.extend({ version: z.literal(1),
   jobs: z.array(brokerAuthority).max(1024), attempts: z.array(brokerAttempt).max(4096) }).refine(value =>
   new Set(value.jobs.map(job => job.jobId)).size === value.jobs.length &&

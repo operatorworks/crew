@@ -2,7 +2,7 @@ import { z } from "zod";
 import { canonicalDigest } from "./canonical-json.ts";
 import { effectScope } from "./job-operation-contract.ts";
 import { runtimeAdoption, runtimeDispatch, runtimeTarget } from "./job-runtime-state.ts";
-import { brokerRegistryIdentity } from "./job-broker-contract.ts";
+import { brokerRegistryIdentity, brokerWorkspaceScope, brokerWorkspacePreparation } from "./job-broker-contract.ts";
 import { workspaceSnapshotRequest } from "./job-workspace-snapshot-contract.ts";
 import { candidateTarget } from "./job-candidate-contract.ts";
 import type { JobRuntimeClient } from "./job-runtime-client.ts";
@@ -13,7 +13,7 @@ import { effectsConfiguration, effectsCoverage, effectsCoverageActive, effectsCo
 
 type Dependencies = {
   runtime: Pick<JobRuntimeClient, "inventory" | "adopt" | "dispatch" | "status" | "acknowledge" | "terminate" | "quiesce" | "captureWorkspace">;
-  broker: Pick<JobBrokerClient, "inventory" | "adopt" | "dispatch" | "status" | "acknowledge" | "terminate" | "quiesce">;
+  broker: Pick<JobBrokerClient, "inventory" | "adopt" | "prepareWorkspace" | "dispatch" | "status" | "acknowledge" | "terminate" | "quiesce">;
   allocator: Pick<JobWorkspaces, "controlCandidates" | "captureSelected"> & { readonly config: Pick<JobWorkspaces["config"], "policyDigest" | "poolUuid" | "device"> };
 };
 export class EffectsRefused extends Error {
@@ -100,6 +100,21 @@ export class JobEffects {
         case "allocator": return this.observation(request, await this.backends.allocator.captureSelected(request.input));
         default: { const exhaustive: never = request; return exhaustive; }
       }
+    });
+  }
+  prepareBrokerWorkspace(input: unknown) {
+    const scope = brokerWorkspaceScope.parse(input);
+    return this.tracked(scope.jobId, async () => {
+      this.admitted(scope);
+      const before = await this.inventory(effectScope.strip().parse(scope));
+      if (!effectsCoverageActive(before) || before.broker.registry.jobs.find(job => job.jobId === scope.jobId)?.adoptionId !== scope.adoptionId) throw hold();
+      this.admitted(scope);
+      const preparation = brokerWorkspacePreparation.parse(await this.backends.broker.prepareWorkspace(scope));
+      if (canonicalDigest(brokerWorkspaceScope.strip().parse(preparation)) !== canonicalDigest(scope) ||
+          canonicalDigest(preparation.identity) !== canonicalDigest(this.identity.broker)) throw hold();
+      const after = await this.inventory(effectScope.strip().parse(scope));
+      if (!effectsCoverageActive(after) || after.broker.registry.jobs.find(job => job.jobId === scope.jobId)?.adoptionId !== scope.adoptionId) throw hold();
+      this.admitted(scope); return preparation;
     });
   }
   captureWorkspace(input: unknown) {

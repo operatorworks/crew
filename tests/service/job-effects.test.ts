@@ -10,6 +10,7 @@ import { physicalStartTarget } from "../../src/service/job-physical-start-contra
 import { runtimeCoverage } from "../../src/service/job-runtime-api-contract.ts";
 import { runtimeAdoption, runtimeAttempt, runtimeTarget, runtimeAcknowledgment } from "../../src/service/job-runtime-state.ts";
 import { brokerCoverage, brokerApiReplies } from "../../src/service/job-broker-api-contract.ts";
+import { brokerWorkspaceScope, brokerWorkspacePreparation } from "../../src/service/job-broker-contract.ts";
 import { candidateRegistry, candidateServiceCoverage, candidateControlRequest, candidateControlReplyMatches, adoptCandidateAuthority, sealCandidateAuthority, acknowledgeCandidate } from "../../src/service/job-candidate-lifecycle.ts";
 
 function runtimeRequest(scope: { jobId: string; generation: number }) {
@@ -23,11 +24,12 @@ function fixture() {
     allocator: { installationId, registryId: randomUUID(), poolUuid: randomUUID(), device: "7", policyDigest: "c".repeat(64), candidatePolicyDigest: "d".repeat(64) } };
   const runtime = runtimeCoverage.parse({ registry: { version: 2, installationId, policyDigest: identity.runtimePolicyDigest, jobs: [], attempts: [], network: null },
     containers: [], orphanedContainerIds: [], changedContainerIds: [], network: { proxies: [], networks: [], unverifiedResources: [] } });
-  const broker = brokerCoverage.parse({ registry: { version: 1, ...identity.broker, jobs: [], attempts: [] }, scopes: [], orphanedScopes: [], changedScopes: [], inflight: [] });
+  const broker = brokerCoverage.parse({ registry: { version: 1, ...identity.broker, jobs: [], attempts: [] }, scopes: [], orphanedScopes: [], changedScopes: [], preparations: [], inflight: [] });
   let allocator = candidateRegistry.parse({ version: 1, authority: null, attempts: [] });
   const calls: string[] = []; let brokerUnavailable = false, runtimeAdoptionBarrier: Promise<unknown> | null = null;
   const unused = async () => { throw new Error("Unexpected physical dispatch in a controlled lifecycle test"); };
   const runtimeReplies: Pick<ConstructorParameters<typeof JobEffects>[1]["runtime"], "status" | "acknowledge"> = { status: unused, acknowledge: unused };
+  const brokerReplies: Pick<ConstructorParameters<typeof JobEffects>[1]["broker"], "prepareWorkspace"> = { prepareWorkspace: unused };
   const effects = new JobEffects(identity, {
     runtime: {
       async inventory() { return structuredClone(runtime); },
@@ -48,7 +50,7 @@ function fixture() {
       },
       async terminate() { calls.push("broker.terminate"); if (brokerUnavailable) throw new Error("Controlled broker outage"); broker.registry.jobs[0].phase = "quiescing"; return structuredClone(broker); },
       async quiesce() { calls.push("broker.quiesce"); broker.registry.jobs[0].phase = "quiesced"; return structuredClone(broker); },
-      dispatch: unused, status: unused, acknowledge: unused,
+      prepareWorkspace: input => brokerReplies.prepareWorkspace(input), dispatch: unused, status: unused, acknowledge: unused,
     },
     allocator: { config: identity.allocator,
       async controlCandidates(input) {
@@ -62,7 +64,7 @@ function fixture() {
         return reply;
       }, captureSelected: unused },
   });
-  return { effects, scope, adoption, runtime, runtimeReplies, broker, identity, calls,
+  return { effects, scope, adoption, runtime, runtimeReplies, brokerReplies, broker, identity, calls,
     retainedAllocator(input: unknown) { allocator = candidateRegistry.parse(input); },
     brokerOutage(value: boolean) { brokerUnavailable = value; }, blockRuntimeAdoption(value: Promise<unknown>) { runtimeAdoptionBarrier = value; } };
 }
@@ -86,6 +88,26 @@ test("partial adoption stays visible and cannot authorize an effect", async () =
   assert.equal(f.runtime.registry.jobs[0].generation, 1);
   await assert.rejects(f.effects.dispatch(runtimeRequest(f.scope)));
   f.brokerOutage(false); assert.equal(effectsCoverageActive((await f.effects.adopt(f.adoption)).coverage), true);
+});
+
+test("broker workspace preparation cannot escape a concurrent Stop or accept another service epoch", async () => {
+  const f = fixture(); await f.effects.adopt(f.adoption);
+  const input = { ...f.scope, adoptionId: f.adoption.adoptionId }, entered = Promise.withResolvers<void>(), ready = Promise.withResolvers<void>();
+  let calls = 0;
+  f.brokerReplies.prepareWorkspace = async value => {
+    calls++; const scope = brokerWorkspaceScope.parse(value); f.broker.preparations = [scope]; entered.resolve(); await ready.promise;
+    f.broker.preparations = [];
+    return brokerWorkspacePreparation.parse({ version: 1, ...scope, identity: f.identity.broker, workspaceLeaseDigest: "a".repeat(64), preparedAt: new Date().toISOString() });
+  };
+  const preparing = f.effects.prepareBrokerWorkspace(input), outcome = Promise.allSettled([preparing]); await entered.promise;
+  const stopping = f.effects.terminate(f.scope);
+  for (let i = 0; !f.calls.includes("runtime.terminate"); i++) { assert.ok(i < 100); await Promise.resolve(); }
+  ready.resolve(); assert.equal((await outcome)[0].status, "rejected"); assert.equal((await stopping).kind, "terminated");
+  await assert.rejects(f.effects.prepareBrokerWorkspace(input)); assert.equal(calls, 1);
+  const other = fixture(); await other.effects.adopt(other.adoption);
+  other.brokerReplies.prepareWorkspace = async () => brokerWorkspacePreparation.parse({ version: 1, ...other.scope, adoptionId: other.adoption.adoptionId,
+    identity: { ...other.identity.broker, instanceId: randomUUID() }, workspaceLeaseDigest: "a".repeat(64), preparedAt: new Date().toISOString() });
+  await assert.rejects(other.effects.prepareBrokerWorkspace({ ...other.scope, adoptionId: other.adoption.adoptionId }));
 });
 test("Stop begins all cleanups while adoption is pending, then covers authority created by the late reply", async () => {
   const f = fixture(), barrier = Promise.withResolvers<void>(); f.blockRuntimeAdoption(barrier.promise);
