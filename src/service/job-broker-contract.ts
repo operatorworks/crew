@@ -1,3 +1,4 @@
+import { brokerWorkerEvidence, brokerWorkerResult } from "./job-broker-facts.ts";
 import { z } from "zod";
 import { githubRepositorySchema } from "@birbcrew/client/contract";
 import { canonicalDigest } from "./canonical-json.ts";
@@ -82,7 +83,7 @@ const launch = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("gated"), handle: brokerHandle }),
   launched.extend({ kind: z.literal("spent") }),
 ]);
-export const brokerCompletedPhase = launched.extend({ kind: z.literal("completed"), result: operationResult, exit: brokerExit, death: brokerDeath, outputDigest: digest });
+export const brokerCompletedPhase = launched.extend({ kind: z.literal("completed"), result: operationResult, exit: brokerExit, death: brokerDeath, outputDigest: digest, worker: brokerWorkerEvidence.optional() });
 export const brokerRetiredPhase = launched.extend({ kind: z.literal("retired"), resultDigest: digest, evidenceDigest: digest, death: brokerDeath });
 export const brokerPhase = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("intent") }),
@@ -95,6 +96,11 @@ export const brokerPhase = z.discriminatedUnion("kind", [
 ]);
 export const brokerAttempt = brokerIntent.safeExtend({ phase: brokerPhase }).refine(value => {
   const phase = value.phase, facts = phase.kind === "uncertain" ? phase.launch : phase;
+  if (phase.kind === "completed" && phase.worker) {
+    const worker = phase.worker, recipe = value.prepared.recipe;
+    if (worker.recipeDigest !== canonicalDigest(recipe) || canonicalDigest(phase.result) !== canonicalDigest(brokerWorkerResult(worker.facts)) ||
+        !(worker.facts.kind === recipe.kind || (worker.facts.kind === "read_failed" && brokerRecipeViewMode(recipe) === "read_only" && worker.facts.recipe === recipe.kind))) return false;
+  }
   if ("handle" in facts && (facts.handle.attemptId !== value.attemptId || facts.handle.workspaceLeaseDigest !== value.prepared.workspaceLeaseDigest ||
     facts.handle.views.mode !== brokerRecipeViewMode(value.prepared.recipe))) return false;
   if ("start" in facts && (canonicalDigest(brokerTarget.strip().parse(facts.start)) !== canonicalDigest(brokerTarget.strip().parse(value)) || facts.start.nonce !== facts.handle.nonce)) return false;

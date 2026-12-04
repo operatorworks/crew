@@ -1,3 +1,4 @@
+import { brokerAttempt } from "./job-broker-contract.ts";
 import { effectCompletion } from "./job-effect-contract.ts";
 import { physicalStartTarget } from "./job-physical-start-contract.ts";
 import { containerCompletion } from "./job-operation-contract.ts";
@@ -40,6 +41,11 @@ export class JobRecoveryResults {
         operation.generation !== facts.generation || operation.inputDigest !== facts.inputDigest ||
         ("version" in observation ? canonicalDigest(observation.target) !== canonicalDigest(physicalStartTarget.strip().parse(operation)) :
           operation.kind !== observation.toolKind || operation.backend !== "runtime" || observation.containerName !== `crew-attempt-${operation.attemptId}`)) throw new OperationRefused("operation_conflict");
+    if ("version" in observation && observation.evidence.backend === "broker") {
+      if (!observation.evidence.worker) throw new OperationRefused("operation_conflict");
+      const {backend: _, ...facts} = observation.evidence;
+      brokerAttempt.parse({...observation.target,prepared:operation.prepared,phase:{...facts,kind:"completed",result:observation.result}});
+    }
     const prior = await this.get(db, operation);
     if (prior) {
       if (canonicalDigest(prior) !== canonicalDigest(observation)) throw new OperationRefused("operation_conflict");

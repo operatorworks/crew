@@ -1,3 +1,4 @@
+import { brokerWorkerFacts, brokerWorkerResult } from "../../src/service/job-broker-facts.ts";
 import { brokerResourcePolicy } from "../../src/service/job-broker-launch-contract.ts";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -286,4 +287,38 @@ test("a discovered scope can settle physical cleanup while a lost Ready leaves t
     assert.equal(saved.phase.kind, "uncertain"); result(await current.call("quiesce", scope));
     assert.deepEqual(await current.call("adopt", { jobId: value.jobId, previousGeneration: 1, adoptionId: randomUUID() }), { code: "broker_recovery_required" });
   } finally { await current.kill(); await rm(f.directory, { recursive: true, force: true }); }
+});
+
+
+test("complete broker facts survive manager replacement until their exact completion is acknowledged", async () => {
+  const f = await fixture(); let current = await connect(f);
+  try {
+    assert.ok(current.ready,current.stderr());
+    const original=intent(),prepared=brokerPrepared.parse({...original.prepared,kind:"read_github_issue",recipe:{kind:"read_issue",plan:{repository:{host:"github.com",owner:"owner",name:"repo"},number:1}}});
+    const value=brokerIntent.parse({...original,prepared,preparedDigest:canonicalDigest(prepared)}),target=brokerTarget.strip().parse(value),receiptsForAttempt=receipts(f,value);
+    const handle=brokerHandle.parse({...receiptsForAttempt.handle,views:{...receiptsForAttempt.handle.views,mode:"read_only"}});
+    result(await current.call("adopt",{jobId:value.jobId,previousGeneration:0,adoptionId:randomUUID()}));
+    result(await current.call("reserve",value));result(await current.call("handle",target,handle));
+    result(await current.call("spend",target,{kind:"claimed",receipt:receiptsForAttempt.start}));
+    const now=new Date().toISOString(),body="Exact untrusted issue é 🪶\n"+"\u0001".repeat(60000)+"tail";
+    const facts=brokerWorkerFacts.parse({kind:"read_issue",principal:{id:1,login:"owner"},repository:{id:2,full_name:"owner/repo",html_url:"https://github.com/owner/repo",default_branch:"main"},
+      issue:{id:3,number:1,state:"open",title:"Large owned witness",body,user:{id:1,login:"owner"},html_url:"https://github.com/owner/repo/issues/1",created_at:now,updated_at:now}});
+    const complete={result:brokerWorkerResult(facts),exit:{kind:"exit",code:0},death:receiptsForAttempt.death,outputDigest:"b".repeat(64),
+      worker:{version:1,recipeDigest:canonicalDigest(prepared.recipe),factsDigest:canonicalDigest(facts),facts}};
+    for(const worker of [{...complete.worker,factsDigest:"0".repeat(64)},{...complete.worker,recipeDigest:"0".repeat(64)}]) {
+      assert.deepEqual(await current.call("complete",target,{...complete,worker}),{code:"invalid_input"});
+    }
+    const completed=brokerAttempt.parse(result(await current.call("complete",target,complete)));
+    assert.equal(completed.phase.kind,"completed");assert.ok(complete.result.text.includes("Truncated"));
+    await current.kill();current=await reopen(f);
+    assert.deepEqual(result(await current.call("status",target)),completed);
+    if(completed.phase.kind!=="completed")assert.fail();
+    assert.deepEqual(completed.phase.worker?.facts,facts);
+    const retired=brokerAttempt.parse(result(await current.call("ack",target,canonicalDigest(complete.result))));
+    assert.equal(retired.phase.kind,"retired");
+    if(retired.phase.kind!=="retired")assert.fail();
+    assert.equal(retired.phase.evidenceDigest,canonicalDigest(completed.phase));
+    await current.kill();current=await reopen(f);
+    assert.deepEqual(result(await current.call("ack",target,canonicalDigest(complete.result))),retired);
+  } finally {await current.kill();await rm(f.directory,{recursive:true,force:true});}
 });

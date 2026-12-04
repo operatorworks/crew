@@ -1,3 +1,4 @@
+import { brokerWorkerEvidence, brokerWorkerFactsBytes } from "./job-broker-facts.ts";
 import { constants, fstatSync, readFileSync } from "node:fs";
 import { lstat, open, readdir, realpath, rename, statfs, unlink } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
@@ -11,9 +12,11 @@ import { brokerAdoption, brokerAttempt, brokerDeath, brokerExit, brokerHandle, b
 import { operationResult } from "./job-operation-contract.ts";
 
 const identity = brokerRegistryIdentity;
+// Full facts, worst JSON escaping of the 32 KiB display, and process receipts.
+const completionReserveBytes = brokerWorkerFactsBytes + 256 * 1024;
 const configuration = identity.extend({ directory: z.string().refine(value => isAbsolute(value) && value !== "/"),
   lockDescriptor: z.int().min(3).max(64) });
-const completion = z.strictObject({ result: operationResult, exit: brokerExit, death: brokerDeath, outputDigest: z.string().regex(/^[a-f0-9]{64}$/) });
+const completion = z.strictObject({ result: operationResult, exit: brokerExit, death: brokerDeath, outputDigest: z.string().regex(/^[a-f0-9]{64}$/), worker: brokerWorkerEvidence.optional() });
 type Registry = z.infer<typeof brokerRegistry>;
 export class BrokerStateRefused extends Error {
   readonly code: z.infer<typeof brokerRefusalCode>;
@@ -128,7 +131,10 @@ export class BrokerState {
       this.authority(value, true);
       if (this.value.attempts.filter(unproven).length >= 4) return refuse("broker_busy");
       const attempt = brokerAttempt.parse({ ...value, phase: { kind: "intent" } });
-      await this.persist({ ...this.value, attempts: [...this.value.attempts, attempt] });
+      const pending = [...this.value.attempts, attempt];
+      const reservedBytes = pending.filter(value => ["intent", "gated", "gate_spent", "running"].includes(value.phase.kind)).length * completionReserveBytes;
+      if (Buffer.byteLength(JSON.stringify({ ...this.value, attempts: pending })) + reservedBytes > 32 * 1024 ** 2) return refuse("broker_capacity");
+      await this.persist({ ...this.value, attempts: pending });
       return { fresh: true, attempt: structuredClone(attempt) };
     });
   }

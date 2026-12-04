@@ -1,3 +1,4 @@
+import { brokerAttempt } from "./job-broker-contract.ts";
 import { operationCompletion, effectCompletion, effectRetirement, retirementMatchesCompletion, completionContainerExit } from "./job-effect-contract.ts";
 import { containerCompletion, containerExitEvidence, operationResult, workerTermination } from "./job-operation-contract.ts";
 import { codingJson } from "./coding-json.ts";
@@ -327,6 +328,9 @@ export class JobOperations {
     const raw = codingJson.read(row?.observation), effect = effectCompletion.safeParse(raw);
     if (effect.success) {
       if (canonicalDigest(effect.data.target) !== canonicalDigest(physicalStartTarget.strip().parse(saved))) throw new OperationRefused("operation_conflict");
+      // Older saved readback can lack full worker facts. Adopting preserves
+      // that exact bounded evidence; it cannot invent a publication receipt.
+      if (effect.data.evidence.backend !== "broker" || effect.data.evidence.worker) this.requireBrokerFacts(saved,effect.data);
       return this.setState(db,saved,effect.data);
     }
     const observed = runtimeAttempt.extend({ phase: containerCompletion }).parse(raw);
@@ -542,7 +546,14 @@ export class JobOperations {
   async completeEvidence(db: PoolClient, input: unknown) {
     const next = effectCompletion.parse(input), saved = await this.forAttempt(db, next.target);
     if (next.target.backend !== saved.backend || next.target.inputDigest !== saved.inputDigest || next.target.preparedDigest !== saved.preparedDigest) throw new OperationRefused("operation_conflict");
+    this.requireBrokerFacts(saved,next);
     return this.finish(db, saved, next);
+  }
+  private requireBrokerFacts(saved: JobOperation, next: z.infer<typeof effectCompletion>) {
+    if (next.evidence.backend !== "broker") return;
+    if (!next.evidence.worker) throw new OperationRefused("operation_conflict");
+    const { backend: _, ...facts } = next.evidence;
+    brokerAttempt.parse({ ...next.target, prepared: saved.prepared, phase: { ...facts, kind: "completed", result: next.result } });
   }
   private async finish(db: PoolClient, saved: z.infer<typeof assignedOperation>, next: z.infer<typeof operationCompletion>) {
     if (saved.state.kind === "completed") {

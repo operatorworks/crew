@@ -1,0 +1,32 @@
+import { z } from "zod";
+import { gitObjectId } from "./job-git-objects.ts";
+import { gitBundleReceipt } from "./job-git-bundle-contract.ts";
+import { githubPrincipal, githubRepositoryFacts, githubIssue, githubPull, githubConversationComment } from "./job-github-contract.ts";
+import { operationResult } from "./job-operation-contract.ts";
+import { canonicalDigest } from "./canonical-json.ts";
+
+const digest = z.string().regex(/^[a-f0-9]{64}$/);
+export const brokerWorkerFactsBytes = 4 * 1024 ** 2;
+const github = { principal: githubPrincipal, repository: githubRepositoryFacts };
+const reference = z.string().min(1).max(512);
+export const brokerWorkerFacts = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("fetch"), commit: gitObjectId, ref: reference, bundle: gitBundleReceipt }),
+  z.strictObject({ kind: z.literal("commit"), commit: gitObjectId, tree: gitObjectId, parent: gitObjectId.nullable(), metadataDigest: digest, manifestDigest: digest }),
+  z.strictObject({ kind: z.literal("export_bundle"), bundle: gitBundleReceipt }),
+  z.strictObject({ kind: z.literal("push"), target: gitObjectId, ref: reference, readback: z.strictObject({ kind: z.literal("verified"), target: gitObjectId, ref: reference }) }),
+  z.strictObject({ kind: z.literal("create_draft"), pull: githubPull }),
+  z.strictObject({ kind: z.literal("reply"), comment: githubConversationComment }),
+  z.strictObject({ kind: z.literal("read_issue"), ...github, issue: githubIssue }),
+  z.strictObject({ kind: z.literal("read_pull"), ...github, pull: githubPull }),
+  z.strictObject({ kind: z.literal("read_pulls"), ...github, pulls: z.array(githubPull).max(6400) }),
+  z.strictObject({ kind: z.literal("read_comments"), ...github, pull: githubPull, comments: z.array(githubConversationComment).max(6400) }),
+  z.strictObject({ kind: z.literal("read_failed"), recipe: z.enum(["read_issue", "read_pull", "read_pulls", "read_comments"]), code: z.literal("broker_read_failed") }),
+]).refine(value => Buffer.byteLength(JSON.stringify(value)) <= brokerWorkerFactsBytes);
+
+export function brokerWorkerResult(facts: z.infer<typeof brokerWorkerFacts>) {
+  const text = JSON.stringify(facts), bytes = Buffer.from(text);
+  return operationResult.parse({ text: bytes.length <= 32768 ? text : bytes.subarray(0, 32400).toString("utf8") + "\n[Truncated; full facts are retained in the private broker receipt.]",
+    isError: facts.kind === "read_failed" });
+}
+export const brokerWorkerEvidence = z.strictObject({ version: z.literal(1), recipeDigest: digest,
+  factsDigest: digest, facts: brokerWorkerFacts }).refine(value => value.factsDigest === canonicalDigest(value.facts));

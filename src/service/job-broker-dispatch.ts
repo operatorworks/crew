@@ -181,7 +181,7 @@ export class BrokerDispatch {
       await pipeline(Readable.from(brokerWorkerFrame(input, source ? source.blobs() : (async function* () {})())), launched.child.stdin, { signal });
       const exit = await launched.closed; if (exit.code !== 0 || exit.signal) throw hold();
       const death = await processes.proveDeath(handle), result = await output(lease, input, signal);
-      await state.complete(target, { result: result.value.result, exit: { kind: "exit", code: 0 }, death, outputDigest: result.digest }); finished = true;
+      await state.complete(target, { result: result.value.result, exit: { kind: "exit", code: 0 }, death, outputDigest: result.digest, worker: { version: 1, recipeDigest: result.value.recipeDigest, factsDigest: canonicalDigest(result.value.facts), facts: result.value.facts } }); finished = true;
     } catch (error) {
       if (!reserved) task.reserved.reject(error instanceof BrokerStateRefused ? error : hold());
       process.stderr.write(JSON.stringify({ event: reserved ? "crew.broker.attempt_uncertain" : "crew.broker.dispatch_refused", jobId: intent.jobId, attemptId: intent.attemptId,
