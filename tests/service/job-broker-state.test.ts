@@ -21,6 +21,8 @@ async function fixture() {
   await copyFile(await realpath(process.execPath), join(directory, "node")); await chmod(join(directory, "node"), 0o700);
   const source = (await readFile(driver, "utf8"))
     .replace('"../../src/service/job-broker-state.ts"', JSON.stringify(new URL("../../src/service/job-broker-state.ts", import.meta.url).href))
+    .replace('"../../src/service/job-broker.ts"', JSON.stringify(new URL("../../src/service/job-broker.ts", import.meta.url).href))
+    .replace('"../../src/service/job-broker-processes.ts"', JSON.stringify(new URL("../../src/service/job-broker-processes.ts", import.meta.url).href))
     .replace('"zod"', JSON.stringify(new URL("../../node_modules/zod/index.js", import.meta.url).href));
   await writeFile(join(directory, "driver.mts"), source, { mode: 0o600 });
   const config = { directory: join(directory, "state"), installationId: randomUUID(), instanceId: randomUUID(), policyDigest: "a".repeat(64), create: true };
@@ -215,7 +217,12 @@ test("sealing a generation blocks a delayed gate and rejects changed plans for a
     assert.deepEqual(await current.call("reserve", { ...value, inputDigest: "1".repeat(64) }), { code: "broker_conflict" });
     result(await current.call("handle", target, facts.handle)); result(await current.call("seal", { jobId: value.jobId, generation: 1 }));
     assert.deepEqual(await current.call("spend", target, { kind: "claimed", receipt: facts.start }), { code: "stale_generation" });
-    assert.equal(brokerAttempt.parse(result(await current.call("status", target))).phase.kind, "gated");
+    const sealed = brokerAttempt.parse(result(await current.call("status", target)));
+    assert.equal(sealed.phase.kind, "uncertain");
+    if (sealed.phase.kind !== "uncertain") assert.fail();
+    assert.equal(sealed.phase.reason, "termination_requested");
+    assert.equal(sealed.phase.launch.kind, "gated");
+    assert.equal(sealed.phase.death, null);
   } finally { await current.kill(); await rm(f.directory, { recursive: true, force: true }); }
 });
 

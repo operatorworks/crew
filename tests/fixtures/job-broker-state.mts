@@ -1,15 +1,19 @@
 import { readFile, readdir, readlink } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { BrokerState, BrokerStateRefused } from "../../src/service/job-broker-state.ts";
+import { JobBroker } from "../../src/service/job-broker.ts";
+import { BrokerProcesses } from "../../src/service/job-broker-processes.ts";
 import { z } from "zod";
+import { inspect } from "node:util";
 const config = JSON.parse(await readFile(process.argv[3], "utf8"));
 const state = await (config.create ? BrokerState.create : BrokerState.open).call(BrokerState, {
   directory: config.directory, installationId: config.installationId, instanceId: config.instanceId, policyDigest: config.policyDigest,
   lockDescriptor: Number(process.env.CREW_BROKER_STATE_FD ?? process.env.CREW_RUNTIME_STATE_FD),
 });
+const supervisor = config.processes ? new JobBroker({ state, processes: await BrokerProcesses.open(config.processes) }) : null;
 process.stdout.write('{"ready":true}\n');
 for await (const line of createInterface({ input: process.stdin })) {
-  const { action, value, extra } = z.strictObject({ action: z.enum(["environment", "snapshot", "adopt", "reserve", "status", "handle", "spend", "running", "complete", "ack", "seal", "discovered", "death", "quiesce"]),
+  const { action, value, extra } = z.strictObject({ action: z.enum(["environment", "snapshot", "adopt", "reserve", "status", "handle", "spend", "running", "complete", "ack", "seal", "discovered", "death", "quiesce", "supervised-inventory", "supervised-adopt", "supervised-terminate", "supervised-quiesce"]),
     value: z.unknown().optional(), extra: z.unknown().optional() }).parse(JSON.parse(line));
   try {
     let result: unknown;
@@ -30,9 +34,14 @@ for await (const line of createInterface({ input: process.stdin })) {
       case "discovered": result = await state.retainDiscoveredScope(value, extra); break;
       case "death": result = await state.recordDeath(value, extra); break;
       case "quiesce": await state.quiesce(value); result = null; break;
+      case "supervised-inventory": if (!supervisor) throw new Error("missing-supervisor"); result = await supervisor.inventory(); break;
+      case "supervised-adopt": if (!supervisor) throw new Error("missing-supervisor"); result = await supervisor.adopt(value); break;
+      case "supervised-terminate": if (!supervisor) throw new Error("missing-supervisor"); result = await supervisor.terminate(value); break;
+      case "supervised-quiesce": if (!supervisor) throw new Error("missing-supervisor"); result = await supervisor.quiesce(value); break;
     }
     process.stdout.write(JSON.stringify({ result }) + "\n");
   } catch (error) {
+    if (supervisor) process.stderr.write(inspect(error, { depth: 5 }) + "\n");
     process.stdout.write(JSON.stringify({ code: error instanceof BrokerStateRefused ? error.code : "invalid_input" }) + "\n");
   }
 }

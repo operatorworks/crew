@@ -540,6 +540,31 @@ peer. A wrong expected parent is refused before scope creation. These signals
 do not replace death evidence or prove that a missing pre-Ready launch never ran;
 an unresolved launch remains held for recovery.
 
+## Registry and process supervision
+
+`JobBroker` joins the locked retained registry with the configured cgroup
+inventory. Unknown scopes and changed cgroup identities hold adoption. A new
+generation also requires retired prior attempts and fresh independent death
+checks. Replaying an adoption for a sealed generation cannot report it active.
+
+Termination seals the generation and records unfinished attempts as uncertain
+before touching processes. It attempts each retained handle even when another
+fails. A known intent whose Ready was lost can retain its populated deterministic
+scope before terminating it; that narrower record does not invent a worker
+handle or an effect result. A missing or empty pre-Ready scope remains unresolved:
+the launcher could still be outside it before attachment. Cleanup reports
+failure after attempting the other scopes, and refuses quiescence while any
+required death or scope identity is unproven.
+
+Physical quiescence can retain an unknown operation with real death evidence.
+It does not retire that operation or authorize another generation. Repeated
+cleanup verifies death again while preserving the original retained evidence.
+The owned current-host proof combines the actual locked Root registry and
+native scopes, including a lost Ready, one deliberately wrong retained inode,
+an unresolved intent, an orphan scope and an unrelated surviving process.
+The production dispatch, private service and credential loader still require
+integration before new model tools are enabled.
+
 
 ## Result retirement and continuation sources
 

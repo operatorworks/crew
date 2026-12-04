@@ -1,0 +1,114 @@
+import { z } from "zod";
+import { canonicalDigest } from "./canonical-json.ts";
+import { effectScope } from "./job-operation-contract.ts";
+import { brokerAdoption, brokerTarget, type BrokerAttempt } from "./job-broker-contract.ts";
+import { BrokerState, BrokerStateRefused } from "./job-broker-state.ts";
+import { BrokerProcesses } from "./job-broker-processes.ts";
+
+export class BrokerCleanupRefused extends BrokerStateRefused {
+  readonly failures: readonly unknown[];
+  constructor(failures: readonly unknown[]) {
+    super("broker_recovery_required"); this.name = "BrokerCleanupRefused"; this.failures = failures;
+  }
+}
+const hold = () => new BrokerStateRefused("broker_recovery_required");
+const launchOf = (attempt: BrokerAttempt) => attempt.phase.kind === "uncertain" ? attempt.phase.launch : attempt.phase;
+const scopeOf = (attempt: BrokerAttempt) => {
+  const launch = launchOf(attempt);
+  return "handle" in launch ? launch.handle : "scope" in launch ? launch.scope : null;
+};
+
+/** Root physical supervision. The retained registry and complete kernel
+ * inventory must agree; neither is permission to launch or repeat an effect. */
+export class JobBroker {
+  private readonly options: { state: BrokerState; processes: BrokerProcesses };
+  constructor(options: { state: BrokerState; processes: BrokerProcesses }) { this.options = options; }
+
+  async inventory() {
+    const { state, processes } = this.options, registry = await state.snapshot(), scopes = await processes.inventory();
+    if (canonicalDigest(registry) !== canonicalDigest(await state.snapshot())) throw hold();
+    const orphanedScopes = scopes.filter(scope => !registry.attempts.some(attempt => attempt.attemptId === scope.attemptId));
+    const changedScopes = scopes.filter(scope => {
+      const attempt = registry.attempts.find(attempt => attempt.attemptId === scope.attemptId);
+      const original = attempt && scopeOf(attempt);
+      return original && original.cgroupInode !== scope.cgroupInode;
+    });
+    return { registry, scopes, orphanedScopes, changedScopes };
+  }
+
+  async adopt(input: unknown) {
+    const value = brokerAdoption.parse(input), coverage = await this.inventory();
+    if (coverage.orphanedScopes.length || coverage.changedScopes.length) throw hold();
+    const prior = coverage.registry.jobs.find(job => job.jobId === value.jobId);
+    if (prior?.generation === value.previousGeneration + 1 && prior.adoptionId === value.adoptionId) {
+      if (prior.phase !== "active") throw hold();
+    } else {
+      for (const attempt of coverage.registry.attempts.filter(attempt => attempt.jobId === value.jobId)) {
+        if (attempt.phase.kind !== "retired") throw hold();
+        await this.options.processes.proveDeath(attempt.phase.handle);
+      }
+    }
+    const generation = await this.options.state.adopt(value);
+    const saved = (await this.options.state.snapshot()).jobs.find(job => job.jobId === value.jobId);
+    if (!saved || saved.generation !== generation || saved.phase !== "active" || saved.adoptionId !== value.adoptionId) throw hold();
+    return generation;
+  }
+  status(input: unknown) { return this.options.state.status(brokerTarget.parse(input)); }
+
+  async acknowledge(input: unknown) {
+    const value = brokerTarget.extend({ resultDigest: z.string().regex(/^[a-f0-9]{64}$/) }).parse(input);
+    const target = brokerTarget.strip().parse(value), attempt = await this.options.state.status(target);
+    if (attempt.phase.kind !== "completed" && attempt.phase.kind !== "retired") throw hold();
+    await this.options.processes.proveDeath(attempt.phase.handle);
+    return this.options.state.acknowledge(target, value.resultDigest);
+  }
+
+  async terminate(input: unknown) {
+    const value = effectScope.parse(input), { state, processes } = this.options;
+    // Seal and retain uncertainty before any external operation. One bad scope
+    // must not prevent termination of the remaining independently owned scopes.
+    const attempts = await state.beginTermination(value), failures: unknown[] = [];
+    for (const attempt of attempts) {
+      try {
+        const target = brokerTarget.strip().parse(attempt), phase = attempt.phase;
+        if (phase.kind === "completed" || phase.kind === "retired") {
+          await processes.proveDeath(phase.handle); continue;
+        }
+        if (phase.kind !== "uncertain") throw hold();
+        const launch = phase.launch;
+        if ("handle" in launch) {
+          const death = await processes.terminate(launch.handle);
+          if (!phase.death) await state.recordDeath(target, death);
+        } else {
+          let scope;
+          if (launch.kind === "scoped") scope = launch.scope;
+          else {
+            const found = (await processes.inventory()).find(scope => scope.attemptId === attempt.attemptId);
+            // A missing or still-empty scope can precede native attachment.
+            // Without a retained launch actor it cannot prove launch death.
+            if (!found || !found.populated || !found.pids.length) throw hold();
+            scope = await processes.discoverScope({ attemptId: found.attemptId, cgroupInode: found.cgroupInode });
+            await state.retainDiscoveredScope(target, scope);
+          }
+          const death = await processes.terminateDiscovered(scope);
+          if (!phase.death) await state.recordDeath(target, death);
+        }
+      } catch (error) { failures.push(error); }
+    }
+    try {
+      const coverage = await this.inventory();
+      if (coverage.orphanedScopes.length || coverage.changedScopes.length || coverage.scopes.some(scope =>
+        coverage.registry.attempts.some(attempt => attempt.jobId === value.jobId && attempt.attemptId === scope.attemptId) &&
+        (scope.populated || scope.pids.length))) throw hold();
+    } catch (error) { failures.push(error); }
+    if (failures.length) throw new BrokerCleanupRefused(failures);
+    return (await state.snapshot()).attempts.filter(attempt => attempt.jobId === value.jobId);
+  }
+
+  async quiesce(input: unknown) {
+    const value = effectScope.parse(input);
+    await this.terminate(value);
+    await this.options.state.quiesce(value);
+    return this.inventory();
+  }
+}

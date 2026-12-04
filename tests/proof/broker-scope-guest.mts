@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
 import { once } from "node:events";
+import { createInterface } from "node:readline";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { chmod, chown, copyFile, lstat, mkdir, readFile, rm, rmdir, stat, statfs, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { BrokerProcesses } from "../../src/service/job-broker-processes.ts";
-import { brokerDeath, brokerHandle } from "../../src/service/job-broker-contract.ts";
+import { brokerDeath, brokerHandle, brokerIntent, brokerRegistry, brokerTarget } from "../../src/service/job-broker-contract.ts";
 import { brokerWorkspaceLease } from "../../src/service/job-workspace-contract.ts";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { brokerLaunchReceipt } from "../../src/service/job-broker-launch-contract.ts";
@@ -20,6 +21,7 @@ assert.equal(attestation.token,process.argv[2]); assert.ok((await readFile("/pro
 assert.notEqual((await statfs(cgroups)).type,0x63677270,"Only an owned guest with no existing cgroup mount may run this fixture");
 const binary = prefix + "/bin/job-broker-launch", node = prefix + "/bin/node", worker = prefix + "/tests/proof/broker-scope-child.mjs";
 const brokerRoot = cgroups + "/crew-broker-fixture", escape = cgroups + "/crew-broker-escape-fixture";
+const supervisedRoot = cgroups + "/crew-broker-supervision-fixture";
 const scopes: string[] = [], children: Array<{ child: ReturnType<typeof spawn>; closed: Promise<unknown[]> }> = [];
 const pool = join(root, "pool"), backing = join(root, "backing.img"), jobId = randomUUID();
 let poolMounted = false, loopAttached = false;
@@ -39,9 +41,10 @@ async function empty(path: string) {
 function track(child: ReturnType<typeof spawn>) {
   const closed = once(child,"close"); children.push({ child, closed }); return { child, closed };
 }
-async function launch(attemptId: string,token: string, program = worker, mode = "mutation") {
-  const scope = join(brokerRoot,`crew-attempt-${attemptId}`); scopes.push(scope);
-  const operation = track(spawn(binary,launchArgs(attemptId,token,program,mode),
+async function launch(attemptId: string,token: string, program = worker, mode = "mutation", scopeRoot = brokerRoot) {
+  const scope = join(scopeRoot,`crew-attempt-${attemptId}`); scopes.push(scope);
+  const args = launchArgs(attemptId,token,program,mode); args[0] = scopeRoot;
+  const operation = track(spawn(binary,args,
     { env: { CREW_BROKER_PROOF_SECRET: "synthetic-inherited-value-must-be-cleared" }, stdio: ["pipe","pipe","pipe"] }));
   let text = "", stderr = "";
   operation.child.stdout?.on("data",bytes => { text += bytes.toString(); assert.ok(Buffer.byteLength(text)<16384); });
@@ -118,6 +121,86 @@ try {
   assert.equal(await exists(join(brokerRoot, `crew-attempt-${wrongParentAttempt}`)), false);
   processes = await BrokerProcesses.open({ cgroupRoot: brokerRoot, credentialUid: 2000 });
   const activeProcesses = processes;
+  await mkdir(supervisedRoot, { mode: 0o700 });
+  await writeFile(join(supervisedRoot, "cgroup.subtree_control"), "+cpu +memory +pids");
+  const supervisedProcesses = await BrokerProcesses.open({ cgroupRoot: supervisedRoot, credentialUid: 2000 });
+  const stateDirectory = join(root, "supervised-state"), stateConfig = join(root, "supervised-config.json");
+  await mkdir(stateDirectory, { mode: 0o700 });
+  await writeFile(stateConfig, JSON.stringify({ create: true, directory: stateDirectory, installationId: randomUUID(), instanceId: randomUUID(),
+    policyDigest: canonicalDigest({ supervisedRoot }), processes: { cgroupRoot: supervisedRoot, credentialUid: 2000 } }), { mode: 0o600 });
+  const manager = track(spawn(prefix + "/bin/job-broker-service-launch", [stateDirectory, node, prefix + "/tests/fixtures/job-broker-state.mts", stateConfig],
+    { env: {}, stdio: ["pipe", "pipe", "pipe"] }));
+  let managerError = ""; manager.child.stderr?.on("data", bytes => { managerError += bytes.toString(); });
+  assert.ok(manager.child.stdout);
+  const managerLines = createInterface({ input: manager.child.stdout })[Symbol.asyncIterator]();
+  const initial = await managerLines.next(); assert.equal(initial.done, false, managerError); assert.equal(initial.value, '{"ready":true}');
+  async function supervise(action: string, value?: unknown, extra?: unknown) {
+    manager.child.stdin?.write(JSON.stringify({ action, value, extra }) + "\n");
+    const line = await managerLines.next(); assert.equal(line.done, false, managerError);
+    return z.union([z.strictObject({ result: z.unknown() }), z.strictObject({ code: z.string() })]).parse(JSON.parse(line.value));
+  }
+  const succeeded = (reply: Awaited<ReturnType<typeof supervise>>) => { if (!("result" in reply)) assert.fail(JSON.stringify(reply) + managerError); return reply.result; };
+  const originalLease = lease;
+  try {
+    const orphan = join(supervisedRoot, `crew-attempt-${randomUUID()}`); scopes.push(orphan); await mkdir(orphan, { mode: 0o700 });
+    const adoption = { jobId, previousGeneration: 0, adoptionId: randomUUID() };
+    assert.deepEqual(await supervise("supervised-adopt", adoption), { code: "broker_recovery_required" });
+    await rmdir(orphan); assert.equal(succeeded(await supervise("supervised-adopt", adoption)), 1);
+    async function superviseAttempt(retain: "handle" | "lost_ready" | "wrong_inode" | "no_launch" | "empty_launch") {
+      const prepared = { version: 1, bindingRevision: 1, authorizationDigest: "a".repeat(64), workspaceLeaseDigest: canonicalDigest(lease),
+        recipe: { kind: "read_issue", plan: { repository: { host: "github.com", owner: "fixture", name: "repository" }, number: 1 } } };
+      const intent = brokerIntent.parse({ jobId: lease.jobId, generation: 1, ownerId: "owned-supervision-fixture", operationId: randomUUID(), attemptId: randomUUID(),
+        backend: "broker", inputDigest: "b".repeat(64), prepared, preparedDigest: canonicalDigest(prepared) });
+      succeeded(await supervise("reserve", intent));
+      if (retain === "no_launch" || retain === "empty_launch") {
+        if (retain === "empty_launch") {
+          const emptyScope = join(supervisedRoot, `crew-attempt-${intent.attemptId}`); scopes.push(emptyScope); await mkdir(emptyScope, { mode: 0o700 });
+        }
+        return { intent, launched: null, handle: null };
+      }
+      const launched = await launch(intent.attemptId, randomBytes(32).toString("hex"), worker, "read_only", supervisedRoot);
+      const handle = await supervisedProcesses.observeReady(launched.receipt, { lease, mode: "read_only" });
+      if (retain !== "lost_ready") succeeded(await supervise("handle", brokerTarget.strip().parse(intent),
+        retain === "wrong_inode" ? { ...handle, cgroupInode: String(BigInt(handle.cgroupInode) + 1000000n) } : handle));
+      return { intent, launched, handle };
+    }
+    const retained = await superviseAttempt("handle"), lostReady = await superviseAttempt("lost_ready");
+    const scope = { jobId, generation: 1 };
+    succeeded(await supervise("supervised-quiesce", scope));
+    const settled = brokerRegistry.parse(succeeded(await supervise("snapshot")));
+    assert.equal(settled.jobs[0]?.phase, "quiesced"); assert.equal(settled.attempts.length, 2);
+    for (const attempt of settled.attempts) {
+      assert.equal(attempt.phase.kind, "uncertain"); if (attempt.phase.kind !== "uncertain") assert.fail();
+      brokerDeath.parse(attempt.phase.death);
+      assert.equal(attempt.phase.launch.kind, attempt.attemptId === lostReady.intent.attemptId ? "scoped" : "gated");
+    }
+    assert.ok(retained.handle && lostReady.handle);
+    await supervisedProcesses.proveDeath(retained.handle); await supervisedProcesses.proveDeath(lostReady.handle);
+    succeeded(await supervise("supervised-quiesce", scope));
+    assert.deepEqual(brokerRegistry.parse(succeeded(await supervise("snapshot"))), settled);
+    assert.deepEqual(await supervise("supervised-adopt", adoption), { code: "broker_recovery_required" });
+    assert.deepEqual(await supervise("supervised-adopt", { jobId, previousGeneration: 1, adoptionId: randomUUID() }), { code: "broker_recovery_required" });
+    lease = brokerWorkspaceLease.parse({ ...originalLease, jobId: otherJob, projectId: 1000001, root: join(pool, ".brokers", otherJob),
+      rootInode: String((await stat(join(pool, ".brokers", otherJob))).ino) });
+    succeeded(await supervise("supervised-adopt", { jobId: otherJob, previousGeneration: 0, adoptionId: randomUUID() }));
+    const broken = await superviseAttempt("wrong_inode"), remaining = await superviseAttempt("lost_ready"), unresolved = await superviseAttempt("no_launch");
+    const pendingAttachment = await superviseAttempt("empty_launch");
+    assert.deepEqual(await supervise("supervised-terminate", { jobId: otherJob, generation: 1 }), { code: "broker_recovery_required" });
+    assert.ok(broken.launched && broken.handle && remaining.launched && remaining.handle);
+    assert.equal(await empty(broken.launched.scope), false); assert.ok(await empty(remaining.launched.scope));
+    const afterFailure = brokerRegistry.parse(succeeded(await supervise("snapshot")));
+    assert.equal(afterFailure.jobs.find(job => job.jobId === otherJob)?.phase, "quiescing");
+    const remainingPhase = afterFailure.attempts.find(attempt => attempt.attemptId === remaining.intent.attemptId)?.phase;
+    assert.ok(remainingPhase?.kind === "uncertain" && remainingPhase.death && remainingPhase.launch.kind === "scoped");
+    const missingPhase = afterFailure.attempts.find(attempt => attempt.attemptId === unresolved.intent.attemptId)?.phase;
+    assert.ok(missingPhase?.kind === "uncertain" && missingPhase.death === null && missingPhase.launch.kind === "intent");
+    const pendingPhase = afterFailure.attempts.find(attempt => attempt.attemptId === pendingAttachment.intent.attemptId)?.phase;
+    assert.ok(pendingPhase?.kind === "uncertain" && pendingPhase.death === null && pendingPhase.launch.kind === "intent");
+    assert.deepEqual(await supervise("supervised-quiesce", { jobId: otherJob, generation: 1 }), { code: "broker_recovery_required" });
+    assert.deepEqual(await supervise("supervised-adopt", { jobId: randomUUID(), previousGeneration: 0, adoptionId: randomUUID() }), { code: "broker_recovery_required" });
+    await supervisedProcesses.terminate(broken.handle);
+    assert.equal(peer.child.exitCode, null);
+  } finally { lease = originalLease; manager.child.kill("SIGKILL"); await manager.closed; await supervisedProcesses.close(); }
   const parentAttempt = randomUUID(), parentToken = randomBytes(32).toString("hex");
   const parentScope = join(brokerRoot, `crew-attempt-${parentAttempt}`); scopes.push(parentScope);
   const parent = track(spawn(node, [prefix + "/tests/proof/broker-parent-child.mjs", attestation.token], { env: {}, stdio: ["pipe", "pipe", "pipe"] }));
@@ -271,6 +354,7 @@ try {
     otherJobDenied: observed.otherJobDenied, maskedHostCredentials: observed.maskedHostCredentials, attemptPrivateHomeTmpOutput: true, readOnlyWorkMutationDenied: true, forgedViewOrQuotaRefused: true,
     allCapabilitiesDropped: observed.allCapabilitiesDropped, readonlyCgroupMount: observed.cgroupMountReadonly,
     pidNamespaceInit: observed.pidNamespaceInit, actualDetachedDoubleForkTerminated: true, fullScopeEmpty: true,
+    retainedRegistryAndActualScopes: true, failedCleanupStillTerminatesOtherAttempts: true, absentLaunchRemainsHeld: true, emptyPreReadyScopeRemainsHeld: true, orphanScopeRefusesAdoption: true,
     managerDeathKilledNativeScope: true, wrongParentRefusedBeforeScope: true, nativeHardDeadline: true, forgedDeadlineRefused: true, deadlineEvidence: { deadlineNs: deadlineHandle.deadlineNs, timeoutExitCode: timed.child.exitCode, detachedHeartbeatStopped: true, wholeScopeEmpty: true },
     unrelatedSameUidProcessSurvived: true, noCredentialsBeforeGate: true, inheritedEnvironmentCleared: true, receipt: running.receipt };
 } finally {
@@ -281,6 +365,7 @@ try {
   for (const scope of scopes) if (await exists(scope)) await rmdir(scope);
   if (await exists(escape)) { await until(() => empty(escape)); await rmdir(escape); }
   if (await exists(brokerRoot)) { await until(() => empty(brokerRoot)); await rmdir(brokerRoot); }
+  if (await exists(supervisedRoot)) { await until(() => empty(supervisedRoot)); await rmdir(supervisedRoot); }
   if (original) { await chown(join(cgroups,"cgroup.procs"),original.uid,original.gid); await chmod(join(cgroups,"cgroup.procs"),original.mode & 0o7777); }
   if (mounted) command("/bin/umount",[cgroups]);
   if (poolMounted) command("/bin/umount", [pool]);

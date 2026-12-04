@@ -13,6 +13,7 @@ test("controllers cannot import credentialed broker mechanics, while the gated w
   const script = new URL("../../scripts/check-deskhand-boundary-imports.mjs",import.meta.url).pathname;
   await writeFile(join(root,"src/service/job-broker-worker.ts"),'import "./job-github.ts"; import "./job-broker-git.ts";\n');
   await writeFile(join(root,"src/service/job-broker.ts"),'import "./job-physical-start.ts"; import "./job-broker-state.ts"; import "./job-broker-processes.ts";\n');
+  await writeFile(join(root,"src/service/job-broker-service.ts"),'import "./job-broker.ts";\n');
   await writeFile(join(root,"tests/service/job-github.test.ts"),'import "../../src/service/job-github.ts";\n');
   execFileSync(process.execPath,[script,"--root",root],{ stdio: "pipe" });
   // Inject the forbidden edge into a scratch copy of the actual controller,
@@ -26,6 +27,7 @@ test("controllers cannot import credentialed broker mechanics, while the gated w
     ['import "./job-physical-start.ts";','physical-service-only-edge'],
     ['import "./job-broker-state.ts";','broker-state-only-edge'],
     ['import "./job-broker-processes.ts";','broker-processes-only-edge'],
+    ['import "./job-broker.ts";','broker-supervisor-only-edge'],
   ] satisfies [string,string][]) {
     await writeFile(join(root,"src/service/job-activities.ts"),edge + "\n" + controller);
     const result = spawnSync(process.execPath,[script,"--root",root],{ encoding: "utf8" });

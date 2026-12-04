@@ -186,7 +186,9 @@ export class BrokerState {
     const scope = effectScope.parse(input);
     return this.serial(async () => {
       const authority = this.authority(scope);
-      if (authority.phase === "active") await this.persist({ ...this.value, jobs: this.value.jobs.map(job => job.jobId === scope.jobId ? { ...job, phase: "quiescing" } : job) });
+      const attempts = this.value.attempts.map(attempt => attempt.jobId === scope.jobId ? lost(attempt, "termination_requested") : attempt);
+      if (authority.phase === "active" || canonicalDigest(attempts) !== canonicalDigest(this.value.attempts)) await this.persist({ ...this.value,
+        jobs: this.value.jobs.map(job => job.jobId === scope.jobId && job.phase === "active" ? { ...job, phase: "quiescing" } : job), attempts });
       return this.value.attempts.filter(attempt => attempt.jobId === scope.jobId).map(attempt => structuredClone(attempt));
     });
   }
