@@ -22,7 +22,7 @@ export class BrokerStateRefused extends Error {
 const refuse = (code: BrokerStateRefused["code"]): never => { throw new BrokerStateRefused(code); };
 const hold = (): never => refuse("broker_recovery_required");
 const unproven = (attempt: BrokerAttempt) => !["completed", "retired"].includes(attempt.phase.kind) && !(attempt.phase.kind === "uncertain" && attempt.phase.death);
-function lost(attempt: BrokerAttempt, reason: "service_restarted" | "termination_requested") {
+function lost(attempt: BrokerAttempt, reason: Extract<BrokerAttempt["phase"], { kind: "uncertain" }>["reason"]) {
   const phase = attempt.phase;
   if (phase.kind === "completed" || phase.kind === "retired" || phase.kind === "uncertain") return attempt;
   const launch = phase.kind === "intent" ? { kind: "intent" } : phase.kind === "gated" ? { kind: "gated", handle: phase.handle } :
@@ -199,10 +199,18 @@ export class BrokerState {
       return this.value.attempts.filter(attempt => attempt.jobId === scope.jobId).map(attempt => structuredClone(attempt));
     });
   }
+  markUncertain(input: unknown, reason: "launch_unproven" | "result_unproven") {
+    const target = brokerTarget.parse(input);
+    return this.serial(async () => {
+      const prior = this.find(target), attempt = lost(prior, reason);
+      return canonicalDigest(prior) === canonicalDigest(attempt) ? structuredClone(prior) : this.replace(attempt);
+    });
+  }
   retainDiscoveredScope(input: unknown, scopeInput: unknown) {
     const target = brokerTarget.parse(input), scope = brokerScope.parse(scopeInput);
     return this.serial(async () => {
       const attempt = this.find(target), phase = attempt.phase;
+      if (phase.kind === "uncertain" && phase.launch.kind === "scoped" && canonicalDigest(phase.launch.scope) === canonicalDigest(scope)) return structuredClone(attempt);
       if (phase.kind !== "uncertain" || phase.launch.kind !== "intent" || phase.death) return refuse("broker_conflict");
       return this.replace(brokerAttempt.parse({ ...attempt, phase: { ...phase, launch: { kind: "scoped", scope } } }));
     });
@@ -212,8 +220,9 @@ export class BrokerState {
     return this.serial(async () => {
       const attempt = lost(this.find(target), "termination_requested");
       if (attempt.phase.kind !== "uncertain") return refuse("broker_conflict");
-      if (attempt.phase.death && canonicalDigest(attempt.phase.death) !== canonicalDigest(death)) return refuse("broker_conflict");
-      return this.replace(brokerAttempt.parse({ ...attempt, phase: { ...attempt.phase, death } }));
+      const observed = brokerAttempt.parse({ ...attempt, phase: { ...attempt.phase, death } });
+      if (attempt.phase.death) return structuredClone(attempt);
+      return this.replace(observed);
     });
   }
   quiesce(input: unknown) {

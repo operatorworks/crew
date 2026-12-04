@@ -1,0 +1,42 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { Pool } from "pg";
+import { MemberStore } from "../../src/service/store.ts";
+import { DeviceAuth } from "../../src/service/device-auth.ts";
+import { JobStore } from "../../src/service/job-store.ts";
+import { JobOperations } from "../../src/service/job-operations.ts";
+import { enrolled } from "../service/native-fixtures.ts";
+
+/** A disposable database on the explicitly selected fixture server. The
+ * production catalog remains unchanged: broker claims must be refused. */
+export async function brokerDispatchDatabase() {
+  const url = process.env.BIRBCREW_TEST_DATABASE_URL; assert.ok(url);
+  const selected = new URL(url); assert.ok(["127.0.0.1", "localhost"].includes(selected.hostname), "Use the owned local fixture only");
+  const admin = new Pool({ connectionString: url }), database = "broker_dispatch_" + randomUUID().replaceAll("-", "");
+  await admin.query(`CREATE DATABASE "${database}"`);
+  selected.pathname = "/" + database;
+  const pool = new Pool({ connectionString: selected.toString() });
+  const close = async () => { await pool.end(); try { await admin.query(`DROP DATABASE "${database}"`); } finally { await admin.end(); } };
+  try {
+    const store = new MemberStore(pool); await store.migrate();
+    const auth = new DeviceAuth(store), actor = await enrolled(auth), jobs = new JobStore(), journal = new JobOperations();
+    const member = await store.spawn({ ownerId: actor.ownerId, requestId: randomUUID(), engine: "pi", profile: "fixture.v1" }), jobId = randomUUID();
+    await auth.within(actor.header, (db, device) => jobs.create(db, device, member.memberId, { jobId, commandId: randomUUID(), title: "Broker start refusal", text: "Owned SQL and native gate qualification" }));
+    const job = await store.transaction(db => jobs.get(db, actor.ownerId, jobId));
+    const generation = await store.transaction(db => journal.adopt(db, { ownerId: actor.ownerId, jobId, previousGeneration: 0, adoptionId: randomUUID() }));
+    const scope = { ownerId: actor.ownerId, jobId, generation };
+    const operation = await store.transaction(db => journal.reserve(db, { ...scope, episodeId: job.activeEpisode, nativeCallId: "runtime-only-row", kind: "command",
+      input: { command: "printf must-not-run", purpose: "test", cwd: "." }, firstStart: "sql_nonce_v1" }));
+    await store.transaction(db => journal.claimStart(db, { ...scope, operationId: operation.operationId, attemptId: operation.attemptId, firstStart: "sql_nonce_v1" }));
+    const { rows: [control] } = await pool.query('SELECT installation_id AS "installationId",instance_id AS "instanceId" FROM birbcrew_ts.recovery_control WHERE singleton');
+    const before = await pool.query("SELECT to_jsonb(operation) AS value FROM birbcrew_ts.job_operations operation ORDER BY operation_id");
+    const guest = new URL(selected); guest.hostname = "proof-sql.internal"; guest.port = "5432";
+    return { close, mapping: { "proof-sql.internal:5432": `${selected.hostname}:${selected.port || "5432"}` },
+      configuration: { connectionString: guest.toString(), ...control, ...scope, operationId: operation.operationId, attemptId: operation.attemptId },
+      async verify() {
+        assert.deepEqual((await pool.query("SELECT to_jsonb(operation) AS value FROM birbcrew_ts.job_operations operation ORDER BY operation_id")).rows, before.rows);
+        const { rows: [row] } = await pool.query("SELECT count(*)::int AS claims FROM birbcrew_ts.job_operations WHERE physical_start_nonce IS NOT NULL");
+        assert.equal(row.claims, 0); return { actualSqlRefusedUnpreparedBroker: true, logicalRuntimeRowUnchanged: true, committedPhysicalClaims: 0 };
+      } };
+  } catch (error) { await close(); throw error; }
+}

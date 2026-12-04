@@ -16,6 +16,7 @@ import { JobWorkspaces } from "../../src/service/job-workspace-client.ts";
 import { JobBrokerCandidates } from "../../src/service/job-broker-candidates.ts";
 import { workspaceLease } from "../../src/service/job-workspace-contract.ts";
 import { workspaceAllocatorConfig } from "../../src/service/job-workspace-allocation.ts";
+import { qualifyBrokerDispatch } from "./broker-dispatch-guest.mts";
 
 assert.equal(process.getuid?.(),0); assert.equal(process.versions.node,"24.22.3");
 const base = "/var/lib/crew-candidate-allocator-proof", programs = "/opt/crew-candidate-allocator/bin";
@@ -63,6 +64,8 @@ async function stop() {
   if (await exists(socket)) { assert.equal((await lstat(socket)).isSocket(),true); await unlink(socket); }
 }
 const brokerMode = process.argv[2] === "--broker-workspaces";
+const dispatchMode = process.argv.includes("--broker-dispatch");
+const sqlFixture = dispatchMode ? z.object({ jobId: z.uuid(), installationId: z.uuid() }).parse(JSON.parse(await readFile("/run/crew-broker-dispatch-owned.json", "utf8"))) : null;
 let publicBrokerMount: string | null = null;
 let publicBrokerMounted = false;
 let brokerEvidence: unknown = null;
@@ -77,12 +80,12 @@ try {
   command("/sbin/mkfs.ext4",["-q","-O","project,quota","-E","quotatype=prjquota","/dev/loop0"]);
   command("/bin/mount",["-t","ext4","-o","nodev,nosuid,prjquota","/dev/loop0",pool]); mounted = true; await chmod(pool,0o711);
   const device = String((await lstat(pool)).dev), poolUuid = command("/usr/sbin/blkid",["-p","-s","UUID","-o","value","/dev/loop0"]).trim();
-  config = workspaceAllocatorConfig.parse({ version: brokerMode ? 2 : 1, ...(brokerMode ? { broker: { uid: 2000, gid: 2000 } } : {}), installationId: randomUUID(), pool: { path: pool, device, uuid: poolUuid },
+  config = workspaceAllocatorConfig.parse({ version: brokerMode ? 2 : 1, ...(brokerMode ? { broker: { uid: 2000, gid: 2000 } } : {}), installationId: sqlFixture?.installationId ?? randomUUID(), pool: { path: pool, device, uuid: poolUuid },
     backing: { path: backing, loopDevice: "/dev/loop0", bytes: 268435456 }, stateDirectory: state, helper, serviceDataPath: base,
     execution: { uid: 1000, gid: 1000, writableUid: 65536, writableGid: 65536 },
     limits: { bytes: 8 * 1024 ** 2, inodes: 512, reserveBytes: 64 * 1024 ** 2, reserveInodes: 32, maxJobs: 4, serviceReserveBytes: 64 * 1024 ** 2 } });
   await writeFile(configPath,JSON.stringify(config),{ mode: 0o600 }); await start();
-  const jobId = randomUUID(), scope = { jobId, generation: 1 }, adoption = { jobId, previousGeneration: 0, adoptionId: randomUUID() };
+  const jobId = sqlFixture?.jobId ?? randomUUID(), scope = { jobId, generation: 1 }, adoption = { jobId, previousGeneration: 0, adoptionId: randomUUID() };
   assert.equal((await control({ action: "adopt", adoption })).status,200);
   assert.equal(JSON.parse(await readFile(join(state,"registry.json"),"utf8")).nextProjectId,1000000,"Fencing must not reserve workspace capacity");
   const beforeMissingInspection = await readFile(join(state, "registry.json"));
@@ -200,6 +203,7 @@ exec ${helper} "$@"
   }
   assert.equal(await readFile(temporary, "utf8"), "Owned unfinished write must remain"); await unlink(temporary);
   const brokerCandidateRead = { immutableOriginalBytes: true, noWriterCleanup: true, missingArtifactsHeld: true, cancelledReaderClosed: true, missingInspectionDidNotAllocate: true };
+  const brokerDispatch = dispatchMode ? await qualifyBrokerDispatch(client.config, attempt.phase.receipt) : null;
   const projectReadback = JSON.parse(command(helper,["verify-candidates",pool,device,jobId,"1000000"])); assert.equal(projectReadback.projectQuota,true);
   assert.equal((await control({ action: "acknowledge", acknowledgment: { ...scope, candidateId: capture.candidateId, operationId: capture.operationId,
     attemptId: capture.attemptId, receiptDigest: canonicalDigest(attempt.phase.receipt) } })).status,200);
@@ -223,7 +227,7 @@ exec ${helper} "$@"
   finally { await rename(join(state,"candidates.saved"),join(state,"candidates.json")); }
   evidence = { privilegedCandidateAllocator: "passed", scope: "actual-allocator-and-private-unix-api", node: process.versions.node,
     productionSystemdDockerStack: "not_exercised", noNewPrivilegesAndProductionCapabilityBound: true,
-    kernelProjectQuota: true, brokerEvidence, brokerCandidateRead, unguardedProjectOwner, projectOwnerProbe, actualRetainedBlobEDQUOT: true, quotaWriteErrno: -constants.errno.EDQUOT,
+    kernelProjectQuota: true, brokerEvidence, brokerCandidateRead, brokerDispatch, unguardedProjectOwner, projectOwnerProbe, actualRetainedBlobEDQUOT: true, quotaWriteErrno: -constants.errno.EDQUOT,
     poolReserveUsesFilesystemView: true, projectAvailableBytes: String(jobFree.bavail * jobFree.bsize),
     poolAvailableBytes: String(poolFree.bavail * poolFree.bsize), projectReadback, quotaBefore, quotaAfter, quotaRefusesDuplicateRetainedBytes: true,
     sameBootDaemonDeathAndLostReplyRecovered: true, pendingSealWaitedForCallback: true, immutablePrivateZeroPermissionBytes: true,

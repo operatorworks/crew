@@ -278,6 +278,11 @@ test("a discovered scope can settle physical cleanup while a lost Ready leaves t
     result(await current.call("discovered", target, { attemptId: value.attemptId, bootId: facts.handle.supervisor.bootId,
       cgroupInode: facts.handle.cgroupInode, credentialUid: facts.handle.credentialUid }));
     const saved = brokerAttempt.parse(result(await current.call("death", target, facts.death)));
+    const nextObservation = { ...facts.death, observedAt: new Date(Date.parse(facts.death.observedAt) + 1).toISOString() };
+    const { evidenceDigest: _, ...body } = nextObservation;
+    assert.deepEqual(result(await current.call("death", target, { ...body, evidenceDigest: canonicalDigest(body) })), saved, "Concurrent observers keep the first valid retained death receipt");
+    const wrongScope = { ...body, cgroupInode: "999999" };
+    assert.deepEqual(await current.call("death", target, { ...wrongScope, evidenceDigest: canonicalDigest(wrongScope) }), { code: "invalid_input" });
     assert.equal(saved.phase.kind, "uncertain"); result(await current.call("quiesce", scope));
     assert.deepEqual(await current.call("adopt", { jobId: value.jobId, previousGeneration: 1, adoptionId: randomUUID() }), { code: "broker_recovery_required" });
   } finally { await current.kill(); await rm(f.directory, { recursive: true, force: true }); }

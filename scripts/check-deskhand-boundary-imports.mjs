@@ -27,7 +27,7 @@ const brokerProcessesConsumers = new Set(['src/service/job-broker.ts', 'tests/fi
 const brokerStateModule = canonical(join(root, 'src/service/job-broker-state.ts'));
 const brokerStateConsumers = new Set(['src/service/job-broker.ts', 'tests/fixtures/job-broker-state.mts', 'tests/proof/broker-worker-driver.mts', 'tests/proof/broker-worker-guest.mts'].map(path => canonical(join(root, path))));
 const brokerSupervisor = canonical(join(root, 'src/service/job-broker.ts'));
-const brokerSupervisorConsumers = new Set(['src/service/job-broker-service.ts', 'tests/fixtures/job-broker-state.mts'].map(path => canonical(join(root, path))));
+const brokerSupervisorConsumers = new Set(['src/service/job-broker-service.ts', 'tests/fixtures/job-broker-state.mts', 'tests/service/job-broker-dispatch.test.ts'].map(path => canonical(join(root, path))));
 const brokerCredentials = canonical(join(root, 'src/service/job-broker-credentials.ts'));
 const brokerCandidates = canonical(join(root, 'src/service/job-broker-candidates.ts'));
 const brokerCandidateConsumers = new Set(['src/service/job-broker.ts', 'src/service/job-broker-service.ts', 'tests/proof/candidate-allocator-guest.mts', 'tests/service/job-broker-candidates.test.ts'].map(path => canonical(join(root, path))));
@@ -36,6 +36,10 @@ const physicalStartModule = canonical(join(root, 'src/service/job-physical-start
 const physicalStartConsumers = new Set([
   'src/service/job-broker.ts', 'tests/service/job-physical-start.test.ts', 'tests/service/recovery.test.ts',
 ].map(path => canonical(join(root, path))));
+const brokerDispatcher = canonical(join(root, 'src/service/job-broker-dispatch.ts'));
+const brokerDispatchConsumers = new Set(['src/service/job-broker.ts', 'src/service/job-broker-service.ts', 'tests/proof/broker-dispatch-driver.mts', 'tests/service/job-broker-dispatch.test.ts'].map(path => canonical(join(root, path))));
+for (const consumers of [brokerProcessesConsumers, brokerStateConsumers, brokerCredentialConsumers, brokerCandidateConsumers, physicalStartConsumers]) consumers.add(brokerDispatcher);
+for (const consumers of [brokerSupervisorConsumers, brokerProcessesConsumers, brokerStateConsumers, brokerCredentialConsumers, brokerCandidateConsumers, physicalStartConsumers]) consumers.add(canonical(join(root, 'tests/proof/broker-dispatch-driver.mts')));
 const inside = (path) => path === protectedRoot || path.startsWith(`${protectedRoot}${sep}`);
 const configFile = ts.readConfigFile(join(root, 'tsconfig.json'), ts.sys.readFile);
 if (configFile.error) throw new Error('boundary-config');
@@ -70,6 +74,7 @@ for (const file of files) {
     if (target === brokerCredentials && !brokerCredentialConsumers.has(importer)) report(file, 'broker-credential-only-edge');
     if (target === brokerCandidates && !brokerCandidateConsumers.has(importer)) report(file, 'broker-candidate-only-edge');
     if (target === physicalStartModule && !physicalStartConsumers.has(importer)) report(file, 'physical-service-only-edge');
+    if (target === brokerDispatcher && !brokerDispatchConsumers.has(importer)) report(file, 'broker-dispatch-only-edge');
     if (inside(target) && !inside(importer) && !privateConsumers.has(importer)) report(file, 'private-edge');
     if (target === support && !behaviorSuites.has(importer)) report(file, 'private-support-edge');
     if (tests.has(target) && !tests.has(importer)) report(file, 'private-test-edge');

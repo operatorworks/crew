@@ -9,7 +9,7 @@ test("controllers cannot import credentialed broker mechanics, while the gated w
   const root = await mkdtemp(join(tmpdir(),"crew-broker-boundary-")); t.after(() => rm(root,{ recursive: true, force: true }));
   await mkdir(join(root,"src/service"),{ recursive: true }); await mkdir(join(root,"tests/service"),{ recursive: true });
   await writeFile(join(root,"tsconfig.json"),JSON.stringify({ compilerOptions: { module: "nodenext", moduleResolution: "nodenext" } }));
-  for (const name of ["job-github.ts","job-broker-git.ts","job-physical-start.ts","job-broker-state.ts","job-broker-processes.ts","job-broker-credentials.ts","job-broker-candidates.ts"]) await writeFile(join(root,"src/service",name),"export {};\n");
+  for (const name of ["job-github.ts","job-broker-git.ts","job-physical-start.ts","job-broker-state.ts","job-broker-processes.ts","job-broker-credentials.ts","job-broker-candidates.ts","job-broker-dispatch.ts"]) await writeFile(join(root,"src/service",name),"export {};\n");
   const script = new URL("../../scripts/check-deskhand-boundary-imports.mjs",import.meta.url).pathname;
   await writeFile(join(root,"src/service/job-broker-worker.ts"),'import "./job-github.ts"; import "./job-broker-git.ts";\n');
   await writeFile(join(root,"src/service/job-broker.ts"),'import "./job-physical-start.ts"; import "./job-broker-state.ts"; import "./job-broker-processes.ts"; import "./job-broker-candidates.ts";\n');
@@ -30,6 +30,7 @@ test("controllers cannot import credentialed broker mechanics, while the gated w
     ['import "./job-broker.ts";','broker-supervisor-only-edge'],
     ['import "./job-broker-credentials.ts";','broker-credential-only-edge'],
     ['import "./job-broker-candidates.ts";','broker-candidate-only-edge'],
+    ['import "./job-broker-dispatch.ts";','broker-dispatch-only-edge'],
   ] satisfies [string,string][]) {
     await writeFile(join(root,"src/service/job-activities.ts"),edge + "\n" + controller);
     const result = spawnSync(process.execPath,[script,"--root",root],{ encoding: "utf8" });

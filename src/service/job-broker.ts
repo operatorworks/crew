@@ -4,6 +4,7 @@ import { effectScope } from "./job-operation-contract.ts";
 import { brokerAdoption, brokerTarget, type BrokerAttempt } from "./job-broker-contract.ts";
 import { BrokerState, BrokerStateRefused } from "./job-broker-state.ts";
 import { BrokerProcesses } from "./job-broker-processes.ts";
+import { BrokerDispatch, type BrokerDispatchOptions } from "./job-broker-dispatch.ts";
 
 export class BrokerCleanupRefused extends BrokerStateRefused {
   readonly failures: readonly unknown[];
@@ -20,8 +21,8 @@ const scopeOf = (attempt: BrokerAttempt) => {
 
 /** Root physical supervision. The retained registry and complete kernel
  * inventory must agree; neither is permission to launch or repeat an effect. */
-export class JobBroker {
-  private readonly options: { state: BrokerState; processes: BrokerProcesses };
+export class BrokerSupervision {
+  protected readonly options: { state: BrokerState; processes: BrokerProcesses };
   constructor(options: { state: BrokerState; processes: BrokerProcesses }) { this.options = options; }
 
   async inventory() {
@@ -110,5 +111,36 @@ export class JobBroker {
     await this.terminate(value);
     await this.options.state.quiesce(value);
     return this.inventory();
+  }
+}
+
+/** The production backend always supplies SQL admission, selected credentials,
+ * immutable candidate storage and the allocator alongside physical supervision. */
+export class JobBroker extends BrokerSupervision {
+  private readonly execution: BrokerDispatch;
+  constructor(options: BrokerDispatchOptions) {
+    if (process.getuid?.() !== 0 || process.geteuid?.() !== 0) throw hold();
+    super(options); this.execution = new BrokerDispatch(options);
+  }
+  async preflight() {
+    await this.execution.preflight();
+    const coverage = await this.inventory();
+    if (coverage.orphanedScopes.length || coverage.changedScopes.length) throw hold();
+  }
+  dispatch(input: unknown) { return this.execution.dispatch(input); }
+  override async adopt(input: unknown) {
+    const value = brokerAdoption.parse(input); await this.execution.settle(value); return super.adopt(value);
+  }
+  override async inventory() { return { ...await super.inventory(), inflight: this.execution.inventory() }; }
+  override async acknowledge(input: unknown) {
+    const target = brokerTarget.extend({ resultDigest: z.string().regex(/^[a-f0-9]{64}$/) }).parse(input);
+    await this.execution.settle(target, target.attemptId); return super.acknowledge(input);
+  }
+  override async terminate(input: unknown) {
+    const scope = effectScope.parse(input); await this.execution.seal(scope);
+    const results = await Promise.allSettled([super.terminate(scope), this.execution.settle(scope)]);
+    const failures = results.flatMap(result => result.status === "rejected" ? [result.reason] : []);
+    if (failures.length) throw new BrokerCleanupRefused(failures);
+    return (await this.options.state.snapshot()).attempts.filter(attempt => attempt.jobId === scope.jobId);
   }
 }
