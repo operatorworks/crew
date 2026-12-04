@@ -1,17 +1,25 @@
+import { candidateCaptureRequest } from "./job-candidate-contract.ts";
 import { z } from "zod";
 import { canonicalDigest } from "./canonical-json.ts";
 import type { JobRuntimeClient } from "./job-runtime-client.ts";
 import { RuntimeRefused } from "./job-runtime-state.ts";
-import { candidateServiceIdentity, candidateControllerRequest, candidateControlReplyMatches } from "./job-candidate-lifecycle.ts";
+import { candidateServiceIdentity, candidateControllerRequest, candidateControlReplyMatches, candidateCaptureReplyMatches } from "./job-candidate-lifecycle.ts";
 
 const hold = () => new RuntimeRefused("runtime_recovery_required");
 /** Application workers use the execution-account transport, without joining
  * the allocator's execution group or receiving its private socket or paths. */
 export class JobCandidateClient {
   readonly config: z.infer<typeof candidateServiceIdentity>;
-  private readonly transport: Pick<JobRuntimeClient, "candidateControl">;
-  constructor(identity: unknown, transport: Pick<JobRuntimeClient, "candidateControl">) {
+  private readonly transport: Pick<JobRuntimeClient, "candidateControl" | "candidateCapture">;
+  constructor(identity: unknown, transport: Pick<JobRuntimeClient, "candidateControl" | "candidateCapture">) {
     this.config = candidateServiceIdentity.parse(identity); this.transport = transport;
+  }
+  async captureSelected(input: unknown) {
+    const request = candidateCaptureRequest.parse(input);
+    const reply = await this.transport.candidateCapture({ version: 1, expectedIdentity: this.config, input: request });
+    if (!candidateCaptureReplyMatches(request, reply) || (reply.phase.kind === "completed" &&
+        (reply.phase.receipt.installationId !== this.config.installationId || reply.phase.receipt.policyDigest !== this.config.candidatePolicyDigest))) throw hold();
+    return reply;
   }
   async controlCandidates(input: unknown) {
     const request = candidateControllerRequest.parse(input);

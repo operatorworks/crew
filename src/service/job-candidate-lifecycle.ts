@@ -61,6 +61,7 @@ export const candidateExpectedPool = candidateServiceIdentity.pick({ poolUuid: t
 export const candidateControlServiceRequest = z.strictObject({ version: z.literal(1), expectedPool: candidateExpectedPool, input: candidateControlRequest });
 export const candidateCaptureServiceRequest = z.strictObject({ version: z.literal(1), expectedPool: candidateExpectedPool, input: candidateCaptureRequest });
 export const candidateProvisionRequest = z.strictObject({ version: z.literal(1), expectedPool: candidateExpectedPool });
+export const candidateProxyCapture = z.strictObject({ version: z.literal(1), expectedIdentity: candidateServiceIdentity, input: candidateCaptureRequest });
 export const candidateProxyControl = z.strictObject({ version: z.literal(1), expectedIdentity: candidateServiceIdentity, input: candidateControllerRequest });
 export function candidateControlReplyMatches(request: z.infer<typeof candidateControlRequest>, reply: z.infer<typeof candidateServiceCoverage>) {
   const target = request.action === "synchronize" ? request.authority : request.action === "adopt" ? request.adoption :
@@ -70,7 +71,8 @@ export function candidateControlReplyMatches(request: z.infer<typeof candidateCo
   switch (request.action) {
     case "adopt": return authority.generation === request.adoption.previousGeneration + 1 && authority.adoptionId === request.adoption.adoptionId;
     case "synchronize": return authority.generation === request.authority.generation && authority.adoptionId === request.authority.adoptionId;
-    case "seal": return authority.generation === request.scope.generation && authority.phase === "quiesced";
+    case "seal": return authority.generation === request.scope.generation && authority.phase === "quiesced" &&
+      reply.registry.attempts.every(attempt => attempt.phase.kind !== "intent" && !(attempt.phase.kind === "uncertain" && !attempt.phase.settlement));
     case "status": return authority.generation === request.scope.generation;
     case "inspect": {
       const attempt = reply.registry.attempts.find(attempt => attempt.attemptId === request.target.attemptId);
@@ -88,6 +90,7 @@ export function candidateControlReplyMatches(request: z.infer<typeof candidateCo
 export function candidateCaptureReplyMatches(request: z.infer<typeof candidateCaptureRequest>, reply: z.infer<typeof candidateAttempt>) {
   const expected = { ...candidateTarget.strip().parse(request), requestDigest: canonicalDigest(request) };
   if (canonicalDigest(candidateInspection.strip().parse(reply)) !== canonicalDigest(expected)) return false;
+  if (reply.phase.kind !== "intent" && reply.phase.settlement && canonicalDigest(reply.phase.settlement.actor) !== canonicalDigest(reply.actor)) return false;
   return reply.phase.kind !== "completed" || canonicalDigest(candidateInspection.strip().parse(reply.phase.receipt)) === canonicalDigest(expected);
 }
 export type CandidateRegistry = z.infer<typeof candidateRegistry>;

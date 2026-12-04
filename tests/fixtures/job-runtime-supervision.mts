@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
+import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { RuntimeState } from "../../src/service/job-runtime-state.ts";
 import { JobRuntime, runtimePolicyDigest } from "../../src/service/job-runtime.ts";
 import { containerObservation } from "../../src/service/job-docker.ts";
@@ -52,7 +53,7 @@ const options: ConstructorParameters<typeof JobRuntime>[0] = { state, docker: { 
   async stop(id) { stopped.push(id); }, async remove(id) { removed.push(id); observations.delete(id); },
   confirmProcessScope: unused, commandProgress: unused, create: unused, start: unused, logs: unused },
   workspaces: { config: workspaceConfig, async controlCandidates() { throw new Error("Controlled allocator failure"); },
-    provisionCandidates: unused, allocate: unused, capture: unused },
+    provisionCandidates: unused, allocate: unused, capture: unused, captureSelected: unused },
   networks: { policyDigest: "c".repeat(64), acquire: unused, async release() { releaseCalls++; throw new Error("Controlled network failure"); },
     async inventory() { return { proxies: [], networks: [], unverifiedResources: [] }; } } };
 const runtime = new JobRuntime(options);
@@ -80,6 +81,77 @@ const response = candidateServiceCoverage.parse({ version: 1, identity, registry
 try {
   assert.equal(await Promise.race([state.serial(async () => "runtime_queue_available"), delay(1000).then(() => "blocked")]), "runtime_queue_available");
 } finally { proxyReply.resolve(response); await pendingProxy; }
+// Exercise the capture admission boundary with controlled Docker/Root replies,
+// while retaining the real native lock and durable runtime journal above.
+const captureJob = randomUUID(), captureAdoption = { jobId: captureJob, previousGeneration: 0, adoptionId: randomUUID() };
+await state.adopt(captureAdoption);
+const capture = { jobId: captureJob, generation: 1, operationId: randomUUID(), attemptId: randomUUID(), candidateId: randomUUID(),
+  bindingRevision: 1, parentTreeDigest: "0".repeat(64), parentGitTree: { format: "sha1", hex: "0".repeat(40) }, format: "sha1", tracked: [], newPaths: [] };
+const call = { version: 1, expectedIdentity: identity, input: capture };
+let identityBarrier: Promise<void> = Promise.resolve(), captureCount = 0, sealBarrier: Promise<void> = Promise.resolve();
+let identityCalls = 0, sealed = false, unsettledSeal = false;
+let sealObserved = () => {};
+const actor = { bootId: randomUUID(), pid: 1234, birth: "42" };
+const captureOptions: ConstructorParameters<typeof JobRuntime>[0] = { ...options,
+  docker: { ...options.docker, async managed() { return []; }, async inspect() { return null; },
+    async confirmEmpty(id) { return { path: "/controlled/" + id, observation: "absent" }; } },
+  networks: { ...options.networks, async release() {} },
+  workspaces: { ...options.workspaces,
+    async provisionCandidates() { identityCalls++; await identityBarrier; return identity; },
+    async controlCandidates(input) {
+      const action = z.object({ action: z.string() }).parse(input).action;
+      if (action === "seal") { sealObserved(); await sealBarrier; sealed = true; }
+      return candidateServiceCoverage.parse({ version: 1, identity, registry: { version: 1,
+        authority: { jobId: captureJob, generation: 1, adoptionId: captureAdoption.adoptionId, phase: sealed ? "quiesced" : "active" }, attempts: unsettledSeal ? [{ jobId: captureJob, generation: 1, operationId: capture.operationId,
+          attemptId: capture.attemptId, candidateId: capture.candidateId, requestDigest: canonicalDigest(capture), actor, phase: { kind: "intent" } }] : [] } });
+    },
+    async captureSelected() { captureCount++; throw new Error("Controlled lost capture reply"); } } };
+const captureRuntime = new JobRuntime(captureOptions);
+await assert.rejects(captureRuntime.candidateCapture({ ...call, expectedIdentity: { ...identity, registryId: randomUUID() } }), /runtime_recovery_required/);
+assert.equal(captureCount, 0);
+const ready = Promise.withResolvers<void>(); identityBarrier = ready.promise;
+const pendingCapture = captureRuntime.candidateCapture(call); const rejectedCapture = assert.rejects(pendingCapture, /Controlled lost capture reply/);
+const runtimeRequest = { jobId: captureJob, generation: 1, operationId: randomUUID(), attemptId: randomUUID(), request: { kind: "read", path: "README.md" } };
+await assert.rejects(captureRuntime.dispatch(runtimeRequest));
+assert.equal(state.snapshot().attempts.filter(attempt => attempt.jobId === captureJob).length, 0, "A pending copy blocks command reservation");
+await assert.rejects(captureRuntime.captureWorkspace({ jobId: captureJob, generation: 1, captureId: randomUUID() }), /runtime_recovery_required/);
+await assert.rejects(captureRuntime.adopt(captureAdoption), /runtime_recovery_required/);
+assert.equal(captureCount, 0); ready.resolve(); await rejectedCapture; assert.equal(captureCount, 1);
+await assert.rejects(captureRuntime.dispatch(runtimeRequest), /runtime_recovery_required/);
+await assert.rejects(captureRuntime.candidateCapture(call), /runtime_recovery_required/); assert.equal(captureCount, 1);
+unsettledSeal = true;
+await assert.rejects(captureRuntime.candidateControl({ version: 1, expectedIdentity: identity, input: { action: "seal", scope: { jobId: captureJob, generation: 1 } } }), /runtime_recovery_required/);
+await assert.rejects(captureRuntime.dispatch(runtimeRequest), /runtime_recovery_required/);
+unsettledSeal = false;
+await captureRuntime.candidateControl({ version: 1, expectedIdentity: identity, input: { action: "seal", scope: { jobId: captureJob, generation: 1 } } });
+assert.equal(await captureRuntime.adopt(captureAdoption), 1, "A positive Root seal releases the process fence without reopening authority");
+// A verified, live command writer refuses capture before Root preparation.
+const { attempt: writer } = await state.reserve(runtimeRequest), writerId = "e".repeat(64);
+await state.replace({ ...writer, phase: { kind: "running", containerId: writerId, deadline: new Date(Date.now() + 60000).toISOString() } });
+const writerObservation = containerObservation.parse({ ...original, Id: writerId, Name: "/" + writer.containerName,
+  Config: { ...original.Config, Labels: { ...original.Config.Labels, "crew.job": captureJob, "crew.operation": writer.operationId,
+    "crew.attempt": writer.attemptId, "crew.input": writer.inputDigest } },
+  HostConfig: { ...original.HostConfig, NetworkMode: "crew-job-" + captureJob },
+  Mounts: [{ Type: "bind", Source: config.directory + "/" + writer.attemptId + ".input.json", Destination: "/run/crew-input.json", RW: false },
+    ...[["workspace", "/workspace"], ["home", "/home/job"], ["cache", "/cache"]].map(([source, destination]) =>
+      ({ Type: "bind", Source: workspaceConfig.poolPath + "/" + captureJob + "/" + source, Destination: destination, RW: true }))] });
+const emptyManaged = captureOptions.docker.managed, absentInspect = captureOptions.docker.inspect;
+captureOptions.docker.managed = async () => [writerId];
+captureOptions.docker.inspect = async id => id === writerId ? writerObservation : null;
+const beforeIdentity = identityCalls;
+await assert.rejects(captureRuntime.candidateCapture(call), /runtime_recovery_required/);
+assert.equal(identityCalls, beforeIdentity); assert.equal(captureCount, 1);
+captureOptions.docker.managed = emptyManaged; captureOptions.docker.inspect = absentInspect;
+// A slow Root seal cannot occupy the runtime queue or delay command cleanup.
+const sealReady = Promise.withResolvers<void>(), sealStarted = Promise.withResolvers<void>(); sealBarrier = sealReady.promise;
+sealObserved = () => sealStarted.resolve();
+const stopping = captureRuntime.terminate({ jobId: captureJob, generation: 1 });
+await sealStarted.promise;
+try {
+  assert.equal(await Promise.race([state.serial(async () => state.snapshot().jobs.find(job => job.jobId === captureJob)?.phase),
+    delay(1000).then(() => "blocked")]), "quiescing");
+} finally { sealReady.resolve(); await stopping; }
 process.stdout.write(JSON.stringify({ controlledFaultInjection: "passed", actualNativeLockAndJournal: true, allRemainingCleanupsAttempted: true,
   unrecognizedContainersPreserved: true, allocatorAndNetworkFailuresHeld: true, fabricatedPhysicalQualification: false,
-  candidateProxyQueueIndependent: true, candidateProxyWrongEpochHeld: true }) + "\n");
+  candidateProxyQueueIndependent: true, candidateProxyWrongEpochHeld: true,
+  candidateCaptureBeforeAsyncFence: true, candidateCaptureLostReplyHeld: true, candidateSealQueueIndependent: true }) + "\n");

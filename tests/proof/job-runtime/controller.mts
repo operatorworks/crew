@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { randomUUID, createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
-import { runtimeAttempt, runtimeLinkedScope, RuntimeRefused, type RuntimeAttempt } from "../../../src/service/job-runtime-state.ts";
+import { runtimeAdoption, runtimeAttempt, runtimeLinkedScope, RuntimeRefused, type RuntimeAttempt } from "../../../src/service/job-runtime-state.ts";
 import { JobRuntimeClient, runtimeClientConfiguration } from "../../../src/service/job-runtime-client.ts";
 import { canonicalDigest } from "../../../src/service/canonical-json.ts";
 import { runtimeWorkspaceSnapshotReceipt } from "../../../src/service/job-workspace-snapshot-contract.ts";
@@ -109,7 +109,10 @@ try {
   }
   assert.equal(clientVerified, true, "Separate worker account must reach only the runtime API");
   const [jobA, jobB] = config.jobs;
-  const originalAdoption = { jobId: jobB, previousGeneration: 0, adoptionId: randomUUID() };
+  const candidateAccess = JSON.parse(await readFile(join(config.output, "candidate-client-access.json"), "utf8"));
+  const originalAdoption = config.scenario === "baseline" ? runtimeAdoption.parse(candidateAccess.captureEvidence.adoption) :
+    { jobId: jobB, previousGeneration: 0, adoptionId: randomUUID() };
+  assert.equal(originalAdoption.jobId, jobB);
   if (config.scenario === "baseline") assert.equal(await invoke("adopt", originalAdoption), 1);
   await writeFile(join(config.output, "relay-ready"), "ready");
   let relayVerified = false;

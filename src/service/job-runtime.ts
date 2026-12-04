@@ -12,7 +12,7 @@ import { workspaceSnapshotRequest, runtimeWorkspaceSnapshotReceipt } from "./job
 import { RuntimeState, RuntimeRefused, runtimeAdoption, runtimeDispatch, runtimeTarget, runtimeTermination, runtimeAcknowledgment, runtimeLinkedScope, runtimeProgress, type RuntimeAttempt } from "./job-runtime-state.ts";
 import { runtimeContainerId, runtimeCoverage, runtimeCoverageHasNoJobWriters, runtimeUnrecognizedJobEndpoints } from "./job-runtime-api-contract.ts";
 import { egressCoverage } from "./job-egress-coverage.ts";
-import { candidateProxyControl } from "./job-candidate-lifecycle.ts";
+import { candidateProxyControl, candidateProxyCapture, candidateControlReplyMatches, candidateCaptureReplyMatches } from "./job-candidate-lifecycle.ts";
 
 export const jobNetworkLease = z.strictObject({ jobId: z.uuid(), name: z.string().regex(/^crew-job-[a-f0-9-]{36}$/),
   proxy: z.string().url().refine(value => /^http:\/\/[0-9.]+:8080$/.test(value)) });
@@ -24,7 +24,7 @@ export interface JobNetworks {
 }
 type Options = { state: RuntimeState;
   docker: Pick<JobDocker, "config" | "managed" | "inspect" | "confirmEmpty" | "confirmProcessScope" | "commandProgress" | "create" | "start" | "stop" | "remove" | "logs">;
-  workspaces: Pick<JobWorkspaces, "config" | "controlCandidates" | "provisionCandidates" | "allocate" | "capture">; networks: JobNetworks };
+  workspaces: Pick<JobWorkspaces, "config" | "controlCandidates" | "provisionCandidates" | "allocate" | "capture" | "captureSelected">; networks: JobNetworks };
 export const runtimePolicyDigest = (input: { docker: JobDocker["config"]; workspaces: JobWorkspaces["config"]; networkPolicyDigest: string }) =>
   canonicalDigest({ version: 1, ...input, limits: { memory: 2 * 1024 ** 3, cpus: 1, pids: 256, timeoutMs: 600000, termGraceMs: 5000, slots: 2 } });
 const hold = () => new RuntimeRefused("runtime_recovery_required");
@@ -39,6 +39,7 @@ export class JobRuntime {
   private monitor: ReturnType<typeof setInterval> | undefined;
   private monitoring = false;
   private reported = new Set<string>();
+  private readonly candidateCopies = new Map<string, z.infer<typeof candidateProxyCapture>>();
   constructor(options: Options) {
     this.options = options;
     if (options.state.snapshot().policyDigest !== runtimePolicyDigest({ docker: options.docker.config, workspaces: options.workspaces.config, networkPolicyDigest: options.networks.policyDigest })) throw new RuntimeRefused("host_unqualified");
@@ -79,7 +80,49 @@ export class JobRuntime {
   async candidateControl(input: unknown) {
     const request = candidateProxyControl.parse(input);
     if (canonicalDigest(await this.options.workspaces.provisionCandidates()) !== canonicalDigest(request.expectedIdentity)) throw hold();
-    return this.options.workspaces.controlCandidates(request.input);
+    const reply = await this.options.workspaces.controlCandidates(request.input);
+    if (canonicalDigest(reply.identity) !== canonicalDigest(request.expectedIdentity) || !candidateControlReplyMatches(request.input, reply)) throw hold();
+    if (request.input.action === "seal") this.releaseCandidateFence(request.input.scope, reply);
+    return reply;
+  }
+  private noCandidateCopy(jobId: string) { if (this.candidateCopies.has(jobId)) throw hold(); }
+  private releaseCandidateFence(scope: z.infer<typeof effectScope>, reply: Awaited<ReturnType<JobWorkspaces["controlCandidates"]>>) {
+    const copy = this.candidateCopies.get(scope.jobId);
+    if (!candidateControlReplyMatches({ action: "seal", scope }, reply) ||
+        (copy && (copy.input.generation !== scope.generation || canonicalDigest(copy.expectedIdentity) !== canonicalDigest(reply.identity)))) throw hold();
+    this.candidateCopies.delete(scope.jobId);
+  }
+  private async sealCandidates(scope: z.infer<typeof effectScope>) {
+    const reply = await this.options.workspaces.controlCandidates({ action: "seal", scope });
+    this.releaseCandidateFence(scope, reply);
+  }
+  /** The fence is registered before any asynchronous preparation. Root's durable
+   * intent is the physical journal; a lost reply keeps this process fenced until
+   * Root positively reports the generation sealed and every copy settled. */
+  async candidateCapture(input: unknown) {
+    const request = candidateProxyCapture.parse(input), { state, workspaces } = this.options;
+    this.noCandidateCopy(request.input.jobId); this.candidateCopies.set(request.input.jobId, request);
+    let sent = false;
+    try {
+      await state.serial(async () => {
+        state.current(request.input);
+        if (!runtimeCoverageHasNoJobWriters(await this.inventoryNow(), request.input)) throw hold();
+      });
+      if (canonicalDigest(await workspaces.provisionCandidates()) !== canonicalDigest(request.expectedIdentity)) throw hold();
+      // A Stop can seal Root while identity preparation is in flight. Root
+      // checks its durable generation again before admitting the first copy.
+      sent = true;
+      const reply = await workspaces.captureSelected(request.input);
+      if (!candidateCaptureReplyMatches(request.input, reply) || (reply.phase.kind === "completed" &&
+          (reply.phase.receipt.installationId !== request.expectedIdentity.installationId ||
+           reply.phase.receipt.policyDigest !== request.expectedIdentity.candidatePolicyDigest))) throw hold();
+      if (reply.phase.kind === "intent" || (reply.phase.kind === "uncertain" && !reply.phase.settlement)) throw hold();
+      if (this.candidateCopies.get(request.input.jobId) === request) this.candidateCopies.delete(request.input.jobId);
+      return reply;
+    } catch (error) {
+      if (!sent && this.candidateCopies.get(request.input.jobId) === request) this.candidateCopies.delete(request.input.jobId);
+      throw error;
+    }
   }
   inventory() { return this.options.state.serial(() => this.inventoryNow()); }
   private async inventoryNow() {
@@ -117,6 +160,7 @@ export class JobRuntime {
   adopt(input: unknown) {
     const value = runtimeAdoption.parse(input), { state, workspaces } = this.options;
     return state.serial(async () => {
+      this.noCandidateCopy(value.jobId);
       const coverage = await this.inventoryNow();
       if (coverage.orphanedContainerIds.length || coverage.changedContainerIds.length || coverage.network.unverifiedResources.length || runtimeUnrecognizedJobEndpoints(coverage).length) throw hold();
       const prior = coverage.registry.jobs.find(job => job.jobId === value.jobId);
@@ -138,6 +182,7 @@ export class JobRuntime {
     const value = workspaceSnapshotRequest.parse(input), { state, docker, workspaces } = this.options;
     return state.serial(async () => {
       state.current(value);
+      this.noCandidateCopy(value.jobId);
       await this.activeAllocator(value);
       const saved = state.snapshot();
       // Runtime cleanup and the SQL result acknowledgment are distinct. A
@@ -197,6 +242,7 @@ export class JobRuntime {
     const value = runtimeDispatch.parse(input), { state, docker, workspaces, networks } = this.options;
     return state.serial(async () => {
       state.current(value);
+      this.noCandidateCopy(value.jobId);
       await this.activeAllocator(value);
       const { fresh, attempt } = await state.reserve(value);
       if (!fresh) return this.observe(attempt);
@@ -244,12 +290,12 @@ export class JobRuntime {
     }
   }
   async terminate(input: unknown) {
-    const value = effectScope.parse(input), { state, docker, networks, workspaces } = this.options;
-    return state.serial(async () => {
+    const value = effectScope.parse(input), { state, docker, networks } = this.options;
+    const begun = Promise.withResolvers<void>();
+    const cleanup = state.serial(async () => {
       await state.beginTermination(value);
+      begun.resolve();
       const failures: unknown[] = [];
-      try { await workspaces.controlCandidates({ action: "seal", scope: value }); }
-      catch (error) { failures.push(error); }
       try { await networks.release(value.jobId); } catch (error) { failures.push(error); }
       const attempts = state.snapshot().attempts.filter(attempt => attempt.jobId === value.jobId);
       const results: RuntimeAttempt[] = [];
@@ -289,11 +335,16 @@ export class JobRuntime {
       if (failures.length) throw new AggregateError(failures, "runtime_recovery_required");
       return results;
     });
+    void cleanup.catch(error => begun.reject(error));
+    const [runtime, allocator] = await Promise.allSettled([cleanup, begun.promise.then(() => this.sealCandidates(value))]);
+    if (runtime.status === "rejected" || allocator.status === "rejected") throw new AggregateError(
+      [runtime, allocator].flatMap(result => result.status === "rejected" ? [result.reason] : []), "runtime_recovery_required");
+    return runtime.value;
   }
-  quiesce(input: unknown) {
-    const scope = effectScope.parse(input), { state, workspaces } = this.options;
+  async quiesce(input: unknown) {
+    const scope = effectScope.parse(input), { state } = this.options;
+    await this.sealCandidates(scope);
     return state.serial(async () => {
-      await workspaces.controlCandidates({ action: "seal", scope });
       if (!runtimeCoverageHasNoJobWriters(await this.inventoryNow(), scope)) throw hold();
       await state.quiesce(scope);
     });

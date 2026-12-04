@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { canonicalDigest } from "../../../src/service/canonical-json.ts";
+import { prepareCandidateTree } from "../../../src/service/job-candidate-tree.ts";
 import { z } from "zod";
 import { JobRuntimeClient, runtimeClientConfiguration } from "../../../src/service/job-runtime-client.ts";
 import { JobCandidateClient } from "../../../src/service/job-candidate-client.ts";
@@ -20,5 +22,20 @@ assert.deepEqual(await client.controlCandidates({ action: "status", scope }), ad
 await assert.rejects(client.controlCandidates({ action: "synchronize", authority: { ...scope, adoptionId: adoption.adoptionId, phase: "active" } }));
 assert.equal((await client.controlCandidates({ action: "seal", scope })).registry.authority?.phase, "quiesced");
 assert.equal((await client.controlCandidates({ action: "adopt", adoption })).registry.authority?.phase, "quiesced");
+let captureEvidence: { candidateCaptureViaRuntime: true; existingWorkspaceLeaseUnchanged: true; adoption: { jobId: string; previousGeneration: number; adoptionId: string } } | null = null;
+if (process.argv[4] !== "none") {
+  const existingJobId = z.uuid().parse(process.argv[4]), captureAdoption = { jobId: existingJobId, previousGeneration: 0, adoptionId: randomUUID() };
+  assert.equal(await runtime.adopt(captureAdoption), 1);
+  const parent = prepareCandidateTree({ format: "sha1", entries: [] });
+  const request = { jobId: existingJobId, generation: 1, operationId: randomUUID(), attemptId: randomUUID(), candidateId: randomUUID(),
+    bindingRevision: 1, parentTreeDigest: parent.treeDigest, parentGitTree: parent.gitTree, format: "sha1", tracked: [], newPaths: [] };
+  const captured = await client.captureSelected(request); assert.equal(captured.phase.kind, "completed");
+  if (captured.phase.kind !== "completed") throw new Error("Actual Root capture did not complete");
+  assert.equal(captured.phase.receipt.entries, 0); assert.equal(captured.phase.receipt.treeDigest, parent.treeDigest);
+  const target = { jobId: request.jobId, generation: 1, operationId: request.operationId, attemptId: request.attemptId, candidateId: request.candidateId };
+  assert.equal((await client.controlCandidates({ action: "inspect", target })).registry.attempts[0].phase.kind, "completed");
+  assert.equal((await client.controlCandidates({ action: "acknowledge", acknowledgment: { ...target, receiptDigest: canonicalDigest(captured.phase.receipt) } })).registry.attempts[0].phase.kind, "retired");
+  captureEvidence = { candidateCaptureViaRuntime: true, existingWorkspaceLeaseUnchanged: true, adoption: captureAdoption };
+}
 process.stdout.write(JSON.stringify({ allocatorControlViaRuntime: true, actualRootProvisioning: true, repeatedIdentityStable: true,
-  wrongEpochRefusedBeforeMutation: true, synchronizeUnavailable: true, sealedReplayNeverReactivated: true, clientUid: 61001, executionGroupAbsent: true }));
+  wrongEpochRefusedBeforeMutation: true, synchronizeUnavailable: true, sealedReplayNeverReactivated: true, clientUid: 61001, executionGroupAbsent: true, captureEvidence }));

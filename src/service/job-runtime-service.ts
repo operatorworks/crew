@@ -79,6 +79,7 @@ export async function jobRuntimeServer(runtime: JobRuntime, input: { socketPath:
       const body: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
       switch (request.url) {
         case "/v1/provision-candidates": send(200, await runtime.provisionCandidates(body)); return;
+        case "/v1/candidate-capture": send(200, await runtime.candidateCapture(body)); return;
         case "/v1/candidate-control": send(200, await runtime.candidateControl(body)); return;
         case "/v1/inventory": z.strictObject({}).parse(body); send(200, await runtime.inventory()); return;
         case "/v1/adopt": {

@@ -171,8 +171,9 @@ try {
   assert.equal(clientAccess, 'worker_api_only');
   const beforeProxyProjectId = JSON.parse(readFileSync(join(config.stateDirectory, 'registry.json'))).nextProjectId;
   const candidateAccess = JSON.parse(command('/usr/sbin/runuser', ['--user', 'crew-runtime-proof-client', '--', '/usr/bin/env', '-i', node,
-    join(base, 'app/tests/proof/job-runtime/candidate-client.mts'), JSON.stringify(runtimeConfig.api), runtimeConfig.installationId]));
+    join(base, 'app/tests/proof/job-runtime/candidate-client.mts'), JSON.stringify(runtimeConfig.api), runtimeConfig.installationId, scenario === 'baseline' ? jobB : 'none']));
   assert.equal(candidateAccess.allocatorControlViaRuntime, true); assert.equal(candidateAccess.executionGroupAbsent, true);
+  if (scenario === 'baseline') assert.equal(candidateAccess.captureEvidence.candidateCaptureViaRuntime, true);
   assert.equal(JSON.parse(readFileSync(join(config.stateDirectory, 'registry.json'))).nextProjectId, beforeProxyProjectId, 'Control proxy cannot reserve workspace capacity');
   writeFileSync(join(runtimeRoot, 'output/candidate-client-access.json'), JSON.stringify(candidateAccess));
   writeFileSync(join(runtimeRoot, 'output/client-access.json'), JSON.stringify({ runtimeApiReachable: true, runtimeStateDenied: true, dockerSocketDenied: true,

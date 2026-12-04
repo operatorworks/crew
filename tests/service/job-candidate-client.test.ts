@@ -7,7 +7,8 @@ import { join } from "node:path";
 import test from "node:test";
 import { JobRuntimeClient } from "../../src/service/job-runtime-client.ts";
 import { JobCandidateClient } from "../../src/service/job-candidate-client.ts";
-import { candidateProxyControl, candidateServiceIdentity } from "../../src/service/job-candidate-lifecycle.ts";
+import { canonicalDigest } from "../../src/service/canonical-json.ts";
+import { candidateProxyCapture, candidateProxyControl, candidateServiceIdentity } from "../../src/service/job-candidate-lifecycle.ts";
 
 test("candidate control binds the retained epoch and scope, refuses synchronization, and sends a lost mutation only once", async () => {
   const uid = process.getuid?.(), gid = process.getgid?.(); assert.ok(uid !== undefined && gid !== undefined && uid >= 1000);
@@ -36,5 +37,38 @@ test("candidate control binds the retained epoch and scope, refuses synchronizat
     mode = "wrong_scope"; await assert.rejects(client.controlCandidates({ action: "status", scope }), /runtime_recovery_required/);
     mode = "lost"; await assert.rejects(client.controlCandidates({ action: "adopt", adoption: { jobId: scope.jobId, previousGeneration: 0, adoptionId } }), /runtime_recovery_required/);
     assert.deepEqual(received, ["status", "status", "status", "adopt"]);
+  } finally { await new Promise<void>(resolve => server.close(() => resolve())); await rm(directory, { recursive: true, force: true }); }
+});
+
+test("candidate capture validates the exact request and settlement, and does not resend a lost reply", async () => {
+  const uid = process.getuid?.(), gid = process.getgid?.(); assert.ok(uid !== undefined && gid !== undefined && uid >= 1000);
+  const identity = candidateServiceIdentity.parse({ installationId: randomUUID(), registryId: randomUUID(), poolUuid: randomUUID(),
+    device: "7", policyDigest: "a".repeat(64), candidatePolicyDigest: "b".repeat(64) });
+  const directory = await mkdtemp(join(tmpdir(), "crew-candidate-capture-wire-")), socket = join(directory, "socket"); await chmod(directory, 0o750);
+  const input = { jobId: randomUUID(), generation: 1, operationId: randomUUID(), attemptId: randomUUID(), candidateId: randomUUID(), bindingRevision: 1,
+    parentTreeDigest: "c".repeat(64), parentGitTree: { format: "sha1", hex: "d".repeat(40) }, format: "sha1", tracked: [], newPaths: [] };
+  const actor = { bootId: randomUUID(), pid: 1234, birth: "42" };
+  const settled = { actor, observedBy: actor, settledAt: new Date().toISOString(), noActiveCopy: true };
+  let mode = "valid", calls = 0;
+  // Controlled Root metadata exercises the real owned Unix transport only.
+  const server = createServer(async (request, response) => {
+    const chunks: Buffer[] = []; for await (const chunk of request) chunks.push(chunk);
+    const call = candidateProxyCapture.parse(JSON.parse(Buffer.concat(chunks).toString("utf8"))); calls++;
+    assert.equal(request.url, "/v1/candidate-capture"); assert.deepEqual(call.expectedIdentity, identity);
+    if (mode === "lost") { response.destroy(); return; }
+    response.end(JSON.stringify({ jobId: input.jobId, generation: 1, operationId: input.operationId, attemptId: input.attemptId,
+      candidateId: mode === "wrong_target" ? randomUUID() : input.candidateId, requestDigest: mode === "wrong_input" ? "f".repeat(64) : canonicalDigest(call.input),
+      actor, phase: { kind: "uncertain", reason: "capture_refused", settlement: { ...settled,
+        actor: mode === "wrong_actor" ? { ...actor, pid: 9999 } : actor,
+        evidenceDigest: canonicalDigest({ ...settled, actor: mode === "wrong_actor" ? { ...actor, pid: 9999 } : actor }) } } }));
+  });
+  await new Promise<void>(resolve => server.listen(socket, resolve)); await chmod(socket, 0o660);
+  const runtime = new JobRuntimeClient({ socket, executionUid: uid, executionGid: gid + 1, clientGid: gid }), client = new JobCandidateClient(identity, runtime);
+  try {
+    assert.equal((await client.captureSelected(input)).phase.kind, "uncertain");
+    for (const invalid of ["wrong_target", "wrong_input", "wrong_actor", "lost"]) {
+      mode = invalid; await assert.rejects(client.captureSelected(input), /runtime_recovery_required/);
+    }
+    assert.equal(calls, 5);
   } finally { await new Promise<void>(resolve => server.close(() => resolve())); await rm(directory, { recursive: true, force: true }); }
 });
