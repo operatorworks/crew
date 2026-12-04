@@ -52,6 +52,8 @@ struct CrewArtifactView: View {
         case .case6(let command):
             Text("Run in \(command.cwd ?? ".") · up to \((command.timeoutMs ?? 600000) / 1000) seconds").font(.caption)
             content(command.command, originalBytes: command.command.utf8.count, truncated: false, tree: nil)
+        case .case7(let issue):
+            Text(verbatim: "Read GitHub issue \(issue.repository.owner)/\(issue.repository.name)#\(issue.number)")
         }
     }
     private func content(_ text: String, originalBytes: Int, truncated: Bool, tree: String?) -> some View {
