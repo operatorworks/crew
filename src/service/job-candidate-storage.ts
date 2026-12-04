@@ -22,12 +22,12 @@ const configuration = z.strictObject({ lease: workspaceLease, installationId: ca
 /** Read one pinned immutable object. Returned chunks own their bytes, so an
  * asynchronous pipe cannot observe a buffer reused by a later file read. */
 export async function* readCandidateBlob(input: { file: FileHandle; uid: number; device: string; digest: string; bytes: number;
-  format: z.infer<typeof gitObjectFormat>; signal?: AbortSignal }) {
+  format: z.infer<typeof gitObjectFormat>; signal?: AbortSignal; mode?: 0o400 | 0o444 | 0o555 }) {
   const { file, bytes, format } = input;
   if (!digest.test(input.digest) || !Number.isSafeInteger(bytes) || bytes < 0 || bytes > 5 * 1024 ** 3) throw conflict();
   input.signal?.throwIfAborted();
   const before = await file.stat({ bigint: true });
-  if (!before.isFile() || before.uid !== BigInt(input.uid) || before.nlink !== 1n || (before.mode & 0o7777n) !== 0o400n ||
+  if (!before.isFile() || before.uid !== BigInt(input.uid) || before.nlink !== 1n || (before.mode & 0o7777n) !== BigInt(input.mode ?? 0o400) ||
     before.size !== BigInt(bytes) || before.dev.toString() !== input.device) throw conflict();
   const content = createHash("sha256"), git = createHash(format).update(`blob ${bytes}\0`), buffer = Buffer.alloc(65536); let read = 0;
   for (;;) {

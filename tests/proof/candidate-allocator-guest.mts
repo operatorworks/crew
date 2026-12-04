@@ -20,6 +20,7 @@ import { qualifyCheckoutStages } from "./checkout-stage-guest.mts";
 import { checkoutStageRecord } from "../../src/service/job-checkout-stage-contract.ts";
 import { checkoutStageName } from "../../src/service/job-checkout-contract.ts";
 import { qualifyBrokerDispatch } from "./broker-dispatch-guest.mts";
+import { qualifyCandidateMaterialization } from "./candidate-materialization-guest.mts";
 
 assert.equal(process.getuid?.(),0); assert.equal(process.versions.node,"24.22.3");
 const base = "/var/lib/crew-candidate-allocator-proof", programs = "/opt/crew-candidate-allocator/bin";
@@ -243,6 +244,10 @@ exec ${helper} "$@"
   }
   assert.equal(await readFile(temporary, "utf8"), "Owned unfinished write must remain"); await unlink(temporary);
   const brokerCandidateRead = { immutableOriginalBytes: true, noWriterCleanup: true, missingArtifactsHeld: true, cancelledReaderClosed: true, missingInspectionDidNotAllocate: true };
+  const materializedSource = await candidates.open(attempt.phase.receipt, AbortSignal.timeout(30000));
+  let materialization;
+  try { materialization = await qualifyCandidateMaterialization({ source: materializedSource, receipt: attempt.phase.receipt, lease: allocatedLease, helper, node }); }
+  finally { await materializedSource.close(); }
   const brokerDispatch = dispatchMode ? await qualifyBrokerDispatch(client.config, attempt.phase.receipt) : null;
   const checkoutStages = brokerMode ? await qualifyCheckoutStages({ client, lease: allocatedLease, scope: { ...scope, adoptionId: adoption.adoptionId }, state, helper, programs,
     async restart(replacement) { await stop(); await writeFile(configPath, JSON.stringify(replacement ? { ...config, helper: replacement } : config), { mode: 0o600 }); return start(); } }) : null;
@@ -318,7 +323,7 @@ exec ${helper} "$@"
   }
   finally { await rename(join(state,"candidates.saved"),join(state,"candidates.json")); }
   evidence = { privilegedCandidateAllocator: "passed", scope: "actual-allocator-and-private-unix-api", node: process.versions.node,
-    productionSystemdDockerStack: "not_exercised", noNewPrivilegesAndProductionCapabilityBound: true,
+    productionSystemdDockerStack: "not_exercised", noNewPrivilegesAndProductionCapabilityBound: true, materialization,
     kernelProjectQuota: true, brokerEvidence, brokerCandidateRead, brokerDispatch, checkoutStages: checkoutStages ? { ...checkoutStages, historicalInspectionAfterAdoption: true } : null, unguardedProjectOwner, projectOwnerProbe, actualRetainedBlobEDQUOT: true, quotaWriteErrno: -constants.errno.EDQUOT,
     poolReserveUsesFilesystemView: true, projectAvailableBytes: String(jobFree.bavail * jobFree.bsize),
     poolAvailableBytes: String(poolFree.bavail * poolFree.bsize), projectReadback, quotaBefore, quotaAfter, quotaRefusesDuplicateRetainedBytes: true,
