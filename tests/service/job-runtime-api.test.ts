@@ -112,6 +112,6 @@ test("native-locked runtime cleanup attempts every remaining scope after network
       unrecognizedContainersPreserved: true, allocatorLifecycleOwnedByFacade: true, networkFailureHeld: true, fabricatedPhysicalQualification: false,
       candidateProxyQueueIndependent: true, candidateProxyWrongEpochHeld: true,
       candidateCaptureBeforeAsyncFence: true, candidateCaptureLostReplyHeld: true, candidateSealQueueIndependent: true, runtimeOriginalTargetAfterAdoption: true,
-      preparationDoesNotBlockSiblingStop: true, sameJobPreparationSealedBeforeWaiting: true, latePreparationCannotStartContainer: true, lostSnapshotReplyFenced: true });
+      preparationDoesNotBlockSiblingStop: true, sameJobPreparationSealedBeforeWaiting: true, latePreparationCannotStartContainer: true, lostSnapshotReplyFenced: true, preparedDispatchStartedOnce: true });
   } finally { child?.kill("SIGKILL"); if (closed) await closed; await rm(directory, { recursive: true, force: true }); }
 });

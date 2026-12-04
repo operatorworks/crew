@@ -227,8 +227,35 @@ for (const mode of ["status", "allocation", "snapshot", "inspection"] as const) 
   Object.assign(captureOptions.workspaces, prior);
   captureOptions.networks.acquire = priorAcquire; captureOptions.docker.create = priorCreate;
 }
+// Positive dispatch keeps its real journal intent across asynchronous Root
+// preparation, then creates and starts exactly one controlled container.
+const positiveJob = randomUUID(), positiveAdoption = { jobId: positiveJob, previousGeneration: 0, adoptionId: randomUUID() };
+await state.adopt(positiveAdoption);
+let positiveObservation: z.infer<typeof containerObservation> | null = null, positiveStarts = 0;
+const positiveId = "e".repeat(64);
+captureOptions.workspaces.controlCandidates = async () => candidateServiceCoverage.parse({ version: 1, identity,
+  registry: { version: 1, authority: { jobId: positiveJob, generation: 1, adoptionId: positiveAdoption.adoptionId, phase: "active" }, attempts: [] } });
+captureOptions.workspaces.allocate = async jobId => ({ jobId, phase: "ready", projectId: 1000000, policyDigest: workspaceConfig.policyDigest,
+  poolUuid: workspaceConfig.poolUuid, device: workspaceConfig.device, bytes: 1048576, inodes: 512, root: workspaceConfig.poolPath + "/" + jobId });
+captureOptions.networks.acquire = async jobId => ({ jobId, name: "crew-job-" + jobId, proxy: "http://192.0.2.1:8080" });
+captureOptions.docker.create = async (name, body) => {
+  const value = z.object({ Labels: z.record(z.string(), z.string()), HostConfig: z.object({ NetworkMode: z.string(),
+    Mounts: z.array(z.object({ Source: z.string(), Target: z.string(), Type: z.string(), ReadOnly: z.boolean() })) }) }).parse(body);
+  positiveObservation = containerObservation.parse({ ...original, Id: positiveId, Name: "/" + name,
+    Config: { ...original.Config, Labels: value.Labels }, HostConfig: { ...original.HostConfig, NetworkMode: value.HostConfig.NetworkMode },
+    State: { ...original.State, Status: "created", Running: false, Pid: 0 },
+    Mounts: value.HostConfig.Mounts.map(mount => ({ Type: mount.Type, Source: mount.Source, Destination: mount.Target, RW: !mount.ReadOnly })) });
+  return positiveId;
+};
+captureOptions.docker.managed = async () => positiveObservation ? [positiveId] : [];
+captureOptions.docker.inspect = async id => positiveObservation && (id === positiveId || "/" + id === positiveObservation.Name) ? positiveObservation : null;
+captureOptions.docker.start = async () => { assert.ok(positiveObservation); positiveStarts++; positiveObservation.State = { ...positiveObservation.State, Status: "running", Running: true, Pid: 1234 }; };
+captureOptions.docker.remove = async () => { positiveObservation = null; };
+const positiveRequest = { jobId: positiveJob, generation: 1, operationId: randomUUID(), attemptId: randomUUID(), request: { kind: "read", path: "README.md" } };
+assert.equal((await captureRuntime.dispatch(positiveRequest)).phase.kind, "running"); assert.equal(positiveStarts, 1);
+await captureRuntime.terminate({ jobId: positiveJob, generation: 1 });
 process.stdout.write(JSON.stringify({ controlledFaultInjection: "passed", actualNativeLockAndJournal: true, allRemainingCleanupsAttempted: true,
   unrecognizedContainersPreserved: true, allocatorLifecycleOwnedByFacade: true, networkFailureHeld: true, fabricatedPhysicalQualification: false,
   candidateProxyQueueIndependent: true, candidateProxyWrongEpochHeld: true,
   candidateCaptureBeforeAsyncFence: true, candidateCaptureLostReplyHeld: true, candidateSealQueueIndependent: true, runtimeOriginalTargetAfterAdoption: true,
-  preparationDoesNotBlockSiblingStop: true, sameJobPreparationSealedBeforeWaiting: true, latePreparationCannotStartContainer: true, lostSnapshotReplyFenced: true }) + "\n");
+  preparationDoesNotBlockSiblingStop: true, sameJobPreparationSealedBeforeWaiting: true, latePreparationCannotStartContainer: true, lostSnapshotReplyFenced: true, preparedDispatchStartedOnce: true }) + "\n");

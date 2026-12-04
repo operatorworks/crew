@@ -262,6 +262,7 @@ export class JobRuntime {
   }
   async dispatch(input: unknown) {
     const value = runtimeDispatch.parse(input), { state, docker, workspaces, networks } = this.options;
+    const target = runtimeTarget.strip().parse(value);
     return this.preparing(value.jobId, async () => {
       const claimed = await state.serial(async () => {
         state.current(value);
@@ -278,7 +279,7 @@ export class JobRuntime {
         const workspace = await workspaces.allocate(value.jobId);
         return await state.serial(async () => {
           state.current(value); this.noCandidateCopy(value.jobId);
-          const current = state.get(value);
+          const current = state.get(target);
           if (current.phase.kind !== "intent") return this.observe(current);
           const network = jobNetworkLease.parse(await networks.acquire(value.jobId));
           if (network.jobId !== value.jobId) throw hold();
@@ -312,7 +313,7 @@ export class JobRuntime {
       } catch {
         // Neither a transport failure nor lack of a handle proves no effect.
         this.dispatching.delete(attempt.attemptId);
-        return state.serial(() => this.observe(state.get(value)));
+        return state.serial(() => this.observe(state.get(target)));
       } finally { this.dispatching.delete(attempt.attemptId); }
     });
   }
