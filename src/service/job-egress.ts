@@ -3,7 +3,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { canonicalDigest } from "./canonical-json.ts";
 import { JobDocker, type NetworkObservation, type ContainerObservation } from "./job-docker.ts";
-import { egressProxyConfig, egressLease } from "./job-egress-contract.ts";
+import { egressProxyConfig, egressLease, egressCoverage } from "./job-egress-contract.ts";
 import { JobFirewall, jobFirewallIdentity } from "./job-egress-firewall.ts";
 import { RootlessNetworkNamespace, networkNamespaceConfiguration } from "./job-network-namespace.ts";
 import { sameAddress } from "./job-egress-policy.ts";
@@ -59,6 +59,35 @@ export class JobEgress implements JobNetworks {
   private jobName(jobId: string) { return `crew-job-${jobId}`; }
   private proxyName(jobId: string) { return `crew-proxy-${jobId}`; }
   private records() { const saved = this.options.state.networkState(); if (!saved) throw hold(); return saved; }
+  async inventory() {
+    const { docker } = this.options, records = this.records();
+    const proxyIdentities = new Set(await docker.managed({ installationId: this.installationId, role: "proxy" }));
+    const networkIdentities = new Set((await docker.networks(this.installationId)).map(network => network.Id));
+    networkIdentities.add(records.sharedNetworkId ?? this.sharedName);
+    for (const lease of records.leases) { proxyIdentities.add(lease.proxyId ?? this.proxyName(lease.jobId)); networkIdentities.add(lease.networkId ?? this.jobName(lease.jobId)); }
+    const proxies: z.infer<typeof egressCoverage>["proxies"] = [], networks: z.infer<typeof egressCoverage>["networks"] = [];
+    const unverifiedResources: z.infer<typeof egressCoverage>["unverifiedResources"] = [];
+    for (const identity of proxyIdentities) {
+      const proxy = await docker.inspect(identity); if (!proxy || proxies.some(item => item.id === proxy.Id)) continue;
+      const lease = records.leases.find(lease => lease.proxyId === proxy.Id || proxy.Name === `/${this.proxyName(lease.jobId)}`);
+      let verified = false;
+      if (lease) try { this.verifyProxy(lease, proxy); verified = true; } catch { /* Retain the changed identity in coverage. */ }
+      proxies.push({ id: proxy.Id, name: proxy.Name, jobId: lease?.jobId ?? null, verified, running: proxy.State.Running, pid: proxy.State.Pid });
+      if (!verified) unverifiedResources.push({ kind: "proxy", id: proxy.Id });
+    }
+    for (const lease of records.leases) if (lease.proxyId && !proxies.some(proxy => proxy.id === lease.proxyId)) await docker.confirmEmpty(lease.proxyId);
+    for (const identity of networkIdentities) {
+      const network = await docker.network(identity); if (!network || networks.some(item => item.id === network.Id)) continue;
+      const lease = records.leases.find(lease => lease.networkId === network.Id || network.Name === this.jobName(lease.jobId));
+      const shared = !lease && (network.Id === records.sharedNetworkId || network.Name === this.sharedName);
+      let verified = false;
+      if (lease || shared) try { this.verifyNetwork(network, lease?.jobId ?? null, lease?.index ?? 255, lease ? lease.networkId : records.sharedNetworkId); verified = true; }
+      catch { /* Unknown or changed bridges cannot be reported as settled. */ }
+      networks.push({ id: network.Id, name: network.Name, jobId: lease?.jobId ?? null, verified, containerIds: Object.keys(network.Containers).sort() });
+      if (!verified) unverifiedResources.push({ kind: "network", id: network.Id });
+    }
+    return egressCoverage.parse({ proxies, networks, unverifiedResources });
+  }
   private labels(role: "egress" | "job-network" | "proxy", jobId?: string) {
     return { "crew.installation": this.installationId, "crew.policy": this.options.state.snapshot().policyDigest, "crew.role": role, ...(jobId ? { "crew.job": jobId } : {}) };
   }

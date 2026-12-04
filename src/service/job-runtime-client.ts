@@ -5,6 +5,8 @@ import { dirname } from "node:path";
 import { z } from "zod";
 import { workspaceSnapshotRequest, runtimeWorkspaceSnapshotReceipt } from "./job-workspace-snapshot-contract.ts";
 import { RuntimeRefused, runtimeAdoption, runtimeDispatch, runtimeTarget, runtimeAcknowledgment, runtimeAttempt, runtimeRefusalCode, runtimeLinkedOperation, runtimeLinkedScope, runtimeProgress } from "./job-runtime-state.ts";
+import { runtimeCoverage, runtimeAdoptionReply, runtimeAdoptionMatches, runtimeLifecycleReply, runtimeCoverageSettledFor, maximumRuntimeReplyBytes } from "./job-runtime-api-contract.ts";
+import { canonicalDigest } from "./canonical-json.ts";
 
 export const runtimeClientConfiguration = z.strictObject({ socket: z.string().startsWith("/"), executionUid: z.int().min(1000), executionGid: z.int().min(1000), clientGid: z.int().min(1000) })
   .refine(value => value.clientGid !== value.executionGid);
@@ -17,7 +19,11 @@ const hold = () => new RuntimeRefused("runtime_recovery_required");
 export class JobRuntimeClient {
   readonly config: z.infer<typeof runtimeClientConfiguration>;
   constructor(input: unknown) { this.config = runtimeClientConfiguration.parse(input); }
-  adopt(input: unknown) { return this.call("adopt", runtimeAdoption.parse(input), z.strictObject({ generation: z.int().positive() })).then(value => value.generation); }
+  inventory() { return this.call("inventory", {}, runtimeCoverage, 60000); }
+  async adopt(input: unknown) {
+    const request = runtimeAdoption.parse(input), reply = await this.call("adopt", request, runtimeAdoptionReply, 60000);
+    if (!runtimeAdoptionMatches(request, reply)) throw hold(); return reply.generation;
+  }
   authorizeLinkedOperation(input: unknown) { return this.call("authorize-linked-operation", runtimeLinkedOperation.parse(input), runtimeLinkedOperation); }
   inspectLinkedScope(input: unknown) { return this.call("inspect-linked-scope", runtimeTarget.parse(input), runtimeLinkedScope); }
   captureWorkspace(input: unknown) { return this.call("capture-workspace", workspaceSnapshotRequest.parse(input), runtimeWorkspaceSnapshotReceipt, 45000); }
@@ -25,8 +31,15 @@ export class JobRuntimeClient {
   status(input: unknown) { return this.call("status", runtimeTarget.parse(input), runtimeAttempt); }
   progress(input: unknown) { return this.call("progress", runtimeTarget.parse(input), runtimeProgress); }
   acknowledge(input: unknown) { return this.call("acknowledge", runtimeAcknowledgment.parse(input), runtimeAttempt); }
-  terminate(input: unknown) { return this.call("terminate", effectScope.parse(input), z.strictObject({ attempts: z.array(runtimeAttempt), noDescendants: z.literal(true) })).then(value => value.attempts); }
-  quiesce(input: unknown) { return this.call("quiesce", effectScope.parse(input), z.strictObject({})).then(() => {}); }
+  async terminate(input: unknown) {
+    const scope = effectScope.parse(input), reply = await this.call("terminate", scope, runtimeLifecycleReply, 180000);
+    if (canonicalDigest(reply.scope) !== canonicalDigest(scope) || !runtimeCoverageSettledFor(reply.coverage, scope, false)) throw hold();
+    return reply.coverage.registry.attempts.filter(attempt => attempt.jobId === scope.jobId);
+  }
+  async quiesce(input: unknown) {
+    const scope = effectScope.parse(input), reply = await this.call("quiesce", scope, runtimeLifecycleReply, 60000);
+    if (canonicalDigest(reply.scope) !== canonicalDigest(scope) || !runtimeCoverageSettledFor(reply.coverage, scope, true)) throw hold();
+  }
   private async call<T extends z.ZodType>(action: string, body: unknown, schema: T, timeoutMs = 15000): Promise<z.output<T>> {
     const { config } = this, parentPath = dirname(config.socket), parent = await lstat(parentPath), socket = await lstat(config.socket);
     if (!parent.isDirectory() || parent.uid !== config.executionUid || parent.gid !== config.clientGid || (parent.mode & 0o7777) !== 0o750 || await realpath(parentPath) !== parentPath ||
@@ -38,8 +51,9 @@ export class JobRuntimeClient {
         "content-type": "application/json", "content-length": Buffer.byteLength(encoded), connection: "close",
       } }, response => {
         const chunks: Buffer[] = []; let size = 0;
-        response.on("data", (chunk: Buffer) => { size += chunk.length; if (size > 256 * 1024) operation.destroy(hold()); else chunks.push(chunk); });
+        response.on("data", (chunk: Buffer) => { size += chunk.length; if (size > maximumRuntimeReplyBytes) operation.destroy(hold()); else chunks.push(chunk); });
         response.once("error", () => reject(hold()));
+        response.once("aborted", () => reject(hold()));
         response.once("end", () => {
           try {
             const value: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)));

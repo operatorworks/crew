@@ -43,10 +43,10 @@ export const runtimeAttempt = runtimeTarget.extend({ inputDigest: digest, toolKi
 export const runtimeRetirement = runtimeAttempt.extend({ phase: runtimeRetiredPhase });
 export type RuntimeAttempt = z.infer<typeof runtimeAttempt>;
 const authority = effectScope.extend({ adoptionId: uuid, phase: z.enum(["active", "quiescing", "quiesced"]) });
-const registry = z.strictObject({ version: z.literal(2), installationId: uuid, policyDigest: digest,
+export const runtimeRegistry = z.strictObject({ version: z.literal(2), installationId: uuid, policyDigest: digest,
   jobs: z.array(authority).max(1024), attempts: z.array(runtimeAttempt).max(4096),
   linkedOperations: z.array(runtimeLinkedOperation).max(4096).default([]), network: egressState.nullable() });
-type Registry = z.infer<typeof registry>;
+type Registry = z.infer<typeof runtimeRegistry>;
 const missing = (error: unknown) => error instanceof Error && "code" in error && error.code === "ENOENT";
 
 export const runtimeRefusalCode = z.enum(["host_unqualified", "runtime_recovery_required", "stale_generation", "runtime_conflict", "runtime_busy", "runtime_capacity", "attempt_not_found"]);
@@ -92,11 +92,11 @@ export class RuntimeState {
       try {
         const metadata = await file.stat();
         if (!metadata.isFile() || metadata.uid !== uid || metadata.nlink !== 1 || (metadata.mode & 0o077) || metadata.size > 32 * 1024 ** 2) throw hold();
-        saved = registry.parse(JSON.parse(await file.readFile("utf8")));
+        saved = runtimeRegistry.parse(JSON.parse(await file.readFile("utf8")));
       } finally { await file.close(); }
     } catch (error) {
       if (!missing(error) || (await readdir(input.directory)).length) throw hold();
-      saved = registry.parse({ version: 2, installationId: input.installationId, policyDigest: input.policyDigest, jobs: [], attempts: [], network: null });
+      saved = runtimeRegistry.parse({ version: 2, installationId: input.installationId, policyDigest: input.policyDigest, jobs: [], attempts: [], network: null });
     }
     if (saved.installationId !== input.installationId || saved.policyDigest !== input.policyDigest ||
         new Set(saved.jobs.map(job => job.jobId)).size !== saved.jobs.length ||
@@ -233,7 +233,7 @@ export class RuntimeState {
     await this.persist({ ...this.value, jobs: this.value.jobs.map(job => job.jobId === value.jobId ? { ...job, phase: "quiescing" } : job) });
   }
   private async persist(input: Registry) {
-    const parsed = registry.safeParse(input);
+    const parsed = runtimeRegistry.safeParse(input);
     if (!parsed.success) throw new RuntimeRefused("runtime_capacity");
     const encoded = JSON.stringify(parsed.data), free = await statfs(this.directory, { bigint: true });
     if (Buffer.byteLength(encoded) > 32 * 1024 ** 2 || free.bavail * free.bsize < 2n * 1024n ** 3n) throw new RuntimeRefused("runtime_capacity");

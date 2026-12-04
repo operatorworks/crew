@@ -10,6 +10,8 @@ import { JobWorkspaces } from "./job-workspace-client.ts";
 import { codingToolOutcome } from "./job-tools.ts";
 import { workspaceSnapshotRequest, runtimeWorkspaceSnapshotReceipt } from "./job-workspace-snapshot-contract.ts";
 import { RuntimeState, RuntimeRefused, runtimeAdoption, runtimeDispatch, runtimeTarget, runtimeTermination, runtimeAcknowledgment, runtimeLinkedScope, runtimeProgress, type RuntimeAttempt } from "./job-runtime-state.ts";
+import { runtimeContainerId, runtimeCoverage, runtimeCoverageHasNoJobWriters, runtimeUnrecognizedEndpoints } from "./job-runtime-api-contract.ts";
+import { egressCoverage } from "./job-egress-contract.ts";
 
 export const jobNetworkLease = z.strictObject({ jobId: z.uuid(), name: z.string().regex(/^crew-job-[a-f0-9-]{36}$/),
   proxy: z.string().url().refine(value => /^http:\/\/[0-9.]+:8080$/.test(value)) });
@@ -17,12 +19,15 @@ export interface JobNetworks {
   readonly policyDigest: string;
   acquire(jobId: string): Promise<z.infer<typeof jobNetworkLease>>;
   release(jobId: string): Promise<void>;
+  inventory(): Promise<z.infer<typeof egressCoverage>>;
 }
-type Options = { state: RuntimeState; docker: JobDocker; workspaces: JobWorkspaces; networks: JobNetworks };
+type Options = { state: RuntimeState;
+  docker: Pick<JobDocker, "config" | "managed" | "inspect" | "confirmEmpty" | "confirmProcessScope" | "commandProgress" | "create" | "start" | "stop" | "remove" | "logs">;
+  workspaces: Pick<JobWorkspaces, "config" | "controlCandidates" | "allocate" | "capture">; networks: JobNetworks };
 export const runtimePolicyDigest = (input: { docker: JobDocker["config"]; workspaces: JobWorkspaces["config"]; networkPolicyDigest: string }) =>
   canonicalDigest({ version: 1, ...input, limits: { memory: 2 * 1024 ** 3, cpus: 1, pids: 256, timeoutMs: 600000, termGraceMs: 5000, slots: 2 } });
 const hold = () => new RuntimeRefused("runtime_recovery_required");
-const containerOf = (attempt: RuntimeAttempt) => "containerId" in attempt.phase ? attempt.phase.containerId : "exit" in attempt.phase ? attempt.phase.exit.containerId : null;
+const containerOf = runtimeContainerId;
 const completed = (attempt: RuntimeAttempt) => ["completed", "retired", "cancelled", "uncertain"].includes(attempt.phase.kind);
 
 /** An execution-account service, never an agent callback. Physical identity and
@@ -67,6 +72,32 @@ export class JobRuntime {
     }
   }
   close() { if (this.monitor) clearInterval(this.monitor); this.monitor = undefined; }
+  inventory() { return this.options.state.serial(() => this.inventoryNow()); }
+  private async inventoryNow() {
+    const { state, docker } = this.options, registry = state.snapshot();
+    // Inspect retained identities as well as the installation's enumeration.
+    // Changed labels must not make a previously retained container disappear.
+    const identities = new Set(await docker.managed({ installationId: registry.installationId, role: "attempt" }));
+    for (const attempt of registry.attempts) identities.add(containerOf(attempt) ?? attempt.containerName);
+    const observed = new Map<string, ContainerObservation>();
+    for (const identity of identities) { const container = await docker.inspect(identity); if (container) observed.set(container.Id, container); }
+    const containers = [], orphanedContainerIds: string[] = [], changedContainerIds: string[] = [];
+    for (const container of observed.values()) {
+      const attempt = registry.attempts.find(attempt => containerOf(attempt) === container.Id || `/${attempt.containerName}` === container.Name);
+      let verified = false;
+      if (!attempt) orphanedContainerIds.push(container.Id);
+      else {
+        try { this.verify(attempt, container); verified = true; } catch { changedContainerIds.push(container.Id); }
+      }
+      containers.push({ containerId: container.Id, name: container.Name, running: container.State.Running, pid: container.State.Pid, verified });
+    }
+    // Absence in Docker alone cannot stand in for the original cgroup's death.
+    for (const attempt of registry.attempts) {
+      const id = containerOf(attempt);
+      if (id && !observed.has(id)) await docker.confirmEmpty(id);
+    }
+    return runtimeCoverage.parse({ registry, containers, orphanedContainerIds, changedContainerIds, network: await this.options.networks.inventory() });
+  }
   private report(attempt: RuntimeAttempt | null, error: unknown) {
     const key = attempt?.attemptId ?? "registry";
     if (this.reported.has(key)) return;
@@ -77,6 +108,11 @@ export class JobRuntime {
   adopt(input: unknown) {
     const value = runtimeAdoption.parse(input), { state, workspaces } = this.options;
     return state.serial(async () => {
+      const coverage = await this.inventoryNow();
+      if (coverage.orphanedContainerIds.length || coverage.changedContainerIds.length || coverage.network.unverifiedResources.length || runtimeUnrecognizedEndpoints(coverage).length) throw hold();
+      const prior = coverage.registry.jobs.find(job => job.jobId === value.jobId);
+      const replay = prior?.generation === value.previousGeneration + 1 && prior.adoptionId === value.adoptionId;
+      if (!replay && prior && !runtimeCoverageHasNoJobWriters(coverage, prior)) throw hold();
       // Save the adoption before the RPC. First dispatch also checks the root
       // fence, so a lost reply cannot authorize work on only one backend.
       const generation = await state.adopt(value);
@@ -202,43 +238,46 @@ export class JobRuntime {
     const value = effectScope.parse(input), { state, docker, networks, workspaces } = this.options;
     return state.serial(async () => {
       await state.beginTermination(value);
-      let allocatorFailure: unknown;
+      const failures: unknown[] = [];
       try { await workspaces.controlCandidates({ action: "seal", scope: value }); }
-      catch (error) { allocatorFailure = error; }
-      await networks.release(value.jobId);
+      catch (error) { failures.push(error); }
+      try { await networks.release(value.jobId); } catch (error) { failures.push(error); }
       const attempts = state.snapshot().attempts.filter(attempt => attempt.jobId === value.jobId);
       const results: RuntimeAttempt[] = [];
       for (const attempt of attempts) {
-        if (["retired", "completed", "cancelled"].includes(attempt.phase.kind)) continue;
-        if (attempt.phase.kind === "uncertain" && attempt.phase.termination) {
-          if (await docker.inspect(attempt.phase.termination.containerId)) throw hold();
-          await docker.confirmEmpty(attempt.phase.termination.containerId); results.push(attempt); continue;
-        }
-        if (attempt.phase.kind === "finishing") { results.push(await this.cleanup(attempt)); continue; }
-        const observation = await docker.inspect(containerOf(attempt) ?? attempt.containerName);
-        if (!observation) {
-          const id = containerOf(attempt);
-          if (!id) { results.push(await state.replace({ ...attempt, phase: { kind: "cancelled" } })); continue; }
-          await docker.remove(id);
-          const empty = await docker.confirmEmpty(id);
-          results.push(await state.replace({ ...attempt, phase: { kind: "uncertain", containerId: id, reason: "result_unproven", termination: {
-            containerId: id, terminatedAt: new Date().toISOString(), noDescendants: true, evidenceDigest: canonicalDigest({ removed: id, empty }),
-          } } })); continue;
-        }
-        this.verify(attempt, observation);
-        // A force-remove acknowledgment followed by absence fences even an
-        // earlier start RPC whose reply was lost. That exact CID cannot restart.
-        try { if (observation.State.Running) await docker.stop(observation.Id); } catch { /* Removal is still required. */ }
-        await docker.remove(observation.Id);
-        if (await docker.inspect(observation.Id)) throw hold();
-        const empty = await docker.confirmEmpty(observation.Id);
-        const termination = runtimeTermination.parse({ containerId: observation.Id, terminatedAt: new Date().toISOString(),
-          noDescendants: true, evidenceDigest: canonicalDigest({ removed: observation.Id, empty }) });
-        // Termination proves quiescence, not the repository command's result.
-        results.push(await state.replace({ ...attempt, phase: { kind: "uncertain", containerId: observation.Id, reason: "result_unproven", termination } }));
+        try {
+          if (["retired", "completed", "cancelled"].includes(attempt.phase.kind)) continue;
+          if (attempt.phase.kind === "uncertain" && attempt.phase.termination) {
+            if (await docker.inspect(attempt.phase.termination.containerId)) throw hold();
+            await docker.confirmEmpty(attempt.phase.termination.containerId); results.push(attempt); continue;
+          }
+          if (attempt.phase.kind === "finishing") { results.push(await this.cleanup(attempt)); continue; }
+          const observation = await docker.inspect(containerOf(attempt) ?? attempt.containerName);
+          if (!observation) {
+            const id = containerOf(attempt);
+            if (!id) { results.push(await state.replace({ ...attempt, phase: { kind: "cancelled" } })); continue; }
+            await docker.remove(id);
+            const empty = await docker.confirmEmpty(id);
+            results.push(await state.replace({ ...attempt, phase: { kind: "uncertain", containerId: id, reason: "result_unproven", termination: {
+              containerId: id, terminatedAt: new Date().toISOString(), noDescendants: true, evidenceDigest: canonicalDigest({ removed: id, empty }),
+            } } })); continue;
+          }
+          this.verify(attempt, observation);
+          // A force-remove acknowledgment followed by absence fences even an
+          // earlier start RPC whose reply was lost. That exact CID cannot restart.
+          try { if (observation.State.Running) await docker.stop(observation.Id); } catch { /* Removal is still required. */ }
+          await docker.remove(observation.Id);
+          if (await docker.inspect(observation.Id)) throw hold();
+          const empty = await docker.confirmEmpty(observation.Id);
+          const termination = runtimeTermination.parse({ containerId: observation.Id, terminatedAt: new Date().toISOString(),
+            noDescendants: true, evidenceDigest: canonicalDigest({ removed: observation.Id, empty }) });
+          // Termination proves quiescence, not the repository command's result.
+          results.push(await state.replace({ ...attempt, phase: { kind: "uncertain", containerId: observation.Id, reason: "result_unproven", termination } }));
+        } catch (error) { failures.push(error); }
       }
-      await networks.release(value.jobId);
-      if (allocatorFailure) throw allocatorFailure;
+      try { await networks.release(value.jobId); } catch (error) { failures.push(error); }
+      try { if (!runtimeCoverageHasNoJobWriters(await this.inventoryNow(), value)) throw hold(); } catch (error) { failures.push(error); }
+      if (failures.length) throw new AggregateError(failures, "runtime_recovery_required");
       return results;
     });
   }
@@ -246,6 +285,7 @@ export class JobRuntime {
     const scope = effectScope.parse(input), { state, workspaces } = this.options;
     return state.serial(async () => {
       await workspaces.controlCandidates({ action: "seal", scope });
+      if (!runtimeCoverageHasNoJobWriters(await this.inventoryNow(), scope)) throw hold();
       await state.quiesce(scope);
     });
   }

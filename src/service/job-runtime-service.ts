@@ -6,11 +6,13 @@ import { parseArgs } from "node:util";
 import { dirname } from "node:path";
 import { z } from "zod";
 import { JobRuntime, runtimePolicyDigest } from "./job-runtime.ts";
-import { RuntimeState, RuntimeRefused } from "./job-runtime-state.ts";
+import { RuntimeState, RuntimeRefused, runtimeAdoption } from "./job-runtime-state.ts";
 import { runtimeClientConfiguration } from "./job-runtime-client.ts";
 import { JobDocker, dockerConfiguration } from "./job-docker.ts";
 import { JobWorkspaces, workspaceClientConfiguration } from "./job-workspace-client.ts";
 import { JobEgress, egressConfiguration, jobEgressPolicyDigest } from "./job-egress.ts";
+import { runtimeAdoptionMatches, runtimeAdoptionReply, runtimeLifecycleReply, runtimeCoverageSettledFor, maximumRuntimeReplyBytes } from "./job-runtime-api-contract.ts";
+import { effectScope } from "./job-operation-contract.ts";
 
 export const jobRuntimeConfiguration = z.strictObject({ version: z.literal(1), installationId: z.uuid(), directory: z.string().startsWith("/"),
   docker: dockerConfiguration, workspaces: workspaceClientConfiguration, egress: egressConfiguration, api: runtimeClientConfiguration });
@@ -63,7 +65,8 @@ export async function jobRuntimeServer(runtime: JobRuntime, input: { socketPath:
   const server = createServer({ maxHeaderSize: 4096 }, async (request, response) => {
     const send = (status: number, body: unknown) => {
       if (response.destroyed) return;
-      response.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", connection: "close" }); response.end(JSON.stringify(body));
+      const encoded = JSON.stringify(body); if (Buffer.byteLength(encoded) > maximumRuntimeReplyBytes) throw new RuntimeRefused("runtime_capacity");
+      response.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", connection: "close" }); response.end(encoded);
     };
     if (request.method !== "POST") { request.resume(); send(404, { code: "not_found" }); return; }
     try {
@@ -75,15 +78,23 @@ export async function jobRuntimeServer(runtime: JobRuntime, input: { socketPath:
       }
       const body: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
       switch (request.url) {
-        case "/v1/adopt": send(200, { generation: await runtime.adopt(body) }); return;
+        case "/v1/inventory": z.strictObject({}).parse(body); send(200, await runtime.inventory()); return;
+        case "/v1/adopt": {
+          const input = runtimeAdoption.parse(body), reply = runtimeAdoptionReply.parse({ generation: await runtime.adopt(input), coverage: await runtime.inventory() });
+          if (!runtimeAdoptionMatches(input, reply)) throw new RuntimeRefused("runtime_recovery_required"); send(200, reply); return;
+        }
         case "/v1/authorize-linked-operation": send(200, await runtime.authorizeLinkedOperation(body)); return;
         case "/v1/inspect-linked-scope": send(200, await runtime.inspectLinkedScope(body)); return;
         case "/v1/capture-workspace": send(200, await runtime.captureWorkspace(body)); return;
         case "/v1/dispatch": send(200, await runtime.dispatch(body)); return;
         case "/v1/status": send(200, await runtime.status(body)); return;
         case "/v1/progress": send(200, await runtime.progress(body)); return;
-        case "/v1/terminate": send(200, { attempts: await runtime.terminate(body), noDescendants: true }); return;
-        case "/v1/quiesce": await runtime.quiesce(body); send(200, {}); return;
+        case "/v1/terminate": case "/v1/quiesce": {
+          const scope = effectScope.parse(body), quiesced = request.url === "/v1/quiesce";
+          if (quiesced) await runtime.quiesce(scope); else await runtime.terminate(scope);
+          const reply = runtimeLifecycleReply.parse({ scope, coverage: await runtime.inventory() });
+          if (!runtimeCoverageSettledFor(reply.coverage, scope, quiesced)) throw new RuntimeRefused("runtime_recovery_required"); send(200, reply); return;
+        }
         case "/v1/acknowledge": send(200, await runtime.acknowledge(body)); return;
         default: send(404, { code: "not_found" }); return;
       }
