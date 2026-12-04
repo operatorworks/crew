@@ -9,7 +9,7 @@ import { z } from "zod";
 import { canonicalDigest } from "./canonical-json.ts";
 import { brokerIntent, brokerTarget, brokerRecipeViewMode, type BrokerAttempt } from "./job-broker-contract.ts";
 import { brokerLaunchReceipt } from "./job-broker-launch-contract.ts";
-import { brokerWorkerInput, brokerWorkerOutput, brokerWorkerOutputMatches } from "./job-broker-worker-contract.ts";
+import { brokerWorkerDiagnostic, brokerWorkerInput, brokerWorkerOutput, brokerWorkerOutputMatches } from "./job-broker-worker-contract.ts";
 import { brokerDispatchConfiguration } from "./job-broker-program-contract.ts";
 import { brokerWorkerFrame } from "./job-broker-wire.ts";
 import { BrokerState, BrokerStateRefused } from "./job-broker-state.ts";
@@ -136,7 +136,17 @@ export class BrokerDispatch {
       const timer = setTimeout(fail, 10000);
       child.stdin.on("error", () => {});
       child.once("error", fail);
-      child.stderr.on("data", bytes => { diagnostics += bytes.length; if (diagnostics > 16384) fail(); });
+      let diagnosticBytes=Buffer.alloc(0);
+      child.stderr.on("data", bytes => {
+        diagnostics += bytes.length;if(diagnostics>16384){fail();return;}
+        diagnosticBytes=Buffer.concat([diagnosticBytes,bytes]);
+        for(let newline=diagnosticBytes.indexOf(10);newline>=0;newline=diagnosticBytes.indexOf(10)) {
+          const line=diagnosticBytes.subarray(0,newline);diagnosticBytes=diagnosticBytes.subarray(newline+1);
+          try {const diagnostic=brokerWorkerDiagnostic.safeParse(JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(line)));
+            if(diagnostic.success)process.stderr.write(JSON.stringify({...diagnostic.data,jobId:intent.jobId,attemptId:intent.attemptId})+"\n");
+          } catch {}
+        }
+      });
       child.stdout.on("data", bytes => {
         if (received || pending.length + bytes.length > 16384) { fail(); return; }
         pending = Buffer.concat([pending, bytes]); const newline = pending.indexOf(10); if (newline < 0) return;
@@ -158,34 +168,35 @@ export class BrokerDispatch {
     let source: Awaited<ReturnType<JobBrokerCandidates["open"]>> | null = null;
     let launched: Awaited<ReturnType<BrokerDispatch["launch"]>> | null = null;
     let handle: Awaited<ReturnType<BrokerProcesses["observeReady"]>> | null = null;
-    let reserved = false, finished = false;
+    let reserved = false, finished = false, step = "reserve";
     const failures: unknown[] = [];
     try {
       const saved = await this.serial(() => { if (this.closed) throw hold(); return state.reserve(intent); }); reserved = true; task.reserved.resolve(saved.attempt);
       if (!saved.fresh) return;
-      await this.preflight(); signal.throwIfAborted();
-      const lease = await workspaces.allocateBroker(intent.jobId);
+      step="preflight"; await this.preflight(); signal.throwIfAborted();
+      step="workspace"; const lease = await workspaces.allocateBroker(intent.jobId);
       if (canonicalDigest(lease) !== intent.prepared.workspaceLeaseDigest || lease.credentialUid !== this.config.credentialUid || lease.credentialGid !== this.config.credentialGid) throw hold();
       signal.throwIfAborted();
       if (intent.prepared.recipe.kind === "commit") source = await candidates.open(intent.prepared.recipe.candidate, signal);
-      signal.throwIfAborted(); launched = await this.launch(task, lease);
-      handle = await processes.observeReady(await launched.ready, { lease, mode: brokerRecipeViewMode(intent.prepared.recipe) });
-      await state.retainHandle(target, handle); signal.throwIfAborted();
+      signal.throwIfAborted(); step="launch"; launched = await this.launch(task, lease);
+      step="observe_handle"; handle = await processes.observeReady(await launched.ready, { lease, mode: brokerRecipeViewMode(intent.prepared.recipe) });
+      step="retain_handle"; await state.retainHandle(target, handle); signal.throwIfAborted();
       const registry = await state.snapshot();
-      const decision = await starts.claim({ ...target, installationId: registry.installationId, instanceId: registry.instanceId, nonce: launched.nonce });
-      await state.spendGate(target, decision); signal.throwIfAborted();
-      const material = await credentials.load(intent.prepared.recipe); signal.throwIfAborted();
+      step="sql_claim"; const decision = await starts.claim({ ...target, installationId: registry.installationId, instanceId: registry.instanceId, nonce: launched.nonce });
+      step="spend_gate"; await state.spendGate(target, decision); signal.throwIfAborted();
+      step="credentials"; const material = await credentials.load(intent.prepared.recipe); signal.throwIfAborted();
       const common = { version: 1, intent, programs: this.config.programs, maxBytes: lease.bytes, credentials: material };
-      const input = brokerWorkerInput.parse(source ? { ...common, kind: "candidate_commit", manifest: source.manifest } : { ...common, kind: "recipe" });
-      await state.openGate(target, launched.child.stdin); signal.throwIfAborted();
-      await pipeline(Readable.from(brokerWorkerFrame(input, source ? source.blobs() : (async function* () {})())), launched.child.stdin, { signal });
-      const exit = await launched.closed; if (exit.code !== 0 || exit.signal) throw hold();
-      const death = await processes.proveDeath(handle), result = await output(lease, input, signal);
-      await state.complete(target, { result: result.value.result, exit: { kind: "exit", code: 0 }, death, outputDigest: result.digest, worker: { version: 1, recipeDigest: result.value.recipeDigest, factsDigest: canonicalDigest(result.value.facts), facts: result.value.facts } }); finished = true;
+      step="worker_input"; const input = brokerWorkerInput.parse(source ? { ...common, kind: "candidate_commit", manifest: source.manifest } : { ...common, kind: "recipe" });
+      step="open_gate"; await state.openGate(target, launched.child.stdin); signal.throwIfAborted();
+      step="send_input"; await pipeline(Readable.from(brokerWorkerFrame(input, source ? source.blobs() : (async function* () {})())), launched.child.stdin, { signal });
+      step="worker_exit"; const exit = await launched.closed; if (exit.code !== 0 || exit.signal) throw hold();
+      step="scope_death"; const death = await processes.proveDeath(handle);
+      step="output"; const result = await output(lease, input, signal);
+      step="completion"; await state.complete(target, { result: result.value.result, exit: { kind: "exit", code: 0 }, death, outputDigest: result.digest, worker: { version: 1, recipeDigest: result.value.recipeDigest, factsDigest: canonicalDigest(result.value.facts), facts: result.value.facts } }); finished = true;
     } catch (error) {
       if (!reserved) task.reserved.reject(error instanceof BrokerStateRefused ? error : hold());
       process.stderr.write(JSON.stringify({ event: reserved ? "crew.broker.attempt_uncertain" : "crew.broker.dispatch_refused", jobId: intent.jobId, attemptId: intent.attemptId,
-        phase: launched ? "result_unproven" : "launch_unproven" }) + "\n");
+        phase: launched ? "result_unproven" : "launch_unproven", step, exitCode: launched?.child.exitCode ?? null, signal: launched?.child.signalCode ?? null }) + "\n");
       if (reserved) try { await state.markUncertain(target, launched ? "result_unproven" : "launch_unproven"); } catch (error) { failures.push(error); }
     } finally {
       task.cancellation.abort(); task.child?.stdin.destroy();

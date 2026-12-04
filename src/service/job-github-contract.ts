@@ -68,3 +68,6 @@ export function reconcileConversationComment(input: unknown,observations: readon
   if (candidates.length !== 1 || candidates[0].user.id !== plan.principalId || candidates[0].body !== githubPublicationBody(plan)) return { kind: "conflict" } as const;
   return { kind: "verified", comment: candidates[0] } as const;
 }
+
+
+export const githubNetworkFailure=z.enum(["ENOTFOUND","EAI_AGAIN","ECONNRESET","ECONNREFUSED","ETIMEDOUT","EACCES","CERT_HAS_EXPIRED","DEPTH_ZERO_SELF_SIGNED_CERT","UNABLE_TO_GET_ISSUER_CERT_LOCALLY","UNABLE_TO_VERIFY_LEAF_SIGNATURE","ERR_TLS_CERT_ALTNAME_INVALID","upstream_unproven"]);

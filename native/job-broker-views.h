@@ -64,6 +64,41 @@ static void bind_view(int file,const char *path,int read_only) {
   require(mount(source,path,NULL,MS_BIND,NULL)==0,"broker_view_bind_failed");
   view_attributes(path,MOUNT_ATTR_NOSUID|MOUNT_ATTR_NODEV|(read_only?MOUNT_ATTR_RDONLY:0),read_only?0:MOUNT_ATTR_RDONLY,0);
 }
+/* Preserve only the public resolver inode when /etc/resolv.conf points into
+ * the runtime tree that is about to be masked. No host runtime directory is
+ * exposed, and the credential worker never inherits the source descriptor. */
+static int public_resolver(char resolved[PATH_MAX]) {
+  if(!realpath("/etc/resolv.conf",resolved)) { require(errno==ENOENT,"broker_resolver_unproven");return -1; }
+  if(strncmp(resolved,"/run/",5)) return -1;
+  char parent[PATH_MAX];strcpy(parent,resolved);char *slash=strrchr(parent,'/');require(slash!=NULL,"broker_resolver_unproven");*slash='\0';
+  for(;;) {
+    int directory=open(parent[0]?parent:"/",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);struct stat info;
+    require(directory>=0&&fstat(directory,&info)==0&&S_ISDIR(info.st_mode)&&info.st_uid<1000&&
+      !(info.st_mode&0022)&&(info.st_mode&S_IXOTH)&&close(directory)==0,"broker_resolver_unproven");
+    if(!parent[0]) break;
+    slash=strrchr(parent,'/');require(slash!=NULL,"broker_resolver_unproven");*slash='\0';
+  }
+  int file=open(resolved,O_RDONLY|O_NOFOLLOW|O_CLOEXEC);struct stat info;
+  require(file>=0&&fstat(file,&info)==0&&S_ISREG(info.st_mode)&&info.st_uid<1000&&info.st_nlink==1&&
+    !(info.st_mode&0022)&&(info.st_mode&S_IROTH)&&info.st_size>=0&&info.st_size<=65536,"broker_resolver_unproven");
+  return file;
+}
+static void bind_public_resolver(int file,const char *resolved) {
+  if(file<0) return;
+  char target[PATH_MAX],source[64];require(strlen(resolved)<sizeof(target),"broker_resolver_unproven");strcpy(target,resolved);
+  for(char *slash=strchr(target+5,'/');slash;slash=strchr(slash+1,'/')) {
+    *slash='\0';
+    require(mkdir(target,0755)==0||errno==EEXIST,"broker_resolver_target_failed");
+    int directory=open(target,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);struct stat info;
+    require(directory>=0&&fstat(directory,&info)==0&&S_ISDIR(info.st_mode)&&info.st_uid==0&&!(info.st_mode&0022)&&
+      fchmod(directory,0755)==0&&close(directory)==0,"broker_resolver_target_failed");*slash='/';
+  }
+  int target_file=open(target,O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW|O_CLOEXEC,0644);
+  require(target_file>=0&&fchmod(target_file,0644)==0&&close(target_file)==0,"broker_resolver_target_failed");
+  require(snprintf(source,sizeof(source),"/proc/self/fd/%d",file)>0&&mount(source,target,NULL,MS_BIND,NULL)==0,"broker_resolver_bind_failed");
+  view_attributes(target,MOUNT_ATTR_RDONLY|MOUNT_ATTR_NOSUID|MOUNT_ATTR_NODEV|MOUNT_ATTR_NOEXEC,0,0);
+  require(close(file)==0,"broker_resolver_close_failed");
+}
 static void private_views(struct broker_views *views,const char *path,const char *attempt,uid_t uid,gid_t gid) {
   // Bind sources must refer to this mount namespace's cloned mount tree.
   // Compare each reopened directory with the retained pre-fork identity.
@@ -78,8 +113,10 @@ static void private_views(struct broker_views *views,const char *path,const char
     require((unsigned long long)info.st_ino==views->inodes[i]&&close(views->files[i])==0,"broker_view_replaced");views->files[i]=file;
   }
   require(close(root)==0,"broker_view_descriptor_close_failed");
+  char resolver_path[PATH_MAX];int resolver=public_resolver(resolver_path);
   const char *masks[]={"/home","/root","/run"};
   for(int i=0;i<3;i++) require(mount("none",masks[i],"tmpfs",MS_NOSUID|MS_NODEV|MS_NOEXEC,"size=1048576,nr_inodes=64,mode=0755")==0,"broker_private_mask_failed");
+  bind_public_resolver(resolver,resolver_path);
   require(mkdir("/run/crew-worker",0755)==0&&chmod("/run/crew-worker",0755)==0,"broker_private_targets_failed");
   const char *targets[]={"/run/crew-worker/work","/run/crew-worker/home","/run/crew-worker/tmp","/run/crew-worker/output"};
   for(int i=0;i<4;i++) require(mkdir(targets[i],0700)==0,"broker_private_targets_failed");

@@ -20,7 +20,7 @@ const image = await ensureImageSelector(imageId,arch === "arm64" ? "aarch64" : "
 const repository = new URL("../../",import.meta.url), prefix = "/opt/crew-candidate-allocator";
 const inputs: Array<{ path: string; digest: string }> = [];
 const hash = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
-for (const path of ["tests/proof/candidate-allocator-local.mts", "tests/proof/broker-dispatch-fixture.mts"]) inputs.push({ path, digest: hash(await readFile(new URL(path, repository))) });
+for (const path of ["tests/proof/candidate-allocator-local.mts", "tests/proof/broker-dispatch-fixture.mts", "tests/proof/broker-positive-journal.mts", "tests/proof/broker-github-witness.mts"]) inputs.push({ path, digest: hash(await readFile(new URL(path, repository))) });
 const { httpHooks } = createHttpHooks({ allowedHosts: [] });
 let vm: VM | null = null, pid: number | null = null, birth: string | null = null;
 async function observedBirth(target: number) {
@@ -57,6 +57,8 @@ try {
   await source("tests/proof/candidate-allocator-guest.mts");
   await source("tests/proof/candidate-allocator-server.mts");
   await source("tests/proof/broker-dispatch-guest.mts");
+  await source("tests/proof/broker-gh-transport-guest.mts");
+  await source("tests/proof/broker-resolver-guest.mts");
   inputs.push({ path: "packaging/coding-tools/quota-guard.h", digest: hash(await readFile(new URL("packaging/coding-tools/quota-guard.h", repository))) });
   async function dependency(local: URL,destination: string) {
     for (const entry of await readdir(local,{ withFileTypes: true })) {
@@ -70,7 +72,7 @@ try {
     for (const name of ["job-broker.ts", "job-broker-dispatch.ts", "job-broker-state.ts", "job-broker-processes.ts", "job-broker-facts.ts", "job-broker-contract.ts", "job-broker-launch-contract.ts", "job-broker-worker-contract.ts", "job-broker-wire.ts",
       "job-broker-program-contract.ts", "job-broker-api-contract.ts", "job-broker-client.ts", "job-broker-configuration.ts", "job-broker-service.ts", "job-broker-initialize.ts",
       "job-effects.ts", "job-effects-contract.ts", "job-runtime-api-contract.ts", "job-egress-coverage.ts", "job-operation-preparation.ts",
-      "job-broker-worker.ts", "job-broker-credentials.ts", "job-broker-credential-contract.ts", "job-git-network.ts", "job-git-bundle-contract.ts", "job-github-contract.ts", "job-physical-start.ts", "job-physical-start-contract.ts", "job-tool-catalog.ts"])
+      "job-broker-worker.ts", "job-broker-git.ts", "job-github.ts", "job-broker-credentials.ts", "job-broker-credential-contract.ts", "job-git-network.ts", "job-git-bundle-contract.ts", "job-github-contract.ts", "job-physical-start.ts", "job-physical-start-contract.ts", "job-tool-catalog.ts"])
       await source(`src/service/${name}`);
     await source("tests/proof/broker-dispatch-driver.mts");
     await dependency(new URL("node_modules/yaml/", repository), "node_modules/yaml");
@@ -90,6 +92,16 @@ try {
     }
     await packageFiles("pg");
     await vm.fs.writeFile("/run/crew-broker-dispatch-owned.json", JSON.stringify(sqlFixture.configuration));
+    await vm.fs.writeFile("/usr/bin/gh",sqlFixture.qualificationPrograms.gh);
+    inputs.push({path:"qualified-gh-2.106.0",digest:hash(sqlFixture.qualificationPrograms.gh)});
+    await vm.fs.mkdir("/usr/local/share/ca-certificates",{recursive:true,mode:0o755});
+    await vm.fs.writeFile("/usr/local/share/ca-certificates/crew-owned-proof.crt",sqlFixture.qualificationPrograms.certificate);
+    const trust=await vm.exec(["/bin/sh","-ec","chmod 0555 /usr/bin/gh; update-ca-certificates"]);
+    assert.equal(trust.exitCode,0,trust.stderr);
+    const caOwnership=await vm.exec(["/bin/sh","-ec","chown -R -h 0:0 /etc/ssl/certs /usr/local/share/ca-certificates; chmod -R go-w /etc/ssl/certs /usr/local/share/ca-certificates"]);
+    assert.equal(caOwnership.exitCode,0,caOwnership.stderr);
+    for(const entry of await readdir(new URL("src/service/",repository))) if(entry.endsWith(".ts")) inputs.push({path:`src/service/${entry}`,digest:hash(await readFile(new URL(`src/service/${entry}`,repository)))});
+    for(const entry of await readdir(new URL("src/service/sql/",repository))) if(entry.endsWith(".sql")) inputs.push({path:`src/service/sql/${entry}`,digest:hash(await readFile(new URL(`src/service/sql/${entry}`,repository)))});
   }
   await stage("node_modules/@birbcrew/client/package.json",await readFile(new URL("packages/client/package.json",repository)));
   for (const entry of await readdir(new URL("packages/client/dist/",repository))) if (entry.endsWith(".js")) {
@@ -103,6 +115,11 @@ try {
   }
   if (sqlFixture) {
     for (const path of ["native/job-broker-path.h", "native/job-broker-views.h"]) inputs.push({ path, digest: hash(await readFile(new URL(path, repository))) });
+    const resolverSource = "tests/proof/broker-resolver-probe.c", resolverBinary = join(directory, "broker-resolver-probe");
+    inputs.push({ path: resolverSource, digest: hash(await readFile(new URL(resolverSource, repository))) });
+    execFileSync("cc", ["-static", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", fileURLToPath(new URL(resolverSource, repository)), "-o", resolverBinary], { timeout: 30000 });
+    await stage("bin/broker-resolver-probe", await readFile(resolverBinary));
+    const resolverMode = await vm.exec(["/bin/chmod", "0555", prefix + "/bin/broker-resolver-probe"]); assert.equal(resolverMode.exitCode, 0, resolverMode.stderr);
     for (const [name, destination] of [["job-broker-launch", "bin/job-broker-launch"], ["job-broker-service-launch", "bin/job-broker-service-launch"], ["job-git-credential", "bin/job-git-credential"], ["job-git-push-guard", "hooks/pre-push"]]) {
       const path = `native/${name}.c`; inputs.push({ path, digest: hash(await readFile(new URL(path, repository))) });
       const binary = join(directory, name); execFileSync("cc", ["-static", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", fileURLToPath(new URL(path, repository)), "-o", binary], { timeout: 30000 });
@@ -121,6 +138,12 @@ try {
     staleFirstDispatchRefused: z.literal(true), sealedAdoptionCannotReactivate: z.literal(true), missingRegistryHeld: z.literal(true),
     brokerCandidateRead: z.object({ immutableOriginalBytes: z.literal(true), noWriterCleanup: z.literal(true), missingArtifactsHeld: z.literal(true), cancelledReaderClosed: z.literal(true), missingInspectionDidNotAllocate: z.literal(true) }) }).passthrough(),
     ownedDaemonReaped: z.literal(true), ownedPoolUnmountedAndLoopDetached: z.literal(true) }).parse(JSON.parse(result.stdout));
+  if(sqlFixture) {
+    const tlsProbe=await vm.exec(["/usr/bin/env","-i",`${prefix}/bin/node`,"--disable-sigusr1","--use-system-ca","--input-type=module","-e",`import tls from 'node:tls';await new Promise((resolve,reject)=>{const socket=tls.connect({host:'api.github.com',port:443,servername:'api.github.com'},()=>{socket.end();resolve();});const timer=setTimeout(()=>socket.destroy(new Error('owned TLS probe deadline')),10000);socket.once('error',reject);socket.once('close',()=>clearTimeout(timer));});process.stdout.write('owned TLS trust passed\\n');`],{signal:AbortSignal.timeout(15000)});
+    assert.equal(tlsProbe.exitCode,0,tlsProbe.stderr);
+    const workerImport=await vm.exec([`${prefix}/bin/node`,"--use-system-ca","--input-type=module","-e",`await import(${JSON.stringify(prefix+"/src/service/job-broker-worker.ts")})`]);
+    assert.equal(workerImport.exitCode,0,workerImport.stderr);
+  }
   const brokerResult = await vm.exec(["/usr/bin/node", `${prefix}/tests/proof/candidate-allocator-guest.mts`, "--broker-workspaces", ...(sqlFixture ? ["--broker-dispatch"] : [])], { env: { NODE_OPTIONS: "", NODE_PATH: "" }, signal: AbortSignal.timeout(120000) });
   assert.equal(brokerResult.exitCode, 0, brokerResult.stderr);
   const brokerVerified = z.strictObject({ evidence: z.object({ privilegedCandidateAllocator: z.literal("passed"),

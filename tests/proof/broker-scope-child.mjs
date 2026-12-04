@@ -5,7 +5,7 @@ import { spawn } from 'node:child_process';
 import { z } from 'zod';
 
 assert.equal(process.pid,1); assert.equal(process.getuid(),2000); assert.equal(process.getgid(),2000);
-assert.deepEqual(process.execArgv,['--disable-sigusr1']);
+assert.deepEqual(process.execArgv,['--disable-sigusr1','--use-system-ca']);
 assert.deepEqual(process.getgroups(),[2000]); assert.equal(process.env.CREW_BROKER_PROOF_SECRET,undefined);
 assert.equal(process.cwd(),'/run/crew-worker/work');
 const containingDirectory=await lstat('/run/crew-worker');

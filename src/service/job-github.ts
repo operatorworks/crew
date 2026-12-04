@@ -8,7 +8,7 @@ import { isAbsolute, join } from "node:path";
 import { z } from "zod";
 import { githubRepositorySchema } from "@birbcrew/client/contract";
 import { draftPullPlan, conversationCommentPlan, githubBranch, githubPrincipal, githubIssue, githubPull, githubConversationComment,
-  githubRepositoryName, githubPullBinding, githubRepositoryFacts, githubPublicationBody, reconcileDraftPull, reconcileConversationComment } from "./job-github-contract.ts";
+  githubNetworkFailure, githubRepositoryName, githubPullBinding, githubRepositoryFacts, githubPublicationBody, reconcileDraftPull, reconcileConversationComment } from "./job-github-contract.ts";
 
 export const githubApiVersion = "2026-03-10";
 const maximumResponseBytes = 8 * 1024 ** 2, maximumRequestBytes = 512 * 1024, maximumPages = 64;
@@ -18,7 +18,8 @@ const configuration = z.strictObject({ directory: z.string().refine(value => isA
   token: z.string().regex(/^[A-Za-z0-9_-]{20,512}$/) });
 export class GitHubBrokerRefused extends Error {
   readonly code: "github_unavailable" | "github_conflict" | "github_read_limit";
-  constructor(code: GitHubBrokerRefused["code"]) { super(code); this.name = "GitHubBrokerRefused"; this.code = code; }
+  readonly networkFailure?: z.infer<typeof githubNetworkFailure>;
+  constructor(code: GitHubBrokerRefused["code"], networkFailure?: z.infer<typeof githubNetworkFailure>) { super(code); this.name = "GitHubBrokerRefused"; this.code = code;this.networkFailure=networkFailure; }
 }
 const unavailable = () => new GitHubBrokerRefused("github_unavailable");
 const conflict = () => new GitHubBrokerRefused("github_conflict");
@@ -52,9 +53,10 @@ export class JobGitHub {
     await this.verifyDirectory();
     const directory = await mkdtemp(join(this.config.directory,".crew-gh-")), socket = join(directory,"api.sock");
     const payload = body === null ? Buffer.alloc(0) : Buffer.from(JSON.stringify(body)), token = this.config.token;
+    let forwardFailure:unknown;
     let calls = 0, response: { status: number; link: string | null; body: Buffer } | null = null;
     const active = new Set<ClientRequest>();
-    const server = createServer((request,reply) => { void forward(request,reply).catch(() => { if (!reply.headersSent) reply.writeHead(502); reply.end(); }); });
+    const server = createServer((request,reply) => { void forward(request,reply).catch(error => { forwardFailure=error;if (!reply.headersSent) reply.writeHead(502); reply.end(); }); });
     const forward = async (incoming: IncomingMessage,reply: ServerResponse) => {
       // gh follows redirects itself. Its private Unix transport therefore goes
       // through this one-request adapter, whose fixed HTTPS request cannot.
@@ -106,7 +108,14 @@ export class JobGitHub {
       if (calls !== 1) throw conflict();
       const parsed: unknown = JSON.parse(new TextDecoder("utf-8",{ fatal: true }).decode(observed.body));
       return { status: observed.status, link: observed.link, body: parsed };
-    } catch (error) { if (error instanceof GitHubBrokerRefused) throw error; throw unavailable(); }
+    } catch (error) {
+      if (forwardFailure instanceof GitHubBrokerRefused) throw forwardFailure;
+      if (forwardFailure instanceof Error) {
+        const code=githubNetworkFailure.safeParse("code" in forwardFailure?forwardFailure.code:undefined);
+        throw new GitHubBrokerRefused("github_unavailable",code.success?code.data:"upstream_unproven");
+      }
+      if (error instanceof GitHubBrokerRefused) throw error;throw unavailable();
+    }
     finally {
       for (const request of active) request.destroy();
       server.closeAllConnections(); if (server.listening) await new Promise<void>(resolve => server.close(() => resolve()));

@@ -1,3 +1,5 @@
+import { qualifyPublicResolver } from "./broker-resolver-guest.mts";
+import { githubCliTransport } from "./broker-gh-transport-guest.mts";
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
 import { once } from "node:events";
@@ -14,15 +16,19 @@ export async function qualifyBrokerDispatch(workspaces: z.infer<typeof workspace
   const base = "/var/lib/crew-candidate-allocator-proof", prefix = "/opt/crew-candidate-allocator";
   const cgroups = "/sys/fs/cgroup", cgroupRoot = join(cgroups, "crew-broker-dispatch-fixture");
   assert.notEqual((await statfs(cgroups)).type, 0x63677270);
-  const sql = z.object({ connectionString: z.string(), installationId: z.uuid(), instanceId: z.uuid() }).passthrough().parse(JSON.parse(await readFile("/run/crew-broker-dispatch-owned.json", "utf8")));
+  const sql = z.object({ connectionString: z.string(), installationId: z.uuid(), instanceId: z.uuid(), syntheticGithubToken:z.string().regex(/^[A-Za-z0-9_-]{20,512}$/) }).passthrough().parse(JSON.parse(await readFile("/run/crew-broker-dispatch-owned.json", "utf8")));
   const state = join(base, "broker-state"), credentialsFile = join(base, "selected-hosts.yml"), path = join(base, "broker-config.json");
   const command = (file: string, args: string[]) => execFileSync(file, args, { env: {}, encoding: "utf8", timeout: 10000 });
   await mkdir(state, { mode: 0o700 });
-  await writeFile(credentialsFile, "github.com:\n  user: fixture\n  oauth_token: fixture_selected_must_not_be_read_123456\n", { mode: 0o600 });
+  await writeFile(credentialsFile, `github.com:\n  user: fixture\n  oauth_token: ${sql.syntheticGithubToken}\n`, { mode: 0o600 });
   await chown(credentialsFile, 1000, 1000); await utimes(credentialsFile, 1, new Date());
-  for (const directory of ["/", "/var", "/var/lib", "/opt", prefix, prefix + "/bin", prefix + "/tests", prefix + "/tests/proof", prefix + "/src", prefix + "/src/service", prefix + "/hooks"]) {
+  for (const directory of ["/", "/usr", "/usr/bin", "/usr/local", "/usr/local/share", "/usr/local/share/ca-certificates", "/etc", "/etc/ssl", "/etc/ssl/certs", "/run", "/var", "/var/lib", "/opt", prefix, prefix + "/bin", prefix + "/tests", prefix + "/tests/proof", prefix + "/src", prefix + "/src/service", prefix + "/hooks"]) {
     await chown(directory, 0, 0); await chmod(directory, 0o755);
   }
+  await chown("/etc/resolv.conf",0,0);await chmod("/etc/resolv.conf",0o644);
+  await chown("/usr/bin/gh",0,0);await chmod("/usr/bin/gh",0o555);
+  await qualifyPublicResolver(prefix);
+  await githubCliTransport();
   const client = new JobWorkspaces(workspaces), lease = await client.allocateBroker(candidate.jobId);
   await writeFile(path, JSON.stringify({ sql, directory: state, executionUid: 1000, credentialsFile, workspaces, lease, candidate,
     dispatch: { cgroupRoot, credentialUid: 2000, credentialGid: 2000, launcher: prefix + "/bin/job-broker-launch", node: prefix + "/bin/node",
@@ -56,16 +62,16 @@ export async function qualifyBrokerDispatch(workspaces: z.infer<typeof workspace
     child.stdout?.on("data", bytes => { stdout += bytes.toString(); assert.ok(Buffer.byteLength(stdout) < 32768); });
     child.stderr?.on("data", bytes => { stderr += bytes.toString(); assert.ok(Buffer.byteLength(stderr) < 65536); });
     await closed; assert.equal(child.exitCode, 0, stderr);
-    const verified = z.strictObject({ productionDispatch: z.literal("passed"), actualSqlClaimRefused: z.literal(true), gatedNativeScopes: z.literal(3), selectedCredentialNeverRead: z.literal(true),
-      noWorkerRepositoryOrResult: z.literal(true), duplicateDidNotLaunch: z.literal(true), stopWaitedForActualSqlAndCandidateDescriptors: z.literal(true),
+    const verified = z.strictObject({ productionDispatch: z.literal("passed"), actualSqlClaimRefused: z.literal(true), gatedNativeScopes: z.literal(3), deniedRequestsDidNotReadCredential: z.literal(true),
+      deniedRequestsMadeNoWorkerResult: z.literal(true), duplicateDidNotLaunch: z.literal(true), stopWaitedForActualSqlAndCandidateDescriptors: z.literal(true),
       sourceDescriptorsClosed: z.literal(true), allThreeScopesPhysicallyDead: z.literal(true), newBrokerCatalogTools: z.literal("read_github_issue"),
       actualPrivateUnixApi: z.literal(true), configurationPrivacyEnforced: z.literal(true), wrongEpochRejectedBeforeMutation: z.literal(true),
       ordinaryControlGroupClientWorked: z.literal(true), credentialUidSocketAccessDenied: z.literal(true), activeSocketNeverReplaced: z.literal(true), lostReplyDidNotRetry: z.literal(true),
       journalOutsideWorkspaceQuota: z.literal(true), shutdownHeldWithoutKillingOrphan: z.literal(true),
       actualFacadeBrokerAndAllocator: z.literal(true), facadeGatedNativeScopes: z.literal(1), facadeRuntimeCoverage: z.literal("controlled"),
       gracefulMultiJobShutdown: z.literal(true), workspacePreparationIdentityBound: z.literal(true), sealedWorkspacePreparationDidNotAllocate: z.literal(true),
-      workspacePreparationStopWaitedForAllocation: z.literal(true) }).parse(JSON.parse(stdout));
-    return { ...verified, explicitNativeInitialization: true, repeatedInitializationRefused: true };
+      workspacePreparationStopWaitedForAllocation: z.literal(true),actualPositiveSqlBrokerRead:z.literal(true),realPinnedGhAndTls:z.literal(true),positiveCompletionCommittedBeforeAck:z.literal(true) }).parse(JSON.parse(stdout));
+    return { ...verified, publicResolverReadOnlyAndRuntimeMasked: true, unsafeResolverSourcesRefused: true, explicitNativeInitialization: true, repeatedInitializationRefused: true };
   } finally {
     child?.kill("SIGKILL"); if (closed) await closed;
     for (const name of await readdir(cgroupRoot)) if (name.startsWith("crew-attempt-")) {

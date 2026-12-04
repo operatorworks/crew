@@ -25,7 +25,8 @@ import { brokerLaunchReceipt } from "../../src/service/job-broker-launch-contrac
 
 assert.equal(process.getuid?.(), 0); assert.equal(process.argv[2], "--config");
 assert.equal(process.argv[1], "/opt/crew-candidate-allocator/tests/proof/broker-dispatch-driver.mts");
-const sql = z.object({ connectionString: z.string(), installationId: z.uuid(), instanceId: z.uuid(), ownerId: z.string(), jobId: z.uuid(), generation: z.literal(1), operationId: z.uuid(), attemptId: z.uuid() });
+const positiveScope=z.strictObject({jobId:z.uuid(),generation:z.literal(1),adoptionId:z.uuid(),endpoint:z.url(),token:z.string().min(1)});
+const sql = z.object({ connectionString: z.string(), installationId: z.uuid(), instanceId: z.uuid(), ownerId: z.string(), jobId: z.uuid(), generation: z.literal(1), operationId: z.uuid(), attemptId: z.uuid(),positive:positiveScope });
 const config = z.strictObject({ sql, directory: z.string(), executionUid: z.literal(1000), credentialsFile: z.string(), workspaces: workspaceClientConfiguration,
   dispatch: brokerDispatchConfiguration, lease: brokerWorkspaceLease, candidate: candidateReceipt }).parse(JSON.parse(await readFile(process.argv[3], "utf8")));
 const servicePath = join(dirname(config.directory), "broker-service-config.json"), socketParent = "/var/lib/crew-broker-api-proof";
@@ -200,6 +201,34 @@ try {
   assert.equal(facadeCleanup.coverage.allocator.registry.authority?.phase, "quiesced");
   await assert.rejects(effects.dispatch({ backend: "broker", input: facadeIntent }), /effects_recovery_required/);
   assert.equal((await lstat(config.credentialsFile, { bigint: true })).atimeNs, before.atimeNs);
+  const positive=config.sql.positive;
+  async function journal(action:string,value:object) {
+    const response=await fetch(positive.endpoint,{method:"POST",headers:{Authorization:`Bearer ${positive.token}`,"Content-Type":"application/json"},body:JSON.stringify({action,...value}),signal:AbortSignal.timeout(15000)});
+    assert.equal(response.status,200);return response.json();
+  }
+  await broker.adopt({jobId:positive.jobId,previousGeneration:0,adoptionId:positive.adoptionId});
+  const actualPreparation=await broker.prepareWorkspace({jobId:positive.jobId,generation:1,adoptionId:positive.adoptionId});
+  const positiveIntent=brokerIntent.parse(await journal("prepare",{preparation:actualPreparation}));
+  assert.equal(canonicalDigest(await journal("prepare",{preparation:actualPreparation})),canonicalDigest(positiveIntent));
+  const positiveTarget=brokerTarget.strip().parse(positiveIntent);
+  await broker.dispatch(positiveIntent);await broker.dispatch(positiveIntent);
+  await until(async()=>{const attempt=await broker.status(positiveTarget);if(attempt.phase.kind==="uncertain") {
+    process.stderr.write(JSON.stringify({event:"owned_positive_read_uncertain",launch:attempt.phase.launch.kind,death:!!attempt.phase.death,credentialRead:(await lstat(config.credentialsFile,{bigint:true})).atimeNs!==before.atimeNs,
+      sqlClaimed:(await pool.query("SELECT physical_start_nonce IS NOT NULL AS claimed FROM birbcrew_ts.job_operations WHERE operation_id=$1",[attempt.operationId])).rows[0]?.claimed})+"\n");
+    throw new Error("Positive broker read became uncertain");
+  }return attempt.phase.kind==="completed";});
+  const positiveCompleted=await broker.status(positiveTarget);assert.equal(positiveCompleted.phase.kind,"completed");
+  if(positiveCompleted.phase.kind!=="completed")throw new Error("Missing completed broker read");
+  assert.equal(positiveCompleted.phase.result.isError,false);assert.equal(positiveCompleted.phase.worker?.facts.kind,"read_issue");
+  const committed=z.strictObject({committed:z.literal(true),resultDigest:z.string().regex(/^[a-f0-9]{64}$/)}).parse(await journal("complete",{attempt:positiveCompleted}));
+  assert.equal(committed.resultDigest,canonicalDigest(positiveCompleted.phase.result));
+  assert.deepEqual(await journal("complete",{attempt:positiveCompleted}),committed);
+  const positiveRetired=await broker.acknowledge({...positiveTarget,resultDigest:committed.resultDigest});
+  assert.equal(positiveRetired.phase.kind,"retired");
+  assert.deepEqual(await journal("acknowledge",{attempt:positiveRetired}),{acknowledged:true});
+  assert.deepEqual(await journal("acknowledge",{attempt:positiveRetired}),{acknowledged:true});
+  assert.equal((await broker.inventory()).registry.attempts.filter(attempt=>attempt.jobId===positive.jobId).length,1);
+  await broker.terminate({jobId:positive.jobId,generation:1});await broker.quiesce({jobId:positive.jobId,generation:1});
   const orphanId = randomUUID(), nonce = "a".repeat(64), orphanScope = join(config.dispatch.cgroupRoot, "crew-attempt-" + orphanId);
   orphan = spawn(config.dispatch.launcher, [config.dispatch.cgroupRoot, orphanId, "2000", "2000", config.dispatch.node, config.dispatch.worker, nonce,
     config.lease.root, String(config.lease.projectId), config.lease.rootInode, "mutation", String(process.pid)], { env: {}, stdio: ["pipe", "pipe", "pipe"] });
@@ -214,13 +243,16 @@ try {
   assert.ok((await readFile(join(orphanScope, "cgroup.procs"), "utf8")).trim().split("\n").includes(String(orphan.pid)), "Shutdown cannot kill a scope absent from this component's retained authority");
   await assert.rejects(opened.broker.dispatch(intent(false)), /broker_recovery_required/);
   orphan.stdin?.destroy(); orphan.kill("SIGKILL"); await orphanClosed;
-  evidence = { productionDispatch: "passed", actualSqlClaimRefused: true, gatedNativeScopes: 3, selectedCredentialNeverRead: true,
-    noWorkerRepositoryOrResult: true, duplicateDidNotLaunch: true, stopWaitedForActualSqlAndCandidateDescriptors: true,
+  evidence = { productionDispatch: "passed", actualSqlClaimRefused: true, gatedNativeScopes: 3, deniedRequestsDidNotReadCredential: true,
+    deniedRequestsMadeNoWorkerResult: true, duplicateDidNotLaunch: true, stopWaitedForActualSqlAndCandidateDescriptors: true,
     sourceDescriptorsClosed: true, allThreeScopesPhysicallyDead: true, newBrokerCatalogTools: "read_github_issue",
     actualPrivateUnixApi: true, configurationPrivacyEnforced: true, wrongEpochRejectedBeforeMutation: true, ordinaryControlGroupClientWorked: true, credentialUidSocketAccessDenied: true,
     activeSocketNeverReplaced: true, lostReplyDidNotRetry: true, journalOutsideWorkspaceQuota: true, shutdownHeldWithoutKillingOrphan: true,
     actualFacadeBrokerAndAllocator: true, facadeGatedNativeScopes: 1, facadeRuntimeCoverage: "controlled", gracefulMultiJobShutdown: true,
-    workspacePreparationIdentityBound: true, sealedWorkspacePreparationDidNotAllocate: true, workspacePreparationStopWaitedForAllocation: true };
+    workspacePreparationIdentityBound: true, sealedWorkspacePreparationDidNotAllocate: true, workspacePreparationStopWaitedForAllocation: true, actualPositiveSqlBrokerRead:true, realPinnedGhAndTls:true, positiveCompletionCommittedBeforeAck:true };
+} catch(error) {
+  process.stderr.write(JSON.stringify({event:"owned_dispatch_proof_failed",message:error instanceof Error?error.message.slice(0,1024):"unknown",stack:error instanceof Error?error.stack?.slice(0,4096):null})+"\n");
+  throw error;
 } finally {
   const results = await Promise.allSettled([opened.close(), stopTransport(), pool.end(), (async () => { if (orphan) { orphan.stdin?.destroy(); orphan.kill("SIGKILL"); if (orphanClosed) await orphanClosed; } })()]);
   for (const [index, result] of results.entries()) if (result.status === "rejected" && !(index === 0 && shutdownHeld)) throw result.reason;

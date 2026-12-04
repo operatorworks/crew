@@ -1,6 +1,6 @@
 import { constants } from "node:fs";
 import { lstat, open, readFile, readdir, readlink, realpath, statfs, type FileHandle } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { canonicalDigest } from "./canonical-json.ts";
@@ -28,6 +28,30 @@ async function actor(pid: number) {
   const identity = brokerActor.parse({ bootId: (await readFile("/proc/sys/kernel/random/boot_id", "utf8")).trim(), pid, birth: fields[19] });
   return { identity, state: z.enum(["R", "S", "D", "T", "t", "Z", "X", "I", "P", "W", "K"]).parse(fields[0]),
     parentPid: z.int().nonnegative().parse(Number(fields[1])) };
+}
+
+// Verify the only public runtime file preserved across the /run mask. The
+// source can belong to a static system resolver service, never a job identity.
+async function observeResolver(childPid: number, mounts: Array<{ point: string; options: string[] }>) {
+  let source: string;
+  try { source = await realpath("/etc/resolv.conf"); }
+  catch (error) { if (actorMissing(error)) return ["crew-worker"]; throw error; }
+  if (!source.startsWith("/run/")) return ["crew-worker"];
+  const visible = `/proc/${childPid}/root`, original = await lstat(source), mounted = await lstat(visible + source);
+  for (const info of [original, mounted]) if (!info.isFile() || info.uid >= 1000 || info.nlink !== 1 ||
+    (info.mode & 0o022) || !(info.mode & 0o004) || info.size > 65536) return hold();
+  if (original.ino !== mounted.ino || original.dev !== mounted.dev) return hold();
+  const entries = mounts.filter(mount => mount.point === source);
+  if (entries.length !== 1 || ["ro", "nosuid", "nodev", "noexec"].some(option => !entries[0].options.includes(option))) return hold();
+  let child = basename(source);
+  for (let path = dirname(source); ; path = dirname(path)) {
+    const host = await lstat(path), view = await lstat(visible + path);
+    if (!host.isDirectory() || host.uid >= 1000 || (host.mode & 0o022) || !(host.mode & 0o001) ||
+      !view.isDirectory() || view.uid !== 0 || (view.mode & 0o7777) !== 0o755) return hold();
+    if (path === "/run") return ["crew-worker", child].sort();
+    if (canonicalDigest((await readdir(visible + path)).sort()) !== canonicalDigest([child])) return hold();
+    child = basename(path);
+  }
 }
 
 /** Root-only observation of deterministic native scopes. No PID or process
@@ -114,6 +138,7 @@ export class BrokerProcesses {
       if (fields.length < 10 || separator < 6 || fields[4].includes("\\")) return hold();
       return { point: fields[4], options: fields[5].split(","), filesystem: fields[separator + 1] };
     });
+    const runtimeNames = await observeResolver(ready.childPid, mounts);
     const writable = new Set(["/run/crew-worker/home", "/run/crew-worker/tmp", "/run/crew-worker/output", "/tmp", "/var/tmp",
       ...(views.mode === "mutation" ? ["/run/crew-worker/work"] : [])]);
     for (const mount of mounts) if (!mount.options.includes("ro") && (!mount.options.includes("rw") || !writable.has(mount.point))) return hold();
@@ -125,7 +150,7 @@ export class BrokerProcesses {
       if (masked) {
         const visible = `/proc/${ready.childPid}/root${path}`, names = await readdir(visible), info = await lstat(visible);
         if ((await statfs(visible, { bigint: true })).type !== 0x01021994n || !info.isDirectory() || info.uid !== 0 || (info.mode & 0o7777) !== 0o755 ||
-          canonicalDigest(names.sort()) !== canonicalDigest(path === "/run" ? ["crew-worker"] : [])) return hold();
+          canonicalDigest(names.sort()) !== canonicalDigest(path === "/run" ? runtimeNames : [])) return hold();
       }
     }
     const status = await readFile(`/proc/${ready.childPid}/status`, "utf8");

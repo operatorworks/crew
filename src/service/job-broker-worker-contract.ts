@@ -1,3 +1,4 @@
+import { githubNetworkFailure } from "./job-github-contract.ts";
 import { brokerWorkerFacts, brokerWorkerResult } from "./job-broker-facts.ts";
 export { brokerWorkerFacts, brokerWorkerResult } from "./job-broker-facts.ts";
 import { z } from "zod";
@@ -37,3 +38,8 @@ export function brokerWorkerOutputMatches(input: z.infer<typeof brokerWorkerInpu
   return canonicalDigest(output.target) === canonicalDigest(brokerTarget.strip().parse(input.intent)) && output.recipeDigest === canonicalDigest(recipe) &&
     (output.facts.kind === recipe.kind || (output.facts.kind === "read_failed" && brokerRecipeViewMode(recipe) === "read_only" && output.facts.recipe === recipe.kind));
 }
+
+
+export const brokerWorkerPhase=z.enum(["input","repository","candidate_import","commit","credentials","ssh_agent","fetch","push","readback","github","github_program","github_version","github_directory","result"]);
+export const brokerWorkerDiagnostic=z.strictObject({event:z.literal("crew.broker.read_refused"),phase:brokerWorkerPhase,
+  networkFailure:githubNetworkFailure.optional(),reason:z.enum(["github_unavailable","github_conflict","github_read_limit","invalid_read_data","ENOENT","EACCES","ENOEXEC","EPIPE","ERR_CHILD_PROCESS_STDIO_MAXBUFFER","broker_read_unproven"])});

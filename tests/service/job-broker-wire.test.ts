@@ -5,7 +5,7 @@ import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { candidateManifest, candidateReceiptFromManifest } from "../../src/service/job-candidate-contract.ts";
 import { prepareCandidateTree } from "../../src/service/job-candidate-tree.ts";
 import { encodeGitBlob, encodeGitCommit, gitObjectFormat } from "../../src/service/job-git-objects.ts";
-import { brokerWorkerInput, brokerWorkerFacts, brokerWorkerOutput, brokerWorkerOutputMatches, brokerWorkerResult } from "../../src/service/job-broker-worker-contract.ts";
+import { brokerWorkerDiagnostic, brokerWorkerInput, brokerWorkerFacts, brokerWorkerOutput, brokerWorkerOutputMatches, brokerWorkerResult } from "../../src/service/job-broker-worker-contract.ts";
 import { BrokerWireReader, BrokerWireRefused, brokerWorkerFrame } from "../../src/service/job-broker-wire.ts";
 
 function fixture(format: typeof gitObjectFormat.options[number]) {
@@ -64,4 +64,15 @@ test("worker candidate input and output remain bound to their exact immutable ta
   assert.equal(brokerWorkerOutputMatches(input, output), true);
   assert.equal(brokerWorkerOutputMatches(input, { ...output, target: { ...output.target, attemptId: randomUUID() } }), false);
   assert.equal(brokerWorkerOutput.safeParse({ ...output, result: { text: "fabricated success", isError: false } }).success, false);
+});
+
+test("broker read diagnostics retain only bounded public codes", () => {
+  const diagnostic = { event: "crew.broker.read_refused", phase: "github", reason: "github_unavailable", networkFailure: "EAI_AGAIN" };
+  assert.deepEqual(brokerWorkerDiagnostic.parse(diagnostic), diagnostic);
+  for (const value of [
+    { ...diagnostic, message: "synthetic credential must never be logged" },
+    { ...diagnostic, reason: "synthetic credential must never be logged" },
+    { ...diagnostic, networkFailure: "https://synthetic-private-endpoint.invalid" },
+    { ...diagnostic, phase: "arbitrary subprocess error" },
+  ]) assert.equal(brokerWorkerDiagnostic.safeParse(value).success, false);
 });

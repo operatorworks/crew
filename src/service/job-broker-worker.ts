@@ -7,16 +7,16 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { BrokerGitRepository } from "./job-broker-git.ts";
-import { JobGitHub } from "./job-github.ts";
+import { GitHubBrokerRefused, JobGitHub } from "./job-github.ts";
 import { githubCommentBinding, githubPullBinding } from "./job-github-contract.ts";
 import { gitNetworkCredentials } from "./job-git-network.ts";
 import { canonicalDigest } from "./canonical-json.ts";
 import { brokerTarget, brokerRecipeViewMode } from "./job-broker-contract.ts";
-import { brokerWorkerFacts, brokerWorkerOutput, brokerWorkerResult, type brokerWorkerInput } from "./job-broker-worker-contract.ts";
+import { brokerWorkerFacts, brokerWorkerOutput, brokerWorkerResult, brokerWorkerPhase, brokerWorkerDiagnostic, type brokerWorkerInput } from "./job-broker-worker-contract.ts";
 import { BrokerWireReader } from "./job-broker-wire.ts";
 
 const execute = promisify(execFile), root = "/run/crew-worker", repository = join(root, "work/repository");
-let phase: "input" | "repository" | "candidate_import" | "commit" | "credentials" | "ssh_agent" | "fetch" | "push" | "readback" | "github" | "result" = "input";
+let phase: z.infer<typeof brokerWorkerPhase> = "input";
 const env = { PATH: "/usr/bin:/bin", HOME: root + "/home", TMPDIR: root + "/tmp", LANG: "C.UTF-8", TZ: "UTC",
   GH_NO_UPDATE_NOTIFIER: "1", GH_NO_EXTENSION_UPDATE_NOTIFIER: "1", GH_TELEMETRY: "disabled", DO_NOT_TRACK: "1", GOTELEMETRY: "off",
   SSH_ASKPASS: "/bin/false", SSH_ASKPASS_REQUIRE: "never", DISPLAY: "" };
@@ -112,11 +112,12 @@ async function run(input: z.infer<typeof brokerWorkerInput>, reader: BrokerWireR
     case "create_draft": case "reply": case "read_issue": case "read_pull": case "read_pulls": case "read_comments": {
       if (input.credentials.kind !== "https") throw refused();
       phase = "github";
-      await program("/usr/bin/gh", true);
-      const version = await execute("/usr/bin/gh", ["--version"], { env, timeout: 10000, killSignal: "SIGKILL", maxBuffer: 8192 });
+      phase="github_program"; await program("/usr/bin/gh", true);
+      phase="github_version"; const version = await execute("/usr/bin/gh", ["--version"], { env, timeout: 10000, killSignal: "SIGKILL", maxBuffer: 8192 });
       if (!version.stdout.startsWith("gh version 2.106.0 ")) throw refused();
-      const github = await JobGitHub.open({ directory: root + "/tmp", token: input.credentials.token });
+      phase="github_directory"; const github = await JobGitHub.open({ directory: root + "/tmp", token: input.credentials.token });
       try {
+        phase="github";
         switch (recipe.kind) {
           case "create_draft": return brokerWorkerFacts.parse({ kind: recipe.kind, pull: await github.createDraft(recipe.plan) });
           case "reply": return brokerWorkerFacts.parse({ kind: recipe.kind, comment: await github.createComment(recipe.plan) });
@@ -164,9 +165,13 @@ if (import.meta.main) {
     const reader = new BrokerWireReader(process.stdin), input = await reader.header();
     let facts: z.infer<typeof brokerWorkerFacts>;
     try { facts = await run(input, reader); }
-    catch {
+    catch(error) {
       const recipe = input.intent.prepared.recipe;
       if (brokerRecipeViewMode(recipe) !== "read_only") throw refused();
+      const reason=error instanceof GitHubBrokerRefused ? error.code : error instanceof z.ZodError ? "invalid_read_data" :
+        error instanceof Error && "code" in error ? error.code : "broker_read_unproven";
+      const diagnostic=brokerWorkerDiagnostic.safeParse({event:"crew.broker.read_refused",phase,reason,...(error instanceof GitHubBrokerRefused && error.networkFailure ? {networkFailure:error.networkFailure}:{} )});
+      process.stderr.write(JSON.stringify(diagnostic.success?diagnostic.data:{event:"crew.broker.read_refused",phase,reason:"broker_read_unproven"})+"\n");
       facts = brokerWorkerFacts.parse({ kind: "read_failed", recipe: recipe.kind, code: "broker_read_failed" });
     }
     await retain(input, facts);

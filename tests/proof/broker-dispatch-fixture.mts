@@ -1,3 +1,5 @@
+import { githubReadWitness } from "./broker-github-witness.mts";
+import { positiveBrokerJournal } from "./broker-positive-journal.mts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
@@ -7,8 +9,7 @@ import { JobStore } from "../../src/service/job-store.ts";
 import { JobOperations } from "../../src/service/job-operations.ts";
 import { enrolled } from "../service/native-fixtures.ts";
 
-/** A disposable database on the explicitly selected fixture server. The
- * production catalog remains unchanged: broker claims must be refused. */
+/** A disposable database for refused starts and one exact authorized read. */
 export async function brokerDispatchDatabase() {
   const url = process.env.BIRBCREW_TEST_DATABASE_URL; assert.ok(url);
   const selected = new URL(url); assert.ok(["127.0.0.1", "localhost"].includes(selected.hostname), "Use the owned local fixture only");
@@ -16,7 +17,8 @@ export async function brokerDispatchDatabase() {
   await admin.query(`CREATE DATABASE "${database}"`);
   selected.pathname = "/" + database;
   const pool = new Pool({ connectionString: selected.toString() });
-  const close = async () => { await pool.end(); try { await admin.query(`DROP DATABASE "${database}"`); } finally { await admin.end(); } };
+  let witness:Awaited<ReturnType<typeof githubReadWitness>>|null=null,positive:Awaited<ReturnType<typeof positiveBrokerJournal>>|null=null;
+  const close = async () => { await positive?.close();await witness?.close();await pool.end(); try { await admin.query(`DROP DATABASE "${database}"`); } finally { await admin.end(); } };
   try {
     const store = new MemberStore(pool); await store.migrate();
     const auth = new DeviceAuth(store), actor = await enrolled(auth), jobs = new JobStore(), journal = new JobOperations();
@@ -29,14 +31,19 @@ export async function brokerDispatchDatabase() {
       input: { command: "printf must-not-run", purpose: "test", cwd: "." }, firstStart: "sql_nonce_v1" }));
     await store.transaction(db => journal.claimStart(db, { ...scope, operationId: operation.operationId, attemptId: operation.attemptId, firstStart: "sql_nonce_v1" }));
     const { rows: [control] } = await pool.query('SELECT installation_id AS "installationId",instance_id AS "instanceId" FROM birbcrew_ts.recovery_control WHERE singleton');
-    const before = await pool.query("SELECT to_jsonb(operation) AS value FROM birbcrew_ts.job_operations operation ORDER BY operation_id");
+    const before = await pool.query("SELECT to_jsonb(operation) AS value FROM birbcrew_ts.job_operations operation WHERE operation_id=$1",[operation.operationId]);
+    witness=await githubReadWitness();
+    positive=await positiveBrokerJournal({store,pool,auth,authorization:actor.header,ownerId:actor.ownerId,memberId:member.memberId,installationId:control.installationId});
+    const qualifiedWitness=witness,qualifiedPositive=positive;
     const guest = new URL(selected); guest.hostname = "proof-sql.internal"; guest.port = "5432";
-    return { close, mapping: { "proof-sql.internal:5432": `${selected.hostname}:${selected.port || "5432"}` },
-      configuration: { connectionString: guest.toString(), ...control, ...scope, operationId: operation.operationId, attemptId: operation.attemptId },
+    return { close, mapping: { "proof-sql.internal:5432": `${selected.hostname}:${selected.port || "5432"}`,...qualifiedWitness.mapping,...qualifiedPositive.mapping },
+      qualificationPrograms:{gh:qualifiedWitness.gh,certificate:qualifiedWitness.certificate,evidence:qualifiedWitness.evidence},
+      configuration: { connectionString: guest.toString(), ...control, ...scope, operationId: operation.operationId, attemptId: operation.attemptId,positive:qualifiedPositive.configuration,syntheticGithubToken:qualifiedWitness.token },
       async verify() {
-        assert.deepEqual((await pool.query("SELECT to_jsonb(operation) AS value FROM birbcrew_ts.job_operations operation ORDER BY operation_id")).rows, before.rows);
+        assert.deepEqual((await pool.query("SELECT to_jsonb(operation) AS value FROM birbcrew_ts.job_operations operation WHERE operation_id=$1",[operation.operationId])).rows, before.rows);
         const { rows: [row] } = await pool.query("SELECT count(*)::int AS claims FROM birbcrew_ts.job_operations WHERE physical_start_nonce IS NOT NULL");
-        assert.equal(row.claims, 0); return { actualSqlRefusedUnpreparedBroker: true, logicalRuntimeRowUnchanged: true, committedPhysicalClaims: 0 };
+        assert.equal(row.claims, 1);
+        return { actualSqlRefusedUnpreparedBroker:true,logicalRuntimeRowUnchanged:true,...await qualifiedPositive.verify(qualifiedWitness.body),githubWitness:qualifiedWitness.verify(),qualifiedPrograms:qualifiedWitness.evidence };
       } };
   } catch (error) { await close(); throw error; }
 }

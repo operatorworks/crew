@@ -157,7 +157,7 @@ int main(int argc,char **argv) {
     require(clearenv()==0&&setenv("PATH","/usr/bin:/bin",1)==0&&setenv("LANG","C.UTF-8",1)==0&&setenv("TZ","UTC",1)==0&&
       setenv("NODE_OPTIONS","",1)==0&&setenv("NODE_PATH","",1)==0&&setenv("HOME","/run/crew-worker/home",1)==0&&
       setenv("TMPDIR","/run/crew-worker/tmp",1)==0&&setenv("XDG_CACHE_HOME","/run/crew-worker/home/.cache",1)==0,"broker_environment_failed");
-    char *arguments[]={argv[5],"--disable-sigusr1",argv[6],NULL};execv(argv[5],arguments);require(0,"broker_worker_exec_failed");
+    char *arguments[]={argv[5],"--disable-sigusr1","--use-system-ca",argv[6],NULL};execv(argv[5],arguments);require(0,"broker_worker_exec_failed");
   }
   require(close(parent_watch)==0,"broker_parent_watch_close_failed");
   for(int i=0;i<4;i++) close(views.files[i]);

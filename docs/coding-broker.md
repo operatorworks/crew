@@ -1,9 +1,17 @@
 # Broker process supervision
 
-`native/job-broker-launch.c` provides a gated process scope for the future
-credential broker. It does not authorize a Git operation. SQL authorization,
-durable broker receipts, command recipes, and the private broker API still need
-integration before publication tools become available.
+`native/job-broker-launch.c` provides the process boundary for the credential
+broker. The broker retains a supervised handle, obtains an independent SQL
+first-start grant, and opens that handle's gate once. The operation journal
+commits the complete result before acknowledging the broker receipt.
+
+The model can request `read_github_issue`. Repository permission comes from an
+applied authenticated owner message naming that exact repository, or an exact
+owner approval card. A changed repository requires another card. Approval
+settles the original request as never executed; the model must make a fresh
+request. Pause and Interrupt retain the card, Stop closes it, and the service
+expires unanswered cards without an app connection. Checkout and mutation
+recipes still need their publication orchestration before they become tools.
 
 The launcher accepts a protected cgroup root, attempt UUID, credential UID/GID,
 root-owned Node and worker files, a random gate nonce, and a trusted allocator
@@ -24,7 +32,9 @@ outer PIDs, nonce, and cgroup inode. The worker waits for the exact nonce before
 executing Node or accepting its operation input. EOF, an incorrect nonce, or
 the gate deadline ends the launch. Its environment is rebuilt before Node runs.
 The broker must persist and verify the handle and committed SQL authority
-before supplying that gate. This required broker step is not implemented yet.
+before supplying that gate. `JobBroker` and `JobPhysicalStarts` implement this
+sequence; a repeated SQL grant is evidence that the gate was spent, rather than
+permission to open it again.
 
 Termination must use the full cgroup and verify both an empty `cgroup.procs` and
 `populated 0`. A parent PID or process-group exit alone cannot establish that
@@ -324,9 +334,9 @@ cleanup. That proof uses no synthetic process receipts and performs no SQL
 start claim or credentialed operation. The separate broker-scope proof covers
 actual gated processes and whole-cgroup termination.
 
-This registry is not yet the production broker service. Root SQL admission,
-complete backend cleanup, and ACK-authorized receipt garbage collection remain required
-before enabling Native publication tools. The current registry retains at most
+The production broker service now joins this registry with independent SQL
+admission and backend cleanup. ACK-authorized receipt garbage collection remains
+required before indefinite publication watching. The current registry retains at most
 4096 physical receipts and holds at its bound; indefinite watch must have safe
 receipt collection before using it.
 
@@ -378,9 +388,9 @@ hash preservation. The real archive fixture now retains both historical and
 versioned results, including an ACK and exact Unicode/null output. Broker and
 allocator schema tests use explicitly synthetic receipts; actual process and
 allocator qualification remain the separate current-host proofs. The enabled
-catalog is still the six workspace tools. Production dispatch and complete
-backend cleanup/recovery remain integration requirements before enabling
-publication tools. Versioned retirement and source facts are described below.
+catalog includes six workspace tools and `read_github_issue`. The issue read
+uses production dispatch and backend cleanup; the remaining publication tools
+still require their own trusted preparation and recovery integration. Versioned retirement and source facts are described below.
 
 
 ## Fixed broker scope resources
@@ -489,6 +499,17 @@ The retained handle includes the lease digest and independently observed view
 identities. Changed quotas, substituted views or a mutation mount requested as
 read-only cannot supply a verified handle.
 
+When `/etc/resolv.conf` resolves into `/run`, the native launcher preserves only
+that public regular file by binding its retained inode read-only into the masked
+runtime tree. The source and its ancestors must belong to system identities
+below UID 1000, remain publicly accessible and refuse group/other writes. This
+supports static system resolver services while excluding every job identity.
+Independent process observation verifies the source inode, mount policy and exact
+visible directory contents before the SQL claim or credential read. The rest of
+`/run` stays masked. Owned-VM checks cover Root and system-service sources,
+read-only enforcement, hidden sibling files, and rejection of job ownership,
+private/writable ancestors, writable sources, hard links and oversized files.
+
 The immutable prepared recipe also retains the allocator lease digest. The
 registry accepts a handle only when its verified lease matches that saved
 digest. Issue, pull-request and comment reads require read-only views; other
@@ -500,8 +521,8 @@ quota pool. It sends synthetic credential bytes only after the gate, checks
 host and cross-job denial, hits actual `EDQUOT` in the mounted private view,
 and verifies that concurrent read-only observation cannot mutate work or read
 the first attempt's home. Resource exhaustion and whole-cgroup termination
-remain part of the same proof. The production dispatcher and credential loader
-still need integration before publication tools become available.
+remain part of the same proof. The separate SQL-authorized issue-read proof
+below exercises the production dispatcher and credential loader together.
 
 
 ## Native lifetime bound
@@ -567,8 +588,8 @@ event without provider output or credentials.
 The owned current-host proof combines the actual locked Root registry and
 native scopes, including a lost Ready, one deliberately wrong retained inode,
 an unresolved intent, an orphan scope and an unrelated surviving process.
-The production dispatch, private service and credential loader still require
-integration before new model tools are enabled.
+The separate SQL-authorized issue-read proof exercises production dispatch,
+the private service and selected synthetic credential loading together.
 
 
 ## Selected credential files
@@ -622,9 +643,10 @@ receipt. Fetch also exports a complete bundle under its stable operation UUID.
 
 Private prepared values include the SQL header: backend, logical kind and
 descriptor digest. Their digest covers that complete value, including the
-recipe and candidate receipt. The logical kind is metadata at this private
-boundary; SQL catalog claims remain necessary before execution. New catalog
-kinds and model tools remain disabled pending complete dispatch integration.
+recipe and candidate receipt. Each logical kind must match its fixed recipe.
+SQL additionally checks the committed descriptor, exact repository authority
+and saved workspace receipt before dispatch. Only the issue-read recipe is
+currently exposed through the model's publication tool catalog.
 
 Fixed recipes cover commit, bundle, fetch, ordinary push, draft creation,
 conversation reply and bounded reads. A push requires its remote readback.
@@ -636,7 +658,10 @@ SSH loads the selected key into a fresh foreground agent over stdin. Only its
 public identity and validated public known-hosts text become files. The worker
 selects that agent explicitly and disables inherited SSH configuration,
 forwarding and connection sharing. GitHub recipes require the qualified
-`gh` version 2.106.0 with telemetry and update checks disabled.
+`gh` version 2.106.0 with telemetry and update checks disabled. The Node worker
+uses `--use-system-ca` to honor the host's protected system trust store. Its
+launcher clears inherited environment variables; neither model input nor a
+request can provide a CA path or disable TLS verification.
 
 The current-host proof runs fourteen actual gated workers with SHA-1 and
 SHA-256 repositories. It verifies binary bytes, executable and symlink modes,
@@ -679,6 +704,34 @@ legacy/versioned retries, rollover admission and source capture. A retained
 version-2 source is summarized and activated without rewriting it. The real
 archive/restore proof preserves both legacy and new acknowledgment columns,
 occupied slots, original first-start claims and exact Unicode/NUL results.
-Broker and allocator receipt-binding contract tests use synthetic values;
-production dispatch and all-backend cleanup still need integration before
-publication tools become available.
+Broker and allocator receipt-binding contract tests use controlled values.
+The separate physical reports identify which process, kernel and SQL paths
+actually ran. Contract tests alone do not qualify a production deployment.
+
+
+## Complete worker evidence and authorized read proof
+
+The worker retains typed facts separately from its bounded display text. The
+broker accepts those facts only after the exact process scope is dead, binds
+their digest to the prepared recipe, and retains them across manager restart.
+New broker completions and recovery readbacks commit the complete facts to the
+sole SQL operation journal before acknowledgment. Older saved observations keep
+their original missing fields. The broker reserves space for the full bounded
+facts, encoded display and process evidence before starting another worker.
+
+`npm run test:runtime:broker-dispatch` uses an owned PostgreSQL database and
+pinned KVM guest. Its refused-start cases must leave the original runtime row
+unchanged and never read the selected synthetic credential. Its authorized
+read uses a second job, an actual Root workspace receipt, and the production
+journal's preparation and first dispatch. The Root service claims SQL authority
+through a separate connection before running the unmodified GitHub CLI.
+
+The fixed GitHub endpoint maps to an owned HTTPS receiver with a temporary CA
+installed only inside that guest. The receiver accepts exactly the principal,
+repository and issue GETs and rejects writes or other paths. The coordinator
+commits the real worker's complete facts and Native result before the broker
+retires its receipt. Repeated preparation, completion and acknowledgment must
+preserve one SQL operation, one physical start and one Native result. The Native
+proposal in this broker-specific proof is controlled data; it does not qualify
+an actual model request. The proof uses generated credentials and contacts no
+live GitHub API. It does not qualify the combined systemd/Docker deployment.
