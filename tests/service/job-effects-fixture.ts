@@ -44,7 +44,7 @@ function coverageFor(installationId: string, jobId: string) {
   return effectsCoverage.parse({ version: 1, scope: { jobId, generation: job.generation }, identity: saved.identity,
     runtime: { registry: { version: 2, installationId, policyDigest: saved.identity.runtimePolicyDigest, jobs: [authority], attempts: job.attempts, network: null },
       containers: [], orphanedContainerIds: [], changedContainerIds: [], network: { proxies: [], networks: [], unverifiedResources: [] } },
-    broker: { registry: { version: 1, ...saved.identity.broker, jobs: [authority], attempts: [] }, scopes: [], orphanedScopes: [], changedScopes: [], preparations: [], inflight: [] },
+    broker: { registry: { version: 1, ...saved.identity.broker, jobs: [authority], attempts: [] }, scopes: [], orphanedScopes: [], changedScopes: [], preparations: [], artifactReads: [], inflight: [] },
     allocator: { version: 1, identity: saved.identity.allocator, registry: { version: 1, authority: { ...authority, phase: job.phase === "active" ? "active" : "quiesced" }, attempts: [] } } });
 }
 export function controlledEffects(installationId: string, raw: Callbacks): Pick<JobEffects, "adopt" | "prepareBrokerWorkspace" | "terminate" | "quiesce" | "dispatch" | "status" | "acknowledge" | "captureWorkspace"> {

@@ -38,7 +38,7 @@ test("configuration pins credential and control identities while password rotati
 });
 test("coverage exposes orphan scopes and manager work, and quiescence is bound to the exact generation and service epoch", () => {
   const epoch = identity(), jobId = randomUUID(), scope = { jobId, generation: 1 }, empty = brokerCoverage.parse({ registry: { ...epoch, version: 1,
-    jobs: [{ ...scope, adoptionId: randomUUID(), phase: "quiesced" }], attempts: [] }, scopes: [], orphanedScopes: [], changedScopes: [], preparations: [], inflight: [] });
+    jobs: [{ ...scope, adoptionId: randomUUID(), phase: "quiesced" }], attempts: [] }, scopes: [], orphanedScopes: [], changedScopes: [], preparations: [], artifactReads: [], inflight: [] });
   assert.equal(brokerCoverageSettledFor(empty, scope, true), true);
   const orphan = { attemptId: randomUUID(), cgroupInode: "3", populated: false, pids: [] };
   assert.equal(brokerCoverage.safeParse({ ...empty, scopes: [orphan] }).success, false);
@@ -50,6 +50,10 @@ test("coverage exposes orphan scopes and manager work, and quiescence is bound t
   const preparing = brokerCoverage.parse({ ...empty, preparations: [{ ...scope, adoptionId: empty.registry.jobs[0].adoptionId }] });
   assert.equal(brokerCoverageSettledFor(preparing, scope, true), false);
   assert.equal(brokerCoverage.safeParse({ ...empty, preparations: [{ ...scope, adoptionId: randomUUID() }] }).success, false);
+  const reading = brokerCoverage.parse({ ...empty, artifactReads: [{ readId: randomUUID(), scope: { ...scope, adoptionId: empty.registry.jobs[0].adoptionId }, cleanupFailed: false }] });
+  assert.equal(brokerCoverageSettledFor(reading, scope, true), false);
+  assert.equal(brokerCoverage.safeParse({ ...reading, artifactReads: [...reading.artifactReads, ...reading.artifactReads] }).success, false);
+  assert.equal(brokerCoverage.safeParse({ ...reading, artifactReads: [{ ...reading.artifactReads[0], scope: { ...reading.artifactReads[0].scope, generation: 2 } }] }).success, false);
   const request = brokerApiRequest.parse({ version: 1, expectedIdentity: epoch, action: "quiesce", input: scope });
   const reply = brokerApiReply.parse({ version: 1, identity: epoch, action: "quiesce", scope, coverage: empty });
   if (reply.action !== "quiesce") assert.fail();

@@ -78,7 +78,8 @@ export async function qualifyBrokerDispatch(workspaces: z.infer<typeof workspace
       journalOutsideWorkspaceQuota: z.literal(true), shutdownHeldWithoutKillingOrphan: z.literal(true),
       actualFacadeBrokerAndAllocator: z.literal(true), facadeGatedNativeScopes: z.literal(1), facadeRuntimeCoverage: z.literal("controlled"),
       gracefulMultiJobShutdown: z.literal(true), workspacePreparationIdentityBound: z.literal(true), sealedWorkspacePreparationDidNotAllocate: z.literal(true),
-      workspacePreparationStopWaitedForAllocation: z.literal(true),actualPositiveSqlBrokerRead:z.literal(true),actualPositiveSqlBrokerFetch:z.literal(true),realPinnedGhAndTls:z.literal(true),positiveCompletionCommittedBeforeAck:z.literal(true) }).parse(JSON.parse(stdout));
+      workspacePreparationStopWaitedForAllocation: z.literal(true),actualPositiveSqlBrokerRead:z.literal(true),actualPositiveSqlBrokerFetch:z.literal(true),
+      artifactProof: z.strictObject({ completedProducerReadAfterAck: z.literal(true), historicalProducerReadUnderCurrentFence: z.literal(true), actualBundleAndSourceStream: z.literal(true), tamperedOrLinkedArtifactsRefused: z.literal(true), malformedResponsesRejectedWithoutRetry: z.literal(true), consumerCancellationClosed: z.literal(true), stopWaitedForActualArtifactDescriptors: z.literal(true), duplicateAdoptionPreservedRead: z.literal(true), staleStopDidNotSealCurrentGeneration: z.literal(true) }),realPinnedGhAndTls:z.literal(true),positiveCompletionCommittedBeforeAck:z.literal(true) }).parse(JSON.parse(stdout));
     return { ...verified, publicResolverReadOnlyAndRuntimeMasked: true, unsafeResolverSourcesRefused: true, explicitNativeInitialization: true, repeatedInitializationRefused: true };
   } finally {
     child?.kill("SIGKILL"); if (closed) await closed;

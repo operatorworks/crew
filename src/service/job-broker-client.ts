@@ -2,6 +2,11 @@ import { request } from "node:http";
 import { lstat, realpath } from "node:fs/promises";
 import { dirname } from "node:path";
 import { z } from "zod";
+import { createHash } from "node:crypto";
+import { Readable, type Writable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { canonicalDigest } from "./canonical-json.ts";
+import { brokerArtifactRead, brokerArtifactSelection } from "./job-broker-artifact-contract.ts";
 import { brokerAdoption, brokerIntent, brokerTarget, brokerRefusalCode, brokerWorkspaceScope } from "./job-broker-contract.ts";
 import { effectScope } from "./job-operation-contract.ts";
 import { brokerAcknowledgment, brokerApiRequest, brokerApiReplies, brokerApiReply, brokerClientConfiguration, brokerReplyMatches, maximumBrokerReplyBytes, maximumBrokerRequestBytes } from "./job-broker-api-contract.ts";
@@ -25,9 +30,43 @@ export class JobBrokerClient {
   acknowledge(input: unknown) { return this.call({ action: "acknowledge", input: brokerAcknowledgment.parse(input) }, brokerApiReplies.acknowledge).then(value => value.attempt); }
   terminate(input: unknown) { return this.call({ action: "terminate", input: effectScope.parse(input) }, brokerApiReplies.terminate).then(value => value.coverage); }
   quiesce(input: unknown) { return this.call({ action: "quiesce", input: effectScope.parse(input) }, brokerApiReplies.quiesce).then(value => value.coverage); }
-  private async call<T extends z.infer<typeof brokerApiReply>>(input: { action: string; input: unknown }, schema: z.ZodType<T>): Promise<T> {
-    const body = brokerApiRequest.parse({ ...input, version: 1, expectedIdentity: this.config.identity }), encoded = JSON.stringify(body), { config } = this;
-    if (Buffer.byteLength(encoded) > maximumBrokerRequestBytes) throw new BrokerClientRefused("broker_capacity");
+  async readArtifact(input: unknown, destination: Writable, signal: AbortSignal) {
+    const read = brokerArtifactRead.parse(input), descriptor = brokerArtifactSelection(read), { config } = this;
+    if (canonicalDigest(read.expectedIdentity) !== canonicalDigest(config.identity)) throw new BrokerClientRefused("broker_conflict");
+    signal.throwIfAborted(); await this.peer(); signal.throwIfAborted();
+    const encoded = JSON.stringify(read); if (Buffer.byteLength(encoded) > maximumBrokerRequestBytes) throw new BrokerClientRefused("broker_capacity");
+    return new Promise<typeof descriptor>((resolve, reject) => {
+      const cancellation = new AbortController(), combined = AbortSignal.any([signal, cancellation.signal]); let responded = false;
+      const operation = request({ socketPath: config.socket, path: "/v1/broker/artifact", method: "POST", signal: combined, maxHeaderSize: 4096,
+        headers: { "content-type": "application/json", "content-length": Buffer.byteLength(encoded), connection: "close" } }, response => {
+        responded = true; response.once("error", () => cancellation.abort()); response.once("aborted", () => cancellation.abort());
+        void (async () => {
+          if (response.statusCode !== 200) {
+            const chunks: Buffer[] = []; let bytes = 0;
+            for await (const chunk of response) { bytes += chunk.length; if (bytes > 4096) throw hold(); chunks.push(chunk); }
+            const error = refused.safeParse(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+            throw error.success ? new BrokerClientRefused(error.data.code) : hold();
+          }
+          if (response.headers["content-type"] !== "application/octet-stream" || response.headers["content-length"] !== undefined ||
+              response.headers["transfer-encoding"] !== "chunked" || response.headers["trailer"] !== "x-crew-artifact-verified" ||
+              response.headers["x-crew-broker-identity"] !== canonicalDigest(config.identity) || response.headers["x-crew-artifact-descriptor"] !== canonicalDigest(descriptor)) throw hold();
+          const bytes = (async function* () {
+            const hash = createHash("sha256"); let size = 0;
+            for await (const chunk of response) {
+              combined.throwIfAborted(); if (!Buffer.isBuffer(chunk)) throw hold();
+              size += chunk.length; if (size > descriptor.bytes) throw hold(); hash.update(chunk); yield chunk;
+            }
+            if (size !== descriptor.bytes || hash.digest("hex") !== descriptor.digest || !response.complete || response.trailers["x-crew-artifact-verified"] !== descriptor.digest) throw hold();
+          })();
+          await pipeline(Readable.from(bytes, { objectMode: false, highWaterMark: 65536 }), destination, { signal: combined }); return descriptor;
+        })().then(resolve, error => { response.destroy(); reject(error instanceof BrokerClientRefused ? error : hold()); }).finally(() => clearTimeout(timer));
+      });
+      const timer = setTimeout(() => operation.destroy(hold()), 180000);
+      operation.once("error", error => { clearTimeout(timer); cancellation.abort(); if (!responded) reject(error instanceof BrokerClientRefused ? error : hold()); }); operation.end(encoded);
+    });
+  }
+  private async peer() {
+    const { config } = this;
     try {
       const parentPath = dirname(config.socket), parent = await lstat(parentPath), socket = await lstat(config.socket);
       for (let path = dirname(parentPath); ; path = dirname(path)) {
@@ -36,6 +75,11 @@ export class JobBrokerClient {
       if (!parent.isDirectory() || parent.uid !== 0 || parent.gid !== config.clientGid || (parent.mode & 0o7777) !== 0o750 || await realpath(parentPath) !== parentPath ||
         !socket.isSocket() || socket.uid !== 0 || socket.gid !== config.clientGid || (socket.mode & 0o7777) !== 0o660 || await realpath(config.socket) !== config.socket) throw hold();
     } catch { throw hold(); }
+  }
+  private async call<T extends z.infer<typeof brokerApiReply>>(input: { action: string; input: unknown }, schema: z.ZodType<T>): Promise<T> {
+    const body = brokerApiRequest.parse({ ...input, version: 1, expectedIdentity: this.config.identity }), encoded = JSON.stringify(body), { config } = this;
+    if (Buffer.byteLength(encoded) > maximumBrokerRequestBytes) throw new BrokerClientRefused("broker_capacity");
+    await this.peer();
     return new Promise((resolve, reject) => {
       const operation = request({ socketPath: config.socket, path: "/v1/broker", method: "POST", headers: {
         "content-type": "application/json", "content-length": Buffer.byteLength(encoded), connection: "close",

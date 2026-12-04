@@ -117,12 +117,35 @@ Tests import both SHA-1 and SHA-256 bundles into independent repositories and
 compare both history entries, tree modes, links and blob bytes. They also cover
 corrupt packs, a checksum-valid pack missing its advertised tip, extra refs,
 prerequisites, alternate capabilities, ref-directory redirection, and the byte
-limit. Runtime checkout and privileged transfer of the retained bundle still
-need integration. The byte limit bounds the packed file; operating-system
+limit. Runtime checkout still needs integration. The byte limit bounds the packed file; operating-system
 quotas and resource limits must also bound unpacked storage and Git's memory.
 
 The fixed recipes follow Git's [bundle format](https://git-scm.com/docs/bundle-format)
 and [bundle commands](https://git-scm.com/docs/git-bundle).
+
+The private broker artifact endpoint streams the retained bundle or source
+manifest by the original fetch operation UUID. It requires the current active
+job generation and adoption, plus the exact full completion retained by Root.
+After acknowledgment, the retained completion digest still proves that same
+producer. A later generation may read that completed producer under its own
+active fence; this never grants another fetch or imports an unknown result.
+
+Read-only allocator inspection refuses missing or incomplete broker workspaces
+without allocation or repair. Root opens only derived files through pinned
+directory descriptors, checks ownership, device, modes, link count and exact
+length, and hashes bounded chunks while streaming with backpressure. Before
+the terminal response, it rechecks the file and authority and closes every
+descriptor. The client independently verifies identity, selection, length,
+digest and the final verification trailer. Failure leaves the transfer
+unqualified; a consumer must stage bytes until that verification succeeds.
+Cancellation, Stop, adoption and shutdown cover pending opens and blocked
+readers. Cleanup coverage includes every open read and retains cleanup failures.
+
+The owned KVM proof reads a real multichunk SSH fetch bundle after SQL completion
+and acknowledgment. It checks source identity, rejects linked, changed and
+truncated files and malformed responses, and verifies that Stop closes actual
+file descriptors before quiescence. The runtime's independent bundle import,
+checkout installation and replacement reconciliation remain separate work.
 
 ## Journaled branch fetching
 

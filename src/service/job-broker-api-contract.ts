@@ -10,7 +10,10 @@ export const brokerClientConfiguration = z.strictObject({ socket: z.string().min
 export const brokerCoverage = z.strictObject({ registry: brokerRegistry, scopes: z.array(brokerScopeInventoryEntry).max(4096),
   orphanedScopes: z.array(brokerScopeInventoryEntry).max(4096), changedScopes: z.array(brokerScopeInventoryEntry).max(4096),
   preparations: z.array(brokerWorkspaceScope).max(1024),
+  artifactReads: z.array(z.strictObject({ readId: z.uuid(), scope: brokerWorkspaceScope, cleanupFailed: z.boolean() })).max(32),
   inflight: z.array(z.strictObject({ target: brokerTarget, cleanupFailed: z.boolean() })).max(4096) }).refine(value => {
+  if (new Set(value.artifactReads.map(read => read.readId)).size !== value.artifactReads.length || value.artifactReads.some(read =>
+    !value.registry.jobs.some(job => job.jobId === read.scope.jobId && job.generation === read.scope.generation && job.adoptionId === read.scope.adoptionId))) return false;
   if (new Set(value.preparations.map(scope => scope.jobId)).size !== value.preparations.length || value.preparations.some(scope =>
     !value.registry.jobs.some(job => job.jobId === scope.jobId && job.generation === scope.generation && job.adoptionId === scope.adoptionId))) return false;
   if (new Set(value.scopes.map(scope => scope.attemptId)).size !== value.scopes.length || new Set(value.inflight.map(task => task.target.attemptId)).size !== value.inflight.length) return false;
@@ -29,7 +32,7 @@ export function brokerCoverageSettledFor(coverage: z.infer<typeof brokerCoverage
   const authority = coverage.registry.jobs.find(job => job.jobId === scope.jobId);
   if (!authority || authority.generation !== scope.generation || authority.phase === "active" || (quiesced && authority.phase !== "quiesced") ||
     coverage.orphanedScopes.length || coverage.changedScopes.length || coverage.inflight.some(task => task.target.jobId === scope.jobId) ||
-    coverage.preparations.some(preparation => preparation.jobId === scope.jobId)) return false;
+    coverage.preparations.some(preparation => preparation.jobId === scope.jobId) || coverage.artifactReads.some(read => read.scope.jobId === scope.jobId)) return false;
   const attempts = coverage.registry.attempts.filter(attempt => attempt.jobId === scope.jobId);
   return attempts.every(attempt => attempt.phase.kind === "completed" || attempt.phase.kind === "retired" || (attempt.phase.kind === "uncertain" && attempt.phase.death)) &&
     coverage.scopes.every(scope => !attempts.some(attempt => attempt.attemptId === scope.attemptId) || (!scope.populated && !scope.pids.length));

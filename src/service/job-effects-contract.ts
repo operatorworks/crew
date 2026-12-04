@@ -38,6 +38,7 @@ export function effectsCoverageHasNoWriters(coverage: z.infer<typeof effectsCove
   const { jobId } = coverage.scope;
   return effectsCoverageRecognized(coverage) && runtimeCoverageHasNoJobWriters(coverage.runtime, coverage.scope) &&
     !coverage.broker.preparations.some(scope => scope.jobId === jobId) &&
+    !coverage.broker.artifactReads.some(read => read.scope.jobId === jobId) &&
     !coverage.broker.inflight.some(task => task.target.jobId === jobId) &&
     !coverage.broker.scopes.some(scope => scope.populated && coverage.broker.registry.attempts.some(attempt => attempt.jobId === jobId && attempt.attemptId === scope.attemptId)) &&
     coverage.broker.registry.attempts.filter(attempt => attempt.jobId === jobId).every(attempt => attempt.phase.kind === "completed" || attempt.phase.kind === "retired" || (attempt.phase.kind === "uncertain" && attempt.phase.death)) &&

@@ -22,6 +22,9 @@ import { brokerWorkspaceLease } from "../../src/service/job-workspace-contract.t
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { brokerApiRequest } from "../../src/service/job-broker-api-contract.ts";
 import { brokerLaunchReceipt } from "../../src/service/job-broker-launch-contract.ts";
+import { effectCompletion } from "../../src/service/job-effect-contract.ts";
+import { brokerArtifactRead } from "../../src/service/job-broker-artifact-contract.ts";
+import { qualifyBrokerArtifacts } from "./broker-artifacts-guest.mts";
 
 assert.equal(process.getuid?.(), 0); assert.equal(process.argv[2], "--config");
 assert.equal(process.argv[1], "/opt/crew-candidate-allocator/tests/proof/broker-dispatch-driver.mts");
@@ -207,6 +210,7 @@ try {
   assert.equal(facadeCleanup.coverage.allocator.registry.authority?.phase, "quiesced");
   await assert.rejects(effects.dispatch({ backend: "broker", input: facadeIntent }), /effects_recovery_required/);
   assert.equal((await lstat(config.credentialsFile, { bigint: true })).atimeNs, before.atimeNs);
+  let artifactProof: Awaited<ReturnType<typeof qualifyBrokerArtifacts>> | null = null;
   async function positiveOperation(positive:z.infer<typeof positiveScope>, expectedKind:"read_issue"|"fetch") {
   const report=(stage:string)=>process.stderr.write(JSON.stringify({event:"owned_positive_step",kind:expectedKind,stage})+"\n");
   async function journal(action:string,value:object) {
@@ -241,6 +245,14 @@ try {
   assert.deepEqual(await journal("acknowledge",{attempt:positiveRetired}),{acknowledged:true});
   assert.deepEqual(await journal("acknowledge",{attempt:positiveRetired}),{acknowledged:true});
   assert.equal((await broker.inventory()).registry.attempts.filter(attempt=>attempt.jobId===positive.jobId).length,1);
+  if (expectedKind === "fetch") {
+    report("artifact_stream");
+    const { kind: _, result, ...physical } = positiveCompleted.phase;
+    const completion = effectCompletion.parse({ kind: "completed", version: 2, target: positiveTarget, result, evidence: { ...physical, backend: "broker" } });
+    artifactProof = await qualifyBrokerArtifacts({ client: broker, direct: opened.broker, workspaces: allocator,
+      read: brokerArtifactRead.parse({ version: 1, expectedIdentity: opened.api.identity, scope: { jobId: positive.jobId, generation: 1, adoptionId: positive.adoptionId }, completion, artifact: "bundle" }) });
+    return;
+  }
   report("terminate");
   await broker.terminate({jobId:positive.jobId,generation:1});await broker.quiesce({jobId:positive.jobId,generation:1});
   }
@@ -267,7 +279,7 @@ try {
     actualPrivateUnixApi: true, configurationPrivacyEnforced: true, wrongEpochRejectedBeforeMutation: true, ordinaryControlGroupClientWorked: true, credentialUidSocketAccessDenied: true,
     activeSocketNeverReplaced: true, lostReplyDidNotRetry: true, journalOutsideWorkspaceQuota: true, shutdownHeldWithoutKillingOrphan: true,
     actualFacadeBrokerAndAllocator: true, facadeGatedNativeScopes: 1, facadeRuntimeCoverage: "controlled", gracefulMultiJobShutdown: true,
-    workspacePreparationIdentityBound: true, sealedWorkspacePreparationDidNotAllocate: true, workspacePreparationStopWaitedForAllocation: true, actualPositiveSqlBrokerRead:true,actualPositiveSqlBrokerFetch:true, realPinnedGhAndTls:true, positiveCompletionCommittedBeforeAck:true };
+    workspacePreparationIdentityBound: true, sealedWorkspacePreparationDidNotAllocate: true, workspacePreparationStopWaitedForAllocation: true, actualPositiveSqlBrokerRead:true,actualPositiveSqlBrokerFetch:true, realPinnedGhAndTls:true, positiveCompletionCommittedBeforeAck:true, artifactProof };
 } catch(error) {
   process.stderr.write(JSON.stringify({event:"owned_dispatch_proof_failed",message:error instanceof Error?error.message.slice(0,1024):"unknown",stack:error instanceof Error?error.stack?.slice(0,4096):null})+"\n");
   throw error;

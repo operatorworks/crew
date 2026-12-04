@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
-import { brokerIntent, brokerPrepared } from "../../src/service/job-broker-contract.ts";
+import { brokerIntent, brokerPrepared, brokerAttempt } from "../../src/service/job-broker-contract.ts";
+import { brokerArtifactRead, brokerArtifactSelection, brokerArtifactMatchesAttempt } from "../../src/service/job-broker-artifact-contract.ts";
+import { brokerWorkerFacts, brokerWorkerResult } from "../../src/service/job-broker-facts.ts";
 import { effectCompletion, effectRetirement, retirementMatchesCompletion, completionContainerExit, completionFinishedAt } from "../../src/service/job-effect-contract.ts";
 
 // Synthetic physical receipts exercise decoding and binding. They do not
@@ -20,6 +22,38 @@ function broker() {
     start: { ...key, version: 1, installationId: randomUUID(), instanceId: randomUUID(), nonce, catalogDigest: "d".repeat(64), claimedAt: at },
     exit: { kind: "exit", code: 0 }, outputDigest: "e".repeat(64), death: { ...death, evidenceDigest: canonicalDigest(death) } } };
 }
+
+test("artifact reads require the exact retained fetch completion before and after ACK", () => {
+  const input = broker(), key = input.target, commit = { format: "sha1", hex: "a".repeat(40) }, gitTree = { format: "sha1", hex: "b".repeat(40) };
+  const prepared = brokerPrepared.parse({ version: 1, backend: "broker", kind: "fetch_repository", descriptorDigest: "c".repeat(64), bindingRevision: 1,
+    authorizationDigest: "d".repeat(64), workspaceLeaseDigest: input.evidence.handle.workspaceLeaseDigest,
+    recipe: { kind: "fetch", plan: { jobId: key.jobId, operationId: key.operationId, repository: { host: "github.com", owner: "owned", name: "fixture" }, branch: "main", transport: "ssh" } } });
+  const target = { ...key, preparedDigest: canonicalDigest(prepared) }, facts = brokerWorkerFacts.parse({ kind: "fetch", commit, ref: "refs/heads/main",
+    bundle: { version: 1, bundleId: target.operationId, commit, bytes: 500, digest: "1".repeat(64) },
+    sourceTree: { version: 1, sourceId: target.operationId, commit, gitTree, treeDigest: "2".repeat(64), manifestDigest: "3".repeat(64), entries: 0, bytes: 0, metadataBytes: 100 } });
+  const completion = effectCompletion.parse({ ...input, target, result: brokerWorkerResult(facts), evidence: { ...input.evidence, start: { ...input.evidence.start, ...target },
+    worker: { version: 1, recipeDigest: canonicalDigest(prepared.recipe), factsDigest: canonicalDigest(facts), facts } } });
+  if (completion.evidence.backend !== "broker") assert.fail();
+  const { backend: _, ...evidence } = completion.evidence;
+  const attempt = brokerAttempt.parse({ ...target, prepared, phase: { ...evidence, kind: "completed", result: completion.result } });
+  const read = brokerArtifactRead.parse({ version: 1, expectedIdentity: { installationId: evidence.start.installationId, instanceId: evidence.start.instanceId, policyDigest: "f".repeat(64) },
+    scope: { jobId: key.jobId, generation: 1, adoptionId: randomUUID() }, completion, artifact: "bundle" });
+  assert.equal(brokerArtifactMatchesAttempt(read, attempt), true);
+  const retired = brokerAttempt.parse({ ...attempt, phase: { kind: "retired", handle: evidence.handle, start: evidence.start, death: evidence.death,
+    resultDigest: canonicalDigest(completion.result), evidenceDigest: canonicalDigest(attempt.phase) } });
+  assert.equal(brokerArtifactMatchesAttempt(read, retired), true);
+  assert.equal(brokerArtifactSelection(read).bytes, 500);
+  assert.equal(brokerArtifactSelection({ ...read, artifact: "source" }).digest, "3".repeat(64));
+  assert.equal(brokerArtifactSelection({ ...read, artifact: "source" }).bytes, 100);
+  assert.equal(brokerArtifactMatchesAttempt(read, { ...retired, phase: { ...retired.phase, kind: "intent" } }), false);
+  const changed = brokerArtifactRead.parse({ ...read, completion: { ...completion, evidence: { ...completion.evidence, outputDigest: "0".repeat(64) } } });
+  assert.equal(brokerArtifactMatchesAttempt(changed, retired), false);
+  for (const scope of [{ ...read.scope, jobId: randomUUID() }, { ...read.scope, generation: 0 }]) assert.equal(brokerArtifactRead.safeParse({ ...read, scope }).success, false);
+  assert.equal(brokerArtifactRead.safeParse({ ...read, path: "/etc/passwd" }).success, false);
+  assert.equal(brokerArtifactRead.safeParse({ ...read, expectedIdentity: { ...read.expectedIdentity, instanceId: randomUUID() } }).success, false);
+  // A completed producer may be read by a later active generation; it grants no new start.
+  assert.equal(brokerArtifactRead.safeParse({ ...read, scope: { ...read.scope, generation: 2, adoptionId: randomUUID() } }).success, true);
+});
 
 test("broker completion retains its own real evidence shape and never projects a container exit", () => {
   const input = broker(), completion = effectCompletion.parse(input);

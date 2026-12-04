@@ -24,7 +24,7 @@ function fixture() {
     allocator: { installationId, registryId: randomUUID(), poolUuid: randomUUID(), device: "7", policyDigest: "c".repeat(64), candidatePolicyDigest: "d".repeat(64) } };
   const runtime = runtimeCoverage.parse({ registry: { version: 2, installationId, policyDigest: identity.runtimePolicyDigest, jobs: [], attempts: [], network: null },
     containers: [], orphanedContainerIds: [], changedContainerIds: [], network: { proxies: [], networks: [], unverifiedResources: [] } });
-  const broker = brokerCoverage.parse({ registry: { version: 1, ...identity.broker, jobs: [], attempts: [] }, scopes: [], orphanedScopes: [], changedScopes: [], preparations: [], inflight: [] });
+  const broker = brokerCoverage.parse({ registry: { version: 1, ...identity.broker, jobs: [], attempts: [] }, scopes: [], orphanedScopes: [], changedScopes: [], preparations: [], artifactReads: [], inflight: [] });
   let allocator = candidateRegistry.parse({ version: 1, authority: null, attempts: [] });
   const calls: string[] = []; let brokerUnavailable = false, runtimeAdoptionBarrier: Promise<unknown> | null = null;
   const unused = async () => { throw new Error("Unexpected physical dispatch in a controlled lifecycle test"); };
