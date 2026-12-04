@@ -11,7 +11,7 @@ import { codingToolOutcome } from "./job-tools.ts";
 import { workspaceSnapshotRequest, runtimeWorkspaceSnapshotReceipt } from "./job-workspace-snapshot-contract.ts";
 import { RuntimeState, RuntimeRefused, runtimeAdoption, runtimeDispatch, runtimeTarget, runtimeTermination, runtimeAcknowledgment, runtimeLinkedScope, runtimeProgress, type RuntimeAttempt } from "./job-runtime-state.ts";
 import { runtimeContainerId, runtimeCoverage, runtimeCoverageHasNoJobWriters, runtimeUnrecognizedEndpoints } from "./job-runtime-api-contract.ts";
-import { egressCoverage } from "./job-egress-contract.ts";
+import { egressCoverage } from "./job-egress-coverage.ts";
 
 export const jobNetworkLease = z.strictObject({ jobId: z.uuid(), name: z.string().regex(/^crew-job-[a-f0-9-]{36}$/),
   proxy: z.string().url().refine(value => /^http:\/\/[0-9.]+:8080$/.test(value)) });

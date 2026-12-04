@@ -2,7 +2,7 @@ import { z } from "zod";
 import { canonicalDigest } from "./canonical-json.ts";
 import { effectScope } from "./job-operation-contract.ts";
 import { runtimeAdoption, runtimeRegistry, type RuntimeAttempt } from "./job-runtime-state.ts";
-import { egressCoverage } from "./job-egress-contract.ts";
+import { egressCoverage } from "./job-egress-coverage.ts";
 
 const containerId = z.string().regex(/^[a-f0-9]{64}$/);
 export const maximumRuntimeReplyBytes = 64 * 1024 ** 2;
