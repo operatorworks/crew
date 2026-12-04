@@ -390,6 +390,20 @@ export class WorkspaceAllocator {
     }
     return this.lease(reservation);
   }
+  inspectBroker(input: unknown) {
+    const jobId = uuid.parse(input), config = this.config;
+    if (config.version !== 2) throw new WorkspaceAllocationRefused("host_unqualified");
+    return this.serial(async () => {
+      const { reservations } = await this.state(), reservation = reservations.find(value => value.jobId === jobId);
+      if (!reservation || !("broker" in reservation) || reservation.broker === "unallocated") throw new WorkspaceAllocationRefused("workspace_not_found");
+      if (reservation.phase !== "ready" || reservation.broker !== "ready") throw refused();
+      const observed = usageObservation.extend({ rootInode: z.string().regex(/^[1-9][0-9]{0,19}$/) }).parse(await this.helper("verify-broker",
+        [jobId, String(reservation.projectId), String(config.broker.uid), String(config.broker.gid)]));
+      if (observed.projectId !== reservation.projectId || observed.hardBytes !== reservation.bytes || observed.hardInodes !== reservation.inodes) throw refused();
+      return brokerWorkspaceLease.parse({ ...this.lease(reservation), root: join(config.pool.path, ".brokers", jobId), rootInode: observed.rootInode,
+        credentialUid: config.broker.uid, credentialGid: config.broker.gid });
+    });
+  }
   async allocateBroker(input: unknown) {
     const jobId = uuid.parse(input), config = this.config;
     if (config.version !== 2) throw new WorkspaceAllocationRefused("host_unqualified");

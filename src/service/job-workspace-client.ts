@@ -78,10 +78,12 @@ export class JobWorkspaces {
     if (saved.jobId !== value.jobId || saved.generation !== value.generation || saved.captureId !== value.captureId || saved.allocatorPolicyDigest !== this.config.policyDigest) throw hold();
     return saved;
   }
-  async allocateBroker(input: string) {
+  allocateBroker(input: string) { return this.brokerWorkspace(input, "allocate"); }
+  inspectBroker(input: string) { return this.brokerWorkspace(input, "inspect"); }
+  private async brokerWorkspace(input: string, action: "allocate" | "inspect") {
     if (process.getuid?.() !== 0 || process.geteuid?.() !== 0) throw hold();
     const jobId = uuid.parse(input), { config } = this;
-    const value = await this.call(`/v1/broker-workspaces/${jobId}`, {}, brokerWorkspaceLease);
+    const value = await this.call(`/v1/broker-workspaces/${jobId}${action === "inspect" ? "/inspect" : ""}`, {}, brokerWorkspaceLease);
     if (value.jobId !== jobId || value.poolUuid !== config.poolUuid || value.device !== config.device || value.policyDigest !== config.policyDigest ||
       value.root !== join(config.poolPath, ".brokers", jobId)) throw hold();
     const metadata = await lstat(value.root, { bigint: true });

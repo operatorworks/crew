@@ -22,7 +22,7 @@ export async function workspaceAllocatorServer(allocator: WorkspaceAllocator, so
         const body: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)));
         send(200, await allocator.provisionCandidates(body)); return;
       }
-      const broker = /^\/v1\/broker-workspaces\/([a-f0-9-]{36})$/.exec(request.url ?? "");
+      const broker = /^\/v1\/broker-workspaces\/([a-f0-9-]{36})(\/inspect)?$/.exec(request.url ?? "");
       const inspection = /^\/v1\/workspaces\/([a-f0-9-]{36})\/inspect$/.exec(request.url ?? "");
       if (inspection && request.method === "POST") {
         let size = 0; const chunks: Buffer[] = [];
@@ -34,7 +34,7 @@ export async function workspaceAllocatorServer(allocator: WorkspaceAllocator, so
         let size = 0; const chunks: Buffer[] = [];
         for await (const chunk of request) { size += chunk.length; if (size > 1024) { send(413, { code: "request_too_large" }); request.destroy(); return; } chunks.push(chunk); }
         z.strictObject({}).parse(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks))));
-        send(200, await allocator.allocateBroker(z.uuid().parse(broker[1]))); return;
+        send(200, await (broker[2] ? allocator.inspectBroker(z.uuid().parse(broker[1])) : allocator.allocateBroker(z.uuid().parse(broker[1])))); return;
       }
       const match = /^\/v1\/workspaces\/([a-f0-9-]{36})(?:\/snapshots\/([a-f0-9-]{36}))?$/.exec(request.url ?? "");
       const candidateAction = request.url === "/v1/candidate-control" || request.url === "/v1/capture-candidate";

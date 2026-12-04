@@ -133,6 +133,12 @@ try {
   if (brokerMode) {
     const client = new JobWorkspaces({ socket, poolPath: pool, poolUuid, device, policyDigest: allocatedLease.policyDigest,
       executionGid: 1000, writableUid: 65536, writableGid: 65536 });
+    const missingBrokerJob = randomUUID(), registryBeforeInspection = await readFile(join(state, "registry.json"));
+    await assert.rejects(client.inspectBroker(missingBrokerJob));
+    await assert.rejects(client.inspectBroker(jobId));
+    assert.equal(await exists(join(pool, missingBrokerJob)), false);
+    assert.equal(await exists(join(pool, ".brokers", jobId)), false);
+    assert.deepEqual(await readFile(join(state, "registry.json")), registryBeforeInspection);
     const broker = await client.allocateBroker(jobId);
     assert.equal(broker.projectId, allocatedLease.projectId); assert.equal(broker.bytes, allocatedLease.bytes);
     assert.equal(broker.credentialUid, 2000); assert.equal(broker.credentialGid, 2000);
@@ -141,10 +147,12 @@ try {
       const metadata = await lstat(join(broker.root, name)); assert.equal(metadata.uid, 2000); assert.equal(metadata.gid, 2000); assert.equal(metadata.mode & 0o7777, 0o700);
     }
     assert.deepEqual(await client.allocateBroker(jobId), broker);
+    assert.deepEqual(await client.inspectBroker(jobId), broker);
     assert.equal((await call(`/v1/broker-workspaces/${jobId}`, { credentialUid: 0, root: "/" })).status, 400);
     await rename(join(broker.root, "work"), join(broker.root, "work.saved"));
     try {
       await assert.rejects(client.allocateBroker(jobId)); assert.equal(await exists(join(broker.root, "work")), false);
+      await assert.rejects(client.inspectBroker(jobId)); assert.equal(await exists(join(broker.root, "work")), false);
     } finally { await rename(join(broker.root, "work.saved"), join(broker.root, "work")); }
     publicBrokerMount = "/tmp/crew-broker-workspace-" + randomUUID(); await mkdir(publicBrokerMount, { mode: 0o755 });
     command("/bin/mount", ["--bind", join(broker.root, "work"), publicBrokerMount]); publicBrokerMounted = true;
@@ -155,7 +163,8 @@ try {
     z.strictObject({ uid: z.literal(2000), errno: z.literal(-122) }).parse(JSON.parse(output));
     command("/bin/umount", [publicBrokerMount]); publicBrokerMounted = false; await rm(publicBrokerMount, { recursive: true }); publicBrokerMount = null;
     brokerEvidence = { lease: broker, sharedProjectAndBudget: true, exactPrivateRootAndCredentialOwnership: true,
-      kernelBrokerWriteEDQUOT: true, clientUid: 2000, missingKnownViewRefused: true, repeatedAllocationSameLease: true, inputCannotSelectUidOrPath: true };
+      kernelBrokerWriteEDQUOT: true, clientUid: 2000, missingKnownViewRefused: true, repeatedAllocationSameLease: true, inputCannotSelectUidOrPath: true,
+      readOnlyInspectionDidNotAllocate: true, readOnlyInspectionSameLease: true, readOnlyInspectionDidNotRepairMissingView: true };
   } else {
     assert.equal((await call(`/v1/broker-workspaces/${jobId}`, {})).status, 503);
   }
