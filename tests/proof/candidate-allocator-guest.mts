@@ -229,6 +229,16 @@ exec ${helper} "$@"
   assert.equal(await readFile(temporary, "utf8"), "Owned unfinished write must remain"); await unlink(temporary);
   const brokerCandidateRead = { immutableOriginalBytes: true, noWriterCleanup: true, missingArtifactsHeld: true, cancelledReaderClosed: true, missingInspectionDidNotAllocate: true };
   const brokerDispatch = dispatchMode ? await qualifyBrokerDispatch(client.config, attempt.phase.receipt) : null;
+  const sealedJobId = randomUUID(), sealedScope = { jobId: sealedJobId, generation: 1 };
+  assert.equal((await control({ action: "adopt", adoption: { jobId: sealedJobId, previousGeneration: 0, adoptionId: randomUUID() } })).status, 200);
+  assert.equal((await control({ action: "seal", scope: sealedScope })).status, 200);
+  const beforeLateCapture = await readFile(join(state, "registry.json")), beforeLateCaptures = await readFile(join(state, "candidates.json"));
+  const late = await call("/v1/capture-candidate", { ...capture, ...sealedScope, candidateId: randomUUID(), operationId: randomUUID(), attemptId: randomUUID() });
+  assert.equal(late.status, 409);
+  assert.deepEqual(await readFile(join(state, "registry.json")), beforeLateCapture, "A request arriving after seal cannot reserve quota");
+  assert.deepEqual(await readFile(join(state, "candidates.json")), beforeLateCaptures);
+  assert.equal(await exists(join(pool, sealedJobId)), false);
+  assert.equal(await exists(join(state, "jobs", sealedJobId + ".json")), false);
   const projectReadback = JSON.parse(command(helper,["verify-candidates",pool,device,jobId,"1000000"])); assert.equal(projectReadback.projectQuota,true);
   assert.equal((await control({ action: "acknowledge", acknowledgment: { ...scope, candidateId: capture.candidateId, operationId: capture.operationId,
     attemptId: capture.attemptId, receiptDigest: canonicalDigest(attempt.phase.receipt) } })).status,200);
@@ -261,7 +271,7 @@ exec ${helper} "$@"
     poolAvailableBytes: String(poolFree.bavail * poolFree.bsize), projectReadback, quotaBefore, quotaAfter, quotaRefusesDuplicateRetainedBytes: true,
     sameBootDaemonDeathAndLostReplyRecovered: true, pendingSealWaitedForCallback: true, immutablePrivateZeroPermissionBytes: true,
     sourcePermissionsUnchanged: true, staleFirstDispatchRefused: true, sealedAdoptionCannotReactivate: true, missingRegistryHeld: true,
-    candidateProvisioningStable: true, candidateProvisioningMissingMarkerHeld: true, attempt };
+    candidateProvisioningStable: true, candidateProvisioningMissingMarkerHeld: true, lateCaptureDidNotAllocate: true, attempt };
 } finally {
   if (publicBrokerMount) { if (publicBrokerMounted) command("/bin/umount", [publicBrokerMount]); await rm(publicBrokerMount, { recursive: true, force: true }); }
   await stop();

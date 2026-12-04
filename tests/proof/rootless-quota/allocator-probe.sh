@@ -63,8 +63,9 @@ done
 install -m 0644 "$crew_source/allocator-child.mts" "$crew_programs/app/tests/proof/rootless-quota/allocator-child.mts"
 install -m 0644 "$crew_source/allocator-controller.mjs" "$crew_programs/allocator-controller.mjs"
 install -m 0644 "$GITHUB_WORKSPACE/tests/proof/job-runtime/dns-capture.mjs" "$crew_programs/dns-capture.mjs"
-for source in firewall.mts controller.mts cleanup.mts network-probe.mjs network-fixtures.mts sibling-canary.mjs;do
-  install -m 0644 "$GITHUB_WORKSPACE/tests/proof/job-runtime/$source" "$crew_programs/app/tests/proof/job-runtime/$source"
+for source in "$GITHUB_WORKSPACE/tests/proof/job-runtime/"*.mts "$GITHUB_WORKSPACE/tests/proof/job-runtime/"*.mjs;do
+  [[ -f $source && ! -L $source ]] || fail 'runtime proof source must be a regular file'
+  install -m 0644 "$source" "$crew_programs/app/tests/proof/job-runtime/${source##*/}"
 done
 /usr/bin/cc -std=c11 -O2 -Wall -Wextra -Werror -Wl,-z,relro,-z,now "$GITHUB_WORKSPACE/native/job-runtime-launch.c" -o /opt/crew/runtime/bin/job-runtime-launch
 chmod 0555 /opt/crew/runtime/bin/job-runtime-launch

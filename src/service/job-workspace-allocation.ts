@@ -197,15 +197,22 @@ export class WorkspaceAllocator {
    * while an earlier copy is still active, even if its HTTP peer disconnected. */
   async captureSelected(input: unknown) {
     const call = candidateCaptureServiceRequest.parse(input); this.checkCandidatePool(call.expectedPool);
-    const request = call.input, lease = await this.allocate(request.jobId);
+    const request = call.input;
     return this.serial(async () => {
-      const { saved } = await this.candidateState(), captures = saved.jobs.find(job => job.authority?.jobId === request.jobId);
+      const { saved, reservations } = await this.candidateState(), captures = saved.jobs.find(job => job.authority?.jobId === request.jobId);
       if (!captures) throw refused();
       const reserved = reserveCandidateCapture(captures,request,await observeCandidateActor());
+      let lease: WorkspaceLease;
       if (!reserved.fresh) {
         if (reserved.attempt.phase.kind !== "intent") return reserved.attempt;
+        const reservation = reservations.find(reservation => reservation.jobId === request.jobId);
+        if (!reservation || reservation.phase !== "ready") throw refused();
+        lease = this.lease(reservation);
       } else {
+        // Persist admission under the pool queue before allocating anything.
+        // A late request after sealing must have no filesystem side effects.
         await this.saveCaptures(saved,reserved.state);
+        lease = await this.allocateNow(request.jobId);
         try {
           const storage = await this.candidateStorage(lease);
           try { await captureCandidate(storage,request); } finally { await storage.close(); }
@@ -353,34 +360,32 @@ export class WorkspaceAllocator {
       return this.lease(reservation);
     });
   }
-  allocate(input: unknown) {
-    const jobId = uuid.parse(input);
-    return this.serial(async () => {
-      const { registry, reservations, observation } = await this.state();
-      let reservation = reservations.find(item => item.jobId === jobId);
-      if (!reservation) {
-        const bytes = reservations.reduce((sum, item) => sum + item.bytes + 1024 * 1024, this.config.limits.bytes + 1024 * 1024);
-        const inodes = reservations.reduce((sum, item) => sum + item.inodes + 2, this.config.limits.inodes + 2);
-        if (reservations.length >= this.config.limits.maxJobs || bytes + this.config.limits.reserveBytes > registry.initialAvailableBytes ||
-            inodes + this.config.limits.reserveInodes > registry.initialFreeInodes || observation.availableBytes < this.config.limits.reserveBytes || observation.freeInodes < this.config.limits.reserveInodes) throw new WorkspaceAllocationRefused("workspace_capacity");
-        const candidate = usageObservation.parse(await this.helper("usage", [String(registry.nextProjectId)]));
-        if (candidate.spaceBytes || candidate.inodes || candidate.hardBytes || candidate.hardInodes) throw refused();
-        const initial = { jobId, projectId: registry.nextProjectId, phase: "intent", policyDigest: this.policyDigest, bytes: this.config.limits.bytes, inodes: this.config.limits.inodes };
-        reservation = reservationSchema.parse(this.config.version === 1 ? initial : { ...initial, version: 2, broker: "unallocated" });
-        const next = registrySchema.parse({ ...registry, nextProjectId: registry.nextProjectId + 1 });
-        await persist(this.config.stateDirectory, "registry.json", next);
-        await persist(join(this.config.stateDirectory, "jobs"), jobId + ".json", reservation);
-      }
-      const { execution } = this.config;
-      const observed = usageObservation.parse(await this.helper(reservation.phase === "ready" ? "verify" : "prepare", [jobId, String(reservation.projectId), String(reservation.bytes), String(reservation.inodes),
-        String(execution.uid), String(execution.gid), String(execution.writableUid), String(execution.writableGid)]));
-      if (observed.projectId !== reservation.projectId || observed.hardBytes !== reservation.bytes || observed.hardInodes !== reservation.inodes) throw refused();
-      if (reservation.phase === "intent") {
-        reservation = reservationSchema.parse({ ...reservation, phase: "ready" });
-        await persist(join(this.config.stateDirectory, "jobs"), jobId + ".json", reservation);
-      }
-      return this.lease(reservation);
-    });
+  allocate(input: unknown) { const jobId = uuid.parse(input); return this.serial(() => this.allocateNow(jobId)); }
+  private async allocateNow(jobId: string) {
+    const { registry, reservations, observation } = await this.state();
+    let reservation = reservations.find(item => item.jobId === jobId);
+    if (!reservation) {
+      const bytes = reservations.reduce((sum, item) => sum + item.bytes + 1024 * 1024, this.config.limits.bytes + 1024 * 1024);
+      const inodes = reservations.reduce((sum, item) => sum + item.inodes + 2, this.config.limits.inodes + 2);
+      if (reservations.length >= this.config.limits.maxJobs || bytes + this.config.limits.reserveBytes > registry.initialAvailableBytes ||
+          inodes + this.config.limits.reserveInodes > registry.initialFreeInodes || observation.availableBytes < this.config.limits.reserveBytes || observation.freeInodes < this.config.limits.reserveInodes) throw new WorkspaceAllocationRefused("workspace_capacity");
+      const candidate = usageObservation.parse(await this.helper("usage", [String(registry.nextProjectId)]));
+      if (candidate.spaceBytes || candidate.inodes || candidate.hardBytes || candidate.hardInodes) throw refused();
+      const initial = { jobId, projectId: registry.nextProjectId, phase: "intent", policyDigest: this.policyDigest, bytes: this.config.limits.bytes, inodes: this.config.limits.inodes };
+      reservation = reservationSchema.parse(this.config.version === 1 ? initial : { ...initial, version: 2, broker: "unallocated" });
+      const next = registrySchema.parse({ ...registry, nextProjectId: registry.nextProjectId + 1 });
+      await persist(this.config.stateDirectory, "registry.json", next);
+      await persist(join(this.config.stateDirectory, "jobs"), jobId + ".json", reservation);
+    }
+    const { execution } = this.config;
+    const observed = usageObservation.parse(await this.helper(reservation.phase === "ready" ? "verify" : "prepare", [jobId, String(reservation.projectId), String(reservation.bytes), String(reservation.inodes),
+      String(execution.uid), String(execution.gid), String(execution.writableUid), String(execution.writableGid)]));
+    if (observed.projectId !== reservation.projectId || observed.hardBytes !== reservation.bytes || observed.hardInodes !== reservation.inodes) throw refused();
+    if (reservation.phase === "intent") {
+      reservation = reservationSchema.parse({ ...reservation, phase: "ready" });
+      await persist(join(this.config.stateDirectory, "jobs"), jobId + ".json", reservation);
+    }
+    return this.lease(reservation);
   }
   async allocateBroker(input: unknown) {
     const jobId = uuid.parse(input), config = this.config;
