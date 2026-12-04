@@ -84,6 +84,9 @@ let brokerEvidence: unknown = null;
 let evidence: unknown;
 try {
   await mkdir(base,{ mode: 0o700 }); await mkdir(pool); await mkdir(state,{ mode: 0o700 }); await mkdir(join(state,"jobs"),{ mode: 0o700 }); await mkdir(join(base,"api"),{ mode: 0o750 });
+  // Actual execution-UID probes need to traverse to their allocated job root.
+  // State, credentials and broker roots retain their individual private modes.
+  await chmod(base, 0o711);
   await copyFile("/usr/bin/node",node); await chown(node,0,0); await chmod(node,0o555);
   if (!await exists("/usr/sbin/blkid")) await symlink("/sbin/blkid","/usr/sbin/blkid");
   command("/sbin/modprobe",["loop"]); command("/usr/bin/fallocate",["-l","268435456",backing]); await chmod(backing,0o600);

@@ -5,15 +5,17 @@ import { chmod, chown, lstat, mkdir, readFile, readdir, rm, writeFile } from "no
 import { join } from "node:path";
 import { z } from "zod";
 import { canonical, canonicalDigest } from "../../src/service/canonical-json.ts";
-import { checkoutImport, checkoutImportReceipt } from "../../src/service/job-checkout-contract.ts";
-import { brokerWorkspaceLease } from "../../src/service/job-workspace-contract.ts";
+import { checkoutImport, checkoutImportReceipt, checkoutStageName } from "../../src/service/job-checkout-contract.ts";
+import { brokerWorkspaceLease, workspaceLease } from "../../src/service/job-workspace-contract.ts";
 import { gitSourceTree } from "../../src/service/job-git-source-tree.ts";
+import { qualifyCheckoutInstallation } from "./checkout-install-guest.mts";
 
 /** Actual unprivileged import under the allocator's existing project quota.
  * This qualifies the importer, not Docker, runtime installation or its journal. */
-export async function qualifyCheckoutImport(input: { request: z.infer<typeof checkoutImport>; source: z.infer<typeof gitSourceTree>; bundle: Buffer; lease: z.infer<typeof brokerWorkspaceLease> }) {
+export async function qualifyCheckoutImport(input: { request: z.infer<typeof checkoutImport>; source: z.infer<typeof gitSourceTree>; bundle: Buffer; lease: z.infer<typeof brokerWorkspaceLease>; runtimeLease: z.infer<typeof workspaceLease> }) {
   assert.equal(process.getuid?.(), 0);
-  const parent = join(input.lease.root, "tmp/checkout-owned-" + randomUUID()), inputs = join(parent, "inputs"), stage = join(parent, "stage"), canary = join(parent, "root-canary");
+  const attemptId = randomUUID(), parent = join(input.lease.root, "tmp/checkout-owned-" + randomUUID()), inputs = join(parent, "inputs"),
+    stage = join(input.runtimeLease.root, checkoutStageName(attemptId)), canary = join(parent, "root-canary");
   const mount = "/tmp/crew-checkout-import-owned-" + randomUUID(), mountedInputs = join(mount, "inputs"), mountedStage = join(mount, "stage");
   const command = (program: string, args: string[]) => execFileSync(program, args, { env: {}, encoding: "utf8", timeout: 10000 });
   await mkdir(parent, { mode: 0o700 }); await mkdir(inputs, { mode: 0o755 }); await mkdir(stage, { mode: 0o700 }); await chown(stage, 65534, 65534);
@@ -42,9 +44,15 @@ export async function qualifyCheckoutImport(input: { request: z.infer<typeof che
     assert.equal(await readFile(join(stage, "README.md"), "utf8"), "Owned SQL fetch é 🪶\n");
     assert.equal((await lstat(join(stage, "payload.bin"))).size, 512 * 1024);
     const entries = (await readdir(stage)).sort(); assert.deepEqual(entries, [".git", "README.md", "payload.bin"]);
-    return { independentImportUnderQuota: true, helperUid: returned.helperUid, actualReadOnlyInputs: true, rootCanaryUnavailable: true, exactSourceAndHistoryRetained: true };
+    command("/bin/umount", [mountedStage]); stageMounted = false;
+    // Fixture-only ownership remapping models the final namespace owner after
+    // the unprivileged helper has fully exited. No Docker mapping is claimed.
+    command("/bin/chown", ["-R", "-h", "65536:65536", stage]);
+    const installation = await qualifyCheckoutInstallation({ lease: input.runtimeLease, imported: returned.receipt, attemptId, stage });
+    return { independentImportUnderQuota: true, helperUid: returned.helperUid, actualReadOnlyInputs: true, rootCanaryUnavailable: true, exactSourceAndHistoryRetained: true, installation };
   } finally {
     if (stageMounted) command("/bin/umount", [mountedStage]); if (inputMounted) command("/bin/umount", [mountedInputs]);
     await rm(mount, { recursive: true }); await rm(parent, { recursive: true }); await rm("/run/crew-checkout-import-owned.json", { force: true });
+    await rm(stage, { recursive: true, force: true });
   }
 }

@@ -70,7 +70,7 @@ export async function qualifyBrokerArtifacts(input: { client: JobBrokerClient; d
   assert.deepEqual(source.entries.map(entry => entry.path), ["README.md", "payload.bin"]);
   const lease = await workspaces.inspectBroker(read.scope.jobId);
   const imported = await qualifyCheckoutImport({ request: checkoutImport.parse({ version: 1, operationId: randomUUID(), bundle: facts.bundle, source: facts.sourceTree }),
-    source, bundle, lease });
+    source, bundle, lease, runtimeLease: await workspaces.inspectForBroker(read.scope.jobId, 1000) });
   await assert.rejects(collect({ ...read, scope: { ...read.scope, adoptionId: randomUUID() } }));
   await assert.rejects(collect({ ...read, scope: { ...read.scope, generation: 2 } }));
   await assert.rejects(collect({ ...read, completion: { ...read.completion, evidence: { ...evidence, outputDigest: "0".repeat(64) } } }));
