@@ -4,6 +4,9 @@ import { canonicalDigest } from "../../../src/service/canonical-json.ts";
 import { prepareCandidateTree } from "../../../src/service/job-candidate-tree.ts";
 import { z } from "zod";
 import { JobRuntimeClient, runtimeClientConfiguration } from "../../../src/service/job-runtime-client.ts";
+import { JobBrokerClient } from "../../../src/service/job-broker-client.ts";
+import { JobEffects } from "../../../src/service/job-effects.ts";
+import { effectsCoverageActive } from "../../../src/service/job-effects-contract.ts";
 import { JobCandidateClient } from "../../../src/service/job-candidate-client.ts";
 
 assert.equal(process.getuid?.(), 61001); assert.equal(process.getgid?.(), 61002);
@@ -22,6 +25,23 @@ assert.deepEqual(await client.controlCandidates({ action: "status", scope }), ad
 await assert.rejects(client.controlCandidates({ action: "synchronize", authority: { ...scope, adoptionId: adoption.adoptionId, phase: "active" } }));
 assert.equal((await client.controlCandidates({ action: "seal", scope })).registry.authority?.phase, "quiesced");
 assert.equal((await client.controlCandidates({ action: "adopt", adoption })).registry.authority?.phase, "quiesced");
+const broker = new JobBrokerClient(JSON.parse(process.argv[5]));
+assert.equal(process.getgroups?.().includes(broker.config.clientGid), true);
+assert.notEqual(broker.config.clientGid, config.executionGid);
+assert.equal(process.getgroups?.().includes(2000), false, "Broker control access cannot join the credential worker group");
+const runtimeIdentity = await runtime.inventory();
+const effects = new JobEffects({ installationId, runtimePolicyDigest: runtimeIdentity.registry.policyDigest, broker: broker.config.identity, allocator: identity },
+  { runtime, broker, allocator: client });
+const lifecycleJob = randomUUID(), lifecycleAdoption = { jobId: lifecycleJob, previousGeneration: 0, adoptionId: randomUUID() };
+const lifecycle = await effects.adopt(lifecycleAdoption); assert.equal(lifecycle.generation, 1);
+assert.equal(effectsCoverageActive(lifecycle.coverage), true);
+assert.equal(lifecycle.coverage.runtime.registry.jobs.find(job => job.jobId === lifecycleJob)?.adoptionId, lifecycleAdoption.adoptionId);
+assert.equal(lifecycle.coverage.broker.registry.jobs.find(job => job.jobId === lifecycleJob)?.adoptionId, lifecycleAdoption.adoptionId);
+assert.equal(lifecycle.coverage.allocator.registry.authority?.adoptionId, lifecycleAdoption.adoptionId);
+const cleanup = await effects.quiesce({ jobId: lifecycleJob, generation: 1 });
+assert.equal(cleanup.kind, "quiesced"); assert.equal(cleanup.coverage.broker.scopes.length, 0);
+assert.equal(cleanup.coverage.allocator.registry.authority?.phase, "quiesced");
+const replay = await effects.adopt(lifecycleAdoption); assert.equal(effectsCoverageActive(replay.coverage), false);
 let captureEvidence: { candidateCaptureViaRuntime: true; existingWorkspaceLeaseUnchanged: true; adoption: { jobId: string; previousGeneration: number; adoptionId: string } } | null = null;
 if (process.argv[4] !== "none") {
   const existingJobId = z.uuid().parse(process.argv[4]), captureAdoption = { jobId: existingJobId, previousGeneration: 0, adoptionId: randomUUID() };
@@ -38,4 +58,4 @@ if (process.argv[4] !== "none") {
   captureEvidence = { candidateCaptureViaRuntime: true, existingWorkspaceLeaseUnchanged: true, adoption: captureAdoption };
 }
 process.stdout.write(JSON.stringify({ allocatorControlViaRuntime: true, actualRootProvisioning: true, repeatedIdentityStable: true,
-  wrongEpochRefusedBeforeMutation: true, synchronizeUnavailable: true, sealedReplayNeverReactivated: true, clientUid: 61001, executionGroupAbsent: true, captureEvidence }));
+  wrongEpochRefusedBeforeMutation: true, synchronizeUnavailable: true, sealedReplayNeverReactivated: true, clientUid: 61001, executionGroupAbsent: true, actualThreeBackendLifecycle: true, lifecycleCleanupDigest: cleanup.evidenceDigest, captureEvidence }));

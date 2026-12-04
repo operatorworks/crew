@@ -57,12 +57,15 @@ crew_bound=1
 install -m 0555 "$crew_programs/job-workspace" /opt/crew/runtime/bin/job-workspace
 install -m 0555 "$crew_runtime/coding-tools/node" /opt/crew/runtime/bin/node
 [[ $(/opt/crew/runtime/bin/node --version) == v24.22.3 ]] || fail 'wrong pinned Node'
-for source in job-operation-contract.ts job-candidate-contract.ts job-candidate-lifecycle.ts job-candidate-client.ts job-candidate-storage.ts job-candidates.ts job-candidate-tree.ts job-git-objects.ts job-workspace-allocation.ts job-workspace-contract.ts job-workspace-service.ts canonical-json.ts job-runtime-state.ts job-runtime-api-contract.ts job-runtime.ts job-runtime-service.ts job-runtime-client.ts job-workspace-snapshot.ts job-workspace-snapshot-contract.ts job-docker.ts job-tools.ts job-tool-progress-protocol.ts job-workspace-client.ts job-network-namespace.ts job-egress-firewall.ts job-egress-contract.ts job-egress-coverage.ts job-egress-policy.ts job-egress.ts webhook-target.ts;do
-  install -m 0644 "$GITHUB_WORKSPACE/src/service/$source" "$crew_programs/app/src/service/$source"
+for source in "$GITHUB_WORKSPACE/src/service/"*.ts;do
+  [[ -f $source && ! -L $source ]] || fail 'service proof source must be a regular file'
+  install -m 0644 "$source" "$crew_programs/app/src/service/${source##*/}"
 done
 install -m 0644 "$crew_source/allocator-child.mts" "$crew_programs/app/tests/proof/rootless-quota/allocator-child.mts"
 install -m 0644 "$crew_source/allocator-controller.mjs" "$crew_programs/allocator-controller.mjs"
-install -m 0644 "$GITHUB_WORKSPACE/tests/proof/job-runtime/dns-capture.mjs" "$crew_programs/dns-capture.mjs"
+for source in dns-capture.mjs broker-service.mjs;do
+  install -m 0644 "$GITHUB_WORKSPACE/tests/proof/job-runtime/$source" "$crew_programs/$source"
+done
 for source in "$GITHUB_WORKSPACE/tests/proof/job-runtime/"*.mts "$GITHUB_WORKSPACE/tests/proof/job-runtime/"*.mjs;do
   [[ -f $source && ! -L $source ]] || fail 'runtime proof source must be a regular file'
   install -m 0644 "$source" "$crew_programs/app/tests/proof/job-runtime/${source##*/}"

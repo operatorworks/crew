@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { request } from 'node:http';
 import { startDnsCapture } from './dns-capture.mjs';
+import { startOwnedBroker } from './broker-service.mjs';
 
 assert.equal(process.getuid(), 0); assert.equal(process.env.CREW_EPHEMERAL_ROOTLESS_PROBE, '1');
 const base = process.env.CREW_ALLOCATOR_PROOF_ROOT, output = process.env.CREW_ALLOCATOR_PROOF_OUTPUT;
@@ -19,7 +20,7 @@ const jobs = join(config.stateDirectory, 'jobs');
 const childScript = '/opt/crew/current/tests/proof/rootless-quota/allocator-child.mts', control = '/etc/crew/test-request.json';
 const pauseMode = join(base, 'pause-mode'), observed = join(base, 'pause-observed');
 const original = readFileSync(configPath);
-const children = new Map(); let unitStarted = false, evidence, childSequence = 0, dnsCapture;
+const children = new Map(); let unitStarted = false, evidence, childSequence = 0, dnsCapture, ownedBroker;
 const command = (file, args, options = {}) => execFileSync(file, args, { encoding: 'utf8', timeout: 30000, maxBuffer: 1024 * 1024, ...options });
 function configured(helper = realHelper) { writeFileSync(configPath, JSON.stringify({ ...config, helper }), { mode: 0o600 }); }
 function begin(kind, jobId) {
@@ -156,6 +157,8 @@ try {
   runtimeConfig.policyDigest = (await import('./app/src/service/job-runtime-service.ts')).jobRuntimePolicyDigest(productionConfig);
   runtimeConfig.runtimeConfigurationPath = join(runtimeRoot, 'runtime.json');
   writeFileSync(runtimeConfig.runtimeConfigurationPath, JSON.stringify(productionConfig), { mode: 0o640 }); chownSync(runtimeConfig.runtimeConfigurationPath, 0, config.execution.gid);
+  ownedBroker = await startOwnedBroker({ workspaces: runtimeConfig.workspaces, installationId: config.installationId, executionUid: config.execution.uid,
+    databaseUrl: process.env.CREW_RELAY_DATABASE_URL, node, output });
   const runtimeConfigPath = join(runtimeRoot, 'config.json'); writeFileSync(runtimeConfigPath, JSON.stringify(runtimeConfig), { mode: 0o600 }); chownSync(runtimeConfigPath, config.execution.uid, config.execution.gid);
   dnsCapture = await startDnsCapture(output);
   const runtimeProbe = spawn('/usr/sbin/runuser', ['--user', 'crew-rootless-probe', '--', '/usr/bin/env', '-i', node, join(base, 'app/tests/proof/job-runtime/controller.mts'), runtimeConfigPath], { detached: true, env: {}, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -171,8 +174,8 @@ try {
   assert.equal(clientAccess, 'worker_api_only');
   const beforeProxyProjectId = JSON.parse(readFileSync(join(config.stateDirectory, 'registry.json'))).nextProjectId;
   const candidateAccess = JSON.parse(command('/usr/sbin/runuser', ['--user', 'crew-runtime-proof-client', '--', '/usr/bin/env', '-i', node,
-    join(base, 'app/tests/proof/job-runtime/candidate-client.mts'), JSON.stringify(runtimeConfig.api), runtimeConfig.installationId, scenario === 'baseline' ? jobB : 'none']));
-  assert.equal(candidateAccess.allocatorControlViaRuntime, true); assert.equal(candidateAccess.executionGroupAbsent, true);
+    join(base, 'app/tests/proof/job-runtime/candidate-client.mts'), JSON.stringify(runtimeConfig.api), runtimeConfig.installationId, scenario === 'baseline' ? jobB : 'none', JSON.stringify(ownedBroker.client)]));
+  assert.equal(candidateAccess.allocatorControlViaRuntime, true); assert.equal(candidateAccess.executionGroupAbsent, true); assert.equal(candidateAccess.actualThreeBackendLifecycle, true);
   if (scenario === 'baseline') assert.equal(candidateAccess.captureEvidence.candidateCaptureViaRuntime, true);
   assert.equal(JSON.parse(readFileSync(join(config.stateDirectory, 'registry.json'))).nextProjectId, beforeProxyProjectId, 'Control proxy cannot reserve workspace capacity');
   writeFileSync(join(runtimeRoot, 'output/candidate-client-access.json'), JSON.stringify(candidateAccess));
@@ -313,6 +316,8 @@ exec /opt/crew/runtime/bin/job-workspace "$@"
   await dnsCapture.finish();
   evidence = { privilegedWorkspaceAllocator: 'passed', actualKernelPoolLock: true, competingOwnerRefused: true, beforeAndAfterPhysicalSetupCrashRecovered: true, stableProjectIds: true, unusedByteReservationsEnforced: true, noCapacityOvercommitOnRetry: true, actualRootlessWritesUnderAssignedUid: true, actualProjectEDQUOT: true, siblingWritableAtQuota: true, unknownPhysicalDirectoryHeld: true, lostRegistryHeld: true, incompleteAtomicWritesDiscarded: true, actualSystemdUnitAndPrivateUnixApi: true, productionHostQualification: 'unrun', runtimeOperationIntegration: 'passed-offline' };
 } finally {
+  let brokerCleanupFailure;
+  try { await ownedBroker?.close(); } catch (error) { brokerCleanupFailure = error; }
   if (unitStarted) command('/usr/bin/systemctl', ['stop', 'crew-workspace-allocator.service']);
   writeFileSync(join(output, 'allocator-unit-journal.log'), command('/usr/bin/journalctl', ['--no-pager', '--unit', 'crew-workspace-allocator.service', '--lines', '120']));
   const pending = [...children];
@@ -323,6 +328,10 @@ exec /opt/crew/runtime/bin/job-workspace "$@"
   if (existsSync(runtimeOutput) && !existsSync(join(output, 'coding-runtime'))) command('/usr/bin/cp', ['-a', runtimeOutput, join(output, 'coding-runtime')]);
   for (const id of containers) docker('rm', '--force', id);
   writeFileSync(configPath, original, { mode: 0o600 });
+  if (brokerCleanupFailure) throw brokerCleanupFailure;
 }
 assert.ok(evidence);
-writeFileSync(join(output, 'result.json'), JSON.stringify({ ...evidence, allKnownContainersRemoved: true, allocatorUnitStopped: true, helperChildrenReaped: true }));
+const brokerCleanup = JSON.parse(readFileSync(join(output, 'broker-lifecycle.json'), 'utf8'));
+assert.equal(brokerCleanup.ownedServiceReaped, true); assert.equal(brokerCleanup.emptyOwnedCgroupRemoved, true);
+writeFileSync(join(output, 'result.json'), JSON.stringify({ ...evidence, actualThreeBackendLifecycle: true, rootBrokerServiceStopped: true,
+  allKnownContainersRemoved: true, allocatorUnitStopped: true, helperChildrenReaped: true }));

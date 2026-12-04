@@ -1,0 +1,80 @@
+import assert from 'node:assert/strict';
+import { spawn, execFileSync } from 'node:child_process';
+import { chmod, chown, lstat, mkdir, readFile, readdir, rmdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
+
+/** Only the existing owned, disposable CI VM may install this fixture. It
+ * starts the production Root service and uses generated credentials exclusively. */
+export async function startOwnedBroker({ workspaces, installationId, executionUid, databaseUrl, node, output }) {
+  assert.equal(process.getuid(), 0); assert.equal(process.env.CREW_EPHEMERAL_ROOTLESS_PROBE, '1');
+  assert.equal(process.env.GITHUB_ACTIONS, 'true'); assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted');
+  assert.equal(process.env.ImageOS, 'ubuntu24'); assert.match(databaseUrl, /^postgres:\/\/postgres:fixture-only@127\.0\.0\.1:/);
+  const source = '/opt/crew-relay-proof-source', root = '/var/lib/crew/broker-proof', state = join(root, 'state');
+  const apiDirectory = '/var/lib/crew/broker-api-proof', cgroupRoot = '/sys/fs/cgroup/crew-broker-native-proof';
+  const configPath = '/etc/crew/proof-broker.json', credentialsPath = '/etc/crew/proof-broker-hosts.yml';
+  const command = (file, args) => execFileSync(file, args, { env: {}, encoding: 'utf8', timeout: 30000, maxBuffer: 1024 * 1024 });
+  for (const path of [root, apiDirectory, cgroupRoot, configPath, credentialsPath])
+    await assert.rejects(lstat(path), error => error.code === 'ENOENT');
+  // The copy is fixture-owned. Never follow its symlinks into the checkout.
+  command('/usr/bin/chown', ['-R', '-h', '0:0', source]);
+  assert.throws(() => command('/usr/bin/getent', ['group', '3000']));
+  command('/usr/sbin/groupadd', ['--gid', '3000', 'crew-proof-broker-clients']);
+  command('/usr/sbin/usermod', ['--append', '--groups', 'crew-proof-broker-clients', 'crew-runtime-proof-client']);
+  await mkdir(root, { mode: 0o700 }); await mkdir(state, { mode: 0o700 });
+  await mkdir(apiDirectory, { mode: 0o750 }); await chown(apiDirectory, 0, 3000);
+  await mkdir(cgroupRoot, { mode: 0o700 }); await chmod(cgroupRoot, 0o700);
+  await writeFile(join(cgroupRoot, 'cgroup.subtree_control'), '+cpu +memory +pids');
+  const ownerUid = (await lstat(process.env.GITHUB_WORKSPACE)).uid;
+  assert.ok(ownerUid >= 1000 && ownerUid !== 2000);
+  await writeFile(credentialsPath, 'github.com:\n  user: fixture\n  oauth_token: fixture_only_never_a_live_operator_token_123456\n', { mode: 0o600 });
+  await chown(credentialsPath, ownerUid, ownerUid);
+  const hooks = join(source, '.proof/broker-hooks'); await mkdir(hooks, { mode: 0o755 });
+  command('/usr/bin/install', ['-m', '0555', join(process.env.GITHUB_WORKSPACE, '.proof/bin/job-git-push-guard'), join(hooks, 'pre-push')]);
+  for (const name of ['job-broker-service-launch', 'job-broker-launch', 'job-git-credential'])
+    command('/usr/bin/install', ['-m', '0555', join(process.env.GITHUB_WORKSPACE, '.proof/bin', name), '/opt/crew/runtime/bin/' + name]);
+  const programs = [node, ...['job-broker-service-launch', 'job-broker-launch', 'job-git-credential'].map(name => '/opt/crew/runtime/bin/' + name),
+    join(hooks, 'pre-push'), ...(await readdir(join(source, 'src/service'))).filter(name => name.endsWith('.ts')).map(name => join(source, 'src/service', name))];
+  await writeFile(join(output, 'broker-source-and-binary-hashes.txt'), command('/usr/bin/sha256sum', programs));
+  const config = { version: 1, installationId, instanceId: randomUUID(), directory: state, databaseUrl, executionUid, workspaces,
+    credentials: { credentialUid: 2000, github: { kind: 'gh_hosts_file', path: credentialsPath, ownerUid, account: 'fixture' }, ssh: null },
+    dispatch: { cgroupRoot, credentialUid: 2000, credentialGid: 2000, launcher: '/opt/crew/runtime/bin/job-broker-launch', node,
+      worker: join(source, 'src/service/job-broker-worker.ts'), programs: { credentialHelper: '/opt/crew/runtime/bin/job-git-credential', hooksDirectory: hooks } },
+    api: { socket: join(apiDirectory, 'broker.sock'), clientGid: 3000 } };
+  await writeFile(configPath, JSON.stringify(config), { mode: 0o600 });
+  const launcher = '/opt/crew/runtime/bin/job-broker-service-launch';
+  const initialized = JSON.parse(command(launcher, [state, node, join(source, 'src/service/job-broker-initialize.ts'), configPath]));
+  assert.equal(initialized.event, 'crew.broker.initialized');
+  const client = { ...config.api, identity: initialized.identity };
+  const child = spawn(launcher, [state, node, join(source, 'src/service/job-broker-service.ts'), configPath],
+    { env: {}, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  let stdout = '', stderr = '', closed = false;
+  child.stdout.on('data', bytes => { stdout += bytes.toString(); }); child.stderr.on('data', bytes => { stderr += bytes.toString(); });
+  const done = new Promise((resolve, reject) => { child.once('error', reject); child.once('close', (code, signal) => { closed = true; resolve({ code, signal }); }); });
+  let closing;
+  const close = () => closing ??= (async () => {
+    try {
+      if (!closed) process.kill(-child.pid, 'SIGTERM');
+      const result = await Promise.race([done, delay(15000, undefined, { ref: false }).then(() => { throw new Error('Owned broker did not stop'); })]);
+      assert.equal(result.code, 0, stderr); assert.equal(result.signal, null); assert.equal(stdout, '');
+      assert.equal((await readFile(join(cgroupRoot, 'cgroup.procs'), 'utf8')).trim(), '');
+      assert.match(await readFile(join(cgroupRoot, 'cgroup.events'), 'utf8'), /^populated 0$/m);
+      for (const entry of await readdir(cgroupRoot)) assert.equal((await lstat(join(cgroupRoot, entry))).isDirectory(), false);
+      await rmdir(cgroupRoot);
+      await writeFile(join(output, 'broker-lifecycle.json'), JSON.stringify({ actualRootBrokerService: true, productionNativeLock: true,
+        client, ownedServiceReaped: true, emptyOwnedCgroupRemoved: true, generatedCredentialsOnly: true, brokerDispatchQualification: 'separate_proof' }));
+    } finally {
+      if (!closed) { try { process.kill(-child.pid, 'SIGKILL'); } catch (error) { if (error.code !== 'ESRCH') throw error; } await done; }
+      await writeFile(join(output, 'broker-service-stderr.log'), stderr);
+    }
+  })();
+  try {
+    for (let count = 0; count < 300; count++) {
+      if (closed) throw new Error('Owned broker exited before ready: ' + stderr);
+      if (stderr.includes('"event":"crew.broker.ready"')) return { client, close };
+      await delay(100);
+    }
+    throw new Error('Owned broker readiness timeout');
+  } catch (error) { await close(); throw error; }
+}
