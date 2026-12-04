@@ -9,7 +9,7 @@ import { canonicalDigest } from "./canonical-json.ts";
 import { captureWorkspaceSnapshot } from "./job-workspace-snapshot.ts";
 import { workspaceSnapshotRequest } from "./job-workspace-snapshot-contract.ts";
 import { RuntimeRefused } from "./job-runtime-state.ts";
-import { candidateStoragePolicy } from "./job-candidate-contract.ts";
+import { candidateStoragePolicy, candidateTarget } from "./job-candidate-contract.ts";
 import { CandidateStorage } from "./job-candidate-storage.ts";
 import { captureCandidate } from "./job-candidates.ts";
 import { candidateReceiptFromManifest } from "./job-candidate-contract.ts";
@@ -231,10 +231,12 @@ export class WorkspaceAllocator {
     const call = candidateControlServiceRequest.parse(input); this.checkCandidatePool(call.expectedPool);
     const request = call.input;
     const scope = request.action === "synchronize" ? request.authority : request.action === "adopt" ? request.adoption :
-      request.action === "acknowledge" ? request.acknowledgment : request.scope;
+      request.action === "acknowledge" ? request.acknowledgment : request.action === "inspect" ? request.target : request.scope;
     return this.serial(async () => {
       const { saved, reservations } = await this.candidateState();
       let captures = saved.jobs.find(job => job.authority?.jobId === scope.jobId) ?? candidateRegistry.parse({ version: 1, authority: null, attempts: [] });
+      if (request.action === "inspect" && !captures.attempts.some(attempt =>
+        canonicalDigest(candidateTarget.strip().parse(attempt)) === canonicalDigest(request.target))) throw refused();
       // Startup synchronization never starts or retries a capture. It may only
       // initialize a previously unused backend or advance the same fence.
       for (const attempt of captures.attempts) if (attempt.phase.kind === "intent" || (attempt.phase.kind === "uncertain" && !attempt.phase.settlement)) {
@@ -245,6 +247,7 @@ export class WorkspaceAllocator {
         await this.saveCaptures(saved,captures);
       }
       switch (request.action) {
+        case "inspect": return this.candidateCoverage(saved, captures);
         case "synchronize": captures = synchronizeCandidateAuthority(captures,request.authority); break;
         case "adopt": captures = adoptCandidateAuthority(captures,request.adoption); break;
         case "seal": captures = sealCandidateAuthority(captures,request.scope); break;

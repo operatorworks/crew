@@ -246,6 +246,16 @@ exec ${helper} "$@"
   assert.equal(candidateRegistry.parse((await control({ action: "adopt", adoption })).body).authority?.phase,"quiesced");
   assert.equal((await call("/v1/capture-candidate",{ ...capture, operationId: randomUUID(), attemptId: randomUUID(), candidateId: randomUUID() })).status,409);
   assert.equal((await control({ action: "adopt", adoption: { jobId, previousGeneration: 1, adoptionId: randomUUID() } })).status,200);
+  const originalTarget = { ...scope, operationId: capture.operationId, attemptId: capture.attemptId, candidateId: capture.candidateId };
+  const beforeOriginalRead = await readFile(join(state, "candidates.json"));
+  const originalRead = await client.controlCandidates({ action: "inspect", target: originalTarget });
+  assert.equal(originalRead.registry.authority?.generation, 2);
+  assert.equal(originalRead.registry.attempts.find(value => value.attemptId === capture.attemptId)?.phase.kind, "retired");
+  await assert.rejects(client.controlCandidates({ action: "inspect", target: { ...originalTarget, generation: 2 } }), /host_unqualified/);
+  await assert.rejects(client.controlCandidates({ action: "inspect", target: { ...originalTarget, candidateId: randomUUID() } }), /host_unqualified/);
+  assert.deepEqual(await readFile(join(state, "candidates.json")), beforeOriginalRead, "Historical inspection cannot alter the current authority or record");
+  const originalAck = await client.controlCandidates({ action: "acknowledge", acknowledgment: { ...originalTarget, receiptDigest: canonicalDigest(attempt.phase.receipt) } });
+  assert.equal(originalAck.registry.authority?.generation, 2);
   await writeFile(source,Buffer.alloc(6 * 1024 ** 2,0x71));
   const quotaBefore = JSON.parse(command(helper,["usage",pool,device,"1000000"])); assert.ok(quotaBefore.spaceBytes < 8 * 1024 ** 2);
   const capacity = await call("/v1/capture-candidate",{ ...capture, generation: 2, operationId: randomUUID(), attemptId: randomUUID(), candidateId: randomUUID() });
@@ -271,7 +281,8 @@ exec ${helper} "$@"
     poolAvailableBytes: String(poolFree.bavail * poolFree.bsize), projectReadback, quotaBefore, quotaAfter, quotaRefusesDuplicateRetainedBytes: true,
     sameBootDaemonDeathAndLostReplyRecovered: true, pendingSealWaitedForCallback: true, immutablePrivateZeroPermissionBytes: true,
     sourcePermissionsUnchanged: true, staleFirstDispatchRefused: true, sealedAdoptionCannotReactivate: true, missingRegistryHeld: true,
-    candidateProvisioningStable: true, candidateProvisioningMissingMarkerHeld: true, lateCaptureDidNotAllocate: true, attempt };
+    candidateProvisioningStable: true, candidateProvisioningMissingMarkerHeld: true, lateCaptureDidNotAllocate: true,
+    originalCaptureReadableAndAcknowledgedAfterAdoption: true, attempt };
 } finally {
   if (publicBrokerMount) { if (publicBrokerMounted) command("/bin/umount", [publicBrokerMount]); await rm(publicBrokerMount, { recursive: true, force: true }); }
   await stop();

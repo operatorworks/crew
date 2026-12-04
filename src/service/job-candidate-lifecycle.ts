@@ -51,6 +51,7 @@ export const candidateControllerRequest = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("adopt"), adoption: candidateAdoption }),
   z.strictObject({ action: z.literal("seal"), scope: effectScope }),
   z.strictObject({ action: z.literal("status"), scope: effectScope }),
+  z.strictObject({ action: z.literal("inspect"), target: candidateTarget }),
   z.strictObject({ action: z.literal("acknowledge"), acknowledgment: candidateTarget.extend({ receiptDigest: digest }) }),
 ]);
 export const candidateControlRequest = z.discriminatedUnion("action", [
@@ -63,7 +64,7 @@ export const candidateProvisionRequest = z.strictObject({ version: z.literal(1),
 export const candidateProxyControl = z.strictObject({ version: z.literal(1), expectedIdentity: candidateServiceIdentity, input: candidateControllerRequest });
 export function candidateControlReplyMatches(request: z.infer<typeof candidateControlRequest>, reply: z.infer<typeof candidateServiceCoverage>) {
   const target = request.action === "synchronize" ? request.authority : request.action === "adopt" ? request.adoption :
-    request.action === "acknowledge" ? request.acknowledgment : request.scope;
+    request.action === "acknowledge" ? request.acknowledgment : request.action === "inspect" ? request.target : request.scope;
   const authority = reply.registry.authority;
   if (!authority || authority.jobId !== target.jobId) return false;
   switch (request.action) {
@@ -71,6 +72,10 @@ export function candidateControlReplyMatches(request: z.infer<typeof candidateCo
     case "synchronize": return authority.generation === request.authority.generation && authority.adoptionId === request.authority.adoptionId;
     case "seal": return authority.generation === request.scope.generation && authority.phase === "quiesced";
     case "status": return authority.generation === request.scope.generation;
+    case "inspect": {
+      const attempt = reply.registry.attempts.find(attempt => attempt.attemptId === request.target.attemptId);
+      return !!attempt && canonicalDigest(candidateTarget.strip().parse(attempt)) === canonicalDigest(request.target);
+    }
     case "acknowledge": {
       const attempt = reply.registry.attempts.find(attempt => attempt.attemptId === request.acknowledgment.attemptId);
       return authority.generation >= request.acknowledgment.generation && !!attempt &&

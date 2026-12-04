@@ -3,6 +3,7 @@ import { canonicalDigest } from "./canonical-json.ts";
 import { effectScope } from "./job-operation-contract.ts";
 import { runtimeAdoption, runtimeDispatch, runtimeTarget, runtimeAcknowledgment } from "./job-runtime-state.ts";
 import { brokerRegistryIdentity } from "./job-broker-contract.ts";
+import { candidateTarget } from "./job-candidate-contract.ts";
 import type { JobRuntimeClient } from "./job-runtime-client.ts";
 import type { JobBrokerClient } from "./job-broker-client.ts";
 import type { JobWorkspaces } from "./job-workspace-client.ts";
@@ -96,7 +97,7 @@ export class JobEffects {
       case "runtime": await this.checkedRuntime(); return this.observation(request, await this.backends.runtime.status(runtimeTarget.strip().parse(request.input)));
       case "broker": return this.observation(request, await this.backends.broker.status(request.input));
       case "allocator": {
-        const coverage = await this.backends.allocator.controlCandidates({ action: "status", scope: effectScope.strip().parse(request.input) });
+        const coverage = await this.backends.allocator.controlCandidates({ action: "inspect", target: candidateTarget.strip().parse(request.input) });
         if (canonicalDigest(coverage.identity) !== canonicalDigest(this.identity.allocator)) throw hold();
         const attempt = coverage.registry.attempts.find(attempt => attempt.attemptId === request.input.attemptId);
         return this.observation(request, attempt);
@@ -110,7 +111,7 @@ export class JobEffects {
       case "runtime": await this.checkedRuntime(); return this.observation(request, await this.backends.runtime.acknowledge(runtimeAcknowledgment.strip().parse(request.input)));
       case "broker": return this.observation(request, await this.backends.broker.acknowledge(request.input));
       case "allocator": {
-        const before = await this.backends.allocator.controlCandidates({ action: "status", scope: effectScope.strip().parse(request.input) });
+        const before = await this.backends.allocator.controlCandidates({ action: "inspect", target: candidateTarget.strip().parse(request.input) });
         if (canonicalDigest(before.identity) !== canonicalDigest(this.identity.allocator)) throw hold();
         const coverage = await this.backends.allocator.controlCandidates({ action: "acknowledge", acknowledgment: request.input });
         if (canonicalDigest(coverage.identity) !== canonicalDigest(this.identity.allocator)) throw hold();

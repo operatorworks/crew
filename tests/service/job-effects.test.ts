@@ -10,7 +10,7 @@ import { physicalStartTarget } from "../../src/service/job-physical-start-contra
 import { runtimeCoverage } from "../../src/service/job-runtime-api-contract.ts";
 import { runtimeAdoption } from "../../src/service/job-runtime-state.ts";
 import { brokerCoverage, brokerApiReplies } from "../../src/service/job-broker-api-contract.ts";
-import { candidateRegistry, candidateControlRequest, adoptCandidateAuthority, sealCandidateAuthority } from "../../src/service/job-candidate-lifecycle.ts";
+import { candidateRegistry, candidateServiceCoverage, candidateControlRequest, candidateControlReplyMatches, adoptCandidateAuthority, sealCandidateAuthority, acknowledgeCandidate } from "../../src/service/job-candidate-lifecycle.ts";
 
 function runtimeRequest(scope: { jobId: string; generation: number }) {
   const request = codingToolRequest.parse({ kind: "read", path: "README.md" }), prepared = prepareWorkspaceOperation("read");
@@ -54,11 +54,15 @@ function fixture() {
         const request = candidateControlRequest.parse(input); calls.push("allocator." + request.action);
         if (request.action === "adopt") allocator = adoptCandidateAuthority(allocator, request.adoption);
         else if (request.action === "seal") allocator = sealCandidateAuthority(allocator, request.scope);
-        else if (request.action !== "status") throw new Error("Unexpected allocator operation");
-        return { version: 1, identity: identity.allocator, registry: structuredClone(allocator) };
+        else if (request.action === "acknowledge") allocator = acknowledgeCandidate(allocator, request.acknowledgment);
+        else if (request.action !== "status" && request.action !== "inspect") throw new Error("Unexpected allocator operation");
+        const reply = candidateServiceCoverage.parse({ version: 1, identity: identity.allocator, registry: structuredClone(allocator) });
+        if (!candidateControlReplyMatches(request, reply)) throw new Error("Controlled Root reply does not match its request");
+        return reply;
       }, captureSelected: unused },
   });
   return { effects, scope, adoption, runtime, broker, identity, calls,
+    retainedAllocator(input: unknown) { allocator = candidateRegistry.parse(input); },
     brokerOutage(value: boolean) { brokerUnavailable = value; }, blockRuntimeAdoption(value: Promise<unknown>) { runtimeAdoptionBarrier = value; } };
 }
 test("one adoption spans every backend, and one sealed backend prevents dispatch admission", async () => {
@@ -112,4 +116,17 @@ test("mixed adoption receipts cannot become a successful cleanup even when all b
   assert.equal(effectsCoverageActive(await f.effects.inventory(f.scope)), false);
   await assert.rejects(f.effects.quiesce(f.scope));
   assert.ok(f.calls.includes("runtime.terminate")); assert.ok(f.calls.includes("broker.terminate")); assert.ok(f.calls.includes("allocator.seal"));
+});
+test("allocator readback and result ACK retain the original attempt generation after a newer adoption", async () => {
+  const f = fixture(); await f.effects.adopt(f.adoption);
+  const target = { ...f.scope, operationId: randomUUID(), attemptId: randomUUID(), candidateId: randomUUID() };
+  const actor = { bootId: randomUUID(), pid: 1234, birth: "42" }, evidence = { actor, observedBy: actor, settledAt: new Date().toISOString(), noActiveCopy: true };
+  const attempt = { ...target, requestDigest: "a".repeat(64), actor, phase: { kind: "retired", receiptDigest: "b".repeat(64),
+    settlement: { ...evidence, evidenceDigest: canonicalDigest(evidence) } } };
+  f.retainedAllocator({ version: 1, authority: { jobId: f.scope.jobId, generation: 2, adoptionId: randomUUID(), phase: "active" }, attempts: [attempt] });
+  const read = await f.effects.status({ backend: "allocator", input: { ...target, requestDigest: attempt.requestDigest } });
+  assert.equal(read.attempt.generation, 1);
+  const retired = await f.effects.acknowledge({ backend: "allocator", input: { ...target, receiptDigest: attempt.phase.receiptDigest } });
+  assert.equal(retired.attempt.generation, 1); assert.equal(retired.attempt.phase.kind, "retired");
+  assert.equal(f.calls.includes("allocator.inspect"), true); assert.equal(f.calls.includes("allocator.status"), true);
 });
