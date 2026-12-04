@@ -559,6 +559,11 @@ required death or scope identity is unproven.
 Physical quiescence can retain an unknown operation with real death evidence.
 It does not retire that operation or authorize another generation. Repeated
 cleanup verifies death again while preserving the original retained evidence.
+Graceful shutdown stops admission and finishes each job's cleanup before changing
+the next job's registry entry. This preserves the complete-inventory identity
+check during shutdown. A failed job remains a failure while shutdown attempts
+the remaining jobs. Shutdown failures emit a bounded `crew.broker.shutdown_refused`
+event without provider output or credentials.
 The owned current-host proof combines the actual locked Root registry and
 native scopes, including a lost Ready, one deliberately wrong retained inode,
 an unresolved intent, an orphan scope and an unrelated surviving process.

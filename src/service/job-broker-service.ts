@@ -129,7 +129,11 @@ if (import.meta.main) {
     let closing = false;
     const shutdown = () => { if (closing) return; closing = true;
       const stopped = new Promise<void>(resolve => server.close(() => resolve()));
-      void Promise.allSettled([opened.close(), stopped]).then(results => { if (results.some(result => result.status === "rejected")) process.exitCode = 1; });
+      void Promise.allSettled([opened.close(), stopped]).then(results => {
+        if (results.some(result => result.status === "rejected")) {
+          process.stderr.write('{"event":"crew.broker.shutdown_refused","code":"broker_recovery_required"}\n'); process.exitCode = 1;
+        }
+      });
     };
     process.once("SIGTERM", shutdown); process.once("SIGINT", shutdown);
     process.stderr.write('{"event":"crew.broker.ready"}\n');

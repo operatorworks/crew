@@ -148,8 +148,12 @@ export class JobBroker extends BrokerSupervision {
       const failures: unknown[] = [];
       try {
         const registry = await this.options.state.snapshot();
-        const results = await Promise.allSettled(registry.jobs.map(job => this.terminate({ jobId: job.jobId, generation: job.generation })));
-        failures.push(...results.flatMap(result => result.status === "rejected" ? [result.reason] : []));
+        // Each termination checks the complete registry around kernel inventory.
+        // Shutdown owns these writes, so finish one job before changing another.
+        for (const job of registry.jobs) {
+          try { await this.terminate({ jobId: job.jobId, generation: job.generation }); }
+          catch (error) { failures.push(error); }
+        }
       } catch (error) { failures.push(error); }
       this.execution.cancelAll();
       try { await this.execution.settleAll(); } catch (error) { failures.push(error); }

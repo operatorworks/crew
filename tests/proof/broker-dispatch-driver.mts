@@ -36,6 +36,15 @@ await writeFile(servicePath, JSON.stringify({ version: 1, installationId: config
   dispatch: config.dispatch, api: { socket: socketParent + "/broker.sock", clientGid: 3000 } }), { mode: 0o600 });
 await chmod(servicePath, 0o640); await assert.rejects(readJobBrokerConfiguration(servicePath), /broker_recovery_required/); await chmod(servicePath, 0o600);
 const serviceConfig = await readJobBrokerConfiguration(servicePath);
+// Exercise graceful shutdown with multiple adopted jobs and the actual locked
+// registry. Inventory must not race another cleanup owned by the same shutdown.
+const initial = await openJobBroker(serviceConfig), cleanupJobs: string[] = [];
+for (let i = 0; i < 8; i++) {
+  const jobId = randomUUID(); cleanupJobs.push(jobId);
+  await initial.broker.adopt({ jobId, previousGeneration: 0, adoptionId: randomUUID() });
+}
+await initial.close();
+assert.ok((await initial.state.snapshot()).jobs.every(job => cleanupJobs.includes(job.jobId) && job.phase === "quiescing"));
 const opened = await openJobBroker(serviceConfig);
 const server = await jobBrokerServer(opened.broker, opened.api), broker = new JobBrokerClient(opened.api);
 const pool = new Pool({ connectionString: config.sql.connectionString, application_name: "crew-broker-start-fixture", max: 4, connectionTimeoutMillis: 5000, query_timeout: 10000 });
@@ -109,7 +118,7 @@ try {
   } finally { await barrier.query("ROLLBACK"); barrier.release(); }
   await broker.quiesce({ jobId: config.sql.jobId, generation: 1 });
   const coverage = await broker.inventory(); assert.equal(coverage.inflight.length, 0);
-  assert.equal(coverage.registry.jobs[0].phase, "quiesced");
+  assert.equal(coverage.registry.jobs.find(job => job.jobId === config.sql.jobId)?.phase, "quiesced");
   for (const attempt of coverage.registry.attempts) {
     assert.ok(attempt.phase.kind === "uncertain" && attempt.phase.death);
     await assert.rejects(lstat(join(config.lease.root, "output", attempt.attemptId, "result.json")), { code: "ENOENT" });
@@ -121,7 +130,7 @@ try {
     let stdout = "", stderr = ""; child.stdout.on("data", bytes => { stdout += bytes.toString(); }); child.stderr.on("data", bytes => { stderr += bytes.toString(); });
     await once(child, "close"); assert.equal(child.exitCode, 0, stderr); return JSON.parse(stdout);
   }
-  const ordinary = await role(3000, `import {JobBrokerClient} from '/opt/crew-candidate-allocator/src/service/job-broker-client.ts';const client=new JobBrokerClient(${JSON.stringify(opened.api)});const coverage=await client.inventory();process.stdout.write(JSON.stringify({uid:process.getuid(),attempts:coverage.registry.attempts.length,phase:coverage.registry.jobs[0].phase}));`);
+  const ordinary = await role(3000, `import {JobBrokerClient} from '/opt/crew-candidate-allocator/src/service/job-broker-client.ts';const client=new JobBrokerClient(${JSON.stringify(opened.api)});const coverage=await client.inventory();process.stdout.write(JSON.stringify({uid:process.getuid(),attempts:coverage.registry.attempts.length,phase:coverage.registry.jobs.find(job=>job.jobId===${JSON.stringify(config.sql.jobId)}).phase}));`);
   assert.deepEqual(ordinary, { uid: 3000, attempts: 3, phase: "quiesced" });
   const denied = await role(2000, `import {createConnection} from 'node:net';const socket=createConnection(${JSON.stringify(opened.api.socket)});socket.once('connect',()=>{socket.destroy();process.exitCode=1;});socket.once('error',error=>process.stdout.write(JSON.stringify({uid:process.getuid(),code:error.code})));`);
   assert.deepEqual(denied, { uid: 2000, code: "EACCES" });
@@ -177,7 +186,7 @@ try {
     sourceDescriptorsClosed: true, allThreeScopesPhysicallyDead: true, newBrokerCatalogTools: "not_enabled",
     actualPrivateUnixApi: true, configurationPrivacyEnforced: true, wrongEpochRejectedBeforeMutation: true, ordinaryControlGroupClientWorked: true, credentialUidSocketAccessDenied: true,
     activeSocketNeverReplaced: true, lostReplyDidNotRetry: true, journalOutsideWorkspaceQuota: true, shutdownHeldWithoutKillingOrphan: true,
-    actualFacadeBrokerAndAllocator: true, facadeGatedNativeScopes: 1, facadeRuntimeCoverage: "controlled" };
+    actualFacadeBrokerAndAllocator: true, facadeGatedNativeScopes: 1, facadeRuntimeCoverage: "controlled", gracefulMultiJobShutdown: true };
 } finally {
   const results = await Promise.allSettled([opened.close(), stopTransport(), pool.end(), (async () => { if (orphan) { orphan.stdin?.destroy(); orphan.kill("SIGKILL"); if (orphanClosed) await orphanClosed; } })()]);
   for (const [index, result] of results.entries()) if (result.status === "rejected" && !(index === 0 && shutdownHeld)) throw result.reason;
