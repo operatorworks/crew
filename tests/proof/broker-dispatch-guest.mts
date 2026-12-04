@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { chmod, chown, mkdir, readFile, readdir, rm, rmdir, statfs, utimes, writeFile } from "node:fs/promises";
+import { chmod, chown, lstat, mkdir, readFile, readdir, rm, rmdir, statfs, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
@@ -14,7 +14,7 @@ export async function qualifyBrokerDispatch(workspaces: z.infer<typeof workspace
   const base = "/var/lib/crew-candidate-allocator-proof", prefix = "/opt/crew-candidate-allocator";
   const cgroups = "/sys/fs/cgroup", cgroupRoot = join(cgroups, "crew-broker-dispatch-fixture");
   assert.notEqual((await statfs(cgroups)).type, 0x63677270);
-  const sql: unknown = JSON.parse(await readFile("/run/crew-broker-dispatch-owned.json", "utf8"));
+  const sql = z.object({ connectionString: z.string(), installationId: z.uuid(), instanceId: z.uuid() }).passthrough().parse(JSON.parse(await readFile("/run/crew-broker-dispatch-owned.json", "utf8")));
   const state = join(base, "broker-state"), credentialsFile = join(base, "selected-hosts.yml"), path = join(base, "broker-config.json");
   const command = (file: string, args: string[]) => execFileSync(file, args, { env: {}, encoding: "utf8", timeout: 10000 });
   await mkdir(state, { mode: 0o700 });
@@ -32,14 +32,37 @@ export async function qualifyBrokerDispatch(workspaces: z.infer<typeof workspace
   try {
     await writeFile(join(cgroups, "cgroup.subtree_control"), "+cpu +memory +pids");
     await mkdir(cgroupRoot, { mode: 0o700 }); await writeFile(join(cgroupRoot, "cgroup.subtree_control"), "+cpu +memory +pids");
+    const initializedConfig = join(base, "initialize-config.json");
+    const serviceConfig = { version: 1, installationId: sql.installationId, instanceId: sql.instanceId, directory: state, databaseUrl: sql.connectionString,
+      executionUid: 1000, workspaces, credentials: { credentialUid: 2000, github: { kind: "gh_hosts_file", path: credentialsFile, ownerUid: 1000, account: "fixture" }, ssh: null },
+      dispatch: { cgroupRoot, credentialUid: 2000, credentialGid: 2000, launcher: prefix + "/bin/job-broker-launch", node: prefix + "/bin/node",
+        worker: prefix + "/src/service/job-broker-worker.ts", programs: { credentialHelper: prefix + "/bin/job-git-credential", hooksDirectory: prefix + "/hooks" } },
+      api: { socket: "/var/lib/crew-broker-api-proof/broker.sock", clientGid: 3000 } };
+    async function initialize(value: unknown) {
+      await writeFile(initializedConfig, JSON.stringify(value), { mode: 0o600 });
+      const child = spawn(prefix + "/bin/job-broker-service-launch", [state, prefix + "/bin/node", prefix + "/src/service/job-broker-initialize.ts", initializedConfig], { env: {}, stdio: ["ignore", "pipe", "pipe"] });
+      let out = "", err = ""; child.stdout.on("data", bytes => { out += bytes.toString(); }); child.stderr.on("data", bytes => { err += bytes.toString(); });
+      await once(child, "close"); return { code: child.exitCode, out, err };
+    }
+    const refused = await initialize({ ...serviceConfig, workspaces: { ...workspaces, device: String((await lstat(state)).dev) } });
+    assert.equal(refused.code, 1); assert.match(refused.err, /initialization_refused/); assert.deepEqual(await readdir(state), []);
+    const provisioned = await initialize(serviceConfig); assert.equal(provisioned.code, 0, provisioned.err);
+    z.object({ event: z.literal("crew.broker.initialized") }).parse(JSON.parse(provisioned.out));
+    assert.deepEqual((await readdir(state)).sort(), ["broker-instance.json", "broker.json"]);
+    const repeated = await initialize(serviceConfig); assert.equal(repeated.code, 1); assert.match(repeated.err, /initialization_refused/);
+    await rm(initializedConfig);
     child = spawn(prefix + "/bin/job-broker-service-launch", [state, prefix + "/bin/node", prefix + "/tests/proof/broker-dispatch-driver.mts", path], { env: {}, stdio: ["ignore", "pipe", "pipe"] });
     closed = once(child, "close"); let stdout = "", stderr = "";
     child.stdout?.on("data", bytes => { stdout += bytes.toString(); assert.ok(Buffer.byteLength(stdout) < 32768); });
     child.stderr?.on("data", bytes => { stderr += bytes.toString(); assert.ok(Buffer.byteLength(stderr) < 65536); });
     await closed; assert.equal(child.exitCode, 0, stderr);
-    return z.strictObject({ productionDispatch: z.literal("passed"), actualSqlClaimRefused: z.literal(true), gatedNativeScopes: z.literal(3), selectedCredentialNeverRead: z.literal(true),
+    const verified = z.strictObject({ productionDispatch: z.literal("passed"), actualSqlClaimRefused: z.literal(true), gatedNativeScopes: z.literal(3), selectedCredentialNeverRead: z.literal(true),
       noWorkerRepositoryOrResult: z.literal(true), duplicateDidNotLaunch: z.literal(true), stopWaitedForActualSqlAndCandidateDescriptors: z.literal(true),
-      sourceDescriptorsClosed: z.literal(true), allThreeScopesPhysicallyDead: z.literal(true), newBrokerCatalogTools: z.literal("not_enabled") }).parse(JSON.parse(stdout));
+      sourceDescriptorsClosed: z.literal(true), allThreeScopesPhysicallyDead: z.literal(true), newBrokerCatalogTools: z.literal("not_enabled"),
+      actualPrivateUnixApi: z.literal(true), configurationPrivacyEnforced: z.literal(true), wrongEpochRejectedBeforeMutation: z.literal(true),
+      ordinaryControlGroupClientWorked: z.literal(true), credentialUidSocketAccessDenied: z.literal(true), activeSocketNeverReplaced: z.literal(true), lostReplyDidNotRetry: z.literal(true),
+      journalOutsideWorkspaceQuota: z.literal(true), shutdownHeldWithoutKillingOrphan: z.literal(true) }).parse(JSON.parse(stdout));
+    return { ...verified, explicitNativeInitialization: true, repeatedInitializationRefused: true };
   } finally {
     child?.kill("SIGKILL"); if (closed) await closed;
     for (const name of await readdir(cgroupRoot)) if (name.startsWith("crew-attempt-")) {

@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { JobBroker } from "../../src/service/job-broker.ts";
-import { BrokerDispatch, brokerDispatchConfiguration } from "../../src/service/job-broker-dispatch.ts";
+import { BrokerDispatch } from "../../src/service/job-broker-dispatch.ts";
+import { brokerDispatchConfiguration } from "../../src/service/job-broker-program-contract.ts";
 
 test("ordinary callers cannot construct production dispatch or inspect supplied service dependencies", () => {
   assert.notEqual(process.getuid?.(), 0);

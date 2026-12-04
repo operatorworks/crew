@@ -38,7 +38,10 @@ const physicalStartConsumers = new Set([
 ].map(path => canonical(join(root, path))));
 const brokerDispatcher = canonical(join(root, 'src/service/job-broker-dispatch.ts'));
 const brokerDispatchConsumers = new Set(['src/service/job-broker.ts', 'src/service/job-broker-service.ts', 'tests/proof/broker-dispatch-driver.mts', 'tests/service/job-broker-dispatch.test.ts'].map(path => canonical(join(root, path))));
+const brokerService = canonical(join(root, 'src/service/job-broker-service.ts'));
+const brokerServiceConsumers = new Set(['src/service/job-broker-initialize.ts', 'tests/proof/broker-dispatch-driver.mts', 'tests/service/job-broker-api.test.ts'].map(path => canonical(join(root, path))));
 for (const consumers of [brokerProcessesConsumers, brokerStateConsumers, brokerCredentialConsumers, brokerCandidateConsumers, physicalStartConsumers]) consumers.add(brokerDispatcher);
+for (const consumers of [brokerProcessesConsumers, brokerStateConsumers, physicalStartConsumers]) consumers.add(canonical(join(root, 'src/service/job-broker-service.ts')));
 for (const consumers of [brokerSupervisorConsumers, brokerProcessesConsumers, brokerStateConsumers, brokerCredentialConsumers, brokerCandidateConsumers, physicalStartConsumers]) consumers.add(canonical(join(root, 'tests/proof/broker-dispatch-driver.mts')));
 const inside = (path) => path === protectedRoot || path.startsWith(`${protectedRoot}${sep}`);
 const configFile = ts.readConfigFile(join(root, 'tsconfig.json'), ts.sys.readFile);
@@ -75,6 +78,7 @@ for (const file of files) {
     if (target === brokerCandidates && !brokerCandidateConsumers.has(importer)) report(file, 'broker-candidate-only-edge');
     if (target === physicalStartModule && !physicalStartConsumers.has(importer)) report(file, 'physical-service-only-edge');
     if (target === brokerDispatcher && !brokerDispatchConsumers.has(importer)) report(file, 'broker-dispatch-only-edge');
+    if (target === brokerService && !brokerServiceConsumers.has(importer)) report(file, 'broker-service-only-edge');
     if (inside(target) && !inside(importer) && !privateConsumers.has(importer)) report(file, 'private-edge');
     if (target === support && !behaviorSuites.has(importer)) report(file, 'private-support-edge');
     if (tests.has(target) && !tests.has(importer)) report(file, 'private-test-edge');

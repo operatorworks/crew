@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { canonicalDigest } from "./canonical-json.ts";
 import { effectScope } from "./job-operation-contract.ts";
-import { brokerAdoption, brokerTarget, type BrokerAttempt } from "./job-broker-contract.ts";
+import { brokerAdoption, brokerTarget, brokerAttemptScope } from "./job-broker-contract.ts";
 import { BrokerState, BrokerStateRefused } from "./job-broker-state.ts";
 import { BrokerProcesses } from "./job-broker-processes.ts";
 import { BrokerDispatch, type BrokerDispatchOptions } from "./job-broker-dispatch.ts";
@@ -13,11 +13,6 @@ export class BrokerCleanupRefused extends BrokerStateRefused {
   }
 }
 const hold = () => new BrokerStateRefused("broker_recovery_required");
-const launchOf = (attempt: BrokerAttempt) => attempt.phase.kind === "uncertain" ? attempt.phase.launch : attempt.phase;
-const scopeOf = (attempt: BrokerAttempt) => {
-  const launch = launchOf(attempt);
-  return "handle" in launch ? launch.handle : "scope" in launch ? launch.scope : null;
-};
 
 /** Root physical supervision. The retained registry and complete kernel
  * inventory must agree; neither is permission to launch or repeat an effect. */
@@ -31,7 +26,7 @@ export class BrokerSupervision {
     const orphanedScopes = scopes.filter(scope => !registry.attempts.some(attempt => attempt.attemptId === scope.attemptId));
     const changedScopes = scopes.filter(scope => {
       const attempt = registry.attempts.find(attempt => attempt.attemptId === scope.attemptId);
-      const original = attempt && scopeOf(attempt);
+      const original = attempt && brokerAttemptScope(attempt);
       return original && original.cgroupInode !== scope.cgroupInode;
     });
     return { registry, scopes, orphanedScopes, changedScopes };
@@ -118,6 +113,7 @@ export class BrokerSupervision {
  * immutable candidate storage and the allocator alongside physical supervision. */
 export class JobBroker extends BrokerSupervision {
   private readonly execution: BrokerDispatch;
+  private closing: Promise<void> | null = null;
   constructor(options: BrokerDispatchOptions) {
     if (process.getuid?.() !== 0 || process.geteuid?.() !== 0) throw hold();
     super(options); this.execution = new BrokerDispatch(options);
@@ -129,7 +125,8 @@ export class JobBroker extends BrokerSupervision {
   }
   dispatch(input: unknown) { return this.execution.dispatch(input); }
   override async adopt(input: unknown) {
-    const value = brokerAdoption.parse(input); await this.execution.settle(value); return super.adopt(value);
+    if (this.closing) throw hold();
+    const value = brokerAdoption.parse(input); await this.execution.settle(value); if (this.closing) throw hold(); return super.adopt(value);
   }
   override async inventory() { return { ...await super.inventory(), inflight: this.execution.inventory() }; }
   override async acknowledge(input: unknown) {
@@ -137,10 +134,31 @@ export class JobBroker extends BrokerSupervision {
     await this.execution.settle(target, target.attemptId); return super.acknowledge(input);
   }
   override async terminate(input: unknown) {
-    const scope = effectScope.parse(input); await this.execution.seal(scope);
+    const scope = effectScope.parse(input), failures: unknown[] = [];
+    try { await this.execution.seal(scope); } catch (error) { failures.push(error); }
     const results = await Promise.allSettled([super.terminate(scope), this.execution.settle(scope)]);
-    const failures = results.flatMap(result => result.status === "rejected" ? [result.reason] : []);
+    failures.push(...results.flatMap(result => result.status === "rejected" ? [result.reason] : []));
     if (failures.length) throw new BrokerCleanupRefused(failures);
     return (await this.options.state.snapshot()).attempts.filter(attempt => attempt.jobId === scope.jobId);
+  }
+  shutdown() {
+    if (this.closing) return this.closing;
+    this.execution.stopAdmission();
+    this.closing = (async () => {
+      const failures: unknown[] = [];
+      try {
+        const registry = await this.options.state.snapshot();
+        const results = await Promise.allSettled(registry.jobs.map(job => this.terminate({ jobId: job.jobId, generation: job.generation })));
+        failures.push(...results.flatMap(result => result.status === "rejected" ? [result.reason] : []));
+      } catch (error) { failures.push(error); }
+      this.execution.cancelAll();
+      try { await this.execution.settleAll(); } catch (error) { failures.push(error); }
+      try {
+        const coverage = await this.inventory();
+        if (coverage.orphanedScopes.length || coverage.changedScopes.length || coverage.scopes.some(scope => scope.populated || scope.pids.length)) throw hold();
+      } catch (error) { failures.push(error); }
+      if (failures.length) throw new BrokerCleanupRefused(failures);
+    })();
+    return this.closing;
   }
 }

@@ -34,7 +34,7 @@ try {
     await activeVm.fs.mkdir(dirname(join(prefix,path)),{ recursive: true, mode: 0o755 }); await activeVm.fs.writeFile(join(prefix,path),bytes);
     inputs.push({ path, digest: hash(bytes) });
   }
-  for (const path of ["src/service/canonical-json.ts", "src/service/job-broker-state.ts", "src/service/job-broker.ts", "src/service/job-broker-dispatch.ts", "src/service/job-broker-wire.ts", "src/service/job-broker-worker-contract.ts", "src/service/job-git-bundle-contract.ts", "src/service/job-broker-processes.ts", "src/service/job-workspace-contract.ts", "src/service/job-broker-contract.ts", "src/service/job-broker-launch-contract.ts",
+  for (const path of ["src/service/canonical-json.ts", "src/service/job-broker-state.ts", "src/service/job-broker.ts", "src/service/job-broker-dispatch.ts", "src/service/job-broker-wire.ts", "src/service/job-broker-worker-contract.ts", "src/service/job-broker-program-contract.ts", "src/service/job-git-bundle-contract.ts", "src/service/job-broker-processes.ts", "src/service/job-workspace-contract.ts", "src/service/job-broker-contract.ts", "src/service/job-broker-launch-contract.ts",
     "src/service/job-physical-start-contract.ts", "src/service/job-operation-contract.ts", "src/service/job-candidate-contract.ts", "src/service/job-candidate-tree.ts", "src/service/job-git-network.ts",
     "src/service/job-git-objects.ts", "src/service/job-github-contract.ts", "src/service/job-broker-credentials.ts", "src/service/job-broker-credential-contract.ts", "tests/proof/broker-credentials-guest.mts", "tests/fixtures/job-broker-state.mts", "tests/proof/broker-state-guest.mts"])
     await stage(path, await readFile(new URL(path, repository)));

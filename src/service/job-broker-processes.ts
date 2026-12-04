@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { canonicalDigest } from "./canonical-json.ts";
-import { brokerActor, brokerDeath, brokerHandle, brokerScope } from "./job-broker-contract.ts";
+import { brokerActor, brokerDeath, brokerHandle, brokerScope, brokerScopeInventoryEntry as inventoryEntry } from "./job-broker-contract.ts";
 import { brokerLaunchReceipt, brokerResourcePolicy, brokerViewReceipt } from "./job-broker-launch-contract.ts";
 import { brokerWorkspaceLease } from "./job-workspace-contract.ts";
 
@@ -12,7 +12,6 @@ const uuid = z.uuid().overwrite(value => value.toLowerCase()), inode = brokerHan
 const configuration = z.strictObject({ cgroupRoot: z.string().startsWith("/sys/fs/cgroup/"), credentialUid: brokerHandle.shape.credentialUid });
 const scopeIdentity = z.strictObject({ attemptId: uuid, cgroupInode: inode });
 const viewContext = z.strictObject({ lease: brokerWorkspaceLease, mode: brokerViewReceipt.shape.mode });
-const inventoryEntry = scopeIdentity.extend({ populated: z.boolean(), pids: z.array(brokerActor.shape.pid).max(65536) });
 const pidList = z.string().refine(value => value === "" || /^(?:[1-9][0-9]*\n)+$/.test(value))
   .transform(value => value === "" ? [] : value.trimEnd().split("\n").map(value => brokerActor.shape.pid.parse(Number(value))));
 // An open /proc/<pid>/stat descriptor reports ESRCH if the task is reaped

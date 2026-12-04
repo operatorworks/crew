@@ -7,7 +7,7 @@ import { z } from "zod";
 import { canonicalDigest } from "./canonical-json.ts";
 import { effectScope } from "./job-operation-contract.ts";
 import { physicalStartDecision } from "./job-physical-start-contract.ts";
-import { brokerAdoption, brokerAttempt, brokerDeath, brokerExit, brokerHandle, brokerIntent, brokerRegistry, brokerRegistryIdentity, brokerScope, brokerTarget, type BrokerAttempt } from "./job-broker-contract.ts";
+import { brokerAdoption, brokerAttempt, brokerDeath, brokerExit, brokerHandle, brokerIntent, brokerRegistry, brokerRegistryIdentity, brokerScope, brokerTarget, brokerRefusalCode, type BrokerAttempt } from "./job-broker-contract.ts";
 import { operationResult } from "./job-operation-contract.ts";
 
 const identity = brokerRegistryIdentity;
@@ -16,7 +16,7 @@ const configuration = identity.extend({ directory: z.string().refine(value => is
 const completion = z.strictObject({ result: operationResult, exit: brokerExit, death: brokerDeath, outputDigest: z.string().regex(/^[a-f0-9]{64}$/) });
 type Registry = z.infer<typeof brokerRegistry>;
 export class BrokerStateRefused extends Error {
-  readonly code: "broker_recovery_required" | "broker_conflict" | "stale_generation" | "broker_busy" | "broker_capacity";
+  readonly code: z.infer<typeof brokerRefusalCode>;
   constructor(code: BrokerStateRefused["code"]) { super(code); this.name = "BrokerStateRefused"; this.code = code; }
 }
 const refuse = (code: BrokerStateRefused["code"]): never => { throw new BrokerStateRefused(code); };

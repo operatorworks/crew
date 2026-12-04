@@ -1,0 +1,76 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { createServer } from "node:http";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { canonicalDigest } from "../../src/service/canonical-json.ts";
+import { brokerIntent } from "../../src/service/job-broker-contract.ts";
+import { brokerApiRequest, brokerApiReply, brokerCoverage, brokerCoverageSettledFor, brokerReplyMatches } from "../../src/service/job-broker-api-contract.ts";
+import { JobBrokerClient, BrokerClientRefused } from "../../src/service/job-broker-client.ts";
+import { jobBrokerConfiguration, jobBrokerPolicyDigest } from "../../src/service/job-broker-configuration.ts";
+import { openJobBroker, readJobBrokerConfiguration, jobBrokerServer } from "../../src/service/job-broker-service.ts";
+
+const identity = () => ({ installationId: randomUUID(), instanceId: randomUUID(), policyDigest: "f".repeat(64) });
+test("ordinary callers cannot read Root configuration, open a backend, or start the private server", async () => {
+  assert.notEqual(process.getuid?.(), 0);
+  const unreadable = new Proxy({}, { get() { throw new Error("Root dependencies inspected before admission"); } });
+  await assert.rejects(readJobBrokerConfiguration("/must-not-open/operator-configuration"), /broker_recovery_required/);
+  await assert.rejects(openJobBroker(unreadable), /broker_recovery_required/);
+  await assert.rejects(Reflect.apply(jobBrokerServer, undefined, [unreadable, unreadable]), /broker_recovery_required/);
+});
+test("configuration pins credential and control identities while password rotation preserves the public policy digest", () => {
+  const { installationId, instanceId } = identity();
+  const value = jobBrokerConfiguration.parse({ version: 1, installationId, instanceId, directory: "/var/lib/crew/broker", databaseUrl: "postgresql://broker:owned-password@localhost/fixture",
+    executionUid: 1000, workspaces: { socket: "/run/allocator/socket", poolPath: "/pool", poolUuid: randomUUID(), device: "7", policyDigest: "a".repeat(64), executionGid: 1000, writableUid: 65536, writableGid: 65536 },
+    credentials: { credentialUid: 2000, github: { kind: "gh_hosts_file", path: "/selected/hosts.yml", ownerUid: 1000, account: "selected" }, ssh: null },
+    dispatch: { launcher: "/opt/crew/launch", node: "/opt/crew/node", worker: "/opt/crew/worker.ts", programs: { credentialHelper: "/opt/crew/helper", hooksDirectory: "/opt/crew/hooks" }, cgroupRoot: "/sys/fs/cgroup/crew", credentialUid: 2000, credentialGid: 2000 },
+    api: { socket: "/run/broker/socket", clientGid: 3000 } });
+  assert.equal(jobBrokerPolicyDigest(value), jobBrokerPolicyDigest({ ...value, databaseUrl: "postgresql://broker:rotated-password@localhost/fixture" }));
+  assert.notEqual(jobBrokerPolicyDigest(value), jobBrokerPolicyDigest({ ...value, credentials: { ...value.credentials, github: { ...value.credentials.github, account: "other" } } }));
+  for (const api of [{ ...value.api, clientGid: 1000 }, { ...value.api, clientGid: 2000 }]) assert.equal(jobBrokerConfiguration.safeParse({ ...value, api }).success, false);
+  assert.equal(jobBrokerConfiguration.safeParse({ ...value, credentials: { ...value.credentials, credentialUid: 2001 } }).success, false);
+  assert.equal(jobBrokerConfiguration.safeParse({ ...value, databaseUrl: "postgresql://broker@localhost/fixture" }).success, false);
+  for (const socket of [value.directory + "/socket", value.workspaces.poolPath + "/socket"])
+    assert.equal(jobBrokerConfiguration.safeParse({ ...value, api: { ...value.api, socket } }).success, false);
+  assert.equal(jobBrokerConfiguration.parse({ ...value, installationId: value.installationId.toUpperCase() }).installationId, value.installationId);
+});
+test("coverage exposes orphan scopes and manager work, and quiescence is bound to the exact generation and service epoch", () => {
+  const epoch = identity(), jobId = randomUUID(), scope = { jobId, generation: 1 }, empty = brokerCoverage.parse({ registry: { ...epoch, version: 1,
+    jobs: [{ ...scope, adoptionId: randomUUID(), phase: "quiesced" }], attempts: [] }, scopes: [], orphanedScopes: [], changedScopes: [], inflight: [] });
+  assert.equal(brokerCoverageSettledFor(empty, scope, true), true);
+  const orphan = { attemptId: randomUUID(), cgroupInode: "3", populated: false, pids: [] };
+  assert.equal(brokerCoverage.safeParse({ ...empty, scopes: [orphan] }).success, false);
+  const occupied = brokerCoverage.parse({ ...empty, scopes: [orphan], orphanedScopes: [orphan] });
+  assert.equal(brokerCoverageSettledFor(occupied, scope, true), false);
+  const target = { ...scope, ownerId: "fixture", operationId: randomUUID(), attemptId: randomUUID(), backend: "broker", inputDigest: "a".repeat(64), preparedDigest: "b".repeat(64) };
+  const copying = brokerCoverage.parse({ ...empty, inflight: [{ target, cleanupFailed: false }] });
+  assert.equal(brokerCoverageSettledFor(copying, scope, true), false);
+  const request = brokerApiRequest.parse({ version: 1, expectedIdentity: epoch, action: "quiesce", input: scope });
+  const reply = brokerApiReply.parse({ version: 1, identity: epoch, action: "quiesce", scope, coverage: empty });
+  if (reply.action !== "quiesce") assert.fail();
+  assert.equal(brokerReplyMatches(request, reply), true);
+  assert.equal(brokerReplyMatches(request, { ...reply, scope: { ...scope, generation: 2 } }), false);
+  assert.equal(brokerReplyMatches(request, { ...reply, identity: { ...epoch, instanceId: randomUUID() } }), false);
+});
+test("operation replies must retain the original owner, attempt and both compared digests", () => {
+  const epoch = identity(), prepared = { version: 1, backend: "broker", kind: "read_github_issue", descriptorDigest: "c".repeat(64), bindingRevision: 1,
+    authorizationDigest: "d".repeat(64), workspaceLeaseDigest: "e".repeat(64), recipe: { kind: "read_issue", plan: { repository: { host: "github.com", owner: "fixture", name: "repo" }, number: 1 } } };
+  const input = brokerIntent.parse({ jobId: randomUUID(), generation: 1, ownerId: "fixture", operationId: randomUUID(), attemptId: randomUUID(), backend: "broker", inputDigest: "a".repeat(64), preparedDigest: canonicalDigest(prepared), prepared });
+  const request = brokerApiRequest.parse({ version: 1, expectedIdentity: epoch, action: "dispatch", input });
+  const reply = brokerApiReply.parse({ version: 1, identity: epoch, action: "dispatch", attempt: { ...input, phase: { kind: "intent" } } });
+  assert.equal(brokerReplyMatches(request, reply), true);
+  if (reply.action !== "dispatch") assert.fail();
+  for (const changed of [{ ownerId: "another-owner" }, { attemptId: randomUUID() }, { inputDigest: "0".repeat(64) }])
+    assert.equal(brokerReplyMatches(request, { ...reply, attempt: { ...reply.attempt, ...changed } }), false);
+});
+test("the client refuses an ordinary-owned Unix peer before sending a request", async t => {
+  assert.notEqual(process.getuid?.(), 0);
+  const directory = await mkdtemp(join(tmpdir(), "crew-broker-untrusted-peer-")); t.after(() => rm(directory, { recursive: true, force: true }));
+  const socket = join(directory, "socket"); let requests = 0;
+  const server = createServer((_request, response) => { requests++; response.end("{}"); });
+  await new Promise<void>(resolve => server.listen(socket, resolve));
+  try { await assert.rejects(new JobBrokerClient({ socket, clientGid: 3000, identity: identity() }).inventory(), BrokerClientRefused); assert.equal(requests, 0); }
+  finally { await new Promise<void>(resolve => server.close(() => resolve())); }
+});

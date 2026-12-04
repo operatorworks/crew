@@ -1,39 +1,44 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { lstat, readFile, readdir, readlink } from "node:fs/promises";
-import { join } from "node:path";
+import { chmod, chown, lstat, mkdir, readFile, readdir, readlink, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { createInterface } from "node:readline";
+import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { Pool } from "pg";
 import { z } from "zod";
-import { JobBroker } from "../../src/service/job-broker.ts";
-import { BrokerState, BrokerStateRefused } from "../../src/service/job-broker-state.ts";
-import { BrokerProcesses } from "../../src/service/job-broker-processes.ts";
-import { JobPhysicalStarts } from "../../src/service/job-physical-start.ts";
-import { JobWorkspaces, workspaceClientConfiguration } from "../../src/service/job-workspace-client.ts";
-import { JobBrokerCredentials } from "../../src/service/job-broker-credentials.ts";
-import { JobBrokerCandidates } from "../../src/service/job-broker-candidates.ts";
-import { brokerDispatchConfiguration } from "../../src/service/job-broker-dispatch.ts";
+import { JobBrokerClient, BrokerClientRefused } from "../../src/service/job-broker-client.ts";
+import { openJobBroker, readJobBrokerConfiguration, jobBrokerServer } from "../../src/service/job-broker-service.ts";
+import { workspaceClientConfiguration } from "../../src/service/job-workspace-client.ts";
+import { brokerDispatchConfiguration } from "../../src/service/job-broker-program-contract.ts";
 import { brokerIntent, brokerTarget, brokerPrepared } from "../../src/service/job-broker-contract.ts";
 import { candidateReceipt } from "../../src/service/job-candidate-contract.ts";
 import { brokerWorkspaceLease } from "../../src/service/job-workspace-contract.ts";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
+import { brokerApiRequest } from "../../src/service/job-broker-api-contract.ts";
+import { brokerLaunchReceipt } from "../../src/service/job-broker-launch-contract.ts";
 
 assert.equal(process.getuid?.(), 0); assert.equal(process.argv[2], "--config");
 assert.equal(process.argv[1], "/opt/crew-candidate-allocator/tests/proof/broker-dispatch-driver.mts");
 const sql = z.object({ connectionString: z.string(), installationId: z.uuid(), instanceId: z.uuid(), ownerId: z.string(), jobId: z.uuid(), generation: z.literal(1), operationId: z.uuid(), attemptId: z.uuid() });
 const config = z.strictObject({ sql, directory: z.string(), executionUid: z.literal(1000), credentialsFile: z.string(), workspaces: workspaceClientConfiguration,
   dispatch: brokerDispatchConfiguration, lease: brokerWorkspaceLease, candidate: candidateReceipt }).parse(JSON.parse(await readFile(process.argv[3], "utf8")));
-const state = await BrokerState.create({ directory: config.directory, installationId: config.sql.installationId, instanceId: config.sql.instanceId,
-  policyDigest: canonicalDigest(config.dispatch), lockDescriptor: Number(process.env.CREW_BROKER_STATE_FD) });
-const processes = await BrokerProcesses.open({ cgroupRoot: config.dispatch.cgroupRoot, credentialUid: config.dispatch.credentialUid });
+const servicePath = join(dirname(config.directory), "broker-service-config.json"), socketParent = "/var/lib/crew-broker-api-proof";
+await mkdir(socketParent, { mode: 0o700 });
+await writeFile(servicePath, JSON.stringify({ version: 1, installationId: config.sql.installationId, instanceId: config.sql.instanceId,
+  directory: config.directory, databaseUrl: config.sql.connectionString, executionUid: config.executionUid, workspaces: config.workspaces,
+  credentials: { credentialUid: 2000, github: { kind: "gh_hosts_file", path: config.credentialsFile, ownerUid: 1000, account: "fixture" }, ssh: null },
+  dispatch: config.dispatch, api: { socket: socketParent + "/broker.sock", clientGid: 3000 } }), { mode: 0o600 });
+await chmod(servicePath, 0o640); await assert.rejects(readJobBrokerConfiguration(servicePath), /broker_recovery_required/); await chmod(servicePath, 0o600);
+const serviceConfig = await readJobBrokerConfiguration(servicePath);
+const opened = await openJobBroker(serviceConfig);
+const server = await jobBrokerServer(opened.broker, opened.api), broker = new JobBrokerClient(opened.api);
 const pool = new Pool({ connectionString: config.sql.connectionString, application_name: "crew-broker-start-fixture", max: 4, connectionTimeoutMillis: 5000, query_timeout: 10000 });
-const workspaces = new JobWorkspaces(config.workspaces);
-const broker = new JobBroker({ state, processes, starts: new JobPhysicalStarts(pool), workspaces,
-  credentials: new JobBrokerCredentials({ credentialUid: 2000, github: { kind: "gh_hosts_file", path: config.credentialsFile, ownerUid: 1000, account: "fixture" }, ssh: null }),
-  candidates: new JobBrokerCandidates({ workspaces, configuration: { installationId: config.sql.installationId, executionUid: config.executionUid } }), configuration: config.dispatch });
 async function until(check: () => Promise<boolean>) {
   for (let tries = 0; ; tries++) {
-    try { if (await check()) return; } catch (error) { if (!(error instanceof BrokerStateRefused && error.code === "broker_recovery_required")) throw error; }
+    try { if (await check()) return; } catch (error) { if (!(error instanceof BrokerClientRefused && error.code === "broker_recovery_required")) throw error; }
     assert.ok(tries < 1000, "Owned dispatcher deadline"); await delay(10);
   }
 }
@@ -52,15 +57,38 @@ function intent(commit: boolean, original = false) {
     backend: "broker", inputDigest: "a".repeat(64), preparedDigest: canonicalDigest(prepared), prepared });
 }
 let evidence: unknown;
+let stopPromise: Promise<void> | null = null;
+const stopTransport = () => stopPromise ??= new Promise<void>(resolve => server.close(() => resolve()));
+let orphan: ReturnType<typeof spawn> | null = null, orphanClosed: Promise<unknown[]> | null = null, shutdownHeld = false;
 try {
-  await broker.preflight(); await broker.adopt({ jobId: config.sql.jobId, previousGeneration: 0, adoptionId: randomUUID() });
+  await assert.rejects(jobBrokerServer(opened.broker, opened.api), /broker_busy/);
+  const original = await opened.state.snapshot(), alien = new JobBrokerClient({ ...opened.api, identity: { ...opened.api.identity, instanceId: randomUUID() } });
+  await assert.rejects(alien.adopt({ jobId: randomUUID(), previousGeneration: 0, adoptionId: randomUUID() }), error => error instanceof BrokerClientRefused && error.code === "broker_conflict");
+  assert.deepEqual(await opened.state.snapshot(), original, "A wrong service epoch must be rejected before changing authority");
+  const adopted = await broker.adopt({ jobId: config.sql.jobId, previousGeneration: 0, adoptionId: randomUUID() }); assert.equal(adopted.generation, 1);
   const before = await lstat(config.credentialsFile, { bigint: true });
-  for (const value of [intent(true, true), intent(false)]) {
+  const originalIntent = intent(true, true);
+  for (const value of [originalIntent, intent(false)]) {
     assert.equal((await broker.dispatch(value)).phase.kind, "intent");
     await until(async () => !(await broker.inventory()).inflight.length);
     const saved = await broker.status(brokerTarget.strip().parse(value));
     assert.ok(saved.phase.kind === "uncertain" && saved.phase.death && saved.phase.launch.kind === "gated");
+    await assert.rejects(broker.acknowledge({ ...brokerTarget.strip().parse(value), resultDigest: "0".repeat(64) }), error => error instanceof BrokerClientRefused && error.code === "broker_recovery_required");
   }
+  const proxyPath = socketParent + "/lost-reply.sock"; let forwarded = 0;
+  const proxy = createServer(async (request, response) => {
+    forwarded++; const chunks: Buffer[] = []; for await (const chunk of request) chunks.push(chunk);
+    const call = brokerApiRequest.parse(JSON.parse(Buffer.concat(chunks).toString("utf8"))); assert.equal(call.action, "dispatch");
+    if (call.action !== "dispatch") throw new Error("Owned proxy accepts only the original dispatch");
+    assert.deepEqual(call.input, originalIntent); await broker.dispatch(call.input); response.destroy();
+  });
+  await new Promise<void>(resolve => proxy.listen(proxyPath, resolve)); await chown(proxyPath, 0, 3000); await chmod(proxyPath, 0o660);
+  try {
+    const before = await opened.state.snapshot(), lost = new JobBrokerClient({ ...opened.api, socket: proxyPath });
+    await assert.rejects(lost.dispatch(originalIntent), error => error instanceof BrokerClientRefused && error.code === "broker_recovery_required");
+    assert.equal(forwarded, 1); await until(async () => !(await broker.inventory()).inflight.length);
+    assert.deepEqual(await opened.state.snapshot(), before, "Lost transport replies cannot create another attempt or rewrite its receipt");
+  } finally { await new Promise<void>(resolve => proxy.close(() => resolve())); await rm(proxyPath, { force: true }); }
   const blocked = intent(true), target = brokerTarget.strip().parse(blocked), barrier = await pool.connect();
   try {
     await barrier.query("BEGIN"); await barrier.query("SELECT 1 FROM birbcrew_ts.coding_jobs WHERE job_id=$1 FOR UPDATE", [config.sql.jobId]);
@@ -70,7 +98,7 @@ try {
     assert.equal((await broker.inventory()).registry.attempts.length, 3); assert.equal(await candidateDescriptors(), 3);
     let settled = false;
     const stopping = broker.terminate({ jobId: config.sql.jobId, generation: 1 }).finally(() => { settled = true; });
-    await until(async () => !(await processes.inventory()).some(scope => scope.populated || scope.pids.length));
+    await until(async () => !(await broker.inventory()).scopes.some(scope => scope.populated || scope.pids.length));
     await delay(50); assert.equal(settled, false, "Empty cgroups cannot stand in for the manager's blocked SQL and open source descriptors");
     assert.equal(await candidateDescriptors(), 3);
     await barrier.query("ROLLBACK"); await stopping;
@@ -85,8 +113,37 @@ try {
   }
   await assert.rejects(lstat(join(config.lease.root, "work/repository")), { code: "ENOENT" });
   assert.equal((await lstat(config.credentialsFile, { bigint: true })).atimeNs, before.atimeNs);
+  async function role(uid: number, code: string) {
+    const child = spawn(config.dispatch.node, ["--input-type=module", "-e", code], { uid, gid: uid, env: {}, stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "", stderr = ""; child.stdout.on("data", bytes => { stdout += bytes.toString(); }); child.stderr.on("data", bytes => { stderr += bytes.toString(); });
+    await once(child, "close"); assert.equal(child.exitCode, 0, stderr); return JSON.parse(stdout);
+  }
+  const ordinary = await role(3000, `import {JobBrokerClient} from '/opt/crew-candidate-allocator/src/service/job-broker-client.ts';const client=new JobBrokerClient(${JSON.stringify(opened.api)});const coverage=await client.inventory();process.stdout.write(JSON.stringify({uid:process.getuid(),attempts:coverage.registry.attempts.length,phase:coverage.registry.jobs[0].phase}));`);
+  assert.deepEqual(ordinary, { uid: 3000, attempts: 3, phase: "quiesced" });
+  const denied = await role(2000, `import {createConnection} from 'node:net';const socket=createConnection(${JSON.stringify(opened.api.socket)});socket.once('connect',()=>{socket.destroy();process.exitCode=1;});socket.once('error',error=>process.stdout.write(JSON.stringify({uid:process.getuid(),code:error.code})));`);
+  assert.deepEqual(denied, { uid: 2000, code: "EACCES" });
+  const orphanId = randomUUID(), nonce = "a".repeat(64), orphanScope = join(config.dispatch.cgroupRoot, "crew-attempt-" + orphanId);
+  orphan = spawn(config.dispatch.launcher, [config.dispatch.cgroupRoot, orphanId, "2000", "2000", config.dispatch.node, config.dispatch.worker, nonce,
+    config.lease.root, String(config.lease.projectId), config.lease.rootInode, "mutation", String(process.pid)], { env: {}, stdio: ["pipe", "pipe", "pipe"] });
+  orphanClosed = once(orphan, "close"); orphan.stderr?.resume(); assert.ok(orphan.stdout);
+  const lines = createInterface({ input: orphan.stdout })[Symbol.asyncIterator](), first = await lines.next(); assert.equal(first.done, false);
+  const observed = brokerLaunchReceipt.parse(JSON.parse(first.value)); assert.equal(observed.pid, orphan.pid);
+  assert.ok((await readFile(join(orphanScope, "cgroup.procs"), "utf8")).trim().split("\n").includes(String(orphan.pid)));
+  assert.equal((await broker.inventory()).orphanedScopes[0]?.attemptId, orphanId);
+  await stopTransport();
+  const closing = opened.close(); assert.equal(opened.close(), closing);
+  await assert.rejects(closing, /broker_recovery_required/); shutdownHeld = true;
+  assert.ok((await readFile(join(orphanScope, "cgroup.procs"), "utf8")).trim().split("\n").includes(String(orphan.pid)), "Shutdown cannot kill a scope absent from this component's retained authority");
+  await assert.rejects(opened.broker.dispatch(intent(false)), /broker_recovery_required/);
+  orphan.stdin?.destroy(); orphan.kill("SIGKILL"); await orphanClosed;
   evidence = { productionDispatch: "passed", actualSqlClaimRefused: true, gatedNativeScopes: 3, selectedCredentialNeverRead: true,
     noWorkerRepositoryOrResult: true, duplicateDidNotLaunch: true, stopWaitedForActualSqlAndCandidateDescriptors: true,
-    sourceDescriptorsClosed: true, allThreeScopesPhysicallyDead: true, newBrokerCatalogTools: "not_enabled" };
-} finally { await pool.end(); await processes.close(); }
+    sourceDescriptorsClosed: true, allThreeScopesPhysicallyDead: true, newBrokerCatalogTools: "not_enabled",
+    actualPrivateUnixApi: true, configurationPrivacyEnforced: true, wrongEpochRejectedBeforeMutation: true, ordinaryControlGroupClientWorked: true, credentialUidSocketAccessDenied: true,
+    activeSocketNeverReplaced: true, lostReplyDidNotRetry: true, journalOutsideWorkspaceQuota: true, shutdownHeldWithoutKillingOrphan: true };
+} finally {
+  const results = await Promise.allSettled([opened.close(), stopTransport(), pool.end(), (async () => { if (orphan) { orphan.stdin?.destroy(); orphan.kill("SIGKILL"); if (orphanClosed) await orphanClosed; } })()]);
+  for (const [index, result] of results.entries()) if (result.status === "rejected" && !(index === 0 && shutdownHeld)) throw result.reason;
+  await rm(socketParent, { recursive: true }); await rm(servicePath);
+}
 process.stdout.write(JSON.stringify(evidence) + "\n");

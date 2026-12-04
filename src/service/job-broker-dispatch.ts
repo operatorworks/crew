@@ -9,7 +9,8 @@ import { z } from "zod";
 import { canonicalDigest } from "./canonical-json.ts";
 import { brokerIntent, brokerTarget, brokerRecipeViewMode, type BrokerAttempt } from "./job-broker-contract.ts";
 import { brokerLaunchReceipt } from "./job-broker-launch-contract.ts";
-import { brokerWorkerInput, brokerWorkerOutput, brokerWorkerOutputMatches, brokerWorkerPrograms } from "./job-broker-worker-contract.ts";
+import { brokerWorkerInput, brokerWorkerOutput, brokerWorkerOutputMatches } from "./job-broker-worker-contract.ts";
+import { brokerDispatchConfiguration } from "./job-broker-program-contract.ts";
 import { brokerWorkerFrame } from "./job-broker-wire.ts";
 import { BrokerState, BrokerStateRefused } from "./job-broker-state.ts";
 import type { BrokerProcesses } from "./job-broker-processes.ts";
@@ -19,9 +20,6 @@ import type { JobBrokerCredentials } from "./job-broker-credentials.ts";
 import type { JobBrokerCandidates } from "./job-broker-candidates.ts";
 import type { brokerWorkspaceLease } from "./job-workspace-contract.ts";
 
-const path = z.string().max(4096).regex(/^\/[A-Za-z0-9_./-]+$/);
-export const brokerDispatchConfiguration = z.strictObject({ launcher: path, node: path, worker: path, programs: brokerWorkerPrograms,
-  cgroupRoot: path.startsWith("/sys/fs/cgroup/"), credentialUid: z.int().min(1000).max(60000), credentialGid: z.int().min(1000).max(60000) });
 export type BrokerDispatchOptions = { state: BrokerState; processes: BrokerProcesses; starts: JobPhysicalStarts; workspaces: JobWorkspaces;
   credentials: JobBrokerCredentials; candidates: JobBrokerCandidates; configuration: z.infer<typeof brokerDispatchConfiguration> };
 const hold = () => new BrokerStateRefused("broker_recovery_required");
@@ -82,6 +80,7 @@ export class BrokerDispatch {
   private readonly config: z.infer<typeof brokerDispatchConfiguration>;
   private readonly tasks = new Map<string, Task>();
   private admission = Promise.resolve();
+  private closed = false;
   constructor(options: BrokerDispatchOptions) {
     if (process.getuid?.() !== 0 || process.geteuid?.() !== 0) throw hold();
     this.options = options; this.config = brokerDispatchConfiguration.parse(options.configuration);
@@ -97,7 +96,7 @@ export class BrokerDispatch {
   }
   inventory() { return [...this.tasks.values()].map(task => ({ target: brokerTarget.strip().parse(task.intent), cleanupFailed: task.failed })); }
   dispatch(input: unknown) {
-    if (process.getuid?.() !== 0 || process.geteuid?.() !== 0) return Promise.reject(hold());
+    if (this.closed || process.getuid?.() !== 0 || process.geteuid?.() !== 0) return Promise.reject(hold());
     const intent = brokerIntent.parse(input), prior = this.tasks.get(intent.attemptId);
     if (prior) return this.options.state.reserve(intent).then(saved => saved.attempt);
     const task: Task = { intent, cancellation: new AbortController(), reserved: Promise.withResolvers<BrokerAttempt>(), done: Promise.withResolvers<void>(), child: null, failed: false };
@@ -107,9 +106,15 @@ export class BrokerDispatch {
   }
   seal(scope: { jobId: string; generation: number }) {
     return this.serial(async () => {
-      await this.options.state.beginTermination(scope);
-      for (const task of this.tasks.values()) if (task.intent.jobId === scope.jobId) { task.cancellation.abort(); task.child?.stdin.destroy(); }
+      try { await this.options.state.beginTermination(scope); }
+      finally { for (const task of this.tasks.values()) if (task.intent.jobId === scope.jobId) { task.cancellation.abort(); task.child?.stdin.destroy(); } }
     });
+  }
+  stopAdmission() { this.closed = true; }
+  cancelAll() { for (const task of this.tasks.values()) { task.cancellation.abort(); task.child?.stdin.destroy(); } }
+  async settleAll() {
+    const results = await Promise.allSettled([...this.tasks.values()].map(task => task.done.promise));
+    if (results.some(result => result.status === "rejected")) throw hold();
   }
   async settle(scope: { jobId: string }, attemptId?: string) {
     const results = await Promise.allSettled([...this.tasks.values()].filter(task => task.intent.jobId === scope.jobId && (!attemptId || task.intent.attemptId === attemptId)).map(task => task.done.promise));
@@ -120,7 +125,7 @@ export class BrokerDispatch {
       const { state } = this.options, intent = task.intent;
       const saved = await state.status(brokerTarget.strip().parse(intent)), registry = await state.snapshot();
       if (saved.phase.kind !== "intent" || !registry.jobs.some(job => job.jobId === intent.jobId && job.generation === intent.generation && job.phase === "active")) throw hold();
-      task.cancellation.signal.throwIfAborted();
+      task.cancellation.signal.throwIfAborted(); if (this.closed) throw hold();
       const nonce = randomBytes(32).toString("hex"), config = this.config;
       const child = spawn(config.launcher, [config.cgroupRoot, intent.attemptId, String(config.credentialUid), String(config.credentialGid), config.node, config.worker,
         nonce, lease.root, String(lease.projectId), lease.rootInode, brokerRecipeViewMode(intent.prepared.recipe), String(process.pid)], { env: {}, stdio: ["pipe", "pipe", "pipe"] });
@@ -156,7 +161,7 @@ export class BrokerDispatch {
     let reserved = false, finished = false;
     const failures: unknown[] = [];
     try {
-      const saved = await this.serial(() => state.reserve(intent)); reserved = true; task.reserved.resolve(saved.attempt);
+      const saved = await this.serial(() => { if (this.closed) throw hold(); return state.reserve(intent); }); reserved = true; task.reserved.resolve(saved.attempt);
       if (!saved.fresh) return;
       await this.preflight(); signal.throwIfAborted();
       const lease = await workspaces.allocateBroker(intent.jobId);
@@ -179,13 +184,16 @@ export class BrokerDispatch {
       await state.complete(target, { result: result.value.result, exit: { kind: "exit", code: 0 }, death, outputDigest: result.digest }); finished = true;
     } catch (error) {
       if (!reserved) task.reserved.reject(error instanceof BrokerStateRefused ? error : hold());
-      process.stderr.write(JSON.stringify({ event: "crew.broker.attempt_uncertain", jobId: intent.jobId, attemptId: intent.attemptId,
+      process.stderr.write(JSON.stringify({ event: reserved ? "crew.broker.attempt_uncertain" : "crew.broker.dispatch_refused", jobId: intent.jobId, attemptId: intent.attemptId,
         phase: launched ? "result_unproven" : "launch_unproven" }) + "\n");
       if (reserved) try { await state.markUncertain(target, launched ? "result_unproven" : "launch_unproven"); } catch (error) { failures.push(error); }
     } finally {
       task.cancellation.abort(); task.child?.stdin.destroy();
       if (launched) {
         launched.child.kill("SIGKILL");
+        // State damage cannot prevent killing a handle already observed by
+        // this manager. Persistence failures still keep cleanup unproven.
+        if (!finished && handle) try { await processes.terminate(handle); } catch (error) { failures.push(error); }
         if (!finished) try {
           const current = await state.status(target), phase = current.phase;
           if (phase.kind !== "uncertain") throw hold();

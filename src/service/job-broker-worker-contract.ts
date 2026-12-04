@@ -7,10 +7,9 @@ import { gitObjectId } from "./job-git-objects.ts";
 import { gitBundleReceipt } from "./job-git-bundle-contract.ts";
 import { githubPrincipal, githubRepositoryFacts, githubIssue, githubPull, githubConversationComment } from "./job-github-contract.ts";
 import { operationResult } from "./job-operation-contract.ts";
+import { brokerWorkerPrograms } from "./job-broker-program-contract.ts";
 
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
-const program = z.string().max(4096).regex(/^\/[A-Za-z0-9_./-]+$/);
-export const brokerWorkerPrograms = z.strictObject({ credentialHelper: program, hooksDirectory: program });
 const common = z.strictObject({ version: z.literal(1), intent: brokerIntent, programs: brokerWorkerPrograms,
   maxBytes: z.int().min(1048576).max(5 * 1024 ** 3) });
 export const brokerWorkerInput = z.discriminatedUnion("kind", [

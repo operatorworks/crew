@@ -51,6 +51,8 @@ export const brokerAdoption = z.strictObject({ jobId: uuid, previousGeneration: 
 export const brokerActor = z.strictObject({ bootId: uuid, pid: z.int().positive().max(4194304), birth: z.string().regex(/^[0-9]{1,20}$/) });
 export const brokerScope = z.strictObject({ attemptId: uuid, bootId: uuid, credentialUid: z.int().min(1000).max(60000),
   cgroupInode: z.string().regex(/^[1-9][0-9]{0,19}$/) });
+export const brokerScopeInventoryEntry = brokerScope.pick({ attemptId: true, cgroupInode: true }).extend({ populated: z.boolean(),
+  pids: z.array(brokerActor.shape.pid).max(65536).refine(value => new Set(value).size === value.length) });
 export const brokerHandle = z.strictObject({ version: z.literal(1), attemptId: uuid, nonce: digest, resourcePolicyDigest: digest,
   workspaceLeaseDigest: digest, views: brokerViewReceipt,
   deadlineNs: brokerLaunchReceipt.shape.deadlineNs,
@@ -103,6 +105,11 @@ export const brokerAttempt = brokerIntent.safeExtend({ phase: brokerPhase }).ref
   return true;
 });
 export type BrokerAttempt = z.infer<typeof brokerAttempt>;
+export const brokerRefusalCode = z.enum(["broker_recovery_required", "broker_conflict", "stale_generation", "broker_busy", "broker_capacity"]);
+export function brokerAttemptScope(attempt: BrokerAttempt) {
+  const phase = attempt.phase.kind === "uncertain" ? attempt.phase.launch : attempt.phase;
+  return "handle" in phase ? phase.handle : "scope" in phase ? phase.scope : null;
+}
 export const brokerRetirement = brokerAttempt.safeExtend({ phase: brokerRetiredPhase });
 export const brokerRegistryIdentity = z.strictObject({ installationId: uuid, instanceId: uuid, policyDigest: digest });
 export const brokerRegistry = brokerRegistryIdentity.extend({ version: z.literal(1),
