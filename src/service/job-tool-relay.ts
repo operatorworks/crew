@@ -8,7 +8,7 @@ import type { JobEffects } from "./job-effects.ts";
 import { operationEffectTarget, operationEffectDispatch, operationEffectAcknowledgment, operationEffectCompletion, operationEffectRetirement } from "./job-operation-effects.ts";
 import { effectsObservation } from "./job-effects-contract.ts";
 import type { JobRuntimeClient } from "./job-runtime-client.ts";
-import { RuntimeRefused } from "./job-runtime-state.ts";
+import { RuntimeRefused } from "./job-runtime-refusal.ts";
 import { codingToolRequest } from "@birbcrew/client/contract";
 import { canonicalDigest } from "./canonical-json.ts";
 import { captureToolProgress } from "./job-tool-progress.ts";

@@ -8,7 +8,7 @@ import { z } from "zod";
 import { canonicalDigest } from "./canonical-json.ts";
 import { captureWorkspaceSnapshot } from "./job-workspace-snapshot.ts";
 import { workspaceSnapshotRequest } from "./job-workspace-snapshot-contract.ts";
-import { RuntimeRefused } from "./job-runtime-state.ts";
+import { RuntimeRefused } from "./job-runtime-refusal.ts";
 import { candidateStoragePolicy, candidateTarget } from "./job-candidate-contract.ts";
 import { CandidateStorage } from "./job-candidate-storage.ts";
 import { captureCandidate } from "./job-candidates.ts";

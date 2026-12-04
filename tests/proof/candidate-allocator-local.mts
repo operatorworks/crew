@@ -54,7 +54,7 @@ try {
     inputs.push({ path: `guest-runtime:${path}`, digest: hash(bytes) });
   }
   for (const name of ["job-checkout-stage-contract.ts", "job-checkout-contract.ts", "job-git-source-tree.ts", "job-git-bundle-contract.ts", "job-physical-start-contract.ts", "job-workspace-allocation.ts","job-workspace-service.ts","job-workspace-client.ts","job-workspace-contract.ts","job-workspace-snapshot.ts","job-workspace-snapshot-contract.ts",
-    "job-runtime-state.ts","job-operation-contract.ts","job-candidate-contract.ts","job-candidate-lifecycle.ts","job-candidate-storage.ts","job-candidates.ts","job-broker-candidates.ts",
+    "job-runtime-refusal.ts","job-operation-contract.ts","job-candidate-contract.ts","job-candidate-lifecycle.ts","job-candidate-storage.ts","job-candidates.ts","job-broker-candidates.ts",
     "job-candidate-tree.ts","job-git-objects.ts","job-tools.ts","job-egress-contract.ts","job-tool-progress-protocol.ts","canonical-json.ts"]) await source(`src/service/${name}`);
   await source("tests/proof/candidate-allocator-guest.mts");
   await source("tests/proof/checkout-stage-guest.mts");
@@ -91,7 +91,7 @@ try {
     inputs.push({ path: "packaging/coding-tools/checkout-launch.c", digest: hash(await readFile(new URL("packaging/coding-tools/checkout-launch.c", repository))) });
     await vm.fs.mkdir("/usr/local/bin", { recursive: true, mode: 0o755 }); await vm.fs.writeFile("/usr/local/bin/crew-checkout-launch", await readFile(checkoutLauncher));
     const checkoutExecutable = await vm.exec(["/bin/sh", "-ec", "cp /usr/bin/node /usr/local/bin/node; chmod 0555 /usr/local/bin/node /usr/local/bin/crew-checkout-launch"]); assert.equal(checkoutExecutable.exitCode, 0, checkoutExecutable.stderr);
-    for (const name of ["job-checkout-contract.ts", "job-checkout-import.ts", "job-checkout-install.ts", "job-broker-completion-contract.ts", "job-checkout-source-contract.ts", "job-broker-artifact-contract.ts", "job-broker-artifacts.ts", "job-effect-contract.ts", "job-broker.ts", "job-broker-dispatch.ts", "job-broker-state.ts", "job-broker-processes.ts", "job-broker-facts.ts", "job-broker-contract.ts", "job-broker-launch-contract.ts", "job-broker-worker-contract.ts", "job-broker-wire.ts",
+    for (const name of ["job-runtime-state.ts", "job-runtime-contract.ts", "job-runtime-checkout-contract.ts", "job-checkout-contract.ts", "job-checkout-import.ts", "job-checkout-install.ts", "job-broker-completion-contract.ts", "job-checkout-source-contract.ts", "job-broker-artifact-contract.ts", "job-broker-artifacts.ts", "job-effect-contract.ts", "job-broker.ts", "job-broker-dispatch.ts", "job-broker-state.ts", "job-broker-processes.ts", "job-broker-facts.ts", "job-broker-contract.ts", "job-broker-launch-contract.ts", "job-broker-worker-contract.ts", "job-broker-wire.ts",
       "job-broker-program-contract.ts", "job-broker-api-contract.ts", "job-broker-client.ts", "job-broker-configuration.ts", "job-broker-service.ts", "job-broker-initialize.ts",
       "job-effects.ts", "job-effects-contract.ts", "job-runtime-api-contract.ts", "job-egress-coverage.ts", "job-operation-preparation.ts",
       "job-broker-worker.ts", "job-broker-git.ts", "job-git-source-tree.ts", "job-github.ts", "job-broker-credentials.ts", "job-broker-credential-contract.ts", "job-git-network.ts", "job-git-bundle-contract.ts", "job-github-contract.ts", "job-physical-start.ts", "job-physical-start-contract.ts", "job-tool-catalog.ts"])

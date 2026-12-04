@@ -23,9 +23,9 @@ const brokerArtifactsConsumers = new Set(['src/service/job-broker.ts'].map(path 
 const checkoutImportModule = canonical(join(root, 'src/service/job-checkout-import.ts'));
 const checkoutImportConsumers = new Set(['tests/service/job-checkout-import.test.ts', 'src/service/job-checkout-worker.ts'].map(path => canonical(join(root, path))));
 const checkoutInstallModule = canonical(join(root, 'src/service/job-checkout-install.ts'));
-const checkoutInstallConsumers = new Set(['tests/service/job-checkout-install.test.ts', 'tests/proof/checkout-install-child.mts'].map(path => canonical(join(root, path))));
+const checkoutInstallConsumers = new Set(['src/service/job-runtime-checkout.ts', 'tests/service/job-checkout-install.test.ts', 'tests/proof/checkout-install-child.mts'].map(path => canonical(join(root, path))));
 const producerContracts = new Set(['job-broker-completion-contract.ts', 'job-broker-artifact-contract.ts', 'job-checkout-source-contract.ts'].map(path => canonical(join(root, 'src/service', path))));
-const runtimeDependentContracts = new Set(['job-effect-contract.ts', 'job-runtime-state.ts'].map(path => canonical(join(root, 'src/service', path))));
+const runtimeDependentContracts = new Set(['job-effect-contract.ts', 'job-runtime-state.ts', 'job-runtime-contract.ts', 'job-runtime-checkout-contract.ts'].map(path => canonical(join(root, 'src/service', path))));
 const brokerConsumers = new Set([
   'src/service/job-broker-worker.ts', 'tests/service/job-github.test.ts', 'tests/service/job-broker-objects.test.ts', 'tests/service/job-git-network.test.ts',
   'tests/proof/job-publication.mts',
@@ -42,7 +42,7 @@ const brokerCandidateConsumers = new Set(['src/service/job-broker.ts', 'src/serv
 const brokerCredentialConsumers = new Set(['src/service/job-broker.ts', 'src/service/job-broker-service.ts', 'tests/proof/broker-credentials-guest.mts', 'tests/proof/broker-ssh-guest.mts', 'tests/service/job-broker-credentials.test.ts'].map(path => canonical(join(root, path))));
 const physicalStartModule = canonical(join(root, 'src/service/job-physical-start.ts'));
 const physicalStartConsumers = new Set([
-  'src/service/job-broker.ts', 'tests/service/job-physical-start.test.ts', 'tests/service/job-publication-read.test.ts', 'tests/service/job-publication-fetch.test.ts', 'tests/service/recovery.test.ts',
+  'src/service/job-broker.ts', 'src/service/job-runtime.ts', 'src/service/job-runtime-checkout.ts', 'src/service/job-runtime-service.ts', 'tests/service/job-physical-start.test.ts', 'tests/service/job-publication-read.test.ts', 'tests/service/job-publication-fetch.test.ts', 'tests/service/recovery.test.ts',
 ].map(path => canonical(join(root, path))));
 const brokerDispatcher = canonical(join(root, 'src/service/job-broker-dispatch.ts'));
 const brokerDispatchConsumers = new Set(['src/service/job-broker.ts', 'src/service/job-broker-service.ts', 'tests/proof/broker-dispatch-driver.mts', 'tests/service/job-broker-dispatch.test.ts'].map(path => canonical(join(root, path))));

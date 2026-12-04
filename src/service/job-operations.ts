@@ -11,7 +11,7 @@ import { codingCalls, parseCodingCheckpoint, requireCodingReferenceCapacity } fr
 import { jobToolCatalogMatches, jobOperationDescriptor, operationBackend, operationCapability, parseCodingProposal } from "./job-tool-catalog.ts";
 import { operationPreparation, prepareWorkspaceOperation } from "./job-operation-preparation.ts";
 import { physicalStartTarget, physicalStartProtocol } from "./job-physical-start-contract.ts";
-import { runtimeAttempt, runtimeLinkedOperation, runtimeLinkedScope } from "./job-runtime-state.ts";
+import { runtimeWorkspaceAttempt, runtimeLinkedOperation, runtimeLinkedScope } from "./job-runtime-state.ts";
 import { JobStore } from "./job-store.ts";
 import { linkedScopeArtifact } from "./job-recovery-scope-schema.ts";
 import { appendToolObservation } from "./job-tool-observation.ts";
@@ -333,7 +333,7 @@ export class JobOperations {
       if (effect.data.evidence.backend !== "broker" || effect.data.evidence.worker) this.requireBrokerFacts(saved,effect.data);
       return this.setState(db,saved,effect.data);
     }
-    const observed = runtimeAttempt.extend({ phase: containerCompletion }).parse(raw);
+    const observed = runtimeWorkspaceAttempt.extend({ phase: containerCompletion }).parse(raw);
     if (observed.jobId !== saved.jobId || observed.generation !== saved.generation || observed.operationId !== saved.operationId || observed.attemptId !== saved.attemptId ||
         observed.inputDigest !== saved.inputDigest || observed.toolKind !== saved.kind || observed.containerName !== `crew-attempt-${saved.attemptId}`) throw new OperationRefused("operation_conflict");
     return this.setState(db, saved, { kind: "completed", result: observed.phase.result, exit: observed.phase.exit });
@@ -434,7 +434,7 @@ export class JobOperations {
     return this.read(db,value.ownerId,value.operationId);
   }
   async acknowledgeResult(db: PoolClient, input: unknown) {
-    const value = z.strictObject({ ownerId, observation: runtimeAttempt }).parse(input), observed = value.observation;
+    const value = z.strictObject({ ownerId, observation: runtimeWorkspaceAttempt }).parse(input), observed = value.observation;
     const saved = await this.forAttempt(db, { ownerId: value.ownerId, jobId: observed.jobId, generation: observed.generation, operationId: observed.operationId, attemptId: observed.attemptId });
     if (saved.state.kind !== "completed" || !completionContainerExit(saved.state) || observed.phase.kind !== "retired" || saved.inputDigest !== observed.inputDigest || saved.kind !== observed.toolKind ||
         observed.containerName !== `crew-attempt-${saved.attemptId}` || observed.phase.resultDigest !== canonicalDigest(saved.state.result) ||

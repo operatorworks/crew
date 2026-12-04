@@ -63,9 +63,9 @@ let config: ReturnType<typeof workspaceAllocatorConfig.parse>;
 async function start() {
   const child = spawn(launcher,[helper,"serve",pool,node,"/opt/crew-candidate-allocator/tests/proof/candidate-allocator-server.mts",configPath],
     { detached: true, env: { CREW_CANDIDATE_ALLOCATOR_FIXTURE: "1" }, stdio: ["ignore","pipe","pipe"] });
-  const done = once(child,"close"); daemon = { child, done }; let stderr = "";
-  child.stdout?.resume(); child.stderr?.on("data",bytes => { stderr += bytes.toString(); daemonDiagnostics += bytes.toString(); });
-  await until(async () => { assert.equal(child.exitCode,null,stderr); return exists(socket); });
+  const done = once(child,"close"); daemon = { child, done }; let stderr = "", stdout = "";
+  child.stdout?.on("data", bytes => { stdout += bytes.toString(); }); child.stderr?.on("data",bytes => { stderr += bytes.toString(); daemonDiagnostics += bytes.toString(); });
+  await until(async () => { assert.equal(child.exitCode,null,stderr); return stdout.split("\n").includes('{"allocatorReady":true}'); });
   assert.ok(child.pid);
   const status = await readFile(`/proc/${child.pid}/status`,"utf8");
   assert.match(status,/^NoNewPrivs:\s+1$/m); assert.match(status,/^CapEff:\s+000000000020000b$/m);

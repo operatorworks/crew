@@ -1,61 +1,23 @@
-import { containerCompletion, containerExitEvidence, effectScope, operationResult } from "./job-operation-contract.ts";
+import { effectScope } from "./job-operation-contract.ts";
 import { constants, fstatSync, readFileSync } from "node:fs";
 import { open, lstat, readdir, rename, unlink, statfs } from "node:fs/promises";
 import { join } from "node:path";
-import { randomUUID } from "node:crypto";
+import { randomUUID, randomBytes } from "node:crypto";
 import { z } from "zod";
 import { canonicalDigest } from "./canonical-json.ts";
-import { codingToolRequest, codingToolKind } from "./job-tools.ts";
 import { egressState } from "./job-egress-contract.ts";
-import { commandProgressFrame } from "./job-tool-progress-protocol.ts";
 
-const uuid = z.uuid().overwrite(value => value.toLowerCase());
-const generation = z.int().positive().max(Number.MAX_SAFE_INTEGER);
-const digest = z.string().regex(/^[a-f0-9]{64}$/);
-const containerId = z.string().regex(/^[a-f0-9]{64}$/);
-export const runtimeTarget = effectScope.extend({ operationId: uuid, attemptId: uuid });
-export const runtimeDispatch = runtimeTarget.extend({ request: codingToolRequest });
-export const runtimeAdoption = z.strictObject({ jobId: uuid, previousGeneration: generation.or(z.literal(0)), adoptionId: uuid });
-export const runtimeAcknowledgment = runtimeTarget.extend({ resultDigest: digest });
-export const runtimeLinkedOperation = runtimeTarget.extend({ commandId: uuid, newOperationId: uuid, newAttemptId: uuid,
-  inputDigest: digest, terminationDigest: digest });
-export const runtimeLinkedScope = runtimeTarget.extend({ installationId: uuid, policyDigest: digest, workspaceDigest: digest,
-  inputDigest: digest, terminationDigest: digest });
-const progressTarget = runtimeTarget.extend({ inputDigest: digest });
-export const runtimeProgress = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("unavailable") }),
-  progressTarget.extend({ kind: z.literal("available"), toolKind: z.literal("command"), frame: commandProgressFrame }),
-]);
-export const runtimeTermination = containerExitEvidence.omit({ finishedAt: true, exitCode: true }).extend({ terminatedAt: z.iso.datetime() });
-export const runtimeRetiredPhase = z.strictObject({ kind: z.literal("retired"), resultDigest: digest, exit: containerExitEvidence });
-const phase = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("intent") }),
-  z.strictObject({ kind: z.literal("prepared"), containerId }),
-  z.strictObject({ kind: z.literal("starting"), containerId, deadline: z.iso.datetime() }),
-  z.strictObject({ kind: z.literal("running"), containerId, deadline: z.iso.datetime() }),
-  z.strictObject({ kind: z.literal("finishing"), result: operationResult, exit: containerExitEvidence }),
-  containerCompletion,
-  runtimeRetiredPhase,
-  z.strictObject({ kind: z.literal("uncertain"), containerId: containerId.nullable(), reason: z.enum(["start_unproven", "handle_unproven", "result_unproven", "termination_unproven"]), termination: runtimeTermination.nullable() }),
-  z.strictObject({ kind: z.literal("cancelled") }),
-]);
-export const runtimeAttempt = runtimeTarget.extend({ inputDigest: digest, toolKind: codingToolKind, containerName: z.string().regex(/^crew-attempt-[a-f0-9-]{36}$/), phase });
-export const runtimeRetirement = runtimeAttempt.extend({ phase: runtimeRetiredPhase });
-export type RuntimeAttempt = z.infer<typeof runtimeAttempt>;
-const authority = effectScope.extend({ adoptionId: uuid, phase: z.enum(["active", "quiescing", "quiesced"]) });
-export const runtimeRegistry = z.strictObject({ version: z.literal(2), installationId: uuid, policyDigest: digest,
-  jobs: z.array(authority).max(1024), attempts: z.array(runtimeAttempt).max(4096),
-  linkedOperations: z.array(runtimeLinkedOperation).max(4096).default([]), network: egressState.nullable() });
+import { runtimeTarget, runtimeDispatch, runtimeAdoption, runtimeLinkedOperation, runtimeAttempt, runtimeAuthority as authority, runtimeRegistry,
+  runtimeWorkspaceAttempt, runtimeCheckoutAttempt, type RuntimeAttempt } from "./job-runtime-contract.ts";
+import { runtimeCheckoutDispatch } from "./job-runtime-checkout-contract.ts";
+import { RuntimeRefused } from "./job-runtime-refusal.ts";
+export { runtimeTarget, runtimeDispatch, runtimeAdoption, runtimeAcknowledgment, runtimeLinkedOperation, runtimeLinkedScope, runtimeProgress,
+  runtimeTermination, runtimeRetiredPhase, runtimeAttempt, runtimeRetirement, runtimeRegistry, runtimeWorkspaceAttempt, runtimeCheckoutAttempt,
+  type RuntimeAttempt, type RuntimeWorkspaceAttempt, type RuntimeCheckoutAttempt } from "./job-runtime-contract.ts";
+export { RuntimeRefused, runtimeRefusalCode } from "./job-runtime-refusal.ts";
 type Registry = z.infer<typeof runtimeRegistry>;
 const missing = (error: unknown) => error instanceof Error && "code" in error && error.code === "ENOENT";
 
-export const runtimeRefusalCode = z.enum(["host_unqualified", "runtime_recovery_required", "stale_generation", "runtime_conflict", "runtime_busy", "runtime_capacity", "attempt_not_found"]);
-export class RuntimeRefused extends Error {
-  readonly code: z.infer<typeof runtimeRefusalCode>;
-  constructor(code: RuntimeRefused["code"]) {
-    super(code); this.name = "RuntimeRefused"; this.code = code;
-  }
-}
 const hold = () => new RuntimeRefused("runtime_recovery_required");
 const settled = (attempt: RuntimeAttempt) => ["completed", "retired", "cancelled"].includes(attempt.phase.kind);
 export const occupiesRuntime = (attempt: RuntimeAttempt) => !settled(attempt) && !(attempt.phase.kind === "uncertain" && attempt.phase.termination);
@@ -186,7 +148,7 @@ export class RuntimeState {
       return structuredClone(prior);
     }
     const authority = this.readScope(value), original = this.value.attempts.find(attempt => attempt.operationId === value.operationId);
-    if (!original || original.jobId !== value.jobId || original.generation !== value.generation || original.attemptId !== value.attemptId ||
+    if (!original || original.toolKind === "checkout_repository" || original.jobId !== value.jobId || original.generation !== value.generation || original.attemptId !== value.attemptId ||
         original.inputDigest !== value.inputDigest || value.operationId === value.newOperationId || value.attemptId === value.newAttemptId ||
         this.value.attempts.some(attempt => attempt.operationId === value.newOperationId || attempt.attemptId === value.newAttemptId)) throw new RuntimeRefused("runtime_conflict");
     if (authority.phase === "active" || original.phase.kind !== "uncertain" || !original.phase.termination ||
@@ -200,7 +162,7 @@ export class RuntimeState {
     const saved = this.value.attempts.find(attempt => attempt.attemptId === value.attemptId || attempt.operationId === value.operationId);
     const inputDigest = canonicalDigest(value.request);
     if (saved) {
-      if (saved.attemptId !== value.attemptId || saved.operationId !== value.operationId || saved.jobId !== value.jobId || saved.inputDigest !== inputDigest) throw new RuntimeRefused("runtime_conflict");
+      if (saved.toolKind === "checkout_repository" || saved.attemptId !== value.attemptId || saved.operationId !== value.operationId || saved.jobId !== value.jobId || saved.inputDigest !== inputDigest) throw new RuntimeRefused("runtime_conflict");
       return { fresh: false, attempt: structuredClone(saved) };
     }
     if (this.value.attempts.some(attempt => attempt.jobId === value.jobId && this.holds(attempt))) throw new RuntimeRefused("runtime_busy");
@@ -208,9 +170,24 @@ export class RuntimeState {
     if (pending.length && (pending.length !== 1 || pending[0].newOperationId !== value.operationId || pending[0].newAttemptId !== value.attemptId ||
         pending[0].inputDigest !== inputDigest || value.generation <= pending[0].generation)) throw new RuntimeRefused("runtime_conflict");
     if (this.value.attempts.filter(occupiesRuntime).length >= 2) throw new RuntimeRefused("runtime_busy");
-    const attempt = runtimeAttempt.parse({ jobId: value.jobId, generation: value.generation, operationId: value.operationId, attemptId: value.attemptId,
+    const attempt = runtimeWorkspaceAttempt.parse({ jobId: value.jobId, generation: value.generation, operationId: value.operationId, attemptId: value.attemptId,
       inputDigest, toolKind: value.request.kind, containerName: `crew-attempt-${value.attemptId}`, phase: { kind: "intent" } });
     await this.persist({ ...this.value, attempts: [...this.value.attempts, attempt] });
+    return { fresh: true, attempt };
+  }
+  async reserveCheckout(input: unknown) {
+    const value = runtimeCheckoutDispatch.parse(input), authority = this.current(value);
+    if (authority.adoptionId !== value.prepared.source.read.scope.adoptionId || this.value.installationId !== value.prepared.source.read.expectedIdentity.installationId) throw new RuntimeRefused("runtime_conflict");
+    const saved = this.value.attempts.find(attempt => attempt.attemptId === value.attemptId || attempt.operationId === value.operationId);
+    if (saved) {
+      if (saved.toolKind !== "checkout_repository" || canonicalDigest(runtimeCheckoutDispatch.strip().parse(saved)) !== canonicalDigest(value)) throw new RuntimeRefused("runtime_conflict");
+      return { fresh: false, attempt: structuredClone(saved) };
+    }
+    if (this.value.attempts.some(attempt => attempt.jobId === value.jobId && !["retired", "cancelled"].includes(attempt.phase.kind)) ||
+        this.value.attempts.filter(occupiesRuntime).length >= 2 || this.value.linkedOperations.some(link => link.jobId === value.jobId && !this.value.attempts.some(attempt => attempt.operationId === link.newOperationId))) throw new RuntimeRefused("runtime_busy");
+    const attempt = runtimeCheckoutAttempt.parse({ ...value, version: 3, toolKind: "checkout_repository", nonce: randomBytes(32).toString("hex"),
+      containerName: `crew-attempt-${value.attemptId}`, phase: { kind: "intent" } });
+    await this.persist({ ...this.value, version: 3, attempts: [...this.value.attempts, attempt] });
     return { fresh: true, attempt };
   }
   async replace(input: RuntimeAttempt) {
@@ -232,7 +209,7 @@ export class RuntimeState {
     if (authority.phase !== "active") return;
     await this.persist({ ...this.value, jobs: this.value.jobs.map(job => job.jobId === value.jobId ? { ...job, phase: "quiescing" } : job) });
   }
-  private async persist(input: Registry) {
+  private async persist(input: unknown) {
     const parsed = runtimeRegistry.safeParse(input);
     if (!parsed.success) throw new RuntimeRefused("runtime_capacity");
     const encoded = JSON.stringify(parsed.data), free = await statfs(this.directory, { bigint: true });

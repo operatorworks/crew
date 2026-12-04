@@ -8,6 +8,7 @@ assert.equal(config,"/var/lib/crew-candidate-allocator-proof/config.json");
 try {
   const allocator = await WorkspaceAllocator.fromFile(config);
   await workspaceAllocatorServer(allocator,"/var/lib/crew-candidate-allocator-proof/api/allocator.sock");
+  process.stdout.write('{"allocatorReady":true}\n');
 } catch (error) {
   process.stderr.write(JSON.stringify({ ownedFixtureAllocatorFailure: error instanceof Error ? { name: error.name, message: error.message, stack: error.stack } : "unknown" }) + "\n");
   process.exitCode = 1;

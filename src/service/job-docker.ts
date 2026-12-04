@@ -2,17 +2,19 @@ import { request } from "node:http";
 import { lstat, readFile, realpath } from "node:fs/promises";
 import { z } from "zod";
 import { setTimeout as delay } from "node:timers/promises";
-import { RuntimeRefused } from "./job-runtime-state.ts";
+import { RuntimeRefused } from "./job-runtime-refusal.ts";
 import { dockerLogText, lastCommandProgress } from "./job-tool-progress-protocol.ts";
 
 const containerId = z.string().regex(/^[a-f0-9]{64}$/);
 const absolute = z.string().startsWith("/").refine(value => !value.includes("\0"));
 export const dockerConfiguration = z.strictObject({ socket: absolute, imageId: z.string().regex(/^sha256:[a-f0-9]{64}$/) });
 export const containerObservation = z.object({ Id: containerId, Name: z.string(), Image: z.string(),
-  Config: z.object({ User: z.string(), Labels: z.record(z.string(), z.string()), OpenStdin: z.boolean(), Tty: z.boolean(), Entrypoint: z.array(z.string()), Cmd: z.array(z.string()).nullable().default(null) }),
+  Config: z.object({ User: z.string(), Labels: z.record(z.string(), z.string()), OpenStdin: z.boolean(), Tty: z.boolean(), Entrypoint: z.array(z.string()), Cmd: z.array(z.string()).nullable().default(null), Env: z.array(z.string()).optional(), WorkingDir: z.string().optional() }),
   State: z.object({ Status: z.string(), Running: z.boolean(), Restarting: z.boolean(), Dead: z.boolean(), Pid: z.int().nonnegative(), ExitCode: z.int(), FinishedAt: z.string(), StartedAt: z.string(), OOMKilled: z.boolean(), Health: z.object({ Status: z.string() }).optional() }),
   HostConfig: z.object({ ReadonlyRootfs: z.boolean(), Privileged: z.boolean(), NetworkMode: z.string(), PidMode: z.string(), IpcMode: z.string(), AutoRemove: z.boolean(),
-    Memory: z.number(), MemorySwap: z.number(), NanoCpus: z.number(), PidsLimit: z.number(), CapDrop: z.array(z.string()), SecurityOpt: z.array(z.string()), RestartPolicy: z.object({ Name: z.string() }) }),
+    Memory: z.number(), MemorySwap: z.number(), NanoCpus: z.number(), PidsLimit: z.number(), CapDrop: z.array(z.string()), SecurityOpt: z.array(z.string()), RestartPolicy: z.object({ Name: z.string() }),
+    CapAdd: z.array(z.string()).nullable().optional(), GroupAdd: z.array(z.string()).nullable().optional(), Devices: z.array(z.unknown()).optional(), DeviceRequests: z.array(z.unknown()).nullable().optional(),
+    UsernsMode: z.string().optional(), UTSMode: z.string().optional(), CgroupnsMode: z.string().optional(), Init: z.boolean().nullable().optional(), Tmpfs: z.record(z.string(), z.string()).optional() }),
   Mounts: z.array(z.object({ Type: z.string(), Source: z.string(), Destination: z.string(), RW: z.boolean() })),
   NetworkSettings: z.object({ Networks: z.record(z.string(), z.object({ NetworkID: z.string(), IPAddress: z.string(), GlobalIPv6Address: z.string() })) }),
 });

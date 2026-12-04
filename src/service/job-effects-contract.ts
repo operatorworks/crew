@@ -97,8 +97,11 @@ export const effectsObservation = z.discriminatedUnion("backend", [
 export function effectsObservationMatches(request: z.infer<typeof effectsDispatch> | z.infer<typeof effectsTarget> | z.infer<typeof effectsAcknowledgment>, reply: z.infer<typeof effectsObservation>) {
   if (request.backend === "runtime" && reply.backend === "runtime") {
     if (canonicalDigest(runtimeTarget.strip().parse(request.input)) !== canonicalDigest(runtimeTarget.strip().parse(reply.attempt))) return false;
+    const preparedDigest = reply.attempt.toolKind === "checkout_repository" ? reply.attempt.preparedDigest : prepareWorkspaceOperation(reply.attempt.toolKind).preparedDigest;
+    if (reply.attempt.toolKind === "checkout_repository" && (!("preparedDigest" in request.input) ||
+        canonicalDigest(physicalStartTarget.strip().parse(request.input)) !== canonicalDigest(physicalStartTarget.strip().parse(reply.attempt)))) return false;
     if (reply.attempt.inputDigest !== request.input.inputDigest ||
-      ("preparedDigest" in request.input && request.input.preparedDigest !== prepareWorkspaceOperation(reply.attempt.toolKind).preparedDigest)) return false;
+      ("preparedDigest" in request.input && request.input.preparedDigest !== preparedDigest)) return false;
     if ("request" in request.input && (reply.attempt.inputDigest !== canonicalDigest(request.input.request) || reply.attempt.toolKind !== request.input.request.kind)) return false;
     return !("resultDigest" in request.input) || (reply.attempt.phase.kind === "retired" && reply.attempt.phase.resultDigest === request.input.resultDigest);
   }

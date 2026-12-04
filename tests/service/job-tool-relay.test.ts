@@ -5,7 +5,7 @@ import test, { type TestContext } from "node:test";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { JobOperations, OperationRefused } from "../../src/service/job-operations.ts";
 import { JobStore } from "../../src/service/job-store.ts";
-import { RuntimeRefused, runtimeDispatch, runtimeTarget, runtimeAcknowledgment, runtimeProgress, type RuntimeAttempt } from "../../src/service/job-runtime-state.ts";
+import { RuntimeRefused, runtimeDispatch, runtimeTarget, runtimeAcknowledgment, runtimeProgress, type RuntimeWorkspaceAttempt } from "../../src/service/job-runtime-state.ts";
 import { enrolled, nativeDatabase } from "./native-fixtures.ts";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { createCodingCheckpoint, parseCodingCheckpoint, readyCodingCheckpoint } from "../../src/service/pi-coding-state.ts";
@@ -21,7 +21,7 @@ async function fixture(t: TestContext) {
   const input = { ownerId: actor.ownerId, jobId, generation, episodeId: job.activeEpisode, nativeCallId: "native-command-1",
     request: { kind: "command", command: "printf once >> effect-count", cwd: ".", purpose: "test", timeoutMs: 600000 } };
   let dispatches = 0, acknowledgments = 0;
-  let retained: RuntimeAttempt | undefined;
+  let retained: RuntimeWorkspaceAttempt | undefined;
   const runtime = {
     async progress() { return runtimeProgress.parse({ kind: "unavailable" }); },
     async dispatch(value: unknown) {

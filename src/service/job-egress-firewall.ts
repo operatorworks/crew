@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { canonicalDigest } from "./canonical-json.ts";
 import { RootlessNetworkNamespace } from "./job-network-namespace.ts";
-import { RuntimeRefused } from "./job-runtime-state.ts";
+import { RuntimeRefused } from "./job-runtime-refusal.ts";
 
 const identity = z.strictObject({ bridge: z.string().regex(/^cw[je][a-f0-9]{10}$/), chain: z.string().regex(/^CW[A-F0-9]{16}$/) });
 export function jobFirewallIdentity(input: { installationId: string; jobId: string }) {

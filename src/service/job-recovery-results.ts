@@ -7,13 +7,13 @@ import { z } from "zod";
 import { JobOperations, OperationRefused, type JobOperation } from "./job-operations.ts";
 import { JobStore } from "./job-store.ts";
 import { canonicalDigest } from "./canonical-json.ts";
-import { runtimeAttempt } from "./job-runtime-state.ts";
+import { runtimeWorkspaceAttempt } from "./job-runtime-state.ts";
 import { codingJobKey } from "./job-workflow-protocol.ts";
 import { JobRecoveryScopes } from "./job-recovery-scopes.ts";
 import { codingJson } from "./coding-json.ts";
 import { JobToolProgress } from "./job-tool-progress.ts";
 
-const completed = runtimeAttempt.extend({ phase: containerCompletion });
+const completed = runtimeWorkspaceAttempt.extend({ phase: containerCompletion });
 const recoveryObservation = z.union([completed, effectCompletion]);
 export function recoveryResultFacts(input: z.infer<typeof recoveryObservation>) {
   return "version" in input ? { ...input.target, result: input.result } : { ...input, result: input.phase.result };

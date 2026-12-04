@@ -1,3 +1,4 @@
+import { runtimeCheckoutDispatch, } from "./job-runtime-checkout-contract.ts";
 import { effectScope } from "./job-operation-contract.ts";
 import { request } from "node:http";
 import { lstat, realpath } from "node:fs/promises";
@@ -31,6 +32,7 @@ export class JobRuntimeClient {
   authorizeLinkedOperation(input: unknown) { return this.call("authorize-linked-operation", runtimeLinkedOperation.parse(input), runtimeLinkedOperation); }
   inspectLinkedScope(input: unknown) { return this.call("inspect-linked-scope", runtimeTarget.parse(input), runtimeLinkedScope); }
   captureWorkspace(input: unknown) { return this.call("capture-workspace", workspaceSnapshotRequest.parse(input), runtimeWorkspaceSnapshotReceipt, 45000); }
+  dispatchCheckout(input: unknown) { return this.call("dispatch-checkout", runtimeCheckoutDispatch.parse(input), runtimeAttempt, 240000); }
   dispatch(input: unknown) { return this.call("dispatch", runtimeDispatch.parse(input), runtimeAttempt); }
   status(input: unknown) { return this.call("status", runtimeTarget.parse(input), runtimeAttempt); }
   progress(input: unknown) { return this.call("progress", runtimeTarget.parse(input), runtimeProgress); }

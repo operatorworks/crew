@@ -8,7 +8,7 @@ import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { operationIdSchema, recoveryCardSchema } from "@birbcrew/client/contract";
 import { codingJson } from "../../src/service/coding-json.ts";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
-import { runtimeDispatch, runtimeAcknowledgment, runtimeTarget, runtimeLinkedOperation, runtimeProgress, type RuntimeAttempt } from "../../src/service/job-runtime-state.ts";
+import { runtimeDispatch, runtimeAcknowledgment, runtimeTarget, runtimeLinkedOperation, runtimeProgress, type RuntimeWorkspaceAttempt } from "../../src/service/job-runtime-state.ts";
 import { parseCodingCheckpoint, appendCodingOwnerMessage, requireCodingReferenceCapacity, CodingCapacityError } from "../../src/service/pi-coding-state.ts";
 import { JobOperations } from "../../src/service/job-operations.ts";
 import { JobRecovery } from "../../src/service/job-recovery.ts";
@@ -47,7 +47,7 @@ test("fresh linked consent atomically retains the real Native outcome, cancels s
     const original=await f.store.transaction(db=>operations.get(db,{ownerId:f.key.ownerId,operationId:prior.operationId}));
     const claim=await f.store.transaction(db=>f.executions.get(db,f.key));assert.ok(claim);
     const termination={containerId:"a".repeat(64),terminatedAt:new Date().toISOString(),noDescendants:true as const,evidenceDigest:"b".repeat(64)};
-    const attempt:RuntimeAttempt={jobId:original.jobId,generation:claim.generation,operationId:original.operationId,attemptId:original.attemptId,
+    const attempt:RuntimeWorkspaceAttempt={jobId:original.jobId,generation:claim.generation,operationId:original.operationId,attemptId:original.attemptId,
       inputDigest:original.inputDigest,toolKind:workspaceToolKind.parse(original.kind),containerName:`crew-attempt-${original.attemptId}`,
       phase:{kind:"uncertain",containerId:termination.containerId,reason:"result_unproven",termination}};
     const scopeObservation={jobId:original.jobId,generation:claim.generation,operationId:original.operationId,attemptId:original.attemptId,
@@ -182,7 +182,7 @@ test("fresh linked consent atomically retains the real Native outcome, cancels s
         expectedOwnerMessage="Run the already authorized request, then read this message.";
         await admit(randomUUID(),{kind:"message",text:expectedOwnerMessage});
       }
-      let dispatches=0,acks=0,inspections=0,grants=0,observation:RuntimeAttempt|undefined;
+      let dispatches=0,acks=0,inspections=0,grants=0,observation:RuntimeWorkspaceAttempt|undefined;
       const runtime={...f.runtime,
         async inspectLinkedScope(input:unknown){const value=runtimeTarget.parse(input);inspections++;assert.equal(value.operationId,original.operationId);
           return mode==="controller changed scope" && inspections===1 ? {...expected.scope,workspaceDigest:"0".repeat(64)} : expected.scope;},
@@ -307,7 +307,7 @@ test("fresh linked consent atomically retains the real Native outcome, cancels s
     }
     await assert.rejects(f.pool.query("UPDATE birbcrew_ts.job_operations SET generation=99,state=$2 WHERE operation_id=$1",[child.operationId,JSON.stringify({kind:"dispatched"})]),{code:"23514"});
     const active=await f.store.transaction(db=>f.executions.acquireLinked(db,named));assert.ok(active.kind==="acquired");
-    const generation=active.execution.generation;let dispatches=0,acknowledgments=0,observation:RuntimeAttempt|undefined;
+    const generation=active.execution.generation;let dispatches=0,acknowledgments=0,observation:RuntimeWorkspaceAttempt|undefined;
     const runtime={
       async progress(){return runtimeProgress.parse({kind:"unavailable"});},
       async dispatch(input:unknown) {
@@ -411,7 +411,7 @@ test("fresh linked consent atomically retains the real Native outcome, cancels s
       const nextPermission=await f.store.transaction(db=>operations.linkedPermissionRequest(db,nextPermissionKey));
       await f.store.transaction(db=>operations.saveLinkedPermission(db,{...nextPermissionKey,...nextPermission}));
       const nextClaim=await f.store.transaction(db=>f.executions.acquireLinked(db,{...f.key,operationId:successor.operationId}));assert.ok(nextClaim.kind==="acquired");
-      let nextObservation:RuntimeAttempt|undefined,nextDispatches=0;
+      let nextObservation:RuntimeWorkspaceAttempt|undefined,nextDispatches=0;
       const nextRuntime={
         async progress(){return runtimeProgress.parse({kind:"unavailable"});},
         async dispatch(input:unknown) {

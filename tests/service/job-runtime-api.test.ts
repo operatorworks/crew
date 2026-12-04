@@ -6,7 +6,7 @@ import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { runtimeAttempt } from "../../src/service/job-runtime-state.ts";
+import { runtimeWorkspaceAttempt } from "../../src/service/job-runtime-state.ts";
 import { runtimeCoverage, runtimeCoverageSettledFor, runtimeAdoptionMatches } from "../../src/service/job-runtime-api-contract.ts";
 import { JobRuntimeClient } from "../../src/service/job-runtime-client.ts";
 
@@ -25,7 +25,7 @@ test("complete runtime coverage cannot hide an orphan, a changed identity or a s
   const occupied = runtimeCoverage.parse({ ...coverage, containers: [orphan], orphanedContainerIds: [orphan.containerId] });
   assert.equal(runtimeCoverageSettledFor(occupied, scope, true), false);
   const attemptId = randomUUID();
-  const attempt = runtimeAttempt.parse({ ...scope, operationId: randomUUID(), attemptId, toolKind: "read", inputDigest: "b".repeat(64),
+  const attempt = runtimeWorkspaceAttempt.parse({ ...scope, operationId: randomUUID(), attemptId, toolKind: "read", inputDigest: "b".repeat(64),
     containerName: "crew-attempt-" + attemptId, phase: { kind: "cancelled" } });
   const retained = { ...orphan, name: "/" + attempt.containerName, verified: true };
   const stopped = runtimeCoverage.parse({ ...coverage, registry: { ...coverage.registry, attempts: [attempt] }, containers: [retained] });
@@ -41,7 +41,7 @@ test("runtime quiescence requires exact sealed authority and a settled outcome f
   assert.equal(runtimeCoverageSettledFor(active, scope, false), false);
   const target = { ...scope, operationId: randomUUID(), attemptId: randomUUID(), toolKind: "read", inputDigest: "a".repeat(64), containerName: "crew-attempt-" + randomUUID() };
   for (const phase of [{ kind: "intent" }, { kind: "uncertain", containerId: null, reason: "handle_unproven", termination: null }]) {
-    const attempt = runtimeAttempt.parse({ ...target, phase });
+    const attempt = runtimeWorkspaceAttempt.parse({ ...target, phase });
     assert.equal(runtimeCoverageSettledFor({ ...coverage, registry: { ...coverage.registry, attempts: [attempt] } }, scope, true), false);
   }
 });

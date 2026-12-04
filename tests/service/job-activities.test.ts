@@ -9,7 +9,7 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import test from "node:test";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import { runtimeAdoption, runtimeDispatch, runtimeAcknowledgment, type RuntimeAttempt } from "../../src/service/job-runtime-state.ts";
+import { runtimeAdoption, runtimeDispatch, runtimeAcknowledgment, type RuntimeWorkspaceAttempt } from "../../src/service/job-runtime-state.ts";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { appendCodingReference, parseCodingCheckpoint, readyCodingCheckpoint } from "../../src/service/pi-coding-state.ts";
 import { createCodingReference } from "../../src/service/pi-coding-references.ts";
@@ -56,7 +56,7 @@ test("a stored application reference permits one confined continuation without a
 test("an owner adopts a verified result without repeating its command or changing the desired state", async t => {
   for (const control of ["running", "pause", "stop", "interrupt", "lost acknowledgment", "released cleanup", "released lost acknowledgment"] as const) await t.test(control, async t => {
     const f = await fixture(t, true);
-    let observation: RuntimeAttempt | undefined, readable = false, dispatches = 0, lose = control.endsWith("lost acknowledgment");
+    let observation: RuntimeWorkspaceAttempt | undefined, readable = false, dispatches = 0, lose = control.endsWith("lost acknowledgment");
     const runtime = { ...f.runtime,
       async dispatch(input: unknown) {
         const { request, ...value } = runtimeDispatch.parse(input); dispatches++;
@@ -138,12 +138,12 @@ test("execution cancellation between tools retains the completed result and neve
     async dispatch(input: unknown) {
       const { request, ...value } = runtimeDispatch.parse(input); dispatches++;
       // Controlled repository receipt; the confined Pi worker and SQL are real.
-      const receipt: RuntimeAttempt = { ...value, inputDigest: canonicalDigest(request), toolKind: workspaceToolKind.parse(request.kind),
+      const receipt: RuntimeWorkspaceAttempt = { ...value, inputDigest: canonicalDigest(request), toolKind: workspaceToolKind.parse(request.kind),
         containerName: `crew-attempt-${value.attemptId}`, phase: { kind: "completed", result: { text: "First result", isError: false },
           exit: { containerId: "b".repeat(64), finishedAt: new Date().toISOString(), exitCode: 0, noDescendants: true, evidenceDigest: "c".repeat(64) } } };
       cancellation.abort(new Error("The execution context was cancelled")); return receipt;
     },
-    async acknowledge(input: unknown): Promise<RuntimeAttempt> {
+    async acknowledge(input: unknown): Promise<RuntimeWorkspaceAttempt> {
       const { resultDigest, ...value } = runtimeAcknowledgment.parse(input);
       const operation = await f.store.transaction(db => new JobOperations().get(db, { ownerId: f.key.ownerId, operationId: value.operationId }));
       assert.equal(operation.state.kind, "completed"); if (operation.state.kind !== "completed") throw new Error("Missing completion");
@@ -396,7 +396,7 @@ test("explicit retained uncertainty stops at the physical boundary and preserves
     if (lostReply === "released") {
       const claim = await f.store.transaction(db => f.executions.get(db, f.key)); assert.ok(claim);
       const operation = await f.store.transaction(db => new JobOperations().get(db, { ownerId: f.key.ownerId, operationId: card.operationId }));
-      const attempt: RuntimeAttempt = { jobId: operation.jobId, generation: claim.generation, operationId: operation.operationId,
+      const attempt: RuntimeWorkspaceAttempt = { jobId: operation.jobId, generation: claim.generation, operationId: operation.operationId,
         attemptId: operation.attemptId, inputDigest: operation.inputDigest, toolKind: workspaceToolKind.parse(operation.kind), containerName: `crew-attempt-${operation.attemptId}`,
         phase: { kind: "uncertain", containerId: "a".repeat(64), reason: "result_unproven", termination: {
           containerId: "a".repeat(64), terminatedAt: new Date().toISOString(), noDescendants: true, evidenceDigest: "b".repeat(64) } } };
@@ -438,7 +438,7 @@ test("valid NUL characters survive a real Native file request and its saved tool
     assert.ok(response?.role==="toolResult");const part=response.content[0];assert.ok(part?.type==="text");assert.equal(part.text,result);
     return fauxAssistantMessage("Observed the exact saved result.");
   });
-  let observation:RuntimeAttempt|undefined,dispatches=0,readable=!lost;
+  let observation:RuntimeWorkspaceAttempt|undefined,dispatches=0,readable=!lost;
   const runtime={...f.runtime,
     async dispatch(input:unknown) {
       const {request,...scope}=runtimeDispatch.parse(input);dispatches++;

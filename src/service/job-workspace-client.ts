@@ -2,7 +2,7 @@ import { request } from "node:http";
 import { lstat, realpath } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { z } from "zod";
-import { RuntimeRefused } from "./job-runtime-state.ts";
+import { RuntimeRefused } from "./job-runtime-refusal.ts";
 import { workspaceSnapshotRequest, workspaceSnapshotReceipt } from "./job-workspace-snapshot-contract.ts";
 import { candidateCaptureRequest } from "./job-candidate-contract.ts";
 import { candidateAttempt, candidateServiceCoverage, candidateControlRequest, candidateControlServiceRequest, candidateCaptureServiceRequest,

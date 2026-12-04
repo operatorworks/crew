@@ -16,7 +16,7 @@ const config = z.strictObject({ directory: z.string() }).parse(JSON.parse(await 
 const installationId = randomUUID(), jobId = randomUUID(), dockerConfig = { socket: "/owned-unused/docker.sock", imageId: "sha256:" + "a".repeat(64) };
 const workspaceConfig = { socket: "/owned-unused/allocator.sock", poolPath: "/owned-unused/pool", poolUuid: randomUUID(), device: "7", policyDigest: "b".repeat(64),
   executionGid: 1000, writableUid: 65536, writableGid: 65536 };
-const policyDigest = runtimePolicyDigest({ docker: dockerConfig, workspaces: workspaceConfig, networkPolicyDigest: "c".repeat(64) });
+const policyDigest = runtimePolicyDigest({ version: 1, docker: dockerConfig, workspaces: workspaceConfig, networkPolicyDigest: "c".repeat(64) });
 const state = await RuntimeState.open({ directory: config.directory, installationId, policyDigest });
 await state.adopt({ jobId, previousGeneration: 0, adoptionId: randomUUID() });
 const attempts = [];
@@ -48,13 +48,13 @@ const original = observations.get(attempts[1].phase.containerId); assert.ok(orig
 const orphanId = "f".repeat(64); observations.set(orphanId, { ...original, Id: orphanId, Name: "/crew-attempt-" + randomUUID() });
 const removed: string[] = [], stopped: string[] = [], empty: string[] = []; let releaseCalls = 0, allocatorLifecycleCalls = 0;
 const unused = async () => { throw new Error("Unexpected dispatch in a cleanup test"); };
-const options: ConstructorParameters<typeof JobRuntime>[0] = { state, docker: { config: dockerConfig,
+const options: ConstructorParameters<typeof JobRuntime>[0] = { state, checkout: { kind: "disabled" }, docker: { config: dockerConfig,
   async managed() { return [...observations.keys()]; }, async inspect(identity) { return observations.get(identity) ?? [...observations.values()].find(value => value.Name === "/" + identity) ?? null; },
   async confirmEmpty(id) { assert.equal(observations.has(id), false); empty.push(id); return { path: "/controlled/" + id, observation: "absent" }; },
   async stop(id) { stopped.push(id); }, async remove(id) { removed.push(id); observations.delete(id); },
   confirmProcessScope: unused, commandProgress: unused, create: unused, start: unused, logs: unused },
   workspaces: { config: workspaceConfig, async controlCandidates() { allocatorLifecycleCalls++; throw new Error("Controlled allocator failure"); },
-    provisionCandidates: unused, allocate: unused, capture: unused, captureSelected: unused },
+    prepareCheckoutStage: unused, provisionCandidates: unused, allocate: unused, capture: unused, captureSelected: unused },
   networks: { policyDigest: "c".repeat(64), acquire: unused, async release() { releaseCalls++; throw new Error("Controlled network failure"); },
     async inventory() { return { proxies: [], networks: [], unverifiedResources: [] }; } } };
 const runtime = new JobRuntime(options);

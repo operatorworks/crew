@@ -2,7 +2,7 @@ import { candidateCaptureRequest } from "./job-candidate-contract.ts";
 import { z } from "zod";
 import { canonicalDigest } from "./canonical-json.ts";
 import type { JobRuntimeClient } from "./job-runtime-client.ts";
-import { RuntimeRefused } from "./job-runtime-state.ts";
+import { RuntimeRefused } from "./job-runtime-refusal.ts";
 import { candidateServiceIdentity, candidateControllerRequest, candidateControlReplyMatches, candidateCaptureReplyMatches } from "./job-candidate-lifecycle.ts";
 
 const hold = () => new RuntimeRefused("runtime_recovery_required");
