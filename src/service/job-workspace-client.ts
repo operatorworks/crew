@@ -10,6 +10,7 @@ import { candidateAttempt, candidateServiceCoverage, candidateControlRequest, ca
 import { canonicalDigest } from "./canonical-json.ts";
 
 import { workspaceLease, brokerWorkspaceLease } from "./job-workspace-contract.ts";
+import { checkoutStageRequest, checkoutStageObserver, checkoutStageOutcome } from "./job-checkout-stage-contract.ts";
 
 const uuid = z.uuid();
 export const workspaceClientConfiguration = z.strictObject({ socket: z.string().startsWith("/"), poolPath: z.string().startsWith("/"), poolUuid: uuid,
@@ -72,6 +73,15 @@ export class JobWorkspaces {
     return identity;
   }
   private candidatePool() { return { poolUuid: this.config.poolUuid, device: this.config.device, policyDigest: this.config.policyDigest }; }
+  prepareCheckoutStage(input: unknown) { return this.checkoutStage(input, null); }
+  inspectCheckoutStage(input: unknown, observer: unknown) { return this.checkoutStage(input, checkoutStageObserver.parse(observer)); }
+  private async checkoutStage(input: unknown, observer: z.infer<typeof checkoutStageObserver> | null) {
+    const request = checkoutStageRequest.parse(input), body = { version: 1, expectedPool: this.candidatePool(), input: request };
+    const result = await this.call(observer ? "/v1/checkout-stage-inspect" : "/v1/checkout-stage", observer ? { ...body, observer } : body, checkoutStageOutcome);
+    if (canonicalDigest(result.request) !== canonicalDigest(request) || (observer && result.kind === "created") ||
+        (result.kind !== "unproven" && result.receipt.device !== this.config.device)) throw hold();
+    return result;
+  }
   async capture(input: unknown) {
     const value = workspaceSnapshotRequest.parse(input);
     const saved = await this.call(`/v1/workspaces/${value.jobId}/snapshots/${value.captureId}`, { generation: value.generation }, workspaceSnapshotReceipt, 45000);

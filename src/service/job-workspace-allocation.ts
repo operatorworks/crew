@@ -1,5 +1,5 @@
 import { constants, fstatSync, readFileSync } from "node:fs";
-import { open, readdir, rename, lstat, realpath, unlink, stat, statfs } from "node:fs/promises";
+import { open, mkdir, readdir, rename, lstat, realpath, unlink, stat, statfs } from "node:fs/promises";
 import { join, isAbsolute } from "node:path";
 import { randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
@@ -17,6 +17,8 @@ import { candidateRegistry, candidateServiceIdentity, candidateServiceCoverage, 
   adoptCandidateAuthority, sealCandidateAuthority, reserveCandidateCapture, replaceCandidateAttempt,
   acknowledgeCandidate, type CandidateRegistry, type CandidateAttempt } from "./job-candidate-lifecycle.ts";
 import { workspaceLease, brokerWorkspaceLease, type WorkspaceLease } from "./job-workspace-contract.ts";
+import { checkoutDirectoryIdentity, checkoutStageName, checkoutStageReceipt } from "./job-checkout-contract.ts";
+import { checkoutStageServiceRequest, checkoutStageInspection, checkoutStageRecord, checkoutStageOutcome } from "./job-checkout-stage-contract.ts";
 
 const execute = promisify(execFile);
 const absolute = z.string().refine(value => isAbsolute(value) && !value.includes("\0"));
@@ -46,7 +48,12 @@ const registrySchema = z.strictObject({ version: z.literal(1), installationId: u
   initialAvailableBytes: safeInteger, initialFreeInodes: safeInteger, nextProjectId: z.int().min(1000000).max(2147483647), policyDigest: z.string().regex(/^[a-f0-9]{64}$/), candidateRegistryId: uuid.optional() });
 const reservationV1 = z.strictObject({ jobId: uuid, projectId: z.int().min(1000000).max(2147483647), phase: z.enum(["intent", "ready"]),
   policyDigest: z.string().regex(/^[a-f0-9]{64}$/), bytes: safeInteger, inodes: safeInteger });
-const reservationSchema = z.union([reservationV1, reservationV1.extend({ version: z.literal(2), broker: z.enum(["unallocated", "intent", "ready"]) })]);
+const brokerReservation = reservationV1.extend({ version: z.literal(2), broker: z.enum(["unallocated", "intent", "ready"]) });
+const checkoutReservation = reservationV1.extend({ version: z.literal(3), broker: brokerReservation.shape.broker, checkouts: z.array(checkoutStageRecord).min(1).max(256) })
+  .refine(value => value.checkouts.every(stage => stage.request.jobId === value.jobId) &&
+    new Set(value.checkouts.map(stage => stage.request.operationId)).size === value.checkouts.length &&
+    new Set(value.checkouts.map(stage => stage.request.attemptId)).size === value.checkouts.length);
+const reservationSchema = z.union([reservationV1, brokerReservation, checkoutReservation]);
 const candidateRegistryFile = z.strictObject({ version: z.literal(1), registryId: uuid, installationId: uuid,
   policyDigest: z.string().regex(/^[a-f0-9]{64}$/), jobs: z.array(candidateRegistry).max(1024) })
   .refine(value => {
@@ -338,6 +345,9 @@ export class WorkspaceAllocator {
       reservations.push(reservation);
     }
     if (new Set(reservations.map(item => item.projectId)).size !== reservations.length) throw refused();
+    const checkouts = reservations.flatMap(item => "checkouts" in item ? item.checkouts : []);
+    if (checkouts.length > 4096 || new Set(checkouts.map(stage => stage.request.operationId)).size !== checkouts.length ||
+        new Set(checkouts.map(stage => stage.request.attemptId)).size !== checkouts.length) throw refused();
     for (const name of await readdir(this.config.pool.path)) {
       if (["lost+found", ".crew-workspace-pool.json"].includes(name)) continue;
       if (name === ".brokers" && this.config.version === 2) {
@@ -361,6 +371,82 @@ export class WorkspaceAllocator {
         String(execution.uid), String(execution.gid), String(execution.writableUid), String(execution.writableGid)]));
       if (observed.projectId !== reservation.projectId || observed.hardBytes !== reservation.bytes || observed.hardInodes !== reservation.inodes) throw refused();
       return this.lease(reservation);
+    });
+  }
+  /** All new mutation and directory IO stays in this daemon under the pool
+   * queue/lock. Sealing joins it even after an HTTP peer has disconnected. */
+  prepareCheckoutStage(input: unknown) {
+    const call = checkoutStageServiceRequest.parse(input); this.checkCandidatePool(call.expectedPool);
+    if (this.config.version !== 2) throw refused();
+    let intentStarted = false;
+    return this.serial(async () => {
+      const { saved, reservations } = await this.candidateState(), request = call.input;
+      const authority = saved.jobs.find(job => job.authority?.jobId === request.jobId)?.authority;
+      if (!authority || authority.generation !== request.generation || authority.adoptionId !== request.adoptionId || authority.phase !== "active") throw refused();
+      const reservation = reservations.find(item => item.jobId === request.jobId);
+      if (!reservation || !("broker" in reservation) || reservation.phase !== "ready") throw refused();
+      const lease = this.lease(reservation); if (canonicalDigest(lease) !== request.leaseDigest) throw refused();
+      const stages = "checkouts" in reservation ? reservation.checkouts : [], prior = stages.find(stage => stage.request.attemptId === request.attemptId || stage.request.operationId === request.operationId);
+      if (prior) {
+        if (canonicalDigest(prior.request) !== canonicalDigest(request)) throw refused();
+        return checkoutStageOutcome.parse(prior.phase.kind === "intent" ? { kind: "unproven", request } : { kind: "retained", request, receipt: prior.phase.receipt });
+      }
+      const all = reservations.flatMap(value => "checkouts" in value ? value.checkouts : []);
+      if (stages.length >= 256 || all.length >= 4096 || all.some(stage => stage.request.operationId === request.operationId || stage.request.attemptId === request.attemptId)) throw refused();
+      const record = checkoutStageRecord.parse({ request, phase: { kind: "intent" } });
+      const next = checkoutReservation.parse({ ...reservation, version: 3, checkouts: [...stages, record] });
+      intentStarted = true;
+      await persist(join(this.config.stateDirectory, "jobs"), request.jobId + ".json", next);
+      const execution = this.config.execution;
+      // This read-only helper has closed before new filesystem mutation starts.
+      // Kernel project inheritance on the verified job parent charges the new
+      // sibling to the existing quota; no project or limit is caller-selected.
+      const verified = usageObservation.parse(await this.helper("verify", [request.jobId, String(reservation.projectId), String(reservation.bytes), String(reservation.inodes),
+        String(execution.uid), String(execution.gid), String(execution.writableUid), String(execution.writableGid)]));
+      if (verified.projectId !== lease.projectId || verified.hardBytes !== lease.bytes || verified.hardInodes !== lease.inodes) throw refused();
+      const root = await open(lease.root, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+      let receipt;
+      try {
+        const rootInfo = await root.stat({ bigint: true });
+        if (rootInfo.uid !== BigInt(execution.uid) || rootInfo.gid !== BigInt(execution.gid) || (rootInfo.mode & 0o7777n) !== 0o700n || rootInfo.dev.toString() !== lease.device) throw refused();
+        const at = (name: string) => `/proc/self/fd/${root.fd}/${name}`;
+        const identity = (info: typeof rootInfo) => checkoutDirectoryIdentity.parse({ inode: info.ino.toString(), birthtimeNs: info.birthtimeNs.toString() });
+        const workspaceInfo = await lstat(at("workspace"), { bigint: true });
+        if (!workspaceInfo.isDirectory() || workspaceInfo.uid !== BigInt(execution.writableUid) || workspaceInfo.gid !== BigInt(execution.writableGid) ||
+            (workspaceInfo.mode & 0o7777n) !== 0o700n || workspaceInfo.dev !== rootInfo.dev) throw refused();
+        const name = checkoutStageName(request.attemptId); await mkdir(at(name), { mode: 0o700 });
+        const stage = await open(at(name), constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+        try {
+          const fresh = await stage.stat({ bigint: true });
+          if (fresh.uid !== 0n || fresh.gid !== 0n || (fresh.mode & 0o7777n) !== 0o700n || (await readdir(`/proc/self/fd/${stage.fd}`)).length) throw refused();
+          await stage.chown(execution.writableUid, execution.writableGid); await stage.chmod(0o700); await stage.sync(); await root.sync();
+          const stageInfo = await stage.stat({ bigint: true });
+          if (stageInfo.dev !== rootInfo.dev || stageInfo.uid !== BigInt(execution.writableUid) || stageInfo.gid !== BigInt(execution.writableGid) || (stageInfo.mode & 0o7777n) !== 0o700n) throw refused();
+          receipt = checkoutStageReceipt.parse({ version: 1, jobId: request.jobId, operationId: request.operationId, attemptId: request.attemptId, leaseDigest: request.leaseDigest,
+            device: lease.device, root: identity(rootInfo), workspace: identity(workspaceInfo), staged: identity(stageInfo) });
+        } finally { await stage.close(); }
+      } finally { await root.close(); }
+      const ready = checkoutStageRecord.parse({ request, phase: { kind: "ready", receipt } });
+      await persist(join(this.config.stateDirectory, "jobs"), request.jobId + ".json", { ...next, checkouts: [...stages, ready] });
+      process.stderr.write(JSON.stringify({ event: "crew.allocator.checkout_stage_prepared", jobId: request.jobId, generation: request.generation,
+        operationId: request.operationId, attemptId: request.attemptId, receiptDigest: canonicalDigest(receipt) }) + "\n");
+      return checkoutStageOutcome.parse({ kind: "created", request, receipt });
+    }).catch(error => {
+      if (intentStarted) process.stderr.write(JSON.stringify({ event: "crew.allocator.checkout_stage_uncertain", jobId: call.input.jobId, generation: call.input.generation,
+        operationId: call.input.operationId, attemptId: call.input.attemptId, code: error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : "allocation_unproven" }) + "\n");
+      throw error;
+    });
+  }
+  inspectCheckoutStage(input: unknown) {
+    const call = checkoutStageInspection.parse(input); this.checkCandidatePool(call.expectedPool);
+    return this.serial(async () => {
+      const { saved, reservations } = await this.candidateState(), request = call.input, observer = call.observer;
+      const authority = saved.jobs.find(job => job.authority?.jobId === observer.jobId)?.authority;
+      if (!authority || observer.jobId !== request.jobId || authority.generation !== observer.generation || authority.adoptionId !== observer.adoptionId || request.generation > observer.generation) throw refused();
+      const reservation = reservations.find(item => item.jobId === request.jobId);
+      const record = reservation && "checkouts" in reservation ? reservation.checkouts.find(stage => stage.request.attemptId === request.attemptId) : null;
+      if (!record || canonicalDigest(record.request) !== canonicalDigest(request)) throw refused();
+      return checkoutStageOutcome.parse(record.phase.kind === "intent" ? { kind: "unproven", request } : { kind: "retained", request, receipt: record.phase.receipt });
     });
   }
   allocate(input: unknown) { const jobId = uuid.parse(input); return this.serial(() => this.allocateNow(jobId)); }

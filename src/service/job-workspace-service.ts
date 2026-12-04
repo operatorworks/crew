@@ -16,6 +16,12 @@ export async function workspaceAllocatorServer(allocator: WorkspaceAllocator, so
   const server = createServer({ maxHeaderSize: 4096 }, async (request, response) => {
     const send = (status: number, body: unknown) => { if (response.destroyed) return; response.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", connection: "close" }); response.end(JSON.stringify(body)); };
     try {
+      if (request.method === "POST" && (request.url === "/v1/checkout-stage" || request.url === "/v1/checkout-stage-inspect")) {
+        let size = 0; const chunks: Buffer[] = [];
+        for await (const chunk of request) { size += chunk.length; if (size > 4096) { send(413, { code: "request_too_large" }); request.destroy(); return; } chunks.push(chunk); }
+        const body: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)));
+        send(200, await (request.url === "/v1/checkout-stage" ? allocator.prepareCheckoutStage(body) : allocator.inspectCheckoutStage(body))); return;
+      }
       if (request.method === "POST" && request.url === "/v1/candidate-provision") {
         let size = 0; const chunks: Buffer[] = [];
         for await (const chunk of request) { size += chunk.length; if (size > 1024) { send(413, { code: "request_too_large" }); request.destroy(); return; } chunks.push(chunk); }

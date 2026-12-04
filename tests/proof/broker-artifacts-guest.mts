@@ -69,8 +69,14 @@ export async function qualifyBrokerArtifacts(input: { client: JobBrokerClient; d
   assert.deepEqual(gitSourceTreeReceiptFor({ sourceId: facts.sourceTree!.sourceId, source }), facts.sourceTree);
   assert.deepEqual(source.entries.map(entry => entry.path), ["README.md", "payload.bin"]);
   const lease = await workspaces.inspectBroker(read.scope.jobId);
-  const imported = await qualifyCheckoutImport({ request: checkoutImport.parse({ version: 1, operationId: randomUUID(), bundle: facts.bundle, source: facts.sourceTree }),
-    source, bundle, lease, runtimeLease: await workspaces.inspectForBroker(read.scope.jobId, 1000) });
+  const runtimeLease = await workspaces.inspectForBroker(read.scope.jobId, 1000), importRequest = checkoutImport.parse({ version: 1, operationId: randomUUID(), bundle: facts.bundle, source: facts.sourceTree });
+  const stageRequest = { ...read.scope, operationId: importRequest.operationId, attemptId: randomUUID(), leaseDigest: canonicalDigest(runtimeLease) };
+  const stage = await workspaces.prepareCheckoutStage(stageRequest); assert.equal(stage.kind, "created"); if (stage.kind !== "created") assert.fail();
+  assert.deepEqual(await workspaces.prepareCheckoutStage(stageRequest), { ...stage, kind: "retained" });
+  assert.deepEqual(await workspaces.inspectCheckoutStage(stageRequest, read.scope), { ...stage, kind: "retained" });
+  await assert.rejects(workspaces.prepareCheckoutStage({ ...stageRequest, leaseDigest: "0".repeat(64) }));
+  await assert.rejects(workspaces.prepareCheckoutStage({ ...stageRequest, adoptionId: randomUUID() }));
+  const imported = await qualifyCheckoutImport({ request: importRequest, source, bundle, lease, runtimeLease, stageReceipt: stage.receipt });
   await assert.rejects(collect({ ...read, scope: { ...read.scope, adoptionId: randomUUID() } }));
   await assert.rejects(collect({ ...read, scope: { ...read.scope, generation: 2 } }));
   await assert.rejects(collect({ ...read, completion: { ...read.completion, evidence: { ...evidence, outputDigest: "0".repeat(64) } } }));

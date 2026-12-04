@@ -5,20 +5,25 @@ import { chmod, chown, lstat, mkdir, readFile, readdir, rm, writeFile } from "no
 import { join } from "node:path";
 import { z } from "zod";
 import { canonical, canonicalDigest } from "../../src/service/canonical-json.ts";
-import { checkoutImport, checkoutImportReceipt, checkoutStageName, checkoutWorkerResult } from "../../src/service/job-checkout-contract.ts";
+import { checkoutImport, checkoutImportReceipt, checkoutStageName, checkoutStageReceipt, checkoutWorkerResult } from "../../src/service/job-checkout-contract.ts";
 import { brokerWorkspaceLease, workspaceLease } from "../../src/service/job-workspace-contract.ts";
 import { gitSourceTree } from "../../src/service/job-git-source-tree.ts";
 import { qualifyCheckoutInstallation } from "./checkout-install-guest.mts";
 
 /** Actual unprivileged import under the allocator's existing project quota.
  * This qualifies the importer, not Docker, runtime installation or its journal. */
-export async function qualifyCheckoutImport(input: { request: z.infer<typeof checkoutImport>; source: z.infer<typeof gitSourceTree>; bundle: Buffer; lease: z.infer<typeof brokerWorkspaceLease>; runtimeLease: z.infer<typeof workspaceLease> }) {
+export async function qualifyCheckoutImport(input: { request: z.infer<typeof checkoutImport>; source: z.infer<typeof gitSourceTree>; bundle: Buffer; lease: z.infer<typeof brokerWorkspaceLease>; runtimeLease: z.infer<typeof workspaceLease>; stageReceipt: z.infer<typeof checkoutStageReceipt> }) {
   assert.equal(process.getuid?.(), 0);
-  const attemptId = randomUUID(), parent = join(input.lease.root, "tmp/checkout-owned-" + randomUUID()), inputs = join(parent, "inputs"),
+  const attemptId = input.stageReceipt.attemptId, parent = join(input.lease.root, "tmp/checkout-owned-" + randomUUID()), inputs = join(parent, "inputs"),
     stage = join(input.runtimeLease.root, checkoutStageName(attemptId)), canary = join(parent, "root-canary");
   const mountedInputs = "/run/crew-checkout", mountedStage = "/workspace";
   const command = (program: string, args: string[]) => execFileSync(program, args, { env: {}, encoding: "utf8", timeout: 10000 });
-  await mkdir(parent, { mode: 0o700 }); await mkdir(inputs, { mode: 0o755 }); await mkdir(stage, { mode: 0o700 }); await chown(stage, 65534, 65534);
+  await mkdir(parent, { mode: 0o700 }); await mkdir(inputs, { mode: 0o755 });
+  assert.equal((await lstat(stage)).uid, 65536); assert.equal((await lstat(stage)).mode & 0o7777, 0o700);
+  const quota = z.strictObject({ originalProjectId: z.int().positive(), fileProjectId: z.int().positive(), flagChanged: z.literal(false), flagErrno: z.int(), projectChanged: z.literal(false), projectErrno: z.int() })
+    .parse(JSON.parse(command("/opt/crew-candidate-allocator/bin/project-quota-owner-probe", [stage, "--guarded"])));
+  assert.equal(quota.originalProjectId, input.runtimeLease.projectId); assert.equal(quota.fileProjectId, quota.originalProjectId);
+  await chown(stage, 65534, 65534);
   await chmod(inputs, 0o555);
   await writeFile(join(inputs, "source.json"), canonical(input.source), { mode: 0o444 }); await writeFile(join(inputs, "repository.bundle"), input.bundle, { mode: 0o444 });
   await chmod(join(inputs, "source.json"), 0o444); await chmod(join(inputs, "repository.bundle"), 0o444);
@@ -59,9 +64,9 @@ export async function qualifyCheckoutImport(input: { request: z.infer<typeof che
     // Fixture-only ownership remapping models the final namespace owner after
     // the unprivileged helper has fully exited. No Docker mapping is claimed.
     command("/bin/chown", ["-R", "-h", "65536:65536", stage]);
-    const installation = await qualifyCheckoutInstallation({ lease: input.runtimeLease, imported: returned.receipt, attemptId, stage });
+    const installation = await qualifyCheckoutInstallation({ lease: input.runtimeLease, imported: returned.receipt, attemptId, stage, stageReceipt: input.stageReceipt });
     return { independentImportUnderQuota: true, helperUid: returned.helperUid, actualReadOnlyInputs: true, rootCanaryUnavailable: true, exactSourceAndHistoryRetained: true,
-      packagedFixedHelper: true, unknownInputFieldRefusedBeforeWriting: true, arbitraryLauncherArgumentRefused: true, installation };
+      packagedFixedHelper: true, unknownInputFieldRefusedBeforeWriting: true, arbitraryLauncherArgumentRefused: true, allocatorCreatedQuotaStage: true, inheritedProjectVerifiedByKernel: true, installation };
   } finally {
     if (stageMounted) command("/bin/umount", [mountedStage]); if (inputMounted) command("/bin/umount", [mountedInputs]);
     await rm(mountedInputs, { recursive: true }); await rm(mountedStage, { recursive: true }); await rm(parent, { recursive: true }); await rm("/run/crew-checkout-import-owned.json", { force: true });

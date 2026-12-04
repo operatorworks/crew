@@ -6,13 +6,13 @@ import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { z } from "zod";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
-import { checkoutImportReceipt, checkoutInstallation, checkoutInstallationReceipt, checkoutStageName } from "../../src/service/job-checkout-contract.ts";
+import { checkoutImportReceipt, checkoutInstallation, checkoutInstallationReceipt, checkoutStageName, checkoutStageReceipt } from "../../src/service/job-checkout-contract.ts";
 import { workspaceLease } from "../../src/service/job-workspace-contract.ts";
 
 /** Root fixture supplies allocator metadata and remaps the completed import's
  * owner. This exercises the actual controller UID and filesystem, not Docker
  * user mapping, production stage allocation, runtime admission or SQL checkout. */
-export async function qualifyCheckoutInstallation(input: { lease: z.infer<typeof workspaceLease>; imported: z.infer<typeof checkoutImportReceipt>; attemptId: string; stage: string }) {
+export async function qualifyCheckoutInstallation(input: { lease: z.infer<typeof workspaceLease>; imported: z.infer<typeof checkoutImportReceipt>; attemptId: string; stage: string; stageReceipt: z.infer<typeof checkoutStageReceipt> }) {
   const { lease } = input, directory = "/run/crew-checkout-install-owned-" + randomUUID(), workspace = join(lease.root, "workspace");
   assert.equal(input.stage, join(lease.root, checkoutStageName(input.attemptId)));
   await mkdir(directory, { mode: 0o700 }); await chown(directory, 1000, 1000);
@@ -44,7 +44,7 @@ export async function qualifyCheckoutInstallation(input: { lease: z.infer<typeof
   const scratchStages: string[] = [];
   try {
     assert.deepEqual(await readdir(workspace), []);
-    const plan = await planFor(input.attemptId, input.imported), originalRoot = await identity(lease.root);
+    const plan = checkoutInstallation.parse({ ...await planFor(input.attemptId, input.imported), stage: input.stageReceipt }), originalRoot = await identity(lease.root);
     const live = await controller("prepare", plan); ready.parse(await live.next()); live.apply();
     const installed = z.strictObject({ installed: checkoutInstallationReceipt }).parse(await live.next()).installed;
     assert.deepEqual(installed.workspaceIdentity, plan.stage.staged); await live.kill();

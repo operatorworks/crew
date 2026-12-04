@@ -16,6 +16,9 @@ import { JobWorkspaces } from "../../src/service/job-workspace-client.ts";
 import { JobBrokerCandidates } from "../../src/service/job-broker-candidates.ts";
 import { workspaceLease } from "../../src/service/job-workspace-contract.ts";
 import { workspaceAllocatorConfig, workspaceAllocatorPolicyDigest } from "../../src/service/job-workspace-allocation.ts";
+import { qualifyCheckoutStages } from "./checkout-stage-guest.mts";
+import { checkoutStageRecord } from "../../src/service/job-checkout-stage-contract.ts";
+import { checkoutStageName } from "../../src/service/job-checkout-contract.ts";
 import { qualifyBrokerDispatch } from "./broker-dispatch-guest.mts";
 
 assert.equal(process.getuid?.(),0); assert.equal(process.versions.node,"24.22.3");
@@ -241,6 +244,13 @@ exec ${helper} "$@"
   assert.equal(await readFile(temporary, "utf8"), "Owned unfinished write must remain"); await unlink(temporary);
   const brokerCandidateRead = { immutableOriginalBytes: true, noWriterCleanup: true, missingArtifactsHeld: true, cancelledReaderClosed: true, missingInspectionDidNotAllocate: true };
   const brokerDispatch = dispatchMode ? await qualifyBrokerDispatch(client.config, attempt.phase.receipt) : null;
+  const checkoutStages = brokerMode ? await qualifyCheckoutStages({ client, lease: allocatedLease, scope: { ...scope, adoptionId: adoption.adoptionId }, state, helper, programs,
+    async restart(replacement) { await stop(); await writeFile(configPath, JSON.stringify(replacement ? { ...config, helper: replacement } : config), { mode: 0o600 }); return start(); } }) : null;
+  if (checkoutStages) {
+    for (const event of ["crew.allocator.checkout_stage_prepared", "crew.allocator.checkout_stage_uncertain"]) {
+      await until(async () => daemonDiagnostics.split("\n").some(line => line.includes(`"event":"${event}"`) && line.includes(`"jobId":"${jobId}"`)));
+    }
+  }
   const sealedJobId = randomUUID(), sealedScope = { jobId: sealedJobId, generation: 1 };
   assert.equal((await control({ action: "adopt", adoption: { jobId: sealedJobId, previousGeneration: 0, adoptionId: randomUUID() } })).status, 200);
   assert.equal((await control({ action: "seal", scope: sealedScope })).status, 200);
@@ -261,7 +271,20 @@ exec ${helper} "$@"
   assert.equal((await control({ action: "seal", scope })).status,200);
   assert.equal(candidateRegistry.parse((await control({ action: "adopt", adoption })).body).authority?.phase,"quiesced");
   assert.equal((await call("/v1/capture-candidate",{ ...capture, operationId: randomUUID(), attemptId: randomUUID(), candidateId: randomUUID() })).status,409);
-  assert.equal((await control({ action: "adopt", adoption: { jobId, previousGeneration: 1, adoptionId: randomUUID() } })).status,200);
+  const successorAdoption = { jobId, previousGeneration: 1, adoptionId: randomUUID() };
+  assert.equal((await control({ action: "adopt", adoption: successorAdoption })).status,200);
+  if (checkoutStages) {
+    const journal = join(state, "jobs", jobId + ".json"), original = await readFile(journal);
+    const savedStages = z.object({ checkouts: z.array(checkoutStageRecord) }).parse(JSON.parse(original.toString()));
+    const stage = savedStages.checkouts.find(stage => stage.phase.kind === "ready"); assert.ok(stage); assert.ok(stage.phase.kind === "ready");
+    const observer = { jobId, generation: 2, adoptionId: successorAdoption.adoptionId };
+    const historical = await client.inspectCheckoutStage(stage.request, observer);
+    assert.deepEqual(historical, { kind: "retained", request: stage.request, receipt: stage.phase.receipt });
+    await assert.rejects(client.prepareCheckoutStage(stage.request));
+    await assert.rejects(client.inspectCheckoutStage({ ...stage.request, generation: 2 }, observer));
+    await assert.rejects(client.inspectCheckoutStage(stage.request, { ...observer, adoptionId: randomUUID() }));
+    assert.deepEqual(await readFile(journal), original); assert.equal(await exists(join(root, checkoutStageName(stage.request.attemptId))), false);
+  }
   const snapshotId = randomUUID(), activeSnapshot = await call(`/v1/workspaces/${jobId}/snapshots/${snapshotId}`, { generation: 2 });
   assert.equal(activeSnapshot.status, 200);
   const snapshot = z.object({ jobId: z.uuid(), generation: z.int(), captureId: z.uuid(), treeDigest: z.string().regex(/^[a-f0-9]{64}$/) }).parse(activeSnapshot.body);
@@ -296,7 +319,7 @@ exec ${helper} "$@"
   finally { await rename(join(state,"candidates.saved"),join(state,"candidates.json")); }
   evidence = { privilegedCandidateAllocator: "passed", scope: "actual-allocator-and-private-unix-api", node: process.versions.node,
     productionSystemdDockerStack: "not_exercised", noNewPrivilegesAndProductionCapabilityBound: true,
-    kernelProjectQuota: true, brokerEvidence, brokerCandidateRead, brokerDispatch, unguardedProjectOwner, projectOwnerProbe, actualRetainedBlobEDQUOT: true, quotaWriteErrno: -constants.errno.EDQUOT,
+    kernelProjectQuota: true, brokerEvidence, brokerCandidateRead, brokerDispatch, checkoutStages: checkoutStages ? { ...checkoutStages, historicalInspectionAfterAdoption: true } : null, unguardedProjectOwner, projectOwnerProbe, actualRetainedBlobEDQUOT: true, quotaWriteErrno: -constants.errno.EDQUOT,
     poolReserveUsesFilesystemView: true, projectAvailableBytes: String(jobFree.bavail * jobFree.bsize),
     poolAvailableBytes: String(poolFree.bavail * poolFree.bsize), projectReadback, quotaBefore, quotaAfter, quotaRefusesDuplicateRetainedBytes: true,
     sameBootDaemonDeathAndLostReplyRecovered: true, pendingSealWaitedForCallback: true, immutablePrivateZeroPermissionBytes: true,

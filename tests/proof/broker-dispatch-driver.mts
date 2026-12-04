@@ -218,6 +218,7 @@ try {
     assert.equal(response.status,200);return response.json();
   }
   report("adopt");
+  await allocator.controlCandidates({ action: "adopt", adoption: { jobId: positive.jobId, previousGeneration: 0, adoptionId: positive.adoptionId } });
   await broker.adopt({jobId:positive.jobId,previousGeneration:0,adoptionId:positive.adoptionId});
   report("prepare_workspace");
   const actualPreparation=await broker.prepareWorkspace({jobId:positive.jobId,generation:1,adoptionId:positive.adoptionId});

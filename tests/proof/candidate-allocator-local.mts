@@ -53,10 +53,11 @@ try {
     const permissions = await vm.exec(["/bin/chmod","0555",path]); assert.equal(permissions.exitCode,0,permissions.stderr);
     inputs.push({ path: `guest-runtime:${path}`, digest: hash(bytes) });
   }
-  for (const name of ["job-workspace-allocation.ts","job-workspace-service.ts","job-workspace-client.ts","job-workspace-contract.ts","job-workspace-snapshot.ts","job-workspace-snapshot-contract.ts",
+  for (const name of ["job-checkout-stage-contract.ts", "job-checkout-contract.ts", "job-git-source-tree.ts", "job-git-bundle-contract.ts", "job-physical-start-contract.ts", "job-workspace-allocation.ts","job-workspace-service.ts","job-workspace-client.ts","job-workspace-contract.ts","job-workspace-snapshot.ts","job-workspace-snapshot-contract.ts",
     "job-runtime-state.ts","job-operation-contract.ts","job-candidate-contract.ts","job-candidate-lifecycle.ts","job-candidate-storage.ts","job-candidates.ts","job-broker-candidates.ts",
     "job-candidate-tree.ts","job-git-objects.ts","job-tools.ts","job-egress-contract.ts","job-tool-progress-protocol.ts","canonical-json.ts"]) await source(`src/service/${name}`);
   await source("tests/proof/candidate-allocator-guest.mts");
+  await source("tests/proof/checkout-stage-guest.mts");
   await source("tests/proof/candidate-allocator-server.mts");
   await source("tests/proof/broker-dispatch-guest.mts");
   await source("tests/proof/broker-gh-transport-guest.mts");
@@ -175,7 +176,7 @@ try {
   assert.equal(brokerResult.exitCode, 0, brokerResult.stderr);
   const brokerVerified = z.strictObject({ evidence: z.object({ privilegedCandidateAllocator: z.literal("passed"),
     brokerEvidence: z.object({ sharedProjectAndBudget: z.literal(true), exactPrivateRootAndCredentialOwnership: z.literal(true),
-      kernelBrokerWriteEDQUOT: z.literal(true), clientUid: z.literal(2000), missingKnownViewRefused: z.literal(true), repeatedAllocationSameLease: z.literal(true), inputCannotSelectUidOrPath: z.literal(true) }).passthrough() }).passthrough(),
+      kernelBrokerWriteEDQUOT: z.literal(true), clientUid: z.literal(2000), missingKnownViewRefused: z.literal(true), repeatedAllocationSameLease: z.literal(true), inputCannotSelectUidOrPath: z.literal(true) }).passthrough(), checkoutStages: z.strictObject({ actualPrivateAllocatorStage: z.literal(true), lostReplyAndRestartRetainedOriginalReceipt: z.literal(true), missingV3HistoryHeld: z.literal(true), staleOrChangedRequestRefused: z.literal(true), occupiedStagePreserved: z.literal(true), intentNeverRecreated: z.literal(true), pendingSealWaitedForStageIO: z.literal(true), actualAllocatorKilledBeforeMutation: z.literal(true), sealedPreparationHasNoSideEffects: z.literal(true), historicalInspectionAfterSeal: z.literal(true), historicalInspectionAfterAdoption: z.literal(true) }) }).passthrough(),
     ownedDaemonReaped: z.literal(true), ownedPoolUnmountedAndLoopDetached: z.literal(true) }).parse(JSON.parse(brokerResult.stdout));
   const descriptors = await Promise.allSettled((await readdir(`/proc/${pid}/fd`)).map(fd => readlink(`/proc/${pid}/fd/${fd}`)));
   assert.ok(descriptors.some(result => result.status === "fulfilled" && result.value.includes("kvm-vm")));
