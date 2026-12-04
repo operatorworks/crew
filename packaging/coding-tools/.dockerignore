@@ -3,3 +3,6 @@
 !tool.mjs
 !tool-launch.c
 !quota-guard.h
+!checkout-launch.c
+!checkout/
+!checkout/**

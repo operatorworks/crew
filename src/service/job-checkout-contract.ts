@@ -8,6 +8,10 @@ export const checkoutImport = z.strictObject({ version: z.literal(1), operationI
   .refine(value => value.bundle.bundleId === value.source.sourceId && canonicalDigest(value.bundle.commit) === canonicalDigest(value.source.commit));
 export const checkoutImportReceipt = checkoutImport.extend({ treeDigest: gitSourceTreeReceipt.shape.treeDigest, entries: gitSourceTreeReceipt.shape.entries,
   bytes: gitSourceTreeReceipt.shape.bytes }).refine(value => value.treeDigest === value.source.treeDigest && value.entries === value.source.entries && value.bytes === value.source.bytes);
+export const checkoutWorkerResult = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("imported"), receipt: checkoutImportReceipt }),
+  z.strictObject({ kind: z.literal("refused"), code: z.literal("checkout_import_unproven") }),
+]);
 
 const inode = z.string().regex(/^[1-9][0-9]{0,19}$/), digest = z.string().regex(/^[a-f0-9]{64}$/);
 export const checkoutDirectoryIdentity = z.strictObject({ inode, birthtimeNs: inode });

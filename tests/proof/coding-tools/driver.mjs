@@ -3,6 +3,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync, readFileSync, statSync, symlinkSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
+import { qualifyCheckoutContainer } from './checkout.mjs';
 
 assert.equal(process.env.CREW_EPHEMERAL_ROOTLESS_PROBE, '1');
 assert.equal(process.versions.node, '24.22.3');
@@ -65,7 +66,9 @@ async function invoke(job, request, expect = 0) {
   observations.push({ sequence: current, job, kind: request.kind, containerId: id, resultKind: result.kind, bytes: Buffer.byteLength(raw) });
   return result;
 }
+let checkout;
 try {
+  checkout = await qualifyCheckoutContainer({ root, image, output, docker, owned });
   writeFileSync(join(root, 'a/workspace/quota-probe.c'), readFileSync(new URL('./quota-guard-syscalls.c', import.meta.url)));
   const quota = await invoke('a', { kind: 'command', purpose: 'test', command: 'cc -static -std=c11 -O2 -Wall -Wextra -Werror quota-probe.c -o quota-probe && ./quota-probe' });
   assert.equal(quota.exitCode, 0); assert.deepEqual(JSON.parse(quota.stdout.text), { project: 1, flags: 1, compat: 1, inspection: 9 });
@@ -109,4 +112,4 @@ try {
   for (const id of owned) try { docker('rm', '--force', id); } catch { removed = false; }
   assert.ok(removed, 'known container cleanup must be confirmed');
 }
-writeFileSync(join(output, 'result.json'), JSON.stringify({ codingContainerTools: 'passed', operations: observations.length, allKnownContainersRemoved: true, exactUtf8AndBOM: true, guardedAtomicEdits: true, symlinkEscapeRefused: true, boundedCommandOutput: true, toolWrapperInspectorDenied: true, termIgnoringCommandKilled: true, detachedHeartbeatStopped: true, concurrentIndependentGitDirectories: true, serviceJournalIntegration: 'unrun', quotaAllocator: 'unrun', fullWP4Qualification: 'unrun' }));
+writeFileSync(join(output, 'result.json'), JSON.stringify({ codingContainerTools: 'passed', checkout, operations: observations.length, allKnownContainersRemoved: true, exactUtf8AndBOM: true, guardedAtomicEdits: true, symlinkEscapeRefused: true, boundedCommandOutput: true, toolWrapperInspectorDenied: true, termIgnoringCommandKilled: true, detachedHeartbeatStopped: true, concurrentIndependentGitDirectories: true, serviceJournalIntegration: 'unrun', quotaAllocator: 'unrun', fullWP4Qualification: 'unrun' }));

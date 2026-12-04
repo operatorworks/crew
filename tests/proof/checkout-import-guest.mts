@@ -5,7 +5,7 @@ import { chmod, chown, lstat, mkdir, readFile, readdir, rm, writeFile } from "no
 import { join } from "node:path";
 import { z } from "zod";
 import { canonical, canonicalDigest } from "../../src/service/canonical-json.ts";
-import { checkoutImport, checkoutImportReceipt, checkoutStageName } from "../../src/service/job-checkout-contract.ts";
+import { checkoutImport, checkoutImportReceipt, checkoutStageName, checkoutWorkerResult } from "../../src/service/job-checkout-contract.ts";
 import { brokerWorkspaceLease, workspaceLease } from "../../src/service/job-workspace-contract.ts";
 import { gitSourceTree } from "../../src/service/job-git-source-tree.ts";
 import { qualifyCheckoutInstallation } from "./checkout-install-guest.mts";
@@ -16,21 +16,32 @@ export async function qualifyCheckoutImport(input: { request: z.infer<typeof che
   assert.equal(process.getuid?.(), 0);
   const attemptId = randomUUID(), parent = join(input.lease.root, "tmp/checkout-owned-" + randomUUID()), inputs = join(parent, "inputs"),
     stage = join(input.runtimeLease.root, checkoutStageName(attemptId)), canary = join(parent, "root-canary");
-  const mount = "/tmp/crew-checkout-import-owned-" + randomUUID(), mountedInputs = join(mount, "inputs"), mountedStage = join(mount, "stage");
+  const mountedInputs = "/run/crew-checkout", mountedStage = "/workspace";
   const command = (program: string, args: string[]) => execFileSync(program, args, { env: {}, encoding: "utf8", timeout: 10000 });
   await mkdir(parent, { mode: 0o700 }); await mkdir(inputs, { mode: 0o755 }); await mkdir(stage, { mode: 0o700 }); await chown(stage, 65534, 65534);
   await chmod(inputs, 0o555);
   await writeFile(join(inputs, "source.json"), canonical(input.source), { mode: 0o444 }); await writeFile(join(inputs, "repository.bundle"), input.bundle, { mode: 0o444 });
   await chmod(join(inputs, "source.json"), 0o444); await chmod(join(inputs, "repository.bundle"), 0o444);
+  await writeFile(join(inputs, "request.json"), canonical(input.request), { mode: 0o444 }); await chmod(join(inputs, "request.json"), 0o444);
   await writeFile(canary, randomUUID(), { mode: 0o600 }); const canaryBefore = await readFile(canary);
-  await mkdir(mount, { mode: 0o755 }); await mkdir(mountedInputs, { mode: 0o755 }); await mkdir(mountedStage, { mode: 0o755 });
-  await chmod(mount, 0o755);
+  await mkdir(mountedInputs, { mode: 0o755 }); await mkdir(mountedStage, { mode: 0o755 });
   let inputMounted = false, stageMounted = false;
   try {
     command("/bin/mount", ["--bind", inputs, mountedInputs]); inputMounted = true;
     command("/bin/mount", ["-o", "remount,bind,ro", mountedInputs]);
     command("/bin/mount", ["--bind", stage, mountedStage]); stageMounted = true;
     await assert.rejects(writeFile(join(mountedInputs, "source.json"), "must not write"), error => error instanceof Error && "code" in error && error.code === "EROFS");
+    async function malformedWorker(args: string[], expected: number) {
+      const worker = spawn("/usr/local/bin/crew-checkout-launch", args, { uid: 65534, gid: 65534, env: {}, stdio: ["ignore", "pipe", "pipe"] });
+      let stdout = "", stderr = ""; worker.stdout.on("data", bytes => { stdout += bytes.toString(); }); worker.stderr.on("data", bytes => { stderr += bytes.toString(); });
+      const code = await new Promise<number | null>((resolve, reject) => { worker.once("error", reject); worker.once("close", resolve); });
+      assert.equal(code, expected, stderr); assert.ok(Buffer.byteLength(stdout) <= 32768); assert.deepEqual(await readdir(stage), []);
+      return stdout;
+    }
+    await chmod(join(inputs, "request.json"), 0o600); await writeFile(join(inputs, "request.json"), canonical({ ...input.request, directory: "/etc" })); await chmod(join(inputs, "request.json"), 0o444);
+    assert.deepEqual(checkoutWorkerResult.parse(JSON.parse(await malformedWorker([], 1))), { kind: "refused", code: "checkout_import_unproven" });
+    assert.equal(await malformedWorker(["/bin/sh"], 71), "");
+    await chmod(join(inputs, "request.json"), 0o600); await writeFile(join(inputs, "request.json"), canonical(input.request)); await chmod(join(inputs, "request.json"), 0o444);
     const config = "/run/crew-checkout-import-owned.json";
     await writeFile(config, JSON.stringify({ request: input.request, directory: mountedStage, inputDirectory: mountedInputs, canary }), { mode: 0o444 }); await chmod(config, 0o444);
     const child = spawn("/opt/crew-candidate-allocator/bin/checkout-import-launch", [], { env: {}, stdio: ["ignore", "pipe", "pipe"] });
@@ -49,10 +60,11 @@ export async function qualifyCheckoutImport(input: { request: z.infer<typeof che
     // the unprivileged helper has fully exited. No Docker mapping is claimed.
     command("/bin/chown", ["-R", "-h", "65536:65536", stage]);
     const installation = await qualifyCheckoutInstallation({ lease: input.runtimeLease, imported: returned.receipt, attemptId, stage });
-    return { independentImportUnderQuota: true, helperUid: returned.helperUid, actualReadOnlyInputs: true, rootCanaryUnavailable: true, exactSourceAndHistoryRetained: true, installation };
+    return { independentImportUnderQuota: true, helperUid: returned.helperUid, actualReadOnlyInputs: true, rootCanaryUnavailable: true, exactSourceAndHistoryRetained: true,
+      packagedFixedHelper: true, unknownInputFieldRefusedBeforeWriting: true, arbitraryLauncherArgumentRefused: true, installation };
   } finally {
     if (stageMounted) command("/bin/umount", [mountedStage]); if (inputMounted) command("/bin/umount", [mountedInputs]);
-    await rm(mount, { recursive: true }); await rm(parent, { recursive: true }); await rm("/run/crew-checkout-import-owned.json", { force: true });
+    await rm(mountedInputs, { recursive: true }); await rm(mountedStage, { recursive: true }); await rm(parent, { recursive: true }); await rm("/run/crew-checkout-import-owned.json", { force: true });
     await rm(stage, { recursive: true, force: true });
   }
 }

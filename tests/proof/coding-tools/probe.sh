@@ -38,12 +38,15 @@ cleanup() {
   exit "$status"
 }
 trap cleanup EXIT
-for source in Dockerfile .dockerignore tool.mjs tool-launch.c quota-guard.h; do
+for source in Dockerfile .dockerignore tool.mjs tool-launch.c checkout-launch.c quota-guard.h; do
   install -m 0644 "$GITHUB_WORKSPACE/packaging/coding-tools/$source" "$crew_programs/image/$source"
 done
+node "$GITHUB_WORKSPACE/scripts/stage-checkout-worker.mjs" "$crew_programs/image/checkout" > "$crew_out/checkout-sources.json"
 install -m 0644 "$crew_source/driver.mjs" "$crew_programs/driver.mjs"
+install -m 0644 "$crew_source/checkout.mjs" "$crew_programs/checkout.mjs"
 install -m 0644 "$crew_source/../quota-guard-syscalls.c" "$crew_programs/quota-guard-syscalls.c"
-sha256sum "$crew_programs/image/"* "$crew_programs/driver.mjs" "$crew_programs/quota-guard-syscalls.c" > "$crew_out/sources.sha256"
+find "$crew_programs/image" -type f -print0 | sort -z | xargs -0 sha256sum > "$crew_out/sources.sha256"
+sha256sum "$crew_programs/driver.mjs" "$crew_programs/checkout.mjs" "$crew_programs/quota-guard-syscalls.c" >> "$crew_out/sources.sha256"
 as_exec docker build --network none --pull=false --no-cache --quiet "$crew_programs/image" > "$crew_out/image-id.txt"
 crew_image=$(tail -n 1 "$crew_out/image-id.txt")
 [[ $crew_image =~ ^sha256:[a-f0-9]{64}$ ]] || fail 'image ID missing'
@@ -57,10 +60,20 @@ crew_copy_id=$(as_exec docker create --name "$crew_copy" --network none --entryp
 as_exec docker cp "$crew_copy_id:/usr/local/bin/node" - | tar -xOf - > "$crew_programs/node"
 as_exec docker cp "$crew_copy_id:/opt/crew-tool.mjs" - | tar -xOf - > "$crew_programs/image-tool.mjs"
 [[ $(sha256sum "$crew_programs/image-tool.mjs" | cut -d' ' -f1) == $(sha256sum "$crew_programs/image/tool.mjs" | cut -d' ' -f1) ]] || fail 'image tool bytes differ from source'
+as_exec docker cp "$crew_copy_id:/opt/crew-checkout/src/service/job-checkout-worker.ts" - | tar -xOf - > "$crew_programs/image-checkout-worker.ts"
+[[ $(sha256sum "$crew_programs/image-checkout-worker.ts" | cut -d' ' -f1) == $(sha256sum "$crew_programs/image/checkout/src/service/job-checkout-worker.ts" | cut -d' ' -f1) ]] || fail 'image checkout entry differs from source'
 chmod 0555 "$crew_programs/node"
 as_exec docker rm "$crew_copy_id" >/dev/null
 crew_copy_id=''
 [[ $(as_exec "$crew_programs/node" --version) == v24.22.3 ]] || fail 'wrong Node version'
+crew_child_pid=$(cat "$crew_run/dockerd-rootless/child_pid")
+[[ $crew_child_pid =~ ^[0-9]+$ && $(stat -c %u "/proc/$crew_child_pid") == "$crew_exec_uid" ]] || fail 'namespace owner mismatch'
+crew_write_uid=$(awk '$1<=65534&&65534<$1+$3{print $2+65534-$1}' "/proc/$crew_child_pid/uid_map")
+crew_write_gid=$(awk '$1<=65534&&65534<$1+$3{print $2+65534-$1}' "/proc/$crew_child_pid/gid_map")
+[[ $crew_write_uid =~ ^[0-9]+$ && $crew_write_gid =~ ^[0-9]+$ && $crew_write_uid -ge 65536 && $crew_write_gid -ge 65536 ]] || fail 'writable mapping unavailable'
+cp "/proc/$crew_child_pid/uid_map" "$crew_out/checkout-uid-map.txt"
+cp "/proc/$crew_child_pid/gid_map" "$crew_out/checkout-gid-map.txt"
+install -d -m 0700 -o "$crew_write_uid" -g "$crew_write_gid" "$crew_work/checkout-stage" "$crew_work/checkout-rejected-stage"
 as_exec env CREW_EPHEMERAL_ROOTLESS_PROBE=1 CREW_CODING_PROOF_ROOT="$crew_work" \
   CREW_CODING_IMAGE_ID="$crew_image" CREW_CODING_OUTPUT="$crew_out" \
   "$crew_programs/node" "$crew_programs/driver.mjs"

@@ -72,6 +72,24 @@ try {
   }
   await dependency(new URL("node_modules/zod/",repository),"node_modules/zod");
   if (sqlFixture) {
+    const checkoutContext = join(directory, "checkout-context");
+    const stagedCheckout = z.strictObject({ inputs: z.array(z.strictObject({ path: z.string(), digest: z.string().regex(/^[a-f0-9]{64}$/) })) }).parse(JSON.parse(
+      execFileSync(process.execPath, [fileURLToPath(new URL("scripts/stage-checkout-worker.mjs", repository)), checkoutContext], { encoding: "utf8", timeout: 30000, maxBuffer: 4 * 1024 ** 2 })));
+    inputs.push(...stagedCheckout.inputs);
+    async function checkoutPayload(local: string, target: string) {
+      await activeVm.fs.mkdir(target, { recursive: true, mode: 0o755 });
+      for (const entry of await readdir(local, { withFileTypes: true })) {
+        if (entry.isDirectory()) await checkoutPayload(join(local, entry.name), join(target, entry.name));
+        else { assert.ok(entry.isFile()); await activeVm.fs.writeFile(join(target, entry.name), await readFile(join(local, entry.name))); }
+      }
+    }
+    await checkoutPayload(checkoutContext, "/opt/crew-checkout");
+    const readable = await vm.exec(["/bin/chmod", "-R", "a+rX,go-w", "/opt/crew-checkout"]); assert.equal(readable.exitCode, 0, readable.stderr);
+    const checkoutLauncher = join(directory, "crew-checkout-launch");
+    execFileSync("cc", ["-static", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", fileURLToPath(new URL("packaging/coding-tools/checkout-launch.c", repository)), "-o", checkoutLauncher], { timeout: 30000 });
+    inputs.push({ path: "packaging/coding-tools/checkout-launch.c", digest: hash(await readFile(new URL("packaging/coding-tools/checkout-launch.c", repository))) });
+    await vm.fs.mkdir("/usr/local/bin", { recursive: true, mode: 0o755 }); await vm.fs.writeFile("/usr/local/bin/crew-checkout-launch", await readFile(checkoutLauncher));
+    const checkoutExecutable = await vm.exec(["/bin/sh", "-ec", "cp /usr/bin/node /usr/local/bin/node; chmod 0555 /usr/local/bin/node /usr/local/bin/crew-checkout-launch"]); assert.equal(checkoutExecutable.exitCode, 0, checkoutExecutable.stderr);
     for (const name of ["job-checkout-contract.ts", "job-checkout-import.ts", "job-checkout-install.ts", "job-broker-artifact-contract.ts", "job-broker-artifacts.ts", "job-effect-contract.ts", "job-broker.ts", "job-broker-dispatch.ts", "job-broker-state.ts", "job-broker-processes.ts", "job-broker-facts.ts", "job-broker-contract.ts", "job-broker-launch-contract.ts", "job-broker-worker-contract.ts", "job-broker-wire.ts",
       "job-broker-program-contract.ts", "job-broker-api-contract.ts", "job-broker-client.ts", "job-broker-configuration.ts", "job-broker-service.ts", "job-broker-initialize.ts",
       "job-effects.ts", "job-effects-contract.ts", "job-runtime-api-contract.ts", "job-egress-coverage.ts", "job-operation-preparation.ts",

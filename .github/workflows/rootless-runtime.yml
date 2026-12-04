@@ -10,6 +10,7 @@ on:
       - 'packaging/coding-tools/**'
       - 'packaging/coding-egress/**'
       - 'scripts/stage-zod'
+      - 'scripts/stage-checkout-worker.mjs'
       - 'package-lock.json'
       - 'packages/client/src/**'
       - 'src/service/webhook-target.ts'

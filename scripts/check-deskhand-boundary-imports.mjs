@@ -21,7 +21,7 @@ const brokerModules = new Set(['job-github.ts', 'job-broker-git.ts'].map(path =>
 const brokerArtifactsModule = canonical(join(root, 'src/service/job-broker-artifacts.ts'));
 const brokerArtifactsConsumers = new Set(['src/service/job-broker.ts'].map(path => canonical(join(root, path))));
 const checkoutImportModule = canonical(join(root, 'src/service/job-checkout-import.ts'));
-const checkoutImportConsumers = new Set(['tests/service/job-checkout-import.test.ts', 'tests/proof/checkout-import-child.mts'].map(path => canonical(join(root, path))));
+const checkoutImportConsumers = new Set(['tests/service/job-checkout-import.test.ts', 'src/service/job-checkout-worker.ts'].map(path => canonical(join(root, path))));
 const checkoutInstallModule = canonical(join(root, 'src/service/job-checkout-install.ts'));
 const checkoutInstallConsumers = new Set(['tests/service/job-checkout-install.test.ts', 'tests/proof/checkout-install-child.mts'].map(path => canonical(join(root, path))));
 const brokerConsumers = new Set([
