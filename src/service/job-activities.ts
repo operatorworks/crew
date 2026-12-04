@@ -8,6 +8,8 @@ import { z } from "zod";
 import { operationIdSchema } from "@birbcrew/client/contract";
 import type { MemberStore } from "./store.ts";
 import type { PiProfile } from "./pi.ts";
+import { effectsCoverageActive } from "./job-effects-contract.ts";
+import type { JobEffects } from "./job-effects.ts";
 import type { JobRuntimeClient } from "./job-runtime-client.ts";
 import { JobStore } from "./job-store.ts";
 import type { JobExecution } from "./job-executions.ts";
@@ -33,7 +35,8 @@ const configuration = z.strictObject({ directory: z.string().startsWith("/"), he
 const snapshot = z.strictObject({ profile: z.string().min(1), instructions: z.string().nullable(),
   memorySnapshot: z.array(z.strictObject({ memory_id: z.uuid(), body: z.string() })) });
 export type CodingJobProfile = (key: CodingJobKey, saved: z.infer<typeof snapshot>) => Promise<PiProfile>;
-type Runtime = Pick<JobRuntimeClient, "adopt" | "quiesce" | "terminate" | "dispatch" | "status" | "acknowledge" | "progress" | "inspectLinkedScope" | "authorizeLinkedOperation" | "captureWorkspace">;
+type Runtime = Pick<JobRuntimeClient, "progress" | "inspectLinkedScope" | "authorizeLinkedOperation">;
+type Effects = Pick<JobEffects, "adopt" | "terminate" | "quiesce" | "dispatch" | "status" | "acknowledge" | "captureWorkspace">;
 type ModelWorker = Parameters<Parameters<typeof withJobModelWorker>[2]>[0];
 type ExecutionContext = { signal: AbortSignal; heartbeat: () => void };
 
@@ -43,6 +46,7 @@ export class JobController {
   private readonly config: z.infer<typeof configuration>;
   private readonly store: Pick<MemberStore, "transaction">;
   private readonly runtime: Runtime;
+  private readonly effects: Effects;
   private readonly profile: CodingJobProfile;
   private readonly jobs = new JobStore();
   private readonly executions = new JobExecutions();
@@ -52,9 +56,9 @@ export class JobController {
   private readonly recovery = new JobRecovery();
   private readonly operations = new JobOperations();
   private readonly relay: JobToolRelay;
-  constructor(input: unknown, dependencies: { store: Pick<MemberStore, "transaction">; runtime: Runtime; profile: CodingJobProfile }) {
-    this.config = configuration.parse(input); this.store = dependencies.store; this.runtime = dependencies.runtime; this.profile = dependencies.profile;
-    this.relay = new JobToolRelay({ store: this.store, runtime: this.runtime });
+  constructor(input: unknown, dependencies: { store: Pick<MemberStore, "transaction">; runtime: Runtime; effects: Effects; profile: CodingJobProfile }) {
+    this.config = configuration.parse(input); this.store = dependencies.store; this.runtime = dependencies.runtime; this.effects = dependencies.effects; this.profile = dependencies.profile;
+    this.relay = new JobToolRelay({ store: this.store, runtime: this.runtime, effects: this.effects });
   }
   private async resolveProfile(key: CodingJobKey, saved: z.infer<typeof snapshot>) {
     const profile = await this.profile(key, saved);
@@ -155,23 +159,24 @@ export class JobController {
     if (admission.kind === "parked") return this.result(key);
     if (admission.kind === "waiting_capacity") return { kind: "waiting", revision: saved.revision, delayMs: 1_000 };
     const claim = admission.execution, scope = { ...key, generation: claim.generation, workerId: claim.workerId };
-    if (admission.kind === "releasing") { await worker.release(scope, this.runtime); return this.finish(key); }
+    if (admission.kind === "releasing") { await worker.release(scope, this.effects); return this.finish(key); }
     const urgent = saved.job.desired === "stopped" || saved.pending.some(row => row.payload.kind === "stop" || row.payload.kind === "interrupt");
     let profile: PiProfile | undefined;
     if (!urgent && source.kind !== "source_blocked" && (summary?.state.kind === "started" || !summary || summary.state.kind === "reserved")) {
       try {
         profile = await this.resolveProfile(key, saved.snapshot);
-      } catch (error) { if (summary?.state.kind !== "started") await worker.release(scope, this.runtime); throw error; }
+      } catch (error) { if (summary?.state.kind !== "started") await worker.release(scope, this.effects); throw error; }
     }
-    const adopted = await this.runtime.adopt({ jobId: key.jobId, previousGeneration: claim.generation - 1, adoptionId: claim.adoptionId });
-    if (adopted !== claim.generation) throw new OperationRefused("operation_conflict");
+    const adopted = await this.effects.adopt({ jobId: key.jobId, previousGeneration: claim.generation - 1, adoptionId: claim.adoptionId });
+    if (adopted.generation !== claim.generation) throw new OperationRefused("operation_conflict");
+    if (!effectsCoverageActive(adopted.coverage)) { await worker.release(scope, this.effects); return this.finish(key); }
     await this.inExecution(key, claim, context, async signal => {
       if (!profile || signal.aborted) return;
       if (source.kind === "source_pending") {
         try {
           source = await this.store.transaction(db => this.episodes.assignCapture(db, scope));
           if (source.kind !== "source_pending" || source.capture.kind !== "scoped") throw new OperationRefused("operation_conflict");
-          const observation = await this.runtime.captureWorkspace({ jobId: key.jobId, generation: claim.generation, captureId: source.capture.captureId });
+          const observation = await this.effects.captureWorkspace({ jobId: key.jobId, generation: claim.generation, captureId: source.capture.captureId });
           source = await this.store.transaction(db => this.episodes.capture(db, { ...scope, observation, installationId: this.config.installationId }));
         } catch (error) {
           if (error instanceof OperationRefused && error.code === "operation_busy") return;
@@ -185,7 +190,7 @@ export class JobController {
         catch (error) { if (!(error instanceof OperationRefused) || error.code !== "operation_busy") throw error; }
       }
     });
-    await worker.release(scope, this.runtime);
+    await worker.release(scope, this.effects);
     await this.apply(key); saved = await this.read(key);
     const completed = await this.store.transaction(db => this.episodes.summary(db, key));
     if (completed?.state.kind === "summary_completed" && saved.job.desired === "running" && !["paused","interrupted","stopped","recovery_required"].includes(saved.job.execution.kind)) {
@@ -193,11 +198,21 @@ export class JobController {
     }
     return this.finish(key);
   }
+  private async terminateExecution(claim: JobExecution) {
+    // A committed SQL claim can survive a crash before every backend adopts it.
+    // Seal admission immediately while reconciling that same adoption; cleanup
+    // then covers any authority whose adoption reply arrived late.
+    const adopting = this.effects.adopt({ jobId: claim.jobId, previousGeneration: claim.generation - 1, adoptionId: claim.adoptionId });
+    const stopping = this.effects.terminate({ jobId: claim.jobId, generation: claim.generation });
+    const [, result] = await Promise.allSettled([adopting, stopping]);
+    if (result.status === "rejected") throw result.reason;
+    return result.value;
+  }
   private async inExecution<T>(key:CodingJobKey,claim:JobExecution,context:ExecutionContext,run:(signal:AbortSignal)=>Promise<T>):Promise<T> {
     const scope={...key,generation:claim.generation,workerId:claim.workerId};
     const stop = new AbortController(), signal = AbortSignal.any([context.signal, stop.signal, AbortSignal.timeout(10 * 60_000)]);
     let poll: Promise<void> | undefined, termination: Promise<unknown> | undefined;
-    const terminate = () => { termination ??= this.runtime.terminate({ jobId: key.jobId, generation: claim.generation }); void termination.catch(() => {}); };
+    const terminate = () => { termination ??= this.terminateExecution(claim); void termination.catch(() => {}); };
     signal.addEventListener("abort", terminate, { once: true });
     if (signal.aborted) terminate();
     const inspect = async () => {
@@ -259,9 +274,10 @@ export class JobController {
     if(admission.kind==="parked")return this.result(key);
     if(admission.kind==="waiting_capacity")return {kind:"waiting",revision:saved.revision,delayMs:1_000};
     const claim=admission.execution,scope={...key,generation:claim.generation,workerId:claim.workerId};
-    if(admission.kind==="releasing") {await worker.release(scope,this.runtime);return this.finish(key);}
-    const adopted=await this.runtime.adopt({jobId:key.jobId,previousGeneration:claim.generation-1,adoptionId:claim.adoptionId});
-    if(adopted!==claim.generation)throw new OperationRefused("operation_conflict");
+    if(admission.kind==="releasing") {await worker.release(scope,this.effects);return this.finish(key);}
+    const adopted=await this.effects.adopt({jobId:key.jobId,previousGeneration:claim.generation-1,adoptionId:claim.adoptionId});
+    if(adopted.generation!==claim.generation)throw new OperationRefused("operation_conflict");
+    if(!effectsCoverageActive(adopted.coverage)){await worker.release(scope,this.effects);return this.finish(key);}
     const pending=await this.inExecution(key,claim,context,async signal=>{
       let current=await this.store.transaction(db=>this.operations.get(db,{ownerId:key.ownerId,operationId:operation.operationId}));
       if(current.state.kind==="authorized" && signal.aborted)return;
@@ -281,27 +297,17 @@ export class JobController {
       if(current.state.kind==="completed")await this.relay.releaseResult({...key,generation:claim.generation,operationId:operation.operationId});
     });
     if(pending)return pending;
-    await worker.release(scope,this.runtime);return this.finish(key);
+    await worker.release(scope,this.effects);return this.finish(key);
   }
   private async prepareRecovery(key:CodingJobKey,operation:JobOperation,claim:JobExecution,worker:ModelWorker) {
     if(claim.state.kind!=="released") {
       const scope={...key,generation:claim.generation,workerId:claim.workerId};
       if(claim.state.kind==="releasing") {
         if(!("cleanup" in claim.state))throw new OperationRefused("recovery_required");
-        await worker.release(scope,this.runtime);
+        await worker.release(scope,this.effects);
       } else {
-        const adopted=await this.runtime.adopt({jobId:key.jobId,previousGeneration:claim.generation-1,adoptionId:claim.adoptionId});
-        if(adopted!==claim.generation)throw new OperationRefused("operation_conflict");
-        const attempts=await this.runtime.terminate({jobId:key.jobId,generation:claim.generation});
-        // Termination omits already completed runtime attempts. Their immutable
-        // readback still proves cleanup of a logical outcome awaiting consent.
-        const verified=await this.store.transaction(db=>new JobRecoveryResults().get(db,operation));
-        if(verified) {
-          const enumerated=attempts.find(attempt=>attempt.operationId===verified.operationId);
-          if(enumerated && canonicalDigest(enumerated)!==canonicalDigest(verified))throw new OperationRefused("operation_conflict");
-          if(!enumerated)attempts.push(verified);
-        }
-        await worker.releaseRecovery({...scope,attempts},this.runtime);
+        const effects=await this.terminateExecution(claim);
+        await worker.releaseRecovery({...scope,effects},this.effects);
       }
       return; // The worker is sealed. A fresh tick may inspect the released scope.
     }
@@ -319,13 +325,13 @@ export class JobController {
     return withJobModelWorker({ ...this.config, directory, jobId: key.jobId }, this.store, async worker => {
       let saved = await this.read(key);
       let profile: PiProfile | undefined;
-      if (saved.execution?.state.kind === "released") {
+      if (saved.execution && (saved.execution.origin.kind === "model" || saved.execution.state.kind === "released")) {
         const generation = saved.execution.generation;
         const completed = await this.store.transaction(db => db.query<{ operation_id: string }>(`SELECT operation_id FROM birbcrew_ts.job_operations
           WHERE owner_id=$1 AND job_id=$2 AND generation=$3 AND state->>'kind'='completed' AND delivered_at IS NOT NULL AND NOT birbcrew_ts.job_result_acknowledged(runtime_result_receipt,effect_result_receipt)`,
         [key.ownerId, key.jobId, generation]));
         for (const row of completed.rows) await this.relay.releaseResult({ ...key, generation, operationId: row.operation_id });
-        if (completed.rows.length) return this.finish(key);
+        if (completed.rows.length && saved.execution.state.kind === "released") return this.finish(key);
       }
       if (saved.job.execution.kind === "recovery_required") {
         const operationId = saved.job.execution.operationId;
@@ -335,7 +341,9 @@ export class JobController {
         });
         if (operation) {
           try {
-            const observation = await this.runtime.status({ jobId: key.jobId, generation: operation.generation, operationId, attemptId: operation.attemptId });
+            const observed = await this.relay.inspect(operation);
+            if (observed.backend !== "runtime") throw new OperationRefused("recovery_required");
+            const observation = observed.attempt;
             if (observation.phase.kind === "running" || observation.phase.kind === "starting") await captureToolProgress({ store: this.store, runtime: this.runtime, operation });
             if (observation.phase.kind === "completed") {
               await this.store.transaction(db => new JobRecoveryResults().record(db, { ...key, observation }));
@@ -348,7 +356,7 @@ export class JobController {
           if (!saved.execution || !operation) throw new OperationRefused("recovery_required");
           const resolved=await this.store.transaction(db=>this.operations.get(db,{ownerId:key.ownerId,operationId}));
           if(resolved.state.kind==="completed")await this.relay.releaseResult({ ...key, generation: operation.generation, operationId });
-          if(saved.execution.state.kind!=="released")await worker.release({ ...key, generation: saved.execution.generation, workerId: saved.execution.workerId }, this.runtime);
+          if(saved.execution.state.kind!=="released")await worker.release({ ...key, generation: saved.execution.generation, workerId: saved.execution.workerId }, this.effects);
           return this.finish(key);
         }
         if ((saved.job.desired === "stopped" || saved.pending.some(row => row.payload.kind === "interrupt")) && saved.execution) {
@@ -358,22 +366,23 @@ export class JobController {
           try {
             const proofs = new JobStopProofs(), commandId = await this.store.transaction(db => proofs.consent(db, key));
             if (claim.state.kind === "active") {
-              const attempts = await this.runtime.terminate({ jobId: key.jobId, generation: claim.generation });
+              const effects = await this.terminateExecution(claim);
               if (!commandId) {
-                if(operation && saved.job.desired!=="stopped")await worker.releaseRecovery({...scope,attempts},this.runtime);
+                if(operation && saved.job.desired!=="stopped")await worker.releaseRecovery({...scope,effects},this.effects);
                 return this.result(key);
               }
-              await this.store.transaction(db => proofs.record(db, { ...scope, commandId, installationId: this.config.installationId, noDescendants: true, attempts }));
+              await this.store.transaction(db => proofs.record(db, { ...scope, commandId, installationId: this.config.installationId, noDescendants: true, effects }));
               await this.store.transaction(db => this.recovery.settleStoppedGeneration(db, scope));
             }
             if (commandId) {
               if (claim.state.kind === "released" && "cleanup" in claim.state) {
                 // The finalized certificate already binds complete effect and
                 // model death. The new applied Stop supplies terminal consent.
-                await this.store.transaction(db => proofs.record(db, { ...scope, commandId, installationId: this.config.installationId, noDescendants: true, attempts: [] }));
+                const effects = "effects" in claim.state ? claim.state.effects : await this.effects.quiesce({ jobId: key.jobId, generation: claim.generation });
+                await this.store.transaction(db => proofs.record(db, { ...scope, commandId, installationId: this.config.installationId, noDescendants: true, effects }));
                 await this.store.transaction(db => this.recovery.settleStoppedGeneration(db, scope));
               }
-              if (claim.state.kind !== "released") await worker.release(scope, this.runtime);
+              if (claim.state.kind !== "released") await worker.release(scope, this.effects);
               await this.store.transaction(db => this.recovery.confirmStop(db, scope));
             }
           }
@@ -414,7 +423,7 @@ export class JobController {
         return { kind: "waiting", revision: saved.revision, delayMs: 1_000 };
       }
       const claim = admission.execution, scope = { ...key, generation: claim.generation, workerId: claim.workerId };
-      if (admission.kind === "releasing") { await worker.release(scope, this.runtime); return this.finish(key); }
+      if (admission.kind === "releasing") { await worker.release(scope, this.effects); return this.finish(key); }
       const model = await this.store.transaction(async db => {
         const { rows: [row] } = await db.query(`SELECT state->>'kind' IN ('reserved','started') AS unsettled,
           state->>'kind'='reserved' AS "notStarted" FROM birbcrew_ts.job_model_segments WHERE worker_id=$1`, [claim.workerId]);
@@ -426,12 +435,13 @@ export class JobController {
         catch (error) {
           // A missing credential/model cannot strand a known never-started
           // cycle. Started inference still requires its physical reconciliation.
-          if (!model || model.notStarted) await worker.release(scope, this.runtime);
+          if (!model || model.notStarted) await worker.release(scope, this.effects);
           throw error;
         }
       }
-      const adopted = await this.runtime.adopt({ jobId: key.jobId, previousGeneration: claim.generation - 1, adoptionId: claim.adoptionId });
-      if (adopted !== claim.generation) throw new OperationRefused("operation_conflict");
+      const adopted = await this.effects.adopt({ jobId: key.jobId, previousGeneration: claim.generation - 1, adoptionId: claim.adoptionId });
+      if (adopted.generation !== claim.generation) throw new OperationRefused("operation_conflict");
+      if (!effectsCoverageActive(adopted.coverage)) { await worker.release(scope, this.effects); return this.finish(key); }
       const pending = await this.inExecution(key, claim, context, async signal => {
         saved = await this.read(key);
         if (profile && !signal.aborted && (model?.unsettled || (!model && !saved.pending.length && saved.job.desired === "running"))) {
@@ -470,7 +480,9 @@ export class JobController {
         // delivered results in this bounded cycle, including already-settled
         // native slots, before preparing the generation's release.
         const completed = await this.store.transaction(async db => (await db.query(`SELECT operation_id FROM birbcrew_ts.job_operations
-          WHERE owner_id=$1 AND job_id=$2 AND generation=$3 AND state->>'kind'='completed' AND delivered_at IS NOT NULL ORDER BY operation_id LIMIT 25`, [key.ownerId, key.jobId, claim.generation])).rows);
+          WHERE owner_id=$1 AND job_id=$2 AND generation=$3 AND state->>'kind'='completed' AND delivered_at IS NOT NULL
+            AND NOT birbcrew_ts.job_result_acknowledged(runtime_result_receipt,effect_result_receipt)
+          ORDER BY operation_id LIMIT 25`, [key.ownerId, key.jobId, claim.generation])).rows);
         if (completed.length > 24) throw new OperationRefused("operation_conflict");
         for (const row of completed) await this.relay.releaseResult({ ...key, generation: claim.generation, operationId: row.operation_id });
         saved = await this.read(key);
@@ -483,7 +495,7 @@ export class JobController {
         }
       });
       if (pending) return pending;
-      await worker.release(scope, this.runtime);
+      await worker.release(scope, this.effects);
       return this.finish(key);
     });
   }

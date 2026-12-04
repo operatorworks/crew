@@ -50,7 +50,10 @@ const operation = z.union([assignedOperation,
     z.strictObject({ kind: z.literal("authorized") }),
     z.strictObject({ kind: z.literal("cancelled_unstarted"), reason: z.literal("owner_stop"), commandId:uuid, cancelledAt:z.iso.datetime() }),
   ]) }),
-]).refine(value => value.prepared === null ? value.preparedDigest === null : value.prepared.backend === value.backend &&
+]).refine(value => {
+  const { descriptor } = jobOperationDescriptor(value.kind);
+  return value.backend === descriptor.backend && value.capability === descriptor.capability;
+}).refine(value => value.prepared === null ? value.preparedDigest === null : value.prepared.backend === value.backend &&
   value.prepared.kind === value.kind && canonicalDigest(value.prepared) === value.preparedDigest)
   .refine(value => value.state.kind !== "completed" || !("target" in value.state) ||
     (value.state.target.ownerId === value.ownerId && value.state.target.jobId === value.jobId && value.state.target.operationId === value.operationId &&

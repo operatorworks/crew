@@ -12,7 +12,7 @@ import { CandidateStorage } from "../../src/service/job-candidate-storage.ts";
 import { captureCandidate } from "../../src/service/job-candidates.ts";
 import { candidateReceiptFromManifest } from "../../src/service/job-candidate-contract.ts";
 import { prepareCandidateTree } from "../../src/service/job-candidate-tree.ts";
-import { candidateRegistry, reserveCandidateCapture, adoptCandidateAuthority, synchronizeCandidateAuthority, sealCandidateAuthority,
+import { candidateRegistry, reserveCandidateCapture, adoptCandidateAuthority, sealCandidateAuthority,
   replaceCandidateAttempt, acknowledgeCandidate, observeCandidateActor, observeCandidateSettlement, CandidateLifecycleRefused } from "../../src/service/job-candidate-lifecycle.ts";
 
 async function fixture(t: TestContext) {
@@ -41,7 +41,6 @@ test("an acknowledged candidate survives sealing and stale adoption replays cann
   assert.equal(reserveCandidateCapture(sealed,f.request,f.actor).fresh,false);
   const replay = adoptCandidateAuthority(sealed,{ jobId: f.scope.jobId, previousGeneration: 0, adoptionId: f.adoptionId });
   assert.deepEqual(replay,sealed);
-  assert.deepEqual(synchronizeCandidateAuthority(sealed,{ ...f.scope, adoptionId: f.adoptionId, phase: "active" }),sealed);
   const late = { ...f.request, candidateId: randomUUID(), operationId: randomUUID(), attemptId: randomUUID() };
   assert.throws(() => reserveCandidateCapture(replay,late,f.actor),CandidateLifecycleRefused);
   const acknowledged = acknowledgeCandidate(sealed,{ ...f.target, receiptDigest: canonicalDigest(receipt) });
@@ -85,7 +84,6 @@ test("operation, attempt, candidate and prepared-input identities cannot be exch
     assert.throws(() => reserveCandidateCapture(state,{ ...f.request, ...changed },f.actor),CandidateLifecycleRefused);
   }
   assert.throws(() => sealCandidateAuthority(state,f.scope),CandidateLifecycleRefused);
-  assert.throws(() => synchronizeCandidateAuthority(state,{ ...f.scope, adoptionId: f.adoptionId, phase: "quiesced" }),CandidateLifecycleRefused);
 });
 
 test("a live process prevents settlement; actual exit and reaping permit a same-boot death receipt", async t => {
@@ -112,11 +110,12 @@ test("an unproved interrupted capture holds its generation; physical settlement 
   assert.equal(adoptCandidateAuthority(sealed,{ jobId: f.scope.jobId, previousGeneration: 1, adoptionId: randomUUID() }).authority?.generation,2);
 });
 
-test("startup repairs precisely one saved adoption gap without skipping or reactivating a closed generation", async t => {
+test("only explicit adoption advances a sealed generation and a replay cannot reopen it", async t => {
   const f = await fixture(t), sealed = sealCandidateAuthority(f.initial,f.scope), adoptionId = randomUUID();
-  const recovered = synchronizeCandidateAuthority(sealed,{ ...f.scope, generation: 2, adoptionId, phase: "quiesced" });
-  assert.equal(recovered.authority?.generation,2); assert.equal(recovered.authority?.phase,"quiesced");
-  assert.equal(adoptCandidateAuthority(recovered,{ jobId: f.scope.jobId, previousGeneration: 1, adoptionId }).authority?.phase,"quiesced");
-  assert.throws(() => synchronizeCandidateAuthority(sealed,{ ...f.scope, generation: 3, adoptionId, phase: "active" }),CandidateLifecycleRefused);
-  assert.throws(() => synchronizeCandidateAuthority(f.initial,{ ...f.scope, generation: 2, adoptionId, phase: "active" }),CandidateLifecycleRefused);
+  const adopted = adoptCandidateAuthority(sealed,{ jobId: f.scope.jobId, previousGeneration: 1, adoptionId });
+  assert.equal(adopted.authority?.generation,2); assert.equal(adopted.authority?.phase,"active");
+  const closed = sealCandidateAuthority(adopted,{ ...f.scope, generation: 2 });
+  assert.deepEqual(adoptCandidateAuthority(closed,{ jobId: f.scope.jobId, previousGeneration: 1, adoptionId }),closed);
+  assert.throws(() => adoptCandidateAuthority(sealed,{ jobId: f.scope.jobId, previousGeneration: 2, adoptionId }),CandidateLifecycleRefused);
+  assert.throws(() => adoptCandidateAuthority(f.initial,{ jobId: f.scope.jobId, previousGeneration: 1, adoptionId }),CandidateLifecycleRefused);
 });

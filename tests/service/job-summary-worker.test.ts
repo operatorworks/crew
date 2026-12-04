@@ -1,3 +1,4 @@
+import { withControlledJobModelWorker } from "./job-effects-fixture.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, rm, readFile } from "node:fs/promises";
@@ -7,7 +8,6 @@ import { join, resolve } from "node:path";
 import test, { type TestContext } from "node:test";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { codingJson } from "../../src/service/coding-json.ts";
-import { withJobModelWorker } from "../../src/service/job-model-worker.ts";
 import { OperationRefused } from "../../src/service/job-operations.ts";
 import { modelFixture } from "./job-model-fixtures.ts";
 import { codingSummaryRequest } from "../../src/service/job-episode-summary-source.ts";
@@ -33,8 +33,8 @@ async function fixture(t: TestContext, kind: "valid" | "tool" | "null" | "model_
   const input = { ...f.input, sourceId }; let streamed = 0;
   const options = { profile: f.profile, signal: new AbortController().signal, onText() { streamed++; } };
   return { ...f, config, directory, source, sourceId, input, options, streamed: () => streamed,
-    summarize: () => withJobModelWorker(config, f.store, worker => worker.summarize(input, options)),
-    release: () => withJobModelWorker(config, f.store, worker => worker.release(f.scope, { async adopt() { return f.scope.generation; }, async quiesce() {} })) };
+    summarize: () => withControlledJobModelWorker(config, f.store, worker => worker.summarize(input, options)),
+    release: () => withControlledJobModelWorker(config, f.store, worker => worker.release(f.scope, { async adopt() { return f.scope.generation; }, async quiesce() {} })) };
 }
 
 test("a summary uses its own immutable metered journal request, actual PID receipt and saved result without changing the coding checkpoint", async t => {
@@ -53,7 +53,7 @@ test("a summary uses its own immutable metered journal request, actual PID recei
   const receipt = JSON.parse(await readFile(join(f.directory, `${result.segmentId}.json`), "utf8"));
   assert.equal(receipt.phase.outcome.kind, "summary_result"); assert.deepEqual(receipt.phase.termination, result.state.termination);
   assert.deepEqual(await f.summarize(), result); assert.equal(f.requests(), 1);
-  await assert.rejects(withJobModelWorker(f.config, f.store, worker => worker.advance({ ...f.scope, episodeId: f.input.episodeId }, f.options)), refused("operation_conflict"));
+  await assert.rejects(withControlledJobModelWorker(f.config, f.store, worker => worker.advance({ ...f.scope, episodeId: f.input.episodeId }, f.options)), refused("operation_conflict"));
   for (const sql of ["UPDATE birbcrew_ts.job_episodes SET manifest='{}'", "UPDATE birbcrew_ts.job_artifacts SET body='{}'",
     "UPDATE birbcrew_ts.job_model_segments SET purpose='{\"kind\":\"coding\"}'", "DELETE FROM birbcrew_ts.job_model_segments", "TRUNCATE birbcrew_ts.job_artifacts CASCADE"]) {
     await assert.rejects(f.pool.query(sql), { code: "23514" });
@@ -67,7 +67,7 @@ test("a summary uses its own immutable metered journal request, actual PID recei
   assert.equal(next.kind, "acquired"); if (next.kind !== "acquired") throw new Error("Missing next execution");
   await assert.rejects(f.store.transaction(db => f.models.reserveSummary(db, { ...f.input, generation: next.execution.generation, workerId: next.execution.workerId })), refused("operation_busy"));
   assert.equal(f.requests(), 1); assert.equal((await f.pool.query("SELECT 1 FROM birbcrew_ts.job_model_segments")).rowCount, 1);
-  await withJobModelWorker(f.config, f.store, worker => worker.release({ ...f.scope, generation: next.execution.generation, workerId: next.execution.workerId },
+  await withControlledJobModelWorker(f.config, f.store, worker => worker.release({ ...f.scope, generation: next.execution.generation, workerId: next.execution.workerId },
     { async adopt() { return next.execution.generation; }, async quiesce() {} }));
   assert.equal((await f.pool.query("SELECT 1 FROM birbcrew_ts.job_operations")).rowCount, 0);
   assert.equal((await f.pool.query("SELECT 1 FROM birbcrew_ts.job_events WHERE event->>'actor'='model'")).rowCount, 0);
@@ -75,7 +75,7 @@ test("a summary uses its own immutable metered journal request, actual PID recei
 
 test("a durable zero-request summary refusal replays before cleanup without converting it to unknown usage", async t => {
   const f = await fixture(t), options = { ...f.options, profile: { ...f.profile, model: { ...f.profile.model, contextWindow: 1000 } } };
-  const summarize = () => withJobModelWorker(f.config, f.store, worker => worker.summarize(f.input, options));
+  const summarize = () => withControlledJobModelWorker(f.config, f.store, worker => worker.summarize(f.input, options));
   await f.pool.query("ALTER TABLE birbcrew_ts.job_model_segments ADD CONSTRAINT lose_summary_input_refusal CHECK(state->>'kind'<>'input_rejected')");
   await assert.rejects(summarize(), { code: "23514" }); assert.equal(f.requests(), 0);
   await assert.rejects(f.release(), refused("operation_busy"));

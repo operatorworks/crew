@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { PoolClient } from "pg";
 import { codingToolRequests, codingToolRequest, questionCardSchema } from "@birbcrew/client/contract";
+import { physicalBackend } from "./job-operation-contract.ts";
 import { canonicalDigest } from "./canonical-json.ts";
 
 function workspaceTool<Kind extends keyof typeof codingToolRequests, const Name extends string, Schema extends z.ZodObject<z.ZodRawShape>>(
@@ -64,7 +65,7 @@ export const jobOperationDescriptors = workspaceTools.map(tool => ({ kind: tool.
   requestSchemaDigest: canonicalDigest(z.toJSONSchema(tool.request, { io: "input" })),
 } })).map(value => ({ ...value, descriptorDigest: canonicalDigest(value.descriptor) })).sort((a, b) => a.kind.localeCompare(b.kind));
 
-export const operationBackend = z.enum(workspaceTools.map(tool => tool.backend));
+export const operationBackend = physicalBackend;
 export const operationCapability = z.enum(workspaceTools.map(tool => tool.capability));
 
 export function jobOperationDescriptor(kind: keyof typeof workspaceToolCatalog) {

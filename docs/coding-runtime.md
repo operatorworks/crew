@@ -155,14 +155,20 @@ Its public projection retains the full typed request beside a bounded UTF-8
 preview. Recording this data leaves the unknown result, Native history, owner
 receipts and execution capacity unchanged.
 
-Recovery cleanup has a separate durable release preparation. It requires a complete
-matching enumeration of unknown runtime attempts and independent model-worker
-termination. It fences SQL before requesting runtime quiescence, and retains the
-slot if that acknowledgment is unavailable. A successful release records immutable
-cleanup evidence and frees the slot while leaving the job blocked, its unknown
-operations unchanged, and its Native history intact. This resource-release path
-does not grant a successor generation or linked dispatch permission. Controller
-policy will connect automatic cleanup to the remaining owner-recovery flow.
+Recovery cleanup has a separate durable release preparation. `JobEffects` coordinates
+the runtime, broker, and allocator under the same SQL adoption identity. It attempts
+every backend cleanup even when another backend fails. Release requires complete
+coverage from all three backends and independent model-worker termination. Missing
+coverage retains the slot. SQL is fenced before physical quiescence is requested.
+A successful release records the complete evidence and frees the slot while the
+unknown operations and Native history remain unchanged. This release grants no
+successor generation or linked dispatch permission.
+
+New cleanup artifacts and released executions use version 2 records. Legacy
+cleanup artifacts, Stop proofs, and released executions remain readable without
+rewriting their bodies or hashes. Retained result strings use the lossless SQL
+encoding, including NUL characters. A lost result-acknowledgment reply is retried
+before releasing a sealed generation.
 
 Verified-result adoption also accepts a released execution with its matching
 cleanup certificate. The original generation stays quiesced; ordinary late
@@ -233,6 +239,13 @@ exit code or command result. An interrupted command can remain uncertain.
 The manager observes running attempts and their deadlines independently of
 worker polling. Startup also verifies the actual cgroup path with a fixed
 credential-free preflight container before accepting any repository work.
+
+The application owns adoption, termination, and quiescence across all three
+backends through `JobEffects`. The runtime manages its containers and networks.
+Its allocator proxy forwards explicit control requests and releases the local
+copy fence after a matching Root seal. Runtime startup does not adopt or seal
+allocator authority. Replaying an adoption reports the saved phase. The controller
+releases an inactive generation before requesting a fresh execution claim.
 
 Completion has two durable steps: retain the bounded result and observed exit,
 then remove the container and revoke connectivity. A replacement manager can

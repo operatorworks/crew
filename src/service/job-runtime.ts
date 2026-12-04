@@ -46,10 +46,6 @@ export class JobRuntime {
   }
   async preflight() {
     const { state, docker } = this.options, saved = state.snapshot();
-    for (const authority of saved.jobs) {
-      const physical = await this.options.workspaces.controlCandidates({ action: "synchronize", authority });
-      if (authority.phase === "active" && physical.registry.authority?.phase !== "active") await state.serial(() => state.beginTermination({ jobId: authority.jobId, generation: authority.generation }));
-    }
     for (const id of await docker.managed({ installationId: saved.installationId, role: "attempt" })) {
       const observation = await docker.inspect(id);
       if (!observation) throw hold();
@@ -91,10 +87,6 @@ export class JobRuntime {
     if (!candidateControlReplyMatches({ action: "seal", scope }, reply) ||
         (copy && (copy.input.generation !== scope.generation || canonicalDigest(copy.expectedIdentity) !== canonicalDigest(reply.identity)))) throw hold();
     this.candidateCopies.delete(scope.jobId);
-  }
-  private async sealCandidates(scope: z.infer<typeof effectScope>) {
-    const reply = await this.options.workspaces.controlCandidates({ action: "seal", scope });
-    this.releaseCandidateFence(scope, reply);
   }
   /** The fence is registered before any asynchronous preparation. Root's durable
    * intent is the physical journal; a lost reply keeps this process fenced until
@@ -158,7 +150,7 @@ export class JobRuntime {
       attemptId: attempt?.attemptId, code: error instanceof RuntimeRefused ? error.code : "runtime_recovery_required" }) + "\n");
   }
   adopt(input: unknown) {
-    const value = runtimeAdoption.parse(input), { state, workspaces } = this.options;
+    const value = runtimeAdoption.parse(input), { state } = this.options;
     return state.serial(async () => {
       this.noCandidateCopy(value.jobId);
       const coverage = await this.inventoryNow();
@@ -166,11 +158,7 @@ export class JobRuntime {
       const prior = coverage.registry.jobs.find(job => job.jobId === value.jobId);
       const replay = prior?.generation === value.previousGeneration + 1 && prior.adoptionId === value.adoptionId;
       if (!replay && prior && !runtimeCoverageHasNoJobWriters(coverage, prior)) throw hold();
-      // Save the adoption before the RPC. First dispatch also checks the root
-      // fence, so a lost reply cannot authorize work on only one backend.
-      const generation = await state.adopt(value);
-      await workspaces.controlCandidates({ action: "adopt", adoption: value });
-      return generation;
+      return state.adopt(value);
     });
   }
   private async activeAllocator(scope: z.infer<typeof effectScope>) {
@@ -291,10 +279,8 @@ export class JobRuntime {
   }
   async terminate(input: unknown) {
     const value = effectScope.parse(input), { state, docker, networks } = this.options;
-    const begun = Promise.withResolvers<void>();
-    const cleanup = state.serial(async () => {
+    return state.serial(async () => {
       await state.beginTermination(value);
-      begun.resolve();
       const failures: unknown[] = [];
       try { await networks.release(value.jobId); } catch (error) { failures.push(error); }
       const attempts = state.snapshot().attempts.filter(attempt => attempt.jobId === value.jobId);
@@ -335,15 +321,9 @@ export class JobRuntime {
       if (failures.length) throw new AggregateError(failures, "runtime_recovery_required");
       return results;
     });
-    void cleanup.catch(error => begun.reject(error));
-    const [runtime, allocator] = await Promise.allSettled([cleanup, begun.promise.then(() => this.sealCandidates(value))]);
-    if (runtime.status === "rejected" || allocator.status === "rejected") throw new AggregateError(
-      [runtime, allocator].flatMap(result => result.status === "rejected" ? [result.reason] : []), "runtime_recovery_required");
-    return runtime.value;
   }
   async quiesce(input: unknown) {
     const scope = effectScope.parse(input), { state } = this.options;
-    await this.sealCandidates(scope);
     return state.serial(async () => {
       if (!runtimeCoverageHasNoJobWriters(await this.inventoryNow(), scope)) throw hold();
       await state.quiesce(scope);

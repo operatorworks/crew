@@ -13,7 +13,7 @@ import { JobModelSegments, type JobModelSegment } from "./job-model-segments.ts"
 import { JobExecutions, type JobExecution } from "./job-executions.ts";
 import { JobStore } from "./job-store.ts";
 import { OperationRefused } from "./job-operations.ts";
-import type { JobRuntimeClient } from "./job-runtime-client.ts";
+import type { JobEffects } from "./job-effects.ts";
 import { withJobWorkerLock } from "./job-worker-lock.ts";
 import { canonicalDigest } from "./canonical-json.ts";
 import { segmentUsage } from "./usage-capture.ts";
@@ -42,7 +42,7 @@ const request = z.strictObject({ ownerId: z.string().min(1).max(256), jobId: z.u
 const summaryRequest = request.extend({ sourceId: z.uuid() });
 const executionScope = request.omit({ episodeId: true });
 type SegmentOptions = { profile: PiProfile; signal: AbortSignal; onText?: (text: string) => void | Promise<void> };
-type ReleaseRuntime = Pick<JobRuntimeClient, "adopt" | "quiesce">;
+type ReleaseRuntime = Pick<JobEffects, "adopt" | "quiesce">;
 type ScopedWorker = {
   advance(input: unknown, options: SegmentOptions): Promise<JobModelSegment>;
   summarize(input: unknown, options: SegmentOptions): Promise<JobModelSegment>;
@@ -246,7 +246,7 @@ export async function withJobModelWorker<T>(input: unknown, store: Pick<MemberSt
       if (committed.state.kind === "rejected") console.error(JSON.stringify({ event: "coding_model_capacity_rejected", jobId: value.jobId, segmentId: committed.segmentId, reason: committed.state.reason }));
       return committed;
     }
-    async function release(input: unknown, runtime: ReleaseRuntime, recovery?: z.infer<typeof recoveryCleanupRequest>["attempts"]) {
+    async function release(input: unknown, runtime: ReleaseRuntime, recovery?: z.infer<typeof recoveryCleanupRequest>["effects"]) {
       assertActive(); const value = executionScope.parse(input), owner = { ownerId: value.ownerId, jobId: value.jobId };
       if (value.jobId !== config.jobId) throw new OperationRefused("operation_conflict");
       const prior = await store.transaction(async db => {
@@ -264,7 +264,7 @@ export async function withJobModelWorker<T>(input: unknown, store: Pick<MemberSt
       stopping.abort(); await Promise.allSettled(pending);
       if (prior.state.kind === "active") {
         const adopted = await runtime.adopt({ jobId: value.jobId, previousGeneration: value.generation - 1, adoptionId: prior.adoptionId });
-        if (adopted !== value.generation) throw new OperationRefused("operation_conflict");
+        if (adopted.generation !== value.generation) throw new OperationRefused("operation_conflict");
       }
       const prepared = prior.state.kind === "releasing" ? prior : await store.transaction(async db => {
         await executions.heartbeat(db, value);
@@ -298,16 +298,16 @@ export async function withJobModelWorker<T>(input: unknown, store: Pick<MemberSt
             execution: { kind: "recovery_required", operationId: operationIdSchema.parse(model.segmentId) } });
         }
         return executions.prepareRelease(db, { ...value, termination: proof,
-          ...(recovery ? { cleanup: { installationId: config.installationId, attempts: recovery } } : {}) });
+          ...(recovery ? { cleanup: { installationId: config.installationId, effects: recovery } } : {}) });
       });
       if (prepared.state.kind === "active") throw hold();
       // SQL is durably fenced before this cross-process call. A failed or lost
       // reply leaves a discoverable release intent, never a fresh model launch.
-      await runtime.quiesce({ jobId: value.jobId, generation: value.generation });
+      const effects = await runtime.quiesce({ jobId: value.jobId, generation: value.generation });
       const termination = prepared.state.termination;
-      return store.transaction(db => executions.release(db, { ...value, termination }));
+      return store.transaction(db => executions.release(db, { ...value, termination, installationId: config.installationId, effects }));
     }
-    function beginRelease(input: unknown, runtime: ReleaseRuntime, recovery?: z.infer<typeof recoveryCleanupRequest>["attempts"]) {
+    function beginRelease(input: unknown, runtime: ReleaseRuntime, recovery?: z.infer<typeof recoveryCleanupRequest>["effects"]) {
       if (phase === "closing" || phase === "closed") return Promise.reject(hold());
       if (releasing) return Promise.reject(new OperationRefused("operation_busy"));
       const work = release(input, runtime, recovery); releasing = work;
@@ -324,8 +324,8 @@ export async function withJobModelWorker<T>(input: unknown, store: Pick<MemberSt
         summarize(input, options) { return beginAdvance(input, options, "episode_summary"); }, release(input, runtime) {
         return beginRelease(input, runtime);
       }, releaseRecovery(input, runtime) {
-        const { attempts, ...scope } = recoveryCleanupRequest.parse(input);
-        return beginRelease(scope, runtime, attempts);
+        const { effects, ...scope } = recoveryCleanupRequest.parse(input);
+        return beginRelease(scope, runtime, effects);
       } });
     } finally {
       phase = "closing"; stopping.abort();

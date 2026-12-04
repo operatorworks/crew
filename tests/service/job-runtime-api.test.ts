@@ -24,8 +24,9 @@ test("complete runtime coverage cannot hide an orphan, a changed identity or a s
   assert.equal(runtimeCoverage.safeParse({ ...coverage, containers: [orphan] }).success, false);
   const occupied = runtimeCoverage.parse({ ...coverage, containers: [orphan], orphanedContainerIds: [orphan.containerId] });
   assert.equal(runtimeCoverageSettledFor(occupied, scope, true), false);
-  const attempt = runtimeAttempt.parse({ ...scope, operationId: randomUUID(), attemptId: randomUUID(), toolKind: "read", inputDigest: "b".repeat(64),
-    containerName: "crew-attempt-" + randomUUID(), phase: { kind: "cancelled" } });
+  const attemptId = randomUUID();
+  const attempt = runtimeAttempt.parse({ ...scope, operationId: randomUUID(), attemptId, toolKind: "read", inputDigest: "b".repeat(64),
+    containerName: "crew-attempt-" + attemptId, phase: { kind: "cancelled" } });
   const retained = { ...orphan, name: "/" + attempt.containerName, verified: true };
   const stopped = runtimeCoverage.parse({ ...coverage, registry: { ...coverage.registry, attempts: [attempt] }, containers: [retained] });
   assert.equal(runtimeCoverageSettledFor(stopped, scope, true), false, "Stopped metadata cannot replace physical removal");
@@ -89,7 +90,7 @@ test("the Unix client rejects incomplete or unrelated Stop coverage and never re
     assert.equal(calls, 4);
   } finally { await new Promise<void>(resolve => server.close(() => resolve())); await rm(directory, { recursive: true, force: true }); }
 });
-test("native-locked runtime cleanup attempts every remaining scope after allocator, network and first-container failures", { timeout: 15000 }, async () => {
+test("native-locked runtime cleanup attempts every remaining scope after network and first-container failures", { timeout: 15000 }, async () => {
   const directory = await mkdtemp(join(tmpdir(), "crew-runtime-cleanup-"));
   let child: ReturnType<typeof spawn> | null = null;
   let closed: Promise<void> | null = null;
@@ -108,7 +109,7 @@ test("native-locked runtime cleanup attempts every remaining scope after allocat
     closed = new Promise<void>((resolve, reject) => { child?.once("error", reject); child?.once("close", () => resolve()); });
     await closed; assert.equal(child.exitCode, 0, stderr);
     assert.deepEqual(JSON.parse(stdout), { controlledFaultInjection: "passed", actualNativeLockAndJournal: true, allRemainingCleanupsAttempted: true,
-      unrecognizedContainersPreserved: true, allocatorAndNetworkFailuresHeld: true, fabricatedPhysicalQualification: false,
+      unrecognizedContainersPreserved: true, allocatorLifecycleOwnedByFacade: true, networkFailureHeld: true, fabricatedPhysicalQualification: false,
       candidateProxyQueueIndependent: true, candidateProxyWrongEpochHeld: true,
       candidateCaptureBeforeAsyncFence: true, candidateCaptureLostReplyHeld: true, candidateSealQueueIndependent: true, runtimeOriginalTargetAfterAdoption: true });
   } finally { child?.kill("SIGKILL"); if (closed) await closed; await rm(directory, { recursive: true, force: true }); }

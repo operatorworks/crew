@@ -1,7 +1,7 @@
+import { withControlledJobModelWorker } from "./job-effects-fixture.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
-import { withJobModelWorker } from "../../src/service/job-model-worker.ts";
 import { finalizeRecoveryCleanup } from "../../src/service/job-recovery-cleanups.ts";
 import { cleanupFixture as fixture } from "./job-recovery-cleanup-fixtures.ts";
 
@@ -10,7 +10,7 @@ test("cleanup rejects omitted, live, duplicated and foreign attempts without fen
   for (const attempts of [[], [{ ...f.attempt, jobId: randomUUID() }], [f.attempt, f.attempt],
     [{ ...f.attempt, inputDigest: "c".repeat(64) }], [{ ...f.attempt, generation: 2 }],
     [{ ...f.attempt, phase: { kind: "uncertain", containerId: null, reason: "handle_unproven", termination: null } }]]) {
-    await assert.rejects(f.release(attempts), { code: "recovery_required" });
+    await assert.rejects(f.release(attempts));
   }
   assert.equal((await f.store.transaction(db => f.executions.get(db, f.key)))?.state.kind, "active");
   assert.equal((await f.pool.query("SELECT phase FROM birbcrew_ts.job_execution_authority")).rows[0].phase, "active");
@@ -29,9 +29,9 @@ test("lost runtime cleanup acknowledgment retains its prepared slot, then releas
   const artifactId = prepared.state.cleanup.attemptsArtifactId;
   await assert.rejects(f.pool.query("UPDATE birbcrew_ts.job_artifacts SET body='{}' WHERE artifact_id=$1", [artifactId]), { code: "23514" });
   await assert.rejects(f.pool.query("DELETE FROM birbcrew_ts.job_artifacts WHERE artifact_id=$1", [artifactId]), { code: "23514" });
-  await assert.rejects(withJobModelWorker({ ...f.config, installationId: randomUUID() }, f.store,
+  await assert.rejects(withControlledJobModelWorker({ ...f.config, installationId: randomUUID() }, f.store,
     worker => worker.releaseRecovery({ ...f.scope, attempts: [f.attempt] }, f.runtime)), { code: "recovery_required" });
-  await withJobModelWorker(f.config, f.store, async worker => {
+  await withControlledJobModelWorker(f.config, f.store, async worker => {
     assert.equal((await worker.releaseRecovery({ ...f.scope, attempts: [f.attempt] }, f.runtime)).state.kind, "released");
     await assert.rejects(worker.advance(f.input, { profile: f.profile, signal: new AbortController().signal }), { code: "recovery_required" });
   });

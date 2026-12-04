@@ -1,3 +1,5 @@
+import { releaseInputFixture } from "./job-execution-fixtures.ts";
+import { controlledCleanup } from "./job-effects-fixture.ts";
 import { JobCommands } from "../../src/service/job-commands.ts";
 import { JobPublication } from "../../src/service/job-publication.ts";
 import { DeviceAuth } from "../../src/service/device-auth.ts";
@@ -12,6 +14,7 @@ import { physicalStartRequest, physicalStartTarget } from "../../src/service/job
 import { JobRecovery } from "../../src/service/job-recovery.ts";
 import { JobStopProofs } from "../../src/service/job-stop-proofs.ts";
 import { JobRecoveryResults } from "../../src/service/job-recovery-results.ts";
+import { recoveryCleanupArtifact, cleanupRuntimeAttempts } from "../../src/service/job-recovery-cleanups.ts";
 import { JobToolProgress } from "../../src/service/job-tool-progress.ts";
 import { codingJson } from "../../src/service/coding-json.ts";
 import { episodeContext } from "../../src/service/job-episode-state.ts";
@@ -312,7 +315,7 @@ test('real archive preserves occupied coding slots and worker identities while r
    await t.store.transaction(db=>jobs.transition(db,key.ownerId,key.jobId,{desired:'running',work:'blocked',execution:{kind:'recovery_required',operationId:operationIdSchema.parse(operation.operationId)}}));
    await t.store.transaction(db=>new JobRecoveryResults().record(db,{...key,observation:{jobId,generation:scope.generation,
     operationId:operation.operationId,attemptId:operation.attemptId,inputDigest:operation.inputDigest,toolKind:operation.kind,
-    containerName:`crew-attempt-${operation.attemptId}`,phase:{kind:'completed',result:{text:'Controlled archive evidence',isError:false},
+    containerName:`crew-attempt-${operation.attemptId}`,phase:{kind:'completed',result:{text:'Controlled archive evidence\u0000exact',isError:false},
      exit:{containerId:'a'.repeat(64),finishedAt:new Date().toISOString(),exitCode:0,noDescendants:true,evidenceDigest:'b'.repeat(64)}}}}));
    const card=await t.store.transaction(db=>recovery.open(db,key));assert.ok(card);
    const decision=randomUUID();
@@ -321,12 +324,18 @@ test('real archive preserves occupied coding slots and worker identities while r
    await t.store.transaction(db=>recovery.resolve(db,{...key,commandId:decision}));
    // SQL archive fixture only: no process starts and the acknowledgment is
    // controlled. The privileged runtime journey qualifies physical evidence.
-   await t.store.transaction(db=>proofs.record(db,{...scope,commandId:decision,installationId:randomUUID(),noDescendants:true,attempts:[]}));
-   await t.store.transaction(db=>recovery.settleStoppedGeneration(db,scope));
    const observed=await t.store.transaction(db=>new JobRecoveryResults().get(db,operation));assert.ok(observed);
+   const installationId=randomUUID(), effects=controlledCleanup({installationId,...scope,adoptionId:claimed.execution.adoptionId,attempts:[observed],kind:'terminated'});
+   await t.store.transaction(db=>proofs.record(db,{...scope,commandId:decision,installationId,noDescendants:true,effects}));
+   await t.store.transaction(db=>recovery.settleStoppedGeneration(db,scope));
    await t.store.transaction(db=>executions.prepareRelease(db,{...scope,
     termination:{workerId:scope.workerId,terminatedAt:new Date().toISOString(),evidenceDigest:'d'.repeat(64)},
-    cleanup:{installationId:randomUUID(),attempts:[observed]}}));
+    cleanup:{installationId,effects}}));
+   // Preserve an existing-format artifact alongside the newly written complete
+   // cleanup. Neither restore nor decoding may rewrite its original body/hash.
+   const legacy=recoveryCleanupArtifact.parse({kind:'recovery_cleanup_attempts',...scope,installationId,attempts:[observed]});
+   await t.pool.query('INSERT INTO birbcrew_ts.job_artifacts(owner_id,job_id,artifact_id,body) VALUES($1,$2,$3,$4)',
+    [key.ownerId,key.jobId,randomUUID(),codingJson.stringify(legacy)]);
   }
  }
  const sourceUrl=new URL(url!);sourceUrl.pathname='/'+t.name;
@@ -380,12 +389,18 @@ test('real archive preserves occupied coding slots and worker identities while r
  await assert.rejects(restored.query("UPDATE birbcrew_ts.job_stop_proofs SET record=record"),{code:'55000'});
  await assert.rejects(restored.query("DELETE FROM birbcrew_ts.job_recovery_results"),{code:'55000'});
  assert.equal((await restored.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_recovery_results")).rows[0].n,1);
+ const cleanupBodies=(await restored.query("SELECT body FROM birbcrew_ts.job_artifacts WHERE body->>'kind' IN ('recovery_cleanup_attempts','recovery_cleanup_effects') ORDER BY body->>'kind'")).rows
+  .map(row=>recoveryCleanupArtifact.parse(codingJson.read(row.body)));
+ assert.deepEqual(cleanupBodies.map(body=>body.kind),['recovery_cleanup_attempts','recovery_cleanup_effects']);
+ assert.deepEqual(cleanupRuntimeAttempts(cleanupBodies[0]),cleanupRuntimeAttempts(cleanupBodies[1]));
+ const retained=cleanupRuntimeAttempts(cleanupBodies[1])[0];assert.equal(retained.phase.kind,'completed');
+ if(retained.phase.kind==='completed')assert.equal(retained.phase.result.text,'Controlled archive evidence\u0000exact');
  assert.equal((await restored.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_stop_proofs")).rows[0].n,1);
  assert.equal((await restored.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_operations WHERE state->>'kind'='uncertain'")).rows[0].n,1);
  const releasing=(await restored.query(`SELECT owner_id AS "ownerId",job_id AS "jobId",generation::float8 AS generation,worker_id AS "workerId",state->'termination' AS termination
   FROM birbcrew_ts.job_executions WHERE state->>'kind'='releasing'`)).rows[0];
  assert.ok(releasing);
- await assert.rejects(store.transaction(db=>executions.release(db,releasing)),{code:'55000'});
+ await assert.rejects(store.transaction(async db=>executions.release(db,await releaseInputFixture(db,executions,releasing))),{code:'55000'});
  assert.equal((await restored.query('SELECT count(*)::int AS n FROM birbcrew_ts.job_execution_slots WHERE job_id IS NOT NULL AND NOT termination_proven')).rows[0].n,2);
  assert.equal((await recovery.status()).control.phase,'restored');
 });

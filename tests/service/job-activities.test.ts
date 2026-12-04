@@ -1,3 +1,4 @@
+import { controlledJobController, withControlledJobModelWorker } from "./job-effects-fixture.ts";
 import { completionContainerExit } from "../../src/service/job-effect-contract.ts";
 import { effectScope } from "../../src/service/job-operation-contract.ts";
 import { controllerFixture as fixture } from "./job-controller-fixtures.ts";
@@ -7,7 +8,6 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import test from "node:test";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import { JobController } from "../../src/service/job-activities.ts";
 import { runtimeAdoption, runtimeDispatch, runtimeAcknowledgment, type RuntimeAttempt } from "../../src/service/job-runtime-state.ts";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { appendCodingReference, parseCodingCheckpoint, readyCodingCheckpoint } from "../../src/service/pi-coding-state.ts";
@@ -15,7 +15,6 @@ import { createCodingReference } from "../../src/service/pi-coding-references.ts
 import { operationIdSchema, recoveryCardSchema } from "@birbcrew/client/contract";
 import { JobOperations } from "../../src/service/job-operations.ts";
 import { JobRecovery } from "../../src/service/job-recovery.ts";
-import { withJobModelWorker } from "../../src/service/job-model-worker.ts";
 
 test("the controller commits one actual model cycle, releases capacity, and only runs again for new owner input", async t => {
   const f = await fixture(t), controller = f.controller();
@@ -76,7 +75,7 @@ test("an owner adopts a verified result without repeating its command or changin
         return observation;
       },
     };
-    const controller = new JobController(f.config, { store: f.store, runtime, profile: async () => f.profile });
+    const controller = controlledJobController(f.config, { store: f.store, runtime, profile: async () => f.profile });
     const diagnostics: unknown[] = []; t.mock.method(console, "error", (value: unknown) => diagnostics.push(value));
     assert.equal((await controller.tick(f.key, f.context)).kind, "waiting");
     const card = async () => recoveryCardSchema.parse((await f.pool.query("SELECT body FROM birbcrew_ts.job_cards WHERE closed_at IS NULL")).rows[0].body);
@@ -90,7 +89,7 @@ test("an owner adopts a verified result without repeating its command or changin
     if (control.startsWith("released")) {
       assert.ok(observation);
       const claim = await f.store.transaction(db => f.executions.get(db, f.key)); assert.ok(claim);
-      await withJobModelWorker({ ...f.config, directory: join(f.config.directory, f.key.jobId), jobId: f.key.jobId }, f.store,
+      await withControlledJobModelWorker({ ...f.config, directory: join(f.config.directory, f.key.jobId), jobId: f.key.jobId }, f.store,
         worker => worker.releaseRecovery({ ...f.key, generation: claim.generation, workerId: claim.workerId, attempts: [observation] }, runtime));
       assert.equal((await f.store.transaction(db => f.executions.get(db, f.key)))?.state.kind, "released");
       await controller.tick(f.key, f.context);
@@ -122,9 +121,9 @@ test("an owner adopts a verified result without repeating its command or changin
     assert.deepEqual(await f.auth.within(f.actor.header, (db, actor) => f.jobs.admit(db, actor, f.key.jobId, resolution)), receipt);
     const checkpoint = readyCodingCheckpoint(parseCodingCheckpoint(await f.readCheckpoint()));
     const result = checkpoint.messages.find(message => message.role === "toolResult"); assert.equal(result?.content[0].text, "Verified source content");
-    const acknowledged = (await f.pool.query("SELECT runtime_result_receipt FROM birbcrew_ts.job_operations")).rows[0].runtime_result_receipt;
+    const acknowledged = (await f.pool.query("SELECT COALESCE(runtime_result_receipt,effect_result_receipt->'retired'->'receipt') AS runtime_result_receipt FROM birbcrew_ts.job_operations")).rows[0].runtime_result_receipt;
     assert.equal(acknowledged.phase.kind, "retired");
-    await assert.rejects(f.pool.query("UPDATE birbcrew_ts.job_operations SET runtime_result_receipt=NULL"), { code: "23514" });
+    await assert.rejects(f.pool.query("UPDATE birbcrew_ts.job_operations SET runtime_result_receipt=NULL,effect_result_receipt=NULL"), { code: "23514" });
   });
 });
 
@@ -153,7 +152,7 @@ test("execution cancellation between tools retains the completed result and neve
         phase: { kind: "retired", resultDigest: canonicalDigest(operation.state.result), exit } };
     },
   };
-  const controller = new JobController(f.config, { store: f.store, runtime, profile: async () => f.profile });
+  const controller = controlledJobController(f.config, { store: f.store, runtime, profile: async () => f.profile });
   assert.equal((await controller.tick(f.key, { ...f.context, signal: cancellation.signal })).kind, "ready");
   assert.equal(dispatches, 1); assert.equal(f.requests(), 1);
   const rows = (await f.pool.query("SELECT native_call_id,state,delivered_at FROM birbcrew_ts.job_operations ORDER BY native_call_id")).rows;
@@ -264,7 +263,7 @@ test("two jobs of one agent hold the global slots while a third waits without st
     { jobId, commandId: randomUUID(), title: "Independent job", text: "Run independently." }));
   const entered = [Promise.withResolvers<void>(), Promise.withResolvers<void>()], release = Promise.withResolvers<void>();
   const runtime = { ...f.runtime, async adopt(input: unknown) { return runtimeAdoption.parse(input).previousGeneration + 1; }, async quiesce() {} };
-  const controller = new JobController(f.config, { store: f.store, runtime, profile: async key => ({ ...f.profile, async prepare() {
+  const controller = controlledJobController(f.config, { store: f.store, runtime, profile: async key => ({ ...f.profile, async prepare() {
     const index = ids.indexOf(key.jobId);
     if (index < 2) { entered[index].resolve(); await release.promise; }
     return { extension() {}, verify() {} };
@@ -346,7 +345,7 @@ test("Interrupt admitted during recovery still requests termination without clea
 });
 
 test("an unavailable profile releases a recovered claim that never started a model", async t => {
-  const f = await fixture(t), controller = new JobController(f.config, { store: f.store, runtime: f.runtime,
+  const f = await fixture(t), controller = controlledJobController(f.config, { store: f.store, runtime: f.runtime,
     async profile() { throw new Error("Selected fixture model unavailable"); } });
   await assert.rejects(controller.tick(f.key, f.context), /Selected fixture model unavailable/);
   assert.equal(f.requests(), 0);
@@ -357,7 +356,7 @@ test("an unavailable profile releases a recovered claim that never started a mod
 test("an unavailable model cannot acquire capacity or contact the runtime for a new cycle", async t => {
   const f = await fixture(t); await f.controller().tick(f.key, f.context);
   await f.auth.within(f.actor.header, (db, actor) => f.jobs.admit(db, actor, f.key.jobId, { commandId: randomUUID(), action: { kind: "message", text: "Continue when the selected model returns." } }));
-  const before = [...f.events], controller = new JobController(f.config, { store: f.store, runtime: f.runtime,
+  const before = [...f.events], controller = controlledJobController(f.config, { store: f.store, runtime: f.runtime,
     async profile() { throw new Error("Selected fixture model unavailable"); } });
   await assert.rejects(controller.tick(f.key, f.context), /Selected fixture model unavailable/);
   assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_execution_slots WHERE job_id IS NOT NULL")).rows[0].n, 0);
@@ -370,7 +369,7 @@ test("cleanup of a committed model does not require an available profile", async
   await assert.rejects(f.controller().tick(f.key, f.context), { code: "23514" }); assert.equal(f.requests(), 1);
   await f.pool.query("ALTER TABLE birbcrew_ts.job_executions DROP CONSTRAINT refuse_prepare");
   let lookups = 0;
-  const controller = new JobController(f.config, { store: f.store, runtime: f.runtime,
+  const controller = controlledJobController(f.config, { store: f.store, runtime: f.runtime,
     async profile() { lookups++; throw new Error("Selected fixture model unavailable"); } });
   assert.equal((await controller.tick(f.key, f.context)).kind, "waiting");
   assert.equal(lookups, 0); assert.equal(f.requests(), 1);
@@ -400,7 +399,7 @@ test("explicit retained uncertainty stops at the physical boundary and preserves
         attemptId: operation.attemptId, inputDigest: operation.inputDigest, toolKind: operation.kind, containerName: `crew-attempt-${operation.attemptId}`,
         phase: { kind: "uncertain", containerId: "a".repeat(64), reason: "result_unproven", termination: {
           containerId: "a".repeat(64), terminatedAt: new Date().toISOString(), noDescendants: true, evidenceDigest: "b".repeat(64) } } };
-      await withJobModelWorker({ ...f.config, directory: join(f.config.directory, f.key.jobId), jobId: f.key.jobId }, f.store,
+      await withControlledJobModelWorker({ ...f.config, directory: join(f.config.directory, f.key.jobId), jobId: f.key.jobId }, f.store,
         worker => worker.releaseRecovery({ ...f.key, generation: claim.generation, workerId: claim.workerId, attempts: [attempt] }, f.runtime));
     }
     const commandId = randomUUID();
@@ -455,7 +454,7 @@ test("valid NUL characters survive a real Native file request and its saved tool
       return observation;
     },
   };
-  const controller=new JobController(f.config,{store:f.store,runtime,profile:async()=>f.profile});
+  const controller=controlledJobController(f.config,{store:f.store,runtime,profile:async()=>f.profile});
   await controller.tick(f.key,f.context);
   if(lost) {
     readable=true;await controller.tick(f.key,f.context);

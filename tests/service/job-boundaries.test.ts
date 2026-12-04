@@ -1,3 +1,4 @@
+import { withControlledJobModelWorker } from "./job-effects-fixture.ts";
 import { releaseSqlFixture } from "./job-execution-fixtures.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -10,7 +11,6 @@ import { questionCardSchema } from "@birbcrew/client/contract";
 import { JobCommands } from "../../src/service/job-commands.ts";
 import { JobStore } from "../../src/service/job-store.ts";
 import { OperationRefused } from "../../src/service/job-operations.ts";
-import { withJobModelWorker } from "../../src/service/job-model-worker.ts";
 import { parseCodingCheckpoint } from "../../src/service/pi-coding-state.ts";
 import { JobModelSegments } from "../../src/service/job-model-segments.ts";
 import { enrolled, nativeDatabase } from "./native-fixtures.ts";
@@ -61,7 +61,7 @@ test("native owner application, receipt and canonical state commit together once
 test("Pause requests its desired state immediately and confirms only after a real model worker finishes", async t => {
   const f = await modelFixture(t), commands = new JobCommands(), entered = Promise.withResolvers<void>(), prepared = Promise.withResolvers<void>();
   const directory = await mkdtemp(join(tmpdir(), "crew-boundary-model-")); t.after(() => rm(directory, { recursive: true, force: true }));
-  const running = withJobModelWorker({ directory, helper: resolve(".proof/bin/job-worker-lock"), installationId: randomUUID(), jobId: f.scope.jobId }, f.store,
+  const running = withControlledJobModelWorker({ directory, helper: resolve(".proof/bin/job-worker-lock"), installationId: randomUUID(), jobId: f.scope.jobId }, f.store,
     worker => worker.advance(f.input, { signal: new AbortController().signal, profile: { ...f.profile,
       async prepare() { entered.resolve(); await prepared.promise; return { extension() {}, verify() {} }; } } }));
   await entered.promise;

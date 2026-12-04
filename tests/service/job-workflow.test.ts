@@ -1,3 +1,4 @@
+import { controlledJobController } from "./job-effects-fixture.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -11,7 +12,7 @@ import { NativeConnection, Worker } from "@temporalio/worker";
 import { JobReconciler, temporalJobWake } from "../../src/service/job-reconciliation.ts";
 import { codingJobKey, codingJobQueue, codingJobWakeSignal, codingJobWorkflowId, type JobTickResult } from "../../src/service/job-workflow-protocol.ts";
 import { JobStore } from "../../src/service/job-store.ts";
-import { JobController, codingJobActivities } from "../../src/service/job-activities.ts";
+import { codingJobActivities } from "../../src/service/job-activities.ts";
 import { modelFixture } from "./job-model-fixtures.ts";
 import { enrolled, nativeDatabase } from "./native-fixtures.ts";
 import { ownedProcess, temporalDevServer, until } from "../proof/delegation-control-fixture.mts";
@@ -81,7 +82,7 @@ test("real Temporal drives an actual confined Pi cycle and confirms Stop after c
   const f = await modelFixture(t), directory = await mkdtemp(join(tmpdir(), "crew-job-native-workflow-"));
   const scope = { ownerId: f.scope.ownerId, jobId: f.scope.jobId };
   let quiesced = 0;
-  const controller = new JobController({ directory, helper: resolve(".proof/bin/job-worker-lock"), installationId: randomUUID() }, {
+  const controller = controlledJobController({ directory, helper: resolve(".proof/bin/job-worker-lock"), installationId: randomUUID() }, {
     store: f.store, profile: async () => f.profile,
     // No repository operations are proposed. The privileged fixture separately
     // qualifies the real runtime API; this test qualifies the SQL/Temporal/Pi path.

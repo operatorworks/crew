@@ -1,3 +1,4 @@
+import { withControlledJobModelWorker } from "./job-effects-fixture.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, mkdir, writeFile, stat, rm } from "node:fs/promises";
@@ -6,7 +7,6 @@ import { join } from "node:path";
 import type { TestContext } from "node:test";
 import { JobEpisodes } from "../../src/service/job-episodes.ts";
 import { JobCommands } from "../../src/service/job-commands.ts";
-import { withJobModelWorker } from "../../src/service/job-model-worker.ts";
 import { captureWorkspaceSnapshot } from "../../src/service/job-workspace-snapshot.ts";
 import { workspaceSnapshotRequest } from "../../src/service/job-workspace-snapshot-contract.ts";
 import { controllerFixture } from "./job-controller-fixtures.ts";
@@ -31,7 +31,7 @@ export async function episodeFixture(t: TestContext, queued: boolean | null = tr
   const workerConfig = { ...f.config, directory: join(f.config.directory, f.scope.jobId), jobId: f.scope.jobId };
   const summarize = async () => {
     const source = await f.store.transaction(db => episodes.state(db, f.key)); if (source.kind !== "source_captured") throw new Error("Missing sealed source");
-    return withJobModelWorker(workerConfig, f.store, async worker => {
+    return withControlledJobModelWorker(workerConfig, f.store, async worker => {
       const result = await worker.summarize({ ...scope, episodeId: predecessorId, sourceId: source.sourceId }, { profile: f.profile, signal: f.context.signal });
       await worker.release(scope, f.runtime); return result;
     });

@@ -1,6 +1,6 @@
+import { controlledJobController } from "./job-effects-fixture.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { JobController } from "../../src/service/job-activities.ts";
 import { episodeFixture } from "./job-episode-fixtures.ts";
 
 test("the controller captures, summarizes, releases and activates before continuing the queued real owner message", async t => {
@@ -15,7 +15,7 @@ test("the controller captures, summarizes, releases and activates before continu
 
 test("a committed summary resumes directly into activation without refreshing credentials or recapturing mutable files", async t => {
   const f = await episodeFixture(t); await f.capture(); await f.summarize();
-  const controller = new JobController(f.config, { store: f.store, runtime: f.runtime, async profile(): Promise<never> { throw new Error("No profile lookup permitted"); } });
+  const controller = controlledJobController(f.config, { store: f.store, runtime: f.runtime, async profile(): Promise<never> { throw new Error("No profile lookup permitted"); } });
   assert.equal((await controller.tick(f.key, f.context)).kind, "ready");
   assert.notEqual((await f.job()).activeEpisode, f.predecessorId); assert.equal(f.requests(), 2);
 });

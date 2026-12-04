@@ -1,3 +1,4 @@
+import { withControlledJobModelWorker } from "./job-effects-fixture.ts";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { randomUUID } from "node:crypto";
@@ -43,7 +44,7 @@ async function fixture(t: TestContext) {
   let running: ReturnType<typeof withJobModelWorker> | undefined;
   return { ...f, prefix, rest, key, attach, config, controller, finish: () => gate.resolve(),
     start() {
-      const work = withJobModelWorker(config, f.store, worker => worker.advance(f.input, { profile: f.profile, signal: controller.signal }));
+      const work = withControlledJobModelWorker(config, f.store, worker => worker.advance(f.input, { profile: f.profile, signal: controller.signal }));
       void work.catch(() => {});
       running = work; return work;
     },

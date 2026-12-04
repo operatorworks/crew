@@ -1,3 +1,8 @@
+import { operationCompletion, completionContainerExit } from "../../../src/service/job-effect-contract.ts";
+import { JobEffects } from "../../../src/service/job-effects.ts";
+import { JobCandidateClient } from "../../../src/service/job-candidate-client.ts";
+import { JobBrokerClient } from "../../../src/service/job-broker-client.ts";
+import { brokerClientConfiguration } from "../../../src/service/job-broker-api-contract.ts";
 import { linkedPrompt, linkedCommand, linkedOperationJourney } from "./linked-journey.mts";
 import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -33,11 +38,14 @@ import { RuntimeRefused } from "../../../src/service/job-runtime-state.ts";
 
 assert.equal(process.getuid?.(), 61001); assert.equal(process.getgid?.(), 61002);
 const mode = z.enum(["start", "resume", "finish"]).parse(process.argv[3]);
-const commonConfiguration = z.strictObject({ database: z.string().url(), ownerId: z.uuid(), jobId: z.uuid(), api: runtimeClientConfiguration,
+const commonConfiguration = z.strictObject({ database: z.string().url(), ownerId: z.uuid(), jobId: z.uuid(), api: runtimeClientConfiguration, broker: brokerClientConfiguration,
   installationId: z.uuid(), directory: z.string().startsWith("/") });
 const config = z.discriminatedUnion("scenario", [commonConfiguration.extend({ scenario: z.literal("baseline") }),
   commonConfiguration.extend({ scenario: z.literal("retained-stop"), secondaryJobId: z.uuid() })]).parse(JSON.parse(await readFile(process.argv[2], "utf8")));
 const pool = new Pool({ connectionString: config.database }), store = new MemberStore(pool), journal = new JobOperations(), client = new JobRuntimeClient(config.api);
+const allocatorIdentity = await client.provisionCandidates({}), broker = new JobBrokerClient(config.broker);
+const effects = new JobEffects({ installationId: config.installationId, runtimePolicyDigest: (await client.inventory()).registry.policyDigest,
+  broker: config.broker.identity, allocator: allocatorIdentity }, { runtime: client, broker, allocator: new JobCandidateClient(allocatorIdentity, client) });
 const jobs = new JobStore(), executions = new JobExecutions(), commands = new JobCommands(), key = { ownerId: config.ownerId, jobId: config.jobId };
 const workerConfig = { installationId: config.installationId, directory: join(config.directory, config.jobId), helper: resolve(".proof/bin/job-worker-lock"), jobId: config.jobId };
 await mkdir(workerConfig.directory, { recursive: true, mode: 0o700 });
@@ -140,7 +148,7 @@ async function retainedStopJourney(auth: DeviceAuth, bearer: string, temporal: C
   }, "Second job executes a real tool after retained Stop", 45_000);
   assert.equal(requests, before+3);
   const { rows: [read] } = await pool.query(`SELECT state FROM birbcrew_ts.job_operations WHERE owner_id=$1 AND job_id=$2 AND native_call_id='capacity-files'`, [config.ownerId, second]);
-  assert.equal(read.state.kind, "completed"); assert.equal(read.state.result.isError, false); assert.equal(read.state.exit.noDescendants, true);
+  assert.equal(read.state.kind, "completed"); assert.equal(read.state.result.isError, false); assert.equal(completionContainerExit(operationCompletion.parse(read.state))?.noDescendants, true);
   await auth.within(`Bearer ${bearer}`, (db, actor) => jobs.admit(db, actor, second, { commandId: randomUUID(), action: { kind: "stop" } }));
   assert.equal((await reconciler.flush()).acknowledged, 1); await temporal.workflow.getHandle(codingJobWorkflowId(second)).result();
   assert.deepEqual(await store.transaction(db => jobs.receipt(db, config.ownerId, config.jobId, commandId)), receipt);
@@ -164,13 +172,13 @@ try {
     const admission = await store.transaction(db => executions.acquire(db, key)); assert.equal(admission.kind, "acquired");
     if (admission.kind !== "acquired") throw new Error("No execution claim");
     const execution = admission.execution;
-    assert.equal(await client.adopt({ jobId: config.jobId, previousGeneration: 0, adoptionId: execution.adoptionId }), 1);
-    const relay = new JobToolRelay({ store, runtime: { dispatch: async value => {
-      await client.dispatch(value);
+    assert.equal((await effects.adopt({ jobId: config.jobId, previousGeneration: 0, adoptionId: execution.adoptionId })).generation, 1);
+    const relay = new JobToolRelay({ store, runtime: client, effects: { dispatch: async value => {
+      await effects.dispatch(value);
       // Simulate the worker dying after the runtime accepted the start but before
       // the relay can retain its reply or deliver anything to the native session.
       process.exit(73);
-    }, status: value => client.status(value), progress: value => client.progress(value), acknowledge: value => client.acknowledge(value) } });
+    }, status: value => effects.status(value), acknowledge: value => effects.acknowledge(value) } });
     await withJobModelWorker(workerConfig, store, async worker => {
       const proposed = await worker.advance({ ...scope, workerId: execution.workerId, episodeId: job.activeEpisode }, { profile, signal: new AbortController().signal });
       assert.equal(proposed.state.kind, "completed");
@@ -179,7 +187,7 @@ try {
     });
     throw new Error("Lost-reply process must exit inside dispatch");
   }
-  const prior = await checkpoint(), relay = new JobToolRelay({ store, runtime: client });
+  const prior = await checkpoint(), relay = new JobToolRelay({ store, runtime: client, effects });
   const request = { ...scope, episodeId: prior.episodeId, nativeCallId: "relay-native-command",
     request: { kind: "command", command: "printf relay_once >> relay-effects; sleep 2; printf native_completion", purpose: "test" } };
   let saved = await relay.advance(request);
@@ -201,7 +209,7 @@ try {
   assert.equal(JSON.parse(read.state.result.text).text, "relay_once");
   await relay.releaseResult({ ...scope, operationId: read.operationId });
   const execution = await store.transaction(db => executions.get(db, key)); assert.ok(execution); assert.equal(execution.generation, 1);
-  await withJobModelWorker(workerConfig, store, worker => worker.release({ ...scope, workerId: execution.workerId }, client));
+  await withJobModelWorker(workerConfig, store, worker => worker.release({ ...scope, workerId: execution.workerId }, effects));
   // A fresh Temporal worker consumes the retained native result, runs a real
   // isolated read through the controller, then continues in its next generation.
   const cli = resolve(".proof/bin/temporal"), temporalDirectory = join(config.directory, "temporal"); await mkdir(temporalDirectory, { mode: 0o700 });
@@ -217,13 +225,13 @@ try {
     connection = await Connection.connect({ address }); native = await NativeConnection.connect({ address });
     const temporal = new Client({ connection }), reconciler = new JobReconciler(store, temporalJobWake(temporal));
     const controller = new JobController({ directory: config.directory, helper: workerConfig.helper, installationId: config.installationId }, { store, profile: async () => profile,
-      runtime: { captureWorkspace:value=>client.captureWorkspace(value), progress:value=>client.progress(value), inspectLinkedScope:value=>client.inspectLinkedScope(value), authorizeLinkedOperation:value=>client.authorizeLinkedOperation(value), adopt: value => client.adopt(value), quiesce: value => client.quiesce(value), terminate: value => client.terminate(value),
+      runtime: client, effects: { captureWorkspace: value => effects.captureWorkspace(value), adopt: value => effects.adopt(value), quiesce: value => effects.quiesce(value), terminate: value => effects.terminate(value),
         async dispatch(value) {
-          const result = await client.dispatch(value);
+          const result = await effects.dispatch(value);
           if (!lostDispatchReply) { lostDispatchReply = true; throw new Error("Fixture lost actual command dispatch reply"); }
           return result;
-        }, status: value => client.status(value), async acknowledge(value) {
-          const result = await client.acknowledge(value);
+        }, status: value => effects.status(value), async acknowledge(value) {
+          const result = await effects.acknowledge(value);
           if (!lostAcknowledgment) { lostAcknowledgment = true; throw new Error("Fixture lost acknowledgment reply after native delivery committed"); }
           return result;
         } } });

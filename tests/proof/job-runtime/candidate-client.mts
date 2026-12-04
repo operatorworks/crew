@@ -45,7 +45,7 @@ const replay = await effects.adopt(lifecycleAdoption); assert.equal(effectsCover
 let captureEvidence: { candidateCaptureViaRuntime: true; existingWorkspaceLeaseUnchanged: true; adoption: { jobId: string; previousGeneration: number; adoptionId: string } } | null = null;
 if (process.argv[4] !== "none") {
   const existingJobId = z.uuid().parse(process.argv[4]), captureAdoption = { jobId: existingJobId, previousGeneration: 0, adoptionId: randomUUID() };
-  assert.equal(await runtime.adopt(captureAdoption), 1);
+  assert.equal((await effects.adopt(captureAdoption)).generation, 1);
   const parent = prepareCandidateTree({ format: "sha1", entries: [] });
   const request = { jobId: existingJobId, generation: 1, operationId: randomUUID(), attemptId: randomUUID(), candidateId: randomUUID(),
     bindingRevision: 1, parentTreeDigest: parent.treeDigest, parentGitTree: parent.gitTree, format: "sha1", tracked: [], newPaths: [] };

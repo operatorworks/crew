@@ -7,7 +7,7 @@ import { canonical, canonicalDigest } from "./canonical-json.ts";
 import { JobOperations, OperationRefused } from "./job-operations.ts";
 import { JobStore } from "./job-store.ts";
 import { codingJobKey } from "./job-workflow-protocol.ts";
-import { recoveryCleanupAttempts, recoveryCleanupPreparation } from "./job-recovery-cleanups.ts";
+import { recoveryCleanupArtifact, cleanupRuntimeAttempts, recoveryCleanupPreparation } from "./job-recovery-cleanups.ts";
 import { runtimeLinkedScope } from "./job-runtime-state.ts";
 
 import { linkedScopeArtifact, duplicationWarning } from "./job-recovery-scope-schema.ts";
@@ -84,7 +84,7 @@ export class JobRecoveryScopes {
     const cleanup=recoveryCleanupPreparation.parse(released.record);
     if(cleanup.installationId!==value.installationId || cleanup.generation<observed.generation)throw new OperationRefused("operation_conflict");
     const {rows:[row]}=await db.query("SELECT body FROM birbcrew_ts.job_artifacts WHERE owner_id=$1 AND job_id=$2 AND artifact_id=$3",[value.ownerId,value.jobId,cleanup.attemptsArtifactId]);
-    const enumeration=recoveryCleanupAttempts.parse(codingJson.read(row?.body)),attempt=enumeration.attempts.find(attempt=>attempt.operationId===operation.operationId);
+    const enumeration=recoveryCleanupArtifact.parse(codingJson.read(row?.body)),attempt=cleanupRuntimeAttempts(enumeration).find(attempt=>attempt.operationId===operation.operationId);
     if(canonicalDigest(enumeration)!==cleanup.attemptsDigest || enumeration.ownerId!==cleanup.ownerId || enumeration.jobId!==cleanup.jobId ||
       enumeration.generation!==cleanup.generation || enumeration.workerId!==cleanup.workerId || enumeration.installationId!==cleanup.installationId ||
       !attempt || attempt.jobId!==operation.jobId || attempt.generation!==operation.generation || attempt.attemptId!==operation.attemptId ||

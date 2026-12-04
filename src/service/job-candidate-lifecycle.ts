@@ -54,9 +54,7 @@ export const candidateControllerRequest = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("inspect"), target: candidateTarget }),
   z.strictObject({ action: z.literal("acknowledge"), acknowledgment: candidateTarget.extend({ receiptDigest: digest }) }),
 ]);
-export const candidateControlRequest = z.discriminatedUnion("action", [
-  z.strictObject({ action: z.literal("synchronize"), authority: candidateAuthority }), ...candidateControllerRequest.options,
-]);
+export const candidateControlRequest = candidateControllerRequest;
 export const candidateExpectedPool = candidateServiceIdentity.pick({ poolUuid: true, device: true, policyDigest: true });
 export const candidateControlServiceRequest = z.strictObject({ version: z.literal(1), expectedPool: candidateExpectedPool, input: candidateControlRequest });
 export const candidateCaptureServiceRequest = z.strictObject({ version: z.literal(1), expectedPool: candidateExpectedPool, input: candidateCaptureRequest });
@@ -64,13 +62,12 @@ export const candidateProvisionRequest = z.strictObject({ version: z.literal(1),
 export const candidateProxyCapture = z.strictObject({ version: z.literal(1), expectedIdentity: candidateServiceIdentity, input: candidateCaptureRequest });
 export const candidateProxyControl = z.strictObject({ version: z.literal(1), expectedIdentity: candidateServiceIdentity, input: candidateControllerRequest });
 export function candidateControlReplyMatches(request: z.infer<typeof candidateControlRequest>, reply: z.infer<typeof candidateServiceCoverage>) {
-  const target = request.action === "synchronize" ? request.authority : request.action === "adopt" ? request.adoption :
+  const target = request.action === "adopt" ? request.adoption :
     request.action === "acknowledge" ? request.acknowledgment : request.action === "inspect" ? request.target : request.scope;
   const authority = reply.registry.authority;
   if (!authority || authority.jobId !== target.jobId) return false;
   switch (request.action) {
     case "adopt": return authority.generation === request.adoption.previousGeneration + 1 && authority.adoptionId === request.adoption.adoptionId;
-    case "synchronize": return authority.generation === request.authority.generation && authority.adoptionId === request.authority.adoptionId;
     case "seal": return authority.generation === request.scope.generation && authority.phase === "quiesced" &&
       reply.registry.attempts.every(attempt => attempt.phase.kind !== "intent" && !(attempt.phase.kind === "uncertain" && !attempt.phase.settlement));
     case "status": return authority.generation === request.scope.generation;
@@ -105,20 +102,6 @@ const unproven = (attempt: CandidateAttempt) => attempt.phase.kind === "intent" 
 
 /** These transitions run only under the allocator's pool lock and serial queue.
  * The file is a physical receipt registry; SQL owns logical operation identity. */
-export function synchronizeCandidateAuthority(state: CandidateRegistry, input: unknown): CandidateRegistry {
-  const value = candidateAuthority.parse(input), prior = state.authority;
-  if (prior && prior.generation + 1 === value.generation && prior.jobId === value.jobId) {
-    const adopted = adoptCandidateAuthority(state,{ jobId: value.jobId, previousGeneration: prior.generation, adoptionId: value.adoptionId });
-    return synchronizeCandidateAuthority(adopted,value);
-  }
-  if (prior) {
-    if (prior.jobId !== value.jobId || prior.generation !== value.generation || prior.adoptionId !== value.adoptionId) return refuse("candidate_conflict");
-    const rank = { active: 0, quiescing: 1, quiesced: 2 };
-    if (rank[value.phase] <= rank[prior.phase]) return state;
-    if (value.phase === "quiesced" && state.attempts.some(unproven)) return refuse("candidate_recovery_required");
-  } else if (state.attempts.length) return refuse("candidate_recovery_required");
-  return validate({ ...state, authority: value });
-}
 export function adoptCandidateAuthority(state: CandidateRegistry, input: unknown) {
   const value = candidateAdoption.parse(input), previous = state.authority;
   if (previous?.generation === value.previousGeneration + 1 && previous.adoptionId === value.adoptionId) return state;

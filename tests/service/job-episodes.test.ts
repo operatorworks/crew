@@ -1,3 +1,4 @@
+import { withControlledJobModelWorker } from "./job-effects-fixture.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
@@ -5,7 +6,6 @@ import test from "node:test";
 import { episodeFixture as fixture, localEpisodeCapture } from "./job-episode-fixtures.ts";
 import { controllerFixture } from "./job-controller-fixtures.ts";
 import { JobEpisodes } from "../../src/service/job-episodes.ts";
-import { withJobModelWorker } from "../../src/service/job-model-worker.ts";
 import { effectCompletion, effectRetirement } from "../../src/service/job-effect-contract.ts";
 import { JobCommands } from "../../src/service/job-commands.ts";
 import { episodeManifest, episodeSourceFacts, episodeEffectSourceFacts, episodeRollover } from "../../src/service/job-episode-state.ts";
@@ -134,7 +134,7 @@ test("a generic retirement settles rollover and the new source retains backend, 
     retired: { backend: "runtime", receipt: { jobId: target.jobId, generation: target.generation, operationId: target.operationId, attemptId: target.attemptId, inputDigest: operation.inputDigest, toolKind: operation.kind, containerName: `crew-attempt-${operation.attemptId}`,
       phase: { kind: "retired", resultDigest: canonicalDigest(completion.result), exit } } } });
   await f.store.transaction(db => journal.acknowledgeEffectResult(db, { ownerId: f.key.ownerId, observation: acknowledgment }));
-  await withJobModelWorker({ ...f.config, directory: join(f.config.directory, f.key.jobId), jobId: f.key.jobId }, f.store, worker => worker.release(workerScope, f.runtime));
+  await withControlledJobModelWorker({ ...f.config, directory: join(f.config.directory, f.key.jobId), jobId: f.key.jobId }, f.store, worker => worker.release(workerScope, f.runtime));
   await f.store.transaction(db => episodes.request(db, { ...f.key, reason: "context" }));
   const claim = await f.store.transaction(db => f.executions.acquire(db, f.key)); if (claim.kind !== "acquired") assert.fail();
   const captureScope = { ...f.key, generation: claim.execution.generation, workerId: claim.execution.workerId };

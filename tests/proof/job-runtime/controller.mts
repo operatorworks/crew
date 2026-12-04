@@ -15,7 +15,7 @@ import { networkFixtures } from "./network-fixtures.mts";
 const configPath = process.argv[2];
 const config = z.object({ directory: z.string(), installationId: z.uuid(), policyDigest: z.string(), docker: z.object({ socket: z.string(), imageId: z.string() }),
   api: runtimeClientConfiguration,
-  runtimeConfigurationPath: z.string(),
+  runtimeConfigurationPath: z.string(), effectsSocket: z.string(), overflowJobId: z.uuid(),
   workspaces: z.object({ poolPath: z.string() }), jobs: z.tuple([z.uuid(), z.uuid()]), output: z.string(), scenario: z.enum(["baseline", "retained-stop"]),
   initialWorkspaceTree: z.object({ version: z.literal(1), rootMode: z.int(), entries: z.array(z.object({ kind: z.literal("file"), path: z.string(), mode: z.int(), bytes: z.int(), digest: z.string() })) })
 }).parse(JSON.parse(await readFile(configPath, "utf8")));
@@ -73,7 +73,18 @@ let witnesses: Awaited<ReturnType<typeof networkFixtures>> | undefined;
 const target = (jobId: string, generation = 1) => ({ jobId, generation, operationId: randomUUID(), attemptId: randomUUID() });
 const command = (text: string) => ({ kind: "command", command: text, purpose: "test", cwd: ".", timeoutMs: 600000 });
 async function invoke(action: string, value: unknown) {
-  assert.ok(manager); const result = await manager.call(action, value);
+  assert.ok(manager);
+  if (["adopt", "terminate", "quiesce"].includes(action)) {
+    const result = await new Promise<unknown>((resolve, reject) => {
+      const operation = httpRequest({ socketPath: config.effectsSocket, path: "/lifecycle", method: "POST", headers: { "content-type": "application/json", connection: "close" } }, response => {
+        const chunks: Buffer[] = []; response.on("data", chunk => chunks.push(chunk)); response.once("error", reject);
+        response.once("end", () => { try { assert.equal(response.statusCode, 200, Buffer.concat(chunks).toString("utf8")); resolve(JSON.parse(Buffer.concat(chunks).toString("utf8"))); } catch (error) { reject(error); } });
+      }); operation.once("error", reject); operation.setTimeout(180000, () => operation.destroy(new Error("Lifecycle fixture timeout")));
+      operation.end(JSON.stringify({ action, input: value }));
+    });
+    return z.object({ result: z.unknown() }).parse(result).result;
+  }
+  const result = await manager.call(action, value);
   assert.ok("result" in result, JSON.stringify(result)); return result.result;
 }
 async function finished(value: ReturnType<typeof target>) {
@@ -249,7 +260,7 @@ try {
     assert.deepEqual(await manager.call("capture-workspace", { jobId: jobB, generation: 2, captureId: retainedCaptureId }), { code: "runtime_recovery_required" },
       "Content capture cannot run while repository processes are still alive");
     assert.deepEqual(await manager.call("inspect-linked-scope", { jobId: jobB, generation: 2, operationId: longB.operationId, attemptId: longB.attemptId }), { code: "runtime_recovery_required" });
-    const thirdJob = randomUUID(); await invoke("adopt", { jobId: thirdJob, previousGeneration: 0, adoptionId: randomUUID() });
+    const thirdJob = config.overflowJobId; await invoke("adopt", { jobId: thirdJob, previousGeneration: 0, adoptionId: randomUUID() });
     assert.deepEqual(await manager.call("dispatch", { ...target(thirdJob), request: command("false") }), { code: "runtime_busy" });
     await delay(500);
     const stopping = httpRequest({ socketPath: config.api.socket, path: "/v1/terminate", method: "POST", headers: { "content-type": "application/json" } }, response => response.resume());

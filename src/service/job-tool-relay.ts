@@ -3,8 +3,11 @@ import { effectScope } from "./job-operation-contract.ts";
 import { z } from "zod";
 import type { MemberStore } from "./store.ts";
 import { JobOperations, OperationRefused, type JobOperation } from "./job-operations.ts";
+import type { JobEffects } from "./job-effects.ts";
+import { operationEffectTarget, operationEffectDispatch, operationEffectAcknowledgment, operationEffectCompletion, operationEffectRetirement } from "./job-operation-effects.ts";
+import { effectsObservation } from "./job-effects-contract.ts";
 import type { JobRuntimeClient } from "./job-runtime-client.ts";
-import { RuntimeRefused, runtimeAttempt, type RuntimeAttempt } from "./job-runtime-state.ts";
+import { RuntimeRefused } from "./job-runtime-state.ts";
 import { codingToolRequest } from "./job-tools.ts";
 import { canonicalDigest } from "./canonical-json.ts";
 import { captureToolProgress } from "./job-tool-progress.ts";
@@ -20,9 +23,10 @@ const advanceInput=z.union([proposal,target.extend({kind:z.literal("owner_linked
 export class JobToolRelay {
   private readonly journal = new JobOperations();
   private readonly store: Pick<MemberStore, "transaction">;
-  private readonly runtime: Pick<JobRuntimeClient, "dispatch" | "status" | "acknowledge" | "progress">;
-  constructor(input: { store: Pick<MemberStore, "transaction">; runtime: Pick<JobRuntimeClient, "dispatch" | "status" | "acknowledge" | "progress"> }) {
-    this.store = input.store; this.runtime = input.runtime;
+  private readonly effects: Pick<JobEffects, "dispatch" | "status" | "acknowledge">;
+  private readonly runtime: Pick<JobRuntimeClient, "progress">;
+  constructor(input: { store: Pick<MemberStore, "transaction">; effects: Pick<JobEffects, "dispatch" | "status" | "acknowledge">; runtime: Pick<JobRuntimeClient, "progress"> }) {
+    this.store = input.store; this.runtime = input.runtime; this.effects = input.effects;
   }
   async advance(input: unknown): Promise<JobOperation> {
     const value = advanceInput.parse(input);
@@ -35,14 +39,13 @@ export class JobToolRelay {
     });
     if (claim.kind === "settled") return claim.operation;
     const saved = claim.operation;
-    const request=codingToolRequest.parse(saved.input);
     const attemptTarget = { jobId: value.jobId, generation: value.generation, operationId: saved.operationId, attemptId: saved.attemptId };
     const journalTarget = { ...attemptTarget, ownerId: value.ownerId };
-    let observation: RuntimeAttempt;
+    let observed: z.infer<typeof effectsObservation>;
     try {
-      observation = runtimeAttempt.parse(claim.kind === "start"
-        ? await this.runtime.dispatch({ ...attemptTarget, request })
-        : await this.runtime.status(attemptTarget));
+      observed = effectsObservation.parse(claim.kind === "start"
+        ? await this.effects.dispatch(operationEffectDispatch(saved))
+        : await this.effects.status(operationEffectTarget(saved)));
     } catch (error) {
       // A transport failure cannot distinguish a lost request from a lost reply.
       // Neither case grants permission to dispatch this operation again.
@@ -50,13 +53,19 @@ export class JobToolRelay {
       return this.store.transaction(db => this.journal.markUncertain(db, { ...journalTarget,
         reason: error instanceof RuntimeRefused && error.code === "attempt_not_found" ? "handle_unproven" : "lost_reply" }));
     }
-    if (observation.jobId !== saved.jobId || observation.operationId !== saved.operationId || observation.attemptId !== saved.attemptId ||
-        observation.generation !== saved.generation || observation.inputDigest !== saved.inputDigest || observation.toolKind !== saved.kind ||
-        observation.containerName !== `crew-attempt-${saved.attemptId}`) throw new OperationRefused("operation_conflict");
+    const completion = operationEffectCompletion(saved, observed);
+    if (completion) return this.store.transaction(db => "version" in completion ? this.journal.completeEvidence(db, completion) :
+      this.journal.complete(db, { ...journalTarget, result: completion.result, exit: completion.exit }));
+    if (observed.backend !== "runtime") {
+      const phase = observed.attempt.phase;
+      return this.store.transaction(db => phase.kind === "uncertain" || phase.kind === "retired"
+        ? this.journal.markUncertain(db, { ...journalTarget, reason: "result_unproven" })
+        : this.journal.get(db, { ownerId: value.ownerId, operationId: saved.operationId }));
+    }
+    const observation = observed.attempt;
     const phase = observation.phase;
     switch (phase.kind) {
-      case "completed":
-        return this.store.transaction(db => this.journal.complete(db, { ...journalTarget, result: phase.result, exit: phase.exit }));
+      case "completed": throw new OperationRefused("operation_conflict");
       case "uncertain":
         return this.store.transaction(db => this.journal.markUncertain(db, { ...journalTarget,
           reason: phase.reason === "termination_unproven" ? "termination_unproven" : "result_unproven" }));
@@ -77,6 +86,7 @@ export class JobToolRelay {
       }
     }
   }
+  inspect(operation: JobOperation) { return this.effects.status(operationEffectTarget(operation)); }
   /** Call only after SQL completion has committed. A failed reply is retried by
    * digest against the same operation; the journal remains authoritative. */
   async releaseResult(input: unknown) {
@@ -86,15 +96,17 @@ export class JobToolRelay {
       if (saved.jobId !== value.jobId) throw new OperationRefused("operation_conflict");
       return this.journal.currentAttempt(db, { ...value, attemptId: saved.attemptId });
     });
-    if (saved.state.kind !== "completed" || !completionContainerExit(saved.state)) throw new OperationRefused("recovery_required");
-    const resultDigest = canonicalDigest(saved.state.result);
-    const receipt = await this.runtime.acknowledge({ jobId: value.jobId, generation: value.generation, operationId: saved.operationId,
-      attemptId: saved.attemptId, resultDigest });
-    if (receipt.operationId !== saved.operationId || receipt.attemptId !== saved.attemptId || receipt.jobId !== saved.jobId ||
-        receipt.phase.kind !== "retired" || receipt.phase.resultDigest !== resultDigest || canonicalDigest(receipt.phase.exit) !== canonicalDigest(completionContainerExit(saved.state))) {
-      throw new OperationRefused("operation_conflict");
+    if (saved.state.kind !== "completed") throw new OperationRefused("recovery_required");
+    const observed = await this.effects.acknowledge(operationEffectAcknowledgment(saved));
+    if (!("version" in saved.state)) {
+      if (observed.backend !== "runtime") throw new OperationRefused("operation_conflict");
+      const receipt = observed.attempt, exit = completionContainerExit(saved.state);
+      if (receipt.phase.kind !== "retired" || receipt.phase.resultDigest !== canonicalDigest(saved.state.result) || canonicalDigest(receipt.phase.exit) !== canonicalDigest(exit)) throw new OperationRefused("operation_conflict");
+      await this.store.transaction(db => this.journal.acknowledgeResult(db, { ownerId: value.ownerId, observation: receipt }));
+      return observed;
     }
-    await this.store.transaction(db => this.journal.acknowledgeResult(db, { ownerId: value.ownerId, observation: receipt }));
-    return receipt;
+    const receipt = operationEffectRetirement(saved, observed);
+    await this.store.transaction(db => this.journal.acknowledgeEffectResult(db, { ownerId: value.ownerId, observation: receipt }));
+    return observed;
   }
 }

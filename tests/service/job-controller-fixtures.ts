@@ -1,3 +1,4 @@
+import { controlledJobController } from "./job-effects-fixture.ts";
 import { effectScope } from "../../src/service/job-operation-contract.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -5,7 +6,6 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { TestContext } from "node:test";
-import { JobController } from "../../src/service/job-activities.ts";
 import { runtimeAdoption, runtimeProgress } from "../../src/service/job-runtime-state.ts";
 import { modelFixture } from "./job-model-fixtures.ts";
 
@@ -31,7 +31,7 @@ export async function controllerFixture(t: TestContext, tools?: Parameters<typeo
     async acknowledge(): Promise<never> { throw new Error("No local runtime result exists"); },
   };
   const key = { ownerId: f.scope.ownerId, jobId: f.scope.jobId }, context = { signal: new AbortController().signal, heartbeat() {} };
-  const controller = (profile = f.profile, root: ConstructorParameters<typeof JobController>[1]["runtime"] = runtime) => new JobController(config, { store: f.store, runtime: root, profile: async () => profile });
+  const controller = (profile = f.profile, root: Parameters<typeof controlledJobController>[1]["runtime"] = runtime) => controlledJobController(config, { store: f.store, runtime: root, profile: async () => profile });
   return { ...f, config, runtime, events, key, context, controller,
     admit: (kind: "pause" | "resume" | "interrupt" | "stop") => f.auth.within(f.actor.header, (db, actor) => f.jobs.admit(db, actor, key.jobId, { commandId: randomUUID(), action: { kind } })),
     job: () => f.store.transaction(db => f.jobs.get(db, key.ownerId, key.jobId)) };

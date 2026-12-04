@@ -2,7 +2,7 @@ import { z } from "zod";
 import { canonicalDigest } from "./canonical-json.ts";
 import { effectScope } from "./job-operation-contract.ts";
 import { runtimeTarget, runtimeAttempt } from "./job-runtime-state.ts";
-import { runtimeCoverage, runtimeCoverageSettledFor, runtimeUnrecognizedJobEndpoints } from "./job-runtime-api-contract.ts";
+import { runtimeCoverage, runtimeCoverageSettledFor, runtimeCoverageHasNoJobWriters, runtimeUnrecognizedJobEndpoints } from "./job-runtime-api-contract.ts";
 import { brokerIntent, brokerTarget, brokerAttempt, brokerRegistryIdentity } from "./job-broker-contract.ts";
 import { brokerAcknowledgment, brokerCoverage, brokerCoverageSettledFor } from "./job-broker-api-contract.ts";
 import { candidateCaptureRequest, candidateInspection, candidateTarget } from "./job-candidate-contract.ts";
@@ -34,6 +34,14 @@ export function effectsCoverageActive(coverage: z.infer<typeof effectsCoverage>)
     runtime.phase === "active" && broker.phase === "active" && allocator?.phase === "active" &&
     runtime.adoptionId === broker.adoptionId && runtime.adoptionId === allocator.adoptionId;
 }
+export function effectsCoverageHasNoWriters(coverage: z.infer<typeof effectsCoverage>) {
+  const { jobId } = coverage.scope;
+  return effectsCoverageRecognized(coverage) && runtimeCoverageHasNoJobWriters(coverage.runtime, coverage.scope) &&
+    !coverage.broker.inflight.some(task => task.target.jobId === jobId) &&
+    !coverage.broker.scopes.some(scope => scope.populated && coverage.broker.registry.attempts.some(attempt => attempt.jobId === jobId && attempt.attemptId === scope.attemptId)) &&
+    coverage.broker.registry.attempts.filter(attempt => attempt.jobId === jobId).every(attempt => attempt.phase.kind === "completed" || attempt.phase.kind === "retired" || (attempt.phase.kind === "uncertain" && attempt.phase.death)) &&
+    coverage.allocator.registry.attempts.every(attempt => attempt.phase.kind === "completed" || attempt.phase.kind === "retired" || (attempt.phase.kind === "uncertain" && attempt.phase.settlement));
+}
 export function effectsCoverageSettled(coverage: z.infer<typeof effectsCoverage>, quiesced: boolean) {
   const runtime = coverage.runtime.registry.jobs.find(job => job.jobId === coverage.scope.jobId),
     broker = coverage.broker.registry.jobs.find(job => job.jobId === coverage.scope.jobId), allocator = coverage.allocator.registry.authority;
@@ -46,6 +54,14 @@ export function effectsCoverageSettled(coverage: z.infer<typeof effectsCoverage>
 export const effectsCleanup = z.strictObject({ version: z.literal(1), kind: z.enum(["terminated", "quiesced"]), coverage: effectsCoverage,
   observedAt: z.iso.datetime(), evidenceDigest: digest }).refine(({ evidenceDigest, ...value }) =>
   canonicalDigest(value) === evidenceDigest && effectsCoverageSettled(value.coverage, value.kind === "quiesced"));
+export function cleanupObservations(cleanup: z.infer<typeof effectsCleanup>) {
+  const { coverage } = cleanup, { jobId, generation } = coverage.scope;
+  return [
+    ...coverage.runtime.registry.attempts.filter(attempt => attempt.jobId === jobId && attempt.generation <= generation).map(attempt => effectsObservation.parse({ backend: "runtime", attempt })),
+    ...coverage.broker.registry.attempts.filter(attempt => attempt.jobId === jobId && attempt.generation <= generation).map(attempt => effectsObservation.parse({ backend: "broker", attempt })),
+    ...coverage.allocator.registry.attempts.map(attempt => effectsObservation.parse({ backend: "allocator", attempt })),
+  ];
+}
 const runtimeEffectTarget = z.union([
   physicalStartTarget.extend({ backend: z.literal("runtime") }),
   runtimeTarget.extend({ version: z.literal("legacy_runtime"), ownerId: physicalStartTarget.shape.ownerId, inputDigest: digest }),

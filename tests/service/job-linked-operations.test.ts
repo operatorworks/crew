@@ -1,3 +1,4 @@
+import { controlledJobController, controlledToolRelay, withControlledJobModelWorker } from "./job-effects-fixture.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
@@ -13,14 +14,11 @@ import { JobRecovery } from "../../src/service/job-recovery.ts";
 import { JobRecoveryScopes } from "../../src/service/job-recovery-scopes.ts";
 import { JobModelSegments } from "../../src/service/job-model-segments.ts";
 import { JobCommands } from "../../src/service/job-commands.ts";
-import { JobToolRelay } from "../../src/service/job-tool-relay.ts";
 import { JobLinkedResults } from "../../src/service/job-linked-results.ts";
 import { withControllerWorkflow } from "./job-workflow-fixtures.ts";
 import { until } from "../proof/delegation-control-fixture.mts";
 import { codingJobWorkflowId } from "../../src/service/job-workflow-protocol.ts";
-import { JobController } from "../../src/service/job-activities.ts";
 import { deliverCodingResult } from "../../src/service/job-coding-results.ts";
-import { withJobModelWorker } from "../../src/service/job-model-worker.ts";
 import { controllerFixture as fixture } from "./job-controller-fixtures.ts";
 
 test("fresh linked consent atomically retains the real Native outcome, cancels siblings and queues a generation-free operation",async t=>{
@@ -58,7 +56,7 @@ test("fresh linked consent atomically retains the real Native outcome, cancels s
       if(initiallyPaused)await f.admit("pause");
       if(mode==="controller automatic interrupted")await f.admit("interrupt");
       let terminations=0,quiescences=0,inspections=0;
-      const automatic=new JobController(f.config,{store:f.store,profile:async()=>{throw new Error("Automatic recovery must not load a profile");},runtime:{...f.runtime,
+      const automatic=controlledJobController(f.config,{store:f.store,profile:async()=>{throw new Error("Automatic recovery must not load a profile");},runtime:{...f.runtime,
         async status(){return attempt;},async terminate(){terminations++;
           if(mode==="controller automatic incomplete enumeration" && terminations===1)return [];
           if(mode==="controller automatic live enumeration" && terminations===1)return [{...attempt,phase:{kind:"running",containerId:termination.containerId,deadline:new Date().toISOString()} as const}];
@@ -86,7 +84,7 @@ test("fresh linked consent atomically retains the real Native outcome, cancels s
       assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_operations WHERE origin_kind='owner_linked'")).rows[0].n,0);
       assert.equal((await f.job()).execution.kind,"recovery_required");assert.equal(f.requests(),1);
     } else {
-      await withJobModelWorker({...f.config,directory:join(f.config.directory,f.key.jobId),jobId:f.key.jobId},f.store,
+      await withControlledJobModelWorker({...f.config,directory:join(f.config.directory,f.key.jobId),jobId:f.key.jobId},f.store,
         worker=>worker.releaseRecovery({...f.key,generation:claim.generation,workerId:claim.workerId,attempts:[attempt]},f.runtime));
       if(paused)await f.admit("pause");
       scope=await f.store.transaction(db=>scopes.record(db,{...f.key,installationId:f.config.installationId,observation:scopeObservation}));
@@ -106,7 +104,7 @@ test("fresh linked consent atomically retains the real Native outcome, cancels s
     assert.deepEqual(codingJson.read(await f.readCheckpoint()),checkpoint);assert.deepEqual(await f.job(),job);
     assert.equal((await f.store.transaction(db=>f.jobs.receipt(db,f.key.ownerId,f.key.jobId,commandId))).outcome.kind,"admitted");
     assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_operations WHERE origin_kind='owner_linked'")).rows[0].n,0);
-    if(mode==="controller consent")await new JobController(f.config,{store:f.store,runtime:f.runtime,
+    if(mode==="controller consent")await controlledJobController(f.config,{store:f.store,runtime:f.runtime,
       profile:async()=>{throw new Error("Applying consent must not load a model profile");}}).tick(f.key,f.context);
     const receipt=await f.store.transaction(db=>recovery.resolve(db,{...f.key,commandId}));assert.equal(receipt.outcome.kind,"applied");
     assert.deepEqual(await f.store.transaction(db=>recovery.resolve(db,{...f.key,commandId})),receipt);
@@ -210,7 +208,7 @@ test("fresh linked consent atomically retains the real Native outcome, cancels s
 
       if(mode==="controller Temporal") {
         expectedReference=child.operationId;
-        const controller=new JobController(f.config,{store:f.store,runtime,profile:async()=>{
+        const controller=controlledJobController(f.config,{store:f.store,runtime,profile:async()=>{
           const saved=await f.store.transaction(db=>operations.get(db,{ownerId:f.key.ownerId,operationId:child.operationId}));
           assert.equal(saved.state.kind,"completed");assert.equal(saved.delivered,true);assert.equal(acks,1);
           assert.equal((await f.store.transaction(db=>f.executions.get(db,f.key)))?.state.kind,"released");return f.profile;
@@ -225,7 +223,7 @@ test("fresh linked consent atomically retains the real Native outcome, cancels s
         assert.equal((await f.job()).execution.kind,"stopped");assert.equal(f.requests(),2);
         });return;
       }
-      const controller=new JobController(f.config,{store:f.store,runtime,profile:async()=>{throw new Error("Direct owner execution must not load a model profile");}});
+      const controller=controlledJobController(f.config,{store:f.store,runtime,profile:async()=>{throw new Error("Direct owner execution must not load a model profile");}});
       if(mode==="controller changed scope") {
         await assert.rejects(controller.tick(f.key,f.context),{code:"operation_conflict"});assert.equal(grants,0);assert.equal(dispatches,0);
       }
@@ -293,7 +291,7 @@ test("fresh linked consent atomically retains the real Native outcome, cancels s
       await assert.rejects(f.store.transaction(db=>new JobModelSegments().reserve(db,{...f.key,generation,
         workerId:admitted.execution.workerId,episodeId:child.episodeId})),{code:"operation_busy"});
       await f.runtime.adopt({jobId:f.key.jobId,previousGeneration:generation-1,adoptionId:admitted.execution.adoptionId});
-      await withJobModelWorker({...f.config,directory:join(f.config.directory,f.key.jobId),jobId:f.key.jobId},f.store,
+      await withControlledJobModelWorker({...f.config,directory:join(f.config.directory,f.key.jobId),jobId:f.key.jobId},f.store,
         worker=>worker.release({...f.key,generation,workerId:admitted.execution.workerId},f.runtime));
       const stillQueued=await f.store.transaction((db):ReturnType<JobOperations["get"]>=>operations.get(db,{ownerId:f.key.ownerId,operationId:child.operationId}));
       assert.deepEqual(stillQueued,child);
@@ -330,12 +328,12 @@ test("fresh linked consent atomically retains the real Native outcome, cancels s
         if(acknowledgments===1 && mode!=="owner result adopted")throw new Error("Lost named acknowledgment reply");return observation;
       },
     };
-    const relay=new JobToolRelay({store:f.store,runtime}),request={...f.key,generation,operationId:child.operationId,kind:"owner_linked"};
+    const relay=controlledToolRelay({store:f.store,runtime}),request={...f.key,generation,operationId:child.operationId,kind:"owner_linked"};
     assert.equal((await relay.advance(request)).state.kind,paused ? "completed" : "uncertain");
     if(mode==="owner result adopted") {
       await f.store.transaction(db=>f.jobs.transition(db,f.key.ownerId,f.key.jobId,{desired:"running",work:"blocked",
         execution:{kind:"recovery_required",operationId:operationIdSchema.parse(child.operationId)}}));
-      const controller=new JobController(f.config,{store:f.store,runtime:{...f.runtime,...runtime},profile:async()=>{throw new Error("Owner recovery must not load a model profile");}});
+      const controller=controlledJobController(f.config,{store:f.store,runtime:{...f.runtime,...runtime},profile:async()=>{throw new Error("Owner recovery must not load a model profile");}});
       await controller.tick(f.key,f.context);
       const card=await f.store.transaction(db=>recovery.open(db,f.key));assert.ok(card && card.terminationProven);
       const adoptedCommand=randomUUID();await admit(adoptedCommand,{kind:"resolveRecovery",disposition:"adopt_verified_result",acknowledgePossibleDuplication:false,
@@ -348,7 +346,7 @@ test("fresh linked consent atomically retains the real Native outcome, cancels s
       assert.equal(checkpoint.messages.filter(message=>message.role==="custom").length,1);assert.equal(checkpoint.messages.filter(message=>message.role==="toolResult").length,3);
       expectedReference=child.operationId;await f.controller().tick(f.key,f.context);assert.equal(f.requests(),2);assert.equal(dispatches,1);return;
     }
-    const completed=await new JobToolRelay({store:f.store,runtime}).advance(request);
+    const completed=await controlledToolRelay({store:f.store,runtime}).advance(request);
     if(secondUnknown) {
       assert.equal(completed.state.kind,"uncertain");assert.equal(dispatches,1);assert.equal(f.requests(),1);
       const unknownAttempt=observation;assert.ok(unknownAttempt?.phase.kind==="uncertain" && unknownAttempt.phase.termination);
@@ -356,13 +354,13 @@ test("fresh linked consent atomically retains the real Native outcome, cancels s
       await f.store.transaction(db=>f.jobs.transition(db,f.key.ownerId,f.key.jobId,{desired:"running",work:"blocked",
         execution:{kind:"recovery_required",operationId:operationIdSchema.parse(child.operationId)}}));
       if(mode==="owner unknown retained" || mode==="owner released unknown retained") {
-        if(mode==="owner released unknown retained")await withJobModelWorker({...f.config,directory:join(f.config.directory,f.key.jobId),jobId:f.key.jobId},f.store,
+        if(mode==="owner released unknown retained")await withControlledJobModelWorker({...f.config,directory:join(f.config.directory,f.key.jobId),jobId:f.key.jobId},f.store,
           worker=>worker.releaseRecovery({...f.key,generation,workerId:active.execution.workerId,attempts:[attempt,unknownAttempt]},f.runtime));
         const card=await f.store.transaction(db=>recovery.open(db,f.key));assert.ok(card);
         const retainedCommand=randomUUID();await admit(retainedCommand,{kind:"resolveRecovery",disposition:"retain_uncertainty_and_stop",acknowledgePossibleDuplication:false,
           cardId:card.cardId,version:card.version,jobRevision:card.jobRevision,operationId:child.operationId,evidenceDigest:card.evidenceDigest});
         let terminations=0;
-        const controller=new JobController(f.config,{store:f.store,runtime:{...f.runtime,...runtime,async terminate(input:unknown){
+        const controller=controlledJobController(f.config,{store:f.store,runtime:{...f.runtime,...runtime,async terminate(input:unknown){
           const scope=runtimeDispatch.omit({operationId:true,attemptId:true,request:true}).parse(input);assert.equal(scope.generation,generation);terminations++;return [attempt,unknownAttempt];}},
           profile:async()=>{throw new Error("Owner Stop must not load a model profile");}});
         assert.equal((await controller.tick(f.key,f.context)).kind,"terminal");
@@ -380,7 +378,7 @@ test("fresh linked consent atomically retains the real Native outcome, cancels s
         await assert.rejects(f.pool.query("UPDATE birbcrew_ts.job_stop_proofs SET record='{}' WHERE job_id=$1",[f.key.jobId]),{code:"23514"});
         return;
       }
-      await withJobModelWorker({...f.config,directory:join(f.config.directory,f.key.jobId),jobId:f.key.jobId},f.store,
+      await withControlledJobModelWorker({...f.config,directory:join(f.config.directory,f.key.jobId),jobId:f.key.jobId},f.store,
         worker=>worker.releaseRecovery({...f.key,generation,workerId:active.execution.workerId,attempts:[attempt,unknownAttempt]},f.runtime));
       const secondScope=await f.store.transaction(db=>scopes.record(db,{...f.key,installationId:f.config.installationId,observation:{
         jobId:f.key.jobId,generation,operationId:child.operationId,attemptId:child.attemptId,inputDigest:child.inputDigest,
@@ -426,7 +424,7 @@ test("fresh linked consent atomically retains the real Native outcome, cancels s
         async acknowledge(input:unknown){const value=runtimeAcknowledgment.parse(input);assert.ok(nextObservation?.phase.kind==="completed");
           return {...nextObservation,phase:{kind:"retired" as const,resultDigest:value.resultDigest,exit:nextObservation.phase.exit}};},
       };
-      const nextRelay=new JobToolRelay({store:f.store,runtime:nextRuntime}),nextTarget={...f.key,generation:nextClaim.execution.generation,operationId:successor.operationId};
+      const nextRelay=controlledToolRelay({store:f.store,runtime:nextRuntime}),nextTarget={...f.key,generation:nextClaim.execution.generation,operationId:successor.operationId};
       assert.equal((await nextRelay.advance({...nextTarget,kind:"owner_linked"})).state.kind,"completed");
       const delivered=await f.store.transaction(db=>linkedResults.deliver(db,{...f.key,operationId:successor.operationId}));await nextRelay.releaseResult(nextTarget);
       assert.equal(nextDispatches,1);assert.equal(dispatches,1);assert.equal(f.requests(),1);
@@ -434,7 +432,7 @@ test("fresh linked consent atomically retains the real Native outcome, cancels s
       assert.equal(delivered.checkpoint.messages.filter(message=>message.role==="toolResult").length,3);
       assert.deepEqual((await f.store.transaction(db=>operations.get(db,{ownerId:f.key.ownerId,operationId:child.operationId}))).state,completed.state);
       expectedReference=successor.operationId;
-      await withJobModelWorker({...f.config,directory:join(f.config.directory,f.key.jobId),jobId:f.key.jobId},f.store,
+      await withControlledJobModelWorker({...f.config,directory:join(f.config.directory,f.key.jobId),jobId:f.key.jobId},f.store,
         worker=>worker.release({...f.key,generation:nextClaim.execution.generation,workerId:nextClaim.execution.workerId},f.runtime));
       await f.controller().tick(f.key,f.context);assert.equal(f.requests(),2);assert.equal(nextDispatches,1);assert.equal(dispatches,1);
       const replay=await f.store.transaction(db=>linkedResults.deliver(db,{...f.key,operationId:child.operationId}));assert.deepEqual(replay.reference,retention.reference);
@@ -463,12 +461,12 @@ test("fresh linked consent atomically retains the real Native outcome, cancels s
     assert.equal((await f.pool.query("SELECT birbcrew_ts.job_has_holding_operation($1) AS holding",[f.key.jobId])).rows[0].holding,true);
     await assert.rejects(relay.releaseResult({...f.key,generation,operationId:child.operationId}),/Lost named acknowledgment reply/);
     assert.equal((await f.pool.query("SELECT birbcrew_ts.job_has_holding_operation($1) AS holding",[f.key.jobId])).rows[0].holding,true);
-    assert.equal((await relay.releaseResult({...f.key,generation,operationId:child.operationId})).phase.kind,"retired");
+    assert.equal((await relay.releaseResult({...f.key,generation,operationId:child.operationId})).attempt.phase.kind,"retired");
     assert.equal(acknowledgments,2);assert.equal(dispatches,1);assert.equal(f.requests(),1);
     assert.deepEqual(codingJson.read(await f.readCheckpoint()),delivery.checkpoint);
     assert.equal((await f.pool.query("SELECT birbcrew_ts.job_has_holding_operation($1) AS holding",[f.key.jobId])).rows[0].holding,false);
     expectedReference=child.operationId;
-    await withJobModelWorker({...f.config,directory:join(f.config.directory,f.key.jobId),jobId:f.key.jobId},f.store,
+    await withControlledJobModelWorker({...f.config,directory:join(f.config.directory,f.key.jobId),jobId:f.key.jobId},f.store,
       worker=>worker.release({...f.key,generation,workerId:active.execution.workerId},f.runtime));
     await f.controller().tick(f.key,f.context);assert.equal(f.requests(),2);assert.equal(dispatches,1);
     const continued=parseCodingCheckpoint(codingJson.read(await f.readCheckpoint()));

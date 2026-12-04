@@ -14,6 +14,14 @@ export const runtimeContainerInventory = z.strictObject({ containerId, name: z.s
   running: z.boolean(), pid: z.int().nonnegative(), verified: z.boolean() });
 export const runtimeCoverage = z.strictObject({ registry: runtimeRegistry, network: egressCoverage, containers: z.array(runtimeContainerInventory).max(8192),
   orphanedContainerIds: z.array(containerId).max(8192), changedContainerIds: z.array(containerId).max(8192) }).refine(value => {
+  const { registry } = value;
+  if (new Set(registry.jobs.map(job => job.jobId)).size !== registry.jobs.length ||
+      new Set(registry.attempts.map(attempt => attempt.attemptId)).size !== registry.attempts.length ||
+      new Set(registry.attempts.map(attempt => attempt.operationId)).size !== registry.attempts.length ||
+      registry.attempts.some(attempt => {
+        const authority = registry.jobs.find(job => job.jobId === attempt.jobId);
+        return !authority || attempt.generation > authority.generation || attempt.containerName !== `crew-attempt-${attempt.attemptId}`;
+      })) return false;
   if (new Set(value.containers.map(container => container.containerId)).size !== value.containers.length) return false;
   const orphaned: string[] = [], changed: string[] = [];
   for (const container of value.containers) {

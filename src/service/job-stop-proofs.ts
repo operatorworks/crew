@@ -5,11 +5,12 @@ import { canonicalDigest } from "./canonical-json.ts";
 import { codingJobKey } from "./job-workflow-protocol.ts";
 import { JobStore } from "./job-store.ts";
 import { OperationRefused } from "./job-operations.ts";
-import { runtimeAttempt } from "./job-runtime-state.ts";
+import { effectsCleanup } from "./job-effects-contract.ts";
 import { recoveryCleanupPreparation } from "./job-recovery-cleanups.ts";
 
 const scope = codingJobKey.extend({ generation: z.int().positive().max(Number.MAX_SAFE_INTEGER), workerId: z.uuid() });
-export const jobStopProof = scope.extend({ commandId: z.uuid(), installationId: z.uuid(), observedAt: z.iso.datetime(), noDescendants: z.literal(true), runtimeDigest: z.string().regex(/^[a-f0-9]{64}$/) });
+const legacyStopProof = scope.extend({ commandId: z.uuid(), installationId: z.uuid(), observedAt: z.iso.datetime(), noDescendants: z.literal(true), runtimeDigest: z.string().regex(/^[a-f0-9]{64}$/) });
+export const jobStopProof = z.union([legacyStopProof, legacyStopProof.extend({ version: z.literal(2), effectsDigest: z.string().regex(/^[a-f0-9]{64}$/) })]);
 export type JobStopProof = z.infer<typeof jobStopProof>;
 
 /** The caller holds the model worker's kernel scope and supplies a successful
@@ -34,7 +35,9 @@ export class JobStopProofs {
     return row ? jobStopProof.parse(row.record) : null;
   }
   async record(db: PoolClient, input: unknown) {
-    const { attempts, ...value } = scope.extend({ commandId: z.uuid(), installationId: z.uuid(), noDescendants: z.literal(true), attempts: z.array(runtimeAttempt).max(24) }).parse(input);
+    const { effects, ...value } = scope.extend({ commandId: z.uuid(), installationId: z.uuid(), noDescendants: z.literal(true), effects: effectsCleanup }).parse(input);
+    if (effects.coverage.scope.jobId !== value.jobId || effects.coverage.scope.generation !== value.generation || effects.coverage.identity.installationId !== value.installationId) throw new OperationRefused("operation_conflict");
+    const attempts = effects.coverage.runtime.registry.attempts.filter(attempt => attempt.jobId === value.jobId);
     await this.jobs.get(db, value.ownerId, value.jobId, true);
     const commandId = await this.consent(db, { ownerId: value.ownerId, jobId: value.jobId });
     if (commandId !== value.commandId) throw new OperationRefused("operation_conflict");
@@ -48,9 +51,10 @@ export class JobStopProofs {
       if (prior.installationId !== value.installationId || prior.commandId !== value.commandId) throw new OperationRefused("operation_conflict");
       return prior;
     }
-    const { rows: [execution] } = await db.query(`SELECT generation::float8 AS generation,worker_id,state->>'kind' AS phase,state->'cleanup' AS cleanup
+    const { rows: [execution] } = await db.query(`SELECT generation::float8 AS generation,worker_id,adoption_id,state->>'kind' AS phase,state->'cleanup' AS cleanup
       FROM birbcrew_ts.job_executions WHERE owner_id=$1 AND job_id=$2 ORDER BY generation DESC LIMIT 1 FOR UPDATE`, [value.ownerId, value.jobId]);
     if (!execution || execution.generation !== value.generation || execution.worker_id !== value.workerId) throw new OperationRefused("stale_generation");
+    if (effects.coverage.runtime.registry.jobs.find(job => job.jobId === value.jobId)?.adoptionId !== execution.adoption_id) throw new OperationRefused("operation_conflict");
     let cleanupDigest: string | null = null;
     if (execution.phase !== "active") {
       const cleanup = recoveryCleanupPreparation.safeParse(execution.cleanup);
@@ -59,7 +63,7 @@ export class JobStopProofs {
             [value.ownerId, value.jobId, value.generation, value.workerId, JSON.stringify(cleanup.data)])).rowCount) throw new OperationRefused("recovery_required");
       cleanupDigest = cleanup.data.cleanupDigest;
     }
-    const saved = jobStopProof.parse({ ...value, observedAt: new Date().toISOString(), runtimeDigest: canonicalDigest({ scope: value, attempts,
+    const saved = jobStopProof.parse({ ...value, version: 2, effectsDigest: effects.evidenceDigest, observedAt: new Date().toISOString(), runtimeDigest: canonicalDigest({ scope: value, attempts,
       ...(cleanupDigest ? { cleanupDigest } : {}) }) });
     await db.query("INSERT INTO birbcrew_ts.job_stop_proofs(owner_id,job_id,generation,worker_id,resolution_command_id,record) VALUES($1,$2,$3,$4,$5,$6)",
       [value.ownerId, value.jobId, value.generation, value.workerId, value.commandId, JSON.stringify(saved)]);

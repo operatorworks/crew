@@ -1,4 +1,7 @@
-import { releaseSqlFixture } from "./job-execution-fixtures.ts";
+import { canonicalDigest } from "../../src/service/canonical-json.ts";
+import { effectsCleanup } from "../../src/service/job-effects-contract.ts";
+import { controlledCleanup } from "./job-effects-fixture.ts";
+import { releaseSqlFixture, releaseInputFixture } from "./job-execution-fixtures.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test, { type TestContext } from "node:test";
@@ -113,9 +116,9 @@ test("installation recovery freezes slot writes while retaining the current clai
 });
 
 test("a committed release intent fences work and retains capacity until physical runtime acknowledgment", async t => {
-  const f = await fixture(t), a = await f.acquire(), b = await f.acquire(f.scopes[1]), proof = termination(a), value = { ...target(a), termination: proof };
+  const f = await fixture(t), a = await f.acquire(), b = await f.acquire(f.scopes[1]), proof = termination(a), value = await f.store.transaction(db => releaseInputFixture(db, f.executions, { ...target(a), termination: proof }));
   await assert.rejects(f.store.transaction(db => f.executions.release(db, value)), refused("recovery_required"));
-  const intent = await f.store.transaction(db => f.executions.prepareRelease(db, value)); assert.equal(intent.state.kind, "releasing");
+  const intent = await f.store.transaction(db => f.executions.prepareRelease(db, { ...target(a), termination: proof })); assert.equal(intent.state.kind, "releasing");
   const retry = await f.store.transaction(db => f.executions.acquire(db, f.scopes[0])); assert.equal(retry.kind, "releasing");
   assert.deepEqual(retry.execution, intent);
   await f.pool.query("UPDATE birbcrew_ts.job_execution_slots SET heartbeat_at=clock_timestamp()-interval '1 day'");
@@ -130,4 +133,43 @@ test("a committed release intent fences work and retains capacity until physical
   assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_execution_slots WHERE job_id IS NOT NULL")).rows[0].n, 2);
   await f.store.transaction(db => f.executions.release(db, value));
   assert.equal((await f.acquire()).generation, 2); assert.equal((await f.acquire(f.scopes[1])).workerId, b.workerId);
+});
+
+test("slot release requires the complete backend set and the exact SQL adoption", async t => {
+  const f = await fixture(t), a = await f.acquire(), terminationProof = termination(a);
+  const value = await f.store.transaction(db => releaseInputFixture(db, f.executions, { ...target(a), termination: terminationProof }));
+  await f.store.transaction(db => f.executions.prepareRelease(db, { ...target(a), termination: terminationProof }));
+  const missing = structuredClone(value.effects); Reflect.deleteProperty(missing.coverage, "broker");
+  await assert.rejects(f.store.transaction(db => f.executions.release(db, { ...value, effects: missing })));
+  const wrong = structuredClone(value.effects), adoptionId = randomUUID();
+  wrong.coverage.runtime.registry.jobs[0].adoptionId = adoptionId; wrong.coverage.broker.registry.jobs[0].adoptionId = adoptionId;
+  if (!wrong.coverage.allocator.registry.authority) assert.fail(); wrong.coverage.allocator.registry.authority.adoptionId = adoptionId;
+  const { evidenceDigest: _, ...body } = wrong; const validButUnrelated = effectsCleanup.parse({ ...body, evidenceDigest: canonicalDigest(body) });
+  await assert.rejects(f.store.transaction(db => f.executions.release(db, { ...value, effects: validButUnrelated })), refused("operation_conflict"));
+  assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_execution_slots WHERE job_id=$1", [a.jobId])).rows[0].n, 1);
+  await f.store.transaction(db => f.executions.release(db, value));
+  assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_execution_slots WHERE job_id=$1", [a.jobId])).rows[0].n, 0);
+});
+
+test("released backend evidence preserves retained NUL results and their original digest", async t => {
+  const f = await fixture(t), execution = await f.acquire();
+  const scope = target(execution), proof = termination(execution);
+  const job = await f.store.transaction(db => f.jobs.get(db, scope.ownerId, scope.jobId));
+  const operationScope = { ownerId: scope.ownerId, jobId: scope.jobId, generation: scope.generation };
+  const operation = await f.store.transaction(db => f.operations.reserve(db, { ...operationScope, episodeId: job.activeEpisode,
+    nativeCallId: "retained-nul", kind: "read", input: { kind: "read", path: "source.txt" } }));
+  const operationTarget = { ...operationScope, operationId: operation.operationId, attemptId: operation.attemptId };
+  await f.store.transaction(db => f.operations.claimStart(db, operationTarget));
+  const result = { text: 'Retained\u0000 e\u0301 {"$crewCodingJSON":"literal"}', isError: false };
+  const exit = { containerId: "b".repeat(64), finishedAt: new Date().toISOString(), exitCode: 0, noDescendants: true, evidenceDigest: "c".repeat(64) };
+  await f.store.transaction(db => f.operations.complete(db, { ...operationTarget, result, exit }));
+  const installationId = randomUUID(), effects = controlledCleanup({ installationId, ...scope, adoptionId: execution.adoptionId,
+    attempts: [{ jobId: scope.jobId, generation: scope.generation, operationId: operation.operationId, attemptId: operation.attemptId,
+      inputDigest: operation.inputDigest, toolKind: operation.kind, containerName: `crew-attempt-${operation.attemptId}`, phase: { kind: "completed", result, exit } }] });
+  await f.store.transaction(db => f.executions.prepareRelease(db, { ...scope, termination: proof }));
+  const released = await f.store.transaction(db => f.executions.release(db, { ...scope, termination: proof, installationId, effects }));
+  const read = await f.store.transaction(db => f.executions.get(db, { ownerId: scope.ownerId, jobId: scope.jobId }));
+  assert.deepEqual(read, released);
+  assert.ok(read && "effects" in read.state);
+  assert.deepEqual(read.state.effects, effects);
 });

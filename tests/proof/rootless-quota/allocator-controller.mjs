@@ -141,6 +141,7 @@ try {
   mkdirSync(runtimeRoot, { mode: 0o700 }); chownSync(runtimeRoot, config.execution.uid, config.execution.gid);
   for (const directory of ['state', 'output']) { mkdirSync(join(runtimeRoot, directory), { mode: 0o700 }); chownSync(join(runtimeRoot, directory), config.execution.uid, config.execution.gid); }
   const runtimeConfig = { directory: join(runtimeRoot, 'state'), installationId: config.installationId, policyDigest: registry().policyDigest,
+    effectsSocket: '/run/crew-job-runtime-proof/effects/control.sock', overflowJobId: randomUUID(),
     api: { socket: '/run/crew-job-runtime-proof/api/runtime.sock', executionUid: config.execution.uid, executionGid: config.execution.gid, clientGid: 61001 },
     namespace: { rootlessDirectory: '/opt/crew-rootless-probe-29.10.1', helper: '/opt/crew-rootless-probe-29.10.1/egress-fixtures/job-network-guard', home: '/home/crew-rootless-probe' },
     docker: { socket: `/run/user/${config.execution.uid}/docker.sock`, imageId: readFileSync('/home/crew-rootless-probe/crew-coding-tools/image-id.txt', 'utf8').trim() },
@@ -169,6 +170,21 @@ try {
   }); });
   children.set(runtimeProbe, runtimeDone);
   await Promise.race([until(() => existsSync(join(runtimeRoot, 'output/api-ready')), 30000), runtimeDone.then(result => { throw new Error(`Runtime exited before API ready: ${JSON.stringify(result)}`); })]);
+  const effectsDirectory = '/run/crew-job-runtime-proof/effects';
+  mkdirSync(effectsDirectory, { mode: 0o750 }); chownSync(effectsDirectory, 61001, 61001);
+  const effectsConfig = '/run/crew-job-runtime-proof/worker/effects.json';
+  writeFileSync(effectsConfig, JSON.stringify({ api: runtimeConfig.api, broker: ownedBroker.client, installationId: config.installationId,
+    socket: runtimeConfig.effectsSocket, jobs: [jobA, jobB, runtimeConfig.overflowJobId] }), { mode: 0o600 }); chownSync(effectsConfig, 61001, 61002);
+  const effectsControl = spawn('/usr/sbin/runuser', ['--user', 'crew-runtime-proof-client', '--', '/usr/bin/env', '-i', node,
+    join(base, 'app/tests/proof/job-runtime/effects-control.mts'), effectsConfig], { detached: true, env: {}, stdio: ['ignore', 'pipe', 'pipe'] });
+  let effectsStderr = ''; effectsControl.stderr.on('data', bytes => { effectsStderr += bytes.toString(); });
+  const effectsDone = new Promise((resolveDone, reject) => { effectsControl.once('error', reject); effectsControl.once('close', (code, signal) => {
+    children.delete(effectsControl); writeFileSync(join(runtimeRoot, 'output/effects-control-stderr.log'), effectsStderr); resolveDone({ code, signal });
+  }); }); children.set(effectsControl, effectsDone);
+  await Promise.race([until(() => effectsStderr.includes('"event":"crew.proof.effects_ready"'), 30000), effectsDone.then(result => { throw new Error('Application lifecycle control exited before ready: ' + JSON.stringify(result) + effectsStderr); })]);
+  // The adversarial execution-account controller can call these fixed fixture
+  // scopes. Confined model processes have neither this group nor file ownership.
+  chownSync(effectsDirectory, 0, config.execution.gid); chownSync(runtimeConfig.effectsSocket, 0, config.execution.gid);
   const clientAccess = command('/usr/sbin/runuser', ['--user', 'crew-runtime-proof-client', '--', '/usr/bin/env', '-i', node, '-e',
     `const assert=require('node:assert/strict');const fs=require('node:fs');const net=require('node:net');assert.throws(()=>fs.readFileSync('${runtimeConfig.directory}/runtime.json'),e=>e.code==='EACCES');const denied=path=>new Promise((ok,bad)=>{const s=net.createConnection(path);s.once('connect',()=>{s.destroy();bad(new Error('private control socket reachable'))});s.once('error',e=>e.code==='EACCES'?ok():bad(e))});Promise.all([denied('${runtimeConfig.docker.socket}'),denied('/run/crew-workspace/allocator.sock')]).then(()=>{require('node:http').request({socketPath:'${runtimeConfig.api.socket}',path:'/v1/fixture-no-effects',method:'POST'},r=>{r.resume();r.once('end',()=>{assert.equal(r.statusCode,404);process.stdout.write('worker_api_only')})}).on('error',e=>{throw e}).end('{}')})`]);
   assert.equal(clientAccess, 'worker_api_only');
@@ -186,7 +202,7 @@ try {
   const relayConfigPath = '/run/crew-job-runtime-proof/worker/config.json';
   const relayDirectory = '/run/crew-job-runtime-proof/worker/models';
   mkdirSync(relayDirectory, { mode: 0o700 }); chownSync(relayDirectory, 61001, 61002);
-  writeFileSync(relayConfigPath, JSON.stringify({ database: process.env.CREW_RELAY_DATABASE_URL, ownerId: randomUUID(), jobId: jobA, api: runtimeConfig.api,
+  writeFileSync(relayConfigPath, JSON.stringify({ database: process.env.CREW_RELAY_DATABASE_URL, ownerId: randomUUID(), jobId: jobA, api: runtimeConfig.api, broker: ownedBroker.client,
     installationId: config.installationId, directory: relayDirectory, scenario,
     ...(scenario === 'retained-stop' ? { secondaryJobId: jobB } : {}) }), { mode: 0o600 });
   chownSync(relayConfigPath, 61001, 61002);

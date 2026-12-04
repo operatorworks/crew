@@ -46,14 +46,14 @@ for (const [index, attempt] of attempts.entries()) {
 }
 const original = observations.get(attempts[1].phase.containerId); assert.ok(original);
 const orphanId = "f".repeat(64); observations.set(orphanId, { ...original, Id: orphanId, Name: "/crew-attempt-" + randomUUID() });
-const removed: string[] = [], stopped: string[] = [], empty: string[] = []; let releaseCalls = 0;
+const removed: string[] = [], stopped: string[] = [], empty: string[] = []; let releaseCalls = 0, allocatorLifecycleCalls = 0;
 const unused = async () => { throw new Error("Unexpected dispatch in a cleanup test"); };
 const options: ConstructorParameters<typeof JobRuntime>[0] = { state, docker: { config: dockerConfig,
   async managed() { return [...observations.keys()]; }, async inspect(identity) { return observations.get(identity) ?? [...observations.values()].find(value => value.Name === "/" + identity) ?? null; },
   async confirmEmpty(id) { assert.equal(observations.has(id), false); empty.push(id); return { path: "/controlled/" + id, observation: "absent" }; },
   async stop(id) { stopped.push(id); }, async remove(id) { removed.push(id); observations.delete(id); },
   confirmProcessScope: unused, commandProgress: unused, create: unused, start: unused, logs: unused },
-  workspaces: { config: workspaceConfig, async controlCandidates() { throw new Error("Controlled allocator failure"); },
+  workspaces: { config: workspaceConfig, async controlCandidates() { allocatorLifecycleCalls++; throw new Error("Controlled allocator failure"); },
     provisionCandidates: unused, allocate: unused, capture: unused, captureSelected: unused },
   networks: { policyDigest: "c".repeat(64), acquire: unused, async release() { releaseCalls++; throw new Error("Controlled network failure"); },
     async inventory() { return { proxies: [], networks: [], unverifiedResources: [] }; } } };
@@ -61,6 +61,7 @@ const runtime = new JobRuntime(options);
 await assert.rejects(runtime.terminate({ jobId, generation: 1 }));
 assert.deepEqual(removed, attempts.slice(1).map(attempt => attempt.phase.containerId));
 assert.deepEqual(stopped, removed); assert.equal(releaseCalls, 2);
+assert.equal(allocatorLifecycleCalls, 0, "Runtime lifecycle cannot mutate allocator authority");
 assert.equal(observations.has(attempts[0].phase.containerId), true); assert.equal(observations.has(orphanId), true);
 const coverage = await runtime.inventory();
 assert.deepEqual(coverage.orphanedContainerIds, [orphanId]); assert.deepEqual(coverage.changedContainerIds, [attempts[0].phase.containerId]);
@@ -146,12 +147,13 @@ captureOptions.docker.managed = emptyManaged; captureOptions.docker.inspect = ab
 // A slow Root seal cannot occupy the runtime queue or delay command cleanup.
 const sealReady = Promise.withResolvers<void>(), sealStarted = Promise.withResolvers<void>(); sealBarrier = sealReady.promise;
 sealObserved = () => sealStarted.resolve();
-const stopping = captureRuntime.terminate({ jobId: captureJob, generation: 1 });
+const sealing = captureRuntime.candidateControl({ version: 1, expectedIdentity: identity, input: { action: "seal", scope: { jobId: captureJob, generation: 1 } } });
 await sealStarted.promise;
+const stopping = captureRuntime.terminate({ jobId: captureJob, generation: 1 });
 try {
   assert.equal(await Promise.race([state.serial(async () => state.snapshot().jobs.find(job => job.jobId === captureJob)?.phase),
     delay(1000).then(() => "blocked")]), "quiescing");
-} finally { sealReady.resolve(); await stopping; }
+} finally { sealReady.resolve(); await Promise.all([stopping, sealing]); }
 // The private runtime read is fenced by current authority but returns the
 // original attempt. This case uses a real journal and a never-launched attempt.
 const readJob = randomUUID(); await state.adopt({ jobId: readJob, previousGeneration: 0, adoptionId: randomUUID() });
@@ -168,6 +170,6 @@ const historicalRead = await effects.status({ backend: "runtime", input: { versi
   generation: 1, operationId: historical.operationId, attemptId: historical.attemptId, inputDigest: historical.inputDigest } });
 assert.equal(historicalRead.attempt.generation, 1); assert.equal(historicalRead.attempt.phase.kind, "cancelled");
 process.stdout.write(JSON.stringify({ controlledFaultInjection: "passed", actualNativeLockAndJournal: true, allRemainingCleanupsAttempted: true,
-  unrecognizedContainersPreserved: true, allocatorAndNetworkFailuresHeld: true, fabricatedPhysicalQualification: false,
+  unrecognizedContainersPreserved: true, allocatorLifecycleOwnedByFacade: true, networkFailureHeld: true, fabricatedPhysicalQualification: false,
   candidateProxyQueueIndependent: true, candidateProxyWrongEpochHeld: true,
   candidateCaptureBeforeAsyncFence: true, candidateCaptureLostReplyHeld: true, candidateSealQueueIndependent: true, runtimeOriginalTargetAfterAdoption: true }) + "\n");

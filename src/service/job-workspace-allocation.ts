@@ -14,7 +14,7 @@ import { CandidateStorage } from "./job-candidate-storage.ts";
 import { captureCandidate } from "./job-candidates.ts";
 import { candidateReceiptFromManifest } from "./job-candidate-contract.ts";
 import { candidateRegistry, candidateServiceIdentity, candidateServiceCoverage, candidateControlServiceRequest, candidateCaptureServiceRequest, candidateProvisionRequest, candidateAttempt, observeCandidateActor, observeCandidateSettlement,
-  adoptCandidateAuthority, synchronizeCandidateAuthority, sealCandidateAuthority, reserveCandidateCapture, replaceCandidateAttempt,
+  adoptCandidateAuthority, sealCandidateAuthority, reserveCandidateCapture, replaceCandidateAttempt,
   acknowledgeCandidate, type CandidateRegistry, type CandidateAttempt } from "./job-candidate-lifecycle.ts";
 import { workspaceLease, brokerWorkspaceLease, type WorkspaceLease } from "./job-workspace-contract.ts";
 
@@ -230,15 +230,14 @@ export class WorkspaceAllocator {
   async controlCandidates(input: unknown) {
     const call = candidateControlServiceRequest.parse(input); this.checkCandidatePool(call.expectedPool);
     const request = call.input;
-    const scope = request.action === "synchronize" ? request.authority : request.action === "adopt" ? request.adoption :
+    const scope = request.action === "adopt" ? request.adoption :
       request.action === "acknowledge" ? request.acknowledgment : request.action === "inspect" ? request.target : request.scope;
     return this.serial(async () => {
       const { saved, reservations } = await this.candidateState();
       let captures = saved.jobs.find(job => job.authority?.jobId === scope.jobId) ?? candidateRegistry.parse({ version: 1, authority: null, attempts: [] });
       if (request.action === "inspect" && !captures.attempts.some(attempt =>
         canonicalDigest(candidateTarget.strip().parse(attempt)) === canonicalDigest(request.target))) throw refused();
-      // Startup synchronization never starts or retries a capture. It may only
-      // initialize a previously unused backend or advance the same fence.
+      // Reconcile retained captures without starting or retrying their IO.
       for (const attempt of captures.attempts) if (attempt.phase.kind === "intent" || (attempt.phase.kind === "uncertain" && !attempt.phase.settlement)) {
         const reservation = reservations.find(item => item.jobId === scope.jobId);
         if (!reservation || reservation.phase !== "ready") throw refused();
@@ -248,7 +247,6 @@ export class WorkspaceAllocator {
       }
       switch (request.action) {
         case "inspect": return this.candidateCoverage(saved, captures);
-        case "synchronize": captures = synchronizeCandidateAuthority(captures,request.authority); break;
         case "adopt": captures = adoptCandidateAuthority(captures,request.adoption); break;
         case "seal": captures = sealCandidateAuthority(captures,request.scope); break;
         case "acknowledge": captures = acknowledgeCandidate(captures,request.acknowledgment); break;

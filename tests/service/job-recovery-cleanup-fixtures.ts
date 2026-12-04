@@ -1,3 +1,4 @@
+import { withControlledJobModelWorker } from "./job-effects-fixture.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -5,7 +6,6 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { TestContext } from "node:test";
 import { recoveryFixture } from "./job-recovery-fixtures.ts";
-import { withJobModelWorker } from "../../src/service/job-model-worker.ts";
 import { runtimeAttempt } from "../../src/service/job-runtime-state.ts";
 
 export async function cleanupFixture(t: TestContext, command = "printf fixture") {
@@ -22,6 +22,6 @@ export async function cleanupFixture(t: TestContext, command = "printf fixture")
   // lifecycle checks, not proof that a repository process physically ran here.
   const runtime = { async adopt() { return f.scope.generation; }, async quiesce() {} };
   return { ...f, config, operation, attempt, runtime,
-    release: (attempts: unknown[]) => withJobModelWorker(config, f.store,
+    release: (attempts: unknown[]) => withControlledJobModelWorker(config, f.store,
       worker => worker.releaseRecovery({ ...f.scope, attempts }, runtime)) };
 }

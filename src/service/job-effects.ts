@@ -3,15 +3,16 @@ import { canonicalDigest } from "./canonical-json.ts";
 import { effectScope } from "./job-operation-contract.ts";
 import { runtimeAdoption, runtimeDispatch, runtimeTarget } from "./job-runtime-state.ts";
 import { brokerRegistryIdentity } from "./job-broker-contract.ts";
+import { workspaceSnapshotRequest } from "./job-workspace-snapshot-contract.ts";
 import { candidateTarget } from "./job-candidate-contract.ts";
 import type { JobRuntimeClient } from "./job-runtime-client.ts";
 import type { JobBrokerClient } from "./job-broker-client.ts";
 import type { JobWorkspaces } from "./job-workspace-client.ts";
-import { effectsConfiguration, effectsCoverage, effectsCoverageActive, effectsCoverageRecognized, effectsCleanup,
+import { effectsConfiguration, effectsCoverage, effectsCoverageActive, effectsCoverageRecognized, effectsCoverageHasNoWriters, effectsCleanup,
   effectsDispatch, effectsTarget, effectsAcknowledgment, effectsObservation, effectsObservationMatches } from "./job-effects-contract.ts";
 
 type Dependencies = {
-  runtime: Pick<JobRuntimeClient, "inventory" | "adopt" | "dispatch" | "status" | "acknowledge" | "terminate" | "quiesce">;
+  runtime: Pick<JobRuntimeClient, "inventory" | "adopt" | "dispatch" | "status" | "acknowledge" | "terminate" | "quiesce" | "captureWorkspace">;
   broker: Pick<JobBrokerClient, "inventory" | "adopt" | "dispatch" | "status" | "acknowledge" | "terminate" | "quiesce">;
   allocator: Pick<JobWorkspaces, "controlCandidates" | "captureSelected"> & { readonly config: Pick<JobWorkspaces["config"], "policyDigest" | "poolUuid" | "device"> };
 };
@@ -99,6 +100,14 @@ export class JobEffects {
         case "allocator": return this.observation(request, await this.backends.allocator.captureSelected(request.input));
         default: { const exhaustive: never = request; return exhaustive; }
       }
+    });
+  }
+  captureWorkspace(input: unknown) {
+    const request = workspaceSnapshotRequest.parse(input);
+    return this.tracked(request.jobId, async () => {
+      this.admitted(request); const coverage = await this.inventory(effectScope.strip().parse(request));
+      if (!effectsCoverageActive(coverage) || !effectsCoverageHasNoWriters(coverage)) throw hold();
+      this.admitted(request); return this.backends.runtime.captureWorkspace(request);
     });
   }
   async status(input: unknown) {
