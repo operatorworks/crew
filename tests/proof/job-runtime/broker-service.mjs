@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
-import { chmod, chown, lstat, mkdir, readFile, readdir, rmdir, writeFile } from 'node:fs/promises';
+import { chmod, chown, lstat, mkdir, readFile, readdir, rmdir, symlink, writeFile } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -24,11 +24,17 @@ export async function startOwnedBroker({ workspaces, installationId, executionUi
   command('/usr/bin/chmod', ['-R', 'go-w', source]);
   const bin = join(source, '.proof/broker-bin'); await mkdir(bin, { mode: 0o755 });
   const brokerNode = join(bin, 'node'); command('/usr/bin/install', ['-m', '0555', node, brokerNode]);
-  assert.throws(() => command('/usr/bin/getent', ['group', '3000']));
-  command('/usr/sbin/groupadd', ['--gid', '3000', 'crew-proof-broker-clients']);
+  assert.throws(() => command('/usr/bin/getent', ['group', '4000']));
+  command('/usr/sbin/groupadd', ['--gid', '4000', 'crew-proof-broker-clients']);
   command('/usr/sbin/usermod', ['--append', '--groups', 'crew-proof-broker-clients', 'crew-runtime-proof-client']);
+  command('/usr/sbin/usermod', ['--append', '--groups', 'crew-proof-broker-clients', 'crew-rootless-probe']);
+  // Load SQL in the trusted runtime from the protected dependency closure.
+  // This package never enters the unprivileged helper image.
+  await symlink(join(source, 'node_modules/pg'), '/opt/crew-rootless-probe-29.10.1/quota-fixtures/app/node_modules/pg');
+  const executionGroups = command('/usr/bin/id', ['-G', 'crew-rootless-probe']).trim().split(/\s+/).map(Number);
+  assert.ok(executionGroups.includes(4000)); assert.equal(executionGroups.includes(2000), false);
   await mkdir(root, { mode: 0o700 }); await mkdir(state, { mode: 0o700 });
-  await mkdir(apiDirectory, { mode: 0o750 }); await chown(apiDirectory, 0, 3000);
+  await mkdir(apiDirectory, { mode: 0o750 }); await chown(apiDirectory, 0, 4000);
   await mkdir(cgroupRoot, { mode: 0o700 }); await chmod(cgroupRoot, 0o700);
   await writeFile(join(cgroupRoot, 'cgroup.subtree_control'), '+cpu +memory +pids');
   const ownerUid = (await lstat(process.env.GITHUB_WORKSPACE)).uid;
@@ -46,7 +52,7 @@ export async function startOwnedBroker({ workspaces, installationId, executionUi
     credentials: { credentialUid: 2000, github: { kind: 'gh_hosts_file', path: credentialsPath, ownerUid, account: 'fixture' }, ssh: null },
     dispatch: { cgroupRoot, credentialUid: 2000, credentialGid: 2000, launcher: join(bin, 'job-broker-launch'), node: brokerNode,
       worker: join(source, 'src/service/job-broker-worker.ts'), programs: { credentialHelper: join(bin, 'job-git-credential'), hooksDirectory: hooks } },
-    api: { socket: join(apiDirectory, 'broker.sock'), clientGid: 3000 } };
+    api: { socket: join(apiDirectory, 'broker.sock'), clientGid: 4000 } };
   await writeFile(configPath, JSON.stringify(config), { mode: 0o600 });
   const paths = new Set();
   for (const file of [brokerNode, join(source, 'src/service/job-broker-initialize.ts'), configPath]) {

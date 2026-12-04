@@ -11,7 +11,8 @@ import { runtimeAdoption } from "../../../src/service/job-runtime-state.ts";
 import { effectScope } from "../../../src/service/job-operation-contract.ts";
 
 // Application-account lifecycle control for the adversarial Docker journey.
-// The execution account receives no broker group, credentials or SQL config.
+// The trusted runtime has a separate broker group and private SQL config;
+// the model helper receives neither. This worker has no execution group.
 assert.equal(process.getuid?.(), 61001); assert.equal(process.getgid?.(), 61002);
 const config = z.strictObject({ api: runtimeClientConfiguration, broker: brokerClientConfiguration, installationId: z.uuid(),
   socket: z.string().startsWith("/run/crew-job-runtime-proof/effects/"), jobs: z.tuple([z.uuid(), z.uuid(), z.uuid()]) }).parse(JSON.parse(await readFile(process.argv[2], "utf8")));
