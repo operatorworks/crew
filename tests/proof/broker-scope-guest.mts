@@ -125,6 +125,13 @@ try {
   assert.ok(await empty(unretained.scope));
   const wrongGate = await launch(randomUUID(),randomBytes(32).toString("hex")); wrongGate.child.stdin?.end("invalid-gate\n"); await wrongGate.closed;
   assert.ok(wrongGate.stderr().includes("broker_gate_refused")); assert.ok(await empty(wrongGate.scope));
+  const deadlineToken = randomBytes(32).toString("hex"), timed = await launch(randomUUID(), deadlineToken);
+  const deadlineHandle = await processes.observeReady(timed.receipt, { lease, mode: "mutation" });
+  await assert.rejects(processes.observeReady({ ...timed.receipt, deadlineNs: (BigInt(timed.receipt.deadlineNs) + 1000000000n).toString() }, { lease, mode: "mutation" }), /broker_process_unproven/);
+  await assert.rejects(processes.observeReady({ ...timed.receipt, deadlineFd: timed.receipt.deadlineFd + 1000 }, { lease, mode: "mutation" }), /broker_process_unproven/);
+  timed.child.stdin?.end(deadlineToken + "\n" + JSON.stringify({ mode: "mutation", root, secret: randomBytes(32).toString("hex"), otherJobFile, escape, peerPid: peer.child.pid }));
+  await until(async () => { assert.equal(timed.child.exitCode, null, timed.stderr()); return exists(join(timed.output, "worker.json")); });
+  await until(() => exists(join(timed.output, "heartbeat")));
   const expiredGate = await launch(randomUUID(),randomBytes(32).toString("hex"));
   await expiredGate.closed; assert.equal(expiredGate.child.exitCode,76);
   assert.ok(await empty(expiredGate.scope)); assert.equal(await exists(join(expiredGate.output,"worker.json")),false);
@@ -221,6 +228,14 @@ try {
   for (const pid of members) await assert.rejects(readFile(`/proc/${pid}/stat`));
   const stopped = (await stat(join(running.output,"heartbeat"))).size; await delay(100); assert.equal((await stat(join(running.output,"heartbeat"))).size,stopped);
   assert.equal(peer.child.exitCode,null,"The separate same-UID process must survive scope termination");
+  // No service-side termination is sent to this operation. Its actual native
+  // timer must stop PID-namespace init and every detached descendant.
+  await timed.closed; assert.equal(timed.child.exitCode, 124, timed.stderr());
+  assert.ok(process.hrtime.bigint() >= BigInt(deadlineHandle.deadlineNs));
+  await until(async () => { try { await activeProcesses.proveDeath(deadlineHandle); return true; } catch (error) { if (error instanceof Error && error.message === "broker_process_unproven") return false; throw error; } });
+  const timedStopped = (await stat(join(timed.output, "heartbeat"))).size;
+  await delay(100); assert.equal((await stat(join(timed.output, "heartbeat"))).size, timedStopped);
+  assert.ok(await empty(timed.scope)); assert.equal(peer.child.exitCode, null);
   evidence = { brokerProcessScope: "passed", scope: "native-launch-gate-and-whole-cgroup-only", sqlAndCredentialedGitBroker: "not_exercised",
     gateWithheldDidNotExecute: true, incorrectAndExpiredGateRefused: true, replaceableProgramAncestorRefused: true,
     duplicateAttemptRefused: true, outsideSameUidMigrationPositiveControl: true, writableAncestorRefused: true,
@@ -231,6 +246,7 @@ try {
     otherJobDenied: observed.otherJobDenied, maskedHostCredentials: observed.maskedHostCredentials, attemptPrivateHomeTmpOutput: true, readOnlyWorkMutationDenied: true, forgedViewOrQuotaRefused: true,
     allCapabilitiesDropped: observed.allCapabilitiesDropped, readonlyCgroupMount: observed.cgroupMountReadonly,
     pidNamespaceInit: observed.pidNamespaceInit, actualDetachedDoubleForkTerminated: true, fullScopeEmpty: true,
+    nativeHardDeadline: true, forgedDeadlineRefused: true, deadlineEvidence: { deadlineNs: deadlineHandle.deadlineNs, timeoutExitCode: timed.child.exitCode, detachedHeartbeatStopped: true, wholeScopeEmpty: true },
     unrelatedSameUidProcessSurvived: true, noCredentialsBeforeGate: true, inheritedEnvironmentCleared: true, receipt: running.receipt };
 } finally {
   await processes?.close();

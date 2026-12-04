@@ -5,6 +5,7 @@
 #include <limits.h>
 #include <linux/capability.h>
 #include <linux/magic.h>
+#include <poll.h>
 #include <sched.h>
 #include <signal.h>
 #include <stdio.h>
@@ -14,9 +15,11 @@
 #include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/timerfd.h>
 #include <sys/vfs.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <time.h>
 
 static void require(int ok,const char *code) {
   if(!ok) { fprintf(stderr,"{\"code\":\"%s\",\"errno\":%d}\n",code,errno);exit(71); }
@@ -102,6 +105,16 @@ static void wait_gate(const char *token) {
   }
   alarm(0);
 }
+static int deadline_event(int event,int timer,int child) {
+  struct pollfd watches[2]={{.fd=event,.events=POLLIN},{.fd=timer,.events=POLLIN}};
+  int status;
+  do { status=poll(watches,2,-1); } while(status<0&&errno==EINTR);
+  require(status>0&&!(watches[0].revents&(POLLERR|POLLNVAL))&&!(watches[1].revents&(POLLERR|POLLNVAL)),"broker_deadline_wait_failed");
+  if(watches[1].revents&POLLIN) {
+    require(syscall(SYS_pidfd_send_signal,child,SIGKILL,NULL,0)==0||errno==ESRCH,"broker_deadline_kill_failed");return 0;
+  }
+  require(watches[0].revents&(POLLIN|POLLHUP),"broker_deadline_wait_failed");return 1;
+}
 int main(int argc,char **argv) {
   require(getuid()==0&&geteuid()==0,"root_broker_required");
   require(argc==12,"invalid_broker_launch_arguments");
@@ -136,18 +149,27 @@ int main(int argc,char **argv) {
     char *arguments[]={argv[5],"--disable-sigusr1",argv[6],NULL};execv(argv[5],arguments);require(0,"broker_worker_exec_failed");
   }
   for(int i=0;i<4;i++) close(views.files[i]);
+  int child_handle=(int)syscall(SYS_pidfd_open,child,0),timer=timerfd_create(CLOCK_MONOTONIC,TFD_CLOEXEC|TFD_NONBLOCK);
+  struct timespec now;require(child_handle>=0&&timer>=0&&clock_gettime(CLOCK_MONOTONIC,&now)==0,"broker_deadline_unavailable");
+  struct itimerspec deadline={.it_value={.tv_sec=now.tv_sec+150,.tv_nsec=now.tv_nsec}};
+  require(timerfd_settime(timer,TFD_TIMER_ABSTIME,&deadline,NULL)==0,"broker_deadline_unavailable");
+  unsigned long long deadline_ns=(unsigned long long)deadline.it_value.tv_sec*1000000000ULL+(unsigned long long)deadline.it_value.tv_nsec;
   close(ready[1]);char value=0;ssize_t count;
-  do { count=read(ready[0],&value,1); } while(count<0&&errno==EINTR);
+  int timed_out=!deadline_event(ready[0],timer,child_handle);count=0;
+  if(!timed_out) do { count=read(ready[0],&value,1); } while(count<0&&errno==EINTR);
   close(ready[0]);
   if(count==1&&value=='R') {
-    printf("{\"kind\":\"broker_ready\",\"resourceProfile\":\"publication_v1\",\"quotaGuard\":\"fileattr_v1\",\"attemptId\":\"%s\",\"nonce\":\"%s\",\"pid\":%ld,\"childPid\":%ld,\"cgroupInode\":\"%llu\","
+    printf("{\"kind\":\"broker_ready\",\"resourceProfile\":\"publication_v1\",\"quotaGuard\":\"fileattr_v1\",\"attemptId\":\"%s\",\"nonce\":\"%s\",\"pid\":%ld,\"childPid\":%ld,\"cgroupInode\":\"%llu\",\"deadlineFd\":%d,\"deadlineNs\":\"%llu\","
       "\"views\":{\"layout\":\"private_quota_v1\",\"mode\":\"%s\",\"device\":\"%llu\",\"projectId\":%u,\"hardBytes\":%llu,\"hardInodes\":%llu,\"rootInode\":\"%llu\",\"workInode\":\"%llu\",\"homeInode\":\"%llu\",\"tmpInode\":\"%llu\",\"outputInode\":\"%llu\"}}\n",
-      argv[2],argv[7],(long)getpid(),(long)child,inode,argv[11],views.device,views.project,views.hard_bytes,views.hard_inodes,views.root_inode,views.inodes[0],views.inodes[1],views.inodes[2],views.inodes[3]);
+      argv[2],argv[7],(long)getpid(),(long)child,inode,timer,deadline_ns,argv[11],views.device,views.project,views.hard_bytes,views.hard_inodes,views.root_inode,views.inodes[0],views.inodes[1],views.inodes[2],views.inodes[3]);
     require(fflush(stdout)==0,"broker_ready_publish_failed");
   }
+  if(!timed_out) timed_out=!deadline_event(child_handle,timer,child_handle);
   int status=0;pid_t waited;
   do { waited=waitpid(child,&status,0); } while(waited<0&&errno==EINTR);
   require(waited==child,"broker_child_wait_failed");
+  require(close(child_handle)==0&&close(timer)==0,"broker_deadline_close_failed");
+  if(timed_out) return 124;
   if(WIFEXITED(status)) return WEXITSTATUS(status);
   if(WIFSIGNALED(status)) return 128+WTERMSIG(status);
   return 72;

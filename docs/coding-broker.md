@@ -403,7 +403,7 @@ an exhausted task limit can itself crash Node before it writes its witness.
 Kernel event counters, real scope death and cleanup are retained independently.
 These are enforcement tests, not throughput measurements.
 
-The complete broker service will also need to enforce operation deadlines.
+The native supervisor also enforces the fixed lifetime described below.
 
 
 ## Protecting quota metadata
@@ -496,3 +496,26 @@ and verifies that concurrent read-only observation cannot mutate work or read
 the first attempt's home. Resource exhaustion and whole-cgroup termination
 remain part of the same proof. The production dispatcher and credential loader
 still need integration before publication tools become available.
+
+
+## Native lifetime bound
+
+Each native scope has a 150-second lifetime, including its 30-second input gate.
+The Root supervisor arms a one-shot absolute `CLOCK_MONOTONIC` timerfd and polls
+it both while awaiting Ready and while awaiting worker exit. When it expires,
+the supervisor sends `SIGKILL` through the child's pidfd. The handle refers to
+the original task even if a numeric PID is later reused. Killing namespace init
+also kills its detached descendants. The supervisor returns 124 after reaping
+the child; a journal result still requires independent whole-scope death proof.
+
+The Ready receipt identifies the timer descriptor and absolute expiration.
+Root observation independently checks the actual timerfd, clock, one-shot
+configuration, remaining time and matching expiration before retaining the
+handle. A fabricated descriptor or later deadline is refused. Service crashes
+and stalled operation pipes cannot reset or extend this native timer.
+
+The owned scope proof leaves a gated worker and detached heartbeat running
+without sending a service termination request. It waits for the unchanged
+150-second production timer, requires timeout exit 124 and actual whole-cgroup
+death, verifies that the heartbeat stopped, and confirms the outside same-UID
+peer survived. The proof does not use a shorter compiled test deadline.

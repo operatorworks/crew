@@ -65,7 +65,7 @@ try {
   const permissions = await vm.exec(["/bin/chmod","0555",`${prefix}/bin/job-workspace`, `${prefix}/bin/job-broker-launch`, `${prefix}/bin/broker-resource-probe`]); assert.equal(permissions.exitCode,0,permissions.stderr);
   const owners = await vm.exec(["/bin/chown", "-R", "0:0", prefix]); assert.equal(owners.exitCode, 0, owners.stderr);
   const token = randomUUID(); await vm.fs.writeFile("/run/crew-broker-scope-owned-guest.json",JSON.stringify({ token, imageId }));
-  const result = await vm.exec(["/usr/bin/node",`${prefix}/tests/proof/broker-scope-guest.mts`,token],{ env: { NODE_OPTIONS: "", NODE_PATH: "" }, signal: AbortSignal.timeout(120000) });
+  const result = await vm.exec(["/usr/bin/node",`${prefix}/tests/proof/broker-scope-guest.mts`,token],{ env: { NODE_OPTIONS: "", NODE_PATH: "" }, signal: AbortSignal.timeout(240000) });
   assert.equal(result.exitCode,0,result.stderr);
   const verified = z.object({ evidence: z.object({ brokerProcessScope: z.literal("passed"), scope: z.literal("native-launch-gate-and-whole-cgroup-only"),
     sqlAndCredentialedGitBroker: z.literal("not_exercised"), gateWithheldDidNotExecute: z.literal(true), incorrectAndExpiredGateRefused: z.literal(true),
@@ -77,6 +77,7 @@ try {
     actualDetachedDoubleForkTerminated: z.literal(true), fullScopeEmpty: z.literal(true), unrelatedSameUidProcessSurvived: z.literal(true),
     privateQuotaViews: z.literal(true), readonlyHost: z.literal(true), actualSharedQuotaEDQUOT: z.literal(true), otherJobDenied: z.literal(true),
     maskedHostCredentials: z.literal(true), attemptPrivateHomeTmpOutput: z.literal(true), readOnlyWorkMutationDenied: z.literal(true), forgedViewOrQuotaRefused: z.literal(true),
+    nativeHardDeadline: z.literal(true), forgedDeadlineRefused: z.literal(true),
     noCredentialsBeforeGate: z.literal(true), inheritedEnvironmentCleared: z.literal(true) }).passthrough(), ownedProcessesReaped: z.literal(true),
     ownedCgroupsRemoved: z.literal(true), ownedCgroupMountRemoved: z.literal(true), ownedPoolMountRemoved: z.literal(true), ownedLoopRemoved: z.literal(true) }).parse(JSON.parse(result.stdout));
   const descriptors = await Promise.allSettled((await readdir(`/proc/${pid}/fd`)).map(fd => readlink(`/proc/${pid}/fd/${fd}`)));

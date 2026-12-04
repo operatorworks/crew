@@ -11,7 +11,7 @@ function target() { return { ownerId: "owner", jobId: randomUUID(), generation: 
   backend: "broker", inputDigest: "a".repeat(64), preparedDigest: "b".repeat(64) }; }
 function broker() {
   const key = target(), bootId = randomUUID(), nonce = "c".repeat(64), at = new Date().toISOString();
-  const handle = { version: 1, workspaceLeaseDigest: "0".repeat(64), views: { layout: "private_quota_v1", mode: "mutation", device: "1", projectId: 1000000, hardBytes: 8388608, hardInodes: 512, rootInode: "2", workInode: "3", homeInode: "4", tmpInode: "5", outputInode: "6" }, resourcePolicyDigest: canonicalDigest(brokerResourcePolicy), attemptId: key.attemptId, nonce, cgroupInode: "9999999999999999999", credentialUid: 1000,
+  const handle = { version: 1, deadlineNs: "123456789012345", workspaceLeaseDigest: "0".repeat(64), views: { layout: "private_quota_v1", mode: "mutation", device: "1", projectId: 1000000, hardBytes: 8388608, hardInodes: 512, rootInode: "2", workInode: "3", homeInode: "4", tmpInode: "5", outputInode: "6" }, resourcePolicyDigest: canonicalDigest(brokerResourcePolicy), attemptId: key.attemptId, nonce, cgroupInode: "9999999999999999999", credentialUid: 1000,
     supervisor: { bootId, pid: 101, birth: "1" }, worker: { bootId, pid: 102, birth: "2" } };
   const death = { version: 1, attemptId: key.attemptId, bootId, cgroupInode: handle.cgroupInode, observedBy: { bootId, pid: 103, birth: "3" },
     observedAt: at, procsEmpty: true, populated: false, observedProcesses: [handle.supervisor, handle.worker], observedProcessesGone: true };

@@ -1,5 +1,5 @@
 import { constants } from "node:fs";
-import { lstat, open, readFile, readdir, realpath, statfs, type FileHandle } from "node:fs/promises";
+import { lstat, open, readFile, readdir, readlink, realpath, statfs, type FileHandle } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
@@ -147,6 +147,12 @@ export class BrokerProcesses {
     const ready = brokerLaunchReceipt.parse(input), file = await this.scope({ attemptId: ready.attemptId, cgroupInode: ready.cgroupInode });
     try {
       const policy = brokerResourcePolicy;
+      if (await readlink(`/proc/${ready.pid}/fd/${ready.deadlineFd}`) !== "anon_inode:[timerfd]") return hold();
+      const before = process.hrtime.bigint(), timer = await readFile(`/proc/${ready.pid}/fdinfo/${ready.deadlineFd}`, "utf8"), after = process.hrtime.bigint();
+      const remaining = /^it_value:\s+\(([0-9]+), ([0-9]+)\)$/m.exec(timer);
+      if (!remaining || !/^clockid:\s+1$/m.test(timer) || !/^settime flags:\s+0*1$/m.test(timer) || !/^it_interval:\s+\(0, 0\)$/m.test(timer)) return hold();
+      const nanos = BigInt(remaining[1]) * 1000000000n + BigInt(remaining[2]), expires = BigInt(ready.deadlineNs), maximum = BigInt(policy.lifetimeSeconds) * 1000000000n;
+      if (nanos <= 0n || nanos > maximum || expires <= after || expires > before + maximum || expires < before + nanos - 1000000n || expires > after + nanos + 1000000n) return hold();
       for (const [name, value] of [["memory.max", String(policy.memoryBytes)], ["memory.swap.max", String(policy.swapBytes)],
         ["memory.oom.group", policy.oomGroup ? "1" : "0"], ["pids.max", String(policy.pids)], ["cpu.max", `${policy.cpuMicros} ${policy.cpuPeriodMicros}`]]) {
         if ((await readFile(`/proc/self/fd/${file.fd}/${name}`, "utf8")).trim() !== value) return hold();
@@ -166,6 +172,7 @@ export class BrokerProcesses {
       if (!members.populated || !members.pids.includes(ready.pid) || !members.pids.includes(ready.childPid)) return hold();
       const workspaceLeaseDigest = await this.observeViews(ready, context);
       const handle = brokerHandle.parse({ version: 1, resourcePolicyDigest: canonicalDigest(brokerResourcePolicy), workspaceLeaseDigest, views: ready.views,
+        deadlineNs: ready.deadlineNs,
         attemptId: ready.attemptId, nonce: ready.nonce, cgroupInode: ready.cgroupInode,
         credentialUid: this.config.credentialUid, supervisor: supervisor.identity, worker: worker.identity });
       if (canonicalDigest((await actor(ready.pid)).identity) !== canonicalDigest(handle.supervisor) ||
