@@ -8,7 +8,7 @@ import { operationEffectTarget, operationEffectDispatch, operationEffectAcknowle
 import { effectsObservation } from "./job-effects-contract.ts";
 import type { JobRuntimeClient } from "./job-runtime-client.ts";
 import { RuntimeRefused } from "./job-runtime-state.ts";
-import { codingToolRequest } from "./job-tools.ts";
+import { codingToolRequest } from "@birbcrew/client/contract";
 import { canonicalDigest } from "./canonical-json.ts";
 import { captureToolProgress } from "./job-tool-progress.ts";
 
@@ -33,9 +33,9 @@ export class JobToolRelay {
     const claim = await this.store.transaction(async db => {
       if("kind" in value)return this.journal.claimLinkedStart(db,{ownerId:value.ownerId,jobId:value.jobId,generation:value.generation,operationId:value.operationId});
       const saved = await this.journal.reserve(db, { ownerId: value.ownerId, jobId: value.jobId, generation: value.generation,
-        episodeId: value.episodeId, nativeCallId: value.nativeCallId, kind: value.request.kind, input: value.request });
+        episodeId: value.episodeId, nativeCallId: value.nativeCallId, kind: value.request.kind, input: value.request, firstStart: value.request.kind === "read_github_issue" ? "sql_nonce_v1" : "legacy_runtime" });
       return this.journal.claimStart(db, { ownerId: value.ownerId, jobId: value.jobId, generation: value.generation,
-        operationId: saved.operationId, attemptId: saved.attemptId });
+        operationId: saved.operationId, attemptId: saved.attemptId, firstStart: value.request.kind === "read_github_issue" ? "sql_nonce_v1" : "legacy_runtime" });
     });
     if (claim.kind === "settled") return claim.operation;
     const saved = claim.operation;

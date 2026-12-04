@@ -1,3 +1,5 @@
+import { effectCompletion } from "./job-effect-contract.ts";
+import { physicalStartTarget } from "./job-physical-start-contract.ts";
 import { containerCompletion } from "./job-operation-contract.ts";
 import type { PoolClient } from "pg";
 import { z } from "zod";
@@ -11,13 +13,17 @@ import { codingJson } from "./coding-json.ts";
 import { JobToolProgress } from "./job-tool-progress.ts";
 
 const completed = runtimeAttempt.extend({ phase: containerCompletion });
+const recoveryObservation = z.union([completed, effectCompletion]);
+export function recoveryResultFacts(input: z.infer<typeof recoveryObservation>) {
+  return "version" in input ? { ...input.target, result: input.result } : { ...input, result: input.phase.result };
+}
 
 /** Private runtime readback, retained for an explicit owner decision. Recording
  * evidence neither completes the logical operation nor authorizes dispatch. */
 export class JobRecoveryResults {
   async get(db: PoolClient, operation: JobOperation) {
     const { rows: [row] } = await db.query("SELECT observation FROM birbcrew_ts.job_recovery_results WHERE owner_id=$1 AND job_id=$2 AND operation_id=$3", [operation.ownerId, operation.jobId, operation.operationId]);
-    return row ? completed.parse(codingJson.read(row.observation)) : null;
+    return row ? recoveryObservation.parse(codingJson.read(row.observation)) : null;
   }
   async evidence(db: PoolClient, operation: JobOperation) {
     const result = await this.get(db, operation);
@@ -25,13 +31,15 @@ export class JobRecoveryResults {
     return { result, scope, digest: canonicalDigest(scope ? {operation,verifiedResult:result,linkedScope:{artifactId:scope.artifactId,scopeDigest:scope.scopeDigest}} : result ? { operation, verifiedResult: result } : operation) };
   }
   async record(db: PoolClient, input: unknown) {
-    const { observation, ...key } = codingJobKey.extend({ observation: completed }).parse(input);
+    const { observation, ...key } = codingJobKey.extend({ observation: recoveryObservation }).parse(input);
     const job = await new JobStore().get(db, key.ownerId, key.jobId, true);
-    if (job.execution.kind !== "recovery_required" || job.execution.operationId !== observation.operationId) throw new OperationRefused("operation_conflict");
-    const operation = await new JobOperations().recoveryAttempt(db, { ...key, generation: observation.generation, operationId: observation.operationId, attemptId: observation.attemptId });
-    if (operation.delivered || !["dispatched", "uncertain"].includes(operation.state.kind) || observation.jobId !== key.jobId ||
-        operation.generation !== observation.generation || operation.inputDigest !== observation.inputDigest || operation.kind !== observation.toolKind ||
-        observation.containerName !== `crew-attempt-${operation.attemptId}`) throw new OperationRefused("operation_conflict");
+    const facts = recoveryResultFacts(observation);
+    if (job.execution.kind !== "recovery_required" || job.execution.operationId !== facts.operationId) throw new OperationRefused("operation_conflict");
+    const operation = await new JobOperations().recoveryAttempt(db, { ...key, generation: facts.generation, operationId: facts.operationId, attemptId: facts.attemptId });
+    if (operation.delivered || !["dispatched", "uncertain"].includes(operation.state.kind) || facts.jobId !== key.jobId ||
+        operation.generation !== facts.generation || operation.inputDigest !== facts.inputDigest ||
+        ("version" in observation ? canonicalDigest(observation.target) !== canonicalDigest(physicalStartTarget.strip().parse(operation)) :
+          operation.kind !== observation.toolKind || operation.backend !== "runtime" || observation.containerName !== `crew-attempt-${operation.attemptId}`)) throw new OperationRefused("operation_conflict");
     const prior = await this.get(db, operation);
     if (prior) {
       if (canonicalDigest(prior) !== canonicalDigest(observation)) throw new OperationRefused("operation_conflict");

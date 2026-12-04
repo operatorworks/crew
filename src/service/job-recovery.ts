@@ -1,3 +1,4 @@
+import { repositoryApprovalWaits } from "./job-approval-waits.ts";
 import { codingJson } from "./coding-json.ts";
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
@@ -14,7 +15,7 @@ import { codingCalls, parseCodingCheckpoint, readyCodingCheckpoint } from "./pi-
 import { parseCodingProposal } from "./job-tool-catalog.ts";
 import { deliverCodingResult } from "./job-coding-results.ts";
 import { closeOwnerInteractions } from "./job-owner-interactions.ts";
-import { JobRecoveryResults } from "./job-recovery-results.ts";
+import { recoveryResultFacts, JobRecoveryResults } from "./job-recovery-results.ts";
 import { JobLinkedResults } from "./job-linked-results.ts";
 
 const executionScope = codingJobKey.extend({ generation: z.int().positive().max(Number.MAX_SAFE_INTEGER), workerId: z.uuid() });
@@ -31,9 +32,10 @@ export class JobRecovery {
     if (!episode) throw new OperationRefused("recovery_required");
     let checkpoint = episode.checkpoint === null ? null : parseCodingCheckpoint(codingJson.read(episode.checkpoint));
     const operations = new JobOperations();
+    const approvals = await repositoryApprovalWaits(db,key,checkpoint);
     for (const call of checkpoint?.pending ? codingCalls(checkpoint.pending.proposal) : []) {
       const slot = checkpoint?.pending?.slots.find(slot => slot.nativeCallId === call.id);
-      if (slot?.kind !== "proposed" || slot.toolName === "ask_owner") continue;
+      if (slot?.kind !== "proposed" || slot.toolName === "ask_owner" || approvals.some(card => card.nativeCallId === call.id)) continue;
       const request = parseCodingProposal({ name: call.name, arguments: call.arguments });
       if (request.kind === "ask_owner") throw new OperationRefused("operation_conflict");
       let operation = await operations.cancelProposal(db, { ...key, generation: scope.generation, episodeId: job.activeEpisode,
@@ -82,9 +84,9 @@ export class JobRecovery {
       const saved = await new JobOperations().get(db, { ownerId: key.ownerId, operationId });
       if (saved.state.kind !== "uncertain" && saved.state.kind !== "dispatched") throw new OperationRefused("operation_conflict");
       const evidence = await new JobRecoveryResults().evidence(db, saved);
-      evidenceDigest = evidence.digest; verifiedResult = evidence.result !== null; linkedScope=job.desired==="stopped" ? null : evidence.scope; attemptHandles = ["crew-attempt-" + saved.attemptId];
-      partialEffect = "The command outcome is unknown. It may have changed files or affected external services. No retry is authorized.";
-      if (evidence.result) partialEffect = "The runtime verified this exact command's result and that its container has no descendants. Adopting records the result without repeating the command. Escaped result preview:\n" + JSON.stringify(Array.from(evidence.result.phase.result.text).slice(0, 800).join(""));
+      evidenceDigest = evidence.digest; verifiedResult = evidence.result !== null; linkedScope=job.desired==="stopped" ? null : evidence.scope; attemptHandles = [saved.backend === "runtime" ? "crew-attempt-" + saved.attemptId : `${saved.backend}:${saved.attemptId}`];
+      partialEffect = "The operation outcome is unknown. It may have changed files or affected external services. No retry is authorized.";
+      if (evidence.result) partialEffect = "The execution backend verified this exact operation's result and that its work has stopped. Adopting records the result without repeating the operation. Escaped result preview:\n" + JSON.stringify(Array.from(recoveryResultFacts(evidence.result).result.text).slice(0, 800).join(""));
     } else {
       const saved = await new JobModelSegments().get(db, { ownerId: key.ownerId, segmentId: operationId });
       if (saved.jobId !== key.jobId || !["reserved", "started", "abandoned"].includes(saved.state.kind)) throw new OperationRefused("operation_conflict");
@@ -149,9 +151,10 @@ export class JobRecovery {
       let checkpoint=parseCodingCheckpoint(codingJson.read(episode?.checkpoint));
       checkpoint=original.origin.kind==="native" ? await deliverCodingResult(db,{...key,generation:original.generation,operationId:original.operationId,attemptId:original.attemptId}) :
         (await new JobLinkedResults().deliver(db,{...key,operationId:original.operationId})).checkpoint;
+      const approvals = await repositoryApprovalWaits(db,key,checkpoint);
       for(const call of checkpoint.pending ? codingCalls(checkpoint.pending.proposal) : []) {
         const slot=checkpoint.pending?.slots.find(slot=>slot.nativeCallId===call.id);
-        if(slot?.kind!=="proposed" || call.name==="ask_owner")continue;
+        if(slot?.kind!=="proposed" || call.name==="ask_owner" || approvals.some(card => card.nativeCallId === call.id))continue;
         const request=parseCodingProposal({name:call.name,arguments:call.arguments});
         if(request.kind==="ask_owner")throw new OperationRefused("operation_conflict");
         const operation=await operations.cancelProposal(db,{...key,generation:original.generation,episodeId:original.episodeId,
@@ -167,7 +170,7 @@ export class JobRecovery {
       return next;
     }
     if (action.disposition === "adopt_verified_result" && card.dispositions.some(disposition => disposition === action.disposition) && evidence?.result) {
-      const observed = evidence.result, scope = { ...key, generation: observed.generation, operationId: observed.operationId, attemptId: observed.attemptId };
+      const observed = recoveryResultFacts(evidence.result), scope = { ...key, generation: observed.generation, operationId: observed.operationId, attemptId: observed.attemptId };
       const nextExecution = job.desired === "stopped" ? { kind: "stopping", operationId: action.operationId, generation: observed.generation } as const :
         { kind: job.desired === "paused" ? "paused" : "idle" } as const;
       const adopted=await new JobOperations().adoptRecoveryResult(db, { ...scope, commandId });

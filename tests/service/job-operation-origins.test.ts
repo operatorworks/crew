@@ -1,3 +1,4 @@
+import { workspaceToolKind } from "@birbcrew/client/contract";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
@@ -32,7 +33,7 @@ async function fixture(t: TestContext) {
   [parent.ownerId, parent.jobId, parent.episodeId, parent.kind, operationId, attemptId, JSON.stringify(changes.input ?? parent.input), parent.inputDigest,
     changes.commandId ?? commandId, parent.operationId, artifactId, scopeDigest, body.cleanupDigest,
     JSON.stringify(changes.state ?? { kind: "authorized" }), changes.generation ?? null, changes.nativeCallId ?? null,
-    parent.backend,parent.capability,canonical(prepareWorkspaceOperation(parent.kind).prepared)]);
+    parent.backend,parent.capability,canonical(prepareWorkspaceOperation(workspaceToolKind.parse(parent.kind)).prepared)]);
   return { ...f, parent, operationId, attemptId, commandId, artifactId, payload, insert };
 }
 

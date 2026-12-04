@@ -9,7 +9,7 @@ import { codingCalls, parseCodingCheckpoint, settleCodingTool } from "./pi-codin
 import { parseCodingProposal } from "./job-tool-catalog.ts";
 
 import { jobStopProof } from "./job-stop-proofs.ts";
-import { codingToolKind } from "./job-tools.ts";
+import { codingToolKind } from "@birbcrew/client/contract";
 import { readNativeResult, saveNativeResult } from "./job-native-results.ts";
 import { appendToolObservation } from "./job-tool-observation.ts";
 import { toolDisplayText } from "./job-tool-text.ts";
@@ -20,6 +20,7 @@ const cancellationText = {
   owner_control: "Cancelled before dispatch by owner control.",
   owner_recovery: "Not dispatched: the owner chose a separate recovery operation instead of the remaining model proposals.",
   owner_steering: "Cancelled before dispatch by owner steering.",
+  owner_approval: "Not dispatched: repository access requires an owner decision.",
   owner_question: "Not dispatched: the model yielded for an owner answer.",
   execution_cancelled: "Not dispatched: the execution was cancelled before this tool started.",
   input_limit: "Not dispatched: the encoded request exceeds the execution input limit. Reduce or split the requested input.",
@@ -58,7 +59,8 @@ export async function deliverCodingResult(db: PoolClient, input: unknown) {
   const prior = slot?.kind === "settled" ? slot.result : checkpoint.messages.find(message => message.role === "toolResult" && message.toolCallId === nativeCallId);
   const text = saved.state.kind === "completed" ? saved.state.result.text : saved.state.kind === "cancelled" ? cancellationText[saved.state.reason] :
     linkedOperationId ? `The owner retained the unknown command outcome and authorized separate operation ${linkedOperationId}. The earlier effect may already have happened. No result is available for this original attempt.` :
-      "The owner retained the unknown command outcome and stopped this job. No command result is available.";
+      saved.backend === "runtime" ? "The owner retained the unknown command outcome and stopped this job. No command result is available." :
+        "The owner retained the unknown operation outcome and stopped this job. No operation result is available.";
   let projected = saved.state.kind === "completed" ? await readNativeResult(db, saved) : null;
   if (saved.state.kind === "completed" && !saved.delivered && !projected) {
     // Previously completed, not yet delivered results can acquire their first

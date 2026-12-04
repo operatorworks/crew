@@ -34,10 +34,17 @@ export function brokerRecipeViewMode(recipe: z.infer<typeof brokerRecipe>): z.in
     default: { const exhaustive: never = recipe; return exhaustive; }
   }
 }
+const brokerOperationKind = z.enum(["fetch_repository", "commit_candidate", "push_commit", "export_bundle", "create_draft_pr", "reply_to_conversation", "read_github_issue", "read_github_pull", "read_github_pulls", "read_github_comments"]);
+const brokerRecipeForKind = {
+  fetch_repository: "fetch", commit_candidate: "commit", push_commit: "push", export_bundle: "export_bundle",
+  create_draft_pr: "create_draft", reply_to_conversation: "reply", read_github_issue: "read_issue",
+  read_github_pull: "read_pull", read_github_pulls: "read_pulls", read_github_comments: "read_comments",
+} as const satisfies Record<z.infer<typeof brokerOperationKind>, z.infer<typeof brokerRecipe>["kind"]>;
 // This is the complete SQL prepared value. The logical kind is bound by the
 // SQL catalog claim; it never routes a worker or supplies launch permission.
-export const brokerPrepared = z.strictObject({ version: z.literal(1), backend: z.literal("broker"), kind: z.string().regex(/^[a-z][a-z0-9_]{0,63}$/),
-  descriptorDigest: digest, bindingRevision: positive, authorizationDigest: digest, workspaceLeaseDigest: digest, recipe: brokerRecipe });
+export const brokerPrepared = z.strictObject({ version: z.literal(1), backend: z.literal("broker"), kind: brokerOperationKind,
+  descriptorDigest: digest, bindingRevision: positive, authorizationDigest: digest, workspaceLeaseDigest: digest, recipe: brokerRecipe })
+  .refine(value => brokerRecipeForKind[value.kind] === value.recipe.kind, "Logical operation and broker recipe disagree");
 export const brokerTarget = physicalStartTarget.extend({ backend: z.literal("broker") });
 export const brokerIntent = brokerTarget.extend({ prepared: brokerPrepared }).refine(value => {
   const recipe = value.prepared.recipe;

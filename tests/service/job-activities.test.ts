@@ -1,3 +1,4 @@
+import { workspaceToolKind } from "@birbcrew/client/contract";
 import { controlledJobController, withControlledJobModelWorker } from "./job-effects-fixture.ts";
 import { completionContainerExit } from "../../src/service/job-effect-contract.ts";
 import { effectScope } from "../../src/service/job-operation-contract.ts";
@@ -59,7 +60,7 @@ test("an owner adopts a verified result without repeating its command or changin
     const runtime = { ...f.runtime,
       async dispatch(input: unknown) {
         const { request, ...value } = runtimeDispatch.parse(input); dispatches++;
-        observation = { ...value, inputDigest: canonicalDigest(request), toolKind: request.kind,
+        observation = { ...value, inputDigest: canonicalDigest(request), toolKind: workspaceToolKind.parse(request.kind),
           containerName: `crew-attempt-${value.attemptId}`, phase: { kind: "completed", result: { text: "Verified source content", isError: false },
             exit: { containerId: "b".repeat(64), finishedAt: new Date().toISOString(), exitCode: 0, noDescendants: true, evidenceDigest: "a".repeat(64) } } };
         throw new Error("Lost dispatch reply");
@@ -137,7 +138,7 @@ test("execution cancellation between tools retains the completed result and neve
     async dispatch(input: unknown) {
       const { request, ...value } = runtimeDispatch.parse(input); dispatches++;
       // Controlled repository receipt; the confined Pi worker and SQL are real.
-      const receipt: RuntimeAttempt = { ...value, inputDigest: canonicalDigest(request), toolKind: request.kind,
+      const receipt: RuntimeAttempt = { ...value, inputDigest: canonicalDigest(request), toolKind: workspaceToolKind.parse(request.kind),
         containerName: `crew-attempt-${value.attemptId}`, phase: { kind: "completed", result: { text: "First result", isError: false },
           exit: { containerId: "b".repeat(64), finishedAt: new Date().toISOString(), exitCode: 0, noDescendants: true, evidenceDigest: "c".repeat(64) } } };
       cancellation.abort(new Error("The execution context was cancelled")); return receipt;
@@ -148,7 +149,7 @@ test("execution cancellation between tools retains the completed result and neve
       assert.equal(operation.state.kind, "completed"); if (operation.state.kind !== "completed") throw new Error("Missing completion");
       const exit = completionContainerExit(operation.state); assert.ok(exit);
       assert.equal(resultDigest, canonicalDigest(operation.state.result));
-      return { ...value, inputDigest: operation.inputDigest, toolKind: operation.kind, containerName: `crew-attempt-${value.attemptId}`,
+      return { ...value, inputDigest: operation.inputDigest, toolKind: workspaceToolKind.parse(operation.kind), containerName: `crew-attempt-${value.attemptId}`,
         phase: { kind: "retired", resultDigest: canonicalDigest(operation.state.result), exit } };
     },
   };
@@ -396,7 +397,7 @@ test("explicit retained uncertainty stops at the physical boundary and preserves
       const claim = await f.store.transaction(db => f.executions.get(db, f.key)); assert.ok(claim);
       const operation = await f.store.transaction(db => new JobOperations().get(db, { ownerId: f.key.ownerId, operationId: card.operationId }));
       const attempt: RuntimeAttempt = { jobId: operation.jobId, generation: claim.generation, operationId: operation.operationId,
-        attemptId: operation.attemptId, inputDigest: operation.inputDigest, toolKind: operation.kind, containerName: `crew-attempt-${operation.attemptId}`,
+        attemptId: operation.attemptId, inputDigest: operation.inputDigest, toolKind: workspaceToolKind.parse(operation.kind), containerName: `crew-attempt-${operation.attemptId}`,
         phase: { kind: "uncertain", containerId: "a".repeat(64), reason: "result_unproven", termination: {
           containerId: "a".repeat(64), terminatedAt: new Date().toISOString(), noDescendants: true, evidenceDigest: "b".repeat(64) } } };
       await withControlledJobModelWorker({ ...f.config, directory: join(f.config.directory, f.key.jobId), jobId: f.key.jobId }, f.store,
@@ -442,7 +443,7 @@ test("valid NUL characters survive a real Native file request and its saved tool
     async dispatch(input:unknown) {
       const {request,...scope}=runtimeDispatch.parse(input);dispatches++;
       assert.ok(request.kind==="write");assert.equal(request.text,text);
-      observation={...scope,inputDigest:canonicalDigest(request),toolKind:request.kind,containerName:`crew-attempt-${scope.attemptId}`,
+      observation={...scope,inputDigest:canonicalDigest(request),toolKind:workspaceToolKind.parse(request.kind),containerName:`crew-attempt-${scope.attemptId}`,
         phase:{kind:"completed",result:{text:result,isError:false},exit:{containerId:"b".repeat(64),finishedAt:new Date().toISOString(),exitCode:0,noDescendants:true,evidenceDigest:"a".repeat(64)}}};
       if(lost)throw new Error("Lost NUL result reply");
       return observation;

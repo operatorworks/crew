@@ -58,7 +58,7 @@ export async function qualifyBrokerDispatch(workspaces: z.infer<typeof workspace
     await closed; assert.equal(child.exitCode, 0, stderr);
     const verified = z.strictObject({ productionDispatch: z.literal("passed"), actualSqlClaimRefused: z.literal(true), gatedNativeScopes: z.literal(3), selectedCredentialNeverRead: z.literal(true),
       noWorkerRepositoryOrResult: z.literal(true), duplicateDidNotLaunch: z.literal(true), stopWaitedForActualSqlAndCandidateDescriptors: z.literal(true),
-      sourceDescriptorsClosed: z.literal(true), allThreeScopesPhysicallyDead: z.literal(true), newBrokerCatalogTools: z.literal("not_enabled"),
+      sourceDescriptorsClosed: z.literal(true), allThreeScopesPhysicallyDead: z.literal(true), newBrokerCatalogTools: z.literal("read_github_issue"),
       actualPrivateUnixApi: z.literal(true), configurationPrivacyEnforced: z.literal(true), wrongEpochRejectedBeforeMutation: z.literal(true),
       ordinaryControlGroupClientWorked: z.literal(true), credentialUidSocketAccessDenied: z.literal(true), activeSocketNeverReplaced: z.literal(true), lostReplyDidNotRetry: z.literal(true),
       journalOutsideWorkspaceQuota: z.literal(true), shutdownHeldWithoutKillingOrphan: z.literal(true),

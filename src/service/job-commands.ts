@@ -1,3 +1,4 @@
+import { repositoryApprovalWaits } from "./job-approval-waits.ts";
 import { codingJson } from "./coding-json.ts";
 import type { PoolClient } from "pg";
 import { z } from "zod";
@@ -140,7 +141,8 @@ export class JobCommands {
     }
     await this.settled(db, value.jobId,"retained_control");
     let checkpoint = await this.checkpoint(db, value, saved.job.activeEpisode);
-    if (checkpoint?.pending?.slots.some(slot => slot.kind === "proposed" && slot.toolName !== "ask_owner")) throw busy();
+    const approvals = await repositoryApprovalWaits(db, value, checkpoint);
+    if (checkpoint?.pending?.slots.some(slot => slot.kind === "proposed" && slot.toolName !== "ask_owner" && !approvals.some(card => card.nativeCallId === slot.nativeCallId))) throw busy();
     if (kind === "stop") {
       checkpoint = await closeOwnerInteractions(db, { ownerId: value.ownerId, jobId: value.jobId }, checkpoint, "stop");
     }

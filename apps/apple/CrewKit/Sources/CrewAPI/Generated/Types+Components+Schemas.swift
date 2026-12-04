@@ -3944,6 +3944,114 @@ extension Components {
             }
             /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case6`.
             case case6(Components.Schemas.CodingToolRequest.Case6Payload)
+            /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case7`.
+            public struct Case7Payload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case7/kind`.
+                @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case readGithubIssue = "read_github_issue"
+                }
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case7/kind`.
+                public var kind: Components.Schemas.CodingToolRequest.Case7Payload.KindPayload
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case7/repository`.
+                public struct RepositoryPayload: Codable, Hashable, Sendable {
+                    /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case7/repository/host`.
+                    @frozen public enum HostPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                        case github_com = "github.com"
+                    }
+                    /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case7/repository/host`.
+                    public var host: Components.Schemas.CodingToolRequest.Case7Payload.RepositoryPayload.HostPayload
+                    /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case7/repository/owner`.
+                    public var owner: Swift.String
+                    /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case7/repository/name`.
+                    public var name: Swift.String
+                    /// Creates a new `RepositoryPayload`.
+                    ///
+                    /// - Parameters:
+                    ///   - host:
+                    ///   - owner:
+                    ///   - name:
+                    public init(
+                        host: Components.Schemas.CodingToolRequest.Case7Payload.RepositoryPayload.HostPayload,
+                        owner: Swift.String,
+                        name: Swift.String
+                    ) {
+                        self.host = host
+                        self.owner = owner
+                        self.name = name
+                    }
+                    public enum CodingKeys: String, CodingKey {
+                        case host
+                        case owner
+                        case name
+                    }
+                    public init(from decoder: any Swift.Decoder) throws {
+                        let container = try decoder.container(keyedBy: CodingKeys.self)
+                        self.host = try container.decode(
+                            Components.Schemas.CodingToolRequest.Case7Payload.RepositoryPayload.HostPayload.self,
+                            forKey: .host
+                        )
+                        self.owner = try container.decode(
+                            Swift.String.self,
+                            forKey: .owner
+                        )
+                        self.name = try container.decode(
+                            Swift.String.self,
+                            forKey: .name
+                        )
+                        try decoder.ensureNoAdditionalProperties(knownKeys: [
+                            "host",
+                            "owner",
+                            "name"
+                        ])
+                    }
+                }
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case7/repository`.
+                public var repository: Components.Schemas.CodingToolRequest.Case7Payload.RepositoryPayload
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case7/number`.
+                public var number: Swift.Int
+                /// Creates a new `Case7Payload`.
+                ///
+                /// - Parameters:
+                ///   - kind:
+                ///   - repository:
+                ///   - number:
+                public init(
+                    kind: Components.Schemas.CodingToolRequest.Case7Payload.KindPayload,
+                    repository: Components.Schemas.CodingToolRequest.Case7Payload.RepositoryPayload,
+                    number: Swift.Int
+                ) {
+                    self.kind = kind
+                    self.repository = repository
+                    self.number = number
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case kind
+                    case repository
+                    case number
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.kind = try container.decode(
+                        Components.Schemas.CodingToolRequest.Case7Payload.KindPayload.self,
+                        forKey: .kind
+                    )
+                    self.repository = try container.decode(
+                        Components.Schemas.CodingToolRequest.Case7Payload.RepositoryPayload.self,
+                        forKey: .repository
+                    )
+                    self.number = try container.decode(
+                        Swift.Int.self,
+                        forKey: .number
+                    )
+                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                        "kind",
+                        "repository",
+                        "number"
+                    ])
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case7`.
+            case case7(Components.Schemas.CodingToolRequest.Case7Payload)
             public init(from decoder: any Swift.Decoder) throws {
                 var errors: [any Swift.Error] = []
                 do {
@@ -3982,6 +4090,12 @@ extension Components {
                 } catch {
                     errors.append(error)
                 }
+                do {
+                    self = .case7(try .init(from: decoder))
+                    return
+                } catch {
+                    errors.append(error)
+                }
                 throw Swift.DecodingError.failedToDecodeOneOfSchema(
                     type: Self.self,
                     codingPath: decoder.codingPath,
@@ -4001,6 +4115,8 @@ extension Components {
                 case let .case5(value):
                     try value.encode(to: encoder)
                 case let .case6(value):
+                    try value.encode(to: encoder)
+                case let .case7(value):
                     try value.encode(to: encoder)
                 }
             }

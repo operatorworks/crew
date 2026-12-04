@@ -1,3 +1,4 @@
+import { repositoryApprovalWaits } from "./job-approval-waits.ts";
 import { workerTermination } from "./job-operation-contract.ts";
 import { codingJson } from "./coding-json.ts";
 import { randomUUID } from "node:crypto";
@@ -145,7 +146,8 @@ export class JobExecutions {
     if (episode.checkpoint && !("cleanup" in value)) {
       const checkpoint = parseCodingCheckpoint(codingJson.read(episode.checkpoint));
       if (checkpoint.jobId !== value.jobId || checkpoint.episodeId !== job.activeEpisode) throw new OperationRefused("operation_conflict");
-      if (checkpoint.pending?.slots.some(slot => slot.kind === "proposed" && slot.toolName !== "ask_owner")) throw new OperationRefused("operation_busy");
+      const approvals = await repositoryApprovalWaits(db, value, checkpoint);
+      if (checkpoint.pending?.slots.some(slot => slot.kind === "proposed" && slot.toolName !== "ask_owner" && !approvals.some(card => card.nativeCallId === slot.nativeCallId))) throw new OperationRefused("operation_busy");
     }
     const cleanup = "cleanup" in value ? await prepareRecoveryCleanup(db, { ...value.cleanup,
       ownerId: value.ownerId, jobId: value.jobId, generation: value.generation, workerId: value.workerId, termination: value.termination }) : null;

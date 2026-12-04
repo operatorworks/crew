@@ -95,7 +95,7 @@ export async function qualifyBrokerWorker(leases: z.infer<typeof brokerWorkspace
       const plan = { format, tree: tree.gitTree, parent: null, author, committer: author, message: "Exact frozen bytes e\u0301 🪶 without final newline" };
       function inputFor(recipeInput: unknown, kind: "candidate_commit" | "recipe", credentials: z.infer<typeof brokerCredentialMaterial> = { kind: "none" }) {
         const recipe = brokerRecipe.parse(recipeInput), operationId = recipe.kind === "fetch" || recipe.kind === "push" ? recipe.plan.operationId : randomUUID();
-        const prepared = { version: 1, backend: "broker", kind: kind === "candidate_commit" ? "commit_candidate" : recipe.kind === "push" ? "push_commit" : "fetch_repository", descriptorDigest: "1".repeat(64),
+        const prepared = { version: 1, backend: "broker", kind: kind === "candidate_commit" ? "commit_candidate" : recipe.kind === "push" ? "push_commit" : recipe.kind === "export_bundle" ? "export_bundle" : "fetch_repository", descriptorDigest: "1".repeat(64),
           bindingRevision: 1, authorizationDigest: "2".repeat(64), workspaceLeaseDigest: canonicalDigest(lease), recipe };
         return brokerWorkerInput.parse({ version: 1, kind, ...(kind === "candidate_commit" ? { manifest } : {}), credentials, programs, maxBytes: lease.bytes,
           intent: { ownerId: "owned-worker-fixture", jobId: lease.jobId, generation: 1, operationId, attemptId: randomUUID(), backend: "broker", inputDigest: "3".repeat(64), preparedDigest: canonicalDigest(prepared), prepared } });

@@ -9,7 +9,7 @@ import { candidateCaptureRequest, candidateInspection, candidateTarget } from ".
 import { candidateServiceIdentity, candidateServiceCoverage, candidateAttempt } from "./job-candidate-lifecycle.ts";
 import { physicalStartTarget } from "./job-physical-start-contract.ts";
 import { codingToolRequest } from "./job-tools.ts";
-import { operationPreparation, prepareWorkspaceOperation } from "./job-operation-preparation.ts";
+import { workspaceOperationPreparation, prepareWorkspaceOperation } from "./job-operation-preparation.ts";
 
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 export const effectsConfiguration = z.strictObject({ installationId: z.uuid().overwrite(value => value.toLowerCase()), runtimePolicyDigest: digest,
@@ -67,7 +67,7 @@ const runtimeEffectTarget = z.union([
   physicalStartTarget.extend({ backend: z.literal("runtime") }),
   runtimeTarget.extend({ version: z.literal("legacy_runtime"), ownerId: physicalStartTarget.shape.ownerId, inputDigest: digest }),
 ]);
-const runtimeEffectDispatch = physicalStartTarget.extend({ backend: z.literal("runtime"), request: codingToolRequest, prepared: operationPreparation })
+const runtimeEffectDispatch = physicalStartTarget.extend({ backend: z.literal("runtime"), request: codingToolRequest, prepared: workspaceOperationPreparation })
   .refine(value => value.inputDigest === canonicalDigest(value.request) && value.preparedDigest === canonicalDigest(value.prepared) &&
     value.prepared.kind === value.request.kind && value.preparedDigest === prepareWorkspaceOperation(value.request.kind).preparedDigest);
 export const effectsDispatch = z.discriminatedUnion("backend", [

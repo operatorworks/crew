@@ -16,6 +16,7 @@ const key = codingJobKey.extend({artifactId:z.uuid()});
 
 function preview(request:z.infer<typeof codingToolRequest>) {
   switch(request.kind) {
+    case "read_github_issue":throw new OperationRefused("operation_conflict");
     case "command":return `Run in ${request.cwd}:\n${request.command}`;
     case "write":return `${request.expectedDigest===null ? "Create" : "Replace if unchanged"}: ${request.path}`;
     case "patch":return `Apply the shown exact replacement if unchanged: ${request.path}`;
@@ -41,7 +42,7 @@ function projection(artifactId:string,body:z.infer<typeof linkedScopeArtifact>) 
  * consent, changes an operation, acquires a slot, or dispatches a tool. */
 export class JobRecoveryScopes {
   async current(db:PoolClient,operation:Awaited<ReturnType<JobOperations["get"]>>) {
-    if(operation.state.kind!=="uncertain" || operation.delivered || operation.generation===null)return null;
+    if(operation.backend!=="runtime" || operation.state.kind!=="uncertain" || operation.delivered || operation.generation===null)return null;
     const {rows}=await db.query(`SELECT artifact_id,body FROM birbcrew_ts.job_artifacts WHERE owner_id=$1 AND job_id=$2
       AND body->>'kind'='linked_operation_scope' AND body->>'predecessorOperationId'=$3 ORDER BY artifact_id`,[operation.ownerId,operation.jobId,operation.operationId]);
     const candidates=[];

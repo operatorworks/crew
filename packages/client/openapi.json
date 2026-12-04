@@ -1954,6 +1954,53 @@
               "purpose"
             ],
             "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "read_github_issue"
+              },
+              "repository": {
+                "type": "object",
+                "properties": {
+                  "host": {
+                    "type": "string",
+                    "const": "github.com"
+                  },
+                  "owner": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 100,
+                    "pattern": "^[A-Za-z0-9_.-]+$"
+                  },
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 100,
+                    "pattern": "^[A-Za-z0-9_.-]+$"
+                  }
+                },
+                "required": [
+                  "host",
+                  "owner",
+                  "name"
+                ],
+                "additionalProperties": false
+              },
+              "number": {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "kind",
+              "repository",
+              "number"
+            ],
+            "additionalProperties": false
           }
         ]
       },

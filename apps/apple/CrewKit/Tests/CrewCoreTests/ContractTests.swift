@@ -154,3 +154,21 @@ struct NativeFixtures: Decodable, Sendable {
     #expect(throws: CrewFailure.invalidResponse) { try ContractValidation.identifier("10000000-0000-9000-8000-000000000001") }
     #expect(throws: CrewFailure.invalidResponse) { try ContractValidation.identifier("10000000-0000-4000-0000-000000000001") }
 }
+
+@Test func issueReadContractPreservesRepositoryIdentityAndRejectsInvalidScope() throws {
+    func decode(_ owner: String, _ number: String) throws -> Components.Schemas.CodingToolRequest {
+        let json = "{\"kind\":\"read_github_issue\",\"repository\":{\"host\":\"github.com\",\"owner\":\"\(owner)\",\"name\":\"widget\"},\"number\":\(number)}"
+        return try CrewJSON.decoder().decode(Components.Schemas.CodingToolRequest.self, from: Data(json.utf8))
+    }
+    let request = try decode("acme", "17")
+    try ContractValidation.codingRequest(request)
+    guard case .case7(let issue) = request else { Issue.record("Expected a GitHub issue read"); return }
+    #expect(issue.repository.owner == "acme")
+    #expect(issue.number == 17)
+    for owner in ["..", "Acme", "acme/other"] {
+        #expect(throws: (any Error).self) { try ContractValidation.codingRequest(decode(owner, "17")) }
+    }
+    for number in ["0", "9007199254740992"] {
+        #expect(throws: (any Error).self) { try ContractValidation.codingRequest(decode("acme", number)) }
+    }
+}

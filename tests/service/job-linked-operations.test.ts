@@ -1,3 +1,4 @@
+import { workspaceToolKind } from "@birbcrew/client/contract";
 import { controlledJobController, controlledToolRelay, withControlledJobModelWorker } from "./job-effects-fixture.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -47,7 +48,7 @@ test("fresh linked consent atomically retains the real Native outcome, cancels s
     const claim=await f.store.transaction(db=>f.executions.get(db,f.key));assert.ok(claim);
     const termination={containerId:"a".repeat(64),terminatedAt:new Date().toISOString(),noDescendants:true as const,evidenceDigest:"b".repeat(64)};
     const attempt:RuntimeAttempt={jobId:original.jobId,generation:claim.generation,operationId:original.operationId,attemptId:original.attemptId,
-      inputDigest:original.inputDigest,toolKind:original.kind,containerName:`crew-attempt-${original.attemptId}`,
+      inputDigest:original.inputDigest,toolKind:workspaceToolKind.parse(original.kind),containerName:`crew-attempt-${original.attemptId}`,
       phase:{kind:"uncertain",containerId:termination.containerId,reason:"result_unproven",termination}};
     const scopeObservation={jobId:original.jobId,generation:claim.generation,operationId:original.operationId,attemptId:original.attemptId,
       inputDigest:original.inputDigest,installationId:f.config.installationId,policyDigest:"c".repeat(64),workspaceDigest:"d".repeat(64),terminationDigest:canonicalDigest(termination)};
@@ -197,7 +198,7 @@ test("fresh linked consent atomically retains the real Native outcome, cancels s
           if(mode==="controller Pause during dispatch")await f.admit("pause");
           const job=await f.job();assert.equal(job.execution.kind,"running");if(job.execution.kind==="running")assert.equal(job.execution.operationId,child.operationId);
           observation={jobId:f.key.jobId,generation:value.generation,operationId:child.operationId,attemptId:child.attemptId,inputDigest:child.inputDigest,
-            toolKind:child.kind,containerName:`crew-attempt-${child.attemptId}`,phase:{kind:"completed",result:{text:"Controller result\u0000exact",isError:false},
+            toolKind:workspaceToolKind.parse(child.kind),containerName:`crew-attempt-${child.attemptId}`,phase:{kind:"completed",result:{text:"Controller result\u0000exact",isError:false},
               exit:{containerId:"f".repeat(64),finishedAt:new Date().toISOString(),exitCode:0,noDescendants:true,evidenceDigest:"e".repeat(64)}}};
           if(mode==="controller lost dispatch")throw new Error("Lost controller dispatch reply");return observation;},
         async status(input:unknown){const value=runtimeTarget.parse(input);assert.equal(value.operationId,child.operationId);assert.ok(observation);return observation;},
@@ -313,7 +314,7 @@ test("fresh linked consent atomically retains the real Native outcome, cancels s
         const value=runtimeDispatch.parse(input);dispatches++;
         assert.deepEqual(value.request,original.input);assert.equal(value.operationId,child.operationId);assert.equal(value.attemptId,child.attemptId);
         assert.equal((await f.pool.query("SELECT state->>'kind' AS kind FROM birbcrew_ts.job_operations WHERE operation_id=$1",[child.operationId])).rows[0].kind,"dispatched");
-        observation={jobId:f.key.jobId,generation,operationId:child.operationId,attemptId:child.attemptId,inputDigest:child.inputDigest,toolKind:child.kind,
+        observation={jobId:f.key.jobId,generation,operationId:child.operationId,attemptId:child.attemptId,inputDigest:child.inputDigest,toolKind:workspaceToolKind.parse(child.kind),
           containerName:`crew-attempt-${child.attemptId}`,phase:{kind:"completed",result:{text:paused || mode==="owner result adopted" ? "Controlled\u0000named runtime receipt" : "Controlled named runtime receipt",isError:false},
             exit:{containerId:"f".repeat(64),finishedAt:new Date().toISOString(),exitCode:0,noDescendants:true,evidenceDigest:"e".repeat(64)}}};
         if(secondUnknown)observation={...observation,phase:{kind:"uncertain",reason:"result_unproven",containerId:"f".repeat(64),termination:{
@@ -416,7 +417,7 @@ test("fresh linked consent atomically retains the real Native outcome, cancels s
         async dispatch(input:unknown) {
           const {request,...scope}=runtimeDispatch.parse(input);nextDispatches++;
           assert.equal(scope.operationId,successor.operationId);assert.equal(scope.attemptId,successor.attemptId);assert.deepEqual(request,successor.input);
-          nextObservation={...scope,inputDigest:successor.inputDigest,toolKind:successor.kind,containerName:`crew-attempt-${scope.attemptId}`,
+          nextObservation={...scope,inputDigest:successor.inputDigest,toolKind:workspaceToolKind.parse(successor.kind),containerName:`crew-attempt-${scope.attemptId}`,
             phase:{kind:"completed",result:{text:"Known result for the third separate operation",isError:false},exit:{containerId:"d".repeat(64),
               finishedAt:new Date().toISOString(),exitCode:0,noDescendants:true,evidenceDigest:"b".repeat(64)}}};return nextObservation;
         },

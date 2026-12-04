@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { githubRepositorySchema } from "./publication.ts";
 
 const unicode = z.string().refine(value => value.isWellFormed(), "Use well-formed Unicode text");
 const path = unicode.min(1).max(1024).refine(value =>
@@ -6,7 +7,7 @@ const path = unicode.min(1).max(1024).refine(value =>
   (value === "." || value.split("/").every(part => part !== "" && part !== "." && part !== "..")), "Use a relative workspace path");
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const body = unicode.max(256 * 1024).refine(value => new TextEncoder().encode(value).length <= 256 * 1024, "File input exceeds 256 KiB");
-export const codingToolRequests = {
+export const workspaceToolRequests = {
   read: z.strictObject({ kind: z.literal("read"), path, offset: z.int().min(0).max(8 * 1024 * 1024).default(0), maxBytes: z.int().min(1).max(16384).default(16384), encoding: z.enum(["utf8", "base64"]).default("utf8") }),
   list: z.strictObject({ kind: z.literal("list"), path: path.default("."), limit: z.int().min(1).max(200).default(200) }),
   search: z.strictObject({ kind: z.literal("search"), path: path.default("."), text: unicode.min(1).max(256), limit: z.int().min(1).max(100).default(100) }),
@@ -14,6 +15,13 @@ export const codingToolRequests = {
   patch: z.strictObject({ kind: z.literal("patch"), path, oldText: body.refine(value => value.length > 0), newText: body, expectedDigest: digest }),
   command: z.strictObject({ kind: z.literal("command"), cwd: path.default("."), command: unicode.min(1).max(32768).refine(value => new TextEncoder().encode(value).length <= 32768 && !value.includes("\0")), purpose: z.enum(["inspect", "test", "build", "other"]), timeoutMs: z.int().min(1).max(600000).default(600000) }),
 };
+export const workspaceToolRequest = z.discriminatedUnion("kind", [workspaceToolRequests.read, ...Object.values(workspaceToolRequests).filter(request => request !== workspaceToolRequests.read)]);
+export const workspaceToolKind = z.enum(workspaceToolRequest.options.map(option => option.shape.kind.value));
+export type WorkspaceToolRequest = z.infer<typeof workspaceToolRequest>;
+export const publicationToolRequests = {
+  read_github_issue: z.strictObject({ kind: z.literal("read_github_issue"), repository: githubRepositorySchema, number: z.int().positive().max(Number.MAX_SAFE_INTEGER) }),
+};
+export const codingToolRequests = { ...workspaceToolRequests, ...publicationToolRequests };
 export const codingToolRequest = z.discriminatedUnion("kind", [codingToolRequests.read, ...Object.values(codingToolRequests).filter(request => request !== codingToolRequests.read)]);
 export type CodingToolRequest = z.infer<typeof codingToolRequest>;
 export const codingToolKind = z.enum(codingToolRequest.options.map(option => option.shape.kind.value));

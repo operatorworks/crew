@@ -1,15 +1,17 @@
 import { z } from "zod";
-import { codingToolKind } from "@birbcrew/client/contract";
+import { workspaceToolKind } from "@birbcrew/client/contract";
+import { brokerPrepared } from "./job-broker-contract.ts";
 import { canonicalDigest } from "./canonical-json.ts";
 import { jobOperationDescriptor } from "./job-tool-catalog.ts";
 
-export const operationPreparation = z.strictObject({ version: z.literal(1), backend: z.literal("runtime"), kind: codingToolKind,
+export const workspaceOperationPreparation = z.strictObject({ version: z.literal(1), backend: z.literal("runtime"), kind: workspaceToolKind,
   descriptorDigest: z.string().regex(/^[a-f0-9]{64}$/) });
+export const operationPreparation = z.union([workspaceOperationPreparation, brokerPrepared]);
 
 /** Prepared execution facts are separate from the original model input. Old
  * completed operations retain null preparation rather than invented facts. */
-export function prepareWorkspaceOperation(kind: z.infer<typeof codingToolKind>) {
+export function prepareWorkspaceOperation(kind: z.infer<typeof workspaceToolKind>) {
   const descriptor = jobOperationDescriptor(kind);
-  const prepared = operationPreparation.parse({ version: 1, backend: descriptor.descriptor.backend, kind, descriptorDigest: descriptor.descriptorDigest });
+  const prepared = workspaceOperationPreparation.parse({ version: 1, backend: descriptor.descriptor.backend, kind, descriptorDigest: descriptor.descriptorDigest });
   return { prepared, preparedDigest: canonicalDigest(prepared) };
 }

@@ -1,3 +1,6 @@
+import { operationEffectCompletion } from "./job-operation-effects.ts";
+import { repositoryApprovalWaits } from "./job-approval-waits.ts";
+import { JobPublication } from "./job-publication.ts";
 import { canonicalDigest } from "./canonical-json.ts";
 import { codingJson } from "./coding-json.ts";
 import { mkdir, lstat, realpath } from "node:fs/promises";
@@ -27,7 +30,7 @@ import { JobToolRelay } from "./job-tool-relay.ts";
 import { captureToolProgress } from "./job-tool-progress.ts";
 import { deliverCodingResult } from "./job-coding-results.ts";
 import { withJobModelWorker } from "./job-model-worker.ts";
-import { codingCalls, parseCodingCheckpoint, readyCodingCheckpoint, requireCodingReferenceCapacity, CodingCapacityError } from "./pi-coding-state.ts";
+import { codingCalls, parseCodingCheckpoint, settleCodingTool, readyCodingCheckpoint, requireCodingReferenceCapacity, CodingCapacityError } from "./pi-coding-state.ts";
 import { parseCodingProposal } from "./job-tool-catalog.ts";
 import { codingJobKey, jobWakeRevision, type CodingJobActivities, type CodingJobKey, type JobTickResult } from "./job-workflow-protocol.ts";
 
@@ -78,6 +81,7 @@ export class JobController {
     });
   }
   private async apply(key: CodingJobKey) {
+    await this.store.transaction(db => new JobPublication().expire(db,key));
     // Each command commits its receipt and native mutation together. A later
     // failure cannot roll back previously applied owner steering.
     for (let count = 0; count < 256; count++) {
@@ -90,17 +94,19 @@ export class JobController {
         continue;
       }
       const control = saved.pending.find(row => ["stop", "interrupt", "pause", "resume"].includes(row.payload.kind));
-      const command = control ?? (saved.checkpoint?.pending?.slots.some(slot => slot.kind === "proposed" && slot.toolName === "ask_owner")
+      const waits = await this.store.transaction(db => repositoryApprovalWaits(db,key,saved.checkpoint));
+      const command = control ?? (waits.length ? saved.pending.find(row => row.payload.kind === "decide") : saved.checkpoint?.pending?.slots.some(slot => slot.kind === "proposed" && slot.toolName === "ask_owner")
         ? saved.pending.find(row => row.payload.kind === "answer") : saved.pending[0]);
       if (!command) return;
       const target = { ...key, commandId: command.receipt.commandId };
       try {
         switch (command.payload.kind) {
           case "create": case "message": await this.store.transaction(db => this.commands.applyMessage(db, target)); break;
+          case "decide": await this.store.transaction(db => new JobPublication().decide(db, target)); break;
           case "answer": await this.store.transaction(db => this.questions.answer(db, target)); break;
           case "pause": case "resume": case "interrupt": case "stop": await this.store.transaction(db => this.commands.applyControl(db, target)); break;
           case "resolveRecovery": await this.store.transaction(db => this.recovery.resolve(db,target)); break;
-          default: return; // Publication decisions require their own effect handler.
+          default: return;
         }
       } catch (error) {
         if (error instanceof CodingCapacityError) return;
@@ -324,7 +330,7 @@ export class JobController {
       }
       return; // The worker is sealed. A fresh tick may inspect the released scope.
     }
-    if(operation.state.kind!=="uncertain" || operation.delivered || !("cleanup" in claim.state))return;
+    if(operation.backend!=="runtime" || operation.state.kind!=="uncertain" || operation.delivered || !("cleanup" in claim.state))return;
     const scopes=new JobRecoveryScopes();
     if(await this.store.transaction(db=>scopes.current(db,operation)))return;
     const observation=await this.runtime.inspectLinkedScope({jobId:key.jobId,generation:claim.generation,
@@ -355,12 +361,19 @@ export class JobController {
         if (operation) {
           try {
             const observed = await this.relay.inspect(operation);
-            if (observed.backend !== "runtime") throw new OperationRefused("recovery_required");
-            const observation = observed.attempt;
-            if (observation.phase.kind === "running" || observation.phase.kind === "starting") await captureToolProgress({ store: this.store, runtime: this.runtime, operation });
-            if (observation.phase.kind === "completed") {
-              await this.store.transaction(db => new JobRecoveryResults().record(db, { ...key, observation }));
-              await this.store.transaction(db => this.recovery.open(db, key));
+            if (observed.backend !== "runtime") {
+              const completion = operationEffectCompletion(operation,observed);
+              if (completion && "version" in completion) {
+                await this.store.transaction(db => new JobRecoveryResults().record(db,{...key,observation:completion}));
+                await this.store.transaction(db => this.recovery.open(db,key));
+              }
+            } else {
+              const observation = observed.attempt;
+              if (observation.phase.kind === "running" || observation.phase.kind === "starting") await captureToolProgress({ store: this.store, runtime: this.runtime, operation });
+              if (observation.phase.kind === "completed") {
+                await this.store.transaction(db => new JobRecoveryResults().record(db, { ...key, observation }));
+                await this.store.transaction(db => this.recovery.open(db, key));
+              }
             }
           } catch { console.error(JSON.stringify({ event: "coding_job_recovery_readback_pending", jobId: key.jobId })); }
         }
@@ -463,13 +476,14 @@ export class JobController {
         for (let i = 0; i < 24; i++) {
           saved = await this.read(key);
           const proposal = saved.checkpoint?.pending?.proposal;
+          const approvals = await this.store.transaction(db => repositoryApprovalWaits(db,key,saved.checkpoint));
           const call = proposal && codingCalls(proposal).find(call =>
-            saved.checkpoint?.pending?.slots.some(slot => slot.nativeCallId === call.id && slot.kind === "proposed" && slot.toolName !== "ask_owner"));
+            !approvals.some(card => card.nativeCallId === call.id) && saved.checkpoint?.pending?.slots.some(slot => slot.nativeCallId === call.id && slot.kind === "proposed" && slot.toolName !== "ask_owner"));
           if (!call) break;
           const request = parseCodingProposal({ name: call.name, arguments: call.arguments });
           if (request.kind === "ask_owner") throw new OperationRefused("operation_conflict");
           const value = { ...key, generation: claim.generation, episodeId: saved.job.activeEpisode, nativeCallId: call.id, request };
-          const calls = codingCalls(proposal), yielded = calls.slice(0, calls.findIndex(proposal => proposal.id === call.id)).some(proposal => proposal.name === "ask_owner");
+          const calls = codingCalls(proposal), yielded = calls.slice(0, calls.findIndex(proposal => proposal.id === call.id)).some(proposal => proposal.name === "ask_owner" || approvals.some(card => card.nativeCallId === proposal.id));
           const reason = yielded ? "owner_question" : saved.pending.some(row => ["pause", "resume", "interrupt", "stop"].includes(row.payload.kind)) || saved.job.desired !== "running" ? "owner_control" : saved.pending.length ? "owner_steering" : signal.aborted ? "execution_cancelled" : null;
           let operation: JobOperation;
           try {
@@ -486,6 +500,7 @@ export class JobController {
             }
             await delay(250); operation = await this.relay.advance(value);
           }
+          if (operation.state.kind === "cancelled" && operation.state.reason === "owner_approval") continue;
           await this.store.transaction(db => deliverCodingResult(db, { ...key, generation: claim.generation, operationId: operation.operationId, attemptId: operation.attemptId }));
         }
         // Delivery can commit before an acknowledgment reply is lost. Retry all
@@ -501,6 +516,14 @@ export class JobController {
         if (!saved.pending.some(row => row.payload.kind === "stop" || row.payload.kind === "interrupt")) {
           await this.store.transaction(db => this.questions.cancelUnfitBatch(db, key));
           saved = await this.read(key);
+          const approvals = await this.store.transaction(db => repositoryApprovalWaits(db,key,saved.checkpoint));
+          if (approvals.length && saved.checkpoint) {
+            let checkpoint = saved.checkpoint;
+            for (const slot of checkpoint.pending?.slots ?? []) if (slot.kind === "proposed" && slot.toolName === "ask_owner") checkpoint = settleCodingTool(checkpoint,
+              { role:"toolResult",toolName:slot.toolName,toolCallId:slot.nativeCallId,timestamp:Date.now(),isError:true,content:[{type:"text",text:"Not opened: the batch yielded for repository approval."}] });
+            await this.store.transaction(db => db.query("UPDATE birbcrew_ts.job_episodes SET checkpoint=$4 WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3",[key.ownerId,key.jobId,checkpoint.episodeId,codingJson.stringify(checkpoint)]));
+            saved = await this.read(key);
+          }
           for (const slot of saved.checkpoint?.pending?.slots ?? []) if (slot.kind === "proposed" && slot.toolName === "ask_owner") {
             await this.store.transaction(db => this.questions.open(db, { ...key, episodeId: saved.job.activeEpisode, nativeCallId: slot.nativeCallId }));
           }

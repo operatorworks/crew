@@ -23,7 +23,7 @@ test("failed commands remain errors even when the helper itself exited successfu
   assert.throws(() => codingToolOutcome(success, "command", 1));
 });
 
-test("untrusted proposals cannot supply host paths, runtime flags, credentials or publication operations", () => {
+test("untrusted proposals cannot supply host paths, runtime flags, credentials or arbitrary remote operations", () => {
   for (const path of ["/etc/passwd", "../escape", "a/../../escape", "a\\escape", "a\0b", "a//b"]) {
     assert.throws(() => parseCodingTool({ name: "read_file", arguments: { path } }), path);
   }
@@ -32,6 +32,6 @@ test("untrusted proposals cannot supply host paths, runtime flags, credentials o
   }
   for (const name of ["exec_host", "merge", "push", "checkout", "read_credentials"]) assert.throws(() => parseCodingTool({ name, arguments: {} }));
   assert.throws(() => parseCodingTool({ name: "write_file", arguments: { path: "large", text: "💥".repeat(65537), expectedDigest: null } }));
-  assert.equal(codingToolDefinitions.length, 6);
+  assert.equal(codingToolDefinitions.length, 7);
   assert.ok(codingToolDefinitions.every(tool => tool.parameters.additionalProperties === false));
 });

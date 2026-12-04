@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { codingToolRequest, type CodingToolRequest } from "@birbcrew/client/contract";
-export { codingToolRequest, codingToolKind, type CodingToolRequest } from "@birbcrew/client/contract";
+import { workspaceToolRequest as codingToolRequest, type WorkspaceToolRequest as CodingToolRequest } from "@birbcrew/client/contract";
+export { workspaceToolRequest as codingToolRequest, workspaceToolKind as codingToolKind, type WorkspaceToolRequest as CodingToolRequest } from "@birbcrew/client/contract";
 
 const outcomeKind = z.enum([...codingToolRequest.options.map(option => option.shape.kind.value), "failed"]);
 export function codingToolOutcome(input: unknown, expected: CodingToolRequest["kind"], containerExit: number) {

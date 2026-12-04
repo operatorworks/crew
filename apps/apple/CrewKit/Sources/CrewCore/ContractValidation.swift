@@ -142,6 +142,12 @@ public enum ContractValidation {
         case .case6(let command):
             try path(command.cwd ?? "."); try text(command.command, bytes: 32768, nonempty: true)
             guard (1...600000).contains(command.timeoutMs ?? 600000) else { throw CrewFailure.invalidResponse }
+        case .case7(let issue):
+            for component in [issue.repository.owner, issue.repository.name] {
+                guard (1...100).contains(component.utf8.count), component != ".", component != "..",
+                      component.range(of: "^[a-z0-9_.-]+$", options: .regularExpression) != nil else { throw CrewFailure.invalidResponse }
+            }
+            guard (1...9_007_199_254_740_991).contains(issue.number) else { throw CrewFailure.invalidResponse }
         }
     }
     public static func member(_ value: Components.Schemas.Member) throws {
