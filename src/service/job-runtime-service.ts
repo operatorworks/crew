@@ -1,5 +1,4 @@
 import { createServer } from "node:http";
-import { Pool } from "pg";
 import { JobPhysicalStarts } from "./job-physical-start.ts";
 import { JobBrokerClient } from "./job-broker-client.ts";
 import { brokerClientConfiguration } from "./job-broker-api-contract.ts";
@@ -36,10 +35,11 @@ export async function openJobRuntime(input: unknown) {
   const docker = await JobDocker.open(config.docker, config.installationId);
   stage("egress");
   const networks = await JobEgress.open({ state, docker }, config.egress);
-  const checkout = (() => {
+  const checkout = await (async () => {
     if (config.version === 1) return { kind: "disabled" } as const;
     if (config.checkout.broker.clientGid === config.api.executionGid || config.checkout.broker.clientGid === config.api.clientGid ||
         !process.getgroups?.().includes(config.checkout.broker.clientGid)) throw new RuntimeRefused("host_unqualified");
+    const { Pool } = await import("pg");
     const pool = new Pool({ connectionString: config.checkout.databaseUrl, max: 2, connectionTimeoutMillis: 10000, idleTimeoutMillis: 1000,
       statement_timeout: 15000, lock_timeout: 10000, query_timeout: 20000, application_name: "crew-job-runtime" });
     pool.on("error", () => process.stderr.write('{"event":"crew.runtime.database_unavailable"}\n'));
