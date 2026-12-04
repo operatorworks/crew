@@ -27,6 +27,7 @@ export const runtimeProgress = z.discriminatedUnion("kind", [
   progressTarget.extend({ kind: z.literal("available"), toolKind: z.literal("command"), frame: commandProgressFrame }),
 ]);
 export const runtimeTermination = containerExitEvidence.omit({ finishedAt: true, exitCode: true }).extend({ terminatedAt: z.iso.datetime() });
+export const runtimeRetiredPhase = z.strictObject({ kind: z.literal("retired"), resultDigest: digest, exit: containerExitEvidence });
 const phase = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("intent") }),
   z.strictObject({ kind: z.literal("prepared"), containerId }),
@@ -34,11 +35,12 @@ const phase = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("running"), containerId, deadline: z.iso.datetime() }),
   z.strictObject({ kind: z.literal("finishing"), result: operationResult, exit: containerExitEvidence }),
   containerCompletion,
-  z.strictObject({ kind: z.literal("retired"), resultDigest: digest, exit: containerExitEvidence }),
+  runtimeRetiredPhase,
   z.strictObject({ kind: z.literal("uncertain"), containerId: containerId.nullable(), reason: z.enum(["start_unproven", "handle_unproven", "result_unproven", "termination_unproven"]), termination: runtimeTermination.nullable() }),
   z.strictObject({ kind: z.literal("cancelled") }),
 ]);
 export const runtimeAttempt = runtimeTarget.extend({ inputDigest: digest, toolKind: codingToolKind, containerName: z.string().regex(/^crew-attempt-[a-f0-9-]{36}$/), phase });
+export const runtimeRetirement = runtimeAttempt.extend({ phase: runtimeRetiredPhase });
 export type RuntimeAttempt = z.infer<typeof runtimeAttempt>;
 const authority = effectScope.extend({ adoptionId: uuid, phase: z.enum(["active", "quiescing", "quiesced"]) });
 const registry = z.strictObject({ version: z.literal(2), installationId: uuid, policyDigest: digest,

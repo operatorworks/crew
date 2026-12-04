@@ -8,7 +8,7 @@ import { JobEpisodes } from "../../src/service/job-episodes.ts";
 import { codingJson } from "../../src/service/coding-json.ts";
 import { parseCodingCheckpoint } from "../../src/service/pi-coding-state.ts";
 import { codingSummarySource } from "../../src/service/job-episode-summary-source.ts";
-import { episodeSourceFacts } from "../../src/service/job-episode-state.ts";
+import { episodeEffectSourceFacts } from "../../src/service/job-episode-state.ts";
 
 test("full-answer context capacity cancels the whole mixed batch before an effect or card, then permits one complete answer", async t => {
   const f = await controllerFixture(t, (_context, ordinal) => ordinal < 3 ? fauxAssistantMessage([
@@ -81,9 +81,9 @@ test("a full real answer carries its original question and receipt across rollov
   await controller.tick(f.key, f.context); assert.equal(f.requests(), 5);
   const { rows: [old] } = await f.pool.query("SELECT rollover FROM birbcrew_ts.job_episodes WHERE episode_id=$1", [successor]);
   const { rows: [artifact] } = await f.pool.query("SELECT body FROM birbcrew_ts.job_artifacts WHERE artifact_id=$1", [old.rollover.sourceId]);
-  const source = codingSummarySource.parse(codingJson.read(artifact.body)); assert.equal(source.version, 2);
-  if (source.version !== 2) throw new Error("Missing full source facts");
-  const owners = episodeSourceFacts.parse(source.facts).owners; assert.equal(owners.length, 1);
+  const source = codingSummarySource.parse(codingJson.read(artifact.body)); assert.equal(source.version, 3);
+  if (source.version !== 3) throw new Error("Missing full source facts");
+  const owners = episodeEffectSourceFacts.parse(source.facts).owners; assert.equal(owners.length, 1);
   assert.equal(owners[0].commandId, commandId); assert.equal(owners[0].text, text); assert.equal(owners[0].question, question);
   assert.equal(owners[0].cardId, card.body.cardId);
   assert.deepEqual(await f.store.transaction(db => f.jobs.receipt(db, f.key.ownerId, f.key.jobId, commandId)), receipt);

@@ -132,7 +132,7 @@ export class JobModelSegments {
     if (job.activeEpisode !== value.episodeId) throw new OperationRefused("operation_conflict");
     if ((await db.query(`SELECT 1 FROM birbcrew_ts.job_cards WHERE job_id=$1 AND closed_at IS NULL
       UNION ALL SELECT 1 FROM birbcrew_ts.job_operations WHERE job_id=$1 AND (
-        (state->>'kind'='completed' AND (delivered_at IS NULL OR runtime_result_receipt IS NULL)) OR
+        (state->>'kind'='completed' AND (delivered_at IS NULL OR NOT birbcrew_ts.job_result_acknowledged(runtime_result_receipt,effect_result_receipt))) OR
         (state->>'kind'='cancelled_unstarted' AND delivered_at IS NULL))
       UNION ALL SELECT 1 FROM birbcrew_ts.job_model_segments WHERE job_id=$1 AND episode_id=$2 AND purpose->>'kind'='episode_summary' LIMIT 1`, [value.jobId,value.episodeId])).rowCount) throw new OperationRefused("operation_busy");
     const current = await this.checkpoint(db, value);

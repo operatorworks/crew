@@ -1,4 +1,5 @@
-import { effectCompletion, operationCompletion, completionFinishedAt } from "../../src/service/job-effect-contract.ts";
+import { effectCompletion, effectRetirement, operationCompletion, completionFinishedAt } from "../../src/service/job-effect-contract.ts";
+import { codingJson } from "../../src/service/coding-json.ts";
 import { readNativeResult } from "../../src/service/job-native-results.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -261,6 +262,55 @@ test("versioned runtime evidence keeps exact SQL source, Native timestamp and AC
   assert.equal(canonicalDigest(replay.operation.state), stateDigest);
   assert.deepEqual(await f.store.transaction(db => f.journal.acknowledgeResult(db, { ownerId: f.scope.ownerId, observation })), observation);
   assert.equal((await f.pool.query("SELECT runtime_result_receipt IS NOT NULL AS ack FROM birbcrew_ts.job_operations WHERE operation_id=$1", [f.op.operationId])).rows[0].ack, true);
+  const before = (await f.pool.query("SELECT runtime_result_receipt::text AS receipt FROM birbcrew_ts.job_operations WHERE operation_id=$1", [f.op.operationId])).rows[0].receipt;
+  const acknowledgment = effectRetirement.parse({ version: 2, target: completion.target, resultDigest: canonicalDigest(completion.result), completionDigest: canonicalDigest(completion),
+    retired: { backend: "runtime", receipt: observation } });
+  assert.deepEqual(await f.store.transaction(db => f.journal.acknowledgeEffectResult(db, { ownerId: f.scope.ownerId, observation: acknowledgment })), acknowledgment);
+  const row = (await f.pool.query("SELECT runtime_result_receipt::text AS receipt,effect_result_receipt FROM birbcrew_ts.job_operations WHERE operation_id=$1", [f.op.operationId])).rows[0];
+  assert.equal(row.receipt, before); assert.equal(row.effect_result_receipt, null);
+});
+
+test("versioned retirement commits once and legacy ACK retries preserve the original receipt format", async t => {
+  const f = await fixture(t); await f.store.transaction(db => f.journal.claimStart(db, f.target)); assert.ok(f.op.preparedDigest);
+  const completion = effectCompletion.parse({ kind: "completed", version: 2, result: { text: "exact\0e\u0301 result", isError: false }, target: {
+    ...f.target, backend: "runtime", inputDigest: f.op.inputDigest, preparedDigest: f.op.preparedDigest }, evidence: { backend: "runtime", exit: exit() } });
+  await f.store.transaction(db => f.journal.completeEvidence(db, completion)); await f.store.transaction(db => f.journal.delivered(db, f.target));
+  if (completion.evidence.backend !== "runtime") assert.fail();
+  const receipt = { jobId: f.op.jobId, generation: f.scope.generation, operationId: f.op.operationId, attemptId: f.op.attemptId,
+    inputDigest: f.op.inputDigest, toolKind: f.op.kind, containerName: `crew-attempt-${f.op.attemptId}`,
+    phase: { kind: "retired", resultDigest: canonicalDigest(completion.result), exit: completion.evidence.exit } };
+  const observation = effectRetirement.parse({ version: 2, target: completion.target, resultDigest: canonicalDigest(completion.result), completionDigest: canonicalDigest(completion),
+    retired: { backend: "runtime", receipt } });
+  for (let retry = 0; retry < 2; retry++) assert.deepEqual(await f.store.transaction(db => f.journal.acknowledgeEffectResult(db, { ownerId: f.scope.ownerId, observation })), observation);
+  assert.deepEqual(await f.store.transaction(db => f.journal.acknowledgeResult(db, { ownerId: f.scope.ownerId, observation: receipt })), receipt);
+  const row = (await f.pool.query(`SELECT runtime_result_receipt,effect_result_receipt,
+    birbcrew_ts.job_result_acknowledged(runtime_result_receipt,effect_result_receipt) AS acknowledged FROM birbcrew_ts.job_operations WHERE operation_id=$1`, [f.op.operationId])).rows[0];
+  assert.equal(row.runtime_result_receipt, null); assert.equal(row.acknowledged, true); assert.deepEqual(codingJson.read(row.effect_result_receipt), observation);
+  assert.deepEqual((await f.store.transaction(db => f.journal.get(db, { ownerId: f.scope.ownerId, operationId: f.op.operationId }))).state, completion);
+  for (const [sql, args] of [
+    ["UPDATE birbcrew_ts.job_operations SET effect_result_receipt=NULL WHERE operation_id=$1", [f.op.operationId]],
+    ["UPDATE birbcrew_ts.job_operations SET effect_result_receipt=jsonb_set(effect_result_receipt,'{completionDigest}',to_jsonb(repeat('0',64))) WHERE operation_id=$1", [f.op.operationId]],
+    ["UPDATE birbcrew_ts.job_operations SET runtime_result_receipt=$2 WHERE operation_id=$1", [f.op.operationId, JSON.stringify(receipt)]],
+  ] satisfies [string, string[]][]) await assert.rejects(f.pool.query(sql, args), { code: "23514" });
+});
+
+test("an acknowledgment cannot substitute a result, completion or container exit before it is retained", async t => {
+  const f = await fixture(t); await f.store.transaction(db => f.journal.claimStart(db, f.target)); assert.ok(f.op.preparedDigest);
+  const completion = effectCompletion.parse({ kind: "completed", version: 2, result: { text: "original", isError: false }, target: {
+    ...f.target, backend: "runtime", inputDigest: f.op.inputDigest, preparedDigest: f.op.preparedDigest }, evidence: { backend: "runtime", exit: exit() } });
+  await f.store.transaction(db => f.journal.completeEvidence(db, completion));
+  if (completion.evidence.backend !== "runtime") assert.fail();
+  const receipt = { jobId: f.op.jobId, generation: f.scope.generation, operationId: f.op.operationId, attemptId: f.op.attemptId,
+    inputDigest: f.op.inputDigest, toolKind: f.op.kind, containerName: `crew-attempt-${f.op.attemptId}`,
+    phase: { kind: "retired", resultDigest: canonicalDigest(completion.result), exit: completion.evidence.exit } };
+  const observation = effectRetirement.parse({ version: 2, target: completion.target, resultDigest: canonicalDigest(completion.result), completionDigest: canonicalDigest(completion),
+    retired: { backend: "runtime", receipt } });
+  const wrongExit = effectRetirement.parse({ ...observation, retired: { backend: "runtime", receipt: { ...receipt, phase: { ...receipt.phase, exit: { ...receipt.phase.exit, containerId: "0".repeat(64) } } } } });
+  const wrongResult = effectRetirement.parse({ ...observation, resultDigest: "0".repeat(64), retired: { backend: "runtime", receipt: { ...receipt, phase: { ...receipt.phase, resultDigest: "0".repeat(64) } } } });
+  for (const changed of [wrongExit, wrongResult, { ...observation, completionDigest: "0".repeat(64) }])
+    await assert.rejects(f.store.transaction(db => f.journal.acknowledgeEffectResult(db, { ownerId: f.scope.ownerId, observation: changed })), refused("operation_conflict"));
+  await assert.rejects(f.pool.query("UPDATE birbcrew_ts.job_operations SET effect_result_receipt=$2 WHERE operation_id=$1", [f.op.operationId, JSON.stringify(wrongExit)]), { code: "23514" });
+  assert.equal((await f.pool.query("SELECT effect_result_receipt FROM birbcrew_ts.job_operations WHERE operation_id=$1", [f.op.operationId])).rows[0].effect_result_receipt, null);
 });
 
 test("versioned evidence cannot change an operation's input, preparation or target", async t => {

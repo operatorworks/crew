@@ -20,7 +20,7 @@ import { codingSummarySource } from "./job-episode-summary-source.ts";
 import { runtimeWorkspaceSnapshotReceipt } from "./job-workspace-snapshot-contract.ts";
 import { createCodingEpisodeReference } from "./pi-coding-episode-reference.ts";
 import { episodeKey, episodeExecution, episodeContext, episodeRollover, episodeRootManifest, episodeOpenManifest, episodeManifest,
-  episodeSourceFacts, episodePendingFact, episodeOperationFact, type EpisodeRollover } from "./job-episode-state.ts";
+  episodeSourceFacts, episodeEffectSourceFacts, episodePendingFact, episodeEffectOperationFact, type EpisodeRollover } from "./job-episode-state.ts";
 
 const busy = () => new OperationRefused("operation_busy");
 const conflict = () => new OperationRefused("operation_conflict");
@@ -122,7 +122,7 @@ export class JobEpisodes {
       UNION ALL SELECT 1 FROM birbcrew_ts.job_model_segments WHERE job_id=$1 AND state->>'kind' IN ('reserved','started')
       UNION ALL SELECT 1 FROM birbcrew_ts.job_cards WHERE job_id=$1 AND closed_at IS NULL
       UNION ALL SELECT 1 FROM birbcrew_ts.job_operations WHERE job_id=$1 AND (
-        (state->>'kind'='completed' AND (delivered_at IS NULL OR runtime_result_receipt IS NULL)) OR
+        (state->>'kind'='completed' AND (delivered_at IS NULL OR NOT birbcrew_ts.job_result_acknowledged(runtime_result_receipt,effect_result_receipt))) OR
         (state->>'kind' IN ('cancelled','cancelled_unstarted') AND delivered_at IS NULL))
       UNION ALL SELECT 1 FROM birbcrew_ts.job_commands WHERE job_id=$1 AND receipt->'outcome'->>'kind'='admitted'
         AND payload->>'kind' IN ('stop','interrupt','pause','resume') LIMIT 1`, [saved.key.jobId])).rowCount) throw busy();
@@ -176,7 +176,7 @@ export class JobEpisodes {
   }
   private async operations(db: PoolClient, saved: Awaited<ReturnType<JobEpisodes["read"]>>) {
     const { rows } = await db.query(`SELECT o.operation_id,o.attempt_id,o.episode_id,o.generation::float8 AS generation,o.kind,o.origin_kind,o.native_call_id,
-      o.parent_operation_id,o.owner_command_id,o.scope_artifact_id,o.scope_digest,o.cleanup_digest,o.input_digest,o.state,o.runtime_result_receipt,
+      o.parent_operation_id,o.owner_command_id,o.scope_artifact_id,o.scope_digest,o.cleanup_digest,o.input_digest,o.state,o.runtime_result_receipt,o.effect_result_receipt,o.backend,o.prepared_digest,
       o.linked_successor_id,COALESCE(n.artifact_id,o.linked_outcome_artifact_id) AS artifact_id
       FROM birbcrew_ts.job_operations o LEFT JOIN birbcrew_ts.job_native_results n USING(operation_id)
       WHERE o.owner_id=$1 AND o.job_id=$2 AND (o.episode_id=$3 OR o.state->>'kind'='uncertain') ORDER BY o.operation_id LIMIT 4097`,
@@ -184,9 +184,12 @@ export class JobEpisodes {
     return rows.map(row => {
       const state = z.union([operationCompletion, z.object({ kind: z.enum(["cancelled","cancelled_unstarted","uncertain"]), reason: z.string() })]).parse(codingJson.read(row.state));
       const outcome = state.kind === "completed" ? { kind: state.kind, isError: state.result.isError, resultDigest: canonicalDigest(state.result), resultArtifactId: row.artifact_id,
-        runtimeAcknowledgmentDigest: row.runtime_result_receipt === null ? null : canonicalDigest(codingJson.read(row.runtime_result_receipt)) } :
+        acknowledgmentDigest: row.effect_result_receipt !== null ? canonicalDigest(codingJson.read(row.effect_result_receipt)) :
+          row.runtime_result_receipt === null ? null : canonicalDigest(codingJson.read(row.runtime_result_receipt)),
+        evidenceDigest: canonicalDigest("exit" in state ? state.exit : state.evidence), evidenceVersion: "exit" in state ? 1 : 2 } :
         state.kind === "uncertain" ? { kind: state.kind, reason: state.reason, linkedSuccessorId: row.linked_successor_id } : { kind: state.kind, reason: state.reason };
-      return episodeOperationFact.parse({ operationId: row.operation_id, attemptId: row.attempt_id, episodeId: row.episode_id, generation: row.generation,
+      return episodeEffectOperationFact.parse({ version: 2, backend: row.backend, preparedDigest: row.prepared_digest,
+        operationId: row.operation_id, attemptId: row.attempt_id, episodeId: row.episode_id, generation: row.generation,
         kind: row.kind, origin: row.origin_kind === "native" ? { kind: "native", nativeCallId: row.native_call_id } : { kind: "owner_linked", predecessorId: row.parent_operation_id,
           commandId: row.owner_command_id, scopeArtifactId: row.scope_artifact_id, scopeDigest: row.scope_digest, cleanupDigest: row.cleanup_digest },
         inputDigest: row.input_digest, state: outcome, stateDigest: canonicalDigest(codingJson.read(row.state)) });
@@ -208,17 +211,17 @@ export class JobEpisodes {
     const context = await this.context(db, execution); if (context.id !== current.contextId) throw conflict();
     const owners = await this.owners(db, saved), operations = await this.operations(db, saved);
     if (owners.some(owner => owner.appliedSequence > current.sourceThrough || owner.sourceEventSequence > current.sourceThrough)) throw conflict();
-    const facts = episodeSourceFacts.parse({ context: context.body, owners, operations, pending: current.pending });
+    const facts = episodeEffectSourceFacts.parse({ context: context.body, owners, operations, pending: current.pending });
     const { capture: _, kind: __, ...identity } = current;
     const { pending: ___, ...manifestIdentity } = identity;
-    const manifest = episodeManifest.parse({ ...manifestIdentity, version: 2, kind: "episode_continuation_source", jobId: execution.jobId, episodeId: saved.job.activeEpisode,
+    const manifest = episodeManifest.parse({ ...manifestIdentity, version: 3, kind: "episode_continuation_source", jobId: execution.jobId, episodeId: saved.job.activeEpisode,
       snapshot: { contextId: context.id, instructionsDigest: canonicalDigest(context.body.instructions), memoryDigest: canonicalDigest(codingJson.read(saved.row.memory_snapshot)), profileId: saved.row.profile, policy: context.body.policy },
       ownerSet: { digest: canonicalDigest(owners), count: owners.length }, operationSet: { digest: canonicalDigest(operations), count: operations.length,
         completed: operations.filter(operation => operation.state.kind === "completed").length, errors: operations.filter(operation => operation.state.kind === "completed" && operation.state.isError).length,
         cancelled: operations.filter(operation => operation.state.kind === "cancelled" || operation.state.kind === "cancelled_unstarted").length,
         retainedUnknown: operations.filter(operation => operation.state.kind === "uncertain").length }, pendingSet: { digest: canonicalDigest(current.pending), count: current.pending.length }, workspace: observation,
       branch: saved.job.branch === null ? { kind: "unavailable" } : { kind: "recorded", value: saved.job.branch }, pullRequest: saved.job.pullRequest === null ? { kind: "unavailable" } : { kind: "recorded", value: saved.job.pullRequest } });
-    const source = codingSummarySource.parse({ kind: "episode_summary_source", version: 2, checkpoint: saved.checkpoint, manifest, facts });
+    const source = codingSummarySource.parse({ kind: "episode_summary_source", version: 3, checkpoint: saved.checkpoint, manifest, facts });
     await db.query("INSERT INTO birbcrew_ts.job_artifacts(owner_id,job_id,artifact_id,body) VALUES($1,$2,$3,$4)",
       [execution.ownerId,execution.jobId,current.sourceId,codingJson.stringify(source)]);
     const rollover = episodeRollover.parse({ ...identity, kind: "source_captured", sourceDigest: canonicalDigest(source) });
@@ -244,9 +247,11 @@ export class JobEpisodes {
         canonicalDigest(claim.state.termination) !== canonicalDigest(summary.state.termination)) throw busy();
     const { rows: [artifact] } = await db.query("SELECT body FROM birbcrew_ts.job_artifacts WHERE owner_id=$1 AND job_id=$2 AND artifact_id=$3", [value.ownerId,value.jobId,current.sourceId]);
     const source = codingSummarySource.parse(codingJson.read(artifact?.body));
-    if (source.version !== 2 || canonicalDigest(source) !== current.sourceDigest || canonicalDigest(source.checkpoint) !== current.checkpointDigest ||
+    if (source.version === 1 || canonicalDigest(source) !== current.sourceDigest || canonicalDigest(source.checkpoint) !== current.checkpointDigest ||
         canonicalDigest(saved.checkpoint) !== current.checkpointDigest || canonicalDigest(source.manifest) !== canonicalDigest(codingJson.read(saved.row.manifest))) throw conflict();
-    const facts = episodeSourceFacts.parse(source.facts), manifest = episodeManifest.parse(source.manifest), context = await this.context(db, saved.key);
+    const facts = source.version === 2 ? episodeSourceFacts.parse(source.facts) : episodeEffectSourceFacts.parse(source.facts);
+    const manifest = episodeManifest.parse(source.manifest), context = await this.context(db, saved.key);
+    if (manifest.version !== source.version) throw conflict();
     if (manifest.jobId !== value.jobId || manifest.episodeId !== value.episodeId || manifest.sourceId !== current.sourceId || manifest.successorId !== current.successorId ||
         manifest.ownerSet.digest !== canonicalDigest(facts.owners) || manifest.operationSet.digest !== canonicalDigest(facts.operations) ||
         manifest.pendingSet.digest !== canonicalDigest(facts.pending) || canonicalDigest(facts.context) !== context.id || context.id !== manifest.contextId) throw conflict();

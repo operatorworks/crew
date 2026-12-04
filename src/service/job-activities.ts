@@ -217,7 +217,7 @@ export class JobController {
       const {rows}=await db.query<{operation_id:string}>(`SELECT operation_id FROM birbcrew_ts.job_operations WHERE owner_id=$1 AND job_id=$2
         AND origin_kind='owner_linked' AND (state->>'kind' IN ('authorized','dispatched') OR
           (state->>'kind' IN ('uncertain','cancelled_unstarted') AND delivered_at IS NULL) OR
-          (state->>'kind'='completed' AND (delivered_at IS NULL OR runtime_result_receipt IS NULL))) LIMIT 2`,[key.ownerId,key.jobId]);
+          (state->>'kind'='completed' AND (delivered_at IS NULL OR NOT birbcrew_ts.job_result_acknowledged(runtime_result_receipt,effect_result_receipt)))) LIMIT 2`,[key.ownerId,key.jobId]);
       if(rows.length>1)throw new OperationRefused("operation_conflict");
       const execution=await this.executions.get(db,key);
       const id=rows[0]?.operation_id ?? (execution?.state.kind!=="released" && execution?.origin.kind==="owner_linked" ? execution.origin.operationId : null);
@@ -322,7 +322,7 @@ export class JobController {
       if (saved.execution?.state.kind === "released") {
         const generation = saved.execution.generation;
         const completed = await this.store.transaction(db => db.query<{ operation_id: string }>(`SELECT operation_id FROM birbcrew_ts.job_operations
-          WHERE owner_id=$1 AND job_id=$2 AND generation=$3 AND state->>'kind'='completed' AND delivered_at IS NOT NULL AND runtime_result_receipt IS NULL`,
+          WHERE owner_id=$1 AND job_id=$2 AND generation=$3 AND state->>'kind'='completed' AND delivered_at IS NOT NULL AND NOT birbcrew_ts.job_result_acknowledged(runtime_result_receipt,effect_result_receipt)`,
         [key.ownerId, key.jobId, generation]));
         for (const row of completed.rows) await this.relay.releaseResult({ ...key, generation, operationId: row.operation_id });
         if (completed.rows.length) return this.finish(key);

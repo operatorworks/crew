@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
-import { effectCompletion, completionContainerExit, completionFinishedAt } from "../../src/service/job-effect-contract.ts";
+import { brokerPrepared } from "../../src/service/job-broker-contract.ts";
+import { effectCompletion, effectRetirement, retirementMatchesCompletion, completionContainerExit, completionFinishedAt } from "../../src/service/job-effect-contract.ts";
 
 // Synthetic physical receipts exercise decoding and binding. They do not
 // qualify actual processes, SQL first starts, candidate bytes or publication.
@@ -49,4 +50,58 @@ test("allocator completion uses capture and settled I/O evidence without claimin
   const completion = effectCompletion.parse(input); assert.deepEqual(completion, input);
   assert.equal(completionContainerExit(completion), null); assert.equal(completionFinishedAt(completion), at);
   assert.equal(effectCompletion.safeParse({ ...input, evidence: { ...input.evidence, receipt: { ...input.evidence.receipt, generation: 2 } } }).success, false);
+  if (completion.evidence.backend !== "allocator") assert.fail();
+  const { receipt, settlement } = completion.evidence;
+  const acknowledgment = effectRetirement.parse({ version: 2, target: completion.target, resultDigest: canonicalDigest(completion.result), completionDigest: canonicalDigest(completion),
+    retired: { backend: "allocator", receipt: { jobId: receipt.jobId, generation: receipt.generation, operationId: receipt.operationId, attemptId: receipt.attemptId,
+      candidateId: receipt.candidateId, requestDigest: receipt.requestDigest, actor: settlement.actor,
+      phase: { kind: "retired", receiptDigest: canonicalDigest(receipt), settlement } } } });
+  assert.equal(retirementMatchesCompletion(completion, acknowledgment), true);
+  if (acknowledgment.retired.backend !== "allocator") assert.fail();
+  const changed = effectRetirement.parse({ ...acknowledgment, retired: { ...acknowledgment.retired, receipt: {
+    ...acknowledgment.retired.receipt, phase: { ...acknowledgment.retired.receipt.phase, receiptDigest: "0".repeat(64) } } } });
+  assert.equal(retirementMatchesCompletion(completion, changed), false);
+});
+
+test("broker retirement binds its exact prepared attempt, original result and full physical evidence", () => {
+  const input = broker();
+  const prepared = brokerPrepared.parse({ version: 1, bindingRevision: 1, authorizationDigest: "a".repeat(64), workspaceLeaseDigest: input.evidence.handle.workspaceLeaseDigest,
+    recipe: { kind: "fetch", plan: { jobId: input.target.jobId, operationId: input.target.operationId, repository: { host: "github.com", owner: "owner", name: "repo" },
+      transport: "https", branch: "main", expected: { format: "sha1", hex: "f".repeat(40) } } } });
+  input.target.preparedDigest = canonicalDigest(prepared); input.evidence.start.preparedDigest = canonicalDigest(prepared);
+  const completion = effectCompletion.parse(input);
+  if (completion.evidence.backend !== "broker") assert.fail();
+  const { backend: _, ...facts } = completion.evidence;
+  const acknowledgment = effectRetirement.parse({ version: 2, target: completion.target, resultDigest: canonicalDigest(completion.result), completionDigest: canonicalDigest(completion),
+    retired: { backend: "broker", receipt: { ...completion.target, prepared, phase: { kind: "retired", handle: facts.handle, start: facts.start, death: facts.death,
+      resultDigest: canonicalDigest(completion.result), evidenceDigest: canonicalDigest({ ...facts, kind: "completed", result: completion.result }) } } } });
+  assert.equal(retirementMatchesCompletion(completion, acknowledgment), true);
+  const changed = effectCompletion.parse({ ...completion, evidence: { ...completion.evidence, outputDigest: "0".repeat(64) } });
+  assert.equal(retirementMatchesCompletion(changed, { ...acknowledgment, completionDigest: canonicalDigest(changed) }), false);
+  assert.equal(retirementMatchesCompletion(completion, { ...acknowledgment, resultDigest: "0".repeat(64) }), false);
+  assert.equal(effectRetirement.safeParse({ ...acknowledgment, target: { ...acknowledgment.target, preparedDigest: "0".repeat(64) } }).success, false);
+  if (acknowledgment.retired.backend !== "broker") assert.fail();
+  const author = { name: "Fixture", email: "fixture@example.com", unixSeconds: 1 };
+  const largePrepared = brokerPrepared.parse({ ...prepared, recipe: { kind: "commit", plan: { format: "sha1", tree: { format: "sha1", hex: "f".repeat(40) },
+    parent: null, author, committer: author, message: "\x01".repeat(65536) } } });
+  const largeTarget = { ...completion.target, preparedDigest: canonicalDigest(largePrepared) }, largeStart = { ...facts.start, preparedDigest: largeTarget.preparedDigest };
+  const large = effectCompletion.parse({ ...completion, target: largeTarget, evidence: { ...completion.evidence, start: largeStart } });
+  const largeAcknowledgment = effectRetirement.parse({ ...acknowledgment, target: largeTarget, completionDigest: canonicalDigest(large), retired: { backend: "broker", receipt: {
+    ...largeTarget, prepared: largePrepared, phase: { ...acknowledgment.retired.receipt.phase, start: largeStart,
+      evidenceDigest: canonicalDigest({ ...facts, start: largeStart, kind: "completed", result: completion.result }) } } } });
+  assert.ok(Buffer.byteLength(JSON.stringify(largeAcknowledgment)) > 262144, "A valid escaped commit plan exceeds the historical runtime receipt bound");
+  assert.equal(retirementMatchesCompletion(large, largeAcknowledgment), true);
+});
+
+test("versioned runtime retirement retains its actual container exit and refuses substituted death evidence", () => {
+  const key = { ...target(), backend: "runtime" }, exit = { containerId: "c".repeat(64), finishedAt: new Date().toISOString(), exitCode: 0, noDescendants: true, evidenceDigest: "d".repeat(64) };
+  const completion = effectCompletion.parse({ kind: "completed", version: 2, target: key, result: { text: "exact\0output", isError: false }, evidence: { backend: "runtime", exit } });
+  const acknowledgment = effectRetirement.parse({ version: 2, target: key, completionDigest: canonicalDigest(completion), resultDigest: canonicalDigest(completion.result),
+    retired: { backend: "runtime", receipt: { jobId: key.jobId, generation: key.generation, operationId: key.operationId, attemptId: key.attemptId,
+      inputDigest: key.inputDigest, toolKind: "read", containerName: `crew-attempt-${key.attemptId}`, phase: { kind: "retired", resultDigest: canonicalDigest(completion.result), exit } } } });
+  assert.equal(retirementMatchesCompletion(completion, acknowledgment), true);
+  if (acknowledgment.retired.backend !== "runtime") assert.fail();
+  const changed = effectRetirement.parse({ ...acknowledgment, retired: { ...acknowledgment.retired, receipt: { ...acknowledgment.retired.receipt,
+    phase: { ...acknowledgment.retired.receipt.phase, exit: { ...exit, evidenceDigest: "0".repeat(64) } } } } });
+  assert.equal(retirementMatchesCompletion(completion, changed), false);
 });

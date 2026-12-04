@@ -10,6 +10,7 @@ import test from "node:test";
 import { z } from "zod";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { brokerAttempt, brokerIntent, brokerTarget, brokerHandle, brokerPrepared } from "../../src/service/job-broker-contract.ts";
+import { effectCompletion, effectRetirement, retirementMatchesCompletion } from "../../src/service/job-effect-contract.ts";
 
 const executable = new URL("../../.proof/bin/job-runtime-launch", import.meta.url).pathname;
 const driver = new URL("../fixtures/job-broker-state.mts", import.meta.url);
@@ -133,6 +134,12 @@ test("spent gates never replay; retained completion and ACK survive replacement 
     const adoption = { jobId: value.jobId, previousGeneration: 1, adoptionId: randomUUID() };
     assert.deepEqual(await current.call("adopt", adoption), { code: "broker_recovery_required" });
     const retired = result(await current.call("ack", target, canonicalDigest(complete.result)));
+    const observed = brokerAttempt.parse(completed); if (observed.phase.kind !== "completed") assert.fail();
+    const { kind: _, result: savedResult, ...evidence } = observed.phase;
+    const completion = effectCompletion.parse({ kind: "completed", version: 2, target, result: savedResult, evidence: { backend: "broker", ...evidence } });
+    const acknowledgment = effectRetirement.parse({ version: 2, target, resultDigest: canonicalDigest(savedResult), completionDigest: canonicalDigest(completion),
+      retired: { backend: "broker", receipt: retired } });
+    assert.equal(retirementMatchesCompletion(completion, acknowledgment), true);
     await current.kill(); current = await reopen(f);
     assert.deepEqual(result(await current.call("ack", target, canonicalDigest(complete.result))), retired);
     assert.equal(result(await current.call("adopt", adoption)), 2);

@@ -1,12 +1,17 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { join } from "node:path";
 import test from "node:test";
-import { episodeFixture as fixture } from "./job-episode-fixtures.ts";
+import { episodeFixture as fixture, localEpisodeCapture } from "./job-episode-fixtures.ts";
+import { controllerFixture } from "./job-controller-fixtures.ts";
+import { JobEpisodes } from "../../src/service/job-episodes.ts";
+import { withJobModelWorker } from "../../src/service/job-model-worker.ts";
+import { effectCompletion, effectRetirement } from "../../src/service/job-effect-contract.ts";
 import { JobCommands } from "../../src/service/job-commands.ts";
-import { episodeManifest, episodeSourceFacts } from "../../src/service/job-episode-state.ts";
+import { episodeManifest, episodeSourceFacts, episodeEffectSourceFacts, episodeRollover } from "../../src/service/job-episode-state.ts";
 import { codingJson } from "../../src/service/coding-json.ts";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
-import { OperationRefused } from "../../src/service/job-operations.ts";
+import { JobOperations, OperationRefused } from "../../src/service/job-operations.ts";
 import { codingSummarySource } from "../../src/service/job-episode-summary-source.ts";
 import { parseCodingCheckpoint } from "../../src/service/pi-coding-state.ts";
 
@@ -17,7 +22,7 @@ test("a full continuation source records exact consumed membership, queued ident
   if (captured.kind !== "source_captured") throw new Error("Missing full source");
   assert.deepEqual(await f.capture(), captured);
   const { rows: [row] } = await f.pool.query("SELECT body FROM birbcrew_ts.job_artifacts WHERE artifact_id=$1", [captured.sourceId]);
-  const body = zSource(codingJson.read(row.body)), manifest = episodeManifest.parse(body.manifest), facts = episodeSourceFacts.parse(body.facts);
+  const body = zSource(codingJson.read(row.body)), manifest = episodeManifest.parse(body.manifest), facts = episodeEffectSourceFacts.parse(body.facts);
   assert.deepEqual(body.checkpoint, f.before); assert.equal(canonicalDigest(body), captured.sourceDigest);
   assert.equal(manifest.ownerSet.count, 1); assert.equal(manifest.pendingSet.count, 1); assert.equal(manifest.pendingSet.digest, canonicalDigest(facts.pending));
   assert.equal(facts.pending[0].commandId, f.commandId); assert.equal(facts.owners.some(owner => owner.commandId === f.commandId), false);
@@ -108,4 +113,69 @@ test("the active episode foreign key rejects an existing episode belonging to an
   assert.equal((await f.job()).activeEpisode, f.predecessorId);
 });
 
-function zSource(input: unknown) { const body = codingSummarySource.parse(input); if (body.version !== 2) throw new Error("Missing complete source facts"); return body; }
+function zSource(input: unknown) { const body = codingSummarySource.parse(input); if (body.version !== 3) throw new Error("Missing complete source facts"); return body; }
+
+test("a generic retirement settles rollover and the new source retains backend, preparation and evidence facts", async t => {
+  const f = await controllerFixture(t), episodes = new JobEpisodes(), journal = new JobOperations();
+  await f.store.transaction(db => episodes.pinProfile(db, f.key, f.profile)); await f.controller().tick(f.key, f.context);
+  // Runtime metadata is controlled; this test exercises actual SQL retirement
+  // and source capture, with real local workspace traversal below.
+  const execution = await f.store.transaction(db => f.executions.acquire(db, f.key)); if (execution.kind !== "acquired") assert.fail();
+  const scope = { ...f.key, generation: execution.execution.generation }, workerScope = { ...scope, workerId: execution.execution.workerId }, job = await f.job();
+  const operation = await f.store.transaction(db => journal.reserve(db, { ...scope, episodeId: job.activeEpisode, nativeCallId: "retirement-source", kind: "read", input: { path: "saved.txt" } }));
+  const target = { ...scope, operationId: operation.operationId, attemptId: operation.attemptId }; assert.ok(operation.preparedDigest);
+  await f.store.transaction(db => journal.claimStart(db, target));
+  const exit = { containerId: "b".repeat(64), finishedAt: new Date().toISOString(), exitCode: 0, noDescendants: true, evidenceDigest: "c".repeat(64) };
+  const completion = effectCompletion.parse({ kind: "completed", version: 2, target: { ...target, backend: "runtime", inputDigest: operation.inputDigest, preparedDigest: operation.preparedDigest },
+    result: { text: "retained\0bytes", isError: false }, evidence: { backend: "runtime", exit } });
+  await f.store.transaction(db => journal.completeEvidence(db, completion)); await f.store.transaction(db => journal.delivered(db, target));
+  await assert.rejects(f.store.transaction(db => episodes.request(db, { ...f.key, reason: "context" })), refused("operation_busy"));
+  const acknowledgment = effectRetirement.parse({ version: 2, target: completion.target, resultDigest: canonicalDigest(completion.result), completionDigest: canonicalDigest(completion),
+    retired: { backend: "runtime", receipt: { jobId: target.jobId, generation: target.generation, operationId: target.operationId, attemptId: target.attemptId, inputDigest: operation.inputDigest, toolKind: operation.kind, containerName: `crew-attempt-${operation.attemptId}`,
+      phase: { kind: "retired", resultDigest: canonicalDigest(completion.result), exit } } } });
+  await f.store.transaction(db => journal.acknowledgeEffectResult(db, { ownerId: f.key.ownerId, observation: acknowledgment }));
+  await withJobModelWorker({ ...f.config, directory: join(f.config.directory, f.key.jobId), jobId: f.key.jobId }, f.store, worker => worker.release(workerScope, f.runtime));
+  await f.store.transaction(db => episodes.request(db, { ...f.key, reason: "context" }));
+  const claim = await f.store.transaction(db => f.executions.acquire(db, f.key)); if (claim.kind !== "acquired") assert.fail();
+  const captureScope = { ...f.key, generation: claim.execution.generation, workerId: claim.execution.workerId };
+  const assigned = await f.store.transaction(db => episodes.assignCapture(db, captureScope));
+  if (assigned.kind !== "source_pending" || assigned.capture.kind !== "scoped") assert.fail();
+  const capture = await localEpisodeCapture(t, f.key.jobId, f.config.installationId);
+  const observation = await capture({ jobId: f.key.jobId, generation: captureScope.generation, captureId: assigned.capture.captureId });
+  await f.store.transaction(db => episodes.capture(db, { ...captureScope, observation, installationId: f.config.installationId }));
+  const { rows: [row] } = await f.pool.query("SELECT body FROM birbcrew_ts.job_artifacts WHERE artifact_id=$1", [assigned.sourceId]);
+  const source = zSource(codingJson.read(row.body)), facts = episodeEffectSourceFacts.parse(source.facts);
+  assert.equal(facts.operations.length, 1); const saved = facts.operations[0]; assert.equal(saved.backend, "runtime");
+  assert.equal(saved.preparedDigest, operation.preparedDigest); assert.equal(saved.state.kind, "completed");
+  if (saved.state.kind !== "completed") assert.fail();
+  assert.equal(saved.state.evidenceVersion, 2); assert.equal(saved.state.evidenceDigest, canonicalDigest(completion.evidence));
+  assert.equal(saved.state.acknowledgmentDigest, canonicalDigest(acknowledgment)); assert.equal(source.version, 3);
+});
+
+test("a retained version-2 source still summarizes and activates without rewriting its body or digest", async t => {
+  const f = await fixture(t), drafts: ReturnType<typeof codingSummarySource.parse>[] = [], discard = new Error("discard new-format capture");
+  // Read the actual sealed context in a transaction that is rolled back, then
+  // seed the historical format under the same immutable-source constraints.
+  await assert.rejects(f.store.transaction(async db => {
+    const captured = await f.episodes.capture(db, { ...f.scope, observation: f.observation, installationId: f.config.installationId });
+    if (captured.kind !== "source_captured") assert.fail();
+    const { rows: [row] } = await db.query("SELECT body FROM birbcrew_ts.job_artifacts WHERE artifact_id=$1", [captured.sourceId]);
+    drafts.push(codingSummarySource.parse(codingJson.read(row.body))); throw discard;
+  }), error => error === discard);
+  const draft = codingSummarySource.parse(drafts[0]); if (draft.version !== 3) assert.fail();
+  const facts = episodeEffectSourceFacts.parse(draft.facts); assert.equal(facts.operations.length, 0);
+  const manifest = episodeManifest.parse({ ...episodeManifest.parse(draft.manifest), version: 2 });
+  const legacy = codingSummarySource.parse({ ...draft, version: 2, manifest, facts: episodeSourceFacts.parse({ ...facts, operations: [] }) });
+  if (f.assigned.kind !== "source_pending") assert.fail();
+  const { kind: _, capture: __, ...identity } = f.assigned;
+  const retained = episodeRollover.parse({ ...identity, kind: "source_captured", sourceDigest: canonicalDigest(legacy) });
+  await f.store.transaction(async db => {
+    await db.query("INSERT INTO birbcrew_ts.job_artifacts(owner_id,job_id,artifact_id,body) VALUES($1,$2,$3,$4)", [f.key.ownerId, f.key.jobId, f.assigned.sourceId, codingJson.stringify(legacy)]);
+    await db.query("UPDATE birbcrew_ts.job_episodes SET manifest=$3,rollover=$4 WHERE owner_id=$1 AND episode_id=$2", [f.key.ownerId, f.predecessorId, codingJson.stringify(manifest), codingJson.stringify(retained)]);
+  });
+  const before = (await f.pool.query("SELECT body::text AS body FROM birbcrew_ts.job_artifacts WHERE artifact_id=$1", [f.assigned.sourceId])).rows[0].body;
+  assert.deepEqual(await f.capture(), retained); await f.summarize(); await f.activate();
+  const after = (await f.pool.query("SELECT body,body::text AS encoded FROM birbcrew_ts.job_artifacts WHERE artifact_id=$1", [f.assigned.sourceId])).rows[0];
+  assert.equal(after.encoded, before); assert.deepEqual(codingJson.read(after.body), legacy); assert.equal(canonicalDigest(codingJson.read(after.body)), canonicalDigest(legacy));
+  assert.equal(f.requests(), 2);
+});

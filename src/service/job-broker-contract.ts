@@ -68,13 +68,14 @@ const launch = z.discriminatedUnion("kind", [
   launched.extend({ kind: z.literal("spent") }),
 ]);
 export const brokerCompletedPhase = launched.extend({ kind: z.literal("completed"), result: operationResult, exit: brokerExit, death: brokerDeath, outputDigest: digest });
+export const brokerRetiredPhase = launched.extend({ kind: z.literal("retired"), resultDigest: digest, evidenceDigest: digest, death: brokerDeath });
 export const brokerPhase = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("intent") }),
   z.strictObject({ kind: z.literal("gated"), handle: brokerHandle }),
   launched.extend({ kind: z.literal("gate_spent") }),
   launched.extend({ kind: z.literal("running") }),
   brokerCompletedPhase,
-  launched.extend({ kind: z.literal("retired"), resultDigest: digest, evidenceDigest: digest, death: brokerDeath }),
+  brokerRetiredPhase,
   z.strictObject({ kind: z.literal("uncertain"), launch, reason: z.enum(["service_restarted", "launch_unproven", "result_unproven", "termination_requested"]), death: brokerDeath.nullable() }),
 ]);
 export const brokerAttempt = brokerIntent.safeExtend({ phase: brokerPhase }).refine(value => {
@@ -96,6 +97,7 @@ export const brokerAttempt = brokerIntent.safeExtend({ phase: brokerPhase }).ref
   return true;
 });
 export type BrokerAttempt = z.infer<typeof brokerAttempt>;
+export const brokerRetirement = brokerAttempt.safeExtend({ phase: brokerRetiredPhase });
 export const brokerRegistryIdentity = z.strictObject({ installationId: uuid, instanceId: uuid, policyDigest: digest });
 export const brokerRegistry = brokerRegistryIdentity.extend({ version: z.literal(1),
   jobs: z.array(brokerAuthority).max(1024), attempts: z.array(brokerAttempt).max(4096) }).refine(value =>

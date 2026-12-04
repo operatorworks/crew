@@ -1,4 +1,4 @@
-import { operationCompletion, effectCompletion, completionContainerExit } from "./job-effect-contract.ts";
+import { operationCompletion, effectCompletion, effectRetirement, retirementMatchesCompletion, completionContainerExit } from "./job-effect-contract.ts";
 import { containerCompletion, containerExitEvidence, operationResult, workerTermination } from "./job-operation-contract.ts";
 import { codingJson } from "./coding-json.ts";
 import { randomUUID } from "node:crypto";
@@ -124,7 +124,7 @@ export class JobOperations {
   private async requireSettled(db: PoolClient, jobId: string,linkedOperationId:string|null) {
     const { rowCount } = await db.query(`SELECT 1 WHERE birbcrew_ts.job_has_other_holding_operation($1,$2)
       UNION ALL SELECT 1 FROM birbcrew_ts.job_operations op JOIN birbcrew_ts.job_recovery_cleanups c ON c.job_id=op.job_id AND c.generation=op.generation
-        WHERE op.job_id=$1 AND op.state->>'kind'='completed' AND op.delivered_at IS NOT NULL AND op.runtime_result_receipt IS NULL
+        WHERE op.job_id=$1 AND op.state->>'kind'='completed' AND op.delivered_at IS NOT NULL AND NOT birbcrew_ts.job_result_acknowledged(op.runtime_result_receipt,op.effect_result_receipt)
       UNION ALL SELECT 1 FROM birbcrew_ts.job_model_segments WHERE job_id=$1 AND state->>'kind' IN ('reserved','started') LIMIT 1`, [jobId,linkedOperationId]);
     if (rowCount) throw new OperationRefused("recovery_required");
   }
@@ -417,9 +417,29 @@ export class JobOperations {
     if (saved.state.kind !== "completed" || !completionContainerExit(saved.state) || observed.phase.kind !== "retired" || saved.inputDigest !== observed.inputDigest || saved.kind !== observed.toolKind ||
         observed.containerName !== `crew-attempt-${saved.attemptId}` || observed.phase.resultDigest !== canonicalDigest(saved.state.result) ||
         canonicalDigest(observed.phase.exit) !== canonicalDigest(completionContainerExit(saved.state))) throw new OperationRefused("operation_conflict");
-    const { rows: [row] } = await db.query("SELECT runtime_result_receipt FROM birbcrew_ts.job_operations WHERE operation_id=$1", [saved.operationId]);
+    const { rows: [row] } = await db.query("SELECT runtime_result_receipt,effect_result_receipt FROM birbcrew_ts.job_operations WHERE operation_id=$1", [saved.operationId]);
+    if (row.effect_result_receipt) {
+      const acknowledgment = effectRetirement.parse(codingJson.read(row.effect_result_receipt));
+      if (acknowledgment.retired.backend !== "runtime" || canonicalDigest(acknowledgment.retired.receipt) !== canonicalDigest(observed)) throw new OperationRefused("operation_conflict");
+      return observed;
+    }
     if (row.runtime_result_receipt && canonicalDigest(row.runtime_result_receipt) !== canonicalDigest(observed)) throw new OperationRefused("operation_conflict");
     await db.query("UPDATE birbcrew_ts.job_operations SET runtime_result_receipt=$2 WHERE operation_id=$1", [saved.operationId, JSON.stringify(observed)]);
+    return observed;
+  }
+  async acknowledgeEffectResult(db: PoolClient, input: unknown) {
+    const value = z.strictObject({ ownerId, observation: effectRetirement }).parse(input), observed = value.observation;
+    if (value.ownerId !== observed.target.ownerId) throw new OperationRefused("operation_conflict");
+    const saved = await this.forAttempt(db, observed.target), completion = effectCompletion.safeParse(saved.state);
+    if (!completion.success || !retirementMatchesCompletion(completion.data, observed) ||
+      (observed.retired.backend === "runtime" && observed.retired.receipt.toolKind !== saved.kind)) throw new OperationRefused("operation_conflict");
+    const { rows: [row] } = await db.query("SELECT runtime_result_receipt,effect_result_receipt FROM birbcrew_ts.job_operations WHERE operation_id=$1", [saved.operationId]);
+    if (row.runtime_result_receipt) {
+      if (observed.retired.backend !== "runtime" || canonicalDigest(row.runtime_result_receipt) !== canonicalDigest(observed.retired.receipt)) throw new OperationRefused("operation_conflict");
+      return observed;
+    }
+    if (row.effect_result_receipt && canonicalDigest(codingJson.read(row.effect_result_receipt)) !== canonicalDigest(observed)) throw new OperationRefused("operation_conflict");
+    await db.query("UPDATE birbcrew_ts.job_operations SET effect_result_receipt=$2 WHERE operation_id=$1", [saved.operationId, codingJson.stringify(observed)]);
     return observed;
   }
   async claimStart(db: PoolClient, input: unknown) {

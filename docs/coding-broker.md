@@ -378,9 +378,9 @@ hash preservation. The real archive fixture now retains both historical and
 versioned results, including an ACK and exact Unicode/null output. Broker and
 allocator schema tests use explicitly synthetic receipts; actual process and
 allocator qualification remain the separate current-host proofs. The enabled
-catalog is still the six workspace tools. All-backend ACK, cleanup, recovery
-and episode-source coverage remain integration requirements before enabling
-publication tools.
+catalog is still the six workspace tools. Production dispatch and complete
+backend cleanup/recovery remain integration requirements before enabling
+publication tools. Versioned retirement and source facts are described below.
 
 
 ## Fixed broker scope resources
@@ -525,3 +525,38 @@ without sending a service termination request. It waits for the unchanged
 150-second production timer, requires timeout exit 124 and actual whole-cgroup
 death, verifies that the heartbeat stopped, and confirms the outside same-UID
 peer survived. The proof does not use a shorter compiled test deadline.
+
+
+## Result retirement and continuation sources
+
+Version-2 retirement binds the complete journal target, result digest and
+completion digest to a typed physical receipt. Runtime retirement preserves
+its exact container exit. Broker retirement must match its saved handle,
+committed start, death and complete physical-evidence digest. Allocator
+retirement matches the captured candidate receipt and settled copy; it does
+not assert that the allocator daemon died.
+
+Migration 081 adds an immutable `effect_result_receipt` alongside the historical
+`runtime_result_receipt`. Each operation retains one representation. Replaying
+an acknowledgment through the other API verifies the same runtime receipt and
+preserves the stored form. The journal validates the exact completion and result
+hashes before recording retirement; SQL additionally binds its target and
+backend-specific facts to the saved row. A complete broker plan can exceed the
+old runtime receipt bound when JSON escapes its text, so new receipts have a
+separate 1 MiB bound.
+
+Readiness, model admission, queued controls and episode capture recognize both
+receipt forms. New continuation sources use version 3 and record backend,
+prepared digest, evidence version/digest and acknowledgment digest for each
+completed operation. Existing version-2 sources retain their original fields,
+bytes and hashes, and remain valid for summary and activation. These facts
+remain reference data and cannot supply owner provenance or publication grants.
+
+Actual PostgreSQL tests cover immutable retirement, incompatible evidence,
+legacy/versioned retries, rollover admission and source capture. A retained
+version-2 source is summarized and activated without rewriting it. The real
+archive/restore proof preserves both legacy and new acknowledgment columns,
+occupied slots, original first-start claims and exact Unicode/NUL results.
+Broker and allocator receipt-binding contract tests use synthetic values;
+production dispatch and all-backend cleanup still need integration before
+publication tools become available.

@@ -2,9 +2,10 @@ import { z } from "zod";
 import { canonicalDigest } from "./canonical-json.ts";
 import { containerCompletion, containerExitEvidence, operationResult } from "./job-operation-contract.ts";
 import { physicalStartTarget } from "./job-physical-start-contract.ts";
-import { brokerCompletedPhase } from "./job-broker-contract.ts";
+import { brokerCompletedPhase, brokerRetirement } from "./job-broker-contract.ts";
 import { candidateReceipt } from "./job-candidate-contract.ts";
-import { candidateSettlement } from "./job-candidate-lifecycle.ts";
+import { candidateSettlement, candidateRetirement } from "./job-candidate-lifecycle.ts";
+import { runtimeRetirement } from "./job-runtime-state.ts";
 
 export const operationEvidence = z.discriminatedUnion("backend", [
   z.strictObject({ backend: z.literal("runtime"), exit: containerExitEvidence }),
@@ -30,6 +31,45 @@ export const effectCompletion = z.strictObject({ kind: z.literal("completed"), v
  * changes the historical result, ACK or source digest. */
 export const operationCompletion = z.union([containerCompletion, effectCompletion]);
 export type OperationCompletion = z.infer<typeof operationCompletion>;
+const digest = z.string().regex(/^[a-f0-9]{64}$/);
+const attemptTarget = physicalStartTarget.pick({ jobId: true, generation: true, operationId: true, attemptId: true });
+export const effectRetirement = z.strictObject({ version: z.literal(2), target: physicalStartTarget, resultDigest: digest, completionDigest: digest,
+  retired: z.discriminatedUnion("backend", [
+    z.strictObject({ backend: z.literal("runtime"), receipt: runtimeRetirement }),
+    z.strictObject({ backend: z.literal("broker"), receipt: brokerRetirement }),
+    z.strictObject({ backend: z.literal("allocator"), receipt: candidateRetirement }),
+  ]) }).refine(value => Buffer.byteLength(JSON.stringify(value)) <= 1024 * 1024).refine(value => {
+  const { target, retired } = value;
+  if (target.backend !== retired.backend || canonicalDigest(attemptTarget.strip().parse(target)) !== canonicalDigest(attemptTarget.strip().parse(retired.receipt))) return false;
+  switch (retired.backend) {
+    case "runtime": return retired.receipt.inputDigest === target.inputDigest && retired.receipt.containerName === `crew-attempt-${target.attemptId}` && retired.receipt.phase.resultDigest === value.resultDigest;
+    case "broker": return canonicalDigest(physicalStartTarget.strip().parse(retired.receipt)) === canonicalDigest(target) && retired.receipt.phase.resultDigest === value.resultDigest;
+    case "allocator": return true;
+    default: { const exhaustive: never = retired; return exhaustive; }
+  }
+});
+export type EffectRetirement = z.infer<typeof effectRetirement>;
+/** Compare the physical retirement with the exact committed completion. A
+ * candidate retires its copy receipt, without claiming allocator process death. */
+export function retirementMatchesCompletion(completion: z.infer<typeof effectCompletion>, acknowledgment: EffectRetirement) {
+  if (canonicalDigest(completion.target) !== canonicalDigest(acknowledgment.target) || canonicalDigest(completion) !== acknowledgment.completionDigest ||
+    canonicalDigest(completion.result) !== acknowledgment.resultDigest) return false;
+  const { evidence } = completion, { retired } = acknowledgment;
+  switch (retired.backend) {
+    case "runtime": return evidence.backend === "runtime" && canonicalDigest(retired.receipt.phase.exit) === canonicalDigest(evidence.exit);
+    case "broker": {
+      if (evidence.backend !== "broker") return false;
+      const { backend: _, ...facts } = evidence;
+      const phase = retired.receipt.phase;
+      return phase.evidenceDigest === canonicalDigest(brokerCompletedPhase.parse({ ...facts, kind: "completed", result: completion.result })) &&
+        canonicalDigest(phase.handle) === canonicalDigest(evidence.handle) && canonicalDigest(phase.start) === canonicalDigest(evidence.start) && canonicalDigest(phase.death) === canonicalDigest(evidence.death);
+    }
+    case "allocator": return evidence.backend === "allocator" && retired.receipt.candidateId === evidence.receipt.candidateId &&
+      retired.receipt.requestDigest === evidence.receipt.requestDigest && retired.receipt.phase.receiptDigest === canonicalDigest(evidence.receipt) &&
+      canonicalDigest(retired.receipt.phase.settlement) === canonicalDigest(evidence.settlement);
+    default: { const exhaustive: never = retired; return exhaustive; }
+  }
+}
 export function completionFinishedAt(value: OperationCompletion) {
   if ("exit" in value) return value.exit.finishedAt;
   switch (value.evidence.backend) {

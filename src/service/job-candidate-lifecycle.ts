@@ -16,12 +16,15 @@ export const candidateActor = z.strictObject({ bootId: uuid, pid: z.int().positi
 export const candidateSettlement = z.strictObject({ actor: candidateActor, observedBy: candidateActor,
   settledAt: z.iso.datetime(), noActiveCopy: z.literal(true), evidenceDigest: digest })
   .refine(({ evidenceDigest, ...evidence }) => evidenceDigest === canonicalDigest(evidence) && evidence.actor.bootId === evidence.observedBy.bootId);
+export const candidateRetiredPhase = z.strictObject({ kind: z.literal("retired"), receiptDigest: digest, settlement: candidateSettlement });
 export const candidateAttempt = candidateInspection.extend({ actor: candidateActor, phase: z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("intent") }),
   z.strictObject({ kind: z.literal("completed"), receipt: candidateReceipt, settlement: candidateSettlement }),
-  z.strictObject({ kind: z.literal("retired"), receiptDigest: digest, settlement: candidateSettlement }),
+  candidateRetiredPhase,
   z.strictObject({ kind: z.literal("uncertain"), reason: z.enum(["capture_interrupted", "capture_refused", "artifact_unproven"]), settlement: candidateSettlement.nullable() }),
 ]) });
+export const candidateRetirement = candidateAttempt.extend({ phase: candidateRetiredPhase })
+  .refine(value => canonicalDigest(value.actor) === canonicalDigest(value.phase.settlement.actor));
 export const candidateRegistry = z.strictObject({ version: z.literal(1), authority: candidateAuthority.nullable(), attempts: z.array(candidateAttempt).max(256) })
   .refine(value => {
     const authority = value.authority;
