@@ -11,7 +11,8 @@ import { workspaceSnapshotRequest } from "./job-workspace-snapshot-contract.ts";
 import { RuntimeRefused } from "./job-runtime-state.ts";
 import { candidateCaptureRequest } from "./job-candidate-contract.ts";
 import { CandidateStorage } from "./job-candidate-storage.ts";
-import { captureCandidate, candidateReceiptFromManifest } from "./job-candidates.ts";
+import { captureCandidate } from "./job-candidates.ts";
+import { candidateReceiptFromManifest } from "./job-candidate-contract.ts";
 import { candidateRegistry, candidateControlRequest, candidateAttempt, observeCandidateActor, observeCandidateSettlement,
   adoptCandidateAuthority, synchronizeCandidateAuthority, sealCandidateAuthority, reserveCandidateCapture, replaceCandidateAttempt,
   acknowledgeCandidate, type CandidateRegistry, type CandidateAttempt } from "./job-candidate-lifecycle.ts";

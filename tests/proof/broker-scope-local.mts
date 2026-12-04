@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { ensureImageSelector, VM, createHttpHooks } from "@earendil-works/gondolin";
 import { z } from "zod";
+import { stageBrokerPrograms } from "./broker-programs-local.mts";
 
 assert.equal(process.platform,"linux"); assert.equal(process.versions.node,"24.22.3");
 const arch = z.enum(["arm64","x64"]).parse(process.arch), imageId = arch === "arm64" ? "54dcf475-f250-58af-9aec-79b62dab0ad1" : "4f070f59-d228-53fd-bdcc-0ad0c8c9e7f9";
@@ -17,6 +18,7 @@ if (isAbsolute(qemu)) process.env.PATH = dirname(qemu) + ":" + (process.env.PATH
 const image = await ensureImageSelector(imageId,arch === "arm64" ? "aarch64" : "x86_64"), directory = await mkdtemp(join(tmpdir(),"crew-broker-scope-"));
 const repository = new URL("../../",import.meta.url), prefix = "/opt/crew-broker-scope";
 const inputs: Array<{ path: string; digest: string }> = [], hash = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+for (const path of ["tests/proof/broker-scope-local.mts", "tests/proof/broker-programs-local.mts"]) inputs.push({ path, digest: hash(await readFile(new URL(path, repository))) });
 const { httpHooks } = createHttpHooks({ allowedHosts: [] });
 let vm: VM | null = null, pid: number | null = null, birth: string | null = null;
 async function observedBirth(target: number) {
@@ -28,6 +30,7 @@ try {
   vm = await VM.create({ sandbox: { vmm: "qemu", qemuPath: qemu, accel: "kvm", cpu: "host", imagePath: image.assetDir, netEnabled: false, autoRestart: false },
     httpHooks, vfs: null, rootfs: { mode: "cow", size: "8G" }, tmpfs: {}, env: {}, cpus: 2, memory: "1G", startTimeoutMs: 60000 });
   await vm.start(); pid = z.int().positive().parse(vm.getHostPid()); birth = await observedBirth(pid); assert.ok(birth);
+  const hostPrograms = await stageBrokerPrograms(vm);
   assert.equal((await stat(`/proc/${pid}`)).uid,process.getuid?.());
   const activeVm = vm;
   async function stage(path: string,bytes: Buffer) {
@@ -35,8 +38,10 @@ try {
     inputs.push({ path, digest: hash(bytes) });
   }
   for (const path of ["src/service/job-broker-launch-contract.ts", "src/service/job-broker-processes.ts", "src/service/job-broker-contract.ts", "src/service/job-broker-state.ts", "src/service/job-broker.ts", "tests/fixtures/job-broker-state.mts",
-    "src/service/job-operation-contract.ts", "src/service/job-workspace-contract.ts", "src/service/job-physical-start-contract.ts", "src/service/job-git-network.ts", "src/service/job-git-objects.ts",
-    "src/service/job-github-contract.ts", "src/service/canonical-json.ts", "tests/proof/broker-scope-guest.mts", "tests/proof/broker-scope-child.mjs", "tests/proof/broker-parent-child.mjs", "tests/proof/broker-resource-child.mjs", "tests/proof/broker-resource-entry.cjs"]) await stage(path,await readFile(new URL(path,repository)));
+    "src/service/job-operation-contract.ts", "src/service/job-workspace-contract.ts", "src/service/job-candidate-contract.ts", "src/service/job-candidate-tree.ts", "src/service/job-physical-start-contract.ts", "src/service/job-git-network.ts", "src/service/job-git-objects.ts",
+    "src/service/job-github-contract.ts", "src/service/job-github.ts", "src/service/job-broker-worker.ts", "src/service/job-broker-worker-contract.ts", "src/service/job-broker-wire.ts",
+    "src/service/job-broker-credential-contract.ts", "src/service/job-broker-credentials.ts", "src/service/job-broker-git.ts", "src/service/job-git-bundle-contract.ts",
+    "src/service/canonical-json.ts", "tests/proof/broker-ssh-guest.mts", "tests/proof/broker-worker-guest.mts", "tests/proof/broker-scope-guest.mts", "tests/proof/broker-scope-child.mjs", "tests/proof/broker-parent-child.mjs", "tests/proof/broker-resource-child.mjs", "tests/proof/broker-resource-entry.cjs"]) await stage(path,await readFile(new URL(path,repository)));
   inputs.push({ path: "packaging/coding-tools/quota-guard.h", digest: hash(await readFile(new URL("packaging/coding-tools/quota-guard.h", repository))) });
   async function dependency(local: URL,destination: string) {
     for (const entry of await readdir(local,{ withFileTypes: true })) {
@@ -46,6 +51,7 @@ try {
     }
   }
   await dependency(new URL("node_modules/zod/",repository),"node_modules/zod");
+  await dependency(new URL("node_modules/yaml/",repository),"node_modules/yaml");
   await dependency(new URL("packages/client/dist/", repository), "node_modules/@birbcrew/client/dist");
   await stage("node_modules/@birbcrew/client/package.json", await readFile(new URL("packages/client/package.json", repository)));
   const source = new URL("native/job-broker-launch.c",repository), binary = join(directory,"job-broker-launch");
@@ -61,12 +67,18 @@ try {
   inputs.push({ path: "native/job-broker-service-launch.c", digest: hash(await readFile(serviceSource)) });
   execFileSync("cc", ["-static", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", fileURLToPath(serviceSource), "-o", serviceBinary], { timeout: 30000 });
   await stage("bin/job-broker-service-launch", await readFile(serviceBinary));
+  for (const [sourceName, destination] of [["job-git-credential", "bin/job-git-credential"], ["job-git-push-guard", "hooks/pre-push"]]) {
+    const source = new URL(`native/${sourceName}.c`, repository), target = join(directory, sourceName);
+    inputs.push({ path: `native/${sourceName}.c`, digest: hash(await readFile(source)) });
+    execFileSync("cc", ["-static", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", fileURLToPath(source), "-o", target], { timeout: 30000 });
+    await stage(destination, await readFile(target));
+  }
   const resourceSource = new URL("tests/proof/broker-resource-probe.c", repository), resourceBinary = join(directory, "broker-resource-probe");
   inputs.push({ path: "tests/proof/broker-resource-probe.c", digest: hash(await readFile(resourceSource)) });
   execFileSync("cc", ["-static", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", fileURLToPath(resourceSource), "-o", resourceBinary], { timeout: 30000 });
   await stage("bin/broker-resource-probe", await readFile(resourceBinary));
   await stage("bin/job-broker-launch",await readFile(binary)); await stage("package.json",Buffer.from('{"type":"module","private":true}'));
-  const permissions = await vm.exec(["/bin/chmod","0555",`${prefix}/bin/job-workspace`, `${prefix}/bin/job-broker-launch`, `${prefix}/bin/job-broker-service-launch`, `${prefix}/bin/broker-resource-probe`]); assert.equal(permissions.exitCode,0,permissions.stderr);
+  const permissions = await vm.exec(["/bin/chmod","0555",`${prefix}/bin/job-workspace`, `${prefix}/bin/job-broker-launch`, `${prefix}/bin/job-broker-service-launch`, `${prefix}/bin/broker-resource-probe`, `${prefix}/bin/job-git-credential`, `${prefix}/hooks/pre-push`]); assert.equal(permissions.exitCode,0,permissions.stderr);
   const owners = await vm.exec(["/bin/chown", "-R", "0:0", prefix]); assert.equal(owners.exitCode, 0, owners.stderr);
   const token = randomUUID(); await vm.fs.writeFile("/run/crew-broker-scope-owned-guest.json",JSON.stringify({ token, imageId }));
   const result = await vm.exec(["/usr/bin/node",`${prefix}/tests/proof/broker-scope-guest.mts`,token],{ env: { NODE_OPTIONS: "", NODE_PATH: "" }, signal: AbortSignal.timeout(240000) });
@@ -84,11 +96,15 @@ try {
     nativeHardDeadline: z.literal(true), forgedDeadlineRefused: z.literal(true),
     managerDeathKilledNativeScope: z.literal(true), wrongParentRefusedBeforeScope: z.literal(true),
     retainedRegistryAndActualScopes: z.literal(true), failedCleanupStillTerminatesOtherAttempts: z.literal(true), absentLaunchRemainsHeld: z.literal(true), emptyPreReadyScopeRemainsHeld: z.literal(true), orphanScopeRefusesAdoption: z.literal(true),
+    worker: z.object({ privateWorker: z.literal("passed"), actualNativeGatedWorkers: z.literal(14), actualDeathReceipts: z.literal(14),
+      exactFrozenBytesModesAndCommit: z.literal(true), corruptBlobRefusedBeforeCommit: z.literal(true), immutableBundleBytes: z.literal(true),
+      actualAuthenticatedSsh: z.literal(true), onlySelectedKeyInMemoryAgent: z.literal(true), mismatchedRemoteTipRefused: z.literal(true),
+      candidateMetadata: z.literal("controlled"), sqlStartAndGitHubNetwork: z.literal("not_exercised") }),
     noCredentialsBeforeGate: z.literal(true), inheritedEnvironmentCleared: z.literal(true) }).passthrough(), ownedProcessesReaped: z.literal(true),
     ownedCgroupsRemoved: z.literal(true), ownedCgroupMountRemoved: z.literal(true), ownedPoolMountRemoved: z.literal(true), ownedLoopRemoved: z.literal(true) }).parse(JSON.parse(result.stdout));
   const descriptors = await Promise.allSettled((await readdir(`/proc/${pid}/fd`)).map(fd => readlink(`/proc/${pid}/fd/${fd}`)));
   assert.ok(descriptors.some(result => result.status === "fulfilled" && result.value.includes("kvm-vm"))); assert.equal(await observedBirth(pid),birth);
-  evidence = { currentHostBrokerScopeVm: "passed", imageId, qemuPid: pid, qemuBirth: birth, actualKvmDescriptorObserved: true, ...verified, inputs };
+  evidence = { currentHostBrokerScopeVm: "passed", imageId, qemuPid: pid, qemuBirth: birth, actualKvmDescriptorObserved: true, ...verified, inputs, hostPrograms };
 } finally {
   await vm?.close();
   if (pid) { for (let count = 0; count < 100 && await observedBirth(pid) === birth; count++) await delay(10); assert.notEqual(await observedBirth(pid),birth); }

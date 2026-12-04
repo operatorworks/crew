@@ -7,6 +7,7 @@ import { brokerLaunchReceipt, brokerResourcePolicy, brokerViewReceipt } from "./
 import { gitFetchPlan, gitPushPlan } from "./job-git-network.ts";
 import { gitCommitPlan, gitObjectId } from "./job-git-objects.ts";
 import { draftPullPlan, conversationCommentPlan, githubBranch } from "./job-github-contract.ts";
+import { candidateReceipt } from "./job-candidate-contract.ts";
 
 const uuid = z.uuid().overwrite(value => value.toLowerCase()), digest = z.string().regex(/^[a-f0-9]{64}$/);
 const positive = z.int().positive().max(Number.MAX_SAFE_INTEGER);
@@ -16,7 +17,7 @@ const numbered = repository.extend({ number: positive });
  * API endpoints are deliberately absent from persisted operation plans. */
 export const brokerRecipe = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("fetch"), plan: gitFetchPlan }),
-  z.strictObject({ kind: z.literal("commit"), plan: gitCommitPlan }),
+  z.strictObject({ kind: z.literal("commit"), plan: gitCommitPlan, candidate: candidateReceipt }),
   z.strictObject({ kind: z.literal("push"), plan: gitPushPlan }),
   z.strictObject({ kind: z.literal("export_bundle"), bundleId: uuid, tip: gitObjectId }),
   z.strictObject({ kind: z.literal("create_draft"), plan: draftPullPlan }),
@@ -33,12 +34,17 @@ export function brokerRecipeViewMode(recipe: z.infer<typeof brokerRecipe>): z.in
     default: { const exhaustive: never = recipe; return exhaustive; }
   }
 }
-export const brokerPrepared = z.strictObject({ version: z.literal(1), bindingRevision: positive, authorizationDigest: digest, workspaceLeaseDigest: digest, recipe: brokerRecipe });
+// This is the complete SQL prepared value. The logical kind is bound by the
+// SQL catalog claim; it never routes a worker or supplies launch permission.
+export const brokerPrepared = z.strictObject({ version: z.literal(1), backend: z.literal("broker"), kind: z.string().regex(/^[a-z][a-z0-9_]{0,63}$/),
+  descriptorDigest: digest, bindingRevision: positive, authorizationDigest: digest, workspaceLeaseDigest: digest, recipe: brokerRecipe });
 export const brokerTarget = physicalStartTarget.extend({ backend: z.literal("broker") });
 export const brokerIntent = brokerTarget.extend({ prepared: brokerPrepared }).refine(value => {
   const recipe = value.prepared.recipe;
   return canonicalDigest(value.prepared) === value.preparedDigest && (!("plan" in recipe) || !("jobId" in recipe.plan) ||
-    (recipe.plan.jobId === value.jobId && recipe.plan.operationId === value.operationId));
+    (recipe.plan.jobId === value.jobId && recipe.plan.operationId === value.operationId)) && (recipe.kind !== "commit" ||
+    (recipe.candidate.jobId === value.jobId && recipe.candidate.generation <= value.generation && recipe.candidate.bindingRevision === value.prepared.bindingRevision &&
+      canonicalDigest(recipe.candidate.gitTree) === canonicalDigest(recipe.plan.tree)));
 });
 export const brokerAuthority = effectScope.extend({ adoptionId: uuid, phase: z.enum(["active", "quiescing", "quiesced"]) });
 export const brokerAdoption = z.strictObject({ jobId: uuid, previousGeneration: effectScope.shape.generation.or(z.literal(0)), adoptionId: uuid });

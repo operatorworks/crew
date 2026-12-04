@@ -47,12 +47,13 @@ export async function qualifyBrokerCredentials() {
     await save(current); assert.deepEqual(await loader.load(recipe), { kind: "https", token });
     await unlink(hosts);
     const key = "-----BEGIN OPENSSH PRIVATE KEY-----\nfixture-only-not-a-live-key\n-----END OPENSSH PRIVATE KEY-----\n";
-    const knownHosts = "github.com ssh-ed25519 AAAAfixture-only-public-host-key\n";
+    const knownHosts = "github.com ssh-ed25519 AAAAfixtureonlypublichostkey\n";
     await writeFile(identityFile, key, { mode: 0o600 }); await chown(identityFile, 1000, 1000);
     await writeFile(knownHostsFile, knownHosts, { mode: 0o644 }); // Root-owned public known_hosts is supported.
     assert.deepEqual(await loader.load(sshRecipe), { kind: "ssh", privateKey: key, knownHosts });
     await chmod(identityFile, 0o644); await assert.rejects(loader.load(sshRecipe), unavailable);
     await chmod(identityFile, 0o600); await chmod(knownHostsFile, 0o666); await assert.rejects(loader.load(sshRecipe), unavailable);
+    await chmod(knownHostsFile, 0o644); await writeFile(knownHostsFile, key); await assert.rejects(loader.load(sshRecipe), unavailable);
     await assert.rejects(new JobBrokerCredentials({ ...config, ssh: null }).load(sshRecipe), unavailable);
     assert.throws(() => new JobBrokerCredentials({ ...config, credentialUid: 1000 }));
     return { selectedCredentialFiles: "passed", selectedAccountOnly: true, legacyAndCurrentGhFiles: true, noAlternativeSourceFallback: true,

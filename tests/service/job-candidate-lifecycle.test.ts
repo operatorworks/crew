@@ -9,7 +9,8 @@ import test, { type TestContext } from "node:test";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { candidateCaptureRequest } from "../../src/service/job-candidate-contract.ts";
 import { CandidateStorage } from "../../src/service/job-candidate-storage.ts";
-import { captureCandidate, candidateReceiptFromManifest } from "../../src/service/job-candidates.ts";
+import { captureCandidate } from "../../src/service/job-candidates.ts";
+import { candidateReceiptFromManifest } from "../../src/service/job-candidate-contract.ts";
 import { prepareCandidateTree } from "../../src/service/job-candidate-tree.ts";
 import { candidateRegistry, reserveCandidateCapture, adoptCandidateAuthority, synchronizeCandidateAuthority, sealCandidateAuthority,
   replaceCandidateAttempt, acknowledgeCandidate, observeCandidateActor, observeCandidateSettlement, CandidateLifecycleRefused } from "../../src/service/job-candidate-lifecycle.ts";

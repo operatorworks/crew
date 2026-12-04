@@ -12,6 +12,7 @@ import { brokerWorkspaceLease } from "../../src/service/job-workspace-contract.t
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { brokerLaunchReceipt } from "../../src/service/job-broker-launch-contract.ts";
 import { z } from "zod";
+import { qualifyBrokerWorker } from "./broker-worker-guest.mts";
 
 const prefix = "/opt/crew-broker-scope", root = "/var/lib/crew-broker-scope-proof", cgroups = "/sys/fs/cgroup";
 assert.equal(process.argv[1],prefix + "/tests/proof/broker-scope-guest.mts");
@@ -147,7 +148,7 @@ try {
     assert.deepEqual(await supervise("supervised-adopt", adoption), { code: "broker_recovery_required" });
     await rmdir(orphan); assert.equal(succeeded(await supervise("supervised-adopt", adoption)), 1);
     async function superviseAttempt(retain: "handle" | "lost_ready" | "wrong_inode" | "no_launch" | "empty_launch") {
-      const prepared = { version: 1, bindingRevision: 1, authorizationDigest: "a".repeat(64), workspaceLeaseDigest: canonicalDigest(lease),
+      const prepared = { version: 1, backend: "broker", kind: "read_github_issue", descriptorDigest: "d".repeat(64), bindingRevision: 1, authorizationDigest: "a".repeat(64), workspaceLeaseDigest: canonicalDigest(lease),
         recipe: { kind: "read_issue", plan: { repository: { host: "github.com", owner: "fixture", name: "repository" }, number: 1 } } };
       const intent = brokerIntent.parse({ jobId: lease.jobId, generation: 1, ownerId: "owned-supervision-fixture", operationId: randomUUID(), attemptId: randomUUID(),
         backend: "broker", inputDigest: "b".repeat(64), prepared, preparedDigest: canonicalDigest(prepared) });
@@ -201,6 +202,8 @@ try {
     await supervisedProcesses.terminate(broken.handle);
     assert.equal(peer.child.exitCode, null);
   } finally { lease = originalLease; manager.child.kill("SIGKILL"); await manager.closed; await supervisedProcesses.close(); }
+  const qualifiedWorker = await qualifyBrokerWorker([lease, brokerWorkspaceLease.parse({ ...lease, jobId: otherJob, projectId: 1000001,
+    root: join(pool, ".brokers", otherJob), rootInode: String((await stat(join(pool, ".brokers", otherJob))).ino) })]);
   const parentAttempt = randomUUID(), parentToken = randomBytes(32).toString("hex");
   const parentScope = join(brokerRoot, `crew-attempt-${parentAttempt}`); scopes.push(parentScope);
   const parent = track(spawn(node, [prefix + "/tests/proof/broker-parent-child.mjs", attestation.token], { env: {}, stdio: ["pipe", "pipe", "pipe"] }));
@@ -354,7 +357,7 @@ try {
     otherJobDenied: observed.otherJobDenied, maskedHostCredentials: observed.maskedHostCredentials, attemptPrivateHomeTmpOutput: true, readOnlyWorkMutationDenied: true, forgedViewOrQuotaRefused: true,
     allCapabilitiesDropped: observed.allCapabilitiesDropped, readonlyCgroupMount: observed.cgroupMountReadonly,
     pidNamespaceInit: observed.pidNamespaceInit, actualDetachedDoubleForkTerminated: true, fullScopeEmpty: true,
-    retainedRegistryAndActualScopes: true, failedCleanupStillTerminatesOtherAttempts: true, absentLaunchRemainsHeld: true, emptyPreReadyScopeRemainsHeld: true, orphanScopeRefusesAdoption: true,
+    worker: qualifiedWorker, retainedRegistryAndActualScopes: true, failedCleanupStillTerminatesOtherAttempts: true, absentLaunchRemainsHeld: true, emptyPreReadyScopeRemainsHeld: true, orphanScopeRefusesAdoption: true,
     managerDeathKilledNativeScope: true, wrongParentRefusedBeforeScope: true, nativeHardDeadline: true, forgedDeadlineRefused: true, deadlineEvidence: { deadlineNs: deadlineHandle.deadlineNs, timeoutExitCode: timed.child.exitCode, detachedHeartbeatStopped: true, wholeScopeEmpty: true },
     unrelatedSameUidProcessSurvived: true, noCredentialsBeforeGate: true, inheritedEnvironmentCleared: true, receipt: running.receipt };
 } finally {

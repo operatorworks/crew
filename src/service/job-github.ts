@@ -143,26 +143,36 @@ export class JobGitHub {
     const value = repositoryNumber.parse(input), pull = githubPull.parse((await this.invoke("GET",`/repos/${githubRepositoryName(value.repository)}/pulls/${value.number}`)).body);
     if (pull.number !== value.number || !githubPullBinding(pull,value.repository)) throw conflict(); return pull;
   }
-  async inspectDraft(input: unknown) {
-    const plan = draftPullPlan.parse(input), query = new URLSearchParams({ state: "all", head: `${plan.repository.owner}:${plan.head}`, base: plan.base,
-      sort: "created", direction: "asc", per_page: "100", page: "1" });
-    const path = `/repos/${githubRepositoryName(plan.repository)}/pulls?${query}`, observations: z.infer<typeof githubPull>[] = [];
+  private async pages<Schema extends z.ZodType>(path: string, item: Schema) {
+    const observations: z.output<Schema>[] = []; let bytes = 0;
     for (let page = 1;;page++) {
-      const target = new URL(`https://api.github.com${path}`); target.searchParams.set("page",String(page));
-      const result = await this.invoke("GET",target.pathname + target.search), values = z.array(githubPull).max(100).parse(result.body); observations.push(...values);
-      if (!this.nextPage(result.link,path,page)) return reconcileDraftPull(plan,observations);
+      const target = new URL(`https://api.github.com${path}`); target.searchParams.set("page", String(page));
+      const result = await this.invoke("GET", target.pathname + target.search), values = z.array(item).max(100).parse(result.body);
+      bytes += Buffer.byteLength(JSON.stringify(values));
+      if (bytes > 3 * 1024 ** 2) throw new GitHubBrokerRefused("github_read_limit");
+      observations.push(...values);
+      if (!this.nextPage(result.link, path, page)) return observations;
     }
   }
+  async pulls(input: unknown) {
+    const plan = z.strictObject({ repository: githubRepositorySchema, head: githubBranch, base: githubBranch }).parse(input);
+    const query = new URLSearchParams({ state: "all", head: `${plan.repository.owner}:${plan.head}`, base: plan.base,
+      sort: "created", direction: "asc", per_page: "100", page: "1" });
+    return this.pages(`/repos/${githubRepositoryName(plan.repository)}/pulls?${query}`, githubPull);
+  }
+  async comments(input: unknown) {
+    const plan = repositoryNumber.parse(input);
+    return this.pages(`/repos/${githubRepositoryName(plan.repository)}/issues/${plan.number}/comments?per_page=100&page=1`, githubConversationComment);
+  }
+  async inspectDraft(input: unknown) {
+    const plan = draftPullPlan.parse(input);
+    return reconcileDraftPull(plan, await this.pulls({ repository: plan.repository, head: plan.head, base: plan.base }));
+  }
   async inspectComment(input: unknown) {
-    const plan = conversationCommentPlan.parse(input), path = `/repos/${githubRepositoryName(plan.repository)}/issues/${plan.number}/comments?per_page=100&page=1`;
+    const plan = conversationCommentPlan.parse(input);
     const pull = await this.pull({ repository: plan.repository, number: plan.number });
     if (pull.id !== plan.pullId || pull.base.repo?.id !== plan.repositoryId) throw conflict();
-    const observations: z.infer<typeof githubConversationComment>[] = [];
-    for (let page = 1;;page++) {
-      const result = await this.invoke("GET",path.replace(/page=1$/u,`page=${page}`));
-      observations.push(...z.array(githubConversationComment).max(100).parse(result.body));
-      if (!this.nextPage(result.link,path,page)) return reconcileConversationComment(plan,observations);
-    }
+    return reconcileConversationComment(plan, await this.comments({ repository: plan.repository, number: plan.number }));
   }
   async createDraft(input: unknown) {
     const plan = draftPullPlan.parse(input); if ((await this.principal()).id !== plan.principalId) throw conflict();

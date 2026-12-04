@@ -586,10 +586,49 @@ with no credential fields in prepared plans, state or result receipts.
 The owned Root VM proof uses synthetic files and checks both accepted formats,
 twelve rejected GitHub sources, source selection, local-only work and SSH file
 material. It reads no operator credentials and makes no authenticated network
-request. Keyring-only logins and SSH agents are not supported by this loader.
+request. Keyring-only logins and existing operator SSH agents are not supported
+as sources by this loader.
 Dispatch integration must enforce the SQL claim and durable gate spend before
 calling it; this file-reading proof does not qualify that integration or an
 authenticated SSH transfer.
+
+## Fixed private worker
+
+The worker accepts one bounded JSON header followed by the frozen manifest's
+ordered blob bytes. Commit preparation retains the exact candidate receipt and
+checks its job, generation, binding revision and Git tree. The worker checks the
+complete manifest digest and imports each blob by its content and Git hashes
+before committing. Missing, extra or corrupted bytes cannot produce a commit
+receipt. Fetch also exports a complete bundle under its stable operation UUID.
+
+Private prepared values include the SQL header: backend, logical kind and
+descriptor digest. Their digest covers that complete value, including the
+recipe and candidate receipt. The logical kind is metadata at this private
+boundary; SQL catalog claims remain necessary before execution. New catalog
+kinds and model tools remain disabled pending complete dispatch integration.
+
+Fixed recipes cover commit, bundle, fetch, ordinary push, draft creation,
+conversation reply and bounded reads. A push requires its remote readback.
+Read-only failures return an explicit error result; an unproven mutation leaves
+no success receipt. Typed results bind the complete target and recipe digest.
+The parent must prove whole-scope death before accepting the private output.
+
+SSH loads the selected key into a fresh foreground agent over stdin. Only its
+public identity and validated public known-hosts text become files. The worker
+selects that agent explicitly and disables inherited SSH configuration,
+forwarding and connection sharing. GitHub recipes require the qualified
+`gh` version 2.106.0 with telemetry and update checks disabled.
+
+The current-host proof runs fourteen actual gated workers with SHA-1 and
+SHA-256 repositories. It verifies binary bytes, executable and symlink modes,
+raw commit bytes, corrupted-input refusal, bundle bytes, authenticated SSH
+fetch/push/readback and stale-push refusal. SSH uses generated fixture keys and
+an owned loopback receiver, with independent cgroup death after every worker.
+The offline VM receives hash-recorded copies of the host's system tools and
+their declared ELF dependencies; host instrumentation preloads are excluded.
+Its development-image system tree is provisioned with Root ownership. These
+tests use controlled candidate metadata and do not qualify SQL start-gate or
+production GitHub-network integration.
 
 ## Result retirement and continuation sources
 

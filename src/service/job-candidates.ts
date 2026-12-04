@@ -1,6 +1,6 @@
 import { constants, type BigIntStats } from "node:fs";
 import { open, lstat, readlink, type FileHandle } from "node:fs/promises";
-import { candidateCaptureRequest, candidateManifest, candidateReceipt } from "./job-candidate-contract.ts";
+import { candidateCaptureRequest, candidateManifest, candidateReceiptFromManifest } from "./job-candidate-contract.ts";
 import { CandidateStorage, CandidateStorageRefused } from "./job-candidate-storage.ts";
 import { candidateEntry, prepareCandidateTree } from "./job-candidate-tree.ts";
 import { canonicalDigest } from "./canonical-json.ts";
@@ -12,14 +12,6 @@ const absent = (error: unknown) => error instanceof Error && "code" in error && 
 const conflict = () => new CandidateStorageRefused("candidate_conflict");
 const capacity = () => new CandidateStorageRefused("candidate_capacity");
 const decode = (bytes: Buffer) => new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-
-export function candidateReceiptFromManifest(manifest: z.infer<typeof candidateManifest>) {
-  const { jobId, generation, candidateId, operationId, attemptId, bindingRevision } = manifest.request;
-  return candidateReceipt.parse({ jobId, generation, candidateId, operationId, attemptId, bindingRevision,
-    version: 1, installationId: manifest.installationId, policyDigest: manifest.policyDigest, leaseDigest: manifest.leaseDigest,
-    requestDigest: manifest.requestDigest, selectionDigest: manifest.selectionDigest, manifestDigest: canonicalDigest(manifest),
-    treeDigest: manifest.treeDigest, gitTree: manifest.gitTree, entries: manifest.entries.length, bytes: manifest.bytes, capturedAt: manifest.capturedAt });
-}
 
 /** Called by the privileged allocator after runtime settlement, under its pool
  * lock/serial queue. This retains selected bytes; the old rollover snapshot does

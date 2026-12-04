@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
-import { brokerPrepared } from "../../src/service/job-broker-contract.ts";
+import { brokerIntent, brokerPrepared } from "../../src/service/job-broker-contract.ts";
 import { effectCompletion, effectRetirement, retirementMatchesCompletion, completionContainerExit, completionFinishedAt } from "../../src/service/job-effect-contract.ts";
 
 // Synthetic physical receipts exercise decoding and binding. They do not
@@ -65,7 +65,7 @@ test("allocator completion uses capture and settled I/O evidence without claimin
 
 test("broker retirement binds its exact prepared attempt, original result and full physical evidence", () => {
   const input = broker();
-  const prepared = brokerPrepared.parse({ version: 1, bindingRevision: 1, authorizationDigest: "a".repeat(64), workspaceLeaseDigest: input.evidence.handle.workspaceLeaseDigest,
+  const prepared = brokerPrepared.parse({ version: 1, backend: "broker", kind: "fetch_repository", descriptorDigest: "d".repeat(64), bindingRevision: 1, authorizationDigest: "a".repeat(64), workspaceLeaseDigest: input.evidence.handle.workspaceLeaseDigest,
     recipe: { kind: "fetch", plan: { jobId: input.target.jobId, operationId: input.target.operationId, repository: { host: "github.com", owner: "owner", name: "repo" },
       transport: "https", branch: "main", expected: { format: "sha1", hex: "f".repeat(40) } } } });
   input.target.preparedDigest = canonicalDigest(prepared); input.evidence.start.preparedDigest = canonicalDigest(prepared);
@@ -82,9 +82,24 @@ test("broker retirement binds its exact prepared attempt, original result and fu
   assert.equal(effectRetirement.safeParse({ ...acknowledgment, target: { ...acknowledgment.target, preparedDigest: "0".repeat(64) } }).success, false);
   if (acknowledgment.retired.backend !== "broker") assert.fail();
   const author = { name: "Fixture", email: "fixture@example.com", unixSeconds: 1 };
-  const largePrepared = brokerPrepared.parse({ ...prepared, recipe: { kind: "commit", plan: { format: "sha1", tree: { format: "sha1", hex: "f".repeat(40) },
+  const largePrepared = brokerPrepared.parse({ ...prepared, kind: "commit_candidate", recipe: { kind: "commit", candidate: {
+    version: 1, jobId: input.target.jobId, generation: 1, candidateId: randomUUID(), operationId: randomUUID(), attemptId: randomUUID(),
+    bindingRevision: 1, installationId: facts.start.installationId, policyDigest: "0".repeat(64), leaseDigest: "1".repeat(64), requestDigest: "2".repeat(64),
+    selectionDigest: "3".repeat(64), manifestDigest: "4".repeat(64), treeDigest: "5".repeat(64), gitTree: { format: "sha1", hex: "f".repeat(40) }, entries: 0, bytes: 0, capturedAt: facts.death.observedAt,
+  }, plan: { format: "sha1", tree: { format: "sha1", hex: "f".repeat(40) },
     parent: null, author, committer: author, message: "\x01".repeat(65536) } } });
   const largeTarget = { ...completion.target, preparedDigest: canonicalDigest(largePrepared) }, largeStart = { ...facts.start, preparedDigest: largeTarget.preparedDigest };
+  brokerIntent.parse({ ...largeTarget, prepared: largePrepared });
+  if (largePrepared.recipe.kind !== "commit") assert.fail();
+  for (const candidate of [
+    { ...largePrepared.recipe.candidate, jobId: randomUUID() },
+    { ...largePrepared.recipe.candidate, generation: 2 },
+    { ...largePrepared.recipe.candidate, bindingRevision: 2 },
+    { ...largePrepared.recipe.candidate, gitTree: { format: "sha1", hex: "0".repeat(40) } },
+  ]) {
+    const invalid = brokerPrepared.parse({ ...largePrepared, recipe: { ...largePrepared.recipe, candidate } });
+    assert.equal(brokerIntent.safeParse({ ...largeTarget, prepared: invalid, preparedDigest: canonicalDigest(invalid) }).success, false);
+  }
   const large = effectCompletion.parse({ ...completion, target: largeTarget, evidence: { ...completion.evidence, start: largeStart } });
   const largeAcknowledgment = effectRetirement.parse({ ...acknowledgment, target: largeTarget, completionDigest: canonicalDigest(large), retired: { backend: "broker", receipt: {
     ...largeTarget, prepared: largePrepared, phase: { ...acknowledgment.retired.receipt.phase, start: largeStart,
