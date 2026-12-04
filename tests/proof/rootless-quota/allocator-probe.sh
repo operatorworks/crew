@@ -94,7 +94,7 @@ printf '%s\n' "$crew_trim_status" > "$crew_out/owned-pool-trim-status.txt"
 python3 - "$crew_dev" "$crew_uuid" "$crew_backing" "$crew_loop" "$crew_uid" "$crew_gid" "$crew_write_uid" "$crew_write_gid" "$crew_out/initial-pool.json" <<'PY'
 import json,os,sys,uuid
 actual=json.load(open(sys.argv[9]));MiB=1024**2
-config={'version':1,'installationId':str(uuid.uuid4()),'pool':{'path':'/var/lib/crew/workspaces','device':sys.argv[1],'uuid':sys.argv[2]},
+config={'version':2,'broker':{'uid':2000,'gid':2000},'installationId':str(uuid.uuid4()),'pool':{'path':'/var/lib/crew/workspaces','device':sys.argv[1],'uuid':sys.argv[2]},
  'backing':{'path':sys.argv[3],'loopDevice':sys.argv[4],'bytes':256*MiB},'stateDirectory':'/var/lib/crew/runtime-state','helper':'/opt/crew/runtime/bin/job-workspace',
  'serviceDataPath':'/opt/crew-rootless-probe-29.10.1/quota-backing',
  'execution':dict(zip(['uid','gid','writableUid','writableGid'],map(int,sys.argv[5:9]))),
