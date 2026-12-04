@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
 import { chmod, chown, lstat, mkdir, readFile, readdir, rmdir, symlink, writeFile } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 
 /** Only the existing owned, disposable CI VM may install this fixture. It
@@ -22,6 +22,8 @@ export async function startOwnedBroker({ workspaces, installationId, executionUi
   command('/usr/bin/cp', ['-a', '--reflink=auto', '--', '/opt/crew-relay-proof-source', source]);
   command('/usr/bin/chown', ['-R', '-h', '0:0', source]);
   command('/usr/bin/chmod', ['-R', 'go-w', source]);
+  const { initializeBrokerDatabase } = await import(pathToFileURL(join(source, 'tests/proof/job-runtime/broker-database.mts')).href);
+  const epoch = await initializeBrokerDatabase({ databaseUrl, installationId });
   const bin = join(source, '.proof/broker-bin'); await mkdir(bin, { mode: 0o755 });
   const brokerNode = join(bin, 'node'); command('/usr/bin/install', ['-m', '0555', node, brokerNode]);
   assert.throws(() => command('/usr/bin/getent', ['group', '4000']));
@@ -48,7 +50,7 @@ export async function startOwnedBroker({ workspaces, installationId, executionUi
   const programs = [brokerNode, ...['job-broker-service-launch', 'job-broker-launch', 'job-git-credential'].map(name => join(bin, name)),
     join(hooks, 'pre-push'), ...(await readdir(join(source, 'src/service'))).filter(name => name.endsWith('.ts')).map(name => join(source, 'src/service', name))];
   await writeFile(join(output, 'broker-source-and-binary-hashes.txt'), command('/usr/bin/sha256sum', programs));
-  const config = { version: 1, installationId, instanceId: randomUUID(), directory: state, databaseUrl, executionUid, workspaces,
+  const config = { version: 1, ...epoch, directory: state, databaseUrl, executionUid, workspaces,
     credentials: { credentialUid: 2000, github: { kind: 'gh_hosts_file', path: credentialsPath, ownerUid, account: 'fixture' }, ssh: null },
     dispatch: { cgroupRoot, credentialUid: 2000, credentialGid: 2000, launcher: join(bin, 'job-broker-launch'), node: brokerNode,
       worker: join(source, 'src/service/job-broker-worker.ts'), programs: { credentialHelper: join(bin, 'job-git-credential'), hooksDirectory: hooks } },
