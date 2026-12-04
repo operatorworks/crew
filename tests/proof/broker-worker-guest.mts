@@ -18,23 +18,27 @@ import { prepareCandidateTree } from "../../src/service/job-candidate-tree.ts";
 import { encodeGitBlob, encodeGitCommit, gitObjectFormat } from "../../src/service/job-git-objects.ts";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { brokerWorkspaceLease } from "../../src/service/job-workspace-contract.ts";
-import { brokerRecipe } from "../../src/service/job-broker-contract.ts";
+import { brokerRecipe, brokerTarget } from "../../src/service/job-broker-contract.ts";
+import type { BrokerState } from "../../src/service/job-broker-state.ts";
 import { brokerCredentialMaterial } from "../../src/service/job-broker-credential-contract.ts";
 import { brokerSshReceiver } from "./broker-ssh-guest.mts";
 
 /** Metadata is controlled; the gated worker, candidate bytes, Git objects,
  * bundle and kernel death observations are actual. SSH stays on owned loopback;
  * SQL grants and production GitHub requests are not exercised. */
-export async function qualifyBrokerWorker(leases: z.infer<typeof brokerWorkspaceLease>[]) {
+export async function qualifyBrokerWorker(leases: z.infer<typeof brokerWorkspaceLease>[], state: BrokerState) {
   assert.equal(process.getuid?.(), 0); assert.equal(leases.length, 2);
   const prefix = "/opt/crew-broker-scope", cgroupRoot = "/sys/fs/cgroup/crew-broker-fixture";
   const gitVersion = execFileSync("/usr/bin/git", ["--version"], { env: {}, encoding: "utf8" }).trim();
   const programs = { credentialHelper: prefix + "/bin/job-git-credential", hooksDirectory: prefix + "/hooks" };
   const processes = await BrokerProcesses.open({ cgroupRoot, credentialUid: 2000 });
+  const registry = await state.snapshot();
   let actualDeathReceipts = 0;
   let receiver: Awaited<ReturnType<typeof brokerSshReceiver>> | null = null;
   async function run(input: z.infer<typeof brokerWorkerInput>, lease: z.infer<typeof brokerWorkspaceLease>, body: Buffer, succeeds: boolean) {
     const attemptId = input.intent.attemptId, token = randomBytes(32).toString("hex"), scope = join(cgroupRoot, `crew-attempt-${attemptId}`);
+    const target = brokerTarget.strip().parse(input.intent);
+    assert.equal((await state.reserve(input.intent)).fresh, true);
     const child = spawn(prefix + "/bin/job-broker-launch", [cgroupRoot, attemptId, "2000", "2000", prefix + "/bin/node", prefix + "/src/service/job-broker-worker.ts", token,
       lease.root, String(lease.projectId), lease.rootInode, "mutation", String(process.pid)], { env: {}, stdio: ["pipe", "pipe", "pipe"] });
     child.stdin.on("error", () => {});
@@ -45,17 +49,27 @@ export async function qualifyBrokerWorker(leases: z.infer<typeof brokerWorkspace
       const first = await Promise.race([lines.next(), delay(10000).then(() => { throw new Error("worker_ready_timeout"); })]);
       assert.equal(first.done, false, stderr); const ready = brokerLaunchReceipt.parse(JSON.parse(first.value)); assert.equal(ready.pid, child.pid);
       const handle = await processes.observeReady(ready, { lease, mode: "mutation" });
-      await pipeline(Readable.from((async function* () { yield Buffer.from(token + "\n"); yield* brokerWorkerFrame(input, (async function* () {
+      await state.retainHandle(target, handle);
+      // Controlled grant metadata: this proof qualifies the actual persisted
+      // handoff and worker, not an SQL claim or journal admission.
+      await state.spendGate(target, { kind: "claimed", receipt: { ...target, version: 1, installationId: registry.installationId,
+        instanceId: registry.instanceId, nonce: token, catalogDigest: "f".repeat(64), claimedAt: new Date().toISOString() } });
+      await state.openGate(target, child.stdin);
+      await pipeline(Readable.from((async function* () { yield* brokerWorkerFrame(input, (async function* () {
         for (let start = 0; start < body.length; start += 3) yield body.subarray(start, start + 3);
       })()); })()), child.stdin);
       await closed; assert.equal(child.exitCode, succeeds ? 0 : 1, stderr + "\n" + (receiver?.diagnostics() ?? ""));
-      await processes.proveDeath(handle); actualDeathReceipts++;
+      const death = await processes.proveDeath(handle); actualDeathReceipts++;
       const resultPath = join(lease.root, "output", attemptId, "result.json");
-      if (!succeeds) { await assert.rejects(readFile(resultPath), { code: "ENOENT" }); return null; }
+      if (!succeeds) { await assert.rejects(readFile(resultPath), { code: "ENOENT" }); await state.recordDeath(target, death); return null; }
       const before = await lstat(resultPath); assert.equal(before.uid, 2000); assert.equal(before.mode & 0o7777, 0o400); assert.equal(before.nlink, 1);
       const bytes = await readFile(resultPath); assert.ok(bytes.length < 8 * 1024 ** 2);
       const output = brokerWorkerOutput.parse(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)));
-      assert.equal(brokerWorkerOutputMatches(input, output), true); return output;
+      assert.equal(brokerWorkerOutputMatches(input, output), true);
+      assert.equal(child.exitCode, 0);
+      await state.complete(target, { result: output.result, exit: { kind: "exit", code: child.exitCode }, death,
+        outputDigest: createHash("sha256").update(bytes).digest("hex") });
+      return output;
     } finally {
       child.stdin.destroy(); child.kill("SIGKILL"); await closed;
       try { await writeFile(join(scope, "cgroup.kill"), "1"); } catch (error) { if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error; }
@@ -66,6 +80,7 @@ export async function qualifyBrokerWorker(leases: z.infer<typeof brokerWorkspace
     receiver = await brokerSshReceiver();
     for (const [index, format] of gitObjectFormat.options.entries()) {
       const lease = leases[index]; assert.ok(lease);
+      await state.adopt({ jobId: lease.jobId, previousGeneration: 0, adoptionId: randomUUID() });
       const files = new Map([["binary", Buffer.from([0, 255, 1, 0, 10])], ["dir/run e\u0301 🪶.sh", Buffer.from("#!/bin/sh\nprintf exact\n")], ["link", Buffer.from("binary")]]);
       const tree = prepareCandidateTree({ format, entries: [...files].map(([path, bytes]) => ({
         ...(path === "link" ? { kind: "symlink", mode: "120000", target: "binary" } : { kind: "file", mode: path.endsWith(".sh") ? "100755" : "100644" }),

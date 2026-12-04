@@ -12,7 +12,6 @@ import { brokerWorkspaceLease } from "../../src/service/job-workspace-contract.t
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { brokerLaunchReceipt } from "../../src/service/job-broker-launch-contract.ts";
 import { z } from "zod";
-import { qualifyBrokerWorker } from "./broker-worker-guest.mts";
 
 const prefix = "/opt/crew-broker-scope", root = "/var/lib/crew-broker-scope-proof", cgroups = "/sys/fs/cgroup";
 assert.equal(process.argv[1],prefix + "/tests/proof/broker-scope-guest.mts");
@@ -202,8 +201,17 @@ try {
     await supervisedProcesses.terminate(broken.handle);
     assert.equal(peer.child.exitCode, null);
   } finally { lease = originalLease; manager.child.kill("SIGKILL"); await manager.closed; await supervisedProcesses.close(); }
-  const qualifiedWorker = await qualifyBrokerWorker([lease, brokerWorkspaceLease.parse({ ...lease, jobId: otherJob, projectId: 1000001,
-    root: join(pool, ".brokers", otherJob), rootInode: String((await stat(join(pool, ".brokers", otherJob))).ino) })]);
+  const workerState = join(root, "worker-state"), workerConfig = join(root, "worker-config.json");
+  await mkdir(workerState, { mode: 0o700 });
+  await writeFile(workerConfig, JSON.stringify({ directory: workerState, installationId: randomUUID(), instanceId: randomUUID(), policyDigest: "a".repeat(64),
+    leases: [lease, brokerWorkspaceLease.parse({ ...lease, jobId: otherJob, projectId: 1000001,
+      root: join(pool, ".brokers", otherJob), rootInode: String((await stat(join(pool, ".brokers", otherJob))).ino) })] }), { mode: 0o600 });
+  const workerDriver = track(spawn(prefix + "/bin/job-broker-service-launch", [workerState, node, prefix + "/tests/proof/broker-worker-driver.mts", workerConfig], { env: {}, stdio: ["ignore", "pipe", "pipe"] }));
+  let workerOutput = "", workerError = "";
+  workerDriver.child.stdout?.on("data", bytes => { workerOutput += bytes.toString(); assert.ok(Buffer.byteLength(workerOutput) < 16384); });
+  workerDriver.child.stderr?.on("data", bytes => { workerError += bytes.toString(); assert.ok(Buffer.byteLength(workerError) < 32768); });
+  await workerDriver.closed; assert.equal(workerDriver.child.exitCode, 0, workerError);
+  const qualifiedWorker = JSON.parse(workerOutput);
   const parentAttempt = randomUUID(), parentToken = randomBytes(32).toString("hex");
   const parentScope = join(brokerRoot, `crew-attempt-${parentAttempt}`); scopes.push(parentScope);
   const parent = track(spawn(node, [prefix + "/tests/proof/broker-parent-child.mjs", attestation.token], { env: {}, stdio: ["pipe", "pipe", "pipe"] }));

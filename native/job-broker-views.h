@@ -80,7 +80,7 @@ static void private_views(struct broker_views *views,const char *path,const char
   require(close(root)==0,"broker_view_descriptor_close_failed");
   const char *masks[]={"/home","/root","/run"};
   for(int i=0;i<3;i++) require(mount("none",masks[i],"tmpfs",MS_NOSUID|MS_NODEV|MS_NOEXEC,"size=1048576,nr_inodes=64,mode=0755")==0,"broker_private_mask_failed");
-  require(mkdir("/run/crew-worker",0755)==0,"broker_private_targets_failed");
+  require(mkdir("/run/crew-worker",0755)==0&&chmod("/run/crew-worker",0755)==0,"broker_private_targets_failed");
   const char *targets[]={"/run/crew-worker/work","/run/crew-worker/home","/run/crew-worker/tmp","/run/crew-worker/output"};
   for(int i=0;i<4;i++) require(mkdir(targets[i],0700)==0,"broker_private_targets_failed");
   view_attributes("/",MOUNT_ATTR_RDONLY,0,AT_RECURSIVE);

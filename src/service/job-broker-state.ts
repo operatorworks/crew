@@ -2,6 +2,7 @@ import { constants, fstatSync, readFileSync } from "node:fs";
 import { lstat, open, readdir, realpath, rename, statfs, unlink } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { randomUUID } from "node:crypto";
+import type { Writable } from "node:stream";
 import { z } from "zod";
 import { canonicalDigest } from "./canonical-json.ts";
 import { effectScope } from "./job-operation-contract.ts";
@@ -155,12 +156,18 @@ export class BrokerState {
       return this.replace(brokerAttempt.parse({ ...attempt, phase: { kind: "gate_spent", handle: attempt.phase.handle, start: decision.receipt } }));
     });
   }
-  running(input: unknown) {
+  /** Persist the single handoff and write its exact saved nonce while still
+   * holding the authority queue. Stop cannot seal between these operations.
+   * This is a pipe handoff, not evidence of worker completion or SQL authority. */
+  openGate(input: unknown, pipe: Writable) {
     const target = brokerTarget.parse(input);
     return this.serial(async () => {
       this.authority(target, true); const attempt = this.find(target);
-      if (attempt.phase.kind !== "gate_spent") return hold();
-      return this.replace(brokerAttempt.parse({ ...attempt, phase: { ...attempt.phase, kind: "running" } }));
+      if (attempt.phase.kind !== "gate_spent" || pipe.destroyed || pipe.writableEnded || !pipe.writable) return hold();
+      const running = await this.replace(brokerAttempt.parse({ ...attempt, phase: { ...attempt.phase, kind: "running" } }));
+      if (pipe.destroyed || pipe.writableEnded || !pipe.writable) return hold();
+      pipe.write(Buffer.from(attempt.phase.handle.nonce + "\n"));
+      return running;
     });
   }
   complete(input: unknown, completionInput: unknown) {

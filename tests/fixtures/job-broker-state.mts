@@ -5,15 +5,26 @@ import { JobBroker } from "../../src/service/job-broker.ts";
 import { BrokerProcesses } from "../../src/service/job-broker-processes.ts";
 import { z } from "zod";
 import { inspect } from "node:util";
+import { PassThrough } from "node:stream";
+import { readFileSync } from "node:fs";
 const config = JSON.parse(await readFile(process.argv[3], "utf8"));
 const state = await (config.create ? BrokerState.create : BrokerState.open).call(BrokerState, {
   directory: config.directory, installationId: config.installationId, instanceId: config.instanceId, policyDigest: config.policyDigest,
   lockDescriptor: Number(process.env.CREW_BROKER_STATE_FD ?? process.env.CREW_RUNTIME_STATE_FD),
 });
 const supervisor = config.processes ? new JobBroker({ state, processes: await BrokerProcesses.open(config.processes) }) : null;
+const gateWrites: string[] = [];
+const gateDeliveries: Array<{ bytes: string; authority: string }> = [];
+function gate() {
+  const pipe = new PassThrough(); pipe.on("data", bytes => {
+    const text = bytes.toString("utf8"); gateWrites.push(text);
+    const registry = z.object({ jobs: z.tuple([z.object({ phase: z.string() })]) }).parse(JSON.parse(readFileSync(config.directory + "/broker.json", "utf8")));
+    gateDeliveries.push({ bytes: text, authority: registry.jobs[0].phase });
+  }); return pipe;
+}
 process.stdout.write('{"ready":true}\n');
 for await (const line of createInterface({ input: process.stdin })) {
-  const { action, value, extra } = z.strictObject({ action: z.enum(["environment", "snapshot", "adopt", "reserve", "status", "handle", "spend", "running", "complete", "ack", "seal", "discovered", "death", "quiesce", "supervised-inventory", "supervised-adopt", "supervised-terminate", "supervised-quiesce"]),
+  const { action, value, extra } = z.strictObject({ action: z.enum(["environment", "snapshot", "adopt", "reserve", "status", "handle", "spend", "running", "gate-writes", "gate-race", "complete", "ack", "seal", "discovered", "death", "quiesce", "supervised-inventory", "supervised-adopt", "supervised-terminate", "supervised-quiesce"]),
     value: z.unknown().optional(), extra: z.unknown().optional() }).parse(JSON.parse(line));
   try {
     let result: unknown;
@@ -27,7 +38,18 @@ for await (const line of createInterface({ input: process.stdin })) {
       case "status": result = await state.status(value); break;
       case "handle": result = await state.retainHandle(value, extra); break;
       case "spend": result = await state.spendGate(value, extra); break;
-      case "running": result = await state.running(value); break;
+      case "running": { const pipe = gate(); try { result = await state.openGate(value, pipe); } finally { pipe.destroy(); } break; }
+      case "gate-writes": result = gateWrites; break;
+      case "gate-race": {
+        const target = z.object({ jobId: z.uuid(), generation: z.int().positive() }).parse(value), pipe = gate();
+        const order = z.enum(["seal_first", "gate_first", "closed_pipe"]).parse(extra);
+        const calls = order === "seal_first" ? [() => state.beginTermination(target), () => state.openGate(value, pipe)] :
+          [() => state.openGate(value, pipe), () => state.beginTermination(target)];
+        if (order === "closed_pipe") pipe.destroy();
+        try { result = { order, outcomes: (await Promise.allSettled(calls.map(run => run()))).map(item => item.status), writes: [...gateWrites], deliveries: [...gateDeliveries] }; }
+        finally { pipe.destroy(); }
+        break;
+      }
       case "complete": result = await state.complete(value, extra); break;
       case "ack": result = await state.acknowledge(value, z.string().parse(extra)); break;
       case "seal": result = await state.beginTermination(value); break;

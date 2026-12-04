@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFile,writeFile,unlink } from 'node:fs/promises';
+import { readFile,writeFile,unlink,lstat } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { z } from 'zod';
 
@@ -8,6 +8,8 @@ assert.equal(process.pid,1); assert.equal(process.getuid(),2000); assert.equal(p
 assert.deepEqual(process.execArgv,['--disable-sigusr1']);
 assert.deepEqual(process.getgroups(),[2000]); assert.equal(process.env.CREW_BROKER_PROOF_SECRET,undefined);
 assert.equal(process.cwd(),'/run/crew-worker/work');
+const containingDirectory=await lstat('/run/crew-worker');
+assert.equal(containingDirectory.uid,0);assert.equal(containingDirectory.mode&0o7777,0o755);
 assert.equal(process.env.HOME,'/run/crew-worker/home'); assert.equal(process.env.TMPDIR,'/run/crew-worker/tmp');
 assert.equal(process.env.XDG_CACHE_HOME,'/run/crew-worker/home/.cache');
 const status=await readFile('/proc/self/status','utf8');

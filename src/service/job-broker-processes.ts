@@ -107,6 +107,8 @@ export class BrokerProcesses {
     }
     const root = await lstat(lease.root, { bigint: true });
     if ((root.mode & 0o7777n) !== 0o700n || root.ino.toString() !== views.rootInode || root.dev.toString() !== views.device) return hold();
+    const container = await lstat(`/proc/${ready.childPid}/root/run/crew-worker`);
+    if (!container.isDirectory() || container.uid !== 0 || container.gid !== 0 || (container.mode & 0o7777) !== 0o755) return hold();
     const text = await readFile(`/proc/${ready.childPid}/mountinfo`, "utf8");
     const mounts = text.trimEnd().split("\n").map(line => {
       const fields = line.split(" "), separator = fields.indexOf("-");

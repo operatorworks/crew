@@ -17,12 +17,14 @@ export async function brokerSshReceiver() {
   const scope = "/sys/fs/cgroup/crew-worker-ssh-fixture", clientKey = join(directory, "client"), hostKey = join(directory, "host"), knownHosts = join(directory, "known_hosts");
   const env = { PATH: "/usr/bin:/bin", HOME: directory, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" };
   const command = (path: string, args: string[]) => execFileSync(path, args, { env, encoding: "utf8", timeout: 20000 });
-  await mkdir(directory, { mode: 0o755 }); await mkdir(home, { mode: 0o700 }); await chown(home, 3000, 3000);
+  await mkdir(directory, { mode: 0o755 }); await chmod(directory, 0o755);
+  await mkdir(home, { mode: 0o700 }); await chown(home, 3000, 3000);
   command("/usr/bin/ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", clientKey]);
   command("/usr/bin/ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", hostKey]);
   await chown(clientKey, 1000, 1000);
   await writeFile(knownHosts, "github.com " + await readFile(hostKey + ".pub", "utf8"), { mode: 0o644 });
   await writeFile(join(directory, "authorized_keys"), await readFile(clientKey + ".pub"), { mode: 0o644 });
+  await chmod(join(directory, "authorized_keys"), 0o644);
   const passwd = await readFile("/etc/passwd", "utf8"); assert.equal(/^git:/m.test(passwd), false);
   const extra = (!/^sshd:/m.test(passwd) ? "sshd:x:74:74:Owned SSH fixture:/var/empty:/bin/false\n" : "") +
     (!/^[^:\n]+:[^:\n]*:2000:/m.test(passwd) ? "credbroker:x:2000:2000:Owned credential fixture:/run/crew-worker/home:/bin/false\n" : "");

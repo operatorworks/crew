@@ -126,6 +126,9 @@ test("spent gates never replay; retained completion and ACK survive replacement 
     assert.equal(spent.phase.kind, "gate_spent");
     assert.deepEqual(await current.call("spend", target, { kind: "claimed", receipt: facts.start }), { code: "broker_recovery_required" });
     result(await current.call("running", target));
+    assert.deepEqual(result(await current.call("gate-writes")), [facts.handle.nonce + "\n"]);
+    assert.deepEqual(await current.call("running", target), { code: "broker_recovery_required" });
+    assert.deepEqual(result(await current.call("gate-writes")), [facts.handle.nonce + "\n"]);
     const complete = { result: { text: "retained exact output", isError: false }, exit: { kind: "exit", code: 0 }, death: facts.death, outputDigest: "b".repeat(64) };
     const completed = result(await current.call("complete", target, complete));
     assert.deepEqual(result(await current.call("complete", target, complete)), completed);
@@ -146,6 +149,28 @@ test("spent gates never replay; retained completion and ACK survive replacement 
     assert.deepEqual(result(await current.call("ack", target, canonicalDigest(complete.result))), retired);
     assert.equal(result(await current.call("adopt", adoption)), 2);
   } finally { await current.kill(); await rm(f.directory, { recursive: true, force: true }); }
+});
+
+test("Stop and first gate bytes share one authority queue, and a closed pipe cannot open a gate", async () => {
+  for (const order of ["seal_first", "gate_first", "closed_pipe"] as const) {
+    const f = await fixture(), current = await connect(f);
+    try {
+      assert.ok(current.ready, current.stderr());
+      const value = intent(), facts = receipts(f, value), target = brokerTarget.strip().parse(value);
+      result(await current.call("adopt", { jobId: value.jobId, previousGeneration: 0, adoptionId: randomUUID() }));
+      result(await current.call("reserve", value)); result(await current.call("handle", target, facts.handle));
+      result(await current.call("spend", target, { kind: "claimed", receipt: facts.start }));
+      assert.deepEqual(result(await current.call("gate-race", target, order)), {
+        order, outcomes: order === "seal_first" ? ["fulfilled", "rejected"] : order === "gate_first" ? ["fulfilled", "fulfilled"] : ["rejected", "fulfilled"],
+        writes: order === "gate_first" ? [facts.handle.nonce + "\n"] : [],
+        deliveries: order === "gate_first" ? [{ bytes: facts.handle.nonce + "\n", authority: "active" }] : [],
+      });
+      const saved = brokerAttempt.parse(result(await current.call("status", target)));
+      assert.equal(saved.phase.kind, "uncertain");
+      assert.deepEqual(await current.call("running", target), { code: "stale_generation" });
+      assert.deepEqual(result(await current.call("gate-writes")), order === "gate_first" ? [facts.handle.nonce + "\n"] : []);
+    } finally { await current.kill(); await rm(f.directory, { recursive: true, force: true }); }
+  }
 });
 
 test("a crash after spending the gate retains uncertainty and real scope identity without starting again", async () => {

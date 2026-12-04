@@ -41,7 +41,7 @@ try {
     "src/service/job-operation-contract.ts", "src/service/job-workspace-contract.ts", "src/service/job-candidate-contract.ts", "src/service/job-candidate-tree.ts", "src/service/job-physical-start-contract.ts", "src/service/job-git-network.ts", "src/service/job-git-objects.ts",
     "src/service/job-github-contract.ts", "src/service/job-github.ts", "src/service/job-broker-worker.ts", "src/service/job-broker-worker-contract.ts", "src/service/job-broker-wire.ts",
     "src/service/job-broker-credential-contract.ts", "src/service/job-broker-credentials.ts", "src/service/job-broker-git.ts", "src/service/job-git-bundle-contract.ts",
-    "src/service/canonical-json.ts", "tests/proof/broker-ssh-guest.mts", "tests/proof/broker-worker-guest.mts", "tests/proof/broker-scope-guest.mts", "tests/proof/broker-scope-child.mjs", "tests/proof/broker-parent-child.mjs", "tests/proof/broker-resource-child.mjs", "tests/proof/broker-resource-entry.cjs"]) await stage(path,await readFile(new URL(path,repository)));
+    "src/service/canonical-json.ts", "tests/proof/broker-ssh-guest.mts", "tests/proof/broker-worker-guest.mts", "tests/proof/broker-worker-driver.mts", "tests/proof/broker-scope-guest.mts", "tests/proof/broker-scope-child.mjs", "tests/proof/broker-parent-child.mjs", "tests/proof/broker-resource-child.mjs", "tests/proof/broker-resource-entry.cjs"]) await stage(path,await readFile(new URL(path,repository)));
   inputs.push({ path: "packaging/coding-tools/quota-guard.h", digest: hash(await readFile(new URL("packaging/coding-tools/quota-guard.h", repository))) });
   async function dependency(local: URL,destination: string) {
     for (const entry of await readdir(local,{ withFileTypes: true })) {
@@ -99,6 +99,7 @@ try {
     worker: z.object({ privateWorker: z.literal("passed"), actualNativeGatedWorkers: z.literal(14), actualDeathReceipts: z.literal(14),
       exactFrozenBytesModesAndCommit: z.literal(true), corruptBlobRefusedBeforeCommit: z.literal(true), immutableBundleBytes: z.literal(true),
       actualAuthenticatedSsh: z.literal(true), onlySelectedKeyInMemoryAgent: z.literal(true), mismatchedRemoteTipRefused: z.literal(true),
+      actualPersistedGateHandoffs: z.literal(14), actualRetainedCompletions: z.literal(10), failedWorkerDeathRetained: z.literal(4), startReceipts: z.literal("controlled_not_sql_claims"),
       candidateMetadata: z.literal("controlled"), sqlStartAndGitHubNetwork: z.literal("not_exercised") }),
     noCredentialsBeforeGate: z.literal(true), inheritedEnvironmentCleared: z.literal(true) }).passthrough(), ownedProcessesReaped: z.literal(true),
     ownedCgroupsRemoved: z.literal(true), ownedCgroupMountRemoved: z.literal(true), ownedPoolMountRemoved: z.literal(true), ownedLoopRemoved: z.literal(true) }).parse(JSON.parse(result.stdout));
