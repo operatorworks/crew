@@ -6,7 +6,8 @@ durable broker receipts, command recipes, and the private broker API still need
 integration before publication tools become available.
 
 The launcher accepts a protected cgroup root, attempt UUID, credential UID/GID,
-root-owned Node and worker files, and a random gate nonce. Every program ancestor
+root-owned Node and worker files, a random gate nonce, and a trusted allocator
+root/inode/project with an explicit mutation or read-only view mode. Every program ancestor
 must belong to root and deny writes by other users. The cgroup root and every
 ancestor's `cgroup.procs` must also remain under root control. Placement below a
 delegated user cgroup is refused.
@@ -51,9 +52,10 @@ termination. All owned processes, cgroups, mounts, and QEMU are removed before
 the check reports success.
 
 The report records actual KVM observation and source/binary hashes. It qualifies
-the launch gate and full process scope. It does not qualify SQL first-start
-authorization, Git/GitHub reconciliation, credential handling, broker resource
-limits, or the combined production systemd/Docker deployment.
+the launch gate, full process scope, fixed resource limits, and private quota
+views. It does not qualify SQL first-start authorization, Git/GitHub
+reconciliation, production credential loading, or the combined production
+systemd/Docker deployment.
 
 ## Offline object import
 
@@ -323,7 +325,7 @@ start claim or credentialed operation. The separate broker-scope proof covers
 actual gated processes and whole-cgroup termination.
 
 This registry is not yet the production broker service. Root SQL admission,
-scoped worker views, complete backend cleanup, and ACK-authorized receipt garbage collection remain required
+complete backend cleanup, and ACK-authorized receipt garbage collection remain required
 before enabling Native publication tools. The current registry retains at most
 4096 physical receipts and holds at its bound; indefinite watch must have safe
 receipt collection before using it.
@@ -401,9 +403,6 @@ an exhausted task limit can itself crash Node before it writes its witness.
 Kernel event counters, real scope death and cleanup are retained independently.
 These are enforcement tests, not throughput measurements.
 
-This qualifies the fixed resource profile and existing namespace boundary.
-Writable views still need project-quota accounting, and the remaining host
-filesystem must be made read-only before production credentialed execution.
 The complete broker service will also need to enforce operation deadlines.
 
 
@@ -460,5 +459,40 @@ private Unix service on EXT4. It verifies shared accounting, exact directory
 ownership, duplicate allocation, malformed input and missing-view refusal.
 An actual UID 2000 writer reaches `EDQUOT` under the same job budget. Both
 journeys also repeat the retained-candidate, daemon-loss and registry-loss
-checks. All owned mounts, daemons, loops and VM are removed. Mounting these
-leases into the broker's private namespace is the next integration step.
+checks. All owned mounts, daemons, loops and VM are removed. The separate
+broker-scope proof mounts the retained views into its private namespace.
+
+
+## Private worker filesystem views
+
+The native launcher requires a retained broker lease root, inode and project.
+It verifies protected Root ancestors, EXT4 project accounting and the existing
+hard limits. It reuses the job's work directory and creates fresh attempt-UUID
+subdirectories for home, temporary files and output. Reusing an attempt view
+is refused. All four views retain the same job quota; another attempt cannot
+read the selected credentials or temporary output through these private mounts.
+
+After entering its private mount namespace, the launcher reopens the source
+directories in that namespace and checks their pinned device and inode. It
+masks `/home`, `/root` and `/run`, makes the complete mount tree read-only,
+and binds only the quota views at `/run/crew-worker/{work,home,tmp,output}`.
+Read-only operations receive a read-only work mount. Both `/tmp` and `/var/tmp`
+refer to the attempt's quota-bound temporary directory. Host shared memory and
+other host paths remain read-only. All privileged source descriptors close
+before the worker drops identity and receives input. Node's SIGUSR1 inspector
+activation is disabled.
+
+`BrokerProcesses.observeReady` requires the trusted allocator lease and expected
+view mode separately from Ready. It checks the worker's actual mounts, mask
+contents, device/inodes, ownership, groups, capabilities and resource policy.
+The retained handle includes the lease digest and independently observed view
+identities. Changed quotas, substituted views or a mutation mount requested as
+read-only cannot supply a verified handle.
+
+The owned current-host proof uses the actual native allocator helper and EXT4
+quota pool. It sends synthetic credential bytes only after the gate, checks
+host and cross-job denial, hits actual `EDQUOT` in the mounted private view,
+and verifies that concurrent read-only observation cannot mutate work or read
+the first attempt's home. Resource exhaustion and whole-cgroup termination
+remain part of the same proof. The production dispatcher and credential loader
+still need integration before publication tools become available.

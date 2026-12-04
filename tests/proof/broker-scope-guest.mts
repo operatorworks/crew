@@ -7,6 +7,8 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { BrokerProcesses } from "../../src/service/job-broker-processes.ts";
 import { brokerDeath, brokerHandle } from "../../src/service/job-broker-contract.ts";
+import { brokerWorkspaceLease } from "../../src/service/job-workspace-contract.ts";
+import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { brokerLaunchReceipt } from "../../src/service/job-broker-launch-contract.ts";
 import { z } from "zod";
 
@@ -19,6 +21,11 @@ assert.notEqual((await statfs(cgroups)).type,0x63677270,"Only an owned guest wit
 const binary = prefix + "/bin/job-broker-launch", node = prefix + "/bin/node", worker = prefix + "/tests/proof/broker-scope-child.mjs";
 const brokerRoot = cgroups + "/crew-broker-fixture", escape = cgroups + "/crew-broker-escape-fixture";
 const scopes: string[] = [], children: Array<{ child: ReturnType<typeof spawn>; closed: Promise<unknown[]> }> = [];
+const pool = join(root, "pool"), backing = join(root, "backing.img"), jobId = randomUUID();
+let poolMounted = false, loopAttached = false;
+let lease: z.infer<typeof brokerWorkspaceLease>;
+const launchArgs = (attempt: string, token: string, program: string, mode = "mutation") => [brokerRoot, attempt, "2000", "2000", node, program, token, lease.root, String(lease.projectId), lease.rootInode, mode];
+const outputFor = (attempt: string) => join(lease.root, "output", attempt);
 let mounted = false, original: Awaited<ReturnType<typeof stat>> | null = null;
 const command = (name: string,args: string[]) => execFileSync(name,args,{ encoding: "utf8", env: {}, timeout: 20000 });
 async function until(check: () => Promise<boolean>) {
@@ -32,9 +39,9 @@ async function empty(path: string) {
 function track(child: ReturnType<typeof spawn>) {
   const closed = once(child,"close"); children.push({ child, closed }); return { child, closed };
 }
-async function launch(attemptId: string,token: string, program = worker) {
+async function launch(attemptId: string,token: string, program = worker, mode = "mutation") {
   const scope = join(brokerRoot,`crew-attempt-${attemptId}`); scopes.push(scope);
-  const operation = track(spawn(binary,[brokerRoot,attemptId,"1000","1000",node,program,token],
+  const operation = track(spawn(binary,launchArgs(attemptId,token,program,mode),
     { env: { CREW_BROKER_PROOF_SECRET: "synthetic-inherited-value-must-be-cleared" }, stdio: ["pipe","pipe","pipe"] }));
   let text = "", stderr = "";
   operation.child.stdout?.on("data",bytes => { text += bytes.toString(); assert.ok(Buffer.byteLength(text)<16384); });
@@ -45,55 +52,72 @@ async function launch(attemptId: string,token: string, program = worker) {
   assert.equal(String((await stat(scope,{ bigint: true })).ino),receipt.cgroupInode);
   const ids = (await readFile(join(scope,"cgroup.procs"),"utf8")).trim().split("\n").map(Number);
   assert.ok(ids.includes(receipt.pid)); assert.ok(ids.includes(receipt.childPid));
-  return { ...operation, receipt, scope, stderr: () => stderr };
+  return { ...operation, receipt, scope, output: outputFor(attemptId), stderr: () => stderr };
 }
 const resourceEvidence: unknown[] = [];
 let evidence: unknown, processes: BrokerProcesses | null = null;
 try {
-  for (const path of ["/","/opt",prefix,prefix + "/bin",prefix + "/tests",prefix + "/tests/proof"]) {
+  for (const path of ["/","/var","/var/lib","/opt",prefix,prefix + "/bin",prefix + "/tests",prefix + "/tests/proof"]) {
     await chown(path,0,0); await chmod(path,0o755);
   }
-  await mkdir(root,{ mode: 0o711 }); await mkdir(join(root,"output"),{ mode: 0o700 }); await chown(join(root,"output"),1000,1000);
+  await mkdir(root,{ mode: 0o711 }); await mkdir(join(root,"output"),{ mode: 0o700 }); await chown(join(root,"output"),2000,2000);
   await copyFile("/usr/bin/node",node); await chown(node,0,0); await chmod(node,0o555);
-  const credential = join(root,"credential"), secret = randomBytes(32); await writeFile(credential,secret,{ mode: 0o400 }); await chown(credential,1000,1000);
+  const secret = randomBytes(32);
+  await mkdir(pool); command("/sbin/modprobe", ["loop"]); command("/usr/bin/fallocate", ["-l", "268435456", backing]); await chmod(backing, 0o600);
+  command("/sbin/losetup", ["/dev/loop0", backing]); loopAttached = true;
+  await writeFile("/sys/block/loop0/queue/discard_max_bytes", "0");
+  command("/sbin/mkfs.ext4", ["-q", "-O", "project,quota", "-E", "quotatype=prjquota", "/dev/loop0"]);
+  command("/bin/mount", ["-t", "ext4", "-o", "nodev,nosuid,prjquota", "/dev/loop0", pool]); poolMounted = true; await chmod(pool, 0o711);
+  const device = String((await lstat(pool)).dev), helper = prefix + "/bin/job-workspace";
+  command(helper, ["prepare", pool, device, jobId, "1000000", "8388608", "512", "1000", "1000", "65536", "65536"]);
+  const view = z.object({ rootInode: z.string() }).parse(JSON.parse(command(helper, ["prepare-broker", pool, device, jobId, "1000000", "2000", "2000"])));
+  lease = brokerWorkspaceLease.parse({ jobId, projectId: 1000000, phase: "ready", policyDigest: "a".repeat(64), bytes: 8388608, inodes: 512,
+    poolUuid: randomUUID(), device, root: join(pool, ".brokers", jobId), rootInode: view.rootInode, credentialUid: 2000, credentialGid: 2000 });
+  for (const path of ["/home/crew-scope-canary", "/root/crew-scope-canary", "/run/crew-scope-canary"]) await writeFile(path, "owned synthetic canary", { mode: 0o444 });
+  const otherJob = randomUUID();
+  command(helper, ["prepare", pool, device, otherJob, "1000001", "8388608", "512", "1000", "1000", "65536", "65536"]);
+  command(helper, ["prepare-broker", pool, device, otherJob, "1000001", "2000", "2000"]);
+  const otherJobFile = join(pool, ".brokers", otherJob, "work", "other-job-private"); await writeFile(otherJobFile, "other synthetic job", { mode: 0o600 }); await chown(otherJobFile, 2000, 2000);
   command("/bin/mount",["-t","cgroup2","none",cgroups]); mounted = true;
   await writeFile(join(cgroups,"cgroup.subtree_control"),"+cpu +memory +pids");
   await mkdir(brokerRoot,{ mode: 0o700 });
-  await mkdir(escape,{ mode: 0o700 }); await chown(escape,1000,1000);
-  original = await stat(join(cgroups,"cgroup.procs")); await chown(join(cgroups,"cgroup.procs"),1000,1000);
-  await chown(join(escape,"cgroup.procs"),1000,1000);
+  await mkdir(escape,{ mode: 0o700 }); await chown(escape,2000,2000);
+  original = await stat(join(cgroups,"cgroup.procs")); await chown(join(cgroups,"cgroup.procs"),2000,2000);
+  await chown(join(escape,"cgroup.procs"),2000,2000);
   // Positive control: the same credential UID really can migrate through the
   // outside mount. The protected worker must lose this route, including /proc.
   const peer = track(spawn(node,["-e",`const fs=require('node:fs');fs.writeFileSync(${JSON.stringify(escape + "/cgroup.procs")},String(process.pid));process.stdout.write('ready\\n');setInterval(()=>{},1000)`],
-    { uid: 1000, gid: 1000, env: {}, stdio: ["ignore","pipe","pipe"] }));
+    { uid: 2000, gid: 2000, env: {}, stdio: ["ignore","pipe","pipe"] }));
   let peerOutput = "", peerError = ""; peer.child.stdout?.on("data",bytes => { peerOutput += bytes.toString(); }); peer.child.stderr?.on("data",bytes => { peerError += bytes.toString(); });
   await until(async () => { assert.equal(peer.child.exitCode,null,peerError); return peerOutput.includes("ready\n"); }); assert.ok(peer.child.pid);
   assert.ok((await readFile(join(escape,"cgroup.procs"),"utf8")).split("\n").includes(String(peer.child.pid)));
-  const unsafe = track(spawn(binary,[brokerRoot,randomUUID(),"1000","1000",node,worker,randomBytes(32).toString("hex")],{ env: {}, stdio: ["ignore","pipe","pipe"] }));
+  const unsafe = track(spawn(binary,launchArgs(randomUUID(), randomBytes(32).toString("hex"), worker),{ env: {}, stdio: ["ignore","pipe","pipe"] }));
   let unsafeError = ""; unsafe.child.stdout?.resume(); unsafe.child.stderr?.on("data",bytes => { unsafeError += bytes.toString(); }); await unsafe.closed;
   assert.ok(unsafeError.includes("unsafe_broker_cgroup_ancestor"));
   await chown(join(cgroups,"cgroup.procs"),original.uid,original.gid);
   const replaceableWorker = join(root,"output/replaceable-worker.mjs");
   await writeFile(replaceableWorker,"throw new Error('A mutable program must never run')",{ mode: 0o444 });
-  const mutable = track(spawn(binary,[brokerRoot,randomUUID(),"1000","1000",node,replaceableWorker,randomBytes(32).toString("hex")],{ env: {}, stdio: ["ignore","pipe","pipe"] }));
+  const mutable = track(spawn(binary,launchArgs(randomUUID(), randomBytes(32).toString("hex"), replaceableWorker),{ env: {}, stdio: ["ignore","pipe","pipe"] }));
   let mutableError = ""; mutable.child.stdout?.resume(); mutable.child.stderr?.on("data",bytes => { mutableError += bytes.toString(); }); await mutable.closed;
   assert.ok(mutableError.includes("unsafe_broker_program_parent"));
 
   const unavailableAttempt = randomUUID(), unavailableScope = join(brokerRoot, `crew-attempt-${unavailableAttempt}`); scopes.push(unavailableScope);
-  const unavailable = track(spawn(binary, [brokerRoot, unavailableAttempt, "1000", "1000", node, worker, randomBytes(32).toString("hex")], { env: {}, stdio: ["ignore", "pipe", "pipe"] }));
+  const unavailable = track(spawn(binary, launchArgs(unavailableAttempt, randomBytes(32).toString("hex"), worker), { env: {}, stdio: ["ignore", "pipe", "pipe"] }));
   let unavailableOutput = "", unavailableError = "";
   unavailable.child.stdout?.on("data", bytes => { unavailableOutput += bytes.toString(); });
   unavailable.child.stderr?.on("data", bytes => { unavailableError += bytes.toString(); }); await unavailable.closed;
   assert.equal(unavailableOutput, ""); assert.match(unavailableError, /broker_resource_limit_failed/); assert.ok(await empty(unavailableScope));
   await writeFile(join(brokerRoot,"cgroup.subtree_control"),"+cpu +memory +pids");
-  processes = await BrokerProcesses.open({ cgroupRoot: brokerRoot, credentialUid: 1000 });
+  processes = await BrokerProcesses.open({ cgroupRoot: brokerRoot, credentialUid: 2000 });
   const activeProcesses = processes;
   const withheld = await launch(randomUUID(),randomBytes(32).toString("hex"));
-  const withheldHandle = await processes.observeReady(withheld.receipt);
-  assert.equal(await exists(join(root,"output/worker.json")),false); withheld.child.stdin?.end(); await withheld.closed;
+  const withheldHandle = await processes.observeReady(withheld.receipt, { lease, mode: "mutation" }).catch(async error => {
+    process.stderr.write(JSON.stringify({ ready: withheld.receipt, lease, mounts: await readFile(`/proc/${withheld.receipt.childPid}/mountinfo`, "utf8"), error: String(error), cause: String(error.cause) }) + "\n"); throw error;
+  });
+  assert.equal(await exists(join(withheld.output,"worker.json")),false); withheld.child.stdin?.end(); await withheld.closed;
   assert.ok(withheld.stderr().includes("broker_gate_refused")); assert.ok(await empty(withheld.scope));
   brokerDeath.parse(await processes.proveDeath(withheldHandle));
-  assert.equal(await exists(join(root,"output/worker.json")),false);
+  assert.equal(await exists(join(withheld.output,"worker.json")),false);
   const unretained = await launch(randomUUID(), randomBytes(32).toString("hex"));
   const discovered = await processes.discoverScope({ attemptId: unretained.receipt.attemptId, cgroupInode: unretained.receipt.cgroupInode });
   const unretainedDeath = brokerDeath.parse(await processes.terminateDiscovered(discovered)); await unretained.closed;
@@ -103,17 +127,16 @@ try {
   assert.ok(wrongGate.stderr().includes("broker_gate_refused")); assert.ok(await empty(wrongGate.scope));
   const expiredGate = await launch(randomUUID(),randomBytes(32).toString("hex"));
   await expiredGate.closed; assert.equal(expiredGate.child.exitCode,76);
-  assert.ok(await empty(expiredGate.scope)); assert.equal(await exists(join(root,"output/worker.json")),false);
+  assert.ok(await empty(expiredGate.scope)); assert.equal(await exists(join(expiredGate.output,"worker.json")),false);
 
   const resourceWorker = prefix + "/tests/proof/broker-resource-entry.cjs";
   for (const mode of ["pids", "cpu", "memory"] satisfies string[]) {
-    await rm(join(root,"output/resource.json"), { force: true });
     const token = randomBytes(32).toString("hex"), originalScore = await readFile("/proc/self/oom_score_adj", "utf8");
     await writeFile("/proc/self/oom_score_adj", "-1000");
     let limited: Awaited<ReturnType<typeof launch>>;
     try { limited = await launch(randomUUID(), token, resourceWorker); }
     finally { await writeFile("/proc/self/oom_score_adj", originalScore); }
-    const handle = await processes.observeReady(limited.receipt);
+    const handle = await processes.observeReady(limited.receipt, { lease, mode: "mutation" });
     assert.equal((await readFile(join(limited.scope,"memory.max"),"utf8")).trim(), "536870912");
     assert.equal((await readFile(join(limited.scope,"memory.swap.max"),"utf8")).trim(), "0");
     assert.equal((await readFile(join(limited.scope,"memory.oom.group"),"utf8")).trim(), "1");
@@ -123,7 +146,7 @@ try {
     await until(async () => {
       if (limited.child.exitCode !== null) assert.fail(JSON.stringify({ mode, exit: limited.child.exitCode, stderr: limited.stderr(),
         memory: await readFile(join(limited.scope,"memory.events"),"utf8"), pids: await readFile(join(limited.scope,"pids.events"),"utf8") }));
-      return exists(join(root,"output/resource.json"));
+      return exists(join(limited.output,"resource.json"));
     });
     const terminate = async () => {
       const started = Date.now();
@@ -139,7 +162,7 @@ try {
       }
     };
     if (mode === "pids") {
-      const result = z.strictObject({ mode: z.literal("pids"), limited: z.literal(true), started: z.int().positive() }).parse(JSON.parse(await readFile(join(root,"output/resource.json"),"utf8")));
+      const result = z.strictObject({ mode: z.literal("pids"), limited: z.literal(true), started: z.int().positive() }).parse(JSON.parse(await readFile(join(limited.output,"resource.json"),"utf8")));
       assert.ok(result.started < 128); assert.match(await readFile(join(limited.scope,"pids.events"),"utf8"), /^max [1-9][0-9]*$/m);
       brokerDeath.parse(await terminate()); await limited.closed;
     } else if (mode === "cpu") {
@@ -157,23 +180,37 @@ try {
   }
 
   const attemptId = randomUUID(), token = randomBytes(32).toString("hex"), running = await launch(attemptId,token);
-  const handle = brokerHandle.parse(await processes.observeReady(running.receipt));
+  const handle = brokerHandle.parse(await processes.observeReady(running.receipt, { lease, mode: "mutation" }));
   assert.equal(handle.supervisor.pid, running.receipt.pid); assert.equal(handle.worker.pid, running.receipt.childPid);
   assert.equal(handle.attemptId, attemptId); assert.equal(handle.nonce, token);
   await assert.rejects(processes.proveDeath(handle), /broker_process_unproven/);
   await assert.rejects(processes.terminate({ ...handle, cgroupInode: "9999999999999999999" }), /broker_process_unproven/);
-  await assert.rejects(processes.observeReady({ ...running.receipt, childPid: peer.child.pid }), /broker_process_unproven/);
-  const duplicate = track(spawn(binary,[brokerRoot,attemptId,"1000","1000",node,worker,token],{ env: {}, stdio: ["ignore","pipe","pipe"] }));
+  await assert.rejects(processes.observeReady({ ...running.receipt, childPid: peer.child.pid }, { lease, mode: "mutation" }), /broker_process_unproven/);
+  const duplicate = track(spawn(binary,launchArgs(attemptId, token, worker),{ env: {}, stdio: ["ignore","pipe","pipe"] }));
   let duplicateError = ""; duplicate.child.stdout?.resume(); duplicate.child.stderr?.on("data",bytes => { duplicateError += bytes.toString(); }); await duplicate.closed;
-  assert.ok(duplicateError.includes("broker_attempt_already_exists")); assert.equal(await exists(join(root,"output/worker.json")),false);
-  running.child.stdin?.end(token + "\n" + JSON.stringify({ root, credential, escape, peerPid: peer.child.pid }));
-  await until(async () => { assert.equal(running.child.exitCode,null,running.stderr()); return exists(join(root,"output/worker.json")); });
-  await until(async () => { assert.equal(running.child.exitCode,null,running.stderr()); return exists(join(root,"output/heartbeat")); });
+  assert.ok(duplicateError.includes("broker_attempt_already_exists")); assert.equal(await exists(join(running.output,"worker.json")),false);
+  running.child.stdin?.end(token + "\n" + JSON.stringify({ mode: "mutation", root, secret: secret.toString("hex"), otherJobFile, escape, peerPid: peer.child.pid }));
+  await until(async () => { assert.equal(running.child.exitCode,null,running.stderr()); return exists(join(running.output,"worker.json")); });
+  await until(async () => { assert.equal(running.child.exitCode,null,running.stderr()); return exists(join(running.output,"heartbeat")); });
   const observed = z.strictObject({ credentialRead: z.literal(true), credentialDigest: z.string().regex(/^[a-f0-9]{64}$/),
     ancestorMigrationDenied: z.literal(true), outsideSameUidProcHidden: z.literal(true), pidNamespaceInit: z.literal(true),
-    cgroupMountReadonly: z.literal(true), allCapabilitiesDropped: z.literal(true) }).parse(JSON.parse(await readFile(join(root,"output/worker.json"),"utf8")));
+    cgroupMountReadonly: z.literal(true), allCapabilitiesDropped: z.literal(true), privateQuotaViews: z.literal(true), readonlyHost: z.literal(true), quotaWriteDenied: z.literal(true), otherJobDenied: z.literal(true), maskedHostCredentials: z.literal(true) }).parse(JSON.parse(await readFile(join(running.output,"worker.json"),"utf8")));
   assert.equal(observed.credentialDigest,createHash("sha256").update(secret).digest("hex"));
-  const first = (await stat(join(root,"output/heartbeat"))).size; await until(async () => (await stat(join(root,"output/heartbeat"))).size > first);
+  await assert.rejects(processes.observeReady({ ...running.receipt, views: { ...running.receipt.views, workInode: "99999999" } }, { lease, mode: "mutation" }), /broker_process_unproven/);
+  await assert.rejects(processes.observeReady(running.receipt, { lease: { ...lease, bytes: lease.bytes * 2 }, mode: "mutation" }), /broker_process_unproven/);
+  await assert.rejects(processes.observeReady(running.receipt, { lease, mode: "read_only" }), /broker_process_unproven/);
+  const readToken = randomBytes(32).toString("hex"), reader = await launch(randomUUID(), readToken, worker, "read_only");
+  const readerHandle = await processes.observeReady(reader.receipt, { lease, mode: "read_only" });
+  assert.equal(readerHandle.workspaceLeaseDigest, canonicalDigest(lease));
+  for (const field of ["homeInode", "tmpInode", "outputInode"] satisfies Array<keyof typeof handle.views>) assert.notEqual(readerHandle.views[field], handle.views[field]);
+  assert.equal(readerHandle.views.workInode, handle.views.workInode);
+  reader.child.stdin?.end(readToken + "\n" + JSON.stringify({ mode: "read_only", root, secret: randomBytes(32).toString("hex"), otherJobFile,
+    otherAttemptHome: join(lease.root, "home", running.receipt.attemptId, "credential"), escape, peerPid: peer.child.pid }));
+  await reader.closed; assert.equal(reader.child.exitCode, 0, reader.stderr());
+  assert.equal(await readFile(join(lease.root, "work", "work-canary"), "utf8"), "retained mutation");
+  assert.equal(JSON.parse(await readFile(join(reader.output, "worker.json"), "utf8")).readOnlyWorkDenied, true);
+  brokerDeath.parse(await processes.proveDeath(readerHandle));
+  const first = (await stat(join(running.output,"heartbeat"))).size; await until(async () => (await stat(join(running.output,"heartbeat"))).size > first);
   const members = (await readFile(join(running.scope,"cgroup.procs"),"utf8")).trim().split("\n").map(Number); assert.ok(members.length>=3);
   const inventory = await processes.inventory();
   assert.equal(inventory.find(entry => entry.attemptId === attemptId)?.populated, true);
@@ -182,7 +219,7 @@ try {
   assert.equal(death.bootId, handle.supervisor.bootId); assert.equal(death.observedBy.pid, process.pid);
   brokerDeath.parse(await processes.proveDeath(handle));
   for (const pid of members) await assert.rejects(readFile(`/proc/${pid}/stat`));
-  const stopped = (await stat(join(root,"output/heartbeat"))).size; await delay(100); assert.equal((await stat(join(root,"output/heartbeat"))).size,stopped);
+  const stopped = (await stat(join(running.output,"heartbeat"))).size; await delay(100); assert.equal((await stat(join(running.output,"heartbeat"))).size,stopped);
   assert.equal(peer.child.exitCode,null,"The separate same-UID process must survive scope termination");
   evidence = { brokerProcessScope: "passed", scope: "native-launch-gate-and-whole-cgroup-only", sqlAndCredentialedGitBroker: "not_exercised",
     gateWithheldDidNotExecute: true, incorrectAndExpiredGateRefused: true, replaceableProgramAncestorRefused: true,
@@ -190,6 +227,8 @@ try {
     protectedAncestorMigrationDenied: observed.ancestorMigrationDenied, outsideSameUidProcHidden: observed.outsideSameUidProcHidden,
     realHandleIndependentlyObserved: true, productionScopeDeathReceipt: true, liveAndWrongScopeDeathRefused: true, lostReadyScopeTerminatedWithoutFakeHandle: true,
     missingControllerPolicyRefused: true, fixedResourcePolicy: true, inheritedOomExemptionCleared: true, resourceEvidence, actualPidsLimit: true, actualCpuThrottling: true, actualMemoryOomGroupKill: true,
+    privateQuotaViews: observed.privateQuotaViews, readonlyHost: observed.readonlyHost, actualSharedQuotaEDQUOT: observed.quotaWriteDenied,
+    otherJobDenied: observed.otherJobDenied, maskedHostCredentials: observed.maskedHostCredentials, attemptPrivateHomeTmpOutput: true, readOnlyWorkMutationDenied: true, forgedViewOrQuotaRefused: true,
     allCapabilitiesDropped: observed.allCapabilitiesDropped, readonlyCgroupMount: observed.cgroupMountReadonly,
     pidNamespaceInit: observed.pidNamespaceInit, actualDetachedDoubleForkTerminated: true, fullScopeEmpty: true,
     unrelatedSameUidProcessSurvived: true, noCredentialsBeforeGate: true, inheritedEnvironmentCleared: true, receipt: running.receipt };
@@ -203,6 +242,11 @@ try {
   if (await exists(brokerRoot)) { await until(() => empty(brokerRoot)); await rmdir(brokerRoot); }
   if (original) { await chown(join(cgroups,"cgroup.procs"),original.uid,original.gid); await chmod(join(cgroups,"cgroup.procs"),original.mode & 0o7777); }
   if (mounted) command("/bin/umount",[cgroups]);
+  if (poolMounted) command("/bin/umount", [pool]);
+  if (loopAttached) command("/sbin/losetup", ["-d", "/dev/loop0"]);
+  await assert.rejects(readFile("/sys/block/loop0/loop/backing_file"), { code: "ENOENT" });
+  assert.equal((await readFile("/proc/self/mountinfo", "utf8")).split("\n").some(line => line.split(" ")[4] === pool), false);
+  for (const path of ["/home/crew-scope-canary", "/root/crew-scope-canary", "/run/crew-scope-canary"]) await rm(path, { force: true });
   await rm(root,{ recursive: true, force: true });
 }
-process.stdout.write(JSON.stringify({ evidence, ownedProcessesReaped: true, ownedCgroupsRemoved: true, ownedCgroupMountRemoved: true }) + "\n");
+process.stdout.write(JSON.stringify({ evidence, ownedProcessesReaped: true, ownedCgroupsRemoved: true, ownedCgroupMountRemoved: true, ownedPoolMountRemoved: true, ownedLoopRemoved: true }) + "\n");

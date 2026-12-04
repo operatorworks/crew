@@ -8,15 +8,11 @@ import { candidateCaptureRequest } from "./job-candidate-contract.ts";
 import { candidateAttempt, candidateRegistry, candidateControlRequest } from "./job-candidate-lifecycle.ts";
 import { canonicalDigest } from "./canonical-json.ts";
 
+import { workspaceLease, brokerWorkspaceLease } from "./job-workspace-contract.ts";
+
 const uuid = z.uuid();
-export const workspaceLease = z.strictObject({ jobId: uuid, projectId: z.int().min(1000000).max(2147483647), phase: z.literal("ready"),
-  policyDigest: z.string().regex(/^[a-f0-9]{64}$/), bytes: z.int().min(1048576).max(5 * 1024 ** 3), inodes: z.int().min(8).max(1000000),
-  poolUuid: uuid, device: z.string().regex(/^[1-9][0-9]{0,19}$/), root: z.string().startsWith("/") });
-export const brokerWorkspaceLease = workspaceLease.extend({ rootInode: z.string().regex(/^[1-9][0-9]{0,19}$/),
-  credentialUid: z.int().min(1000).max(60000), credentialGid: z.int().min(1000).max(60000) });
 export const workspaceClientConfiguration = z.strictObject({ socket: z.string().startsWith("/"), poolPath: z.string().startsWith("/"), poolUuid: uuid,
   device: z.string(), policyDigest: z.string().regex(/^[a-f0-9]{64}$/), executionGid: z.int().min(1000), writableUid: z.int().min(65536), writableGid: z.int().min(65536) });
-export type WorkspaceLease = z.infer<typeof workspaceLease>;
 const hold = () => new RuntimeRefused("host_unqualified");
 
 /** The execution account can request only a job UUID. It cannot set quotas,

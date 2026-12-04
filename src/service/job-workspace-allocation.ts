@@ -15,7 +15,7 @@ import { captureCandidate, candidateReceiptFromManifest } from "./job-candidates
 import { candidateRegistry, candidateControlRequest, candidateAttempt, observeCandidateActor, observeCandidateSettlement,
   adoptCandidateAuthority, synchronizeCandidateAuthority, sealCandidateAuthority, reserveCandidateCapture, replaceCandidateAttempt,
   acknowledgeCandidate, type CandidateRegistry, type CandidateAttempt } from "./job-candidate-lifecycle.ts";
-import { workspaceLease, brokerWorkspaceLease, type WorkspaceLease } from "./job-workspace-client.ts";
+import { workspaceLease, brokerWorkspaceLease, type WorkspaceLease } from "./job-workspace-contract.ts";
 
 const execute = promisify(execFile);
 const absolute = z.string().refine(value => isAbsolute(value) && !value.includes("\0"));

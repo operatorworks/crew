@@ -2,7 +2,7 @@ import { constants } from "node:fs";
 import { open, mkdir, readdir, lstat, unlink, link, statfs, type FileHandle } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
-import { workspaceLease } from "./job-workspace-client.ts";
+import { workspaceLease } from "./job-workspace-contract.ts";
 import { canonicalDigest } from "./canonical-json.ts";
 import { prepareCandidateTree } from "./job-candidate-tree.ts";
 import { gitObjectFormat, gitObjectId } from "./job-git-objects.ts";

@@ -3,7 +3,7 @@ import { githubRepositorySchema } from "@birbcrew/client/contract";
 import { canonicalDigest } from "./canonical-json.ts";
 import { effectScope, operationResult } from "./job-operation-contract.ts";
 import { physicalStartReceipt, physicalStartTarget } from "./job-physical-start-contract.ts";
-import { brokerResourcePolicy } from "./job-broker-launch-contract.ts";
+import { brokerResourcePolicy, brokerViewReceipt } from "./job-broker-launch-contract.ts";
 import { gitFetchPlan, gitPushPlan } from "./job-git-network.ts";
 import { gitCommitPlan, gitObjectId } from "./job-git-objects.ts";
 import { draftPullPlan, conversationCommentPlan, githubBranch } from "./job-github-contract.ts";
@@ -39,6 +39,7 @@ export const brokerActor = z.strictObject({ bootId: uuid, pid: z.int().positive(
 export const brokerScope = z.strictObject({ attemptId: uuid, bootId: uuid, credentialUid: z.int().min(1000).max(60000),
   cgroupInode: z.string().regex(/^[1-9][0-9]{0,19}$/) });
 export const brokerHandle = z.strictObject({ version: z.literal(1), attemptId: uuid, nonce: digest, resourcePolicyDigest: digest,
+  workspaceLeaseDigest: digest, views: brokerViewReceipt,
   supervisor: brokerActor, worker: brokerActor, credentialUid: z.int().min(1000).max(60000),
   cgroupInode: z.string().regex(/^[1-9][0-9]{0,19}$/) })
   .refine(value => value.supervisor.bootId === value.worker.bootId && value.supervisor.pid !== value.worker.pid && value.resourcePolicyDigest === canonicalDigest(brokerResourcePolicy));

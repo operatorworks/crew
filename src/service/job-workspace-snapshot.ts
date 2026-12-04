@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { canonicalDigest } from "./canonical-json.ts";
 import { RuntimeRefused } from "./job-runtime-state.ts";
-import { workspaceLease } from "./job-workspace-client.ts";
+import { workspaceLease } from "./job-workspace-contract.ts";
 import { workspaceSnapshotRequest, workspaceSnapshotReceipt } from "./job-workspace-snapshot-contract.ts";
 
 const digest = z.string().regex(/^[a-f0-9]{64}$/);

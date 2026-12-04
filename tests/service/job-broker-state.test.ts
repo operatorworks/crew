@@ -54,7 +54,7 @@ function intent() {
 // process/cgroup qualification belongs to the separately owned VM proof.
 function receipts(f: Awaited<ReturnType<typeof fixture>>, value: ReturnType<typeof intent>) {
   const bootId = randomUUID(), nonce = "e".repeat(64);
-  const handle = brokerHandle.parse({ version: 1, resourcePolicyDigest: canonicalDigest(brokerResourcePolicy), attemptId: value.attemptId, nonce, cgroupInode: "12345678901234567890", credentialUid: 1000,
+  const handle = brokerHandle.parse({ version: 1, workspaceLeaseDigest: "0".repeat(64), views: { layout: "private_quota_v1", mode: "mutation", device: "1", projectId: 1000000, hardBytes: 8388608, hardInodes: 512, rootInode: "2", workInode: "3", homeInode: "4", tmpInode: "5", outputInode: "6" }, resourcePolicyDigest: canonicalDigest(brokerResourcePolicy), attemptId: value.attemptId, nonce, cgroupInode: "12345678901234567890", credentialUid: 1000,
     supervisor: { bootId, pid: 321, birth: "123" }, worker: { bootId, pid: 322, birth: "124" } });
   const start = { ...brokerTarget.strip().parse(value), installationId: f.config.installationId, instanceId: f.config.instanceId, nonce,
     version: 1, catalogDigest: "f".repeat(64), claimedAt: new Date().toISOString() };

@@ -4,7 +4,7 @@
 #include <stdio.h>
 #include <unistd.h>
 int main(void) {
-  if(getuid()!=1000||geteuid()!=1000||getppid()!=1) return 71;
+  if(getuid()!=2000||geteuid()!=2000||getppid()!=1) return 71;
   unsigned int started=0;int limited=0;alarm(15);
   for(unsigned int i=0;i<180;i++) {
     pid_t child=fork();

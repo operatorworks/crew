@@ -5,15 +5,19 @@ import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { canonicalDigest } from "./canonical-json.ts";
 import { brokerActor, brokerDeath, brokerHandle, brokerScope } from "./job-broker-contract.ts";
-import { brokerLaunchReceipt, brokerResourcePolicy } from "./job-broker-launch-contract.ts";
+import { brokerLaunchReceipt, brokerResourcePolicy, brokerViewReceipt } from "./job-broker-launch-contract.ts";
+import { brokerWorkspaceLease } from "./job-workspace-contract.ts";
 
 const uuid = z.uuid().overwrite(value => value.toLowerCase()), inode = brokerHandle.shape.cgroupInode;
 const configuration = z.strictObject({ cgroupRoot: z.string().startsWith("/sys/fs/cgroup/"), credentialUid: brokerHandle.shape.credentialUid });
 const scopeIdentity = z.strictObject({ attemptId: uuid, cgroupInode: inode });
+const viewContext = z.strictObject({ lease: brokerWorkspaceLease, mode: brokerViewReceipt.shape.mode });
 const inventoryEntry = scopeIdentity.extend({ populated: z.boolean(), pids: z.array(brokerActor.shape.pid).max(65536) });
 const pidList = z.string().refine(value => value === "" || /^(?:[1-9][0-9]*\n)+$/.test(value))
   .transform(value => value === "" ? [] : value.trimEnd().split("\n").map(value => brokerActor.shape.pid.parse(Number(value))));
-const missing = (error: unknown) => error instanceof Error && "code" in error && error.code === "ENOENT";
+// An open /proc/<pid>/stat descriptor reports ESRCH if the task is reaped
+// before read; opening after removal reports ENOENT. Neither proves scope death.
+const actorMissing = (error: unknown) => error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ESRCH");
 export class BrokerProcessRefused extends Error {
   constructor(cause?: unknown) { super("broker_process_unproven", { cause }); this.name = "BrokerProcessRefused"; }
 }
@@ -90,7 +94,56 @@ export class BrokerProcesses {
     }
     return inventory.sort((a, b) => a.attemptId.localeCompare(b.attemptId));
   }
-  async observeReady(input: unknown) {
+  private async observeViews(ready: z.infer<typeof brokerLaunchReceipt>, input: unknown) {
+    const { lease, mode } = viewContext.parse(input), views = ready.views;
+    if (views.mode !== mode) return hold();
+    if (lease.credentialUid !== this.config.credentialUid || lease.device !== views.device || lease.projectId !== views.projectId || lease.rootInode !== views.rootInode ||
+      lease.bytes !== views.hardBytes || lease.inodes !== views.hardInodes ||
+      await realpath(lease.root) !== lease.root) return hold();
+    for (let path = lease.root; ; path = dirname(path)) {
+      const info = await lstat(path);
+      if (!info.isDirectory() || info.uid !== 0 || (info.mode & 0o022)) return hold();
+      if (path === "/") break;
+    }
+    const root = await lstat(lease.root, { bigint: true });
+    if ((root.mode & 0o7777n) !== 0o700n || root.ino.toString() !== views.rootInode || root.dev.toString() !== views.device) return hold();
+    const text = await readFile(`/proc/${ready.childPid}/mountinfo`, "utf8");
+    const mounts = text.trimEnd().split("\n").map(line => {
+      const fields = line.split(" "), separator = fields.indexOf("-");
+      if (fields.length < 10 || separator < 6 || fields[4].includes("\\")) return hold();
+      return { point: fields[4], options: fields[5].split(","), filesystem: fields[separator + 1] };
+    });
+    const writable = new Set(["/run/crew-worker/home", "/run/crew-worker/tmp", "/run/crew-worker/output", "/tmp", "/var/tmp",
+      ...(views.mode === "mutation" ? ["/run/crew-worker/work"] : [])]);
+    for (const mount of mounts) if (!mount.options.includes("ro") && (!mount.options.includes("rw") || !writable.has(mount.point))) return hold();
+    for (const path of ["/", "/home", "/root", "/run", ...writable, "/run/crew-worker/work"]) {
+      const entries = mounts.filter(mount => mount.point === path);
+      const masked = ["/home", "/root", "/run"].includes(path);
+      if (!entries.length || (!masked && entries.length !== 1) || entries.some(entry => !entry.options.includes(writable.has(path) ? "rw" : "ro"))) return hold();
+      if ((writable.has(path) || path === "/run/crew-worker/work") && entries.some(entry => !entry.options.includes("nosuid") || !entry.options.includes("nodev"))) return hold();
+      if (masked) {
+        const visible = `/proc/${ready.childPid}/root${path}`, names = await readdir(visible), info = await lstat(visible);
+        if ((await statfs(visible, { bigint: true })).type !== 0x01021994n || !info.isDirectory() || info.uid !== 0 || (info.mode & 0o7777) !== 0o755 ||
+          canonicalDigest(names.sort()) !== canonicalDigest(path === "/run" ? ["crew-worker"] : [])) return hold();
+      }
+    }
+    const status = await readFile(`/proc/${ready.childPid}/status`, "utf8");
+    const gids = /^Gid:\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)$/m.exec(status);
+    if (!gids || gids.slice(1).some(value => Number(value) !== lease.credentialGid) || !/^Groups:[ \t]*$/m.test(status) || !/^NoNewPrivs:\s+1$/m.test(status) ||
+      ["CapEff", "CapPrm", "CapBnd", "CapInh", "CapAmb"].some(field => !new RegExp(`^${field}:\\s+0000000000000000$`, "m").test(status))) return hold();
+    for (const [name, inode] of [["work", views.workInode], ["home", views.homeInode], ["tmp", views.tmpInode], ["output", views.outputInode]]) {
+      const source = join(lease.root, name, ...(name === "work" ? [] : [ready.attemptId]));
+      const original = await lstat(source, { bigint: true }), mounted = await lstat(`/proc/${ready.childPid}/root/run/crew-worker/${name}`, { bigint: true });
+      for (const info of [original, mounted]) if (!info.isDirectory() || info.uid !== BigInt(lease.credentialUid) || info.gid !== BigInt(lease.credentialGid) ||
+        (info.mode & 0o7777n) !== 0o700n || info.ino.toString() !== inode || info.dev.toString() !== views.device) return hold();
+    }
+    for (const path of ["/tmp", "/var/tmp"]) {
+      const info = await lstat(`/proc/${ready.childPid}/root${path}`, { bigint: true });
+      if (!info.isDirectory() || info.ino.toString() !== views.tmpInode || info.dev.toString() !== views.device) return hold();
+    }
+    return canonicalDigest(lease);
+  }
+  async observeReady(input: unknown, context: unknown) {
     const ready = brokerLaunchReceipt.parse(input), file = await this.scope({ attemptId: ready.attemptId, cgroupInode: ready.cgroupInode });
     try {
       const policy = brokerResourcePolicy;
@@ -111,12 +164,14 @@ export class BrokerProcesses {
       if (worker.parentPid !== ready.pid || !/^NSpid:\s+\d+\s+1$/m.test(await readFile(`/proc/${ready.childPid}/status`, "utf8"))) return hold();
       const members = await this.members(file);
       if (!members.populated || !members.pids.includes(ready.pid) || !members.pids.includes(ready.childPid)) return hold();
-      const handle = brokerHandle.parse({ version: 1, resourcePolicyDigest: canonicalDigest(brokerResourcePolicy), attemptId: ready.attemptId, nonce: ready.nonce, cgroupInode: ready.cgroupInode,
+      const workspaceLeaseDigest = await this.observeViews(ready, context);
+      const handle = brokerHandle.parse({ version: 1, resourcePolicyDigest: canonicalDigest(brokerResourcePolicy), workspaceLeaseDigest, views: ready.views,
+        attemptId: ready.attemptId, nonce: ready.nonce, cgroupInode: ready.cgroupInode,
         credentialUid: this.config.credentialUid, supervisor: supervisor.identity, worker: worker.identity });
       if (canonicalDigest((await actor(ready.pid)).identity) !== canonicalDigest(handle.supervisor) ||
         canonicalDigest((await actor(ready.childPid)).identity) !== canonicalDigest(handle.worker)) return hold();
       return handle;
-    } catch { return hold(); } finally { await file.close(); }
+    } catch (error) { return hold(error); } finally { await file.close(); }
   }
   async discoverScope(input: unknown) {
     const value = scopeIdentity.parse(input), file = await this.scope(value);
@@ -140,7 +195,7 @@ export class BrokerProcesses {
       if (originals === null) {
         originals = [];
         for (const pid of (await this.members(file)).pids) {
-          try { originals.push((await actor(pid)).identity); } catch (error) { if (!missing(error)) throw error; }
+          try { originals.push((await actor(pid)).identity); } catch (error) { if (!actorMissing(error)) throw error; }
         }
       }
       if (kill) {
@@ -152,7 +207,7 @@ export class BrokerProcesses {
         const before = await this.members(file);
         const gone = await Promise.all(originals.map(async original => {
           try { return canonicalDigest((await actor(original.pid)).identity) !== canonicalDigest(original); }
-          catch (error) { if (missing(error)) return true; throw error; }
+          catch (error) { if (actorMissing(error)) return true; throw error; }
         }));
         const after = await this.members(file);
         if (!before.populated && !before.pids.length && !after.populated && !after.pids.length && gone.every(Boolean)) break;

@@ -5,12 +5,12 @@ import { writeFile } from 'node:fs/promises';
 import { Worker } from 'node:worker_threads';
 import { z } from 'zod';
 writeSync(2, "broker-resource-imported\n");
-assert.equal(process.pid, 1); assert.equal(process.getuid(), 1000);
+assert.equal(process.pid, 1); assert.equal(process.getuid(), 2000);
 let text = '';
 for await (const bytes of process.stdin) { text += bytes.toString(); assert.ok(Buffer.byteLength(text) < 1024); }
 const plan = z.strictObject({ mode: z.enum(['pids', 'cpu', 'memory']) }).parse(JSON.parse(text));
 writeSync(2, `broker-resource-mode:${plan.mode}\n`);
-const outputPath = '/var/lib/crew-broker-scope-proof/output/resource.json';
+const outputPath = '/run/crew-worker/output/resource.json';
 if (plan.mode === 'pids') {
   const probe = spawn('/opt/crew-broker-scope/bin/broker-resource-probe', [], { env: {}, stdio: ['ignore', 'pipe', 'pipe'] });
   let output = '';

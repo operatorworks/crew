@@ -38,6 +38,7 @@ static void nonce(const char *value) {
 }
 #include "job-broker-path.h"
 #include "../packaging/coding-tools/quota-guard.h"
+#include "job-broker-views.h"
 static void limit(int scope,const char *name,const char *value) {
   int file=openat(scope,name,O_WRONLY|O_NOFOLLOW|O_CLOEXEC);size_t length=strlen(value);
   require(file>=0&&write(file,value,length)==(ssize_t)length&&close(file)==0,"broker_resource_limit_failed");
@@ -103,7 +104,7 @@ static void wait_gate(const char *token) {
 }
 int main(int argc,char **argv) {
   require(getuid()==0&&geteuid()==0,"root_broker_required");
-  require(argc==8,"invalid_broker_launch_arguments");
+  require(argc==12,"invalid_broker_launch_arguments");
   uuid(argv[2]);nonce(argv[7]);uid_t uid=(uid_t)identity(argv[3]);gid_t gid=(gid_t)identity(argv[4]);
   protected_path(argv[5],1);protected_path(argv[6],0);
   require(syscall(SYS_close_range,3u,~0u,0)==0,"broker_inherited_descriptor_close_failed");
@@ -117,27 +118,32 @@ int main(int argc,char **argv) {
   int scope=openat(root,name,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
   require(scope>=0&&fstat(scope,&info)==0&&info.st_uid==0&&(info.st_mode&07777)==0700,"unsafe_broker_scope");
   unsigned long long inode=(unsigned long long)info.st_ino;resource_limits(scope);attach(scope);close(scope);close(root);
+  struct broker_views views=prepare_views(argv[8],argv[9],argv[10],argv[11],argv[2],uid,gid);
   // Only the forked child enters the new PID namespace. Its private /proc hides
   // same-UID processes outside this scope, including their writable cgroup views.
   require(unshare(CLONE_NEWPID)==0,"broker_pid_namespace_failed");
   int ready[2];require(pipe2(ready,O_CLOEXEC)==0,"broker_ready_pipe_failed");
   pid_t child=fork();require(child>=0,"broker_fork_failed");
   if(!child) {
-    close(ready[0]);private_mounts();require(chdir("/")==0,"broker_working_directory_failed");umask(0077);drop_identity(uid,gid);
+    close(ready[0]);private_mounts();private_views(&views,argv[8],argv[2],uid,gid);umask(0077);drop_identity(uid,gid);
     require(install_job_quota_guard()==0,"broker_quota_guard_failed");
     require(write(ready[1],"R",1)==1&&close(ready[1])==0,"broker_ready_write_failed");
     require(syscall(SYS_close_range,3u,~0u,0)==0,"broker_descriptor_close_failed");
     wait_gate(argv[7]);
     require(clearenv()==0&&setenv("PATH","/usr/bin:/bin",1)==0&&setenv("LANG","C.UTF-8",1)==0&&setenv("TZ","UTC",1)==0&&
-      setenv("NODE_OPTIONS","",1)==0&&setenv("NODE_PATH","",1)==0,"broker_environment_failed");
-    char *arguments[]={argv[5],argv[6],NULL};execv(argv[5],arguments);require(0,"broker_worker_exec_failed");
+      setenv("NODE_OPTIONS","",1)==0&&setenv("NODE_PATH","",1)==0&&setenv("HOME","/run/crew-worker/home",1)==0&&
+      setenv("TMPDIR","/run/crew-worker/tmp",1)==0&&setenv("XDG_CACHE_HOME","/run/crew-worker/home/.cache",1)==0,"broker_environment_failed");
+    char *arguments[]={argv[5],"--disable-sigusr1",argv[6],NULL};execv(argv[5],arguments);require(0,"broker_worker_exec_failed");
   }
+  for(int i=0;i<4;i++) close(views.files[i]);
   close(ready[1]);char value=0;ssize_t count;
   do { count=read(ready[0],&value,1); } while(count<0&&errno==EINTR);
   close(ready[0]);
   if(count==1&&value=='R') {
-    printf("{\"kind\":\"broker_ready\",\"resourceProfile\":\"publication_v1\",\"quotaGuard\":\"fileattr_v1\",\"attemptId\":\"%s\",\"nonce\":\"%s\",\"pid\":%ld,\"childPid\":%ld,\"cgroupInode\":\"%llu\"}\n",
-      argv[2],argv[7],(long)getpid(),(long)child,inode);require(fflush(stdout)==0,"broker_ready_publish_failed");
+    printf("{\"kind\":\"broker_ready\",\"resourceProfile\":\"publication_v1\",\"quotaGuard\":\"fileattr_v1\",\"attemptId\":\"%s\",\"nonce\":\"%s\",\"pid\":%ld,\"childPid\":%ld,\"cgroupInode\":\"%llu\","
+      "\"views\":{\"layout\":\"private_quota_v1\",\"mode\":\"%s\",\"device\":\"%llu\",\"projectId\":%u,\"hardBytes\":%llu,\"hardInodes\":%llu,\"rootInode\":\"%llu\",\"workInode\":\"%llu\",\"homeInode\":\"%llu\",\"tmpInode\":\"%llu\",\"outputInode\":\"%llu\"}}\n",
+      argv[2],argv[7],(long)getpid(),(long)child,inode,argv[11],views.device,views.project,views.hard_bytes,views.hard_inodes,views.root_inode,views.inodes[0],views.inodes[1],views.inodes[2],views.inodes[3]);
+    require(fflush(stdout)==0,"broker_ready_publish_failed");
   }
   int status=0;pid_t waited;
   do { waited=waitpid(child,&status,0); } while(waited<0&&errno==EINTR);

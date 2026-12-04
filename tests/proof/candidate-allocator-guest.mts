@@ -12,7 +12,8 @@ import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { prepareCandidateTree } from "../../src/service/job-candidate-tree.ts";
 import { candidateManifest } from "../../src/service/job-candidate-contract.ts";
 import { candidateRegistry } from "../../src/service/job-candidate-lifecycle.ts";
-import { JobWorkspaces, workspaceLease } from "../../src/service/job-workspace-client.ts";
+import { JobWorkspaces } from "../../src/service/job-workspace-client.ts";
+import { workspaceLease } from "../../src/service/job-workspace-contract.ts";
 import { workspaceAllocatorConfig } from "../../src/service/job-workspace-allocation.ts";
 
 assert.equal(process.getuid?.(),0); assert.equal(process.versions.node,"24.22.3");
