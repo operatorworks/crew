@@ -12,7 +12,9 @@ import type { DeviceAuth } from "../../src/service/device-auth.ts";
 import { JobStore } from "../../src/service/job-store.ts";
 import { JobCommands } from "../../src/service/job-commands.ts";
 import { JobExecutions } from "../../src/service/job-executions.ts";
-import { JobOperations } from "../../src/service/job-operations.ts";
+import { JobOperations, OperationRefused } from "../../src/service/job-operations.ts";
+import { prepareCheckoutSource } from "../../src/service/job-checkout-source.ts";
+import { qualifyCheckoutSourceGuards } from "./checkout-source-guards.mts";
 import { brokerAttempt, brokerWorkspacePreparation } from "../../src/service/job-broker-contract.ts";
 import { operationEffectDispatch, operationEffectCompletion, operationEffectRetirement } from "../../src/service/job-operation-effects.ts";
 import { deliverCodingResult } from "../../src/service/job-coding-results.ts";
@@ -24,6 +26,8 @@ const rpc=z.discriminatedUnion("action",[
   z.strictObject({action:z.literal("prepare"),preparation:brokerWorkspacePreparation}),
   z.strictObject({action:z.literal("complete"),attempt:brokerAttempt}),
   z.strictObject({action:z.literal("acknowledge"),attempt:brokerAttempt}),
+  z.strictObject({action:z.literal("checkout_source"),jobId:z.uuid(),fetchOperationId:z.uuid()}),
+  z.strictObject({action:z.literal("checkout_guards"),fetchOperationId:z.uuid()}),
 ]);
 
 /** Fixture-only coordinator: the normal journal runs on this host while the
@@ -45,14 +49,19 @@ export async function positiveBrokerJournal(input:{store:MemberStore;pool:Pool;a
     const next=parseCodingCheckpoint({...checkpoint,pending:{proposal,slots:[{kind:"proposed",nativeCallId,toolName:request.kind}]}});
     await db.query("UPDATE birbcrew_ts.job_episodes SET checkpoint=$2 WHERE episode_id=$1",[job.activeEpisode,codingJson.stringify(next)]);
   });
-  const token=randomUUID(),counts={prepare:0,complete:0,acknowledge:0},failures:unknown[]=[];
+  const token=randomUUID(),counts={prepare:0,complete:0,acknowledge:0,checkout_source:0,checkout_guards:0},failures:unknown[]=[];
   let operationId:string|undefined;
   const server=createServer((incoming,reply)=>{void(async()=>{
     assert.equal(incoming.method,"POST");assert.equal(incoming.url,"/journal");assert.equal(incoming.headers.authorization,`Bearer ${token}`);
     const chunks:Buffer[]=[];let bytes=0;
     for await(const chunk of incoming){assert.ok(Buffer.isBuffer(chunk));bytes+=chunk.length;assert.ok(bytes<=8*1024**2);chunks.push(chunk);}
     const value=rpc.parse(JSON.parse(Buffer.concat(chunks).toString("utf8")));counts[value.action]++;
-    const result=await input.store.transaction(async db=>{
+    const result=value.action === "checkout_guards" ? await input.auth.within(input.authorization, (db, actor) => qualifyCheckoutSourceGuards(db, actor,
+      { jobId: key.jobId, generation: execution.generation, fetchOperationId: value.fetchOperationId, request })) : await input.store.transaction(async db=>{
+      if (value.action === "checkout_source") {
+        try { return { kind: "prepared", source: await prepareCheckoutSource(db, { ownerId: key.ownerId, jobId: value.jobId, generation: execution.generation, fetchOperationId: value.fetchOperationId }) }; }
+        catch (error) { if (!(error instanceof OperationRefused)) throw error; return { kind: "refused", code: "checkout_source_unproven" }; }
+      }
       if(value.action==="prepare") {
         await executions.recordBrokerWorkspace(db,{...key,generation:execution.generation,workerId:execution.workerId,installationId:input.installationId,preparation:value.preparation});
         const job=await jobs.get(db,key.ownerId,key.jobId),operation=await journal.reserve(db,{...key,generation:execution.generation,episodeId:job.activeEpisode,nativeCallId,kind:request.kind,input:request,firstStart:"sql_nonce_v1"});
@@ -77,7 +86,7 @@ export async function positiveBrokerJournal(input:{store:MemberStore;pool:Pool;a
   const hostname=request.kind === "read_github_issue" ? "proof-journal.internal" : "proof-fetch-journal.internal";
   return {configuration:{jobId:key.jobId,generation:execution.generation,adoptionId:execution.adoptionId,endpoint:`http://${hostname}:8743/journal`,token},mapping:{[hostname+":8743"]:`127.0.0.1:${address.port}`},
     async verify(expected:{kind:"read_issue";body:string}|{kind:"fetch";commit:z.infer<typeof gitObjectId>}){
-      assert.deepEqual(failures,[]);assert.deepEqual(counts,{prepare:2,complete:2,acknowledge:2});assert.ok(operationId);
+      assert.deepEqual(failures,[]);assert.deepEqual(counts,{prepare:2,complete:2,acknowledge:2,checkout_source:request.kind === "fetch_repository" ? 6 : 0,checkout_guards:request.kind === "fetch_repository" ? 1 : 0});assert.ok(operationId);
       const operation=await input.store.transaction(db=>journal.get(db,{ownerId:key.ownerId,operationId}));
       assert.equal(operation.state.kind,"completed");assert.equal(operation.delivered,true);
       if(operation.state.kind!=="completed" || !("version" in operation.state) || operation.state.evidence.backend!=="broker" || !operation.state.evidence.worker)throw new Error("Missing exact committed broker facts");
@@ -88,6 +97,6 @@ export async function positiveBrokerJournal(input:{store:MemberStore;pool:Pool;a
       const row=(await input.pool.query("SELECT count(*)::int AS operations,count(physical_start_nonce)::int AS starts,count(effect_result_receipt)::int AS acknowledgments FROM birbcrew_ts.job_operations WHERE job_id=$1",[key.jobId])).rows[0];
       assert.deepEqual(row,{operations:1,starts:1,acknowledgments:1});
       assert.equal((await input.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_native_results WHERE job_id=$1",[key.jobId])).rows[0].n,1);
-      return {actualSqlAuthorizedBrokerCompletion:true,committedPhysicalClaims:1,fullFactsCommittedBeforeAck:true,nativeResultDeliveredOnce:true,controlledNativeProposal:true};
+      return {actualSqlAuthorizedBrokerCompletion:true,committedPhysicalClaims:1,fullFactsCommittedBeforeAck:true,nativeResultDeliveredOnce:true,controlledNativeProposal:true,checkoutSourceCases:counts.checkout_source};
     },async close(){server.closeAllConnections();await new Promise<void>((resolve,reject)=>server.close(error=>error?reject(error):resolve()));}};
 }

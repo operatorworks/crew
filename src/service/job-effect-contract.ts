@@ -6,10 +6,11 @@ import { brokerCompletedPhase, brokerRetirement } from "./job-broker-contract.ts
 import { candidateReceipt } from "./job-candidate-contract.ts";
 import { candidateSettlement, candidateRetirement } from "./job-candidate-lifecycle.ts";
 import { runtimeRetirement } from "./job-runtime-state.ts";
+import { brokerCompletionEvidence, brokerCompletionMatches } from "./job-broker-completion-contract.ts";
 
 export const operationEvidence = z.discriminatedUnion("backend", [
   z.strictObject({ backend: z.literal("runtime"), exit: containerExitEvidence }),
-  brokerCompletedPhase.omit({ kind: true, result: true }).extend({ backend: z.literal("broker") }),
+  brokerCompletionEvidence,
   z.strictObject({ backend: z.literal("allocator"), receipt: candidateReceipt, settlement: candidateSettlement }),
 ]);
 export const effectCompletion = z.strictObject({ kind: z.literal("completed"), version: z.literal(2),
@@ -18,10 +19,7 @@ export const effectCompletion = z.strictObject({ kind: z.literal("completed"), v
   if (evidence.backend !== target.backend) return false;
   switch (evidence.backend) {
     case "runtime": return true;
-    case "broker": return canonicalDigest(physicalStartTarget.strip().parse(evidence.start)) === canonicalDigest(target) &&
-      evidence.start.nonce === evidence.handle.nonce && evidence.handle.attemptId === target.attemptId && evidence.death.attemptId === target.attemptId &&
-      evidence.death.bootId === evidence.handle.supervisor.bootId && evidence.death.cgroupInode === evidence.handle.cgroupInode &&
-      [evidence.handle.supervisor, evidence.handle.worker].every(original => evidence.death.observedProcesses.some(actor => canonicalDigest(original) === canonicalDigest(actor)));
+    case "broker": return brokerCompletionMatches(target, evidence);
     case "allocator": return evidence.receipt.jobId === target.jobId && evidence.receipt.operationId === target.operationId &&
       evidence.receipt.attemptId === target.attemptId && evidence.receipt.generation === target.generation;
     default: { const exhaustive: never = evidence; return exhaustive; }

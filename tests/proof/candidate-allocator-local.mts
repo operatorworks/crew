@@ -21,7 +21,7 @@ const image = await ensureImageSelector(imageId,arch === "arm64" ? "aarch64" : "
 const repository = new URL("../../",import.meta.url), prefix = "/opt/crew-candidate-allocator";
 const inputs: Array<{ path: string; digest: string }> = [];
 const hash = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
-for (const path of ["tests/proof/candidate-allocator-local.mts", "tests/proof/broker-dispatch-fixture.mts", "tests/proof/broker-positive-journal.mts", "tests/proof/broker-programs-local.mts", "tests/proof/broker-fetch-seed.mts", "tests/proof/broker-github-witness.mts"]) inputs.push({ path, digest: hash(await readFile(new URL(path, repository))) });
+for (const path of ["tests/proof/candidate-allocator-local.mts", "tests/proof/broker-dispatch-fixture.mts", "tests/proof/broker-positive-journal.mts", "tests/proof/broker-programs-local.mts", "tests/proof/broker-fetch-seed.mts", "tests/proof/broker-github-witness.mts", "src/service/job-checkout-source.ts", "src/service/job-checkout-source-contract.ts", "tests/proof/checkout-source-guards.mts"]) inputs.push({ path, digest: hash(await readFile(new URL(path, repository))) });
 const { httpHooks } = createHttpHooks({ allowedHosts: [] });
 let vm: VM | null = null, pid: number | null = null, birth: string | null = null;
 async function observedBirth(target: number) {
@@ -91,7 +91,7 @@ try {
     inputs.push({ path: "packaging/coding-tools/checkout-launch.c", digest: hash(await readFile(new URL("packaging/coding-tools/checkout-launch.c", repository))) });
     await vm.fs.mkdir("/usr/local/bin", { recursive: true, mode: 0o755 }); await vm.fs.writeFile("/usr/local/bin/crew-checkout-launch", await readFile(checkoutLauncher));
     const checkoutExecutable = await vm.exec(["/bin/sh", "-ec", "cp /usr/bin/node /usr/local/bin/node; chmod 0555 /usr/local/bin/node /usr/local/bin/crew-checkout-launch"]); assert.equal(checkoutExecutable.exitCode, 0, checkoutExecutable.stderr);
-    for (const name of ["job-checkout-contract.ts", "job-checkout-import.ts", "job-checkout-install.ts", "job-broker-artifact-contract.ts", "job-broker-artifacts.ts", "job-effect-contract.ts", "job-broker.ts", "job-broker-dispatch.ts", "job-broker-state.ts", "job-broker-processes.ts", "job-broker-facts.ts", "job-broker-contract.ts", "job-broker-launch-contract.ts", "job-broker-worker-contract.ts", "job-broker-wire.ts",
+    for (const name of ["job-checkout-contract.ts", "job-checkout-import.ts", "job-checkout-install.ts", "job-broker-completion-contract.ts", "job-checkout-source-contract.ts", "job-broker-artifact-contract.ts", "job-broker-artifacts.ts", "job-effect-contract.ts", "job-broker.ts", "job-broker-dispatch.ts", "job-broker-state.ts", "job-broker-processes.ts", "job-broker-facts.ts", "job-broker-contract.ts", "job-broker-launch-contract.ts", "job-broker-worker-contract.ts", "job-broker-wire.ts",
       "job-broker-program-contract.ts", "job-broker-api-contract.ts", "job-broker-client.ts", "job-broker-configuration.ts", "job-broker-service.ts", "job-broker-initialize.ts",
       "job-effects.ts", "job-effects-contract.ts", "job-runtime-api-contract.ts", "job-egress-coverage.ts", "job-operation-preparation.ts",
       "job-broker-worker.ts", "job-broker-git.ts", "job-git-source-tree.ts", "job-github.ts", "job-broker-credentials.ts", "job-broker-credential-contract.ts", "job-git-network.ts", "job-git-bundle-contract.ts", "job-github-contract.ts", "job-physical-start.ts", "job-physical-start-contract.ts", "job-tool-catalog.ts"])

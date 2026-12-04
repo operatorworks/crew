@@ -24,6 +24,8 @@ const checkoutImportModule = canonical(join(root, 'src/service/job-checkout-impo
 const checkoutImportConsumers = new Set(['tests/service/job-checkout-import.test.ts', 'src/service/job-checkout-worker.ts'].map(path => canonical(join(root, path))));
 const checkoutInstallModule = canonical(join(root, 'src/service/job-checkout-install.ts'));
 const checkoutInstallConsumers = new Set(['tests/service/job-checkout-install.test.ts', 'tests/proof/checkout-install-child.mts'].map(path => canonical(join(root, path))));
+const producerContracts = new Set(['job-broker-completion-contract.ts', 'job-broker-artifact-contract.ts', 'job-checkout-source-contract.ts'].map(path => canonical(join(root, 'src/service', path))));
+const runtimeDependentContracts = new Set(['job-effect-contract.ts', 'job-runtime-state.ts'].map(path => canonical(join(root, 'src/service', path))));
 const brokerConsumers = new Set([
   'src/service/job-broker-worker.ts', 'tests/service/job-github.test.ts', 'tests/service/job-broker-objects.test.ts', 'tests/service/job-git-network.test.ts',
   'tests/proof/job-publication.mts',
@@ -79,6 +81,7 @@ for (const file of files) {
     if (target === brokerArtifactsModule && !brokerArtifactsConsumers.has(importer)) report(file, 'broker-artifacts-root-only-edge');
     if (target === checkoutImportModule && !checkoutImportConsumers.has(importer)) report(file, 'checkout-import-isolator-only-edge');
     if (target === checkoutInstallModule && !checkoutInstallConsumers.has(importer)) report(file, 'checkout-install-controller-only-edge');
+    if (producerContracts.has(importer) && runtimeDependentContracts.has(target)) report(file, 'broker-producer-contract-runtime-cycle');
     if (brokerConsumers.has(target)) report(file, 'broker-entry-only-edge');
     if (target === brokerProcessesModule && !brokerProcessesConsumers.has(importer)) report(file, 'broker-processes-only-edge');
     if (target === brokerStateModule && !brokerStateConsumers.has(importer)) report(file, 'broker-state-only-edge');

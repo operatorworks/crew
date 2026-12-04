@@ -22,9 +22,8 @@ import { brokerWorkspaceLease } from "../../src/service/job-workspace-contract.t
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { brokerApiRequest } from "../../src/service/job-broker-api-contract.ts";
 import { brokerLaunchReceipt } from "../../src/service/job-broker-launch-contract.ts";
-import { effectCompletion } from "../../src/service/job-effect-contract.ts";
-import { brokerArtifactRead } from "../../src/service/job-broker-artifact-contract.ts";
 import { qualifyBrokerArtifacts } from "./broker-artifacts-guest.mts";
+import { checkoutSourceSelection } from "../../src/service/job-checkout-source-contract.ts";
 
 assert.equal(process.getuid?.(), 0); assert.equal(process.argv[2], "--config");
 assert.equal(process.argv[1], "/opt/crew-candidate-allocator/tests/proof/broker-dispatch-driver.mts");
@@ -236,10 +235,13 @@ try {
   const positiveCompleted=await broker.status(positiveTarget);assert.equal(positiveCompleted.phase.kind,"completed");
   if(positiveCompleted.phase.kind!=="completed")throw new Error("Missing completed broker read");
   assert.equal(positiveCompleted.phase.result.isError,false);assert.equal(positiveCompleted.phase.worker?.facts.kind,expectedKind);
+  const sourceRequest = { jobId: positive.jobId, fetchOperationId: positiveIntent.operationId }, refusedSource = { kind: "refused", code: "checkout_source_unproven" };
+  if (expectedKind === "fetch") assert.deepEqual(await journal("checkout_source", sourceRequest), refusedSource);
   report("complete_sql");
   const committed=z.strictObject({committed:z.literal(true),resultDigest:z.string().regex(/^[a-f0-9]{64}$/)}).parse(await journal("complete",{attempt:positiveCompleted}));
   assert.equal(committed.resultDigest,canonicalDigest(positiveCompleted.phase.result));
   assert.deepEqual(await journal("complete",{attempt:positiveCompleted}),committed);
+  if (expectedKind === "fetch") assert.deepEqual(await journal("checkout_source", sourceRequest), refusedSource);
   report("acknowledge");
   const positiveRetired=await broker.acknowledge({...positiveTarget,resultDigest:committed.resultDigest});
   assert.equal(positiveRetired.phase.kind,"retired");
@@ -248,10 +250,16 @@ try {
   assert.equal((await broker.inventory()).registry.attempts.filter(attempt=>attempt.jobId===positive.jobId).length,1);
   if (expectedKind === "fetch") {
     report("artifact_stream");
-    const { kind: _, result, ...physical } = positiveCompleted.phase;
-    const completion = effectCompletion.parse({ kind: "completed", version: 2, target: positiveTarget, result, evidence: { ...physical, backend: "broker" } });
+    const sourceReply = z.strictObject({ kind: z.literal("prepared"), source: checkoutSourceSelection }).parse(await journal("checkout_source", sourceRequest));
+    assert.deepEqual(await journal("checkout_source", sourceRequest), sourceReply);
+    assert.deepEqual(await journal("checkout_source", { ...sourceRequest, jobId: config.sql.positive.jobId }), refusedSource);
+    assert.deepEqual(await journal("checkout_source", { ...sourceRequest, fetchOperationId: randomUUID() }), refusedSource);
+    assert.deepEqual(await journal("checkout_guards", { fetchOperationId: positiveIntent.operationId }), {
+      foreignOwnerAndGenerationRefused: true, ownerPauseRefused: true, changedBrokerEpochRefused: true,
+      actualOwnerApprovedBindingInvalidatedSource: true, rollbackRetainedExactOriginalSource: true });
+    assert.deepEqual(sourceReply.source.read.expectedIdentity, opened.api.identity);
     artifactProof = await qualifyBrokerArtifacts({ client: broker, direct: opened.broker, workspaces: allocator,
-      read: brokerArtifactRead.parse({ version: 1, expectedIdentity: opened.api.identity, scope: { jobId: positive.jobId, generation: 1, adoptionId: positive.adoptionId }, completion, artifact: "bundle" }) });
+      read: sourceReply.source.read });
     return;
   }
   report("terminate");
@@ -280,7 +288,7 @@ try {
     actualPrivateUnixApi: true, configurationPrivacyEnforced: true, wrongEpochRejectedBeforeMutation: true, ordinaryControlGroupClientWorked: true, credentialUidSocketAccessDenied: true,
     activeSocketNeverReplaced: true, lostReplyDidNotRetry: true, journalOutsideWorkspaceQuota: true, shutdownHeldWithoutKillingOrphan: true,
     actualFacadeBrokerAndAllocator: true, facadeGatedNativeScopes: 1, facadeRuntimeCoverage: "controlled", gracefulMultiJobShutdown: true,
-    workspacePreparationIdentityBound: true, sealedWorkspacePreparationDidNotAllocate: true, workspacePreparationStopWaitedForAllocation: true, actualPositiveSqlBrokerRead:true,actualPositiveSqlBrokerFetch:true, realPinnedGhAndTls:true, positiveCompletionCommittedBeforeAck:true, artifactProof };
+    workspacePreparationIdentityBound: true, sealedWorkspacePreparationDidNotAllocate: true, workspacePreparationStopWaitedForAllocation: true, actualPositiveSqlBrokerRead:true,actualPositiveSqlBrokerFetch:true, sqlCheckoutSourceSelected:true, unsettledAndForeignFetchSourcesRefused:true, realPinnedGhAndTls:true, positiveCompletionCommittedBeforeAck:true, artifactProof };
 } catch(error) {
   process.stderr.write(JSON.stringify({event:"owned_dispatch_proof_failed",message:error instanceof Error?error.message.slice(0,1024):"unknown",stack:error instanceof Error?error.stack?.slice(0,4096):null})+"\n");
   throw error;
