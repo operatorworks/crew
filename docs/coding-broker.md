@@ -489,6 +489,12 @@ The retained handle includes the lease digest and independently observed view
 identities. Changed quotas, substituted views or a mutation mount requested as
 read-only cannot supply a verified handle.
 
+The immutable prepared recipe also retains the allocator lease digest. The
+registry accepts a handle only when its verified lease matches that saved
+digest. Issue, pull-request and comment reads require read-only views; other
+fixed recipes require mutation views. The recipe determines this mode, so an
+observation cannot be upgraded by supplying a different Ready receipt.
+
 The owned current-host proof uses the actual native allocator helper and EXT4
 quota pool. It sends synthetic credential bytes only after the gate, checks
 host and cross-job denial, hits actual `EDQUOT` in the mounted private view,

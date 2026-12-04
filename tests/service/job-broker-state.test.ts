@@ -44,7 +44,7 @@ async function connect(f: Awaited<ReturnType<typeof fixture>>) {
 const result = (input: z.infer<typeof response>) => { assert.ok("result" in input, JSON.stringify(input)); return input.result; };
 function intent() {
   const jobId = randomUUID(), operationId = randomUUID();
-  const prepared = brokerPrepared.parse({ version: 1, bindingRevision: 1, authorizationDigest: "c".repeat(64), recipe: {
+  const prepared = brokerPrepared.parse({ version: 1, bindingRevision: 1, workspaceLeaseDigest: "0".repeat(64), authorizationDigest: "c".repeat(64), recipe: {
     kind: "fetch", plan: { jobId, operationId, repository: { host: "github.com", owner: "owner", name: "repo" }, transport: "https", branch: "main", expected: { format: "sha1", hex: "d".repeat(40) } },
   } });
   return brokerIntent.parse({ ownerId: "owner", jobId, generation: 1, operationId, attemptId: randomUUID(), backend: "broker",
@@ -86,6 +86,26 @@ test("broker retains a launch intent after SIGKILL, seals its generation, and re
     assert.deepEqual(await current.call("reserve", { ...value, operationId: randomUUID(), attemptId: randomUUID(), prepared, preparedDigest: canonicalDigest(prepared) }), { code: "stale_generation" });
     assert.deepEqual(await current.call("quiesce", { jobId: value.jobId, generation: 1 }), { code: "broker_recovery_required" });
     assert.equal((await stat(join(f.directory, "state/broker.json"))).mode & 0o777, 0o600);
+  } finally { await current.kill(); await rm(f.directory, { recursive: true, force: true }); }
+});
+
+test("a saved broker plan rejects a different workspace lease or access mode before spending its gate", async () => {
+  const f = await fixture(); const current = await connect(f);
+  try {
+    assert.ok(current.ready, current.stderr());
+    const value = intent(), facts = receipts(f, value), target = brokerTarget.strip().parse(value);
+    result(await current.call("adopt", { jobId: value.jobId, previousGeneration: 0, adoptionId: randomUUID() }));
+    result(await current.call("reserve", value));
+    assert.deepEqual(await current.call("handle", target, { ...facts.handle, workspaceLeaseDigest: "1".repeat(64) }), { code: "invalid_input" });
+    assert.deepEqual(await current.call("handle", target, { ...facts.handle, views: { ...facts.handle.views, mode: "read_only" } }), { code: "invalid_input" });
+    assert.equal(brokerAttempt.parse(result(await current.call("status", target))).phase.kind, "intent");
+    assert.equal(brokerAttempt.parse(result(await current.call("handle", target, facts.handle))).phase.kind, "gated");
+    const prepared = brokerPrepared.parse({ ...value.prepared, recipe: { kind: "read_issue", plan: { repository: { host: "github.com", owner: "owner", name: "repo" }, number: 1 } } });
+    const read = brokerIntent.parse({ ...value, operationId: randomUUID(), attemptId: randomUUID(), prepared, preparedDigest: canonicalDigest(prepared) });
+    const readFacts = receipts(f, read), readTarget = brokerTarget.strip().parse(read);
+    result(await current.call("reserve", read));
+    assert.deepEqual(await current.call("handle", readTarget, readFacts.handle), { code: "invalid_input" });
+    assert.equal(brokerAttempt.parse(result(await current.call("handle", readTarget, { ...readFacts.handle, views: { ...readFacts.handle.views, mode: "read_only" } }))).phase.kind, "gated");
   } finally { await current.kill(); await rm(f.directory, { recursive: true, force: true }); }
 });
 

@@ -47,7 +47,7 @@ try {
   const first = await connect(); assert.ok(first.ready,first.error());
   assert.deepEqual(await first.call("environment"),{ uid: 0, gid: 0, groups: [0], kernelGroups: "Groups:", canary: null, inheritedCanaryFd: false });
   const jobId = randomUUID(), operationId = randomUUID();
-  const prepared = brokerPrepared.parse({ version: 1, bindingRevision: 1, authorizationDigest: "b".repeat(64),
+  const prepared = brokerPrepared.parse({ version: 1, bindingRevision: 1, workspaceLeaseDigest: "0".repeat(64), authorizationDigest: "b".repeat(64),
     recipe: { kind: "read_issue", plan: { repository: { host: "github.com", owner: "fixture", name: "fixture" }, number: 1 } } });
   const value = { jobId, generation: 1, ownerId: "fixture", operationId, attemptId: randomUUID(), backend: "broker", inputDigest: "c".repeat(64),
     preparedDigest: canonicalDigest(prepared), prepared };

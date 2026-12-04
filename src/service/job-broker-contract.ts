@@ -26,7 +26,14 @@ export const brokerRecipe = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("read_pulls"), plan: repository.extend({ head: githubBranch, base: githubBranch }) }),
   z.strictObject({ kind: z.literal("read_comments"), plan: numbered }),
 ]);
-export const brokerPrepared = z.strictObject({ version: z.literal(1), bindingRevision: positive, authorizationDigest: digest, recipe: brokerRecipe });
+export function brokerRecipeViewMode(recipe: z.infer<typeof brokerRecipe>): z.infer<typeof brokerViewReceipt>["mode"] {
+  switch (recipe.kind) {
+    case "read_issue": case "read_pull": case "read_pulls": case "read_comments": return "read_only";
+    case "fetch": case "commit": case "push": case "export_bundle": case "create_draft": case "reply": return "mutation";
+    default: { const exhaustive: never = recipe; return exhaustive; }
+  }
+}
+export const brokerPrepared = z.strictObject({ version: z.literal(1), bindingRevision: positive, authorizationDigest: digest, workspaceLeaseDigest: digest, recipe: brokerRecipe });
 export const brokerTarget = physicalStartTarget.extend({ backend: z.literal("broker") });
 export const brokerIntent = brokerTarget.extend({ prepared: brokerPrepared }).refine(value => {
   const recipe = value.prepared.recipe;
@@ -72,7 +79,8 @@ export const brokerPhase = z.discriminatedUnion("kind", [
 ]);
 export const brokerAttempt = brokerIntent.safeExtend({ phase: brokerPhase }).refine(value => {
   const phase = value.phase, facts = phase.kind === "uncertain" ? phase.launch : phase;
-  if ("handle" in facts && facts.handle.attemptId !== value.attemptId) return false;
+  if ("handle" in facts && (facts.handle.attemptId !== value.attemptId || facts.handle.workspaceLeaseDigest !== value.prepared.workspaceLeaseDigest ||
+    facts.handle.views.mode !== brokerRecipeViewMode(value.prepared.recipe))) return false;
   if ("start" in facts && (canonicalDigest(brokerTarget.strip().parse(facts.start)) !== canonicalDigest(brokerTarget.strip().parse(value)) || facts.start.nonce !== facts.handle.nonce)) return false;
   if ("scope" in facts && facts.scope.attemptId !== value.attemptId) return false;
   if ("death" in phase && phase.death) {
