@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createHash, randomUUID } from "node:crypto";
+import { lstat, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { publicationToolRequests, operationIdSchema } from "@birbcrew/client/contract";
 import { controlledCleanup } from "./job-effects-fixture.ts";
@@ -29,13 +32,18 @@ import { deliverCodingResult } from "../../src/service/job-coding-results.ts";
 import { parseCodingCheckpoint } from "../../src/service/pi-coding-state.ts";
 import { runCodingPiSegment } from "../../src/service/pi-coding.ts";
 import { codingJson } from "../../src/service/coding-json.ts";
+import { qualifyNativeFreeze } from "./job-publication-freeze-fixture.ts";
 
 // Native proposals, SQL admission/first-start/completion/ACK and delivery are
 // real. Physical producer/runtime receipts are controlled fault injection.
-for (const [outcomeKind, recovery, unclaimedProducer] of [["installed", false, false], ["workspace_not_empty", false, false], ["import_refused", false, false], ["installed", true, false], ["installed", false, true]] as const) test(`checkout ${unclaimedProducer ? "refuses an unclaimed producer" : `journals ${outcomeKind}${recovery ? " through owner recovery" : ""}`} against the exact retired fetch`, async t => {
+for (const [outcomeKind, recovery, unclaimedProducer, preparationOverflow] of [["installed", false, false, false], ["workspace_not_empty", false, false, false], ["import_refused", false, false, false], ["installed", true, false, false], ["installed", false, true, false], ["installed", false, false, true]] as const) test(`checkout ${unclaimedProducer ? "refuses an unclaimed producer" : `journals ${outcomeKind}${recovery ? " through owner recovery" : ""}${preparationOverflow ? " with an oversized freeze preparation" : ""}`} against the exact retired fetch`, async t => {
   let fetchOperationId: string | null = null;
+  let freezeRequested = false;
+  const captureRoot = await mkdtemp(join(tmpdir(),"crew-native-freeze-")); t.after(() => rm(captureRoot,{ recursive: true, force: true }));
+  await mkdir(join(captureRoot,"workspace")); await writeFile(join(captureRoot,"workspace/tracked.txt"),"old\n");
+  const workspaceMetadata = await lstat(join(captureRoot,"workspace"),{ bigint: true });
   const fetch = publicationToolRequests.fetch_repository.parse({ kind: "fetch_repository", repository: { host: "github.com", owner: "acme", name: "widget" }, branch: "main", transport: "ssh" });
-  const f = await modelFixture(t, () => fetchOperationId ? fauxAssistantMessage([fauxToolCall("checkout_repository", { fetchOperationId }, { id: "checkout-exact-fetch" })], { stopReason: "toolUse" }) :
+  const f = await modelFixture(t, () => freezeRequested ? fauxAssistantMessage([fauxToolCall("freeze_candidate", { newPaths: ["new.txt"] }, { id: "freeze-exact-source" })], { stopReason: "toolUse" }) : fetchOperationId ? fauxAssistantMessage([fauxToolCall("checkout_repository", { fetchOperationId }, { id: "checkout-exact-fetch" })], { stopReason: "toolUse" }) :
     fauxAssistantMessage([fauxToolCall("fetch_repository", { repository: fetch.repository, branch: fetch.branch, transport: fetch.transport }, { id: "fetch-exact-source" })], { stopReason: "toolUse" }), undefined, "Fix acme/widget#17");
   const key = { ownerId: f.scope.ownerId, jobId: f.scope.jobId }, operations = new JobOperations(), starts = new JobPhysicalStarts(f.pool);
   let generation = f.scope.generation;
@@ -61,9 +69,10 @@ for (const [outcomeKind, recovery, unclaimedProducer] of [["installed", false, f
   const death = { version: 1, attemptId: reserved.attemptId, bootId, cgroupInode: handle.cgroupInode, observedBy: { bootId, pid: 103, birth: "3" }, observedAt: now,
     procsEmpty: true, populated: false, observedProcesses: [handle.supervisor, handle.worker], observedProcessesGone: true };
   const commit = { format: "sha1", hex: "a".repeat(40) }, bytes = Buffer.from("old\n");
-  const tree = prepareCandidateTree({ format: "sha1", entries: [{ kind: "file", path: "tracked.txt", mode: "100644", bytes: bytes.length,
-    digest: createHash("sha256").update(bytes).digest("hex"), gitBlob: encodeGitBlob({ format: "sha1", bytes }).id }] });
-  const sourceManifest = gitSourceTree.parse({ version: 1, commit, gitTree: tree.gitTree, treeDigest: tree.treeDigest, entries: tree.entries, bytes: bytes.length });
+  const names = preparationOverflow ? Array.from({ length: 20000 },(_, index) => `${"a".repeat(180)}/${"b".repeat(180)}/group${Math.floor(index/5000)}/file${index.toString().padStart(5,"0")}`) : ["tracked.txt"];
+  const tree = prepareCandidateTree({ format: "sha1", entries: names.map(path => ({ kind: "file", path, mode: "100644", bytes: bytes.length,
+    digest: createHash("sha256").update(bytes).digest("hex"), gitBlob: encodeGitBlob({ format: "sha1", bytes }).id })) });
+  const sourceManifest = gitSourceTree.parse({ version: 1, commit, gitTree: tree.gitTree, treeDigest: tree.treeDigest, entries: tree.entries, bytes: bytes.length * names.length });
   const facts = brokerWorkerFacts.parse({ kind: "fetch", commit, ref: `refs/crew/fetch/${reserved.operationId}`,
     bundle: { version: 1, bundleId: reserved.operationId, commit, bytes: 256, digest: "b".repeat(64) },
     sourceTree: gitSourceTreeReceiptFor({ sourceId: gitSourceTreeRequest.shape.sourceId.parse(reserved.operationId), source: sourceManifest }),
@@ -140,6 +149,7 @@ for (const [outcomeKind, recovery, unclaimedProducer] of [["installed", false, f
   let dispatchFailure: unknown, replyLost = false;
   let dispatches = 0, retained: ReturnType<typeof runtimeCheckoutAttempt.parse> | undefined;
   const relay = new JobToolRelay({ store: f.store, runtime: { async progress() { return { kind: "unavailable" }; } }, effects: {
+    async readCandidateSource() { throw new Error("Unexpected candidate source read in checkout-only test"); },
     async dispatch(input) {
       try {
       const dispatch = runtimeCheckoutDispatch.parse(effectsDispatch.parse(input).input);
@@ -157,8 +167,8 @@ for (const [outcomeKind, recovery, unclaimedProducer] of [["installed", false, f
       const start = await starts.claim({ ...physicalStartTarget.strip().parse(dispatch), ...epoch, nonce: "1".repeat(64) }); assert.equal(start.kind, "claimed");
       assert.equal((await starts.claim({ ...physicalStartTarget.strip().parse(dispatch), ...epoch, nonce: "2".repeat(64) })).kind, "spent");
       const importedRequest = runtimeCheckoutImport(dispatch), imported = { ...importedRequest, treeDigest: importedRequest.source.treeDigest, entries: importedRequest.source.entries, bytes: importedRequest.source.bytes };
-      const stage = { version: 1, jobId: key.jobId, operationId: dispatch.operationId, attemptId: dispatch.attemptId, leaseDigest: "3".repeat(64), device: "1",
-        root: { inode: "2", birthtimeNs: "10" }, workspace: { inode: "3", birthtimeNs: "11" }, staged: { inode: "4", birthtimeNs: "12" } };
+      const stage = { version: 1, jobId: key.jobId, operationId: dispatch.operationId, attemptId: dispatch.attemptId, leaseDigest: "3".repeat(64), device: String(workspaceMetadata.dev),
+        root: { inode: "2", birthtimeNs: "10" }, workspace: { inode: "3", birthtimeNs: "11" }, staged: { inode: String(workspaceMetadata.ino), birthtimeNs: String(workspaceMetadata.birthtimeNs) } };
       const outcome = outcomeKind === "installed" ? { kind: "installed", installation: { version: 1, installationId: epoch.installationId, runtimePolicyDigest: "4".repeat(64),
         workspaceIdentity: stage.staged, plan: { version: 1, target: physicalStartTarget.strip().parse(dispatch), adoptionId: checkoutExecution.adoptionId,
           bindingRevision: dispatch.prepared.source.bindingRevision, imported, stage } } } : outcomeKind === "workspace_not_empty" ? { kind: "workspace_not_empty", imported, stage } : { kind: "import_refused", stage };
@@ -232,7 +242,7 @@ for (const [outcomeKind, recovery, unclaimedProducer] of [["installed", false, f
     const target = { ...key, generation, candidateId: randomUUID(), operationId: randomUUID(), attemptId: randomUUID(), newPaths: ["new.txt"] };
     const { ownerId: _, ...captureTarget } = target;
     const capture = candidateCaptureFromSource({ selection, source: sourceManifest, target: captureTarget });
-    assert.deepEqual(capture.tracked, ["tracked.txt"]); assert.deepEqual(capture.newPaths, ["new.txt"]);
+    assert.deepEqual(capture.tracked, sourceManifest.entries.map(entry => entry.path)); assert.deepEqual(capture.newPaths, ["new.txt"]);
     assert.equal(capture.parentTreeDigest, sourceManifest.treeDigest); assert.deepEqual(capture.parentGitTree, sourceManifest.gitTree);
     const empty = prepareCandidateTree({ format: "sha1", entries: [] });
     const substituted = gitSourceTree.parse({ ...sourceManifest, entries: empty.entries, gitTree: empty.gitTree, treeDigest: empty.treeDigest, bytes: 0 });
@@ -264,6 +274,10 @@ for (const [outcomeKind, recovery, unclaimedProducer] of [["installed", false, f
     assert.equal(historical.source.read.scope.adoptionId, next.execution.adoptionId);
     await assert.rejects(f.store.transaction(db => operations.acknowledgeEffectResult(db, { ownerId: key.ownerId, observation: acknowledgment })), /stale_generation/);
     assert.deepEqual(await f.store.transaction(db => operations.get(db, { ownerId: key.ownerId, operationId: checkout.operationId })), beforeAdoption);
+    if (!recovery) {
+      freezeRequested = true;
+      await qualifyNativeFreeze({ f, scope: nextScope, source: historical, manifest: sourceManifest, root: captureRoot, epoch, preparationOverflow });
+    }
   } else await assert.rejects(f.store.transaction(db => prepareCandidateSource(db, { ...key, generation })), /operation_conflict/);
-  assert.equal(f.requests(), 2); assert.equal(dispatches, 1);
+  assert.equal(f.requests(), freezeRequested ? 3 : 2); assert.equal(dispatches, 1);
 });

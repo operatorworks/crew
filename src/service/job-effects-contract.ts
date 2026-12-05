@@ -5,8 +5,8 @@ import { runtimeTarget, runtimeAttempt } from "./job-runtime-state.ts";
 import { runtimeCoverage, runtimeCoverageSettledFor, runtimeCoverageHasNoJobWriters, runtimeUnrecognizedJobEndpoints } from "./job-runtime-api-contract.ts";
 import { brokerIntent, brokerTarget, brokerAttempt, brokerRegistryIdentity } from "./job-broker-contract.ts";
 import { brokerAcknowledgment, brokerCoverage, brokerCoverageSettledFor } from "./job-broker-api-contract.ts";
-import { candidateCaptureRequest, candidateInspection, candidateTarget } from "./job-candidate-contract.ts";
-import { candidateServiceIdentity, candidateServiceCoverage, candidateAttempt } from "./job-candidate-lifecycle.ts";
+import { candidateCaptureRequest, candidateInspection, candidateTarget, authorizedCandidateCapture } from "./job-candidate-contract.ts";
+import { candidateServiceIdentity, candidateServiceCoverage, candidateAttempt, candidateCaptureReplyMatches } from "./job-candidate-lifecycle.ts";
 import { physicalStartTarget } from "./job-physical-start-contract.ts";
 import { codingToolRequest } from "./job-tools.ts";
 import { runtimeCheckoutDispatch } from "./job-runtime-checkout-contract.ts";
@@ -75,7 +75,7 @@ const runtimeEffectDispatch = physicalStartTarget.extend({ backend: z.literal("r
 export const effectsDispatch = z.discriminatedUnion("backend", [
   z.strictObject({ backend: z.literal("runtime"), input: z.union([runtimeEffectDispatch, runtimeCheckoutDispatch]) }),
   z.strictObject({ backend: z.literal("broker"), input: brokerIntent }),
-  z.strictObject({ backend: z.literal("allocator"), input: candidateCaptureRequest }),
+  z.strictObject({ backend: z.literal("allocator"), input: z.union([candidateCaptureRequest, authorizedCandidateCapture]) }),
 ]);
 export const effectsTarget = z.discriminatedUnion("backend", [
   z.strictObject({ backend: z.literal("runtime"), input: runtimeEffectTarget }),
@@ -112,6 +112,9 @@ export function effectsObservationMatches(request: z.infer<typeof effectsDispatc
     return !("resultDigest" in request.input) || (reply.attempt.phase.kind === "retired" && reply.attempt.phase.resultDigest === request.input.resultDigest);
   }
   if (request.backend === "allocator" && reply.backend === "allocator") {
+    if ("version" in request.input) {
+      return candidateCaptureReplyMatches(request.input,reply.attempt);
+    }
     if (canonicalDigest(candidateTarget.strip().parse(request.input)) !== canonicalDigest(candidateTarget.strip().parse(reply.attempt))) return false;
     if ("tracked" in request.input && reply.attempt.requestDigest !== canonicalDigest(request.input)) return false;
     if ("requestDigest" in request.input && reply.attempt.requestDigest !== request.input.requestDigest) return false;

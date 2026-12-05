@@ -4220,6 +4220,50 @@ extension Components {
             }
             /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case9`.
             case case9(Components.Schemas.CodingToolRequest.Case9Payload)
+            /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case10`.
+            public struct Case10Payload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case10/kind`.
+                @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case freezeCandidate = "freeze_candidate"
+                }
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case10/kind`.
+                public var kind: Components.Schemas.CodingToolRequest.Case10Payload.KindPayload
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case10/newPaths`.
+                public var newPaths: [Swift.String]
+                /// Creates a new `Case10Payload`.
+                ///
+                /// - Parameters:
+                ///   - kind:
+                ///   - newPaths:
+                public init(
+                    kind: Components.Schemas.CodingToolRequest.Case10Payload.KindPayload,
+                    newPaths: [Swift.String]
+                ) {
+                    self.kind = kind
+                    self.newPaths = newPaths
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case kind
+                    case newPaths
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.kind = try container.decode(
+                        Components.Schemas.CodingToolRequest.Case10Payload.KindPayload.self,
+                        forKey: .kind
+                    )
+                    self.newPaths = try container.decode(
+                        [Swift.String].self,
+                        forKey: .newPaths
+                    )
+                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                        "kind",
+                        "newPaths"
+                    ])
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case10`.
+            case case10(Components.Schemas.CodingToolRequest.Case10Payload)
             public init(from decoder: any Swift.Decoder) throws {
                 var errors: [any Swift.Error] = []
                 do {
@@ -4276,6 +4320,12 @@ extension Components {
                 } catch {
                     errors.append(error)
                 }
+                do {
+                    self = .case10(try .init(from: decoder))
+                    return
+                } catch {
+                    errors.append(error)
+                }
                 throw Swift.DecodingError.failedToDecodeOneOfSchema(
                     type: Self.self,
                     codingPath: decoder.codingPath,
@@ -4301,6 +4351,8 @@ extension Components {
                 case let .case8(value):
                     try value.encode(to: encoder)
                 case let .case9(value):
+                    try value.encode(to: encoder)
+                case let .case10(value):
                     try value.encode(to: encoder)
                 }
             }

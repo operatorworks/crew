@@ -1,11 +1,10 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { utf8Text } from "@birbcrew/client/contract";
+import { utf8Text, candidateSourcePathSchema } from "@birbcrew/client/contract";
 import { canonicalDigest } from "./canonical-json.ts";
 import { encodeGitBlob, encodeGitTree, gitObjectFormat, gitObjectId } from "./job-git-objects.ts";
 
-export const candidatePath = utf8Text(4096).min(1).refine(value => !value.startsWith("/") && !value.includes("\\") &&
-  value.split("/").length <= 64 && value.split("/").every(part => part !== "" && part !== "." && part !== ".." && part.toLowerCase() !== ".git"));
+export const candidatePath = candidateSourcePathSchema;
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const content = { path: candidatePath, bytes: z.int().nonnegative().max(Number.MAX_SAFE_INTEGER), digest, gitBlob: gitObjectId };
 export const candidateEntry = z.discriminatedUnion("kind", [

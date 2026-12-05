@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { githubRepositorySchema, githubBranchSchema } from "./publication.ts";
+import { utf8Text } from "./text.ts";
 
 const unicode = z.string().refine(value => value.isWellFormed(), "Use well-formed Unicode text");
 const path = unicode.min(1).max(1024).refine(value =>
@@ -7,6 +8,8 @@ const path = unicode.min(1).max(1024).refine(value =>
   (value === "." || value.split("/").every(part => part !== "" && part !== "." && part !== "..")), "Use a relative workspace path");
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const body = unicode.max(256 * 1024).refine(value => new TextEncoder().encode(value).length <= 256 * 1024, "File input exceeds 256 KiB");
+export const candidateSourcePathSchema = utf8Text(4096).min(1).refine(value => !value.startsWith("/") && !value.includes("\\") &&
+  value.split("/").length <= 64 && value.split("/").every(part => part !== "" && part !== "." && part !== ".." && part.toLowerCase() !== ".git"));
 export const workspaceToolRequests = {
   read: z.strictObject({ kind: z.literal("read"), path, offset: z.int().min(0).max(8 * 1024 * 1024).default(0), maxBytes: z.int().min(1).max(16384).default(16384), encoding: z.enum(["utf8", "base64"]).default("utf8") }),
   list: z.strictObject({ kind: z.literal("list"), path: path.default("."), limit: z.int().min(1).max(200).default(200) }),
@@ -22,8 +25,11 @@ export const publicationToolRequests = {
   read_github_issue: z.strictObject({ kind: z.literal("read_github_issue"), repository: githubRepositorySchema, number: z.int().positive().max(Number.MAX_SAFE_INTEGER) }),
   fetch_repository: z.strictObject({ kind: z.literal("fetch_repository"), repository: githubRepositorySchema, branch: githubBranchSchema, transport: z.enum(["ssh", "https"]) }),
   checkout_repository: z.strictObject({ kind: z.literal("checkout_repository"), fetchOperationId: z.uuid().overwrite(value => value.toLowerCase()) }),
+  freeze_candidate: z.strictObject({ kind: z.literal("freeze_candidate"), newPaths: z.array(candidateSourcePathSchema).max(32768)
+    .refine(value => new Set(value).size === value.length) }),
 };
-export const publicationToolRequest = z.discriminatedUnion("kind", [publicationToolRequests.read_github_issue, publicationToolRequests.fetch_repository, publicationToolRequests.checkout_repository]);
+export const publicationToolRequest = z.discriminatedUnion("kind", [publicationToolRequests.read_github_issue, publicationToolRequests.fetch_repository,
+  publicationToolRequests.checkout_repository, publicationToolRequests.freeze_candidate]);
 export const publicationToolKind = z.enum(publicationToolRequest.options.map(option => option.shape.kind.value));
 export const codingToolRequests = { ...workspaceToolRequests, ...publicationToolRequests };
 export const codingToolRequest = z.discriminatedUnion("kind", [codingToolRequests.read, ...Object.values(codingToolRequests).filter(request => request !== codingToolRequests.read)]);

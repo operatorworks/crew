@@ -25,6 +25,9 @@ const question = questionCardSchema.pick({ question: true });
 const issueRequest = publicationToolRequests.read_github_issue;
 export const operationToolCatalog = {
   ...workspaceToolCatalog,
+  freeze_candidate: { kind: "freeze_candidate", name: "freeze_candidate", family: "operation", backend: "allocator", capability: "candidate_capture",
+    reconciliation: "candidate_receipt", reservation: "native_result", ownerLinkedRecovery: "none", request: publicationToolRequests.freeze_candidate,
+    arguments: publicationToolRequests.freeze_candidate.omit({ kind: true }), description: "Freeze the installed checkout's tracked files and explicitly selected new file paths into an immutable candidate for publication checks. Removed tracked files remain deletions. Only those retained bytes can qualify publication." },
   checkout_repository: { kind: "checkout_repository", name: "checkout_repository", family: "operation", backend: "runtime", capability: "workspace_write",
     reconciliation: "container_receipt", reservation: "native_result", ownerLinkedRecovery: "none", request: publicationToolRequests.checkout_repository,
     arguments: publicationToolRequests.checkout_repository.omit({ kind: true }), description: "Install the exact source and credential-free history from a completed fetch into an empty job workspace. Supply the fetch operation ID. Existing workspace contents are preserved and refuse checkout." },
@@ -82,7 +85,7 @@ export const operationBackend = physicalBackend;
 export const operationCapability = z.enum(operationTools.map(tool => tool.capability));
 
 export function operationFirstStartProtocol(kind: keyof typeof operationToolCatalog) {
-  return operationToolCatalog[kind].backend === "broker" || kind === "checkout_repository" ? "sql_nonce_v1" : "legacy_runtime";
+  return operationToolCatalog[kind].backend === "broker" || kind === "checkout_repository" || kind === "freeze_candidate" ? "sql_nonce_v1" : "legacy_runtime";
 }
 
 export function jobOperationDescriptor(kind: keyof typeof operationToolCatalog) {

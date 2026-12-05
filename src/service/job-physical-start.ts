@@ -2,6 +2,8 @@ import { physicalStartCatalogDigest } from "./job-tool-catalog.ts";
 import type { Pool } from "pg";
 import { canonicalDigest } from "./canonical-json.ts";
 import { physicalStartTarget, physicalStartRequest, physicalStartDecision, physicalStartInspection } from "./job-physical-start-contract.ts";
+import { candidatePhysicalStartRequest } from "./job-candidate-contract.ts";
+import { z } from "zod";
 
 export class PhysicalStartRefused extends Error {
   constructor() { super("physical_start_unproven"); this.name = "PhysicalStartRefused"; }
@@ -23,10 +25,19 @@ export class JobPhysicalStarts {
     } catch { throw new PhysicalStartRefused(); }
   }
   async claim(input: unknown) {
-    const request = physicalStartRequest.parse(input), client = await this.pool.connect().catch(() => { throw new PhysicalStartRefused(); });
+    const request = physicalStartRequest.parse(input);
+    return this.claimRequest(request, "SELECT birbcrew_ts.claim_job_physical_start($1::jsonb,$2::text) AS decision", [JSON.stringify(request), physicalStartCatalogDigest]);
+  }
+  async claimCandidate(input: unknown) {
+    const value = candidatePhysicalStartRequest.parse(input), request = physicalStartRequest.strip().parse(value);
+    return this.claimRequest(request, "SELECT birbcrew_ts.claim_job_candidate_start($1::jsonb,$2::text,$3::jsonb,$4::jsonb) AS decision",
+      [JSON.stringify(request), physicalStartCatalogDigest, JSON.stringify(value.capture), JSON.stringify(value.workspace)]);
+  }
+  private async claimRequest(request: z.infer<typeof physicalStartRequest>, sql: string, parameters: string[]) {
+    const client = await this.pool.connect().catch(() => { throw new PhysicalStartRefused(); });
     try {
       await client.query("BEGIN");
-      const { rows: [row] } = await client.query("SELECT birbcrew_ts.claim_job_physical_start($1::jsonb,$2::text) AS decision",[JSON.stringify(request),physicalStartCatalogDigest]);
+      const { rows: [row] } = await client.query(sql, parameters);
       const decision = physicalStartDecision.parse(row?.decision);
       if (canonicalDigest(physicalStartTarget.strip().parse(decision.receipt)) !== canonicalDigest(physicalStartTarget.strip().parse(request)) ||
           (decision.kind === "claimed" && (canonicalDigest(physicalStartRequest.strip().parse(decision.receipt)) !== canonicalDigest(request) || decision.receipt.catalogDigest !== physicalStartCatalogDigest))) throw new PhysicalStartRefused();

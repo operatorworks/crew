@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { randomUUID, createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
+import { candidateReceipt } from "../../../src/service/job-candidate-contract.ts";
 import { runtimeAdoption, runtimeAttempt, runtimeLinkedScope, RuntimeRefused, type RuntimeAttempt } from "../../../src/service/job-runtime-state.ts";
 import { JobRuntimeClient, runtimeClientConfiguration } from "../../../src/service/job-runtime-client.ts";
 import { canonicalDigest } from "../../../src/service/canonical-json.ts";
@@ -133,15 +134,18 @@ try {
     await delay(100);
   }
   assert.equal(relayVerified, true, "Actual SQL/Pi/runtime delivery gate must finish before the remaining runtime journey");
-  const relayEvidence=z.object({releasedGenerations:z.array(z.int().positive()).min(1),checkout:z.object({kind:z.literal("passed"),
-    realRootFetch:z.literal(true),realRuntimeCheckout:z.literal(true),independentGitReadback:z.literal(true),actualSqlPhysicalReceipts:z.literal(2),
-    nativeModelCalls:z.literal(5),existingAllocatedJobReused:z.literal(true),fullInstalledResultDeliveredAndAcknowledged:z.literal(true),retiredReadbackAndRepeatedAckPreservedResult:z.literal(true),staleSqlAckRefused:z.literal(true),
-    stopped:z.literal(true),containerId:z.string().regex(/^[a-f0-9]{64}$/)}),linkedOperation:z.object({kind:z.literal("passed"),
+  const relayEvidence=z.object({scenario:z.enum(["baseline","retained-stop"]),releasedGenerations:z.array(z.int().positive()).min(1),checkout:z.object({kind:z.literal("passed"),
+    realRootFetch:z.literal(true),realRuntimeCheckout:z.literal(true),independentGitReadback:z.literal(true),actualSqlPhysicalReceipts:z.literal(3),
+    nativeModelCalls:z.literal(6),existingAllocatedJobReused:z.literal(true),fullInstalledResultDeliveredAndAcknowledged:z.literal(true),retiredReadbackAndRepeatedAckPreservedResult:z.literal(true),staleSqlAckRefused:z.literal(true),
+    actualRootCandidate:candidateReceipt,rootCopyRecoveredAfterServiceDeath:z.literal(true),verifiedCandidateAdoptedByOwner:z.literal(true),
+    stopped:z.literal(true),containerId:z.string().regex(/^[a-f0-9]{64}$/)}),linkedOperation:z.union([z.object({kind:z.literal("passed"),
     originalEffectActuallyInterrupted:z.literal(true),automaticCleanupAndFullScope:z.literal(true),interruptPreservedThroughConsent:z.literal(true),
     exactNamedOperationCompleted:z.literal(true),originalUnknownPreserved:z.literal(true),realCustomReferenceReachedLaterModel:z.literal(true),modelRequests:z.literal(2),
     actualToolProgressObserved:z.literal(true),twoAuthenticatedObservers:z.literal(true),midCommandJoin:z.literal(true),disconnectPreservedRunning:z.literal(true),
-    abandonedPartialRetained:z.literal(true),completionRemovedProvisional:z.literal(true)})})
+    abandonedPartialRetained:z.literal(true),completionRemovedProvisional:z.literal(true)}),z.strictObject({kind:z.literal("not_requested")})])})
     .parse(JSON.parse(await readFile(join(config.output,"relay-result.json"),"utf8")));
+  assert.equal(relayEvidence.scenario,config.scenario);
+  assert.equal(relayEvidence.linkedOperation.kind,config.scenario==="baseline" ? "passed" : "not_requested");
   assert.throws(() => docker("inspect", relayEvidence.checkout.containerId), error => error instanceof Error &&
     "stderr" in error && /No such (?:object|container)/i.test(String(error.stderr)));
   await writeFile(join(config.output, "checkout-physical.json"), JSON.stringify({ ...relayEvidence.checkout, helperContainerRemoved: true }));

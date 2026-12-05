@@ -153,6 +153,14 @@ public enum ContractValidation {
             guard (1...9_007_199_254_740_991).contains(issue.number) else { throw CrewFailure.invalidResponse }
         case .case9(let checkout):
             _ = try identifier(checkout.fetchOperationId)
+        case .case10(let freeze):
+            guard freeze.newPaths.count <= 32768, Set(freeze.newPaths.map { Data($0.utf8) }).count == freeze.newPaths.count else { throw CrewFailure.invalidResponse }
+            for value in freeze.newPaths {
+                try text(value, bytes: 4096, nonempty: true)
+                let components = value.split(separator: "/", omittingEmptySubsequences: false)
+                guard !value.hasPrefix("/"), !value.contains("\\"), components.count <= 64,
+                      components.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && $0.lowercased() != ".git" }) else { throw CrewFailure.invalidResponse }
+            }
         case .case8(let fetch):
             try repository(fetch.repository.owner, fetch.repository.name)
             try text(fetch.branch, bytes: 240, nonempty: true)

@@ -5,6 +5,7 @@ import { CandidateStorage, CandidateStorageRefused } from "./job-candidate-stora
 import { candidateEntry, prepareCandidateTree } from "./job-candidate-tree.ts";
 import { canonicalDigest } from "./canonical-json.ts";
 import { z } from "zod";
+import { checkoutDirectoryIdentity } from "./job-checkout-contract.ts";
 
 const same = (a: BigIntStats, b: BigIntStats) => a.dev === b.dev && a.ino === b.ino && a.mode === b.mode && a.uid === b.uid && a.gid === b.gid &&
   a.nlink === b.nlink && a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
@@ -17,6 +18,12 @@ const decode = (bytes: Buffer) => new TextDecoder("utf-8", { fatal: true, ignore
  * lock/serial queue. This retains selected bytes; the old rollover snapshot does
  * not. No caller-supplied host path or container Git metadata is consulted. */
 export async function captureCandidate(storage: CandidateStorage, input: unknown) {
+  return capture(storage, input, null);
+}
+export async function captureInstalledCandidate(storage: CandidateStorage, input: unknown, workspace: unknown) {
+  return capture(storage, input, checkoutDirectoryIdentity.parse(workspace));
+}
+async function capture(storage: CandidateStorage, input: unknown, workspace: z.infer<typeof checkoutDirectoryIdentity> | null) {
   const request = candidateCaptureRequest.parse(input), saved = await storage.load(request);
   if (saved) return candidateReceiptFromManifest(saved);
   const deadline = performance.now() + 45000, check = () => { if (performance.now() >= deadline) throw capacity(); };
@@ -24,6 +31,7 @@ export async function captureCandidate(storage: CandidateStorage, input: unknown
   const tracked = new Set(request.tracked), selection = new Set(selected), observations = new Map<string,BigIntStats | null>();
   const sourcePath = `/proc/self/fd/${storage.root.fd}/workspace`, initial = await lstat(sourcePath,{ bigint: true });
   if (!initial.isDirectory() || initial.dev.toString() !== storage.config.lease.device) throw conflict();
+  if (workspace && (initial.ino.toString() !== workspace.inode || initial.birthtimeNs.toString() !== workspace.birthtimeNs)) throw conflict();
   const root = await open(sourcePath,constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW), entries: z.infer<typeof candidateEntry>[] = [];
   let bytes = 0;
   function remember(path: string, metadata: BigIntStats | null) {

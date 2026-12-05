@@ -16,6 +16,8 @@ export const operationEvidence = z.union([
   checkoutCompletionEvidence,
   brokerCompletionEvidence,
   z.strictObject({ backend: z.literal("allocator"), receipt: candidateReceipt, settlement: candidateSettlement }),
+  z.strictObject({ backend: z.literal("allocator"), kind: z.literal("freeze_candidate"), receipt: candidateReceipt,
+    settlement: candidateSettlement, start: physicalStartReceipt }),
 ]);
 export const effectCompletion = z.strictObject({ kind: z.literal("completed"), version: z.literal(2),
   result: operationResult, target: physicalStartTarget, evidence: operationEvidence }).refine(value => {
@@ -32,7 +34,9 @@ export const effectCompletion = z.strictObject({ kind: z.literal("completed"), v
     }
     case "broker": return brokerCompletionMatches(target, evidence);
     case "allocator": return evidence.receipt.jobId === target.jobId && evidence.receipt.operationId === target.operationId &&
-      evidence.receipt.attemptId === target.attemptId && evidence.receipt.generation === target.generation;
+      evidence.receipt.attemptId === target.attemptId && evidence.receipt.generation === target.generation &&
+      (!("kind" in evidence) || canonicalDigest(physicalStartTarget.strip().parse(evidence.start)) === canonicalDigest(target) &&
+        evidence.start.installationId === evidence.receipt.installationId);
     default: { const exhaustive: never = evidence; return exhaustive; }
   }
 });
@@ -54,7 +58,8 @@ export const effectRetirement = z.strictObject({ version: z.literal(2), target: 
     case "runtime": return (retired.receipt.toolKind !== "checkout_repository" || canonicalDigest(physicalStartTarget.strip().parse(retired.receipt)) === canonicalDigest(target)) &&
       retired.receipt.inputDigest === target.inputDigest && retired.receipt.containerName === `crew-attempt-${target.attemptId}` && retired.receipt.phase.resultDigest === value.resultDigest;
     case "broker": return canonicalDigest(physicalStartTarget.strip().parse(retired.receipt)) === canonicalDigest(target) && retired.receipt.phase.resultDigest === value.resultDigest;
-    case "allocator": return true;
+    case "allocator": return !("version" in retired.receipt) ||
+      canonicalDigest(physicalStartTarget.strip().parse(retired.receipt.authority)) === canonicalDigest(target);
     default: { const exhaustive: never = retired; return exhaustive; }
   }
 });
@@ -81,7 +86,8 @@ export function retirementMatchesCompletion(completion: z.infer<typeof effectCom
     }
     case "allocator": return evidence.backend === "allocator" && retired.receipt.candidateId === evidence.receipt.candidateId &&
       retired.receipt.requestDigest === evidence.receipt.requestDigest && retired.receipt.phase.receiptDigest === canonicalDigest(evidence.receipt) &&
-      canonicalDigest(retired.receipt.phase.settlement) === canonicalDigest(evidence.settlement);
+      canonicalDigest(retired.receipt.phase.settlement) === canonicalDigest(evidence.settlement) &&
+      ("kind" in evidence ? "version" in retired.receipt && canonicalDigest(retired.receipt.phase.start) === canonicalDigest(evidence.start) : !("version" in retired.receipt));
     default: { const exhaustive: never = retired; return exhaustive; }
   }
 }

@@ -5,6 +5,7 @@ import { runtimeAdoption, runtimeDispatch, runtimeTarget } from "./job-runtime-s
 import { brokerRegistryIdentity, brokerWorkspaceScope, brokerWorkspacePreparation } from "./job-broker-contract.ts";
 import { workspaceSnapshotRequest } from "./job-workspace-snapshot-contract.ts";
 import { candidateTarget } from "./job-candidate-contract.ts";
+import { candidateSourceSelection } from "./job-candidate-source-contract.ts";
 import type { JobRuntimeClient } from "./job-runtime-client.ts";
 import type { JobBrokerClient } from "./job-broker-client.ts";
 import type { JobWorkspaces } from "./job-workspace-client.ts";
@@ -13,7 +14,7 @@ import { effectsConfiguration, effectsCoverage, effectsCoverageActive, effectsCo
 
 type Dependencies = {
   runtime: Pick<JobRuntimeClient, "inventory" | "adopt" | "dispatchCheckout" | "dispatch" | "status" | "acknowledge" | "terminate" | "quiesce" | "captureWorkspace">;
-  broker: Pick<JobBrokerClient, "inventory" | "adopt" | "prepareWorkspace" | "dispatch" | "status" | "acknowledge" | "terminate" | "quiesce">;
+  broker: Pick<JobBrokerClient, "inventory" | "adopt" | "prepareWorkspace" | "readSourceTree" | "dispatch" | "status" | "acknowledge" | "terminate" | "quiesce">;
   allocator: Pick<JobWorkspaces, "controlCandidates" | "captureSelected"> & { readonly config: Pick<JobWorkspaces["config"], "policyDigest" | "poolUuid" | "device"> };
 };
 export class EffectsRefused extends Error {
@@ -97,9 +98,10 @@ export class JobEffects {
   }
   dispatch(input: unknown) {
     const request = effectsDispatch.parse(input);
-    return this.tracked(request.input.jobId, async () => {
-      this.admitted(request.input); const coverage = await this.inventory(effectScope.strip().parse(request.input));
-      if (!effectsCoverageActive(coverage)) throw hold(); this.admitted(request.input);
+    const scope = effectScope.strip().parse(request.backend === "allocator" && "version" in request.input ? request.input.request : request.input);
+    return this.tracked(scope.jobId, async () => {
+      this.admitted(scope); const coverage = await this.inventory(scope);
+      if (!effectsCoverageActive(coverage)) throw hold(); this.admitted(scope);
       switch (request.backend) {
         case "runtime": return this.observation(request, request.input.request.kind === "checkout_repository" ?
           await this.backends.runtime.dispatchCheckout(request.input) : await this.backends.runtime.dispatch(runtimeDispatch.strip().parse(request.input)));
@@ -122,6 +124,18 @@ export class JobEffects {
       const after = await this.inventory(effectScope.strip().parse(scope));
       if (!effectsCoverageActive(after) || after.broker.registry.jobs.find(job => job.jobId === scope.jobId)?.adoptionId !== scope.adoptionId) throw hold();
       this.admitted(scope); return preparation;
+    });
+  }
+  readCandidateSource(input: unknown) {
+    const selection = candidateSourceSelection.parse(input), read = selection.source.read, scope = read.scope;
+    if (!("version" in this.identity.allocator)) throw hold();
+    return this.tracked(scope.jobId, async () => {
+      this.admitted(scope);
+      if (canonicalDigest(read.expectedIdentity) !== canonicalDigest(this.identity.broker) ||
+          !effectsCoverageActive(await this.inventory(effectScope.strip().parse(scope)))) throw hold();
+      const manifest = await this.backends.broker.readSourceTree({ ...read, artifact: "source" }, AbortSignal.timeout(180000));
+      if (!effectsCoverageActive(await this.inventory(effectScope.strip().parse(scope)))) throw hold();
+      this.admitted(scope); return manifest;
     });
   }
   captureWorkspace(input: unknown) {

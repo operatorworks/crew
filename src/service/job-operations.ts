@@ -11,6 +11,9 @@ import { codingCalls, parseCodingCheckpoint, requireCodingReferenceCapacity } fr
 import { jobToolCatalogMatches, jobOperationDescriptor, operationFirstStartProtocol, operationBackend, operationCapability, parseCodingProposal } from "./job-tool-catalog.ts";
 import { prepareCheckoutSource } from "./job-checkout-source.ts";
 import { checkoutOperationPreparation, runtimeCheckoutRequest } from "./job-runtime-checkout-contract.ts";
+import { freezeOperationPreparation, freezeSourceInput } from "./job-freeze-contract.ts";
+import { prepareCandidateSource, candidateCaptureFromSource } from "./job-candidate-source.ts";
+import { publicationToolRequests } from "@birbcrew/client/contract";
 import { runtimeCheckoutAttempt } from "./job-runtime-contract.ts";
 import { operationPreparation, prepareWorkspaceOperation } from "./job-operation-preparation.ts";
 import { physicalStartTarget, physicalStartProtocol } from "./job-physical-start-contract.ts";
@@ -68,7 +71,7 @@ export type JobOperation = z.infer<typeof operation>;
 const reserveInput = scope.extend({ episodeId: uuid, nativeCallId: z.string().min(1).max(256), kind: operationKind, input: z.json(),
   firstStart: physicalStartProtocol.optional() });
 function preparedReserve(value: z.infer<typeof reserveInput>) {
-  if (value.kind === "checkout_repository" && value.firstStart !== undefined && value.firstStart !== "sql_nonce_v1") throw new OperationRefused("operation_conflict");
+  if ((value.kind === "checkout_repository" || value.kind === "freeze_candidate") && value.firstStart !== undefined && value.firstStart !== "sql_nonce_v1") throw new OperationRefused("operation_conflict");
   return { ...value, firstStart: physicalStartProtocol.parse(value.firstStart ?? operationFirstStartProtocol(value.kind)) };
 }
 const target = scope.extend({ operationId: uuid, attemptId: uuid });
@@ -178,9 +181,20 @@ export class JobOperations {
     const value = z.strictObject({ ownerId, operationId: uuid }).parse(input);
     return this.read(db, value.ownerId, value.operationId);
   }
-  async reserve(db: PoolClient, input: unknown) {
+  async reserve(db: PoolClient, input: unknown, source?: unknown) {
     if (hasProtoKey(input, 64)) throw new OperationRefused("operation_conflict");
-    return this.reserveIntent(db, preparedReserve(reserveInput.parse(input)));
+    return this.reserveIntent(db, preparedReserve(reserveInput.parse(input)), undefined, source === undefined ? null : freezeSourceInput.parse(source));
+  }
+  async proposal(db: PoolClient, input: unknown) {
+    const value = reserveInput.omit({ firstStart: true }).parse(input);
+    await new JobStore().get(db, value.ownerId, value.jobId, true);
+    const { rows: [row] } = await db.query(`SELECT operation_id FROM birbcrew_ts.job_operations
+      WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3 AND native_call_id=$4 AND kind=$5`,
+      [value.ownerId,value.jobId,value.episodeId,value.nativeCallId,value.kind]);
+    if (!row) return null;
+    const saved = await this.read(db,value.ownerId,z.uuid().parse(row.operation_id));
+    if (saved.inputDigest !== canonicalDigest(value.input)) throw new OperationRefused("operation_conflict");
+    return saved;
   }
   /** Record a proposed call as never dispatched. This cannot authorize runtime
    * work, even while owner steering blocks every new effect reservation. */
@@ -193,7 +207,7 @@ export class JobOperations {
     return this.cancelBeforeDispatch(db, { ownerId: value.ownerId, jobId: value.jobId, generation: value.generation,
       operationId: saved.operationId, attemptId: saved.attemptId, reason });
   }
-  private async reserveIntent(db: PoolClient, value: ReturnType<typeof preparedReserve>, cancellation?: z.infer<typeof cancellationReason>) {
+  private async reserveIntent(db: PoolClient, value: ReturnType<typeof preparedReserve>, cancellation?: z.infer<typeof cancellationReason>, freeze: z.infer<typeof freezeSourceInput> | null = null) {
     if (Buffer.byteLength(value.nativeCallId) > 256) throw new OperationRefused("operation_conflict");
     const oversized = Buffer.byteLength(JSON.stringify(value.input)) > operationInputBytes;
     if (oversized) cancellation ??= "input_limit";
@@ -223,9 +237,11 @@ export class JobOperations {
     }
     const id = randomUUID(), attempt = randomUUID(), descriptor = jobOperationDescriptor(value.kind);
     const publication = new JobPublication();
-    const prepared = value.kind === "checkout_repository" ? (cancellation ? null : { kind: "prepared", prepared: await this.prepareCheckout(db, value) } as const) : value.kind === "read_github_issue" || value.kind === "fetch_repository" ? (cancellation ? null : await publication.prepare(db, { ...value, operationId: id, request: value.input })) :
+    const prepared = value.kind === "freeze_candidate" ? (cancellation ? null : await this.prepareFreeze(db,value,id,attempt,freeze)) :
+      value.kind === "checkout_repository" ? (cancellation ? null : { kind: "prepared", prepared: await this.prepareCheckout(db, value) } as const) : value.kind === "read_github_issue" || value.kind === "fetch_repository" ? (cancellation ? null : await publication.prepare(db, { ...value, operationId: id, request: value.input })) :
       { kind: "prepared", prepared: prepareWorkspaceOperation(value.kind).prepared } as const;
     if (prepared?.kind === "approval_required") cancellation = "owner_approval";
+    if (prepared?.kind === "capacity_required") cancellation = "capacity_limit";
     const preparation = prepared?.kind === "prepared" ? prepared.prepared : null;
     await db.query(`INSERT INTO birbcrew_ts.job_operations(owner_id,job_id,episode_id,native_call_id,kind,operation_id,attempt_id,generation,input,input_digest,state,backend,capability,prepared_json,physical_start_protocol)
       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
@@ -241,6 +257,16 @@ export class JobOperations {
     const request = runtimeCheckoutRequest.parse(value.input), descriptor = jobOperationDescriptor("checkout_repository");
     const source = await prepareCheckoutSource(db, { ownerId: value.ownerId, jobId: value.jobId, generation: value.generation, fetchOperationId: request.fetchOperationId });
     return checkoutOperationPreparation.parse({ version: 1, backend: "runtime", kind: "checkout_repository", descriptorDigest: descriptor.descriptorDigest, source });
+  }
+  private async prepareFreeze(db: PoolClient, value: z.infer<typeof reserveInput>, operationId: string, attemptId: string, input: z.infer<typeof freezeSourceInput> | null) {
+    const request = publicationToolRequests.freeze_candidate.parse(value.input), descriptor = jobOperationDescriptor("freeze_candidate");
+    const source = await prepareCandidateSource(db,{ ownerId: value.ownerId, jobId: value.jobId, generation: value.generation });
+    if (!input || canonicalDigest(input.source) !== canonicalDigest(source)) throw new OperationRefused("operation_conflict");
+    const capture = candidateCaptureFromSource({ selection: source, source: input.manifest, target: { jobId: value.jobId, generation: value.generation,
+      operationId, attemptId, candidateId: randomUUID(), newPaths: request.newPaths } });
+    const prepared = freezeOperationPreparation.parse({ version: 1, backend: "allocator", kind: "freeze_candidate", descriptorDigest: descriptor.descriptorDigest,
+      source, manifest: input.manifest, capture });
+    return Buffer.byteLength(canonical(prepared)) > 16 * 1024 ** 2 ? { kind: "capacity_required" } as const : { kind: "prepared", prepared } as const;
   }
   private async validateCancellation(db: PoolClient, value: Omit<z.infer<typeof reserveInput>,"firstStart">, reason: z.infer<typeof cancellationReason>, hash: string) {
     if (reason === "input_limit" && Buffer.byteLength(JSON.stringify(value.input)) <= operationInputBytes) throw new OperationRefused("operation_conflict");
@@ -526,6 +552,12 @@ export class JobOperations {
       if (!saved.prepared || canonicalDigest(await this.prepareCheckout(db, { ...saved, generation: generation.parse(saved.generation) })) !== saved.preparedDigest) throw new OperationRefused("operation_conflict");
       return saved;
     }
+    if (saved.kind === "freeze_candidate") {
+      if (saved.prepared?.kind !== "freeze_candidate" || canonicalDigest(await prepareCandidateSource(db, {
+        ownerId: saved.ownerId, jobId: saved.jobId, generation: generation.parse(saved.generation),
+      })) !== canonicalDigest(saved.prepared.source)) throw new OperationRefused("operation_conflict");
+      return saved;
+    }
     if (saved.kind === "read_github_issue" || saved.kind === "fetch_repository") {
       if (!saved.prepared || saved.prepared.backend !== "broker") throw new OperationRefused("operation_conflict");
       const current = await new JobPublication().prepare(db, { ...saved, generation: generation.parse(saved.generation), request: saved.input });
@@ -553,7 +585,7 @@ export class JobOperations {
   }
   async complete(db: PoolClient, input: unknown) {
     const value = target.extend({ result: operationResult, exit: containerExitEvidence }).parse(input), saved = await this.forAttempt(db, value);
-    if (saved.kind === "checkout_repository") throw new OperationRefused("operation_conflict");
+    if (saved.kind === "checkout_repository" || saved.kind === "freeze_candidate") throw new OperationRefused("operation_conflict");
     const next = containerCompletion.parse({ kind: "completed", result: value.result, exit: value.exit });
     return this.finish(db, saved, next);
   }
@@ -564,6 +596,15 @@ export class JobOperations {
     return this.finish(db, saved, next);
   }
   validateCompletionEvidence(saved: JobOperation, next: z.infer<typeof effectCompletion>) {
+    if (saved.kind === "freeze_candidate") {
+      if (saved.prepared?.kind !== "freeze_candidate" || next.evidence.backend !== "allocator" || !("kind" in next.evidence)) throw new OperationRefused("operation_conflict");
+      const { capture } = saved.prepared, { receipt } = next.evidence;
+      if (receipt.candidateId !== capture.candidateId || receipt.bindingRevision !== capture.bindingRevision || receipt.requestDigest !== canonicalDigest(capture) ||
+          receipt.installationId !== saved.prepared.source.installation.installationId || receipt.selectionDigest !== canonicalDigest({
+            tracked: [...capture.tracked].sort(), newPaths: [...capture.newPaths].sort(), parentTreeDigest: capture.parentTreeDigest, parentGitTree: capture.parentGitTree,
+          })) throw new OperationRefused("operation_conflict");
+      return;
+    }
     if (saved.kind === "checkout_repository") {
       if (next.evidence.backend !== "runtime" || !("kind" in next.evidence)) throw new OperationRefused("operation_conflict");
       const { backend: _, kind: _kind, ...phase } = next.evidence;

@@ -120,7 +120,7 @@ export class JobRuntime {
     const copy = this.candidateCopies.get(scope.jobId);
     const workspaceCopy = this.workspaceCopies.get(scope.jobId);
     if (!candidateControlReplyMatches({ action: "seal", scope }, reply) ||
-        (copy && (copy.input.generation !== scope.generation || canonicalDigest(copy.expectedIdentity) !== canonicalDigest(reply.identity))) ||
+        (copy && ((copy.version === 1 ? copy.input.generation : copy.input.request.generation) !== scope.generation || canonicalDigest(copy.expectedIdentity) !== canonicalDigest(reply.identity))) ||
         (workspaceCopy && workspaceCopy.generation !== scope.generation)) throw hold();
     this.candidateCopies.delete(scope.jobId);
     this.workspaceCopies.delete(scope.jobId);
@@ -130,12 +130,14 @@ export class JobRuntime {
    * Root positively reports the generation sealed and every copy settled. */
   async candidateCapture(input: unknown) {
     const request = candidateProxyCapture.parse(input), { state, workspaces } = this.options;
-    this.noCandidateCopy(request.input.jobId); this.candidateCopies.set(request.input.jobId, request);
+    if ((request.version === 2) !== ("version" in request.expectedIdentity)) throw new RuntimeRefused("runtime_conflict");
+    const capture = request.version === 1 ? request.input : request.input.request;
+    this.noCandidateCopy(capture.jobId); this.candidateCopies.set(capture.jobId, request);
     let sent = false;
     try {
       await state.serial(async () => {
-        state.current(request.input);
-        if (!runtimeCoverageHasNoJobWriters(await this.inventoryNow(), request.input)) throw hold();
+        state.current(capture);
+        if (!runtimeCoverageHasNoJobWriters(await this.inventoryNow(), capture)) throw hold();
       });
       if (canonicalDigest(await workspaces.provisionCandidates()) !== canonicalDigest(request.expectedIdentity)) throw hold();
       // A Stop can seal Root while identity preparation is in flight. Root
@@ -146,10 +148,10 @@ export class JobRuntime {
           (reply.phase.receipt.installationId !== request.expectedIdentity.installationId ||
            reply.phase.receipt.policyDigest !== request.expectedIdentity.candidatePolicyDigest))) throw hold();
       if (reply.phase.kind === "intent" || (reply.phase.kind === "uncertain" && !reply.phase.settlement)) throw hold();
-      if (this.candidateCopies.get(request.input.jobId) === request) this.candidateCopies.delete(request.input.jobId);
+      if (this.candidateCopies.get(capture.jobId) === request) this.candidateCopies.delete(capture.jobId);
       return reply;
     } catch (error) {
-      if (!sent && this.candidateCopies.get(request.input.jobId) === request) this.candidateCopies.delete(request.input.jobId);
+      if (!sent && this.candidateCopies.get(capture.jobId) === request) this.candidateCopies.delete(capture.jobId);
       throw error;
     }
   }

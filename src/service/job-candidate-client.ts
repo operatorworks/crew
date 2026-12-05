@@ -1,4 +1,4 @@
-import { candidateCaptureRequest } from "./job-candidate-contract.ts";
+import { candidateCaptureRequest, authorizedCandidateCapture } from "./job-candidate-contract.ts";
 import { z } from "zod";
 import { canonicalDigest } from "./canonical-json.ts";
 import type { JobRuntimeClient } from "./job-runtime-client.ts";
@@ -15,8 +15,9 @@ export class JobCandidateClient {
     this.config = candidateServiceIdentity.parse(identity); this.transport = transport;
   }
   async captureSelected(input: unknown) {
-    const request = candidateCaptureRequest.parse(input);
-    const reply = await this.transport.candidateCapture({ version: 1, expectedIdentity: this.config, input: request });
+    const request = z.union([candidateCaptureRequest, authorizedCandidateCapture]).parse(input);
+    if (("version" in request) !== ("version" in this.config)) throw hold();
+    const reply = await this.transport.candidateCapture({ version: "version" in request ? 2 : 1, expectedIdentity: this.config, input: request });
     if (!candidateCaptureReplyMatches(request, reply) || (reply.phase.kind === "completed" &&
         (reply.phase.receipt.installationId !== this.config.installationId || reply.phase.receipt.policyDigest !== this.config.candidatePolicyDigest))) throw hold();
     return reply;

@@ -79,6 +79,7 @@ export async function workspaceAllocatorServer(allocator: WorkspaceAllocator, so
       else send(400, { code: "invalid_request" });
     }
   });
+  server.once("close", () => { void allocator.close().catch(() => process.stderr.write('{"event":"crew.allocator.close_unproven"}\n')); });
   server.maxConnections = 32; server.maxRequestsPerSocket = 1;
   server.requestTimeout = 5000; server.headersTimeout = 5000; server.keepAliveTimeout = 1000;
   await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(socketPath, () => { server.off("error", reject); resolve(); }); });

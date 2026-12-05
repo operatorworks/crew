@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import test from "node:test";
-import { WorkspaceAllocator, WorkspaceAllocationRefused, workspaceAllocatorConfig } from "../../src/service/job-workspace-allocation.ts";
+import { WorkspaceAllocator, WorkspaceAllocationRefused, workspaceAllocatorConfig, workspaceAllocatorPolicyDigest } from "../../src/service/job-workspace-allocation.ts";
 
 test("ordinary service users cannot start a privileged allocator or read its configuration first", async () => {
   assert.notEqual(process.getuid?.(), 0, "Run this boundary test as an ordinary service user");
@@ -29,6 +29,15 @@ test("broker storage requires explicit versioned policy and a distinct credentia
   assert.equal(workspaceAllocatorConfig.parse({ ...legacy, version: 2, broker: { uid: 2000, gid: 2000 } }).version, 2);
   for (const broker of [{ uid: 1000, gid: 2000 }, { uid: 2000, gid: 1000 }, { uid: 0, gid: 0 }])
     assert.equal(workspaceAllocatorConfig.safeParse({ ...legacy, version: 2, broker }).success, false);
+  const local = { ...legacy, version: 3, broker: { uid: 2000, gid: 2000 }, databaseUrl: "postgres://fixture:owned-password@127.0.0.1:5432/crew" };
+  const capable = workspaceAllocatorConfig.parse(local); assert.equal(capable.version,3);
+  assert.notEqual(workspaceAllocatorPolicyDigest(capable),workspaceAllocatorPolicyDigest(legacy));
+  assert.equal(workspaceAllocatorPolicyDigest(capable),workspaceAllocatorPolicyDigest(workspaceAllocatorConfig.parse({ ...local,
+    databaseUrl: "postgres://fixture:rotated-password@127.0.0.1:5432/crew" })));
+  for (const databaseUrl of ["https://fixture:password@127.0.0.1/crew", "postgres://fixture:password@other-host/crew", "postgres://fixture@127.0.0.1/crew",
+    "postgres://fixture:password@127.0.0.1/crew?host=other-host"]) {
+    assert.equal(workspaceAllocatorConfig.safeParse({ ...local, databaseUrl }).success,false);
+  }
 });
 
 test("ordinary callers cannot use the Root broker workspace client or inspect its socket", async () => {

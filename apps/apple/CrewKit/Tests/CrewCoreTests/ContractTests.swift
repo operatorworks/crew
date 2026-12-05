@@ -207,3 +207,23 @@ struct NativeFixtures: Decodable, Sendable {
         #expect(throws: (any Error).self) { try decode(fetch, extra: extra) }
     }
 }
+
+@Test func candidateFreezeRetainsRawSelectedPathsAndRefusesCallerAuthority() throws {
+    func decode(_ paths: [String], extra: [String: Any] = [:]) throws -> Components.Schemas.CodingToolRequest {
+        var value: [String: Any] = ["kind": "freeze_candidate", "newPaths": paths]
+        for (key, entry) in extra { value[key] = entry }
+        return try CrewJSON.decoder().decode(Components.Schemas.CodingToolRequest.self, from: JSONSerialization.data(withJSONObject: value))
+    }
+    let paths = ["nested/e\u{301}-🪶.txt", String(repeating: "🪶", count: 1024)]
+    let request = try decode(paths); try ContractValidation.codingRequest(request)
+    guard case .case10(let freeze) = request else { Issue.record("Expected a candidate freeze"); return }
+    #expect(freeze.newPaths.map { Data($0.utf8) } == paths.map { Data($0.utf8) })
+    try ContractValidation.codingRequest(decode([]))
+    for invalid in [["."], ["../escape"], ["/escape"], ["a\\b"], ["a//b"], ["nested/.GiT/config"], ["x", "x"], ["\u{0}"],
+                    [String(repeating: "x/", count: 64) + "leaf"], [String(repeating: "🪶", count: 1025)], (0...32768).map { "file\($0)" }] {
+        #expect(throws: (any Error).self) { try ContractValidation.codingRequest(decode(invalid)) }
+    }
+    for extra in [["tracked": ["injected.txt"]], ["root": "/tmp/source"], ["candidateId": "arbitrary"]] {
+        #expect(throws: (any Error).self) { try decode(paths, extra: extra) }
+    }
+}

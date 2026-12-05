@@ -3,6 +3,9 @@ import { z } from "zod";
 import { canonicalDigest } from "./canonical-json.ts";
 import { candidateCaptureRequest, candidateInspection, candidateReceipt, candidateTarget } from "./job-candidate-contract.ts";
 import { effectScope } from "./job-operation-contract.ts";
+import { randomBytes } from "node:crypto";
+import { authorizedCandidateCapture, candidateCopyAuthority } from "./job-candidate-contract.ts";
+import { physicalStartReceipt, physicalStartTarget } from "./job-physical-start-contract.ts";
 
 const uuid = z.uuid().overwrite(value => value.toLowerCase());
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
@@ -17,13 +20,30 @@ export const candidateSettlement = z.strictObject({ actor: candidateActor, obser
   settledAt: z.iso.datetime(), noActiveCopy: z.literal(true), evidenceDigest: digest })
   .refine(({ evidenceDigest, ...evidence }) => evidenceDigest === canonicalDigest(evidence) && evidence.actor.bootId === evidence.observedBy.bootId);
 export const candidateRetiredPhase = z.strictObject({ kind: z.literal("retired"), receiptDigest: digest, settlement: candidateSettlement });
-export const candidateAttempt = candidateInspection.extend({ actor: candidateActor, phase: z.discriminatedUnion("kind", [
+const candidatePhase = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("intent") }),
   z.strictObject({ kind: z.literal("completed"), receipt: candidateReceipt, settlement: candidateSettlement }),
   candidateRetiredPhase,
   z.strictObject({ kind: z.literal("uncertain"), reason: z.enum(["capture_interrupted", "capture_refused", "artifact_unproven"]), settlement: candidateSettlement.nullable() }),
-]) });
-export const candidateRetirement = candidateAttempt.extend({ phase: candidateRetiredPhase })
+]);
+const legacyCandidateAttempt = candidateInspection.extend({ actor: candidateActor, phase: candidatePhase });
+const authorizedPhase = z.discriminatedUnion("kind", [
+  candidatePhase.options[0].extend({ start: physicalStartReceipt.nullable() }),
+  candidatePhase.options[1].extend({ start: physicalStartReceipt }),
+  candidateRetiredPhase.extend({ start: physicalStartReceipt }),
+  candidatePhase.options[3].extend({ start: physicalStartReceipt.nullable() }),
+]);
+const authorizedCandidateAttempt = candidateInspection.extend({ version: z.literal(2), actor: candidateActor,
+  authority: candidateCopyAuthority, nonce: digest, phase: authorizedPhase }).refine(value => {
+  if (value.jobId !== value.authority.jobId || value.generation !== value.authority.generation ||
+      value.operationId !== value.authority.operationId || value.attemptId !== value.authority.attemptId) return false;
+  const start = value.phase.start;
+  return !start || start.nonce === value.nonce && start.instanceId === value.authority.instanceId && canonicalDigest(physicalStartTarget.strip().parse(start)) ===
+    canonicalDigest(physicalStartTarget.strip().parse(value.authority));
+});
+export const candidateAttempt = z.union([legacyCandidateAttempt, authorizedCandidateAttempt]);
+export const candidateRetirement = z.union([legacyCandidateAttempt.extend({ phase: candidateRetiredPhase }),
+  authorizedCandidateAttempt.safeExtend({ phase: authorizedPhase.options[2] })])
   .refine(value => canonicalDigest(value.actor) === canonicalDigest(value.phase.settlement.actor));
 export const candidateRegistry = z.strictObject({ version: z.literal(1), authority: candidateAuthority.nullable(), attempts: z.array(candidateAttempt).max(256) })
   .refine(value => {
@@ -42,8 +62,10 @@ export const candidateRegistry = z.strictObject({ version: z.literal(1), authori
       return phase.kind === "intent" || !phase.settlement || canonicalDigest(phase.settlement.actor) === canonicalDigest(attempt.actor);
     });
   });
-export const candidateServiceIdentity = z.strictObject({ installationId: uuid, registryId: uuid, poolUuid: uuid,
+const legacyCandidateServiceIdentity = z.strictObject({ installationId: uuid, registryId: uuid, poolUuid: uuid,
   device: z.string().regex(/^[1-9][0-9]{0,19}$/), policyDigest: digest, candidatePolicyDigest: digest });
+export const candidateServiceIdentity = z.union([legacyCandidateServiceIdentity,
+  legacyCandidateServiceIdentity.extend({ version: z.literal(2), capture: z.literal("sql_nonce_v1") })]);
 export const candidateServiceCoverage = z.strictObject({ version: z.literal(1), identity: candidateServiceIdentity, registry: candidateRegistry })
   .refine(value => value.registry.attempts.every(attempt => attempt.phase.kind !== "completed" ||
     (attempt.phase.receipt.installationId === value.identity.installationId && attempt.phase.receipt.policyDigest === value.identity.candidatePolicyDigest)));
@@ -55,11 +77,17 @@ export const candidateControllerRequest = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("acknowledge"), acknowledgment: candidateTarget.extend({ receiptDigest: digest }) }),
 ]);
 export const candidateControlRequest = candidateControllerRequest;
-export const candidateExpectedPool = candidateServiceIdentity.pick({ poolUuid: true, device: true, policyDigest: true });
+export const candidateExpectedPool = legacyCandidateServiceIdentity.pick({ poolUuid: true, device: true, policyDigest: true });
 export const candidateControlServiceRequest = z.strictObject({ version: z.literal(1), expectedPool: candidateExpectedPool, input: candidateControlRequest });
-export const candidateCaptureServiceRequest = z.strictObject({ version: z.literal(1), expectedPool: candidateExpectedPool, input: candidateCaptureRequest });
+export const candidateCaptureServiceRequest = z.discriminatedUnion("version", [
+  z.strictObject({ version: z.literal(1), expectedPool: candidateExpectedPool, input: candidateCaptureRequest }),
+  z.strictObject({ version: z.literal(2), expectedPool: candidateExpectedPool, input: authorizedCandidateCapture }),
+]);
 export const candidateProvisionRequest = z.strictObject({ version: z.literal(1), expectedPool: candidateExpectedPool });
-export const candidateProxyCapture = z.strictObject({ version: z.literal(1), expectedIdentity: candidateServiceIdentity, input: candidateCaptureRequest });
+export const candidateProxyCapture = z.discriminatedUnion("version", [
+  z.strictObject({ version: z.literal(1), expectedIdentity: candidateServiceIdentity, input: candidateCaptureRequest }),
+  z.strictObject({ version: z.literal(2), expectedIdentity: candidateServiceIdentity, input: authorizedCandidateCapture }),
+]);
 export const candidateProxyControl = z.strictObject({ version: z.literal(1), expectedIdentity: candidateServiceIdentity, input: candidateControllerRequest });
 export function candidateControlReplyMatches(request: z.infer<typeof candidateControlRequest>, reply: z.infer<typeof candidateServiceCoverage>) {
   const target = request.action === "adopt" ? request.adoption :
@@ -84,7 +112,9 @@ export function candidateControlReplyMatches(request: z.infer<typeof candidateCo
     default: { const exhaustive: never = request; return exhaustive; }
   }
 }
-export function candidateCaptureReplyMatches(request: z.infer<typeof candidateCaptureRequest>, reply: z.infer<typeof candidateAttempt>) {
+export function candidateCaptureReplyMatches(input: z.infer<typeof candidateCaptureRequest> | z.infer<typeof authorizedCandidateCapture>, reply: z.infer<typeof candidateAttempt>) {
+  const request = "version" in input ? input.request : input;
+  if ("version" in input ? !("version" in reply) || canonicalDigest(input.authority) !== canonicalDigest(reply.authority) : "version" in reply) return false;
   const expected = { ...candidateTarget.strip().parse(request), requestDigest: canonicalDigest(request) };
   if (canonicalDigest(candidateInspection.strip().parse(reply)) !== canonicalDigest(expected)) return false;
   if (reply.phase.kind !== "intent" && reply.phase.settlement && canonicalDigest(reply.phase.settlement.actor) !== canonicalDigest(reply.actor)) return false;
@@ -116,24 +146,35 @@ export function sealCandidateAuthority(state: CandidateRegistry, input: unknown)
   return validate({ ...state, authority: { ...authority, phase: "quiesced" } });
 }
 export function reserveCandidateCapture(state: CandidateRegistry, input: unknown, actorInput: unknown) {
-  const request = candidateCaptureRequest.parse(input), actor = candidateActor.parse(actorInput), authority = state.authority;
+  return reserveCapture(state, candidateCaptureRequest.parse(input), actorInput, null);
+}
+export function reserveAuthorizedCandidateCapture(state: CandidateRegistry, input: unknown, actorInput: unknown) {
+  const value = authorizedCandidateCapture.parse(input);
+  return reserveCapture(state, value.request, actorInput, value.authority);
+}
+function reserveCapture(state: CandidateRegistry, request: z.infer<typeof candidateCaptureRequest>, actorInput: unknown, admission: z.infer<typeof candidateCopyAuthority> | null) {
+  const actor = candidateActor.parse(actorInput), authority = state.authority;
   if (!authority || authority.jobId !== request.jobId || authority.generation !== request.generation) return refuse("stale_generation");
   const existing = state.attempts.find(attempt => attempt.operationId === request.operationId || attempt.attemptId === request.attemptId || attempt.candidateId === request.candidateId);
   const target = candidateInspection.parse({ ...targetOf(request), requestDigest: canonicalDigest(request) });
   if (existing) {
     if (canonicalDigest(inspectionOf(existing)) !== canonicalDigest(target)) return refuse("candidate_conflict");
+    if (admission ? !("version" in existing) || canonicalDigest(existing.authority) !== canonicalDigest(admission) : "version" in existing) return refuse("candidate_conflict");
     return { state, attempt: existing, fresh: false };
   }
   if (authority.phase !== "active") return refuse("stale_generation");
   if (state.attempts.some(unproven)) return refuse("candidate_busy");
   if (state.attempts.length >= 256) return refuse("candidate_capacity");
-  const attempt = candidateAttempt.parse({ ...target, actor, phase: { kind: "intent" } });
+  const attempt = candidateAttempt.parse(admission ? { ...target, actor, version: 2, authority: admission, nonce: randomBytes(32).toString("hex"), phase: { kind: "intent", start: null } } :
+    { ...target, actor, phase: { kind: "intent" } });
   return { state: validate({ ...state, attempts: [...state.attempts,attempt] }), attempt, fresh: true };
 }
 export function replaceCandidateAttempt(state: CandidateRegistry, input: unknown) {
   const attempt = candidateAttempt.parse(input), previous = state.attempts.find(item => item.attemptId === attempt.attemptId);
   if (!previous || canonicalDigest({ ...previous, phase: null }) !== canonicalDigest({ ...attempt, phase: null }) ||
       (previous.phase.kind !== "intent" && !(previous.phase.kind === "uncertain" && !previous.phase.settlement))) return refuse("candidate_conflict");
+  if ("version" in previous && previous.phase.start && (!("version" in attempt) ||
+      canonicalDigest(previous.phase.start) !== canonicalDigest(attempt.phase.start))) return refuse("candidate_conflict");
   return validate({ ...state, attempts: state.attempts.map(item => item.attemptId === attempt.attemptId ? attempt : item) });
 }
 export function acknowledgeCandidate(state: CandidateRegistry, input: unknown) {
@@ -147,7 +188,7 @@ export function acknowledgeCandidate(state: CandidateRegistry, input: unknown) {
   if (previous.phase.kind !== "completed" || canonicalDigest(previous.phase.receipt) !== value.receiptDigest) return refuse("candidate_conflict");
   const settlement = previous.phase.settlement;
   return validate({ ...state, attempts: state.attempts.map(attempt => attempt.attemptId === value.attemptId ? {
-    ...attempt, phase: { kind: "retired", receiptDigest: value.receiptDigest, settlement },
+    ...attempt, phase: { kind: "retired", receiptDigest: value.receiptDigest, settlement, ...("version" in attempt && attempt.phase.kind === "completed" ? { start: attempt.phase.start } : {}) },
   } : attempt) });
 }
 export async function observeCandidateActor(pid = process.pid) {

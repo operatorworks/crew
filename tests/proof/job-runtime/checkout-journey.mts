@@ -11,6 +11,8 @@ import { operationEffectTarget, operationEffectAcknowledgment, operationEffectRe
 import { JobStore } from "../../../src/service/job-store.ts";
 import { JobOperations } from "../../../src/service/job-operations.ts";
 import { JobExecutions } from "../../../src/service/job-executions.ts";
+import { candidateReceipt } from "../../../src/service/job-candidate-contract.ts";
+import { recoveryCardSchema } from "@birbcrew/client/contract";
 import type { DeviceAuth } from "../../../src/service/device-auth.ts";
 import type { MemberStore } from "../../../src/service/store.ts";
 import type { JobEffects } from "../../../src/service/job-effects.ts";
@@ -45,11 +47,16 @@ export function checkoutProposal(context: Context, expected: z.infer<typeof gitO
   if (results.length === 3) return fauxAssistantMessage([fauxToolCall("run_command", {
     command: readbackCommand, purpose: "test",
   }, { id: "checkout-owned-readback" })], { stopReason: "toolUse" });
-  assert.equal(results.length, 4); assert.equal(results[3].toolCallId, "checkout-owned-readback");
+  assert.equal(results[3].toolCallId, "checkout-owned-readback");
   const readback = z.object({ exitCode: z.literal(0), stdout: z.object({ text: z.string() }), stderr: z.object({ text: z.literal("") }) })
     .parse(JSON.parse(contentText(results[3].content)));
   assert.equal(readback.stdout.text, expected.hex + "\nOwned SQL fetch é 🪶\n");
-  return fauxAssistantMessage("Verified the installed source, history, clean worktree and absent remotes.");
+  if (results.length === 4) return fauxAssistantMessage([fauxToolCall("freeze_candidate", { newPaths: [] }, { id: "checkout-owned-freeze" })], { stopReason: "toolUse" });
+  assert.equal(results.length,5); assert.equal(results[4].toolCallId,"checkout-owned-freeze");
+  const frozen = z.strictObject({ kind: z.literal("frozen_candidate"), receipt: candidateReceipt }).parse(JSON.parse(contentText(results[4].content)));
+  assert.ok(fetched.sourceTree); assert.equal(frozen.receipt.treeDigest,fetched.sourceTree.treeDigest);
+  assert.deepEqual(frozen.receipt.gitTree,fetched.sourceTree.gitTree); assert.equal(frozen.receipt.entries,fetched.sourceTree.entries);
+  return fauxAssistantMessage("Verified and froze the installed source, history and exact candidate bytes.");
 }
 
 export async function checkoutJourney(input: { store: MemberStore; auth: DeviceAuth; bearer: string; ownerId: string; sourceJobId: string;
@@ -66,25 +73,42 @@ export async function checkoutJourney(input: { store: MemberStore; auth: DeviceA
     commandId: randomUUID(), action: { kind: "message", text: checkoutPrompt },
   }));
   await input.reconciler.flush();
+  const recovery = await until(async () => {
+    const { rows: [row] } = await input.store.transaction(db => db.query(`SELECT card.body FROM birbcrew_ts.job_cards card
+      JOIN birbcrew_ts.job_operations operation ON operation.owner_id=card.owner_id AND operation.job_id=card.job_id
+        AND operation.operation_id::text=card.body->>'operationId'
+      WHERE card.owner_id=$1 AND card.job_id=$2 AND card.closed_at IS NULL AND card.body->>'kind'='recovery'
+        AND operation.native_call_id='checkout-owned-freeze'`,[key.ownerId,key.jobId]));
+    if (!row) return undefined;
+    const card = recoveryCardSchema.parse(row.body);
+    return card.terminationProven && card.dispositions.includes("adopt_verified_result") ? card : undefined;
+  },"Actual Root freeze retained across service death and verified recovery",120000);
+  const resolveCommand = randomUUID();
+  await input.auth.within(`Bearer ${input.bearer}`, (db, actor) => jobs.admit(db,actor,key.jobId,{ commandId: resolveCommand,
+    action: { kind: "resolveRecovery", disposition: "adopt_verified_result", acknowledgePossibleDuplication: false,
+      cardId: recovery.cardId, version: recovery.version, operationId: recovery.operationId, evidenceDigest: recovery.evidenceDigest, jobRevision: recovery.jobRevision } }));
+  await input.reconciler.flush();
   await until(async () => {
     const execution = await input.store.transaction(db => executions.get(db, key));
-    return execution?.generation === previous.generation + 5 && execution.state.kind === "released" && input.requests() === before + 5 || undefined;
-  }, "Actual Native fetch, checkout, independent container readback and final reply", 120_000);
+    return execution?.generation === previous.generation + 6 && execution.state.kind === "released" && input.requests() === before + 6 || undefined;
+  }, "Actual Native fetch, checkout, readback, recovered freeze and final reply", 120_000);
   const saved = await input.store.transaction(async db => {
     const { rows } = await db.query(`SELECT operation_id,physical_start_nonce,effect_result_receipt,
       birbcrew_ts.job_physical_start_receipt(operation) AS physical_receipt
       FROM birbcrew_ts.job_operations operation WHERE owner_id=$1 AND job_id=$2
-      AND native_call_id IN ('checkout-owned-cleanup','checkout-owned-fetch','checkout-owned-install','checkout-owned-readback')
+      AND native_call_id IN ('checkout-owned-cleanup','checkout-owned-fetch','checkout-owned-install','checkout-owned-readback','checkout-owned-freeze')
       ORDER BY generation`, [key.ownerId, key.jobId]);
-    assert.equal(rows.length, 4);
-    const [cleanupRow, fetchRow, checkoutRow, readRow] = rows; assert.equal(cleanupRow.physical_start_nonce, null);
+    assert.equal(rows.length, 5);
+    const [cleanupRow, fetchRow, checkoutRow, readRow, freezeRow] = rows; assert.equal(cleanupRow.physical_start_nonce, null);
     const fetch = await operations.get(db, { ownerId: key.ownerId, operationId: z.uuid().parse(fetchRow.operation_id) });
     const checkout = await operations.get(db, { ownerId: key.ownerId, operationId: z.uuid().parse(checkoutRow.operation_id) });
     const read = await operations.get(db, { ownerId: key.ownerId, operationId: z.uuid().parse(readRow.operation_id) });
+    const freeze = await operations.get(db,{ ownerId: key.ownerId, operationId: z.uuid().parse(freezeRow.operation_id) });
     assert.equal(fetch.kind, "fetch_repository"); assert.equal(fetch.generation, firstGeneration + 1);
     assert.equal(checkout.kind, "checkout_repository"); assert.equal(checkout.generation, firstGeneration + 2);
     assert.equal(read.kind, "command"); assert.equal(read.generation, firstGeneration + 3); assert.equal(readRow.physical_start_nonce, null);
-    for (const [operation, row] of [[fetch, fetchRow], [checkout, checkoutRow]] as const) {
+    assert.equal(freeze.kind,"freeze_candidate"); assert.equal(freeze.generation,firstGeneration+4);
+    for (const [operation, row] of [[fetch, fetchRow], [checkout, checkoutRow], [freeze,freezeRow]] as const) {
       assert.equal(operation.delivered, true); assert.equal(operation.state.kind, "completed");
       assert.match(row.physical_start_nonce, /^[a-f0-9]{64}$/);
       const completion = effectCompletion.parse(operation.state), retirement = effectRetirement.parse(codingJson.read(row.effect_result_receipt));
@@ -97,7 +121,10 @@ export async function checkoutJourney(input: { store: MemberStore; auth: DeviceA
     assert.equal(checkout.prepared.source.read.completion.target.operationId, fetch.operationId);
     assert.deepEqual(completion.evidence.outcome.installation.plan.imported.bundle.commit, input.expected);
     assert.equal(completion.evidence.exit.noDescendants, true);
-    return { checkout, completion, containerId: completion.evidence.exit.containerId };
+    const copied = effectCompletion.parse(freeze.state); assert.ok(copied.evidence.backend === "allocator" && "kind" in copied.evidence);
+    assert.equal(copied.evidence.settlement.noActiveCopy,true);
+    assert.notEqual(copied.evidence.settlement.actor.pid,copied.evidence.settlement.observedBy.pid);
+    return { checkout, completion, containerId: completion.evidence.exit.containerId, candidate: copied.evidence.receipt };
   });
   const retained = await input.effects.status(operationEffectTarget(saved.checkout));
   assert.equal(retained.backend, "runtime"); assert.equal(retained.attempt.phase.kind, "retired");
@@ -110,6 +137,7 @@ export async function checkoutJourney(input: { store: MemberStore; auth: DeviceA
     observation: repeatedRetirement })), error => error instanceof Error && "code" in error && error.code === "stale_generation");
   assert.deepEqual(await input.store.transaction(db => operations.get(db, { ownerId: key.ownerId, operationId: saved.checkout.operationId })), saved.checkout);
   return { kind: "passed", realRootFetch: true, realRuntimeCheckout: true, independentGitReadback: true,
-    actualSqlPhysicalReceipts: 2, nativeModelCalls: 5, fullInstalledResultDeliveredAndAcknowledged: true,
+    actualSqlPhysicalReceipts: 3, nativeModelCalls: 6, fullInstalledResultDeliveredAndAcknowledged: true,
+    actualRootCandidate: saved.candidate, rootCopyRecoveredAfterServiceDeath: true, verifiedCandidateAdoptedByOwner: true,
     retiredReadbackAndRepeatedAckPreservedResult: true, staleSqlAckRefused: true, existingAllocatedJobReused: true, containerId: saved.containerId };
 }

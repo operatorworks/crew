@@ -5,16 +5,19 @@ import { randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { z } from "zod";
+import type { Pool } from "pg";
+import { JobPhysicalStarts } from "./job-physical-start.ts";
+import { physicalStartTarget } from "./job-physical-start-contract.ts";
 import { canonicalDigest } from "./canonical-json.ts";
 import { captureWorkspaceSnapshot } from "./job-workspace-snapshot.ts";
 import { workspaceSnapshotRequest } from "./job-workspace-snapshot-contract.ts";
 import { RuntimeRefused } from "./job-runtime-refusal.ts";
 import { candidateStoragePolicy, candidateTarget } from "./job-candidate-contract.ts";
 import { CandidateStorage } from "./job-candidate-storage.ts";
-import { captureCandidate } from "./job-candidates.ts";
+import { captureCandidate, captureInstalledCandidate } from "./job-candidates.ts";
 import { candidateReceiptFromManifest } from "./job-candidate-contract.ts";
 import { candidateRegistry, candidateServiceIdentity, candidateServiceCoverage, candidateControlServiceRequest, candidateCaptureServiceRequest, candidateProvisionRequest, candidateAttempt, observeCandidateActor, observeCandidateSettlement,
-  adoptCandidateAuthority, sealCandidateAuthority, reserveCandidateCapture, replaceCandidateAttempt,
+  adoptCandidateAuthority, sealCandidateAuthority, reserveCandidateCapture, reserveAuthorizedCandidateCapture, replaceCandidateAttempt,
   acknowledgeCandidate, type CandidateRegistry, type CandidateAttempt } from "./job-candidate-lifecycle.ts";
 import { workspaceLease, brokerWorkspaceLease, type WorkspaceLease } from "./job-workspace-contract.ts";
 import { checkoutDirectoryIdentity, checkoutStageName, checkoutStageReceipt } from "./job-checkout-contract.ts";
@@ -35,14 +38,23 @@ const allocatorV1 = z.strictObject({
   limits: z.strictObject({ bytes: z.int().min(1048576).max(5 * 1024 ** 3).refine(value => value % 4096 === 0), inodes: z.int().min(8).max(1000000),
     reserveBytes: z.int().min(64 * 1024 ** 2), reserveInodes: z.int().min(32), maxJobs: z.int().min(1).max(1024), serviceReserveBytes: z.int().min(64 * 1024 ** 2).default(2 * 1024 ** 3) }),
 });
-export const workspaceAllocatorConfig = z.discriminatedUnion("version", [allocatorV1,
-  allocatorV1.extend({ version: z.literal(2), broker: z.strictObject({ uid: z.int().min(1000).max(60000), gid: z.int().min(1000).max(60000) }) })
-    .refine(value => value.broker.uid !== value.execution.uid && value.broker.gid !== value.execution.gid && value.limits.inodes >= 16),
+const allocatorV2 = allocatorV1.extend({ version: z.literal(2), broker: z.strictObject({ uid: z.int().min(1000).max(60000), gid: z.int().min(1000).max(60000) }) });
+const brokerSeparated = (value: Pick<z.infer<typeof allocatorV2>, "broker" | "execution" | "limits">) =>
+  value.broker.uid !== value.execution.uid && value.broker.gid !== value.execution.gid && value.limits.inodes >= 16;
+export const workspaceAllocatorConfig = z.discriminatedUnion("version", [allocatorV1, allocatorV2.refine(brokerSeparated),
+  allocatorV2.extend({ version: z.literal(3), databaseUrl: z.url().refine(value => {
+    const url = new URL(value); return ["postgres:", "postgresql:"].includes(url.protocol) && ["127.0.0.1", "[::1]", "localhost"].includes(url.hostname) &&
+      !!url.username && !!url.password && url.pathname.length > 1 && !url.search;
+  }) }).refine(brokerSeparated),
 ]);
 type Configuration = z.infer<typeof workspaceAllocatorConfig>;
 export function workspaceAllocatorPolicyDigest(config: Configuration) {
   const policy = { installationId: config.installationId, pool: config.pool, backing: config.backing, serviceDataPath: config.serviceDataPath, execution: config.execution, limits: config.limits };
-  return canonicalDigest(config.version === 1 ? policy : { version: 2, ...policy, broker: config.broker });
+  if (config.version === 1) return canonicalDigest(policy);
+  if (config.version === 2) return canonicalDigest({ version: 2, ...policy, broker: config.broker });
+  const url = new URL(config.databaseUrl);
+  return canonicalDigest({ version: 3, ...policy, broker: config.broker, candidateAdmission: "sql_nonce_v1",
+    database: { protocol: url.protocol, host: url.hostname, port: url.port || "5432", database: url.pathname, user: url.username } });
 }
 const registrySchema = z.strictObject({ version: z.literal(1), installationId: uuid, stateId: uuid, poolUuid: uuid, poolDevice: device,
   initialAvailableBytes: safeInteger, initialFreeInodes: safeInteger, nextProjectId: z.int().min(1000000).max(2147483647), policyDigest: z.string().regex(/^[a-f0-9]{64}$/), candidateRegistryId: uuid.optional() });
@@ -109,6 +121,9 @@ async function discardUncommittedWrites(directory: string) {
 export class WorkspaceAllocator {
   readonly config: Configuration;
   private static tail = Promise.resolve();
+  private startPool: Pool | null = null;
+  private starts: Promise<JobPhysicalStarts> | null = null;
+  private closing: Promise<void> | null = null;
   constructor(input: unknown) {
     if (process.getuid?.() !== 0 || process.geteuid?.() !== 0) throw new WorkspaceAllocationRefused("host_unqualified");
     this.config = workspaceAllocatorConfig.parse(input);
@@ -124,6 +139,18 @@ export class WorkspaceAllocator {
     return new WorkspaceAllocator(await privateJson(absolute.parse(path)));
   }
   preflight() { return this.serial(async () => { const { reservations } = await this.state(); return { reservedWorkspaces: reservations.length }; }); }
+  private physicalStarts() {
+    const config = this.config; if (config.version !== 3) throw refused();
+    return this.starts ??= (async () => {
+      const { Pool } = await import("pg");
+      this.startPool = new Pool({ connectionString: config.databaseUrl, max: 2,
+        connectionTimeoutMillis: 10000, idleTimeoutMillis: 1000, statement_timeout: 15000, lock_timeout: 10000, query_timeout: 20000,
+        application_name: "crew-candidate-start" });
+      this.startPool.on("error", () => process.stderr.write('{"event":"crew.allocator.database_unavailable"}\n'));
+      return new JobPhysicalStarts(this.startPool);
+    })();
+  }
+  close() { return this.closing ??= this.serial(async () => { await this.starts?.catch(() => {}); await this.startPool?.end(); }); }
   async capture(input: unknown) {
     const request = workspaceSnapshotRequest.parse(input);
     return this.serial(async () => {
@@ -149,7 +176,8 @@ export class WorkspaceAllocator {
   private candidateIdentity(saved: z.infer<typeof candidateRegistryFile>) {
     return candidateServiceIdentity.parse({ installationId: this.config.installationId, registryId: saved.registryId,
       poolUuid: this.config.pool.uuid, device: this.config.pool.device, policyDigest: this.policyDigest,
-      candidatePolicyDigest: canonicalDigest({ allocator: this.policyDigest, storage: this.candidatePolicy }) });
+      candidatePolicyDigest: canonicalDigest({ allocator: this.policyDigest, storage: this.candidatePolicy }),
+      ...(this.config.version === 3 ? { version: 2, capture: "sql_nonce_v1" } : {}) });
   }
   /** Idempotent first provisioning. The retained pool marker prevents creating
    * another registry after loss; this grants no job authority or capacity. */
@@ -185,8 +213,15 @@ export class WorkspaceAllocator {
   }
   private async settleCapture(attempt: CandidateAttempt, lease: WorkspaceLease): Promise<CandidateAttempt> {
     if (attempt.phase.kind !== "intent" && !(attempt.phase.kind === "uncertain" && !attempt.phase.settlement)) return attempt;
+    if ("version" in attempt && !attempt.phase.start) {
+      const decision = await (await this.physicalStarts()).inspect(physicalStartTarget.strip().parse(attempt.authority));
+      if (decision.kind === "spent" && decision.receipt.nonce === attempt.nonce) {
+        attempt = candidateAttempt.parse({ ...attempt, phase: { ...attempt.phase, start: decision.receipt } });
+      }
+    }
+    const start = "version" in attempt ? { start: attempt.phase.start } : {};
     const settlement = await observeCandidateSettlement(attempt.actor);
-    if (!settlement) return candidateAttempt.parse({ ...attempt, phase: { kind: "uncertain", reason: "capture_interrupted", settlement: null } });
+    if (!settlement) return candidateAttempt.parse({ ...attempt, phase: { kind: "uncertain", reason: "capture_interrupted", settlement: null, ...start } });
     let receipt = null, reason: "capture_interrupted" | "artifact_unproven" = "capture_interrupted";
     try {
       const storage = await this.candidateStorage(lease);
@@ -199,18 +234,21 @@ export class WorkspaceAllocator {
         .parse(await this.helper("verify-candidates",[lease.jobId,String(lease.projectId)]));
       if (quota.projectId !== lease.projectId) throw refused();
     } catch { receipt = null; reason = "artifact_unproven"; }
-    return candidateAttempt.parse({ ...attempt, phase: receipt && settlement ? { kind: "completed", receipt, settlement } :
-      { kind: "uncertain", reason, settlement } });
+    return candidateAttempt.parse({ ...attempt, phase: receipt && settlement && (!("version" in attempt) || attempt.phase.start) ?
+      { kind: "completed", receipt, settlement, ...start } : { kind: "uncertain", reason, settlement, ...start } });
   }
   /** The pool queue covers copying and every storage close. A seal cannot return
    * while an earlier copy is still active, even if its HTTP peer disconnected. */
   async captureSelected(input: unknown) {
     const call = candidateCaptureServiceRequest.parse(input); this.checkCandidatePool(call.expectedPool);
-    const request = call.input;
+    const request = call.version === 1 ? call.input : call.input.request;
+    if (call.version === 2 && this.config.version !== 3) throw refused();
     return this.serial(async () => {
       const { saved, reservations } = await this.candidateState(), captures = saved.jobs.find(job => job.authority?.jobId === request.jobId);
       if (!captures) throw refused();
-      const reserved = reserveCandidateCapture(captures,request,await observeCandidateActor());
+      const actor = await observeCandidateActor();
+      const reserved = call.version === 1 ? reserveCandidateCapture(captures,request,actor) : reserveAuthorizedCandidateCapture(captures,call.input,actor);
+      let copying = reserved.attempt;
       let lease: WorkspaceLease;
       if (!reserved.fresh) {
         if (reserved.attempt.phase.kind !== "intent") return reserved.attempt;
@@ -221,17 +259,32 @@ export class WorkspaceAllocator {
         // Persist admission under the pool queue before allocating anything.
         // A late request after sealing must have no filesystem side effects.
         await this.saveCaptures(saved,reserved.state);
-        lease = await this.allocateNow(request.jobId);
+        if (call.version === 2) {
+          const reservation = reservations.find(reservation => reservation.jobId === request.jobId);
+          if (!reservation || reservation.phase !== "ready") throw refused();
+          lease = this.lease(reservation);
+        } else lease = await this.allocateNow(request.jobId);
         try {
+          if (call.version === 2) {
+            if (this.config.version !== 3 || !("version" in copying) || copying.phase.kind !== "intent") throw refused();
+            const decision = await (await this.physicalStarts()).claimCandidate({ ...call.input.authority, installationId: this.config.installationId,
+              nonce: copying.nonce, capture: request });
+            if (decision.kind !== "claimed") throw refused();
+            copying = candidateAttempt.parse({ ...copying, phase: { kind: "intent", start: decision.receipt } });
+            await this.saveCaptures(saved,replaceCandidateAttempt(reserved.state,copying));
+          }
           const storage = await this.candidateStorage(lease);
-          try { await captureCandidate(storage,request); } finally { await storage.close(); }
+          try {
+            if (call.version === 2) await captureInstalledCandidate(storage,request,call.input.authority.workspace);
+            else await captureCandidate(storage,request);
+          } finally { await storage.close(); }
         } catch (error) {
           process.stderr.write(JSON.stringify({ event: "crew.allocator.capture_refused", jobId: request.jobId, attemptId: request.attemptId,
             code: error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : error instanceof Error ? error.name : "capture_failed",
             errno: error instanceof Error && "errno" in error && typeof error.errno === "number" ? error.errno : undefined }) + "\n");
         }
       }
-      const attempt = await this.settleCapture(reserved.attempt,lease);
+      const attempt = await this.settleCapture(copying,lease);
       await this.saveCaptures(saved,replaceCandidateAttempt(reserved.state,attempt));
       return attempt;
     });
@@ -341,7 +394,7 @@ export class WorkspaceAllocator {
       if (!/^[a-f0-9-]{36}\.json$/.test(name)) throw refused();
       const reservation = reservationSchema.parse(await privateJson(join(this.config.stateDirectory, "jobs", name)));
       if (name !== reservation.jobId + ".json" || reservation.policyDigest !== registry.policyDigest || reservation.bytes !== this.config.limits.bytes || reservation.inodes !== this.config.limits.inodes || reservation.projectId >= registry.nextProjectId) throw refused();
-      if ((this.config.version === 2) !== ("broker" in reservation)) throw refused();
+      if ((this.config.version !== 1) !== ("broker" in reservation)) throw refused();
       reservations.push(reservation);
     }
     if (new Set(reservations.map(item => item.projectId)).size !== reservations.length) throw refused();
@@ -350,7 +403,7 @@ export class WorkspaceAllocator {
         new Set(checkouts.map(stage => stage.request.attemptId)).size !== checkouts.length) throw refused();
     for (const name of await readdir(this.config.pool.path)) {
       if (["lost+found", ".crew-workspace-pool.json"].includes(name)) continue;
-      if (name === ".brokers" && this.config.version === 2) {
+      if (name === ".brokers" && this.config.version !== 1) {
         const directory = join(this.config.pool.path, name), metadata = await lstat(directory);
         if (!metadata.isDirectory() || metadata.uid !== 0 || (metadata.mode & 0o7777) !== 0o700 || await realpath(directory) !== directory) throw refused();
         for (const job of await readdir(directory)) if (!reservations.some(item => item.jobId === job && "broker" in item && item.broker !== "unallocated")) throw refused();
@@ -377,7 +430,7 @@ export class WorkspaceAllocator {
    * queue/lock. Sealing joins it even after an HTTP peer has disconnected. */
   prepareCheckoutStage(input: unknown) {
     const call = checkoutStageServiceRequest.parse(input); this.checkCandidatePool(call.expectedPool);
-    if (this.config.version !== 2) throw refused();
+    if (this.config.version === 1) throw refused();
     let intentStarted = false;
     return this.serial(async () => {
       const { saved, reservations } = await this.candidateState(), request = call.input;
@@ -478,7 +531,7 @@ export class WorkspaceAllocator {
   }
   inspectBroker(input: unknown) {
     const jobId = uuid.parse(input), config = this.config;
-    if (config.version !== 2) throw new WorkspaceAllocationRefused("host_unqualified");
+    if (config.version === 1) throw new WorkspaceAllocationRefused("host_unqualified");
     return this.serial(async () => {
       const { reservations } = await this.state(), reservation = reservations.find(value => value.jobId === jobId);
       if (!reservation || !("broker" in reservation) || reservation.broker === "unallocated") throw new WorkspaceAllocationRefused("workspace_not_found");
@@ -492,7 +545,7 @@ export class WorkspaceAllocator {
   }
   async allocateBroker(input: unknown) {
     const jobId = uuid.parse(input), config = this.config;
-    if (config.version !== 2) throw new WorkspaceAllocationRefused("host_unqualified");
+    if (config.version === 1) throw new WorkspaceAllocationRefused("host_unqualified");
     await this.allocate(jobId);
     return this.serial(async () => {
       const { reservations } = await this.state();

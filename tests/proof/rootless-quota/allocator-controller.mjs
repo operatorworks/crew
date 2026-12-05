@@ -6,6 +6,7 @@ import { randomUUID, createHash } from 'node:crypto';
 import { request } from 'node:http';
 import { startDnsCapture } from './dns-capture.mjs';
 import { startOwnedBroker } from './broker-service.mjs';
+import { startPublicFreezeFault } from './public-freeze-fault.mjs';
 
 assert.equal(process.getuid(), 0); assert.equal(process.env.CREW_EPHEMERAL_ROOTLESS_PROBE, '1');
 const base = process.env.CREW_ALLOCATOR_PROOF_ROOT, output = process.env.CREW_ALLOCATOR_PROOF_OUTPUT;
@@ -20,7 +21,7 @@ const jobs = join(config.stateDirectory, 'jobs');
 const childScript = '/opt/crew/current/tests/proof/rootless-quota/allocator-child.mts', control = '/etc/crew/test-request.json';
 const pauseMode = join(base, 'pause-mode'), observed = join(base, 'pause-observed');
 const original = readFileSync(configPath);
-const children = new Map(); let unitStarted = false, evidence, childSequence = 0, dnsCapture, ownedBroker;
+const children = new Map(); let unitStarted = false, evidence, childSequence = 0, dnsCapture, ownedBroker, freezeFault;
 const command = (file, args, options = {}) => execFileSync(file, args, { encoding: 'utf8', timeout: 30000, maxBuffer: 1024 * 1024, ...options });
 function configured(helper = realHelper) { writeFileSync(configPath, JSON.stringify({ ...config, helper }), { mode: 0o600 }); }
 function begin(kind, jobId) {
@@ -200,7 +201,10 @@ try {
   const candidateAccess = JSON.parse(command('/usr/sbin/runuser', ['--user', 'crew-runtime-proof-client', '--', '/usr/bin/env', '-i', node,
     join(base, 'app/tests/proof/job-runtime/candidate-client.mts'), JSON.stringify(runtimeConfig.api), runtimeConfig.installationId, scenario === 'baseline' ? jobB : 'none', JSON.stringify(ownedBroker.client)]));
   assert.equal(candidateAccess.allocatorControlViaRuntime, true); assert.equal(candidateAccess.executionGroupAbsent, true); assert.equal(candidateAccess.actualThreeBackendLifecycle, true);
-  if (scenario === 'baseline') assert.equal(candidateAccess.captureEvidence.candidateCaptureViaRuntime, true);
+  if (scenario === 'baseline') {
+    assert.equal(candidateAccess.captureEvidence.kind, 'legacy_capture_refused');
+    assert.equal(candidateAccess.captureEvidence.sqlStartRequired, true);
+  }
   assert.equal(JSON.parse(readFileSync(join(config.stateDirectory, 'registry.json'))).nextProjectId, beforeProxyProjectId, 'Control proxy cannot reserve workspace capacity');
   writeFileSync(join(runtimeRoot, 'output/candidate-client-access.json'), JSON.stringify(candidateAccess));
   writeFileSync(join(runtimeRoot, 'output/client-access.json'), JSON.stringify({ runtimeApiReachable: true, runtimeStateDenied: true, dockerSocketDenied: true,
@@ -227,13 +231,19 @@ try {
     }
   }
   relayRun('start', 73); relayRun('resume', 74);
+  freezeFault = await startPublicFreezeFault(output);
   const relayResult = JSON.parse(relayRun('finish', 0)); assert.equal(relayResult.codingRuntimeRelay, 'passed');
+  const freezeEvidence = await freezeFault.done;
+  assert.equal(freezeEvidence.actualRootCopy,true);assert.equal(freezeEvidence.originalNonceRetained,true);
+  assert.equal(freezeEvidence.copySettledAfterRestart,true);assert.equal(freezeEvidence.originalCandidateSurvivedWorkspaceChange,true);
   assert.equal(relayResult.temporalWorkflowIntegration, 'passed'); assert.equal(relayResult.actualModelProcessReceiptAndScopedCleanup, true);
   assert.equal(relayResult.actualOwnerAdoptedVerifiedResult, true); assert.equal(relayResult.lostDispatchReplyHeldForOwnerDecision, true);
   assert.equal(relayResult.scenario, scenario);
-  assert.equal(relayResult.linkedOperation.kind, 'passed');
-  assert.equal(relayResult.linkedOperation.exactNamedOperationCompleted, true);
-  assert.equal(relayResult.linkedOperation.realCustomReferenceReachedLaterModel, true);
+  assert.equal(relayResult.linkedOperation.kind, scenario === 'baseline' ? 'passed' : 'not_requested');
+  if (scenario === 'baseline') {
+    assert.equal(relayResult.linkedOperation.exactNamedOperationCompleted, true);
+    assert.equal(relayResult.linkedOperation.realCustomReferenceReachedLaterModel, true);
+  }
   if (scenario === 'retained-stop') {
     assert.equal(relayResult.retainedStop.kind, 'passed');
     assert.equal(relayResult.retainedStop.ownerRetainedUnknownAfterActualTermination, true);
@@ -282,6 +292,7 @@ try {
   writeFileSync(candidatePath,bytes,{ mode: 0o600 }); chownSync(candidatePath,config.execution.writableUid,config.execution.writableGid); chmodSync(candidatePath,0);
   const capture = { jobId: jobA, generation, operationId: randomUUID(), attemptId: randomUUID(), candidateId: randomUUID(), bindingRevision: 1,
     parentTreeDigest: parent.treeDigest, parentGitTree: parent.gitTree, format: 'sha1', tracked: [], newPaths: ['candidate-private'] };
+  const priorReadback = JSON.parse(command(realHelper,['verify-candidates',config.pool.path,config.pool.device,jobA,String(a.projectId)]));
   const quotaBeforeCapture = usage(a.projectId), captured = await captureCandidate(capture); assert.equal(captured.status,200);
   assert.equal(captured.body.phase.kind,'completed'); const receipt = captured.body.phase.receipt;
   assert.equal(receipt.bytes,bytes.length); assert.equal(captured.body.phase.settlement.noActiveCopy,true);
@@ -290,7 +301,7 @@ try {
   assert.equal(statSync(candidatePath).mode & 0o7777,0); assert.equal(statSync(candidatePath).uid,config.execution.writableUid);
   const quotaAfterCapture = usage(a.projectId); assert.ok(quotaAfterCapture.spaceBytes >= quotaBeforeCapture.spaceBytes + bytes.length);
   const projectReadback = JSON.parse(command(realHelper,['verify-candidates',config.pool.path,config.pool.device,jobA,String(a.projectId)]));
-  assert.equal(projectReadback.projectId,a.projectId); assert.equal(projectReadback.projectQuota,true); assert.equal(projectReadback.manifests,1);
+  assert.equal(projectReadback.projectId,a.projectId); assert.equal(projectReadback.projectQuota,true); assert.equal(projectReadback.manifests,priorReadback.manifests+1);
   writeFileSync(candidatePath,'Later mutable workspace');
   assert.deepEqual((await captureCandidate(capture)).body,captured.body);
   assert.equal((await candidateControl({ action: 'acknowledge', acknowledgment: { jobId: jobA, generation, operationId: capture.operationId,
@@ -341,7 +352,8 @@ exec /opt/crew/runtime/bin/job-workspace "$@"
   evidence = { privilegedWorkspaceAllocator: 'passed', actualKernelPoolLock: true, competingOwnerRefused: true, beforeAndAfterPhysicalSetupCrashRecovered: true, stableProjectIds: true, unusedByteReservationsEnforced: true, noCapacityOvercommitOnRetry: true, actualRootlessWritesUnderAssignedUid: true, actualProjectEDQUOT: true, siblingWritableAtQuota: true, unknownPhysicalDirectoryHeld: true, lostRegistryHeld: true, incompleteAtomicWritesDiscarded: true, actualSystemdUnitAndPrivateUnixApi: true, productionHostQualification: 'unrun', runtimeOperationIntegration: 'passed-offline' };
 } finally {
   let brokerCleanupFailure;
-  try { await ownedBroker?.close(); } catch (error) { brokerCleanupFailure = error; }
+  try { await freezeFault?.close(); } catch (error) { brokerCleanupFailure = error; }
+  try { await ownedBroker?.close(); } catch (error) { brokerCleanupFailure ??= error; }
   if (unitStarted) command('/usr/bin/systemctl', ['stop', 'crew-workspace-allocator.service']);
   writeFileSync(join(output, 'allocator-unit-journal.log'), command('/usr/bin/journalctl', ['--no-pager', '--unit', 'crew-workspace-allocator.service', '--lines', '120']));
   const pending = [...children];

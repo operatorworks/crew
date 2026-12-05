@@ -50,7 +50,7 @@ function fixture() {
       },
       async terminate() { calls.push("broker.terminate"); if (brokerUnavailable) throw new Error("Controlled broker outage"); broker.registry.jobs[0].phase = "quiescing"; return structuredClone(broker); },
       async quiesce() { calls.push("broker.quiesce"); broker.registry.jobs[0].phase = "quiesced"; return structuredClone(broker); },
-      prepareWorkspace: input => brokerReplies.prepareWorkspace(input), dispatch: unused, status: unused, acknowledge: unused,
+      prepareWorkspace: input => brokerReplies.prepareWorkspace(input), readSourceTree: unused, dispatch: unused, status: unused, acknowledge: unused,
     },
     allocator: { config: identity.allocator,
       async controlCandidates(input) {

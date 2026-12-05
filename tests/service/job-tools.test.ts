@@ -32,7 +32,7 @@ test("untrusted proposals cannot supply host paths, runtime flags, credentials o
   }
   for (const name of ["exec_host", "merge", "push", "checkout", "read_credentials"]) assert.throws(() => parseCodingTool({ name, arguments: {} }));
   assert.throws(() => parseCodingTool({ name: "write_file", arguments: { path: "large", text: "💥".repeat(65537), expectedDigest: null } }));
-  assert.equal(codingToolDefinitions.length, 9);
+  assert.equal(codingToolDefinitions.length, 10);
   assert.ok(codingToolDefinitions.every(tool => tool.parameters.additionalProperties === false));
 });
 
@@ -43,4 +43,17 @@ test("checkout accepts only a completed fetch reference and no clone options", (
     assert.throws(() => parseCodingTool({ name: "checkout_repository", arguments: { fetchOperationId, ...extra } }));
   }
   assert.throws(() => parseCodingTool({ name: "checkout_repository", arguments: { fetchOperationId: "not-a-fetch" } }));
+});
+
+test("freeze accepts only bounded exact new paths while tracked source remains private authority", () => {
+  const paths = ["nested/e\u0301-🪶.txt", "🪶".repeat(1024)];
+  assert.deepEqual(parseCodingTool({ name: "freeze_candidate", arguments: { newPaths: paths } }),{ kind: "freeze_candidate", newPaths: paths });
+  assert.deepEqual(parseCodingTool({ name: "freeze_candidate", arguments: { newPaths: [] } }),{ kind: "freeze_candidate", newPaths: [] });
+  for (const invalid of [["."], ["../escape"], ["/escape"], ["a\\b"], ["a//b"], ["nested/.GiT/config"], ["x", "x"], ["\0"],
+    ["x/".repeat(64)+"leaf"], ["🪶".repeat(1025)], Array.from({ length: 32769 },(_, index) => `file${index}`)]) {
+    assert.throws(() => parseCodingTool({ name: "freeze_candidate", arguments: { newPaths: invalid } }));
+  }
+  for (const extra of [{ tracked: ["injected.txt"] },{ root: "/tmp/source" },{ candidateId: "arbitrary" }]) {
+    assert.throws(() => parseCodingTool({ name: "freeze_candidate", arguments: { newPaths: [], ...extra } }));
+  }
 });

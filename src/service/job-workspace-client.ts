@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { z } from "zod";
 import { RuntimeRefused } from "./job-runtime-refusal.ts";
 import { workspaceSnapshotRequest, workspaceSnapshotReceipt } from "./job-workspace-snapshot-contract.ts";
-import { candidateCaptureRequest } from "./job-candidate-contract.ts";
+import { candidateCaptureRequest, authorizedCandidateCapture } from "./job-candidate-contract.ts";
 import { candidateAttempt, candidateServiceCoverage, candidateControlRequest, candidateControlServiceRequest, candidateCaptureServiceRequest,
   candidateProvisionRequest, candidateServiceIdentity, candidateControlReplyMatches, candidateCaptureReplyMatches } from "./job-candidate-lifecycle.ts";
 import { canonicalDigest } from "./canonical-json.ts";
@@ -60,8 +60,8 @@ export class JobWorkspaces {
     return result;
   }
   async captureSelected(input: unknown) {
-    const request = candidateCaptureRequest.parse(input);
-    const call = candidateCaptureServiceRequest.parse({ version: 1, expectedPool: this.candidatePool(), input: request });
+    const request = z.union([candidateCaptureRequest, authorizedCandidateCapture]).parse(input);
+    const call = candidateCaptureServiceRequest.parse({ version: "version" in request ? 2 : 1, expectedPool: this.candidatePool(), input: request });
     const attempt = await this.call("/v1/capture-candidate",call,candidateAttempt,60000);
     if (!candidateCaptureReplyMatches(request, attempt)) throw hold();
     return attempt;

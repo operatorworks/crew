@@ -47,7 +47,7 @@ function coverageFor(installationId: string, jobId: string) {
     broker: { registry: { version: 1, ...saved.identity.broker, jobs: [authority], attempts: [] }, scopes: [], orphanedScopes: [], changedScopes: [], preparations: [], artifactReads: [], inflight: [] },
     allocator: { version: 1, identity: saved.identity.allocator, registry: { version: 1, authority: { ...authority, phase: job.phase === "active" ? "active" : "quiesced" }, attempts: [] } } });
 }
-export function controlledEffects(installationId: string, raw: Callbacks): Pick<JobEffects, "adopt" | "prepareBrokerWorkspace" | "terminate" | "quiesce" | "dispatch" | "status" | "acknowledge" | "captureWorkspace"> {
+export function controlledEffects(installationId: string, raw: Callbacks): Pick<JobEffects, "adopt" | "prepareBrokerWorkspace" | "readCandidateSource" | "terminate" | "quiesce" | "dispatch" | "status" | "acknowledge" | "captureWorkspace"> {
   const saved = installation(installationId);
   const record = (attempt: z.infer<typeof runtimeAttempt>) => {
     const job = saved.jobs.get(attempt.jobId); if (!job) return;
@@ -74,6 +74,7 @@ export function controlledEffects(installationId: string, raw: Callbacks): Pick<
       return brokerWorkspacePreparation.parse({ version: 1, ...scope, identity: saved.identity.broker,
         workspaceLeaseDigest: canonicalDigest({ installationId, jobId: scope.jobId }), preparedAt: new Date().toISOString() });
     },
+    async readCandidateSource() { throw new Error("Unconfigured controlled source read"); },
     async terminate(input) {
       const scope = effectScope.parse(input), prior = saved.jobs.get(scope.jobId);
       const attempts = raw.terminate ? await raw.terminate(scope) : prior?.attempts ?? [];

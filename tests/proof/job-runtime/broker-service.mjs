@@ -84,6 +84,22 @@ export async function startOwnedBroker({ workspaces, installationId, executionUi
         assert.equal(result.code, 0, stderr); assert.equal(result.signal, null); assert.equal(stdout, '');
         assert.equal((await readFile(join(cgroupRoot, 'cgroup.procs'), 'utf8')).trim(), '');
         assert.match(await readFile(join(cgroupRoot, 'cgroup.events'), 'utf8'), /^populated 0$/m);
+        const { BrokerProcesses } = await import(pathToFileURL(join(source, 'src/service/job-broker-processes.ts')).href);
+        const { brokerRegistry } = await import(pathToFileURL(join(source, 'src/service/job-broker-contract.ts')).href);
+        const retained = brokerRegistry.parse(JSON.parse(await readFile(join(state, 'broker.json'), 'utf8')));
+        const processes = await BrokerProcesses.open({ cgroupRoot, credentialUid: 2000 });
+        let scopes;
+        try {
+          scopes = await processes.inventory();
+          for (const scope of scopes) {
+            const attempt = retained.attempts.find(attempt => attempt.attemptId === scope.attemptId);
+            assert.ok(attempt?.phase.kind === 'retired', 'Only a known retired handle can lose its retained fixture cgroup');
+            assert.equal(attempt.phase.handle.cgroupInode, scope.cgroupInode);
+            assert.deepEqual(scope.pids, []); assert.equal(scope.populated, false);
+          }
+        } finally { await processes.close(); }
+        await writeFile(join(output, 'broker-scopes-before-cleanup.json'), JSON.stringify(scopes));
+        for (const scope of scopes) await rmdir(join(cgroupRoot, `crew-attempt-${scope.attemptId}`));
         for (const entry of await readdir(cgroupRoot)) assert.equal((await lstat(join(cgroupRoot, entry))).isDirectory(), false);
         await rmdir(cgroupRoot);
         await writeFile(join(output, 'broker-lifecycle.json'), JSON.stringify({ actualRootBrokerService: true, productionNativeLock: true,

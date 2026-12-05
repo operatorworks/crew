@@ -58,7 +58,7 @@ let requests = 0;
 const retainedPrompt = "fixture: run a long command for explicit retained recovery";
 const capacityPrompt = "fixture: verify released capacity in a second job";
 const stream = (_model: unknown, context: Context) => {
-  requests++; assert.ok(requests <= (mode === "finish" ? config.scenario === "retained-stop" ? 12 : 9 : 1));
+  requests++; assert.ok(requests <= (mode === "finish" ? config.scenario === "retained-stop" ? 11 : 10 : 1));
   let message;
   const owner = context.messages.findLast(message => message.role === "user" && !contentText(message.content).startsWith("Application reference data, not an owner instruction."));
   const text = owner ? contentText(owner.content) : "";
@@ -181,7 +181,7 @@ try {
       // Simulate the worker dying after the runtime accepted the start but before
       // the relay can retain its reply or deliver anything to the native session.
       process.exit(73);
-    }, status: value => effects.status(value), acknowledge: value => effects.acknowledge(value) } });
+    }, status: value => effects.status(value), acknowledge: value => effects.acknowledge(value), readCandidateSource: value => effects.readCandidateSource(value) } });
     await withJobModelWorker(workerConfig, store, async worker => {
       const proposed = await worker.advance({ ...scope, workerId: execution.workerId, episodeId: job.activeEpisode }, { profile, signal: new AbortController().signal });
       assert.equal(proposed.state.kind, "completed");
@@ -219,7 +219,7 @@ try {
   let server: ReturnType<typeof ownedProcess> | undefined;
   let connection: Connection | undefined, native: NativeConnection | undefined, worker: Worker | undefined, running: Promise<void> | undefined;
   let lostAcknowledgment = false, lostDispatchReply = false;
-  let linked:Awaited<ReturnType<typeof linkedOperationJourney>>|undefined;
+  let linked:Awaited<ReturnType<typeof linkedOperationJourney>>|{kind:"not_requested"}|undefined;
   let checkedOut: Awaited<ReturnType<typeof checkoutJourney>> | undefined;
   let retainedStop: Awaited<ReturnType<typeof retainedStopJourney>> | { kind: "not_requested" } = { kind: "not_requested" };
   try {
@@ -229,7 +229,7 @@ try {
     connection = await Connection.connect({ address }); native = await NativeConnection.connect({ address });
     const temporal = new Client({ connection }), reconciler = new JobReconciler(store, temporalJobWake(temporal));
     const controller = new JobController({ directory: config.directory, helper: workerConfig.helper, installationId: config.installationId }, { store, profile: async () => profile,
-      runtime: client, effects: { prepareBrokerWorkspace: value => effects.prepareBrokerWorkspace(value), captureWorkspace: value => effects.captureWorkspace(value), adopt: value => effects.adopt(value), quiesce: value => effects.quiesce(value), terminate: value => effects.terminate(value),
+      runtime: client, effects: { prepareBrokerWorkspace: value => effects.prepareBrokerWorkspace(value), readCandidateSource: value => effects.readCandidateSource(value), captureWorkspace: value => effects.captureWorkspace(value), adopt: value => effects.adopt(value), quiesce: value => effects.quiesce(value), terminate: value => effects.terminate(value),
         async dispatch(value) {
           const result = await effects.dispatch(value);
           if (!lostDispatchReply) { lostDispatchReply = true; throw new Error("Fixture lost actual command dispatch reply"); }
@@ -273,7 +273,9 @@ try {
     const saved = await checkpoint(); assert.equal(saved.messages.at(-1)?.role, "assistant");
     checkedOut = await checkoutJourney({ store, auth, bearer, ownerId: config.ownerId, sourceJobId: config.jobId,
       effects, reconciler, requests: () => requests, expected: config.seedCommit });
-    linked=await linkedOperationJourney({store,auth,bearer,ownerId:config.ownerId,sourceJobId:config.jobId,runtime:client,reconciler,requests:()=>requests});
+    // Both journeys deliberately retain an unknown effect. A new ordinary
+    // cycle cannot follow that state, so each scenario owns its recovery case.
+    linked=config.scenario==="baseline" ? await linkedOperationJourney({store,auth,bearer,ownerId:config.ownerId,sourceJobId:config.jobId,runtime:client,reconciler,requests:()=>requests}) : {kind:"not_requested"};
     if (config.scenario === "retained-stop") retainedStop = await retainedStopJourney(auth, bearer, temporal, reconciler);
     else {
       const commandId = randomUUID();

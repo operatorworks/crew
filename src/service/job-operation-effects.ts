@@ -2,11 +2,12 @@ import { z } from "zod";
 import { canonicalDigest } from "./canonical-json.ts";
 import type { JobOperation } from "./job-operations.ts";
 import { physicalStartTarget } from "./job-physical-start-contract.ts";
-import { candidateCaptureRequest } from "./job-candidate-contract.ts";
 import { effectsDispatch, effectsTarget, effectsAcknowledgment, effectsObservation, effectsObservationMatches } from "./job-effects-contract.ts";
 import { effectCompletion, effectRetirement } from "./job-effect-contract.ts";
 import { containerCompletion } from "./job-operation-contract.ts";
 import { codingToolRequest } from "@birbcrew/client/contract";
+import { freezeOperationDispatch, freezeOperationPreparation, freezePhysicalCapture } from "./job-freeze-contract.ts";
+import { candidateCaptureReplyMatches } from "./job-candidate-lifecycle.ts";
 
 export function operationEffectTarget(operation: JobOperation) {
   const { ownerId, jobId, generation, operationId, attemptId, inputDigest, preparedDigest, backend } = operation;
@@ -16,7 +17,7 @@ export function operationEffectTarget(operation: JobOperation) {
       { version: "legacy_runtime", ownerId, jobId, generation, operationId, attemptId, inputDigest } : target });
     case "broker": return effectsTarget.parse({ backend, input: target });
     case "allocator": {
-      const capture = candidateCaptureRequest.strip().parse(operation.prepared);
+      const capture = freezeOperationPreparation.parse(operation.prepared).capture;
       if (capture.jobId !== jobId || capture.generation !== generation || capture.operationId !== operationId || capture.attemptId !== attemptId) throw new Error("operation_effect_conflict");
       return effectsTarget.parse({ backend, input: { jobId, generation, operationId, attemptId, candidateId: capture.candidateId, requestDigest: canonicalDigest(capture) } });
     }
@@ -28,7 +29,9 @@ export function operationEffectDispatch(operation: JobOperation) {
   switch (target.backend) {
     case "runtime": return effectsDispatch.parse({ backend: "runtime", input: { ...target.input, prepared: operation.prepared, request: codingToolRequest.parse(operation.input) } });
     case "broker": return effectsDispatch.parse({ backend: "broker", input: { ...target.input, prepared: operation.prepared } });
-    case "allocator": return effectsDispatch.parse({ backend: "allocator", input: candidateCaptureRequest.strip().parse(operation.prepared) });
+    case "allocator": return effectsDispatch.parse({ backend: "allocator", input: freezePhysicalCapture(freezeOperationDispatch.parse({
+      ...physicalStartTarget.strip().parse(operation), request: operation.input, prepared: operation.prepared,
+    })) });
     default: { const exhaustive: never = target; return exhaustive; }
   }
 }
@@ -64,9 +67,13 @@ export function operationEffectCompletion(operation: JobOperation, observed: z.i
     }
     case "allocator": {
       if (observed.attempt.phase.kind !== "completed") return null;
+      const dispatch = operationEffectDispatch(operation);
+      if (dispatch.backend !== "allocator" || !("version" in dispatch.input) || !("version" in observed.attempt) ||
+          !candidateCaptureReplyMatches(dispatch.input,observed.attempt)) throw new Error("operation_effect_conflict");
       const { receipt, settlement } = observed.attempt.phase;
       return effectCompletion.parse({ kind: "completed", version: 2, target: physicalStartTarget.strip().parse(operation),
-        result: { text: JSON.stringify({ kind: "frozen_candidate", receipt }), isError: false }, evidence: { backend: "allocator", receipt, settlement } });
+        result: { text: JSON.stringify({ kind: "frozen_candidate", receipt }), isError: false },
+        evidence: { backend: "allocator", kind: "freeze_candidate", receipt, settlement, start: observed.attempt.phase.start } });
     }
     default: { const exhaustive: never = observed; return exhaustive; }
   }

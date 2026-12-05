@@ -4,6 +4,8 @@ import { z } from "zod";
 import { candidateEntry, candidatePath } from "./job-candidate-tree.ts";
 import { gitObjectFormat, gitObjectId } from "./job-git-objects.ts";
 import { canonicalDigest } from "./canonical-json.ts";
+import { physicalStartRequest, physicalStartTarget } from "./job-physical-start-contract.ts";
+import { checkoutDirectoryIdentity } from "./job-checkout-contract.ts";
 
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const integer = z.int().nonnegative().max(Number.MAX_SAFE_INTEGER);
@@ -25,6 +27,12 @@ export const candidateReceipt = effectScope.extend({ version: z.literal(1), cand
   requestDigest: digest, selectionDigest: digest, manifestDigest: digest, treeDigest: digest, gitTree: gitObjectId,
   entries: integer.max(32768), bytes: integer, capturedAt: z.iso.datetime() });
 export const candidateInspection = candidateTarget.extend({ requestDigest: digest });
+export const candidateCopyAuthority = physicalStartTarget.extend({ backend: z.literal("allocator"), instanceId: uuid, workspace: checkoutDirectoryIdentity });
+export const authorizedCandidateCapture = z.strictObject({ version: z.literal(2), authority: candidateCopyAuthority, request: candidateCaptureRequest })
+  .refine(value => canonicalDigest(candidateTarget.omit({ candidateId: true }).strip().parse(value.request)) ===
+    canonicalDigest(candidateTarget.omit({ candidateId: true }).strip().parse(value.authority)));
+export const candidatePhysicalStartRequest = physicalStartRequest.extend({ backend: z.literal("allocator"), workspace: checkoutDirectoryIdentity,
+  capture: candidateCaptureRequest });
 
 export function candidateReceiptFromManifest(manifest: z.infer<typeof candidateManifest>) {
   const { jobId, generation, candidateId, operationId, attemptId, bindingRevision } = manifest.request;

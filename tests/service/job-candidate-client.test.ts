@@ -10,6 +10,21 @@ import { JobCandidateClient } from "../../src/service/job-candidate-client.ts";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { candidateProxyCapture, candidateProxyControl, candidateServiceIdentity } from "../../src/service/job-candidate-lifecycle.ts";
 
+test("capture protocol capability mismatches are refused before contacting a physical service", async () => {
+  const legacy = candidateServiceIdentity.parse({ installationId: randomUUID(), registryId: randomUUID(), poolUuid: randomUUID(),
+    device: "7", policyDigest: "a".repeat(64), candidatePolicyDigest: "b".repeat(64) });
+  const qualified = candidateServiceIdentity.parse({ ...legacy, version: 2, capture: "sql_nonce_v1" });
+  const request = { jobId: randomUUID(), generation: 1, operationId: randomUUID(), attemptId: randomUUID(), candidateId: randomUUID(), bindingRevision: 1,
+    parentTreeDigest: "c".repeat(64), parentGitTree: { format: "sha1", hex: "d".repeat(40) }, format: "sha1", tracked: [], newPaths: [] };
+  const authorized = { version: 2, request, authority: { jobId: request.jobId, generation: 1, operationId: request.operationId, attemptId: request.attemptId,
+    ownerId: "fixture", backend: "allocator", inputDigest: "e".repeat(64), preparedDigest: "f".repeat(64), instanceId: randomUUID(), workspace: { inode: "1", birthtimeNs: "2" } } };
+  let calls = 0;
+  const transport = { async candidateCapture() { calls++; throw new Error("Unexpected physical capture"); }, async candidateControl() { throw new Error("Unexpected control"); } };
+  await assert.rejects(new JobCandidateClient(qualified,transport).captureSelected(request));
+  await assert.rejects(new JobCandidateClient(legacy,transport).captureSelected(authorized));
+  assert.equal(calls,0);
+});
+
 test("candidate control binds the retained epoch and scope, refuses synchronization, and sends a lost mutation only once", async () => {
   const uid = process.getuid?.(), gid = process.getgid?.(); assert.ok(uid !== undefined && gid !== undefined && uid >= 1000);
   const identity = candidateServiceIdentity.parse({ installationId: randomUUID(), registryId: randomUUID(), poolUuid: randomUUID(),
