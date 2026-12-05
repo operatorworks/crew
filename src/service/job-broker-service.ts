@@ -18,6 +18,7 @@ import { brokerRegistryIdentity } from "./job-broker-contract.ts";
 import { brokerApiReply, brokerApiRequest, brokerClientConfiguration, brokerReplyMatches, maximumBrokerReplyBytes, maximumBrokerRequestBytes } from "./job-broker-api-contract.ts";
 import { jobBrokerConfiguration, jobBrokerPolicyDigest } from "./job-broker-configuration.ts";
 import { brokerArtifactRead, brokerArtifactSelection } from "./job-broker-artifact-contract.ts";
+import { brokerCandidateRead } from "./job-candidate-stream.ts";
 
 const hold = () => new BrokerStateRefused("broker_recovery_required");
 function rootRequired() { if (process.getuid?.() !== 0 || process.geteuid?.() !== 0 || process.getgid?.() !== 0 || process.getegid?.() !== 0) throw hold(); }
@@ -92,11 +93,25 @@ export async function jobBrokerServer(broker: JobBroker, input: unknown) {
       const encoded = JSON.stringify(body); if (Buffer.byteLength(encoded) > maximumBrokerReplyBytes) throw hold();
       response.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", connection: "close" }); response.end(encoded);
     };
-    if (request.method !== "POST" || (request.url !== "/v1/broker" && request.url !== "/v1/broker/artifact")) { request.resume(); send(404, { code: "not_found" }); return; }
+    if (request.method !== "POST" || !["/v1/broker", "/v1/broker/artifact", "/v1/broker/candidate"].includes(request.url ?? "")) { request.resume(); send(404, { code: "not_found" }); return; }
     try {
       let bytes = 0; const chunks: Buffer[] = [];
       for await (const chunk of request) { bytes += chunk.length; if (bytes > maximumBrokerRequestBytes) { send(413, { code: "request_too_large" }); request.destroy(); return; } chunks.push(chunk); }
       const decoded: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(Buffer.concat(chunks)));
+      if (request.url === "/v1/broker/candidate") {
+        const read = brokerCandidateRead.parse(decoded), digest = canonicalDigest(read.candidate);
+        if (canonicalDigest(read.expectedIdentity) !== canonicalDigest(config.identity)) throw new BrokerStateRefused("broker_conflict");
+        const disconnected = new AbortController(), closed = () => { if (!response.writableFinished) disconnected.abort(); };
+        response.once("close", closed);
+        try {
+          await broker.readCandidate(read, response, {
+            ready: () => response.writeHead(200, { "content-type": "application/vnd.crew.candidate.v1", "cache-control": "no-store", connection: "close",
+              trailer: "x-crew-candidate-verified", "x-crew-candidate-receipt": digest, "x-crew-broker-identity": canonicalDigest(config.identity) }),
+            verified: () => response.addTrailers({ "x-crew-candidate-verified": digest }),
+          }, AbortSignal.any([disconnected.signal, AbortSignal.timeout(180000)]));
+        } finally { response.removeListener("close", closed); }
+        return;
+      }
       if (request.url === "/v1/broker/artifact") {
         const read = brokerArtifactRead.parse(decoded), descriptor = brokerArtifactSelection(read);
         if (canonicalDigest(read.expectedIdentity) !== canonicalDigest(config.identity)) throw new BrokerStateRefused("broker_conflict");

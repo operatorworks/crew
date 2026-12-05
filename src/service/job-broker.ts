@@ -10,6 +10,7 @@ import { BrokerProcesses } from "./job-broker-processes.ts";
 import { BrokerDispatch, type BrokerDispatchOptions } from "./job-broker-dispatch.ts";
 import { brokerArtifactRead, brokerArtifactSelection, brokerArtifactMatchesAttempt } from "./job-broker-artifact-contract.ts";
 import { brokerArtifactBytes } from "./job-broker-artifacts.ts";
+import { brokerCandidateRead, candidateSourceBytes } from "./job-candidate-stream.ts";
 
 export class BrokerCleanupRefused extends BrokerStateRefused {
   readonly failures: readonly unknown[];
@@ -119,6 +120,7 @@ export class BrokerSupervision {
 export class JobBroker extends BrokerSupervision {
   private readonly execution: BrokerDispatch;
   private readonly workspaces: BrokerDispatchOptions["workspaces"];
+  private readonly candidates: BrokerDispatchOptions["candidates"];
   private readonly credentialIdentity: Pick<BrokerDispatchOptions["configuration"], "credentialUid" | "credentialGid">;
   private readonly preparations = new Map<string, { scope: z.infer<typeof brokerWorkspaceScope>; work: Promise<z.infer<typeof brokerWorkspacePreparation>> }>();
   private readonly artifactReads = new Map<string, { scope: z.infer<typeof brokerWorkspaceScope>; cancellation: AbortController; work: Promise<void>; cleanupFailed: boolean }>();
@@ -126,7 +128,7 @@ export class JobBroker extends BrokerSupervision {
   private closing: Promise<void> | null = null;
   constructor(options: BrokerDispatchOptions) {
     if (process.getuid?.() !== 0 || process.geteuid?.() !== 0) throw hold();
-    super(options); this.execution = new BrokerDispatch(options); this.workspaces = options.workspaces;
+    super(options); this.execution = new BrokerDispatch(options); this.workspaces = options.workspaces; this.candidates = options.candidates;
     this.credentialIdentity = { credentialUid: options.configuration.credentialUid, credentialGid: options.configuration.credentialGid };
   }
   async preflight() {
@@ -135,6 +137,31 @@ export class JobBroker extends BrokerSupervision {
     if (coverage.orphanedScopes.length || coverage.changedScopes.length) throw hold();
   }
   dispatch(input: unknown) { return this.execution.dispatch(input); }
+  readCandidate(input: unknown, destination: Writable, hooks: { ready(): void; verified(): void }, signal: AbortSignal) {
+    const read = brokerCandidateRead.parse(input);
+    if (this.closing || (this.artifactSeals.get(read.scope.jobId) ?? 0) >= read.scope.generation) return Promise.reject(hold());
+    if (this.artifactReads.size >= 32) return Promise.reject(new BrokerStateRefused("broker_capacity"));
+    const readId = randomUUID(), cancellation = new AbortController(), combined = AbortSignal.any([signal, cancellation.signal]);
+    const active = async () => {
+      combined.throwIfAborted();
+      if (this.closing || (this.artifactSeals.get(read.scope.jobId) ?? 0) >= read.scope.generation) throw hold();
+      const registry = await this.options.state.snapshot(), authority = registry.jobs.find(job => job.jobId === read.scope.jobId);
+      if (canonicalDigest(brokerRegistryIdentity.strip().parse(registry)) !== canonicalDigest(read.expectedIdentity) || !authority || authority.phase !== "active" ||
+          canonicalDigest(brokerWorkspaceScope.strip().parse(authority)) !== canonicalDigest(read.scope)) throw hold();
+    };
+    const task = { scope: read.scope, cancellation, cleanupFailed: false, work: Promise.resolve() };
+    const broker = this;
+    const bytes = (async function* () {
+      await active(); const source = await broker.candidates.open(read.candidate, combined);
+      try { await active(); hooks.ready(); yield* candidateSourceBytes(source, combined); }
+      finally { try { await source.close(); } catch (error) { task.cleanupFailed = true; throw error; } }
+      await active(); hooks.verified();
+    })();
+    task.work = Promise.resolve().then(() => pipeline(Readable.from(bytes, { objectMode: false, highWaterMark: 65536 }), destination, { signal: combined }));
+    this.artifactReads.set(readId, task);
+    void task.work.then(() => this.artifactReads.delete(readId), () => { if (!task.cleanupFailed) this.artifactReads.delete(readId); });
+    return task.work.then(() => read.candidate);
+  }
   readArtifact(input: unknown, destination: Writable, hooks: { ready(): void; verified(): void }, signal: AbortSignal) {
     const read = brokerArtifactRead.parse(input), descriptor = brokerArtifactSelection(read);
     if (this.closing || (this.artifactSeals.get(read.scope.jobId) ?? 0) >= read.scope.generation) return Promise.reject(hold());

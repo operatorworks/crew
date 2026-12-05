@@ -24,6 +24,7 @@ import { brokerApiRequest } from "../../src/service/job-broker-api-contract.ts";
 import { brokerLaunchReceipt } from "../../src/service/job-broker-launch-contract.ts";
 import { qualifyBrokerArtifacts } from "./broker-artifacts-guest.mts";
 import { checkoutSourceSelection } from "../../src/service/job-checkout-source-contract.ts";
+import { candidateSourceBytes } from "../../src/service/job-candidate-stream.ts";
 
 assert.equal(process.getuid?.(), 0); assert.equal(process.argv[2], "--config");
 assert.equal(process.argv[1], "/opt/crew-candidate-allocator/tests/proof/broker-dispatch-driver.mts");
@@ -93,6 +94,47 @@ try {
   assert.deepEqual(workspace.identity, opened.api.identity);
   const repeatedWorkspace = await broker.prepareWorkspace({ jobId: config.sql.jobId, generation: 1, adoptionId });
   assert.equal(repeatedWorkspace.workspaceLeaseDigest, workspace.workspaceLeaseDigest);
+  const candidateRead = { version: 1, expectedIdentity: opened.api.identity, scope: { jobId: config.sql.jobId, generation: 1, adoptionId }, candidate: config.candidate };
+  const candidateStream = await role(4000, `import assert from 'node:assert/strict';import{createHash}from'node:crypto';
+    import{JobBrokerClient}from'/opt/crew-candidate-allocator/src/service/job-broker-client.ts';
+    const client=new JobBrokerClient(${JSON.stringify(opened.api)}),read=${JSON.stringify(candidateRead)};
+    const result=await client.withCandidate(read,AbortSignal.timeout(10000),async source=>{
+      assert.equal(source.manifest.entries.length,1);const hash=createHash('sha256');let bytes=0;
+      for await(const chunk of source.blobs()){bytes+=chunk.byteLength;hash.update(chunk);}
+      assert.equal(hash.digest('hex'),source.manifest.entries[0].digest);assert.equal(bytes,read.candidate.bytes);
+      return{uid:process.getuid(),bytes,immutableOriginalBytes:true};});process.stdout.write(JSON.stringify(result));`);
+  assert.equal(candidateStream.uid,4000);assert.equal(candidateStream.bytes,config.candidate.bytes);assert.equal(candidateStream.immutableOriginalBytes,true);
+  assert.ok(config.candidate.bytes <= 1024 ** 2);
+  const wire = await broker.withCandidate(candidateRead,AbortSignal.timeout(10000),async source=>{
+    const chunks:Uint8Array[]=[];for await(const bytes of candidateSourceBytes(source,AbortSignal.timeout(10000)))chunks.push(bytes);
+    return Buffer.concat(chunks);
+  });
+  const badSocket = join(socketParent,"candidate-malformed.sock"), modes = ["identity","receipt","missing_marker","wrong_marker","length","truncated"];
+  let badMode = "", badRequests = 0;
+  const malformed = createServer(async(request,response)=>{
+    badRequests++;response.on("error",()=>{});for await(const _ of request){};
+    response.writeHead(200,{"content-type":"application/vnd.crew.candidate.v1",trailer:"x-crew-candidate-verified",connection:"close",
+      "x-crew-broker-identity":badMode==="identity"?"0".repeat(64):canonicalDigest(opened.api.identity),
+      "x-crew-candidate-receipt":badMode==="receipt"?"0".repeat(64):canonicalDigest(config.candidate)});
+    if(badMode!=="missing_marker")response.addTrailers({"x-crew-candidate-verified":badMode==="wrong_marker"?"0".repeat(64):canonicalDigest(config.candidate)});
+    const body=Buffer.from(wire);if(badMode==="length")body.writeUInt32BE(32*1024**2+1);
+    response.end(badMode==="truncated"?body.subarray(0,-1):body);
+  });
+  await new Promise<void>(resolve=>malformed.listen(badSocket,resolve));await chown(badSocket,0,4000);await chmod(badSocket,0o660);
+  try {
+    const peer=new JobBrokerClient({...opened.api,socket:badSocket});
+    for(badMode of modes)await assert.rejects(peer.withCandidate(candidateRead,AbortSignal.timeout(10000),async source=>{for await(const _ of source.blobs()){};}),badMode);
+    assert.equal(badRequests,modes.length,"A malformed candidate reply cannot cause a retry");
+  }finally{await new Promise<void>(resolve=>malformed.close(()=>resolve()));await rm(badSocket,{force:true});}
+  await until(async () => !(await broker.inventory()).artifactReads.length && await candidateDescriptors() === 0);
+  await assert.rejects(broker.withCandidate({ ...candidateRead, candidate: { ...config.candidate, candidateId: randomUUID() } },AbortSignal.timeout(10000),async source=>{
+    for await(const _ of source.blobs()){};
+  }));
+  const cancellation = new AbortController();
+  await assert.rejects(broker.withCandidate(candidateRead,cancellation.signal,async source=>{
+    for await(const _ of source.blobs()){cancellation.abort();break;}
+  }));
+  await until(async () => !(await broker.inventory()).artifactReads.length && await candidateDescriptors() === 0);
   const sealedResourceJob = randomUUID(), sealedResourceAdoption = randomUUID();
   await broker.adopt({ jobId: sealedResourceJob, previousGeneration: 0, adoptionId: sealedResourceAdoption });
   await broker.terminate({ jobId: sealedResourceJob, generation: 1 });
@@ -159,6 +201,7 @@ try {
     assert.equal(await candidateDescriptors(), 0);
   } finally { await barrier.query("ROLLBACK"); barrier.release(); }
   await broker.quiesce({ jobId: config.sql.jobId, generation: 1 });
+  await assert.rejects(broker.withCandidate(candidateRead,AbortSignal.timeout(10000),async source=>{for await(const _ of source.blobs()){};}));
   const coverage = await broker.inventory(); assert.equal(coverage.inflight.length, 0);
   assert.equal(coverage.registry.jobs.find(job => job.jobId === config.sql.jobId)?.phase, "quiesced");
   for (const attempt of coverage.registry.attempts) {
@@ -285,6 +328,7 @@ try {
   evidence = { productionDispatch: "passed", actualSqlClaimRefused: true, gatedNativeScopes: 3, deniedRequestsDidNotReadCredential: true,
     deniedRequestsMadeNoWorkerResult: true, duplicateDidNotLaunch: true, stopWaitedForActualSqlAndCandidateDescriptors: true,
     sourceDescriptorsClosed: true, allThreeScopesPhysicallyDead: true, newBrokerCatalogTools: "read_github_issue,fetch_repository",
+    candidateStream: { actualRootRetainedBytes: true, unprivilegedClientUid: candidateStream.uid, missingCandidateRefused: true, cancelledReadJoined: true, sealedReadRefused: true, malformedResponsesRejectedWithoutRetry: true },
     actualPrivateUnixApi: true, configurationPrivacyEnforced: true, wrongEpochRejectedBeforeMutation: true, ordinaryControlGroupClientWorked: true, credentialUidSocketAccessDenied: true,
     activeSocketNeverReplaced: true, lostReplyDidNotRetry: true, journalOutsideWorkspaceQuota: true, shutdownHeldWithoutKillingOrphan: true,
     actualFacadeBrokerAndAllocator: true, facadeGatedNativeScopes: 1, facadeRuntimeCoverage: "controlled", gracefulMultiJobShutdown: true,

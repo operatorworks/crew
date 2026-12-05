@@ -7,6 +7,7 @@ import { Readable, Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { canonicalDigest } from "./canonical-json.ts";
 import { brokerArtifactRead, brokerArtifactSelection } from "./job-broker-artifact-contract.ts";
+import { brokerCandidateRead, consumeCandidateStream } from "./job-candidate-stream.ts";
 import { gitSourceTree, gitSourceTreeReceiptFor, maximumGitSourceMetadataBytes } from "./job-git-source-tree.ts";
 import { brokerAdoption, brokerIntent, brokerTarget, brokerRefusalCode, brokerWorkspaceScope } from "./job-broker-contract.ts";
 import { effectScope } from "./job-operation-contract.ts";
@@ -31,6 +32,38 @@ export class JobBrokerClient {
   acknowledge(input: unknown) { return this.call({ action: "acknowledge", input: brokerAcknowledgment.parse(input) }, brokerApiReplies.acknowledge).then(value => value.attempt); }
   terminate(input: unknown) { return this.call({ action: "terminate", input: effectScope.parse(input) }, brokerApiReplies.terminate).then(value => value.coverage); }
   quiesce(input: unknown) { return this.call({ action: "quiesce", input: effectScope.parse(input) }, brokerApiReplies.quiesce).then(value => value.coverage); }
+  async withCandidate<T>(input: unknown, signal: AbortSignal, run: Parameters<typeof consumeCandidateStream<T>>[0]["run"]) {
+    const read = brokerCandidateRead.parse(input), { config } = this, digest = canonicalDigest(read.candidate);
+    if (canonicalDigest(read.expectedIdentity) !== canonicalDigest(config.identity)) throw new BrokerClientRefused("broker_conflict");
+    signal.throwIfAborted(); await this.peer(); signal.throwIfAborted();
+    const encoded = JSON.stringify(read); if (Buffer.byteLength(encoded) > maximumBrokerRequestBytes) throw new BrokerClientRefused("broker_capacity");
+    return new Promise<T>((resolve, reject) => {
+      const cancellation = new AbortController(), combined = AbortSignal.any([signal, cancellation.signal]); let responded = false;
+      const operation = request({ socketPath: config.socket, path: "/v1/broker/candidate", method: "POST", signal: combined, maxHeaderSize: 4096,
+        headers: { "content-type": "application/json", "content-length": Buffer.byteLength(encoded), connection: "close" } }, response => {
+        responded = true; response.once("error", () => cancellation.abort()); response.once("aborted", () => cancellation.abort());
+        void (async () => {
+          if (response.statusCode !== 200) {
+            const chunks: Buffer[] = []; let size = 0;
+            for await (const chunk of response) { size += chunk.length; if (size > 4096) throw hold(); chunks.push(chunk); }
+            const failure = refused.safeParse(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+            throw failure.success ? new BrokerClientRefused(failure.data.code) : hold();
+          }
+          if (response.headers["content-type"] !== "application/vnd.crew.candidate.v1" ||
+              response.headers["content-length"] !== undefined || response.headers["transfer-encoding"] !== "chunked" ||
+              response.headers["trailer"] !== "x-crew-candidate-verified" || response.headers["x-crew-candidate-receipt"] !== digest ||
+              response.headers["x-crew-broker-identity"] !== canonicalDigest(config.identity)) throw hold();
+          const value = await consumeCandidateStream({ bytes: response, receipt: read.candidate, signal: combined, run });
+          if (!response.complete || response.trailers["x-crew-candidate-verified"] !== digest) throw hold(); return value;
+        })().finally(async () => {
+          clearTimeout(timer);
+          if (!response.closed) await new Promise<void>(closed => { response.once("close", closed); response.destroy(); });
+        }).then(resolve, error => reject(error instanceof BrokerClientRefused ? error : hold()));
+      });
+      const timer = setTimeout(() => operation.destroy(hold()), 180000);
+      operation.once("error", error => { clearTimeout(timer); cancellation.abort(); if (!responded) reject(error instanceof BrokerClientRefused ? error : hold()); }); operation.end(encoded);
+    });
+  }
   /** Only the retained fetch manifest supplies tracked paths. The writable
    * checkout's index, configuration and ignore rules have no authority here. */
   async readSourceTree(input: unknown, signal: AbortSignal) {

@@ -12,6 +12,7 @@ import { prepareCandidateTree } from "../../src/service/job-candidate-tree.ts";
 import { materializeCandidate, verifyMaterializedCandidate } from "../../src/service/job-candidate-materialization.ts";
 import { gitObjectFormat } from "../../src/service/job-git-objects.ts";
 import { gitObjectsFixture } from "./job-git-fixtures.ts";
+import { candidateSourceBytes, consumeCandidateStream } from "../../src/service/job-candidate-stream.ts";
 
 async function removeOwned(path: string): Promise<void> {
   const metadata = await lstat(path);
@@ -50,6 +51,42 @@ async function fixture(t: TestContext, format: typeof gitObjectFormat.options[nu
   const config = { directory: stage, device };
   return { root, workspace, stage, bodies, receipt, source, config };
 }
+
+async function sourceWire(source: Parameters<typeof candidateSourceBytes>[0], signal: AbortSignal) {
+  const chunks: Uint8Array[] = []; for await (const bytes of candidateSourceBytes(source,signal)) chunks.push(bytes);
+  return Buffer.concat(chunks);
+}
+
+for (const chunkSize of [1, 7, 65536]) test(`candidate transport with ${chunkSize}-byte chunks materializes the exact retained source`, async t => {
+  const f = await fixture(t), signal = AbortSignal.timeout(15000);
+  const wire = await sourceWire(f.source, signal);
+  let closed = false;
+  const bytes = (async function* () {
+    try { for (let offset = 0; offset < wire.length; offset += chunkSize) yield wire.subarray(offset, offset + chunkSize); }
+    finally { closed = true; }
+  })();
+  await writeFile(join(f.workspace, "binary"), "Changes must not become the test source");
+  const receipt = await consumeCandidateStream({ bytes, receipt: f.receipt, signal,
+    run: source => materializeCandidate({ source, receipt: f.receipt, configuration: f.config, signal }) });
+  assert.equal(closed,true); assert.deepEqual(receipt.candidate,f.receipt);
+  await verifyMaterializedCandidate({ receipt, manifest: f.source.manifest, configuration: f.config, signal });
+  assert.deepEqual(await readFile(join(f.stage,"binary")),f.bodies.get("binary"));
+});
+
+for (const corruption of ["length", "manifest", "identity", "truncated", "extra", "blob", "unconsumed"] as const) test(`candidate transport refuses ${corruption} before qualification`, async t => {
+  const f = await fixture(t), signal = AbortSignal.timeout(10000), original = await sourceWire(f.source,signal);
+  let wire = Buffer.from(original), receipt = f.receipt, closed = false;
+  if (corruption === "length") wire.writeUInt32BE(32 * 1024 ** 2 + 1);
+  if (corruption === "manifest") wire[4] = 0xff;
+  if (corruption === "identity") receipt = { ...receipt, candidateId: randomUUID() };
+  if (corruption === "truncated") wire = wire.subarray(0,-1);
+  if (corruption === "extra") wire = Buffer.concat([wire,Buffer.from("extra")]);
+  if (corruption === "blob") wire[wire.length-1] ^= 1;
+  const bytes = (async function* () { try { yield wire; } finally { closed = true; } })();
+  await assert.rejects(consumeCandidateStream({ bytes, receipt, signal, run: source => corruption === "unconsumed" ? Promise.resolve(null) :
+    materializeCandidate({ source, receipt, configuration: f.config, signal }) }));
+  assert.equal(closed,true);
+});
 
 for (const format of gitObjectFormat.options) test(`${format} materialization uses frozen bytes and independently matches the exact Git tree`, async t => {
   const f = await fixture(t, format), { git } = await gitObjectsFixture(t, format);
