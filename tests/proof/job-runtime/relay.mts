@@ -205,16 +205,11 @@ try {
   assert.equal((await store.transaction(db => journal.get(db, { ownerId: config.ownerId, operationId: saved.operationId }))).delivered, false);
   const delivered = await store.transaction(db => deliverCodingResult(db, target));
   assert.deepEqual(await store.transaction(db => deliverCodingResult(db, target)), delivered);
-  const readRequest = { ...scope, episodeId: prior.episodeId, nativeCallId: "fixture-effect-count", request: { kind: "read", path: "relay-effects" } };
-  let read = await relay.advance(readRequest);
-  for (let i = 0; read.state.kind !== "completed" && i < 600; i++) { await delay(100); read = await relay.advance(readRequest); }
-  assert.equal(read.state.kind, "completed"); if (read.state.kind !== "completed") throw new Error("Missing count readback");
-  assert.equal(JSON.parse(read.state.result.text).text, "relay_once");
-  await relay.releaseResult({ ...scope, operationId: read.operationId });
   const execution = await store.transaction(db => executions.get(db, key)); assert.ok(execution); assert.equal(execution.generation, 1);
   await withJobModelWorker(workerConfig, store, worker => worker.release({ ...scope, workerId: execution.workerId }, effects));
-  // A fresh Temporal worker consumes the retained native result, runs a real
-  // isolated read through the controller, then continues in its next generation.
+  // The next actual Native proposal verifies relay_once through the controller.
+  // An extra diagnostic proposal here would have no SDK call to receive it,
+  // leaving an undelivered operation that correctly blocks episode rollover.
   const cli = resolve(".proof/bin/temporal"), temporalDirectory = join(config.directory, "temporal"); await mkdir(temporalDirectory, { mode: 0o700 });
   let server: ReturnType<typeof ownedProcess> | undefined;
   let connection: Connection | undefined, native: NativeConnection | undefined, worker: Worker | undefined, running: Promise<void> | undefined;

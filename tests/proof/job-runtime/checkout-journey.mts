@@ -136,6 +136,13 @@ export async function checkoutJourney(input: { store: MemberStore; auth: DeviceA
   await assert.rejects(input.store.transaction(db => operations.acknowledgeEffectResult(db, { ownerId: key.ownerId,
     observation: repeatedRetirement })), error => error instanceof Error && "code" in error && error.code === "stale_generation");
   assert.deepEqual(await input.store.transaction(db => operations.get(db, { ownerId: key.ownerId, operationId: saved.checkout.operationId })), saved.checkout);
+  const unsettled = await input.store.transaction(db => db.query(`SELECT operation_id,kind,state->>'kind' AS phase,
+    delivered_at IS NOT NULL AS delivered,birbcrew_ts.job_result_acknowledged(runtime_result_receipt,effect_result_receipt) AS acknowledged
+    FROM birbcrew_ts.job_operations WHERE owner_id=$1 AND job_id=$2 AND (
+      state->>'kind' IN ('reserved','dispatched','uncertain','authorized') OR
+      (state->>'kind'='completed' AND (delivered_at IS NULL OR NOT birbcrew_ts.job_result_acknowledged(runtime_result_receipt,effect_result_receipt))) OR
+      (state->>'kind' IN ('cancelled','cancelled_unstarted') AND delivered_at IS NULL)) ORDER BY operation_id LIMIT 16`,[key.ownerId,key.jobId]));
+  assert.deepEqual(unsettled.rows,[],"A completed checkout/freeze journey must leave every operation delivered and acknowledged before another model turn");
   return { kind: "passed", realRootFetch: true, realRuntimeCheckout: true, independentGitReadback: true,
     actualSqlPhysicalReceipts: 3, nativeModelCalls: 6, fullInstalledResultDeliveredAndAcknowledged: true,
     actualRootCandidate: saved.candidate, rootCopyRecoveredAfterServiceDeath: true, verifiedCandidateAdoptedByOwner: true,
