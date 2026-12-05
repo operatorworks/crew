@@ -362,6 +362,8 @@ exec /opt/crew/runtime/bin/job-workspace "$@"
   await dnsCapture?.close();
   const runtimeOutput = '/home/crew-rootless-probe/runtime-operation-proof/output';
   if (existsSync(runtimeOutput) && !existsSync(join(output, 'coding-runtime'))) command('/usr/bin/cp', ['-a', runtimeOutput, join(output, 'coding-runtime')]);
+  const qualificationEvidence = '/run/crew-job-runtime-proof/worker/models/checkout-qualification-evidence.json';
+  if (existsSync(qualificationEvidence)) command('/usr/bin/cp', ['--', qualificationEvidence, join(output, 'checkout-qualification-evidence.json')]);
   for (const id of containers) docker('rm', '--force', id);
   writeFileSync(configPath, original, { mode: 0o600 });
   if (brokerCleanupFailure) throw brokerCleanupFailure;

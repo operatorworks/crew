@@ -21,6 +21,7 @@ import type { JobReconciler } from "../../../src/service/job-reconciliation.ts";
 import { until } from "../delegation-control-fixture.mts";
 
 export const checkoutPrompt = "fixture: remove only the known quota, relay and linked fixture files; fetch and check out fixture/repository main, then verify the installed history and bytes";
+export const checkoutModelCalls = 8;
 const cleanupCommand = "rm -f -- identity relay-effects linked-effects linked-first-start";
 const readbackCommand = "set -eu; git rev-parse HEAD; git status --porcelain=v1; git remote; git fsck --strict; cat README.md";
 const qualificationCommand = `node --input-type=module -e 'import assert from "node:assert/strict";import fs from "node:fs";
@@ -109,7 +110,7 @@ export async function checkoutJourney(input: { store: MemberStore; auth: DeviceA
   await input.reconciler.flush();
   await until(async () => {
     const execution = await input.store.transaction(db => executions.get(db, key));
-    return execution?.generation === previous.generation + 8 && execution.state.kind === "released" && input.requests() === before + 8 || undefined;
+    return execution?.generation === previous.generation + checkoutModelCalls && execution.state.kind === "released" && input.requests() === before + checkoutModelCalls || undefined;
   }, "Actual Native checkout, recovered freeze, qualification, honest Not run and final reply", 120_000);
   const saved = await input.store.transaction(async db => {
     const { rows } = await db.query(`SELECT operation_id,physical_start_nonce,effect_result_receipt,
@@ -182,7 +183,7 @@ export async function checkoutJourney(input: { store: MemberStore; auth: DeviceA
       (state->>'kind' IN ('cancelled','cancelled_unstarted') AND delivered_at IS NULL)) ORDER BY operation_id LIMIT 16`,[key.ownerId,key.jobId]));
   assert.deepEqual(unsettled.rows,[],"A completed checkout/freeze journey must leave every operation delivered and acknowledged before another model turn");
   return { kind: "passed", realRootFetch: true, realRuntimeCheckout: true, independentGitReadback: true,
-    actualSqlPhysicalReceipts: 5, nativeModelCalls: 8, fullInstalledResultDeliveredAndAcknowledged: true,
+    actualSqlPhysicalReceipts: 5, nativeModelCalls: checkoutModelCalls, fullInstalledResultDeliveredAndAcknowledged: true,
     actualReadonlyQualificationContainer:true,sourceWriteRefused:true,freshOutputsWritable:true,treeBoundReportDelivered:true,notRunWithoutContainer:true,
     actualRootCandidate: saved.candidate, rootCopyRecoveredAfterServiceDeath: true, verifiedCandidateAdoptedByOwner: true,
     retiredReadbackAndRepeatedAckPreservedResult: true, staleSqlAckRefused: true, existingAllocatedJobReused: true, containerId: saved.containerId };

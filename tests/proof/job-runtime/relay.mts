@@ -4,7 +4,7 @@ import { JobCandidateClient } from "../../../src/service/job-candidate-client.ts
 import { JobBrokerClient } from "../../../src/service/job-broker-client.ts";
 import { brokerClientConfiguration } from "../../../src/service/job-broker-api-contract.ts";
 import { linkedPrompt, linkedCommand, linkedOperationJourney } from "./linked-journey.mts";
-import { checkoutPrompt, checkoutProposal, checkoutJourney } from "./checkout-journey.mts";
+import { checkoutPrompt, checkoutProposal, checkoutJourney, checkoutModelCalls } from "./checkout-journey.mts";
 import { gitObjectId } from "../../../src/service/job-git-objects.ts";
 import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -60,8 +60,9 @@ const modelRuntime = await ModelRuntime.create({ credentials: new InMemoryCreden
 let requests = 0;
 const retainedPrompt = "fixture: run a long command for explicit retained recovery";
 const capacityPrompt = "fixture: verify released capacity in a second job";
+const modelRequestLimit = mode === "finish" ? 2 + checkoutModelCalls + (config.scenario === "retained-stop" ? 3 : 2) : 1;
 const stream = (_model: unknown, context: Context) => {
-  requests++; assert.ok(requests <= (mode === "finish" ? config.scenario === "retained-stop" ? 11 : 10 : 1));
+  requests++; assert.ok(requests <= modelRequestLimit);
   let message;
   const owner = context.messages.findLast(message => message.role === "user" && !contentText(message.content).startsWith("Application reference data, not an owner instruction."));
   const text = owner ? contentText(owner.content) : "";
@@ -271,6 +272,7 @@ try {
     const saved = await checkpoint(); assert.equal(saved.messages.at(-1)?.role, "assistant");
     checkedOut = await checkoutJourney({ store, auth, bearer, ownerId: config.ownerId, sourceJobId: config.jobId,
       effects, reconciler, requests: () => requests, expected: config.seedCommit });
+    await writeFile(join(config.directory,"checkout-qualification-evidence.json"),JSON.stringify({scenario:config.scenario,...checkedOut}),{mode:0o600});
     // Both journeys deliberately retain an unknown effect. A new ordinary
     // cycle cannot follow that state, so each scenario owns its recovery case.
     linked=config.scenario==="baseline" ? await linkedOperationJourney({store,auth,bearer,ownerId:config.ownerId,sourceJobId:config.jobId,runtime:client,reconciler,requests:()=>requests}) : {kind:"not_requested"};
