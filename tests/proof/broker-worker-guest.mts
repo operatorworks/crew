@@ -80,7 +80,7 @@ export async function qualifyBrokerWorker(leases: z.infer<typeof brokerWorkspace
     }
   }
   try {
-    receiver = await brokerSshReceiver();
+    receiver = await brokerSshReceiver({ publicationWitness: true });
     for (const [index, format] of gitObjectFormat.options.entries()) {
       const lease = leases[index]; assert.ok(lease);
       await state.adopt({ jobId: lease.jobId, previousGeneration: 0, adoptionId: randomUUID() });
@@ -133,7 +133,16 @@ export async function qualifyBrokerWorker(leases: z.infer<typeof brokerWorkspace
       const next = await run(inputFor({ kind: "commit", candidate: candidateReceiptFromManifest(manifest), plan: descendant }, "candidate_commit"), lease, body, true);
       assert.ok(next?.facts.kind === "commit");
       const push = { kind: "push", plan: { jobId: lease.jobId, operationId: randomUUID(), repository: fetch.plan.repository, transport: "ssh", expectedOld: null, target: next.facts.commit } };
-      const pushedInput = inputFor(push, "recipe", await receiver.load(push)), pushed = await run(pushedInput, lease, Buffer.alloc(0), true);
+      const pushedInput = inputFor(push, "recipe", await receiver.load(push)), beforePush = await receiver.receivePackInvocations();
+      const barrier = await receiver.armPushBarrier(); let pushFinished = false;
+      const pendingPush = run(pushedInput, lease, Buffer.alloc(0), true).finally(() => { pushFinished = true; });
+      void pendingPush.catch(() => {});
+      try {
+        const mutation = await barrier.observed();
+        assert.equal(mutation.target, next.facts.commit.hex); assert.equal(mutation.ref, `refs/heads/codex/crew-${lease.jobId}`);
+        assert.equal(mutation.receivePackInvocations, beforePush + 1); assert.equal(pushFinished, false);
+      } finally { await barrier.release(); }
+      const pushed = await pendingPush;
       assert.ok(pushed?.facts.kind === "push");
       assert.equal(await receiver.branch(`refs/heads/codex/crew-${lease.jobId}`), next.facts.commit.hex);
       const now = Date.now();
@@ -145,16 +154,24 @@ export async function qualifyBrokerWorker(leases: z.infer<typeof brokerWorkspace
           installationId: registry.installationId, instanceId: registry.instanceId, readEpoch: 1, installationReadEpoch: 1,
           reservedAt: new Date(now).toISOString(), claimBy: new Date(now + 150000).toISOString(), windowDeadline: new Date(now + 600000).toISOString() } }) });
       readWorkerReceipts.push(...reads); actualDeathReceipts += reads.length;
+      assert.equal(await receiver.receivePackInvocations(), beforePush + 1, "Read-only probes cannot send another receive-pack request");
       const home = join(lease.root, "home", pushedInput.intent.attemptId);
       assert.ok((await readFile(join(home, "identity.pub"), "utf8")).startsWith("ssh-ed25519 "));
       for (const name of ["identity.pub", "known_hosts"]) assert.equal((await readFile(join(home, name), "utf8")).includes(receiver.privateKey), false);
       const stalePush = { ...push, plan: { ...push.plan, operationId: randomUUID() } };
       await run(inputFor(stalePush, "recipe", await receiver.load(stalePush)), lease, Buffer.alloc(0), false);
+      assert.equal(await receiver.receivePackInvocations(), beforePush + 2, "The legacy pre-push guard refuses after receive-pack advertisement; that invocation must count");
       assert.equal(await receiver.branch(`refs/heads/codex/crew-${lease.jobId}`), next.facts.commit.hex);
+      const noop = { kind: "push", plan: { ...push.plan, operationId: randomUUID(), expectedOld: next.facts.commit } };
+      const unchanged = await run(inputFor(noop, "recipe", await receiver.load(noop)), lease, Buffer.alloc(0), true);
+      assert.ok(unchanged?.facts.kind === "push");
+      assert.equal(await receiver.branch(`refs/heads/codex/crew-${lease.jobId}`), next.facts.commit.hex);
+      assert.equal(await receiver.receivePackInvocations(), beforePush + 3, "The counter detects receive-pack even when no ref changes");
     }
     assert.ok(receiver.authenticated() >= 6);
-    return { privateWorker: "passed", gitVersion, actualNativeGatedWorkers: 14 + readWorkerReceipts.length, actualDeathReceipts, formats: ["sha1", "sha256"],
+    return { privateWorker: "passed", gitVersion, actualNativeGatedWorkers: 16 + readWorkerReceipts.length, actualDeathReceipts, formats: ["sha1", "sha256"],
       separateReadOnlyWorkers: readWorkerReceipts.length, readOnlyRepositoryUnchanged: true, readWorkerReceipts,
+      postReceiveMutationBarriers: 2, receivePackInvocations: await receiver.receivePackInvocations(), noOpReceivePacksCounted: true, refusedReceivePacksCounted: true, readbacksSentNoReceivePack: true,
       exactFrozenBytesModesAndCommit: true, corruptBlobRefusedBeforeCommit: true, immutableBundleBytes: true,
       actualAuthenticatedSsh: true, onlySelectedKeyInMemoryAgent: true, mismatchedRemoteTipRefused: true,
       candidateMetadata: "controlled", sqlStartAndGitHubNetwork: "not_exercised" };

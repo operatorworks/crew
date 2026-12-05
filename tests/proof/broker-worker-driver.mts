@@ -14,8 +14,8 @@ const { leases, ...config } = configuration.parse(JSON.parse(await readFile(proc
 const state = await BrokerState.create({ ...config, lockDescriptor: Number(process.env.CREW_BROKER_STATE_FD) });
 const evidence = await qualifyBrokerWorker(leases, state);
 const saved = await state.snapshot();
-assert.equal(saved.attempts.length, 14);
-assert.equal(saved.attempts.filter(attempt => attempt.phase.kind === "completed").length, 10);
+assert.equal(saved.attempts.length, 16);
+assert.equal(saved.attempts.filter(attempt => attempt.phase.kind === "completed").length, 12);
 assert.equal(saved.attempts.filter(attempt => attempt.phase.kind === "uncertain" && attempt.phase.death).length, 4);
-process.stdout.write(JSON.stringify({ ...evidence, actualPersistedGateHandoffs: 14, actualRetainedCompletions: 10,
+process.stdout.write(JSON.stringify({ ...evidence, actualPersistedGateHandoffs: 16, actualRetainedCompletions: 12,
   failedWorkerDeathRetained: 4, startReceipts: "controlled_not_sql_claims" }) + "\n");
