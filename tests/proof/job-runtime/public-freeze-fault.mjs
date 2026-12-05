@@ -34,7 +34,11 @@ export async function startPublicFreezeFault(output) {
   const done=(async()=>{const result=await exited;assert.equal(result.code,0,stderr);assert.equal(result.signal,null);assert.equal(stdout,'');return JSON.parse(await readFile(finished,'utf8'));})();
   void done.catch(()=>{});
   let closing;
-  const close=()=>closing??=(async()=>{if(!closed)child.kill('SIGTERM');await exited;})();
+  const close=()=>closing??=(async()=>{
+    if(!closed)child.kill('SIGTERM');const result=await exited;
+    await writeFile(join(output,'public-freeze-fault-stderr.log'),stderr.slice(-32768));
+    await writeFile(join(output,'public-freeze-fault-lifecycle.json'),JSON.stringify({pid:child.pid,...result,ready:await exists(ready),finished:await exists(finished)}));
+  })();
   try {
     await until(async()=>{if(closed)await done;return exists(ready);},AbortSignal.timeout(30000));
     return {done,close};

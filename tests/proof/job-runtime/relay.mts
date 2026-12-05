@@ -284,6 +284,28 @@ try {
     assert.equal((await store.transaction(db => jobs.get(db, config.ownerId, config.jobId))).execution.kind, "stopped");
     assert.equal((await pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_execution_slots WHERE job_id IS NOT NULL")).rows[0].n, 0);
     assert.equal((await pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_operations WHERE native_call_id='relay-native-command'")).rows[0].n, 1);
+  } catch(error) {
+    try {
+    const [job, execution, operations, segments, episodes, cards, pending] = await Promise.all([
+      pool.query("SELECT state FROM birbcrew_ts.coding_jobs WHERE owner_id=$1 AND job_id=$2",[key.ownerId,key.jobId]),
+      pool.query("SELECT generation,state->>'kind' AS phase,owner_operation_id FROM birbcrew_ts.job_executions WHERE owner_id=$1 AND job_id=$2 LIMIT 32",[key.ownerId,key.jobId]),
+      pool.query(`SELECT operation_id,native_call_id,kind,generation,state->>'kind' AS phase,state->>'reason' AS reason,
+        delivered_at IS NOT NULL AS delivered,physical_start_nonce IS NOT NULL AS started,
+        birbcrew_ts.job_result_acknowledged(runtime_result_receipt,effect_result_receipt) AS acknowledged
+        FROM birbcrew_ts.job_operations WHERE owner_id=$1 AND job_id=$2 ORDER BY generation,operation_id LIMIT 32`,[key.ownerId,key.jobId]),
+      pool.query(`SELECT segment_id,generation,purpose->>'kind' AS purpose,state->>'kind' AS phase,state->>'reason' AS reason,state->'budget' AS budget
+        FROM birbcrew_ts.job_model_segments WHERE owner_id=$1 AND job_id=$2 ORDER BY created_at LIMIT 32`,[key.ownerId,key.jobId]),
+      pool.query(`SELECT episode_id,rollover->>'kind' AS phase,octet_length(checkpoint::text) AS checkpoint_bytes
+        FROM birbcrew_ts.job_episodes WHERE owner_id=$1 AND job_id=$2 LIMIT 8`,[key.ownerId,key.jobId]),
+      pool.query(`SELECT card_id,body->>'kind' AS kind,body->>'operationId' AS operation_id,body->'terminationProven' AS termination_proven
+        FROM birbcrew_ts.job_cards WHERE owner_id=$1 AND job_id=$2 AND closed_at IS NULL LIMIT 16`,[key.ownerId,key.jobId]),
+      pool.query(`SELECT command_id,payload->>'kind' AS kind FROM birbcrew_ts.job_commands
+        WHERE owner_id=$1 AND job_id=$2 AND receipt->'outcome'->>'kind'='admitted' LIMIT 16`,[key.ownerId,key.jobId]),
+    ]);
+    process.stderr.write(JSON.stringify({event:"owned_relay_failure_state",scenario:config.scenario,requests,job:job.rows,execution:execution.rows,
+      operations:operations.rows,segments:segments.rows,episodes:episodes.rows,cards:cards.rows,pending:pending.rows})+"\n");
+    } catch(snapshotError) { process.stderr.write(JSON.stringify({event:"owned_relay_failure_snapshot_refused",code:snapshotError instanceof Error?snapshotError.name:"unknown"})+"\n"); }
+    throw error;
   } finally {
     if (worker?.getState() === "RUNNING") worker.shutdown();
     try { await running; } finally {
