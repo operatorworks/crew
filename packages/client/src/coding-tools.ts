@@ -8,8 +8,13 @@ const path = unicode.min(1).max(1024).refine(value =>
   (value === "." || value.split("/").every(part => part !== "" && part !== "." && part !== "..")), "Use a relative workspace path");
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const body = unicode.max(256 * 1024).refine(value => new TextEncoder().encode(value).length <= 256 * 1024, "File input exceeds 256 KiB");
+// Git's HFS+ and NTFS metadata aliases: git/utf8.c and git/path.c.
+export function isGitMetadataComponent(value: string) {
+  const portable = value.replace(/[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]/gu, "");
+  return /^(?:\.git|git~1)[ .]*(?::|$)/i.test(portable);
+}
 export const candidateSourcePathSchema = utf8Text(4096).min(1).refine(value => !value.startsWith("/") && !value.includes("\\") &&
-  value.split("/").length <= 64 && value.split("/").every(part => part !== "" && part !== "." && part !== ".." && part.toLowerCase() !== ".git"));
+  value.split("/").length <= 64 && value.split("/").every(part => part !== "" && part !== "." && part !== ".." && !isGitMetadataComponent(part)));
 export const workspaceToolRequests = {
   read: z.strictObject({ kind: z.literal("read"), path, offset: z.int().min(0).max(8 * 1024 * 1024).default(0), maxBytes: z.int().min(1).max(16384).default(16384), encoding: z.enum(["utf8", "base64"]).default("utf8") }),
   list: z.strictObject({ kind: z.literal("list"), path: path.default("."), limit: z.int().min(1).max(200).default(200) }),

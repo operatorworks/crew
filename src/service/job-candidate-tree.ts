@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { utf8Text, candidateSourcePathSchema } from "@birbcrew/client/contract";
+import { utf8Text, candidateSourcePathSchema, isGitMetadataComponent } from "@birbcrew/client/contract";
 import { canonicalDigest } from "./canonical-json.ts";
 import { encodeGitBlob, encodeGitTree, gitObjectFormat, gitObjectId } from "./job-git-objects.ts";
 
@@ -34,7 +34,7 @@ function safeLinks(entries: Entry[]) {
       if (++steps > 65536) throw refused();
       const part = pending.pop();
       if (!part || part === ".") continue;
-      if (part.toLowerCase() === ".git") throw refused();
+      if (isGitMetadataComponent(part)) throw refused();
       if (part === "..") { if (!resolved.length) throw refused(); resolved.pop(); continue; }
       const target = byPath.get(portableKey([...resolved, part].join("/")));
       if (target?.kind !== "symlink") { resolved.push(part); if (resolved.length > 64) throw refused(); continue; }

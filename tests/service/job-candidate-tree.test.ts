@@ -4,6 +4,7 @@ import test from "node:test";
 import { candidateEntry, prepareCandidateTree, CandidateTreeRefused } from "../../src/service/job-candidate-tree.ts";
 import { encodeGitBlob, gitObjectFormat } from "../../src/service/job-git-objects.ts";
 import { gitObjectsFixture } from "./job-git-fixtures.ts";
+import { candidateSourcePathSchema } from "@birbcrew/client/contract";
 
 function entry(format: typeof gitObjectFormat.options[number], path: string, text: string, kind: "file" | "symlink" = "file") {
   const body = Buffer.from(text), blob = encodeGitBlob({ format, bytes: body });
@@ -62,4 +63,25 @@ test("portable symbolic-link lookup refuses alias-based escapes and cycles", () 
   ]) assert.throws(() => prepareCandidateTree({ format: "sha1", entries }), CandidateTreeRefused);
   assert.doesNotThrow(() => prepareCandidateTree({ format: "sha1", entries: [entry("sha1", "dir/File", "bytes").value,
     entry("sha1", "link", "DIR/file", "symlink").value] }));
+});
+
+test("Git metadata aliases cannot become frozen files or symbolic-link targets", async t => {
+  const blob = encodeGitBlob({ format: "sha1", bytes: Buffer.from("metadata") });
+  const aliases = [".git", ".GIT", ".git . . ", "git~1", "GiT~1 .", ".git::$INDEX_ALLOCATION", "git~1:stream",
+    ...[0x200c, 0x200d, 0x200e, 0x200f, 0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x206a, 0x206b, 0x206c, 0x206d, 0x206e, 0x206f, 0xfeff]
+      .map(code => `.g${String.fromCodePoint(code)}it`)];
+  for (const name of aliases) {
+    const { git } = await gitObjectsFixture(t, "sha1");
+    git(["hash-object", "--no-filters", "-w", "--stdin"], blob.bytes);
+    const raw = Buffer.concat([Buffer.from(`100644 ${name}\0`), Buffer.from(blob.id.hex, "hex")]);
+    const object = git(["hash-object", "--literally", "-t", "tree", "-w", "--stdin"], raw).toString().trim();
+    assert.throws(() => git(["fsck", "--strict", "--no-reflogs", object]), error => error instanceof Error && "stderr" in error &&
+      Buffer.isBuffer(error.stderr) && /hasDotgit/.test(error.stderr.toString()), JSON.stringify(name));
+    assert.equal(candidateSourcePathSchema.safeParse(`src/${name}/config`).success, false, JSON.stringify(name));
+    assert.throws(() => prepareCandidateTree({ format: "sha1", entries: [entry("sha1", "link", `nested/${name}/config`, "symlink").value] }), CandidateTreeRefused);
+  }
+  for (const name of [".github", ".gitignore", ".gitmodules", ".gitattributes", "git~10", ".git-extra", ".git space"]) {
+    assert.equal(candidateSourcePathSchema.safeParse(`src/${name}`).success, true, name);
+    assert.doesNotThrow(() => prepareCandidateTree({ format: "sha1", entries: [entry("sha1", name, "ordinary source").value] }));
+  }
 });

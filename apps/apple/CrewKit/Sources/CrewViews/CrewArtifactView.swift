@@ -56,6 +56,12 @@ struct CrewArtifactView: View {
             Text(verbatim: "Read GitHub issue \(issue.repository.owner)/\(issue.repository.name)#\(issue.number)")
         case .case9(let checkout):
             Text(verbatim: "Checkout source from fetch \(checkout.fetchOperationId)")
+        case .case10(let freeze):
+            Text("Freeze tracked files and \(freeze.newPaths.count) selected new files")
+            if !freeze.newPaths.isEmpty {
+                let paths = freeze.newPaths.joined(separator: "\n")
+                content(paths, originalBytes: paths.utf8.count, truncated: false, tree: nil)
+            }
         case .case8(let fetch):
             Text(verbatim: "Fetch \(fetch.repository.owner)/\(fetch.repository.name) at \(fetch.branch)")
         }

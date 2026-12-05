@@ -159,7 +159,7 @@ public enum ContractValidation {
                 try text(value, bytes: 4096, nonempty: true)
                 let components = value.split(separator: "/", omittingEmptySubsequences: false)
                 guard !value.hasPrefix("/"), !value.contains("\\"), components.count <= 64,
-                      components.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && $0.lowercased() != ".git" }) else { throw CrewFailure.invalidResponse }
+                      components.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && !gitMetadataComponent(String($0)) }) else { throw CrewFailure.invalidResponse }
             }
         case .case8(let fetch):
             try repository(fetch.repository.owner, fetch.repository.name)
@@ -171,6 +171,11 @@ public enum ContractValidation {
                       !$0.isEmpty && !$0.hasPrefix(".") && !$0.hasSuffix(".") && !$0.hasSuffix(".lock")
                   }) else { throw CrewFailure.invalidResponse }
         }
+    }
+
+    private static func gitMetadataComponent(_ value: String) -> Bool {
+        let portable = value.replacingOccurrences(of: #"[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]"#, with: "", options: .regularExpression)
+        return portable.range(of: #"^(?:\.git|git~1)[ .]*(?::|$)"#, options: [.regularExpression, .caseInsensitive]) != nil
     }
     public static func member(_ value: Components.Schemas.Member) throws {
         _ = try identifier(value.memberId)

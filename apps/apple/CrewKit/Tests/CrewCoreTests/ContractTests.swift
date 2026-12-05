@@ -223,6 +223,13 @@ struct NativeFixtures: Decodable, Sendable {
                     [String(repeating: "x/", count: 64) + "leaf"], [String(repeating: "🪶", count: 1025)], (0...32768).map { "file\($0)" }] {
         #expect(throws: (any Error).self) { try ContractValidation.codingRequest(decode(invalid)) }
     }
+    let aliases = [".git . . ", "git~1", "GiT~1 .", ".git::$INDEX_ALLOCATION", "git~1:stream"] +
+        [0x200c, 0x200d, 0x200e, 0x200f, 0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x206a, 0x206b, 0x206c, 0x206d, 0x206e, 0x206f, 0xfeff]
+        .compactMap { UnicodeScalar($0) }.map { ".g\($0)it" }
+    for alias in aliases {
+        #expect(throws: (any Error).self) { try ContractValidation.codingRequest(decode(["src/\(alias)/config"])) }
+    }
+    try ContractValidation.codingRequest(decode([".github/workflows/test.yml", ".gitignore", ".gitmodules", ".gitattributes", "git~10", ".git-extra", ".git space"]))
     for extra in [["tracked": ["injected.txt"]], ["root": "/tmp/source"], ["candidateId": "arbitrary"]] {
         #expect(throws: (any Error).self) { try decode(paths, extra: extra) }
     }

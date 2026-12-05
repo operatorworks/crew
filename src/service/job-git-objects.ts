@@ -1,13 +1,13 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { utf8Text } from "@birbcrew/client/contract";
+import { utf8Text, isGitMetadataComponent } from "@birbcrew/client/contract";
 
 export const gitObjectFormat = z.enum(["sha1", "sha256"]);
 export const gitObjectId = z.discriminatedUnion("format", [
   z.strictObject({ format: z.literal("sha1"), hex: z.string().regex(/^[a-f0-9]{40}$/) }),
   z.strictObject({ format: z.literal("sha256"), hex: z.string().regex(/^[a-f0-9]{64}$/) }),
 ]).brand<"GitObjectId">();
-const name = utf8Text(1024).min(1).refine(value => value !== "." && value !== ".." && value.toLowerCase() !== ".git" && !/[\/\\]/.test(value));
+const name = utf8Text(1024).min(1).refine(value => value !== "." && value !== ".." && !isGitMetadataComponent(value) && !/[\/\\]/.test(value));
 const entry = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("blob"), name, mode: z.enum(["100644", "100755", "120000"]), object: gitObjectId }),
   z.strictObject({ kind: z.literal("tree"), name, object: gitObjectId }),
