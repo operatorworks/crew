@@ -5,8 +5,8 @@ import { canonicalDigest } from "./canonical-json.ts";
 import { effectScope, operationResult } from "./job-operation-contract.ts";
 import { physicalStartReceipt, physicalStartTarget } from "./job-physical-start-contract.ts";
 import { brokerViewReceipt } from "./job-broker-launch-contract.ts";
-import { brokerHandle, brokerScope, brokerDeath, brokerExit } from "./job-broker-process-contract.ts";
-export { brokerActor, brokerScope, brokerScopeInventoryEntry, brokerHandle, brokerDeath, brokerExit } from "./job-broker-process-contract.ts";
+import { brokerHandle, brokerScope, brokerDeath, brokerExit, brokerRegistryIdentity } from "./job-broker-process-contract.ts";
+export { brokerActor, brokerScope, brokerScopeInventoryEntry, brokerHandle, brokerDeath, brokerExit, brokerRegistryIdentity } from "./job-broker-process-contract.ts";
 import { gitFetchPlan, gitBranchFetchRequest, gitPushPlan } from "./job-git-network.ts";
 import { gitCommitPlan, gitObjectId, encodeGitCommit } from "./job-git-objects.ts";
 import { draftPullPlan, conversationCommentPlan } from "./job-github-contract.ts";
@@ -140,7 +140,6 @@ export function brokerAttemptScope(attempt: BrokerAttempt) {
   return "handle" in phase ? phase.handle : "scope" in phase ? phase.scope : null;
 }
 export const brokerRetirement = brokerAttempt.safeExtend({ phase: brokerRetiredPhase });
-export const brokerRegistryIdentity = z.strictObject({ installationId: uuid, instanceId: uuid, policyDigest: digest });
 export const brokerWorkspaceScope = effectScope.extend({ adoptionId: uuid });
 export const brokerWorkspacePreparation = brokerWorkspaceScope.extend({ version: z.literal(1), identity: brokerRegistryIdentity,
   workspaceLeaseDigest: digest, preparedAt: z.iso.datetime() });

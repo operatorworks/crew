@@ -4,6 +4,7 @@ import { canonicalDigest } from "./canonical-json.ts";
 import { physicalStartTarget, physicalStartRequest, physicalStartDecision, physicalStartInspection } from "./job-physical-start-contract.ts";
 import { candidatePhysicalStartRequest } from "./job-candidate-contract.ts";
 import { z } from "zod";
+import { brokerReadSeal, brokerReadSealQuery } from "./job-broker-read-contract.ts";
 
 export class PhysicalStartRefused extends Error {
   constructor() { super("physical_start_unproven"); this.name = "PhysicalStartRefused"; }
@@ -15,6 +16,16 @@ export class PhysicalStartRefused extends Error {
 export class JobPhysicalStarts {
   private readonly pool: Pool;
   constructor(pool: Pool) { this.pool = pool; }
+  async readSeal(input: unknown) {
+    const request = brokerReadSealQuery.parse(input);
+    try {
+      const { rows: [row] } = await this.pool.query("SELECT birbcrew_ts.inspect_job_remote_read_seal($1::jsonb,$2::jsonb) AS seal",
+        [JSON.stringify(request.scope), JSON.stringify(request.identity)]);
+      const seal = brokerReadSeal.parse(row?.seal);
+      if (canonicalDigest(brokerReadSealQuery.strip().parse(seal)) !== canonicalDigest(request)) throw new PhysicalStartRefused();
+      return seal;
+    } catch { throw new PhysicalStartRefused(); }
+  }
   async inspect(input: unknown) {
     const target = physicalStartTarget.parse(input);
     try {

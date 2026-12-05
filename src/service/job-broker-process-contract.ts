@@ -3,6 +3,7 @@ import { canonicalDigest } from "./canonical-json.ts";
 import { brokerLaunchReceipt, brokerResourcePolicy, brokerViewReceipt } from "./job-broker-launch-contract.ts";
 
 const uuid = z.uuid().overwrite(value => value.toLowerCase()), digest = z.string().regex(/^[a-f0-9]{64}$/);
+export const brokerRegistryIdentity = z.strictObject({ installationId: uuid, instanceId: uuid, policyDigest: digest });
 export const brokerActor = z.strictObject({ bootId: uuid, pid: z.int().positive().max(4194304), birth: z.string().regex(/^[0-9]{1,20}$/) });
 export const brokerScope = z.strictObject({ attemptId: uuid, bootId: uuid, credentialUid: z.int().min(1000).max(60000),
   cgroupInode: z.string().regex(/^[1-9][0-9]{0,19}$/) });

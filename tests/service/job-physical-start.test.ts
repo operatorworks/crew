@@ -48,6 +48,38 @@ test("competing physical first-start requests produce one grant and one spent re
   assert.deepEqual(decisions[0].receipt,decisions[1].receipt);
 });
 
+test("read seals survive Resume and a fresh physical service without blocking the newer epoch", async t => {
+  const f = await fixture(t), query = { scope: { jobId: f.scope.jobId, generation: f.scope.generation },
+    identity: { installationId: f.request.installationId, instanceId: f.request.instanceId, policyDigest: "e".repeat(64) } };
+  const epoch = async () => Number((await f.pool.query("SELECT read_epoch FROM birbcrew_ts.job_execution_authority WHERE job_id=$1", [f.scope.jobId])).rows[0].read_epoch);
+  const admit = (kind: "pause" | "resume" | "stop") => f.auth.within(f.actor.header, (db, device) =>
+    f.jobs.admit(db, device, f.scope.jobId, { commandId: randomUUID(), action: { kind } }));
+  const before = await epoch(); assert.equal((await f.starts.readSeal(query)).sealedThrough, 0);
+  await admit("pause");
+  const paused = await f.starts.readSeal(query);
+  assert.ok(paused.sealedThrough >= before); assert.equal(paused.sealedThrough, await epoch() - 1);
+  await admit("resume");
+  const resumedEpoch = await epoch(); assert.ok(resumedEpoch > paused.sealedThrough);
+  assert.deepEqual(await new JobPhysicalStarts(f.pool).readSeal(query), paused);
+  await admit("pause");
+  assert.equal((await f.starts.readSeal(query)).sealedThrough, resumedEpoch);
+  await admit("resume");
+  const stoppingEpoch = await epoch(); await admit("stop");
+  const stopped = await f.starts.readSeal(query); assert.equal(stopped.sealedThrough, stoppingEpoch);
+  const key = [f.scope.jobId, f.scope.generation];
+  for (const sql of [
+    "UPDATE birbcrew_ts.job_remote_read_seals SET sealed_through=0 WHERE job_id=$1 AND generation=$2",
+    "UPDATE birbcrew_ts.job_remote_read_seals SET sealed_through=9007199254740991 WHERE job_id=$1 AND generation=$2",
+    "UPDATE birbcrew_ts.job_remote_read_seals SET instance_id=gen_random_uuid() WHERE job_id=$1 AND generation=$2",
+    "DELETE FROM birbcrew_ts.job_remote_read_seals WHERE job_id=$1 AND generation=$2",
+  ]) await assert.rejects(f.pool.query(sql, key), { code: "23514" });
+  await assert.rejects(f.pool.query("TRUNCATE birbcrew_ts.job_remote_read_seals"), { code: "23514" });
+  await f.pool.query("UPDATE birbcrew_ts.recovery_control SET phase='frozen',generation=$1 WHERE singleton", [randomUUID()]);
+  assert.deepEqual(await new JobPhysicalStarts(f.pool).readSeal(query), stopped, "Termination can read its boundary during a freeze");
+  assert.equal((await f.starts.readSeal({ ...query, scope: { ...query.scope, generation: 2 } })).sealedThrough, 0);
+  assert.equal((await f.starts.readSeal({ ...query, identity: { ...query.identity, instanceId: randomUUID() } })).sealedThrough, 0);
+});
+
 test("a legacy runtime dispatch cannot acquire a new first-start grant", async t => {
   const f = await fixture(t,true,"legacy_runtime");
   await assert.rejects(f.starts.claim(f.request),PhysicalStartRefused);
@@ -140,8 +172,14 @@ test("a narrowly granted physical-service login can claim and inspect, but canno
       const starts = new JobPhysicalStarts(limited);
       await assert.rejects(starts.inspect(f.probe),PhysicalStartRefused);
       await assert.rejects(starts.claim(f.request),PhysicalStartRefused);
+      const sealQuery = { scope: { jobId: f.scope.jobId, generation: f.scope.generation },
+        identity: { installationId: f.request.installationId, instanceId: f.request.instanceId, policyDigest: "e".repeat(64) } };
+      await assert.rejects(starts.readSeal(sealQuery), PhysicalStartRefused);
       await f.pool.query(`GRANT EXECUTE ON FUNCTION birbcrew_ts.inspect_job_physical_start(jsonb),birbcrew_ts.claim_job_physical_start(jsonb,text) TO "${role}"`);
+      await f.pool.query(`GRANT EXECUTE ON FUNCTION birbcrew_ts.inspect_job_remote_read_seal(jsonb,jsonb) TO "${role}"`);
       assert.equal((await starts.claim(f.request)).kind,"claimed"); assert.equal((await starts.inspect(f.probe)).kind,"spent");
+      assert.equal((await starts.readSeal(sealQuery)).sealedThrough, 0);
+      await assert.rejects(limited.query("SELECT * FROM birbcrew_ts.job_remote_read_seals"), { code: "42501" });
       await assert.rejects(limited.query("SELECT input FROM birbcrew_ts.job_operations"),{ code: "42501" });
       await assert.rejects(limited.query("UPDATE birbcrew_ts.job_operations SET physical_start_nonce=NULL"),{ code: "42501" });
     } finally { await limited.end(); }
