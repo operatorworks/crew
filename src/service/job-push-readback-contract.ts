@@ -120,7 +120,7 @@ export const pushReadTerminal = z.discriminatedUnion("kind", [
 export const pushReadJournalProbe = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("reserved"), permission: pushReadPermission, start: z.null() }),
   z.strictObject({ kind: z.literal("revoked"), permission: pushReadPermission, start: z.null(), revokedAt: timestamp,
-    reason: z.enum(["expired", "control"]) }),
+    reason: z.enum(["expired", "control", "withdrawn"]) }),
   z.strictObject({ kind: z.literal("claimed"), permission: pushReadPermission, start: pushReadStartReceipt }),
   z.strictObject({ kind: z.literal("settled"), permission: pushReadPermission, start: pushReadStartReceipt.nullable(),
     recordedAt: timestamp, terminal: pushReadTerminal }),

@@ -25,7 +25,7 @@ function gate() {
 process.stdout.write('{"ready":true}\n');
 for await (const line of createInterface({ input: process.stdin })) {
   const { action, value, extra } = z.strictObject({ action: z.enum(["environment", "snapshot", "adopt", "reserve", "status", "handle", "spend", "running", "gate-writes", "gate-race", "exit", "complete", "ack", "seal", "uncertain", "discovered", "death", "quiesce", "supervised-inventory", "supervised-adopt", "supervised-terminate", "supervised-quiesce",
-    "read-sync", "read-seal", "read-reserve", "read-status", "read-handle", "read-spend", "read-running", "read-exit", "read-complete", "read-uncertain", "read-discovered", "read-death"]),
+    "read-sync", "read-seal", "read-reserve", "read-status", "read-launching", "read-handle", "read-spend", "read-running", "read-exit", "read-complete", "read-unlaunched", "read-uncertain", "read-discovered", "read-death"]),
     value: z.unknown().optional(), extra: z.unknown().optional() }).parse(JSON.parse(line));
   try {
     let result: unknown;
@@ -63,11 +63,16 @@ for await (const line of createInterface({ input: process.stdin })) {
       case "read-seal": await state.sealReads(value); result = null; break;
       case "read-reserve": result = await state.reserveRead(value); break;
       case "read-status": result = await state.readStatus(value); break;
+      case "read-launching": result = await state.beginReadLaunch(value); break;
       case "read-handle": result = await state.retainReadHandle(value, extra); break;
       case "read-spend": result = await state.spendReadGate(value, extra); break;
       case "read-running": { const pipe = gate(); try { result = await state.openReadGate(value, pipe); } finally { pipe.destroy(); } break; }
       case "read-exit": result = await state.recordReadExit(value, extra); break;
       case "read-complete": result = await state.completeRead(value, extra); break;
+      case "read-unlaunched": {
+        const terminal = z.strictObject({ receipt: z.unknown(), withdrawn: z.unknown() }).parse(extra);
+        result = await state.completeReadUnlaunched(value, terminal.receipt, terminal.withdrawn); break;
+      }
       case "read-uncertain": result = await state.markReadUncertain(value, z.enum(["launch_unproven", "result_unproven"]).parse(extra)); break;
       case "read-discovered": result = await state.retainReadDiscoveredScope(value, extra); break;
       case "read-death": result = await state.recordReadDeath(value, extra); break;

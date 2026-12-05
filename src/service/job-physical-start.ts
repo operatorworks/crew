@@ -50,6 +50,19 @@ export class JobPhysicalStarts {
       await client.query("ROLLBACK").catch(() => {}); throw new PhysicalStartRefused();
     } finally { client.release(); }
   }
+  async withdrawPushRead(input: unknown) {
+    const target = pushReadTarget.parse(input);
+    const client = await this.pool.connect().catch(() => { throw new PhysicalStartRefused(); });
+    try {
+      await client.query("BEGIN");
+      const { rows: [row] } = await client.query("SELECT birbcrew_ts.withdraw_job_push_read($1::jsonb) AS probe", [JSON.stringify(target)]);
+      const probe = pushReadJournalProbe.parse(row?.probe);
+      if (canonicalDigest(pushReadPermissionTarget(probe.permission)) !== canonicalDigest(target)) throw new PhysicalStartRefused();
+      await client.query("COMMIT"); return probe;
+    } catch {
+      await client.query("ROLLBACK").catch(() => {}); throw new PhysicalStartRefused();
+    } finally { client.release(); }
+  }
   async inspect(input: unknown) {
     const target = physicalStartTarget.parse(input);
     try {

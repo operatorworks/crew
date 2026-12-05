@@ -8,6 +8,7 @@ import { brokerAdoption, brokerTarget, brokerOwnedPhysicalScopes, brokerRegistry
 import { BrokerState, BrokerStateRefused } from "./job-broker-state.ts";
 import { BrokerProcesses } from "./job-broker-processes.ts";
 import { BrokerDispatch, type BrokerDispatchOptions } from "./job-broker-dispatch.ts";
+import { BrokerReadDispatch } from "./job-broker-read-dispatch.ts";
 import { brokerArtifactRead, brokerArtifactSelection, brokerArtifactMatchesAttempt } from "./job-broker-artifact-contract.ts";
 import { brokerArtifactBytes } from "./job-broker-artifacts.ts";
 import { brokerCandidateRead, candidateSourceBytes } from "./job-candidate-stream.ts";
@@ -107,8 +108,16 @@ export class BrokerSupervision {
         try {
           const target = pushReadPermissionTarget(probe.permission), phase = probe.phase;
           if (phase.kind === "completed") { await processes.proveDeath(phase.receipt.handle); continue; }
+          if (phase.kind === "never_launched") {
+            if ((await processes.inventory()).some(scope => scope.attemptId === probe.permission.probeId)) throw hold();
+            continue;
+          }
           if (phase.kind !== "uncertain") throw hold();
           const launch = phase.launch;
+          if (launch.kind === "not_started") {
+            if ((await processes.inventory()).some(scope => scope.attemptId === probe.permission.probeId)) throw hold();
+            continue;
+          }
           if ("handle" in launch) {
             const death = await processes.terminate(launch.handle);
             if (!phase.death) await state.recordReadDeath(target, death);
@@ -149,6 +158,7 @@ export class BrokerSupervision {
  * immutable candidate storage and the allocator alongside physical supervision. */
 export class JobBroker extends BrokerSupervision {
   private readonly execution: BrokerDispatch;
+  private readonly remote: BrokerReadDispatch;
   private readonly workspaces: BrokerDispatchOptions["workspaces"];
   private readonly candidates: BrokerDispatchOptions["candidates"];
   private readonly credentialIdentity: Pick<BrokerDispatchOptions["configuration"], "credentialUid" | "credentialGid">;
@@ -158,15 +168,18 @@ export class JobBroker extends BrokerSupervision {
   private closing: Promise<void> | null = null;
   constructor(options: BrokerDispatchOptions) {
     if (process.getuid?.() !== 0 || process.geteuid?.() !== 0) throw hold();
-    super(options); this.execution = new BrokerDispatch(options); this.workspaces = options.workspaces; this.candidates = options.candidates;
+    super(options); this.execution = new BrokerDispatch(options); this.remote = new BrokerReadDispatch(options); this.workspaces = options.workspaces; this.candidates = options.candidates;
     this.credentialIdentity = { credentialUid: options.configuration.credentialUid, credentialGid: options.configuration.credentialGid };
   }
   async preflight() {
     await this.execution.preflight();
+    await this.remote.preflight();
     const coverage = await this.inventory();
     if (coverage.orphanedScopes.length || coverage.changedScopes.length) throw hold();
   }
   dispatch(input: unknown) { return this.execution.dispatch(input); }
+  readDispatch(input: unknown) { if (this.closing) return Promise.reject(hold()); return this.remote.dispatch(input); }
+  readStatus(input: unknown) { return this.remote.status(input); }
   readCandidate(input: unknown, destination: Writable, hooks: { ready(): void; verified(): void }, signal: AbortSignal) {
     const read = brokerCandidateRead.parse(input);
     if (this.closing || (this.artifactSeals.get(read.scope.jobId) ?? 0) >= read.scope.generation) return Promise.reject(hold());
@@ -253,29 +266,32 @@ export class JobBroker extends BrokerSupervision {
   }
   override async adopt(input: unknown) {
     if (this.closing) throw hold();
-    const value = brokerAdoption.parse(input); await this.stopArtifactReads({ jobId: value.jobId, generation: value.previousGeneration }); await this.execution.settle(value);
+    const value = brokerAdoption.parse(input); await this.stopArtifactReads({ jobId: value.jobId, generation: value.previousGeneration }); await this.execution.settle(value); await this.remote.settle(value);
     if (this.closing) throw hold(); return super.adopt(value);
   }
   override async inventory() { return { ...await super.inventory(), inflight: this.execution.inventory(), preparations: [...this.preparations.values()].map(preparation => preparation.scope),
-    artifactReads: [...this.artifactReads].map(([readId, task]) => ({ readId, scope: task.scope, cleanupFailed: task.cleanupFailed })) }; }
+    artifactReads: [...this.artifactReads].map(([readId, task]) => ({ readId, scope: task.scope, cleanupFailed: task.cleanupFailed })), remoteReads: this.remote.inventory() }; }
   override async acknowledge(input: unknown) {
     const target = brokerTarget.extend({ resultDigest: z.string().regex(/^[a-f0-9]{64}$/) }).parse(input);
     await this.execution.settle(target, target.attemptId); return super.acknowledge(input);
   }
   override async terminate(input: unknown) {
     const scope = effectScope.parse(input), failures: unknown[] = [];
+    const remoteSeal = this.remote.seal(scope); void remoteSeal.catch(() => {});
     const readers = this.stopArtifactReads(scope); void readers.catch(() => {});
     const preparation = this.preparations.get(scope.jobId);
     try { await this.execution.seal(scope); } catch (error) { failures.push(error); }
-    const results = await Promise.allSettled([super.terminate(scope), this.execution.settle(scope), readers]);
+    const results = await Promise.allSettled([super.terminate(scope), this.execution.settle(scope), this.remote.settle(scope), remoteSeal, readers]);
     failures.push(...results.flatMap(result => result.status === "rejected" ? [result.reason] : []));
     if (preparation) await Promise.allSettled([preparation.work]);
     if (failures.length) throw new BrokerCleanupRefused(failures);
+    this.remote.releaseSeal(scope);
     return (await this.options.state.snapshot()).attempts.filter(attempt => attempt.jobId === scope.jobId);
   }
   shutdown() {
     if (this.closing) return this.closing;
     this.execution.stopAdmission();
+    this.remote.stopAdmission();
     this.closing = (async () => {
       const failures: unknown[] = [];
       try {
@@ -288,10 +304,12 @@ export class JobBroker extends BrokerSupervision {
         }
       } catch (error) { failures.push(error); }
       this.execution.cancelAll();
+      this.remote.cancelAll();
       try { await this.execution.settleAll(); } catch (error) { failures.push(error); }
+      try { await this.remote.settle(); } catch (error) { failures.push(error); }
       try {
         const coverage = await this.inventory();
-        if (coverage.orphanedScopes.length || coverage.changedScopes.length || coverage.artifactReads.length || coverage.scopes.some(scope => scope.populated || scope.pids.length)) throw hold();
+        if (coverage.orphanedScopes.length || coverage.changedScopes.length || coverage.artifactReads.length || coverage.remoteReads.length || coverage.scopes.some(scope => scope.populated || scope.pids.length)) throw hold();
       } catch (error) { failures.push(error); }
       if (failures.length) throw new BrokerCleanupRefused(failures);
     })();

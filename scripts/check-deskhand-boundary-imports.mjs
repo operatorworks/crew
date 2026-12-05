@@ -50,7 +50,13 @@ const physicalStartConsumers = new Set([
 ].map(path => canonical(join(root, path))));
 physicalStartConsumers.add(canonical(join(root, 'tests/service/job-push-read-claim-fixture.ts')));
 const brokerDispatcher = canonical(join(root, 'src/service/job-broker-dispatch.ts'));
+const brokerNativeModules = new Set(['job-broker-native-launch.ts', 'job-broker-native-output.ts'].map(path => canonical(join(root, 'src/service', path))));
+const brokerNativeConsumers = new Set(['job-broker-dispatch.ts', 'job-broker-read-dispatch.ts'].map(path => canonical(join(root, 'src/service', path))));
+for (const path of brokerNativeModules) brokerStateConsumers.add(path);
 const brokerDispatchConsumers = new Set(['src/service/job-broker.ts', 'src/service/job-broker-service.ts', 'tests/proof/broker-dispatch-driver.mts', 'tests/service/job-broker-dispatch.test.ts'].map(path => canonical(join(root, path))));
+const brokerReadDispatcher = canonical(join(root, 'src/service/job-broker-read-dispatch.ts'));
+brokerDispatchConsumers.add(brokerReadDispatcher);
+brokerStateConsumers.add(brokerReadDispatcher);
 const brokerService = canonical(join(root, 'src/service/job-broker-service.ts'));
 const brokerServiceConsumers = new Set(['src/service/job-broker-initialize.ts', 'tests/proof/broker-dispatch-driver.mts', 'tests/service/job-broker-api.test.ts'].map(path => canonical(join(root, path))));
 for (const consumers of [brokerProcessesConsumers, brokerStateConsumers, brokerCredentialConsumers, brokerCandidateConsumers, physicalStartConsumers]) consumers.add(brokerDispatcher);
@@ -96,6 +102,8 @@ for (const file of files) {
     if (target === brokerCandidates && !brokerCandidateConsumers.has(importer)) report(file, 'broker-candidate-only-edge');
     if (target === physicalStartModule && !physicalStartConsumers.has(importer)) report(file, 'physical-service-only-edge');
     if (target === brokerDispatcher && !brokerDispatchConsumers.has(importer)) report(file, 'broker-dispatch-only-edge');
+    if (target === brokerReadDispatcher && !brokerDispatchConsumers.has(importer)) report(file, 'broker-dispatch-only-edge');
+    if (brokerNativeModules.has(target) && !brokerNativeConsumers.has(importer)) report(file, 'broker-native-only-edge');
     if (target === brokerService && !brokerServiceConsumers.has(importer)) report(file, 'broker-service-only-edge');
     if (inside(target) && !inside(importer) && !privateConsumers.has(importer)) report(file, 'private-edge');
     if (target === support && !behaviorSuites.has(importer)) report(file, 'private-support-edge');

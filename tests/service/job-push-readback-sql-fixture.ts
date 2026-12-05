@@ -67,6 +67,19 @@ export async function exercisePushReadbackJournal(db: PoolClient, input: { f: Fi
     const premature = { version: 1, permission: first.permission, observedAt: new Date().toISOString() };
     await refused("SELECT birbcrew_ts.record_job_push_readback($1::jsonb,$2::jsonb)", [JSON.stringify(key), JSON.stringify({ kind: "never_launched",
       receipt: { ...premature, proofDigest: canonicalDigest(premature) } })]);
+    await db.query("SAVEPOINT withdrawal_preview");
+    try {
+      const withdraw = async () => pushReadJournalProbe.parse((await db.query("SELECT birbcrew_ts.withdraw_job_push_read($1::jsonb) AS probe",
+        [JSON.stringify(pushReadPermissionTarget(first.permission))])).rows[0].probe);
+      const withdrawn = await withdraw(); assert.equal(withdrawn.kind, "revoked");
+      if (withdrawn.kind !== "revoked") assert.fail();
+      assert.equal(withdrawn.reason, "withdrawn"); assert.deepEqual(await withdraw(), withdrawn); assert.deepEqual(await inspect(), withdrawn);
+      await refused("SELECT birbcrew_ts.claim_job_push_read($1::jsonb)", [JSON.stringify(request)], "55000");
+      const negative = { version: 1, permission: first.permission, observedAt: new Date().toISOString() };
+      const settled = await journal.recordPushReadback(db, { ...key, terminal: { kind: "never_launched", receipt: { ...negative, proofDigest: canonicalDigest(negative) } } });
+      assert.equal(settled.closure, null); assert.equal(settled.verified, null); assert.equal(settled.probes[0]?.kind, "settled");
+      assert.deepEqual(await journal.advancePushReadback(db, key), settled, "Withdrawal cannot reset the retry delay or spend another probe");
+    } finally { await db.query("ROLLBACK TO SAVEPOINT withdrawal_preview"); await db.query("RELEASE SAVEPOINT withdrawal_preview"); }
     for (const kind of ["pause", "freeze"] as const) {
       await db.query("SAVEPOINT before_read_seal");
       try {

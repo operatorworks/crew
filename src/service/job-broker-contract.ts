@@ -159,10 +159,10 @@ export const brokerWorkspacePreparation = brokerWorkspaceScope.extend({ version:
 export const brokerRegistry = brokerRegistryIdentity.extend({ version: z.literal(1),
   jobs: z.array(brokerAuthority).max(1024), attempts: z.array(brokerAttempt).max(4096) }).refine(value => {
   const owned = brokerOwnedPhysicalScopes(value);
+  const identifiers = brokerAttemptIds(value);
   return new Set(value.jobs.map(job => job.jobId)).size === value.jobs.length &&
     new Set(value.attempts.map(attempt => attempt.operationId)).size === value.attempts.length &&
-    new Set(value.attempts.map(attempt => attempt.attemptId)).size === value.attempts.length &&
-    owned.length <= 4096 && new Set(owned.map(record => record.attemptId)).size === owned.length &&
+    owned.length <= 4096 && new Set(identifiers).size === identifiers.length &&
     value.attempts.every(attempt => value.jobs.some(job => job.jobId === attempt.jobId && job.generation >= attempt.generation) &&
       (!attempt.reads || attempt.reads.every(probe => probe.permission.installationId === value.installationId && probe.permission.instanceId === value.instanceId)) &&
       (!("start" in attempt.phase) || (attempt.phase.start.installationId === value.installationId && attempt.phase.start.instanceId === value.instanceId)) &&
@@ -179,8 +179,15 @@ export function brokerOwnedPhysicalScopes(value: { attempts: BrokerAttempt[] }) 
     const owner = brokerTarget.strip().parse(attempt), phase = attempt.phase;
     records.push({ kind: "original", owner, attemptId: attempt.attemptId, physical: brokerAttemptScope(attempt),
       unproven: phase.kind !== "completed" && phase.kind !== "retired" && !(phase.kind === "uncertain" && phase.death) });
-    for (const probe of attempt.reads ?? []) records.push({ kind: "push_read", owner, attemptId: probe.permission.probeId,
-      physical: brokerPushReadScope(probe), unproven: brokerPushReadUnproven(probe) });
+    for (const probe of attempt.reads ?? []) {
+      if (probe.phase.kind === "never_launched" || probe.phase.kind === "uncertain" && probe.phase.launch.kind === "not_started") continue;
+      records.push({ kind: "push_read", owner, attemptId: probe.permission.probeId,
+        physical: brokerPushReadScope(probe), unproven: brokerPushReadUnproven(probe) });
+    }
   }
   return records;
+}
+/** An identifier remains spent even when no native launch was authorized. */
+export function brokerAttemptIds(value: { attempts: BrokerAttempt[] }) {
+  return value.attempts.flatMap(attempt => [attempt.attemptId, ...(attempt.reads ?? []).map(probe => probe.permission.probeId)]);
 }

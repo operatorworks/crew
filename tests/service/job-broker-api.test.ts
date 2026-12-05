@@ -11,6 +11,8 @@ import { brokerApiRequest, brokerApiReply, brokerCoverage, brokerCoverageSettled
 import { JobBrokerClient, BrokerClientRefused } from "../../src/service/job-broker-client.ts";
 import { jobBrokerConfiguration, jobBrokerPolicyDigest } from "../../src/service/job-broker-configuration.ts";
 import { openJobBroker, readJobBrokerConfiguration, jobBrokerServer } from "../../src/service/job-broker-service.ts";
+import { syntheticPushReadback } from "./job-push-readback-fixture.ts";
+import { pushReadPermissionTarget } from "../../src/service/job-push-readback-contract.ts";
 
 const identity = () => ({ installationId: randomUUID(), instanceId: randomUUID(), policyDigest: "f".repeat(64) });
 test("ordinary callers cannot read Root configuration, open a backend, or start the private server", async () => {
@@ -25,7 +27,7 @@ test("configuration pins credential and control identities while password rotati
   const value = jobBrokerConfiguration.parse({ version: 1, installationId, instanceId, directory: "/var/lib/crew/broker", databaseUrl: "postgresql://broker:owned-password@localhost/fixture",
     executionUid: 1000, workspaces: { socket: "/run/allocator/socket", poolPath: "/pool", poolUuid: randomUUID(), device: "7", policyDigest: "a".repeat(64), executionGid: 1000, writableUid: 65536, writableGid: 65536 },
     credentials: { credentialUid: 2000, github: { kind: "gh_hosts_file", path: "/selected/hosts.yml", ownerUid: 1000, account: "selected" }, ssh: null },
-    dispatch: { launcher: "/opt/crew/launch", node: "/opt/crew/node", worker: "/opt/crew/worker.ts", programs: { credentialHelper: "/opt/crew/helper", hooksDirectory: "/opt/crew/hooks" }, cgroupRoot: "/sys/fs/cgroup/crew", credentialUid: 2000, credentialGid: 2000 },
+    dispatch: { launcher: "/opt/crew/launch", node: "/opt/crew/node", worker: "/opt/crew/worker.ts", readWorker: "/opt/crew/read-worker.ts", programs: { credentialHelper: "/opt/crew/helper", hooksDirectory: "/opt/crew/hooks" }, cgroupRoot: "/sys/fs/cgroup/crew", credentialUid: 2000, credentialGid: 2000 },
     api: { socket: "/run/broker/socket", clientGid: 3000 } });
   assert.equal(jobBrokerPolicyDigest(value), jobBrokerPolicyDigest({ ...value, databaseUrl: "postgresql://broker:rotated-password@localhost/fixture" }));
   assert.notEqual(jobBrokerPolicyDigest(value), jobBrokerPolicyDigest({ ...value, credentials: { ...value.credentials, github: { ...value.credentials.github, account: "other" } } }));
@@ -45,6 +47,10 @@ test("coverage exposes orphan scopes and manager work, and quiescence is bound t
   const occupied = brokerCoverage.parse({ ...empty, scopes: [orphan], orphanedScopes: [orphan] });
   assert.equal(brokerCoverageSettledFor(occupied, scope, true), false);
   const target = { ...scope, ownerId: "fixture", operationId: randomUUID(), attemptId: randomUUID(), backend: "broker", inputDigest: "a".repeat(64), preparedDigest: "b".repeat(64) };
+  const remote = { original: target, probeId: randomUUID(), permissionDigest: "c".repeat(64) };
+  const reconciling = brokerCoverage.parse({ ...empty, remoteReads: [{ target: remote, cleanupFailed: false }] });
+  assert.equal(brokerCoverageSettledFor(reconciling, scope, true), false);
+  assert.equal(brokerCoverage.safeParse({ ...reconciling, remoteReads: [...reconciling.remoteReads ?? [], ...reconciling.remoteReads ?? []] }).success, false);
   const copying = brokerCoverage.parse({ ...empty, inflight: [{ target, cleanupFailed: false }] });
   assert.equal(brokerCoverageSettledFor(copying, scope, true), false);
   const preparing = brokerCoverage.parse({ ...empty, preparations: [{ ...scope, adoptionId: empty.registry.jobs[0].adoptionId }] });
@@ -83,6 +89,26 @@ test("operation replies must retain the original owner, attempt and both compare
   if (reply.action !== "dispatch") assert.fail();
   for (const changed of [{ ownerId: "another-owner" }, { attemptId: randomUUID() }, { inputDigest: "0".repeat(64) }])
     assert.equal(brokerReplyMatches(request, { ...reply, attempt: { ...reply.attempt, ...changed } }), false);
+});
+test("read replies bind the entire permission and status target without granting another read", () => {
+  const { permission } = syntheticPushReadback(), epoch = { ...identity(), installationId: permission.installationId, instanceId: permission.instanceId };
+  const probe = { permission, phase: { kind: "intent" as const } };
+  const dispatch = brokerApiRequest.parse({ version: 1, expectedIdentity: epoch, action: "read_dispatch", input: permission });
+  const reply = brokerApiReply.parse({ version: 1, identity: epoch, action: "read_dispatch", probe });
+  assert.equal(brokerReplyMatches(dispatch, reply), true);
+  if (reply.action !== "read_dispatch") assert.fail();
+  for (const changed of [{ probeId: randomUUID() }, { authorizationDigest: "0".repeat(64) }, { readEpoch: permission.readEpoch - 1 }])
+    assert.equal(brokerReplyMatches(dispatch, { ...reply, probe: { ...probe, permission: { ...permission, ...changed } } }), false);
+  const target = pushReadPermissionTarget(permission);
+  const status = brokerApiRequest.parse({ version: 1, expectedIdentity: epoch, action: "read_status", input: target });
+  if (status.action !== "read_status") assert.fail();
+  const statusReply = brokerApiReply.parse({ version: 1, identity: epoch, action: "read_status", probe, settled: false });
+  assert.equal(brokerReplyMatches(status, statusReply), true);
+  assert.equal(brokerReplyMatches(status, { ...statusReply, identity: { ...epoch, instanceId: randomUUID() } }), false);
+  for (const changed of [{ probeId: randomUUID() }, { permissionDigest: "0".repeat(64) }, { original: { ...target.original, ownerId: "other-owner" } }])
+    assert.equal(brokerReplyMatches({ ...status, input: { ...target, ...changed } }, statusReply), false);
+  assert.equal(brokerApiRequest.safeParse({ ...status, input: { ...target, nonce: "0".repeat(64) } }).success, false);
+  assert.equal(brokerApiReply.safeParse({ ...statusReply, settled: undefined }).success, false);
 });
 test("the client refuses an ordinary-owned Unix peer before sending a request", async t => {
   assert.notEqual(process.getuid?.(), 0);

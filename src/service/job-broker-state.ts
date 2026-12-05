@@ -8,12 +8,12 @@ import { z } from "zod";
 import { canonicalDigest } from "./canonical-json.ts";
 import { effectScope } from "./job-operation-contract.ts";
 import { physicalStartDecision } from "./job-physical-start-contract.ts";
-import { brokerAdoption, brokerAttempt, brokerDeath, brokerExit, brokerHandle, brokerIntent, brokerOwnedPhysicalScopes, brokerRegistry, brokerRegistryIdentity, brokerScope, brokerTarget, brokerRefusalCode, type BrokerAttempt } from "./job-broker-contract.ts";
+import { brokerAdoption, brokerAttempt, brokerAttemptIds, brokerDeath, brokerExit, brokerHandle, brokerIntent, brokerOwnedPhysicalScopes, brokerRegistry, brokerRegistryIdentity, brokerScope, brokerTarget, brokerRefusalCode, type BrokerAttempt } from "./job-broker-contract.ts";
 import { operationResult } from "./job-operation-contract.ts";
 import { brokerReadSeal } from "./job-broker-read-contract.ts";
 import { brokerPushReadProbe, brokerPushReadLost, brokerPushReadUnproven, type BrokerPushReadProbe } from "./job-broker-read-state-contract.ts";
 import { pushOriginalEvidence, pushReadbackPolicy, pushReadPermission, pushReadPermissionTarget, pushReadTarget,
-  pushReadStartDecision, pushReadReceipt } from "./job-push-readback-contract.ts";
+  pushReadStartDecision, pushReadReceipt, pushReadJournalProbe, pushReadNeverLaunchedReceipt } from "./job-push-readback-contract.ts";
 
 const identity = brokerRegistryIdentity;
 // Full facts, worst JSON escaping of the 32 KiB display, and process receipts.
@@ -150,6 +150,7 @@ export class BrokerState {
         return { fresh: false, attempt: structuredClone(prior) };
       }
       this.authority(value, true);
+      if (brokerAttemptIds(this.value).includes(value.attemptId)) return refuse("broker_conflict");
       if (brokerOwnedPhysicalScopes(this.value).filter(record => record.unproven).length >= 4) return refuse("broker_busy");
       const attempt = brokerAttempt.parse({ ...value, phase: { kind: "intent" } });
       const pending = [...this.value.attempts, attempt];
@@ -204,7 +205,9 @@ export class BrokerState {
     return this.serial(async () => {
       const attempt = this.observation(permission.original), prior = attempt.reads?.find(probe => probe.permission.probeId === permission.probeId);
       if (prior) return { fresh: false, probe: structuredClone(this.readProbe(target).probe) };
-      this.readAdmitted(permission);
+      // Accounting an immutable permission is not permission to fork. A
+      // sealed request must still retain its identifier and no-start outcome.
+      this.authority(permission.original);
       if (attempt.reads?.some(brokerPushReadUnproven)) return refuse("broker_busy");
       const phase = attempt.phase;
       if (attempt.prepared.version !== 3 || phase.kind !== "uncertain" || phase.launch.kind !== "spent" || !phase.death ||
@@ -212,7 +215,7 @@ export class BrokerState {
       const original = pushOriginalEvidence.parse({ target: permission.original, handle: phase.launch.handle, start: phase.launch.start,
         exit: phase.closeObservation ?? { kind: "unobserved" }, death: phase.death });
       if (canonicalDigest(original) !== permission.originalEvidenceDigest || permission.ordinal !== (attempt.reads?.length ?? 0) + 1 ||
-        brokerOwnedPhysicalScopes(this.value).some(record => record.attemptId === permission.probeId)) return refuse("broker_conflict");
+        brokerAttemptIds(this.value).includes(permission.probeId)) return refuse("broker_conflict");
       const owned = brokerOwnedPhysicalScopes(this.value);
       if (owned.filter(record => record.unproven).length >= 4) return refuse("broker_busy");
       if (owned.length >= 4096) return refuse("broker_capacity");
@@ -226,12 +229,20 @@ export class BrokerState {
   readStatus(input: unknown) {
     const target = pushReadTarget.parse(input); return this.serial(async () => structuredClone(this.readProbe(target).probe));
   }
+  beginReadLaunch(input: unknown) {
+    const target = pushReadTarget.parse(input);
+    return this.serial(async () => {
+      const { probe } = this.readProbe(target); this.readAdmitted(probe.permission);
+      if (probe.phase.kind !== "intent") return hold();
+      return this.replaceRead(target, { ...probe, phase: { kind: "launching" } });
+    });
+  }
   retainReadHandle(input: unknown, handleInput: unknown) {
     const target = pushReadTarget.parse(input), handle = brokerHandle.parse(handleInput);
     return this.serial(async () => {
       const { probe } = this.readProbe(target); this.readAdmitted(probe.permission);
       if (probe.phase.kind === "gated" && canonicalDigest(probe.phase.handle) === canonicalDigest(handle)) return structuredClone(probe);
-      if (probe.phase.kind !== "intent" || probe.phase.closeObservation) return hold();
+      if (probe.phase.kind !== "launching" || probe.phase.closeObservation) return hold();
       return this.replaceRead(target, { ...probe, phase: { kind: "gated", handle } });
     });
   }
@@ -257,6 +268,7 @@ export class BrokerState {
     const target = pushReadTarget.parse(input), exit = brokerExit.parse(exitInput);
     return this.serial(async () => {
       const { probe } = this.readProbe(target), { phase } = probe;
+      if (phase.kind === "intent" || phase.kind === "never_launched" || phase.kind === "uncertain" && phase.launch.kind === "not_started") return refuse("broker_conflict");
       const prior = phase.kind === "completed" ? phase.receipt.exit : phase.closeObservation;
       if (prior) { if (canonicalDigest(prior) !== canonicalDigest(exit)) return refuse("broker_conflict"); return structuredClone(probe); }
       if (phase.kind === "completed") return refuse("broker_conflict");
@@ -272,6 +284,16 @@ export class BrokerState {
       if (canonicalDigest(phase.handle) !== canonicalDigest(receipt.handle) || canonicalDigest(phase.start) !== canonicalDigest(receipt.start) ||
         phase.closeObservation && canonicalDigest(phase.closeObservation) !== canonicalDigest(receipt.exit)) return refuse("broker_conflict");
       return this.replaceRead(target, { ...probe, phase: { kind: "completed", receipt } });
+    });
+  }
+  completeReadUnlaunched(input: unknown, receiptInput: unknown, withdrawnInput: unknown) {
+    const target = pushReadTarget.parse(input), receipt = pushReadNeverLaunchedReceipt.parse(receiptInput), withdrawn = pushReadJournalProbe.parse(withdrawnInput);
+    return this.serial(async () => {
+      const { probe } = this.readProbe(target), { phase } = probe;
+      if (phase.kind === "never_launched" && canonicalDigest(phase.receipt) === canonicalDigest(receipt)) return structuredClone(probe);
+      if (withdrawn.kind !== "revoked" || canonicalDigest(withdrawn.permission) !== canonicalDigest(probe.permission) ||
+        !(phase.kind === "intent" || phase.kind === "uncertain" && phase.launch.kind === "not_started")) return hold();
+      return this.replaceRead(target, { ...probe, phase: { kind: "never_launched", receipt } });
     });
   }
   markReadUncertain(input: unknown, reason: "launch_unproven" | "result_unproven") {

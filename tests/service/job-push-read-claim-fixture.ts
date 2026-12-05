@@ -41,7 +41,8 @@ export async function exerciseCommittedPushReadClaim(input: Parameters<typeof pr
       const physical = new JobPhysicalStarts(limited);
       await assert.rejects(physical.inspectPushRead(target), PhysicalStartRefused);
       await assert.rejects(physical.claimPushRead(request), PhysicalStartRefused);
-      await f.pool.query(`GRANT EXECUTE ON FUNCTION birbcrew_ts.inspect_job_push_read(jsonb),birbcrew_ts.claim_job_push_read(jsonb) TO "${role}"`);
+      await assert.rejects(physical.withdrawPushRead(target), PhysicalStartRefused);
+      await f.pool.query(`GRANT EXECUTE ON FUNCTION birbcrew_ts.inspect_job_push_read(jsonb),birbcrew_ts.claim_job_push_read(jsonb),birbcrew_ts.withdraw_job_push_read(jsonb) TO "${role}"`);
       assert.deepEqual(await physical.inspectPushRead(target), first);
       await assert.rejects(limited.query("SELECT push_readback FROM birbcrew_ts.job_operations"), { code: "42501" });
       await assert.rejects(limited.query("UPDATE birbcrew_ts.job_operations SET push_readback=NULL"), { code: "42501" });
@@ -57,6 +58,7 @@ export async function exerciseCommittedPushReadClaim(input: Parameters<typeof pr
       const claimed = decisions.find(decision => decision.kind === "claimed"); assert.ok(claimed);
       assert.deepEqual(decisions[0].receipt, decisions[1].receipt);
       const saved = await new JobPhysicalStarts(f.pool).inspectPushRead(target); assert.equal(saved.kind, "claimed");
+      assert.deepEqual(await physical.withdrawPushRead(target), saved, "Withdrawal cannot revoke or erase a committed start");
       assert.deepEqual(saved.start, claimed.receipt, "A separate connection sees the claim before the service returns permission");
       const after = await f.store.transaction(db => journal.get(db, { ownerId: key.ownerId, operationId: key.operationId }));
       assert.deepEqual(after, before); assert.equal(await nonce(), originalNonce);
@@ -66,6 +68,7 @@ export async function exerciseCommittedPushReadClaim(input: Parameters<typeof pr
       assert.equal((await f.store.transaction(db => f.executions.get(db, { ownerId: scope.ownerId, jobId: scope.jobId })))?.state.kind, "released");
       await f.pool.query("UPDATE birbcrew_ts.recovery_control SET phase='frozen',generation=$1 WHERE singleton", [randomUUID()]);
       assert.deepEqual(await physical.inspectPushRead(target), saved);
+      assert.deepEqual(await physical.withdrawPushRead(target), saved);
       assert.deepEqual(await physical.claimPushRead({ ...request, nonce: "0".repeat(64) }), { kind: "spent", receipt: claimed.receipt });
     } finally { await limited.end(); }
   } finally { await f.pool.query(`DROP OWNED BY "${role}"`); await f.pool.query(`DROP ROLE "${role}"`); }

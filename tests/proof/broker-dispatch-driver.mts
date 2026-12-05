@@ -25,6 +25,8 @@ import { brokerLaunchReceipt } from "../../src/service/job-broker-launch-contrac
 import { qualifyBrokerArtifacts } from "./broker-artifacts-guest.mts";
 import { checkoutSourceSelection } from "../../src/service/job-checkout-source-contract.ts";
 import { candidateSourceBytes } from "../../src/service/job-candidate-stream.ts";
+import { syntheticPushReadback } from "../service/job-push-readback-fixture.ts";
+import { pushReadPermissionTarget } from "../../src/service/job-push-readback-contract.ts";
 
 assert.equal(process.getuid?.(), 0); assert.equal(process.argv[2], "--config");
 assert.equal(process.argv[1], "/opt/crew-candidate-allocator/tests/proof/broker-dispatch-driver.mts");
@@ -89,6 +91,19 @@ try {
     const now=await Promise.all([config.ssh.identityFile,config.ssh.knownHostsFile].map(path=>lstat(path,{bigint:true})));
     assert.deepEqual(now.map(info=>info.atimeNs),sshBefore.map(info=>info.atimeNs));
   }
+  // A syntactically valid permission is insufficient. Both actual Unix API
+  // calls must refuse an identifier absent from SQL/Root, without a child.
+  const missingPermission = syntheticPushReadback().permission;
+  const missingTarget = pushReadPermissionTarget(missingPermission);
+  const beforeMissing = await broker.inventory();
+  await assert.rejects(broker.readDispatch(missingPermission), BrokerClientRefused);
+  await assert.rejects(broker.readStatus(missingTarget), BrokerClientRefused);
+  await until(async () => !(await broker.inventory()).remoteReads?.length);
+  const afterMissing = await broker.inventory();
+  assert.deepEqual(afterMissing.registry, beforeMissing.registry);
+  assert.deepEqual(afterMissing.scopes, beforeMissing.scopes);
+  await sshSourcesUnloaded();
+  assert.equal((await lstat(config.credentialsFile, { bigint: true })).atimeNs, before.atimeNs);
   const workspace = await broker.prepareWorkspace({ jobId: config.sql.jobId, generation: 1, adoptionId });
   assert.equal(workspace.workspaceLeaseDigest, canonicalDigest(config.lease));
   assert.deepEqual(workspace.identity, opened.api.identity);
@@ -329,6 +344,7 @@ try {
   await assert.rejects(opened.broker.dispatch(intent(false)), /broker_recovery_required/);
   orphan.stdin?.destroy(); orphan.kill("SIGKILL"); await orphanClosed;
   evidence = { productionDispatch: "passed", actualSqlClaimRefused: true, gatedNativeScopes: 3, deniedRequestsDidNotReadCredential: true,
+    readApiRefusedMissingPermission: true, readStatusDidNotLaunch: true,
     deniedRequestsMadeNoWorkerResult: true, duplicateDidNotLaunch: true, stopWaitedForActualSqlAndCandidateDescriptors: true,
     sourceDescriptorsClosed: true, allThreeScopesPhysicallyDead: true, originalCloseReceiptsRetained: true, newBrokerCatalogTools: "read_github_issue,fetch_repository",
     candidateStream: { actualRootRetainedBytes: true, unprivilegedClientUid: candidateStream.uid, missingCandidateRefused: true, cancelledReadJoined: true, sealedReadRefused: true, malformedResponsesRejectedWithoutRetry: true },

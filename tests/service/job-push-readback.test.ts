@@ -12,17 +12,19 @@ import { brokerPushReadProbe, brokerPushReadLost, brokerPushReadScope, brokerPus
 
 test("Root read restart preserves each physical stage and actual close without inferring completion", () => {
   const { permission, read } = syntheticPushReadback();
-  for (const phase of [{ kind: "intent" }, { kind: "gated", handle: read.handle },
+  for (const phase of [{ kind: "intent" }, { kind: "launching" }, { kind: "gated", handle: read.handle },
     { kind: "gate_spent", handle: read.handle, start: read.start }, { kind: "running", handle: read.handle, start: read.start }]) {
     const observed = { kind: "signal", signal: 9 };
-    const saved = brokerPushReadProbe.parse({ permission, phase: { ...phase, closeObservation: observed } });
+    const saved = brokerPushReadProbe.parse({ permission, phase: phase.kind === "intent" ? phase : { ...phase, closeObservation: observed } });
     const lost = brokerPushReadLost(saved, "service_restarted"); assert.equal(lost.phase.kind, "uncertain");
     if (lost.phase.kind !== "uncertain") assert.fail();
-    assert.deepEqual(lost.phase.closeObservation, observed); assert.equal(lost.phase.death, null); assert.equal(brokerPushReadUnproven(lost), true);
+    assert.deepEqual(lost.phase.closeObservation, phase.kind === "intent" ? undefined : observed); assert.equal(lost.phase.death, null);
+    assert.equal(brokerPushReadUnproven(lost), phase.kind !== "intent");
+    if (phase.kind === "intent" || phase.kind === "launching") assert.equal(lost.phase.launch.kind, phase.kind === "intent" ? "not_started" : "intent");
     assert.deepEqual(brokerPushReadLost(lost, "cancelled"), lost); assert.equal("receipt" in lost.phase, false);
-    const scope = brokerPushReadScope(lost); assert.equal(scope?.attemptId ?? null, phase.kind === "intent" ? null : permission.probeId);
+    const scope = brokerPushReadScope(lost); assert.equal(scope?.attemptId ?? null, phase.kind === "intent" || phase.kind === "launching" ? null : permission.probeId);
     const terminal = { ...lost, phase: { ...lost.phase, death: read.death } };
-    if (phase.kind === "intent") assert.equal(brokerPushReadProbe.safeParse(terminal).success, false);
+    if (phase.kind === "intent" || phase.kind === "launching") assert.equal(brokerPushReadProbe.safeParse(terminal).success, false);
     else assert.equal(brokerPushReadUnproven(brokerPushReadProbe.parse(terminal)), false);
   }
   const completed = brokerPushReadProbe.parse({ permission, phase: { kind: "completed", receipt: read } });

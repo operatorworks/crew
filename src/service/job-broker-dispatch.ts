@@ -1,16 +1,12 @@
-import { constants } from "node:fs";
-import { lstat, open, realpath, type FileHandle } from "node:fs/promises";
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { randomBytes, createHash } from "node:crypto";
-import { dirname, join } from "node:path";
+import { realpath } from "node:fs/promises";
+import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import { join } from "node:path";
 import { Readable } from "node:stream";
-import { constants as osConstants } from "node:os";
 import { pipeline } from "node:stream/promises";
 import { z } from "zod";
 import { canonicalDigest } from "./canonical-json.ts";
 import { brokerIntent, brokerTarget, brokerRecipeViewMode, type BrokerAttempt } from "./job-broker-contract.ts";
-import { brokerLaunchReceipt } from "./job-broker-launch-contract.ts";
-import { brokerWorkerDiagnostic, brokerWorkerInput, brokerWorkerOutput, brokerWorkerOutputMatches } from "./job-broker-worker-contract.ts";
+import { brokerWorkerInput, brokerWorkerOutput, brokerWorkerOutputMatches } from "./job-broker-worker-contract.ts";
 import { brokerDispatchConfiguration } from "./job-broker-program-contract.ts";
 import { brokerWorkerFrame } from "./job-broker-wire.ts";
 import { BrokerState, BrokerStateRefused } from "./job-broker-state.ts";
@@ -20,58 +16,24 @@ import type { JobWorkspaces } from "./job-workspace-client.ts";
 import type { JobBrokerCredentials } from "./job-broker-credentials.ts";
 import type { JobBrokerCandidates } from "./job-broker-candidates.ts";
 import type { brokerWorkspaceLease } from "./job-workspace-contract.ts";
+import { launchBrokerNative, requireProtectedBrokerProgram as protectedProgram } from "./job-broker-native-launch.ts";
+import { readBrokerNativeOutput } from "./job-broker-native-output.ts";
 
 export type BrokerDispatchOptions = { state: BrokerState; processes: BrokerProcesses; starts: JobPhysicalStarts; workspaces: JobWorkspaces;
   credentials: JobBrokerCredentials; candidates: JobBrokerCandidates; configuration: z.infer<typeof brokerDispatchConfiguration> };
+
 const hold = () => new BrokerStateRefused("broker_recovery_required");
 type Intent = z.infer<typeof brokerIntent>;
 type Lease = z.infer<typeof brokerWorkspaceLease>;
 type Task = { intent: Intent; cancellation: AbortController; reserved: ReturnType<typeof Promise.withResolvers<BrokerAttempt>>;
   done: ReturnType<typeof Promise.withResolvers<void>>; child: ChildProcessWithoutNullStreams | null; failed: boolean };
 
-async function protectedProgram(path: string, executable: boolean, directory = false) {
-  if (await realpath(path) !== path) throw hold();
-  for (let parent = dirname(path); ; parent = dirname(parent)) {
-    const info = await lstat(parent); if (!info.isDirectory() || info.uid !== 0 || (info.mode & 0o022)) throw hold();
-    if (parent === "/") break;
-  }
-  const info = await lstat(path);
-  if (info.uid !== 0 || (info.mode & 0o022) || (directory ? !info.isDirectory() : !info.isFile() || info.nlink !== 1 || (executable && !(info.mode & 0o111)))) throw hold();
-}
-
 /** Read output only after the caller has independently proved the whole
  * native scope dead. No pathname or metadata comes from worker output. */
 async function output(lease: Lease, input: z.infer<typeof brokerWorkerInput>, signal: AbortSignal) {
-  const handles: FileHandle[] = [];
-  try {
-    const root = await open(lease.root, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW); handles.push(root);
-    const info = await root.stat({ bigint: true });
-    if (info.uid !== 0n || (info.mode & 0o7777n) !== 0o700n || info.dev.toString() !== lease.device || info.ino.toString() !== lease.rootInode) throw hold();
-    let parent = root;
-    for (const name of ["output", input.intent.attemptId]) {
-      const child = await open(`/proc/self/fd/${parent.fd}/${name}`, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW); handles.push(child);
-      const metadata = await child.stat({ bigint: true });
-      if (metadata.uid !== BigInt(lease.credentialUid) || metadata.gid !== BigInt(lease.credentialGid) || metadata.dev.toString() !== lease.device || (metadata.mode & 0o7777n) !== 0o700n) throw hold();
-      parent = child;
-    }
-    const file = await open(`/proc/self/fd/${parent.fd}/result.json`, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); handles.push(file);
-    const before = await file.stat({ bigint: true });
-    if (!before.isFile() || before.uid !== BigInt(lease.credentialUid) || before.gid !== BigInt(lease.credentialGid) || before.nlink !== 1n ||
-      (before.mode & 0o7777n) !== 0o400n || before.dev.toString() !== lease.device || before.size < 1n || before.size > 8n * 1024n ** 2n) throw hold();
-    const chunks: Buffer[] = []; let size = 0;
-    for (;;) {
-      signal.throwIfAborted(); const buffer = Buffer.alloc(65536), next = await file.read(buffer, 0, buffer.length, null);
-      if (!next.bytesRead) break; size += next.bytesRead; if (size > Number(before.size)) throw hold(); chunks.push(buffer.subarray(0, next.bytesRead));
-    }
-    const after = await file.stat({ bigint: true });
-    if (size !== Number(before.size) || after.nlink !== 1n || after.ctimeNs !== before.ctimeNs || after.mtimeNs !== before.mtimeNs || after.size !== before.size) throw hold();
-    const bytes = Buffer.concat(chunks), value = brokerWorkerOutput.parse(JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes)));
-    if (!brokerWorkerOutputMatches(input, value)) throw hold();
-    return { value, digest: createHash("sha256").update(bytes).digest("hex") };
-  } finally {
-    const results = await Promise.allSettled(handles.map(file => file.close()));
-    if (results.some(result => result.status === "rejected")) throw hold();
-  }
+  const { bytes, digest } = await readBrokerNativeOutput({ lease, attemptId: input.intent.attemptId, maximumBytes: 8 * 1024 ** 2, signal });
+  const value = brokerWorkerOutput.parse(JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes)));
+  if (!brokerWorkerOutputMatches(input, value)) throw hold(); return { value, digest };
 }
 
 /** All dependencies are actual physical services. There is no injectable
@@ -108,7 +70,7 @@ export class BrokerDispatch {
   seal(scope: { jobId: string; generation: number }) {
     return this.serial(async () => {
       try { await this.options.state.beginTermination(scope); }
-      finally { for (const task of this.tasks.values()) if (task.intent.jobId === scope.jobId) { task.cancellation.abort(); task.child?.stdin.destroy(); } }
+      finally { for (const task of this.tasks.values()) if (task.intent.jobId === scope.jobId && task.intent.generation <= scope.generation) { task.cancellation.abort(); task.child?.stdin.destroy(); } }
     });
   }
   stopAdmission() { this.closed = true; }
@@ -123,51 +85,12 @@ export class BrokerDispatch {
   }
   private launch(task: Task, lease: Lease) {
     return this.serial(async () => {
-      const { state } = this.options, intent = task.intent;
-      const saved = await state.status(brokerTarget.strip().parse(intent)), registry = await state.snapshot();
+      const { state } = this.options, intent = task.intent, target = brokerTarget.strip().parse(intent);
+      const saved = await state.status(target), registry = await state.snapshot();
       if (saved.phase.kind !== "intent" || !registry.jobs.some(job => job.jobId === intent.jobId && job.generation === intent.generation && job.phase === "active")) throw hold();
       task.cancellation.signal.throwIfAborted(); if (this.closed) throw hold();
-      const nonce = randomBytes(32).toString("hex"), config = this.config;
-      const child = spawn(config.launcher, [config.cgroupRoot, intent.attemptId, String(config.credentialUid), String(config.credentialGid), config.node, config.worker,
-        nonce, lease.root, String(lease.projectId), lease.rootInode, brokerRecipeViewMode(intent.prepared.recipe), String(process.pid)], { env: {}, stdio: ["pipe", "pipe", "pipe"] });
-      task.child = child;
-      const ready = Promise.withResolvers<z.infer<typeof brokerLaunchReceipt>>(), closed = Promise.withResolvers<{ code: number | null; signal: NodeJS.Signals | null }>();
-      let pending = Buffer.alloc(0), received = false, diagnostics = 0;
-      const fail = () => { clearTimeout(timer); ready.reject(hold()); task.cancellation.abort(); child.stdin.destroy(); child.kill("SIGKILL"); };
-      const timer = setTimeout(fail, 10000);
-      child.stdin.on("error", () => {});
-      child.once("error", fail);
-      let diagnosticBytes=Buffer.alloc(0);
-      child.stderr.on("data", bytes => {
-        diagnostics += bytes.length;if(diagnostics>16384){fail();return;}
-        diagnosticBytes=Buffer.concat([diagnosticBytes,bytes]);
-        for(let newline=diagnosticBytes.indexOf(10);newline>=0;newline=diagnosticBytes.indexOf(10)) {
-          const line=diagnosticBytes.subarray(0,newline);diagnosticBytes=diagnosticBytes.subarray(newline+1);
-          try {const diagnostic=brokerWorkerDiagnostic.safeParse(JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(line)));
-            if(diagnostic.success)process.stderr.write(JSON.stringify({...diagnostic.data,jobId:intent.jobId,attemptId:intent.attemptId})+"\n");
-          } catch {}
-        }
-      });
-      child.stdout.on("data", bytes => {
-        if (received || pending.length + bytes.length > 16384) { fail(); return; }
-        pending = Buffer.concat([pending, bytes]); const newline = pending.indexOf(10); if (newline < 0) return;
-        try {
-          if (newline !== pending.length - 1) throw hold();
-          const value = brokerLaunchReceipt.parse(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(pending.subarray(0, newline))));
-          if (value.attemptId !== intent.attemptId || value.nonce !== nonce || value.pid !== child.pid) throw hold();
-          received = true; clearTimeout(timer); ready.resolve(value);
-        } catch { fail(); }
-      });
-      const cancel = () => fail(); task.cancellation.signal.addEventListener("abort", cancel, { once: true });
-      child.once("close", (code, signal) => {
-        clearTimeout(timer); task.cancellation.signal.removeEventListener("abort", cancel); ready.reject(hold());
-        const observed = code !== null && signal === null ? { kind: "exit", code } :
-          code === null && signal !== null ? { kind: "signal", signal: osConstants.signals[signal] } : null;
-        void Promise.resolve().then(() => state.recordExit(brokerTarget.strip().parse(intent), observed)).then(
-          () => closed.resolve({ code, signal }), () => closed.reject(hold()));
-      });
-      ready.promise.catch(() => {}); closed.promise.catch(() => {});
-      return { child, ready: ready.promise, closed: closed.promise, nonce };
+      return launchBrokerNative({ task, attemptId: intent.attemptId, jobId: intent.jobId, configuration: this.config, worker: this.config.worker,
+        lease, mode: brokerRecipeViewMode(intent.prepared.recipe), recordExit: observed => state.recordExit(target, observed) });
     });
   }
   private async run(task: Task) {

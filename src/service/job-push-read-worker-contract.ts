@@ -5,6 +5,7 @@ import { brokerCredentialMaterial } from "./job-broker-credential-contract.ts";
 import { brokerWorkerPrograms } from "./job-broker-program-contract.ts";
 
 export const maximumPushReadWorkerInputBytes = 2 * 1024 ** 2;
+export const pushReadWorkerDiagnostic = z.strictObject({ event: z.literal("crew.broker.read_worker_refused"), code: z.literal("broker_read_unproven") });
 export const pushReadWorkerInput = z.strictObject({ version: z.literal(1), permission: pushReadPermission,
   credentials: brokerCredentialMaterial, programs: brokerWorkerPrograms, maxBytes: z.int().min(1048576).max(5 * 1024 ** 3) })
   .refine(value => value.credentials.kind === value.permission.plan.transport);
