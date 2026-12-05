@@ -135,7 +135,7 @@ try {
   assert.equal(relayVerified, true, "Actual SQL/Pi/runtime delivery gate must finish before the remaining runtime journey");
   const relayEvidence=z.object({releasedGenerations:z.array(z.int().positive()).min(1),checkout:z.object({kind:z.literal("passed"),
     realRootFetch:z.literal(true),realRuntimeCheckout:z.literal(true),independentGitReadback:z.literal(true),actualSqlPhysicalReceipts:z.literal(2),
-    nativeModelCalls:z.literal(5),existingAllocatedJobReused:z.literal(true),fullInstalledResultDeliveredAndAcknowledged:z.literal(true),retiredReadbackAndRepeatedAckPreservedResult:z.literal(true),
+    nativeModelCalls:z.literal(5),existingAllocatedJobReused:z.literal(true),fullInstalledResultDeliveredAndAcknowledged:z.literal(true),retiredReadbackAndRepeatedAckPreservedResult:z.literal(true),staleSqlAckRefused:z.literal(true),
     stopped:z.literal(true),containerId:z.string().regex(/^[a-f0-9]{64}$/)}),linkedOperation:z.object({kind:z.literal("passed"),
     originalEffectActuallyInterrupted:z.literal(true),automaticCleanupAndFullScope:z.literal(true),interruptPreservedThroughConsent:z.literal(true),
     exactNamedOperationCompleted:z.literal(true),originalUnknownPreserved:z.literal(true),realCustomReferenceReachedLaterModel:z.literal(true),modelRequests:z.literal(2),
