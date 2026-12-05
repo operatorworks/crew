@@ -1,7 +1,6 @@
 import { readFile, readdir, readlink } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { BrokerState, BrokerStateRefused } from "../../src/service/job-broker-state.ts";
-import { BrokerArchive, BrokerArchiveRefused } from "../../src/service/job-broker-archive.ts";
 import { BrokerLaunchSeals, type BrokerLaunchTarget } from "../../src/service/job-broker-launch-fence.ts";
 import { brokerTarget } from "../../src/service/job-broker-contract.ts";
 import { pushReadPermission, pushReadPermissionTarget, pushReadTarget } from "../../src/service/job-push-readback-contract.ts";
@@ -17,10 +16,6 @@ const state = await (config.create ? BrokerState.create : BrokerState.open).call
   lockDescriptor: Number(process.env.CREW_BROKER_STATE_FD ?? process.env.CREW_RUNTIME_STATE_FD),
 });
 const supervisor = config.processes ? new BrokerSupervision({ state, processes: await BrokerProcesses.open(config.processes) }) : null;
-const archiveConfiguration = { directory: config.directory, installationId: config.installationId,
-  instanceId: config.instanceId, policyDigest: config.policyDigest,
-  lockDescriptor: Number(process.env.CREW_BROKER_STATE_FD ?? process.env.CREW_RUNTIME_STATE_FD) };
-const archive = config.archive ? await BrokerArchive.open(archiveConfiguration) : null;
 function fence(target: BrokerLaunchTarget, input: unknown) {
   const mode = z.enum(["cancelled", "sealed", "wrong_target"]).optional().parse(input), owner = new BrokerLaunchSeals(), cancellation = new AbortController();
   if (mode === "cancelled") cancellation.abort();
@@ -42,7 +37,7 @@ function gate() {
 process.stdout.write('{"ready":true}\n');
 for await (const line of createInterface({ input: process.stdin })) {
   const { action, value, extra } = z.strictObject({ action: z.enum(["environment", "snapshot", "private-snapshot", "adopt", "reserve", "launch-check", "status", "handle", "spend", "running", "gate-writes", "gate-race", "exit", "complete", "ack", "seal", "uncertain", "discovered", "death", "quiesce", "supervised-inventory", "supervised-adopt", "supervised-terminate", "supervised-quiesce",
-    "read-sync", "read-seal", "read-reserve", "read-status", "read-launching", "read-handle", "read-spend", "read-running", "read-exit", "read-complete", "read-unlaunched", "read-uncertain", "read-discovered", "read-death", "read-removing", "read-removed", "ack-reconciled", "archive-publish", "archive-operation", "archive-physical", "archive-second", "archive-concurrent"]),
+    "read-sync", "read-seal", "read-reserve", "read-status", "read-launching", "read-handle", "read-spend", "read-running", "read-exit", "read-complete", "read-unlaunched", "read-uncertain", "read-discovered", "read-death", "read-removing", "read-removed", "ack-reconciled"]),
     value: z.unknown().optional(), extra: z.unknown().optional() }).parse(JSON.parse(line));
   try {
     let result: unknown;
@@ -98,24 +93,6 @@ for await (const line of createInterface({ input: process.stdin })) {
       case "read-removing": result = await state.beginReadRemoval(value); break;
       case "read-removed": result = await state.finishReadRemoval(value); break;
       case "ack-reconciled": result = await state.acknowledgeReconciled(value); break;
-      case "archive-publish": if (!archive) throw new Error("missing-archive"); result = await archive.publish(value); break;
-      case "archive-operation": if (!archive) throw new Error("missing-archive"); result = await archive.lookupOperation(value); break;
-      case "archive-physical": if (!archive) throw new Error("missing-archive"); result = await archive.lookupPhysical(value); break;
-      case "archive-second": result = await BrokerArchive.open(archiveConfiguration); break;
-      case "archive-concurrent": {
-        if (!archive) throw new Error("missing-archive");
-        let writes = 0, published = 0, done = false, publication: unknown;
-        const writing = (async () => { while (!done && writes < 2048) { await state.quiesce(extra); writes++; } })();
-        writing.catch(() => {});
-        try {
-          for (let index = 0; index < 64; index++) {
-            const receipt = await archive.publish(value); published++;
-            publication = { kind: "published", evidenceDigest: receipt.evidenceDigest };
-          }
-        } catch (error) { publication = { kind: "held", code: error instanceof BrokerArchiveRefused ? error.code : "invalid_input" }; }
-        finally { done = true; await writing; }
-        result = { publication, writes, published }; break;
-      }
       case "supervised-inventory": if (!supervisor) throw new Error("missing-supervisor"); result = await supervisor.inventory(); break;
       case "supervised-adopt": if (!supervisor) throw new Error("missing-supervisor"); result = await supervisor.adopt(value); break;
       case "supervised-terminate": if (!supervisor) throw new Error("missing-supervisor"); result = await supervisor.terminate(value); break;
@@ -124,6 +101,6 @@ for await (const line of createInterface({ input: process.stdin })) {
     process.stdout.write(JSON.stringify({ result }) + "\n");
   } catch (error) {
     if (supervisor) process.stderr.write(inspect(error, { depth: 5 }) + "\n");
-    process.stdout.write(JSON.stringify({ code: error instanceof BrokerStateRefused || error instanceof BrokerArchiveRefused ? error.code : "invalid_input" }) + "\n");
+    process.stdout.write(JSON.stringify({ code: error instanceof BrokerStateRefused ? error.code : "invalid_input" }) + "\n");
   }
 }

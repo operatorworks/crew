@@ -95,8 +95,6 @@ export async function qualifyBrokerArchive(input: { root: string; node: string; 
     assert.deepEqual(result(await manager.call("archive-publish", target)), receipt);
     assert.deepEqual(await Promise.all([receiptPath, operationPath, physicalPath].map(async path => (await lstat(path)).ino)), pins);
     const unrelated = { jobId: randomUUID(), generation: 1 };
-    assert.equal(result(await manager.call("adopt", { jobId: unrelated.jobId, previousGeneration: 0, adoptionId: randomUUID() })), 1);
-    result(await manager.call("seal", unrelated));
     const beforeConcurrent = brokerPrivateRegistry.parse(result(await manager.call("private-snapshot", null)));
     const concurrent = z.strictObject({ publication: z.unknown(), writes: z.int().positive(), published: z.int().nonnegative() })
       .parse(result(await manager.call("archive-concurrent", target, unrelated)));
@@ -174,6 +172,7 @@ export async function qualifyBrokerArchive(input: { root: string; node: string; 
       actualFreeByteAndInodeLimitsPreservedHotIntent: true, ownedCapacityMountsRemoved: true,
       archivePublicationDuringRegistryReplacement: true,
       concurrentPublications: concurrent.published, concurrentRegistryCommits: concurrent.writes,
+      concurrentRegistryWriter: "controlled_fixture_atomic_replacement",
       originalResourceAndSqlEvidence: "controlled_metadata_only", originalRemovalEnabled: false };
   } finally {
     for (const peer of tracked) { peer.child.kill("SIGKILL"); await peer.closed; }
