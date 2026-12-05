@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { isIP } from "node:net";
 import { spawn, execFileSync } from "node:child_process";
 import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -18,7 +19,15 @@ export async function networkFixtures(input: { docker: Docker; installationId: s
   // umask may narrow mkdir's requested mode; these contain synthetic witness
   // state only and must be writable by the container's mapped unprivileged UID.
   for (const name of ["dns", "canary"]) await chmod(join(directory, name), 0o777);
-  await writeFile(join(directory, "config/dns.json"), JSON.stringify({ mode: "redirect-private" }), { mode: 0o644 });
+  // The owned SSH receiver maps github.com to loopback in /etc/hosts. The
+  // resolved stub serves that alias over DNS too. These public-network checks
+  // must use the VM's actual upstream rather than the synthetic SSH mapping.
+  const resolver = await readFile("/run/systemd/resolve/resolv.conf","utf8");
+  const upstream = resolver.split("\n").flatMap(line => {
+    const match = /^nameserver\s+(\S+)\s*(?:#.*)?$/.exec(line.trim()); return match ? [match[1]] : [];
+  });
+  assert.ok(upstream.length > 0 && upstream.length <= 3 && upstream.every(server => isIP(server)),"Missing owned VM upstream resolver");
+  await writeFile(join(directory, "config/dns.json"), JSON.stringify({ mode: "redirect-private", upstream }), { mode: 0o644 });
   const routes = z.array(z.object({ prefsrc: z.ipv4() })).min(1).parse(JSON.parse(execFileSync("/usr/sbin/ip", ["-j", "-4", "route", "get", "192.0.2.1"], { encoding: "utf8" })));
   const host = routes[0].prefsrc;
   const config = { dns: ["10.240.255.12", "fd69:7:6372:ff::12"], canary: ["10.240.255.13", "fd69:7:6372:ff::13"], host };

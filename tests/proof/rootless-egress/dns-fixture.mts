@@ -5,6 +5,11 @@ import {Resolver} from 'node:dns/promises';
 import {appendFileSync,readFileSync,writeFileSync,statSync} from 'node:fs';
 import {addressAllowed} from '../../../src/service/webhook-target.ts';
 const upstream=new Resolver({timeout:1500,tries:1});
+const upstreamConfig=JSON.parse(readFileSync('/config/dns.json','utf8')).upstream;
+if(upstreamConfig!==undefined){
+ if(!Array.isArray(upstreamConfig)||!upstreamConfig.length||upstreamConfig.length>3||upstreamConfig.some(server=>typeof server!=='string'||!isIP(server)))throw new Error('invalid fixture upstream');
+ upstream.setServers(upstreamConfig);
+}
 function noRecords(error:unknown):string[]{if(error instanceof Error&&'code'in error&&error.code==='ENODATA')return[];throw error;}
 const public4=await upstream.resolve4('download.docker.com');
 const public6=await upstream.resolve6('download.docker.com').catch(noRecords);
