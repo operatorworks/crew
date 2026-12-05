@@ -206,6 +206,8 @@ try {
   assert.equal(coverage.registry.jobs.find(job => job.jobId === config.sql.jobId)?.phase, "quiesced");
   for (const attempt of coverage.registry.attempts) {
     assert.ok(attempt.phase.kind === "uncertain" && attempt.phase.death);
+    assert.ok(attempt.phase.closeObservation, "Actual native supervisor close must be retained through Stop");
+    assert.ok(attempt.phase.closeObservation.kind === "signal" || attempt.phase.closeObservation.code !== 0);
     await assert.rejects(lstat(join(config.lease.root, "output", attempt.attemptId, "result.json")), { code: "ENOENT" });
   }
   await assert.rejects(lstat(join(config.lease.root, "work/repository")), { code: "ENOENT" });
@@ -277,6 +279,7 @@ try {
   }return attempt.phase.kind==="completed";});
   const positiveCompleted=await broker.status(positiveTarget);assert.equal(positiveCompleted.phase.kind,"completed");
   if(positiveCompleted.phase.kind!=="completed")throw new Error("Missing completed broker read");
+  assert.equal("closeObservation" in positiveCompleted.phase, false, "Ordinary completed evidence keeps its historical shape");
   assert.equal(positiveCompleted.phase.result.isError,false);assert.equal(positiveCompleted.phase.worker?.facts.kind,expectedKind);
   const sourceRequest = { jobId: positive.jobId, fetchOperationId: positiveIntent.operationId }, refusedSource = { kind: "refused", code: "checkout_source_unproven" };
   if (expectedKind === "fetch") assert.deepEqual(await journal("checkout_source", sourceRequest), refusedSource);
@@ -327,7 +330,7 @@ try {
   orphan.stdin?.destroy(); orphan.kill("SIGKILL"); await orphanClosed;
   evidence = { productionDispatch: "passed", actualSqlClaimRefused: true, gatedNativeScopes: 3, deniedRequestsDidNotReadCredential: true,
     deniedRequestsMadeNoWorkerResult: true, duplicateDidNotLaunch: true, stopWaitedForActualSqlAndCandidateDescriptors: true,
-    sourceDescriptorsClosed: true, allThreeScopesPhysicallyDead: true, newBrokerCatalogTools: "read_github_issue,fetch_repository",
+    sourceDescriptorsClosed: true, allThreeScopesPhysicallyDead: true, originalCloseReceiptsRetained: true, newBrokerCatalogTools: "read_github_issue,fetch_repository",
     candidateStream: { actualRootRetainedBytes: true, unprivilegedClientUid: candidateStream.uid, missingCandidateRefused: true, cancelledReadJoined: true, sealedReadRefused: true, malformedResponsesRejectedWithoutRetry: true },
     actualPrivateUnixApi: true, configurationPrivacyEnforced: true, wrongEpochRejectedBeforeMutation: true, ordinaryControlGroupClientWorked: true, credentialUidSocketAccessDenied: true,
     activeSocketNeverReplaced: true, lostReplyDidNotRetry: true, journalOutsideWorkspaceQuota: true, shutdownHeldWithoutKillingOrphan: true,

@@ -4,6 +4,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomBytes, createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
+import { constants as osConstants } from "node:os";
 import { pipeline } from "node:stream/promises";
 import { z } from "zod";
 import { canonicalDigest } from "./canonical-json.ts";
@@ -158,8 +159,15 @@ export class BrokerDispatch {
         } catch { fail(); }
       });
       const cancel = () => fail(); task.cancellation.signal.addEventListener("abort", cancel, { once: true });
-      child.once("close", (code, signal) => { clearTimeout(timer); task.cancellation.signal.removeEventListener("abort", cancel); ready.reject(hold()); closed.resolve({ code, signal }); });
-      ready.promise.catch(() => {}); return { child, ready: ready.promise, closed: closed.promise, nonce };
+      child.once("close", (code, signal) => {
+        clearTimeout(timer); task.cancellation.signal.removeEventListener("abort", cancel); ready.reject(hold());
+        const observed = code !== null && signal === null ? { kind: "exit", code } :
+          code === null && signal !== null ? { kind: "signal", signal: osConstants.signals[signal] } : null;
+        void Promise.resolve().then(() => state.recordExit(brokerTarget.strip().parse(intent), observed)).then(
+          () => closed.resolve({ code, signal }), () => closed.reject(hold()));
+      });
+      ready.promise.catch(() => {}); closed.promise.catch(() => {});
+      return { child, ready: ready.promise, closed: closed.promise, nonce };
     });
   }
   private async run(task: Task) {
@@ -220,7 +228,7 @@ export class BrokerDispatch {
             await state.recordDeath(target, await processes.terminateDiscovered(scope));
           }
         } catch (error) { failures.push(error); }
-        await launched.closed;
+        try { await launched.closed; } catch (error) { failures.push(error); }
       }
       if (source) try { await source.close(); } catch (error) { failures.push(error); }
       if (failures.length) {

@@ -24,7 +24,7 @@ function gate() {
 }
 process.stdout.write('{"ready":true}\n');
 for await (const line of createInterface({ input: process.stdin })) {
-  const { action, value, extra } = z.strictObject({ action: z.enum(["environment", "snapshot", "adopt", "reserve", "status", "handle", "spend", "running", "gate-writes", "gate-race", "complete", "ack", "seal", "uncertain", "discovered", "death", "quiesce", "supervised-inventory", "supervised-adopt", "supervised-terminate", "supervised-quiesce"]),
+  const { action, value, extra } = z.strictObject({ action: z.enum(["environment", "snapshot", "adopt", "reserve", "status", "handle", "spend", "running", "gate-writes", "gate-race", "exit", "complete", "ack", "seal", "uncertain", "discovered", "death", "quiesce", "supervised-inventory", "supervised-adopt", "supervised-terminate", "supervised-quiesce"]),
     value: z.unknown().optional(), extra: z.unknown().optional() }).parse(JSON.parse(line));
   try {
     let result: unknown;
@@ -50,6 +50,7 @@ for await (const line of createInterface({ input: process.stdin })) {
         finally { pipe.destroy(); }
         break;
       }
+      case "exit": result = await state.recordExit(value, extra); break;
       case "complete": result = await state.complete(value, extra); break;
       case "ack": result = await state.acknowledge(value, z.string().parse(extra)); break;
       case "seal": result = await state.beginTermination(value); break;

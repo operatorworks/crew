@@ -113,14 +113,15 @@ const launch = z.discriminatedUnion("kind", [
 ]);
 export const brokerCompletedPhase = launched.extend({ kind: z.literal("completed"), result: operationResult, exit: brokerExit, death: brokerDeath, outputDigest: digest, worker: brokerWorkerEvidence.optional() });
 export const brokerRetiredPhase = launched.extend({ kind: z.literal("retired"), resultDigest: digest, evidenceDigest: digest, death: brokerDeath });
+const closeObservation = { closeObservation: brokerExit.optional() };
 export const brokerPhase = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("intent") }),
-  z.strictObject({ kind: z.literal("gated"), handle: brokerHandle }),
-  launched.extend({ kind: z.literal("gate_spent") }),
-  launched.extend({ kind: z.literal("running") }),
+  z.strictObject({ kind: z.literal("intent"), ...closeObservation }),
+  z.strictObject({ kind: z.literal("gated"), handle: brokerHandle, ...closeObservation }),
+  launched.extend({ kind: z.literal("gate_spent"), ...closeObservation }),
+  launched.extend({ kind: z.literal("running"), ...closeObservation }),
   brokerCompletedPhase,
   brokerRetiredPhase,
-  z.strictObject({ kind: z.literal("uncertain"), launch, reason: z.enum(["service_restarted", "launch_unproven", "result_unproven", "termination_requested"]), death: brokerDeath.nullable() }),
+  z.strictObject({ kind: z.literal("uncertain"), launch, reason: z.enum(["service_restarted", "launch_unproven", "result_unproven", "termination_requested"]), death: brokerDeath.nullable(), ...closeObservation }),
 ]);
 export const brokerAttempt = brokerIntent.safeExtend({ phase: brokerPhase }).refine(value => {
   const phase = value.phase, facts = phase.kind === "uncertain" ? phase.launch : phase;

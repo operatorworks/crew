@@ -131,7 +131,9 @@ test("spent gates never replay; retained completion and ACK survive replacement 
     assert.deepEqual(await current.call("running", target), { code: "broker_recovery_required" });
     assert.deepEqual(result(await current.call("gate-writes")), [facts.handle.nonce + "\n"]);
     const complete = { result: { text: "retained exact output", isError: false }, exit: { kind: "exit", code: 0 }, death: facts.death, outputDigest: "b".repeat(64) };
+    result(await current.call("exit", target, complete.exit));
     const completed = result(await current.call("complete", target, complete));
+    assert.deepEqual(completed, { ...value, phase: { kind: "completed", handle: facts.handle, start: facts.start, ...complete } });
     assert.deepEqual(result(await current.call("complete", target, complete)), completed);
     await current.kill(); current = await reopen(f);
     assert.deepEqual(result(await current.call("status", target)), completed);
@@ -208,6 +210,33 @@ test("a crash after spending the gate retains uncertainty and real scope identit
     assert.deepEqual(await current.call("adopt", { jobId: value.jobId, previousGeneration: 1, adoptionId: randomUUID() }), { code: "broker_recovery_required" });
   } finally { await current.kill(); await rm(f.directory, { recursive: true, force: true }); }
 });
+
+for (const exit of [{ kind: "exit", code: 0 }, { kind: "exit", code: 23 }, { kind: "signal", signal: 9 }]) {
+  test(`broker retains observed ${JSON.stringify(exit)} across manager loss without claiming completion`, async () => {
+    const f = await fixture(); let current = await connect(f);
+    try {
+      assert.ok(current.ready, current.stderr());
+      const value = intent(), facts = receipts(f, value), target = brokerTarget.strip().parse(value);
+      result(await current.call("adopt", { jobId: value.jobId, previousGeneration: 0, adoptionId: randomUUID() }));
+      result(await current.call("reserve", value)); result(await current.call("handle", target, facts.handle));
+      result(await current.call("spend", target, { kind: "claimed", receipt: facts.start }));
+      result(await current.call("running", target));
+      const observed = result(await current.call("exit", target, exit));
+      assert.deepEqual(result(await current.call("exit", target, exit)), observed);
+      assert.deepEqual(await current.call("exit", target, { kind: "exit", code: 1 }), { code: "broker_conflict" });
+      await current.kill(); current = await reopen(f);
+      const retained = brokerAttempt.parse(result(await current.call("status", target)));
+      assert.equal(retained.phase.kind, "uncertain");
+      if (retained.phase.kind !== "uncertain") assert.fail();
+      assert.deepEqual(retained.phase.closeObservation, exit);
+      assert.equal(retained.phase.death, null);
+      result(await current.call("death", target, facts.death));
+      assert.deepEqual(brokerAttempt.parse(result(await current.call("status", target))).phase, { ...retained.phase, death: facts.death });
+      assert.deepEqual(await current.call("complete", target, { result: { text: "remote matches", isError: false },
+        exit: { kind: "exit", code: 0 }, death: facts.death, outputDigest: "b".repeat(64) }), { code: "broker_recovery_required" });
+    } finally { await current.kill(); await rm(f.directory, { recursive: true, force: true }); }
+  });
+}
 
 for (const corruption of ["missing_registry", "symlink_registry", "missing_marker", "changed_instance", "changed_policy", "changed_directory"] as const) {
   test(`broker refuses ${corruption} instead of initializing fresh authority`, async () => {

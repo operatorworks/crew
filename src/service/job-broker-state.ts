@@ -30,7 +30,8 @@ function lost(attempt: BrokerAttempt, reason: Extract<BrokerAttempt["phase"], { 
   if (phase.kind === "completed" || phase.kind === "retired" || phase.kind === "uncertain") return attempt;
   const launch = phase.kind === "intent" ? { kind: "intent" } : phase.kind === "gated" ? { kind: "gated", handle: phase.handle } :
     { kind: "spent", handle: phase.handle, start: phase.start };
-  return brokerAttempt.parse({ ...attempt, phase: { kind: "uncertain", launch, reason, death: null } });
+  return brokerAttempt.parse({ ...attempt, phase: { kind: "uncertain", launch, reason, death: null,
+    ...(phase.closeObservation ? { closeObservation: phase.closeObservation } : {}) } });
 }
 
 /** Physical receipts, never logical permission. The caller holds a real kernel
@@ -155,7 +156,7 @@ export class BrokerState {
     return this.serial(async () => {
       this.authority(target, true); const attempt = this.find(target);
       if (attempt.phase.kind === "gated" && canonicalDigest(attempt.phase.handle) === canonicalDigest(handle)) return structuredClone(attempt);
-      if (attempt.phase.kind !== "intent") return refuse("broker_conflict");
+      if (attempt.phase.kind !== "intent" || attempt.phase.closeObservation) return refuse("broker_conflict");
       return this.replace(brokerAttempt.parse({ ...attempt, phase: { kind: "gated", handle } }));
     });
   }
@@ -166,7 +167,7 @@ export class BrokerState {
     const target = brokerTarget.parse(input), decision = physicalStartDecision.parse(decisionInput);
     return this.serial(async () => {
       this.authority(target, true); const attempt = this.find(target);
-      if (decision.kind !== "claimed" || attempt.phase.kind !== "gated") return hold();
+      if (decision.kind !== "claimed" || attempt.phase.kind !== "gated" || attempt.phase.closeObservation) return hold();
       return this.replace(brokerAttempt.parse({ ...attempt, phase: { kind: "gate_spent", handle: attempt.phase.handle, start: decision.receipt } }));
     });
   }
@@ -177,11 +178,26 @@ export class BrokerState {
     const target = brokerTarget.parse(input);
     return this.serial(async () => {
       this.authority(target, true); const attempt = this.find(target);
-      if (attempt.phase.kind !== "gate_spent" || pipe.destroyed || pipe.writableEnded || !pipe.writable) return hold();
+      if (attempt.phase.kind !== "gate_spent" || attempt.phase.closeObservation || pipe.destroyed || pipe.writableEnded || !pipe.writable) return hold();
       const running = await this.replace(brokerAttempt.parse({ ...attempt, phase: { ...attempt.phase, kind: "running" } }));
       if (pipe.destroyed || pipe.writableEnded || !pipe.writable) return hold();
       pipe.write(Buffer.from(attempt.phase.handle.nonce + "\n"));
       return running;
+    });
+  }
+  /** An actual supervisor close is independent of output and whole-scope death.
+   * Missing observation after manager loss never implies successful exit. */
+  recordExit(input: unknown, exitInput: unknown) {
+    const target = brokerTarget.parse(input), exit = brokerExit.parse(exitInput);
+    return this.serial(async () => {
+      const attempt = this.find(target), phase = attempt.phase;
+      if (phase.kind === "retired") return refuse("broker_conflict");
+      const prior = phase.kind === "completed" ? phase.exit : phase.closeObservation;
+      if (prior) {
+        if (canonicalDigest(prior) !== canonicalDigest(exit)) return refuse("broker_conflict");
+        return structuredClone(attempt);
+      }
+      return this.replace(brokerAttempt.parse({ ...attempt, phase: { ...phase, closeObservation: exit } }));
     });
   }
   complete(input: unknown, completionInput: unknown) {
@@ -190,7 +206,8 @@ export class BrokerState {
       const attempt = this.find(target), phase = attempt.phase;
       if (phase.kind === "completed" && canonicalDigest(completion.strip().parse(phase)) === canonicalDigest(value)) return structuredClone(attempt);
       if (phase.kind !== "running" && phase.kind !== "gate_spent") return hold();
-      return this.replace(brokerAttempt.parse({ ...attempt, phase: { ...phase, ...value, kind: "completed" } }));
+      if (phase.closeObservation && canonicalDigest(phase.closeObservation) !== canonicalDigest(value.exit)) return refuse("broker_conflict");
+      return this.replace(brokerAttempt.parse({ ...attempt, phase: { handle: phase.handle, start: phase.start, ...value, kind: "completed" } }));
     });
   }
   acknowledge(input: unknown, resultDigest: string) {
