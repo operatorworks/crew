@@ -3,7 +3,8 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { brokerIntent, brokerPrepared, brokerRetirement, brokerTarget } from "../../src/service/job-broker-contract.ts";
-import { brokerColdReceipt, brokerArchiveAlias, brokerArchiveAliasMatchesReceipt, brokerNeverLaunchedAbsence } from "../../src/service/job-broker-history-contract.ts";
+import { brokerColdReceipt, brokerArchiveAlias, brokerArchiveAliasMatchesReceipt, brokerNeverLaunchedAbsence, brokerPrivateRegistry,
+  brokerPublicRegistry, brokerOriginalGcSlot, brokerHistoryMaintenanceReserve } from "../../src/service/job-broker-history-contract.ts";
 import { pushReadPermissionTarget } from "../../src/service/job-push-readback-contract.ts";
 import { syntheticPushReadback } from "./job-push-readback-fixture.ts";
 
@@ -82,4 +83,37 @@ test("archive aliases bind the full identity, immutable receipt and exact member
     { ...value, member: { kind: "original", intentDigest: "0".repeat(64) } },
     { ...value, member: { kind: "read", target: { original, probeId: randomUUID(), permissionDigest: "8".repeat(64) } } },
   ]) assert.equal(brokerArchiveAliasMatchesReceipt(brokerArchiveAlias.parse(changed), receipt), false);
+});
+
+test("private registry progress cannot leak into public snapshots or rewrite the ordinary full ACK", () => {
+  const { receipt } = fixture(), target = brokerTarget.strip().parse(receipt.attempt);
+  const value = brokerPrivateRegistry.parse({ ...receipt.identity, version: 2, revision: 0,
+    jobs: [{ jobId: target.jobId, generation: target.generation, adoptionId: randomUUID(), phase: "quiesced" }], attempts: [receipt.attempt], retiring: [] });
+  const slot = brokerOriginalGcSlot.parse({ target, phase: { kind: "removing", plan: receipt.certificate.plan } });
+  const pending = brokerPrivateRegistry.parse({ ...value, revision: 1, retiring: [slot] });
+  assert.deepEqual(brokerPublicRegistry(pending), brokerPublicRegistry(value));
+  assert.equal("revision" in brokerPublicRegistry(pending), false); assert.equal("retiring" in brokerPublicRegistry(pending), false);
+  assert.equal(canonicalDigest(pending.attempts[0]), canonicalDigest(receipt.attempt));
+  assert.equal(brokerPrivateRegistry.safeParse({ ...value, version: 1 }).success, false);
+  assert.equal(brokerPrivateRegistry.safeParse({ ...pending, retiring: [slot, slot] }).success, false);
+  assert.equal(brokerPrivateRegistry.safeParse({ ...pending, retiring: Array.from({ length: 5 }, () => slot) }).success, false);
+  assert.equal(brokerPrivateRegistry.safeParse({ ...pending, attempts: [] }).success, false);
+});
+
+test("publication intent is bound to the exact immutable receipt and retains all remaining slot headroom", () => {
+  const { receipt } = fixture(), target = brokerTarget.strip().parse(receipt.attempt);
+  const value = brokerPrivateRegistry.parse({ ...receipt.identity, version: 2, revision: 0,
+    jobs: [{ jobId: target.jobId, generation: target.generation, adoptionId: randomUUID(), phase: "quiesced" }], attempts: [receipt.attempt], retiring: [] });
+  const removing = brokerOriginalGcSlot.parse({ target, phase: { kind: "removing", plan: receipt.certificate.plan } });
+  const absent = brokerOriginalGcSlot.parse({ target, phase: { kind: "absent", certificate: receipt.certificate } });
+  const publishing = brokerOriginalGcSlot.parse({ target, phase: { kind: "publishing", certificate: receipt.certificate,
+    neverLaunched: [], archiveDigest: canonicalDigest(receipt) } });
+  const cost = (input: typeof value) => Buffer.byteLength(JSON.stringify(input)) + brokerHistoryMaintenanceReserve(input);
+  for (const slot of [removing, absent, publishing]) {
+    const pending = brokerPrivateRegistry.parse({ ...value, retiring: [slot] });
+    assert.equal(cost(pending), cost(value));
+    assert.ok(brokerHistoryMaintenanceReserve(pending) > 0);
+  }
+  assert.equal(cost({ ...value, revision: Number.MAX_SAFE_INTEGER, retiring: Array.from({ length: 4 }, () => publishing) }), cost(value));
+  assert.equal(brokerPrivateRegistry.safeParse({ ...value, retiring: [{ ...publishing, phase: { ...publishing.phase, archiveDigest: "0".repeat(64) } }] }).success, false);
 });

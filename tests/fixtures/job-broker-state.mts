@@ -24,7 +24,7 @@ function gate() {
 }
 process.stdout.write('{"ready":true}\n');
 for await (const line of createInterface({ input: process.stdin })) {
-  const { action, value, extra } = z.strictObject({ action: z.enum(["environment", "snapshot", "adopt", "reserve", "status", "handle", "spend", "running", "gate-writes", "gate-race", "exit", "complete", "ack", "seal", "uncertain", "discovered", "death", "quiesce", "supervised-inventory", "supervised-adopt", "supervised-terminate", "supervised-quiesce",
+  const { action, value, extra } = z.strictObject({ action: z.enum(["environment", "snapshot", "private-snapshot", "adopt", "reserve", "status", "handle", "spend", "running", "gate-writes", "gate-race", "exit", "complete", "ack", "seal", "uncertain", "discovered", "death", "quiesce", "supervised-inventory", "supervised-adopt", "supervised-terminate", "supervised-quiesce",
     "read-sync", "read-seal", "read-reserve", "read-status", "read-launching", "read-handle", "read-spend", "read-running", "read-exit", "read-complete", "read-unlaunched", "read-uncertain", "read-discovered", "read-death", "read-removing", "read-removed", "ack-reconciled"]),
     value: z.unknown().optional(), extra: z.unknown().optional() }).parse(JSON.parse(line));
   try {
@@ -34,6 +34,7 @@ for await (const line of createInterface({ input: process.stdin })) {
         canary: process.env.CREW_BROKER_TEST_CANARY ?? null, inheritedCanaryFd: (await Promise.allSettled((await readdir("/proc/self/fd")).map(fd => readlink(`/proc/self/fd/${fd}`))))
           .some(link => link.status === "fulfilled" && link.value.endsWith("/inherited-canary")) }; break;
       case "snapshot": result = await state.snapshot(); break;
+      case "private-snapshot": result = await state.privateSnapshot(); break;
       case "adopt": result = await state.adopt(value); break;
       case "reserve": result = await state.reserve(value); break;
       case "status": result = await state.status(value); break;

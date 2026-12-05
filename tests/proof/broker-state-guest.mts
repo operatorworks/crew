@@ -5,7 +5,8 @@ import { createInterface } from "node:readline";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
-import { brokerAttempt, brokerPrepared, brokerTarget } from "../../src/service/job-broker-contract.ts";
+import { brokerAttempt, brokerPrepared, brokerTarget, brokerRegistry } from "../../src/service/job-broker-contract.ts";
+import { brokerPrivateRegistry } from "../../src/service/job-broker-history-contract.ts";
 import { qualifyBrokerCredentials } from "./broker-credentials-guest.mts";
 
 const prefix = "/opt/crew-broker-state", root = "/var/lib/crew-broker-state-proof";
@@ -46,6 +47,8 @@ try {
   const unsafeState = await connect([root + "/replaceable/state",node,driver,configPath]);
   assert.equal(unsafeState.ready,false); await unsafeState.closed; assert.match(unsafeState.error(),/unsafe_broker_state_parent/);
   const first = await connect(); assert.ok(first.ready,first.error());
+  const initialPrivate = brokerPrivateRegistry.parse(await first.call("private-snapshot"));
+  assert.equal(initialPrivate.version, 2); assert.equal(initialPrivate.revision, 1); assert.deepEqual(initialPrivate.retiring, []);
   assert.deepEqual(await first.call("environment"),{ uid: 0, gid: 0, groups: [0], kernelGroups: "Groups:", canary: null, inheritedCanaryFd: false });
   const jobId = randomUUID(), operationId = randomUUID();
   const prepared = brokerPrepared.parse({ version: 1, backend: "broker", kind: "read_github_issue", descriptorDigest: "d".repeat(64), bindingRevision: 1, workspaceLeaseDigest: "0".repeat(64), authorizationDigest: "b".repeat(64),
@@ -63,9 +66,21 @@ try {
   assert.equal(retained.phase.kind,"uncertain");
   assert.deepEqual(z.strictObject({ fresh: z.literal(false), attempt: brokerAttempt }).parse(await replacement.call("reserve",value)).attempt,retained);
   const metadata = await stat(config.directory + "/broker.json"); assert.equal(metadata.uid,0); assert.equal(metadata.mode & 0o777,0o600);
+  const privateSnapshot = brokerPrivateRegistry.parse(await replacement.call("private-snapshot"));
+  assert.ok(privateSnapshot.revision > initialPrivate.revision);
+  const publicSnapshot = brokerRegistry.parse(await replacement.call("snapshot"));
+  assert.equal(publicSnapshot.version, 1); assert.equal("revision" in publicSnapshot, false); assert.equal("retiring" in publicSnapshot, false);
   await replacement.kill();
+  const savedBytes = await readFile(config.directory + "/broker.json");
+  const legacy = JSON.stringify(publicSnapshot);
+  await writeFile(config.directory + "/broker.json", legacy);
+  const refusedLegacy = await connect(); assert.equal(refusedLegacy.ready, false); await refusedLegacy.closed;
+  assert.match(refusedLegacy.error(), /broker_recovery_required/);
+  assert.equal(await readFile(config.directory + "/broker.json", "utf8"), legacy, "Legacy data must never be silently initialized or overwritten");
+  await writeFile(config.directory + "/broker.json", savedBytes);
   evidence = { rootBrokerState: "passed", actualRootNativeLauncher: true, actualKernelLock: true, concurrentManagerRefused: true,
     actualSigkillRecovery: true, generationSealedOnOpen: true, missingPermissionNeverReconstructed: true,
+    privateV2RevisionPersisted: true, publicRegistryV1Unchanged: true, legacyRegistryRefusedWithoutOverwrite: true,
     mutableProgramAndStateAncestorsRefused: true, inheritedEnvironmentAndDescriptorCleared: true,
     credentials: await qualifyBrokerCredentials(), sqlStartAndCredentialedWorker: "not_exercised", processReceipts: "no_synthetic_process_receipts_used" };
 } finally {

@@ -64,6 +64,7 @@ try {
   const verified = z.strictObject({ evidence: z.object({ rootBrokerState: z.literal("passed"), actualRootNativeLauncher: z.literal(true),
     actualKernelLock: z.literal(true), actualSigkillRecovery: z.literal(true), generationSealedOnOpen: z.literal(true),
     concurrentManagerRefused: z.literal(true), missingPermissionNeverReconstructed: z.literal(true),
+    privateV2RevisionPersisted: z.literal(true), publicRegistryV1Unchanged: z.literal(true), legacyRegistryRefusedWithoutOverwrite: z.literal(true),
     mutableProgramAndStateAncestorsRefused: z.literal(true), inheritedEnvironmentAndDescriptorCleared: z.literal(true),
     credentials: z.strictObject({ selectedCredentialFiles: z.literal("passed"), selectedAccountOnly: z.literal(true), legacyAndCurrentGhFiles: z.literal(true),
       noAlternativeSourceFallback: z.literal(true), noSourceReadsForLocalRecipe: z.literal(true), actualOwnershipAndSymlinkChecks: z.literal(true),

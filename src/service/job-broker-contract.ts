@@ -175,8 +175,9 @@ export const brokerRetirement = brokerAttempt.safeExtend({ phase: brokerRetiredP
 export const brokerWorkspaceScope = effectScope.extend({ adoptionId: uuid });
 export const brokerWorkspacePreparation = brokerWorkspaceScope.extend({ version: z.literal(1), identity: brokerRegistryIdentity,
   workspaceLeaseDigest: digest, preparedAt: z.iso.datetime() });
-export const brokerRegistry = brokerRegistryIdentity.extend({ version: z.literal(1),
-  jobs: z.array(brokerAuthority).max(1024), attempts: z.array(brokerAttempt).max(4096) }).refine(value => {
+export function brokerRegistryMembersMatch(value: Pick<z.infer<typeof brokerRegistryIdentity>, "installationId" | "instanceId"> & {
+  jobs: z.infer<typeof brokerAuthority>[]; attempts: BrokerAttempt[];
+}) {
   const owned = brokerOwnedPhysicalScopes(value);
   const identifiers = brokerAttemptIds(value);
   return new Set(value.jobs.map(job => job.jobId)).size === value.jobs.length &&
@@ -187,7 +188,9 @@ export const brokerRegistry = brokerRegistryIdentity.extend({ version: z.literal
       (!("start" in attempt.phase) || (attempt.phase.start.installationId === value.installationId && attempt.phase.start.instanceId === value.instanceId)) &&
       (attempt.phase.kind !== "uncertain" || attempt.phase.launch.kind !== "spent" ||
         (attempt.phase.launch.start.installationId === value.installationId && attempt.phase.launch.start.instanceId === value.instanceId)));
-});
+}
+export const brokerRegistry = brokerRegistryIdentity.extend({ version: z.literal(1),
+  jobs: z.array(brokerAuthority).max(1024), attempts: z.array(brokerAttempt).max(4096) }).refine(brokerRegistryMembersMatch);
 
 /** Every retained physical launch has one identity in inventory, including
  * readers whose original mutation is already quiesced. */

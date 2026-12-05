@@ -1,4 +1,4 @@
-import { brokerWorkerEvidence, brokerWorkerFactsBytes } from "./job-broker-facts.ts";
+import { brokerWorkerEvidence } from "./job-broker-facts.ts";
 import { constants, fstatSync, readFileSync } from "node:fs";
 import { lstat, open, readdir, realpath, rename, statfs, unlink } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
@@ -17,13 +17,13 @@ import { pushReadRetirementInspection } from "./job-push-read-retirement-contrac
 import { pushOriginalEvidence, pushReadbackPolicy, pushReadPermission, pushReadPermissionTarget, pushReadTarget,
   pushReadStartDecision, pushReadReceipt, pushReadJournalProbe, pushReadNeverLaunchedReceipt, pushReconciledCompletion, pushReconciledRetirement } from "./job-push-readback-contract.ts";
 
+import { brokerPrivateRegistry, brokerPublicRegistry, brokerRegistryGrowthBytes, brokerHistoryPolicy } from "./job-broker-history-contract.ts";
+
 const identity = brokerRegistryIdentity;
-// Full facts, worst JSON escaping of the 32 KiB display, and process receipts.
-const completionReserveBytes = brokerWorkerFactsBytes + 256 * 1024;
 const configuration = identity.extend({ directory: z.string().refine(value => isAbsolute(value) && value !== "/"),
   lockDescriptor: z.int().min(3).max(64) });
 const completion = z.strictObject({ result: operationResult, exit: brokerExit, death: brokerDeath, outputDigest: z.string().regex(/^[a-f0-9]{64}$/), worker: brokerWorkerEvidence.optional() });
-type Registry = z.infer<typeof brokerRegistry>;
+type Registry = z.infer<typeof brokerPrivateRegistry>;
 export class BrokerStateRefused extends Error {
   readonly code: z.infer<typeof brokerRefusalCode>;
   constructor(code: BrokerStateRefused["code"]) { super(code); this.name = "BrokerStateRefused"; this.code = code; }
@@ -60,7 +60,7 @@ export class BrokerState {
   static async open(input: unknown) { return this.acquire(input, false); }
   private static async acquire(input: unknown, create: boolean) {
     const config = configuration.parse(input);
-    const state = new BrokerState(config, brokerRegistry.parse({ ...identity.strip().parse(config), version: 1, jobs: [], attempts: [] }));
+    const state = new BrokerState(config, brokerPrivateRegistry.parse({ ...identity.strip().parse(config), version: 2, revision: 0, jobs: [], attempts: [], retiring: [] }));
     await state.verify();
     if (create) {
       if ((await readdir(state.root)).length) return hold();
@@ -69,7 +69,7 @@ export class BrokerState {
     } else {
       try {
         const marker = identity.parse(await state.read("broker-instance.json"));
-        const saved = brokerRegistry.parse(await state.read("broker.json"));
+        const saved = brokerPrivateRegistry.parse(await state.read("broker.json"));
         if (canonicalDigest(marker) !== canonicalDigest(identity.strip().parse(config)) || canonicalDigest(identity.strip().parse(saved)) !== canonicalDigest(marker)) return hold();
         state.value = saved; state.initialized = true;
         // A new service cannot possess the old one's live pipe. Even a retained
@@ -102,7 +102,8 @@ export class BrokerState {
     const next = this.tail.then(async () => { await this.verify(); return run(); });
     this.tail = next.then(() => {}, () => {}); return next;
   }
-  async snapshot() { return this.serial(async () => structuredClone(this.value)); }
+  async snapshot() { return this.serial(async () => structuredClone(brokerPublicRegistry(this.value))); }
+  async privateSnapshot() { return this.serial(async () => structuredClone(this.value)); }
   private authority(scope: z.infer<typeof effectScope>, active = false) {
     const saved = this.value.jobs.find(job => job.jobId === scope.jobId);
     if (!saved || saved.generation !== scope.generation || (active && saved.phase !== "active")) return refuse("stale_generation");
@@ -127,26 +128,10 @@ export class BrokerState {
     await this.persist({ ...this.value, attempts: this.value.attempts.map(prior => prior.attemptId === parsed.attemptId ? parsed : prior) });
     return structuredClone(parsed);
   }
-  private growthBytes(value: Registry) {
-    const original = brokerOwnedPhysicalScopes(value).filter(record => record.kind === "original" && record.unproven).length * completionReserveBytes;
-    // A dead uncertain push can still grow into a full semantic retirement.
-    const acknowledgment = value.attempts.filter(attempt => attempt.prepared.version === 3 && attempt.phase.kind === "uncertain" &&
-      attempt.phase.launch.kind === "spent" && attempt.phase.death).length * (4 * pushReadbackPolicy.receiptBytes + 1024);
-    const readers = value.attempts.flatMap(attempt => attempt.reads ?? []).reduce((bytes, probe) => {
-      if (probe.physical?.kind === "removed" || probe.phase.kind === "never_launched") return bytes;
-      if (probe.physical?.kind === "removing") return bytes + 1024;
-      if (probe.phase.kind === "completed" || probe.phase.kind === "uncertain" && probe.phase.death && "handle" in probe.phase.launch) {
-        return bytes + brokerReadRemovalPolicy.physicalBytes;
-      }
-      if (probe.phase.kind === "uncertain" && probe.phase.death) return bytes;
-      return bytes + pushReadbackPolicy.reserveBytes + brokerReadRemovalPolicy.physicalBytes;
-    }, 0);
-    return original + acknowledgment + readers;
-  }
   adopt(input: unknown) {
     const value = brokerAdoption.parse(input);
     return this.serial(async () => {
-      if (brokerOwnedPhysicalScopes(this.value).some(record => record.owner.jobId === value.jobId && record.cleanupPending)) return hold();
+      if (this.value.retiring.some(slot => slot.target.jobId === value.jobId) || brokerOwnedPhysicalScopes(this.value).some(record => record.owner.jobId === value.jobId && record.cleanupPending)) return hold();
       const prior = this.value.jobs.find(job => job.jobId === value.jobId);
       if (prior?.generation === value.previousGeneration + 1 && prior.adoptionId === value.adoptionId) return prior.generation;
       if ((prior?.generation ?? 0) !== value.previousGeneration) return refuse("stale_generation");
@@ -163,6 +148,7 @@ export class BrokerState {
       return structuredClone(prior);
     }
     this.authority(value, true);
+    if (this.value.retiring.some(slot => slot.target.jobId === value.jobId)) return hold();
     if (brokerAttemptIds(this.value).includes(value.attemptId)) return refuse("broker_conflict");
     return null;
   }
@@ -178,8 +164,8 @@ export class BrokerState {
       if (brokerOwnedPhysicalScopes(this.value).filter(record => record.unproven).length >= 4) return refuse("broker_busy");
       const attempt = brokerAttempt.parse({ ...value, phase: { kind: "intent" } });
       const pending = [...this.value.attempts, attempt];
-      const reservedBytes = this.growthBytes({ ...this.value, attempts: pending });
-      if (Buffer.byteLength(JSON.stringify({ ...this.value, attempts: pending })) + reservedBytes > 32 * 1024 ** 2) return refuse("broker_capacity");
+      const reservedBytes = brokerRegistryGrowthBytes({ ...this.value, attempts: pending });
+      if (Buffer.byteLength(JSON.stringify({ ...this.value, attempts: pending })) + reservedBytes > brokerHistoryPolicy.activeBytes) return refuse("broker_capacity");
       await this.persist({ ...this.value, attempts: pending });
       return { fresh: true, attempt: structuredClone(attempt) };
     });
@@ -246,7 +232,7 @@ export class BrokerState {
       const probe = brokerPushReadProbe.parse({ permission, phase: { kind: "intent" } });
       const next = brokerAttempt.parse({ ...attempt, reads: [...attempt.reads ?? [], probe] });
       const pending = { ...this.value, attempts: this.value.attempts.map(prior => prior.attemptId === attempt.attemptId ? next : prior) };
-      if (Buffer.byteLength(JSON.stringify(pending)) + this.growthBytes(pending) > 32 * 1024 ** 2) return refuse("broker_capacity");
+      if (Buffer.byteLength(JSON.stringify(pending)) + brokerRegistryGrowthBytes(pending) > brokerHistoryPolicy.activeBytes) return refuse("broker_capacity");
       await this.persist(pending); return { fresh: true, probe: structuredClone(probe) };
     });
   }
@@ -512,7 +498,7 @@ export class BrokerState {
     const scope = effectScope.parse(input);
     return this.serial(async () => {
       const authority = this.authority(scope);
-      if (authority.phase === "active" || this.value.attempts.some(attempt => attempt.jobId === scope.jobId && unsettled(attempt))) return hold();
+      if (authority.phase === "active" || this.value.retiring.some(slot => slot.target.jobId === scope.jobId) || this.value.attempts.some(attempt => attempt.jobId === scope.jobId && unsettled(attempt))) return hold();
       await this.persist({ ...this.value, jobs: this.value.jobs.map(job => job.jobId === scope.jobId ? { ...job, phase: "quiesced" } : job) });
     });
   }
@@ -520,7 +506,7 @@ export class BrokerState {
     const file = await open(join(this.root, name), constants.O_RDONLY | constants.O_NOFOLLOW);
     try {
       const metadata = await file.stat();
-      if (!metadata.isFile() || metadata.uid !== process.getuid?.() || metadata.nlink !== 1 || (metadata.mode & 0o7777) !== 0o600 || metadata.size > 32 * 1024 ** 2) return hold();
+      if (!metadata.isFile() || metadata.uid !== process.getuid?.() || metadata.nlink !== 1 || (metadata.mode & 0o7777) !== 0o600 || metadata.size > brokerHistoryPolicy.activeBytes) return hold();
       return JSON.parse(await file.readFile("utf8"));
     } finally { await file.close(); }
   }
@@ -534,10 +520,11 @@ export class BrokerState {
     try { await parent.sync(); } finally { await parent.close(); }
   }
   private async persist(input: Registry) {
-    const parsed = brokerRegistry.safeParse(input);
+    if (input.revision !== this.value.revision) return hold();
+    const parsed = brokerPrivateRegistry.safeParse({ ...input, revision: this.value.revision + 1 });
     if (!parsed.success) return refuse("broker_capacity");
     const bytes = JSON.stringify(parsed.data), free = await statfs(this.root, { bigint: true });
-    if (Buffer.byteLength(bytes) > 32 * 1024 ** 2 || free.bavail * free.bsize < 64n * 1024n ** 2n) return refuse("broker_capacity");
+    if (Buffer.byteLength(bytes) > brokerHistoryPolicy.activeBytes || free.bavail * free.bsize < 64n * 1024n ** 2n) return refuse("broker_capacity");
     const name = `.broker-${randomUUID()}`;
     try {
       await this.verify(); await this.writeNew(name, bytes);

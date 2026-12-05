@@ -1,15 +1,17 @@
 import { z } from "zod";
 import { canonicalDigest } from "./canonical-json.ts";
-import { brokerIntent, brokerRetirement, brokerTarget, brokerRegistryIdentity } from "./job-broker-contract.ts";
-import { brokerOriginalRemovalCertificate } from "./job-broker-original-removal-contract.ts";
+import { brokerIntent, brokerRetirement, brokerTarget, brokerRegistryIdentity, brokerRegistry, brokerRegistryMembersMatch, brokerOwnedPhysicalScopes } from "./job-broker-contract.ts";
+import { brokerOriginalRemovalPlan, brokerOriginalRemovalCertificate } from "./job-broker-original-removal-contract.ts";
 import { brokerRemovalResources, brokerReadRemovalPolicy } from "./job-broker-read-removal-contract.ts";
 import { brokerPushReadTerminal } from "./job-broker-read-state-contract.ts";
 import { pushReadPermissionTarget, pushReadTarget, pushReadbackPolicy } from "./job-push-readback-contract.ts";
 import { effectRetirement } from "./job-effect-contract.ts";
+import { brokerWorkerFactsBytes } from "./job-broker-facts.ts";
 
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 export const brokerHistoryPolicy = Object.freeze({ neverAbsenceBytes: brokerReadRemovalPolicy.planBytes,
-  coldReceiptBytes: 32 * 1024 ** 2 + 512 * 1024, aliasBytes: 8 * 1024 });
+  coldReceiptBytes: 32 * 1024 ** 2 + 512 * 1024, aliasBytes: 8 * 1024,
+  activeBytes: 32 * 1024 ** 2, gcSlots: 4, gcSlotBytes: 512 * 1024 });
 const absent = brokerOriginalRemovalCertificate.shape.absent;
 const negativePins = brokerRemovalResources.shape.pins.pick({ root: true, work: true, parents: true, cgroupRoot: true });
 
@@ -26,8 +28,8 @@ export const brokerNeverLaunchedAbsence = z.strictObject({ version: z.literal(1)
     new Set(directories.map(pin => pin.inode)).size === directories.length;
 });
 
-function acknowledgedAttemptMatches(attempt: z.infer<typeof brokerRetirement>, certificate: z.infer<typeof brokerOriginalRemovalCertificate>) {
-  const { plan } = certificate, { phase } = attempt;
+export function brokerOriginalPlanMatchesAttempt(attempt: z.infer<typeof brokerRetirement>, plan: z.infer<typeof brokerOriginalRemovalPlan>) {
+  const { phase } = attempt;
   if (canonicalDigest(plan.target) !== canonicalDigest(brokerTarget.strip().parse(attempt)) || plan.terminalDigest !== canonicalDigest(attempt) ||
       canonicalDigest(plan.handle) !== canonicalDigest(phase.handle)) return false;
   if (phase.reconciliation) return plan.authority.completionDigest === canonicalDigest(phase.reconciliation.retired.receipt.completion) &&
@@ -44,7 +46,7 @@ export const brokerColdReceipt = z.strictObject({ version: z.literal(1), identit
   const { attempt, certificate, identity, neverLaunched } = value, probes = attempt.reads ?? [], plan = certificate.plan;
   if (evidenceDigest !== canonicalDigest(value) || Buffer.byteLength(JSON.stringify({ ...value, evidenceDigest })) > brokerHistoryPolicy.coldReceiptBytes ||
       identity.installationId !== attempt.phase.start.installationId || identity.instanceId !== attempt.phase.start.instanceId ||
-      !acknowledgedAttemptMatches(attempt, certificate) || new Set(neverLaunched.map(proof => proof.target.probeId)).size !== neverLaunched.length) return false;
+      !brokerOriginalPlanMatchesAttempt(attempt, certificate.plan) || new Set(neverLaunched.map(proof => proof.target.probeId)).size !== neverLaunched.length) return false;
   if (neverLaunched.length !== probes.filter(probe => probe.phase.kind === "never_launched").length) return false;
   return probes.every(probe => {
     if (probe.phase.kind !== "never_launched") return probe.physical?.kind === "removed";
@@ -72,3 +74,58 @@ export function brokerArchiveAliasMatchesReceipt(alias: z.infer<typeof brokerArc
   const target = alias.member.target;
   return (receipt.attempt.reads ?? []).some(probe => canonicalDigest(pushReadPermissionTarget(probe.permission)) === canonicalDigest(target));
 }
+
+export const brokerOriginalGcSlot = z.strictObject({ target: brokerTarget, phase: z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("removing"), plan: brokerOriginalRemovalPlan }),
+  z.strictObject({ kind: z.literal("absent"), certificate: brokerOriginalRemovalCertificate }),
+  z.strictObject({ kind: z.literal("publishing"), certificate: brokerOriginalRemovalCertificate,
+    neverLaunched: z.array(brokerNeverLaunchedAbsence).max(pushReadbackPolicy.maximumProbes), archiveDigest: digest }),
+]) }).refine(value => {
+  const plan = value.phase.kind === "removing" ? value.phase.plan : value.phase.certificate.plan;
+  return canonicalDigest(plan.target) === canonicalDigest(value.target) && Buffer.byteLength(JSON.stringify(value)) <= brokerHistoryPolicy.gcSlotBytes;
+});
+type GrowthInput = Pick<z.infer<typeof brokerRegistry>, "attempts"> & { revision: number; retiring: z.infer<typeof brokerOriginalGcSlot>[] };
+
+/** Occupied slots retain their remaining growth reserve. A half-written plan
+ * cannot let a later admission spend its certificate/publication headroom. */
+export function brokerHistoryMaintenanceReserve(value: Pick<GrowthInput, "revision" | "retiring">) {
+  const maximumArrayBytes = brokerHistoryPolicy.gcSlots * brokerHistoryPolicy.gcSlotBytes + brokerHistoryPolicy.gcSlots + 1;
+  return Math.max(0, maximumArrayBytes - Buffer.byteLength(JSON.stringify(value.retiring))) +
+    Math.max(0, String(Number.MAX_SAFE_INTEGER).length - String(value.revision).length);
+}
+
+export function brokerRegistryGrowthBytes(value: GrowthInput) {
+  const original = brokerOwnedPhysicalScopes(value).filter(record => record.kind === "original" && record.unproven).length * (brokerWorkerFactsBytes + 256 * 1024);
+  const acknowledgment = value.attempts.filter(attempt => attempt.prepared.version === 3 && attempt.phase.kind === "uncertain" &&
+    attempt.phase.launch.kind === "spent" && attempt.phase.death).length * (4 * pushReadbackPolicy.receiptBytes + 1024);
+  const readers = value.attempts.flatMap(attempt => attempt.reads ?? []).reduce((bytes, probe) => {
+    if (probe.physical?.kind === "removed" || probe.phase.kind === "never_launched") return bytes;
+    if (probe.physical?.kind === "removing") return bytes + 1024;
+    if (probe.phase.kind === "completed" || probe.phase.kind === "uncertain" && probe.phase.death && "handle" in probe.phase.launch) return bytes + brokerReadRemovalPolicy.physicalBytes;
+    if (probe.phase.kind === "uncertain" && probe.phase.death) return bytes;
+    return bytes + pushReadbackPolicy.reserveBytes + brokerReadRemovalPolicy.physicalBytes;
+  }, 0);
+  return original + acknowledgment + readers + brokerHistoryMaintenanceReserve(value);
+}
+
+export function brokerPublicRegistry(value: Pick<z.infer<typeof brokerRegistry>, "installationId" | "instanceId" | "policyDigest" | "jobs" | "attempts">): z.infer<typeof brokerRegistry> {
+  return { version: 1, installationId: value.installationId, instanceId: value.instanceId, policyDigest: value.policyDigest, jobs: value.jobs, attempts: value.attempts };
+}
+
+export const brokerPrivateRegistry = z.strictObject({ ...brokerRegistry.shape, version: z.literal(2), revision: z.int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+  retiring: z.array(brokerOriginalGcSlot).max(brokerHistoryPolicy.gcSlots),
+}).refine(value => {
+  if (!brokerRegistryMembersMatch(value) || Buffer.byteLength(JSON.stringify(value)) + brokerRegistryGrowthBytes(value) > brokerHistoryPolicy.activeBytes ||
+      new Set(value.retiring.map(slot => slot.target.attemptId)).size !== value.retiring.length) return false;
+  return value.retiring.every(slot => {
+    const attempt = brokerRetirement.safeParse(value.attempts.find(attempt => attempt.attemptId === slot.target.attemptId));
+    const phase = slot.phase, plan = phase.kind === "removing" ? phase.plan : phase.certificate.plan;
+    if (!attempt.success || !brokerOriginalPlanMatchesAttempt(attempt.data, plan) ||
+        attempt.data.reads?.some(probe => probe.phase.kind !== "never_launched" && probe.physical?.kind !== "removed")) return false;
+    if (phase.kind !== "publishing") return true;
+    const body = { version: 1, identity: brokerRegistryIdentity.strip().parse(value), attempt: attempt.data,
+      certificate: phase.certificate, neverLaunched: phase.neverLaunched };
+    const receipt = brokerColdReceipt.safeParse({ ...body, evidenceDigest: canonicalDigest(body) });
+    return receipt.success && canonicalDigest(receipt.data) === phase.archiveDigest;
+  });
+});
