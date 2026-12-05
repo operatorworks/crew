@@ -89,7 +89,7 @@ export async function positiveBrokerJournal(input:{store:MemberStore;pool:Pool;a
       assert.deepEqual(failures,[]);assert.deepEqual(counts,{prepare:2,complete:2,acknowledge:2,checkout_source:request.kind === "fetch_repository" ? 6 : 0,checkout_guards:request.kind === "fetch_repository" ? 1 : 0});assert.ok(operationId);
       const operation=await input.store.transaction(db=>journal.get(db,{ownerId:key.ownerId,operationId}));
       assert.equal(operation.state.kind,"completed");assert.equal(operation.delivered,true);
-      if(operation.state.kind!=="completed" || !("version" in operation.state) || operation.state.evidence.backend!=="broker" || !operation.state.evidence.worker)throw new Error("Missing exact committed broker facts");
+      if(operation.state.kind!=="completed" || !("version" in operation.state) || operation.state.version!==2 || operation.state.evidence.backend!=="broker" || !operation.state.evidence.worker)throw new Error("Missing exact committed broker facts");
       const facts=operation.state.evidence.worker.facts;
       if(expected.kind==="read_issue") {assert.equal(facts.kind,"read_issue");if(facts.kind!=="read_issue")throw new Error("Wrong read facts");assert.equal(facts.issue.body,expected.body);}
       else {assert.equal(facts.kind,"fetch");if(facts.kind!=="fetch")throw new Error("Wrong fetch facts");assert.deepEqual(facts.commit,expected.commit);assert.ok(facts.sourceTree);assert.equal(facts.sourceTree.sourceId,operationId);assert.deepEqual(facts.jobBranch,{ref:`refs/heads/codex/crew-${key.jobId}`,tip:null});}

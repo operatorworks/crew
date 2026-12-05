@@ -211,3 +211,15 @@ export const pushReconciledRetirement = z.strictObject({ version: z.literal(3), 
     value.resultDigest === canonicalDigest(value.retired.receipt.completion.result) &&
     value.completionDigest === canonicalDigest(value.retired.receipt.completion) &&
     Buffer.byteLength(JSON.stringify(value)) <= 4 * pushReadbackPolicy.receiptBytes);
+
+/** A committed selection and the independently retained Root receipt must
+ * agree. Neither an unselected late observation nor Root status alone wins. */
+export function pushReadbackCompletion(journal: z.infer<typeof pushReadbackJournal>, retained: z.infer<typeof pushReadReceipt>) {
+  const selected = journal.verified;
+  if (!selected || selected.probeId !== retained.permission.probeId) return null;
+  const probe = journal.probes.find(probe => probe.permission.probeId === selected.probeId);
+  if (probe?.kind !== "settled" || probe.terminal.kind !== "read" || !same(probe.terminal.receipt, retained)) return null;
+  const read = verifiedPushReadReceipt.parse(retained);
+  return pushReconciledCompletion.parse({ kind: "completed", version: 3, target: journal.original.target,
+    result: reconciledPushResult(read), evidence: { backend: "broker", kind: "push_readback", original: journal.original, read } });
+}

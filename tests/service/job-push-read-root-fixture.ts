@@ -11,7 +11,7 @@ import { brokerAttempt, brokerAttemptIds, brokerIntent, brokerTarget, brokerRegi
 import { brokerCoverage, brokerCoverageSettledFor, brokerCoverageHasNoWriters } from "../../src/service/job-broker-api-contract.ts";
 import { brokerPushReadProbe } from "../../src/service/job-broker-read-state-contract.ts";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
-import { pushReadPermission, pushReadPermissionTarget, pushReadReceipt } from "../../src/service/job-push-readback-contract.ts";
+import { pushReadPermission, pushReadPermissionTarget, pushReadReceipt, pushReconciledCompletion, reconciledPushResult, verifiedPushReadReceipt } from "../../src/service/job-push-readback-contract.ts";
 
 const registryReply = z.union([z.strictObject({ result: z.unknown() }), z.strictObject({ code: z.string() })]);
 
@@ -145,5 +145,21 @@ export async function exerciseRootPushReadState(input: { original: z.infer<typeo
       if (index < 3) assert.equal(z.object({ fresh: z.boolean() }).parse(result(reservation)).fresh, true);
       else assert.deepEqual(reservation, { code: "broker_busy" }, "Three writes plus one unresolved reader consume the shared four launches");
     }
+    const read = verifiedPushReadReceipt.parse(receipt);
+    const completion = pushReconciledCompletion.parse({ version: 3, kind: "completed", target,
+      result: reconciledPushResult(read), evidence: { backend: "broker", kind: "push_readback", read,
+        original: { target, handle: originalLaunch.handle, start: originalLaunch.start, exit: phase.closeObservation ?? { kind: "unobserved" }, death: phase.death } } });
+    assert.deepEqual(await current.call("ack-reconciled", completion), { code: "broker_recovery_required" }, "A winning read cannot hide another unproven reader");
+    const { evidenceDigest: _, ...deathBody } = receipt.death;
+    const nextDeath = { ...deathBody, attemptId: nextPermission.probeId };
+    result(await current.call("read-death", nextTarget, { ...nextDeath, evidenceDigest: canonicalDigest(nextDeath) }));
+    const retired = brokerAttempt.parse(result(await current.call("ack-reconciled", completion)));
+    assert.equal(retired.phase.kind, "retired"); if (retired.phase.kind !== "retired") assert.fail();
+    assert.deepEqual(retired.phase.reconciliation?.retired.receipt.completion, completion);
+    assert.deepEqual(await current.call("ack", target, retired.phase.resultDigest), { code: "broker_conflict" }, "A result digest alone cannot acknowledge the semantic completion");
+    result(await current.call("adopt", { jobId: scope.jobId, previousGeneration: scope.generation, adoptionId: randomUUID() }));
+    assert.deepEqual(result(await current.call("ack-reconciled", completion)), retired, "The full original ACK remains repeatable after generation adoption");
+    await current.kill(); current = null; current = await connect();
+    assert.deepEqual(result(await current.call("ack-reconciled", completion)), retired, "Restart retains the full semantic ACK and original physical history");
   } finally { await current?.kill(); await rm(directory, { recursive: true, force: true }); }
 }

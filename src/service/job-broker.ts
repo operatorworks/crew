@@ -13,6 +13,7 @@ import { brokerArtifactRead, brokerArtifactSelection, brokerArtifactMatchesAttem
 import { brokerArtifactBytes } from "./job-broker-artifacts.ts";
 import { brokerCandidateRead, candidateSourceBytes } from "./job-candidate-stream.ts";
 import { pushReadPermissionTarget } from "./job-push-readback-contract.ts";
+import { brokerAcknowledgment } from "./job-broker-api-contract.ts";
 
 export class BrokerCleanupRefused extends BrokerStateRefused {
   readonly failures: readonly unknown[];
@@ -159,6 +160,7 @@ export class BrokerSupervision {
 export class JobBroker extends BrokerSupervision {
   private readonly execution: BrokerDispatch;
   private readonly remote: BrokerReadDispatch;
+  private readonly starts: BrokerDispatchOptions["starts"];
   private readonly workspaces: BrokerDispatchOptions["workspaces"];
   private readonly candidates: BrokerDispatchOptions["candidates"];
   private readonly credentialIdentity: Pick<BrokerDispatchOptions["configuration"], "credentialUid" | "credentialGid">;
@@ -169,6 +171,7 @@ export class JobBroker extends BrokerSupervision {
   constructor(options: BrokerDispatchOptions) {
     if (process.getuid?.() !== 0 || process.geteuid?.() !== 0) throw hold();
     super(options); this.execution = new BrokerDispatch(options); this.remote = new BrokerReadDispatch(options); this.workspaces = options.workspaces; this.candidates = options.candidates;
+    this.starts = options.starts;
     this.credentialIdentity = { credentialUid: options.configuration.credentialUid, credentialGid: options.configuration.credentialGid };
   }
   async preflight() {
@@ -272,8 +275,15 @@ export class JobBroker extends BrokerSupervision {
   override async inventory() { return { ...await super.inventory(), inflight: this.execution.inventory(), preparations: [...this.preparations.values()].map(preparation => preparation.scope),
     artifactReads: [...this.artifactReads].map(([readId, task]) => ({ readId, scope: task.scope, cleanupFailed: task.cleanupFailed })), remoteReads: this.remote.inventory() }; }
   override async acknowledge(input: unknown) {
-    const target = brokerTarget.extend({ resultDigest: z.string().regex(/^[a-f0-9]{64}$/) }).parse(input);
-    await this.execution.settle(target, target.attemptId); return super.acknowledge(input);
+    const target = brokerAcknowledgment.parse(input);
+    await this.execution.settle(target, target.attemptId);
+    if (!("completion" in target)) return super.acknowledge(input);
+    await this.remote.settle(target);
+    const committed = await this.starts.inspectReconciledPush(brokerTarget.strip().parse(target));
+    if (canonicalDigest(committed) !== canonicalDigest(target.completion)) throw hold();
+    await this.options.processes.proveDeath(committed.evidence.original.handle);
+    await this.options.processes.proveDeath(committed.evidence.read.handle);
+    return this.options.state.acknowledgeReconciled(committed);
   }
   override async terminate(input: unknown) {
     const scope = effectScope.parse(input), failures: unknown[] = [];

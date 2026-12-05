@@ -7,7 +7,7 @@ import { physicalStartReceipt, physicalStartTarget } from "./job-physical-start-
 import { brokerViewReceipt } from "./job-broker-launch-contract.ts";
 import { brokerHandle, brokerScope, brokerDeath, brokerExit, brokerRegistryIdentity } from "./job-broker-process-contract.ts";
 import { brokerPushReadProbe, brokerPushReadScope, brokerPushReadUnproven } from "./job-broker-read-state-contract.ts";
-import { pushReadbackPolicy } from "./job-push-readback-contract.ts";
+import { pushReadbackPolicy, pushReconciledRetirement } from "./job-push-readback-contract.ts";
 import { brokerReadAdmission } from "./job-broker-read-contract.ts";
 export { brokerActor, brokerScope, brokerScopeInventoryEntry, brokerHandle, brokerDeath, brokerExit, brokerRegistryIdentity } from "./job-broker-process-contract.ts";
 import { gitFetchPlan, gitBranchFetchRequest, gitPushPlan } from "./job-git-network.ts";
@@ -97,7 +97,8 @@ const launch = z.discriminatedUnion("kind", [
   launched.extend({ kind: z.literal("spent") }),
 ]);
 export const brokerCompletedPhase = launched.extend({ kind: z.literal("completed"), result: operationResult, exit: brokerExit, death: brokerDeath, outputDigest: digest, worker: brokerWorkerEvidence.optional() });
-export const brokerRetiredPhase = launched.extend({ kind: z.literal("retired"), resultDigest: digest, evidenceDigest: digest, death: brokerDeath });
+export const brokerRetiredPhase = launched.extend({ kind: z.literal("retired"), resultDigest: digest, evidenceDigest: digest, death: brokerDeath,
+  reconciliation: pushReconciledRetirement.optional() });
 const closeObservation = { closeObservation: brokerExit.optional() };
 export const brokerPhase = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("intent"), ...closeObservation }),
@@ -120,6 +121,15 @@ export const brokerAttempt = brokerIntent.safeExtend({ phase: brokerPhase,
       probe.permission.workspaceLeaseDigest !== prepared.workspaceLeaseDigest)) return false;
   }
   const phase = value.phase, facts = phase.kind === "uncertain" ? phase.launch : phase;
+  if (phase.kind === "retired" && phase.reconciliation) {
+    const acknowledgment = phase.reconciliation, completion = acknowledgment.retired.receipt.completion, original = completion.evidence.original;
+    const selected = value.reads?.find(probe => probe.permission.probeId === completion.evidence.read.permission.probeId);
+    if (value.prepared.version !== 3 || canonicalDigest(acknowledgment.target) !== canonicalDigest(brokerTarget.strip().parse(value)) ||
+        phase.resultDigest !== acknowledgment.resultDigest || phase.evidenceDigest !== acknowledgment.completionDigest ||
+        canonicalDigest(phase.handle) !== canonicalDigest(original.handle) || canonicalDigest(phase.start) !== canonicalDigest(original.start) ||
+        canonicalDigest(phase.death) !== canonicalDigest(original.death) || selected?.phase.kind !== "completed" ||
+        canonicalDigest(selected.phase.receipt) !== canonicalDigest(completion.evidence.read)) return false;
+  }
   if (phase.kind === "completed" && phase.worker) {
     const worker = phase.worker, recipe = value.prepared.recipe;
     if (value.prepared.version === 2 && (worker.facts.kind !== "commit" || worker.facts.commitId !== value.prepared.commitId || worker.facts.sourceTree?.sourceId !== value.operationId)) return false;

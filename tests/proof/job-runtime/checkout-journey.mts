@@ -157,6 +157,7 @@ export async function checkoutJourney(input: { store: MemberStore; auth: DeviceA
       assert.equal(operation.delivered, true); assert.equal(operation.state.kind, "completed");
       assert.match(row.physical_start_nonce, /^[a-f0-9]{64}$/);
       const completion = effectCompletion.parse(operation.state), retirement = effectRetirement.parse(codingJson.read(row.effect_result_receipt));
+      assert.ok(completion.version === 2);
       assert.equal(retirementMatchesCompletion(completion, retirement), true);
       assert.equal(canonicalDigest(completion.evidence.backend === "broker" || "kind" in completion.evidence ? completion.evidence.start : null), canonicalDigest(row.physical_receipt));
     }
@@ -179,12 +180,12 @@ export async function checkoutJourney(input: { store: MemberStore; auth: DeviceA
     assert.ok(unsupported.evidence.backend==="runtime" && "kind" in unsupported.evidence && unsupported.evidence.kind==="qualification_not_run");
     assert.equal(qualificationStatus(unsupported.evidence.report),"not_run");assert.equal("exit" in unsupported.evidence,false);
     assert.deepEqual(unsupported.evidence.report.candidate,copied.evidence.receipt);
-    const commitCompletion=effectCompletion.parse(committed.state);assert.ok(commitCompletion.evidence.backend==="broker" && commitCompletion.evidence.worker?.facts.kind==="commit");
+    const commitCompletion=effectCompletion.parse(committed.state);assert.ok(commitCompletion.version===2 && commitCompletion.evidence.backend==="broker" && commitCompletion.evidence.worker?.facts.kind==="commit");
     assert.ok(committed.prepared?.backend==="broker" && committed.prepared.version===2);const prepared=committed.prepared, facts=commitCompletion.evidence.worker.facts;
     assert.equal(prepared.commitId,committed.operationId);assert.deepEqual(facts.commit,encodeGitCommit(prepared.recipe.plan).id);
     assert.deepEqual(prepared.recipe.candidate,copied.evidence.receipt);assert.deepEqual(prepared.recipe.plan.parent,input.expected);
     assert.deepEqual(prepared.qualification.reports.map(report=>report.reportId),[checked.evidence.report.reportId,unsupported.evidence.report.reportId]);
-    const pushCompletion=effectCompletion.parse(pushed.state);assert.ok(pushCompletion.evidence.backend === "broker" && pushCompletion.evidence.worker?.facts.kind === "push");
+    const pushCompletion=effectCompletion.parse(pushed.state);assert.ok(pushCompletion.version === 2 && pushCompletion.evidence.backend === "broker" && pushCompletion.evidence.worker?.facts.kind === "push");
     assert.deepEqual(pushCompletion.evidence.worker.facts.target,facts.commit);assert.equal(pushCompletion.evidence.worker.facts.ref,`refs/heads/codex/crew-${key.jobId}`);
     assert.ok(pushed.prepared?.backend === "broker" && pushed.prepared.version === 3);assert.equal(pushed.prepared.workflow.kind,"unchanged");
     assert.equal(pushed.prepared.source.commit.producer.operationId,committed.operationId);assert.equal(pushed.prepared.recipe.plan.expectedOld,null);

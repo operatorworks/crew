@@ -125,7 +125,7 @@ export async function qualifyNativeCommit(input: { f: Fixture; scope: Fixture["s
   const first = await relay.advance(request); assert.equal(first.state.kind,"uncertain");
   if (!retained) throw failure;
   const observed = operationEffectCompletion(first,{backend:"broker",attempt:retained});
-  assert.ok(observed && "version" in observed && observed.evidence.backend === "broker" && observed.evidence.worker?.facts.kind === "commit");
+  assert.ok(observed && "version" in observed && observed.version === 2 && observed.evidence.backend === "broker" && observed.evidence.worker?.facts.kind === "commit");
   const worker = observed.evidence.worker; assert.ok(worker.facts.kind === "commit");
   const configuration = worker.facts.configuration; assert.ok(configuration);
   for (const changed of [null,{...configuration,sourceId:randomUUID()},{...configuration,sourceDigest:"0".repeat(64)},

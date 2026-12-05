@@ -13,7 +13,7 @@ import { operationResult } from "./job-operation-contract.ts";
 import { brokerReadSeal } from "./job-broker-read-contract.ts";
 import { brokerPushReadProbe, brokerPushReadLost, brokerPushReadUnproven, type BrokerPushReadProbe } from "./job-broker-read-state-contract.ts";
 import { pushOriginalEvidence, pushReadbackPolicy, pushReadPermission, pushReadPermissionTarget, pushReadTarget,
-  pushReadStartDecision, pushReadReceipt, pushReadJournalProbe, pushReadNeverLaunchedReceipt } from "./job-push-readback-contract.ts";
+  pushReadStartDecision, pushReadReceipt, pushReadJournalProbe, pushReadNeverLaunchedReceipt, pushReconciledCompletion, pushReconciledRetirement } from "./job-push-readback-contract.ts";
 
 const identity = brokerRegistryIdentity;
 // Full facts, worst JSON escaping of the 32 KiB display, and process receipts.
@@ -382,10 +382,28 @@ export class BrokerState {
     const target = brokerTarget.parse(input);
     return this.serial(async () => {
       const attempt = this.observation(target), phase = attempt.phase;
-      if (phase.kind === "retired" && phase.resultDigest === resultDigest) return structuredClone(attempt);
+      if (phase.kind === "retired" && !phase.reconciliation && phase.resultDigest === resultDigest) return structuredClone(attempt);
       if (phase.kind !== "completed" || canonicalDigest(phase.result) !== resultDigest) return refuse("broker_conflict");
       return this.replace(brokerAttempt.parse({ ...attempt, phase: { kind: "retired", handle: phase.handle, start: phase.start,
         resultDigest, evidenceDigest: canonicalDigest(phase), death: phase.death } }));
+    });
+  }
+  acknowledgeReconciled(input: unknown) {
+    const completion = pushReconciledCompletion.parse(input);
+    return this.serial(async () => {
+      const attempt = this.observation(completion.target), phase = attempt.phase;
+      if (phase.kind === "retired" && phase.reconciliation &&
+          canonicalDigest(phase.reconciliation.retired.receipt.completion) === canonicalDigest(completion)) return structuredClone(attempt);
+      if (phase.kind !== "uncertain" || phase.launch.kind !== "spent" || !phase.death || attempt.reads?.some(brokerPushReadUnproven)) return hold();
+      const original = { target: completion.target, handle: phase.launch.handle, start: phase.launch.start,
+        exit: phase.closeObservation ?? { kind: "unobserved" }, death: phase.death };
+      const read = attempt.reads?.find(probe => probe.permission.probeId === completion.evidence.read.permission.probeId);
+      if (canonicalDigest(original) !== canonicalDigest(completion.evidence.original) || read?.phase.kind !== "completed" ||
+          canonicalDigest(read.phase.receipt) !== canonicalDigest(completion.evidence.read)) return refuse("broker_conflict");
+      const reconciliation = pushReconciledRetirement.parse({ version: 3, target: completion.target, resultDigest: canonicalDigest(completion.result),
+        completionDigest: canonicalDigest(completion), retired: { backend: "broker", receipt: { kind: "push_readback", completion } } });
+      return this.replace(brokerAttempt.parse({ ...attempt, phase: { kind: "retired", handle: phase.launch.handle, start: phase.launch.start,
+        death: phase.death, resultDigest: reconciliation.resultDigest, evidenceDigest: reconciliation.completionDigest, reconciliation } }));
     });
   }
   beginTermination(input: unknown) {

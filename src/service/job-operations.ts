@@ -399,7 +399,7 @@ export class JobOperations {
       if (canonicalDigest(effect.data.target) !== canonicalDigest(physicalStartTarget.strip().parse(saved))) throw new OperationRefused("operation_conflict");
       // Older saved readback can lack full worker facts. Adopting preserves
       // that exact bounded evidence; it cannot invent a publication receipt.
-      if (effect.data.evidence.backend !== "broker" || effect.data.evidence.worker) this.validateCompletionEvidence(saved,effect.data);
+      if (effect.data.version === 3 || effect.data.evidence.backend !== "broker" || effect.data.evidence.worker) this.validateCompletionEvidence(saved,effect.data);
       return this.setState(db,saved,effect.data);
     }
     const observed = runtimeWorkspaceAttempt.extend({ phase: containerCompletion }).parse(raw);
@@ -521,7 +521,8 @@ export class JobOperations {
   async acknowledgeEffectResult(db: PoolClient, input: unknown) {
     const value = z.strictObject({ ownerId, observation: effectRetirement }).parse(input), observed = value.observation;
     if (value.ownerId !== observed.target.ownerId) throw new OperationRefused("operation_conflict");
-    const saved = await this.forAttempt(db, observed.target), completion = effectCompletion.safeParse(saved.state);
+    const saved = await this.read(db, value.ownerId, observed.target.operationId), completion = effectCompletion.safeParse(saved.state);
+    if (completion.success && completion.data.version === 2) await this.forAttempt(db, observed.target);
     if (!completion.success || !retirementMatchesCompletion(completion.data, observed) ||
       (observed.retired.backend === "runtime" && observed.retired.receipt.toolKind !== saved.kind)) throw new OperationRefused("operation_conflict");
     const { rows: [row] } = await db.query("SELECT runtime_result_receipt,effect_result_receipt FROM birbcrew_ts.job_operations WHERE operation_id=$1", [saved.operationId]);
@@ -529,7 +530,11 @@ export class JobOperations {
       if (observed.retired.backend !== "runtime" || canonicalDigest(row.runtime_result_receipt) !== canonicalDigest(observed.retired.receipt)) throw new OperationRefused("operation_conflict");
       return observed;
     }
-    if (row.effect_result_receipt && canonicalDigest(codingJson.read(row.effect_result_receipt)) !== canonicalDigest(observed)) throw new OperationRefused("operation_conflict");
+    if (row.effect_result_receipt) {
+      if (canonicalDigest(codingJson.read(row.effect_result_receipt)) !== canonicalDigest(observed)) throw new OperationRefused("operation_conflict");
+      if (completion.data.version === 3) return observed; // Full semantic history is independent of current-generation admission.
+    }
+    if (completion.data.version === 3) await this.forAttempt(db, observed.target);
     await db.query("UPDATE birbcrew_ts.job_operations SET effect_result_receipt=$2 WHERE operation_id=$1", [saved.operationId, codingJson.stringify(observed)]);
     return observed;
   }
@@ -647,6 +652,17 @@ export class JobOperations {
     return this.finish(db, saved, next);
   }
   validateCompletionEvidence(saved: JobOperation, next: z.infer<typeof effectCompletion>) {
+    if (next.version === 3) {
+      const { original, read } = next.evidence, permission = read.permission, prepared = saved.prepared;
+      if (saved.origin.kind !== "native" || saved.kind !== "push_commit" || prepared?.backend !== "broker" || prepared.version !== 3 ||
+          canonicalDigest(permission.plan) !== canonicalDigest(prepared.recipe.plan) || permission.bindingRevision !== prepared.bindingRevision ||
+          permission.authorizationDigest !== prepared.authorizationDigest || permission.workspaceLeaseDigest !== prepared.workspaceLeaseDigest)
+        throw new OperationRefused("operation_conflict");
+      brokerAttempt.parse({ ...next.target, prepared, phase: { kind: "uncertain", reason: "result_unproven",
+        launch: { kind: "spent", handle: original.handle, start: original.start }, death: original.death,
+        ...(original.exit.kind === "unobserved" ? {} : { closeObservation: original.exit }) } });
+      return;
+    }
     if (saved.kind === "qualify_candidate") {
       const evidence = next.evidence;
       if (saved.prepared?.kind !== "qualify_candidate" || evidence.backend !== "runtime" || !("kind" in evidence) ||

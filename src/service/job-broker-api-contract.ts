@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { canonicalDigest } from "./canonical-json.ts";
 import { effectScope } from "./job-operation-contract.ts";
-import { pushReadPermission, pushReadPermissionTarget, pushReadTarget } from "./job-push-readback-contract.ts";
+import { pushReadPermission, pushReadPermissionTarget, pushReadTarget, pushReconciledCompletion } from "./job-push-readback-contract.ts";
 import { brokerPushReadProbe } from "./job-broker-read-state-contract.ts";
 import { brokerAdoption, brokerAttempt, brokerIntent, brokerOwnedPhysicalScopes, brokerRegistry, brokerRegistryIdentity, brokerTarget, brokerScopeInventoryEntry,
   brokerWorkspaceScope, brokerWorkspacePreparation } from "./job-broker-contract.ts";
@@ -46,7 +46,10 @@ export function brokerCoverageSettledFor(coverage: z.infer<typeof brokerCoverage
   return authority?.generation === scope.generation && authority.phase !== "active" && (!quiesced || authority.phase === "quiesced") &&
     brokerCoverageHasNoWriters(coverage, scope);
 }
-export const brokerAcknowledgment = brokerTarget.extend({ resultDigest: z.string().regex(/^[a-f0-9]{64}$/) });
+export const brokerAcknowledgment = z.union([
+  brokerTarget.extend({ resultDigest: z.string().regex(/^[a-f0-9]{64}$/) }),
+  brokerTarget.extend({ completion: pushReconciledCompletion }).refine(value => canonicalDigest(brokerTarget.strip().parse(value)) === canonicalDigest(value.completion.target)),
+]);
 const request = z.strictObject({ version: z.literal(1), expectedIdentity: brokerRegistryIdentity });
 export const brokerApiRequest = z.discriminatedUnion("action", [
   request.extend({ action: z.literal("inventory"), input: z.strictObject({}) }),
@@ -86,7 +89,13 @@ export function brokerReplyMatches(request: z.infer<typeof brokerApiRequest>, re
   if ("coverage" in reply && canonicalDigest(brokerRegistryIdentity.strip().parse(reply.coverage.registry)) !== canonicalDigest(reply.identity)) return false;
   if ("attempt" in reply && "operationId" in request.input && canonicalDigest(brokerTarget.strip().parse(reply.attempt)) !== canonicalDigest(brokerTarget.strip().parse(request.input))) return false;
   if (request.action === "dispatch" && reply.action === "dispatch") return canonicalDigest(brokerIntent.strip().parse(reply.attempt)) === canonicalDigest(request.input);
-  if (request.action === "acknowledge" && reply.action === "acknowledge") return reply.attempt.phase.kind === "retired" && reply.attempt.phase.resultDigest === request.input.resultDigest;
+  if (request.action === "acknowledge" && reply.action === "acknowledge") {
+    const phase = reply.attempt.phase;
+    if (phase.kind !== "retired") return false;
+    return "completion" in request.input ? !!phase.reconciliation &&
+      canonicalDigest(phase.reconciliation.retired.receipt.completion) === canonicalDigest(request.input.completion) :
+      !phase.reconciliation && phase.resultDigest === request.input.resultDigest;
+  }
   if (request.action === "adopt" && reply.action === "adopt") {
     const authority = reply.coverage.registry.jobs.find(job => job.jobId === request.input.jobId);
     return reply.generation === request.input.previousGeneration + 1 && authority?.generation === reply.generation && authority.adoptionId === request.input.adoptionId && authority.phase === "active" &&

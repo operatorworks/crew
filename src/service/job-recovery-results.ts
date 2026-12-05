@@ -11,6 +11,7 @@ import { codingJobKey } from "./job-workflow-protocol.ts";
 import { JobRecoveryScopes } from "./job-recovery-scopes.ts";
 import { codingJson } from "./coding-json.ts";
 import { JobToolProgress } from "./job-tool-progress.ts";
+import { pushReadbackCompletion } from "./job-push-readback-contract.ts";
 
 const completed = runtimeWorkspaceAttempt.extend({ phase: containerCompletion });
 const recoveryObservation = z.union([completed, effectCompletion]);
@@ -28,7 +29,11 @@ export class JobRecoveryResults {
   async evidence(db: PoolClient, operation: JobOperation) {
     const result = await this.get(db, operation);
     const scope = await new JobRecoveryScopes().current(db,operation);
-    return { result, scope, digest: canonicalDigest(scope ? {operation,verifiedResult:result,linkedScope:{artifactId:scope.artifactId,scopeDigest:scope.scopeDigest}} : result ? { operation, verifiedResult: result } : operation) };
+    const facts = scope ? {operation,verifiedResult:result,linkedScope:{artifactId:scope.artifactId,scopeDigest:scope.scopeDigest}} : result ? { operation, verifiedResult: result } : operation;
+    const key = { ownerId: operation.ownerId, jobId: operation.jobId, operationId: operation.operationId };
+    const readback = operation.kind === "push_commit" ? await new JobOperations().pushReadback(db, key) : null;
+    return { result, scope, digest: canonicalDigest(readback ? { evidence: facts,
+      readback: { revision: readback.revision, closure: readback.closure, verified: readback.verified } } : facts) };
   }
   async record(db: PoolClient, input: unknown) {
     const { observation, ...key } = codingJobKey.extend({ observation: recoveryObservation }).parse(input);
@@ -40,7 +45,14 @@ export class JobRecoveryResults {
         operation.generation !== facts.generation || operation.inputDigest !== facts.inputDigest ||
         ("version" in observation ? canonicalDigest(observation.target) !== canonicalDigest(physicalStartTarget.strip().parse(operation)) :
           operation.kind !== observation.toolKind || operation.backend !== "runtime" || observation.containerName !== `crew-attempt-${operation.attemptId}`)) throw new OperationRefused("operation_conflict");
-    if ("version" in observation) new JobOperations().validateCompletionEvidence(operation, observation);
+    if ("version" in observation) {
+      new JobOperations().validateCompletionEvidence(operation, observation);
+      if (observation.version === 3) {
+        const journal = await new JobOperations().pushReadback(db, { ownerId: operation.ownerId, jobId: operation.jobId, operationId: operation.operationId });
+        const selected = journal && pushReadbackCompletion(journal, observation.evidence.read);
+        if (!selected || canonicalDigest(selected) !== canonicalDigest(observation)) throw new OperationRefused("operation_conflict");
+      }
+    }
     const prior = await this.get(db, operation);
     if (prior) {
       if (canonicalDigest(prior) !== canonicalDigest(observation)) throw new OperationRefused("operation_conflict");

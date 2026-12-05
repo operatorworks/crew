@@ -5,7 +5,7 @@ import { physicalStartTarget, physicalStartRequest, physicalStartDecision, physi
 import { candidatePhysicalStartRequest } from "./job-candidate-contract.ts";
 import { z } from "zod";
 import { brokerReadSeal, brokerReadSealQuery } from "./job-broker-read-contract.ts";
-import { pushReadTarget, pushReadPermissionTarget, pushReadJournalProbe, pushReadStartRequest, pushReadStartDecision } from "./job-push-readback-contract.ts";
+import { pushReadTarget, pushReadPermissionTarget, pushReadJournalProbe, pushReadStartRequest, pushReadStartDecision, pushReconciledCompletion } from "./job-push-readback-contract.ts";
 
 export class PhysicalStartRefused extends Error {
   constructor() { super("physical_start_unproven"); this.name = "PhysicalStartRefused"; }
@@ -17,6 +17,15 @@ export class PhysicalStartRefused extends Error {
 export class JobPhysicalStarts {
   private readonly pool: Pool;
   constructor(pool: Pool) { this.pool = pool; }
+  async inspectReconciledPush(input: unknown) {
+    const target = physicalStartTarget.extend({ backend: z.literal("broker") }).parse(input);
+    try {
+      const { rows: [row] } = await this.pool.query("SELECT birbcrew_ts.inspect_job_reconciled_push($1::jsonb) AS completion", [JSON.stringify(target)]);
+      const completion = pushReconciledCompletion.parse(row?.completion);
+      if (canonicalDigest(completion.target) !== canonicalDigest(target)) throw new PhysicalStartRefused();
+      return completion;
+    } catch { throw new PhysicalStartRefused(); }
+  }
   async readSeal(input: unknown) {
     const request = brokerReadSealQuery.parse(input);
     try {

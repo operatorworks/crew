@@ -7,6 +7,24 @@ import { brokerIntent, brokerPrepared, brokerAttempt } from "../../src/service/j
 import { brokerArtifactRead, brokerArtifactSelection, brokerArtifactMatchesAttempt } from "../../src/service/job-broker-artifact-contract.ts";
 import { brokerWorkerFacts, brokerWorkerResult } from "../../src/service/job-broker-facts.ts";
 import { effectCompletion, effectRetirement, retirementMatchesCompletion, completionContainerExit, completionFinishedAt } from "../../src/service/job-effect-contract.ts";
+import { syntheticPushReadback } from "./job-push-readback-fixture.ts";
+
+test("a separate verified reader completes the semantic result without changing the original exit", () => {
+  for (const exit of [{ kind: "signal", signal: 9 } as const, { kind: "unobserved" } as const]) {
+    const fixture = syntheticPushReadback({ exit }), completion = effectCompletion.parse(fixture.completion);
+    const retirement = effectRetirement.parse({ version: 3, target: completion.target, resultDigest: canonicalDigest(completion.result),
+      completionDigest: canonicalDigest(completion), retired: { backend: "broker", receipt: { kind: "push_readback", completion } } });
+    assert.equal(completion.version, 3); if (completion.version !== 3) assert.fail();
+    assert.deepEqual(completion.evidence.original.exit, exit);
+    assert.deepEqual(completion.evidence.read.exit, { kind: "exit", code: 0 });
+    assert.equal(completionFinishedAt(completion), fixture.read.death.observedAt);
+    assert.equal(completionContainerExit(completion), null);
+    assert.equal(retirementMatchesCompletion(completion, retirement), true);
+    assert.equal(effectCompletion.safeParse({ ...completion, version: 2 }).success, false);
+    assert.equal(effectRetirement.safeParse({ ...retirement, version: 2 }).success, false);
+    assert.equal(retirementMatchesCompletion(completion, { ...retirement, completionDigest: "0".repeat(64) }), false);
+  }
+});
 
 // Synthetic physical receipts exercise decoding and binding. They do not
 // qualify actual processes, SQL first starts, candidate bytes or publication.
@@ -34,7 +52,7 @@ test("artifact reads require the exact retained fetch completion before and afte
     configuration: {version:1,sourceId:target.operationId,commit,gitTree,sourceDigest:"3".repeat(64),kind:"complete",digest:"4".repeat(64),metadataBytes:200} });
   const completion = effectCompletion.parse({ ...input, target, result: brokerWorkerResult(facts), evidence: { ...input.evidence, start: { ...input.evidence.start, ...target },
     worker: { version: 1, recipeDigest: canonicalDigest(prepared.recipe), factsDigest: canonicalDigest(facts), facts } } });
-  if (completion.evidence.backend !== "broker") assert.fail();
+  if (completion.version !== 2 || completion.evidence.backend !== "broker") assert.fail();
   const { backend: _, ...evidence } = completion.evidence;
   const attempt = brokerAttempt.parse({ ...target, prepared, phase: { ...evidence, kind: "completed", result: completion.result } });
   const read = brokerArtifactRead.parse({ version: 1, expectedIdentity: { installationId: evidence.start.installationId, instanceId: evidence.start.instanceId, policyDigest: "f".repeat(64) },
@@ -116,7 +134,7 @@ test("broker retirement binds its exact prepared attempt, original result and fu
       transport: "https", branch: "main", expected: { format: "sha1", hex: "f".repeat(40) } } } });
   input.target.preparedDigest = canonicalDigest(prepared); input.evidence.start.preparedDigest = canonicalDigest(prepared);
   const completion = effectCompletion.parse(input);
-  if (completion.evidence.backend !== "broker") assert.fail();
+  if (completion.version !== 2 || completion.evidence.backend !== "broker") assert.fail();
   const { backend: _, ...facts } = completion.evidence;
   const acknowledgment = effectRetirement.parse({ version: 2, target: completion.target, resultDigest: canonicalDigest(completion.result), completionDigest: canonicalDigest(completion),
     retired: { backend: "broker", receipt: { ...completion.target, prepared, phase: { kind: "retired", handle: facts.handle, start: facts.start, death: facts.death,
@@ -126,7 +144,7 @@ test("broker retirement binds its exact prepared attempt, original result and fu
   assert.equal(retirementMatchesCompletion(changed, { ...acknowledgment, completionDigest: canonicalDigest(changed) }), false);
   assert.equal(retirementMatchesCompletion(completion, { ...acknowledgment, resultDigest: "0".repeat(64) }), false);
   assert.equal(effectRetirement.safeParse({ ...acknowledgment, target: { ...acknowledgment.target, preparedDigest: "0".repeat(64) } }).success, false);
-  if (acknowledgment.retired.backend !== "broker") assert.fail();
+  if (acknowledgment.version !== 2 || acknowledgment.retired.backend !== "broker") assert.fail();
   const author = { name: "Fixture", email: "fixture@example.com", unixSeconds: 1 };
   const largePrepared = brokerPrepared.parse({ ...prepared, kind: "commit_candidate", recipe: { kind: "commit", candidate: {
     version: 1, jobId: input.target.jobId, generation: 1, candidateId: randomUUID(), operationId: randomUUID(), attemptId: randomUUID(),

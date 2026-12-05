@@ -93,7 +93,7 @@ test("authorized issue reads retain one SQL attempt through lost replies, Native
     assert.equal(acks,2);assert.equal(dispatches,1);assert.equal(missingFactsRejections,1);
     const persisted=await f.store.transaction(db=>operations.get(db,{ownerId:key.ownerId,operationId:operation.operationId}));
     assert.equal(persisted.state.kind,"completed");
-    if(persisted.state.kind!=="completed" || !("version" in persisted.state) || persisted.state.evidence.backend!=="broker")throw new Error("Missing broker receipt");
+    if(persisted.state.kind!=="completed" || !("version" in persisted.state) || persisted.state.version!==2 || persisted.state.evidence.backend!=="broker")throw new Error("Missing broker receipt");
     assert.equal(persisted.state.evidence.worker?.facts.kind,"read_issue");
     if(persisted.state.evidence.worker?.facts.kind!=="read_issue")throw new Error("Missing full issue facts");
     assert.equal(persisted.state.evidence.worker.facts.issue.body,fullIssueBody);

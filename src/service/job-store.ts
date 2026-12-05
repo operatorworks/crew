@@ -103,9 +103,9 @@ export class JobStore {
   }
   async recordPushedBranch(db: PoolClient, ownerId: string, jobId: string, operationId: string) {
     const job = await this.get(db, ownerId, jobId, true);
-    const { rowCount } = await db.query(`SELECT 1 FROM birbcrew_ts.job_operations WHERE owner_id=$1 AND job_id=$2
+    const { rowCount } = await db.query(`SELECT 1 FROM birbcrew_ts.job_operations operation WHERE owner_id=$1 AND job_id=$2
       AND operation_id=$3 AND kind='push_commit' AND prepared_json::jsonb->'version'='3'::jsonb
-      AND state->>'kind'='completed' AND state->'result'->'isError'='false'::jsonb`,[ownerId,jobId,uuid.parse(operationId)]);
+      AND birbcrew_ts.job_confirmed_push_facts(operation) IS NOT NULL`,[ownerId,jobId,uuid.parse(operationId)]);
     if (rowCount !== 1) throw new NativeApiError(409,"operation_conflict");
     const next = jobSchema.parse({...job,branch:`codex/crew-${job.jobId}`});
     if (next.branch === job.branch) return job;

@@ -7,7 +7,10 @@ import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { brokerAttempt } from "../../src/service/job-broker-contract.ts";
 import { effectsCleanup } from "../../src/service/job-effects-contract.ts";
 import { JobOperations } from "../../src/service/job-operations.ts";
-import { pushReadPermissionTarget, pushReadStartDecision, pushReadReceipt, pushReadbackJournal, pushReadJournalProbe } from "../../src/service/job-push-readback-contract.ts";
+import { pushReadPermissionTarget, pushReadStartDecision, pushReadReceipt, pushReadbackJournal, pushReadJournalProbe, pushReadbackCompletion, pushReconciledRetirement } from "../../src/service/job-push-readback-contract.ts";
+import { JobRecoveryResults } from "../../src/service/job-recovery-results.ts";
+import { JobRecovery } from "../../src/service/job-recovery.ts";
+import { codingJson } from "../../src/service/coding-json.ts";
 import type { modelFixture } from "./job-model-fixtures.ts";
 import { controlledCleanup } from "./job-effects-fixture.ts";
 import { exerciseRootPushReadState } from "./job-push-read-root-fixture.ts";
@@ -153,6 +156,47 @@ export async function exercisePushReadbackJournal(db: PoolClient, input: { f: Fi
         }
         assert.deepEqual(await journal.advancePushReadback(db, key), settled);
         assert.equal(pushReadbackJournal.parse(settled).probes.length, 1);
+        const completion = pushReadbackCompletion(settled, receipt);
+        assert.equal(completion !== null, timing === "before_stop", "A late exact observation cannot become an owner-adoptable result");
+        if (completion) {
+          assert.equal(completion.version, 3); assert.deepEqual(completion.evidence.original, settled.original);
+          assert.deepEqual(completion.evidence.read, receipt); assert.deepEqual(completion.evidence.original.exit, { kind: "signal", signal: 9 });
+          assert.equal(pushReadbackCompletion(settled, { ...receipt, outputDigest: "0".repeat(64) }), null, "Root must retain the exact selected receipt");
+          for (const forged of [
+            { ...completion, target: { ...completion.target, attemptId: randomUUID() } },
+            { ...completion, evidence: { ...completion.evidence, original: { ...completion.evidence.original, exit: { kind: "exit", code: 0 } } } },
+            { ...completion, evidence: { ...completion.evidence, read: { ...receipt, exit: { kind: "exit", code: 1 } } } },
+            { ...completion, evidence: { ...completion.evidence, read: { ...receipt, outputDigest: "0".repeat(64) } } },
+            { ...completion, result: { ...completion.result, text: "{}" } },
+          ]) {
+            await refused("UPDATE birbcrew_ts.job_operations SET state=$2::jsonb WHERE operation_id=$1", [key.operationId, codingJson.stringify(forged)]);
+            await refused("INSERT INTO birbcrew_ts.job_recovery_results(owner_id,job_id,operation_id,observation) VALUES($1,$2,$3,$4::jsonb)",
+              [key.ownerId, key.jobId, key.operationId, codingJson.stringify(forged)]);
+          }
+          const recovery = new JobRecovery();
+          await new JobRecoveryResults().record(db, { ...jobKey, observation: completion });
+          const card = await recovery.open(db, jobKey); assert.ok(card);
+          assert.ok(card.dispositions.includes("adopt_verified_result"));
+          const commandId = randomUUID();
+          await f.jobs.admit(db, f.actor, key.jobId, { commandId, action: { kind: "resolveRecovery", disposition: "adopt_verified_result",
+            acknowledgePossibleDuplication: false, cardId: card.cardId, version: card.version, operationId: card.operationId,
+            evidenceDigest: card.evidenceDigest, jobRevision: card.jobRevision } });
+          assert.equal((await recovery.resolve(db, { ...jobKey, commandId })).outcome.kind, "applied");
+          const adopted = await journal.get(db, { ownerId: key.ownerId, operationId: key.operationId });
+          assert.deepEqual(adopted.state, completion); assert.equal(adopted.delivered, true);
+          const stoppedJob = await f.jobs.get(db, key.ownerId, key.jobId);
+          assert.equal(stoppedJob.desired, "stopped"); assert.equal(stoppedJob.branch, `codex/crew-${key.jobId}`);
+          const ack = pushReconciledRetirement.parse({ version: 3, target: completion.target, resultDigest: canonicalDigest(completion.result),
+            completionDigest: canonicalDigest(completion), retired: { backend: "broker", receipt: { kind: "push_readback", completion } } });
+          for (const wrong of [{ ...ack, version: 2 }, { ...ack, completionDigest: ack.resultDigest },
+            { ...ack, retired: { backend: "broker", receipt: { kind: "push_readback", completion: { ...completion, result: { text: "{}", isError: false } } } } }])
+            await refused("UPDATE birbcrew_ts.job_operations SET effect_result_receipt=$2::jsonb WHERE operation_id=$1", [key.operationId, codingJson.stringify(wrong)]);
+          assert.deepEqual(await journal.acknowledgeEffectResult(db, { ownerId: key.ownerId, observation: ack }), ack);
+          assert.deepEqual(await journal.acknowledgeEffectResult(db, { ownerId: key.ownerId, observation: ack }), ack);
+          const inspected = (await db.query("SELECT birbcrew_ts.inspect_job_reconciled_push($1::jsonb) AS completion", [JSON.stringify(completion.target)])).rows[0].completion;
+          assert.deepEqual(codingJson.read(inspected), completion);
+          assert.equal((await db.query("SELECT birbcrew_ts.job_commit_source_retired(operation) AS ready FROM birbcrew_ts.job_operations operation WHERE operation_id=$1", [key.operationId])).rows[0].ready, true);
+        }
       } finally { await db.query("ROLLBACK TO SAVEPOINT observation_order"); await db.query("RELEASE SAVEPOINT observation_order"); }
     }
     assert.equal(f.requests(), beforeRequests);

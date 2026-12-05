@@ -51,8 +51,9 @@ for (const [outcomeKind, recovery, unclaimedProducer, preparationOverflow, workf
   ["installed", false, false, true, "none", false, false],
   ["installed", false, false, false, "none", true, false],
   ["installed", false, false, false, "none", false, true],
+  ["installed", false, false, false, "none", false, "adopt"],
   ...(["approve", "reject", "expire", "paused", "stop"] as const).map(choice => ["installed", false, false, false, choice, false, false] as const),
-] as const) test(`checkout ${unclaimedProducer ? "refuses an unclaimed producer" : `journals ${outcomeKind}${recovery ? " through owner recovery" : ""}${preparationOverflow ? " with an oversized freeze preparation" : ""}`} against the exact retired fetch (${workflow} workflow approval${prewriteRefusal ? ", prewrite refusal" : ""}${independentRead ? ", independent reader claim" : ""})`, async t => {
+] as const) test(`checkout ${unclaimedProducer ? "refuses an unclaimed producer" : `journals ${outcomeKind}${recovery ? " through owner recovery" : ""}${preparationOverflow ? " with an oversized freeze preparation" : ""}`} against the exact retired fetch (${workflow} workflow approval${prewriteRefusal ? ", prewrite refusal" : ""}${independentRead === "adopt" ? ", independent semantic adoption" : independentRead ? ", independent reader claim" : ""})`, async t => {
   let fetchOperationId: string | null = null;
   let freezeRequested = false;
   let qualificationCandidateId: string | null = null;

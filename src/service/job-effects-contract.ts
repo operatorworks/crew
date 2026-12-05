@@ -105,7 +105,9 @@ export function effectsObservationMatches(request: z.infer<typeof effectsDispatc
   if (request.backend === "broker" && reply.backend === "broker") {
     if (canonicalDigest(brokerTarget.strip().parse(request.input)) !== canonicalDigest(brokerTarget.strip().parse(reply.attempt))) return false;
     if ("prepared" in request.input && canonicalDigest(brokerIntent.strip().parse(reply.attempt)) !== canonicalDigest(request.input)) return false;
-    return !("resultDigest" in request.input) || (reply.attempt.phase.kind === "retired" && reply.attempt.phase.resultDigest === request.input.resultDigest);
+    if ("completion" in request.input) return reply.attempt.phase.kind === "retired" && !!reply.attempt.phase.reconciliation &&
+      canonicalDigest(reply.attempt.phase.reconciliation.retired.receipt.completion) === canonicalDigest(request.input.completion);
+    return !("resultDigest" in request.input) || (reply.attempt.phase.kind === "retired" && !reply.attempt.phase.reconciliation && reply.attempt.phase.resultDigest === request.input.resultDigest);
   }
   if (request.backend === "allocator" && reply.backend === "allocator") {
     if ("version" in request.input) {
