@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { constants, fstatSync } from "node:fs";
-import { lstat, open, readFile, writeFile } from "node:fs/promises";
+import { lstat, open, readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
@@ -24,6 +24,7 @@ if (config.mode === "wait") {
   const parent = await open(config.directory, constants.O_RDONLY | constants.O_DIRECTORY);
   try { await parent.sync(); } finally { await parent.close(); }
 } else assert.equal(canonicalDigest(JSON.parse(await readFile(intentPath, "utf8"))), canonicalDigest(config.plan));
+const descriptors = (await readdir("/proc/self/fd")).length;
 const processes = await BrokerProcesses.open({ cgroupRoot: config.cgroupRoot, credentialUid: 2000 });
 try {
   const session = await BrokerReadRemovalSession.resume(config);
@@ -40,4 +41,5 @@ try {
     await session.remove({ plan: config.plan, processes });
   } finally { await session.close(); }
 } finally { await processes.close(); }
+assert.equal((await readdir("/proc/self/fd")).length, descriptors, "The replacement manager must close every session and process-inventory descriptor before reporting completion");
 await writeFile(join(config.directory, "done.json"), JSON.stringify({ actualRemovalResumed: true, allSessionDescriptorsClosed: true }), { flag: "wx", mode: 0o600 });

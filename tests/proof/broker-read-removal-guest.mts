@@ -55,6 +55,8 @@ async function qualifyManagerLifetime(plan: z.infer<typeof brokerReadRemovalPlan
     assert.ok(first.child.pid); process.kill(first.child.pid, "SIGKILL");
     assert.deepEqual(await first.done, { code: null, signal: "SIGKILL" });
     assert.ok(remaining > 0 && remaining < total, "Manager death must interrupt actual unlinks");
+    const retainedAfterKill = (await readdir(large)).length;
+    assert.ok(retainedAfterKill > 0 && retainedAfterKill < total, "Partial deletion must still be observable after the killed manager exits");
     await configure("resume"); const replacement = begin(); managers.push(replacement);
     assert.deepEqual(await replacement.done, { code: 0, signal: null }, replacement.stderr);
     assert.equal(replacement.stdout, "");
