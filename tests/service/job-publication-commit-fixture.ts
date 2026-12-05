@@ -27,7 +27,8 @@ type Fixture = Awaited<ReturnType<typeof modelFixture>>;
  * delivery and retirement are real. Broker process metadata is controlled;
  * actual Git import and process isolation have separate runtime proofs. */
 export async function qualifyNativeCommit(input: { f: Fixture; scope: Fixture["scope"]; epoch: { installationId: string; instanceId: string };
-  candidateId: string; reportIds: string[]; manifest: z.infer<typeof candidateManifest> }) {
+  candidateId: string; reportIds: string[]; manifest: z.infer<typeof candidateManifest>;
+  readConfiguration?:Parameters<typeof collectGitConfiguration>[1] }) {
   const { f, epoch } = input, key = { ownerId: input.scope.ownerId, jobId: input.scope.jobId }, before = f.requests();
   const old = await f.store.transaction(db => f.executions.get(db,key)); assert.ok(old);
   const termination = { ...f.proof, workerId: input.scope.workerId };
@@ -77,6 +78,7 @@ export async function qualifyNativeCommit(input: { f: Fixture; scope: Fixture["s
   let retained: z.infer<typeof brokerAttempt> | undefined, committedSource: z.infer<typeof gitSourceTree> | undefined, dispatches = 0, failure: unknown;
   const relay = new JobToolRelay({ store: f.store, runtime: { async progress() { return { kind: "unavailable" }; } }, effects: {
     async readCandidateSource() { throw new Error("Commit must not read a mutable checkout"); },
+    async readPublicationSource() { throw new Error("Unexpected publication read in this fixture"); },
     async dispatch(value) {
       try {
         dispatches++;
@@ -96,7 +98,7 @@ export async function qualifyNativeCommit(input: { f: Fixture; scope: Fixture["s
         committedSource = gitSourceTree.parse({ version: 1, commit: prepared.expectedCommit, gitTree: input.manifest.gitTree,
           treeDigest: input.manifest.treeDigest, entries: input.manifest.entries, bytes: input.manifest.bytes });
         const sourceTree = gitSourceTreeReceiptFor({ sourceId: gitSourceTreeRequest.shape.sourceId.parse(intent.operationId), source: committedSource });
-        const configuration = await collectGitConfiguration(committedSource,async function* () { throw new Error("No configuration file selected in this source fixture"); });
+        const configuration = await collectGitConfiguration(committedSource,input.readConfiguration ?? async function* () { throw new Error("No configuration file selected in this source fixture"); });
         const facts = brokerWorkerFacts.parse({ kind: "commit", commitId: prepared.commitId, commit: prepared.expectedCommit,
           tree: prepared.recipe.plan.tree, parent: prepared.recipe.plan.parent, metadataDigest: canonicalDigest(prepared.recipe.plan),
           manifestDigest: prepared.qualification.candidate.manifestDigest, sourceTree,

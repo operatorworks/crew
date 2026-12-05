@@ -53,6 +53,7 @@ export async function qualifyNativeFreeze(input: { f: Awaited<ReturnType<typeof 
   let reads = 0, dispatches = 0, dispatchFailure: unknown;
   const relay = new JobToolRelay({ store: f.store, runtime: { async progress() { return { kind: "unavailable" }; } }, effects: {
     async readCandidateSource(value) { reads++; assert.deepEqual(value,source); return manifest; },
+    async readPublicationSource() { throw new Error("Unexpected publication read in this fixture"); },
     async dispatch(value) {
       try {
         const dispatch = effectsDispatch.parse(value); assert.ok(dispatch.backend === "allocator" && "version" in dispatch.input);
@@ -116,7 +117,7 @@ export async function qualifyNativeFreeze(input: { f: Awaited<ReturnType<typeof 
     return;
   }
   assert.equal(saved.state.kind,"completed"); assert.ok(saved.prepared?.kind === "freeze_candidate");
-  assert.deepEqual(saved.prepared.capture.tracked,source.version === 1 ? ["tracked.txt"] : ["new.txt","tracked.txt"]); assert.equal(reads,1); assert.equal(dispatches,1);
+  assert.deepEqual(saved.prepared.capture.tracked,manifest.entries.map(entry=>entry.path)); assert.equal(reads,1); assert.equal(dispatches,1);
   assert.deepEqual(await relay.advance(proposal),saved); assert.equal(reads,1); assert.equal(dispatches,1);
   await f.store.transaction(db => deliverCodingResult(db,{ ...key, generation: scope.generation, operationId: saved.operationId, attemptId: saved.attemptId }));
   const selectionRequest = { ...key, generation: scope.generation, candidateId: saved.prepared.capture.candidateId };
@@ -134,7 +135,7 @@ export async function qualifyNativeFreeze(input: { f: Awaited<ReturnType<typeof 
   const retired = registry.attempts[0]; assert.ok("version" in retired);
   assert.throws(() => validateCandidateCleanup(saved, { ...retired, authority: { ...retired.authority, preparedDigest: "0".repeat(64) } }));
   const retained = JSON.parse(await readFile(join(root,"candidates",saved.prepared.capture.candidateId+".json"),"utf8"));
-  assert.deepEqual(retained.entries.map((entry: { path: string }) => entry.path),["new.txt","tracked.txt"]);
+  assert.deepEqual(retained.entries.map((entry: { path: string }) => entry.path),[...new Set([...manifest.entries.map(entry=>entry.path),...proposed.request.newPaths])].sort());
   assert.equal(retained.requestDigest,canonicalDigest(saved.prepared.capture));
   assert.deepEqual(physicalStartTarget.strip().parse(row.start),physicalStartTarget.strip().parse(saved));
   const selected = await f.store.transaction(db => prepareQualificationSource(db,selectionRequest));

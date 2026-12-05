@@ -1,4 +1,4 @@
-import { brokerWorkerEvidence, brokerWorkerResult, brokerCommitFactsMatch } from "./job-broker-facts.ts";
+import { brokerWorkerEvidence, brokerWorkerResult, brokerCommitFactsMatch, brokerPublicationFactsMatch } from "./job-broker-facts.ts";
 import { z } from "zod";
 import { githubRepositorySchema, githubBranchSchema as githubBranch } from "@birbcrew/client/contract";
 import { canonicalDigest } from "./canonical-json.ts";
@@ -10,6 +10,8 @@ import { gitCommitPlan, gitObjectId, encodeGitCommit } from "./job-git-objects.t
 import { draftPullPlan, conversationCommentPlan } from "./job-github-contract.ts";
 import { commitQualificationEvidence, commitParentEvidence } from "./job-commit-contract.ts";
 import { candidateReceipt } from "./job-candidate-contract.ts";
+import { publicationSourceSelection } from "./job-publication-source-contract.ts";
+import { workflowPublicationAuthority, workflowScopeMatchesSource } from "./job-workflow-approval-contract.ts";
 
 const uuid = z.uuid().overwrite(value => value.toLowerCase()), digest = z.string().regex(/^[a-f0-9]{64}$/);
 const positive = z.int().positive().max(Number.MAX_SAFE_INTEGER);
@@ -56,12 +58,25 @@ export const qualifiedCommitPrepared = brokerPreparation.extend({ version: z.lit
     canonicalDigest(value.recipe.candidate) === canonicalDigest(value.qualification.candidate) &&
     value.bindingRevision === value.qualification.candidate.bindingRevision &&
     canonicalDigest(value.recipe.plan.tree) === canonicalDigest(value.qualification.candidate.gitTree));
-export const brokerPrepared = z.discriminatedUnion("version", [legacyBrokerPrepared, qualifiedCommitPrepared]);
+export const qualifiedPushPrepared = brokerPreparation.extend({version:z.literal(3),kind:z.literal("push_commit"),recipe:brokerRecipe.options[2],
+  source:publicationSourceSelection,workflow:workflowPublicationAuthority}).refine(value => {
+    const {source,recipe:{plan}} = value;
+    return value.bindingRevision === source.bindingRevision && value.authorizationDigest === source.authorizationDigest &&
+      canonicalDigest(plan.repository) === canonicalDigest(source.repository) && plan.transport === source.transport &&
+      plan.jobId === source.commit.producer.jobId && canonicalDigest(plan.target) === canonicalDigest(source.commit.facts.commit) &&
+      canonicalDigest(plan.expectedOld) === canonicalDigest(source.baseline.kind === "fetch" ? null : source.baseline.tree.sourceTree.commit) &&
+      workflowScopeMatchesSource(value.workflow.scope,source);
+  });
+export const brokerPrepared = z.discriminatedUnion("version", [legacyBrokerPrepared, qualifiedCommitPrepared,qualifiedPushPrepared]);
 export const brokerTarget = physicalStartTarget.extend({ backend: z.literal("broker") });
 export const brokerIntent = brokerTarget.extend({ prepared: brokerPrepared }).refine(value => {
   const recipe = value.prepared.recipe;
   return (value.prepared.version !== 2 || (value.prepared.commitId === value.operationId && value.prepared.qualification.freeze.producer.ownerId === value.ownerId && value.prepared.parent.producer.generation <= value.generation &&
     value.prepared.qualification.reports.every(report => report.producer.generation <= value.generation))) &&
+    (value.prepared.version !== 3 || value.prepared.source.commit.producer.ownerId === value.ownerId &&
+      value.prepared.source.commit.producer.generation <= value.generation && value.prepared.source.baseline.tree.producer.generation <= value.generation &&
+      value.prepared.source.remoteBase.producer.generation <= value.generation &&
+      (value.prepared.source.baseline.kind !== "push" || value.prepared.source.baseline.publication.producer.generation <= value.generation)) &&
     canonicalDigest(value.prepared) === value.preparedDigest && (!("plan" in recipe) || !("jobId" in recipe.plan) ||
     (recipe.plan.jobId === value.jobId && recipe.plan.operationId === value.operationId)) && (recipe.kind !== "commit" ||
     (recipe.candidate.jobId === value.jobId && recipe.candidate.generation <= value.generation && recipe.candidate.bindingRevision === value.prepared.bindingRevision &&
@@ -112,10 +127,12 @@ export const brokerAttempt = brokerIntent.safeExtend({ phase: brokerPhase }).ref
   if (phase.kind === "completed" && phase.worker) {
     const worker = phase.worker, recipe = value.prepared.recipe;
     if (value.prepared.version === 2 && (worker.facts.kind !== "commit" || worker.facts.commitId !== value.prepared.commitId || worker.facts.sourceTree?.sourceId !== value.operationId)) return false;
+    if (recipe.kind === "push" && !brokerPublicationFactsMatch({facts:worker.facts,plan:recipe.plan,
+      base:value.prepared.version === 3 ? {ref:`refs/heads/${value.prepared.source.baseRef}`,commit:value.prepared.source.remoteBase.sourceTree.commit} : null})) return false;
     if (recipe.kind === "commit" && (worker.facts.kind !== "commit" || !brokerCommitFactsMatch({ facts: worker.facts,
       plan: recipe.plan, candidate: recipe.candidate }))) return false;
     if (worker.recipeDigest !== canonicalDigest(recipe) || canonicalDigest(phase.result) !== canonicalDigest(brokerWorkerResult(worker.facts)) ||
-        !(worker.facts.kind === recipe.kind || (worker.facts.kind === "read_failed" && brokerRecipeViewMode(recipe) === "read_only" && worker.facts.recipe === recipe.kind))) return false;
+        !(worker.facts.kind === recipe.kind || (worker.facts.kind === "push_refused" && recipe.kind === "push" && value.prepared.version === 3) || (worker.facts.kind === "read_failed" && brokerRecipeViewMode(recipe) === "read_only" && worker.facts.recipe === recipe.kind))) return false;
   }
   if ("handle" in facts && (facts.handle.attemptId !== value.attemptId || facts.handle.workspaceLeaseDigest !== value.prepared.workspaceLeaseDigest ||
     facts.handle.views.mode !== brokerRecipeViewMode(value.prepared.recipe))) return false;

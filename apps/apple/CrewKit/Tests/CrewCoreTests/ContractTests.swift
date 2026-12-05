@@ -279,3 +279,22 @@ struct NativeFixtures: Decodable, Sendable {
     }
     #expect(throws: (any Error).self) { try ContractValidation.codingRequest(decode(reports: [report], candidate: "not-a-candidate")) }
 }
+
+
+@Test func pushSelectsOnlyOneSavedCommit() throws {
+    func decode(_ commit: String, extra: [String: Any] = [:]) throws -> Components.Schemas.CodingToolRequest {
+        var value: [String: Any] = ["kind": "push_commit", "commitId": commit]
+        for (key, entry) in extra { value[key] = entry }
+        return try CrewJSON.decoder().decode(Components.Schemas.CodingToolRequest.self, from: JSONSerialization.data(withJSONObject: value))
+    }
+    let commit = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", request = try decode(commit)
+    try ContractValidation.codingRequest(request)
+    guard case .case13(let push) = request else { Issue.record("Expected a saved commit push"); return }
+    #expect(push.commitId == commit)
+    for invalid in ["", "../commit", "not-a-uuid"] {
+        #expect(throws: (any Error).self) { try ContractValidation.codingRequest(decode(invalid)) }
+    }
+    for extra: [String: Any] in [["branch": "main"], ["force": true], ["repository": "other/repository"], ["token": "sentinel"]] {
+        #expect(throws: (any Error).self) { try decode(commit, extra: extra) }
+    }
+}

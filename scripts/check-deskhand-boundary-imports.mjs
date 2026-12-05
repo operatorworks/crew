@@ -17,7 +17,8 @@ const typeSpecimen = canonical(join(root, 'tests/service/deskhand-results.types.
 const tests = new Set([...behaviorSuites, typeSpecimen, canonical(join(root, 'tests/service/deskhand-results/tooling.test.ts'))]);
 const support = canonical(join(root, 'tests/service/deskhand-results/support.ts'));
 const privateConsumers = new Set([...behaviorSuites, typeSpecimen, support]);
-const brokerModules = new Set(['job-github.ts', 'job-broker-git.ts'].map(path => canonical(join(root, 'src/service', path))));
+const brokerModules = new Set(['job-github.ts', 'job-broker-git.ts', 'job-publication-verification.ts'].map(path => canonical(join(root, 'src/service', path))));
+const brokerWorkerSupport = canonical(join(root, 'src/service/job-publication-verification.ts'));
 const brokerArtifactsModule = canonical(join(root, 'src/service/job-broker-artifacts.ts'));
 const brokerArtifactsConsumers = new Set(['src/service/job-broker.ts'].map(path => canonical(join(root, path))));
 const checkoutImportModule = canonical(join(root, 'src/service/job-checkout-import.ts'));
@@ -42,7 +43,7 @@ const brokerCandidateConsumers = new Set(['src/service/job-broker.ts', 'src/serv
 const brokerCredentialConsumers = new Set(['src/service/job-broker.ts', 'src/service/job-broker-service.ts', 'tests/proof/broker-credentials-guest.mts', 'tests/proof/broker-ssh-guest.mts', 'tests/service/job-broker-credentials.test.ts'].map(path => canonical(join(root, path))));
 const physicalStartModule = canonical(join(root, 'src/service/job-physical-start.ts'));
 const physicalStartConsumers = new Set([
-  'src/service/job-broker.ts', 'src/service/job-runtime.ts', 'src/service/job-runtime-checkout.ts', 'src/service/job-runtime-qualification.ts', 'src/service/job-runtime-service.ts', 'src/service/job-workspace-allocation.ts', 'tests/service/job-physical-start.test.ts', 'tests/service/job-publication-read.test.ts', 'tests/service/job-publication-fetch.test.ts', 'tests/service/job-publication-checkout.test.ts', 'tests/service/job-publication-freeze-fixture.ts', 'tests/service/job-qualification-native-fixture.ts', 'tests/service/job-publication-commit-fixture.ts', 'tests/service/recovery.test.ts',
+  'src/service/job-broker.ts', 'src/service/job-runtime.ts', 'src/service/job-runtime-checkout.ts', 'src/service/job-runtime-qualification.ts', 'src/service/job-runtime-service.ts', 'src/service/job-workspace-allocation.ts', 'tests/service/job-physical-start.test.ts', 'tests/service/job-publication-read.test.ts', 'tests/service/job-publication-fetch.test.ts', 'tests/service/job-publication-checkout.test.ts', 'tests/service/job-publication-freeze-fixture.ts', 'tests/service/job-qualification-native-fixture.ts', 'tests/service/job-publication-commit-fixture.ts', 'tests/service/job-publication-push-fixture.ts', 'tests/service/recovery.test.ts',
 ].map(path => canonical(join(root, path))));
 const brokerDispatcher = canonical(join(root, 'src/service/job-broker-dispatch.ts'));
 const brokerDispatchConsumers = new Set(['src/service/job-broker.ts', 'src/service/job-broker-service.ts', 'tests/proof/broker-dispatch-driver.mts', 'tests/service/job-broker-dispatch.test.ts'].map(path => canonical(join(root, path))));
@@ -77,7 +78,7 @@ for (const file of files) {
     const direct = specifier.text.startsWith('.') || isAbsolute(specifier.text) ? resolve(dirname(file), specifier.text) : undefined;
     const target = resolved ? canonical(resolved) : direct && existsSync(direct) ? canonical(direct) : undefined;
     if (!target) return;
-    if (brokerModules.has(target) && !brokerConsumers.has(importer)) report(file, 'broker-worker-only-edge');
+    if (brokerModules.has(target) && !brokerConsumers.has(importer) && importer !== brokerWorkerSupport) report(file, 'broker-worker-only-edge');
     if (target === brokerArtifactsModule && !brokerArtifactsConsumers.has(importer)) report(file, 'broker-artifacts-root-only-edge');
     if (target === checkoutImportModule && !checkoutImportConsumers.has(importer)) report(file, 'checkout-import-isolator-only-edge');
     if (target === checkoutInstallModule && !checkoutInstallConsumers.has(importer)) report(file, 'checkout-install-controller-only-edge');

@@ -14,6 +14,8 @@ import { githubRepositorySchema } from "@birbcrew/client/contract";
 import { BrokerGitRepository, BrokerGitRefused } from "../../src/service/job-broker-git.ts";
 import { gitObjectId } from "../../src/service/job-git-objects.ts";
 import { gitFetchPlan, gitNetworkCredentials, gitNetworkPolicy, gitPushPlan, gitPushRef } from "../../src/service/job-git-network.ts";
+import { publicationPrewriteCheck } from "../../src/service/job-publication-verification.ts";
+import { brokerPublicationFactsMatch, brokerWorkerResult } from "../../src/service/job-broker-facts.ts";
 
 const token = "fixture_only_https_git_token_not_live";
 const repository = githubRepositorySchema.parse({ host: "github.com", owner: "crew-fixture", name: "repository" });
@@ -171,4 +173,24 @@ test("actual SSH configuration disables interactive profiles, forwarding and sha
   for (const [key,value] of [["user","git"],["batchmode","yes"],["forwardagent","no"],["identitiesonly","yes"],["stricthostkeychecking","true"],
     ["controlmaster","false"],["permitlocalcommand","no"],["identityagent","none"],["identityfile",identityFile]]) assert.equal(values.get(key),value,key);
   await assert.rejects(readFile(join(root,"canary")),{ code: "ENOENT" });
+});
+
+
+test("publication rechecks the actual remote base and refuses movement or unavailable readback before sending a push",async t=>{
+  const f=await fixture(t),plan=gitPushPlan.parse({jobId:f.plan.jobId,operationId:randomUUID(),repository,transport:"https",expectedOld:null,target:f.plan.expected});
+  const input={plan,baseRef:"main",expectedBase:f.plan.expected};
+  assert.equal(await publicationPrewriteCheck(f.store,input,f.credentials),null);
+  const moved=gitObjectId.parse({format:"sha1",hex:f.git(["commit-tree",f.commit.tree.hex,"-p",f.plan.expected.hex],"Moved remote base\n")});
+  f.git(["update-ref","refs/heads/main",moved.hex]);
+  const refused=await publicationPrewriteCheck(f.store,input,f.credentials);assert.ok(refused?.kind === "push_refused");
+  assert.deepEqual(refused.observation,{kind:"changed",tip:moved});assert.equal(brokerWorkerResult(refused).isError,true);
+  assert.equal(brokerPublicationFactsMatch({facts:refused,plan,base:{ref:"refs/heads/main",commit:f.plan.expected}}),true);
+  assert.equal(brokerPublicationFactsMatch({facts:refused,plan,base:null}),false);
+  assert.equal(brokerPublicationFactsMatch({facts:refused,plan,base:{ref:"refs/heads/main",commit:moved}}),false);
+  assert.equal(brokerPublicationFactsMatch({facts:refused,plan,base:{ref:"refs/heads/other",commit:f.plan.expected}}),false);
+  f.git(["update-ref","-d","refs/heads/main"]);
+  const absent=await publicationPrewriteCheck(f.store,input,f.credentials);assert.ok(absent?.kind === "push_refused");assert.deepEqual(absent.observation,{kind:"changed",tip:null});
+  f.outage();const unavailable=await publicationPrewriteCheck(f.store,input,f.credentials);assert.ok(unavailable?.kind === "push_refused");
+  assert.deepEqual(unavailable.observation,{kind:"unavailable"});
+  assert.equal(f.requests.filter(value=>value.path.endsWith("/git-receive-pack")).length,0);
 });

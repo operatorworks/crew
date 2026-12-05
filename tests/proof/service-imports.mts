@@ -21,7 +21,7 @@ export async function stageServiceImports(input: {repository:URL;paths:string[];
         assert(ts.isStringLiteral(node.moduleSpecifier)); dependencies.add(node.moduleSpecifier.text);
       }
       if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
-        const argument = node.arguments[0]; assert(node.arguments.length === 1 && argument && ts.isStringLiteral(argument),"Dynamic service import cannot be staged");
+        const argument = node.arguments[0]; assert(node.arguments.length === 1 && argument && ts.isStringLiteral(argument),`Dynamic service import cannot be staged: ${path}`);
         dependencies.add(argument.text);
       }
       ts.forEachChild(node,edge);

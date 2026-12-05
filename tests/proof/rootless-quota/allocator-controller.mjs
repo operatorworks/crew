@@ -233,6 +233,9 @@ try {
   relayRun('start', 73); relayRun('resume', 74);
   freezeFault = await startPublicFreezeFault(output);
   const relayResult = JSON.parse(relayRun('finish', 0)); assert.equal(relayResult.codingRuntimeRelay, 'passed');
+  assert.equal(relayResult.checkout.actualBrokerPush,true);
+  assert.equal(relayResult.checkout.publishedBranch,`codex/crew-${jobA}`);
+  await ownedBroker.verifyPublished({jobId:jobA,target:relayResult.checkout.publishedTarget});
   const freezeEvidence = await freezeFault.done;
   assert.equal(freezeEvidence.actualRootCopy,true);assert.equal(freezeEvidence.originalNonceRetained,true);
   assert.equal(freezeEvidence.copySettledAfterRestart,true);assert.equal(freezeEvidence.originalCandidateSurvivedWorkspaceChange,true);

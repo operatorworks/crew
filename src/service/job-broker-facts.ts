@@ -7,6 +7,7 @@ import { gitBundleReceipt } from "./job-git-bundle-contract.ts";
 import { githubPrincipal, githubRepositoryFacts, githubIssue, githubPull, githubConversationComment } from "./job-github-contract.ts";
 import { operationResult } from "./job-operation-contract.ts";
 import { canonicalDigest } from "./canonical-json.ts";
+import { gitPushRef, type gitPushPlan } from "./job-git-network.ts";
 
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 export const brokerWorkerFactsBytes = 4 * 1024 ** 2;
@@ -28,6 +29,9 @@ export const brokerWorkerFacts = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("commit"), commitId: z.uuid().optional(), commit: gitObjectId, tree: gitObjectId, parent: gitObjectId.nullable(), metadataDigest: digest, manifestDigest: digest, ...sourceEvidence.shape }).refine(configurationMatchesSource),
   z.strictObject({ kind: z.literal("export_bundle"), bundle: gitBundleReceipt }),
   z.strictObject({ kind: z.literal("push"), target: gitObjectId, ref: reference, readback: z.strictObject({ kind: z.literal("verified"), target: gitObjectId, ref: reference }) }),
+  z.strictObject({kind:z.literal("push_refused"),baseRef:reference,expectedBase:gitObjectId,observation:z.discriminatedUnion("kind",[
+    z.strictObject({kind:z.literal("changed"),tip:gitObjectId.nullable()}),z.strictObject({kind:z.literal("unavailable")}),
+  ])}).refine(value=>value.observation.kind === "unavailable" || canonicalDigest(value.observation.tip) !== canonicalDigest(value.expectedBase)),
   z.strictObject({ kind: z.literal("create_draft"), pull: githubPull }),
   z.strictObject({ kind: z.literal("reply"), comment: githubConversationComment }),
   z.strictObject({ kind: z.literal("read_issue"), ...github, issue: githubIssue }),
@@ -40,7 +44,7 @@ export const brokerWorkerFacts = z.discriminatedUnion("kind", [
 export function brokerWorkerResult(facts: z.infer<typeof brokerWorkerFacts>) {
   const text = JSON.stringify(facts), bytes = Buffer.from(text);
   return operationResult.parse({ text: bytes.length <= 32768 ? text : bytes.subarray(0, 32400).toString("utf8") + "\n[Truncated; full facts are retained in the private broker receipt.]",
-    isError: facts.kind === "read_failed" });
+    isError: facts.kind === "read_failed" || facts.kind === "push_refused" });
 }
 export const brokerWorkerEvidence = z.strictObject({ version: z.literal(1), recipeDigest: digest,
   factsDigest: digest, facts: brokerWorkerFacts }).refine(value => value.factsDigest === canonicalDigest(value.facts));
@@ -56,4 +60,17 @@ export function brokerCommitFactsMatch(input: { facts: Extract<z.infer<typeof br
     (!facts.sourceTree || (canonicalDigest(facts.sourceTree.commit) === canonicalDigest(facts.commit) &&
       canonicalDigest(facts.sourceTree.gitTree) === canonicalDigest(candidate.gitTree) && facts.sourceTree.treeDigest === candidate.treeDigest &&
       facts.sourceTree.entries === candidate.entries && facts.sourceTree.bytes === candidate.bytes));
+}
+
+export function brokerPushFactsMatch(input:{facts:Extract<z.infer<typeof brokerWorkerFacts>,{kind:"push"}>;plan:z.infer<typeof gitPushPlan>}) {
+  const {facts,plan} = input, ref = gitPushRef(plan);
+  return facts.ref === ref && facts.readback.ref === ref && canonicalDigest(facts.target) === canonicalDigest(plan.target) &&
+    canonicalDigest(facts.readback.target) === canonicalDigest(plan.target);
+}
+
+export function brokerPublicationFactsMatch(input:{facts:z.infer<typeof brokerWorkerFacts>;plan:z.infer<typeof gitPushPlan>;
+  base:{ref:string;commit:z.infer<typeof gitObjectId>}|null}) {
+  const {facts,plan,base}=input;
+  if (facts.kind === "push") return brokerPushFactsMatch({facts,plan});
+  return facts.kind === "push_refused" && base !== null && facts.baseRef === base.ref && canonicalDigest(facts.expectedBase) === canonicalDigest(base.commit);
 }

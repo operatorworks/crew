@@ -32,6 +32,7 @@ export async function appendToolObservation(db: PoolClient, operation: JobOperat
     return;
   }
   if (state.kind !== "completed") return;
+  if (operation.kind === "push_commit" && !state.result.isError) await jobs.recordPushedBranch(db,ownerId,jobId,operationId);
   const qualification = operation.kind === "qualify_candidate" && "evidence" in state && state.evidence.backend === "runtime" && "report" in state.evidence ? state.evidence.report : null;
   const status = qualification && qualificationStatus(qualification);
   const content = qualification ? toolDisplayText([

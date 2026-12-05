@@ -1,2 +1,2 @@
-export const checkoutModelCalls = 10;
-export const checkoutSqlPhysicalReceipts = 7;
+export const checkoutModelCalls = 11;
+export const checkoutSqlPhysicalReceipts = 8;

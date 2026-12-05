@@ -6,6 +6,8 @@ import { brokerRegistryIdentity, brokerWorkspaceScope, brokerWorkspacePreparatio
 import { workspaceSnapshotRequest } from "./job-workspace-snapshot-contract.ts";
 import { candidateTarget } from "./job-candidate-contract.ts";
 import { candidateSourceSelection } from "./job-candidate-source-contract.ts";
+import { publicationSourceRead } from "./job-publication-read-contract.ts";
+import { publicationPreparationInput } from "./job-publication-preparation.ts";
 import type { JobRuntimeClient } from "./job-runtime-client.ts";
 import type { JobBrokerClient } from "./job-broker-client.ts";
 import type { JobWorkspaces } from "./job-workspace-client.ts";
@@ -14,7 +16,7 @@ import { effectsConfiguration, effectsCoverage, effectsCoverageActive, effectsCo
 
 type Dependencies = {
   runtime: Pick<JobRuntimeClient, "inventory" | "adopt" | "dispatchCheckout" | "dispatchQualification" | "dispatch" | "status" | "acknowledge" | "terminate" | "quiesce" | "captureWorkspace">;
-  broker: Pick<JobBrokerClient, "inventory" | "adopt" | "prepareWorkspace" | "readSourceTree" | "dispatch" | "status" | "acknowledge" | "terminate" | "quiesce">;
+  broker: Pick<JobBrokerClient, "inventory" | "adopt" | "prepareWorkspace" | "readSourceTree" | "readConfiguration" | "dispatch" | "status" | "acknowledge" | "terminate" | "quiesce">;
   allocator: Pick<JobWorkspaces, "controlCandidates" | "captureSelected"> & { readonly config: Pick<JobWorkspaces["config"], "policyDigest" | "poolUuid" | "device"> };
 };
 export class EffectsRefused extends Error {
@@ -139,6 +141,21 @@ export class JobEffects {
       const manifest = await this.backends.broker.readSourceTree({ ...read, artifact: "source" }, AbortSignal.timeout(180000));
       if (!effectsCoverageActive(await this.inventory(effectScope.strip().parse(scope)))) throw hold();
       this.admitted(scope); return manifest;
+    });
+  }
+  readPublicationSource(input:unknown) {
+    const read = publicationSourceRead.parse(input), scope = read.target.scope;
+    return this.tracked(scope.jobId,async () => {
+      this.admitted(scope);
+      if (canonicalDigest(read.target.expectedIdentity) !== canonicalDigest(this.identity.broker) ||
+          !effectsCoverageActive(await this.inventory(effectScope.strip().parse(scope)))) throw hold();
+      const signal = AbortSignal.timeout(180000), broker = this.backends.broker;
+      const baseManifest = await broker.readSourceTree(read.base,signal), targetManifest = await broker.readSourceTree(read.target,signal);
+      const baseConfiguration = await broker.readConfiguration({read:{...read.base,artifact:"configuration"},source:baseManifest,signal});
+      const targetConfiguration = await broker.readConfiguration({read:{...read.target,artifact:"configuration"},source:targetManifest,signal});
+      if (!effectsCoverageActive(await this.inventory(effectScope.strip().parse(scope)))) throw hold();
+      this.admitted(scope);
+      return publicationPreparationInput.parse({kind:"push_commit",read,baseManifest,targetManifest,baseConfiguration,targetConfiguration});
     });
   }
   captureWorkspace(input: unknown) {

@@ -113,7 +113,7 @@ export async function startOwnedBroker({ workspaces, installationId, executionUi
     try {
       for (let count = 0; count < 300; count++) {
         if (closed) throw new Error('Owned broker exited before ready: ' + stderr);
-        if (stderr.includes('"event":"crew.broker.ready"')) return { client, close, seedCommit: receiver.commit };
+        if (stderr.includes('"event":"crew.broker.ready"')) return { client, close, seedCommit: receiver.commit, verifyPublished: receiver.verifyPublished };
         await delay(100);
       }
       throw new Error('Owned broker readiness timeout');

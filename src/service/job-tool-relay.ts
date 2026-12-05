@@ -13,7 +13,8 @@ import { codingToolRequest } from "@birbcrew/client/contract";
 import { canonicalDigest } from "./canonical-json.ts";
 import { captureToolProgress } from "./job-tool-progress.ts";
 import { prepareCandidateSource } from "./job-candidate-source.ts";
-import { freezeSourceInput } from "./job-freeze-contract.ts";
+import { jobPreparationInput } from "./job-preparation-input.ts";
+import { preparePublicationSource } from "./job-publication-source.ts";
 
 const scope = effectScope.extend({ ownerId: z.string().min(1).max(256) });
 const proposal = scope.extend({ episodeId: z.uuid(), nativeCallId: z.string().min(1).max(256), request: codingToolRequest });
@@ -26,26 +27,35 @@ const advanceInput=z.union([proposal,target.extend({kind:z.literal("owner_linked
 export class JobToolRelay {
   private readonly journal = new JobOperations();
   private readonly store: Pick<MemberStore, "transaction">;
-  private readonly effects: Pick<JobEffects, "dispatch" | "status" | "acknowledge" | "readCandidateSource">;
+  private readonly effects: Pick<JobEffects, "dispatch" | "status" | "acknowledge" | "readCandidateSource" | "readPublicationSource">;
   private readonly runtime: Pick<JobRuntimeClient, "progress">;
-  constructor(input: { store: Pick<MemberStore, "transaction">; effects: Pick<JobEffects, "dispatch" | "status" | "acknowledge" | "readCandidateSource">; runtime: Pick<JobRuntimeClient, "progress"> }) {
+  constructor(input: { store: Pick<MemberStore, "transaction">; effects: Pick<JobEffects, "dispatch" | "status" | "acknowledge" | "readCandidateSource" | "readPublicationSource">; runtime: Pick<JobRuntimeClient, "progress"> }) {
     this.store = input.store; this.runtime = input.runtime; this.effects = input.effects;
   }
   async advance(input: unknown): Promise<JobOperation> {
     const value = advanceInput.parse(input);
-    let freeze: z.infer<typeof freezeSourceInput> | undefined;
+    let preparation: z.infer<typeof jobPreparationInput> | undefined;
     if (!("kind" in value) && value.request.kind === "freeze_candidate") {
       const selected = await this.store.transaction(async db => {
         if (await this.journal.proposal(db,{ ownerId: value.ownerId, jobId: value.jobId, generation: value.generation,
           episodeId: value.episodeId, nativeCallId: value.nativeCallId, kind: value.request.kind, input: value.request })) return null;
         return prepareCandidateSource(db,{ ownerId: value.ownerId, jobId: value.jobId, generation: value.generation });
       });
-      if (selected) freeze = { source: selected, manifest: await this.effects.readCandidateSource(selected) };
+      if (selected) preparation = { kind:"freeze_candidate", source: selected, manifest: await this.effects.readCandidateSource(selected) };
+    }
+    if (!("kind" in value) && value.request.kind === "push_commit") {
+      const request = value.request;
+      const selected = await this.store.transaction(async db => {
+        if (await this.journal.proposal(db,{ownerId:value.ownerId,jobId:value.jobId,generation:value.generation,
+          episodeId:value.episodeId,nativeCallId:value.nativeCallId,kind:request.kind,input:request})) return null;
+        return preparePublicationSource(db,{ownerId:value.ownerId,jobId:value.jobId,generation:value.generation,commitId:request.commitId});
+      });
+      if (selected) preparation = await this.effects.readPublicationSource(selected);
     }
     const claim = await this.store.transaction(async db => {
       if("kind" in value)return this.journal.claimLinkedStart(db,{ownerId:value.ownerId,jobId:value.jobId,generation:value.generation,operationId:value.operationId});
       const saved = await this.journal.reserve(db, { ownerId: value.ownerId, jobId: value.jobId, generation: value.generation,
-        episodeId: value.episodeId, nativeCallId: value.nativeCallId, kind: value.request.kind, input: value.request, firstStart: operationFirstStartProtocol(value.request.kind) }, freeze);
+        episodeId: value.episodeId, nativeCallId: value.nativeCallId, kind: value.request.kind, input: value.request, firstStart: operationFirstStartProtocol(value.request.kind) }, preparation);
       return this.journal.claimStart(db, { ownerId: value.ownerId, jobId: value.jobId, generation: value.generation,
         operationId: saved.operationId, attemptId: saved.attemptId, firstStart: operationFirstStartProtocol(value.request.kind) });
     });

@@ -14,6 +14,7 @@ import { canonicalDigest } from "./canonical-json.ts";
 import { brokerTarget, brokerRecipeViewMode } from "./job-broker-contract.ts";
 import { brokerWorkerFacts, brokerWorkerOutput, brokerWorkerResult, brokerWorkerPhase, brokerWorkerDiagnostic, type brokerWorkerInput } from "./job-broker-worker-contract.ts";
 import { BrokerWireReader } from "./job-broker-wire.ts";
+import { verifyPublicationSource, publicationPrewriteCheck } from "./job-publication-verification.ts";
 
 const execute = promisify(execFile), root = "/run/crew-worker", repository = join(root, "work/repository");
 let phase: z.infer<typeof brokerWorkerPhase> = "input";
@@ -98,6 +99,7 @@ async function run(input: z.infer<typeof brokerWorkerInput>, reader: BrokerWireR
         { directory: repository, format, maxBytes: input.maxBytes });
       try {
         if (recipe.kind === "export_bundle") return brokerWorkerFacts.parse({ kind: recipe.kind, bundle: await git.exportBundle({ bundleId: recipe.bundleId, commit: recipe.tip }) });
+        if (input.intent.prepared.version === 3) await verifyPublicationSource(git,input.intent.prepared);
         const network = await credentials(input);
         try {
           if (recipe.kind === "fetch") {
@@ -111,6 +113,11 @@ async function run(input: z.infer<typeof brokerWorkerInput>, reader: BrokerWireR
               configuration: await git.retainConfiguration(sourceTree), bundle: await git.exportBundle({ bundleId: recipe.plan.operationId, commit: fetched.commit }) });
           }
           await program(input.programs.hooksDirectory, false); await program(join(input.programs.hooksDirectory, "pre-push"), true);
+          if (input.intent.prepared.version === 3) {
+            const source=input.intent.prepared.source;
+            const refusal=await publicationPrewriteCheck(git,{plan:recipe.plan,baseRef:source.baseRef,expectedBase:source.remoteBase.sourceTree.commit},network.value);
+            if (refusal) return refusal;
+          }
           phase = "push";
           const pushed = await git.push(recipe.plan, { credentials: network.value, hooksDirectory: input.programs.hooksDirectory });
           phase = "readback"; const readback = await git.inspectPush(recipe.plan, network.value); if (readback.kind !== "verified") throw refused();

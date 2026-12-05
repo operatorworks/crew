@@ -39,7 +39,7 @@ const snapshot = z.strictObject({ profile: z.string().min(1), instructions: z.st
   memorySnapshot: z.array(z.strictObject({ memory_id: z.uuid(), body: z.string() })) });
 export type CodingJobProfile = (key: CodingJobKey, saved: z.infer<typeof snapshot>) => Promise<PiProfile>;
 type Runtime = Pick<JobRuntimeClient, "progress" | "inspectLinkedScope" | "authorizeLinkedOperation">;
-type Effects = Pick<JobEffects, "adopt" | "prepareBrokerWorkspace" | "readCandidateSource" | "terminate" | "quiesce" | "dispatch" | "status" | "acknowledge" | "captureWorkspace">;
+type Effects = Pick<JobEffects, "adopt" | "prepareBrokerWorkspace" | "readCandidateSource" | "readPublicationSource" | "terminate" | "quiesce" | "dispatch" | "status" | "acknowledge" | "captureWorkspace">;
 type ModelWorker = Parameters<Parameters<typeof withJobModelWorker>[2]>[0];
 type ExecutionContext = { signal: AbortSignal; heartbeat: () => void };
 

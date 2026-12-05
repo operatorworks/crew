@@ -4,6 +4,8 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { brokerSshReceiver } from "../broker-ssh-guest.mts";
 import { brokerFetchSeed } from "../broker-fetch-seed.mts";
+import { z } from "zod";
+import { gitObjectId } from "../../../src/service/job-git-objects.ts";
 
 /** Only the disposable CI VM redirects the synthetic credential UID's Git
  * connection. The production SSH recipe and host-key verification stay real. */
@@ -41,6 +43,13 @@ export async function ownedCheckoutReceiver(input: { ownerUid: number; output: s
     iptables(["-A", chain, "-p", "tcp", "-j", "REDIRECT", "--to-ports", "4222"]);
     iptables(["-A", ...jump]);
     await writeFile(join(input.output, "checkout-ssh-route.txt"), iptables(["-S", "OUTPUT"]).split("\n").filter(line => line.includes(chain)).join("\n") + "\n" + iptables(["-S", chain]));
-    return { close, credentialSource: receiver.credentialSource, commit: seed.commit };
+    return { close, credentialSource: receiver.credentialSource, commit: seed.commit,
+      async verifyPublished(proposed:unknown) {
+        const value=z.strictObject({jobId:z.uuid(),target:gitObjectId}).parse(proposed),ref=`refs/heads/codex/crew-${value.jobId}`;
+        assert.equal(await receiver.branch(ref),value.target.hex);
+        const witness={actualBareRepositoryReadback:true,jobId:value.jobId,ref,target:value.target};
+        await writeFile(join(input.output,"checkout-push-readback.json"),JSON.stringify(witness));
+        return witness;
+      } };
   } catch (error) { await close(); throw error; }
 }

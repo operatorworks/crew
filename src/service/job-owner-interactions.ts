@@ -13,7 +13,7 @@ export async function closeOwnerInteractions(db: PoolClient, key: CodingJobKey, 
   for (const slot of checkpoint?.pending?.slots ?? []) {
     if (slot.kind !== "proposed" || slot.toolName !== "ask_owner" && !approvals.some(card => card.nativeCallId === slot.nativeCallId)) continue;
     checkpoint = settleCodingTool(checkpoint, { role: "toolResult", toolCallId: slot.nativeCallId, toolName: slot.toolName, timestamp: Date.now(),
-      content: [{ type: "text", text: slot.toolName !== "ask_owner" ? "Repository approval closed. The original request did not run." : reason === "stop" ? "Job stopped before the owner answered." : "The owner chose a separate recovery operation instead of answering this superseded question." }], isError: true });
+      content: [{ type: "text", text: slot.toolName !== "ask_owner" ? "Approval closed. The original request did not run." : reason === "stop" ? "Job stopped before the owner answered." : "The owner chose a separate recovery operation instead of answering this superseded question." }], isError: true });
   }
   for (const card of approvals) await db.query("UPDATE birbcrew_ts.job_operations SET delivered_at=clock_timestamp() WHERE owner_id=$1 AND job_id=$2 AND operation_id=$3", [key.ownerId,key.jobId,card.operationId]);
   const jobs = new JobStore();

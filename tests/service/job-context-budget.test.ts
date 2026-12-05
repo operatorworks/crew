@@ -106,9 +106,10 @@ test("the confined coding session qualifies the actual pinned Go payload for eac
     assert.equal(posted.url, "https://opencode.ai/inference/go/openai/v1/chat/completions");
     const payload = JSON.parse(posted.body);
     assert.equal(payload.model, id); assert.equal(payload.max_tokens ?? payload.max_completion_tokens, 1200);
-    assert.equal(payload.tools.length, 13); assert.ok(posted.body.includes("Owner instructions")); assert.ok(posted.body.includes("Memory reference"));
+    assert.equal(payload.tools.length, 14); assert.ok(posted.body.includes("Owner instructions")); assert.ok(posted.body.includes("Memory reference"));
     assert.ok(posted.body.includes("freeze_candidate"));
     assert.ok(posted.body.includes("qualify_candidate"));
+    assert.ok(posted.body.includes("commit_candidate"));assert.ok(posted.body.includes("push_commit"));
     assert.ok(posted.body.includes("ask_owner")); assert.ok(posted.body.includes("\\u0000"));
     const budget = codingInputBudget(payload, f.profile.model, "payload");
     assert.equal(budget.admitted, true); assert.equal(budget.budget.inputBytes, Buffer.byteLength(posted.body));

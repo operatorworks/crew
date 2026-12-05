@@ -162,6 +162,8 @@ public enum ContractValidation {
             guard (1...32).contains(commit.reportIds.count) else { throw CrewFailure.invalidResponse }
             let reports = try commit.reportIds.map { try identifier($0) }
             guard Set(reports).count == reports.count else { throw CrewFailure.invalidResponse }
+        case .case13(let push):
+            _ = try identifier(push.commitId)
         case .case11(let qualification):
             _ = try identifier(qualification.candidateId)
             switch qualification.check {

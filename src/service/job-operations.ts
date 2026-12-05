@@ -26,6 +26,7 @@ import { linkedScopeArtifact } from "./job-recovery-scope-schema.ts";
 import { appendToolObservation } from "./job-tool-observation.ts";
 import { JobPublication } from "./job-publication.ts";
 import { JobCodingCapacity } from "./job-coding-capacity.ts";
+import { jobPreparationInput } from "./job-preparation-input.ts";
 
 const uuid = z.uuid();
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
@@ -186,7 +187,7 @@ export class JobOperations {
   }
   async reserve(db: PoolClient, input: unknown, source?: unknown) {
     if (hasProtoKey(input, 64)) throw new OperationRefused("operation_conflict");
-    return this.reserveIntent(db, preparedReserve(reserveInput.parse(input)), undefined, source === undefined ? null : freezeSourceInput.parse(source));
+    return this.reserveIntent(db, preparedReserve(reserveInput.parse(input)), undefined, source === undefined ? null : jobPreparationInput.parse(source));
   }
   async proposal(db: PoolClient, input: unknown) {
     const value = reserveInput.omit({ firstStart: true }).parse(input);
@@ -210,7 +211,8 @@ export class JobOperations {
     return this.cancelBeforeDispatch(db, { ownerId: value.ownerId, jobId: value.jobId, generation: value.generation,
       operationId: saved.operationId, attemptId: saved.attemptId, reason });
   }
-  private async reserveIntent(db: PoolClient, value: ReturnType<typeof preparedReserve>, cancellation?: z.infer<typeof cancellationReason>, freeze: z.infer<typeof freezeSourceInput> | null = null) {
+  private async reserveIntent(db: PoolClient, value: ReturnType<typeof preparedReserve>, cancellation?: z.infer<typeof cancellationReason>, data: z.infer<typeof jobPreparationInput> | null = null) {
+    if (data && data.kind !== value.kind) throw new OperationRefused("operation_conflict");
     if (Buffer.byteLength(value.nativeCallId) > 256) throw new OperationRefused("operation_conflict");
     const oversized = Buffer.byteLength(JSON.stringify(value.input)) > operationInputBytes;
     if (oversized) cancellation ??= "input_limit";
@@ -241,8 +243,8 @@ export class JobOperations {
     const id = randomUUID(), attempt = randomUUID(), descriptor = jobOperationDescriptor(value.kind);
     const publication = new JobPublication();
     const prepared = value.kind === "qualify_candidate" ? (cancellation ? null : { kind: "prepared", prepared: await this.prepareQualification(db,value) } as const) :
-      value.kind === "freeze_candidate" ? (cancellation ? null : await this.prepareFreeze(db,value,id,attempt,freeze)) :
-      value.kind === "checkout_repository" ? (cancellation ? null : { kind: "prepared", prepared: await this.prepareCheckout(db, value) } as const) : value.kind === "commit_candidate" || value.kind === "read_github_issue" || value.kind === "fetch_repository" ? (cancellation ? null : await publication.prepare(db, { ...value, operationId: id, request: value.input })) :
+      value.kind === "freeze_candidate" ? (cancellation ? null : await this.prepareFreeze(db,value,id,attempt,data?.kind === "freeze_candidate" ? data : null)) :
+      value.kind === "checkout_repository" ? (cancellation ? null : { kind: "prepared", prepared: await this.prepareCheckout(db, value) } as const) : value.kind === "push_commit" || value.kind === "commit_candidate" || value.kind === "read_github_issue" || value.kind === "fetch_repository" ? (cancellation ? null : await publication.prepare(db, { ...value, operationId: id, request: value.input },data?.kind === "push_commit" ? data : undefined)) :
       { kind: "prepared", prepared: prepareWorkspaceOperation(value.kind).prepared } as const;
     if (prepared?.kind === "approval_required") cancellation = "owner_approval";
     if (prepared?.kind === "capacity_required") cancellation = "capacity_limit";
@@ -253,7 +255,7 @@ export class JobOperations {
       JSON.stringify(cancellation ? { kind: "cancelled", reason: cancellation } : { kind: "reserved" }),
       descriptor.descriptor.backend,descriptor.descriptor.capability,preparation === null ? null : canonical(preparation),value.firstStart]);
     const saved = nativeOperation.parse(await this.read(db, value.ownerId, id));
-    if (prepared?.kind === "approval_required") await publication.openRepositoryApproval(db, { ...value, operationId: id, scope: prepared.scope });
+    if (prepared?.kind === "approval_required") await publication.openApproval(db, { ...value, operationId: id, scope: prepared.scope },data?.kind === "push_commit" ? data : undefined);
     if (saved.state.kind === "cancelled") await appendToolObservation(db, saved);
     return saved;
   }
@@ -558,6 +560,11 @@ export class JobOperations {
     return {kind:"start",operation:assigned,containerName:`crew-attempt-${saved.attemptId}`} as const;
   }
   private async prepareNeverStarted(db: PoolClient, saved: JobOperation) {
+    if (saved.kind === "push_commit") {
+      if (saved.prepared?.backend !== "broker" || saved.prepared.version !== 3) throw new OperationRefused("operation_conflict");
+      await new JobPublication().validatePush(db,{...saved,generation:generation.parse(saved.generation),request:saved.input,prepared:saved.prepared});
+      return saved;
+    }
     if (saved.kind === "checkout_repository") {
       if (!saved.prepared || canonicalDigest(await this.prepareCheckout(db, { ...saved, generation: generation.parse(saved.generation) })) !== saved.preparedDigest) throw new OperationRefused("operation_conflict");
       return saved;

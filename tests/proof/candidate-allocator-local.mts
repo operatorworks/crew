@@ -1,4 +1,5 @@
 import { stageBrokerPrograms } from "./broker-programs-local.mts";
+import { stageServiceImports } from "./service-imports.mts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -40,9 +41,10 @@ try {
   assert.equal((await stat(`/proc/${pid}`)).uid,process.getuid?.());
   const activeVm = vm;
   const hostPrograms = sqlFixture ? await stageBrokerPrograms(vm, "pinned") : [];
+  const stagedPaths = new Set<string>();
   async function stage(path: string,bytes: Buffer) {
     await activeVm.fs.mkdir(dirname(join(prefix,path)),{ recursive: true, mode: 0o755 });
-    await activeVm.fs.writeFile(join(prefix,path),bytes); inputs.push({ path, digest: hash(bytes) });
+    await activeVm.fs.writeFile(join(prefix,path),bytes); stagedPaths.add(path); inputs.push({ path, digest: hash(bytes) });
   }
   async function source(path: string) { await stage(path,await readFile(new URL(path,repository))); }
   const libraries = execFileSync("ldd",["/usr/sbin/blkid"],{ encoding: "utf8", env: { PATH: "/usr/sbin:/usr/bin:/sbin:/bin" }, timeout: 5000 })
@@ -156,6 +158,7 @@ try {
       const mode = await vm.exec(["/bin/chmod", "0555", join(prefix, destination)]); assert.equal(mode.exitCode, 0, mode.stderr);
     }
   }
+  inputs.push(await stageServiceImports({repository,paths:[...stagedPaths],stage}));
   await stage("package.json",Buffer.from('{"type":"module","private":true}'));
   const permissions = await vm.exec(["/bin/chmod","0555",`${prefix}/bin/checkout-import-launch`, `${prefix}/bin/job-workspace`,`${prefix}/bin/capabilities`,`${prefix}/bin/project-quota-owner-probe`]); assert.equal(permissions.exitCode,0,permissions.stderr);
   const result = await vm.exec(["/usr/bin/node",`${prefix}/tests/proof/candidate-allocator-guest.mts`],{ env: { NODE_OPTIONS: "", NODE_PATH: "" }, signal: AbortSignal.timeout(120000) });

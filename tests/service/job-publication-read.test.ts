@@ -36,6 +36,7 @@ test("authorized issue reads retain one SQL attempt through lost replies, Native
     let retained:ReturnType<typeof brokerAttempt.parse>|undefined,dispatches=0,acks=0,missingFactsRejections=0;
     const effects={
       async readCandidateSource(){throw new Error("Unexpected candidate source read in issue-only test");},
+      async readPublicationSource() { throw new Error("Unexpected publication read in this fixture"); },
       async dispatch(input:unknown) {
         const envelope = effectsDispatch.parse(input);
         assert.equal(envelope.backend,"broker");if(envelope.backend!=="broker")throw new Error("Wrong backend");

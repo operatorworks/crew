@@ -20,7 +20,7 @@ import type { JobEffects } from "../../../src/service/job-effects.ts";
 import type { JobReconciler } from "../../../src/service/job-reconciliation.ts";
 import { until } from "../delegation-control-fixture.mts";
 
-export const checkoutPrompt = "fixture: remove only the known quota, relay and linked fixture files; fetch and check out fixture/repository main, then verify the installed history and bytes, qualify and commit the frozen candidate, and freeze its committed tracked source";
+export const checkoutPrompt = "fixture: remove only the known quota, relay and linked fixture files; fetch and check out fixture/repository main, then verify the installed history and bytes, qualify and commit the frozen candidate, push its exact commit to the job branch, and freeze its committed tracked source";
 import { checkoutModelCalls, checkoutSqlPhysicalReceipts } from "./checkout-journey-counts.mts";
 const cleanupCommand = "rm -f -- identity relay-effects linked-effects linked-first-start";
 const readbackCommand = "set -eu; git rev-parse HEAD; git status --porcelain=v1; git remote; git fsck --strict; cat README.md";
@@ -81,12 +81,16 @@ export function checkoutProposal(context: Context, expected: z.infer<typeof gitO
   assert.equal(results[7].toolCallId,"checkout-owned-commit");
   const committed=brokerWorkerFacts.parse(JSON.parse(contentText(results[7].content)));assert.ok(committed.kind==="commit" && committed.commitId && committed.sourceTree);
   assert.deepEqual(committed.parent,expected);assert.deepEqual(committed.tree,frozen.receipt.gitTree);assert.equal(committed.sourceTree.treeDigest,frozen.receipt.treeDigest);
-  if(results.length===8)return fauxAssistantMessage([fauxToolCall("freeze_candidate",{newPaths:[]},{id:"checkout-owned-refreeze"})],{stopReason:"toolUse"});
-  assert.equal(results.length,9);assert.equal(results[8].toolCallId,"checkout-owned-refreeze");
-  const next=z.strictObject({kind:z.literal("frozen_candidate"),receipt:candidateReceipt}).parse(JSON.parse(contentText(results[8].content)));
+  if(results.length===8)return fauxAssistantMessage([fauxToolCall("push_commit",{commitId:committed.commitId},{id:"checkout-owned-push"})],{stopReason:"toolUse"});
+  assert.equal(results[8].toolCallId,"checkout-owned-push");
+  const pushed=brokerWorkerFacts.parse(JSON.parse(contentText(results[8].content)));assert.ok(pushed.kind === "push");
+  assert.deepEqual(pushed.target,committed.commit);assert.equal(pushed.ref,`refs/heads/codex/crew-${frozen.receipt.jobId}`);
+  if(results.length===9)return fauxAssistantMessage([fauxToolCall("freeze_candidate",{newPaths:[]},{id:"checkout-owned-refreeze"})],{stopReason:"toolUse"});
+  assert.equal(results.length,10);assert.equal(results[9].toolCallId,"checkout-owned-refreeze");
+  const next=z.strictObject({kind:z.literal("frozen_candidate"),receipt:candidateReceipt}).parse(JSON.parse(contentText(results[9].content)));
   assert.notEqual(next.receipt.candidateId,frozen.receipt.candidateId);assert.equal(next.receipt.treeDigest,frozen.receipt.treeDigest);
   assert.deepEqual(next.receipt.gitTree,committed.tree);
-  return fauxAssistantMessage("Verified, qualified and committed the exact candidate, then froze its trusted committed file list. The unavailable Apple check remains Not run.");
+  return fauxAssistantMessage("Verified, qualified and committed the exact candidate, pushed the exact commit, then froze its trusted committed file list. The unavailable Apple check remains Not run.");
 }
 
 export async function checkoutJourney(input: { store: MemberStore; auth: DeviceAuth; bearer: string; ownerId: string; sourceJobId: string;
@@ -126,10 +130,10 @@ export async function checkoutJourney(input: { store: MemberStore; auth: DeviceA
     const { rows } = await db.query(`SELECT operation_id,physical_start_nonce,effect_result_receipt,
       birbcrew_ts.job_physical_start_receipt(operation) AS physical_receipt
       FROM birbcrew_ts.job_operations operation WHERE owner_id=$1 AND job_id=$2
-      AND native_call_id IN ('checkout-owned-cleanup','checkout-owned-fetch','checkout-owned-install','checkout-owned-readback','checkout-owned-freeze','checkout-owned-qualification','checkout-owned-not-run','checkout-owned-commit','checkout-owned-refreeze')
+      AND native_call_id IN ('checkout-owned-cleanup','checkout-owned-fetch','checkout-owned-install','checkout-owned-readback','checkout-owned-freeze','checkout-owned-qualification','checkout-owned-not-run','checkout-owned-commit','checkout-owned-push','checkout-owned-refreeze')
       ORDER BY generation`, [key.ownerId, key.jobId]);
-    assert.equal(rows.length, 9);
-    const [cleanupRow, fetchRow, checkoutRow, readRow, freezeRow, qualifiedRow, notRunRow, commitRow, refreezeRow] = rows; assert.equal(cleanupRow.physical_start_nonce, null);
+    assert.equal(rows.length, 10);
+    const [cleanupRow, fetchRow, checkoutRow, readRow, freezeRow, qualifiedRow, notRunRow, commitRow, pushRow, refreezeRow] = rows; assert.equal(cleanupRow.physical_start_nonce, null);
     const fetch = await operations.get(db, { ownerId: key.ownerId, operationId: z.uuid().parse(fetchRow.operation_id) });
     const checkout = await operations.get(db, { ownerId: key.ownerId, operationId: z.uuid().parse(checkoutRow.operation_id) });
     const read = await operations.get(db, { ownerId: key.ownerId, operationId: z.uuid().parse(readRow.operation_id) });
@@ -137,16 +141,18 @@ export async function checkoutJourney(input: { store: MemberStore; auth: DeviceA
     const qualified = await operations.get(db,{ ownerId: key.ownerId, operationId: z.uuid().parse(qualifiedRow.operation_id) });
     const notRun = await operations.get(db,{ ownerId: key.ownerId, operationId: z.uuid().parse(notRunRow.operation_id) });
     const committed = await operations.get(db,{ ownerId: key.ownerId, operationId: z.uuid().parse(commitRow.operation_id) });
+    const pushed = await operations.get(db,{ ownerId: key.ownerId, operationId: z.uuid().parse(pushRow.operation_id) });
     const refrozen = await operations.get(db,{ ownerId: key.ownerId, operationId: z.uuid().parse(refreezeRow.operation_id) });
     assert.equal(committed.kind,"commit_candidate"); assert.equal(committed.generation,firstGeneration+7);
-    assert.equal(refrozen.kind,"freeze_candidate"); assert.equal(refrozen.generation,firstGeneration+8);
+    assert.equal(refrozen.kind,"freeze_candidate"); assert.equal(refrozen.generation,firstGeneration+9);
+    assert.equal(pushed.kind,"push_commit");assert.equal(pushed.generation,firstGeneration+8);
     assert.equal(fetch.kind, "fetch_repository"); assert.equal(fetch.generation, firstGeneration + 1);
     assert.equal(checkout.kind, "checkout_repository"); assert.equal(checkout.generation, firstGeneration + 2);
     assert.equal(read.kind, "command"); assert.equal(read.generation, firstGeneration + 3); assert.equal(readRow.physical_start_nonce, null);
     assert.equal(freeze.kind,"freeze_candidate"); assert.equal(freeze.generation,firstGeneration+4);
     assert.equal(qualified.kind,"qualify_candidate"); assert.equal(qualified.generation,firstGeneration+5);
     assert.equal(notRun.kind,"qualify_candidate"); assert.equal(notRun.generation,firstGeneration+6);
-    for (const [operation, row] of [[fetch, fetchRow], [checkout, checkoutRow], [freeze,freezeRow], [qualified,qualifiedRow], [notRun,notRunRow], [committed,commitRow], [refrozen,refreezeRow]] as const) {
+    for (const [operation, row] of [[fetch, fetchRow], [checkout, checkoutRow], [freeze,freezeRow], [qualified,qualifiedRow], [notRun,notRunRow], [committed,commitRow], [pushed,pushRow], [refrozen,refreezeRow]] as const) {
       assert.equal(operation.delivered, true); assert.equal(operation.state.kind, "completed");
       assert.match(row.physical_start_nonce, /^[a-f0-9]{64}$/);
       const completion = effectCompletion.parse(operation.state), retirement = effectRetirement.parse(codingJson.read(row.effect_result_receipt));
@@ -176,20 +182,25 @@ export async function checkoutJourney(input: { store: MemberStore; auth: DeviceA
     assert.equal(prepared.commitId,committed.operationId);assert.deepEqual(facts.commit,encodeGitCommit(prepared.recipe.plan).id);
     assert.deepEqual(prepared.recipe.candidate,copied.evidence.receipt);assert.deepEqual(prepared.recipe.plan.parent,input.expected);
     assert.deepEqual(prepared.qualification.reports.map(report=>report.reportId),[checked.evidence.report.reportId,unsupported.evidence.report.reportId]);
+    const pushCompletion=effectCompletion.parse(pushed.state);assert.ok(pushCompletion.evidence.backend === "broker" && pushCompletion.evidence.worker?.facts.kind === "push");
+    assert.deepEqual(pushCompletion.evidence.worker.facts.target,facts.commit);assert.equal(pushCompletion.evidence.worker.facts.ref,`refs/heads/codex/crew-${key.jobId}`);
+    assert.ok(pushed.prepared?.backend === "broker" && pushed.prepared.version === 3);assert.equal(pushed.prepared.workflow.kind,"unchanged");
+    assert.equal(pushed.prepared.source.commit.producer.operationId,committed.operationId);assert.equal(pushed.prepared.recipe.plan.expectedOld,null);
+    assert.equal((await jobs.get(db,key.ownerId,key.jobId)).branch,`codex/crew-${key.jobId}`);
     assert.ok(refrozen.prepared?.kind==="freeze_candidate" && refrozen.prepared.source.version===2);
     assert.equal(refrozen.prepared.source.basis.parent.producer.operationId,committed.operationId);assert.deepEqual(refrozen.prepared.source.basis.parent.commit,facts.commit);
     assert.deepEqual(refrozen.prepared.manifest.commit,facts.commit);assert.deepEqual(refrozen.prepared.capture.newPaths,[]);
     assert.deepEqual(refrozen.prepared.capture.tracked,["README.md","payload.bin"]);
     const artifacts=(await db.query("SELECT body FROM birbcrew_ts.job_artifacts WHERE owner_id=$1 AND job_id=$2 AND body->>'kind'='test' AND body->>'treeDigest'=$3",[key.ownerId,key.jobId,copied.evidence.receipt.treeDigest])).rows;
     assert.deepEqual(artifacts.map(row=>row.body.status).sort(),["not_run","passed"]);
-    return { checkout, completion, containerId: completion.evidence.exit.containerId, candidate: copied.evidence.receipt, qualified, notRun, committed, refrozen };
+    return { checkout, completion, containerId: completion.evidence.exit.containerId, candidate: copied.evidence.receipt, qualified, notRun, committed, pushed, refrozen, publishedTarget:facts.commit };
   });
   const retained = await input.effects.status(operationEffectTarget(saved.checkout));
   assert.equal(retained.backend, "runtime"); assert.equal(retained.attempt.phase.kind, "retired");
   const acknowledged = await input.effects.acknowledge(operationEffectAcknowledgment(saved.checkout));
   const repeatedRetirement = operationEffectRetirement(saved.checkout, acknowledged);
   assert.equal(retirementMatchesCompletion(saved.completion, repeatedRetirement), true);
-  for(const operation of [saved.qualified,saved.notRun,saved.committed,saved.refrozen]) {
+  for(const operation of [saved.qualified,saved.notRun,saved.committed,saved.pushed,saved.refrozen]) {
     const acknowledged=await input.effects.acknowledge(operationEffectAcknowledgment(operation));
     assert.equal(retirementMatchesCompletion(effectCompletion.parse(operation.state),operationEffectRetirement(operation,acknowledged)),true);
   }
@@ -208,7 +219,7 @@ export async function checkoutJourney(input: { store: MemberStore; auth: DeviceA
   return { kind: "passed", realRootFetch: true, realRuntimeCheckout: true, independentGitReadback: true,
     actualSqlPhysicalReceipts: checkoutSqlPhysicalReceipts, nativeModelCalls: checkoutModelCalls, fullInstalledResultDeliveredAndAcknowledged: true,
     actualReadonlyQualificationContainer:true,sourceWriteRefused:true,freshOutputsWritable:true,treeBoundReportDelivered:true,notRunWithoutContainer:true,
-    actualBrokerCommit:true,committedSourceRetained:true,refreezeUsesCommittedTrackedSource:true,
+    actualBrokerCommit:true,actualBrokerPush:true,publishedBranch:`codex/crew-${key.jobId}`,publishedTarget:saved.publishedTarget,committedSourceRetained:true,refreezeUsesCommittedTrackedSource:true,
     actualRootCandidate: saved.candidate, rootCopyRecoveredAfterServiceDeath: true, verifiedCandidateAdoptedByOwner: true,
     retiredReadbackAndRepeatedAckPreservedResult: true, staleSqlAckRefused: true, existingAllocatedJobReused: true, containerId: saved.containerId };
 }

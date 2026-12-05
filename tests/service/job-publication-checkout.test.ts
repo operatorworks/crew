@@ -1,3 +1,5 @@
+import { collectGitConfiguration, gitConfigurationReceiptFor } from "../../src/service/job-git-configuration.ts";
+import { preparePublicationSource } from "../../src/service/job-publication-source.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createHash, randomUUID } from "node:crypto";
@@ -35,21 +37,26 @@ import { runCodingPiSegment } from "../../src/service/pi-coding.ts";
 import { codingJson } from "../../src/service/coding-json.ts";
 import { qualifyNativeFreeze } from "./job-publication-freeze-fixture.ts";
 import { qualifyNativeCommit } from "./job-publication-commit-fixture.ts";
+import { qualifyNativePush } from "./job-publication-push-fixture.ts";
 import { qualifyNativeNotRun, nativeNotRunCheck } from "./job-qualification-native-fixture.ts";
 
 // Native proposals, SQL admission/first-start/completion/ACK and delivery are
 // real. Physical producer/runtime receipts are controlled fault injection.
-for (const [outcomeKind, recovery, unclaimedProducer, preparationOverflow] of [["installed", false, false, false], ["workspace_not_empty", false, false, false], ["import_refused", false, false, false], ["installed", true, false, false], ["installed", false, true, false], ["installed", false, false, true]] as const) test(`checkout ${unclaimedProducer ? "refuses an unclaimed producer" : `journals ${outcomeKind}${recovery ? " through owner recovery" : ""}${preparationOverflow ? " with an oversized freeze preparation" : ""}`} against the exact retired fetch`, async t => {
+for (const [outcomeKind, recovery, unclaimedProducer, preparationOverflow, workflow, prewriteRefusal] of [["installed", false, false, false,"none",false], ["workspace_not_empty", false, false, false,"none",false], ["import_refused", false, false, false,"none",false], ["installed", true, false, false,"none",false], ["installed", false, true, false,"none",false], ["installed", false, false, true,"none",false], ["installed",false,false,false,"none",true], ...(["approve","reject","expire","paused","stop"] as const).map(choice => ["installed",false,false,false,choice,false] as const)] as const) test(`checkout ${unclaimedProducer ? "refuses an unclaimed producer" : `journals ${outcomeKind}${recovery ? " through owner recovery" : ""}${preparationOverflow ? " with an oversized freeze preparation" : ""}`} against the exact retired fetch (${workflow} workflow approval${prewriteRefusal ? ", prewrite refusal" : ""})`, async t => {
   let fetchOperationId: string | null = null;
   let freezeRequested = false;
   let qualificationCandidateId: string | null = null;
   let refreeze = false;
   let commitArguments: Omit<ReturnType<typeof publicationToolRequests.commit_candidate.parse>,"kind"> | null = null, commitCalls = 0;
+  let pushCommitId:string|null = null, pushCalls = 0;
   const captureRoot = await mkdtemp(join(tmpdir(),"crew-native-freeze-")); t.after(() => rm(captureRoot,{ recursive: true, force: true }));
   await mkdir(join(captureRoot,"workspace")); await writeFile(join(captureRoot,"workspace/tracked.txt"),"old\n");
+  const selectedNewPaths = workflow === "none" ? ["new.txt"] : [".github/workflows/ci.yml","new.txt"];
+  const readConfiguration:Parameters<typeof collectGitConfiguration>[1] = async function* (entry) {yield await readFile(join(captureRoot,"workspace",entry.path));};
+  if (workflow !== "none") {await mkdir(join(captureRoot,"workspace/.github/workflows"),{recursive:true});await writeFile(join(captureRoot,"workspace/.github/workflows/ci.yml"),"on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo owned fixture\n");}
   const workspaceMetadata = await lstat(join(captureRoot,"workspace"),{ bigint: true });
   const fetch = publicationToolRequests.fetch_repository.parse({ kind: "fetch_repository", repository: { host: "github.com", owner: "acme", name: "widget" }, branch: "main", transport: "ssh" });
-  const f = await modelFixture(t, () => refreeze ? fauxAssistantMessage([fauxToolCall("freeze_candidate",{newPaths:[]},{id:"freeze-committed-source"})],{stopReason:"toolUse"}) : commitArguments ? fauxAssistantMessage([fauxToolCall("commit_candidate",commitArguments,{ id: "commit-exact-source-"+(++commitCalls) })],{ stopReason: "toolUse" }) : qualificationCandidateId ? fauxAssistantMessage([fauxToolCall("qualify_candidate", { candidateId: qualificationCandidateId, check: nativeNotRunCheck }, { id: "qualify-exact-candidate" })], { stopReason: "toolUse" }) : freezeRequested ? fauxAssistantMessage([fauxToolCall("freeze_candidate", { newPaths: ["new.txt"] }, { id: "freeze-exact-source" })], { stopReason: "toolUse" }) : fetchOperationId ? fauxAssistantMessage([fauxToolCall("checkout_repository", { fetchOperationId }, { id: "checkout-exact-fetch" })], { stopReason: "toolUse" }) :
+  const f = await modelFixture(t, () => pushCommitId ? fauxAssistantMessage([fauxToolCall("push_commit",{commitId:pushCommitId},{id:"push-saved-commit-"+(++pushCalls)})],{stopReason:"toolUse"}) : refreeze ? fauxAssistantMessage([fauxToolCall("freeze_candidate",{newPaths:[]},{id:"freeze-committed-source"})],{stopReason:"toolUse"}) : commitArguments ? fauxAssistantMessage([fauxToolCall("commit_candidate",commitArguments,{ id: "commit-exact-source-"+(++commitCalls) })],{ stopReason: "toolUse" }) : qualificationCandidateId ? fauxAssistantMessage([fauxToolCall("qualify_candidate", { candidateId: qualificationCandidateId, check: nativeNotRunCheck }, { id: "qualify-exact-candidate" })], { stopReason: "toolUse" }) : freezeRequested ? fauxAssistantMessage([fauxToolCall("freeze_candidate", { newPaths: selectedNewPaths }, { id: "freeze-exact-source" })], { stopReason: "toolUse" }) : fetchOperationId ? fauxAssistantMessage([fauxToolCall("checkout_repository", { fetchOperationId }, { id: "checkout-exact-fetch" })], { stopReason: "toolUse" }) :
     fauxAssistantMessage([fauxToolCall("fetch_repository", { repository: fetch.repository, branch: fetch.branch, transport: fetch.transport }, { id: "fetch-exact-source" })], { stopReason: "toolUse" }), undefined, "Fix acme/widget#17");
   const key = { ownerId: f.scope.ownerId, jobId: f.scope.jobId }, operations = new JobOperations(), starts = new JobPhysicalStarts(f.pool);
   let generation = f.scope.generation;
@@ -79,9 +86,11 @@ for (const [outcomeKind, recovery, unclaimedProducer, preparationOverflow] of [[
   const tree = prepareCandidateTree({ format: "sha1", entries: names.map(path => ({ kind: "file", path, mode: "100644", bytes: bytes.length,
     digest: createHash("sha256").update(bytes).digest("hex"), gitBlob: encodeGitBlob({ format: "sha1", bytes }).id })) });
   const sourceManifest = gitSourceTree.parse({ version: 1, commit, gitTree: tree.gitTree, treeDigest: tree.treeDigest, entries: tree.entries, bytes: bytes.length * names.length });
+  const configuration = await collectGitConfiguration(sourceManifest,async function* () { throw new Error("No configuration file selected in this source fixture"); });
   const facts = brokerWorkerFacts.parse({ kind: "fetch", commit, ref: `refs/crew/fetch/${reserved.operationId}`,
     bundle: { version: 1, bundleId: reserved.operationId, commit, bytes: 256, digest: "b".repeat(64) },
     sourceTree: gitSourceTreeReceiptFor({ sourceId: gitSourceTreeRequest.shape.sourceId.parse(reserved.operationId), source: sourceManifest }),
+    configuration:gitConfigurationReceiptFor({sourceId:gitSourceTreeRequest.shape.sourceId.parse(reserved.operationId),configuration}),
     jobBranch: { ref: `refs/heads/codex/crew-${key.jobId}`, tip: null } });
   const producer = brokerAttempt.parse({ ...physicalStartTarget.strip().parse(reserved), prepared: reserved.prepared,
     phase: { kind: "completed", result: brokerWorkerResult(facts), handle, start: claim.receipt, exit: { kind: "exit", code: 0 }, death: { ...death, evidenceDigest: canonicalDigest(death) },
@@ -156,6 +165,7 @@ for (const [outcomeKind, recovery, unclaimedProducer, preparationOverflow] of [[
   let dispatches = 0, retained: ReturnType<typeof runtimeCheckoutAttempt.parse> | undefined;
   const relay = new JobToolRelay({ store: f.store, runtime: { async progress() { return { kind: "unavailable" }; } }, effects: {
     async readCandidateSource() { throw new Error("Unexpected candidate source read in checkout-only test"); },
+    async readPublicationSource() { throw new Error("Unexpected publication read in this fixture"); },
     async dispatch(input) {
       try {
       const dispatch = runtimeCheckoutDispatch.parse(effectsDispatch.parse(input).input);
@@ -297,11 +307,21 @@ for (const [outcomeKind, recovery, unclaimedProducer, preparationOverflow] of [[
             identity: { ...epoch, policyDigest: "e".repeat(64) }, workspaceLeaseDigest: "a".repeat(64), preparedAt: now } }));
         const checked = await qualifyNativeNotRun({ f, scope, reportPath: join(captureRoot, "native-not-run-report.json") });
         const retainedManifest = candidateManifest.parse(JSON.parse(await readFile(join(captureRoot,"candidates",candidate.candidateId+".json"),"utf8")));
-        let commitScope = scope, committedManifest = sourceManifest;
+        let commitScope = scope, committedManifest = sourceManifest, publishedManifest = sourceManifest;
         for (const message of ["First qualified candidate e\u0301 🪶", "Second exact candidate with a proven broker parent"]) {
           commitArguments = { candidateId: checked.source.read.candidate.candidateId, reportIds: checked.reports.map(report => report.reportId), message };
-          const committed = await qualifyNativeCommit({ f, scope: commitScope, epoch, candidateId: commitArguments.candidateId, reportIds: commitArguments.reportIds, manifest: retainedManifest });
+          const committed = await qualifyNativeCommit({ f, scope: commitScope, epoch, candidateId: commitArguments.candidateId, reportIds: commitArguments.reportIds, manifest: retainedManifest,readConfiguration });
           commitScope = committed.scope; committedManifest = committed.source;
+          const selected = await f.store.transaction(db => prepareCandidateSource(db,{...key,generation:commitScope.generation}));
+          assert.ok(selected.version === 2);
+          const publication = await f.store.transaction(db => preparePublicationSource(db,{...key,generation:commitScope.generation,commitId:selected.basis.parent.producer.operationId}));
+          assert.equal(publication.selection.baseline.kind,publishedManifest === sourceManifest ? "fetch" : "push"); assert.equal(publication.selection.commit.producer.operationId,selected.basis.parent.producer.operationId);
+          assert.equal(publication.selection.commit.facts.configuration.kind,"complete");
+          await assert.rejects(f.store.transaction(db => preparePublicationSource(db,{...key,generation:commitScope.generation,commitId:randomUUID()})),/operation_conflict/);
+          pushCommitId = selected.basis.parent.producer.operationId;
+          const pushed = await qualifyNativePush({f,scope:commitScope,epoch,baseManifest:publishedManifest,targetManifest:committedManifest,readConfiguration,approval:publishedManifest === sourceManifest ? workflow : "none",test:t,prewriteRefusal:prewriteRefusal && publishedManifest === sourceManifest});
+          if (!pushed.published) return;
+          commitScope = pushed.scope; publishedManifest = committedManifest; pushCommitId = null;
         }
         const last = await f.store.transaction(db => f.executions.get(db,key)); assert.ok(last);
         const ended = { ...f.proof, workerId: commitScope.workerId };
@@ -317,13 +337,13 @@ for (const [outcomeKind, recovery, unclaimedProducer, preparationOverflow] of [[
         assert.ok(tracked.version === 2); assert.deepEqual(tracked.basis.parent.commit,committedManifest.commit);
         const captureTarget = { jobId: key.jobId, generation: refreezeScope.generation, operationId: randomUUID(), attemptId: randomUUID(), candidateId: randomUUID(), newPaths: [] };
         const capture = candidateCaptureFromSource({ selection: tracked, source: committedManifest, target: captureTarget });
-        assert.deepEqual(capture.tracked,["new.txt","tracked.txt"]);
+        assert.deepEqual(capture.tracked,[...selectedNewPaths,"tracked.txt"]);
         assert.throws(() => candidateCaptureFromSource({ selection: tracked, source: sourceManifest, target: captureTarget }));
         refreeze = true;
         const frozenAgain = await qualifyNativeFreeze({ f, scope: refreezeScope, source: tracked, manifest: committedManifest, root: captureRoot, epoch, preparationOverflow: false });
-        assert.ok(frozenAgain); assert.equal(frozenAgain.treeDigest,candidate.treeDigest); assert.equal(frozenAgain.entries,2);
+        assert.ok(frozenAgain); assert.equal(frozenAgain.treeDigest,candidate.treeDigest); assert.equal(frozenAgain.entries,selectedNewPaths.length+1);
       }
     }
   } else await assert.rejects(f.store.transaction(db => prepareCandidateSource(db, { ...key, generation })), /operation_conflict/);
-  assert.equal(f.requests(), qualificationCandidateId ? 7 : freezeRequested ? 3 : 2); assert.equal(dispatches, 1);
+  assert.equal(f.requests(), qualificationCandidateId ? workflow === "approve" || prewriteRefusal ? 10 : 9 : freezeRequested ? 3 : 2); assert.equal(dispatches, 1);
 });

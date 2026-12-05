@@ -66,6 +66,8 @@ struct CrewArtifactView: View {
             Text(verbatim: "Commit candidate \(commit.candidateId)")
             Text("Use \(commit.reportIds.count) saved qualification reports").font(.caption)
             content(commit.message, originalBytes: commit.message.utf8.count, truncated: false, tree: nil)
+        case .case13(let push):
+            Text(verbatim: "Push saved commit \(push.commitId) to the job branch")
         case .case11(let qualification):
             Text(verbatim: "Check candidate \(qualification.candidateId)")
             switch qualification.check {

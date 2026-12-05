@@ -108,6 +108,10 @@ export async function exerciseRunReports(db: PoolClient, input: { ownerId: strin
       postcondition = { kind: "unproven", evidenceDigest: canonicalDigest({ original: receipt, sourceMutationObserved: true }) };
     } else await verifyMaterializedCandidate({ receipt, configuration, signal, manifest });
     await chmod(directory, 0o700);
+    for (const entry of manifest.entries) {
+      const parts = entry.path.split("/");
+      for (let depth=1;depth<parts.length;depth++) await chmod(join(directory,...parts.slice(0,depth)),0o700);
+    }
     const report = qualificationRunReport.parse({ version: 1, kind: "run", reportId: prepared.reportId, target, candidate, checkName: check.name, checkDigest: canonicalDigest(check),
       policyDigest: "8".repeat(64), finishedAt: new Date().toISOString(), imageId: "sha256:" + "7".repeat(64), source: receipt, sourceMountDigest: "6".repeat(64), postcondition,
       execution: { kind: "completed", exit: { containerId: "5".repeat(64), finishedAt: new Date().toISOString(), exitCode: 0, noDescendants: true, evidenceDigest: "4".repeat(64) },

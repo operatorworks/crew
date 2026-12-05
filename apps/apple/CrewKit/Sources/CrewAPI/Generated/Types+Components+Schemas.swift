@@ -4563,6 +4563,50 @@ extension Components {
             }
             /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case12`.
             case case12(Components.Schemas.CodingToolRequest.Case12Payload)
+            /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case13`.
+            public struct Case13Payload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case13/kind`.
+                @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case pushCommit = "push_commit"
+                }
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case13/kind`.
+                public var kind: Components.Schemas.CodingToolRequest.Case13Payload.KindPayload
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case13/commitId`.
+                public var commitId: Swift.String
+                /// Creates a new `Case13Payload`.
+                ///
+                /// - Parameters:
+                ///   - kind:
+                ///   - commitId:
+                public init(
+                    kind: Components.Schemas.CodingToolRequest.Case13Payload.KindPayload,
+                    commitId: Swift.String
+                ) {
+                    self.kind = kind
+                    self.commitId = commitId
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case kind
+                    case commitId
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.kind = try container.decode(
+                        Components.Schemas.CodingToolRequest.Case13Payload.KindPayload.self,
+                        forKey: .kind
+                    )
+                    self.commitId = try container.decode(
+                        Swift.String.self,
+                        forKey: .commitId
+                    )
+                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                        "kind",
+                        "commitId"
+                    ])
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case13`.
+            case case13(Components.Schemas.CodingToolRequest.Case13Payload)
             public init(from decoder: any Swift.Decoder) throws {
                 var errors: [any Swift.Error] = []
                 do {
@@ -4637,6 +4681,12 @@ extension Components {
                 } catch {
                     errors.append(error)
                 }
+                do {
+                    self = .case13(try .init(from: decoder))
+                    return
+                } catch {
+                    errors.append(error)
+                }
                 throw Swift.DecodingError.failedToDecodeOneOfSchema(
                     type: Self.self,
                     codingPath: decoder.codingPath,
@@ -4668,6 +4718,8 @@ extension Components {
                 case let .case11(value):
                     try value.encode(to: encoder)
                 case let .case12(value):
+                    try value.encode(to: encoder)
+                case let .case13(value):
                     try value.encode(to: encoder)
                 }
             }

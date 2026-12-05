@@ -32,7 +32,7 @@ test("untrusted proposals cannot supply host paths, runtime flags, credentials o
   }
   for (const name of ["exec_host", "merge", "push", "checkout", "read_credentials"]) assert.throws(() => parseCodingTool({ name, arguments: {} }));
   assert.throws(() => parseCodingTool({ name: "write_file", arguments: { path: "large", text: "💥".repeat(65537), expectedDigest: null } }));
-  assert.equal(codingToolDefinitions.length, 12);
+  assert.equal(codingToolDefinitions.length, 13);
   assert.ok(codingToolDefinitions.every(tool => tool.parameters.additionalProperties === false));
 });
 
@@ -69,4 +69,13 @@ test("commit selects only a frozen candidate, named reports and exact message", 
     assert.throws(() => parseCodingTool({ name: "commit_candidate", arguments: { candidateId, reportIds: [report], message, ...extra } }));
   for (const invalid of ["", "Nul\0message", "🪶".repeat(16385)])
     assert.throws(() => parseCodingTool({ name: "commit_candidate", arguments: { candidateId, reportIds: [report], message: invalid } }));
+});
+
+
+test("push selects only a saved commit without caller-supplied publication authority",()=>{
+  const commitId="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  assert.deepEqual(parseCodingTool({name:"push_commit",arguments:{commitId:commitId.toUpperCase()}}),{kind:"push_commit",commitId});
+  for (const invalid of ["", "not-a-commit", "../commit"]) assert.throws(()=>parseCodingTool({name:"push_commit",arguments:{commitId:invalid}}));
+  for (const extra of [{branch:"main"},{force:true},{repository:"other/repository"},{token:"sentinel"},{expectedOld:null},{approval:true}])
+    assert.throws(()=>parseCodingTool({name:"push_commit",arguments:{commitId,...extra}}));
 });
