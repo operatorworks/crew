@@ -1,3 +1,4 @@
+import { collectGitConfiguration, gitConfigurationReceiptFor } from "../../src/service/job-git-configuration.ts";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -8,6 +9,7 @@ import { codingJson } from "../../src/service/coding-json.ts";
 import { JobOperations } from "../../src/service/job-operations.ts";
 import { JobPhysicalStarts } from "../../src/service/job-physical-start.ts";
 import { JobToolRelay } from "../../src/service/job-tool-relay.ts";
+import { operationEffectCompletion } from "../../src/service/job-operation-effects.ts";
 import { JobPublication } from "../../src/service/job-publication.ts";
 import { prepareCommitSource } from "../../src/service/job-commit-source.ts";
 import { brokerAttempt, brokerIntent } from "../../src/service/job-broker-contract.ts";
@@ -94,9 +96,11 @@ export async function qualifyNativeCommit(input: { f: Fixture; scope: Fixture["s
         committedSource = gitSourceTree.parse({ version: 1, commit: prepared.expectedCommit, gitTree: input.manifest.gitTree,
           treeDigest: input.manifest.treeDigest, entries: input.manifest.entries, bytes: input.manifest.bytes });
         const sourceTree = gitSourceTreeReceiptFor({ sourceId: gitSourceTreeRequest.shape.sourceId.parse(intent.operationId), source: committedSource });
+        const configuration = await collectGitConfiguration(committedSource,async function* () { throw new Error("No configuration file selected in this source fixture"); });
         const facts = brokerWorkerFacts.parse({ kind: "commit", commitId: prepared.commitId, commit: prepared.expectedCommit,
           tree: prepared.recipe.plan.tree, parent: prepared.recipe.plan.parent, metadataDigest: canonicalDigest(prepared.recipe.plan),
-          manifestDigest: prepared.qualification.candidate.manifestDigest, sourceTree });
+          manifestDigest: prepared.qualification.candidate.manifestDigest, sourceTree,
+          configuration:gitConfigurationReceiptFor({sourceId:sourceTree.sourceId,configuration}) });
         retained = brokerAttempt.parse({ ...intent, phase: { kind: "completed", handle, start: start.receipt, result: brokerWorkerResult(facts),
           exit: { kind: "exit", code: 0 }, death: { ...deathFacts, evidenceDigest: canonicalDigest(deathFacts) }, outputDigest: "f".repeat(64),
           worker: { version: 1, recipeDigest: canonicalDigest(prepared.recipe), factsDigest: canonicalDigest(facts), facts } } });
@@ -118,6 +122,20 @@ export async function qualifyNativeCommit(input: { f: Fixture; scope: Fixture["s
   const request = { ...key, generation: scope.generation, episodeId: f.input.episodeId, nativeCallId: proposal.nativeCallId, request: proposal.request };
   const first = await relay.advance(request); assert.equal(first.state.kind,"uncertain");
   if (!retained) throw failure;
+  const observed = operationEffectCompletion(first,{backend:"broker",attempt:retained});
+  assert.ok(observed && "version" in observed && observed.evidence.backend === "broker" && observed.evidence.worker?.facts.kind === "commit");
+  const worker = observed.evidence.worker; assert.ok(worker.facts.kind === "commit");
+  const configuration = worker.facts.configuration; assert.ok(configuration);
+  for (const changed of [null,{...configuration,sourceId:randomUUID()},{...configuration,sourceDigest:"0".repeat(64)},
+    {...configuration,commit:{...configuration.commit,hex:"0".repeat(configuration.commit.hex.length)}},
+    {...configuration,gitTree:{...configuration.gitTree,hex:"0".repeat(configuration.gitTree.hex.length)}},
+    {...configuration,metadataBytes:0},{...configuration,metadataBytes:16777217},{...configuration,digest:"invalid"},
+    {...configuration,kind:"invented"},{...configuration,unexpected:"field"}]) {
+    const facts = {...worker.facts,configuration:changed}, altered = {...observed,result:{text:JSON.stringify(facts),isError:false},
+      evidence:{...observed.evidence,worker:{...worker,facts,factsDigest:canonicalDigest(facts)}}};
+    await assert.rejects(f.store.transaction(db => db.query("UPDATE birbcrew_ts.job_operations SET state=$3 WHERE owner_id=$1 AND operation_id=$2",
+      [key.ownerId,first.operationId,codingJson.stringify(altered)])),/commit completion must match/);
+  }
   const completed = await relay.advance(request); assert.ok(completed.state.kind === "completed"); assert.equal(dispatches,1);
   assert.equal(JSON.parse(completed.state.result.text).commitId,completed.operationId);
   assert.deepEqual(await relay.advance(request),completed);
