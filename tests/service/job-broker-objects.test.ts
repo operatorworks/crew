@@ -13,12 +13,13 @@ import { candidateManifest } from "../../src/service/job-candidate-contract.ts";
 import { encodeGitBlob, encodeGitCommit, gitObjectFormat, gitObjectId } from "../../src/service/job-git-objects.ts";
 import { gitSourceTree, GitSourceBatch, GitSourceRefused, parseGitSourceListing } from "../../src/service/job-git-source-tree.ts";
 import { gitBundleHeader, gitBundleRef } from "../../src/service/job-git-bundle-contract.ts";
+import { maximumGitConfigurationBytes } from "../../src/service/job-git-configuration.ts";
 
-async function fixture(t: TestContext,format: typeof gitObjectFormat.options[number]) {
+async function fixture(t: TestContext,format: typeof gitObjectFormat.options[number],additionalFiles: Map<string,Buffer> = new Map()) {
   const root = await mkdtemp(join(tmpdir(),"crew-broker-objects-")), directory = join(root,"broker.git");
   t.after(() => rm(root,{ recursive: true, force: true }));
   const store = await BrokerGitRepository.create({ directory, format, maxBytes: 16 * 1024 ** 2 }); t.after(() => store.close());
-  const files = new Map([["binary",Buffer.from([0,1,255,0,10])],["dir/run e\u0301 🪶.sh",Buffer.from("#!/bin/sh\nprintf preserved\n")],["link",Buffer.from("binary")]]);
+  const files = new Map([["binary",Buffer.from([0,1,255,0,10])],["dir/run e\u0301 🪶.sh",Buffer.from("#!/bin/sh\nprintf preserved\n")],["link",Buffer.from("binary")],...additionalFiles]);
   const entries = [...files].map(([path,bytes]) => {
     const common = { path, bytes: bytes.length, digest: createHash("sha256").update(bytes).digest("hex"), gitBlob: encodeGitBlob({ format, bytes }).id };
     return candidateEntry.parse(path === "link" ? { ...common, kind: "symlink", mode: "120000", target: "binary" } : { ...common, kind: "file", mode: path.endsWith(".sh") ? "100755" : "100644" });
@@ -31,7 +32,8 @@ async function fixture(t: TestContext,format: typeof gitObjectFormat.options[num
     treeDigest: tree.treeDigest, gitTree: tree.gitTree, bytes: [...files.values()].reduce((sum,bytes) => sum + bytes.length,0), capturedAt: new Date().toISOString() });
   const source = (entry: typeof entries[number]) => (async function* () {
     const bytes = files.get(entry.path); assert.ok(bytes);
-    for (let offset = 0; offset < bytes.length; offset += 3) yield bytes.subarray(offset,offset + 3);
+    const chunkBytes = bytes.length > 65536 ? 65536 : 3;
+    for (let offset = 0; offset < bytes.length; offset += chunkBytes) yield bytes.subarray(offset,offset + chunkBytes);
   })();
   const git = (args: string[], input?: Buffer) => execFileSync("/usr/bin/git",["--no-replace-objects",`--git-dir=${directory}`, ...args],
     { env: { PATH: "/usr/bin:/bin", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" }, input, stdio: "pipe", maxBuffer: 2 * 1024 ** 2 });
@@ -251,6 +253,39 @@ for (const format of gitObjectFormat.options) test(`actual ${format} Git source 
   const blob = f.entries[0].gitBlob;
   await rm(join(f.directory, "objects", blob.hex.slice(0, 2), blob.hex.slice(2)));
   await assert.rejects(f.store.sourceTree(committed.commit));
+});
+
+for (const format of gitObjectFormat.options) test(`actual ${format} configuration snapshots retain verified Git bytes without overwriting partial evidence`,async t => {
+  const files = new Map([[".github/workflows/ci.yml",Buffer.from("name: Exact e\u0301 🪶\non: push\njobs: {}\n")],
+    ["actions/owned/action.yml",Buffer.from("name: Owned\nruns:\n  using: composite\n  steps: []\n")],
+    ["app/Dockerfile",Buffer.from("FROM scratch\n")]]);
+  const f = await fixture(t,format,files); await f.store.importCandidate(f.manifest,f.source);
+  const committed = await f.store.commit(f.plan), sourceReceipt = await f.store.retainSourceTree({sourceId:randomUUID(),commit:committed.commit});
+  const source = await f.store.inspectSourceTree(sourceReceipt), receipt = await f.store.retainConfiguration(sourceReceipt);
+  const snapshot = await f.store.inspectConfiguration({receipt,source}); assert.equal(snapshot.kind,"complete");
+  if (snapshot.kind !== "complete") assert.fail();
+  assert.deepEqual(snapshot.files.map(file => file.entry.path),[...files.keys()].sort());
+  for (const file of snapshot.files) assert.deepEqual(Buffer.from(file.content,"base64"),files.get(file.entry.path));
+  const path = join(f.directory,`crew-config-${receipt.sourceId}.json`), before = await lstat(path,{bigint:true});
+  assert.equal(before.mode & 0o7777n,0o444n); assert.deepEqual(await f.store.retainConfiguration(sourceReceipt),receipt);
+  assert.equal((await lstat(path,{bigint:true})).ino,before.ino);
+  const reopened = await BrokerGitRepository.open(f.store.config);
+  try { assert.deepEqual(await reopened.inspectConfiguration({receipt,source}),snapshot); }
+  finally { await reopened.close(); }
+  await assert.rejects(f.store.inspectConfiguration({receipt:{...receipt,digest:"0".repeat(64)},source}),BrokerGitRefused);
+  await chmod(path,0o600); await writeFile(path,"partial configuration"); await chmod(path,0o444);
+  await assert.rejects(f.store.retainConfiguration(sourceReceipt),BrokerGitRefused);
+  assert.equal(await readFile(path,"utf8"),"partial configuration");
+});
+
+test("a configuration above the retained-byte limit is explicitly unavailable while its source remains verifiable",async t => {
+  const f = await fixture(t,"sha1",new Map([["action.yml",Buffer.alloc(maximumGitConfigurationBytes+1,65)]]));
+  await f.store.importCandidate(f.manifest,f.source); const committed = await f.store.commit(f.plan);
+  const sourceReceipt = await f.store.retainSourceTree({sourceId:randomUUID(),commit:committed.commit});
+  const source = await f.store.inspectSourceTree(sourceReceipt), receipt = await f.store.retainConfiguration(sourceReceipt);
+  const snapshot = await f.store.inspectConfiguration({receipt,source});
+  assert.equal(snapshot.kind,"unavailable"); assert.ok(snapshot.kind === "unavailable" && snapshot.reason === "size_limit");
+  assert.ok(receipt.metadataBytes < 1024); assert.deepEqual(await f.store.inspectSourceTree(sourceReceipt),source);
 });
 
 test("real Git trees with submodules, unsafe symlinks or non-UTF8 paths cannot become trusted checkout manifests", async t => {

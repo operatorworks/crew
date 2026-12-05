@@ -30,7 +30,8 @@ test("artifact reads require the exact retained fetch completion before and afte
     recipe: { kind: "fetch", plan: { jobId: key.jobId, operationId: key.operationId, repository: { host: "github.com", owner: "owned", name: "fixture" }, branch: "main", transport: "ssh" } } });
   const target = { ...key, preparedDigest: canonicalDigest(prepared) }, facts = brokerWorkerFacts.parse({ kind: "fetch", commit, ref: "refs/heads/main",
     bundle: { version: 1, bundleId: target.operationId, commit, bytes: 500, digest: "1".repeat(64) },
-    sourceTree: { version: 1, sourceId: target.operationId, commit, gitTree, treeDigest: "2".repeat(64), manifestDigest: "3".repeat(64), entries: 0, bytes: 0, metadataBytes: 100 } });
+    sourceTree: { version: 1, sourceId: target.operationId, commit, gitTree, treeDigest: "2".repeat(64), manifestDigest: "3".repeat(64), entries: 0, bytes: 0, metadataBytes: 100 },
+    configuration: {version:1,sourceId:target.operationId,commit,gitTree,sourceDigest:"3".repeat(64),kind:"complete",digest:"4".repeat(64),metadataBytes:200} });
   const completion = effectCompletion.parse({ ...input, target, result: brokerWorkerResult(facts), evidence: { ...input.evidence, start: { ...input.evidence.start, ...target },
     worker: { version: 1, recipeDigest: canonicalDigest(prepared.recipe), factsDigest: canonicalDigest(facts), facts } } });
   if (completion.evidence.backend !== "broker") assert.fail();
@@ -45,6 +46,17 @@ test("artifact reads require the exact retained fetch completion before and afte
   assert.equal(brokerArtifactSelection(read).bytes, 500);
   assert.equal(brokerArtifactSelection({ ...read, artifact: "source" }).digest, "3".repeat(64));
   assert.equal(brokerArtifactSelection({ ...read, artifact: "source" }).bytes, 100);
+  const configurationRead = brokerArtifactRead.parse({...read,artifact:"configuration"});
+  assert.equal(brokerArtifactSelection(configurationRead).digest,"4".repeat(64));
+  assert.equal(brokerArtifactSelection(configurationRead).bytes,200);
+  assert.equal(brokerArtifactMatchesAttempt(configurationRead,retired),true);
+  if (facts.kind !== "fetch" || !facts.configuration) assert.fail();
+  for (const configuration of [{...facts.configuration,sourceId:randomUUID()}, {...facts.configuration,sourceDigest:"0".repeat(64)},
+    {...facts.configuration,commit:{...commit,hex:"e".repeat(40)}}, {...facts.configuration,gitTree:{...gitTree,hex:"e".repeat(40)}}])
+    {
+      assert.equal(brokerWorkerFacts.safeParse({...facts,configuration}).success,false);
+      assert.equal(brokerWorkerFacts.options[0].safeParse({...facts,configuration}).success,false);
+    }
   assert.equal(brokerArtifactMatchesAttempt(read, { ...retired, phase: { ...retired.phase, kind: "intent" } }), false);
   const changed = brokerArtifactRead.parse({ ...read, completion: { ...completion, evidence: { ...completion.evidence, outputDigest: "0".repeat(64) } } });
   assert.equal(brokerArtifactMatchesAttempt(changed, retired), false);

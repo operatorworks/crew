@@ -8,16 +8,17 @@ import { candidateReceipt } from "./job-candidate-contract.ts";
 import { gitObjectId } from "./job-git-objects.ts";
 
 const artifactRead = z.strictObject({ expectedIdentity: brokerRegistryIdentity,
-  scope: brokerWorkspaceScope, completion: brokerEffectCompletion, artifact: z.enum(["bundle", "source"]) });
+  scope: brokerWorkspaceScope, completion: brokerEffectCompletion, artifact: z.enum(["bundle", "source", "configuration"]) });
 export const brokerFetchArtifactRead = artifactRead.extend({ version: z.literal(1) }).refine(value => {
   const { target, evidence, result } = value.completion;
   if (result.isError || target.jobId !== value.scope.jobId || target.generation > value.scope.generation) return false;
   const facts = evidence.worker?.facts;
   return facts?.kind === "fetch" && !!facts.sourceTree && facts.bundle.bundleId === target.operationId && facts.sourceTree.sourceId === target.operationId &&
+    (value.artifact !== "configuration" || !!facts.configuration) &&
     evidence.start.installationId === value.expectedIdentity.installationId && evidence.start.instanceId === value.expectedIdentity.instanceId;
 });
 const committedFacts = brokerWorkerFacts.options[1].safeExtend({ commitId: z.uuid(), sourceTree: gitSourceTreeReceipt });
-export const brokerCommittedSourceRead = artifactRead.extend({ version: z.literal(2), artifact: z.literal("source"), candidate: candidateReceipt,
+const brokerCommittedArtifactRead = artifactRead.extend({ version: z.literal(2), artifact: z.enum(["source","configuration"]), candidate: candidateReceipt,
   completion: brokerEffectCompletion.safeExtend({ evidence: brokerCompletionEvidence.safeExtend({
     worker: brokerWorkerEvidence.safeExtend({ facts: committedFacts }),
   }) }),
@@ -29,15 +30,22 @@ export const brokerCommittedSourceRead = artifactRead.extend({ version: z.litera
     value.candidate.jobId === target.jobId && value.candidate.generation <= target.generation && facts.manifestDigest === value.candidate.manifestDigest &&
     canonicalDigest(facts.tree) === canonicalDigest(value.candidate.gitTree) && canonicalDigest(facts.sourceTree.commit) === canonicalDigest(facts.commit) &&
     canonicalDigest(facts.sourceTree.gitTree) === canonicalDigest(facts.tree) && facts.sourceTree.treeDigest === value.candidate.treeDigest &&
-    facts.sourceTree.entries === value.candidate.entries && facts.sourceTree.bytes === value.candidate.bytes;
+    facts.sourceTree.entries === value.candidate.entries && facts.sourceTree.bytes === value.candidate.bytes &&
+    (value.artifact !== "configuration" || !!facts.configuration);
 });
-export const brokerArtifactRead = z.discriminatedUnion("version", [brokerFetchArtifactRead,brokerCommittedSourceRead]);
-export const brokerArtifactDescriptor = z.strictObject({ version: z.literal(1), kind: z.enum(["bundle", "source"]), jobId: z.uuid(), operationId: z.uuid(),
+export const brokerCommittedSourceRead = brokerCommittedArtifactRead.safeExtend({artifact:z.literal("source")});
+export const brokerArtifactRead = z.discriminatedUnion("version", [brokerFetchArtifactRead,brokerCommittedArtifactRead]);
+export const brokerArtifactDescriptor = z.strictObject({ version: z.literal(1), kind: z.enum(["bundle", "source", "configuration"]), jobId: z.uuid(), operationId: z.uuid(),
   commit: gitObjectId, bytes: z.int().positive().max(5 * 1024 ** 3), digest: z.string().regex(/^[a-f0-9]{64}$/) });
 
 export function brokerArtifactSelection(read: z.infer<typeof brokerArtifactRead>) {
   const facts = read.completion.evidence.worker?.facts;
   if (!facts || facts.kind !== "fetch" && facts.kind !== "commit" || !facts.sourceTree) throw new Error("broker_artifact_unproven");
+  if (read.artifact === "configuration") {
+    if (!facts.configuration) throw new Error("broker_artifact_unproven");
+    return brokerArtifactDescriptor.parse({version:1,kind:read.artifact,jobId:read.scope.jobId,operationId:read.completion.target.operationId,
+      commit:facts.commit,bytes:facts.configuration.metadataBytes,digest:facts.configuration.digest});
+  }
   return brokerArtifactDescriptor.parse({ version: 1, kind: read.artifact, jobId: read.scope.jobId, operationId: read.completion.target.operationId, commit: facts.commit,
     bytes: read.artifact === "bundle" && facts.kind === "fetch" ? facts.bundle.bytes : facts.sourceTree.metadataBytes,
     digest: read.artifact === "bundle" && facts.kind === "fetch" ? facts.bundle.digest : facts.sourceTree.manifestDigest });

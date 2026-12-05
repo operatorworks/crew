@@ -82,8 +82,9 @@ async function run(input: z.infer<typeof brokerWorkerInput>, reader: BrokerWireR
       await reader.end();
       phase = "commit";
       const committed = await git.commit(recipe.plan);
-      const retained = input.intent.prepared.version === 2 ? { commitId: input.intent.prepared.commitId,
-        sourceTree: await git.retainSourceTree({ sourceId: input.intent.operationId, commit: committed.commit }) } : {};
+      const sourceTree = input.intent.prepared.version === 2 ? await git.retainSourceTree({ sourceId: input.intent.operationId, commit: committed.commit }) : null;
+      const retained = sourceTree && input.intent.prepared.version === 2 ? { commitId: input.intent.prepared.commitId,
+        sourceTree, configuration: await git.retainConfiguration(sourceTree) } : {};
       return brokerWorkerFacts.parse({ kind: "commit", ...committed, manifestDigest: imported.manifestDigest, ...retained });
     } finally { await git.close(); }
   }
@@ -105,7 +106,9 @@ async function run(input: z.infer<typeof brokerWorkerInput>, reader: BrokerWireR
             const { expected: _expected, ...selection } = plan;
             const jobBranch = await git.inspectBranch({ ...selection, branch: `codex/crew-${plan.jobId}` }, network.value);
             const fetched = await git.fetch(plan, network.value);
-            return brokerWorkerFacts.parse({ kind: recipe.kind, ...fetched, jobBranch, sourceTree: await git.retainSourceTree({ sourceId: recipe.plan.operationId, commit: fetched.commit }), bundle: await git.exportBundle({ bundleId: recipe.plan.operationId, commit: fetched.commit }) });
+            const sourceTree = await git.retainSourceTree({ sourceId: recipe.plan.operationId, commit: fetched.commit });
+            return brokerWorkerFacts.parse({ kind: recipe.kind, ...fetched, jobBranch, sourceTree,
+              configuration: await git.retainConfiguration(sourceTree), bundle: await git.exportBundle({ bundleId: recipe.plan.operationId, commit: fetched.commit }) });
           }
           await program(input.programs.hooksDirectory, false); await program(join(input.programs.hooksDirectory, "pre-push"), true);
           phase = "push";

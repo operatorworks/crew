@@ -29,7 +29,8 @@ export async function* brokerArtifactBytes(input: { lease: z.infer<typeof broker
       if (info.uid !== BigInt(lease.credentialUid) || info.gid !== BigInt(lease.credentialGid) || info.dev.toString() !== lease.device || (info.mode & 0o7777n) !== 0o700n) throw hold();
       parent = directory;
     }
-    const name = descriptor.kind === "bundle" ? `crew-bundle-${descriptor.operationId}.bundle` : `crew-source-${descriptor.operationId}.json`;
+    const name = descriptor.kind === "bundle" ? `crew-bundle-${descriptor.operationId}.bundle` :
+      descriptor.kind === "configuration" ? `crew-config-${descriptor.operationId}.json` : `crew-source-${descriptor.operationId}.json`;
     const file = await open(`/proc/self/fd/${parent.fd}/${name}`, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); handles.push(file);
     const before = await file.stat({ bigint: true }), mode = descriptor.kind === "bundle" ? 0o400n : 0o444n;
     if (!before.isFile() || before.nlink !== 1n || before.uid !== BigInt(lease.credentialUid) || before.gid !== BigInt(lease.credentialGid) ||

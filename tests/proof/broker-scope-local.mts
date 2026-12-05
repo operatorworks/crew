@@ -1,3 +1,4 @@
+import { stageServiceImports } from "./service-imports.mts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -40,7 +41,7 @@ try {
   for (const path of ["src/service/job-broker-completion-contract.ts", "src/service/job-broker-artifact-contract.ts", "src/service/job-broker-artifacts.ts", "src/service/job-effect-contract.ts", "src/service/job-runtime-state.ts", "src/service/job-runtime-contract.ts", "src/service/job-runtime-refusal.ts", "src/service/job-runtime-checkout-contract.ts", "src/service/job-checkout-source-contract.ts", "src/service/job-checkout-contract.ts", "src/service/job-tools.ts", "src/service/job-egress-contract.ts", "src/service/job-tool-progress-protocol.ts", "src/service/job-candidate-lifecycle.ts", "src/service/job-broker-launch-contract.ts", "src/service/job-broker-processes.ts", "src/service/job-broker-facts.ts", "src/service/job-broker-contract.ts", "src/service/job-broker-state.ts", "src/service/job-broker.ts", "src/service/job-broker-dispatch.ts", "src/service/job-broker-program-contract.ts", "tests/fixtures/job-broker-state.mts",
     "src/service/job-operation-contract.ts", "src/service/job-workspace-contract.ts", "src/service/job-candidate-contract.ts", "src/service/job-candidate-tree.ts", "src/service/job-physical-start-contract.ts", "src/service/job-git-network.ts", "src/service/job-git-objects.ts",
     "src/service/job-github-contract.ts", "src/service/job-github.ts", "src/service/job-broker-worker.ts", "src/service/job-broker-worker-contract.ts", "src/service/job-broker-wire.ts",
-    "src/service/job-broker-credential-contract.ts", "src/service/job-broker-credentials.ts", "src/service/job-broker-git.ts", "src/service/job-git-source-tree.ts", "src/service/job-git-bundle-contract.ts",
+    "src/service/job-broker-credential-contract.ts", "src/service/job-broker-credentials.ts", "src/service/job-broker-git.ts", "src/service/job-git-source-tree.ts", "src/service/job-git-configuration.ts", "src/service/job-git-tree-paths.ts", "src/service/job-git-bundle-contract.ts",
     "src/service/canonical-json.ts", "tests/proof/broker-ssh-guest.mts", "tests/proof/broker-worker-guest.mts", "tests/proof/broker-worker-driver.mts", "tests/proof/broker-scope-guest.mts", "tests/proof/broker-scope-child.mjs", "tests/proof/broker-parent-child.mjs", "tests/proof/broker-resource-child.mjs", "tests/proof/broker-resource-entry.cjs"]) await stage(path,await readFile(new URL(path,repository)));
   inputs.push({ path: "packaging/coding-tools/quota-guard.h", digest: hash(await readFile(new URL("packaging/coding-tools/quota-guard.h", repository))) });
   async function dependency(local: URL,destination: string) {
@@ -50,6 +51,7 @@ try {
       else throw new Error("Fixture dependency must contain only directories and files");
     }
   }
+  inputs.push(await stageServiceImports({repository,paths:inputs.map(input => input.path),stage}));
   await dependency(new URL("node_modules/zod/",repository),"node_modules/zod");
   await dependency(new URL("node_modules/yaml/",repository),"node_modules/yaml");
   await dependency(new URL("packages/client/dist/", repository), "node_modules/@birbcrew/client/dist");

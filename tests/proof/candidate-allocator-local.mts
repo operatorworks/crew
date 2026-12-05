@@ -53,7 +53,7 @@ try {
     const permissions = await vm.exec(["/bin/chmod","0555",path]); assert.equal(permissions.exitCode,0,permissions.stderr);
     inputs.push({ path: `guest-runtime:${path}`, digest: hash(bytes) });
   }
-  for (const name of ["job-physical-start.ts", "job-tool-catalog.ts", "job-checkout-stage-contract.ts", "job-checkout-contract.ts", "job-git-source-tree.ts", "job-git-bundle-contract.ts", "job-physical-start-contract.ts", "job-workspace-allocation.ts","job-workspace-service.ts","job-workspace-client.ts","job-workspace-contract.ts","job-workspace-snapshot.ts","job-workspace-snapshot-contract.ts",
+  for (const name of ["job-physical-start.ts", "job-tool-catalog.ts", "job-checkout-stage-contract.ts", "job-checkout-contract.ts", "job-git-source-tree.ts", "job-git-configuration.ts", "job-git-tree-paths.ts", "job-git-bundle-contract.ts", "job-physical-start-contract.ts", "job-workspace-allocation.ts","job-workspace-service.ts","job-workspace-client.ts","job-workspace-contract.ts","job-workspace-snapshot.ts","job-workspace-snapshot-contract.ts",
     "job-runtime-refusal.ts","job-operation-contract.ts","job-candidate-contract.ts","job-candidate-lifecycle.ts","job-candidate-storage.ts","job-candidate-materialization.ts","job-candidates.ts","job-broker-candidates.ts",
     "job-candidate-tree.ts","job-git-objects.ts","job-tools.ts","job-egress-contract.ts","job-tool-progress-protocol.ts","canonical-json.ts"]) await source(`src/service/${name}`);
   await source("tests/proof/candidate-allocator-guest.mts");

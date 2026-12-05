@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { candidateReceipt } from "./job-candidate-contract.ts";
 import { gitObjectId, gitCommitPlan, encodeGitCommit } from "./job-git-objects.ts";
 import { gitSourceTreeReceipt } from "./job-git-source-tree.ts";
+import { gitConfigurationReceipt } from "./job-git-configuration.ts";
 import { gitBundleReceipt } from "./job-git-bundle-contract.ts";
 import { githubPrincipal, githubRepositoryFacts, githubIssue, githubPull, githubConversationComment } from "./job-github-contract.ts";
 import { operationResult } from "./job-operation-contract.ts";
@@ -11,12 +12,20 @@ const digest = z.string().regex(/^[a-f0-9]{64}$/);
 export const brokerWorkerFactsBytes = 4 * 1024 ** 2;
 const github = { principal: githubPrincipal, repository: githubRepositoryFacts };
 const reference = z.string().min(1).max(512);
+const sourceEvidence = z.object({sourceTree:gitSourceTreeReceipt.optional(),configuration:gitConfigurationReceipt.optional()});
+function configurationMatchesSource(value:z.infer<typeof sourceEvidence>) {
+  return !value.configuration || !!value.sourceTree && value.configuration.sourceId === value.sourceTree.sourceId &&
+    value.configuration.sourceDigest === value.sourceTree.manifestDigest &&
+    canonicalDigest(value.configuration.commit) === canonicalDigest(value.sourceTree.commit) &&
+    canonicalDigest(value.configuration.gitTree) === canonicalDigest(value.sourceTree.gitTree);
+}
 export const brokerWorkerFacts = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("fetch"), commit: gitObjectId, ref: reference, bundle: gitBundleReceipt, sourceTree: gitSourceTreeReceipt.optional(), jobBranch: z.strictObject({ ref: reference, tip: gitObjectId.nullable() }).optional() })
+  z.strictObject({ kind: z.literal("fetch"), commit: gitObjectId, ref: reference, bundle: gitBundleReceipt, ...sourceEvidence.shape, jobBranch: z.strictObject({ ref: reference, tip: gitObjectId.nullable() }).optional() })
     .refine(value => canonicalDigest(value.commit) === canonicalDigest(value.bundle.commit) &&
       (!value.jobBranch?.tip || value.jobBranch.tip.format === value.commit.format) &&
-      (!value.sourceTree || (canonicalDigest(value.commit) === canonicalDigest(value.sourceTree.commit) && value.sourceTree.sourceId === value.bundle.bundleId))),
-  z.strictObject({ kind: z.literal("commit"), commitId: z.uuid().optional(), commit: gitObjectId, tree: gitObjectId, parent: gitObjectId.nullable(), metadataDigest: digest, manifestDigest: digest, sourceTree: gitSourceTreeReceipt.optional() }),
+      (!value.sourceTree || (canonicalDigest(value.commit) === canonicalDigest(value.sourceTree.commit) && value.sourceTree.sourceId === value.bundle.bundleId)))
+    .refine(configurationMatchesSource),
+  z.strictObject({ kind: z.literal("commit"), commitId: z.uuid().optional(), commit: gitObjectId, tree: gitObjectId, parent: gitObjectId.nullable(), metadataDigest: digest, manifestDigest: digest, ...sourceEvidence.shape }).refine(configurationMatchesSource),
   z.strictObject({ kind: z.literal("export_bundle"), bundle: gitBundleReceipt }),
   z.strictObject({ kind: z.literal("push"), target: gitObjectId, ref: reference, readback: z.strictObject({ kind: z.literal("verified"), target: gitObjectId, ref: reference }) }),
   z.strictObject({ kind: z.literal("create_draft"), pull: githubPull }),

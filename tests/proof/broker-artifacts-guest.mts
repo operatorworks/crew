@@ -16,7 +16,7 @@ import { qualifyCheckoutImport } from "./checkout-import-guest.mts";
 
 type DirectReader = { readArtifact(input: unknown, destination: Writable, hooks: { ready(): void; verified(): void }, signal: AbortSignal): Promise<z.infer<typeof brokerArtifactDescriptor>> };
 
-async function malformedResponses(client: JobBrokerClient, read: z.infer<typeof brokerArtifactRead>, bytes: Buffer) {
+async function malformedResponses(client: JobBrokerClient, read: z.infer<typeof brokerArtifactRead>, bytes: Buffer, source?: z.infer<typeof gitSourceTree>) {
   const descriptor = brokerArtifactSelection(read), socket = join(dirname(client.config.socket), "owned-artifact-response-" + randomUUID());
   let mode = "", requests = 0; const blockedWrite = Promise.withResolvers<void>();
   const server = createServer((request, response) => {
@@ -40,6 +40,7 @@ async function malformedResponses(client: JobBrokerClient, read: z.infer<typeof 
     const peer = new JobBrokerClient({ ...client.config, socket });
     const modes = ["identity", "descriptor", "short", "long", "digest", "missing_trailer", "wrong_trailer", "content_length", "disconnect"];
     for (mode of modes) await assert.rejects(read.artifact === "source" ? peer.readSourceTree(read, AbortSignal.timeout(5000)) :
+      read.artifact === "configuration" && source ? peer.readConfiguration({read,source,signal:AbortSignal.timeout(5000)}) :
       peer.readArtifact(read, new Writable({ write(_chunk, _encoding, done) { done(); } }), AbortSignal.timeout(5000)), mode);
     mode = "blocked_disconnect"; let destinationClosed = false;
     const blocked = new Writable({ highWaterMark: 1, write() { blockedWrite.resolve(); }, destroy(error, done) { destinationClosed = true; done(error); } });
@@ -71,7 +72,18 @@ export async function qualifyBrokerArtifacts(input: { client: JobBrokerClient; d
   await malformedResponses(client, { ...read, artifact: "source" }, Buffer.from(canonical(source)));
   assert.deepEqual(gitSourceTreeReceiptFor({ sourceId: facts.sourceTree!.sourceId, source }), facts.sourceTree);
   assert.deepEqual(source.entries.map(entry => entry.path), ["README.md", "payload.bin"]);
+  assert.ok(facts.configuration);
+  const configurationRead = { ...read, artifact: "configuration" } satisfies typeof read;
+  const configuration = await client.readConfiguration({read:configurationRead,source,signal:AbortSignal.timeout(10000)});
+  assert.equal(configuration.kind,"complete"); assert.ok(configuration.kind === "complete" && configuration.files.length === 0);
+  assert.equal(canonicalDigest(configuration),facts.configuration.digest);
+  await malformedResponses(client,configurationRead,Buffer.from(canonical(configuration)),source);
   const lease = await workspaces.inspectBroker(read.scope.jobId);
+  const configurationPath = join(lease.root,"work/repository",`crew-config-${operationId}.json`);
+  const savedConfiguration = await readFile(configurationPath);
+  await chmod(configurationPath,0o600); await writeFile(configurationPath,"{}"); await chmod(configurationPath,0o444);
+  try { await assert.rejects(client.readConfiguration({read:configurationRead,source,signal:AbortSignal.timeout(10000)})); }
+  finally { await chmod(configurationPath,0o600); await writeFile(configurationPath,savedConfiguration); await chmod(configurationPath,0o444); }
   const runtimeLease = await workspaces.inspectForBroker(read.scope.jobId, 1000), importRequest = checkoutImport.parse({ version: 1, operationId: randomUUID(), bundle: facts.bundle, source: facts.sourceTree });
   const stageRequest = { ...read.scope, operationId: importRequest.operationId, attemptId: randomUUID(), leaseDigest: canonicalDigest(runtimeLease) };
   const stage = await workspaces.prepareCheckoutStage(stageRequest); assert.equal(stage.kind, "created"); if (stage.kind !== "created") assert.fail();
@@ -129,7 +141,7 @@ export async function qualifyBrokerArtifacts(input: { client: JobBrokerClient; d
   const nextScope = { jobId: historical.scope.jobId, generation: historical.scope.generation };
   await client.terminate(nextScope); await client.quiesce(nextScope);
   assert.equal((await client.inventory()).registry.attempts.filter(attempt => attempt.jobId === read.scope.jobId).length, 1);
-  return { completedProducerReadAfterAck: true, historicalProducerReadUnderCurrentFence: true, actualBundleAndSourceStream: true,
+  return { completedProducerReadAfterAck: true, historicalProducerReadUnderCurrentFence: true, actualBundleAndSourceStream: true, actualConfigurationStream: true,
     tamperedOrLinkedArtifactsRefused: true, malformedResponsesRejectedWithoutRetry: true, consumerCancellationClosed: true, stopWaitedForActualArtifactDescriptors: true,
     duplicateAdoptionPreservedRead: true, staleStopDidNotSealCurrentGeneration: true, checkoutImport: imported };
 }

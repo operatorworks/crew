@@ -9,6 +9,7 @@ import { canonicalDigest } from "./canonical-json.ts";
 import { brokerArtifactRead, brokerArtifactSelection } from "./job-broker-artifact-contract.ts";
 import { brokerCandidateRead, consumeCandidateStream } from "./job-candidate-stream.ts";
 import { gitSourceTree, gitSourceTreeReceiptFor, maximumGitSourceMetadataBytes } from "./job-git-source-tree.ts";
+import { gitConfigurationReceiptFor, maximumGitConfigurationMetadataBytes, verifyGitConfiguration } from "./job-git-configuration.ts";
 import { brokerAdoption, brokerIntent, brokerTarget, brokerRefusalCode, brokerWorkspaceScope } from "./job-broker-contract.ts";
 import { effectScope } from "./job-operation-contract.ts";
 import { brokerAcknowledgment, brokerApiRequest, brokerApiReplies, brokerApiReply, brokerClientConfiguration, brokerReplyMatches, maximumBrokerReplyBytes, maximumBrokerRequestBytes } from "./job-broker-api-contract.ts";
@@ -69,8 +70,24 @@ export class JobBrokerClient {
   async readSourceTree(input: unknown, signal: AbortSignal) {
     const read = brokerArtifactRead.parse(input), facts = read.completion.evidence.worker?.facts;
     if (read.artifact !== "source" || !facts || facts.kind !== "fetch" && facts.kind !== "commit" || !facts.sourceTree) throw hold();
+    try {
+      const source = gitSourceTree.parse(await this.readJsonArtifact(read,signal,maximumGitSourceMetadataBytes));
+      if (canonicalDigest(gitSourceTreeReceiptFor({ sourceId: facts.sourceTree.sourceId, source })) !== canonicalDigest(facts.sourceTree)) throw hold();
+      return source;
+    } catch (error) { throw error instanceof BrokerClientRefused ? error : hold(); }
+  }
+  async readConfiguration(input: { read: unknown; source: z.infer<typeof gitSourceTree>; signal: AbortSignal }) {
+    const read = brokerArtifactRead.parse(input.read), facts = read.completion.evidence.worker?.facts;
+    if (read.artifact !== "configuration" || !facts || facts.kind !== "fetch" && facts.kind !== "commit" || !facts.configuration) throw hold();
+    try {
+      const configuration = verifyGitConfiguration(input.source,await this.readJsonArtifact(read,input.signal,maximumGitConfigurationMetadataBytes));
+      if (canonicalDigest(gitConfigurationReceiptFor({sourceId:facts.configuration.sourceId,configuration})) !== canonicalDigest(facts.configuration)) throw hold();
+      return configuration;
+    } catch (error) { throw error instanceof BrokerClientRefused ? error : hold(); }
+  }
+  private async readJsonArtifact(read: z.infer<typeof brokerArtifactRead>, signal: AbortSignal, maximumBytes: number): Promise<unknown> {
     const expected = brokerArtifactSelection(read);
-    if (expected.bytes > maximumGitSourceMetadataBytes) throw hold();
+    if (expected.bytes > maximumBytes) throw hold();
     const chunks: Buffer[] = []; let size = 0;
     const destination = new Writable({ write(chunk: Buffer, _encoding, done) {
       size += chunk.length;
@@ -80,9 +97,7 @@ export class JobBrokerClient {
     try {
       const returned = await this.readArtifact(read, destination, signal); signal.throwIfAborted();
       if (size !== expected.bytes || canonicalDigest(returned) !== canonicalDigest(expected)) throw hold();
-      const source = gitSourceTree.parse(JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(Buffer.concat(chunks))));
-      if (canonicalDigest(gitSourceTreeReceiptFor({ sourceId: facts.sourceTree.sourceId, source })) !== canonicalDigest(facts.sourceTree)) throw hold();
-      return source;
+      return JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(Buffer.concat(chunks)));
     } catch (error) { throw error instanceof BrokerClientRefused ? error : hold(); }
     finally { destination.destroy(); }
   }

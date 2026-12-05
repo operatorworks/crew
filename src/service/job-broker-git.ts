@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import { z } from "zod";
 import { canonical, canonicalDigest } from "./canonical-json.ts";
 import { GitSourceBatch, gitSourceTree, gitSourceTreeRequest, gitSourceTreeReceipt, gitSourceTreeReceiptFor, parseGitSourceListing } from "./job-git-source-tree.ts";
+import { collectGitConfiguration, gitConfiguration, gitConfigurationReceipt, gitConfigurationReceiptFor, verifyGitConfiguration } from "./job-git-configuration.ts";
 import { candidateManifest } from "./job-candidate-contract.ts";
 import { candidateEntry, prepareCandidateTree } from "./job-candidate-tree.ts";
 import { encodeGitCommit, gitCommitPlan, gitObjectFormat, gitObjectId } from "./job-git-objects.ts";
@@ -240,6 +241,60 @@ export class BrokerGitRepository {
           before.ctimeNs !== after.ctimeNs || before.mtimeNs !== after.mtimeNs ||
           !bytes.equals(Buffer.from(canonical(source))) || canonicalDigest(gitSourceTreeReceiptFor({ sourceId: receipt.sourceId, source })) !== canonicalDigest(receipt)) throw conflict();
       return source;
+    } finally { await file.close(); }
+  }
+  async retainConfiguration(input: unknown) {
+    const sourceReceipt = gitSourceTreeReceipt.parse(input), source = await this.inspectSourceTree(sourceReceipt);
+    const child = spawn("/usr/bin/git",this.arguments(["cat-file","--batch"]),{env:this.environment(),stdio:["pipe","pipe","pipe"]});
+    const closed = once(child,"close").then(([code]) => code,() => null), reader = new GitSourceBatch(child.stdout);
+    child.stderr.resume(); child.stdin.on("error",() => {});
+    let configuration: z.infer<typeof gitConfiguration>;
+    const repository = this;
+    try {
+      configuration = await collectGitConfiguration(source,async function* (entry) {
+        await repository.verifyObjectLocation(entry.gitBlob);
+        await new Promise<void>((resolve,reject) => child.stdin.write(entry.gitBlob.hex + "\n",error => error ? reject(error) : resolve()));
+        const chunks: Buffer[] = [];
+        const observed = await reader.blob({path:entry.path,mode:entry.mode,object:entry.gitBlob},entry.bytes,
+          async bytes => { chunks.push(Buffer.from(bytes)); });
+        if (canonicalDigest(observed) !== canonicalDigest(entry)) throw conflict();
+        yield* chunks;
+      });
+      child.stdin.end(); await reader.end(); if (await closed !== 0) throw failed();
+    } catch (error) {
+      child.stdin.destroy(); child.stdout.destroy(); child.kill("SIGKILL"); await closed; throw error;
+    }
+    const receipt = gitConfigurationReceiptFor({sourceId:sourceReceipt.sourceId,configuration});
+    const path = `/proc/self/fd/${this.root.fd}/crew-config-${receipt.sourceId}.json`;
+    let file: FileHandle;
+    try { file = await open(path,constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,0o600); }
+    catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
+      await this.inspectConfiguration({receipt,source}); return receipt;
+    }
+    try { await file.writeFile(canonical(configuration)); await file.chmod(0o444); await file.sync(); }
+    finally { await file.close(); }
+    await this.root.sync(); await this.inspectConfiguration({receipt,source}); return receipt;
+  }
+  async inspectConfiguration(input: {receipt: z.infer<typeof gitConfigurationReceipt>; source: z.infer<typeof gitSourceTree>}) {
+    const receipt = gitConfigurationReceipt.parse(input.receipt); this.requireFormat(receipt.commit); await this.verify();
+    const file = await open(`/proc/self/fd/${this.root.fd}/crew-config-${receipt.sourceId}.json`,constants.O_RDONLY | constants.O_NOFOLLOW);
+    try {
+      const before = await file.stat({bigint:true}), root = await this.root.stat({bigint:true});
+      if (!before.isFile() || before.uid !== root.uid || before.nlink !== 1n || before.dev !== root.dev ||
+          (before.mode & 0o7777n) !== 0o444n || before.size !== BigInt(receipt.metadataBytes)) throw conflict();
+      const buffer = Buffer.alloc(receipt.metadataBytes + 1); let length = 0;
+      while (length < buffer.length) {
+        const read = await file.read(buffer,length,buffer.length-length,length); if (!read.bytesRead) break; length += read.bytesRead;
+      }
+      if (length !== receipt.metadataBytes) throw conflict();
+      const bytes = buffer.subarray(0,length);
+      const configuration = verifyGitConfiguration(input.source,JSON.parse(new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(bytes)));
+      const after = await file.stat({bigint:true});
+      if (before.ino !== after.ino || before.dev !== after.dev || before.mode !== after.mode || before.size !== after.size ||
+          before.ctimeNs !== after.ctimeNs || before.mtimeNs !== after.mtimeNs || !bytes.equals(Buffer.from(canonical(configuration))) ||
+          canonicalDigest(gitConfigurationReceiptFor({sourceId:receipt.sourceId,configuration})) !== canonicalDigest(receipt)) throw conflict();
+      return configuration;
     } finally { await file.close(); }
   }
   async importCandidate(input: unknown,readBlob: (entry: z.infer<typeof candidateEntry>) => AsyncIterable<Uint8Array>) {
