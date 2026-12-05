@@ -2,10 +2,35 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
-import { pushReadObservationMatches, pushReadPermission, pushReadReceipt, verifiedPushReadReceipt,
+import { pushReadObservationMatches, pushReadPermission, pushReadPermissionTarget, pushReadReceipt, verifiedPushReadReceipt,
   pushReconciledCompletion, pushReconciledRetirement, pushReadbackPolicy, pushReadTerminal,
   pushReadbackJournal, pushReadbackProgress } from "../../src/service/job-push-readback-contract.ts";
 import { syntheticPushReadback } from "./job-push-readback-fixture.ts";
+import { maximumPushReadWorkerInputBytes, pushReadWorkerInput, pushReadWorkerOutput, pushReadWorkerOutputMatches } from "../../src/service/job-push-read-worker-contract.ts";
+import { BrokerWireReader, BrokerWireRefused, pushReadWorkerFrame } from "../../src/service/job-broker-wire.ts";
+
+test("the separate reader accepts only a bounded exact permission and no mutation recipe or blob input", async () => {
+  const { permission, read } = syntheticPushReadback();
+  const input = pushReadWorkerInput.parse({ version: 1, permission, maxBytes: 1048576,
+    programs: { credentialHelper: "/usr/libexec/crew/git-credential", hooksDirectory: "/usr/libexec/crew/hooks" },
+    credentials: { kind: "ssh", privateKey: "synthetic metadata only", knownHosts: "github.com ssh-ed25519 AAAA\n" } });
+  async function* chunks(bytes: Buffer) { for (const byte of bytes) yield Buffer.from([byte]); }
+  const parts: Buffer[] = []; for await (const part of pushReadWorkerFrame(input)) parts.push(part);
+  const packet = Buffer.concat(parts), reader = new BrokerWireReader(chunks(packet));
+  assert.deepEqual(pushReadWorkerInput.parse(await reader.jsonHeader(maximumPushReadWorkerInputBytes)), input); await reader.end();
+  const extra = new BrokerWireReader(chunks(Buffer.concat([packet, Buffer.from([0])])));
+  await extra.jsonHeader(maximumPushReadWorkerInputBytes); await assert.rejects(extra.end(), BrokerWireRefused);
+  const oversized = Buffer.from((maximumPushReadWorkerInputBytes + 1).toString(16).padStart(8, "0") + "\n");
+  await assert.rejects(new BrokerWireReader(chunks(oversized)).jsonHeader(maximumPushReadWorkerInputBytes), BrokerWireRefused);
+  await assert.rejects(new BrokerWireReader(chunks(packet)).header());
+  assert.equal(pushReadWorkerInput.safeParse({ ...input, recipe: { kind: "push", plan: permission.plan } }).success, false);
+  assert.equal(pushReadWorkerInput.safeParse({ ...input, credentials: { kind: "https", token: "synthetic-token-0000000000" } }).success, false);
+  const output = pushReadWorkerOutput.parse({ version: 1, target: pushReadPermissionTarget(permission), observation: read.observation });
+  assert.equal(pushReadWorkerOutputMatches(input, output), true);
+  assert.equal(pushReadWorkerOutputMatches(input, { ...output, target: { ...output.target, probeId: randomUUID() } }), false);
+  assert.equal(pushReadWorkerOutputMatches(input, { ...output, observation: { kind: "verified", ref: read.observation.ref,
+    target: { ...permission.plan.target, hex: "0".repeat(permission.plan.target.hex.length) } } }), false);
+});
 
 test("reconciled push preserves actual or unobserved original exits separately from the successful reader", () => {
   const exits = [{ kind: "unobserved" }, { kind: "exit", code: 0 }, { kind: "exit", code: 23 }, { kind: "signal", signal: 9 }] satisfies Array<NonNullable<Parameters<typeof syntheticPushReadback>[0]>["exit"]>;

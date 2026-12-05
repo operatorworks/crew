@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { pushReadbackPolicy } from "../../src/service/job-push-readback-contract.ts";
 import { spawn, execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { createInterface } from "node:readline";
@@ -208,7 +209,7 @@ try {
       root: join(pool, ".brokers", otherJob), rootInode: String((await stat(join(pool, ".brokers", otherJob))).ino) })] }), { mode: 0o600 });
   const workerDriver = track(spawn(prefix + "/bin/job-broker-service-launch", [workerState, node, prefix + "/tests/proof/broker-worker-driver.mts", workerConfig], { env: {}, stdio: ["ignore", "pipe", "pipe"] }));
   let workerOutput = "", workerError = "";
-  workerDriver.child.stdout?.on("data", bytes => { workerOutput += bytes.toString(); assert.ok(Buffer.byteLength(workerOutput) < 16384); });
+  workerDriver.child.stdout?.on("data", bytes => { workerOutput += bytes.toString(); assert.ok(Buffer.byteLength(workerOutput) < 16384 + 12 * pushReadbackPolicy.receiptBytes); });
   workerDriver.child.stderr?.on("data", bytes => { workerError += bytes.toString(); assert.ok(Buffer.byteLength(workerError) < 32768); });
   await workerDriver.closed; assert.equal(workerDriver.child.exitCode, 0, workerError);
   const qualifiedWorker = JSON.parse(workerOutput);

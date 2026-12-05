@@ -1,4 +1,5 @@
 import { brokerWorkerInput } from "./job-broker-worker-contract.ts";
+import { maximumPushReadWorkerInputBytes, pushReadWorkerInput } from "./job-push-read-worker-contract.ts";
 import type { z } from "zod";
 
 const maximumHeaderBytes = 40 * 1024 ** 2;
@@ -27,12 +28,16 @@ export class BrokerWireReader {
     return result;
   }
   async header() {
+    return brokerWorkerInput.parse(await this.jsonHeader());
+  }
+  async jsonHeader(maximumBytes = maximumHeaderBytes): Promise<unknown> {
+    if (!Number.isSafeInteger(maximumBytes) || maximumBytes < 1 || maximumBytes > maximumHeaderBytes) throw new BrokerWireRefused();
     const prefix = (await this.exact(9)).toString("latin1");
     if (!/^[a-f0-9]{8}\n$/.test(prefix)) throw new BrokerWireRefused();
     const bytes = Number.parseInt(prefix.slice(0, 8), 16);
-    if (!bytes || bytes > maximumHeaderBytes) throw new BrokerWireRefused();
+    if (!bytes || bytes > maximumBytes) throw new BrokerWireRefused();
     const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(await this.exact(bytes));
-    const value: unknown = JSON.parse(text); return brokerWorkerInput.parse(value);
+    const value: unknown = JSON.parse(text); return value;
   }
   async *blob(bytes: number) {
     if (!Number.isSafeInteger(bytes) || bytes < 0 || bytes > 5 * 1024 ** 3) throw new BrokerWireRefused();
@@ -44,6 +49,12 @@ export class BrokerWireReader {
     }
   }
   async end() { if (await this.available()) throw new BrokerWireRefused(); }
+}
+
+export async function* pushReadWorkerFrame(input: z.infer<typeof pushReadWorkerInput>) {
+  const parsed = pushReadWorkerInput.parse(input), header = Buffer.from(JSON.stringify(parsed));
+  if (!header.length || header.length > maximumPushReadWorkerInputBytes) throw new BrokerWireRefused();
+  yield Buffer.from(header.length.toString(16).padStart(8, "0") + "\n"); yield header;
 }
 
 export async function* brokerWorkerFrame(input: z.infer<typeof brokerWorkerInput>, blobs: AsyncIterable<Uint8Array>) {

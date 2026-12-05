@@ -9,9 +9,10 @@ test("controllers cannot import credentialed broker mechanics, while the gated w
   const root = await mkdtemp(join(tmpdir(),"crew-broker-boundary-")); t.after(() => rm(root,{ recursive: true, force: true }));
   await mkdir(join(root,"src/service"),{ recursive: true }); await mkdir(join(root,"tests/service"),{ recursive: true });
   await writeFile(join(root,"tsconfig.json"),JSON.stringify({ compilerOptions: { module: "nodenext", moduleResolution: "nodenext" } }));
-  for (const name of ["job-github.ts","job-broker-git.ts","job-physical-start.ts","job-broker-state.ts","job-broker-processes.ts","job-broker-credentials.ts","job-broker-candidates.ts","job-broker-dispatch.ts","job-broker-service.ts"]) await writeFile(join(root,"src/service",name),"export {};\n");
+  for (const name of ["job-github.ts","job-broker-git.ts","job-physical-start.ts","job-broker-state.ts","job-broker-processes.ts","job-broker-credentials.ts","job-broker-candidates.ts","job-broker-dispatch.ts","job-broker-service.ts","job-broker-worker-session.ts"]) await writeFile(join(root,"src/service",name),"export {};\n");
   const script = new URL("../../scripts/check-deskhand-boundary-imports.mjs",import.meta.url).pathname;
   await writeFile(join(root,"src/service/job-broker-worker.ts"),'import "./job-github.ts"; import "./job-broker-git.ts";\n');
+  await writeFile(join(root,"src/service/job-push-read-worker.ts"),'import "./job-broker-git.ts"; import "./job-broker-worker-session.ts";\n');
   await writeFile(join(root,"src/service/job-broker.ts"),'import "./job-physical-start.ts"; import "./job-broker-state.ts"; import "./job-broker-processes.ts"; import "./job-broker-candidates.ts";\n');
   await writeFile(join(root,"src/service/job-broker-service.ts"),'import "./job-broker.ts";\n');
   await writeFile(join(root,"tests/service/job-github.test.ts"),'import "../../src/service/job-github.ts";\n');
@@ -23,6 +24,8 @@ test("controllers cannot import credentialed broker mechanics, while the gated w
     ['import "./job-github.ts";','broker-worker-only-edge'],
     ['const broker = import("./job-broker-git.ts");','broker-worker-only-edge'],
     ['import "./job-broker-worker.ts";','broker-entry-only-edge'],
+    ['import "./job-push-read-worker.ts";','broker-entry-only-edge'],
+    ['import "./job-broker-worker-session.ts";','broker-worker-session-only-edge'],
     ['import "../../tests/service/job-github.test.ts";','broker-entry-only-edge'],
     ['import "./job-physical-start.ts";','physical-service-only-edge'],
     ['import "./job-broker-state.ts";','broker-state-only-edge'],

@@ -1,77 +1,23 @@
 import { constants } from "node:fs";
-import { lstat, open, realpath, rename } from "node:fs/promises";
-import { dirname, join } from "node:path";
-import { execFile, spawn } from "node:child_process";
+import { open, rename } from "node:fs/promises";
+import { join } from "node:path";
+import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
-import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { BrokerGitRepository } from "./job-broker-git.ts";
 import { GitHubBrokerRefused, JobGitHub } from "./job-github.ts";
 import { githubCommentBinding, githubPullBinding } from "./job-github-contract.ts";
-import { gitNetworkCredentials } from "./job-git-network.ts";
 import { canonicalDigest } from "./canonical-json.ts";
 import { brokerTarget, brokerRecipeViewMode } from "./job-broker-contract.ts";
 import { brokerWorkerFacts, brokerWorkerOutput, brokerWorkerResult, brokerWorkerPhase, brokerWorkerDiagnostic, type brokerWorkerInput } from "./job-broker-worker-contract.ts";
 import { BrokerWireReader } from "./job-broker-wire.ts";
 import { verifyPublicationSource, publicationPrewriteCheck } from "./job-publication-verification.ts";
+import { brokerWorkerRoot as root, brokerWorkerEnvironment as env, requireBrokerWorkerProgram as program, openBrokerWorkerCredentials } from "./job-broker-worker-session.ts";
 
-const execute = promisify(execFile), root = "/run/crew-worker", repository = join(root, "work/repository");
+const execute = promisify(execFile), repository = join(root, "work/repository");
 let phase: z.infer<typeof brokerWorkerPhase> = "input";
-const env = { PATH: "/usr/bin:/bin", HOME: root + "/home", TMPDIR: root + "/tmp", LANG: "C.UTF-8", TZ: "UTC",
-  GH_NO_UPDATE_NOTIFIER: "1", GH_NO_EXTENSION_UPDATE_NOTIFIER: "1", GH_TELEMETRY: "disabled", DO_NOT_TRACK: "1", GOTELEMETRY: "off",
-  SSH_ASKPASS: "/bin/false", SSH_ASKPASS_REQUIRE: "never", DISPLAY: "" };
 const refused = () => new Error("broker_worker_unproven");
-async function program(path: string, executable: boolean) {
-  if (await realpath(path) !== path) throw refused();
-  for (let parent = dirname(path); ; parent = dirname(parent)) {
-    const metadata = await lstat(parent);
-    if (!metadata.isDirectory() || metadata.uid !== 0 || (metadata.mode & 0o022)) throw refused();
-    if (parent === "/") break;
-  }
-  const metadata = await lstat(path);
-  if (metadata.uid !== 0 || (metadata.mode & 0o022) || (executable ? !metadata.isFile() || !(metadata.mode & 0o111) : !metadata.isDirectory())) throw refused();
-}
-async function privateFile(name: string, bytes: string) {
-  const path = join(root, "home", name), file = await open(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
-  try { await file.writeFile(bytes); } finally { await file.close(); } return path;
-}
-async function credentials(input: z.infer<typeof brokerWorkerInput>) {
-  phase = "credentials";
-  const material = input.credentials;
-  if (material.kind === "none") throw refused();
-  if (material.kind === "https") {
-    await program(input.programs.credentialHelper, true);
-    return { value: gitNetworkCredentials.parse({ kind: "https", token: material.token, helper: input.programs.credentialHelper, certificateFile: null, proxy: null }),
-      close: async () => {} };
-  }
-  // The selected private key goes to a fresh, foreground agent over stdin.
-  // Only its public identity and public known_hosts data touch private storage.
-  await program("/usr/bin/ssh-agent", true); await program("/usr/bin/ssh-add", true);
-  phase = "ssh_agent";
-  const socket = root + "/tmp/agent.sock", agent = spawn("/usr/bin/ssh-agent", ["-D", "-a", socket], { env, stdio: "ignore" });
-  let failed = false; agent.once("error", () => { failed = true; });
-  const closed = new Promise<void>(resolve => agent.once("close", () => resolve()));
-  const close = async () => { agent.kill("SIGKILL"); await closed; };
-  try {
-    for (let count = 0;;count++) {
-      if (failed || agent.exitCode !== null || agent.signalCode !== null || count === 200) throw refused();
-      try { if ((await lstat(socket)).isSocket()) break; } catch (error) { if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error; }
-      await delay(10);
-    }
-    const selectedEnv = { ...env, SSH_AUTH_SOCK: socket };
-    await new Promise<void>((resolve, reject) => {
-      const child = execFile("/usr/bin/ssh-add", ["-"], { env: selectedEnv, timeout: 10000, killSignal: "SIGKILL", maxBuffer: 8192 }, error => error ? reject(refused()) : resolve());
-      child.stdin?.on("error", () => {}); child.stdin?.end(material.privateKey);
-    });
-    const keys = (await execute("/usr/bin/ssh-add", ["-L"], { env: selectedEnv, timeout: 10000, killSignal: "SIGKILL", maxBuffer: 8192 })).stdout.trim().split("\n");
-    if (keys.length !== 1) throw refused();
-    const key = /^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)) ([A-Za-z0-9+/]+={0,3})(?: [^\r\n]*)?$/.exec(keys[0] ?? "");
-    if (!key) throw refused();
-    const identityFile = await privateFile("identity.pub", `${key[1]} ${key[2]}\n`), knownHostsFile = await privateFile("known_hosts", material.knownHosts);
-    return { value: gitNetworkCredentials.parse({ kind: "ssh", identityFile, knownHostsFile, agentSocket: socket }), close };
-  } catch { await close(); throw refused(); }
-}
 
 async function run(input: z.infer<typeof brokerWorkerInput>, reader: BrokerWireReader): Promise<z.infer<typeof brokerWorkerFacts>> {
   const recipe = input.intent.prepared.recipe;
@@ -100,7 +46,7 @@ async function run(input: z.infer<typeof brokerWorkerInput>, reader: BrokerWireR
       try {
         if (recipe.kind === "export_bundle") return brokerWorkerFacts.parse({ kind: recipe.kind, bundle: await git.exportBundle({ bundleId: recipe.bundleId, commit: recipe.tip }) });
         if (input.intent.prepared.version === 3) await verifyPublicationSource(git,input.intent.prepared);
-        const network = await credentials(input);
+        const network = await openBrokerWorkerCredentials(input, value => { phase = value; });
         try {
           if (recipe.kind === "fetch") {
             phase = "fetch";
