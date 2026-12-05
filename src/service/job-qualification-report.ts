@@ -6,7 +6,7 @@ import { candidateMaterializationReceipt } from "./job-candidate-materialization
 import { candidateActor, observeCandidateSettlement } from "./job-candidate-lifecycle.ts";
 import { containerExitEvidence, effectScope } from "./job-operation-contract.ts";
 import { physicalStartTarget } from "./job-physical-start-contract.ts";
-import { qualificationCommandResult } from "./job-qualification-worker-contract.ts";
+import { qualificationCommandResult } from "./job-qualification-result-contract.ts";
 import { runtimeTermination as termination } from "./job-runtime-phase-contract.ts";
 
 const digest = z.string().regex(/^[a-f0-9]{64}$/);

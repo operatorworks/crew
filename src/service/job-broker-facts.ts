@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { gitObjectId } from "./job-git-objects.ts";
+import { gitObjectId, gitCommitPlan, encodeGitCommit } from "./job-git-objects.ts";
 import { gitSourceTreeReceipt } from "./job-git-source-tree.ts";
 import { gitBundleReceipt } from "./job-git-bundle-contract.ts";
 import { githubPrincipal, githubRepositoryFacts, githubIssue, githubPull, githubConversationComment } from "./job-github-contract.ts";
@@ -34,3 +34,13 @@ export function brokerWorkerResult(facts: z.infer<typeof brokerWorkerFacts>) {
 }
 export const brokerWorkerEvidence = z.strictObject({ version: z.literal(1), recipeDigest: digest,
   factsDigest: digest, facts: brokerWorkerFacts }).refine(value => value.factsDigest === canonicalDigest(value.facts));
+
+/** Match retained facts against the original immutable command plan before
+ * either accepting a worker reply or adopting a saved completion. */
+export function brokerCommitFactsMatch(input: { facts: Extract<z.infer<typeof brokerWorkerFacts>, { kind: "commit" }>;
+  plan: z.infer<typeof gitCommitPlan>; manifestDigest: string }) {
+  const { facts, plan, manifestDigest } = input;
+  return canonicalDigest(facts.commit) === canonicalDigest(encodeGitCommit(plan).id) &&
+    canonicalDigest(facts.tree) === canonicalDigest(plan.tree) && canonicalDigest(facts.parent) === canonicalDigest(plan.parent) &&
+    facts.metadataDigest === canonicalDigest(plan) && facts.manifestDigest === manifestDigest;
+}

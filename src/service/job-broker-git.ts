@@ -90,7 +90,7 @@ export class BrokerGitRepository {
       if (!metadata.isFile() || metadata.uid !== process.getuid?.() || metadata.nlink !== 1 || (metadata.mode & 0o022) || metadata.size > 1024 ||
           await head.readFile("utf8") !== "ref: refs/heads/crew-unborn\n") throw conflict();
     } finally { await head.close(); }
-    for (const relative of ["objects","objects/info","objects/pack","refs","refs/heads","refs/tags","refs/crew","refs/crew/export","refs/crew/fetch","info"]) {
+    for (const relative of ["objects","objects/info","objects/pack","refs","refs/heads","refs/tags","refs/crew","refs/crew/export","refs/crew/fetch","refs/crew/commits","info"]) {
       let directory;
       try { directory = await lstat(join(path,relative)); }
       catch (error) { if (absent(error) && relative !== "objects" && relative !== "refs") continue; throw error; }
@@ -251,12 +251,39 @@ export class BrokerGitRepository {
       digest: createHash("sha256").update(object.bytes).digest("hex"), source: (async function* () { yield object.bytes; })() });
     return { manifestDigest: canonicalDigest(manifest), treeDigest: tree.treeDigest, gitTree: tree.gitTree };
   }
+  private commitRef(commit: z.infer<typeof gitObjectId>) { return `refs/crew/commits/${commit.hex}`; }
+  private async retainedCommit(commit: z.infer<typeof gitObjectId>) {
+    let file: FileHandle;
+    try { file = await open(join(this.config.directory,this.commitRef(commit)),constants.O_RDONLY | constants.O_NOFOLLOW); }
+    catch (error) { if (absent(error)) return false; throw error; }
+    try {
+      const metadata = await file.stat();
+      if (!metadata.isFile() || metadata.uid !== process.getuid?.() || metadata.nlink !== 1 || metadata.dev !== (await this.root.stat()).dev ||
+          (metadata.mode & 0o022) || metadata.size !== commit.hex.length + 1 || await file.readFile("utf8") !== commit.hex + "\n") throw conflict();
+      return true;
+    } finally { await file.close(); }
+  }
+  private async retainCommit(commit: z.infer<typeof gitObjectId>) {
+    await this.verify();
+    if (!await this.retainedCommit(commit)) {
+      await mkdir(join(this.config.directory,"refs/crew/commits"),{ recursive: true, mode: 0o700 });
+      await this.verify();
+      await this.command(["update-ref",this.commitRef(commit),commit.hex,"0".repeat(commit.hex.length)]);
+    }
+    if (!await this.retainedCommit(commit)) throw conflict();
+    for (const relative of [this.commitRef(commit),"refs/crew/commits","refs/crew","refs"]) {
+      const file = await open(join(this.config.directory,relative),constants.O_RDONLY | constants.O_NOFOLLOW);
+      try { await file.sync(); } finally { await file.close(); }
+    }
+    await this.root.sync();
+  }
   async commit(input: unknown) {
     const plan = gitCommitPlan.parse(input); if (plan.format !== this.config.format) throw conflict();
     const object = encodeGitCommit(plan);
     await this.verifyGraph(plan);
     await this.importObject({ kind: "commit", object: object.id, bytes: object.bytes.length,
       digest: createHash("sha256").update(object.bytes).digest("hex"), source: (async function* () { yield object.bytes; })() });
+    await this.retainCommit(object.id);
     return { commit: object.id, tree: plan.tree, parent: plan.parent, metadataDigest: canonicalDigest(plan) };
   }
   private async verifyGraph(plan: z.infer<typeof gitCommitPlan>) {
@@ -275,6 +302,7 @@ export class BrokerGitRepository {
     }
     await this.verifyStored({ kind: "commit", object: object.id, bytes: object.bytes.length, digest: createHash("sha256").update(object.bytes).digest("hex") });
     await this.verifyGraph(plan);
+    if (!await this.retainedCommit(object.id)) return { kind: "unproven", commit: object.id } as const;
     return { kind: "verified", commit: object.id, tree: plan.tree, parent: plan.parent, metadataDigest: canonicalDigest(plan) } as const;
   }
   private bundlePath(request: z.infer<typeof gitBundleRequest>) { return join(this.config.directory,`crew-bundle-${request.bundleId}.bundle`); }

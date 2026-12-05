@@ -134,7 +134,7 @@ for (const format of gitObjectFormat.options) test(`${format} bundles carry exac
   assert.equal(receipt.bytes,bytes.length); assert.equal(receipt.digest,createHash("sha256").update(bytes).digest("hex"));
   assert.ok(bytes.subarray(0,gitBundleHeader(request).length).equals(gitBundleHeader(request)));
   assert.equal((await lstat(bundle)).mode & 0o7777,0o400);
-  assert.equal(f.git(["for-each-ref","--format=%(refname)"]).toString(),"");
+  assert.equal(f.git(["for-each-ref","--format=%(refname)","refs/crew/export"]).toString(),"");
   assert.deepEqual(await f.store.inspectBundle(request),{ kind: "verified", receipt });
   const receiver = join(f.root,"receiver.git"), home = join(f.root,"receiver-home"); await mkdir(home);
   const git = (args: string[], input?: Buffer) => execFileSync("/usr/bin/git",["--no-replace-objects",`--git-dir=${receiver}`,"-c","core.hooksPath=/dev/null",...args],
@@ -198,6 +198,7 @@ test("bundle readback requires its own complete graph even when the broker alrea
 test("an export ref directory cannot redirect Git writes outside the broker repository", async t => {
   const f = await fixture(t,"sha1"); await f.store.importCandidate(f.manifest,f.source);
   const committed = await f.store.commit(f.plan), outside = join(f.root,"outside-refs"); await mkdir(outside);
+  await rm(join(f.directory,"refs/crew"),{recursive:true});
   await symlink(outside,join(f.directory,"refs/crew"));
   await assert.rejects(f.store.exportBundle({ bundleId: randomUUID(), commit: committed.commit }),BrokerGitRefused);
   assert.deepEqual(await readdir(outside),[]);
@@ -216,7 +217,7 @@ test("a bundle larger than its configured byte allowance is retained as incomple
     assert.equal((await bounded.inspectBundle(request)).kind,"unproven");
     await assert.rejects(bounded.exportBundle(request),{ code: "EEXIST" });
   } finally { await bounded.close(); }
-  assert.equal(f.git(["for-each-ref","--format=%(refname)"]).toString(),"");
+  assert.equal(f.git(["for-each-ref","--format=%(refname)","refs/crew/export"]).toString(),"");
 });
 
 for (const format of gitObjectFormat.options) test(`actual ${format} Git source manifests bind every byte, mode, safe link and parent tree`, async t => {
@@ -325,4 +326,24 @@ test("source inventory refuses a loose commit whose bytes no longer hash to its 
   const path = join(f.directory, "objects", original.commit.hex.slice(0, 2), original.commit.hex.slice(2));
   await chmod(path, 0o600); await writeFile(path, deflateSync(Buffer.concat([Buffer.from(`commit ${other.bytes.length}\0`), other.bytes])));
   await assert.rejects(f.store.sourceTree(original.commit), BrokerGitRefused);
+});
+
+for (const format of gitObjectFormat.options) test(`retained ${format} commits survive pruning and require their exact durable reference`, async t => {
+  const f = await fixture(t,format); await f.store.importCandidate(f.manifest,f.source);
+  const first = await f.store.commit(f.plan), childPlan = { ...f.plan, parent: first.commit, message: "Retained child" };
+  const child = await f.store.commit(childPlan);
+  f.git(["prune","--expire=now"]);
+  const reopened = await BrokerGitRepository.open(f.store.config);
+  try {
+    assert.equal((await reopened.inspectCommit(f.plan)).kind,"verified");
+    assert.equal((await reopened.inspectCommit(childPlan)).kind,"verified");
+    assert.deepEqual(f.git(["cat-file","commit",child.commit.hex]),encodeGitCommit(childPlan).bytes);
+  } finally { await reopened.close(); }
+  const reference = join(f.directory,"refs/crew/commits",child.commit.hex);
+  await rm(reference);
+  assert.equal((await f.store.inspectCommit(childPlan)).kind,"unproven","Missing retention does not become a successful readback");
+  await writeFile(reference,first.commit.hex + "\n",{mode:0o600});
+  await assert.rejects(f.store.inspectCommit(childPlan),BrokerGitRefused);
+  await assert.rejects(f.store.commit(childPlan),BrokerGitRefused,"A mismatched retention reference cannot be overwritten");
+  assert.equal(await readFile(reference,"utf8"),first.commit.hex + "\n");
 });

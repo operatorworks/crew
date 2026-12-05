@@ -1,4 +1,4 @@
-import { brokerWorkerEvidence, brokerWorkerResult } from "./job-broker-facts.ts";
+import { brokerWorkerEvidence, brokerWorkerResult, brokerCommitFactsMatch } from "./job-broker-facts.ts";
 import { z } from "zod";
 import { githubRepositorySchema, githubBranchSchema as githubBranch } from "@birbcrew/client/contract";
 import { canonicalDigest } from "./canonical-json.ts";
@@ -8,6 +8,7 @@ import { brokerLaunchReceipt, brokerResourcePolicy, brokerViewReceipt } from "./
 import { gitFetchPlan, gitBranchFetchRequest, gitPushPlan } from "./job-git-network.ts";
 import { gitCommitPlan, gitObjectId } from "./job-git-objects.ts";
 import { draftPullPlan, conversationCommentPlan } from "./job-github-contract.ts";
+import { commitQualificationEvidence } from "./job-commit-contract.ts";
 import { candidateReceipt } from "./job-candidate-contract.ts";
 
 const uuid = z.uuid().overwrite(value => value.toLowerCase()), digest = z.string().regex(/^[a-f0-9]{64}$/);
@@ -43,13 +44,22 @@ const brokerRecipeForKind = {
 } as const satisfies Record<z.infer<typeof brokerOperationKind>, z.infer<typeof brokerRecipe>["kind"]>;
 // This is the complete SQL prepared value. The logical kind is bound by the
 // SQL catalog claim; it never routes a worker or supplies launch permission.
-export const brokerPrepared = z.strictObject({ version: z.literal(1), backend: z.literal("broker"), kind: brokerOperationKind,
-  descriptorDigest: digest, bindingRevision: positive, authorizationDigest: digest, workspaceLeaseDigest: digest, recipe: brokerRecipe })
+const brokerPreparation = z.strictObject({ backend: z.literal("broker"), descriptorDigest: digest,
+  bindingRevision: positive, authorizationDigest: digest, workspaceLeaseDigest: digest });
+const legacyBrokerPrepared = brokerPreparation.extend({ version: z.literal(1), kind: brokerOperationKind, recipe: brokerRecipe })
   .refine(value => brokerRecipeForKind[value.kind] === value.recipe.kind, "Logical operation and broker recipe disagree");
+export const qualifiedCommitPrepared = brokerPreparation.extend({ version: z.literal(2), kind: z.literal("commit_candidate"),
+  recipe: brokerRecipe.options[1], qualification: commitQualificationEvidence }).refine(value =>
+    canonicalDigest(value.recipe.candidate) === canonicalDigest(value.qualification.candidate) &&
+    value.bindingRevision === value.qualification.candidate.bindingRevision &&
+    canonicalDigest(value.recipe.plan.tree) === canonicalDigest(value.qualification.candidate.gitTree));
+export const brokerPrepared = z.discriminatedUnion("version", [legacyBrokerPrepared, qualifiedCommitPrepared]);
 export const brokerTarget = physicalStartTarget.extend({ backend: z.literal("broker") });
 export const brokerIntent = brokerTarget.extend({ prepared: brokerPrepared }).refine(value => {
   const recipe = value.prepared.recipe;
-  return canonicalDigest(value.prepared) === value.preparedDigest && (!("plan" in recipe) || !("jobId" in recipe.plan) ||
+  return (value.prepared.version !== 2 || (value.prepared.qualification.freeze.producer.ownerId === value.ownerId &&
+    value.prepared.qualification.reports.every(report => report.producer.generation <= value.generation))) &&
+    canonicalDigest(value.prepared) === value.preparedDigest && (!("plan" in recipe) || !("jobId" in recipe.plan) ||
     (recipe.plan.jobId === value.jobId && recipe.plan.operationId === value.operationId)) && (recipe.kind !== "commit" ||
     (recipe.candidate.jobId === value.jobId && recipe.candidate.generation <= value.generation && recipe.candidate.bindingRevision === value.prepared.bindingRevision &&
       canonicalDigest(recipe.candidate.gitTree) === canonicalDigest(recipe.plan.tree)));
@@ -98,6 +108,8 @@ export const brokerAttempt = brokerIntent.safeExtend({ phase: brokerPhase }).ref
   const phase = value.phase, facts = phase.kind === "uncertain" ? phase.launch : phase;
   if (phase.kind === "completed" && phase.worker) {
     const worker = phase.worker, recipe = value.prepared.recipe;
+    if (recipe.kind === "commit" && (worker.facts.kind !== "commit" || !brokerCommitFactsMatch({ facts: worker.facts,
+      plan: recipe.plan, manifestDigest: recipe.candidate.manifestDigest }))) return false;
     if (worker.recipeDigest !== canonicalDigest(recipe) || canonicalDigest(phase.result) !== canonicalDigest(brokerWorkerResult(worker.facts)) ||
         !(worker.facts.kind === recipe.kind || (worker.facts.kind === "read_failed" && brokerRecipeViewMode(recipe) === "read_only" && worker.facts.recipe === recipe.kind))) return false;
   }

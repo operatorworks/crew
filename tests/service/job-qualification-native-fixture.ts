@@ -17,6 +17,9 @@ import { runtimeQualificationStorageAttempt } from "../../src/service/job-runtim
 import { physicalStartTarget } from "../../src/service/job-physical-start-contract.ts";
 import { observeCandidateActor } from "../../src/service/job-candidate-lifecycle.ts";
 import { qualificationNotRunReport, qualificationStorageWitness, observeQualificationStorageSettlement, qualificationNativeResult } from "../../src/service/job-qualification-report.ts";
+import { qualifiedCommitPrepared } from "../../src/service/job-broker-contract.ts";
+import { encodeGitCommit } from "../../src/service/job-git-objects.ts";
+import { prepareCommitSource } from "../../src/service/job-commit-source.ts";
 
 export const nativeNotRunCheck = qualificationCheckSchema.options[1].parse({ kind: "not_run", name: "Unavailable native toolchain", reason: "This owned fixture cannot run Xcode." });
 
@@ -76,11 +79,15 @@ export async function qualifyNativeNotRun(input: { f: Awaited<ReturnType<typeof 
     "kind" in saved.state.evidence && saved.state.evidence.kind === "qualification_not_run");
   assert.equal("exit" in saved.state.evidence, false); assert.equal(saved.state.result.isError, false);
   assert.equal(JSON.parse(saved.state.result.text).status, "not_run");
+  assert.ok(saved.prepared?.kind === "qualify_candidate");
+  const selection = { ...key, generation: scope.generation, candidateId: saved.prepared.source.read.candidate.candidateId, reportIds: [saved.prepared.reportId] };
+  await assert.rejects(f.store.transaction(db => prepareCommitSource(db,selection)),/operation_conflict/);
   assert.deepEqual(await relay.advance(request), saved); assert.equal(dispatches, 1);
   const delivery = await f.store.transaction(db => deliverCodingResult(db, { ...key, generation: scope.generation, operationId: saved.operationId, attemptId: saved.attemptId }));
   const slot = delivery.pending?.slots.find(slot => slot.nativeCallId === proposal.nativeCallId); assert.ok(slot?.kind === "settled");
   assert.equal(slot.result.toolCallId, proposal.nativeCallId); assert.equal(slot.result.isError, false);
   assert.equal(JSON.parse(slot.result.content[0].text).status, "not_run");
+  await assert.rejects(f.store.transaction(db => prepareCommitSource(db,selection)),/operation_conflict/,"Delivery without physical retirement cannot authorize commit");
   assert.deepEqual(await f.store.transaction(db => deliverCodingResult(db, { ...key, generation: scope.generation, operationId: saved.operationId, attemptId: saved.attemptId })), delivery);
   await relay.releaseResult({ ...key, generation: scope.generation, operationId: saved.operationId });
   await relay.releaseResult({ ...key, generation: scope.generation, operationId: saved.operationId });
@@ -88,4 +95,28 @@ export async function qualifyNativeNotRun(input: { f: Awaited<ReturnType<typeof 
   assert.equal(row.effect_result_receipt.retired.receipt.phase.start.nonce, row.physical_start_nonce);
   assert.equal(JSON.stringify(row.effect_result_receipt).includes('"exit"'), false);
   assert.ok((await f.store.transaction(db => operations.get(db, { ownerId: key.ownerId, operationId: saved.operationId }))).delivered);
+  const source = await f.store.transaction(db => prepareCommitSource(db,selection));
+  assert.equal(source.reports[0].status,"not_run"); assert.equal(source.reports[0].reportId,saved.prepared.reportId);
+  assert.deepEqual(source.source.read.candidate,saved.prepared.source.read.candidate);
+  const candidate = source.qualification.candidate, person = { name: "Crew", email: "crew@localhost", unixSeconds: 1 };
+  const plan = { format: candidate.gitTree.format, tree: candidate.gitTree, parent: null, author: person, committer: person, message: "Qualified candidate" };
+  const commit = qualifiedCommitPrepared.parse({ version: 2, backend: "broker", kind: "commit_candidate",
+    descriptorDigest: "1".repeat(64), bindingRevision: source.source.bindingRevision, authorizationDigest: source.source.authorizationDigest,
+    workspaceLeaseDigest: "2".repeat(64), recipe: { kind: "commit", candidate, plan }, qualification: source.qualification });
+  assert.deepEqual(encodeGitCommit(commit.recipe.plan).id,encodeGitCommit(plan).id);
+  assert.equal(commit.qualification.reports[0].report.kind,"not_run");
+  for (const corrupt of [
+    { ...commit, bindingRevision: commit.bindingRevision + 1 },
+    { ...commit, qualification: { ...commit.qualification, reports: [] } },
+    { ...commit, qualification: { ...commit.qualification, reports: [...commit.qualification.reports,...commit.qualification.reports] } },
+    { ...commit, qualification: { ...commit.qualification, freeze: { ...commit.qualification.freeze,
+      producer: { ...commit.qualification.freeze.producer, operationId: "ffffffff-ffff-ffff-ffff-ffffffffffff" } } } },
+    { ...commit, qualification: { ...commit.qualification, reports: commit.qualification.reports.map(report => ({ ...report,
+      producer: { ...report.producer, ownerId: "different-owner" } })) } },
+    { ...commit, recipe: { ...commit.recipe, candidate: { ...candidate, treeDigest: "f".repeat(64) } } },
+  ]) assert.equal(qualifiedCommitPrepared.safeParse(corrupt).success,false);
+
+  await assert.rejects(f.store.transaction(db => prepareCommitSource(db,{ ...selection, reportIds: [] })));
+  await assert.rejects(f.store.transaction(db => prepareCommitSource(db,{ ...selection, reportIds: [...selection.reportIds,...selection.reportIds] })));
+  await assert.rejects(f.store.transaction(db => prepareCommitSource(db,{ ...selection, reportIds: ["ffffffff-ffff-ffff-ffff-ffffffffffff"] })),/operation_conflict/);
 }

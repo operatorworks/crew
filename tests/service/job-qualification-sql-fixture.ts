@@ -20,6 +20,7 @@ import { codingJson } from "../../src/service/coding-json.ts";
 import { candidateManifest } from "../../src/service/job-candidate-contract.ts";
 import { readCandidateBlob } from "../../src/service/job-candidate-storage.ts";
 import { materializeCandidate, verifyMaterializedCandidate } from "../../src/service/job-candidate-materialization.ts";
+import { prepareCommitSource } from "../../src/service/job-commit-source.ts";
 
 /** This is a raw SQL boundary exercise inside a rolled-back savepoint. It
  * qualifies report storage and tamper checks, never container execution. */
@@ -136,6 +137,11 @@ export async function exerciseRunReports(db: PoolClient, input: { ownerId: strin
     const acknowledgment = operationEffectRetirement(completed,{ backend: "runtime", attempt: retired });
     await operations.acknowledgeEffectResult(db,{ ownerId: input.ownerId, observation: acknowledgment });
     await operations.acknowledgeEffectResult(db,{ ownerId: input.ownerId, observation: acknowledgment });
+    const selected = { ownerId: input.ownerId, jobId: scope.jobId, generation: scope.generation, candidateId: candidate.candidateId, reportIds: [prepared.reportId] };
+    if (status === "invalid_candidate") {
+      await assert.rejects(prepareCommitSource(db,{ ...selected, reportIds: [input.prepared.reportId] }),/operation_conflict/,
+        "An invalid candidate remains ineligible even when only its earlier Not run report is selected");
+    } else assert.deepEqual((await prepareCommitSource(db,selected)).reports.map(report=>report.status),[status]);
     await db.query("ROLLBACK TO SAVEPOINT qualification_run_report");await db.query("RELEASE SAVEPOINT qualification_run_report");
   }
 }

@@ -62,6 +62,16 @@ test("worker candidate input and output remain bound to their exact immutable ta
   const { prepared: _, ...target } = input.intent;
   const output = brokerWorkerOutput.parse({ version: 1, target, recipeDigest: canonicalDigest(input.intent.prepared.recipe), facts, result: brokerWorkerResult(facts) });
   assert.equal(brokerWorkerOutputMatches(input, output), true);
+  if (facts.kind !== "commit") assert.fail("Missing commit facts");
+  for (const badFacts of [
+    { ...facts, commit: encodeGitCommit({ ...plan, message: "Different message" }).id },
+    { ...facts, tree: facts.commit }, { ...facts, parent: facts.commit },
+    { ...facts, metadataDigest: "0".repeat(64) }, { ...facts, manifestDigest: "0".repeat(64) },
+  ]) {
+    const bad = brokerWorkerOutput.parse({ ...output, facts: badFacts, result: brokerWorkerResult(badFacts) });
+    assert.equal(brokerWorkerOutputMatches(input,bad),false,"A self-consistent reply cannot change the prepared commit");
+  }
+
   assert.equal(brokerWorkerOutputMatches(input, { ...output, target: { ...output.target, attemptId: randomUUID() } }), false);
   assert.equal(brokerWorkerOutput.safeParse({ ...output, result: { text: "fabricated success", isError: false } }).success, false);
 });
