@@ -7,9 +7,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { z } from "zod";
-import { brokerAttempt, brokerAttemptIds, brokerIntent, brokerTarget, brokerRegistry, brokerOwnedPhysicalScopes } from "../../src/service/job-broker-contract.ts";
+import { brokerAttempt, brokerAttemptIds, brokerIntent, brokerTarget, brokerRegistry, brokerRetirement, brokerOwnedPhysicalScopes } from "../../src/service/job-broker-contract.ts";
 import { brokerCoverage, brokerCoverageSettledFor, brokerCoverageHasNoWriters } from "../../src/service/job-broker-api-contract.ts";
-import { brokerPushReadProbe } from "../../src/service/job-broker-read-state-contract.ts";
+import { brokerPushReadProbe, brokerPushReadTerminal } from "../../src/service/job-broker-read-state-contract.ts";
+import { brokerArchiveAlias, brokerArchiveAliasMatchesReceipt, brokerNeverLaunchedAbsence, brokerPrivateRegistry } from "../../src/service/job-broker-history-contract.ts";
+import { syntheticColdReceipt } from "./job-broker-history-fixture.ts";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { pushReadPermission, pushReadPermissionTarget, pushReadReceipt, pushReconciledCompletion, pushReconciledRetirement, reconciledPushResult, verifiedPushReadReceipt } from "../../src/service/job-push-readback-contract.ts";
 import { brokerWorkspaceLease } from "../../src/service/job-workspace-contract.ts";
@@ -215,5 +217,44 @@ export async function exerciseRootPushReadState(input: { original: z.infer<typeo
     assert.deepEqual(result(await current.call("ack-reconciled", completion)), retired, "The full original ACK remains repeatable after generation adoption");
     await current.kill(); current = null; current = await connect();
     assert.deepEqual(result(await current.call("ack-reconciled", completion)), retired, "Restart retains the full semantic ACK and original physical history");
+    {
+      // Controlled registry transitions and certificate metadata only. These
+      // assertions do not qualify SQL eligibility or physical resource removal.
+      const remaining = brokerPushReadProbe.parse(result(await current.call("read-status", nextTarget))), terminal = brokerPushReadTerminal(remaining);
+      assert.ok(remaining.phase.kind === "uncertain" && remaining.phase.death && "handle" in remaining.phase.launch && terminal);
+      const nextHandle = remaining.phase.launch.handle;
+      const remainingBody = { ...planBody, target: nextTarget, terminalDigest: canonicalDigest(terminal), authority: { kind: "nonselected" },
+        handle: nextHandle, death: remaining.phase.death, pins: { ...planBody.pins, children: {
+          home: pin(nextHandle.views.homeInode), tmp: pin(nextHandle.views.tmpInode), output: pin(nextHandle.views.outputInode) } } };
+      const remainingPlan = brokerReadRemovalPlan.parse({ ...remainingBody, evidenceDigest: canonicalDigest(remainingBody) });
+      result(await current.call("read-removing", { target: nextTarget, inspection: { kind: "nonselected", target: nextTarget, terminal }, plan: remainingPlan }));
+      const remainingCertificateBody = { version: 1, plan: remainingPlan, absent: certificate.absent };
+      result(await current.call("read-removed", { target: nextTarget,
+        certificate: { ...remainingCertificateBody, evidenceDigest: canonicalDigest(remainingCertificateBody) } }));
+      const frozen = brokerRetirement.parse(result(await current.call("status", target)));
+      const { children: _children, ...negativePins } = planBody.pins;
+      const neverLaunched = (frozen.reads ?? []).flatMap(probe => {
+        if (probe.phase.kind !== "never_launched") return [];
+        const body = { version: 1, target: pushReadPermissionTarget(probe.permission), terminalDigest: canonicalDigest(brokerPushReadTerminal(probe)),
+          lease, bootId: frozen.phase.death.bootId, observedAt: new Date().toISOString(), pins: negativePins, absent: certificate.absent };
+        return [brokerNeverLaunchedAbsence.parse({ ...body, evidenceDigest: canonicalDigest(body) })];
+      });
+      assert.equal(neverLaunched.length, 1); assert.equal(frozen.reads?.filter(probe => probe.physical?.kind === "removed").length, 2);
+      const cold = syntheticColdReceipt({ attempt: frozen, identity: seal.identity, authority: { kind: "acknowledged",
+        completionDigest: canonicalDigest(completion), acknowledgmentDigest: canonicalDigest(acknowledgment) }, neverLaunched,
+        resources: { lease, pins: { ...planBody.pins, children: { home: pin(frozen.phase.handle.views.homeInode),
+          tmp: pin(frozen.phase.handle.views.tmpInode), output: pin(frozen.phase.handle.views.outputInode) } } } });
+      assert.deepEqual(cold.attempt.phase.reconciliation, acknowledgment);
+      const privateSnapshot = brokerPrivateRegistry.parse(result(await current.call("private-snapshot")));
+      brokerPrivateRegistry.parse({ ...privateSnapshot, retiring: [{ target, phase: { kind: "publishing", certificate: cold.certificate,
+        neverLaunched, archiveDigest: canonicalDigest(cold) } }] });
+      const aliasBase = { version: 1, identity: cold.identity, original: target, archiveDigest: canonicalDigest(cold) };
+      for (const member of [{ kind: "original", intentDigest: canonicalDigest(brokerIntent.strip().parse(frozen)) },
+        ...(frozen.reads ?? []).map(probe => ({ kind: "read", target: pushReadPermissionTarget(probe.permission) }))]) {
+        const alias = brokerArchiveAlias.parse({ ...aliasBase, member }); assert.equal(brokerArchiveAliasMatchesReceipt(alias, cold), true);
+        if (alias.member.kind === "read") assert.equal(brokerArchiveAliasMatchesReceipt(brokerArchiveAlias.parse({ ...alias,
+          member: { ...alias.member, target: { ...alias.member.target, probeId: randomUUID() } } }), cold), false);
+      }
+    }
   } finally { await current?.kill(); await rm(directory, { recursive: true, force: true }); }
 }
