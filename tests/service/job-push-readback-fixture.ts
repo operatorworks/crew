@@ -3,18 +3,22 @@ import { z } from "zod";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { brokerHandle, brokerDeath } from "../../src/service/job-broker-process-contract.ts";
 import { brokerResourcePolicy } from "../../src/service/job-broker-launch-contract.ts";
+import { brokerWorkspaceLease } from "../../src/service/job-workspace-contract.ts";
 import { pushOriginalEvidence, pushReadPermission, pushReadPermissionTarget, verifiedPushReadReceipt,
   pushReconciledCompletion, reconciledPushResult } from "../../src/service/job-push-readback-contract.ts";
 
 /** Controlled receipt metadata for contract/SQL tests, never physical proof. */
-export function syntheticPushReadback(input: { exit?: z.infer<typeof pushOriginalEvidence>["exit"]; maximal?: boolean; noop?: boolean } = {}) {
+export function syntheticPushReadback(input: { exit?: z.infer<typeof pushOriginalEvidence>["exit"]; maximal?: boolean; noop?: boolean; leaseRoot?: string } = {}) {
   const at = Date.now(), time = (offset: number) => new Date(at + offset).toISOString();
   const bootId = randomUUID(), installationId = randomUUID(), instanceId = randomUUID();
   const target = { ownerId: input.maximal ? "\u0001".repeat(256) : "owner", jobId: randomUUID(), generation: Number.MAX_SAFE_INTEGER,
     operationId: randomUUID(), attemptId: randomUUID(), backend: "broker", inputDigest: "a".repeat(64), preparedDigest: "b".repeat(64) };
+  const lease = brokerWorkspaceLease.parse({ jobId: target.jobId, projectId: 2147483647, phase: "ready", policyDigest: "e".repeat(64),
+    bytes: 5 * 1024 ** 3, inodes: 1000000, poolUuid: randomUUID(), device: "7".repeat(20), root: input.leaseRoot ?? "/var/lib/crew/fixture/broker",
+    rootInode: "6".repeat(20), credentialUid: 60000, credentialGid: 60000 });
   function handle(attemptId: string, nonce: string, read: boolean, pid: number) {
     return brokerHandle.parse({ version: 1, attemptId, nonce, resourcePolicyDigest: canonicalDigest(brokerResourcePolicy),
-      workspaceLeaseDigest: "c".repeat(64), deadlineNs: "9".repeat(20), cgroupInode: "8".repeat(20), credentialUid: 60000,
+      workspaceLeaseDigest: input.leaseRoot === undefined ? "c".repeat(64) : canonicalDigest(lease), deadlineNs: "9".repeat(20), cgroupInode: "8".repeat(20), credentialUid: 60000,
       views: { layout: "private_quota_v1", mode: read ? "read_only" : "mutation", device: "7".repeat(20), projectId: 2147483647,
         hardBytes: 5 * 1024 ** 3, hardInodes: 1000000, rootInode: "6".repeat(20), workInode: "5".repeat(20), homeInode: "4".repeat(20),
         tmpInode: "3".repeat(20), outputInode: "2".repeat(20) },
@@ -50,5 +54,5 @@ export function syntheticPushReadback(input: { exit?: z.infer<typeof pushOrigina
     observation: { kind: "verified", target: oid, ref: `refs/heads/codex/crew-${target.jobId}` } });
   const completion = pushReconciledCompletion.parse({ kind: "completed", version: 3, target: original.target,
     result: reconciledPushResult(read), evidence: { backend: "broker", kind: "push_readback", original, read } });
-  return { original, permission, read, completion };
+  return { original, permission, read, completion, lease };
 }

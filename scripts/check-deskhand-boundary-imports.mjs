@@ -37,8 +37,15 @@ const brokerProcessesModule = canonical(join(root, 'src/service/job-broker-proce
 const brokerProcessesConsumers = new Set(['src/service/job-broker.ts', 'tests/fixtures/job-broker-state.mts', 'tests/proof/broker-scope-guest.mts', 'tests/proof/broker-worker-guest.mts', 'tests/proof/broker-parent-child.mjs', 'tests/service/job-broker-launch.test.ts'].map(path => canonical(join(root, path))));
 brokerProcessesConsumers.add(canonical(join(root, 'tests/proof/broker-push-read-worker-guest.mts')));
 brokerProcessesConsumers.add(canonical(join(root, 'tests/proof/job-runtime/publication-fault.mts')));
+brokerProcessesConsumers.add(canonical(join(root, 'src/service/job-broker-read-removal.ts')));
+brokerProcessesConsumers.add(canonical(join(root, 'tests/proof/broker-read-removal-guest.mts')));
+brokerProcessesConsumers.add(canonical(join(root, 'tests/proof/broker-read-removal-lifetime-child.mts')));
 const brokerStateModule = canonical(join(root, 'src/service/job-broker-state.ts'));
 const brokerStateConsumers = new Set(['src/service/job-broker.ts', 'tests/fixtures/job-broker-state.mts', 'tests/proof/broker-worker-driver.mts', 'tests/proof/broker-worker-guest.mts'].map(path => canonical(join(root, path))));
+brokerStateConsumers.add(canonical(join(root, 'src/service/job-broker-read-removal.ts')));
+const brokerRemovalModule = canonical(join(root, 'src/service/job-broker-read-removal.ts'));
+const brokerRemovalConsumers = new Set(['src/service/job-broker-read-retirement.ts', 'src/service/job-broker-processes.ts', 'tests/proof/broker-read-removal-guest.mts',
+  'tests/proof/broker-read-removal-lifetime-child.mts'].map(path => canonical(join(root, path))));
 const brokerSupervisor = canonical(join(root, 'src/service/job-broker.ts'));
 const brokerSupervisorConsumers = new Set(['src/service/job-broker-service.ts', 'tests/fixtures/job-broker-state.mts', 'tests/service/job-broker-dispatch.test.ts'].map(path => canonical(join(root, path))));
 const brokerCredentials = canonical(join(root, 'src/service/job-broker-credentials.ts'));
@@ -55,6 +62,9 @@ const brokerNativeModules = new Set(['job-broker-native-launch.ts', 'job-broker-
 const brokerNativeConsumers = new Set(['job-broker-dispatch.ts', 'job-broker-read-dispatch.ts'].map(path => canonical(join(root, 'src/service', path))));
 for (const path of brokerNativeModules) brokerStateConsumers.add(path);
 const brokerDispatchConsumers = new Set(['src/service/job-broker.ts', 'src/service/job-broker-service.ts', 'tests/proof/broker-dispatch-driver.mts', 'tests/service/job-broker-dispatch.test.ts'].map(path => canonical(join(root, path))));
+const brokerRetirementModule = canonical(join(root, 'src/service/job-broker-read-retirement.ts'));
+const brokerRetirementConsumers = new Set(['src/service/job-broker.ts'].map(path => canonical(join(root, path))));
+for (const consumers of [brokerStateConsumers, brokerProcessesConsumers, physicalStartConsumers, brokerDispatchConsumers]) consumers.add(brokerRetirementModule);
 const brokerReadDispatcher = canonical(join(root, 'src/service/job-broker-read-dispatch.ts'));
 brokerDispatchConsumers.add(brokerReadDispatcher);
 brokerStateConsumers.add(brokerReadDispatcher);
@@ -97,6 +107,8 @@ for (const file of files) {
     if (producerContracts.has(importer) && runtimeDependentContracts.has(target)) report(file, 'broker-producer-contract-runtime-cycle');
     if (brokerConsumers.has(target)) report(file, 'broker-entry-only-edge');
     if (target === brokerProcessesModule && !brokerProcessesConsumers.has(importer)) report(file, 'broker-processes-only-edge');
+    if (target === brokerRemovalModule && !brokerRemovalConsumers.has(importer)) report(file, 'broker-removal-only-edge');
+    if (target === brokerRetirementModule && !brokerRetirementConsumers.has(importer)) report(file, 'broker-retirement-only-edge');
     if (target === brokerStateModule && !brokerStateConsumers.has(importer)) report(file, 'broker-state-only-edge');
     if (target === brokerSupervisor && !brokerSupervisorConsumers.has(importer)) report(file, 'broker-supervisor-only-edge');
     if (target === brokerCredentials && !brokerCredentialConsumers.has(importer)) report(file, 'broker-credential-only-edge');

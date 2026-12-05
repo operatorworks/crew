@@ -33,6 +33,7 @@ export class JobBrokerClient {
   status(input: unknown) { return this.call({ action: "status", input: brokerTarget.parse(input) }, brokerApiReplies.status).then(value => value.attempt); }
   readDispatch(input: unknown) { return this.call({ action: "read_dispatch", input: pushReadPermission.parse(input) }, brokerApiReplies.read_dispatch).then(value => value.probe); }
   readStatus(input: unknown) { return this.call({ action: "read_status", input: pushReadTarget.parse(input) }, brokerApiReplies.read_status); }
+  readRetire(input: unknown) { return this.call({ action: "read_retire", input: pushReadTarget.parse(input) }, brokerApiReplies.read_retire); }
   acknowledge(input: unknown) { return this.call({ action: "acknowledge", input: brokerAcknowledgment.parse(input) }, brokerApiReplies.acknowledge).then(value => value.attempt); }
   terminate(input: unknown) { return this.call({ action: "terminate", input: effectScope.parse(input) }, brokerApiReplies.terminate).then(value => value.coverage); }
   quiesce(input: unknown) { return this.call({ action: "quiesce", input: effectScope.parse(input) }, brokerApiReplies.quiesce).then(value => value.coverage); }

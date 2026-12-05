@@ -1,0 +1,256 @@
+import { constants, type Dir } from "node:fs";
+import { lstat, open, opendir, readFile, realpath, rmdir, statfs, unlink, type FileHandle } from "node:fs/promises";
+import { dirname } from "node:path";
+import { z } from "zod";
+import { canonicalDigest } from "./canonical-json.ts";
+import { BrokerStateRefused } from "./job-broker-state.ts";
+import type { BrokerProcesses } from "./job-broker-processes.ts";
+import { brokerReadRemovalPlan, brokerReadRemovalPolicy, brokerRemovalDirectory } from "./job-broker-read-removal-contract.ts";
+import { pushReadTerminal, pushReadPermissionTarget } from "./job-push-readback-contract.ts";
+import { brokerWorkspaceLease } from "./job-workspace-contract.ts";
+
+type Plan = z.infer<typeof brokerReadRemovalPlan>;
+type Pin = z.infer<typeof brokerRemovalDirectory>;
+type Directory = { file: FileHandle; pin: Pin; mount: string };
+type Path = string | Buffer;
+const slots = ["home", "tmp", "output"] as const;
+const hold = () => new BrokerStateRefused("broker_recovery_required");
+const missing = (error: unknown) => error instanceof Error && "code" in error && error.code === "ENOENT";
+const fdPath = (file: FileHandle) => { if (file.fd < 0) throw hold(); return `/proc/self/fd/${file.fd}`; };
+const childPath = (file: FileHandle, name: string | Buffer): Path => Buffer.isBuffer(name) ? Buffer.concat([Buffer.from(fdPath(file) + "/"), name]) : fdPath(file) + "/" + name;
+const pinOf = (info: { dev: bigint; ino: bigint }) => brokerRemovalDirectory.parse({ device: info.dev.toString(), inode: info.ino.toString() });
+const same = (left: unknown, right: unknown) => canonicalDigest(left) === canonicalDigest(right);
+// Linux O_PATH pins sockets and symlinks without opening their targets or data.
+const pathOnly = 0x200000;
+export class BrokerReadRemovalFailure extends BrokerStateRefused {
+  readonly session: BrokerReadRemovalSession;
+  constructor(session: BrokerReadRemovalSession, cause: unknown) { super("broker_recovery_required"); this.session = session; this.cause = cause; }
+}
+async function mountId(file: FileHandle) {
+  const value = await readFile(`/proc/self/fdinfo/${file.fd}`, "utf8"), matches = [...value.matchAll(/^mnt_id:[\t ]+([1-9][0-9]{0,19})$/gm)];
+  if (Buffer.byteLength(value) > 8192 || matches.length !== 1) throw hold();
+  return matches[0][1];
+}
+async function protectedPath(path: string) {
+  if (await realpath(path) !== path) throw hold();
+  for (let parent = dirname(path); ; parent = dirname(parent)) {
+    const info = await lstat(parent); if (!info.isDirectory() || info.uid !== 0 || (info.mode & 0o022)) throw hold();
+    if (parent === "/") return;
+  }
+}
+
+/** Root-only filesystem session. Its caller retains the exact plan durably
+ * before remove; only resume may interpret that plan's missing objects. No
+ * caller path, PID, removal callback or filesystem recipe crosses the API. */
+export class BrokerReadRemovalSession {
+  private readonly handles: FileHandle[] = [];
+  private readonly readers = new Set<Dir>();
+  private closed = false;
+  private used = false;
+  private savedPlan: Plan | null = null;
+  private root!: Directory;
+  private work!: Directory;
+  private cgroupRoot!: Directory;
+  private cgroup: Directory | null = null;
+  private readonly directories = new Map<typeof slots[number], { parent: Directory; child: Directory | null }>();
+  private readonly lease: z.infer<typeof brokerWorkspaceLease>;
+  private readonly retainedHandle: Plan["handle"] | null;
+  private get handle() { if (!this.retainedHandle) throw hold(); return this.retainedHandle; }
+  private readonly cgroupPath: string;
+  private constructor(input: { lease: z.infer<typeof brokerWorkspaceLease>; handle: Plan["handle"] | null; cgroupRoot: string }) {
+    if (process.getuid?.() !== 0 || process.geteuid?.() !== 0 || process.platform !== "linux") throw hold();
+    this.lease = input.lease; this.retainedHandle = input.handle; this.cgroupPath = z.string().startsWith("/sys/fs/cgroup/").parse(input.cgroupRoot);
+  }
+  private async directory(path: Path, input: { uid: number; gid: number; expected?: Pin; mount?: string; absent?: boolean }): Promise<Directory | null> {
+    let file: FileHandle;
+    try { file = await open(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW); }
+    catch (error) { if (input.absent && missing(error)) return null; throw error; }
+    this.handles.push(file);
+    const info = await file.stat({ bigint: true }), pin = pinOf(info), mount = await mountId(file);
+    if (!info.isDirectory() || info.uid !== BigInt(input.uid) || info.gid !== BigInt(input.gid) || (info.mode & 0o7777n) !== 0o700n ||
+      input.expected && !same(pin, input.expected) || input.mount && mount !== input.mount) throw hold();
+    return { file, pin, mount };
+  }
+  private async load(plan?: Plan) {
+    const { lease, handle } = this;
+    await protectedPath(lease.root); await protectedPath(this.cgroupPath);
+    const root = await this.directory(lease.root, { uid: 0, gid: 0, expected: { device: lease.device, inode: lease.rootInode } });
+    const cgroupRoot = await this.directory(this.cgroupPath, { uid: 0, gid: 0 });
+    if (!root || !cgroupRoot || (await statfs(fdPath(root.file), { bigint: true })).type !== 0xef53n ||
+      (await statfs(fdPath(cgroupRoot.file), { bigint: true })).type !== 0x63677270n) throw hold();
+    this.root = root; this.cgroupRoot = cgroupRoot;
+    const sameBoot = (await readFile("/proc/sys/kernel/random/boot_id", "utf8")).trim() === handle.supervisor.bootId;
+    if (!sameBoot && !plan || plan && sameBoot && !same(cgroupRoot.pin, plan.pins.cgroupRoot)) throw hold();
+    const cgroup = await this.directory(childPath(cgroupRoot.file, `crew-attempt-${handle.attemptId}`), {
+      uid: 0, gid: 0, expected: { device: cgroupRoot.pin.device, inode: handle.cgroupInode }, mount: cgroupRoot.mount, absent: !!plan });
+    if (!sameBoot && cgroup) throw hold();
+    this.cgroup = cgroup;
+    const expected = (inode: string) => ({ device: lease.device, inode });
+    const identity = { uid: lease.credentialUid, gid: lease.credentialGid, mount: root.mount };
+    const work = await this.directory(childPath(root.file, "work"), { ...identity, expected: expected(handle.views.workInode) });
+    if (!work) throw hold(); this.work = work;
+    for (const slot of slots) {
+      const parent = await this.directory(childPath(root.file, slot), { ...identity, expected: plan?.pins.parents[slot] });
+      if (!parent) throw hold();
+      const child = await this.directory(childPath(parent.file, handle.attemptId), { ...identity,
+        expected: expected(handle.views[`${slot}Inode`]), absent: !!plan });
+      this.directories.set(slot, { parent, child });
+    }
+  }
+  static async prepare(input: { cgroupRoot: string; processes: BrokerProcesses; lease: unknown; terminal: unknown; authority: Plan["authority"] }) {
+    const terminal = pushReadTerminal.parse(input.terminal), lease = brokerWorkspaceLease.parse(input.lease);
+    const handle = terminal.kind === "read" ? terminal.receipt.handle : terminal.kind === "interrupted" && "handle" in terminal.receipt.launch ? terminal.receipt.launch.handle : null;
+    if (!handle || handle.views.mode !== "read_only" || canonicalDigest(lease) !== handle.workspaceLeaseDigest) throw hold();
+    const session = new BrokerReadRemovalSession({ ...input, lease, handle });
+    try {
+      const death = await input.processes.proveDeath(handle); await session.load();
+      const parents = { home: session.slot("home").parent.pin, tmp: session.slot("tmp").parent.pin, output: session.slot("output").parent.pin };
+      const children = { home: session.child("home").pin, tmp: session.child("tmp").pin, output: session.child("output").pin };
+      const body = { version: 1, target: pushReadPermissionTarget(terminal.receipt.permission), terminalDigest: canonicalDigest(terminal),
+        authority: input.authority, lease, handle, death, pins: { root: session.root.pin, work: session.work.pin, parents, children, cgroupRoot: session.cgroupRoot.pin } };
+      const plan = brokerReadRemovalPlan.parse({ ...body, evidenceDigest: canonicalDigest(body) }); session.savedPlan = plan;
+      return { session, plan: structuredClone(plan) };
+    } catch (error) {
+      try { await session.close(); } catch (closeError) { throw new BrokerReadRemovalFailure(session, new AggregateError([error, closeError])); }
+      throw error;
+    }
+  }
+  static async resume(input: { cgroupRoot: string; plan: unknown }) {
+    const plan = brokerReadRemovalPlan.parse(input.plan), session = new BrokerReadRemovalSession({ ...input, lease: plan.lease, handle: plan.handle });
+    try { await session.load(plan); session.savedPlan = plan; return session; }
+    catch (error) {
+      try { await session.close(); } catch (closeError) { throw new BrokerReadRemovalFailure(session, new AggregateError([error, closeError])); }
+      throw error;
+    }
+  }
+  static async neverLaunched(input: { cgroupRoot: string; lease: unknown; terminal: unknown }) {
+    const lease = brokerWorkspaceLease.parse(input.lease), terminal = pushReadTerminal.parse(input.terminal);
+    if (terminal.kind !== "never_launched" || terminal.receipt.permission.workspaceLeaseDigest !== canonicalDigest(lease)) throw hold();
+    const target = pushReadPermissionTarget(terminal.receipt.permission);
+    if (target.original.jobId !== lease.jobId) throw hold();
+    const session = new BrokerReadRemovalSession({ ...input, lease, handle: null });
+    try {
+      await protectedPath(lease.root); await protectedPath(input.cgroupRoot);
+      const root = await session.directory(lease.root, { uid: 0, gid: 0, expected: { device: lease.device, inode: lease.rootInode } });
+      const cgroupRoot = await session.directory(input.cgroupRoot, { uid: 0, gid: 0 });
+      if (!root || !cgroupRoot || (await statfs(fdPath(root.file), { bigint: true })).type !== 0xef53n ||
+          (await statfs(fdPath(cgroupRoot.file), { bigint: true })).type !== 0x63677270n) throw hold();
+      session.root = root; session.cgroupRoot = cgroupRoot;
+      const identity = { uid: lease.credentialUid, gid: lease.credentialGid, mount: root.mount };
+      const work = await session.directory(childPath(root.file, "work"), identity); if (!work) throw hold(); session.work = work;
+      for (const slot of slots) {
+        const parent = await session.directory(childPath(root.file, slot), identity); if (!parent) throw hold();
+        session.directories.set(slot, { parent, child: null });
+      }
+      await session.rootsUnchanged();
+      for (const path of [...slots.map(slot => childPath(session.slot(slot).parent.file, target.probeId)), childPath(cgroupRoot.file, `crew-attempt-${target.probeId}`)]) {
+        try { await lstat(path); } catch (error) { if (missing(error)) continue; throw error; }
+        throw hold();
+      }
+      await session.rootsUnchanged();
+      return session;
+    } catch (error) {
+      try { await session.close(); } catch (closeError) { throw new BrokerReadRemovalFailure(session, new AggregateError([error, closeError])); }
+      throw error;
+    }
+  }
+  private slot(name: typeof slots[number]) {
+    const value = this.directories.get(name); if (!value) throw hold(); return value;
+  }
+  private child(name: typeof slots[number]) {
+    const child = this.slot(name).child; if (!child) throw hold(); return child;
+  }
+  private async named(parent: Directory, name: string | Buffer, expected: Pin) {
+    const file = await open(childPath(parent.file, name), pathOnly | constants.O_NOFOLLOW);
+    this.handles.push(file);
+    try { if (!same(pinOf(await file.stat({ bigint: true })), expected) || await mountId(file) !== parent.mount) throw hold(); }
+    finally { await this.release(file); }
+  }
+  private async rootsUnchanged() {
+    for (const [path, directory] of [[this.lease.root, this.root], [this.cgroupPath, this.cgroupRoot]] satisfies Array<[string, Directory]>) {
+      const file = await open(path, pathOnly | constants.O_NOFOLLOW);
+      this.handles.push(file);
+      try { if (!same(pinOf(await file.stat({ bigint: true })), directory.pin) || await mountId(file) !== directory.mount) throw hold(); }
+      finally { await this.release(file); }
+    }
+    await this.named(this.root, "work", this.work.pin);
+    for (const slot of slots) await this.named(this.root, slot, this.slot(slot).parent.pin);
+  }
+  private async contents(directory: Directory, depth: number, budget: { entries: number }) {
+    if (depth > brokerReadRemovalPolicy.maximumDepth) throw hold();
+    const reader = await opendir(fdPath(directory.file), { encoding: "latin1", bufferSize: brokerReadRemovalPolicy.directoryBufferEntries });
+    this.readers.add(reader);
+    try {
+      for (;;) {
+        const entry = await reader.read(); if (!entry) break;
+        if (++budget.entries > brokerReadRemovalPolicy.maximumEntries) throw hold();
+        // Latin-1 preserves every filename byte without replacement decoding.
+        const name = Buffer.from(entry.name, "latin1");
+        if (!name.length || name.includes(0) || name.includes(47) || name.equals(Buffer.from(".")) || name.equals(Buffer.from(".."))) throw hold();
+        const path = childPath(directory.file, name), file = await open(path, pathOnly | constants.O_NOFOLLOW);
+        this.handles.push(file);
+        try {
+          const info = await file.stat({ bigint: true });
+          if (info.dev.toString() !== this.lease.device || await mountId(file) !== this.root.mount) throw hold();
+          const pin = pinOf(info);
+          if (info.isDirectory()) {
+            const child = await this.directory(path, { uid: this.lease.credentialUid, gid: this.lease.credentialGid, expected: pin, mount: this.root.mount });
+            if (!child) throw hold();
+            try { await this.contents(child, depth + 1, budget); await this.named(directory, name, pin); await rmdir(path); }
+            finally { await this.release(child.file); }
+          } else {
+            if (!info.isFile() && !info.isSymbolicLink() && !info.isSocket()) throw hold();
+            await this.named(directory, name, pin); await unlink(path);
+          }
+        } finally { await this.release(file); }
+      }
+      await directory.file.sync();
+    } finally { await this.releaseReader(reader); }
+  }
+  async remove(input: { plan: unknown; processes: BrokerProcesses }) {
+    if (this.closed || this.used) throw hold(); this.used = true;
+    const plan = brokerReadRemovalPlan.parse(input.plan);
+    if (!this.savedPlan || !same(plan, this.savedPlan)) throw hold();
+    await this.rootsUnchanged();
+    const budget = { entries: 0 };
+    for (const slot of slots) {
+      const { parent, child } = this.slot(slot); if (!child) continue;
+      if (!same(parent.pin, plan.pins.parents[slot]) || !same(child.pin, plan.pins.children[slot])) throw hold();
+      await this.contents(child, 0, budget); await this.named(parent, this.handle.attemptId, child.pin);
+      await rmdir(childPath(parent.file, this.handle.attemptId)); await parent.file.sync();
+    }
+    if (this.cgroup) {
+      await input.processes.proveDeath(this.handle);
+      await this.named(this.cgroupRoot, `crew-attempt-${this.handle.attemptId}`, this.cgroup.pin);
+      await rmdir(childPath(this.cgroupRoot.file, `crew-attempt-${this.handle.attemptId}`));
+    }
+    await this.assertAbsent();
+  }
+  async assertAbsent() {
+    await this.rootsUnchanged();
+    for (const slot of slots) {
+      try { await lstat(childPath(this.slot(slot).parent.file, this.handle.attemptId)); }
+      catch (error) { if (missing(error)) continue; throw error; }
+      throw hold();
+    }
+    try { await lstat(childPath(this.cgroupRoot.file, `crew-attempt-${this.handle.attemptId}`)); }
+    catch (error) { if (missing(error)) return; throw error; }
+    throw hold();
+  }
+  async close() {
+    this.closed = true;
+    const readers = await Promise.allSettled([...this.readers].map(reader => this.releaseReader(reader)));
+    const files = [...this.handles].reverse(), results = await Promise.allSettled(files.map(file => file.close()));
+    this.handles.length = 0;
+    for (const file of files) if (file.fd >= 0) this.handles.push(file);
+    if ([...readers, ...results].some(result => result.status === "rejected")) throw hold();
+  }
+  private async release(file: FileHandle) {
+    await file.close(); const index = this.handles.indexOf(file); if (index >= 0) this.handles.splice(index, 1);
+  }
+  private async releaseReader(reader: Dir) {
+    try { await reader.close(); }
+    catch (error) { if (!(error instanceof Error && "code" in error && error.code === "ERR_DIR_CLOSED")) throw error; }
+    this.readers.delete(reader);
+  }
+}

@@ -3,6 +3,7 @@ import { canonicalDigest } from "./canonical-json.ts";
 import { effectScope } from "./job-operation-contract.ts";
 import { pushReadPermission, pushReadPermissionTarget, pushReadTarget, pushReconciledCompletion } from "./job-push-readback-contract.ts";
 import { brokerPushReadProbe } from "./job-broker-read-state-contract.ts";
+import { brokerReadRetirementResult } from "./job-broker-read-removal-contract.ts";
 import { brokerAdoption, brokerAttempt, brokerIntent, brokerOwnedPhysicalScopes, brokerRegistry, brokerRegistryIdentity, brokerTarget, brokerScopeInventoryEntry,
   brokerWorkspaceScope, brokerWorkspacePreparation } from "./job-broker-contract.ts";
 
@@ -14,6 +15,7 @@ export const brokerCoverage = z.strictObject({ registry: brokerRegistry, scopes:
   preparations: z.array(brokerWorkspaceScope).max(1024),
   artifactReads: z.array(z.strictObject({ readId: z.uuid(), scope: brokerWorkspaceScope, cleanupFailed: z.boolean() })).max(32),
   remoteReads: z.array(z.strictObject({ target: pushReadTarget, cleanupFailed: z.boolean() })).max(4).optional(),
+  readRetirements: z.array(z.strictObject({ target: pushReadTarget, cleanupFailed: z.boolean() })).max(4).optional(),
   inflight: z.array(z.strictObject({ target: brokerTarget, cleanupFailed: z.boolean() })).max(4096) }).refine(value => {
   if (new Set(value.artifactReads.map(read => read.readId)).size !== value.artifactReads.length || value.artifactReads.some(read =>
     !value.registry.jobs.some(job => job.jobId === read.scope.jobId && job.generation === read.scope.generation && job.adoptionId === read.scope.adoptionId))) return false;
@@ -21,6 +23,7 @@ export const brokerCoverage = z.strictObject({ registry: brokerRegistry, scopes:
     !value.registry.jobs.some(job => job.jobId === scope.jobId && job.generation === scope.generation && job.adoptionId === scope.adoptionId))) return false;
   if (new Set(value.scopes.map(scope => scope.attemptId)).size !== value.scopes.length || new Set(value.inflight.map(task => task.target.attemptId)).size !== value.inflight.length) return false;
   if (value.remoteReads && new Set(value.remoteReads.map(task => task.target.probeId)).size !== value.remoteReads.length) return false;
+  if (value.readRetirements && new Set(value.readRetirements.map(task => task.target.probeId)).size !== value.readRetirements.length) return false;
   const owned = brokerOwnedPhysicalScopes(value.registry);
   const orphaned = value.scopes.filter(scope => !owned.some(record => record.attemptId === scope.attemptId));
   const changed = value.scopes.filter(scope => {
@@ -37,8 +40,9 @@ export function brokerCoverageHasNoWriters(coverage: z.infer<typeof brokerCovera
   if (coverage.orphanedScopes.length || coverage.changedScopes.length || coverage.inflight.some(task => task.target.jobId === scope.jobId) ||
     coverage.preparations.some(preparation => preparation.jobId === scope.jobId) || coverage.artifactReads.some(read => read.scope.jobId === scope.jobId)) return false;
   if (coverage.remoteReads?.some(read => read.target.original.jobId === scope.jobId)) return false;
+  if (coverage.readRetirements?.some(read => read.target.original.jobId === scope.jobId)) return false;
   const owned = brokerOwnedPhysicalScopes(coverage.registry).filter(record => record.owner.jobId === scope.jobId);
-  return owned.every(record => !record.unproven) &&
+  return owned.every(record => !record.unproven && !record.cleanupPending) &&
     coverage.scopes.every(scope => !owned.some(record => record.attemptId === scope.attemptId) || (!scope.populated && !scope.pids.length));
 }
 export function brokerCoverageSettledFor(coverage: z.infer<typeof brokerCoverage>, scope: z.infer<typeof effectScope>, quiesced: boolean) {
@@ -59,6 +63,7 @@ export const brokerApiRequest = z.discriminatedUnion("action", [
   request.extend({ action: z.literal("status"), input: brokerTarget }),
   request.extend({ action: z.literal("read_dispatch"), input: pushReadPermission }),
   request.extend({ action: z.literal("read_status"), input: pushReadTarget }),
+  request.extend({ action: z.literal("read_retire"), input: pushReadTarget }),
   request.extend({ action: z.literal("acknowledge"), input: brokerAcknowledgment }),
   request.extend({ action: z.literal("terminate"), input: effectScope }),
   request.extend({ action: z.literal("quiesce"), input: effectScope }),
@@ -72,18 +77,20 @@ export const brokerApiReplies = {
   status: reply.extend({ action: z.literal("status"), attempt: brokerAttempt }),
   read_dispatch: reply.extend({ action: z.literal("read_dispatch"), probe: brokerPushReadProbe }),
   read_status: reply.extend({ action: z.literal("read_status"), probe: brokerPushReadProbe, settled: z.boolean() }),
+  read_retire: reply.extend({ action: z.literal("read_retire"), result: brokerReadRetirementResult }),
   acknowledge: reply.extend({ action: z.literal("acknowledge"), attempt: brokerAttempt }),
   terminate: reply.extend({ action: z.literal("terminate"), scope: effectScope, coverage: brokerCoverage }),
   quiesce: reply.extend({ action: z.literal("quiesce"), scope: effectScope, coverage: brokerCoverage }),
 };
 export const brokerApiReply = z.discriminatedUnion("action", [brokerApiReplies.inventory, brokerApiReplies.adopt, brokerApiReplies.prepare_workspace, brokerApiReplies.dispatch,
-  brokerApiReplies.status, brokerApiReplies.read_dispatch, brokerApiReplies.read_status, brokerApiReplies.acknowledge, brokerApiReplies.terminate, brokerApiReplies.quiesce]);
+  brokerApiReplies.status, brokerApiReplies.read_dispatch, brokerApiReplies.read_status, brokerApiReplies.read_retire, brokerApiReplies.acknowledge, brokerApiReplies.terminate, brokerApiReplies.quiesce]);
 
 export function brokerReplyMatches(request: z.infer<typeof brokerApiRequest>, reply: z.infer<typeof brokerApiReply>) {
   if (request.action !== reply.action || canonicalDigest(request.expectedIdentity) !== canonicalDigest(reply.identity)) return false;
   if ("probe" in reply && (reply.probe.permission.installationId !== reply.identity.installationId || reply.probe.permission.instanceId !== reply.identity.instanceId)) return false;
   if (request.action === "read_dispatch" && reply.action === "read_dispatch") return canonicalDigest(reply.probe.permission) === canonicalDigest(request.input);
   if (request.action === "read_status" && reply.action === "read_status") return canonicalDigest(pushReadPermissionTarget(reply.probe.permission)) === canonicalDigest(request.input);
+  if (request.action === "read_retire" && reply.action === "read_retire") return canonicalDigest(reply.result.target) === canonicalDigest(request.input);
   if (request.action === "prepare_workspace" && reply.action === "prepare_workspace") return canonicalDigest(brokerWorkspaceScope.strip().parse(reply.preparation)) === canonicalDigest(request.input) &&
     canonicalDigest(reply.preparation.identity) === canonicalDigest(reply.identity);
   if ("coverage" in reply && canonicalDigest(brokerRegistryIdentity.strip().parse(reply.coverage.registry)) !== canonicalDigest(reply.identity)) return false;

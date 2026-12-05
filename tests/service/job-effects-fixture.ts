@@ -47,7 +47,7 @@ function coverageFor(installationId: string, jobId: string) {
     broker: { registry: { version: 1, ...saved.identity.broker, jobs: [authority], attempts: [] }, scopes: [], orphanedScopes: [], changedScopes: [], preparations: [], artifactReads: [], inflight: [] },
     allocator: { version: 1, identity: saved.identity.allocator, registry: { version: 1, authority: { ...authority, phase: job.phase === "active" ? "active" : "quiesced" }, attempts: [] } } });
 }
-export function controlledEffects(installationId: string, raw: Callbacks): Pick<JobEffects, "adopt" | "prepareBrokerWorkspace" | "readCandidateSource" | "readPublicationSource" | "terminate" | "quiesce" | "dispatch" | "status" | "readDispatch" | "readStatus" | "acknowledge" | "captureWorkspace"> {
+export function controlledEffects(installationId: string, raw: Callbacks): Pick<JobEffects, "adopt" | "prepareBrokerWorkspace" | "readCandidateSource" | "readPublicationSource" | "terminate" | "quiesce" | "dispatch" | "status" | "readDispatch" | "readStatus" | "readRetire" | "acknowledge" | "captureWorkspace"> {
   const saved = installation(installationId);
   const record = (attempt: z.infer<typeof runtimeAttempt>) => {
     const job = saved.jobs.get(attempt.jobId); if (!job) return;
@@ -77,6 +77,7 @@ export function controlledEffects(installationId: string, raw: Callbacks): Pick<
     async readCandidateSource() { throw new Error("Unconfigured controlled source read"); },
     async readPublicationSource() { throw new Error("Unconfigured controlled publication read"); },
     async readDispatch() { throw new Error("Unconfigured controlled remote read dispatch"); },
+    async readRetire() { throw new Error("Unconfigured controlled remote read retirement"); },
     async readStatus() { throw new Error("Unconfigured controlled remote read status"); },
     async terminate(input) {
       const scope = effectScope.parse(input), prior = saved.jobs.get(scope.jobId);

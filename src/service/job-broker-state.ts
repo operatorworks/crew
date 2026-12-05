@@ -11,7 +11,9 @@ import { physicalStartDecision } from "./job-physical-start-contract.ts";
 import { brokerAdoption, brokerAttempt, brokerAttemptIds, brokerDeath, brokerExit, brokerHandle, brokerIntent, brokerOwnedPhysicalScopes, brokerRegistry, brokerRegistryIdentity, brokerScope, brokerTarget, brokerRefusalCode, type BrokerAttempt } from "./job-broker-contract.ts";
 import { operationResult } from "./job-operation-contract.ts";
 import { brokerReadSeal } from "./job-broker-read-contract.ts";
-import { brokerPushReadProbe, brokerPushReadLost, brokerPushReadUnproven, type BrokerPushReadProbe } from "./job-broker-read-state-contract.ts";
+import { brokerReadRemovalPolicy, brokerReadRemovalPlan, brokerReadRemovalCertificate } from "./job-broker-read-removal-contract.ts";
+import { brokerPushReadProbe, brokerPushReadLost, brokerPushReadUnproven, brokerPushReadTerminal, type BrokerPushReadProbe } from "./job-broker-read-state-contract.ts";
+import { pushReadRetirementInspection } from "./job-push-read-retirement-contract.ts";
 import { pushOriginalEvidence, pushReadbackPolicy, pushReadPermission, pushReadPermissionTarget, pushReadTarget,
   pushReadStartDecision, pushReadReceipt, pushReadJournalProbe, pushReadNeverLaunchedReceipt, pushReconciledCompletion, pushReconciledRetirement } from "./job-push-readback-contract.ts";
 
@@ -28,7 +30,7 @@ export class BrokerStateRefused extends Error {
 }
 const refuse = (code: BrokerStateRefused["code"]): never => { throw new BrokerStateRefused(code); };
 const hold = (): never => refuse("broker_recovery_required");
-const unproven = (attempt: BrokerAttempt) => brokerOwnedPhysicalScopes({ attempts: [attempt] }).some(record => record.unproven);
+const unsettled = (attempt: BrokerAttempt) => brokerOwnedPhysicalScopes({ attempts: [attempt] }).some(record => record.unproven || record.cleanupPending);
 function lost(attempt: BrokerAttempt, reason: Extract<BrokerAttempt["phase"], { kind: "uncertain" }>["reason"]) {
   if (attempt.reads) attempt = { ...attempt, reads: attempt.reads.map(probe => brokerPushReadLost(probe, reason === "termination_requested" ? "cancelled" : reason)) };
   const phase = attempt.phase;
@@ -126,16 +128,29 @@ export class BrokerState {
     return structuredClone(parsed);
   }
   private growthBytes(value: Registry) {
-    return brokerOwnedPhysicalScopes(value).filter(record => record.unproven)
-      .reduce((bytes, record) => bytes + (record.kind === "original" ? completionReserveBytes : pushReadbackPolicy.reserveBytes), 0);
+    const original = brokerOwnedPhysicalScopes(value).filter(record => record.kind === "original" && record.unproven).length * completionReserveBytes;
+    // A dead uncertain push can still grow into a full semantic retirement.
+    const acknowledgment = value.attempts.filter(attempt => attempt.prepared.version === 3 && attempt.phase.kind === "uncertain" &&
+      attempt.phase.launch.kind === "spent" && attempt.phase.death).length * (4 * pushReadbackPolicy.receiptBytes + 1024);
+    const readers = value.attempts.flatMap(attempt => attempt.reads ?? []).reduce((bytes, probe) => {
+      if (probe.physical?.kind === "removed" || probe.phase.kind === "never_launched") return bytes;
+      if (probe.physical?.kind === "removing") return bytes + 1024;
+      if (probe.phase.kind === "completed" || probe.phase.kind === "uncertain" && probe.phase.death && "handle" in probe.phase.launch) {
+        return bytes + brokerReadRemovalPolicy.physicalBytes;
+      }
+      if (probe.phase.kind === "uncertain" && probe.phase.death) return bytes;
+      return bytes + pushReadbackPolicy.reserveBytes + brokerReadRemovalPolicy.physicalBytes;
+    }, 0);
+    return original + acknowledgment + readers;
   }
   adopt(input: unknown) {
     const value = brokerAdoption.parse(input);
     return this.serial(async () => {
+      if (brokerOwnedPhysicalScopes(this.value).some(record => record.owner.jobId === value.jobId && record.cleanupPending)) return hold();
       const prior = this.value.jobs.find(job => job.jobId === value.jobId);
       if (prior?.generation === value.previousGeneration + 1 && prior.adoptionId === value.adoptionId) return prior.generation;
       if ((prior?.generation ?? 0) !== value.previousGeneration) return refuse("stale_generation");
-      if ((prior && prior.phase !== "quiesced") || this.value.attempts.some(attempt => attempt.jobId === value.jobId && attempt.phase.kind !== "retired")) return hold();
+      if ((prior && prior.phase !== "quiesced") || this.value.attempts.some(attempt => attempt.jobId === value.jobId && (attempt.phase.kind !== "retired" || unsettled(attempt)))) return hold();
       const next = { jobId: value.jobId, generation: value.previousGeneration + 1, adoptionId: value.adoptionId, phase: "active" } satisfies z.infer<typeof brokerRegistry>["jobs"][number];
       await this.persist({ ...this.value, jobs: [...this.value.jobs.filter(job => job.jobId !== value.jobId), next] }); return next.generation;
     });
@@ -228,6 +243,41 @@ export class BrokerState {
   }
   readStatus(input: unknown) {
     const target = pushReadTarget.parse(input); return this.serial(async () => structuredClone(this.readProbe(target).probe));
+  }
+  /** Root's retirement owner supplies its independent committed SQL facts and
+   * already pinned, dead scope. The public socket never accepts either value. */
+  beginReadRemoval(input: unknown) {
+    const { target, inspection, plan } = z.strictObject({ target: pushReadTarget,
+      inspection: pushReadRetirementInspection, plan: brokerReadRemovalPlan }).parse(input);
+    return this.serial(async () => {
+      if (inspection.kind !== "nonselected" && inspection.kind !== "acknowledged") return hold();
+      const { attempt, probe } = this.readProbe(target), terminal = brokerPushReadTerminal(probe);
+      const authority = inspection.kind === "nonselected" ? { kind: "nonselected" } : { kind: "acknowledged",
+        completionDigest: canonicalDigest(inspection.completion), acknowledgmentDigest: canonicalDigest(inspection.acknowledgment) };
+      if (!terminal || canonicalDigest(inspection.target) !== canonicalDigest(target) || canonicalDigest(plan.target) !== canonicalDigest(target) ||
+        canonicalDigest(terminal) !== canonicalDigest(inspection.terminal) || plan.terminalDigest !== canonicalDigest(terminal) ||
+        canonicalDigest(plan.authority) !== canonicalDigest(authority)) return refuse("broker_conflict");
+      if (inspection.kind === "acknowledged" && (attempt.phase.kind !== "retired" || !attempt.phase.reconciliation ||
+        canonicalDigest(attempt.phase.reconciliation) !== canonicalDigest(inspection.acknowledgment))) return hold();
+      if (probe.physical) {
+        const saved = probe.physical.kind === "removing" ? probe.physical.plan : probe.physical.certificate.plan;
+        if (canonicalDigest(saved) !== canonicalDigest(plan)) return refuse("broker_conflict");
+        return structuredClone(probe);
+      }
+      return this.replaceRead(target, { ...probe, physical: { kind: "removing", plan } });
+    });
+  }
+  finishReadRemoval(input: unknown) {
+    const { target, certificate } = z.strictObject({ target: pushReadTarget, certificate: brokerReadRemovalCertificate }).parse(input);
+    return this.serial(async () => {
+      const { probe } = this.readProbe(target);
+      if (probe.physical?.kind === "removed") {
+        if (canonicalDigest(probe.physical.certificate) !== canonicalDigest(certificate)) return refuse("broker_conflict");
+        return structuredClone(probe);
+      }
+      if (probe.physical?.kind !== "removing" || canonicalDigest(probe.physical.plan) !== canonicalDigest(certificate.plan)) return hold();
+      return this.replaceRead(target, { ...probe, physical: { kind: "removed", certificate } });
+    });
   }
   beginReadLaunch(input: unknown) {
     const target = pushReadTarget.parse(input);
@@ -453,7 +503,7 @@ export class BrokerState {
     const scope = effectScope.parse(input);
     return this.serial(async () => {
       const authority = this.authority(scope);
-      if (authority.phase === "active" || this.value.attempts.some(attempt => attempt.jobId === scope.jobId && unproven(attempt))) return hold();
+      if (authority.phase === "active" || this.value.attempts.some(attempt => attempt.jobId === scope.jobId && unsettled(attempt))) return hold();
       await this.persist({ ...this.value, jobs: this.value.jobs.map(job => job.jobId === scope.jobId ? { ...job, phase: "quiesced" } : job) });
     });
   }

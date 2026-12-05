@@ -17,7 +17,7 @@ import { effectsConfiguration, effectsCoverage, effectsCoverageActive, effectsCo
 
 type Dependencies = {
   runtime: Pick<JobRuntimeClient, "inventory" | "adopt" | "dispatchCheckout" | "dispatchQualification" | "dispatch" | "status" | "acknowledge" | "terminate" | "quiesce" | "captureWorkspace">;
-  broker: Pick<JobBrokerClient, "inventory" | "adopt" | "prepareWorkspace" | "readSourceTree" | "readConfiguration" | "dispatch" | "status" | "readDispatch" | "readStatus" | "acknowledge" | "terminate" | "quiesce">;
+  broker: Pick<JobBrokerClient, "inventory" | "adopt" | "prepareWorkspace" | "readSourceTree" | "readConfiguration" | "dispatch" | "status" | "readDispatch" | "readStatus" | "readRetire" | "acknowledge" | "terminate" | "quiesce">;
   allocator: Pick<JobWorkspaces, "controlCandidates" | "captureSelected"> & { readonly config: Pick<JobWorkspaces["config"], "policyDigest" | "poolUuid" | "device"> };
 };
 export class EffectsRefused extends Error {
@@ -192,6 +192,14 @@ export class JobEffects {
     const result = await this.backends.broker.readStatus(pushReadTarget.parse(input));
     if (canonicalDigest(result.identity) !== canonicalDigest(this.identity.broker)) throw hold();
     return result;
+  }
+  readRetire(input: unknown) {
+    const target = pushReadTarget.parse(input);
+    return this.tracked(target.original.jobId, async () => {
+      const observed = await this.backends.broker.readRetire(target);
+      if (canonicalDigest(observed.identity) !== canonicalDigest(this.identity.broker)) throw hold();
+      return observed.result;
+    });
   }
   async acknowledge(input: unknown) {
     const request = effectsAcknowledgment.parse(input);

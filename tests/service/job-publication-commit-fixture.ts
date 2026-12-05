@@ -77,6 +77,7 @@ export async function qualifyNativeCommit(input: { f: Fixture; scope: Fixture["s
   });
   let retained: z.infer<typeof brokerAttempt> | undefined, committedSource: z.infer<typeof gitSourceTree> | undefined, dispatches = 0, failure: unknown;
   const relay = new JobToolRelay({ store: f.store, runtime: { async progress() { return { kind: "unavailable" }; } }, effects: {
+    async readRetire() { throw new Error("Unexpected physical read retirement in this controlled fixture"); },
     async readCandidateSource() { throw new Error("Commit must not read a mutable checkout"); },
     async readPublicationSource() { throw new Error("Unexpected publication read in this fixture"); },
     async dispatch(value) {

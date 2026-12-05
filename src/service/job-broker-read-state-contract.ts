@@ -3,6 +3,8 @@ import { canonicalDigest } from "./canonical-json.ts";
 import { brokerDeath, brokerExit, brokerHandle } from "./job-broker-process-contract.ts";
 import { pushReadbackPolicy, pushReadPermission, pushReadReceipt, pushReadInterruptedReceipt,
   pushReadStartReceipt, pushReadHandleMatchesPermission, pushReadStartMatchesPermission, pushReadNeverLaunchedReceipt } from "./job-push-readback-contract.ts";
+import { pushReadTerminal, pushReadPermissionTarget } from "./job-push-readback-contract.ts";
+import { brokerReadRemoval, brokerReadRemovalPolicy } from "./job-broker-read-removal-contract.ts";
 
 const closeObservation = { closeObservation: brokerExit.optional() };
 const launched = z.strictObject({ handle: brokerHandle, start: pushReadStartReceipt });
@@ -19,9 +21,20 @@ export const brokerPushReadPhase = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("uncertain"), launch, death: brokerDeath.nullable(),
     reason: pushReadInterruptedReceipt.shape.reason, ...closeObservation }),
 ]);
-export const brokerPushReadProbe = z.strictObject({ permission: pushReadPermission, phase: brokerPushReadPhase }).refine(value => {
+export const brokerPushReadProbe = z.strictObject({ permission: pushReadPermission, phase: brokerPushReadPhase, physical: brokerReadRemoval.optional() }).refine(value => {
   const { permission, phase } = value;
-  if (Buffer.byteLength(JSON.stringify(value)) > pushReadbackPolicy.reserveBytes) return false;
+  if (Buffer.byteLength(JSON.stringify(value)) > pushReadbackPolicy.reserveBytes + (value.physical ? brokerReadRemovalPolicy.physicalBytes : 0)) return false;
+  if (value.physical) {
+    const plan = value.physical.kind === "removing" ? value.physical.plan : value.physical.certificate.plan;
+    const terminal = brokerPushReadTerminal(value);
+    if (!terminal || terminal.kind === "never_launched" || canonicalDigest(terminal) !== plan.terminalDigest ||
+      canonicalDigest(plan.target) !== canonicalDigest(pushReadPermissionTarget(permission)) ||
+      plan.handle.workspaceLeaseDigest !== permission.workspaceLeaseDigest) return false;
+    const handle = terminal.kind === "read" ? terminal.receipt.handle :
+      "handle" in terminal.receipt.launch ? terminal.receipt.launch.handle : null;
+    if (!handle || canonicalDigest(handle) !== canonicalDigest(plan.handle)) return false;
+    if (plan.authority.kind === "acknowledged" && (terminal.kind !== "read" || terminal.receipt.observation.kind !== "verified")) return false;
+  }
   if (phase.kind === "completed" || phase.kind === "never_launched") return canonicalDigest(permission) === canonicalDigest(phase.receipt.permission);
   const physical = phase.kind === "uncertain" ? phase.launch : phase;
   if (phase.kind === "uncertain" && phase.launch.kind === "not_started" && (phase.death || phase.closeObservation)) return false;
@@ -34,6 +47,18 @@ export const brokerPushReadProbe = z.strictObject({ permission: pushReadPermissi
 });
 export type BrokerPushReadProbe = z.infer<typeof brokerPushReadProbe>;
 
+/** One terminal projection for the logical journal and physical retirement.
+ * Missing actual exit remains unobserved; cleanup cannot manufacture success. */
+export function brokerPushReadTerminal(probe: { permission: z.infer<typeof pushReadPermission>; phase: z.infer<typeof brokerPushReadPhase> }): z.infer<typeof pushReadTerminal> | null {
+  const { permission, phase } = probe;
+  if (phase.kind === "completed") return { kind: "read", receipt: phase.receipt };
+  if (phase.kind === "never_launched") return { kind: "never_launched", receipt: phase.receipt };
+  if (phase.kind !== "uncertain" || !phase.death || phase.launch.kind === "intent" || phase.launch.kind === "not_started") return null;
+  const terminal = pushReadTerminal.safeParse({ kind: "interrupted", receipt: { version: 1, permission,
+    launch: phase.launch, death: phase.death, exit: phase.closeObservation ?? { kind: "unobserved" }, reason: phase.reason } });
+  return terminal.success ? terminal.data : null;
+}
+
 /** Status and restart retain physical history without turning it into a new
  * gate or inferring a successful reader exit from a leftover result file. */
 export function brokerPushReadLost(probe: BrokerPushReadProbe, reason: z.infer<typeof pushReadInterruptedReceipt>["reason"]): BrokerPushReadProbe {
@@ -45,6 +70,7 @@ export function brokerPushReadLost(probe: BrokerPushReadProbe, reason: z.infer<t
     ...("closeObservation" in phase && phase.closeObservation ? { closeObservation: phase.closeObservation } : {}) } });
 }
 export function brokerPushReadScope(probe: BrokerPushReadProbe) {
+  if (probe.physical?.kind === "removed") return null;
   const { phase } = probe;
   if (phase.kind === "completed") return phase.receipt.handle;
   if (phase.kind === "never_launched") return null;
@@ -55,3 +81,4 @@ export function brokerPushReadUnproven(probe: BrokerPushReadProbe) {
   return probe.phase.kind !== "completed" && probe.phase.kind !== "never_launched" &&
     !(probe.phase.kind === "uncertain" && (probe.phase.death || probe.phase.launch.kind === "not_started"));
 }
+export const brokerPushReadCleanupPending = (probe: BrokerPushReadProbe) => probe.physical?.kind === "removing";

@@ -186,7 +186,7 @@ try {
       // Simulate the worker dying after the runtime accepted the start but before
       // the relay can retain its reply or deliver anything to the native session.
       process.exit(73);
-    }, status: value => effects.status(value), acknowledge: value => effects.acknowledge(value), readCandidateSource: value => effects.readCandidateSource(value), readPublicationSource: value => effects.readPublicationSource(value) } });
+    }, status: value => effects.status(value), acknowledge: value => effects.acknowledge(value), readRetire: value => effects.readRetire(value), readCandidateSource: value => effects.readCandidateSource(value), readPublicationSource: value => effects.readPublicationSource(value) } });
     await withJobModelWorker(workerConfig, store, async worker => {
       const proposed = await worker.advance({ ...scope, workerId: execution.workerId, episodeId: job.activeEpisode }, { profile, signal: new AbortController().signal });
       assert.equal(proposed.state.kind, "completed");
@@ -229,7 +229,7 @@ try {
     connection = await Connection.connect({ address }); native = await NativeConnection.connect({ address });
     const temporal = new Client({ connection }), reconciler = new JobReconciler(store, temporalJobWake(temporal));
     const controller = new JobController({ directory: config.directory, helper: workerConfig.helper, installationId: config.installationId }, { store, profile: async () => profile,
-      runtime: client, effects: { prepareBrokerWorkspace: value => effects.prepareBrokerWorkspace(value), readCandidateSource: value => effects.readCandidateSource(value), readPublicationSource: value => effects.readPublicationSource(value), readDispatch: value => effects.readDispatch(value), readStatus: value => effects.readStatus(value), captureWorkspace: value => effects.captureWorkspace(value), adopt: value => effects.adopt(value), quiesce: value => effects.quiesce(value), terminate: value => effects.terminate(value),
+      runtime: client, effects: { prepareBrokerWorkspace: value => effects.prepareBrokerWorkspace(value), readCandidateSource: value => effects.readCandidateSource(value), readPublicationSource: value => effects.readPublicationSource(value), readDispatch: value => effects.readDispatch(value), readStatus: value => effects.readStatus(value), readRetire: value => effects.readRetire(value), captureWorkspace: value => effects.captureWorkspace(value), adopt: value => effects.adopt(value), quiesce: value => effects.quiesce(value), terminate: value => effects.terminate(value),
         async dispatch(value) {
           const result = await effects.dispatch(value);
           if (!lostDispatchReply) { lostDispatchReply = true; throw new Error("Fixture lost actual command dispatch reply"); }

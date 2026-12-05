@@ -12,9 +12,10 @@ import type { BrokerProcesses } from "../../src/service/job-broker-processes.ts"
 import type { brokerWorkspaceLease } from "../../src/service/job-workspace-contract.ts";
 import { brokerLaunchReceipt } from "../../src/service/job-broker-launch-contract.ts";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
-import { pushReadPermission } from "../../src/service/job-push-readback-contract.ts";
+import { pushReadPermission, pushReadPermissionTarget } from "../../src/service/job-push-readback-contract.ts";
 import { pushReadWorkerInput, pushReadWorkerOutput, pushReadWorkerOutputMatches } from "../../src/service/job-push-read-worker-contract.ts";
 import { pushReadWorkerFrame } from "../../src/service/job-broker-wire.ts";
+import { qualifyReadRemoval } from "./broker-read-removal-guest.mts";
 
 async function repositoryDigest(root: string) {
   const entries: object[] = [];
@@ -32,7 +33,7 @@ async function repositoryDigest(root: string) {
 export async function qualifyPushReadWorker(input: { lease: z.infer<typeof brokerWorkspaceLease>; processes: BrokerProcesses;
   worker: z.infer<typeof pushReadWorkerInput>; prior: z.infer<typeof pushReadWorkerInput>["permission"]["plan"]["target"] }) {
   const { lease, processes, worker, prior } = input, prefix = "/opt/crew-broker-scope", cgroupRoot = "/sys/fs/cgroup/crew-broker-fixture";
-  const snapshot = await repositoryDigest(join(lease.root, "work/repository")), receipts: object[] = [];
+  const snapshot = await repositoryDigest(join(lease.root, "work/repository")), receipts: object[] = [], removals: object[] = [];
   assert.equal(worker.credentials.kind, "ssh"); if (worker.credentials.kind !== "ssh") assert.fail();
   for (const kind of ["verified", "unchanged", "conflict", "absent", "authentication", "transport"] as const) {
     const plan = { ...worker.permission.plan,
@@ -56,6 +57,7 @@ export async function qualifyPushReadWorker(input: { lease: z.infer<typeof broke
       const ready = brokerLaunchReceipt.parse(JSON.parse(first.value)); assert.equal(ready.pid, child.pid); assert.equal(ready.nonce, nonce);
       const handle = await processes.observeReady(ready, { lease, mode: "read_only" }); assert.equal(handle.attemptId, attemptId);
       // A controlled one-shot handoff, deliberately not an SQL claim.
+      const handedAt = new Date().toISOString();
       child.stdin.write(nonce + "\n"); await pipeline(Readable.from(pushReadWorkerFrame(selected)), child.stdin);
       const [code, signal] = await closed; assert.equal(code, 0); assert.equal(signal, null);
       const death = await processes.proveDeath(handle);
@@ -71,12 +73,17 @@ export async function qualifyPushReadWorker(input: { lease: z.infer<typeof broke
       assert.equal(await repositoryDigest(join(lease.root, "work/repository")), snapshot);
       const home = join(lease.root, "home", attemptId);
       for (const name of await readdir(home)) assert.equal((await readFile(join(home, name), "utf8")).includes(worker.credentials.privateKey), false);
-      receipts.push({ permission, handle, exit: { kind: "exit", code }, death, outputDigest: createHash("sha256").update(bytes).digest("hex"), observation: output.observation });
+      const receipt = { permission, handle, start: { ...pushReadPermissionTarget(permission), version: 1,
+        installationId: permission.installationId, instanceId: permission.instanceId, nonce, readEpoch: permission.readEpoch,
+        installationReadEpoch: permission.installationReadEpoch, claimedAt: handedAt },
+        exit: { kind: "exit", code }, death, outputDigest: createHash("sha256").update(bytes).digest("hex"), observation: output.observation };
+      receipts.push(receipt);
+      if (kind === "verified") removals.push(await qualifyReadRemoval({ lease, processes, receipt: { version: 1, ...receipt } }));
     } finally {
       child.stdin.destroy(); child.kill("SIGKILL"); await closed;
       try { await writeFile(join(scope, "cgroup.kill"), "1"); } catch (error) { if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error; }
-      await rmdir(scope);
+      try { await rmdir(scope); } catch (error) { if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error; }
     }
   }
-  return receipts;
+  return { receipts, removals };
 }

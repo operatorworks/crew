@@ -52,6 +52,7 @@ export async function qualifyNativeFreeze(input: { f: Awaited<ReturnType<typeof 
     adoptionId: source.source.read.scope.adoptionId, phase: "active" }, attempts: [] });
   let reads = 0, dispatches = 0, dispatchFailure: unknown;
   const relay = new JobToolRelay({ store: f.store, runtime: { async progress() { return { kind: "unavailable" }; } }, effects: {
+    async readRetire() { throw new Error("Unexpected physical read retirement in this controlled fixture"); },
     async readCandidateSource(value) { reads++; assert.deepEqual(value,source); return manifest; },
     async readPublicationSource() { throw new Error("Unexpected publication read in this fixture"); },
     async dispatch(value) {

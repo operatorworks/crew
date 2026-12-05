@@ -35,6 +35,7 @@ test("authorized issue reads retain one SQL attempt through lost replies, Native
     const fullIssueBody="untrusted issue é 🪶\n"+"\u0001".repeat(60000)+"tail";
     let retained:ReturnType<typeof brokerAttempt.parse>|undefined,dispatches=0,acks=0,missingFactsRejections=0;
     const effects={
+      async readRetire(){throw new Error("Unexpected physical read retirement in this controlled fixture");},
       async readCandidateSource(){throw new Error("Unexpected candidate source read in issue-only test");},
       async readPublicationSource() { throw new Error("Unexpected publication read in this fixture"); },
       async dispatch(input:unknown) {

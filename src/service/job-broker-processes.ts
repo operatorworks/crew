@@ -7,6 +7,8 @@ import { canonicalDigest } from "./canonical-json.ts";
 import { brokerActor, brokerDeath, brokerHandle, brokerScope, brokerScopeInventoryEntry as inventoryEntry } from "./job-broker-contract.ts";
 import { brokerLaunchReceipt, brokerResourcePolicy, brokerViewReceipt } from "./job-broker-launch-contract.ts";
 import { brokerWorkspaceLease } from "./job-workspace-contract.ts";
+import { brokerPushReadProbe } from "./job-broker-read-state-contract.ts";
+import { BrokerReadRemovalSession, BrokerReadRemovalFailure } from "./job-broker-read-removal.ts";
 
 const uuid = z.uuid().overwrite(value => value.toLowerCase()), inode = brokerHandle.shape.cgroupInode;
 const configuration = z.strictObject({ cgroupRoot: z.string().startsWith("/sys/fs/cgroup/"), credentialUid: brokerHandle.shape.credentialUid });
@@ -59,6 +61,7 @@ async function observeResolver(childPid: number, mounts: Array<{ point: string; 
 export class BrokerProcesses {
   private readonly config: z.infer<typeof configuration>;
   private readonly root: FileHandle;
+  private readonly removalSessions = new Set<BrokerReadRemovalSession>();
   private readonly path: string;
   private constructor(config: z.infer<typeof configuration>, root: FileHandle) {
     this.config = config; this.root = root; this.path = `/proc/self/fd/${root.fd}`;
@@ -70,7 +73,10 @@ export class BrokerProcesses {
     const processes = new BrokerProcesses(config, root);
     try { await processes.verify(); return processes; } catch { await root.close(); return hold(); }
   }
-  async close() { await this.root.close(); }
+  async close() {
+    const results = await Promise.allSettled([...this.removalSessions].map(async session => { await session.close(); this.removalSessions.delete(session); }));
+    await this.root.close(); if (results.some(result => result.status === "rejected")) return hold();
+  }
   private async verify() {
     if (process.getuid?.() !== 0 || process.geteuid?.() !== 0 || await realpath(this.config.cgroupRoot) !== this.config.cgroupRoot) return hold();
     const actual = await lstat(this.config.cgroupRoot, { bigint: true }), pinned = await this.root.stat({ bigint: true });
@@ -212,6 +218,17 @@ export class BrokerProcesses {
     finally { await file.close(); }
   }
   async proveDeath(input: unknown) { return this.death(input, false); }
+  async proveReadRemoval(input: unknown) {
+    const probe = brokerPushReadProbe.parse(input);
+    if (probe.physical?.kind !== "removed" || probe.physical.certificate.plan.handle.credentialUid !== this.config.credentialUid) return hold();
+    for (const prior of this.removalSessions) { await prior.close(); this.removalSessions.delete(prior); }
+    let session;
+    try { session = await BrokerReadRemovalSession.resume({ cgroupRoot: this.config.cgroupRoot, plan: probe.physical.certificate.plan }); }
+    catch (error) { if (error instanceof BrokerReadRemovalFailure) this.removalSessions.add(error.session); throw error; }
+    try { await session.assertAbsent(); }
+    finally { try { await session.close(); } catch (error) { this.removalSessions.add(session); throw error; } }
+    return probe.physical.certificate;
+  }
   async terminate(input: unknown) { return this.death(input, true); }
   /** A crash can lose Ready before its durable handle. Discover and kill that
    * retained deterministic scope, preserving an unknown operation outcome. */

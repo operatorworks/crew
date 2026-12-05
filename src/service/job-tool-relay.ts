@@ -15,6 +15,7 @@ import { captureToolProgress } from "./job-tool-progress.ts";
 import { prepareCandidateSource } from "./job-candidate-source.ts";
 import { jobPreparationInput } from "./job-preparation-input.ts";
 import { preparePublicationSource } from "./job-publication-source.ts";
+import { pushReadPermissionTarget } from "./job-push-readback-contract.ts";
 
 const scope = effectScope.extend({ ownerId: z.string().min(1).max(256) });
 const proposal = scope.extend({ episodeId: z.uuid(), nativeCallId: z.string().min(1).max(256), request: codingToolRequest });
@@ -27,9 +28,9 @@ const advanceInput=z.union([proposal,target.extend({kind:z.literal("owner_linked
 export class JobToolRelay {
   private readonly journal = new JobOperations();
   private readonly store: Pick<MemberStore, "transaction">;
-  private readonly effects: Pick<JobEffects, "dispatch" | "status" | "acknowledge" | "readCandidateSource" | "readPublicationSource">;
+  private readonly effects: Pick<JobEffects, "dispatch" | "status" | "acknowledge" | "readCandidateSource" | "readPublicationSource" | "readRetire">;
   private readonly runtime: Pick<JobRuntimeClient, "progress">;
-  constructor(input: { store: Pick<MemberStore, "transaction">; effects: Pick<JobEffects, "dispatch" | "status" | "acknowledge" | "readCandidateSource" | "readPublicationSource">; runtime: Pick<JobRuntimeClient, "progress"> }) {
+  constructor(input: { store: Pick<MemberStore, "transaction">; effects: Pick<JobEffects, "dispatch" | "status" | "acknowledge" | "readCandidateSource" | "readPublicationSource" | "readRetire">; runtime: Pick<JobRuntimeClient, "progress"> }) {
     this.store = input.store; this.runtime = input.runtime; this.effects = input.effects;
   }
   async advance(input: unknown): Promise<JobOperation> {
@@ -129,6 +130,10 @@ export class JobToolRelay {
     }
     const receipt = operationEffectRetirement(saved, observed);
     await this.store.transaction(db => this.journal.acknowledgeEffectResult(db, { ownerId: value.ownerId, observation: receipt }));
+    if (saved.state.version === 3) {
+      const result = await this.effects.readRetire(pushReadPermissionTarget(saved.state.evidence.read.permission));
+      if (result.kind !== "removed") throw new OperationRefused("recovery_required");
+    }
     return observed;
   }
 }

@@ -64,6 +64,7 @@ export async function openJobBroker(input: unknown, mode: "open" | "initialize" 
     finally { const results = await Promise.allSettled([pool.end(), processes.close()]); if (results.some(result => result.status === "rejected")) throw hold(); }
   })();
   try { await broker.preflight(); } catch (error) { await close(); throw error; }
+  broker.startMaintenance();
   return { broker, state, config, api, close };
 }
 
@@ -137,6 +138,7 @@ export async function jobBrokerServer(broker: JobBroker, input: unknown) {
         case "status": body = { action: call.action, attempt: await broker.status(call.input) }; break;
         case "read_dispatch": body = { action: call.action, probe: await broker.readDispatch(call.input) }; break;
         case "read_status": body = { action: call.action, ...await broker.readStatus(call.input) }; break;
+        case "read_retire": body = { action: call.action, result: await broker.readRetire(call.input) }; break;
         case "acknowledge": body = { action: call.action, attempt: await broker.acknowledge(call.input) }; break;
         case "terminate": await broker.terminate(call.input); body = { action: call.action, scope: call.input, coverage: await broker.inventory() }; break;
         case "quiesce": body = { action: call.action, scope: call.input, coverage: await broker.quiesce(call.input) }; break;

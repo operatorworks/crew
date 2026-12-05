@@ -8,7 +8,8 @@ import { pushReadObservationMatches, pushReadPermission, pushReadPermissionTarge
 import { syntheticPushReadback } from "./job-push-readback-fixture.ts";
 import { maximumPushReadWorkerInputBytes, pushReadWorkerInput, pushReadWorkerOutput, pushReadWorkerOutputMatches } from "../../src/service/job-push-read-worker-contract.ts";
 import { BrokerWireReader, BrokerWireRefused, pushReadWorkerFrame } from "../../src/service/job-broker-wire.ts";
-import { brokerPushReadProbe, brokerPushReadLost, brokerPushReadScope, brokerPushReadUnproven } from "../../src/service/job-broker-read-state-contract.ts";
+import { brokerPushReadProbe, brokerPushReadLost, brokerPushReadScope, brokerPushReadUnproven, brokerPushReadCleanupPending, brokerPushReadTerminal } from "../../src/service/job-broker-read-state-contract.ts";
+import { brokerReadRemovalPlan, brokerReadRemovalCertificate, brokerReadRemovalPolicy } from "../../src/service/job-broker-read-removal-contract.ts";
 
 test("Root read restart preserves each physical stage and actual close without inferring completion", () => {
   const { permission, read } = syntheticPushReadback();
@@ -161,4 +162,32 @@ test("an interrupted reader retains its real gate and death without acquiring a 
     launch: { kind: "scoped", scope: { attemptId: permission.probeId, bootId: read.death.bootId,
       cgroupInode: read.death.cgroupInode, credentialUid: read.handle.credentialUid } }, exit: { kind: "unobserved" }, death: read.death, reason: "service_restarted" } });
   assert.equal(scoped.kind, "interrupted");
+});
+
+test("physical retirement preserves immutable read evidence while separately tracking unfinished cleanup", () => {
+  const { read, permission, lease } = syntheticPushReadback({ maximal: true, leaseRoot: "/" + "\u0001".repeat(4095) });
+  const terminal = { kind: "read", receipt: read } as const;
+  const directory = (inode: string) => ({ device: lease.device, inode });
+  const body = { version: 1, target: pushReadPermissionTarget(permission), terminalDigest: canonicalDigest(terminal), authority: { kind: "nonselected" },
+    lease, handle: read.handle, death: read.death, pins: { root: directory(lease.rootInode), work: directory(read.handle.views.workInode),
+      parents: { home: directory("10"), tmp: directory("11"), output: directory("12") },
+      children: { home: directory(read.handle.views.homeInode), tmp: directory(read.handle.views.tmpInode), output: directory(read.handle.views.outputInode) },
+      cgroupRoot: { device: "1", inode: "100" } } };
+  const plan = brokerReadRemovalPlan.parse({ ...body, evidenceDigest: canonicalDigest(body) });
+  const completed = { permission, phase: { kind: "completed", receipt: read } };
+  const removing = brokerPushReadProbe.parse({ ...completed, physical: { kind: "removing", plan } });
+  assert.equal(brokerPushReadUnproven(removing), false); assert.equal(brokerPushReadCleanupPending(removing), true);
+  assert.deepEqual(brokerPushReadTerminal(removing), terminal); assert.deepEqual(brokerPushReadLost(removing, "service_restarted"), removing);
+  const certificateBody = { version: 1, plan, absent: { scope: true, home: true, tmp: true, output: true } };
+  const certificate = brokerReadRemovalCertificate.parse({ ...certificateBody, evidenceDigest: canonicalDigest(certificateBody) });
+  const removed = brokerPushReadProbe.parse({ ...completed, physical: { kind: "removed", certificate } });
+  assert.equal(brokerPushReadScope(removed), null); assert.equal(brokerPushReadCleanupPending(removed), false);
+  assert.deepEqual(brokerPushReadTerminal(removed), terminal);
+  assert.ok(Buffer.byteLength(JSON.stringify(plan)) <= brokerReadRemovalPolicy.planBytes);
+  assert.ok(Buffer.byteLength(JSON.stringify(removed)) <= pushReadbackPolicy.reserveBytes + brokerReadRemovalPolicy.physicalBytes);
+  assert.ok(Buffer.byteLength(JSON.stringify(removed)) - Buffer.byteLength(JSON.stringify(removing)) < 1024);
+  assert.equal(brokerPushReadProbe.safeParse({ ...removed, phase: { kind: "running", handle: read.handle, start: read.start } }).success, false);
+  assert.equal(brokerPushReadProbe.safeParse({ ...removed, permission: { ...permission, probeId: randomUUID() } }).success, false);
+  const changed = { ...body, handle: { ...body.handle, views: { ...body.handle.views, mode: "mutation" } } };
+  assert.equal(brokerReadRemovalPlan.safeParse({ ...changed, evidenceDigest: canonicalDigest(changed) }).success, false);
 });

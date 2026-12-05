@@ -50,6 +50,9 @@ test("coverage exposes orphan scopes and manager work, and quiescence is bound t
   const remote = { original: target, probeId: randomUUID(), permissionDigest: "c".repeat(64) };
   const reconciling = brokerCoverage.parse({ ...empty, remoteReads: [{ target: remote, cleanupFailed: false }] });
   assert.equal(brokerCoverageSettledFor(reconciling, scope, true), false);
+  const cleaning = brokerCoverage.parse({ ...empty, readRetirements: [{ target: remote, cleanupFailed: true }] });
+  assert.equal(brokerCoverageSettledFor(cleaning, scope, true), false);
+  assert.equal(brokerCoverage.safeParse({ ...cleaning, readRetirements: [...cleaning.readRetirements ?? [], ...cleaning.readRetirements ?? []] }).success, false);
   assert.equal(brokerCoverage.safeParse({ ...reconciling, remoteReads: [...reconciling.remoteReads ?? [], ...reconciling.remoteReads ?? []] }).success, false);
   const copying = brokerCoverage.parse({ ...empty, inflight: [{ target, cleanupFailed: false }] });
   assert.equal(brokerCoverageSettledFor(copying, scope, true), false);
@@ -109,6 +112,14 @@ test("read replies bind the entire permission and status target without granting
     assert.equal(brokerReplyMatches({ ...status, input: { ...target, ...changed } }, statusReply), false);
   assert.equal(brokerApiRequest.safeParse({ ...status, input: { ...target, nonce: "0".repeat(64) } }).success, false);
   assert.equal(brokerApiReply.safeParse({ ...statusReply, settled: undefined }).success, false);
+  const retire = brokerApiRequest.parse({ version: 1, expectedIdentity: epoch, action: "read_retire", input: target });
+  const retired = brokerApiReply.parse({ version: 1, identity: epoch, action: "read_retire", result: { kind: "removed", target, certificateDigest: "a".repeat(64) } });
+  assert.equal(brokerReplyMatches(retire, retired), true);
+  if (retire.action !== "read_retire" || retired.action !== "read_retire") assert.fail();
+  assert.equal(brokerReplyMatches(retire, { ...retired, result: { ...retired.result, target: { ...target, probeId: randomUUID() } } }), false);
+  for (const supplied of [{ path: "/tmp/untrusted" }, { plan: {} }, { death: {} }, { cgroupInode: "1" }]) {
+    assert.equal(brokerApiRequest.safeParse({ ...retire, input: { ...target, ...supplied } }).success, false);
+  }
 });
 test("the client refuses an ordinary-owned Unix peer before sending a request", async t => {
   assert.notEqual(process.getuid?.(), 0);

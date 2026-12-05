@@ -141,6 +141,7 @@ export async function qualifyNativePush(input:{f:Fixture;scope:Fixture["scope"];
   });
   let retained:z.infer<typeof brokerAttempt>|undefined, dispatches = 0, reads = 0;
   const relay = new JobToolRelay({store:f.store,runtime:{async progress(){return {kind:"unavailable"};}},effects:{
+    async readRetire() { throw new Error("Unexpected physical read retirement in this controlled fixture"); },
     async readCandidateSource(){throw new Error("Push cannot read a mutable checkout");},
     async readPublicationSource(value){reads++;assert.deepEqual(value,read);return data;},
     async dispatch(value) {

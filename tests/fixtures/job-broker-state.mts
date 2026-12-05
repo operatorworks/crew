@@ -25,7 +25,7 @@ function gate() {
 process.stdout.write('{"ready":true}\n');
 for await (const line of createInterface({ input: process.stdin })) {
   const { action, value, extra } = z.strictObject({ action: z.enum(["environment", "snapshot", "adopt", "reserve", "status", "handle", "spend", "running", "gate-writes", "gate-race", "exit", "complete", "ack", "seal", "uncertain", "discovered", "death", "quiesce", "supervised-inventory", "supervised-adopt", "supervised-terminate", "supervised-quiesce",
-    "read-sync", "read-seal", "read-reserve", "read-status", "read-launching", "read-handle", "read-spend", "read-running", "read-exit", "read-complete", "read-unlaunched", "read-uncertain", "read-discovered", "read-death", "ack-reconciled"]),
+    "read-sync", "read-seal", "read-reserve", "read-status", "read-launching", "read-handle", "read-spend", "read-running", "read-exit", "read-complete", "read-unlaunched", "read-uncertain", "read-discovered", "read-death", "read-removing", "read-removed", "ack-reconciled"]),
     value: z.unknown().optional(), extra: z.unknown().optional() }).parse(JSON.parse(line));
   try {
     let result: unknown;
@@ -76,6 +76,8 @@ for await (const line of createInterface({ input: process.stdin })) {
       case "read-uncertain": result = await state.markReadUncertain(value, z.enum(["launch_unproven", "result_unproven"]).parse(extra)); break;
       case "read-discovered": result = await state.retainReadDiscoveredScope(value, extra); break;
       case "read-death": result = await state.recordReadDeath(value, extra); break;
+      case "read-removing": result = await state.beginReadRemoval(value); break;
+      case "read-removed": result = await state.finishReadRemoval(value); break;
       case "ack-reconciled": result = await state.acknowledgeReconciled(value); break;
       case "supervised-inventory": if (!supervisor) throw new Error("missing-supervisor"); result = await supervisor.inventory(); break;
       case "supervised-adopt": if (!supervisor) throw new Error("missing-supervisor"); result = await supervisor.adopt(value); break;

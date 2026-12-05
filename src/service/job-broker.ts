@@ -9,10 +9,11 @@ import { BrokerState, BrokerStateRefused } from "./job-broker-state.ts";
 import { BrokerProcesses } from "./job-broker-processes.ts";
 import { BrokerDispatch, type BrokerDispatchOptions } from "./job-broker-dispatch.ts";
 import { BrokerReadDispatch } from "./job-broker-read-dispatch.ts";
+import { BrokerReadRetirement } from "./job-broker-read-retirement.ts";
 import { brokerArtifactRead, brokerArtifactSelection, brokerArtifactMatchesAttempt } from "./job-broker-artifact-contract.ts";
 import { brokerArtifactBytes } from "./job-broker-artifacts.ts";
 import { brokerCandidateRead, candidateSourceBytes } from "./job-candidate-stream.ts";
-import { pushReadPermissionTarget } from "./job-push-readback-contract.ts";
+import { pushReadPermission, pushReadPermissionTarget, pushReadTarget } from "./job-push-readback-contract.ts";
 import { brokerAcknowledgment } from "./job-broker-api-contract.ts";
 
 export class BrokerCleanupRefused extends BrokerStateRefused {
@@ -45,6 +46,9 @@ export class BrokerSupervision {
     const value = brokerAdoption.parse(input), coverage = await this.inventory();
     if (coverage.orphanedScopes.length || coverage.changedScopes.length) throw hold();
     const prior = coverage.registry.jobs.find(job => job.jobId === value.jobId);
+    for (const attempt of coverage.registry.attempts.filter(attempt => attempt.jobId === value.jobId)) {
+      for (const probe of attempt.reads ?? []) if (probe.physical?.kind === "removed") await this.options.processes.proveReadRemoval(probe);
+    }
     if (prior?.generation === value.previousGeneration + 1 && prior.adoptionId === value.adoptionId) {
       if (prior.phase !== "active") throw hold();
     } else {
@@ -53,7 +57,7 @@ export class BrokerSupervision {
         await this.options.processes.proveDeath(attempt.phase.handle);
       }
       for (const record of brokerOwnedPhysicalScopes(coverage.registry).filter(record => record.owner.jobId === value.jobId && record.kind === "push_read")) {
-        if (record.unproven || !record.physical) throw hold();
+        if (record.unproven || record.cleanupPending || !record.physical) throw hold();
         if ("supervisor" in record.physical) await this.options.processes.proveDeath(record.physical);
         else await this.options.processes.proveDiscoveredDeath(record.physical);
       }
@@ -73,7 +77,7 @@ export class BrokerSupervision {
     return this.options.state.acknowledge(target, value.resultDigest);
   }
 
-  async terminate(input: unknown) {
+  protected async terminateKnown(input: unknown) {
     const value = effectScope.parse(input), { state, processes } = this.options;
     // Seal and retain uncertainty before any external operation. One bad scope
     // must not prevent termination of the remaining independently owned scopes.
@@ -107,6 +111,8 @@ export class BrokerSupervision {
       } catch (error) { failures.push(error); }
       for (const probe of attempt.reads ?? []) {
         try {
+          if (probe.physical?.kind === "removed") { await processes.proveReadRemoval(probe); continue; }
+          if (probe.physical?.kind === "removing") continue;
           const target = pushReadPermissionTarget(probe.permission), phase = probe.phase;
           if (phase.kind === "completed") { await processes.proveDeath(phase.receipt.handle); continue; }
           if (phase.kind === "never_launched") {
@@ -147,6 +153,12 @@ export class BrokerSupervision {
     return (await state.snapshot()).attempts.filter(attempt => attempt.jobId === value.jobId);
   }
 
+  async terminate(input: unknown) {
+    const attempts = await this.terminateKnown(input);
+    if (attempts.some(attempt => attempt.reads?.some(probe => probe.physical?.kind === "removing"))) throw hold();
+    return attempts;
+  }
+
   async quiesce(input: unknown) {
     const value = effectScope.parse(input);
     await this.terminate(value);
@@ -160,6 +172,7 @@ export class BrokerSupervision {
 export class JobBroker extends BrokerSupervision {
   private readonly execution: BrokerDispatch;
   private readonly remote: BrokerReadDispatch;
+  private readonly retirement: BrokerReadRetirement;
   private readonly starts: BrokerDispatchOptions["starts"];
   private readonly workspaces: BrokerDispatchOptions["workspaces"];
   private readonly candidates: BrokerDispatchOptions["candidates"];
@@ -172,17 +185,41 @@ export class JobBroker extends BrokerSupervision {
     if (process.getuid?.() !== 0 || process.geteuid?.() !== 0) throw hold();
     super(options); this.execution = new BrokerDispatch(options); this.remote = new BrokerReadDispatch(options); this.workspaces = options.workspaces; this.candidates = options.candidates;
     this.starts = options.starts;
+    this.retirement = new BrokerReadRetirement({ ...options, dispatch: this.remote, cgroupRoot: options.configuration.cgroupRoot });
     this.credentialIdentity = { credentialUid: options.configuration.credentialUid, credentialGid: options.configuration.credentialGid };
   }
   async preflight() {
+    await this.retirement.resumeExisting();
     await this.execution.preflight();
     await this.remote.preflight();
     const coverage = await this.inventory();
     if (coverage.orphanedScopes.length || coverage.changedScopes.length) throw hold();
   }
+  startMaintenance() { this.retirement.startMaintenance(); }
   dispatch(input: unknown) { return this.execution.dispatch(input); }
-  readDispatch(input: unknown) { if (this.closing) return Promise.reject(hold()); return this.remote.dispatch(input); }
-  readStatus(input: unknown) { return this.remote.status(input); }
+  async readDispatch(input: unknown) {
+    if (this.closing) throw hold();
+    const permission = pushReadPermission.parse(input), target = pushReadPermissionTarget(permission);
+    const pending = this.retirement.pending(target); if (pending) await pending;
+    await this.retirement.drainBefore(target);
+    return this.retirement.control(target.original.jobId, async () => {
+      if (this.closing) throw hold();
+      const attempt = await this.options.state.status(target.original), retained = attempt.reads?.find(probe => probe.permission.probeId === target.probeId);
+      if (attempt.reads?.some(probe => probe.permission.probeId !== target.probeId && probe.physical?.kind !== "removed" && probe.phase.kind !== "never_launched")) throw hold();
+      if (retained && canonicalDigest(retained.permission) !== canonicalDigest(permission)) throw new BrokerStateRefused("broker_conflict");
+      if (retained?.physical) {
+        if (retained.physical.kind !== "removed") throw hold();
+        await this.options.processes.proveReadRemoval(retained); return retained;
+      }
+      return this.remote.dispatch(permission);
+    });
+  }
+  async readStatus(input: unknown) {
+    const target = pushReadTarget.parse(input), before = this.retirement.pending(target);
+    const observed = await this.remote.status(target);
+    return { ...observed, settled: observed.settled && !before && !this.retirement.pending(target) && observed.probe.physical?.kind !== "removing" };
+  }
+  readRetire(input: unknown) { if (this.closing) return Promise.reject(hold()); return this.retirement.retire(input); }
   readCandidate(input: unknown, destination: Writable, hooks: { ready(): void; verified(): void }, signal: AbortSignal) {
     const read = brokerCandidateRead.parse(input);
     if (this.closing || (this.artifactSeals.get(read.scope.jobId) ?? 0) >= read.scope.generation) return Promise.reject(hold());
@@ -270,20 +307,28 @@ export class JobBroker extends BrokerSupervision {
   override async adopt(input: unknown) {
     if (this.closing) throw hold();
     const value = brokerAdoption.parse(input); await this.stopArtifactReads({ jobId: value.jobId, generation: value.previousGeneration }); await this.execution.settle(value); await this.remote.settle(value);
-    if (this.closing) throw hold(); return super.adopt(value);
+    await this.retirement.resumeExisting(value); await this.retirement.settle(value);
+    return this.retirement.control(value.jobId, () => { if (this.closing) throw hold(); return super.adopt(value); });
   }
   override async inventory() { return { ...await super.inventory(), inflight: this.execution.inventory(), preparations: [...this.preparations.values()].map(preparation => preparation.scope),
-    artifactReads: [...this.artifactReads].map(([readId, task]) => ({ readId, scope: task.scope, cleanupFailed: task.cleanupFailed })), remoteReads: this.remote.inventory() }; }
+    artifactReads: [...this.artifactReads].map(([readId, task]) => ({ readId, scope: task.scope, cleanupFailed: task.cleanupFailed })), remoteReads: this.remote.inventory(), readRetirements: this.retirement.inventory() }; }
   override async acknowledge(input: unknown) {
     const target = brokerAcknowledgment.parse(input);
     await this.execution.settle(target, target.attemptId);
-    if (!("completion" in target)) return super.acknowledge(input);
     await this.remote.settle(target);
-    const committed = await this.starts.inspectReconciledPush(brokerTarget.strip().parse(target));
-    if (canonicalDigest(committed) !== canonicalDigest(target.completion)) throw hold();
-    await this.options.processes.proveDeath(committed.evidence.original.handle);
-    await this.options.processes.proveDeath(committed.evidence.read.handle);
-    return this.options.state.acknowledgeReconciled(committed);
+    await this.retirement.settle(target);
+    return this.retirement.control(target.jobId, async () => {
+      if (!("completion" in target)) return super.acknowledge(input);
+      const committed = await this.starts.inspectReconciledPush(brokerTarget.strip().parse(target));
+      if (canonicalDigest(committed) !== canonicalDigest(target.completion)) throw hold();
+      await this.options.processes.proveDeath(committed.evidence.original.handle);
+      const attempt = await this.options.state.status(committed.target), probe = attempt.reads?.find(probe => probe.permission.probeId === committed.evidence.read.permission.probeId);
+      if (probe?.physical?.kind === "removed") {
+        if (attempt.phase.kind !== "retired" || !attempt.phase.reconciliation || canonicalDigest(attempt.phase.reconciliation.retired.receipt.completion) !== canonicalDigest(committed)) throw hold();
+        await this.options.processes.proveReadRemoval(probe);
+      } else await this.options.processes.proveDeath(committed.evidence.read.handle);
+      return this.options.state.acknowledgeReconciled(committed);
+    });
   }
   override async terminate(input: unknown) {
     const scope = effectScope.parse(input), failures: unknown[] = [];
@@ -291,9 +336,13 @@ export class JobBroker extends BrokerSupervision {
     const readers = this.stopArtifactReads(scope); void readers.catch(() => {});
     const preparation = this.preparations.get(scope.jobId);
     try { await this.execution.seal(scope); } catch (error) { failures.push(error); }
-    const results = await Promise.allSettled([super.terminate(scope), this.execution.settle(scope), this.remote.settle(scope), remoteSeal, readers]);
+    const results = await Promise.allSettled([super.terminateKnown(scope), this.execution.settle(scope), this.remote.settle(scope), remoteSeal, readers]);
     failures.push(...results.flatMap(result => result.status === "rejected" ? [result.reason] : []));
     if (preparation) await Promise.allSettled([preparation.work]);
+    try {
+      await this.retirement.resumeExisting(scope); await this.retirement.settle(scope);
+      await this.retirement.control(scope.jobId, () => super.terminate(scope));
+    } catch (error) { failures.push(error); }
     if (failures.length) throw new BrokerCleanupRefused(failures);
     this.remote.releaseSeal(scope);
     return (await this.options.state.snapshot()).attempts.filter(attempt => attempt.jobId === scope.jobId);
@@ -302,6 +351,7 @@ export class JobBroker extends BrokerSupervision {
     if (this.closing) return this.closing;
     this.execution.stopAdmission();
     this.remote.stopAdmission();
+    this.retirement.stopMaintenance();
     this.closing = (async () => {
       const failures: unknown[] = [];
       try {
@@ -317,6 +367,7 @@ export class JobBroker extends BrokerSupervision {
       this.remote.cancelAll();
       try { await this.execution.settleAll(); } catch (error) { failures.push(error); }
       try { await this.remote.settle(); } catch (error) { failures.push(error); }
+      try { await this.retirement.shutdown(); } catch (error) { failures.push(error); }
       try {
         const coverage = await this.inventory();
         if (coverage.orphanedScopes.length || coverage.changedScopes.length || coverage.artifactReads.length || coverage.remoteReads.length || coverage.scopes.some(scope => scope.populated || scope.pids.length)) throw hold();

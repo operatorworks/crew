@@ -5,6 +5,7 @@ import { contentText, fauxAssistantMessage, fauxToolCall, type Context } from "@
 import { brokerWorkerFacts } from "../../../src/service/job-broker-facts.ts";
 import { gitObjectId, encodeGitCommit } from "../../../src/service/job-git-objects.ts";
 import { canonicalDigest } from "../../../src/service/canonical-json.ts";
+import { pushReadPermissionTarget } from "../../../src/service/job-push-readback-contract.ts";
 import { codingJson } from "../../../src/service/coding-json.ts";
 import { effectCompletion, effectRetirement, retirementMatchesCompletion } from "../../../src/service/job-effect-contract.ts";
 import { operationEffectTarget, operationEffectAcknowledgment, operationEffectRetirement } from "../../../src/service/job-operation-effects.ts";
@@ -238,6 +239,13 @@ export async function checkoutJourney(input: { store: MemberStore; auth: DeviceA
   const acknowledged = await input.effects.acknowledge(operationEffectAcknowledgment(saved.checkout));
   const repeatedRetirement = operationEffectRetirement(saved.checkout, acknowledged);
   assert.equal(retirementMatchesCompletion(saved.completion, repeatedRetirement), true);
+  const pushed = effectCompletion.parse(saved.pushed.state); assert.equal(pushed.version, 3); if (pushed.version !== 3) assert.fail();
+  const pushStatus = await input.effects.status(operationEffectTarget(saved.pushed)); assert.equal(pushStatus.backend, "broker"); if (pushStatus.backend !== "broker") assert.fail();
+  const removedRead = pushStatus.attempt.reads?.find(probe => probe.permission.probeId === pushed.evidence.read.permission.probeId);
+  assert.equal(removedRead?.physical?.kind, "removed", "The post-COMMIT hook must finish actual reader cleanup before releasing the result");
+  assert.equal(removedRead?.phase.kind, "completed"); if (removedRead?.phase.kind !== "completed") assert.fail();
+  assert.deepEqual(removedRead.phase.receipt, pushed.evidence.read, "Physical removal retains the entire immutable read receipt");
+  assert.equal((await input.effects.readRetire(pushReadPermissionTarget(pushed.evidence.read.permission))).kind, "removed", "Repeated retirement rechecks physical absence");
   for(const operation of [saved.qualified,saved.notRun,saved.committed,saved.pushed,saved.refrozen]) {
     const acknowledged=await input.effects.acknowledge(operationEffectAcknowledgment(operation));
     const retirement = operationEffectRetirement(operation, acknowledged);
@@ -262,7 +270,7 @@ export async function checkoutJourney(input: { store: MemberStore; auth: DeviceA
   return { kind: "passed", realRootFetch: true, realRuntimeCheckout: true, independentGitReadback: true,
     actualSqlPhysicalReceipts: checkoutSqlPhysicalReceipts, nativeModelCalls: checkoutModelCalls, fullInstalledResultDeliveredAndAcknowledged: true,
     actualReadonlyQualificationContainer:true,sourceWriteRefused:true,freshOutputsWritable:true,treeBoundReportDelivered:true,notRunWithoutContainer:true,
-    actualBrokerCommit:true,actualBrokerPush:true,postMutationDeathRecoveredBySeparateReadonlyNativeWorker:true,verifiedPushAdoptedByOwner:true,fullPushAckRepeatedAfterNewGeneration:true,publishedBranch:`codex/crew-${key.jobId}`,publishedTarget:saved.publishedTarget,committedSourceRetained:true,refreezeUsesCommittedTrackedSource:true,
+    actualBrokerCommit:true,actualBrokerPush:true,postMutationDeathRecoveredBySeparateReadonlyNativeWorker:true,verifiedPushAdoptedByOwner:true,fullPushAckRepeatedAfterNewGeneration:true,winningReaderPhysicallyRemovedAfterCommittedAcknowledgment:true,immutableReadReceiptRetainedAfterRemoval:true,repeatedRetirementVerifiedAbsence:true,publishedBranch:`codex/crew-${key.jobId}`,publishedTarget:saved.publishedTarget,committedSourceRetained:true,refreezeUsesCommittedTrackedSource:true,
     actualRootCandidate: saved.candidate, rootCopyRecoveredAfterServiceDeath: true, verifiedCandidateAdoptedByOwner: true,
     retiredReadbackAndRepeatedAckPreservedResult: true, staleSqlAckRefused: true, existingAllocatedJobReused: true, containerId: saved.containerId };
 }

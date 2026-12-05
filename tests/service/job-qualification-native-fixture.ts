@@ -40,6 +40,7 @@ export async function qualifyNativeNotRun(input: { f: Awaited<ReturnType<typeof 
   const starts = new JobPhysicalStarts(f.pool), operations = new JobOperations(), actor = await observeCandidateActor();
   let retained: z.infer<typeof runtimeQualificationStorageAttempt> | undefined, dispatches = 0, failure: unknown;
   const relay = new JobToolRelay({ store: f.store, runtime: { async progress() { return { kind: "unavailable" }; } }, effects: {
+    async readRetire() { throw new Error("Unexpected physical read retirement in this controlled fixture"); },
     async readCandidateSource() { throw new Error("Qualification must not read the mutable checkout source"); },
     async readPublicationSource() { throw new Error("Unexpected publication read in this fixture"); },
     async dispatch(value) {

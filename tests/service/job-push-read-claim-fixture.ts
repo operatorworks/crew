@@ -48,11 +48,16 @@ export async function exerciseCommittedPushAdoption(input: Parameters<typeof pre
   } finally { await writer.query("ROLLBACK"); writer.release(); }
   let settled = false, dispatches = 0, inspections = 0;
   const callbacks = {
+    async readRetire(input) {
+      assert.deepEqual(input, target);
+      assert.equal((await starts.inspectPushReadRetirement(target)).kind, "nonselected", "Controlled retirement follows independent committed SQL eligibility");
+      return { kind: "removed" as const, target, certificateDigest: canonicalDigest(terminal) };
+    },
     async readDispatch(input) { assert.deepEqual(input, permission); dispatches++; return { permission, phase: { kind: "completed", receipt: read } }; },
     async readStatus(input) { assert.deepEqual(input, target); inspections++; return brokerApiReplies.read_status.parse({ version: 1, action: "read_status",
       identity: { installationId: permission.installationId, instanceId: permission.instanceId, policyDigest: "e".repeat(64) }, settled,
       probe: { permission, phase: { kind: "completed", receipt: read } } }); },
-  } satisfies Pick<JobEffects, "readDispatch" | "readStatus">;
+  } satisfies Pick<JobEffects, "readDispatch" | "readStatus" | "readRetire">;
   const directory = await mkdtemp(join(tmpdir(), "crew-push-read-controller-"));
   try {
     const unavailable = async () => { throw new Error("A released recovery reader cannot start a model or coding effect"); };

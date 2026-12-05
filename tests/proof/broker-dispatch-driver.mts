@@ -98,10 +98,12 @@ try {
   const beforeMissing = await broker.inventory();
   await assert.rejects(broker.readDispatch(missingPermission), BrokerClientRefused);
   await assert.rejects(broker.readStatus(missingTarget), BrokerClientRefused);
+  await assert.rejects(broker.readRetire(missingTarget), BrokerClientRefused);
   await until(async () => !(await broker.inventory()).remoteReads?.length);
   const afterMissing = await broker.inventory();
   assert.deepEqual(afterMissing.registry, beforeMissing.registry);
   assert.deepEqual(afterMissing.scopes, beforeMissing.scopes);
+  assert.deepEqual(afterMissing.readRetirements, beforeMissing.readRetirements, "A missing target cannot manufacture pending physical cleanup");
   await sshSourcesUnloaded();
   assert.equal((await lstat(config.credentialsFile, { bigint: true })).atimeNs, before.atimeNs);
   const workspace = await broker.prepareWorkspace({ jobId: config.sql.jobId, generation: 1, adoptionId });

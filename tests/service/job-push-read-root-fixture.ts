@@ -11,14 +11,31 @@ import { brokerAttempt, brokerAttemptIds, brokerIntent, brokerTarget, brokerRegi
 import { brokerCoverage, brokerCoverageSettledFor, brokerCoverageHasNoWriters } from "../../src/service/job-broker-api-contract.ts";
 import { brokerPushReadProbe } from "../../src/service/job-broker-read-state-contract.ts";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
-import { pushReadPermission, pushReadPermissionTarget, pushReadReceipt, pushReconciledCompletion, reconciledPushResult, verifiedPushReadReceipt } from "../../src/service/job-push-readback-contract.ts";
+import { pushReadPermission, pushReadPermissionTarget, pushReadReceipt, pushReconciledCompletion, pushReconciledRetirement, reconciledPushResult, verifiedPushReadReceipt } from "../../src/service/job-push-readback-contract.ts";
+import { brokerWorkspaceLease } from "../../src/service/job-workspace-contract.ts";
+import { brokerReadRemovalPlan, brokerReadRemovalCertificate } from "../../src/service/job-broker-read-removal-contract.ts";
 
 const registryReply = z.union([z.strictObject({ result: z.unknown() }), z.strictObject({ code: z.string() })]);
 
 /** Actual locked registry processes and SIGKILL/restart, using controlled
  * process metadata and pipe handoffs. No native reader or committed SQL grant. */
 export async function exerciseRootPushReadState(input: { original: z.infer<typeof brokerAttempt>; receipt: z.infer<typeof pushReadReceipt> }) {
-  const original = brokerAttempt.parse(input.original), receipt = pushReadReceipt.parse(input.receipt), permission = receipt.permission;
+  // Rebind this controlled Root-only copy to a canonical lease. The source SQL
+  // fixture's arbitrary digest has no lease preimage and cannot pin a remover.
+  const prior = brokerAttempt.parse(input.original), supplied = pushReadReceipt.parse(input.receipt);
+  if (prior.phase.kind !== "uncertain" || prior.phase.launch.kind !== "spent" || !prior.phase.death) assert.fail();
+  const views = supplied.handle.views;
+  const lease = brokerWorkspaceLease.parse({ jobId: prior.jobId, projectId: views.projectId, phase: "ready", policyDigest: "a".repeat(64),
+    bytes: views.hardBytes, inodes: views.hardInodes, poolUuid: randomUUID(), device: views.device, root: "/var/lib/crew/controlled-root-state",
+    rootInode: views.rootInode, credentialUid: supplied.handle.credentialUid, credentialGid: supplied.handle.credentialUid });
+  const prepared = { ...prior.prepared, workspaceLeaseDigest: canonicalDigest(lease) };
+  const reboundTarget = { ...brokerTarget.strip().parse(prior), preparedDigest: canonicalDigest(prepared) };
+  const launch = { ...prior.phase.launch, handle: { ...prior.phase.launch.handle, workspaceLeaseDigest: canonicalDigest(lease) }, start: { ...prior.phase.launch.start, ...reboundTarget } };
+  const original = brokerAttempt.parse({ ...prior, ...reboundTarget, prepared, phase: { ...prior.phase, launch } });
+  const originalEvidence = { target: reboundTarget, handle: launch.handle, start: launch.start, death: prior.phase.death, exit: prior.phase.closeObservation ?? { kind: "unobserved" } };
+  const permission = pushReadPermission.parse({ ...supplied.permission, original: reboundTarget, originalEvidenceDigest: canonicalDigest(originalEvidence), workspaceLeaseDigest: canonicalDigest(lease) });
+  const receipt = pushReadReceipt.parse({ ...supplied, permission, handle: { ...supplied.handle, workspaceLeaseDigest: canonicalDigest(lease) },
+    start: { ...supplied.start, ...pushReadPermissionTarget(permission) } });
   const scope = { jobId: original.jobId, generation: original.generation }, target = brokerTarget.strip().parse(original);
   assert.equal(original.phase.kind, "uncertain"); if (original.phase.kind !== "uncertain" || original.phase.launch.kind !== "spent" || !original.phase.death) assert.fail();
   const phase = original.phase; if (phase.launch.kind !== "spent") assert.fail();
@@ -149,14 +166,51 @@ export async function exerciseRootPushReadState(input: { original: z.infer<typeo
     const completion = pushReconciledCompletion.parse({ version: 3, kind: "completed", target,
       result: reconciledPushResult(read), evidence: { backend: "broker", kind: "push_readback", read,
         original: { target, handle: originalLaunch.handle, start: originalLaunch.start, exit: phase.closeObservation ?? { kind: "unobserved" }, death: phase.death } } });
+    const acknowledgment = pushReconciledRetirement.parse({ version: 3, target, resultDigest: canonicalDigest(completion.result), completionDigest: canonicalDigest(completion),
+      retired: { backend: "broker", receipt: { kind: "push_readback", completion } } });
+    const pin = (inode: string) => ({ device: lease.device, inode });
+    const planBody = { version: 1, target: readTarget, terminalDigest: canonicalDigest({ kind: "read", receipt }),
+      authority: { kind: "acknowledged", completionDigest: canonicalDigest(completion), acknowledgmentDigest: canonicalDigest(acknowledgment) },
+      lease, handle: receipt.handle, death: receipt.death, pins: { root: pin(lease.rootInode), work: pin(views.workInode),
+        parents: { home: pin("101"), tmp: pin("102"), output: pin("103") }, children: { home: pin(views.homeInode), tmp: pin(views.tmpInode), output: pin(views.outputInode) },
+        cgroupRoot: { device: "1", inode: "104" } } };
+    const plan = brokerReadRemovalPlan.parse({ ...planBody, evidenceDigest: canonicalDigest(planBody) });
+    const inspection = { kind: "acknowledged", target: readTarget, terminal: { kind: "read", receipt }, completion, acknowledgment };
+    const certificateBody = { version: 1, plan, absent: { scope: true, home: true, tmp: true, output: true } };
+    const certificate = brokerReadRemovalCertificate.parse({ ...certificateBody, evidenceDigest: canonicalDigest(certificateBody) });
+    assert.deepEqual(await current.call("read-removing", { target: readTarget, inspection, plan }), { code: "broker_recovery_required" }, "Root requires its own full ACK before selected physical removal");
+    assert.deepEqual(await current.call("read-removed", { target: readTarget, certificate }), { code: "broker_recovery_required" }, "Absence alone cannot create physical retirement");
     assert.deepEqual(await current.call("ack-reconciled", completion), { code: "broker_recovery_required" }, "A winning read cannot hide another unproven reader");
     const { evidenceDigest: _, ...deathBody } = receipt.death;
     const nextDeath = { ...deathBody, attemptId: nextPermission.probeId };
     result(await current.call("read-death", nextTarget, { ...nextDeath, evidenceDigest: canonicalDigest(nextDeath) }));
-    const retired = brokerAttempt.parse(result(await current.call("ack-reconciled", completion)));
+    let retired = brokerAttempt.parse(result(await current.call("ack-reconciled", completion)));
     assert.equal(retired.phase.kind, "retired"); if (retired.phase.kind !== "retired") assert.fail();
     assert.deepEqual(retired.phase.reconciliation?.retired.receipt.completion, completion);
     assert.deepEqual(await current.call("ack", target, retired.phase.resultDigest), { code: "broker_conflict" }, "A result digest alone cannot acknowledge the semantic completion");
+    assert.deepEqual(retired.phase.reconciliation, acknowledgment);
+    const removing = brokerPushReadProbe.parse(result(await current.call("read-removing", { target: readTarget, inspection, plan })));
+    assert.equal(removing.physical?.kind, "removing"); assert.deepEqual(removing.phase, completed.phase);
+    const pendingRegistry = brokerRegistry.parse(result(await current.call("snapshot")));
+    const known = brokerOwnedPhysicalScopes(pendingRegistry).flatMap(record => record.physical ? [{ attemptId: record.attemptId, cgroupInode: record.physical.cgroupInode, populated: false, pids: [] }] : []);
+    const pendingCoverage = brokerCoverage.parse({ ...coverage, registry: pendingRegistry, scopes: known });
+    assert.equal(brokerCoverageHasNoWriters(pendingCoverage, scope), false, "Proven death cannot conceal pending physical removal");
+    assert.deepEqual(await current.call("adopt", { jobId: scope.jobId, previousGeneration: scope.generation, adoptionId: randomUUID() }), { code: "broker_recovery_required" });
+    await current.kill(); current = null; current = await connect();
+    assert.deepEqual(result(await current.call("read-status", readTarget)), removing, "Crash preserves the exact durable removal intent");
+    const removed = brokerPushReadProbe.parse(result(await current.call("read-removed", { target: readTarget, certificate })));
+    assert.deepEqual(result(await current.call("read-removed", { target: readTarget, certificate })), removed);
+    assert.deepEqual(removed.phase, completed.phase);
+    const removedRegistry = brokerRegistry.parse(result(await current.call("snapshot")));
+    assert.ok(brokerAttemptIds(removedRegistry).includes(permission.probeId));
+    assert.equal(brokerOwnedPhysicalScopes(removedRegistry).some(record => record.attemptId === permission.probeId), false);
+    assert.ok(brokerOwnedPhysicalScopes(removedRegistry).some(record => record.attemptId === target.attemptId), "Original source scope remains retained");
+    const originalScopes = known.filter(record => record.attemptId !== permission.probeId), recreated = known.find(record => record.attemptId === permission.probeId); assert.ok(recreated);
+    const removedCoverage = brokerCoverage.parse({ ...pendingCoverage, registry: removedRegistry, scopes: originalScopes });
+    assert.equal(brokerCoverageHasNoWriters(removedCoverage, scope), true);
+    const orphaned = brokerCoverage.parse({ ...removedCoverage, scopes: [...originalScopes, recreated], orphanedScopes: [recreated] });
+    assert.equal(brokerCoverageHasNoWriters(orphaned, scope), false, "A recreated removed ID is an orphan even with its previous inode");
+    retired = brokerAttempt.parse(result(await current.call("status", target)));
     result(await current.call("adopt", { jobId: scope.jobId, previousGeneration: scope.generation, adoptionId: randomUUID() }));
     assert.deepEqual(result(await current.call("ack-reconciled", completion)), retired, "The full original ACK remains repeatable after generation adoption");
     await current.kill(); current = null; current = await connect();

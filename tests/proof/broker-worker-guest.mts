@@ -37,6 +37,7 @@ export async function qualifyBrokerWorker(leases: z.infer<typeof brokerWorkspace
   const registry = await state.snapshot();
   let actualDeathReceipts = 0;
   const readWorkerReceipts: object[] = [];
+  const readerPhysicalRemovals: object[] = [];
   let receiver: Awaited<ReturnType<typeof brokerSshReceiver>> | null = null;
   async function run(input: z.infer<typeof brokerWorkerInput>, lease: z.infer<typeof brokerWorkspaceLease>, body: Buffer, succeeds: boolean) {
     const attemptId = input.intent.attemptId, token = randomBytes(32).toString("hex"), scope = join(cgroupRoot, `crew-attempt-${attemptId}`);
@@ -146,7 +147,7 @@ export async function qualifyBrokerWorker(leases: z.infer<typeof brokerWorkspace
       assert.ok(pushed?.facts.kind === "push");
       assert.equal(await receiver.branch(`refs/heads/codex/crew-${lease.jobId}`), next.facts.commit.hex);
       const now = Date.now();
-      const reads = await qualifyPushReadWorker({ lease, processes, prior: expected.id, worker: pushReadWorkerInput.parse({
+      const { receipts: reads, removals } = await qualifyPushReadWorker({ lease, processes, prior: expected.id, worker: pushReadWorkerInput.parse({
         version: 1, credentials: await receiver.load(push), programs, maxBytes: lease.bytes, permission: {
           version: 1, kind: "push_readback", probeId: randomUUID(), ordinal: 1, original: brokerTarget.strip().parse(pushedInput.intent),
           originalEvidenceDigest: canonicalDigest({ controlled: true }), plan: push.plan, bindingRevision: 1,
@@ -154,6 +155,7 @@ export async function qualifyBrokerWorker(leases: z.infer<typeof brokerWorkspace
           installationId: registry.installationId, instanceId: registry.instanceId, readEpoch: 1, installationReadEpoch: 1,
           reservedAt: new Date(now).toISOString(), claimBy: new Date(now + 150000).toISOString(), windowDeadline: new Date(now + 600000).toISOString() } }) });
       readWorkerReceipts.push(...reads); actualDeathReceipts += reads.length;
+      readerPhysicalRemovals.push(...removals);
       assert.equal(await receiver.receivePackInvocations(), beforePush + 1, "Read-only probes cannot send another receive-pack request");
       const home = join(lease.root, "home", pushedInput.intent.attemptId);
       assert.ok((await readFile(join(home, "identity.pub"), "utf8")).startsWith("ssh-ed25519 "));
@@ -170,7 +172,7 @@ export async function qualifyBrokerWorker(leases: z.infer<typeof brokerWorkspace
     }
     assert.ok(receiver.authenticated() >= 6);
     return { privateWorker: "passed", gitVersion, actualNativeGatedWorkers: 16 + readWorkerReceipts.length, actualDeathReceipts, formats: ["sha1", "sha256"],
-      separateReadOnlyWorkers: readWorkerReceipts.length, readOnlyRepositoryUnchanged: true, readWorkerReceipts,
+      separateReadOnlyWorkers: readWorkerReceipts.length, readOnlyRepositoryUnchanged: true, readWorkerReceipts, readerPhysicalRemovals,
       postReceiveMutationBarriers: 2, receivePackInvocations: await receiver.receivePackInvocations(), noOpReceivePacksCounted: true, refusedReceivePacksCounted: true, readbacksSentNoReceivePack: true,
       exactFrozenBytesModesAndCommit: true, corruptBlobRefusedBeforeCommit: true, immutableBundleBytes: true,
       actualAuthenticatedSsh: true, onlySelectedKeyInMemoryAgent: true, mismatchedRemoteTipRefused: true,

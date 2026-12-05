@@ -6,7 +6,7 @@ import { effectScope, operationResult } from "./job-operation-contract.ts";
 import { physicalStartReceipt, physicalStartTarget } from "./job-physical-start-contract.ts";
 import { brokerViewReceipt } from "./job-broker-launch-contract.ts";
 import { brokerHandle, brokerScope, brokerDeath, brokerExit, brokerRegistryIdentity } from "./job-broker-process-contract.ts";
-import { brokerPushReadProbe, brokerPushReadScope, brokerPushReadUnproven } from "./job-broker-read-state-contract.ts";
+import { brokerPushReadProbe, brokerPushReadScope, brokerPushReadUnproven, brokerPushReadCleanupPending } from "./job-broker-read-state-contract.ts";
 import { pushReadbackPolicy, pushReconciledRetirement } from "./job-push-readback-contract.ts";
 import { brokerReadAdmission } from "./job-broker-read-contract.ts";
 export { brokerActor, brokerScope, brokerScopeInventoryEntry, brokerHandle, brokerDeath, brokerExit, brokerRegistryIdentity } from "./job-broker-process-contract.ts";
@@ -121,6 +121,15 @@ export const brokerAttempt = brokerIntent.safeExtend({ phase: brokerPhase,
       probe.permission.workspaceLeaseDigest !== prepared.workspaceLeaseDigest)) return false;
   }
   const phase = value.phase, facts = phase.kind === "uncertain" ? phase.launch : phase;
+  for (const probe of value.reads ?? []) {
+    if (!probe.physical) continue;
+    const plan = probe.physical.kind === "removing" ? probe.physical.plan : probe.physical.certificate.plan;
+    if (plan.authority.kind === "acknowledged" && (phase.kind !== "retired" || !phase.reconciliation ||
+      plan.authority.completionDigest !== phase.reconciliation.completionDigest ||
+      plan.authority.acknowledgmentDigest !== canonicalDigest(phase.reconciliation))) return false;
+    if (phase.kind === "retired" && phase.reconciliation && phase.reconciliation.retired.receipt.completion.evidence.read.permission.probeId === probe.permission.probeId &&
+      plan.authority.kind !== "acknowledged") return false;
+  }
   if (phase.kind === "retired" && phase.reconciliation) {
     const acknowledgment = phase.reconciliation, completion = acknowledgment.retired.receipt.completion, original = completion.evidence.original;
     const selected = value.reads?.find(probe => probe.permission.probeId === completion.evidence.read.permission.probeId);
@@ -184,15 +193,15 @@ export const brokerRegistry = brokerRegistryIdentity.extend({ version: z.literal
  * readers whose original mutation is already quiesced. */
 export function brokerOwnedPhysicalScopes(value: { attempts: BrokerAttempt[] }) {
   const records: Array<{ kind: "original" | "push_read"; owner: z.infer<typeof brokerTarget>; attemptId: string;
-    physical: ReturnType<typeof brokerAttemptScope>; unproven: boolean }> = [];
+    physical: ReturnType<typeof brokerAttemptScope>; unproven: boolean; cleanupPending: boolean }> = [];
   for (const attempt of value.attempts) {
     const owner = brokerTarget.strip().parse(attempt), phase = attempt.phase;
     records.push({ kind: "original", owner, attemptId: attempt.attemptId, physical: brokerAttemptScope(attempt),
-      unproven: phase.kind !== "completed" && phase.kind !== "retired" && !(phase.kind === "uncertain" && phase.death) });
+      unproven: phase.kind !== "completed" && phase.kind !== "retired" && !(phase.kind === "uncertain" && phase.death), cleanupPending: false });
     for (const probe of attempt.reads ?? []) {
-      if (probe.phase.kind === "never_launched" || probe.phase.kind === "uncertain" && probe.phase.launch.kind === "not_started") continue;
+      if (probe.physical?.kind === "removed" || probe.phase.kind === "never_launched" || probe.phase.kind === "uncertain" && probe.phase.launch.kind === "not_started") continue;
       records.push({ kind: "push_read", owner, attemptId: probe.permission.probeId,
-        physical: brokerPushReadScope(probe), unproven: brokerPushReadUnproven(probe) });
+        physical: brokerPushReadScope(probe), unproven: brokerPushReadUnproven(probe), cleanupPending: brokerPushReadCleanupPending(probe) });
     }
   }
   return records;
