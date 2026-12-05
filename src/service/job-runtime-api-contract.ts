@@ -1,13 +1,14 @@
 import { z } from "zod";
 import { canonicalDigest } from "./canonical-json.ts";
 import { effectScope } from "./job-operation-contract.ts";
-import { runtimeAdoption, runtimeRegistry, type RuntimeAttempt } from "./job-runtime-state.ts";
+import { runtimeAdoption, runtimeRegistry, runtimeAttemptSettled, type RuntimeAttempt } from "./job-runtime-state.ts";
 import { egressCoverage } from "./job-egress-coverage.ts";
 
 const containerId = z.string().regex(/^[a-f0-9]{64}$/);
 export const maximumRuntimeReplyBytes = 64 * 1024 ** 2;
 export function runtimeContainerId(attempt: RuntimeAttempt) {
   const phase = attempt.phase;
+  if ("report" in phase && phase.report.kind === "run") return phase.report.execution.kind === "completed" ? phase.report.execution.exit.containerId : phase.report.execution.termination.containerId;
   return "containerId" in phase ? phase.containerId : "exit" in phase ? phase.exit.containerId : null;
 }
 export const runtimeContainerInventory = z.strictObject({ containerId, name: z.string().min(1).max(512),
@@ -52,7 +53,7 @@ export function runtimeCoverageHasNoJobWriters(value: z.infer<typeof runtimeCove
   return !value.orphanedContainerIds.length && !value.changedContainerIds.length && !value.network.unverifiedResources.length && !runtimeUnrecognizedJobEndpoints(value).length &&
     !value.network.proxies.some(proxy => proxy.jobId === scope.jobId) && !value.network.networks.some(network => network.jobId === scope.jobId) &&
     !value.registry.network?.leases.some(lease => lease.jobId === scope.jobId) && attempts.every(attempt =>
-    ["completed", "retired", "cancelled"].includes(attempt.phase.kind) || (attempt.phase.kind === "uncertain" && attempt.phase.termination)) &&
+    runtimeAttemptSettled(attempt)) &&
     !value.containers.some(container => attempts.some(attempt => runtimeContainerId(attempt) === container.containerId || `/${attempt.containerName}` === container.name));
 }
 // A replay reports the saved adoption even after sealing; callers granting

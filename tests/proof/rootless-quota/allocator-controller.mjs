@@ -141,7 +141,7 @@ try {
   const runtimeRoot = '/home/crew-rootless-probe/runtime-operation-proof';
   mkdirSync(runtimeRoot, { mode: 0o700 }); chownSync(runtimeRoot, config.execution.uid, config.execution.gid);
   for (const directory of ['state', 'output']) { mkdirSync(join(runtimeRoot, directory), { mode: 0o700 }); chownSync(join(runtimeRoot, directory), config.execution.uid, config.execution.gid); }
-  const runtimeConfig = { directory: join(runtimeRoot, 'state'), installationId: config.installationId, policyDigest: registry().policyDigest,
+  const runtimeConfig = { protocolVersion: 4, directory: join(runtimeRoot, 'state'), installationId: config.installationId, policyDigest: registry().policyDigest,
     effectsSocket: '/run/crew-job-runtime-proof/effects/control.sock', overflowJobId: randomUUID(),
     api: { socket: '/run/crew-job-runtime-proof/api/runtime.sock', executionUid: config.execution.uid, executionGid: config.execution.gid, clientGid: 61001 },
     namespace: { rootlessDirectory: '/opt/crew-rootless-probe-29.10.1', helper: '/opt/crew-rootless-probe-29.10.1/egress-fixtures/job-network-guard', home: '/home/crew-rootless-probe' },
@@ -156,7 +156,7 @@ try {
     ipv4Prefix: '10.240', ipv6Prefix: 'fd69:7:6372', dns: '10.240.255.12', controls: ['8.8.8.8', '2606:4700:4700::1111'] };
   ownedBroker = await startOwnedBroker({ workspaces: runtimeConfig.workspaces, installationId: config.installationId, executionUid: config.execution.uid,
     databaseUrl: process.env.CREW_RELAY_DATABASE_URL, node, output });
-  const productionConfig = { version: 2, installationId: runtimeConfig.installationId, directory: runtimeConfig.directory, docker: runtimeConfig.docker,
+  const productionConfig = { version: 3, installationId: runtimeConfig.installationId, directory: runtimeConfig.directory, docker: runtimeConfig.docker,
     workspaces: runtimeConfig.workspaces, egress: runtimeConfig.egress, api: runtimeConfig.api,
     checkout: { broker: ownedBroker.client, databaseUrl: process.env.CREW_RELAY_DATABASE_URL } };
   runtimeConfig.policyDigest = (await import('./app/src/service/job-runtime-service.ts')).jobRuntimePolicyDigest(productionConfig);
@@ -164,7 +164,7 @@ try {
   writeFileSync(runtimeConfig.runtimeConfigurationPath, JSON.stringify(productionConfig), { mode: 0o640 }); chownSync(runtimeConfig.runtimeConfigurationPath, 0, config.execution.gid);
   const checkoutAccess = JSON.parse(command('/usr/sbin/runuser', ['--user', 'crew-rootless-probe', '--', '/usr/bin/env', '-i', node,
     join(base, 'app/tests/proof/job-runtime/runtime2-access.mts'), runtimeConfig.runtimeConfigurationPath]));
-  assert.equal(checkoutAccess.checkoutConfigurationVersion, 2); assert.equal(checkoutAccess.stagedSqlDriverConnected, true);
+  assert.equal(checkoutAccess.checkoutConfigurationVersion, 3); assert.equal(checkoutAccess.stagedSqlDriverConnected, true);
   writeFileSync(join(runtimeRoot, 'output/checkout-runtime-access.json'), JSON.stringify(checkoutAccess));
   const runtimeConfigPath = join(runtimeRoot, 'config.json'); writeFileSync(runtimeConfigPath, JSON.stringify(runtimeConfig), { mode: 0o600 }); chownSync(runtimeConfigPath, config.execution.uid, config.execution.gid);
   dnsCapture = await startDnsCapture(output);

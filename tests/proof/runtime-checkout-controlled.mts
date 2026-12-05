@@ -30,7 +30,7 @@ const workspaceConfig = { socket: "/controlled/allocator.sock", poolPath, poolUu
 const dockerConfig = { socket: "/controlled/docker.sock", imageId: "sha256:" + "a".repeat(64) };
 const brokerConfig = { socket: "/controlled/broker.sock", clientGid: 4000, identity };
 const policyDigest = runtimePolicyDigest({ version: 2, docker: dockerConfig, workspaces: workspaceConfig, networkPolicyDigest: "c".repeat(64), broker: brokerConfig });
-const state = await RuntimeState.open({ directory: config.directory, installationId, policyDigest });
+const state = await RuntimeState.open({ directory: config.directory, installationId, policyDigest, protocolVersion: 3 });
 const observations = new Map<string, z.infer<typeof containerObservation>>();
 const requests = new Map<string, ReturnType<typeof runtimeCheckoutDispatch.parse>>();
 const adopted = new Map<string, string>();
@@ -103,13 +103,13 @@ const options: ConstructorParameters<typeof JobRuntime>[0] = { state,
       return { kind: "created" as const, request, receipt };
     } },
   networks: { policyDigest: "c".repeat(64), acquire: unused, async release() {}, async inventory() { return { networks: [], proxies: [], unverifiedResources: [] }; } },
-  checkout: { kind: "enabled", async close() { closeCalls++; },
+  checkout: { kind: "enabled", qualification: "disabled", async close() { closeCalls++; },
     starts: { async claim(input) {
       counts.claimed++; const request = physicalStartRequest.parse(input);
       if (mode === "claim_pending") { entered.resolve(); await release.promise; }
       return { kind: "claimed", receipt: physicalStartReceipt.parse({ ...request, version: 1, catalogDigest: "d".repeat(64), claimedAt: new Date().toISOString() }) };
     } },
-    broker: { config: brokerConfig, async readArtifact(input, destination, signal) {
+    broker: { config: brokerConfig, withCandidate: unused, inventory: unused, async readArtifact(input, destination, signal) {
       counts.reads++; const request = brokerArtifactRead.parse(input), bytes = request.artifact === "bundle" ? bundle : source;
       if (mode === "stream_pending") {
         try {

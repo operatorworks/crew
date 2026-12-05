@@ -49,17 +49,17 @@ export async function tunnel(proxy:string,authority:string){
 export async function proxyResponse(proxy:string,url:URL,method='HEAD',tlsName?:string){
  if(url.protocol==='http:')return new Promise<{status:number;headers:import('node:http').IncomingHttpHeaders;body:Buffer}>((resolve,reject)=>{
   const req=httpRequest({hostname:proxy,port:8080,path:url.href,method,headers:{Host:url.host,Connection:'close'},agent:false,timeout:15_000},response=>collect(response).then(resolve,reject));req.on('timeout',()=>req.destroy(new Error('http timeout')));req.on('error',reject);req.end();
- });
+ }).then(response=>({...response,connectStatus:null}));
  if(url.protocol!=='https:'||url.username||url.password||url.hash)throw new Error('invalid fixture URL');
  const joined=await tunnel(proxy,`${url.hostname}:443`);
- if(joined.status!==200){joined.socket.destroy();return{status:joined.status,headers:{},body:Buffer.alloc(0)};}
+ if(joined.status!==200){joined.socket.destroy();return{status:joined.status,headers:{},body:Buffer.alloc(0),connectStatus:joined.status};}
  const name=tlsName??url.hostname.replace(/^\[|\]$/g,'');
  const socket=tlsConnect({socket:joined.socket,servername:name,rejectUnauthorized:true,ALPNProtocols:['http/1.1']});socket.setTimeout(15_000,()=>socket.destroy(new Error('TLS idle timeout')));socket.on('error',()=>{});
  await once(socket,'secureConnect');
  return new Promise<{status:number;headers:import('node:http').IncomingHttpHeaders;body:Buffer}>((resolve,reject)=>{
   const req=httpRequest({hostname:name,port:443,path:url.pathname+url.search,method,headers:{Host:name,Connection:'close'},createConnection:()=>socket},response=>collect(response).then(resolve,reject));
   req.on('error',reject);req.on('timeout',()=>req.destroy(new Error('TLS request timeout')));req.setTimeout(15_000);req.end();
- }).finally(()=>socket.destroy());
+ }).finally(()=>socket.destroy()).then(response=>({...response,connectStatus:200}));
 }
 async function collect(response:import('node:http').IncomingMessage){
  const chunks:Buffer[]=[];let bytes=0;

@@ -155,11 +155,20 @@ public enum ContractValidation {
             _ = try identifier(checkout.fetchOperationId)
         case .case10(let freeze):
             guard freeze.newPaths.count <= 32768, Set(freeze.newPaths.map { Data($0.utf8) }).count == freeze.newPaths.count else { throw CrewFailure.invalidResponse }
-            for value in freeze.newPaths {
-                try text(value, bytes: 4096, nonempty: true)
-                let components = value.split(separator: "/", omittingEmptySubsequences: false)
-                guard !value.hasPrefix("/"), !value.contains("\\"), components.count <= 64,
-                      components.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && !gitMetadataComponent(String($0)) }) else { throw CrewFailure.invalidResponse }
+            for value in freeze.newPaths { try candidatePath(value) }
+        case .case11(let qualification):
+            _ = try identifier(qualification.candidateId)
+            switch qualification.check {
+            case .case1(let check):
+                try text(check.name, bytes: 200, nonempty: true)
+                try text(check.command, bytes: 32768, nonempty: true)
+                let cwd = check.cwd ?? "."
+                try text(cwd, bytes: 1024, nonempty: true)
+                if cwd != "." { try candidatePath(cwd) }
+                guard (1...600000).contains(check.timeoutMs ?? 600000) else { throw CrewFailure.invalidResponse }
+            case .case2(let check):
+                try text(check.name, bytes: 200, nonempty: true)
+                try text(check.reason, bytes: 4096, nonempty: true)
             }
         case .case8(let fetch):
             try repository(fetch.repository.owner, fetch.repository.name)
@@ -173,6 +182,12 @@ public enum ContractValidation {
         }
     }
 
+    private static func candidatePath(_ value: String) throws {
+        try text(value, bytes: 4096, nonempty: true)
+        let components = value.split(separator: "/", omittingEmptySubsequences: false)
+        guard !value.hasPrefix("/"), !value.contains("\\"), components.count <= 64,
+              components.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && !gitMetadataComponent(String($0)) }) else { throw CrewFailure.invalidResponse }
+    }
     private static func gitMetadataComponent(_ value: String) -> Bool {
         let portable = value.replacingOccurrences(of: #"[\u200c-\u200f\u202a-\u202e\u206a-\u206f\ufeff]"#, with: "", options: .regularExpression)
         return portable.range(of: #"^(?:\.git|git~1)[ .]*(?::|$)"#, options: [.regularExpression, .caseInsensitive]) != nil

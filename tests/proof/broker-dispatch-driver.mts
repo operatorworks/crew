@@ -234,7 +234,7 @@ try {
       },
       async terminate() { controlledRuntime.registry.jobs[0].phase = "quiescing"; return []; },
       async quiesce() { controlledRuntime.registry.jobs[0].phase = "quiesced"; },
-      dispatchCheckout: unusedRuntime, dispatch: unusedRuntime, status: unusedRuntime, acknowledge: unusedRuntime, captureWorkspace: unusedRuntime,
+      dispatchQualification: unusedRuntime, dispatchCheckout: unusedRuntime, dispatch: unusedRuntime, status: unusedRuntime, acknowledge: unusedRuntime, captureWorkspace: unusedRuntime,
     } });
   await effects.adopt({ jobId: facadeJob, previousGeneration: 0, adoptionId: randomUUID() });
   const facadeLease = await allocator.allocateBroker(facadeJob), facadeBase = intent(false);

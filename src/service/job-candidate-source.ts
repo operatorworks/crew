@@ -30,7 +30,7 @@ export async function prepareCandidateSource(db: PoolClient, input: unknown) {
   const operationId = z.uuid().parse(rows[0].operation_id), saved = await new JobOperations().get(db, { ownerId: value.ownerId, operationId });
   if (!saved.delivered || saved.kind !== "checkout_repository" || saved.prepared?.kind !== "checkout_repository" || saved.generation === null || saved.generation > value.generation) throw hold();
   const completion = effectCompletion.parse(saved.state), evidence = completion.evidence;
-  if (evidence.backend !== "runtime" || !("kind" in evidence) || evidence.outcome.kind !== "installed" || completion.result.isError) throw hold();
+  if (evidence.backend !== "runtime" || !("kind" in evidence) || evidence.kind !== "checkout_repository" || evidence.outcome.kind !== "installed" || completion.result.isError) throw hold();
   if (canonicalDigest(completion.target) !== canonicalDigest(physicalStartTarget.strip().parse(saved))) throw hold();
   const dispatch = runtimeCheckoutDispatch.parse({ ...completion.target, request: saved.input, prepared: saved.prepared });
   const installation = evidence.outcome.installation;

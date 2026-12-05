@@ -135,8 +135,9 @@ try {
   }
   assert.equal(relayVerified, true, "Actual SQL/Pi/runtime delivery gate must finish before the remaining runtime journey");
   const relayEvidence=z.object({scenario:z.enum(["baseline","retained-stop"]),releasedGenerations:z.array(z.int().positive()).min(1),checkout:z.object({kind:z.literal("passed"),
-    realRootFetch:z.literal(true),realRuntimeCheckout:z.literal(true),independentGitReadback:z.literal(true),actualSqlPhysicalReceipts:z.literal(3),
-    nativeModelCalls:z.literal(6),existingAllocatedJobReused:z.literal(true),fullInstalledResultDeliveredAndAcknowledged:z.literal(true),retiredReadbackAndRepeatedAckPreservedResult:z.literal(true),staleSqlAckRefused:z.literal(true),
+    realRootFetch:z.literal(true),realRuntimeCheckout:z.literal(true),independentGitReadback:z.literal(true),actualSqlPhysicalReceipts:z.literal(5),
+    nativeModelCalls:z.literal(8),actualReadonlyQualificationContainer:z.literal(true),sourceWriteRefused:z.literal(true),freshOutputsWritable:z.literal(true),treeBoundReportDelivered:z.literal(true),notRunWithoutContainer:z.literal(true),
+    existingAllocatedJobReused:z.literal(true),fullInstalledResultDeliveredAndAcknowledged:z.literal(true),retiredReadbackAndRepeatedAckPreservedResult:z.literal(true),staleSqlAckRefused:z.literal(true),
     actualRootCandidate:candidateReceipt,rootCopyRecoveredAfterServiceDeath:z.literal(true),verifiedCandidateAdoptedByOwner:z.literal(true),
     stopped:z.literal(true),containerId:z.string().regex(/^[a-f0-9]{64}$/)}),linkedOperation:z.union([z.object({kind:z.literal("passed"),
     originalEffectActuallyInterrupted:z.literal(true),automaticCleanupAndFullScope:z.literal(true),interruptPreservedThroughConsent:z.literal(true),

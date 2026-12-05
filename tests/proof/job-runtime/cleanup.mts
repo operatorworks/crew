@@ -7,10 +7,10 @@ import { JobFirewall, jobFirewallIdentity } from "../../../src/service/job-egres
 import { JobDocker, dockerConfiguration } from "../../../src/service/job-docker.ts";
 import { JobEgress, egressConfiguration } from "../../../src/service/job-egress.ts";
 
-const config = z.object({ directory: z.string(), installationId: z.uuid(), policyDigest: z.string(), namespace: networkNamespaceConfiguration,
+const config = z.object({ directory: z.string(), protocolVersion: z.union([z.literal(2), z.literal(3), z.literal(4)]), installationId: z.uuid(), policyDigest: z.string(), namespace: networkNamespaceConfiguration,
   docker: dockerConfiguration, egress: egressConfiguration,
   jobs: z.array(z.uuid()), output: z.string() }).parse(JSON.parse(await readFile(process.argv[3], "utf8")));
-const state = await RuntimeState.open({ directory: config.directory, installationId: config.installationId, policyDigest: config.policyDigest });
+const state = await RuntimeState.open({ directory: config.directory, installationId: config.installationId, policyDigest: config.policyDigest, protocolVersion: config.protocolVersion });
 const firewall = new JobFirewall(await RootlessNetworkNamespace.open(state, config.namespace));
 const docker = await JobDocker.open(config.docker, config.installationId);
 const networks = await JobEgress.open({ state, docker }, config.egress);

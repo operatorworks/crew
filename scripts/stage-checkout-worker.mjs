@@ -54,6 +54,7 @@ export async function stageCheckoutWorker(destination) {
     }
   }
   await module(join(root, 'src/service/job-checkout-worker.ts'));
+  await module(join(root, 'src/service/job-qualification-worker-contract.ts'));
   await tree(join(root, 'node_modules/zod'), join(destination, 'node_modules/zod'));
   await copyFile(join(root, 'packages/client/package.json'), join(destination, 'node_modules/@birbcrew/client/package.json'));
   await tree(join(root, 'packages/client/dist'), join(destination, 'node_modules/@birbcrew/client/dist'));

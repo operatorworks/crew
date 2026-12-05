@@ -10,6 +10,7 @@ import { candidateServiceIdentity, candidateServiceCoverage, candidateAttempt, c
 import { physicalStartTarget } from "./job-physical-start-contract.ts";
 import { codingToolRequest } from "./job-tools.ts";
 import { runtimeCheckoutDispatch } from "./job-runtime-checkout-contract.ts";
+import { runtimeQualificationDispatch } from "./job-qualification-contract.ts";
 import { workspaceOperationPreparation, prepareWorkspaceOperation } from "./job-operation-preparation.ts";
 
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
@@ -73,7 +74,7 @@ const runtimeEffectDispatch = physicalStartTarget.extend({ backend: z.literal("r
   .refine(value => value.inputDigest === canonicalDigest(value.request) && value.preparedDigest === canonicalDigest(value.prepared) &&
     value.prepared.kind === value.request.kind && value.preparedDigest === prepareWorkspaceOperation(value.request.kind).preparedDigest);
 export const effectsDispatch = z.discriminatedUnion("backend", [
-  z.strictObject({ backend: z.literal("runtime"), input: z.union([runtimeEffectDispatch, runtimeCheckoutDispatch]) }),
+  z.strictObject({ backend: z.literal("runtime"), input: z.union([runtimeEffectDispatch, runtimeCheckoutDispatch, runtimeQualificationDispatch]) }),
   z.strictObject({ backend: z.literal("broker"), input: brokerIntent }),
   z.strictObject({ backend: z.literal("allocator"), input: z.union([candidateCaptureRequest, authorizedCandidateCapture]) }),
 ]);
@@ -98,8 +99,8 @@ export const effectsObservation = z.discriminatedUnion("backend", [
 export function effectsObservationMatches(request: z.infer<typeof effectsDispatch> | z.infer<typeof effectsTarget> | z.infer<typeof effectsAcknowledgment>, reply: z.infer<typeof effectsObservation>) {
   if (request.backend === "runtime" && reply.backend === "runtime") {
     if (canonicalDigest(runtimeTarget.strip().parse(request.input)) !== canonicalDigest(runtimeTarget.strip().parse(reply.attempt))) return false;
-    const preparedDigest = reply.attempt.toolKind === "checkout_repository" ? reply.attempt.preparedDigest : prepareWorkspaceOperation(reply.attempt.toolKind).preparedDigest;
-    if (reply.attempt.toolKind === "checkout_repository" && (!("preparedDigest" in request.input) ||
+    const preparedDigest = reply.attempt.toolKind === "checkout_repository" || reply.attempt.toolKind === "qualify_candidate" ? reply.attempt.preparedDigest : prepareWorkspaceOperation(reply.attempt.toolKind).preparedDigest;
+    if ((reply.attempt.toolKind === "checkout_repository" || reply.attempt.toolKind === "qualify_candidate") && (!("preparedDigest" in request.input) ||
         canonicalDigest(physicalStartTarget.strip().parse(request.input)) !== canonicalDigest(physicalStartTarget.strip().parse(reply.attempt)))) return false;
     if (reply.attempt.inputDigest !== request.input.inputDigest ||
       ("preparedDigest" in request.input && request.input.preparedDigest !== preparedDigest)) return false;

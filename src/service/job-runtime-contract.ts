@@ -6,6 +6,9 @@ import { egressState } from "./job-egress-contract.ts";
 import { commandProgressFrame } from "./job-tool-progress-protocol.ts";
 import { physicalStartTarget, physicalStartReceipt } from "./job-physical-start-contract.ts";
 import { runtimeCheckoutDispatch, runtimeCheckoutOutcome, runtimeCheckoutImport } from "./job-runtime-checkout-contract.ts";
+import { runtimeActivePhases as activePhases } from "./job-runtime-phase-contract.ts";
+import { runtimeQualificationAttempt, runtimeQualificationRetirement } from "./job-runtime-qualification-contract.ts";
+export { runtimeTermination } from "./job-runtime-phase-contract.ts";
 
 const uuid = z.uuid().overwrite(value => value.toLowerCase());
 const generation = z.int().positive().max(Number.MAX_SAFE_INTEGER);
@@ -24,16 +27,7 @@ export const runtimeProgress = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("unavailable") }),
   progressTarget.extend({ kind: z.literal("available"), toolKind: z.literal("command"), frame: commandProgressFrame }),
 ]);
-export const runtimeTermination = containerExitEvidence.omit({ finishedAt: true, exitCode: true }).extend({ terminatedAt: z.iso.datetime() });
 export const runtimeRetiredPhase = z.strictObject({ kind: z.literal("retired"), resultDigest: digest, exit: containerExitEvidence });
-const activePhases = [
-  z.strictObject({ kind: z.literal("intent") }),
-  z.strictObject({ kind: z.literal("prepared"), containerId }),
-  z.strictObject({ kind: z.literal("starting"), containerId, deadline: z.iso.datetime() }),
-  z.strictObject({ kind: z.literal("running"), containerId, deadline: z.iso.datetime() }),
-  z.strictObject({ kind: z.literal("uncertain"), containerId: containerId.nullable(), reason: z.enum(["start_unproven", "handle_unproven", "result_unproven", "termination_unproven"]), termination: runtimeTermination.nullable() }),
-  z.strictObject({ kind: z.literal("cancelled") }),
- ] as const;
 const workspacePhase = z.discriminatedUnion("kind", [ ...activePhases,
   z.strictObject({ kind: z.literal("finishing"), result: operationResult, exit: containerExitEvidence }), containerCompletion, runtimeRetiredPhase,
 ]);
@@ -62,8 +56,9 @@ export const runtimeCheckoutAttempt = runtimeCheckoutDispatch.safeExtend({ versi
   return outcome.stage.jobId === value.jobId && outcome.stage.operationId === value.operationId && outcome.stage.attemptId === value.attemptId &&
     (outcome.kind !== "workspace_not_empty" || canonicalDigest(outcome.imported) === canonicalDigest(imported));
 });
-export const runtimeAttempt = z.union([runtimeWorkspaceAttempt, runtimeCheckoutAttempt]);
-export const runtimeRetirement = z.union([runtimeWorkspaceAttempt.extend({ phase: runtimeRetiredPhase }), runtimeCheckoutAttempt.safeExtend({ phase: checkoutRetired })]);
+const checkoutRuntimeAttempt = z.union([runtimeWorkspaceAttempt, runtimeCheckoutAttempt]);
+export const runtimeAttempt = z.union([runtimeWorkspaceAttempt, runtimeCheckoutAttempt, runtimeQualificationAttempt]);
+export const runtimeRetirement = z.union([runtimeWorkspaceAttempt.extend({ phase: runtimeRetiredPhase }), runtimeCheckoutAttempt.safeExtend({ phase: checkoutRetired }), runtimeQualificationRetirement]);
 export type RuntimeAttempt = z.infer<typeof runtimeAttempt>;
 export type RuntimeWorkspaceAttempt = z.infer<typeof runtimeWorkspaceAttempt>;
 export type RuntimeCheckoutAttempt = z.infer<typeof runtimeCheckoutAttempt>;
@@ -71,4 +66,11 @@ export const runtimeAuthority = effectScope.extend({ adoptionId: uuid, phase: z.
 const registry = z.strictObject({ version: z.literal(2), installationId: uuid, policyDigest: digest,
   jobs: z.array(runtimeAuthority).max(1024), attempts: z.array(runtimeWorkspaceAttempt).max(4096),
   linkedOperations: z.array(runtimeLinkedOperation).max(4096).default([]), network: egressState.nullable() });
-export const runtimeRegistry = z.discriminatedUnion("version", [registry, registry.extend({ version: z.literal(3), attempts: z.array(runtimeAttempt).max(4096) })]);
+export const runtimeRegistry = z.discriminatedUnion("version", [registry,
+  registry.extend({ version: z.literal(3), attempts: z.array(checkoutRuntimeAttempt).max(4096) }),
+  registry.extend({ version: z.literal(4), attempts: z.array(runtimeAttempt).max(4096) }),
+]);
+export function runtimeAttemptSettled(attempt: RuntimeAttempt) {
+  return ["completed", "retired", "cancelled"].includes(attempt.phase.kind) || (attempt.phase.kind === "uncertain" &&
+    (attempt.phase.termination !== null || attempt.toolKind === "qualify_candidate" && attempt.version === 5 && attempt.phase.settlement !== null));
+}

@@ -13,7 +13,7 @@ import { effectsConfiguration, effectsCoverage, effectsCoverageActive, effectsCo
   effectsDispatch, effectsTarget, effectsAcknowledgment, effectsObservation, effectsObservationMatches } from "./job-effects-contract.ts";
 
 type Dependencies = {
-  runtime: Pick<JobRuntimeClient, "inventory" | "adopt" | "dispatchCheckout" | "dispatch" | "status" | "acknowledge" | "terminate" | "quiesce" | "captureWorkspace">;
+  runtime: Pick<JobRuntimeClient, "inventory" | "adopt" | "dispatchCheckout" | "dispatchQualification" | "dispatch" | "status" | "acknowledge" | "terminate" | "quiesce" | "captureWorkspace">;
   broker: Pick<JobBrokerClient, "inventory" | "adopt" | "prepareWorkspace" | "readSourceTree" | "dispatch" | "status" | "acknowledge" | "terminate" | "quiesce">;
   allocator: Pick<JobWorkspaces, "controlCandidates" | "captureSelected"> & { readonly config: Pick<JobWorkspaces["config"], "policyDigest" | "poolUuid" | "device"> };
 };
@@ -69,6 +69,8 @@ export class JobEffects {
       if ((phase.kind === "completed" || phase.kind === "retired") && phase.outcome.kind === "installed" &&
           (phase.outcome.installation.installationId !== this.identity.installationId || phase.outcome.installation.runtimePolicyDigest !== this.identity.runtimePolicyDigest)) throw hold();
     }
+    if (reply.backend === "runtime" && reply.attempt.toolKind === "qualify_candidate" &&
+        (reply.attempt.phase.kind === "completed" || reply.attempt.phase.kind === "retired") && reply.attempt.phase.report.policyDigest !== this.identity.runtimePolicyDigest) throw hold();
     return reply;
   }
   adopt(input: unknown) {
@@ -104,7 +106,8 @@ export class JobEffects {
       if (!effectsCoverageActive(coverage)) throw hold(); this.admitted(scope);
       switch (request.backend) {
         case "runtime": return this.observation(request, request.input.request.kind === "checkout_repository" ?
-          await this.backends.runtime.dispatchCheckout(request.input) : await this.backends.runtime.dispatch(runtimeDispatch.strip().parse(request.input)));
+          await this.backends.runtime.dispatchCheckout(request.input) : request.input.request.kind === "qualify_candidate" ?
+          await this.backends.runtime.dispatchQualification(request.input) : await this.backends.runtime.dispatch(runtimeDispatch.strip().parse(request.input)));
         case "broker": return this.observation(request, await this.backends.broker.dispatch(request.input));
         case "allocator": return this.observation(request, await this.backends.allocator.captureSelected(request.input));
         default: { const exhaustive: never = request; return exhaustive; }

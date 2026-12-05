@@ -252,7 +252,7 @@ try {
     assert.equal(unknown.state.kind, "uncertain"); assert.equal(unknown.delivered, false); assert.equal(requests, 1);
     const physical = await client.status({ jobId: config.jobId, generation: unknown.generation, operationId: unknown.operationId, attemptId: unknown.attemptId });
     assert.equal(physical.phase.kind, "completed");
-    if (physical.phase.kind !== "completed") throw new Error("Missing physical completion evidence");
+    if (physical.toolKind !== "read" || physical.phase.kind !== "completed") throw new Error("Missing physical completion evidence");
     assert.equal(physical.phase.exit.noDescendants, true); assert.equal(JSON.parse(physical.phase.result.text).text, "relay_once");
     const adoptionCommand = randomUUID();
     await auth.within(`Bearer ${bearer}`, (db, actor) => jobs.admit(db, actor, config.jobId, { commandId: adoptionCommand,

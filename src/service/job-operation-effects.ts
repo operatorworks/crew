@@ -51,6 +51,13 @@ export function operationEffectCompletion(operation: JobOperation, observed: z.i
   switch (observed.backend) {
     case "runtime": {
       if (observed.attempt.phase.kind !== "completed") return null;
+      if (observed.attempt.toolKind === "qualify_candidate") {
+        const { result, start, report } = observed.attempt.phase;
+        if (observed.attempt.version === 5) return effectCompletion.parse({ kind: "completed", version: 2, target: physicalStartTarget.parse(target.input), result,
+          evidence: { backend: "runtime", kind: "qualification_not_run", start, report, settlement: observed.attempt.phase.settlement } });
+        return effectCompletion.parse({ kind: "completed", version: 2, target: physicalStartTarget.parse(target.input), result,
+          evidence: { backend: "runtime", kind: "qualification_run", start, report } });
+      }
       if (observed.attempt.toolKind === "checkout_repository") {
         const { result, exit, start, outcome } = observed.attempt.phase;
         return effectCompletion.parse({ kind: "completed", version: 2, target: physicalStartTarget.parse(target.input), result,

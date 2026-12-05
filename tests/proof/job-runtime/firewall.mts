@@ -5,10 +5,10 @@ import { RuntimeState, RuntimeRefused } from "../../../src/service/job-runtime-s
 import { RootlessNetworkNamespace, networkNamespaceConfiguration } from "../../../src/service/job-network-namespace.ts";
 import { JobFirewall, jobFirewallIdentity } from "../../../src/service/job-egress-firewall.ts";
 
-const config = z.object({ directory: z.string(), installationId: z.uuid(), policyDigest: z.string(),
+const config = z.object({ directory: z.string(), protocolVersion: z.union([z.literal(2), z.literal(3), z.literal(4)]), installationId: z.uuid(), policyDigest: z.string(),
   namespace: networkNamespaceConfiguration,
   jobs: z.tuple([z.uuid(), z.uuid()]), output: z.string() }).parse(JSON.parse(await readFile(process.argv[3], "utf8")));
-const state = await RuntimeState.open({ directory: config.directory, installationId: config.installationId, policyDigest: config.policyDigest });
+const state = await RuntimeState.open({ directory: config.directory, installationId: config.installationId, policyDigest: config.policyDigest, protocolVersion: config.protocolVersion });
 const namespace = await RootlessNetworkNamespace.open(state, config.namespace);
 const firewall = new JobFirewall(namespace);
 for (const jobId of config.jobs) {

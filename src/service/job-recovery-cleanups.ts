@@ -8,7 +8,7 @@ import { codingJobKey } from "./job-workflow-protocol.ts";
 import { effectsCleanup, cleanupObservations, effectsObservationMatches } from "./job-effects-contract.ts";
 import { candidateAttempt } from "./job-candidate-lifecycle.ts";
 import { operationEffectDispatch } from "./job-operation-effects.ts";
-import { runtimeAttempt } from "./job-runtime-state.ts";
+import { runtimeAttempt, runtimeAttemptSettled } from "./job-runtime-state.ts";
 import { JobOperations, OperationRefused, type JobOperation } from "./job-operations.ts";
 import { JobStore } from "./job-store.ts";
 import { JobToolProgress } from "./job-tool-progress.ts";
@@ -65,7 +65,7 @@ export async function prepareRecoveryCleanup(db: PoolClient, value: unknown) {
       case "runtime": {
         const attempt = observed.attempt, phase = attempt.phase;
         if (attempt.inputDigest !== operation.inputDigest || attempt.toolKind !== operation.kind || attempt.containerName !== `crew-attempt-${operation.attemptId}` ||
-            !(phase.kind === "completed" || phase.kind === "retired" || phase.kind === "cancelled" || (phase.kind === "uncertain" && phase.termination))) throw new OperationRefused("recovery_required");
+            !runtimeAttemptSettled(attempt)) throw new OperationRefused("recovery_required");
         break;
       }
       case "broker": {

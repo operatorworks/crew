@@ -17,7 +17,7 @@ const installationId = randomUUID(), jobId = randomUUID(), dockerConfig = { sock
 const workspaceConfig = { socket: "/owned-unused/allocator.sock", poolPath: "/owned-unused/pool", poolUuid: randomUUID(), device: "7", policyDigest: "b".repeat(64),
   executionGid: 1000, writableUid: 65536, writableGid: 65536 };
 const policyDigest = runtimePolicyDigest({ version: 1, docker: dockerConfig, workspaces: workspaceConfig, networkPolicyDigest: "c".repeat(64) });
-const state = await RuntimeState.open({ directory: config.directory, installationId, policyDigest });
+const state = await RuntimeState.open({ directory: config.directory, installationId, policyDigest, protocolVersion: 2 });
 await state.adopt({ jobId, previousGeneration: 0, adoptionId: randomUUID() });
 const attempts = [];
 for (let index = 0; index < 3; index++) {

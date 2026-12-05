@@ -26,15 +26,23 @@ export const workspaceToolRequests = {
 export const workspaceToolRequest = z.discriminatedUnion("kind", [workspaceToolRequests.read, ...Object.values(workspaceToolRequests).filter(request => request !== workspaceToolRequests.read)]);
 export const workspaceToolKind = z.enum(workspaceToolRequest.options.map(option => option.shape.kind.value));
 export type WorkspaceToolRequest = z.infer<typeof workspaceToolRequest>;
+const checkName = utf8Text(200).min(1);
+export const qualificationCheckSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("run"), name: checkName, command: workspaceToolRequests.command.shape.command,
+    cwd: workspaceToolRequests.command.shape.cwd.refine(value => value === "." || candidateSourcePathSchema.safeParse(value).success),
+    timeoutMs: workspaceToolRequests.command.shape.timeoutMs, outputAdapter: z.literal("external_outputs").default("external_outputs") }),
+  z.strictObject({ kind: z.literal("not_run"), name: checkName, reason: utf8Text(4096).min(1) }),
+]);
 export const publicationToolRequests = {
   read_github_issue: z.strictObject({ kind: z.literal("read_github_issue"), repository: githubRepositorySchema, number: z.int().positive().max(Number.MAX_SAFE_INTEGER) }),
   fetch_repository: z.strictObject({ kind: z.literal("fetch_repository"), repository: githubRepositorySchema, branch: githubBranchSchema, transport: z.enum(["ssh", "https"]) }),
   checkout_repository: z.strictObject({ kind: z.literal("checkout_repository"), fetchOperationId: z.uuid().overwrite(value => value.toLowerCase()) }),
   freeze_candidate: z.strictObject({ kind: z.literal("freeze_candidate"), newPaths: z.array(candidateSourcePathSchema).max(32768)
     .refine(value => new Set(value).size === value.length) }),
+  qualify_candidate: z.strictObject({ kind: z.literal("qualify_candidate"), candidateId: z.uuid().overwrite(value => value.toLowerCase()), check: qualificationCheckSchema }),
 };
 export const publicationToolRequest = z.discriminatedUnion("kind", [publicationToolRequests.read_github_issue, publicationToolRequests.fetch_repository,
-  publicationToolRequests.checkout_repository, publicationToolRequests.freeze_candidate]);
+  publicationToolRequests.checkout_repository, publicationToolRequests.freeze_candidate, publicationToolRequests.qualify_candidate]);
 export const publicationToolKind = z.enum(publicationToolRequest.options.map(option => option.shape.kind.value));
 export const codingToolRequests = { ...workspaceToolRequests, ...publicationToolRequests };
 export const codingToolRequest = z.discriminatedUnion("kind", [codingToolRequests.read, ...Object.values(codingToolRequests).filter(request => request !== codingToolRequests.read)]);

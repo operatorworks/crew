@@ -62,6 +62,17 @@ struct CrewArtifactView: View {
                 let paths = freeze.newPaths.joined(separator: "\n")
                 content(paths, originalBytes: paths.utf8.count, truncated: false, tree: nil)
             }
+        case .case11(let qualification):
+            Text(verbatim: "Check candidate \(qualification.candidateId)")
+            switch qualification.check {
+            case .case1(let check):
+                Text(verbatim: check.name)
+                Text("Run against the frozen source in \(check.cwd ?? ".") · up to \((check.timeoutMs ?? 600000) / 1000) seconds").font(.caption)
+                content(check.command, originalBytes: check.command.utf8.count, truncated: false, tree: nil)
+            case .case2(let check):
+                Text(verbatim: "Not run: \(check.name)")
+                content(check.reason, originalBytes: check.reason.utf8.count, truncated: false, tree: nil)
+            }
         case .case8(let fetch):
             Text(verbatim: "Fetch \(fetch.repository.owner)/\(fetch.repository.name) at \(fetch.branch)")
         }

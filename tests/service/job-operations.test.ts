@@ -252,7 +252,7 @@ test("versioned runtime evidence keeps exact SQL source, Native timestamp and AC
   assert.equal(projection.content[0].text, completion.result.text);
   assert.deepEqual((await f.store.transaction(db => f.journal.completeEvidence(db, completion))).state, completion);
   await f.store.transaction(db => f.journal.delivered(db, f.target));
-  if (completion.evidence.backend !== "runtime") assert.fail("Expected the runtime evidence variant");
+  if (completion.evidence.backend !== "runtime" || !("exit" in completion.evidence)) assert.fail("Expected the runtime evidence variant");
   const observation = { jobId: f.op.jobId, generation: f.scope.generation, operationId: f.op.operationId, attemptId: f.op.attemptId,
     inputDigest: f.op.inputDigest, toolKind: f.op.kind, containerName: `crew-attempt-${f.op.attemptId}`,
     phase: { kind: "retired", resultDigest: canonicalDigest(completion.result), exit: completion.evidence.exit } };
@@ -275,7 +275,7 @@ test("versioned retirement commits once and legacy ACK retries preserve the orig
   const completion = effectCompletion.parse({ kind: "completed", version: 2, result: { text: "exact\0e\u0301 result", isError: false }, target: {
     ...f.target, backend: "runtime", inputDigest: f.op.inputDigest, preparedDigest: f.op.preparedDigest }, evidence: { backend: "runtime", exit: exit() } });
   await f.store.transaction(db => f.journal.completeEvidence(db, completion)); await f.store.transaction(db => f.journal.delivered(db, f.target));
-  if (completion.evidence.backend !== "runtime") assert.fail();
+  if (completion.evidence.backend !== "runtime" || !("exit" in completion.evidence)) assert.fail();
   const receipt = { jobId: f.op.jobId, generation: f.scope.generation, operationId: f.op.operationId, attemptId: f.op.attemptId,
     inputDigest: f.op.inputDigest, toolKind: f.op.kind, containerName: `crew-attempt-${f.op.attemptId}`,
     phase: { kind: "retired", resultDigest: canonicalDigest(completion.result), exit: completion.evidence.exit } };
@@ -299,7 +299,7 @@ test("an acknowledgment cannot substitute a result, completion or container exit
   const completion = effectCompletion.parse({ kind: "completed", version: 2, result: { text: "original", isError: false }, target: {
     ...f.target, backend: "runtime", inputDigest: f.op.inputDigest, preparedDigest: f.op.preparedDigest }, evidence: { backend: "runtime", exit: exit() } });
   await f.store.transaction(db => f.journal.completeEvidence(db, completion));
-  if (completion.evidence.backend !== "runtime") assert.fail();
+  if (completion.evidence.backend !== "runtime" || !("exit" in completion.evidence)) assert.fail();
   const receipt = { jobId: f.op.jobId, generation: f.scope.generation, operationId: f.op.operationId, attemptId: f.op.attemptId,
     inputDigest: f.op.inputDigest, toolKind: f.op.kind, containerName: `crew-attempt-${f.op.attemptId}`,
     phase: { kind: "retired", resultDigest: canonicalDigest(completion.result), exit: completion.evidence.exit } };

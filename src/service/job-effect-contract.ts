@@ -8,12 +8,19 @@ import { candidateSettlement, candidateRetirement } from "./job-candidate-lifecy
 import { runtimeCheckoutOutcome } from "./job-runtime-checkout-contract.ts";
 import { runtimeRetirement } from "./job-runtime-state.ts";
 import { brokerCompletionEvidence, brokerCompletionMatches } from "./job-broker-completion-contract.ts";
+import { qualificationRunReport, qualificationNotRunReport, qualificationStorageSettlement, qualificationNativeResult } from "./job-qualification-report.ts";
+
+export const qualificationCompletionEvidence = z.union([
+  z.strictObject({ backend: z.literal("runtime"), kind: z.literal("qualification_run"), start: physicalStartReceipt, report: qualificationRunReport }),
+  z.strictObject({ backend: z.literal("runtime"), kind: z.literal("qualification_not_run"), start: physicalStartReceipt, report: qualificationNotRunReport, settlement: qualificationStorageSettlement }),
+]);
 
 export const checkoutCompletionEvidence = z.strictObject({ backend: z.literal("runtime"), kind: z.literal("checkout_repository"),
   exit: containerExitEvidence, start: physicalStartReceipt, outcome: runtimeCheckoutOutcome });
 export const operationEvidence = z.union([
   z.strictObject({ backend: z.literal("runtime"), exit: containerExitEvidence }),
   checkoutCompletionEvidence,
+  qualificationCompletionEvidence,
   brokerCompletionEvidence,
   z.strictObject({ backend: z.literal("allocator"), receipt: candidateReceipt, settlement: candidateSettlement }),
   z.strictObject({ backend: z.literal("allocator"), kind: z.literal("freeze_candidate"), receipt: candidateReceipt,
@@ -26,6 +33,9 @@ export const effectCompletion = z.strictObject({ kind: z.literal("completed"), v
   switch (evidence.backend) {
     case "runtime": {
       if (!("kind" in evidence)) return true;
+      if (evidence.kind === "qualification_run" || evidence.kind === "qualification_not_run") return canonicalDigest(evidence.report.target) === canonicalDigest(target) &&
+        canonicalDigest(physicalStartTarget.strip().parse(evidence.start)) === canonicalDigest(target) &&
+        canonicalDigest(value.result) === canonicalDigest(qualificationNativeResult(evidence.report));
       const outcome = evidence.outcome;
       if (canonicalDigest(physicalStartTarget.strip().parse(evidence.start)) !== canonicalDigest(target) ||
           evidence.exit.exitCode !== (outcome.kind === "import_refused" ? 1 : 0) || value.result.isError !== (outcome.kind !== "installed")) return false;
@@ -55,7 +65,7 @@ export const effectRetirement = z.strictObject({ version: z.literal(2), target: 
   const { target, retired } = value;
   if (target.backend !== retired.backend || canonicalDigest(attemptTarget.strip().parse(target)) !== canonicalDigest(attemptTarget.strip().parse(retired.receipt))) return false;
   switch (retired.backend) {
-    case "runtime": return (retired.receipt.toolKind !== "checkout_repository" || canonicalDigest(physicalStartTarget.strip().parse(retired.receipt)) === canonicalDigest(target)) &&
+    case "runtime": return (retired.receipt.toolKind !== "checkout_repository" && retired.receipt.toolKind !== "qualify_candidate" || canonicalDigest(physicalStartTarget.strip().parse(retired.receipt)) === canonicalDigest(target)) &&
       retired.receipt.inputDigest === target.inputDigest && retired.receipt.containerName === `crew-attempt-${target.attemptId}` && retired.receipt.phase.resultDigest === value.resultDigest;
     case "broker": return canonicalDigest(physicalStartTarget.strip().parse(retired.receipt)) === canonicalDigest(target) && retired.receipt.phase.resultDigest === value.resultDigest;
     case "allocator": return !("version" in retired.receipt) ||
@@ -72,9 +82,16 @@ export function retirementMatchesCompletion(completion: z.infer<typeof effectCom
   const { evidence } = completion, { retired } = acknowledgment;
   switch (retired.backend) {
     case "runtime": {
-      if (evidence.backend !== "runtime" || canonicalDigest(retired.receipt.phase.exit) !== canonicalDigest(evidence.exit)) return false;
+      if (evidence.backend !== "runtime") return false;
+      if (retired.receipt.toolKind === "qualify_candidate") {
+        if (!("kind" in evidence) || evidence.kind !== "qualification_run" && evidence.kind !== "qualification_not_run" ||
+            canonicalDigest(retired.receipt.phase.report) !== canonicalDigest(evidence.report) || canonicalDigest(retired.receipt.phase.start) !== canonicalDigest(evidence.start)) return false;
+        if (retired.receipt.version === 5) return evidence.kind === "qualification_not_run" && canonicalDigest(retired.receipt.phase.settlement) === canonicalDigest(evidence.settlement);
+        return evidence.kind === "qualification_run";
+      }
+      if (!("exit" in evidence) || canonicalDigest(retired.receipt.phase.exit) !== canonicalDigest(evidence.exit)) return false;
       if (retired.receipt.toolKind !== "checkout_repository") return !("kind" in evidence);
-      return "kind" in evidence && canonicalDigest(retired.receipt.phase.start) === canonicalDigest(evidence.start) &&
+      return "kind" in evidence && evidence.kind === "checkout_repository" && canonicalDigest(retired.receipt.phase.start) === canonicalDigest(evidence.start) &&
         canonicalDigest(retired.receipt.phase.outcome) === canonicalDigest(evidence.outcome);
     }
     case "broker": {
@@ -94,12 +111,16 @@ export function retirementMatchesCompletion(completion: z.infer<typeof effectCom
 export function completionFinishedAt(value: OperationCompletion) {
   if ("exit" in value) return value.exit.finishedAt;
   switch (value.evidence.backend) {
-    case "runtime": return value.evidence.exit.finishedAt;
+    case "runtime": return "report" in value.evidence ? value.evidence.report.finishedAt : value.evidence.exit.finishedAt;
     case "broker": return value.evidence.death.observedAt;
     case "allocator": return value.evidence.receipt.capturedAt;
     default: { const exhaustive: never = value.evidence; return exhaustive; }
   }
 }
 export function completionContainerExit(value: OperationCompletion) {
-  return "exit" in value ? value.exit : value.evidence.backend === "runtime" ? value.evidence.exit : null;
+  if ("exit" in value) return value.exit;
+  if (value.evidence.backend !== "runtime") return null;
+  if ("exit" in value.evidence) return value.evidence.exit;
+  const { report } = value.evidence;
+  return report.kind === "run" && report.execution.kind === "completed" ? report.execution.exit : null;
 }

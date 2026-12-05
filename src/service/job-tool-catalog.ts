@@ -28,6 +28,9 @@ export const operationToolCatalog = {
   freeze_candidate: { kind: "freeze_candidate", name: "freeze_candidate", family: "operation", backend: "allocator", capability: "candidate_capture",
     reconciliation: "candidate_receipt", reservation: "native_result", ownerLinkedRecovery: "none", request: publicationToolRequests.freeze_candidate,
     arguments: publicationToolRequests.freeze_candidate.omit({ kind: true }), description: "Freeze the installed checkout's tracked files and explicitly selected new file paths into an immutable candidate for publication checks. Removed tracked files remain deletions. Only those retained bytes can qualify publication." },
+  qualify_candidate: { kind: "qualify_candidate", name: "qualify_candidate", family: "operation", backend: "runtime", capability: "candidate_qualification",
+    reconciliation: "qualification_receipt", reservation: "native_result", ownerLinkedRecovery: "none", request: publicationToolRequests.qualify_candidate,
+    arguments: publicationToolRequests.qualify_candidate.omit({ kind: true }), description: "Qualify an exact frozen candidate, identified by its candidate ID. Run a bounded check on read-only source at /outputs/source with separate fresh writable outputs at /outputs. Direct build and dependency outputs outside the source. The report is bound to this candidate; development workspace tests cannot replace it. Use not_run with an honest reason when a required check is unsupported." },
   checkout_repository: { kind: "checkout_repository", name: "checkout_repository", family: "operation", backend: "runtime", capability: "workspace_write",
     reconciliation: "container_receipt", reservation: "native_result", ownerLinkedRecovery: "none", request: publicationToolRequests.checkout_repository,
     arguments: publicationToolRequests.checkout_repository.omit({ kind: true }), description: "Install the exact source and credential-free history from a completed fetch into an empty job workspace. Supply the fetch operation ID. Existing workspace contents are preserved and refuse checkout." },
@@ -85,7 +88,7 @@ export const operationBackend = physicalBackend;
 export const operationCapability = z.enum(operationTools.map(tool => tool.capability));
 
 export function operationFirstStartProtocol(kind: keyof typeof operationToolCatalog) {
-  return operationToolCatalog[kind].backend === "broker" || kind === "checkout_repository" || kind === "freeze_candidate" ? "sql_nonce_v1" : "legacy_runtime";
+  return operationToolCatalog[kind].backend === "broker" || kind === "checkout_repository" || kind === "freeze_candidate" || kind === "qualify_candidate" ? "sql_nonce_v1" : "legacy_runtime";
 }
 
 export function jobOperationDescriptor(kind: keyof typeof operationToolCatalog) {

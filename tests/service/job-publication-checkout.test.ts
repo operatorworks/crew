@@ -33,17 +33,19 @@ import { parseCodingCheckpoint } from "../../src/service/pi-coding-state.ts";
 import { runCodingPiSegment } from "../../src/service/pi-coding.ts";
 import { codingJson } from "../../src/service/coding-json.ts";
 import { qualifyNativeFreeze } from "./job-publication-freeze-fixture.ts";
+import { qualifyNativeNotRun, nativeNotRunCheck } from "./job-qualification-native-fixture.ts";
 
 // Native proposals, SQL admission/first-start/completion/ACK and delivery are
 // real. Physical producer/runtime receipts are controlled fault injection.
 for (const [outcomeKind, recovery, unclaimedProducer, preparationOverflow] of [["installed", false, false, false], ["workspace_not_empty", false, false, false], ["import_refused", false, false, false], ["installed", true, false, false], ["installed", false, true, false], ["installed", false, false, true]] as const) test(`checkout ${unclaimedProducer ? "refuses an unclaimed producer" : `journals ${outcomeKind}${recovery ? " through owner recovery" : ""}${preparationOverflow ? " with an oversized freeze preparation" : ""}`} against the exact retired fetch`, async t => {
   let fetchOperationId: string | null = null;
   let freezeRequested = false;
+  let qualificationCandidateId: string | null = null;
   const captureRoot = await mkdtemp(join(tmpdir(),"crew-native-freeze-")); t.after(() => rm(captureRoot,{ recursive: true, force: true }));
   await mkdir(join(captureRoot,"workspace")); await writeFile(join(captureRoot,"workspace/tracked.txt"),"old\n");
   const workspaceMetadata = await lstat(join(captureRoot,"workspace"),{ bigint: true });
   const fetch = publicationToolRequests.fetch_repository.parse({ kind: "fetch_repository", repository: { host: "github.com", owner: "acme", name: "widget" }, branch: "main", transport: "ssh" });
-  const f = await modelFixture(t, () => freezeRequested ? fauxAssistantMessage([fauxToolCall("freeze_candidate", { newPaths: ["new.txt"] }, { id: "freeze-exact-source" })], { stopReason: "toolUse" }) : fetchOperationId ? fauxAssistantMessage([fauxToolCall("checkout_repository", { fetchOperationId }, { id: "checkout-exact-fetch" })], { stopReason: "toolUse" }) :
+  const f = await modelFixture(t, () => qualificationCandidateId ? fauxAssistantMessage([fauxToolCall("qualify_candidate", { candidateId: qualificationCandidateId, check: nativeNotRunCheck }, { id: "qualify-exact-candidate" })], { stopReason: "toolUse" }) : freezeRequested ? fauxAssistantMessage([fauxToolCall("freeze_candidate", { newPaths: ["new.txt"] }, { id: "freeze-exact-source" })], { stopReason: "toolUse" }) : fetchOperationId ? fauxAssistantMessage([fauxToolCall("checkout_repository", { fetchOperationId }, { id: "checkout-exact-fetch" })], { stopReason: "toolUse" }) :
     fauxAssistantMessage([fauxToolCall("fetch_repository", { repository: fetch.repository, branch: fetch.branch, transport: fetch.transport }, { id: "fetch-exact-source" })], { stopReason: "toolUse" }), undefined, "Fix acme/widget#17");
   const key = { ownerId: f.scope.ownerId, jobId: f.scope.jobId }, operations = new JobOperations(), starts = new JobPhysicalStarts(f.pool);
   let generation = f.scope.generation;
@@ -215,7 +217,7 @@ for (const [outcomeKind, recovery, unclaimedProducer, preparationOverflow] of [[
   assert.equal(checkout.state.kind, "completed");
   assert.equal(dispatches, 1); assert.ok(checkout.prepared?.kind === "checkout_repository");
   assert.deepEqual(await relay.advance(proposal), checkout); assert.equal(dispatches, 1);
-  assert.ok("evidence" in checkout.state && checkout.state.evidence.backend === "runtime" && "kind" in checkout.state.evidence);
+  assert.ok("evidence" in checkout.state && checkout.state.evidence.backend === "runtime" && "kind" in checkout.state.evidence && checkout.state.evidence.kind === "checkout_repository");
   assert.equal(checkout.state.evidence.outcome.kind, outcomeKind);
   if (!recovery) await f.store.transaction(db => deliverCodingResult(db, { ...key, generation, operationId: checkout.operationId, attemptId: checkout.attemptId }));
   assert.ok(retained?.phase.kind === "completed"); const { result: retainedResult, ...retainedPhase } = retained.phase;
@@ -276,8 +278,22 @@ for (const [outcomeKind, recovery, unclaimedProducer, preparationOverflow] of [[
     assert.deepEqual(await f.store.transaction(db => operations.get(db, { ownerId: key.ownerId, operationId: checkout.operationId })), beforeAdoption);
     if (!recovery) {
       freezeRequested = true;
-      await qualifyNativeFreeze({ f, scope: nextScope, source: historical, manifest: sourceManifest, root: captureRoot, epoch, preparationOverflow });
+      const candidate = await qualifyNativeFreeze({ f, scope: nextScope, source: historical, manifest: sourceManifest, root: captureRoot, epoch, preparationOverflow });
+      if (candidate) {
+        qualificationCandidateId = candidate.candidateId;
+        const termination = { ...f.proof, workerId: nextScope.workerId };
+        await f.store.transaction(db => f.executions.prepareRelease(db, { ...nextScope, termination }));
+        await f.store.transaction(db => f.executions.release(db, { ...nextScope, termination, installationId: epoch.installationId,
+          effects: controlledCleanup({ installationId: epoch.installationId, jobId: key.jobId, generation: nextScope.generation, adoptionId: next.execution.adoptionId }) }));
+        const acquired = await f.store.transaction(db => f.executions.acquire(db, key)); assert.equal(acquired.kind, "acquired");
+        if (acquired.kind !== "acquired") throw new Error("Missing qualification generation");
+        const scope = { ...key, generation: acquired.execution.generation, workerId: acquired.execution.workerId };
+        await f.store.transaction(db => f.executions.recordBrokerWorkspace(db, { ...scope, installationId: epoch.installationId,
+          preparation: { version: 1, jobId: key.jobId, generation: scope.generation, adoptionId: acquired.execution.adoptionId,
+            identity: { ...epoch, policyDigest: "e".repeat(64) }, workspaceLeaseDigest: "a".repeat(64), preparedAt: now } }));
+        await qualifyNativeNotRun({ f, scope, reportPath: join(captureRoot, "native-not-run-report.json") });
+      }
     }
   } else await assert.rejects(f.store.transaction(db => prepareCandidateSource(db, { ...key, generation })), /operation_conflict/);
-  assert.equal(f.requests(), freezeRequested ? 3 : 2); assert.equal(dispatches, 1);
+  assert.equal(f.requests(), qualificationCandidateId ? 4 : freezeRequested ? 3 : 2); assert.equal(dispatches, 1);
 });

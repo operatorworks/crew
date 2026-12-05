@@ -9,8 +9,10 @@ import { JobDocker, type ContainerObservation } from "./job-docker.ts";
 import { JobWorkspaces } from "./job-workspace-client.ts";
 import { codingToolOutcome } from "./job-tools.ts";
 import { workspaceSnapshotRequest, runtimeWorkspaceSnapshotReceipt } from "./job-workspace-snapshot-contract.ts";
-import { RuntimeState, RuntimeRefused, runtimeAdoption, runtimeDispatch, runtimeTarget, runtimeTermination, runtimeAcknowledgment, runtimeLinkedScope, runtimeProgress, type RuntimeAttempt, type RuntimeWorkspaceAttempt } from "./job-runtime-state.ts";
+import { RuntimeState, RuntimeRefused, runtimeAdoption, runtimeDispatch, runtimeTarget, runtimeTermination, runtimeAcknowledgment, runtimeLinkedScope, runtimeProgress, runtimeAttemptSettled, runtimeWorkspaceAttempt, type RuntimeAttempt, type RuntimeWorkspaceAttempt } from "./job-runtime-state.ts";
 import { RuntimeCheckout } from "./job-runtime-checkout.ts";
+import { RuntimeQualification } from "./job-runtime-qualification.ts";
+import { runtimeQualificationDispatch } from "./job-qualification-contract.ts";
 import { runtimeCheckoutDispatch } from "./job-runtime-checkout-contract.ts";
 import type { JobBrokerClient } from "./job-broker-client.ts";
 import type { JobPhysicalStarts } from "./job-physical-start.ts";
@@ -29,9 +31,9 @@ export interface JobNetworks {
 type Options = { state: RuntimeState;
   docker: Pick<JobDocker, "config" | "managed" | "inspect" | "confirmEmpty" | "confirmProcessScope" | "commandProgress" | "create" | "start" | "stop" | "remove" | "logs">;
   workspaces: Pick<JobWorkspaces, "config" | "controlCandidates" | "provisionCandidates" | "allocate" | "capture" | "captureSelected" | "prepareCheckoutStage">; networks: JobNetworks;
-  checkout: { kind: "disabled" } | { kind: "enabled"; broker: Pick<JobBrokerClient, "config" | "readArtifact">; starts: Pick<JobPhysicalStarts, "claim">; close(): Promise<void> } };
+  checkout: { kind: "disabled" } | { kind: "enabled"; qualification: "enabled" | "disabled"; broker: Pick<JobBrokerClient, "config" | "readArtifact" | "withCandidate" | "inventory">; starts: Pick<JobPhysicalStarts, "claim">; close(): Promise<void> } };
 type PolicyInput = { docker: JobDocker["config"]; workspaces: JobWorkspaces["config"]; networkPolicyDigest: string } &
-  ({ version: 1 } | { version: 2; broker: JobBrokerClient["config"] });
+  ({ version: 1 } | { version: 2 | 3; broker: JobBrokerClient["config"] });
 export const runtimePolicyDigest = (input: PolicyInput) =>
   canonicalDigest({ ...input, limits: { memory: 2 * 1024 ** 3, cpus: 1, pids: 256, timeoutMs: 600000, termGraceMs: 5000, slots: 2 } });
 const hold = () => new RuntimeRefused("runtime_recovery_required");
@@ -51,25 +53,35 @@ export class JobRuntime {
   private readonly preparations = new Map<Promise<unknown>, string>();
   private readonly dispatching = new Set<string>();
   private readonly checkout: RuntimeCheckout | null;
+  private readonly qualification: RuntimeQualification | null;
   private closing: Promise<void> | null = null;
   constructor(options: Options) {
     this.options = options;
     const policy = { docker: options.docker.config, workspaces: options.workspaces.config, networkPolicyDigest: options.networks.policyDigest };
-    if (options.state.snapshot().policyDigest !== runtimePolicyDigest(options.checkout.kind === "enabled" ? { ...policy, version: 2, broker: options.checkout.broker.config } : { ...policy, version: 1 })) throw new RuntimeRefused("host_unqualified");
+    if (options.state.snapshot().policyDigest !== runtimePolicyDigest(options.checkout.kind === "enabled" ? { ...policy,
+      version: options.checkout.qualification === "enabled" ? 3 : 2, broker: options.checkout.broker.config } : { ...policy, version: 1 })) throw new RuntimeRefused("host_unqualified");
     this.checkout = options.checkout.kind === "enabled" ? new RuntimeCheckout({ ...options, ...options.checkout, beforeReserve: async jobId => {
       this.noCandidateCopy(jobId);
       const authority = options.state.snapshot().jobs.find(job => job.jobId === jobId); if (!authority || !runtimeCoverageHasNoJobWriters(await this.inventoryNow(), authority)) throw hold();
     } }) : null;
+    this.qualification = options.checkout.kind === "enabled" && options.checkout.qualification === "enabled" ? new RuntimeQualification({ ...options, ...options.checkout,
+      beforeReserve: async jobId => {
+        this.noCandidateCopy(jobId);
+        const authority = options.state.snapshot().jobs.find(job => job.jobId === jobId), coverage = await this.inventoryNow();
+        if (!authority || !runtimeCoverageHasNoJobWriters(coverage, authority)) throw hold();
+        return { coverageDigest: canonicalDigest(coverage) };
+      } }) : null;
   }
   async preflight() {
     const { state, docker } = this.options, saved = state.snapshot();
     if (!this.checkout && saved.attempts.some(attempt => attempt.toolKind === "checkout_repository")) throw hold();
+    if (!this.qualification && saved.attempts.some(attempt => attempt.toolKind === "qualify_candidate")) throw hold();
     for (const id of await docker.managed({ installationId: saved.installationId, role: "attempt" })) {
       const observation = await docker.inspect(id);
       if (!observation) throw hold();
       const attempt = saved.attempts.find(attempt => observation.Name === `/${attempt.containerName}`);
       if (!attempt) throw hold();
-      if (["completed", "retired", "cancelled"].includes(attempt.phase.kind) || (attempt.phase.kind === "uncertain" && attempt.phase.termination)) throw hold();
+      if (runtimeAttemptSettled(attempt)) throw hold();
       this.verify(attempt, observation);
     }
     for (const job of state.snapshot().jobs) if (job.phase === "quiescing") await this.terminate({ jobId: job.jobId, generation: job.generation });
@@ -91,6 +103,7 @@ export class JobRuntime {
     if (this.closing) return this.closing;
     if (this.monitor) clearInterval(this.monitor); this.monitor = undefined;
     this.checkout?.close();
+    this.qualification?.close();
     this.closing = (async () => {
       try {
         await Promise.allSettled([...this.preparations.keys()]);
@@ -219,7 +232,7 @@ export class JobRuntime {
           // completed but unacknowledged result is not a rollover boundary.
           const attempts = saved.attempts.filter(attempt => attempt.jobId === value.jobId);
           if (attempts.some(attempt => attempt.phase.kind !== "retired" && attempt.phase.kind !== "cancelled" &&
-              !(attempt.phase.kind === "uncertain" && attempt.phase.termination))) throw hold();
+              !(attempt.phase.kind === "uncertain" && runtimeAttemptSettled(attempt)))) throw hold();
           for (const id of await docker.managed({ installationId: saved.installationId, role: "attempt" })) {
             const observed = await docker.inspect(id);
             if (!observed || observed.Config.Labels["crew.job"] === value.jobId) throw hold();
@@ -257,12 +270,12 @@ export class JobRuntime {
     return this.preparing(value.jobId, async () => {
       await state.serial(async () => {
         const original = state.get(value);
-        if (original.toolKind === "checkout_repository" || original.generation > value.generation || original.phase.kind !== "uncertain" || !original.phase.termination) throw hold();
+        if (original.toolKind === "checkout_repository" || original.toolKind === "qualify_candidate" || original.generation > value.generation || original.phase.kind !== "uncertain" || !original.phase.termination) throw hold();
       });
       const workspace = await workspaces.allocate(value.jobId);
       return state.serial(async () => {
         const original = state.get(value), saved = state.snapshot();
-        if (original.toolKind === "checkout_repository" || original.generation > value.generation || original.phase.kind !== "uncertain" || !original.phase.termination) throw hold();
+        if (original.toolKind === "checkout_repository" || original.toolKind === "qualify_candidate" || original.generation > value.generation || original.phase.kind !== "uncertain" || !original.phase.termination) throw hold();
         return runtimeLinkedScope.parse({ ...value, generation: original.generation, installationId: saved.installationId, policyDigest: saved.policyDigest,
           workspaceDigest: canonicalDigest(workspace), inputDigest: original.inputDigest, terminationDigest: canonicalDigest(original.phase.termination) });
       });
@@ -300,7 +313,7 @@ export class JobRuntime {
         return { fresh, attempt: fresh ? attempt : await this.observe(attempt) };
       });
       if (!claimed.fresh) return claimed.attempt;
-      const { attempt } = claimed;
+      const attempt = runtimeWorkspaceAttempt.parse(claimed.attempt);
       try {
         await this.activeAllocator(value);
         await state.serial(async () => { state.current(value); });
@@ -334,7 +347,7 @@ export class JobRuntime {
           const observation = await docker.inspect(id); if (!observation) throw hold(); this.verify(prepared, observation);
           if (observation.State.Status !== "created") throw hold();
           const deadline = new Date(Date.now() + 600000).toISOString();
-          const starting = await state.replace({ ...attempt, phase: { kind: "starting", containerId: id, deadline } });
+          const starting = runtimeWorkspaceAttempt.parse(await state.replace({ ...attempt, phase: { kind: "starting", containerId: id, deadline } }));
           await docker.start(id);
           return state.replace({ ...starting, phase: { kind: "running", containerId: id, deadline } });
         });
@@ -349,6 +362,10 @@ export class JobRuntime {
     const value = runtimeCheckoutDispatch.parse(input), checkout = this.checkout; if (!checkout) throw hold();
     return this.preparing(value.jobId, () => checkout.dispatch(value));
   }
+  dispatchQualification(input: unknown) {
+    const value = runtimeQualificationDispatch.parse(input), qualification = this.qualification; if (!qualification) throw hold();
+    return this.preparing(value.jobId, () => qualification.dispatch(value));
+  }
   async wait(input: unknown, signal?: AbortSignal) {
     const value = runtimeTarget.parse(input);
     for (;;) {
@@ -360,6 +377,7 @@ export class JobRuntime {
   async terminate(input: unknown) {
     const value = effectScope.parse(input), pending = this.pendingPreparations(value.jobId);
     this.checkout?.abort(value);
+    this.qualification?.abort(value);
     const [initial] = await Promise.all([Promise.allSettled([this.terminateNow(value)]), Promise.allSettled(pending)]);
     if (pending.length) return this.terminateNow(value);
     const result = initial[0];
@@ -377,6 +395,10 @@ export class JobRuntime {
       for (const attempt of attempts) {
         try {
           if (["retired", "completed", "cancelled"].includes(attempt.phase.kind)) continue;
+          if (attempt.toolKind === "qualify_candidate") {
+            if (!this.qualification) throw hold();
+            results.push(await this.qualification.terminate(attempt)); continue;
+          }
           if (attempt.phase.kind === "uncertain" && attempt.phase.termination) {
             if (await docker.inspect(attempt.phase.termination.containerId)) throw hold();
             await docker.confirmEmpty(attempt.phase.termination.containerId); results.push(attempt); continue;
@@ -430,6 +452,7 @@ export class JobRuntime {
     return state.serial(async () => {
       const attempt = state.get({ jobId: value.jobId, generation: value.generation, operationId: value.operationId, attemptId: value.attemptId });
       if (attempt.toolKind === "checkout_repository") { if (!this.checkout) throw hold(); return this.checkout.acknowledge(attempt, value.resultDigest); }
+      if (attempt.toolKind === "qualify_candidate") { if (!this.qualification) throw hold(); return this.qualification.acknowledge(attempt, value.resultDigest); }
       if (attempt.phase.kind === "retired") {
         if (attempt.phase.resultDigest !== value.resultDigest) throw new RuntimeRefused("runtime_conflict");
         return attempt;
@@ -447,6 +470,7 @@ export class JobRuntime {
   }
   private verify(attempt: RuntimeAttempt, observation: ContainerObservation) {
     if (attempt.toolKind === "checkout_repository") { if (!this.checkout) throw hold(); return this.checkout.verify(attempt, observation); }
+    if (attempt.toolKind === "qualify_candidate") { if (!this.qualification) throw hold(); return this.qualification.verify(attempt, observation); }
     const expectedId = containerOf(attempt), config = observation.HostConfig;
     if ((expectedId && observation.Id !== expectedId) || observation.Name !== `/${attempt.containerName}` || observation.Image !== this.options.docker.config.imageId ||
         Object.entries(this.labels(attempt)).some(([key, value]) => observation.Config.Labels[key] !== value) || observation.Config.User !== "65534:65534" || observation.Config.OpenStdin || observation.Config.Tty ||
@@ -464,6 +488,7 @@ export class JobRuntime {
   }
   private async observe(attempt: RuntimeAttempt): Promise<RuntimeAttempt> {
     if (attempt.toolKind === "checkout_repository") { if (!this.checkout) throw hold(); return this.checkout.observe(attempt); }
+    if (attempt.toolKind === "qualify_candidate") { if (!this.qualification) throw hold(); return this.qualification.observe(attempt); }
     if (attempt.phase.kind === "intent" && this.dispatching.has(attempt.attemptId)) return attempt;
     if (completed(attempt)) return attempt;
     if (attempt.phase.kind === "finishing") return this.cleanup(attempt);

@@ -19,18 +19,19 @@ import { effectScope } from "./job-operation-contract.ts";
 
 const legacyConfiguration = z.strictObject({ version: z.literal(1), installationId: z.uuid(), directory: z.string().startsWith("/"),
   docker: dockerConfiguration, workspaces: workspaceClientConfiguration, egress: egressConfiguration, api: runtimeClientConfiguration });
-export const jobRuntimeConfiguration = z.discriminatedUnion("version", [legacyConfiguration, legacyConfiguration.extend({ version: z.literal(2),
-  checkout: z.strictObject({ broker: brokerClientConfiguration, databaseUrl: z.string().url() }) })]);
+const checkoutConfiguration = legacyConfiguration.extend({ version: z.literal(2), checkout: z.strictObject({ broker: brokerClientConfiguration, databaseUrl: z.string().url() }) });
+export const jobRuntimeConfiguration = z.discriminatedUnion("version", [legacyConfiguration, checkoutConfiguration, checkoutConfiguration.extend({ version: z.literal(3) })]);
 export const jobRuntimePolicyDigest = (config: z.infer<typeof jobRuntimeConfiguration>) =>
   runtimePolicyDigest({ docker: config.docker, workspaces: config.workspaces, networkPolicyDigest: jobEgressPolicyDigest(config.egress),
-    ...(config.version === 1 ? { version: 1 } as const : { version: 2, broker: config.checkout.broker } as const) });
+    ...(config.version === 1 ? { version: 1 } as const : { version: config.version, broker: config.checkout.broker }) });
 export async function openJobRuntime(input: unknown) {
   const config = jobRuntimeConfiguration.parse(input);
   if (config.api.executionUid !== process.getuid?.() || config.api.executionGid !== process.getgid?.()) throw new RuntimeRefused("host_unqualified");
   const stage = (phase: string) => process.stderr.write(JSON.stringify({ event: "crew.runtime.bootstrap", phase, installationId: config.installationId }) + "\n");
   const policyDigest = jobRuntimePolicyDigest(config);
   stage("state");
-  const state = await RuntimeState.open({ directory: config.directory, installationId: config.installationId, policyDigest });
+  const state = await RuntimeState.open({ directory: config.directory, installationId: config.installationId, policyDigest,
+    protocolVersion: config.version === 3 ? 4 : config.version === 2 ? 3 : 2 });
   stage("docker");
   const docker = await JobDocker.open(config.docker, config.installationId);
   stage("egress");
@@ -43,7 +44,7 @@ export async function openJobRuntime(input: unknown) {
     const pool = new Pool({ connectionString: config.checkout.databaseUrl, max: 2, connectionTimeoutMillis: 10000, idleTimeoutMillis: 1000,
       statement_timeout: 15000, lock_timeout: 10000, query_timeout: 20000, application_name: "crew-job-runtime" });
     pool.on("error", () => process.stderr.write('{"event":"crew.runtime.database_unavailable"}\n'));
-    return { kind: "enabled", broker: new JobBrokerClient(config.checkout.broker), starts: new JobPhysicalStarts(pool), close: () => pool.end() } as const;
+    return { kind: "enabled", qualification: config.version === 3 ? "enabled" : "disabled", broker: new JobBrokerClient(config.checkout.broker), starts: new JobPhysicalStarts(pool), close: () => pool.end() } as const;
   })();
   let runtime;
   try { runtime = new JobRuntime({ state, docker, workspaces: new JobWorkspaces(config.workspaces), networks, checkout }); }
@@ -57,7 +58,7 @@ export async function readJobRuntimeConfiguration(path: string) {
     const metadata = await file.stat();
     if (!metadata.isFile() || metadata.uid !== 0 || metadata.nlink !== 1 || (metadata.mode & 0o022) || metadata.size > 65536) throw new RuntimeRefused("host_unqualified");
     const config = jobRuntimeConfiguration.parse(JSON.parse(await file.readFile("utf8")));
-    if (config.version === 2 && (metadata.gid !== config.api.executionGid || (metadata.mode & 0o7777) !== 0o640)) throw new RuntimeRefused("host_unqualified");
+    if (config.version !== 1 && (metadata.gid !== config.api.executionGid || (metadata.mode & 0o7777) !== 0o640)) throw new RuntimeRefused("host_unqualified");
     return config;
   } finally { await file.close(); }
 }
@@ -110,6 +111,7 @@ export async function jobRuntimeServer(runtime: JobRuntime, input: { socketPath:
         case "/v1/inspect-linked-scope": send(200, await runtime.inspectLinkedScope(body)); return;
         case "/v1/capture-workspace": send(200, await runtime.captureWorkspace(body)); return;
         case "/v1/dispatch-checkout": send(200, await runtime.dispatchCheckout(body)); return;
+        case "/v1/dispatch-qualification": send(200, await runtime.dispatchQualification(body)); return;
         case "/v1/dispatch": send(200, await runtime.dispatch(body)); return;
         case "/v1/status": send(200, await runtime.status(body)); return;
         case "/v1/progress": send(200, await runtime.progress(body)); return;

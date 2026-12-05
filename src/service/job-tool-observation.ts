@@ -6,6 +6,7 @@ import type { JobOperation } from "./job-operations.ts";
 import { JobStore } from "./job-store.ts";
 import { toolDisplayText, toolTextPreview } from "./job-tool-text.ts";
 import { saveNativeResult } from "./job-native-results.ts";
+import { qualificationStatus } from "./job-qualification-report.ts";
 
 const commandResult = z.object({ kind: z.literal("command"), exitCode: z.int().min(0).max(255).nullable(), signal: z.string().nullable(), timedOut: z.boolean() });
 function parsedCommand(text: string) {
@@ -31,11 +32,22 @@ export async function appendToolObservation(db: PoolClient, operation: JobOperat
     return;
   }
   if (state.kind !== "completed") return;
-  const content = toolDisplayText(state.result.text), artifactId = randomUUID();
-  const common = { artifactId, jobId, content, originalBytes: Buffer.byteLength(content), truncated: false, treeDigest: null };
+  const qualification = operation.kind === "qualify_candidate" && "evidence" in state && state.evidence.backend === "runtime" && "report" in state.evidence ? state.evidence.report : null;
+  const status = qualification && qualificationStatus(qualification);
+  const content = qualification ? toolDisplayText([
+    `Check: ${qualification.checkName}`, `Status: ${status}`, `Report: ${qualification.reportId}`, `Candidate: ${qualification.candidate.candidateId}`, `Tree: ${qualification.candidate.treeDigest}`,
+    ...(qualification.kind === "not_run" ? [`Reason: ${qualification.reason}`] : qualification.execution.kind === "completed" ?
+      [`Exit code: ${qualification.execution.command.exitCode ?? qualification.execution.command.signal}`, `Timed out: ${qualification.execution.command.timedOut}`,
+        `Stdout (${qualification.execution.command.stdout.totalBytes} source bytes):\n${qualification.execution.command.stdout.text}`,
+        `Stderr (${qualification.execution.command.stderr.totalBytes} source bytes):\n${qualification.execution.command.stderr.text}`] : ["The check was cancelled."]),
+  ].join("\n\n")) : toolDisplayText(state.result.text), artifactId = randomUUID();
+  const common = { artifactId, jobId, content, originalBytes: Buffer.byteLength(content), truncated: false, treeDigest: qualification?.candidate.treeDigest ?? null };
   const request = z.object({ purpose: z.enum(["inspect", "test", "build", "other"]) }).safeParse(operation.input).data;
   const result = operation.kind === "command" ? parsedCommand(state.result.text) : undefined;
-  const artifact = jobArtifactSchema.parse(request?.purpose === "test" && result ? {
+  const artifact = jobArtifactSchema.parse(qualification ? { ...common, kind: "test", name: qualification.checkName,
+    status: status === "invalid_candidate" ? "failed" : status, durationMillis: null,
+    exitCode: qualification.kind === "run" && qualification.execution.kind === "completed" ? qualification.execution.command.exitCode : null,
+  } : request?.purpose === "test" && result ? {
     ...common, kind: "test", name: "Test command", status: state.result.isError ? "failed" : "passed", exitCode: result.exitCode, durationMillis: null,
   } : { ...common, kind: "log", operationId });
   await db.query("INSERT INTO birbcrew_ts.job_artifacts(owner_id,job_id,artifact_id,body) VALUES($1,$2,$3,$4)", [ownerId, jobId, artifactId, JSON.stringify(artifact)]);

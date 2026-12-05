@@ -45,7 +45,7 @@ assert.equal((await proxyResponse(proxy.hostname,rebound,'GET','download.docker.
 const second=await tunnel(proxy.hostname,'rebind.crew-probe.invalid:443');assert.equal(second.status,403);second.socket.destroy();
 const redirect=await proxyResponse(proxy.hostname,new URL('https://github.com/actions/checkout/archive/11d5960a326750d5838078e36cf38b85af677262.tar.gz'));
 assert.ok([301,302,303,307,308].includes(redirect.status),JSON.stringify({stage:'public_redirect',status:redirect.status,
-  location:redirect.headers.location??null,body:redirect.body.subarray(0,256).toString('utf8')}));
+  connectStatus:redirect.connectStatus,server:redirect.headers.server??null,location:redirect.headers.location??null,body:redirect.body.subarray(0,256).toString('utf8')}));
 const next=new URL(redirect.headers.location);assert.equal(next.hostname,'codeload.github.com');
 assert.equal((await proxyResponse(proxy.hostname,next)).status,403);
 process.stdout.write(JSON.stringify({ productionEgressBoundaries: 'passed', publicDependencyThroughIPv6Proxy: true, forbiddenProxyTargetsRefused: true,

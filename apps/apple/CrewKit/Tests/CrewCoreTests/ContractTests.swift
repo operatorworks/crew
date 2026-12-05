@@ -234,3 +234,30 @@ struct NativeFixtures: Decodable, Sendable {
         #expect(throws: (any Error).self) { try decode(paths, extra: extra) }
     }
 }
+
+@Test func qualificationSelectsOneCandidateAndKeepsNotRunDistinct() throws {
+    func decode(_ check: [String: Any], candidate: String = "ffffffff-ffff-ffff-ffff-ffffffffffff", extra: [String: Any] = [:]) throws -> Components.Schemas.CodingToolRequest {
+        var value: [String: Any] = ["kind": "qualify_candidate", "candidateId": candidate, "check": check]
+        for (key, entry) in extra { value[key] = entry }
+        return try CrewJSON.decoder().decode(Components.Schemas.CodingToolRequest.self, from: JSONSerialization.data(withJSONObject: value))
+    }
+    let command = "  printf 'e\u{301} 🪶'\n", run: [String: Any] = ["kind": "run", "name": "Exact check", "command": command]
+    let request = try decode(run); try ContractValidation.codingRequest(request)
+    guard case .case11(let qualification) = request, case .case1(let check) = qualification.check else { Issue.record("Expected a candidate check"); return }
+    #expect(Data(check.command.utf8) == Data(command.utf8))
+    let notRun: [String: Any] = ["kind": "not_run", "name": "Unavailable", "reason": "The toolchain is unavailable."]
+    try ContractValidation.codingRequest(decode(notRun))
+    let invalidChecks: [[String: Any]] = [["cwd": "../escape"], ["cwd": "/source"], ["cwd": "nested/.GiT/config"], ["cwd": "git~1"], ["cwd": "a//b"],
+                  ["timeoutMs": 0], ["timeoutMs": 600001], ["command": ""], ["command": "bad\u{0}"], ["name": String(repeating: "🪶", count: 51)]]
+    for patch in invalidChecks {
+        var invalid = run
+        for (key, value) in patch { invalid[key] = value }
+        #expect(throws: (any Error).self) { try ContractValidation.codingRequest(decode(invalid)) }
+    }
+    for invalid in ["", "../candidate", "not-a-uuid"] {
+        #expect(throws: (any Error).self) { try ContractValidation.codingRequest(decode(run, candidate: invalid)) }
+    }
+    #expect(throws: (any Error).self) { try decode(run, extra: ["root": "/tmp/source"]) }
+    #expect(throws: (any Error).self) { try decode(run.merging(["env": ["SECRET": "sentinel"]]) { _, new in new }) }
+    #expect(throws: (any Error).self) { try ContractValidation.codingRequest(decode(["kind": "not_run", "name": "Unavailable", "reason": ""])) }
+}

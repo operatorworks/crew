@@ -24,6 +24,10 @@ import { runCodingPiSegment } from "../../src/service/pi-coding.ts";
 import { candidateTarget } from "../../src/service/job-candidate-contract.ts";
 import { operationEffectCompletion } from "../../src/service/job-operation-effects.ts";
 import { validateCandidateCleanup } from "../../src/service/job-recovery-cleanups.ts";
+import { prepareQualificationSource } from "../../src/service/job-qualification-source.ts";
+import { qualificationOperationPreparation } from "../../src/service/job-qualification-contract.ts";
+import { jobOperationDescriptor } from "../../src/service/job-tool-catalog.ts";
+import { exerciseNotRunReport, exerciseRunReports } from "./job-qualification-sql-fixture.ts";
 
 /** Actual offline Native proposals, SQL authority/nonce/completion/delivery and
  * retained filesystem bytes. Checkout and quota identity remain controlled;
@@ -113,6 +117,9 @@ export async function qualifyNativeFreeze(input: { f: Awaited<ReturnType<typeof 
   assert.deepEqual(saved.prepared.capture.tracked,["tracked.txt"]); assert.equal(reads,1); assert.equal(dispatches,1);
   assert.deepEqual(await relay.advance(proposal),saved); assert.equal(reads,1); assert.equal(dispatches,1);
   await f.store.transaction(db => deliverCodingResult(db,{ ...key, generation: scope.generation, operationId: saved.operationId, attemptId: saved.attemptId }));
+  const selectionRequest = { ...key, generation: scope.generation, candidateId: saved.prepared.capture.candidateId };
+  await assert.rejects(f.store.transaction(db => prepareQualificationSource(db,selectionRequest)),/operation_conflict/,
+    "A delivered freeze cannot authorize a check before full physical retirement");
   await relay.releaseResult({ ...key, generation: scope.generation, operationId: saved.operationId });
   await relay.releaseResult({ ...key, generation: scope.generation, operationId: saved.operationId });
   const row = (await f.pool.query(`SELECT state,effect_result_receipt,physical_start_nonce,birbcrew_ts.job_physical_start_receipt(operation) AS start
@@ -128,4 +135,37 @@ export async function qualifyNativeFreeze(input: { f: Awaited<ReturnType<typeof 
   assert.deepEqual(retained.entries.map((entry: { path: string }) => entry.path),["new.txt","tracked.txt"]);
   assert.equal(retained.requestDigest,canonicalDigest(saved.prepared.capture));
   assert.deepEqual(physicalStartTarget.strip().parse(row.start),physicalStartTarget.strip().parse(saved));
+  const selected = await f.store.transaction(db => prepareQualificationSource(db,selectionRequest));
+  assert.deepEqual(selected.producer,physicalStartTarget.strip().parse(saved));
+  assert.equal(selected.read.candidate.candidateId,saved.prepared.capture.candidateId);
+  await writeFile(join(root,"workspace/tracked.txt"),"Workspace changed again after this candidate froze\n");
+  assert.deepEqual(await f.store.transaction(db => prepareQualificationSource(db,selectionRequest)),selected);
+  await assert.rejects(f.store.transaction(db => prepareQualificationSource(db,{ ...selectionRequest, candidateId: randomUUID() })),/operation_conflict/);
+  await assert.rejects(f.store.transaction(db => prepareQualificationSource(db,{ ...selectionRequest, generation: scope.generation+1 })),/operation_conflict/);
+  const check = publicationToolRequests.qualify_candidate.parse({ kind: "qualify_candidate", candidateId: selected.read.candidate.candidateId,
+    check: { kind: "not_run", name: "Source boundary only", reason: "This fixture does not execute a qualification check." } });
+  const prepared = qualificationOperationPreparation.parse({ version: 1, backend: "runtime", kind: "qualify_candidate", reportId: randomUUID(),
+    descriptorDigest: jobOperationDescriptor("qualify_candidate").descriptorDigest, source: selected });
+  await f.store.transaction(async db => {
+    for (const corruption of ["none","candidate","producer","completion","retirement","adoption","binding"] as const) {
+      await db.query("SAVEPOINT qualification_source_boundary");
+      const value = structuredClone(prepared);
+      if(corruption==="candidate")value.source.read.candidate.treeDigest="0".repeat(64);
+      if(corruption==="producer")value.source.producer.operationId=randomUUID();
+      if(corruption==="completion")value.source.completionDigest="0".repeat(64);
+      if(corruption==="retirement")value.source.retirementDigest="0".repeat(64);
+      if(corruption==="adoption")value.source.read.scope.adoptionId=randomUUID();
+      if(corruption==="binding")value.source.authorizationDigest="0".repeat(64);
+      const insert = () => db.query(`INSERT INTO birbcrew_ts.job_operations(owner_id,job_id,episode_id,native_call_id,kind,operation_id,attempt_id,generation,input,input_digest,state,backend,capability,prepared_json,physical_start_protocol)
+        VALUES($1,$2,$3,'qualification-source-boundary','qualify_candidate',$4,$5,$6,$7,$8,'{"kind":"reserved"}','runtime','candidate_qualification',$9,'sql_nonce_v1') RETURNING operation_id`,
+        [key.ownerId,key.jobId,f.input.episodeId,randomUUID(),randomUUID(),scope.generation,codingJson.stringify(check),canonicalDigest(check),canonical(value)]);
+      if(corruption==="none") {
+        const inserted = await insert(); await exerciseNotRunReport(db,{ ownerId: key.ownerId, operationId: inserted.rows[0].operation_id, prepared: value });
+        await exerciseRunReports(db,{ ownerId: key.ownerId, episodeId: f.input.episodeId, root, prepared: value });
+      }
+      else await assert.rejects(insert(),/qualification requires exact|checkout requires exact/,corruption);
+      await db.query("ROLLBACK TO SAVEPOINT qualification_source_boundary");await db.query("RELEASE SAVEPOINT qualification_source_boundary");
+    }
+  });
+  return selected.read.candidate;
 }

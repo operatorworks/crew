@@ -5,7 +5,8 @@ import { join, dirname, basename, resolve, relative } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 
-const root = '/workspace';
+const qualification = process.env.CREW_TOOL_MODE === 'qualification';
+const root = qualification ? '/outputs/source' : '/workspace';
 const fileLimit = 8 * 1024 * 1024;
 const resultLimit = 32 * 1024;
 const hash = value => createHash('sha256').update(value).digest('hex');
@@ -197,9 +198,8 @@ async function run(request) {
     default: refuse('invalid_input');
   }
 }
-try {
-  if (process.getuid?.() !== 65534 || process.env.CREW_JOB_TOOL_RUNNER !== '1' || await realpath(root) !== root) refuse('container_required');
-  const input = await open('/run/crew-input.json', flags.O_RDONLY | flags.O_NOFOLLOW | flags.O_NONBLOCK);
+async function readInput(path) {
+  const input = await open(path, flags.O_RDONLY | flags.O_NOFOLLOW | flags.O_NONBLOCK);
   let request;
   try {
     const metadata = await input.stat();
@@ -216,7 +216,19 @@ try {
     if (size > 600000) refuse('input_limit');
     request = JSON.parse(bytes.subarray(0, size).toString('utf8'));
   } finally { await input.close(); }
-  const result = await run(request);
+  return request;
+}
+try {
+  if (process.getuid?.() !== 65534 || process.env.CREW_JOB_TOOL_RUNNER !== '1' || await realpath(root) !== root) refuse('container_required');
+  let result;
+  if (qualification) {
+    const { checkedQualificationWorkerInput, qualificationWorkerResult } = await import('/opt/crew-checkout/src/service/job-qualification-worker-contract.ts');
+    const checked = checkedQualificationWorkerInput.parse({ input: await readInput('/run/crew-qualification/input.json'),
+      permit: await readInput('/run/crew-qualification/start.json') });
+    const check = checked.input.request.check;
+    const executed = await command({ command: check.command, cwd: check.cwd, timeoutMs: check.timeoutMs, purpose: 'test' });
+    result = qualificationWorkerResult(checked, executed);
+  } else result = await run(await readInput('/run/crew-input.json'));
   const encoded = JSON.stringify(result);
   if (Buffer.byteLength(encoded) > resultLimit) refuse('result_limit');
   process.stdout.write(encoded + '\n');

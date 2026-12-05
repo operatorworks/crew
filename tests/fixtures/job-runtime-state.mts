@@ -5,7 +5,7 @@ import { z } from "zod";
 import { RuntimeState, RuntimeRefused, runtimeAttempt } from "../../src/service/job-runtime-state.ts";
 
 const config = z.strictObject({ directory: z.string(), installationId: z.uuid(), policyDigest: z.string() }).parse(JSON.parse(await readFile(process.argv[3], "utf8")));
-const state = await RuntimeState.open(config);
+const state = await RuntimeState.open({ ...config, protocolVersion: 2 });
 process.stdout.write(JSON.stringify({ ready: true }) + "\n");
 for await (const line of createInterface({ input: process.stdin })) {
   const input = z.strictObject({ action: z.enum(["adopt", "reserve", "replace", "quiesce", "terminate", "snapshot", "hold_lock", "authorize-linked-operation"]), value: z.unknown().optional() }).parse(JSON.parse(line));

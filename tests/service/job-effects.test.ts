@@ -39,7 +39,7 @@ function fixture() {
       },
       async terminate() { calls.push("runtime.terminate"); const job = runtime.registry.jobs[0]; if (!job) throw new Error("Not adopted"); job.phase = "quiescing"; return []; },
       async quiesce() { calls.push("runtime.quiesce"); runtime.registry.jobs[0].phase = "quiesced"; },
-      dispatchCheckout: unused, dispatch: unused, status: input => runtimeReplies.status(input), acknowledge: input => runtimeReplies.acknowledge(input), captureWorkspace: unused,
+      dispatchQualification: unused, dispatchCheckout: unused, dispatch: unused, status: input => runtimeReplies.status(input), acknowledge: input => runtimeReplies.acknowledge(input), captureWorkspace: unused,
     },
     broker: {
       async inventory() { if (brokerUnavailable) throw new Error("Controlled broker outage"); return structuredClone(broker); },

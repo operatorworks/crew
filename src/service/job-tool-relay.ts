@@ -111,7 +111,7 @@ export class JobToolRelay {
     if (saved.state.kind !== "completed") throw new OperationRefused("recovery_required");
     const observed = await this.effects.acknowledge(operationEffectAcknowledgment(saved));
     if (!("version" in saved.state)) {
-      if (observed.backend !== "runtime") throw new OperationRefused("operation_conflict");
+      if (observed.backend !== "runtime" || observed.attempt.toolKind === "qualify_candidate") throw new OperationRefused("operation_conflict");
       const receipt = observed.attempt, exit = completionContainerExit(saved.state);
       if (receipt.phase.kind !== "retired" || receipt.phase.resultDigest !== canonicalDigest(saved.state.result) || canonicalDigest(receipt.phase.exit) !== canonicalDigest(exit)) throw new OperationRefused("operation_conflict");
       await this.store.transaction(db => this.journal.acknowledgeResult(db, { ownerId: value.ownerId, observation: receipt }));
