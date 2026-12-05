@@ -11,10 +11,12 @@ import { inspect } from "node:util";
 import { PassThrough } from "node:stream";
 import { readFileSync } from "node:fs";
 const config = JSON.parse(await readFile(process.argv[3], "utf8"));
-const state = await (config.create ? BrokerState.create : BrokerState.open).call(BrokerState, {
+const stateConfiguration = {
   directory: config.directory, installationId: config.installationId, instanceId: config.instanceId, policyDigest: config.policyDigest,
   lockDescriptor: Number(process.env.CREW_BROKER_STATE_FD ?? process.env.CREW_RUNTIME_STATE_FD),
-});
+};
+const state = config.rootHistory ? await BrokerState.openRoot({ configuration: stateConfiguration, mode: config.create ? "initialize" : "open" }) :
+  await (config.create ? BrokerState.create : BrokerState.open).call(BrokerState, stateConfiguration);
 const supervisor = config.processes ? new BrokerSupervision({ state, processes: await BrokerProcesses.open(config.processes) }) : null;
 function fence(target: BrokerLaunchTarget, input: unknown) {
   const mode = z.enum(["cancelled", "sealed", "wrong_target"]).optional().parse(input), owner = new BrokerLaunchSeals(), cancellation = new AbortController();
@@ -36,7 +38,7 @@ function gate() {
 }
 process.stdout.write('{"ready":true}\n');
 for await (const line of createInterface({ input: process.stdin })) {
-  const { action, value, extra } = z.strictObject({ action: z.enum(["environment", "snapshot", "private-snapshot", "adopt", "reserve", "launch-check", "status", "handle", "spend", "running", "gate-writes", "gate-race", "exit", "complete", "ack", "seal", "uncertain", "discovered", "death", "quiesce", "supervised-inventory", "supervised-adopt", "supervised-terminate", "supervised-quiesce",
+  const { action, value, extra } = z.strictObject({ action: z.enum(["environment", "snapshot", "private-snapshot", "adopt", "lookup", "lookup-read", "reserve", "launch-check", "status", "handle", "spend", "running", "gate-writes", "gate-race", "exit", "complete", "ack", "seal", "uncertain", "discovered", "death", "quiesce", "supervised-inventory", "supervised-adopt", "supervised-terminate", "supervised-quiesce",
     "read-sync", "read-seal", "read-reserve", "read-status", "read-launching", "read-handle", "read-spend", "read-running", "read-exit", "read-complete", "read-unlaunched", "read-uncertain", "read-discovered", "read-death", "read-removing", "read-removed", "ack-reconciled"]),
     value: z.unknown().optional(), extra: z.unknown().optional() }).parse(JSON.parse(line));
   try {
@@ -48,6 +50,8 @@ for await (const line of createInterface({ input: process.stdin })) {
       case "snapshot": result = await state.snapshot(); break;
       case "private-snapshot": result = await state.privateSnapshot(); break;
       case "adopt": result = await state.adopt(value); break;
+      case "lookup": result = await state.lookupIntent(value); break;
+      case "lookup-read": result = await state.lookupRead(value); break;
       case "reserve": result = await state.reserve(value, fence({ kind: "original", target: brokerTarget.strip().parse(value) }, extra)); break;
       case "launch-check": await state.assertHotLaunch(value, fence({ kind: "original", target: brokerTarget.strip().parse(value) }, extra)); result = null; break;
       case "status": result = await state.status(value); break;

@@ -9,7 +9,7 @@ import type { brokerHandle } from "./job-broker-process-contract.ts";
 import { brokerDispatchConfiguration } from "./job-broker-program-contract.ts";
 import { BrokerStateRefused } from "./job-broker-state.ts";
 import type { BrokerDispatchOptions } from "./job-broker-dispatch.ts";
-import type { BrokerPushReadProbe } from "./job-broker-read-state-contract.ts";
+import { brokerPushReadTerminal, type BrokerPushReadProbe } from "./job-broker-read-state-contract.ts";
 import { pushReadPermission, pushReadPermissionTarget, pushReadTarget, pushReadReceipt } from "./job-push-readback-contract.ts";
 import { pushReadWorkerInput, pushReadWorkerOutput, pushReadWorkerOutputMatches } from "./job-push-read-worker-contract.ts";
 import { pushReadWorkerFrame } from "./job-broker-wire.ts";
@@ -149,12 +149,16 @@ export class BrokerReadDispatch {
     let reserved = false, finished = false;
     const failures: unknown[] = [];
     try {
+      const replay = await state.lookupRead(permission);
+      if (replay && brokerPushReadTerminal(replay)) { task.reserved.resolve(replay); finished = true; return; }
       const saved = await starts.inspectPushRead(target);
       if (saved.kind === "claimed" || saved.kind === "settled") {
         const probe = await state.readStatus(target); reserved = true; task.reserved.resolve(probe);
+        if (brokerPushReadTerminal(probe)) { finished = true; return; }
         await this.cleanup(target); finished = true; return;
       }
       const retained = await state.reserveRead(permission, task.fence); reserved = true; task.reserved.resolve(retained.probe);
+      if (!retained.fresh && brokerPushReadTerminal(retained.probe)) { finished = true; return; }
       if (!retained.fresh || saved.kind === "revoked") { await this.cleanup(target); finished = true; return; }
       this.active(task); await this.preflight(); this.active(task);
       const lease = await workspaces.inspectBroker(permission.original.jobId);

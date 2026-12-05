@@ -65,6 +65,16 @@ export async function qualifyBrokerDispatch(workspaces: z.infer<typeof workspace
     assert.deepEqual((await readdir(state)).sort(), ["broker-instance.json", "broker.json"]);
     const repeated = await initialize(serviceConfig); assert.equal(repeated.code, 1); assert.match(repeated.err, /initialization_refused/);
     await rm(initializedConfig);
+    // Each service owns its archive for its process lifetime. A real process
+    // exit, rather than reopening in one PID, releases the singleton flock.
+    await writeFile(path, JSON.stringify({ ...fixtureConfig, ssh: receiver.credentialSource, shutdownOnly: true }), { mode: 0o600 });
+    child = spawn(prefix + "/bin/job-broker-service-launch", [state, prefix + "/bin/node", prefix + "/tests/proof/broker-dispatch-driver.mts", path], { env: {}, stdio: ["ignore", "pipe", "pipe"] });
+    closed = once(child, "close"); let shutdownOutput = "", shutdownError = "";
+    child.stdout?.on("data", bytes => { shutdownOutput += bytes.toString(); assert.ok(Buffer.byteLength(shutdownOutput) < 32768); });
+    child.stderr?.on("data", bytes => { shutdownError += bytes.toString(); assert.ok(Buffer.byteLength(shutdownError) < 65536); });
+    await closed; assert.equal(child.exitCode, 0, shutdownError);
+    assert.deepEqual(JSON.parse(shutdownOutput), { gracefulMultiJobShutdown: true });
+    await writeFile(path, JSON.stringify({ ...fixtureConfig, ssh: receiver.credentialSource }), { mode: 0o600 });
     child = spawn(prefix + "/bin/job-broker-service-launch", [state, prefix + "/bin/node", prefix + "/tests/proof/broker-dispatch-driver.mts", path], { env: {}, stdio: ["ignore", "pipe", "pipe"] });
     closed = once(child, "close"); let stdout = "", stderr = "";
     child.stdout?.on("data", bytes => { stdout += bytes.toString(); assert.ok(Buffer.byteLength(stdout) < 32768); });

@@ -7,14 +7,14 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
-import { brokerTarget } from "../../src/service/job-broker-contract.ts";
+import { brokerIntent, brokerPrepared, brokerTarget } from "../../src/service/job-broker-contract.ts";
 import { brokerPrivateRegistry } from "../../src/service/job-broker-history-contract.ts";
 import { brokerArchiveReserve } from "../../src/service/job-broker-archive.ts";
 import { syntheticBrokerHistory } from "../service/job-broker-history-fixture.ts";
 
 /** Real Root filesystem/flock/process recovery; receipt/death/SQL eligibility
  * metadata is explicitly controlled. No original resource removal is exercised. */
-export async function qualifyBrokerArchive(input: { root: string; node: string; binary: string; driver: string }) {
+export async function qualifyBrokerArchive(input: { root: string; node: string; binary: string; driver: string; stateDriver: string }) {
   assert.equal(process.getuid?.(), 0);
   const directory = input.root + "/archive-state", configPath = input.root + "/archive-config.json";
   await mkdir(directory, { mode: 0o700 });
@@ -29,8 +29,8 @@ export async function qualifyBrokerArchive(input: { root: string; node: string; 
   await writeFile(directory + "/broker-instance.json", JSON.stringify(identity), { mode: 0o600 });
   await writeFile(directory + "/broker.json", JSON.stringify(registry), { mode: 0o600 });
   const tracked: Array<{ child: ReturnType<typeof spawn>; closed: Promise<void> }> = [];
-  async function connect(location = { directory, configPath }) {
-    const child = spawn(input.binary, [location.directory, input.node, input.driver, location.configPath], { env: {}, stdio: ["pipe", "pipe", "pipe"] });
+  async function connect(location = { directory, configPath }, driver = input.driver) {
+    const child = spawn(input.binary, [location.directory, input.node, driver, location.configPath], { env: {}, stdio: ["pipe", "pipe", "pipe"] });
     let error = ""; child.stderr?.on("data", bytes => { error += bytes.toString(); });
     const closed = new Promise<void>((resolve, reject) => { child.once("error", reject); child.once("close", () => resolve()); });
     tracked.push({ child, closed }); assert.ok(child.stdout); assert.ok(child.stdin);
@@ -165,6 +165,74 @@ export async function qualifyBrokerArchive(input: { root: string; node: string; 
         } finally { await peer?.kill(); execFileSync("/bin/umount", [limited]); }
       }
     } finally { await rm(limited, { recursive: true, force: true }); await rm(limitedConfig, { force: true }); }
+    await manager.kill(); manager = null;
+    // Controlled post-eviction registry bytes, not physical removal evidence.
+    // The production Root factory and all archive reads below are real.
+    const coldRegistry = brokerPrivateRegistry.parse({ ...registry, jobs: [], attempts: [], retiring: [] });
+    await writeFile(directory + "/broker.json", JSON.stringify(coldRegistry), { mode: 0o600 });
+    await writeFile(configPath, JSON.stringify({ ...config, rootHistory: true }), { mode: 0o600 });
+    manager = await connect(undefined, input.stateDriver);
+    const intent = brokerIntent.strip().parse(receipt.attempt), beforeFacts = await readFile(directory + "/broker.json");
+    for (let index = 0; index < 2; index++) {
+      assert.deepEqual(result(await manager.call("lookup", intent)), receipt.attempt);
+      assert.deepEqual(result(await manager.call("reserve", intent, "cancelled")), { fresh: false, attempt: receipt.attempt });
+      assert.deepEqual(result(await manager.call("status", target)), receipt.attempt);
+      assert.deepEqual(result(await manager.call("ack", target, receipt.attempt.phase.resultDigest)), receipt.attempt);
+      assert.deepEqual(await readFile(directory + "/broker.json"), beforeFacts);
+    }
+    assert.deepEqual(await manager.call("launch-check", target), { code: "stale_generation" });
+    assert.deepEqual(await manager.call("handle", target, receipt.attempt.phase.handle), { code: "stale_generation" });
+    assert.deepEqual(await manager.call("lookup", { ...intent, inputDigest: "0".repeat(64) }), { code: "broker_conflict" });
+    const jobId = randomUUID();
+    result(await manager.call("adopt", { jobId, previousGeneration: 0, adoptionId: randomUUID() }));
+    const recipe = receipt.attempt.prepared.recipe; if (recipe.kind !== "fetch") assert.fail();
+    const fetchPlan = recipe.plan;
+    function fresh(operationId: string = randomUUID(), attemptId: string = randomUUID()) {
+      const prepared = brokerPrepared.parse({ ...receipt.attempt.prepared, recipe: { kind: "fetch", plan: { ...fetchPlan, jobId, operationId } } });
+      return brokerIntent.parse({ ...intent, jobId, generation: 1, operationId, attemptId, prepared, preparedDigest: canonicalDigest(prepared) });
+    }
+    const missing = fresh(), beforeFreshMissing = await readFile(directory + "/broker.json");
+    assert.equal(result(await manager.call("lookup", missing)), null);
+    assert.deepEqual(await manager.call("reserve", missing, "cancelled"), { code: "broker_recovery_required" });
+    assert.deepEqual(await manager.call("reserve", fresh(target.operationId)), { code: "broker_conflict" });
+    assert.deepEqual(await manager.call("reserve", fresh(randomUUID(), target.attemptId)), { code: "broker_conflict" });
+    assert.deepEqual(await readFile(directory + "/broker.json"), beforeFreshMissing);
+    const hotIntent = fresh(target.attemptId);
+    assert.equal(z.object({ fresh: z.boolean() }).parse(result(await manager.call("reserve", hotIntent))).fresh, true);
+    assert.equal(z.object({ fresh: z.boolean() }).parse(result(await manager.call("reserve", fresh(randomUUID(), target.operationId)))).fresh, true);
+    await unlink(receiptPath);
+    const beforeBrokenLookup = await readFile(directory + "/broker.json");
+    assert.deepEqual(await manager.call("lookup", intent), { code: "broker_recovery_required" });
+    assert.deepEqual(await manager.call("launch-check", brokerTarget.strip().parse(hotIntent)), { result: null });
+    assert.deepEqual(await readFile(directory + "/broker.json"), beforeBrokenLookup);
+    await manager.kill(); manager = null;
+    await writeFile(receiptPath, receiptBytes, { mode: 0o400 });
+    for (const [missingPath, bytes] of [[operationPath, operationBytes], [physicalPath, physicalBytes]] satisfies Array<[string, Buffer]>) {
+      await unlink(missingPath);
+      await writeFile(directory + "/broker.json", JSON.stringify(coldRegistry), { mode: 0o600 });
+      manager = await connect(undefined, input.stateDriver);
+      const held = await readFile(directory + "/broker.json");
+      assert.deepEqual(await manager.call("lookup", intent), { code: "broker_recovery_required" });
+      assert.deepEqual(await manager.call("reserve", intent), { code: "broker_recovery_required" });
+      assert.deepEqual(await readFile(directory + "/broker.json"), held);
+      await manager.kill(); manager = null;
+      // A partial closure belongs only to the exact still-hot publishing slot.
+      await writeFile(directory + "/broker.json", JSON.stringify(registry), { mode: 0o600 });
+      manager = await connect(undefined, input.stateDriver);
+      const frozen = await readFile(directory + "/broker.json");
+      assert.deepEqual(result(await manager.call("lookup", intent)), receipt.attempt);
+      assert.deepEqual(result(await manager.call("reserve", intent)), { fresh: false, attempt: receipt.attempt });
+      assert.deepEqual(await readFile(directory + "/broker.json"), frozen);
+      await manager.kill(); manager = null;
+      await writeFile(missingPath, bytes, { mode: 0o400 });
+    }
+    await writeFile(directory + "/broker.json", JSON.stringify(coldRegistry), { mode: 0o600 });
+    await unlink(receiptPath); manager = await connect(undefined, input.stateDriver);
+    const dangling = await readFile(directory + "/broker.json");
+    assert.deepEqual(await manager.call("lookup", intent), { code: "broker_recovery_required" });
+    assert.deepEqual(await readFile(directory + "/broker.json"), dangling);
+    await manager.kill(); manager = null;
+    await writeFile(receiptPath, receiptBytes, { mode: 0o400 });
     return { actualRootArchiveStorage: true, actualSingletonKernelLock: true, secondInProcessWriterRefused: true, actualSigkillAfterReceiptBeforeAliases: true,
       offlineExactPublicationReplay: true, exactLookupAndIdempotentInodes: true, ownedPartialTemporaryRebuilt: true,
       missingMalformedAndNullReferencesHeld: true, conflictingFinalNeverOverwritten: true, unsafeTemporaryPreserved: true,
@@ -173,6 +241,10 @@ export async function qualifyBrokerArchive(input: { root: string; node: string; 
       archivePublicationDuringRegistryReplacement: true,
       concurrentPublications: concurrent.published, concurrentRegistryCommits: concurrent.writes,
       concurrentRegistryWriter: "controlled_fixture_atomic_replacement",
+      stateHistory: { actualRootOwnedArchive: true, exactOfflineReplay: true, readOnlyRevisionAndBytes: true,
+        permanentOriginalIds: true, operationAndPhysicalNamespacesSeparate: true, evictedPartialClosureHeld: true,
+        exactHotPublishingPartialClosureAllowed: true, danglingReceiptHeld: true, staleLaunchRefused: true, hotLaunchIndependentOfBrokenArchive: true,
+        retirementAndSqlMetadata: "controlled", evictionEnabled: false },
       originalResourceAndSqlEvidence: "controlled_metadata_only", originalRemovalEnabled: false };
   } finally {
     for (const peer of tracked) { peer.child.kill("SIGKILL"); await peer.closed; }

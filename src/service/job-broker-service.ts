@@ -48,8 +48,8 @@ export async function readJobBrokerConfiguration(path: string) {
 export async function openJobBroker(input: unknown, mode: "open" | "initialize" = "open") {
   rootRequired(); const config = jobBrokerConfiguration.parse(input), policyDigest = jobBrokerPolicyDigest(config);
   if ((await lstat(config.directory, { bigint: true })).dev.toString() === config.workspaces.device) throw hold();
-  const state = await (mode === "initialize" ? BrokerState.create : BrokerState.open).call(BrokerState, { directory: config.directory, installationId: config.installationId,
-    instanceId: config.instanceId, policyDigest, lockDescriptor: Number(process.env.CREW_BROKER_STATE_FD) });
+  const state = await BrokerState.openRoot({ mode, configuration: { directory: config.directory, installationId: config.installationId,
+    instanceId: config.instanceId, policyDigest, lockDescriptor: Number(process.env.CREW_BROKER_STATE_FD) } });
   const processes = await BrokerProcesses.open({ cgroupRoot: config.dispatch.cgroupRoot, credentialUid: config.dispatch.credentialUid });
   const pool = new Pool({ connectionString: config.databaseUrl, max: 5, connectionTimeoutMillis: 10000, idleTimeoutMillis: 1000,
     statement_timeout: 15000, lock_timeout: 10000, query_timeout: 20000, application_name: "crew-job-broker" });

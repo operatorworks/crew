@@ -102,7 +102,7 @@ try {
     privateV2RevisionPersisted: true, publicRegistryV1Unchanged: true, legacyRegistryRefusedWithoutOverwrite: true,
     boundedPendingWriteRecovery: true, uncommittedRegistryNeverPromoted: true, unsafePendingWritePreserved: true,
     mutableProgramAndStateAncestorsRefused: true, inheritedEnvironmentAndDescriptorCleared: true,
-    archive: await qualifyBrokerArchive({ root, node, binary, driver: prefix + "/tests/fixtures/job-broker-archive.mts" }),
+    archive: await qualifyBrokerArchive({ root, node, binary, driver: prefix + "/tests/fixtures/job-broker-archive.mts", stateDriver: driver }),
     credentials: await qualifyBrokerCredentials(), sqlStartAndCredentialedWorker: "not_exercised", processReceipts: "archive_metadata_controlled_no_sql_or_resource_removal" };
 } finally {
   for (const operation of tracked) { operation.child.kill("SIGKILL"); await operation.closed; }

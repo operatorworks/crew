@@ -117,6 +117,26 @@ test("a closed or differently bound local task cannot reserve or launch, while e
   } finally { await current.kill(); await rm(f.directory, { recursive: true, force: true }); }
 });
 
+test("a State-only manager refuses history before treating a miss as fresh and before reopening", async () => {
+  const f = await fixture(); let current = await connect(f);
+  try {
+    assert.ok(current.ready, current.stderr());
+    const value = intent();
+    result(await current.call("adopt", { jobId: value.jobId, previousGeneration: 0, adoptionId: randomUUID() }));
+    const before = result(await current.call("private-snapshot"));
+    await mkdir(join(f.directory, "state/history"), { mode: 0o700 });
+    assert.deepEqual(await current.call("lookup", value), { code: "broker_recovery_required" });
+    assert.deepEqual(await current.call("reserve", value), { code: "broker_recovery_required" });
+    assert.deepEqual(result(await current.call("private-snapshot")), before);
+    await current.kill();
+    const committed = await readFile(join(f.directory, "state/broker.json"));
+    f.config.create = false; await writeFile(join(f.directory, "config.json"), JSON.stringify(f.config), { mode: 0o600 });
+    current = await connect(f); assert.equal(current.ready, false);
+    assert.match(current.stderr(), /broker_recovery_required/);
+    assert.deepEqual(await readFile(join(f.directory, "state/broker.json")), committed);
+  } finally { await current.kill(); await rm(f.directory, { recursive: true, force: true }); }
+});
+
 test("a saved broker plan rejects a different workspace lease or access mode before spending its gate", async () => {
   const f = await fixture(); const current = await connect(f);
   try {
@@ -184,7 +204,9 @@ test("spent gates never replay; retained completion and ACK survive replacement 
     }
     assert.deepEqual(await current.call("complete", target, complete), { code: "stale_generation" });
     assert.deepEqual(await current.call("spend", target, { kind: "claimed", receipt: facts.start }), { code: "stale_generation" });
-    assert.deepEqual(await current.call("reserve", value), { code: "stale_generation" });
+    const beforeReplay = result(await current.call("private-snapshot"));
+    assert.deepEqual(result(await current.call("reserve", value)), { fresh: false, attempt: retired });
+    assert.deepEqual(result(await current.call("private-snapshot")), beforeReplay);
     await current.kill(); current = await reopen(f);
     assert.deepEqual(result(await current.call("status", target)), retired);
     assert.deepEqual(result(await current.call("ack", target, canonicalDigest(complete.result))), retired);

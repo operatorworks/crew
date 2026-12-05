@@ -15,6 +15,7 @@ import { brokerArtifactBytes } from "./job-broker-artifacts.ts";
 import { brokerCandidateRead, candidateSourceBytes } from "./job-candidate-stream.ts";
 import { pushReadPermission, pushReadPermissionTarget, pushReadTarget } from "./job-push-readback-contract.ts";
 import { brokerAcknowledgment } from "./job-broker-api-contract.ts";
+import { brokerPushReadTerminal } from "./job-broker-read-state-contract.ts";
 
 export class BrokerCleanupRefused extends BrokerStateRefused {
   readonly failures: readonly unknown[];
@@ -200,6 +201,13 @@ export class JobBroker extends BrokerSupervision {
   async readDispatch(input: unknown) {
     if (this.closing) throw hold();
     const permission = pushReadPermission.parse(input), target = pushReadPermissionTarget(permission);
+    const replay = await this.options.state.lookupRead(permission);
+    if (replay && brokerPushReadTerminal(replay)) {
+      if (replay.physical?.kind === "removing" || this.retirement.pending(target)) throw hold();
+      if (replay.physical?.kind === "removed") await this.options.processes.proveReadRemoval(replay);
+      if (canonicalDigest(await this.options.state.lookupRead(permission)) !== canonicalDigest(replay)) throw hold();
+      return replay;
+    }
     const pending = this.retirement.pending(target); if (pending) await pending;
     await this.retirement.drainBefore(target);
     return this.retirement.control(target.original.jobId, async () => {

@@ -36,10 +36,10 @@ const journalEndpoint = positiveScope.omit({ generation: true, adoptionId: true 
 const sql = z.object({ connectionString: z.string(), installationId: z.uuid(), instanceId: z.uuid(), ownerId: z.string(), jobId: z.uuid(), generation: z.literal(1), adoptionId:z.uuid(), refused:positiveScope,facade:positiveScope,positive:journalEndpoint,positiveFetch:journalEndpoint,
   diagnostic:z.strictObject({ownerId:z.string(),jobId:z.uuid(),generation:z.literal(1),operationId:z.uuid(),attemptId:z.uuid()}) });
 const sshSource=z.strictObject({kind:z.literal("ssh_files"),identityFile:z.string(),knownHostsFile:z.string(),ownerUid:z.literal(1000)});
-const config = z.strictObject({ sql, ssh:sshSource, directory: z.string(), executionUid: z.literal(1000), credentialsFile: z.string(), workspaces: workspaceClientConfiguration,
+const config = z.strictObject({ sql, ssh:sshSource, directory: z.string(), executionUid: z.literal(1000), credentialsFile: z.string(), workspaces: workspaceClientConfiguration, shutdownOnly: z.literal(true).optional(),
   dispatch: brokerDispatchConfiguration, lease: brokerWorkspaceLease, candidate: candidateReceipt }).parse(JSON.parse(await readFile(process.argv[3], "utf8")));
 const servicePath = join(dirname(config.directory), "broker-service-config.json"), socketParent = "/var/lib/crew-broker-api-proof";
-await mkdir(socketParent, { mode: 0o700 });
+await mkdir(socketParent, { mode: 0o700, recursive: true });
 await writeFile(servicePath, JSON.stringify({ version: 1, installationId: config.sql.installationId, instanceId: config.sql.instanceId,
   directory: config.directory, databaseUrl: config.sql.connectionString, executionUid: config.executionUid, workspaces: config.workspaces,
   credentials: { credentialUid: 2000, github: { kind: "gh_hosts_file", path: config.credentialsFile, ownerUid: 1000, account: "fixture" }, ssh: config.ssh },
@@ -48,14 +48,17 @@ await chmod(servicePath, 0o640); await assert.rejects(readJobBrokerConfiguration
 const serviceConfig = await readJobBrokerConfiguration(servicePath);
 // Exercise graceful shutdown with multiple adopted jobs and the actual locked
 // registry. Inventory must not race another cleanup owned by the same shutdown.
-const initial = await openJobBroker(serviceConfig), cleanupJobs: string[] = [];
-for (let i = 0; i < 8; i++) {
-  const jobId = randomUUID(); cleanupJobs.push(jobId);
-  await initial.broker.adopt({ jobId, previousGeneration: 0, adoptionId: randomUUID() });
-}
-await initial.close();
-assert.ok((await initial.state.snapshot()).jobs.every(job => cleanupJobs.includes(job.jobId) && job.phase === "quiescing"));
 const opened = await openJobBroker(serviceConfig);
+if (config.shutdownOnly) {
+  const cleanupJobs: string[] = [];
+  for (let i = 0; i < 8; i++) {
+    const jobId = randomUUID(); cleanupJobs.push(jobId);
+    await opened.broker.adopt({ jobId, previousGeneration: 0, adoptionId: randomUUID() });
+  }
+  await opened.close();
+  assert.ok((await opened.state.snapshot()).jobs.every(job => cleanupJobs.includes(job.jobId) && job.phase === "quiescing"));
+  process.stdout.write('{"gracefulMultiJobShutdown":true}\n'); process.exit(0);
+}
 const server = await jobBrokerServer(opened.broker, opened.api), broker = new JobBrokerClient(opened.api);
 const pool = new Pool({ connectionString: config.sql.connectionString, application_name: "crew-broker-start-fixture", max: 4, connectionTimeoutMillis: 5000, query_timeout: 10000 });
 const allocator = new JobWorkspaces(config.workspaces);
