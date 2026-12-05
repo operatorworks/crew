@@ -26,6 +26,7 @@ const rpc = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("cancel"), target: brokerTarget }),
   z.strictObject({ action: z.literal("release"), effects: effectsCleanup }),
   z.strictObject({ action: z.literal("prepare_commit"), history: brokerHistoryInputs }),
+  z.strictObject({ action: z.literal("spent_intent") }),
 ]);
 
 /** Real prepared SQL rows deliberately remain reserved: inspection can report
@@ -63,6 +64,7 @@ export async function refusedBrokerJournal(input: {
     for await (const chunk of incoming) { assert.ok(Buffer.isBuffer(chunk)); bytes += chunk.length; assert.ok(bytes <= 65536); chunks.push(chunk); }
     const value = rpc.parse(JSON.parse(Buffer.concat(chunks).toString("utf8")));
     const result = tail.then(async () => {
+      if (value.action === "spent_intent") { assert.ok(commitHistory); return (await commitHistory.result).spentIntent; }
       if (value.action === "prepare_commit") {
         assert.equal(input.role, "dispatch"); assert.equal(intents.size, input.reads);
         const digest = canonicalDigest(value.history);

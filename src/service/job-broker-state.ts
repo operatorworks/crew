@@ -155,17 +155,26 @@ export class BrokerState {
       await this.persist({ ...this.value, jobs: [...this.value.jobs.filter(job => job.jobId !== value.jobId), next] }); return next.generation;
     });
   }
+  private priorIntent(value: z.infer<typeof brokerIntent>) {
+    this.authority(value);
+    const prior = this.value.attempts.find(attempt => attempt.operationId === value.operationId || attempt.attemptId === value.attemptId);
+    if (prior) {
+      if (canonicalDigest(brokerIntent.strip().parse(prior)) !== canonicalDigest(value)) return refuse("broker_conflict");
+      return structuredClone(prior);
+    }
+    this.authority(value, true);
+    if (brokerAttemptIds(this.value).includes(value.attemptId)) return refuse("broker_conflict");
+    return null;
+  }
+  lookupIntent(input: unknown) {
+    const value = brokerIntent.parse(input);
+    return this.serial(async () => this.priorIntent(value));
+  }
   reserve(input: unknown) {
     const value = brokerIntent.parse(input);
     return this.serial(async () => {
-      this.authority(value);
-      const prior = this.value.attempts.find(attempt => attempt.operationId === value.operationId || attempt.attemptId === value.attemptId);
-      if (prior) {
-        if (canonicalDigest(brokerIntent.strip().parse(prior)) !== canonicalDigest(value)) return refuse("broker_conflict");
-        return { fresh: false, attempt: structuredClone(prior) };
-      }
-      this.authority(value, true);
-      if (brokerAttemptIds(this.value).includes(value.attemptId)) return refuse("broker_conflict");
+      const prior = this.priorIntent(value);
+      if (prior) return { fresh: false, attempt: prior };
       if (brokerOwnedPhysicalScopes(this.value).filter(record => record.unproven).length >= 4) return refuse("broker_busy");
       const attempt = brokerAttempt.parse({ ...value, phase: { kind: "intent" } });
       const pending = [...this.value.attempts, attempt];

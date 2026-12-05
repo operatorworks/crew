@@ -33,7 +33,8 @@ assert.equal(process.getuid?.(), 0); assert.equal(process.argv[2], "--config");
 assert.equal(process.argv[1], "/opt/crew-candidate-allocator/tests/proof/broker-dispatch-driver.mts");
 const positiveScope=z.strictObject({jobId:z.uuid(),generation:z.literal(1),adoptionId:z.uuid(),endpoint:z.url(),token:z.string().min(1)});
 const journalEndpoint = positiveScope.omit({ generation: true, adoptionId: true });
-const sql = z.object({ connectionString: z.string(), installationId: z.uuid(), instanceId: z.uuid(), ownerId: z.string(), jobId: z.uuid(), generation: z.literal(1), adoptionId:z.uuid(), refused:positiveScope,facade:positiveScope,positive:journalEndpoint,positiveFetch:journalEndpoint });
+const sql = z.object({ connectionString: z.string(), installationId: z.uuid(), instanceId: z.uuid(), ownerId: z.string(), jobId: z.uuid(), generation: z.literal(1), adoptionId:z.uuid(), refused:positiveScope,facade:positiveScope,positive:journalEndpoint,positiveFetch:journalEndpoint,
+  diagnostic:z.strictObject({ownerId:z.string(),jobId:z.uuid(),generation:z.literal(1),operationId:z.uuid(),attemptId:z.uuid()}) });
 const sshSource=z.strictObject({kind:z.literal("ssh_files"),identityFile:z.string(),knownHostsFile:z.string(),ownerUid:z.literal(1000)});
 const config = z.strictObject({ sql, ssh:sshSource, directory: z.string(), executionUid: z.literal(1000), credentialsFile: z.string(), workspaces: workspaceClientConfiguration,
   dispatch: brokerDispatchConfiguration, lease: brokerWorkspaceLease, candidate: candidateReceipt }).parse(JSON.parse(await readFile(process.argv[3], "utf8")));
@@ -119,6 +120,19 @@ try {
   assert.deepEqual(workspace.identity, opened.api.identity);
   const repeatedWorkspace = await broker.prepareWorkspace({ jobId: config.sql.jobId, generation: 1, adoptionId });
   assert.equal(repeatedWorkspace.workspaceLeaseDigest, workspace.workspaceLeaseDigest);
+  async function refusedBeforeAllocation(value: z.infer<typeof brokerIntent>) {
+    const before = await broker.inventory(), descriptors = await candidateDescriptors();
+    await assert.rejects(broker.dispatch(value), BrokerClientRefused);
+    await until(async () => !(await broker.inventory()).inflight.length);
+    const after = await broker.inventory();
+    assert.deepEqual(after.registry, before.registry); assert.deepEqual(after.scopes, before.scopes);
+    assert.equal(await candidateDescriptors(), descriptors);
+    for (const parent of ["home", "tmp", "output"]) await assert.rejects(lstat(join(config.lease.root, parent, value.attemptId)), { code: "ENOENT" });
+  }
+  await refusedBeforeAllocation(intent(false));
+  await broker.adopt({jobId:config.sql.diagnostic.jobId,previousGeneration:0,adoptionId:randomUUID()});
+  const runtimeOnly = brokerIntent.parse({...intent(false),...config.sql.diagnostic});
+  await refusedBeforeAllocation(runtimeOnly);
   const candidateRead = { version: 1, expectedIdentity: opened.api.identity, scope: { jobId: config.sql.jobId, generation: 1, adoptionId }, candidate: config.candidate };
   const candidateStream = await role(4000, `import assert from 'node:assert/strict';import{createHash}from'node:crypto';
     import{JobBrokerClient}from'/opt/crew-candidate-allocator/src/service/job-broker-client.ts';
@@ -226,6 +240,9 @@ try {
   const target = brokerTarget.strip().parse(blocked), barrier = await pool.connect();
   assert.equal(blocked.prepared.version, 2);
   assert.deepEqual(await starts.inspect(target), { kind: "unclaimed" });
+  const spentIntent = brokerIntent.parse(await refusedJournal(config.sql.refused, "spent_intent", {}));
+  assert.equal((await starts.inspect(brokerTarget.strip().parse(spentIntent))).kind, "spent");
+  await refusedBeforeAllocation(spentIntent);
   try {
     await barrier.query("BEGIN"); await barrier.query("SELECT 1 FROM birbcrew_ts.coding_jobs WHERE job_id=$1 FOR UPDATE", [config.sql.jobId]);
     await broker.dispatch(blocked);
@@ -354,6 +371,30 @@ try {
     return;
   }
   report("terminate");
+  // A real SQL table lock holds inspection before reservation. The duplicate
+  // joins that same admission, and Stop cannot finish until its query settles.
+  const barrier = await pool.connect(), pendingIntent = brokerIntent.parse({...positiveIntent, operationId:randomUUID(),attemptId:randomUUID()});
+  const beforePending = await broker.inventory();
+  let stopping: Promise<unknown> | undefined;
+  try {
+    await barrier.query("BEGIN"); await barrier.query("LOCK TABLE birbcrew_ts.job_operations IN ACCESS EXCLUSIVE MODE");
+    const pendingIntents = [pendingIntent,...Array.from({length:3},()=>brokerIntent.parse({...pendingIntent,operationId:randomUUID(),attemptId:randomUUID()}))];
+    const first = Promise.allSettled(pendingIntents.map(value=>broker.dispatch(value)));
+    await until(async () => (await pool.query("SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid() AND wait_event_type='Lock' AND query LIKE '%inspect_job_physical_start%'")).rows[0].n === 4);
+    const second = Promise.allSettled([broker.dispatch(pendingIntent)]);
+    await assert.rejects(broker.dispatch({...pendingIntent,operationId:randomUUID(),attemptId:randomUUID()}),error=>error instanceof BrokerClientRefused && error.code==="broker_busy");
+    await assert.rejects(broker.dispatch({...pendingIntent,inputDigest:"0".repeat(64)}),error=>error instanceof BrokerClientRefused && error.code==="broker_conflict");
+    await delay(50);
+    const pending = await broker.inventory(); assert.deepEqual(pending.registry,beforePending.registry);assert.deepEqual(pending.scopes,beforePending.scopes);
+    assert.equal(pending.inflight.length,4);assert.equal(await candidateDescriptors(),0);
+    assert.equal((await pool.query("SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid() AND wait_event_type='Lock' AND query LIKE '%inspect_job_physical_start%'")).rows[0].n,4,"A duplicate and an over-capacity request cannot create another SQL inspection");
+    let stopped=false;stopping=broker.terminate({jobId:positive.jobId,generation:1}).then(()=>{stopped=true;});
+    await until(async ()=>(await broker.inventory()).registry.jobs.find(job=>job.jobId===positive.jobId)?.phase==="quiescing");
+    assert.equal(stopped,false);assert.deepEqual((await broker.inventory()).registry.attempts,beforePending.registry.attempts);
+    await barrier.query("ROLLBACK");
+    assert.ok((await first).every(result=>result.status==="rejected"));assert.equal((await second)[0].status,"rejected");await stopping;
+    assert.deepEqual((await broker.inventory()).registry.attempts,beforePending.registry.attempts);
+  } finally {await barrier.query("ROLLBACK");barrier.release();await stopping;}
   const cleanup = await effects.quiesce({jobId:positive.jobId,generation:1});
   assert.deepEqual(await journal("release", { effects: cleanup }), { released: true });
   }
@@ -377,6 +418,7 @@ try {
   evidence = { productionDispatch: "passed", actualSqlClaimRefused: true, gatedNativeScopes: 3, deniedRequestsDidNotReadCredential: true,
     readApiRefusedMissingPermission: true, readStatusDidNotLaunch: true, actualPreparedReadTargets: 3, refusedReadsDidNotSpendSqlNonce: true,
     actualPreparedQualifiedCommit: true, upstreamProducerHistory: "controlled", originalCaptureSqlAuthorized: false,
+    sqlInspectionBeforeAllocation: true, spentSqlTargetDidNotLaunch: true, pendingInspectionDuplicateJoined: true, stopJoinedPendingInspection: true, pendingSqlInspectionsBounded: 4,
     deniedRequestsMadeNoWorkerResult: true, duplicateDidNotLaunch: true, stopWaitedForActualSqlAndCandidateDescriptors: true,
     sourceDescriptorsClosed: true, allThreeScopesPhysicallyDead: true, originalCloseReceiptsRetained: true, newBrokerCatalogTools: "read_github_issue,fetch_repository",
     candidateStream: { actualRootRetainedBytes: true, unprivilegedClientUid: candidateStream.uid, missingCandidateRefused: true, cancelledReadJoined: true, sealedReadRefused: true, malformedResponsesRejectedWithoutRetry: true },

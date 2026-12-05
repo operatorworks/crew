@@ -73,6 +73,8 @@ export async function qualifyBrokerDispatch(workspaces: z.infer<typeof workspace
     const verified = z.strictObject({ productionDispatch: z.literal("passed"), actualSqlClaimRefused: z.literal(true), gatedNativeScopes: z.literal(3), deniedRequestsDidNotReadCredential: z.literal(true),
       readApiRefusedMissingPermission: z.literal(true), readStatusDidNotLaunch: z.literal(true), actualPreparedReadTargets: z.literal(3), refusedReadsDidNotSpendSqlNonce: z.literal(true),
       actualPreparedQualifiedCommit: z.literal(true), upstreamProducerHistory: z.literal("controlled"), originalCaptureSqlAuthorized: z.literal(false),
+      sqlInspectionBeforeAllocation: z.literal(true), spentSqlTargetDidNotLaunch: z.literal(true), pendingInspectionDuplicateJoined: z.literal(true), stopJoinedPendingInspection: z.literal(true),
+      pendingSqlInspectionsBounded: z.literal(4),
       candidateStream: z.strictObject({ actualRootRetainedBytes: z.literal(true), unprivilegedClientUid: z.literal(4000), missingCandidateRefused: z.literal(true), cancelledReadJoined: z.literal(true), sealedReadRefused: z.literal(true), malformedResponsesRejectedWithoutRetry: z.literal(true) }),
       deniedRequestsMadeNoWorkerResult: z.literal(true), duplicateDidNotLaunch: z.literal(true), stopWaitedForActualSqlAndCandidateDescriptors: z.literal(true),
       sourceDescriptorsClosed: z.literal(true), allThreeScopesPhysicallyDead: z.literal(true), originalCloseReceiptsRetained: z.literal(true), newBrokerCatalogTools: z.literal("read_github_issue,fetch_repository"),

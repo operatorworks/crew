@@ -61,7 +61,11 @@ export class BrokerDispatch {
   dispatch(input: unknown) {
     if (this.closed || process.getuid?.() !== 0 || process.geteuid?.() !== 0) return Promise.reject(hold());
     const intent = brokerIntent.parse(input), prior = this.tasks.get(intent.attemptId);
-    if (prior) return this.options.state.reserve(intent).then(saved => saved.attempt);
+    if (prior) {
+      if (canonicalDigest(prior.intent) !== canonicalDigest(intent)) return Promise.reject(new BrokerStateRefused("broker_conflict"));
+      return prior.reserved.promise.then(async () => { const saved = await this.options.state.lookupIntent(intent); if (!saved) throw hold(); return saved; });
+    }
+    if (this.tasks.size >= 4) return Promise.reject(new BrokerStateRefused("broker_busy"));
     const task: Task = { intent, cancellation: new AbortController(), reserved: Promise.withResolvers<BrokerAttempt>(), done: Promise.withResolvers<void>(), child: null, failed: false };
     task.done.promise.catch(() => {}); this.tasks.set(intent.attemptId, task);
     void this.run(task).then(() => { this.tasks.delete(intent.attemptId); task.done.resolve(); }, () => { task.failed = true; task.done.reject(hold()); });
@@ -102,7 +106,15 @@ export class BrokerDispatch {
     let reserved = false, finished = false, step = "reserve";
     const failures: unknown[] = [];
     try {
-      const saved = await this.serial(() => { if (this.closed) throw hold(); return state.reserve(intent); }); reserved = true; task.reserved.resolve(saved.attempt);
+      const retained = await this.serial(() => { if (this.closed) throw hold(); return state.lookupIntent(intent); });
+      if (retained) { reserved = true; task.reserved.resolve(retained); return; }
+      step="sql_inspection"; const inspection = await starts.inspect(target);
+      signal.throwIfAborted(); if (inspection.kind !== "unclaimed") throw hold();
+      // Inspection prevents a missing or spent SQL identity from creating a
+      // fresh physical attempt. Only the later claim of a real Ready handle
+      // can authorize its gate. Reservation rechecks authority after the await.
+      step="reserve";
+      const saved = await this.serial(() => { signal.throwIfAborted(); if (this.closed) throw hold(); return state.reserve(intent); }); reserved = true; task.reserved.resolve(saved.attempt);
       if (!saved.fresh) return;
       step="preflight"; await this.preflight(); signal.throwIfAborted();
       step="workspace"; const lease = await workspaces.allocateBroker(intent.jobId);

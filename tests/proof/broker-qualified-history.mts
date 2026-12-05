@@ -190,6 +190,6 @@ export async function qualifiedBrokerHistory(input: { store: MemberStore; pool: 
   assert.equal(commit.state.kind, "reserved");
   const intent = brokerIntent.parse(operationEffectDispatch(commit).input);
   assert.equal(intent.prepared.version, 2); assert.deepEqual(intent.prepared.recipe.kind === "commit" ? intent.prepared.recipe.candidate : null, receipt);
-  return { intent, physicalTargets, evidence: { upstreamPhysicalHistory: "controlled", originalCaptureSqlAuthorized: false,
+  return { intent, spentIntent: brokerIntent.parse(operationEffectDispatch(fetchOperation).input), physicalTargets, evidence: { upstreamPhysicalHistory: "controlled", originalCaptureSqlAuthorized: false,
     originalCandidateReceiptPreserved: true, actualSqlPrerequisiteClaims: 4, actualNotRunReportStorage: true } };
 }
