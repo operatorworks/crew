@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { publicationToolRequests, operationIdSchema } from "@birbcrew/client/contract";
 import { controlledCleanup } from "./job-effects-fixture.ts";
@@ -12,6 +12,10 @@ import { JobToolRelay } from "../../src/service/job-tool-relay.ts";
 import { JobPhysicalStarts } from "../../src/service/job-physical-start.ts";
 import { physicalStartCatalogDigest, jobOperationDescriptor } from "../../src/service/job-tool-catalog.ts";
 import { prepareCheckoutSource } from "../../src/service/job-checkout-source.ts";
+import { candidateCaptureFromSource, prepareCandidateSource } from "../../src/service/job-candidate-source.ts";
+import { gitSourceTree, gitSourceTreeReceiptFor, gitSourceTreeRequest } from "../../src/service/job-git-source-tree.ts";
+import { prepareCandidateTree } from "../../src/service/job-candidate-tree.ts";
+import { encodeGitBlob } from "../../src/service/job-git-objects.ts";
 import { physicalStartTarget, physicalStartReceipt } from "../../src/service/job-physical-start-contract.ts";
 import { brokerAttempt } from "../../src/service/job-broker-contract.ts";
 import { brokerResourcePolicy } from "../../src/service/job-broker-launch-contract.ts";
@@ -56,9 +60,13 @@ for (const [outcomeKind, recovery, unclaimedProducer] of [["installed", false, f
     supervisor: { bootId, pid: 101, birth: "1" }, worker: { bootId, pid: 102, birth: "2" } };
   const death = { version: 1, attemptId: reserved.attemptId, bootId, cgroupInode: handle.cgroupInode, observedBy: { bootId, pid: 103, birth: "3" }, observedAt: now,
     procsEmpty: true, populated: false, observedProcesses: [handle.supervisor, handle.worker], observedProcessesGone: true };
-  const commit = { format: "sha1", hex: "a".repeat(40) }, facts = brokerWorkerFacts.parse({ kind: "fetch", commit, ref: `refs/crew/fetch/${reserved.operationId}`,
+  const commit = { format: "sha1", hex: "a".repeat(40) }, bytes = Buffer.from("old\n");
+  const tree = prepareCandidateTree({ format: "sha1", entries: [{ kind: "file", path: "tracked.txt", mode: "100644", bytes: bytes.length,
+    digest: createHash("sha256").update(bytes).digest("hex"), gitBlob: encodeGitBlob({ format: "sha1", bytes }).id }] });
+  const sourceManifest = gitSourceTree.parse({ version: 1, commit, gitTree: tree.gitTree, treeDigest: tree.treeDigest, entries: tree.entries, bytes: bytes.length });
+  const facts = brokerWorkerFacts.parse({ kind: "fetch", commit, ref: `refs/crew/fetch/${reserved.operationId}`,
     bundle: { version: 1, bundleId: reserved.operationId, commit, bytes: 256, digest: "b".repeat(64) },
-    sourceTree: { version: 1, sourceId: reserved.operationId, commit, gitTree: commit, treeDigest: "c".repeat(64), manifestDigest: "d".repeat(64), metadataBytes: 512, bytes: 4, entries: 1 },
+    sourceTree: gitSourceTreeReceiptFor({ sourceId: gitSourceTreeRequest.shape.sourceId.parse(reserved.operationId), source: sourceManifest }),
     jobBranch: { ref: `refs/heads/codex/crew-${key.jobId}`, tip: null } });
   const producer = brokerAttempt.parse({ ...physicalStartTarget.strip().parse(reserved), prepared: reserved.prepared,
     phase: { kind: "completed", result: brokerWorkerResult(facts), handle, start: claim.receipt, exit: { kind: "exit", code: 0 }, death: { ...death, evidenceDigest: canonicalDigest(death) },
@@ -203,6 +211,8 @@ for (const [outcomeKind, recovery, unclaimedProducer] of [["installed", false, f
   assert.ok(retained?.phase.kind === "completed"); const { result: retainedResult, ...retainedPhase } = retained.phase;
   const retired = runtimeCheckoutAttempt.parse({ ...retained, phase: { ...retainedPhase, kind: "retired", resultDigest: canonicalDigest(retainedResult) } });
   const acknowledgment = operationEffectRetirement(checkout, { backend: "runtime", attempt: retired });
+  await assert.rejects(f.store.transaction(db => prepareCandidateSource(db, { ...key, generation })), /operation_conflict/,
+    "Even a delivered checkout cannot authorize capture before physical retirement is recorded");
   await f.store.transaction(async db => {
     const wrong = structuredClone(acknowledgment); assert.ok(wrong.retired.backend === "runtime" && wrong.retired.receipt.toolKind === "checkout_repository");
     wrong.retired.receipt.nonce = "f".repeat(64);
@@ -217,5 +227,43 @@ for (const [outcomeKind, recovery, unclaimedProducer] of [["installed", false, f
   const row = (await f.pool.query("SELECT effect_result_receipt,physical_start_protocol,runtime_result_receipt FROM birbcrew_ts.job_operations WHERE operation_id=$1", [checkout.operationId])).rows[0];
   assert.equal(row.physical_start_protocol, "sql_nonce_v1"); assert.equal(row.runtime_result_receipt, null);
   assert.equal(row.effect_result_receipt.retired.receipt.phase.outcome.kind, outcomeKind);
+  if (outcomeKind === "installed") {
+    const selection = await f.store.transaction(db => prepareCandidateSource(db, { ...key, generation }));
+    const target = { ...key, generation, candidateId: randomUUID(), operationId: randomUUID(), attemptId: randomUUID(), newPaths: ["new.txt"] };
+    const { ownerId: _, ...captureTarget } = target;
+    const capture = candidateCaptureFromSource({ selection, source: sourceManifest, target: captureTarget });
+    assert.deepEqual(capture.tracked, ["tracked.txt"]); assert.deepEqual(capture.newPaths, ["new.txt"]);
+    assert.equal(capture.parentTreeDigest, sourceManifest.treeDigest); assert.deepEqual(capture.parentGitTree, sourceManifest.gitTree);
+    const empty = prepareCandidateTree({ format: "sha1", entries: [] });
+    const substituted = gitSourceTree.parse({ ...sourceManifest, entries: empty.entries, gitTree: empty.gitTree, treeDigest: empty.treeDigest, bytes: 0 });
+    assert.throws(() => candidateCaptureFromSource({ selection, source: substituted, target: captureTarget }));
+    assert.throws(() => candidateCaptureFromSource({ selection, source: sourceManifest, target: { ...captureTarget, generation: generation + 1 } }));
+    await f.auth.within(f.actor.header, async (db, actor) => {
+      for (const invalidation of ["owner Pause", "broker epoch"] as const) {
+        await db.query("SAVEPOINT capture_source_authority");
+        if (invalidation === "owner Pause") await f.jobs.admit(db, actor, key.jobId, { commandId: randomUUID(), action: { kind: "pause" } });
+        else await db.query("UPDATE birbcrew_ts.recovery_control SET instance_id=$1 WHERE singleton", [randomUUID()]);
+        await assert.rejects(prepareCandidateSource(db, { ...key, generation }), /operation_conflict/, invalidation);
+        await db.query("ROLLBACK TO SAVEPOINT capture_source_authority"); await db.query("RELEASE SAVEPOINT capture_source_authority");
+      }
+    });
+    const beforeAdoption = await f.store.transaction(db => operations.get(db, { ownerId: key.ownerId, operationId: checkout.operationId }));
+    const termination = { ...f.proof, workerId: checkoutScope.workerId };
+    await f.store.transaction(db => f.executions.prepareRelease(db, { ...checkoutScope, termination }));
+    await f.store.transaction(db => f.executions.release(db, { ...checkoutScope, termination, installationId: epoch.installationId,
+      effects: controlledCleanup({ installationId: epoch.installationId, jobId: key.jobId, generation, adoptionId: checkoutExecution.adoptionId }) }));
+    const next = await f.store.transaction(db => f.executions.acquire(db, key)); assert.equal(next.kind, "acquired");
+    if (next.kind !== "acquired") throw new Error("Missing capture generation");
+    const nextScope = { ...key, generation: next.execution.generation, workerId: next.execution.workerId };
+    await f.store.transaction(db => f.executions.recordBrokerWorkspace(db, { ...nextScope, installationId: epoch.installationId,
+      preparation: { version: 1, jobId: key.jobId, generation: nextScope.generation, adoptionId: next.execution.adoptionId,
+        identity: { ...epoch, policyDigest: "e".repeat(64) }, workspaceLeaseDigest: "a".repeat(64), preparedAt: now } }));
+    const historical = await f.store.transaction(db => prepareCandidateSource(db, { ...key, generation: nextScope.generation }));
+    assert.deepEqual(historical.installation, selection.installation);
+    assert.equal(historical.source.read.scope.generation, nextScope.generation);
+    assert.equal(historical.source.read.scope.adoptionId, next.execution.adoptionId);
+    await assert.rejects(f.store.transaction(db => operations.acknowledgeEffectResult(db, { ownerId: key.ownerId, observation: acknowledgment })), /stale_generation/);
+    assert.deepEqual(await f.store.transaction(db => operations.get(db, { ownerId: key.ownerId, operationId: checkout.operationId })), beforeAdoption);
+  } else await assert.rejects(f.store.transaction(db => prepareCandidateSource(db, { ...key, generation })), /operation_conflict/);
   assert.equal(f.requests(), 2); assert.equal(dispatches, 1);
 });

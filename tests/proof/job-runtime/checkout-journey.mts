@@ -102,10 +102,12 @@ export async function checkoutJourney(input: { store: MemberStore; auth: DeviceA
   const retained = await input.effects.status(operationEffectTarget(saved.checkout));
   assert.equal(retained.backend, "runtime"); assert.equal(retained.attempt.phase.kind, "retired");
   const acknowledged = await input.effects.acknowledge(operationEffectAcknowledgment(saved.checkout));
+  const repeatedRetirement = operationEffectRetirement(saved.checkout, acknowledged);
+  assert.equal(retirementMatchesCompletion(saved.completion, repeatedRetirement), true);
   // The physical ACK is idempotent across adoption. SQL writes still require
   // the current generation; an old completed attempt cannot regain authority.
   await assert.rejects(input.store.transaction(db => operations.acknowledgeEffectResult(db, { ownerId: key.ownerId,
-    observation: operationEffectRetirement(saved.checkout, acknowledged) })), error => error instanceof Error && "code" in error && error.code === "stale_generation");
+    observation: repeatedRetirement })), error => error instanceof Error && "code" in error && error.code === "stale_generation");
   assert.deepEqual(await input.store.transaction(db => operations.get(db, { ownerId: key.ownerId, operationId: saved.checkout.operationId })), saved.checkout);
   return { kind: "passed", realRootFetch: true, realRuntimeCheckout: true, independentGitReadback: true,
     actualSqlPhysicalReceipts: 2, nativeModelCalls: 5, fullInstalledResultDeliveredAndAcknowledged: true,

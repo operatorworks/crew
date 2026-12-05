@@ -3,10 +3,11 @@ import { lstat, realpath } from "node:fs/promises";
 import { dirname } from "node:path";
 import { z } from "zod";
 import { createHash } from "node:crypto";
-import { Readable, type Writable } from "node:stream";
+import { Readable, Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { canonicalDigest } from "./canonical-json.ts";
 import { brokerArtifactRead, brokerArtifactSelection } from "./job-broker-artifact-contract.ts";
+import { gitSourceTree, gitSourceTreeReceiptFor, maximumGitSourceMetadataBytes } from "./job-git-source-tree.ts";
 import { brokerAdoption, brokerIntent, brokerTarget, brokerRefusalCode, brokerWorkspaceScope } from "./job-broker-contract.ts";
 import { effectScope } from "./job-operation-contract.ts";
 import { brokerAcknowledgment, brokerApiRequest, brokerApiReplies, brokerApiReply, brokerClientConfiguration, brokerReplyMatches, maximumBrokerReplyBytes, maximumBrokerRequestBytes } from "./job-broker-api-contract.ts";
@@ -30,6 +31,28 @@ export class JobBrokerClient {
   acknowledge(input: unknown) { return this.call({ action: "acknowledge", input: brokerAcknowledgment.parse(input) }, brokerApiReplies.acknowledge).then(value => value.attempt); }
   terminate(input: unknown) { return this.call({ action: "terminate", input: effectScope.parse(input) }, brokerApiReplies.terminate).then(value => value.coverage); }
   quiesce(input: unknown) { return this.call({ action: "quiesce", input: effectScope.parse(input) }, brokerApiReplies.quiesce).then(value => value.coverage); }
+  /** Only the retained fetch manifest supplies tracked paths. The writable
+   * checkout's index, configuration and ignore rules have no authority here. */
+  async readSourceTree(input: unknown, signal: AbortSignal) {
+    const read = brokerArtifactRead.parse(input), facts = read.completion.evidence.worker?.facts;
+    if (read.artifact !== "source" || facts?.kind !== "fetch" || !facts.sourceTree) throw hold();
+    const expected = brokerArtifactSelection(read);
+    if (expected.bytes > maximumGitSourceMetadataBytes) throw hold();
+    const chunks: Buffer[] = []; let size = 0;
+    const destination = new Writable({ write(chunk: Buffer, _encoding, done) {
+      size += chunk.length;
+      if (size > expected.bytes) { done(hold()); return; }
+      chunks.push(Buffer.from(chunk)); done();
+    } });
+    try {
+      const returned = await this.readArtifact(read, destination, signal); signal.throwIfAborted();
+      if (size !== expected.bytes || canonicalDigest(returned) !== canonicalDigest(expected)) throw hold();
+      const source = gitSourceTree.parse(JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(Buffer.concat(chunks))));
+      if (canonicalDigest(gitSourceTreeReceiptFor({ sourceId: facts.sourceTree.sourceId, source })) !== canonicalDigest(facts.sourceTree)) throw hold();
+      return source;
+    } catch (error) { throw error instanceof BrokerClientRefused ? error : hold(); }
+    finally { destination.destroy(); }
+  }
   async readArtifact(input: unknown, destination: Writable, signal: AbortSignal) {
     const read = brokerArtifactRead.parse(input), descriptor = brokerArtifactSelection(read), { config } = this;
     if (canonicalDigest(read.expectedIdentity) !== canonicalDigest(config.identity)) throw new BrokerClientRefused("broker_conflict");

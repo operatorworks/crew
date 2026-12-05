@@ -8,7 +8,7 @@ import { z } from "zod";
 import { JobBrokerClient } from "../../src/service/job-broker-client.ts";
 import { JobWorkspaces } from "../../src/service/job-workspace-client.ts";
 import { brokerArtifactRead, brokerArtifactDescriptor, brokerArtifactSelection } from "../../src/service/job-broker-artifact-contract.ts";
-import { canonicalDigest } from "../../src/service/canonical-json.ts";
+import { canonical, canonicalDigest } from "../../src/service/canonical-json.ts";
 import { gitBundleHeader } from "../../src/service/job-git-bundle-contract.ts";
 import { gitSourceTree, gitSourceTreeReceiptFor } from "../../src/service/job-git-source-tree.ts";
 import { checkoutImport } from "../../src/service/job-checkout-contract.ts";
@@ -39,7 +39,8 @@ async function malformedResponses(client: JobBrokerClient, read: z.infer<typeof 
   try {
     const peer = new JobBrokerClient({ ...client.config, socket });
     const modes = ["identity", "descriptor", "short", "long", "digest", "missing_trailer", "wrong_trailer", "content_length", "disconnect"];
-    for (mode of modes) await assert.rejects(peer.readArtifact(read, new Writable({ write(_chunk, _encoding, done) { done(); } }), AbortSignal.timeout(5000)), mode);
+    for (mode of modes) await assert.rejects(read.artifact === "source" ? peer.readSourceTree(read, AbortSignal.timeout(5000)) :
+      peer.readArtifact(read, new Writable({ write(_chunk, _encoding, done) { done(); } }), AbortSignal.timeout(5000)), mode);
     mode = "blocked_disconnect"; let destinationClosed = false;
     const blocked = new Writable({ highWaterMark: 1, write() { blockedWrite.resolve(); }, destroy(error, done) { destinationClosed = true; done(error); } });
     await assert.rejects(peer.readArtifact(read, blocked, AbortSignal.timeout(5000)));
@@ -66,6 +67,8 @@ export async function qualifyBrokerArtifacts(input: { client: JobBrokerClient; d
   const facts = evidence.worker.facts, header = gitBundleHeader(facts.bundle);
   assert.ok(bundle.subarray(0, header.length).equals(header));
   const source = gitSourceTree.parse(JSON.parse((await collect({ ...read, artifact: "source" })).toString("utf8")));
+  assert.deepEqual(await client.readSourceTree({ ...read, artifact: "source" }, AbortSignal.timeout(10000)), source);
+  await malformedResponses(client, { ...read, artifact: "source" }, Buffer.from(canonical(source)));
   assert.deepEqual(gitSourceTreeReceiptFor({ sourceId: facts.sourceTree!.sourceId, source }), facts.sourceTree);
   assert.deepEqual(source.entries.map(entry => entry.path), ["README.md", "payload.bin"]);
   const lease = await workspaces.inspectBroker(read.scope.jobId);
