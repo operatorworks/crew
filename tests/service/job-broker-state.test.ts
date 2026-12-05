@@ -23,6 +23,7 @@ async function fixture() {
   await copyFile(await realpath(process.execPath), join(directory, "node")); await chmod(join(directory, "node"), 0o700);
   const source = (await readFile(driver, "utf8"))
     .replace('"../../src/service/job-broker-state.ts"', JSON.stringify(new URL("../../src/service/job-broker-state.ts", import.meta.url).href))
+    .replace('"../../src/service/job-broker-archive.ts"', JSON.stringify(new URL("../../src/service/job-broker-archive.ts", import.meta.url).href))
     .replace('"../../src/service/job-broker.ts"', JSON.stringify(new URL("../../src/service/job-broker.ts", import.meta.url).href))
     .replace('"../../src/service/job-broker-processes.ts"', JSON.stringify(new URL("../../src/service/job-broker-processes.ts", import.meta.url).href))
     .replace('"zod"', JSON.stringify(new URL("../../node_modules/zod/index.js", import.meta.url).href));

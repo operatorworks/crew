@@ -35,9 +35,9 @@ try {
     await activeVm.fs.mkdir(dirname(join(prefix,path)),{ recursive: true, mode: 0o755 }); await activeVm.fs.writeFile(join(prefix,path),bytes);
     inputs.push({ path, digest: hash(bytes) });
   }
-  for (const path of ["src/service/job-broker-completion-contract.ts", "src/service/job-broker-artifact-contract.ts", "src/service/job-broker-artifacts.ts", "src/service/job-effect-contract.ts", "src/service/job-runtime-state.ts", "src/service/job-runtime-contract.ts", "src/service/job-runtime-refusal.ts", "src/service/job-runtime-checkout-contract.ts", "src/service/job-checkout-source-contract.ts", "src/service/job-checkout-contract.ts", "src/service/job-tools.ts", "src/service/job-egress-contract.ts", "src/service/job-tool-progress-protocol.ts", "src/service/job-candidate-lifecycle.ts", "src/service/canonical-json.ts", "src/service/job-broker-state.ts", "src/service/job-broker.ts", "src/service/job-broker-dispatch.ts", "src/service/job-broker-wire.ts", "src/service/job-broker-worker-contract.ts", "src/service/job-broker-program-contract.ts", "src/service/job-git-bundle-contract.ts", "src/service/job-broker-processes.ts", "src/service/job-workspace-contract.ts", "src/service/job-broker-facts.ts", "src/service/job-git-source-tree.ts", "src/service/job-broker-contract.ts", "src/service/job-broker-launch-contract.ts",
+  for (const path of ["src/service/job-broker-archive.ts", "src/service/job-broker-completion-contract.ts", "src/service/job-broker-artifact-contract.ts", "src/service/job-broker-artifacts.ts", "src/service/job-effect-contract.ts", "src/service/job-runtime-state.ts", "src/service/job-runtime-contract.ts", "src/service/job-runtime-refusal.ts", "src/service/job-runtime-checkout-contract.ts", "src/service/job-checkout-source-contract.ts", "src/service/job-checkout-contract.ts", "src/service/job-tools.ts", "src/service/job-egress-contract.ts", "src/service/job-tool-progress-protocol.ts", "src/service/job-candidate-lifecycle.ts", "src/service/canonical-json.ts", "src/service/job-broker-state.ts", "src/service/job-broker.ts", "src/service/job-broker-dispatch.ts", "src/service/job-broker-wire.ts", "src/service/job-broker-worker-contract.ts", "src/service/job-broker-program-contract.ts", "src/service/job-git-bundle-contract.ts", "src/service/job-broker-processes.ts", "src/service/job-workspace-contract.ts", "src/service/job-broker-facts.ts", "src/service/job-git-source-tree.ts", "src/service/job-broker-contract.ts", "src/service/job-broker-launch-contract.ts",
     "src/service/job-physical-start-contract.ts", "src/service/job-operation-contract.ts", "src/service/job-candidate-contract.ts", "src/service/job-candidate-tree.ts", "src/service/job-git-network.ts", "src/service/job-git-configuration.ts", "src/service/job-git-tree-paths.ts",
-    "src/service/job-git-objects.ts", "src/service/job-github-contract.ts", "src/service/job-broker-credentials.ts", "src/service/job-broker-credential-contract.ts", "tests/proof/broker-credentials-guest.mts", "tests/fixtures/job-broker-state.mts", "tests/proof/broker-state-guest.mts"])
+    "src/service/job-git-objects.ts", "src/service/job-github-contract.ts", "src/service/job-broker-credentials.ts", "src/service/job-broker-credential-contract.ts", "tests/proof/broker-credentials-guest.mts", "tests/proof/broker-archive-guest.mts", "tests/service/job-broker-history-fixture.ts", "tests/service/job-push-readback-fixture.ts", "tests/fixtures/job-broker-state.mts", "tests/proof/broker-state-guest.mts"])
     await stage(path, await readFile(new URL(path, repository)));
   async function dependency(local: URL,destination: string) {
     for (const entry of await readdir(local,{ withFileTypes: true })) {
@@ -67,11 +67,18 @@ try {
     privateV2RevisionPersisted: z.literal(true), publicRegistryV1Unchanged: z.literal(true), legacyRegistryRefusedWithoutOverwrite: z.literal(true),
     boundedPendingWriteRecovery: z.literal(true), uncommittedRegistryNeverPromoted: z.literal(true), unsafePendingWritePreserved: z.literal(true),
     mutableProgramAndStateAncestorsRefused: z.literal(true), inheritedEnvironmentAndDescriptorCleared: z.literal(true),
+    archive: z.strictObject({ actualRootArchiveStorage: z.literal(true), actualSingletonKernelLock: z.literal(true), secondInProcessWriterRefused: z.literal(true),
+      actualSigkillAfterReceiptBeforeAliases: z.literal(true), offlineExactPublicationReplay: z.literal(true),
+      exactLookupAndIdempotentInodes: z.literal(true), ownedPartialTemporaryRebuilt: z.literal(true),
+      missingMalformedAndNullReferencesHeld: z.literal(true), conflictingFinalNeverOverwritten: z.literal(true), unsafeTemporaryPreserved: z.literal(true),
+      hotRegistryNeverEvictedByStorage: z.literal(true), noHistoryEnumeration: z.literal("static_source_check_required"),
+      actualFreeByteAndInodeLimitsPreservedHotIntent: z.literal(true), ownedCapacityMountsRemoved: z.literal(true),
+      originalResourceAndSqlEvidence: z.literal("controlled_metadata_only"), originalRemovalEnabled: z.literal(false) }),
     credentials: z.strictObject({ selectedCredentialFiles: z.literal("passed"), selectedAccountOnly: z.literal(true), legacyAndCurrentGhFiles: z.literal(true),
       noAlternativeSourceFallback: z.literal(true), noSourceReadsForLocalRecipe: z.literal(true), actualOwnershipAndSymlinkChecks: z.literal(true),
       yamlAliasesAndDuplicateKeysRefused: z.literal(true), refusedGithubSources: z.int().min(12), sshFileMaterialOnly: z.literal(true),
       actualAuthenticatedSshTransfer: z.literal("not_exercised"), actualSqlGateOrOperatorCredentials: z.literal("not_exercised") }),
-    sqlStartAndCredentialedWorker: z.literal("not_exercised"), processReceipts: z.literal("no_synthetic_process_receipts_used") }),
+    sqlStartAndCredentialedWorker: z.literal("not_exercised"), processReceipts: z.literal("archive_metadata_controlled_no_sql_or_resource_removal") }),
     ownedProcessesReaped: z.literal(true), ownedStateRemoved: z.literal(true) }).parse(JSON.parse(result.stdout));
   const descriptors = await Promise.allSettled((await readdir(`/proc/${pid}/fd`)).map(fd => readlink(`/proc/${pid}/fd/${fd}`)));
   assert.ok(descriptors.some(result => result.status === "fulfilled" && result.value.includes("kvm-vm"))); assert.equal(await observedBirth(pid),birth);

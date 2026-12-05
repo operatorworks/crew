@@ -44,7 +44,7 @@ export async function exerciseRootPushReadState(input: { original: z.infer<typeo
   const config = { directory: state, installationId: permission.installationId, instanceId: permission.instanceId, policyDigest: "e".repeat(64), create: true };
   await mkdir(state, { mode: 0o700 }); await copyFile(await realpath(process.execPath), join(directory, "node")); await chmod(join(directory, "node"), 0o700);
   let source = await readFile(new URL("../fixtures/job-broker-state.mts", import.meta.url), "utf8");
-  for (const name of ["job-broker-state.ts", "job-broker.ts", "job-broker-processes.ts"]) source = source.replace(`"../../src/service/${name}"`, JSON.stringify(new URL(`../../src/service/${name}`, import.meta.url).href));
+  for (const name of ["job-broker-state.ts", "job-broker-archive.ts", "job-broker.ts", "job-broker-processes.ts"]) source = source.replace(`"../../src/service/${name}"`, JSON.stringify(new URL(`../../src/service/${name}`, import.meta.url).href));
   source = source.replace('"zod"', JSON.stringify(new URL("../../node_modules/zod/index.js", import.meta.url).href));
   await writeFile(join(directory, "driver.mts"), source, { mode: 0o600 });
   async function connect() {

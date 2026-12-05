@@ -8,6 +8,7 @@ import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { brokerAttempt, brokerPrepared, brokerTarget, brokerRegistry } from "../../src/service/job-broker-contract.ts";
 import { brokerPrivateRegistry } from "../../src/service/job-broker-history-contract.ts";
 import { qualifyBrokerCredentials } from "./broker-credentials-guest.mts";
+import { qualifyBrokerArchive } from "./broker-archive-guest.mts";
 
 const prefix = "/opt/crew-broker-state", root = "/var/lib/crew-broker-state-proof";
 assert.equal(process.getuid?.(),0); assert.equal(process.argv[1],prefix + "/tests/proof/broker-state-guest.mts");
@@ -101,7 +102,8 @@ try {
     privateV2RevisionPersisted: true, publicRegistryV1Unchanged: true, legacyRegistryRefusedWithoutOverwrite: true,
     boundedPendingWriteRecovery: true, uncommittedRegistryNeverPromoted: true, unsafePendingWritePreserved: true,
     mutableProgramAndStateAncestorsRefused: true, inheritedEnvironmentAndDescriptorCleared: true,
-    credentials: await qualifyBrokerCredentials(), sqlStartAndCredentialedWorker: "not_exercised", processReceipts: "no_synthetic_process_receipts_used" };
+    archive: await qualifyBrokerArchive({ root, node, binary, driver }),
+    credentials: await qualifyBrokerCredentials(), sqlStartAndCredentialedWorker: "not_exercised", processReceipts: "archive_metadata_controlled_no_sql_or_resource_removal" };
 } finally {
   for (const operation of tracked) { operation.child.kill("SIGKILL"); await operation.closed; }
   await canary.close(); await rm(root,{ recursive: true, force: true });
