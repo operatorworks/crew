@@ -2,7 +2,7 @@ import { brokerWorkerFacts, brokerWorkerResult } from "../../src/service/job-bro
 import { brokerResourcePolicy } from "../../src/service/job-broker-launch-contract.ts";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, mkdir, readFile, writeFile, copyFile, chmod, rm, realpath, unlink, stat, symlink, rename } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, writeFile, copyFile, chmod, rm, realpath, unlink, stat, symlink, rename, link, readdir, truncate } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -12,6 +12,7 @@ import { z } from "zod";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { brokerAttempt, brokerIntent, brokerTarget, brokerHandle, brokerPrepared } from "../../src/service/job-broker-contract.ts";
 import { effectCompletion, effectRetirement, retirementMatchesCompletion } from "../../src/service/job-effect-contract.ts";
+import { brokerHistoryPolicy, brokerPrivateRegistry } from "../../src/service/job-broker-history-contract.ts";
 
 const executable = new URL("../../.proof/bin/job-runtime-launch", import.meta.url).pathname;
 const driver = new URL("../fixtures/job-broker-state.mts", import.meta.url);
@@ -270,6 +271,59 @@ test("a reported descriptor without a kernel lock cannot open broker state", asy
     let output = "", error = ""; child.stdout.on("data", bytes => { output += bytes.toString(); }); child.stderr.on("data", bytes => { error += bytes.toString(); });
     await new Promise<void>(resolve => child.once("close", () => resolve())); assert.equal(output, ""); assert.match(error, /broker_recovery_required/);
   } finally { await rm(f.directory, { recursive: true, force: true }); }
+});
+
+test("registry restart discards bounded interrupted writes without promoting their authority", async () => {
+  const f = await fixture(); let current = await connect(f);
+  try {
+    assert.ok(current.ready, current.stderr());
+    const committed = brokerPrivateRegistry.parse(result(await current.call("private-snapshot"))), value = intent();
+    await current.kill();
+    // Controlled crash-boundary bytes, including an otherwise valid newer
+    // registry. Neither a partial write nor its uncommitted authority is replayed.
+    const pending = brokerPrivateRegistry.parse({ ...committed, revision: committed.revision + 1,
+      jobs: [{ jobId: value.jobId, generation: 1, adoptionId: randomUUID(), phase: "active" }] });
+    for (const bytes of ["", '{"version":2,', JSON.stringify(pending)]) {
+      await writeFile(join(f.directory, "state/.broker-next"), bytes, { mode: 0o600 });
+      current = await reopen(f);
+      const actual = brokerPrivateRegistry.parse(result(await current.call("private-snapshot")));
+      assert.deepEqual(actual.jobs, committed.jobs); assert.deepEqual(actual.attempts, committed.attempts);
+      assert.deepEqual((await readdir(join(f.directory, "state"))).sort(), ["broker-instance.json", "broker.json"]);
+      await current.kill();
+    }
+  } finally { await current.kill(); await rm(f.directory, { recursive: true, force: true }); }
+});
+
+for (const corruption of ["symlink", "hardlink", "directory", "mode", "oversize"] as const) {
+  test(`registry restart preserves unsafe ${corruption} pending writes and committed bytes`, async () => {
+    const f = await fixture(), first = await connect(f); assert.ok(first.ready, first.stderr()); await first.kill();
+    try {
+      const committed = join(f.directory, "state/broker.json"), pending = join(f.directory, "state/.broker-next"), bytes = await readFile(committed);
+      if (corruption === "symlink") await symlink(committed, pending);
+      else if (corruption === "hardlink") await link(join(f.directory, "state/broker-instance.json"), pending);
+      else if (corruption === "directory") await mkdir(pending, { mode: 0o700 });
+      else {
+        await writeFile(pending, "partial", { mode: corruption === "mode" ? 0o400 : 0o600 });
+        if (corruption === "oversize") await truncate(pending, brokerHistoryPolicy.activeBytes + 1);
+      }
+      f.config.create = false; await writeFile(join(f.directory, "config.json"), JSON.stringify(f.config));
+      const refused = await connect(f); assert.equal(refused.ready, false); await refused.closed;
+      assert.match(refused.stderr(), /broker_recovery_required/); assert.deepEqual(await readFile(committed), bytes);
+      assert.ok((await readdir(join(f.directory, "state"))).includes(".broker-next"));
+    } finally { await rm(f.directory, { recursive: true, force: true }); }
+  });
+}
+
+test("a failed exclusive registry write never removes a preexisting pending file", async () => {
+  const f = await fixture(), current = await connect(f);
+  try {
+    assert.ok(current.ready, current.stderr());
+    const pending = join(f.directory, "state/.broker-next"), committed = join(f.directory, "state/broker.json"), bytes = await readFile(committed);
+    await writeFile(pending, "preexisting", { mode: 0o600 });
+    const value = intent();
+    assert.deepEqual(await current.call("adopt", { jobId: value.jobId, previousGeneration: 0, adoptionId: randomUUID() }), { code: "broker_recovery_required" });
+    assert.equal(await readFile(pending, "utf8"), "preexisting"); assert.deepEqual(await readFile(committed), bytes);
+  } finally { await current.kill(); await rm(f.directory, { recursive: true, force: true }); }
 });
 
 

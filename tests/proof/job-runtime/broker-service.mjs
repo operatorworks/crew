@@ -105,8 +105,9 @@ export async function startOwnedBroker({ workspaces, installationId, executionUi
         assert.equal((await readFile(join(cgroupRoot, 'cgroup.procs'), 'utf8')).trim(), '');
         assert.match(await readFile(join(cgroupRoot, 'cgroup.events'), 'utf8'), /^populated 0$/m);
         const { BrokerProcesses } = await import(pathToFileURL(join(source, 'src/service/job-broker-processes.ts')).href);
-        const { brokerRegistry, brokerOwnedPhysicalScopes } = await import(pathToFileURL(join(source, 'src/service/job-broker-contract.ts')).href);
-        const retained = brokerRegistry.parse(JSON.parse(await readFile(join(state, 'broker.json'), 'utf8')));
+        const { brokerOwnedPhysicalScopes } = await import(pathToFileURL(join(source, 'src/service/job-broker-contract.ts')).href);
+        const { brokerPrivateRegistry, brokerPublicRegistry } = await import(pathToFileURL(join(source, 'src/service/job-broker-history-contract.ts')).href);
+        const retained = brokerPublicRegistry(brokerPrivateRegistry.parse(JSON.parse(await readFile(join(state, 'broker.json'), 'utf8'))));
         const processes = await BrokerProcesses.open({ cgroupRoot, credentialUid: 2000 });
         let scopes;
         try {

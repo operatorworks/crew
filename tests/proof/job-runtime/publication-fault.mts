@@ -3,7 +3,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
-import { brokerRegistry } from "../../../src/service/job-broker-contract.ts";
+import { brokerPrivateRegistry, brokerPublicRegistry } from "../../../src/service/job-broker-history-contract.ts";
 import { BrokerProcesses } from "../../../src/service/job-broker-processes.ts";
 import { canonicalDigest } from "../../../src/service/canonical-json.ts";
 import type { ownedCheckoutReceiver } from "./ssh-receiver.mts";
@@ -18,7 +18,7 @@ export async function startPublicationFault(input: { fault: unknown; registryPat
   const selected = fault.parse(input.fault), barrier = await input.receiver.armPushBarrier(), cancellation = new AbortController();
   const signal = cancellation.signal;
   let stage = "waiting_for_original_push";
-  const readRegistry = async () => brokerRegistry.parse(JSON.parse(await readFile(input.registryPath, "utf8")));
+  const readRegistry = async () => brokerPublicRegistry(brokerPrivateRegistry.parse(JSON.parse(await readFile(input.registryPath, "utf8"))));
   const run = (async () => {
     const deadline = performance.now() + 600000;
     for (;;) {

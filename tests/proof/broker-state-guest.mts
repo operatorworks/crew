@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { copyFile, chmod, chown, mkdir, open, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, chmod, chown, mkdir, open, readFile, readdir, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -71,6 +71,24 @@ try {
   const publicSnapshot = brokerRegistry.parse(await replacement.call("snapshot"));
   assert.equal(publicSnapshot.version, 1); assert.equal("revision" in publicSnapshot, false); assert.equal("retiring" in publicSnapshot, false);
   await replacement.kill();
+  const pending = config.directory + "/.broker-next";
+  // Controlled interrupted-write bytes; the actual replacement runs under its
+  // inherited kernel flock. A valid uncommitted registry is never authority.
+  for (const bytes of ['{"version":2,', JSON.stringify({ ...privateSnapshot,
+    revision: privateSnapshot.revision + 1, jobs: privateSnapshot.jobs.map(job => ({ ...job, phase: "active" })) })]) {
+    await writeFile(pending, bytes, { mode: 0o600 });
+    const recovered = await connect(); assert.ok(recovered.ready, recovered.error());
+    const recoveredPrivate = brokerPrivateRegistry.parse(await recovered.call("private-snapshot"));
+    assert.deepEqual(recoveredPrivate.jobs, privateSnapshot.jobs); assert.deepEqual(recoveredPrivate.attempts, privateSnapshot.attempts);
+    assert.deepEqual((await readdir(config.directory)).sort(), ["broker-instance.json", "broker.json"]);
+    await recovered.kill();
+  }
+  const beforeUnsafe = await readFile(config.directory + "/broker.json");
+  await symlink(config.directory + "/broker.json", pending);
+  const refusedPending = await connect(); assert.equal(refusedPending.ready, false); await refusedPending.closed;
+  assert.match(refusedPending.error(), /broker_recovery_required/);
+  assert.deepEqual(await readFile(config.directory + "/broker.json"), beforeUnsafe);
+  assert.ok((await readdir(config.directory)).includes(".broker-next")); await unlink(pending);
   const savedBytes = await readFile(config.directory + "/broker.json");
   const legacy = JSON.stringify(publicSnapshot);
   await writeFile(config.directory + "/broker.json", legacy);
@@ -81,6 +99,7 @@ try {
   evidence = { rootBrokerState: "passed", actualRootNativeLauncher: true, actualKernelLock: true, concurrentManagerRefused: true,
     actualSigkillRecovery: true, generationSealedOnOpen: true, missingPermissionNeverReconstructed: true,
     privateV2RevisionPersisted: true, publicRegistryV1Unchanged: true, legacyRegistryRefusedWithoutOverwrite: true,
+    boundedPendingWriteRecovery: true, uncommittedRegistryNeverPromoted: true, unsafePendingWritePreserved: true,
     mutableProgramAndStateAncestorsRefused: true, inheritedEnvironmentAndDescriptorCleared: true,
     credentials: await qualifyBrokerCredentials(), sqlStartAndCredentialedWorker: "not_exercised", processReceipts: "no_synthetic_process_receipts_used" };
 } finally {

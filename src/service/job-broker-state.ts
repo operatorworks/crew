@@ -2,7 +2,6 @@ import { brokerWorkerEvidence } from "./job-broker-facts.ts";
 import { constants, fstatSync, readFileSync } from "node:fs";
 import { lstat, open, readdir, realpath, rename, statfs, unlink } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
-import { randomUUID } from "node:crypto";
 import type { Writable } from "node:stream";
 import { z } from "zod";
 import { canonicalDigest } from "./canonical-json.ts";
@@ -20,6 +19,7 @@ import { pushOriginalEvidence, pushReadbackPolicy, pushReadPermission, pushReadP
 import { brokerPrivateRegistry, brokerPublicRegistry, brokerRegistryGrowthBytes, brokerHistoryPolicy } from "./job-broker-history-contract.ts";
 
 const identity = brokerRegistryIdentity;
+const pendingRegistry = ".broker-next";
 const configuration = identity.extend({ directory: z.string().refine(value => isAbsolute(value) && value !== "/"),
   lockDescriptor: z.int().min(3).max(64) });
 const completion = z.strictObject({ result: operationResult, exit: brokerExit, death: brokerDeath, outputDigest: z.string().regex(/^[a-f0-9]{64}$/), worker: brokerWorkerEvidence.optional() });
@@ -72,6 +72,7 @@ export class BrokerState {
         const saved = brokerPrivateRegistry.parse(await state.read("broker.json"));
         if (canonicalDigest(marker) !== canonicalDigest(identity.strip().parse(config)) || canonicalDigest(identity.strip().parse(saved)) !== canonicalDigest(marker)) return hold();
         state.value = saved; state.initialized = true;
+        await state.discardPendingRegistry();
         // A new service cannot possess the old one's live pipe. Even a retained
         // gated handle is read/termination evidence, never permission to reopen.
         await state.persist({ ...saved, jobs: saved.jobs.map(job => {
@@ -515,6 +516,28 @@ export class BrokerState {
     try { await file.writeFile(bytes); await file.sync(); } finally { await file.close(); }
     await this.syncDirectory();
   }
+  /** Only broker.json is committed state. A surviving write is discarded under
+   * the inherited writer lock, even when its bytes form a valid newer registry. */
+  private async discardPendingRegistry() {
+    await this.verify();
+    const path = join(this.root, pendingRegistry);
+    try { await lstat(path); }
+    catch (error) { if (error instanceof Error && "code" in error && error.code === "ENOENT") return; throw error; }
+    const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const pinned = await (async () => {
+      try {
+        const metadata = await file.stat({ bigint: true }), root = fstatSync(this.config.lockDescriptor, { bigint: true });
+        const mount = (fd: number) => /^mnt_id:\s+(\d+)$/m.exec(readFileSync(`/proc/self/fdinfo/${fd}`, "utf8"))?.[1];
+        if (!metadata.isFile() || metadata.uid !== root.uid || metadata.dev !== root.dev || metadata.nlink !== 1n ||
+            (metadata.mode & 0o7777n) !== 0o600n || metadata.size > BigInt(brokerHistoryPolicy.activeBytes) ||
+            !mount(file.fd) || mount(file.fd) !== mount(this.config.lockDescriptor)) return hold();
+        return metadata;
+      } finally { await file.close(); }
+    })();
+    const named = await lstat(path, { bigint: true });
+    if (named.dev !== pinned.dev || named.ino !== pinned.ino) return hold();
+    await unlink(path); await this.syncDirectory();
+  }
   private async syncDirectory() {
     const parent = await open(this.root, constants.O_RDONLY | constants.O_DIRECTORY);
     try { await parent.sync(); } finally { await parent.close(); }
@@ -524,13 +547,11 @@ export class BrokerState {
     const parsed = brokerPrivateRegistry.safeParse({ ...input, revision: this.value.revision + 1 });
     if (!parsed.success) return refuse("broker_capacity");
     const bytes = JSON.stringify(parsed.data), free = await statfs(this.root, { bigint: true });
-    if (Buffer.byteLength(bytes) > brokerHistoryPolicy.activeBytes || free.bavail * free.bsize < 64n * 1024n ** 2n) return refuse("broker_capacity");
-    const name = `.broker-${randomUUID()}`;
+    if (Buffer.byteLength(bytes) > brokerHistoryPolicy.activeBytes || free.bavail * free.bsize < 64n * 1024n ** 2n || free.ffree < 2n) return refuse("broker_capacity");
     try {
-      await this.verify(); await this.writeNew(name, bytes);
-      await rename(join(this.root, name), join(this.root, "broker.json")); await this.syncDirectory();
+      await this.verify(); await this.writeNew(pendingRegistry, bytes);
+      await rename(join(this.root, pendingRegistry), join(this.root, "broker.json")); await this.syncDirectory();
       this.value = parsed.data;
     } catch { this.broken = true; return hold(); }
-    finally { await unlink(join(this.root, name)).catch(error => { if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) { this.broken = true; return hold(); } }); }
   }
 }
