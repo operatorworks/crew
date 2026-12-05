@@ -25,6 +25,8 @@ export async function exerciseCommittedPushAdoption(input: Parameters<typeof pre
   const { key, reserved, phase, uncertain } = await f.store.transaction(db => preparePushReadbackJournal(db, input));
   const first = reserved.probes[0]; assert.ok(first?.kind === "reserved");
   const permission = first.permission, target = pushReadPermissionTarget(permission), jobKey = { ownerId: key.ownerId, jobId: key.jobId };
+  const held = { kind: "held", target, reason: "not_terminal" };
+  assert.deepEqual(await starts.inspectPushReadRetirement(target), held);
   const decision = await starts.claimPushRead({ ...target, installationId: permission.installationId, instanceId: permission.instanceId, nonce: "8".repeat(64) });
   assert.equal(decision.kind, "claimed");
   const handle = { ...phase.handle, attemptId: permission.probeId, nonce: decision.receipt.nonce,
@@ -35,6 +37,15 @@ export async function exerciseCommittedPushAdoption(input: Parameters<typeof pre
   const read = pushReadReceipt.parse({ version: 1, permission, handle, start: decision.receipt, exit: { kind: "exit", code: 0 },
     death: { ...death, evidenceDigest: canonicalDigest(death) }, outputDigest: "f".repeat(64),
     observation: { kind: "verified", target: permission.plan.target, ref: `refs/heads/codex/crew-${key.jobId}` } });
+  const terminal = { kind: "read", receipt: read } as const;
+  const writer = await f.pool.connect();
+  try {
+    await writer.query("BEGIN");
+    assert.ok((await journal.recordPushReadback(writer, { ...key, terminal })).verified);
+    assert.deepEqual(await starts.inspectPushReadRetirement(target), held, "Uncommitted settlement cannot authorize physical retirement");
+    await writer.query("ROLLBACK");
+    assert.deepEqual(await starts.inspectPushReadRetirement(target), held);
+  } finally { await writer.query("ROLLBACK"); writer.release(); }
   let settled = false, dispatches = 0, inspections = 0;
   const callbacks = {
     async readDispatch(input) { assert.deepEqual(input, permission); dispatches++; return { permission, phase: { kind: "completed", receipt: read } }; },
@@ -72,6 +83,12 @@ export async function exerciseCommittedPushAdoption(input: Parameters<typeof pre
       const closed = await f.store.transaction(db => journal.pushReadback(db, key)); assert.ok(closed);
       assert.equal(closed.closure?.reason, control === "pause" ? "paused" : "stopped"); assert.equal(closed.verified, null);
       assert.equal(closed.probes[0]?.kind, "settled", "A cancelled reader's late exact observation is diagnostic history only");
+      assert.deepEqual(await starts.inspectPushReadRetirement(target), { kind: "nonselected", target, terminal });
+      const late = closed.probes[0]; assert.ok(late?.kind === "settled");
+      await assert.rejects(f.pool.query("UPDATE birbcrew_ts.job_operations SET push_readback=jsonb_set(push_readback,'{verified}',$2::jsonb) WHERE operation_id=$1",
+        [key.operationId, JSON.stringify({ probeId: permission.probeId, acceptedAt: late.recordedAt })]), { code: "23514" });
+      assert.equal((await f.store.transaction(db => journal.recordPushReadback(db, { ...key, terminal }))).verified, null);
+      assert.deepEqual(await starts.inspectPushReadRetirement(target), { kind: "nonselected", target, terminal }, "A settled selected-null diagnostic can never later become a winner");
       if (control === "pause") {
         await f.store.transaction(db => f.jobs.admit(db, f.actor, key.jobId, { commandId: randomUUID(), action: { kind: "resume" } }));
         const counts = { dispatches, inspections }; await controller.tick(jobKey, context);
@@ -95,9 +112,28 @@ export async function exerciseCommittedPushAdoption(input: Parameters<typeof pre
     const limited = new Pool({ connectionString: url.toString(), max: 1, connectionTimeoutMillis: 10000, query_timeout: 30000 });
     try {
       const privateStarts = new JobPhysicalStarts(limited);
+      await assert.rejects(privateStarts.inspectPushReadRetirement(target), PhysicalStartRefused);
       await assert.rejects(privateStarts.inspectReconciledPush(completion.target), PhysicalStartRefused);
-      await f.pool.query(`GRANT EXECUTE ON FUNCTION birbcrew_ts.inspect_job_reconciled_push(jsonb) TO "${role}"`);
+      await f.pool.query(`GRANT EXECUTE ON FUNCTION birbcrew_ts.inspect_job_push_read_retirement(jsonb) TO "${role}"`);
+      assert.equal((await limited.query("SELECT has_function_privilege(current_user,'birbcrew_ts.inspect_job_reconciled_push(jsonb)','EXECUTE') AS allowed")).rows[0].allowed, false);
+      const selectedFact = { kind: "selected", target, terminal };
+      assert.deepEqual(await privateStarts.inspectPushReadRetirement(target), selectedFact);
+      for (const changed of [{ ...target, permissionDigest: "0".repeat(64) }, { ...target, probeId: randomUUID() },
+        { ...target, original: { ...target.original, ownerId: "different-owner" } }]) {
+        await assert.rejects(privateStarts.inspectPushReadRetirement(changed), PhysicalStartRefused);
+      }
+      for (const malformed of [{ ...target, unexpected: true },
+        { ...target, original: { ...target.original, unexpected: true } },
+        { ...target, original: { ...target.original, generation: String(scope.generation) } },
+        { ...target, original: { ...target.original, ownerId: false } },
+        { ...target, original: { ...target.original, jobId: randomUUID() } },
+        { ...target, original: { ...target.original, backend: "runtime" } }]) {
+        await assert.rejects(limited.query("SELECT birbcrew_ts.inspect_job_push_read_retirement($1::jsonb)",
+          [JSON.stringify(malformed)]), { code: "55000" });
+      }
+      await assert.rejects(limited.query("UPDATE birbcrew_ts.job_operations SET push_readback=NULL"), { code: "42501" });
       await assert.rejects(limited.query("SELECT state FROM birbcrew_ts.job_operations"), { code: "42501" });
+      await f.pool.query(`GRANT EXECUTE ON FUNCTION birbcrew_ts.inspect_job_reconciled_push(jsonb) TO "${role}"`);
       await assert.rejects(privateStarts.inspectReconciledPush(completion.target), PhysicalStartRefused);
       await f.pool.query("CREATE TABLE birbcrew_ts.fixture_semantic_commit(operation_id uuid PRIMARY KEY)");
       await f.pool.query("ALTER TABLE birbcrew_ts.job_operations ADD COLUMN fixture_semantic_operation uuid GENERATED ALWAYS AS (CASE WHEN state->'version'='3'::jsonb THEN operation_id END) STORED");
@@ -112,17 +148,31 @@ export async function exerciseCommittedPushAdoption(input: Parameters<typeof pre
         assert.equal((await recovery.resolve(db, { ...jobKey, commandId })).outcome.kind, "applied");
       });
       await assert.rejects(adopt(), { code: "23503" });
+      assert.deepEqual(await privateStarts.inspectPushReadRetirement(target), selectedFact);
       await assert.rejects(privateStarts.inspectReconciledPush(completion.target), PhysicalStartRefused, "An uncommitted owner result cannot grant a physical ACK");
       assert.equal((await f.store.transaction(db => f.jobs.get(db, key.ownerId, key.jobId))).branch, null);
       await f.pool.query("INSERT INTO birbcrew_ts.fixture_semantic_commit(operation_id) VALUES($1)", [key.operationId]);
       await adopt();
+      assert.deepEqual(await privateStarts.inspectPushReadRetirement(target), selectedFact, "Delivered semantic success is earlier than persisted full Node ACK");
       assert.deepEqual(await privateStarts.inspectReconciledPush(completion.target), completion);
       await assert.rejects(privateStarts.inspectReconciledPush({ ...completion.target, preparedDigest: "0".repeat(64) }), PhysicalStartRefused);
       assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_execution_slots WHERE job_id=$1", [key.jobId])).rows[0].n, 0);
       assert.equal((await f.store.transaction(db => f.executions.get(db, jobKey)))?.generation, scope.generation, "Readback and owner adoption cannot allocate a coding generation");
       const acknowledgment = pushReconciledRetirement.parse({ version: 3, target: completion.target, resultDigest: canonicalDigest(completion.result),
         completionDigest: canonicalDigest(completion), retired: { backend: "broker", receipt: { kind: "push_readback", completion } } });
-      await f.store.transaction(db => journal.acknowledgeEffectResult(db, { ownerId: key.ownerId, observation: acknowledgment }));
+      await f.pool.query("CREATE TABLE birbcrew_ts.fixture_retirement_commit(operation_id uuid PRIMARY KEY)");
+      await f.pool.query("ALTER TABLE birbcrew_ts.job_operations ADD COLUMN fixture_retirement_operation uuid GENERATED ALWAYS AS (CASE WHEN effect_result_receipt->'version'='3'::jsonb THEN operation_id END) STORED");
+      await f.pool.query("ALTER TABLE birbcrew_ts.job_operations ADD CONSTRAINT fixture_retirement_commit FOREIGN KEY(fixture_retirement_operation) REFERENCES birbcrew_ts.fixture_retirement_commit(operation_id) DEFERRABLE INITIALLY DEFERRED");
+      const commitAck = () => f.store.transaction(async db => {
+        await journal.acknowledgeEffectResult(db, { ownerId: key.ownerId, observation: acknowledgment });
+        assert.deepEqual(await privateStarts.inspectPushReadRetirement(target), selectedFact, "A returned full ACK row cannot authorize cleanup before COMMIT");
+      });
+      await assert.rejects(commitAck(), { code: "23503" });
+      assert.deepEqual(await privateStarts.inspectPushReadRetirement(target), selectedFact, "Failed ACK COMMIT leaves the winner retained");
+      await f.pool.query("INSERT INTO birbcrew_ts.fixture_retirement_commit(operation_id) VALUES($1)", [key.operationId]);
+      await commitAck();
+      const acknowledgedFact = { kind: "acknowledged", target, terminal, completion, acknowledgment };
+      assert.deepEqual(await privateStarts.inspectPushReadRetirement(target), acknowledgedFact);
       // Only after full adoption/ACK, explicitly acquire a successor to test
       // historical receipts and the next publication source. No model runs.
       const next = await f.store.transaction(db => f.executions.acquire(db, jobKey)); assert.equal(next.kind, "acquired"); if (next.kind !== "acquired") assert.fail();
@@ -135,8 +185,10 @@ export async function exerciseCommittedPushAdoption(input: Parameters<typeof pre
       const source = await f.store.transaction(db => preparePublicationSource(db, { ...jobKey, generation: next.execution.generation, commitId: prepared.source.commit.producer.operationId }));
       assert.equal(source.selection.baseline.kind, "push");
       assert.deepEqual(await privateStarts.inspectReconciledPush(completion.target), completion);
+      assert.deepEqual(await privateStarts.inspectPushReadRetirement(target), acknowledgedFact);
       await f.pool.query("UPDATE birbcrew_ts.recovery_control SET phase='frozen',generation=$1 WHERE singleton", [randomUUID()]);
       assert.deepEqual(await privateStarts.inspectReconciledPush(completion.target), completion);
+      assert.deepEqual(await privateStarts.inspectPushReadRetirement(target), acknowledgedFact);
     } finally { await limited.end(); }
   } finally { await f.pool.query(`DROP OWNED BY "${role}"`); await f.pool.query(`DROP ROLE "${role}"`); }
   assert.equal(f.requests(), requests);
