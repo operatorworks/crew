@@ -7,3 +7,5 @@ import { brokerRegistryIdentity } from "./job-broker-process-contract.ts";
 export const brokerReadSeal = z.strictObject({ version: z.literal(1), scope: effectScope, identity: brokerRegistryIdentity,
   sealedThrough: z.int().min(0).max(Number.MAX_SAFE_INTEGER) });
 export const brokerReadSealQuery = brokerReadSeal.omit({ version: true, sealedThrough: true });
+export const brokerReadAdmission = z.strictObject({ sealedThrough: z.int().min(0).max(Number.MAX_SAFE_INTEGER),
+  revision: z.int().min(0).max(Number.MAX_SAFE_INTEGER), pending: z.boolean() });

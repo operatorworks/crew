@@ -8,6 +8,38 @@ import { pushReadObservationMatches, pushReadPermission, pushReadPermissionTarge
 import { syntheticPushReadback } from "./job-push-readback-fixture.ts";
 import { maximumPushReadWorkerInputBytes, pushReadWorkerInput, pushReadWorkerOutput, pushReadWorkerOutputMatches } from "../../src/service/job-push-read-worker-contract.ts";
 import { BrokerWireReader, BrokerWireRefused, pushReadWorkerFrame } from "../../src/service/job-broker-wire.ts";
+import { brokerPushReadProbe, brokerPushReadLost, brokerPushReadScope, brokerPushReadUnproven } from "../../src/service/job-broker-read-state-contract.ts";
+
+test("Root read restart preserves each physical stage and actual close without inferring completion", () => {
+  const { permission, read } = syntheticPushReadback();
+  for (const phase of [{ kind: "intent" }, { kind: "gated", handle: read.handle },
+    { kind: "gate_spent", handle: read.handle, start: read.start }, { kind: "running", handle: read.handle, start: read.start }]) {
+    const observed = { kind: "signal", signal: 9 };
+    const saved = brokerPushReadProbe.parse({ permission, phase: { ...phase, closeObservation: observed } });
+    const lost = brokerPushReadLost(saved, "service_restarted"); assert.equal(lost.phase.kind, "uncertain");
+    if (lost.phase.kind !== "uncertain") assert.fail();
+    assert.deepEqual(lost.phase.closeObservation, observed); assert.equal(lost.phase.death, null); assert.equal(brokerPushReadUnproven(lost), true);
+    assert.deepEqual(brokerPushReadLost(lost, "cancelled"), lost); assert.equal("receipt" in lost.phase, false);
+    const scope = brokerPushReadScope(lost); assert.equal(scope?.attemptId ?? null, phase.kind === "intent" ? null : permission.probeId);
+    const terminal = { ...lost, phase: { ...lost.phase, death: read.death } };
+    if (phase.kind === "intent") assert.equal(brokerPushReadProbe.safeParse(terminal).success, false);
+    else assert.equal(brokerPushReadUnproven(brokerPushReadProbe.parse(terminal)), false);
+  }
+  const completed = brokerPushReadProbe.parse({ permission, phase: { kind: "completed", receipt: read } });
+  assert.deepEqual(brokerPushReadLost(completed, "service_restarted"), completed);
+  assert.equal(brokerPushReadUnproven(completed), false); assert.deepEqual(brokerPushReadScope(completed), read.handle);
+});
+
+test("Root read physical history refuses a substituted gate, mutation view or another probe's completion", () => {
+  const { permission, read } = syntheticPushReadback();
+  for (const phase of [
+    { kind: "gated", handle: { ...read.handle, attemptId: permission.original.attemptId } },
+    { kind: "gated", handle: { ...read.handle, views: { ...read.handle.views, mode: "mutation" } } },
+    { kind: "running", handle: read.handle, start: { ...read.start, nonce: "0".repeat(64) } },
+    { kind: "running", handle: read.handle, start: { ...read.start, readEpoch: read.start.readEpoch - 1 } },
+    { kind: "completed", receipt: { ...read, permission: { ...permission, probeId: randomUUID() } } },
+  ]) assert.equal(brokerPushReadProbe.safeParse({ permission, phase }).success, false);
+});
 
 test("the separate reader accepts only a bounded exact permission and no mutation recipe or blob input", async () => {
   const { permission, read } = syntheticPushReadback();

@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { canonicalDigest } from "./canonical-json.ts";
 import { effectScope } from "./job-operation-contract.ts";
-import { brokerAdoption, brokerAttempt, brokerAttemptScope, brokerIntent, brokerRegistry, brokerRegistryIdentity, brokerTarget, brokerScopeInventoryEntry,
+import { brokerAdoption, brokerAttempt, brokerIntent, brokerOwnedPhysicalScopes, brokerRegistry, brokerRegistryIdentity, brokerTarget, brokerScopeInventoryEntry,
   brokerWorkspaceScope, brokerWorkspacePreparation } from "./job-broker-contract.ts";
 
 export const maximumBrokerRequestBytes = 8 * 1024 ** 2;
@@ -17,9 +17,10 @@ export const brokerCoverage = z.strictObject({ registry: brokerRegistry, scopes:
   if (new Set(value.preparations.map(scope => scope.jobId)).size !== value.preparations.length || value.preparations.some(scope =>
     !value.registry.jobs.some(job => job.jobId === scope.jobId && job.generation === scope.generation && job.adoptionId === scope.adoptionId))) return false;
   if (new Set(value.scopes.map(scope => scope.attemptId)).size !== value.scopes.length || new Set(value.inflight.map(task => task.target.attemptId)).size !== value.inflight.length) return false;
-  const orphaned = value.scopes.filter(scope => !value.registry.attempts.some(attempt => attempt.attemptId === scope.attemptId));
+  const owned = brokerOwnedPhysicalScopes(value.registry);
+  const orphaned = value.scopes.filter(scope => !owned.some(record => record.attemptId === scope.attemptId));
   const changed = value.scopes.filter(scope => {
-    const attempt = value.registry.attempts.find(attempt => attempt.attemptId === scope.attemptId), original = attempt && brokerAttemptScope(attempt);
+    const original = owned.find(record => record.attemptId === scope.attemptId)?.physical;
     return original && original.cgroupInode !== scope.cgroupInode;
   });
   return canonicalDigest(orphaned) === canonicalDigest(value.orphanedScopes) && canonicalDigest(changed) === canonicalDigest(value.changedScopes) &&
@@ -33,9 +34,9 @@ export function brokerCoverageSettledFor(coverage: z.infer<typeof brokerCoverage
   if (!authority || authority.generation !== scope.generation || authority.phase === "active" || (quiesced && authority.phase !== "quiesced") ||
     coverage.orphanedScopes.length || coverage.changedScopes.length || coverage.inflight.some(task => task.target.jobId === scope.jobId) ||
     coverage.preparations.some(preparation => preparation.jobId === scope.jobId) || coverage.artifactReads.some(read => read.scope.jobId === scope.jobId)) return false;
-  const attempts = coverage.registry.attempts.filter(attempt => attempt.jobId === scope.jobId);
-  return attempts.every(attempt => attempt.phase.kind === "completed" || attempt.phase.kind === "retired" || (attempt.phase.kind === "uncertain" && attempt.phase.death)) &&
-    coverage.scopes.every(scope => !attempts.some(attempt => attempt.attemptId === scope.attemptId) || (!scope.populated && !scope.pids.length));
+  const owned = brokerOwnedPhysicalScopes(coverage.registry).filter(record => record.owner.jobId === scope.jobId);
+  return owned.every(record => !record.unproven) &&
+    coverage.scopes.every(scope => !owned.some(record => record.attemptId === scope.attemptId) || (!scope.populated && !scope.pids.length));
 }
 export const brokerAcknowledgment = brokerTarget.extend({ resultDigest: z.string().regex(/^[a-f0-9]{64}$/) });
 const request = z.strictObject({ version: z.literal(1), expectedIdentity: brokerRegistryIdentity });

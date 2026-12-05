@@ -6,6 +6,9 @@ import { effectScope, operationResult } from "./job-operation-contract.ts";
 import { physicalStartReceipt, physicalStartTarget } from "./job-physical-start-contract.ts";
 import { brokerViewReceipt } from "./job-broker-launch-contract.ts";
 import { brokerHandle, brokerScope, brokerDeath, brokerExit, brokerRegistryIdentity } from "./job-broker-process-contract.ts";
+import { brokerPushReadProbe, brokerPushReadScope, brokerPushReadUnproven } from "./job-broker-read-state-contract.ts";
+import { pushReadbackPolicy } from "./job-push-readback-contract.ts";
+import { brokerReadAdmission } from "./job-broker-read-contract.ts";
 export { brokerActor, brokerScope, brokerScopeInventoryEntry, brokerHandle, brokerDeath, brokerExit, brokerRegistryIdentity } from "./job-broker-process-contract.ts";
 import { gitFetchPlan, gitBranchFetchRequest, gitPushPlan } from "./job-git-network.ts";
 import { gitCommitPlan, gitObjectId, encodeGitCommit } from "./job-git-objects.ts";
@@ -84,7 +87,7 @@ export const brokerIntent = brokerTarget.extend({ prepared: brokerPrepared }).re
     (recipe.candidate.jobId === value.jobId && recipe.candidate.generation <= value.generation && recipe.candidate.bindingRevision === value.prepared.bindingRevision &&
       canonicalDigest(recipe.candidate.gitTree) === canonicalDigest(recipe.plan.tree)));
 });
-export const brokerAuthority = effectScope.extend({ adoptionId: uuid, phase: z.enum(["active", "quiescing", "quiesced"]) });
+export const brokerAuthority = effectScope.extend({ adoptionId: uuid, phase: z.enum(["active", "quiescing", "quiesced"]), readAdmission: brokerReadAdmission.optional() });
 export const brokerAdoption = z.strictObject({ jobId: uuid, previousGeneration: effectScope.shape.generation.or(z.literal(0)), adoptionId: uuid });
 const launched = z.strictObject({ handle: brokerHandle, start: physicalStartReceipt });
 const launch = z.discriminatedUnion("kind", [
@@ -105,7 +108,17 @@ export const brokerPhase = z.discriminatedUnion("kind", [
   brokerRetiredPhase,
   z.strictObject({ kind: z.literal("uncertain"), launch, reason: z.enum(["service_restarted", "launch_unproven", "result_unproven", "termination_requested"]), death: brokerDeath.nullable(), ...closeObservation }),
 ]);
-export const brokerAttempt = brokerIntent.safeExtend({ phase: brokerPhase }).refine(value => {
+export const brokerAttempt = brokerIntent.safeExtend({ phase: brokerPhase,
+  reads: z.array(brokerPushReadProbe).max(pushReadbackPolicy.maximumProbes).optional() }).refine(value => {
+  if (value.reads?.length) {
+    const prepared = value.prepared;
+    if (value.phase.kind === "retired" && value.reads.some(brokerPushReadUnproven)) return false;
+    if (prepared.version !== 3 || value.reads.some((probe, index) => probe.permission.ordinal !== index + 1 ||
+      canonicalDigest(probe.permission.original) !== canonicalDigest(brokerTarget.strip().parse(value)) ||
+      canonicalDigest(probe.permission.plan) !== canonicalDigest(prepared.recipe.plan) ||
+      probe.permission.bindingRevision !== prepared.bindingRevision || probe.permission.authorizationDigest !== prepared.authorizationDigest ||
+      probe.permission.workspaceLeaseDigest !== prepared.workspaceLeaseDigest)) return false;
+  }
   const phase = value.phase, facts = phase.kind === "uncertain" ? phase.launch : phase;
   if (phase.kind === "completed" && phase.worker) {
     const worker = phase.worker, recipe = value.prepared.recipe;
@@ -144,11 +157,30 @@ export const brokerWorkspaceScope = effectScope.extend({ adoptionId: uuid });
 export const brokerWorkspacePreparation = brokerWorkspaceScope.extend({ version: z.literal(1), identity: brokerRegistryIdentity,
   workspaceLeaseDigest: digest, preparedAt: z.iso.datetime() });
 export const brokerRegistry = brokerRegistryIdentity.extend({ version: z.literal(1),
-  jobs: z.array(brokerAuthority).max(1024), attempts: z.array(brokerAttempt).max(4096) }).refine(value =>
-  new Set(value.jobs.map(job => job.jobId)).size === value.jobs.length &&
-  new Set(value.attempts.map(attempt => attempt.operationId)).size === value.attempts.length &&
-  new Set(value.attempts.map(attempt => attempt.attemptId)).size === value.attempts.length &&
-  value.attempts.every(attempt => value.jobs.some(job => job.jobId === attempt.jobId && job.generation >= attempt.generation) &&
-    (!("start" in attempt.phase) || (attempt.phase.start.installationId === value.installationId && attempt.phase.start.instanceId === value.instanceId)) &&
-    (attempt.phase.kind !== "uncertain" || attempt.phase.launch.kind !== "spent" ||
-      (attempt.phase.launch.start.installationId === value.installationId && attempt.phase.launch.start.instanceId === value.instanceId))));
+  jobs: z.array(brokerAuthority).max(1024), attempts: z.array(brokerAttempt).max(4096) }).refine(value => {
+  const owned = brokerOwnedPhysicalScopes(value);
+  return new Set(value.jobs.map(job => job.jobId)).size === value.jobs.length &&
+    new Set(value.attempts.map(attempt => attempt.operationId)).size === value.attempts.length &&
+    new Set(value.attempts.map(attempt => attempt.attemptId)).size === value.attempts.length &&
+    owned.length <= 4096 && new Set(owned.map(record => record.attemptId)).size === owned.length &&
+    value.attempts.every(attempt => value.jobs.some(job => job.jobId === attempt.jobId && job.generation >= attempt.generation) &&
+      (!attempt.reads || attempt.reads.every(probe => probe.permission.installationId === value.installationId && probe.permission.instanceId === value.instanceId)) &&
+      (!("start" in attempt.phase) || (attempt.phase.start.installationId === value.installationId && attempt.phase.start.instanceId === value.instanceId)) &&
+      (attempt.phase.kind !== "uncertain" || attempt.phase.launch.kind !== "spent" ||
+        (attempt.phase.launch.start.installationId === value.installationId && attempt.phase.launch.start.instanceId === value.instanceId)));
+});
+
+/** Every retained physical launch has one identity in inventory, including
+ * readers whose original mutation is already quiesced. */
+export function brokerOwnedPhysicalScopes(value: { attempts: BrokerAttempt[] }) {
+  const records: Array<{ kind: "original" | "push_read"; owner: z.infer<typeof brokerTarget>; attemptId: string;
+    physical: ReturnType<typeof brokerAttemptScope>; unproven: boolean }> = [];
+  for (const attempt of value.attempts) {
+    const owner = brokerTarget.strip().parse(attempt), phase = attempt.phase;
+    records.push({ kind: "original", owner, attemptId: attempt.attemptId, physical: brokerAttemptScope(attempt),
+      unproven: phase.kind !== "completed" && phase.kind !== "retired" && !(phase.kind === "uncertain" && phase.death) });
+    for (const probe of attempt.reads ?? []) records.push({ kind: "push_read", owner, attemptId: probe.permission.probeId,
+      physical: brokerPushReadScope(probe), unproven: brokerPushReadUnproven(probe) });
+  }
+  return records;
+}

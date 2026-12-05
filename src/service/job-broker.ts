@@ -4,13 +4,14 @@ import { Readable, type Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { canonicalDigest } from "./canonical-json.ts";
 import { effectScope } from "./job-operation-contract.ts";
-import { brokerAdoption, brokerTarget, brokerAttemptScope, brokerRegistryIdentity, brokerWorkspaceScope, brokerWorkspacePreparation } from "./job-broker-contract.ts";
+import { brokerAdoption, brokerTarget, brokerOwnedPhysicalScopes, brokerRegistryIdentity, brokerWorkspaceScope, brokerWorkspacePreparation } from "./job-broker-contract.ts";
 import { BrokerState, BrokerStateRefused } from "./job-broker-state.ts";
 import { BrokerProcesses } from "./job-broker-processes.ts";
 import { BrokerDispatch, type BrokerDispatchOptions } from "./job-broker-dispatch.ts";
 import { brokerArtifactRead, brokerArtifactSelection, brokerArtifactMatchesAttempt } from "./job-broker-artifact-contract.ts";
 import { brokerArtifactBytes } from "./job-broker-artifacts.ts";
 import { brokerCandidateRead, candidateSourceBytes } from "./job-candidate-stream.ts";
+import { pushReadPermissionTarget } from "./job-push-readback-contract.ts";
 
 export class BrokerCleanupRefused extends BrokerStateRefused {
   readonly failures: readonly unknown[];
@@ -29,10 +30,10 @@ export class BrokerSupervision {
   async inventory() {
     const { state, processes } = this.options, registry = await state.snapshot(), scopes = await processes.inventory();
     if (canonicalDigest(registry) !== canonicalDigest(await state.snapshot())) throw hold();
-    const orphanedScopes = scopes.filter(scope => !registry.attempts.some(attempt => attempt.attemptId === scope.attemptId));
+    const owned = brokerOwnedPhysicalScopes(registry);
+    const orphanedScopes = scopes.filter(scope => !owned.some(record => record.attemptId === scope.attemptId));
     const changedScopes = scopes.filter(scope => {
-      const attempt = registry.attempts.find(attempt => attempt.attemptId === scope.attemptId);
-      const original = attempt && brokerAttemptScope(attempt);
+      const original = owned.find(record => record.attemptId === scope.attemptId)?.physical;
       return original && original.cgroupInode !== scope.cgroupInode;
     });
     return { registry, scopes, orphanedScopes, changedScopes };
@@ -48,6 +49,11 @@ export class BrokerSupervision {
       for (const attempt of coverage.registry.attempts.filter(attempt => attempt.jobId === value.jobId)) {
         if (attempt.phase.kind !== "retired") throw hold();
         await this.options.processes.proveDeath(attempt.phase.handle);
+      }
+      for (const record of brokerOwnedPhysicalScopes(coverage.registry).filter(record => record.owner.jobId === value.jobId && record.kind === "push_read")) {
+        if (record.unproven || !record.physical) throw hold();
+        if ("supervisor" in record.physical) await this.options.processes.proveDeath(record.physical);
+        else await this.options.processes.proveDiscoveredDeath(record.physical);
       }
     }
     const generation = await this.options.state.adopt(value);
@@ -74,33 +80,57 @@ export class BrokerSupervision {
       try {
         const target = brokerTarget.strip().parse(attempt), phase = attempt.phase;
         if (phase.kind === "completed" || phase.kind === "retired") {
-          await processes.proveDeath(phase.handle); continue;
-        }
-        if (phase.kind !== "uncertain") throw hold();
-        const launch = phase.launch;
-        if ("handle" in launch) {
-          const death = await processes.terminate(launch.handle);
-          if (!phase.death) await state.recordDeath(target, death);
+          await processes.proveDeath(phase.handle);
         } else {
-          let scope;
-          if (launch.kind === "scoped") scope = launch.scope;
-          else {
-            const found = (await processes.inventory()).find(scope => scope.attemptId === attempt.attemptId);
-            // A missing or still-empty scope can precede native attachment.
-            // Without a retained launch actor it cannot prove launch death.
-            if (!found || !found.populated || !found.pids.length) throw hold();
-            scope = await processes.discoverScope({ attemptId: found.attemptId, cgroupInode: found.cgroupInode });
-            await state.retainDiscoveredScope(target, scope);
+          if (phase.kind !== "uncertain") throw hold();
+          const launch = phase.launch;
+          if ("handle" in launch) {
+            const death = await processes.terminate(launch.handle);
+            if (!phase.death) await state.recordDeath(target, death);
+          } else {
+            let scope;
+            if (launch.kind === "scoped") scope = launch.scope;
+            else {
+              const found = (await processes.inventory()).find(scope => scope.attemptId === attempt.attemptId);
+              // A missing or still-empty scope can precede native attachment.
+              // Without a retained launch actor it cannot prove launch death.
+              if (!found || !found.populated || !found.pids.length) throw hold();
+              scope = await processes.discoverScope({ attemptId: found.attemptId, cgroupInode: found.cgroupInode });
+              await state.retainDiscoveredScope(target, scope);
+            }
+            const death = await processes.terminateDiscovered(scope);
+            if (!phase.death) await state.recordDeath(target, death);
           }
-          const death = await processes.terminateDiscovered(scope);
-          if (!phase.death) await state.recordDeath(target, death);
         }
       } catch (error) { failures.push(error); }
+      for (const probe of attempt.reads ?? []) {
+        try {
+          const target = pushReadPermissionTarget(probe.permission), phase = probe.phase;
+          if (phase.kind === "completed") { await processes.proveDeath(phase.receipt.handle); continue; }
+          if (phase.kind !== "uncertain") throw hold();
+          const launch = phase.launch;
+          if ("handle" in launch) {
+            const death = await processes.terminate(launch.handle);
+            if (!phase.death) await state.recordReadDeath(target, death);
+          } else {
+            let scope;
+            if (launch.kind === "scoped") scope = launch.scope;
+            else {
+              const found = (await processes.inventory()).find(scope => scope.attemptId === probe.permission.probeId);
+              if (!found || !found.populated || !found.pids.length) throw hold();
+              scope = await processes.discoverScope({ attemptId: found.attemptId, cgroupInode: found.cgroupInode });
+              await state.retainReadDiscoveredScope(target, scope);
+            }
+            const death = await processes.terminateDiscovered(scope);
+            if (!phase.death) await state.recordReadDeath(target, death);
+          }
+        } catch (error) { failures.push(error); }
+      }
     }
     try {
       const coverage = await this.inventory();
       if (coverage.orphanedScopes.length || coverage.changedScopes.length || coverage.scopes.some(scope =>
-        coverage.registry.attempts.some(attempt => attempt.jobId === value.jobId && attempt.attemptId === scope.attemptId) &&
+        brokerOwnedPhysicalScopes(coverage.registry).some(record => record.owner.jobId === value.jobId && record.attemptId === scope.attemptId) &&
         (scope.populated || scope.pids.length))) throw hold();
     } catch (error) { failures.push(error); }
     if (failures.length) throw new BrokerCleanupRefused(failures);

@@ -51,13 +51,13 @@ export const pushReadStartDecision = z.discriminatedUnion("kind", [
 export function pushReadPermissionTarget(permission: z.infer<typeof pushReadPermission>) {
   return pushReadTarget.parse({ original: permission.original, probeId: permission.probeId, permissionDigest: canonicalDigest(permission) });
 }
-function startMatchesPermission(permission: z.infer<typeof pushReadPermission>, start: z.infer<typeof pushReadStartReceipt>) {
+export function pushReadStartMatchesPermission(permission: z.infer<typeof pushReadPermission>, start: z.infer<typeof pushReadStartReceipt>) {
   return same(pushReadTarget.strip().parse(start), pushReadPermissionTarget(permission)) &&
     start.installationId === permission.installationId && start.instanceId === permission.instanceId &&
     start.readEpoch === permission.readEpoch && start.installationReadEpoch === permission.installationReadEpoch &&
     Date.parse(start.claimedAt) >= Date.parse(permission.reservedAt) && Date.parse(start.claimedAt) < Date.parse(permission.claimBy);
 }
-function handleMatchesPermission(permission: z.infer<typeof pushReadPermission>, handle: z.infer<typeof brokerHandle>) {
+export function pushReadHandleMatchesPermission(permission: z.infer<typeof pushReadPermission>, handle: z.infer<typeof brokerHandle>) {
   return handle.attemptId === permission.probeId && handle.views.mode === "read_only" && handle.workspaceLeaseDigest === permission.workspaceLeaseDigest;
 }
 
@@ -87,8 +87,8 @@ const readReceipt = z.strictObject({ version: z.literal(1), permission: pushRead
   exit: z.strictObject({ kind: z.literal("exit"), code: z.literal(0) }), death, outputDigest: digest, observation: pushReadObservation });
 function readReceiptMatches(value: z.infer<typeof readReceipt>) {
   const { permission, handle, start } = value;
-  return startMatchesPermission(permission, start) &&
-    handleMatchesPermission(permission, handle) && handle.nonce === start.nonce && deathMatches(handle, value.death) &&
+  return pushReadStartMatchesPermission(permission, start) &&
+    pushReadHandleMatchesPermission(permission, handle) && handle.nonce === start.nonce && deathMatches(handle, value.death) &&
     pushReadObservationMatches(permission.plan, value.observation) && Buffer.byteLength(JSON.stringify(value)) <= pushReadbackPolicy.receiptBytes;
 }
 export const pushReadReceipt = readReceipt.refine(readReceiptMatches);
@@ -105,8 +105,8 @@ export const pushReadInterruptedReceipt = z.strictObject({ version: z.literal(1)
     if (death.attemptId !== permission.probeId || Buffer.byteLength(JSON.stringify(value)) > pushReadbackPolicy.receiptBytes) return false;
     if (launch.kind === "scoped") return launch.scope.attemptId === permission.probeId && launch.scope.bootId === death.bootId &&
       launch.scope.cgroupInode === death.cgroupInode;
-    return handleMatchesPermission(permission, launch.handle) && deathMatches(launch.handle, death) &&
-      (launch.kind === "gated" || startMatchesPermission(permission, launch.start) && launch.start.nonce === launch.handle.nonce);
+    return pushReadHandleMatchesPermission(permission, launch.handle) && deathMatches(launch.handle, death) &&
+      (launch.kind === "gated" || pushReadStartMatchesPermission(permission, launch.start) && launch.start.nonce === launch.handle.nonce);
   });
 export const pushReadNeverLaunchedReceipt = z.strictObject({ version: z.literal(1), permission: pushReadPermission,
   observedAt: timestamp, proofDigest: digest }).refine(({ proofDigest, ...value }) => proofDigest === canonicalDigest(value));
@@ -125,7 +125,7 @@ const journalProbe = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("settled"), permission: pushReadPermission, start: pushReadStartReceipt.nullable(),
     recordedAt: timestamp, terminal: pushReadTerminal }),
 ]).refine(value => {
-  if (value.start && !startMatchesPermission(value.permission, value.start)) return false;
+  if (value.start && !pushReadStartMatchesPermission(value.permission, value.start)) return false;
   if (value.kind === "revoked" && Date.parse(value.revokedAt) < Date.parse(value.permission.reservedAt)) return false;
   if (value.kind !== "settled") return true;
   if (Date.parse(value.recordedAt) < Date.parse(value.permission.reservedAt) ||

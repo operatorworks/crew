@@ -10,6 +10,7 @@ import { JobOperations } from "../../src/service/job-operations.ts";
 import { pushReadPermissionTarget, pushReadStartDecision, pushReadReceipt, pushReadbackJournal } from "../../src/service/job-push-readback-contract.ts";
 import type { modelFixture } from "./job-model-fixtures.ts";
 import { controlledCleanup } from "./job-effects-fixture.ts";
+import { exerciseRootPushReadState } from "./job-push-read-root-fixture.ts";
 
 type Fixture = Awaited<ReturnType<typeof modelFixture>>;
 
@@ -98,6 +99,7 @@ export async function exercisePushReadbackJournal(db: PoolClient, input: { f: Fi
     const read = pushReadReceipt.parse({ version: 1, permission: first.permission, handle, start: claimed.receipt, exit: { kind: "exit", code: 0 },
       death: { ...deathFacts, evidenceDigest: canonicalDigest(deathFacts) }, outputDigest: "f".repeat(64),
       observation: { kind: "verified", target: first.permission.plan.target, ref: `refs/heads/codex/crew-${key.jobId}` } });
+    await exerciseRootPushReadState({ original: uncertain, receipt: read });
     const interrupted = { version: 1, permission: first.permission, launch: { kind: "spent", handle: read.handle, start: read.start },
       exit: { kind: "unobserved" }, death: read.death, reason: "result_unproven" };
     for (const terminal of [

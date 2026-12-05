@@ -216,6 +216,7 @@ export class BrokerProcesses {
   /** A crash can lose Ready before its durable handle. Discover and kill that
    * retained deterministic scope, preserving an unknown operation outcome. */
   async terminateDiscovered(input: unknown) { return this.settle(brokerScope.parse(input), null, true); }
+  async proveDiscoveredDeath(input: unknown) { return this.settle(brokerScope.parse(input), null, false); }
   private async death(input: unknown, kill: boolean) {
     const handle = brokerHandle.parse(input);
     return this.settle(brokerScope.parse({ attemptId: handle.attemptId, cgroupInode: handle.cgroupInode,

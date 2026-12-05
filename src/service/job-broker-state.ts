@@ -8,8 +8,12 @@ import { z } from "zod";
 import { canonicalDigest } from "./canonical-json.ts";
 import { effectScope } from "./job-operation-contract.ts";
 import { physicalStartDecision } from "./job-physical-start-contract.ts";
-import { brokerAdoption, brokerAttempt, brokerDeath, brokerExit, brokerHandle, brokerIntent, brokerRegistry, brokerRegistryIdentity, brokerScope, brokerTarget, brokerRefusalCode, type BrokerAttempt } from "./job-broker-contract.ts";
+import { brokerAdoption, brokerAttempt, brokerDeath, brokerExit, brokerHandle, brokerIntent, brokerOwnedPhysicalScopes, brokerRegistry, brokerRegistryIdentity, brokerScope, brokerTarget, brokerRefusalCode, type BrokerAttempt } from "./job-broker-contract.ts";
 import { operationResult } from "./job-operation-contract.ts";
+import { brokerReadSeal } from "./job-broker-read-contract.ts";
+import { brokerPushReadProbe, brokerPushReadLost, brokerPushReadUnproven, type BrokerPushReadProbe } from "./job-broker-read-state-contract.ts";
+import { pushOriginalEvidence, pushReadbackPolicy, pushReadPermission, pushReadPermissionTarget, pushReadTarget,
+  pushReadStartDecision, pushReadReceipt } from "./job-push-readback-contract.ts";
 
 const identity = brokerRegistryIdentity;
 // Full facts, worst JSON escaping of the 32 KiB display, and process receipts.
@@ -24,8 +28,9 @@ export class BrokerStateRefused extends Error {
 }
 const refuse = (code: BrokerStateRefused["code"]): never => { throw new BrokerStateRefused(code); };
 const hold = (): never => refuse("broker_recovery_required");
-const unproven = (attempt: BrokerAttempt) => !["completed", "retired"].includes(attempt.phase.kind) && !(attempt.phase.kind === "uncertain" && attempt.phase.death);
+const unproven = (attempt: BrokerAttempt) => brokerOwnedPhysicalScopes({ attempts: [attempt] }).some(record => record.unproven);
 function lost(attempt: BrokerAttempt, reason: Extract<BrokerAttempt["phase"], { kind: "uncertain" }>["reason"]) {
+  if (attempt.reads) attempt = { ...attempt, reads: attempt.reads.map(probe => brokerPushReadLost(probe, reason === "termination_requested" ? "cancelled" : reason)) };
   const phase = attempt.phase;
   if (phase.kind === "completed" || phase.kind === "retired" || phase.kind === "uncertain") return attempt;
   const launch = phase.kind === "intent" ? { kind: "intent" } : phase.kind === "gated" ? { kind: "gated", handle: phase.handle } :
@@ -67,7 +72,10 @@ export class BrokerState {
         state.value = saved; state.initialized = true;
         // A new service cannot possess the old one's live pipe. Even a retained
         // gated handle is read/termination evidence, never permission to reopen.
-        await state.persist({ ...saved, jobs: saved.jobs.map(job => job.phase === "active" ? { ...job, phase: "quiescing" } : job),
+        await state.persist({ ...saved, jobs: saved.jobs.map(job => {
+          const phase = job.phase === "active" ? "quiescing" : job.phase;
+          return { ...job, phase, ...(job.readAdmission ? { readAdmission: { ...job.readAdmission, pending: true } } : {}) };
+        }),
           attempts: saved.attempts.map(attempt => lost(attempt, "service_restarted")) });
       } catch { return hold(); }
     }
@@ -117,6 +125,10 @@ export class BrokerState {
     await this.persist({ ...this.value, attempts: this.value.attempts.map(prior => prior.attemptId === parsed.attemptId ? parsed : prior) });
     return structuredClone(parsed);
   }
+  private growthBytes(value: Registry) {
+    return brokerOwnedPhysicalScopes(value).filter(record => record.unproven)
+      .reduce((bytes, record) => bytes + (record.kind === "original" ? completionReserveBytes : pushReadbackPolicy.reserveBytes), 0);
+  }
   adopt(input: unknown) {
     const value = brokerAdoption.parse(input);
     return this.serial(async () => {
@@ -138,10 +150,10 @@ export class BrokerState {
         return { fresh: false, attempt: structuredClone(prior) };
       }
       this.authority(value, true);
-      if (this.value.attempts.filter(unproven).length >= 4) return refuse("broker_busy");
+      if (brokerOwnedPhysicalScopes(this.value).filter(record => record.unproven).length >= 4) return refuse("broker_busy");
       const attempt = brokerAttempt.parse({ ...value, phase: { kind: "intent" } });
       const pending = [...this.value.attempts, attempt];
-      const reservedBytes = pending.filter(value => ["intent", "gated", "gate_spent", "running"].includes(value.phase.kind)).length * completionReserveBytes;
+      const reservedBytes = this.growthBytes({ ...this.value, attempts: pending });
       if (Buffer.byteLength(JSON.stringify({ ...this.value, attempts: pending })) + reservedBytes > 32 * 1024 ** 2) return refuse("broker_capacity");
       await this.persist({ ...this.value, attempts: pending });
       return { fresh: true, attempt: structuredClone(attempt) };
@@ -150,6 +162,140 @@ export class BrokerState {
   status(input: unknown) {
     const target = brokerTarget.parse(input);
     return this.serial(async () => structuredClone(this.observation(target)));
+  }
+  private readProbe(target: z.infer<typeof pushReadTarget>) {
+    const attempt = this.observation(target.original), probe = attempt.reads?.find(probe => probe.permission.probeId === target.probeId);
+    if (!probe || canonicalDigest(pushReadPermissionTarget(probe.permission)) !== canonicalDigest(target)) return refuse("broker_conflict");
+    return { attempt, probe };
+  }
+  private async replaceRead(target: z.infer<typeof pushReadTarget>, probe: BrokerPushReadProbe) {
+    const { attempt } = this.readProbe(target), parsed = brokerPushReadProbe.parse(probe);
+    await this.replace({ ...attempt, reads: attempt.reads?.map(prior => prior.permission.probeId === target.probeId ? parsed : prior) });
+    return structuredClone(parsed);
+  }
+  private readAdmitted(permission: z.infer<typeof pushReadPermission>) {
+    const authority = this.authority(permission.original);
+    if (authority.phase !== "quiesced" || !authority.readAdmission || authority.readAdmission.pending ||
+      authority.readAdmission.sealedThrough >= permission.readEpoch) return hold();
+  }
+  syncReadSeal(input: unknown) {
+    const { seal, revision } = z.strictObject({ seal: brokerReadSeal, revision: z.int().min(0).max(Number.MAX_SAFE_INTEGER) }).parse(input);
+    return this.serial(async () => {
+      const authority = this.authority(seal.scope);
+      if ((authority.readAdmission?.revision ?? 0) !== revision || canonicalDigest(seal.identity) !== canonicalDigest(identity.strip().parse(this.value))) return hold();
+      await this.persist({ ...this.value, jobs: this.value.jobs.map(job => job.jobId === seal.scope.jobId ? { ...job,
+        readAdmission: { sealedThrough: Math.max(authority.readAdmission?.sealedThrough ?? 0, seal.sealedThrough), revision, pending: false } } : job) });
+    });
+  }
+  sealReads(input: unknown) {
+    const scope = effectScope.parse(input);
+    return this.serial(async () => {
+      const authority = this.authority(scope);
+      const revision = (authority.readAdmission?.revision ?? 0) + 1;
+      if (!Number.isSafeInteger(revision)) return hold();
+      await this.persist({ ...this.value, jobs: this.value.jobs.map(job => job.jobId === scope.jobId ? { ...job,
+        readAdmission: { sealedThrough: authority.readAdmission?.sealedThrough ?? 0, revision, pending: true } } : job),
+        attempts: this.value.attempts.map(attempt => attempt.jobId === scope.jobId && attempt.reads ? { ...attempt,
+          reads: attempt.reads.map(probe => brokerPushReadLost(probe, "cancelled")) } : attempt) });
+    });
+  }
+  reserveRead(input: unknown) {
+    const permission = pushReadPermission.parse(input), target = pushReadPermissionTarget(permission);
+    return this.serial(async () => {
+      const attempt = this.observation(permission.original), prior = attempt.reads?.find(probe => probe.permission.probeId === permission.probeId);
+      if (prior) return { fresh: false, probe: structuredClone(this.readProbe(target).probe) };
+      this.readAdmitted(permission);
+      if (attempt.reads?.some(brokerPushReadUnproven)) return refuse("broker_busy");
+      const phase = attempt.phase;
+      if (attempt.prepared.version !== 3 || phase.kind !== "uncertain" || phase.launch.kind !== "spent" || !phase.death ||
+        permission.installationId !== this.value.installationId || permission.instanceId !== this.value.instanceId) return hold();
+      const original = pushOriginalEvidence.parse({ target: permission.original, handle: phase.launch.handle, start: phase.launch.start,
+        exit: phase.closeObservation ?? { kind: "unobserved" }, death: phase.death });
+      if (canonicalDigest(original) !== permission.originalEvidenceDigest || permission.ordinal !== (attempt.reads?.length ?? 0) + 1 ||
+        brokerOwnedPhysicalScopes(this.value).some(record => record.attemptId === permission.probeId)) return refuse("broker_conflict");
+      const owned = brokerOwnedPhysicalScopes(this.value);
+      if (owned.filter(record => record.unproven).length >= 4) return refuse("broker_busy");
+      if (owned.length >= 4096) return refuse("broker_capacity");
+      const probe = brokerPushReadProbe.parse({ permission, phase: { kind: "intent" } });
+      const next = brokerAttempt.parse({ ...attempt, reads: [...attempt.reads ?? [], probe] });
+      const pending = { ...this.value, attempts: this.value.attempts.map(prior => prior.attemptId === attempt.attemptId ? next : prior) };
+      if (Buffer.byteLength(JSON.stringify(pending)) + this.growthBytes(pending) > 32 * 1024 ** 2) return refuse("broker_capacity");
+      await this.persist(pending); return { fresh: true, probe: structuredClone(probe) };
+    });
+  }
+  readStatus(input: unknown) {
+    const target = pushReadTarget.parse(input); return this.serial(async () => structuredClone(this.readProbe(target).probe));
+  }
+  retainReadHandle(input: unknown, handleInput: unknown) {
+    const target = pushReadTarget.parse(input), handle = brokerHandle.parse(handleInput);
+    return this.serial(async () => {
+      const { probe } = this.readProbe(target); this.readAdmitted(probe.permission);
+      if (probe.phase.kind === "gated" && canonicalDigest(probe.phase.handle) === canonicalDigest(handle)) return structuredClone(probe);
+      if (probe.phase.kind !== "intent" || probe.phase.closeObservation) return hold();
+      return this.replaceRead(target, { ...probe, phase: { kind: "gated", handle } });
+    });
+  }
+  spendReadGate(input: unknown, decisionInput: unknown) {
+    const target = pushReadTarget.parse(input), decision = pushReadStartDecision.parse(decisionInput);
+    return this.serial(async () => {
+      const { probe } = this.readProbe(target); this.readAdmitted(probe.permission);
+      if (decision.kind !== "claimed" || probe.phase.kind !== "gated" || probe.phase.closeObservation) return hold();
+      return this.replaceRead(target, { ...probe, phase: { kind: "gate_spent", handle: probe.phase.handle, start: decision.receipt } });
+    });
+  }
+  openReadGate(input: unknown, pipe: Writable) {
+    const target = pushReadTarget.parse(input);
+    return this.serial(async () => {
+      const { probe } = this.readProbe(target); this.readAdmitted(probe.permission);
+      if (probe.phase.kind !== "gate_spent" || probe.phase.closeObservation || pipe.destroyed || pipe.writableEnded || !pipe.writable) return hold();
+      const running = await this.replaceRead(target, { ...probe, phase: { ...probe.phase, kind: "running" } });
+      if (pipe.destroyed || pipe.writableEnded || !pipe.writable) return hold();
+      pipe.write(Buffer.from(probe.phase.handle.nonce + "\n")); return running;
+    });
+  }
+  recordReadExit(input: unknown, exitInput: unknown) {
+    const target = pushReadTarget.parse(input), exit = brokerExit.parse(exitInput);
+    return this.serial(async () => {
+      const { probe } = this.readProbe(target), { phase } = probe;
+      const prior = phase.kind === "completed" ? phase.receipt.exit : phase.closeObservation;
+      if (prior) { if (canonicalDigest(prior) !== canonicalDigest(exit)) return refuse("broker_conflict"); return structuredClone(probe); }
+      if (phase.kind === "completed") return refuse("broker_conflict");
+      return this.replaceRead(target, { ...probe, phase: { ...phase, closeObservation: exit } });
+    });
+  }
+  completeRead(input: unknown, receiptInput: unknown) {
+    const target = pushReadTarget.parse(input), receipt = pushReadReceipt.parse(receiptInput);
+    return this.serial(async () => {
+      const { probe } = this.readProbe(target), { phase } = probe;
+      if (phase.kind === "completed" && canonicalDigest(phase.receipt) === canonicalDigest(receipt)) return structuredClone(probe);
+      if (phase.kind !== "running" && phase.kind !== "gate_spent") return hold();
+      if (canonicalDigest(phase.handle) !== canonicalDigest(receipt.handle) || canonicalDigest(phase.start) !== canonicalDigest(receipt.start) ||
+        phase.closeObservation && canonicalDigest(phase.closeObservation) !== canonicalDigest(receipt.exit)) return refuse("broker_conflict");
+      return this.replaceRead(target, { ...probe, phase: { kind: "completed", receipt } });
+    });
+  }
+  markReadUncertain(input: unknown, reason: "launch_unproven" | "result_unproven") {
+    const target = pushReadTarget.parse(input);
+    return this.serial(async () => this.replaceRead(target, brokerPushReadLost(this.readProbe(target).probe, reason)));
+  }
+  retainReadDiscoveredScope(input: unknown, scopeInput: unknown) {
+    const target = pushReadTarget.parse(input), scope = brokerScope.parse(scopeInput);
+    return this.serial(async () => {
+      const { probe } = this.readProbe(target), { phase } = probe;
+      if (phase.kind === "uncertain" && phase.launch.kind === "scoped" && canonicalDigest(phase.launch.scope) === canonicalDigest(scope)) return structuredClone(probe);
+      if (phase.kind !== "uncertain" || phase.launch.kind !== "intent" || phase.death) return hold();
+      return this.replaceRead(target, { ...probe, phase: { ...phase, launch: { kind: "scoped", scope } } });
+    });
+  }
+  recordReadDeath(input: unknown, deathInput: unknown) {
+    const target = pushReadTarget.parse(input), death = brokerDeath.parse(deathInput);
+    return this.serial(async () => {
+      const probe = brokerPushReadLost(this.readProbe(target).probe, "cancelled"), { phase } = probe;
+      if (phase.kind !== "uncertain") return refuse("broker_conflict");
+      const observed = brokerPushReadProbe.parse({ ...probe, phase: { ...phase, death } });
+      if (phase.death) return structuredClone(probe);
+      return this.replaceRead(target, observed);
+    });
   }
   retainHandle(input: unknown, handleInput: unknown) {
     const target = brokerTarget.parse(input), handle = brokerHandle.parse(handleInput);
@@ -225,8 +371,15 @@ export class BrokerState {
     return this.serial(async () => {
       const authority = this.authority(scope);
       const attempts = this.value.attempts.map(attempt => attempt.jobId === scope.jobId ? lost(attempt, "termination_requested") : attempt);
-      if (authority.phase === "active" || canonicalDigest(attempts) !== canonicalDigest(this.value.attempts)) await this.persist({ ...this.value,
-        jobs: this.value.jobs.map(job => job.jobId === scope.jobId && job.phase === "active" ? { ...job, phase: "quiescing" } : job), attempts });
+      const revision = (authority.readAdmission?.revision ?? 0) + 1;
+      if (!Number.isSafeInteger(revision)) return hold();
+      if (authority.phase === "active" || authority.readAdmission ||
+        canonicalDigest(attempts) !== canonicalDigest(this.value.attempts)) await this.persist({ ...this.value,
+        jobs: this.value.jobs.map(job => {
+          if (job.jobId !== scope.jobId) return job;
+          const phase = job.phase === "active" ? "quiescing" : job.phase;
+          return { ...job, phase, ...(job.readAdmission ? { readAdmission: { ...job.readAdmission, revision, pending: true } } : {}) };
+        }), attempts });
       return this.value.attempts.filter(attempt => attempt.jobId === scope.jobId).map(attempt => structuredClone(attempt));
     });
   }

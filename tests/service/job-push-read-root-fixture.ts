@@ -1,0 +1,120 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { randomUUID } from "node:crypto";
+import { copyFile, chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { z } from "zod";
+import { brokerAttempt, brokerIntent, brokerTarget, brokerRegistry, brokerOwnedPhysicalScopes } from "../../src/service/job-broker-contract.ts";
+import { brokerCoverage, brokerCoverageSettledFor } from "../../src/service/job-broker-api-contract.ts";
+import { brokerPushReadProbe } from "../../src/service/job-broker-read-state-contract.ts";
+import { canonicalDigest } from "../../src/service/canonical-json.ts";
+import { pushReadPermission, pushReadPermissionTarget, pushReadReceipt } from "../../src/service/job-push-readback-contract.ts";
+
+const registryReply = z.union([z.strictObject({ result: z.unknown() }), z.strictObject({ code: z.string() })]);
+
+/** Actual locked registry processes and SIGKILL/restart, using controlled
+ * process metadata and pipe handoffs. No native reader or committed SQL grant. */
+export async function exerciseRootPushReadState(input: { original: z.infer<typeof brokerAttempt>; receipt: z.infer<typeof pushReadReceipt> }) {
+  const original = brokerAttempt.parse(input.original), receipt = pushReadReceipt.parse(input.receipt), permission = receipt.permission;
+  const scope = { jobId: original.jobId, generation: original.generation }, target = brokerTarget.strip().parse(original);
+  assert.equal(original.phase.kind, "uncertain"); if (original.phase.kind !== "uncertain" || original.phase.launch.kind !== "spent" || !original.phase.death) assert.fail();
+  const phase = original.phase; if (phase.launch.kind !== "spent") assert.fail();
+  const originalLaunch = phase.launch; assert.ok(scope.generation <= 64);
+  const directory = await mkdtemp(join(tmpdir(), "crew-read-registry-")), state = join(directory, "state");
+  const config = { directory: state, installationId: permission.installationId, instanceId: permission.instanceId, policyDigest: "e".repeat(64), create: true };
+  await mkdir(state, { mode: 0o700 }); await copyFile(await realpath(process.execPath), join(directory, "node")); await chmod(join(directory, "node"), 0o700);
+  let source = await readFile(new URL("../fixtures/job-broker-state.mts", import.meta.url), "utf8");
+  for (const name of ["job-broker-state.ts", "job-broker.ts", "job-broker-processes.ts"]) source = source.replace(`"../../src/service/${name}"`, JSON.stringify(new URL(`../../src/service/${name}`, import.meta.url).href));
+  source = source.replace('"zod"', JSON.stringify(new URL("../../node_modules/zod/index.js", import.meta.url).href));
+  await writeFile(join(directory, "driver.mts"), source, { mode: 0o600 });
+  async function connect() {
+    await writeFile(join(directory, "config.json"), JSON.stringify(config), { mode: 0o600 });
+    const child = spawn(new URL("../../.proof/bin/job-runtime-launch", import.meta.url).pathname,
+      [state, join(directory, "node"), join(directory, "driver.mts"), join(directory, "config.json")], { env: {}, stdio: ["pipe", "pipe", "pipe"] });
+    child.stderr.resume(); const closed = once(child, "close"), lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+    assert.deepEqual(await lines.next(), { value: '{"ready":true}', done: false });
+    return { async call(action: string, value?: unknown, extra?: unknown): Promise<z.infer<typeof registryReply>> {
+      child.stdin.write(JSON.stringify({ action, value, extra }) + "\n"); const line = await lines.next(); assert.equal(line.done, false);
+      return registryReply.parse(JSON.parse(line.value));
+    }, async kill() { child.kill("SIGKILL"); await closed; } };
+  }
+  let current: Awaited<ReturnType<typeof connect>> | null = null;
+  const result = (value: z.infer<typeof registryReply>) => { assert.ok("result" in value, JSON.stringify(value)); return value.result; };
+  try {
+    current = await connect();
+    for (let previousGeneration = 0; previousGeneration < scope.generation; previousGeneration++) {
+      result(await current.call("adopt", { jobId: scope.jobId, previousGeneration, adoptionId: randomUUID() }));
+      if (previousGeneration + 1 < scope.generation) {
+        result(await current.call("seal", { ...scope, generation: previousGeneration + 1 }));
+        result(await current.call("quiesce", { ...scope, generation: previousGeneration + 1 }));
+      }
+    }
+    result(await current.call("reserve", brokerIntent.strip().parse(original)));
+    result(await current.call("handle", target, originalLaunch.handle));
+    result(await current.call("spend", target, { kind: "claimed", receipt: originalLaunch.start }));
+    result(await current.call("running", target));
+    if (phase.closeObservation) result(await current.call("exit", target, phase.closeObservation));
+    result(await current.call("uncertain", target, "result_unproven")); result(await current.call("death", target, phase.death));
+    result(await current.call("seal", scope)); result(await current.call("quiesce", scope));
+    assert.deepEqual(await current.call("read-reserve", permission), { code: "broker_recovery_required" });
+    const seal = { version: 1, scope, identity: { installationId: config.installationId, instanceId: config.instanceId, policyDigest: config.policyDigest }, sealedThrough: 0 };
+    result(await current.call("read-sync", { seal, revision: 0 }));
+    const reserved = result(await current.call("read-reserve", permission));
+    assert.deepEqual(reserved, { fresh: true, probe: { permission, phase: { kind: "intent" } } });
+    assert.deepEqual(result(await current.call("read-reserve", permission)), { fresh: false, probe: { permission, phase: { kind: "intent" } } });
+    const readTarget = pushReadPermissionTarget(permission);
+    result(await current.call("read-handle", readTarget, receipt.handle));
+    result(await current.call("read-spend", readTarget, { kind: "claimed", receipt: receipt.start }));
+    result(await current.call("read-running", readTarget));
+    const runningRegistry = brokerRegistry.parse(result(await current.call("snapshot")));
+    const scopes = brokerOwnedPhysicalScopes(runningRegistry).flatMap(record => record.physical ? [{ attemptId: record.attemptId,
+      cgroupInode: record.physical.cgroupInode, populated: false, pids: [] }] : []);
+    const coverage = brokerCoverage.parse({ registry: runningRegistry, scopes, orphanedScopes: [], changedScopes: [], preparations: [], artifactReads: [], inflight: [] });
+    assert.equal(brokerCoverageSettledFor(coverage, scope, true), false, "A quiesced mutation cannot hide its unproven reader");
+    const changed = scopes.map(item => item.attemptId === permission.probeId ? { ...item, cgroupInode: "1001" } : item);
+    assert.equal(brokerCoverage.safeParse({ ...coverage, scopes: changed }).success, false, "Reader inode changes cannot disappear from coverage");
+    assert.deepEqual(await current.call("read-running", readTarget), { code: "broker_recovery_required" });
+    assert.deepEqual(result(await current.call("gate-writes")), [originalLaunch.start.nonce + "\n", receipt.start.nonce + "\n"]);
+    result(await current.call("read-exit", readTarget, receipt.exit));
+    const completed = brokerPushReadProbe.parse(result(await current.call("read-complete", readTarget, receipt)));
+    assert.equal(completed.phase.kind, "completed");
+    assert.deepEqual(await current.call("ack", target, "0".repeat(64)), { code: "broker_conflict" }, "Reader success cannot fabricate an ordinary original completion");
+    const beforeStatus = result(await current.call("snapshot")); assert.deepEqual(result(await current.call("read-status", readTarget)), completed);
+    assert.deepEqual(result(await current.call("snapshot")), beforeStatus);
+    const nextPermission = pushReadPermission.parse({ ...permission, ordinal: 2, probeId: randomUUID() }), nextTarget = pushReadPermissionTarget(nextPermission);
+    const nextHandle = { ...receipt.handle, attemptId: nextPermission.probeId, nonce: "7".repeat(64) };
+    const nextStart = { ...receipt.start, ...nextTarget, nonce: nextHandle.nonce };
+    result(await current.call("read-reserve", nextPermission)); result(await current.call("read-handle", nextTarget, nextHandle));
+    result(await current.call("read-spend", nextTarget, { kind: "claimed", receipt: nextStart })); result(await current.call("read-running", nextTarget));
+    result(await current.call("read-seal", scope));
+    assert.deepEqual(await current.call("read-sync", { seal, revision: 0 }), { code: "broker_recovery_required" });
+    result(await current.call("read-sync", { seal: { ...seal, sealedThrough: permission.readEpoch }, revision: 1 }));
+    assert.deepEqual(await current.call("read-running", nextTarget), { code: "broker_recovery_required" });
+    result(await current.call("read-exit", nextTarget, { kind: "signal", signal: 9 }));
+    await current.kill(); current = null; config.create = false; current = await connect();
+    const restored = brokerPushReadProbe.parse(result(await current.call("read-status", nextTarget)));
+    assert.equal(restored.phase.kind, "uncertain"); if (restored.phase.kind !== "uncertain") assert.fail();
+    assert.deepEqual(restored.phase.closeObservation, { kind: "signal", signal: 9 }); assert.equal(restored.phase.death, null);
+    const snapshot = brokerRegistry.parse(result(await current.call("snapshot")));
+    assert.deepEqual(snapshot.jobs.find(job => job.jobId === scope.jobId)?.readAdmission, { sealedThrough: permission.readEpoch, revision: 1, pending: true });
+    assert.deepEqual(result(await current.call("read-status", readTarget)), completed);
+    assert.deepEqual(brokerTarget.strip().parse(snapshot.attempts[0]), target);
+    assert.equal(canonicalDigest(snapshot.attempts[0].prepared), target.preparedDigest);
+    for (let index = 0; index < 4; index++) {
+      const jobId = randomUUID(), operationId = randomUUID();
+      result(await current.call("adopt", { jobId, previousGeneration: 0, adoptionId: randomUUID() }));
+      const prepared = { version: 1, backend: "broker", kind: "fetch_repository", descriptorDigest: "a".repeat(64), bindingRevision: 1,
+        authorizationDigest: "b".repeat(64), workspaceLeaseDigest: permission.workspaceLeaseDigest,
+        recipe: { kind: "fetch", plan: { jobId, operationId, repository: permission.plan.repository, transport: permission.plan.transport,
+          branch: "main", expected: permission.plan.target } } };
+      const intent = brokerIntent.parse({ ownerId: original.ownerId, jobId, generation: 1, operationId, attemptId: randomUUID(), backend: "broker",
+        inputDigest: "c".repeat(64), preparedDigest: canonicalDigest(prepared), prepared });
+      const reservation: z.infer<typeof registryReply> = await current.call("reserve", intent);
+      if (index < 3) assert.equal(z.object({ fresh: z.boolean() }).parse(result(reservation)).fresh, true);
+      else assert.deepEqual(reservation, { code: "broker_busy" }, "Three writes plus one unresolved reader consume the shared four launches");
+    }
+  } finally { await current?.kill(); await rm(directory, { recursive: true, force: true }); }
+}
