@@ -5,10 +5,11 @@ import type { PoolClient } from "pg";
 import { z } from "zod";
 import { canonicalDigest } from "./canonical-json.ts";
 import { codingJobKey } from "./job-workflow-protocol.ts";
-import { effectsCleanup, cleanupObservations } from "./job-effects-contract.ts";
-import { candidateCaptureRequest } from "./job-candidate-contract.ts";
+import { effectsCleanup, cleanupObservations, effectsObservationMatches } from "./job-effects-contract.ts";
+import { candidateAttempt } from "./job-candidate-lifecycle.ts";
+import { operationEffectDispatch } from "./job-operation-effects.ts";
 import { runtimeAttempt } from "./job-runtime-state.ts";
-import { JobOperations, OperationRefused } from "./job-operations.ts";
+import { JobOperations, OperationRefused, type JobOperation } from "./job-operations.ts";
 import { JobStore } from "./job-store.ts";
 import { JobToolProgress } from "./job-tool-progress.ts";
 
@@ -32,6 +33,14 @@ export const recoveryCleanupPreparation = preparation.extend({ cleanupDigest: di
 const input = scope.extend({ installationId: z.uuid(), termination: workerTermination, effects: effectsCleanup })
   .refine(value => value.effects.coverage.scope.jobId === value.jobId && value.effects.coverage.scope.generation === value.generation &&
     value.effects.coverage.identity.installationId === value.installationId);
+
+export function validateCandidateCleanup(operation: JobOperation, attempt: z.infer<typeof candidateAttempt>) {
+  const dispatch = operationEffectDispatch(operation), phase = attempt.phase;
+  if (dispatch.backend !== "allocator" || !effectsObservationMatches(dispatch, { backend: "allocator", attempt }) ||
+      !(phase.kind === "completed" || phase.kind === "retired" || (phase.kind === "uncertain" && phase.settlement))) {
+    throw new OperationRefused("recovery_required");
+  }
+}
 
 /** Physical evidence for resource release only. This never delivers an unknown
  * result, applies owner consent, or exempts an operation from new-work admission. */
@@ -66,9 +75,7 @@ export async function prepareRecoveryCleanup(db: PoolClient, value: unknown) {
         break;
       }
       case "allocator": {
-        const expected = candidateCaptureRequest.strip().safeParse(operation.prepared), attempt = observed.attempt, phase = attempt.phase;
-        if (!expected.success || expected.data.candidateId !== attempt.candidateId || canonicalDigest(expected.data) !== attempt.requestDigest ||
-            !(phase.kind === "completed" || phase.kind === "retired" || (phase.kind === "uncertain" && phase.settlement))) throw new OperationRefused("recovery_required");
+        validateCandidateCleanup(operation, observed.attempt);
         break;
       }
       default: { const exhaustive: never = observed; return exhaustive; }

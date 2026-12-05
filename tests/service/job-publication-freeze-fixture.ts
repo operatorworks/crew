@@ -23,6 +23,7 @@ import { parseCodingCheckpoint } from "../../src/service/pi-coding-state.ts";
 import { runCodingPiSegment } from "../../src/service/pi-coding.ts";
 import { candidateTarget } from "../../src/service/job-candidate-contract.ts";
 import { operationEffectCompletion } from "../../src/service/job-operation-effects.ts";
+import { validateCandidateCleanup } from "../../src/service/job-recovery-cleanups.ts";
 
 /** Actual offline Native proposals, SQL authority/nonce/completion/delivery and
  * retained filesystem bytes. Checkout and quota identity remain controlled;
@@ -118,6 +119,11 @@ export async function qualifyNativeFreeze(input: { f: Awaited<ReturnType<typeof 
     FROM birbcrew_ts.job_operations operation WHERE operation_id=$1`,[saved.operationId])).rows[0];
   assert.deepEqual(row.state.evidence.start,row.start); assert.equal(row.effect_result_receipt.retired.receipt.nonce,row.physical_start_nonce);
   assert.equal(row.effect_result_receipt.retired.receipt.phase.start.nonce,row.physical_start_nonce);
+  validateCandidateCleanup(saved, registry.attempts[0]);
+  assert.throws(() => validateCandidateCleanup(saved, { ...registry.attempts[0], candidateId: randomUUID() }));
+  assert.throws(() => validateCandidateCleanup(saved, { ...registry.attempts[0], requestDigest: "0".repeat(64) }));
+  const retired = registry.attempts[0]; assert.ok("version" in retired);
+  assert.throws(() => validateCandidateCleanup(saved, { ...retired, authority: { ...retired.authority, preparedDigest: "0".repeat(64) } }));
   const retained = JSON.parse(await readFile(join(root,"candidates",saved.prepared.capture.candidateId+".json"),"utf8"));
   assert.deepEqual(retained.entries.map((entry: { path: string }) => entry.path),["new.txt","tracked.txt"]);
   assert.equal(retained.requestDigest,canonicalDigest(saved.prepared.capture));
