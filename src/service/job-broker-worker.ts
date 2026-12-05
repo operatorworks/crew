@@ -81,7 +81,10 @@ async function run(input: z.infer<typeof brokerWorkerInput>, reader: BrokerWireR
       phase = "candidate_import"; const imported = await git.importCandidate(input.manifest, entry => reader.blob(entry.bytes));
       await reader.end();
       phase = "commit";
-      return brokerWorkerFacts.parse({ kind: "commit", ...await git.commit(recipe.plan), manifestDigest: imported.manifestDigest });
+      const committed = await git.commit(recipe.plan);
+      const retained = input.intent.prepared.version === 2 ? { commitId: input.intent.prepared.commitId,
+        sourceTree: await git.retainSourceTree({ sourceId: input.intent.operationId, commit: committed.commit }) } : {};
+      return brokerWorkerFacts.parse({ kind: "commit", ...committed, manifestDigest: imported.manifestDigest, ...retained });
     } finally { await git.close(); }
   }
   await reader.end();

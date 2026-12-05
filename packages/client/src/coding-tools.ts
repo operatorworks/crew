@@ -40,9 +40,12 @@ export const publicationToolRequests = {
   freeze_candidate: z.strictObject({ kind: z.literal("freeze_candidate"), newPaths: z.array(candidateSourcePathSchema).max(32768)
     .refine(value => new Set(value).size === value.length) }),
   qualify_candidate: z.strictObject({ kind: z.literal("qualify_candidate"), candidateId: z.uuid().overwrite(value => value.toLowerCase()), check: qualificationCheckSchema }),
+  commit_candidate: z.strictObject({ kind: z.literal("commit_candidate"), candidateId: z.uuid().overwrite(value => value.toLowerCase()),
+    reportIds: z.array(z.uuid().overwrite(value => value.toLowerCase())).min(1).max(32).refine(values => new Set(values).size === values.length),
+    message: utf8Text(65536).min(1) }),
 };
 export const publicationToolRequest = z.discriminatedUnion("kind", [publicationToolRequests.read_github_issue, publicationToolRequests.fetch_repository,
-  publicationToolRequests.checkout_repository, publicationToolRequests.freeze_candidate, publicationToolRequests.qualify_candidate]);
+  publicationToolRequests.checkout_repository, publicationToolRequests.freeze_candidate, publicationToolRequests.qualify_candidate, publicationToolRequests.commit_candidate]);
 export const publicationToolKind = z.enum(publicationToolRequest.options.map(option => option.shape.kind.value));
 export const codingToolRequests = { ...workspaceToolRequests, ...publicationToolRequests };
 export const codingToolRequest = z.discriminatedUnion("kind", [codingToolRequests.read, ...Object.values(codingToolRequests).filter(request => request !== codingToolRequests.read)]);

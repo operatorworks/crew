@@ -7,7 +7,7 @@ import { Writable } from "node:stream";
 import { z } from "zod";
 import { JobBrokerClient } from "../../src/service/job-broker-client.ts";
 import { JobWorkspaces } from "../../src/service/job-workspace-client.ts";
-import { brokerArtifactRead, brokerArtifactDescriptor, brokerArtifactSelection } from "../../src/service/job-broker-artifact-contract.ts";
+import { brokerFetchArtifactRead, brokerArtifactRead, brokerArtifactDescriptor, brokerArtifactSelection } from "../../src/service/job-broker-artifact-contract.ts";
 import { canonical, canonicalDigest } from "../../src/service/canonical-json.ts";
 import { gitBundleHeader } from "../../src/service/job-git-bundle-contract.ts";
 import { gitSourceTree, gitSourceTreeReceiptFor } from "../../src/service/job-git-source-tree.ts";
@@ -51,7 +51,7 @@ async function malformedResponses(client: JobBrokerClient, read: z.infer<typeof 
 
 /** Actual Root files and private Unix IPC, using only the owned SQL+SSH seed. */
 export async function qualifyBrokerArtifacts(input: { client: JobBrokerClient; direct: DirectReader; workspaces: JobWorkspaces; read: z.infer<typeof brokerArtifactRead> }) {
-  const { client, direct, workspaces, read } = input, descriptor = brokerArtifactSelection(read), operationId = descriptor.operationId;
+  const { client, direct, workspaces } = input, read = brokerFetchArtifactRead.parse(input.read), descriptor = brokerArtifactSelection(read), operationId = descriptor.operationId;
   async function collect(request: typeof read) {
     const chunks: Buffer[] = []; let bytes = 0;
     const sink = new Writable({ write(chunk, _encoding, done) { bytes += chunk.length; if (bytes > 2 * 1024 ** 2) { done(new Error("Owned fixture unexpectedly large")); return; } chunks.push(Buffer.from(chunk)); done(); } });

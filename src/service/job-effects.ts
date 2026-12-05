@@ -130,7 +130,7 @@ export class JobEffects {
     });
   }
   readCandidateSource(input: unknown) {
-    const selection = candidateSourceSelection.parse(input), read = selection.source.read, scope = read.scope;
+    const selection = candidateSourceSelection.parse(input), read = selection.version === 1 ? selection.source.read : selection.basis.read, scope = read.scope;
     if (!("version" in this.identity.allocator)) throw hold();
     return this.tracked(scope.jobId, async () => {
       this.admitted(scope);

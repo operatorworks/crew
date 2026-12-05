@@ -64,11 +64,11 @@ export class JobBrokerClient {
       operation.once("error", error => { clearTimeout(timer); cancellation.abort(); if (!responded) reject(error instanceof BrokerClientRefused ? error : hold()); }); operation.end(encoded);
     });
   }
-  /** Only the retained fetch manifest supplies tracked paths. The writable
+  /** Only retained broker manifests supply tracked paths. The writable
    * checkout's index, configuration and ignore rules have no authority here. */
   async readSourceTree(input: unknown, signal: AbortSignal) {
     const read = brokerArtifactRead.parse(input), facts = read.completion.evidence.worker?.facts;
-    if (read.artifact !== "source" || facts?.kind !== "fetch" || !facts.sourceTree) throw hold();
+    if (read.artifact !== "source" || !facts || facts.kind !== "fetch" && facts.kind !== "commit" || !facts.sourceTree) throw hold();
     const expected = brokerArtifactSelection(read);
     if (expected.bytes > maximumGitSourceMetadataBytes) throw hold();
     const chunks: Buffer[] = []; let size = 0;

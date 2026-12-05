@@ -62,6 +62,10 @@ struct CrewArtifactView: View {
                 let paths = freeze.newPaths.joined(separator: "\n")
                 content(paths, originalBytes: paths.utf8.count, truncated: false, tree: nil)
             }
+        case .case12(let commit):
+            Text(verbatim: "Commit candidate \(commit.candidateId)")
+            Text("Use \(commit.reportIds.count) saved qualification reports").font(.caption)
+            content(commit.message, originalBytes: commit.message.utf8.count, truncated: false, tree: nil)
         case .case11(let qualification):
             Text(verbatim: "Check candidate \(qualification.candidateId)")
             switch qualification.check {

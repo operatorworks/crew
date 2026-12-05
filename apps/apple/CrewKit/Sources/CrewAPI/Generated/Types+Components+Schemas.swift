@@ -4497,6 +4497,72 @@ extension Components {
             }
             /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case11`.
             case case11(Components.Schemas.CodingToolRequest.Case11Payload)
+            /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case12`.
+            public struct Case12Payload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case12/kind`.
+                @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case commitCandidate = "commit_candidate"
+                }
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case12/kind`.
+                public var kind: Components.Schemas.CodingToolRequest.Case12Payload.KindPayload
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case12/candidateId`.
+                public var candidateId: Swift.String
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case12/reportIds`.
+                public var reportIds: [Swift.String]
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case12/message`.
+                public var message: Swift.String
+                /// Creates a new `Case12Payload`.
+                ///
+                /// - Parameters:
+                ///   - kind:
+                ///   - candidateId:
+                ///   - reportIds:
+                ///   - message:
+                public init(
+                    kind: Components.Schemas.CodingToolRequest.Case12Payload.KindPayload,
+                    candidateId: Swift.String,
+                    reportIds: [Swift.String],
+                    message: Swift.String
+                ) {
+                    self.kind = kind
+                    self.candidateId = candidateId
+                    self.reportIds = reportIds
+                    self.message = message
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case kind
+                    case candidateId
+                    case reportIds
+                    case message
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.kind = try container.decode(
+                        Components.Schemas.CodingToolRequest.Case12Payload.KindPayload.self,
+                        forKey: .kind
+                    )
+                    self.candidateId = try container.decode(
+                        Swift.String.self,
+                        forKey: .candidateId
+                    )
+                    self.reportIds = try container.decode(
+                        [Swift.String].self,
+                        forKey: .reportIds
+                    )
+                    self.message = try container.decode(
+                        Swift.String.self,
+                        forKey: .message
+                    )
+                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                        "kind",
+                        "candidateId",
+                        "reportIds",
+                        "message"
+                    ])
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case12`.
+            case case12(Components.Schemas.CodingToolRequest.Case12Payload)
             public init(from decoder: any Swift.Decoder) throws {
                 var errors: [any Swift.Error] = []
                 do {
@@ -4565,6 +4631,12 @@ extension Components {
                 } catch {
                     errors.append(error)
                 }
+                do {
+                    self = .case12(try .init(from: decoder))
+                    return
+                } catch {
+                    errors.append(error)
+                }
                 throw Swift.DecodingError.failedToDecodeOneOfSchema(
                     type: Self.self,
                     codingPath: decoder.codingPath,
@@ -4594,6 +4666,8 @@ extension Components {
                 case let .case10(value):
                     try value.encode(to: encoder)
                 case let .case11(value):
+                    try value.encode(to: encoder)
+                case let .case12(value):
                     try value.encode(to: encoder)
                 }
             }

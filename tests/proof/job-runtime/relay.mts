@@ -4,7 +4,8 @@ import { JobCandidateClient } from "../../../src/service/job-candidate-client.ts
 import { JobBrokerClient } from "../../../src/service/job-broker-client.ts";
 import { brokerClientConfiguration } from "../../../src/service/job-broker-api-contract.ts";
 import { linkedPrompt, linkedCommand, linkedOperationJourney } from "./linked-journey.mts";
-import { checkoutPrompt, checkoutProposal, checkoutJourney, checkoutModelCalls } from "./checkout-journey.mts";
+import { checkoutModelCalls } from "./checkout-journey-counts.mts";
+import { checkoutPrompt, checkoutProposal, checkoutJourney } from "./checkout-journey.mts";
 import { gitObjectId } from "../../../src/service/job-git-objects.ts";
 import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile } from "node:fs/promises";

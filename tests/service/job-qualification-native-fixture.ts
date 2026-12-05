@@ -99,10 +99,11 @@ export async function qualifyNativeNotRun(input: { f: Awaited<ReturnType<typeof 
   assert.equal(source.reports[0].status,"not_run"); assert.equal(source.reports[0].reportId,saved.prepared.reportId);
   assert.deepEqual(source.source.read.candidate,saved.prepared.source.read.candidate);
   const candidate = source.qualification.candidate, person = { name: "Crew", email: "crew@localhost", unixSeconds: 1 };
-  const plan = { format: candidate.gitTree.format, tree: candidate.gitTree, parent: null, author: person, committer: person, message: "Qualified candidate" };
+  const plan = { format: candidate.gitTree.format, tree: candidate.gitTree, parent: source.parent.commit, author: person, committer: person, message: "Qualified candidate" };
   const commit = qualifiedCommitPrepared.parse({ version: 2, backend: "broker", kind: "commit_candidate",
+    commitId: saved.operationId, expectedCommit: encodeGitCommit(plan).id,
     descriptorDigest: "1".repeat(64), bindingRevision: source.source.bindingRevision, authorizationDigest: source.source.authorizationDigest,
-    workspaceLeaseDigest: "2".repeat(64), recipe: { kind: "commit", candidate, plan }, qualification: source.qualification });
+    workspaceLeaseDigest: "2".repeat(64), recipe: { kind: "commit", candidate, plan }, parent: source.parent, qualification: source.qualification });
   assert.deepEqual(encodeGitCommit(commit.recipe.plan).id,encodeGitCommit(plan).id);
   assert.equal(commit.qualification.reports[0].report.kind,"not_run");
   for (const corrupt of [
@@ -119,4 +120,5 @@ export async function qualifyNativeNotRun(input: { f: Awaited<ReturnType<typeof 
   await assert.rejects(f.store.transaction(db => prepareCommitSource(db,{ ...selection, reportIds: [] })));
   await assert.rejects(f.store.transaction(db => prepareCommitSource(db,{ ...selection, reportIds: [...selection.reportIds,...selection.reportIds] })));
   await assert.rejects(f.store.transaction(db => prepareCommitSource(db,{ ...selection, reportIds: ["ffffffff-ffff-ffff-ffff-ffffffffffff"] })),/operation_conflict/);
+  return source;
 }

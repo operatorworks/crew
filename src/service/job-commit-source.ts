@@ -1,23 +1,23 @@
 import type { PoolClient } from "pg";
 import { z } from "zod";
+import { publicationToolRequests } from "@birbcrew/client/contract";
 import { canonicalDigest } from "./canonical-json.ts";
 import { codingJson } from "./coding-json.ts";
 import { qualificationSourceRequest } from "./job-qualification-contract.ts";
 import { prepareQualificationSource } from "./job-qualification-source.ts";
+import { prepareCommitParent } from "./job-commit-parent.ts";
 import { commitQualificationEvidence } from "./job-commit-contract.ts";
 import { qualificationStatus } from "./job-qualification-report.ts";
 import { effectCompletion, effectRetirement, retirementMatchesCompletion } from "./job-effect-contract.ts";
 import { physicalStartTarget } from "./job-physical-start-contract.ts";
 import { JobOperations, OperationRefused, type JobOperation } from "./job-operations.ts";
 
-const reportId = z.uuid().overwrite(value => value.toLowerCase());
-export const commitSourceRequest = qualificationSourceRequest.extend({ reportIds: z.array(reportId).min(1).max(32)
-  .refine(values => new Set(values).size === values.length) });
+export const commitSourceRequest = qualificationSourceRequest.extend({ reportIds: publicationToolRequests.commit_candidate.shape.reportIds });
 const hold = () => new OperationRefused("operation_conflict");
 
 /** Selects evidence from the sole operation journal under the job lock. A report
  * is a named decision about one immutable candidate, never a workspace test. */
-export async function prepareCommitSource(db: PoolClient, input: unknown) {
+export async function prepareCommitSource(db: PoolClient, input: unknown, purpose: { kind: "reserve" } | { kind: "revalidate"; operationId: string } = { kind: "reserve" }) {
   const value = commitSourceRequest.parse(input), { reportIds, ...candidateRequest } = value;
   const source = await prepareQualificationSource(db, candidateRequest), operations = new JobOperations();
   const { rows } = await db.query(`SELECT operation_id FROM birbcrew_ts.job_operations WHERE owner_id=$1 AND job_id=$2
@@ -58,5 +58,8 @@ export async function prepareCommitSource(db: PoolClient, input: unknown) {
   const qualification = commitQualificationEvidence.parse({ version: 1, candidate: source.read.candidate,
     freeze: { producer: source.producer, completionDigest: source.completionDigest, retirementDigest: source.retirementDigest },
     reports: reports.map(({ status: _status, ...report }) => report) });
-  return { version: 1, source, reports, qualification };
+  const frozen = await operations.get(db,{ ownerId: value.ownerId, operationId: source.producer.operationId });
+  if (frozen.prepared?.kind !== "freeze_candidate") throw hold();
+  const { parent } = await prepareCommitParent(db,value,frozen.prepared.source.source,purpose.kind === "revalidate" ? purpose.operationId : null);
+  return { version: 1, source, reports, qualification, parent };
 }

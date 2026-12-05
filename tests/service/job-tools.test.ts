@@ -32,7 +32,7 @@ test("untrusted proposals cannot supply host paths, runtime flags, credentials o
   }
   for (const name of ["exec_host", "merge", "push", "checkout", "read_credentials"]) assert.throws(() => parseCodingTool({ name, arguments: {} }));
   assert.throws(() => parseCodingTool({ name: "write_file", arguments: { path: "large", text: "💥".repeat(65537), expectedDigest: null } }));
-  assert.equal(codingToolDefinitions.length, 11);
+  assert.equal(codingToolDefinitions.length, 12);
   assert.ok(codingToolDefinitions.every(tool => tool.parameters.additionalProperties === false));
 });
 
@@ -56,4 +56,17 @@ test("freeze accepts only bounded exact new paths while tracked source remains p
   for (const extra of [{ tracked: ["injected.txt"] },{ root: "/tmp/source" },{ candidateId: "arbitrary" }]) {
     assert.throws(() => parseCodingTool({ name: "freeze_candidate", arguments: { newPaths: [], ...extra } }));
   }
+});
+
+test("commit selects only a frozen candidate, named reports and exact message", () => {
+  const candidateId = "ffffffff-ffff-ffff-ffff-ffffffffffff", report = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const message = "  Exact e\u0301 🪶 message\n";
+  assert.deepEqual(parseCodingTool({ name: "commit_candidate", arguments: { candidateId, reportIds: [report.toUpperCase()], message } }),
+    { kind: "commit_candidate", candidateId, reportIds: [report], message });
+  for (const reportIds of [[],[report,report.toUpperCase()],Array.from({ length: 33 },() => report),["not-a-report"]])
+    assert.throws(() => parseCodingTool({ name: "commit_candidate", arguments: { candidateId, reportIds, message } }));
+  for (const extra of [{ parent: "a".repeat(40) },{ author: "Injected" },{ timestamp: 1 },{ repository: "other/repository" },{ report: { status: "passed" } }])
+    assert.throws(() => parseCodingTool({ name: "commit_candidate", arguments: { candidateId, reportIds: [report], message, ...extra } }));
+  for (const invalid of ["", "Nul\0message", "🪶".repeat(16385)])
+    assert.throws(() => parseCodingTool({ name: "commit_candidate", arguments: { candidateId, reportIds: [report], message: invalid } }));
 });

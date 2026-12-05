@@ -11,6 +11,7 @@ import { runtimeAdoption, runtimeAttempt, runtimeLinkedScope, RuntimeRefused, ty
 import { JobRuntimeClient, runtimeClientConfiguration } from "../../../src/service/job-runtime-client.ts";
 import { canonicalDigest } from "../../../src/service/canonical-json.ts";
 import { runtimeWorkspaceSnapshotReceipt } from "../../../src/service/job-workspace-snapshot-contract.ts";
+import { checkoutModelCalls, checkoutSqlPhysicalReceipts } from "./checkout-journey-counts.mts";
 import { networkFixtures } from "./network-fixtures.mts";
 
 const configPath = process.argv[2];
@@ -135,8 +136,8 @@ try {
   }
   assert.equal(relayVerified, true, "Actual SQL/Pi/runtime delivery gate must finish before the remaining runtime journey");
   const relayEvidence=z.object({scenario:z.enum(["baseline","retained-stop"]),releasedGenerations:z.array(z.int().positive()).min(1),checkout:z.object({kind:z.literal("passed"),
-    realRootFetch:z.literal(true),realRuntimeCheckout:z.literal(true),independentGitReadback:z.literal(true),actualSqlPhysicalReceipts:z.literal(5),
-    nativeModelCalls:z.literal(8),actualReadonlyQualificationContainer:z.literal(true),sourceWriteRefused:z.literal(true),freshOutputsWritable:z.literal(true),treeBoundReportDelivered:z.literal(true),notRunWithoutContainer:z.literal(true),
+    realRootFetch:z.literal(true),realRuntimeCheckout:z.literal(true),independentGitReadback:z.literal(true),actualSqlPhysicalReceipts:z.literal(checkoutSqlPhysicalReceipts),
+    nativeModelCalls:z.literal(checkoutModelCalls),actualBrokerCommit:z.literal(true),committedSourceRetained:z.literal(true),refreezeUsesCommittedTrackedSource:z.literal(true),actualReadonlyQualificationContainer:z.literal(true),sourceWriteRefused:z.literal(true),freshOutputsWritable:z.literal(true),treeBoundReportDelivered:z.literal(true),notRunWithoutContainer:z.literal(true),
     existingAllocatedJobReused:z.literal(true),fullInstalledResultDeliveredAndAcknowledged:z.literal(true),retiredReadbackAndRepeatedAckPreservedResult:z.literal(true),staleSqlAckRefused:z.literal(true),
     actualRootCandidate:candidateReceipt,rootCopyRecoveredAfterServiceDeath:z.literal(true),verifiedCandidateAdoptedByOwner:z.literal(true),
     stopped:z.literal(true),containerId:z.string().regex(/^[a-f0-9]{64}$/)}),linkedOperation:z.union([z.object({kind:z.literal("passed"),

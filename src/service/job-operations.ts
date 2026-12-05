@@ -242,7 +242,7 @@ export class JobOperations {
     const publication = new JobPublication();
     const prepared = value.kind === "qualify_candidate" ? (cancellation ? null : { kind: "prepared", prepared: await this.prepareQualification(db,value) } as const) :
       value.kind === "freeze_candidate" ? (cancellation ? null : await this.prepareFreeze(db,value,id,attempt,freeze)) :
-      value.kind === "checkout_repository" ? (cancellation ? null : { kind: "prepared", prepared: await this.prepareCheckout(db, value) } as const) : value.kind === "read_github_issue" || value.kind === "fetch_repository" ? (cancellation ? null : await publication.prepare(db, { ...value, operationId: id, request: value.input })) :
+      value.kind === "checkout_repository" ? (cancellation ? null : { kind: "prepared", prepared: await this.prepareCheckout(db, value) } as const) : value.kind === "commit_candidate" || value.kind === "read_github_issue" || value.kind === "fetch_repository" ? (cancellation ? null : await publication.prepare(db, { ...value, operationId: id, request: value.input })) :
       { kind: "prepared", prepared: prepareWorkspaceOperation(value.kind).prepared } as const;
     if (prepared?.kind === "approval_required") cancellation = "owner_approval";
     if (prepared?.kind === "capacity_required") cancellation = "capacity_limit";
@@ -573,6 +573,11 @@ export class JobOperations {
       if (saved.prepared?.kind !== "qualify_candidate" || canonicalDigest(await prepareQualificationSource(db,{
         ownerId: saved.ownerId, jobId: saved.jobId, generation: generation.parse(saved.generation), candidateId: request.candidateId,
       })) !== canonicalDigest(saved.prepared.source)) throw new OperationRefused("operation_conflict");
+      return saved;
+    }
+    if (saved.kind === "commit_candidate") {
+      if (saved.prepared?.backend !== "broker" || saved.prepared.kind !== "commit_candidate" || saved.prepared.version !== 2) throw new OperationRefused("operation_conflict");
+      await new JobPublication().validateCommit(db,{ ...saved, generation: generation.parse(saved.generation), request: saved.input, prepared: saved.prepared });
       return saved;
     }
     if (saved.kind === "read_github_issue" || saved.kind === "fetch_repository") {

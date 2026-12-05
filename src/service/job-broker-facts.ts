@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { candidateReceipt } from "./job-candidate-contract.ts";
 import { gitObjectId, gitCommitPlan, encodeGitCommit } from "./job-git-objects.ts";
 import { gitSourceTreeReceipt } from "./job-git-source-tree.ts";
 import { gitBundleReceipt } from "./job-git-bundle-contract.ts";
@@ -15,7 +16,7 @@ export const brokerWorkerFacts = z.discriminatedUnion("kind", [
     .refine(value => canonicalDigest(value.commit) === canonicalDigest(value.bundle.commit) &&
       (!value.jobBranch?.tip || value.jobBranch.tip.format === value.commit.format) &&
       (!value.sourceTree || (canonicalDigest(value.commit) === canonicalDigest(value.sourceTree.commit) && value.sourceTree.sourceId === value.bundle.bundleId))),
-  z.strictObject({ kind: z.literal("commit"), commit: gitObjectId, tree: gitObjectId, parent: gitObjectId.nullable(), metadataDigest: digest, manifestDigest: digest }),
+  z.strictObject({ kind: z.literal("commit"), commitId: z.uuid().optional(), commit: gitObjectId, tree: gitObjectId, parent: gitObjectId.nullable(), metadataDigest: digest, manifestDigest: digest, sourceTree: gitSourceTreeReceipt.optional() }),
   z.strictObject({ kind: z.literal("export_bundle"), bundle: gitBundleReceipt }),
   z.strictObject({ kind: z.literal("push"), target: gitObjectId, ref: reference, readback: z.strictObject({ kind: z.literal("verified"), target: gitObjectId, ref: reference }) }),
   z.strictObject({ kind: z.literal("create_draft"), pull: githubPull }),
@@ -38,9 +39,12 @@ export const brokerWorkerEvidence = z.strictObject({ version: z.literal(1), reci
 /** Match retained facts against the original immutable command plan before
  * either accepting a worker reply or adopting a saved completion. */
 export function brokerCommitFactsMatch(input: { facts: Extract<z.infer<typeof brokerWorkerFacts>, { kind: "commit" }>;
-  plan: z.infer<typeof gitCommitPlan>; manifestDigest: string }) {
-  const { facts, plan, manifestDigest } = input;
+  plan: z.infer<typeof gitCommitPlan>; candidate: z.infer<typeof candidateReceipt> }) {
+  const { facts, plan, candidate } = input;
   return canonicalDigest(facts.commit) === canonicalDigest(encodeGitCommit(plan).id) &&
     canonicalDigest(facts.tree) === canonicalDigest(plan.tree) && canonicalDigest(facts.parent) === canonicalDigest(plan.parent) &&
-    facts.metadataDigest === canonicalDigest(plan) && facts.manifestDigest === manifestDigest;
+    facts.metadataDigest === canonicalDigest(plan) && facts.manifestDigest === candidate.manifestDigest &&
+    (!facts.sourceTree || (canonicalDigest(facts.sourceTree.commit) === canonicalDigest(facts.commit) &&
+      canonicalDigest(facts.sourceTree.gitTree) === canonicalDigest(candidate.gitTree) && facts.sourceTree.treeDigest === candidate.treeDigest &&
+      facts.sourceTree.entries === candidate.entries && facts.sourceTree.bytes === candidate.bytes));
 }

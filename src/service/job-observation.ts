@@ -20,6 +20,7 @@ function requestText(input:unknown) {
     case "read_github_issue":return `Read GitHub issue: ${request.repository.owner}/${request.repository.name}#${request.number}`;
     case "checkout_repository":return `Checkout source from fetch ${request.fetchOperationId}`;
     case "freeze_candidate":return `Freeze tracked source and ${request.newPaths.length} selected new file paths`;
+    case "commit_candidate":return `Commit candidate ${request.candidateId} with ${request.reportIds.length} selected qualification reports`;
     case "qualify_candidate":return `Qualify candidate ${request.candidateId}: ${request.check.name}`;
     case "fetch_repository":return `Fetch repository: ${request.repository.owner}/${request.repository.name} at ${request.branch} over ${request.transport}`;
     case "command":return "Command:\n"+request.command;

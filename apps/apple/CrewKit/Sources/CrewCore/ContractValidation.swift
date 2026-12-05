@@ -156,6 +156,12 @@ public enum ContractValidation {
         case .case10(let freeze):
             guard freeze.newPaths.count <= 32768, Set(freeze.newPaths.map { Data($0.utf8) }).count == freeze.newPaths.count else { throw CrewFailure.invalidResponse }
             for value in freeze.newPaths { try candidatePath(value) }
+        case .case12(let commit):
+            _ = try identifier(commit.candidateId)
+            try text(commit.message, bytes: 65536, nonempty: true)
+            guard (1...32).contains(commit.reportIds.count) else { throw CrewFailure.invalidResponse }
+            let reports = try commit.reportIds.map { try identifier($0) }
+            guard Set(reports).count == reports.count else { throw CrewFailure.invalidResponse }
         case .case11(let qualification):
             _ = try identifier(qualification.candidateId)
             switch qualification.check {

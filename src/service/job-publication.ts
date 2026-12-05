@@ -9,8 +9,10 @@ import { JobStore } from "./job-store.ts";
 import { JobOwnerEvidence, ownerTextFact, ownerTextPayload } from "./job-owner-evidence.ts";
 import { OperationRefused } from "./job-operations.ts";
 import { ownerRepositoryMention, repositoryMentionSchema } from "./job-repository-provenance.ts";
-import { brokerPrepared, brokerWorkspacePreparation } from "./job-broker-contract.ts";
+import { brokerPrepared, brokerWorkspacePreparation, qualifiedCommitPrepared } from "./job-broker-contract.ts";
 import { jobOperationDescriptor } from "./job-tool-catalog.ts";
+import { encodeGitCommit, gitCommitPlan } from "./job-git-objects.ts";
+import { prepareCommitSource } from "./job-commit-source.ts";
 import { repositoryApprovalWaits } from "./job-approval-waits.ts";
 import { parseCodingCheckpoint, settleCodingTool } from "./pi-coding-state.ts";
 
@@ -147,6 +149,8 @@ export class JobPublication {
     return applied;
   }
   async prepare(db: PoolClient, input: { ownerId: string; jobId: string; generation: number; operationId: string; request: unknown }) {
+    const commit = publicationToolRequests.commit_candidate.safeParse(input.request);
+    if (commit.success) return this.prepareCommit(db,{ ...input, request: commit.data });
     const request = publicationToolRequest.parse(input.request);
     const authorization = await this.prepareRepository(db, { ownerId: input.ownerId, jobId: input.jobId, repository: request.repository,
       transport: request.kind === "fetch_repository" ? request.transport : defaultRepositoryTransport });
@@ -161,6 +165,40 @@ export class JobPublication {
       authorizationDigest: authorization.binding.scopeDigest, workspaceLeaseDigest: workspace.workspaceLeaseDigest,
       recipe: request.kind === "read_github_issue" ? { kind: "read_issue", plan: { repository: request.repository, number: request.number } } :
         { kind: "fetch", plan: { jobId: input.jobId, operationId: input.operationId, repository: request.repository, branch: request.branch, transport: request.transport } } }) } as const;
+  }
+  private async commitWorkspace(db: PoolClient, input: { ownerId: string; jobId: string; generation: number },
+    source: Awaited<ReturnType<typeof prepareCommitSource>>) {
+    const { rows: [row] } = await db.query(`SELECT broker_workspace FROM birbcrew_ts.job_executions
+      WHERE owner_id=$1 AND job_id=$2 AND generation=$3 AND state->>'kind'='active'`,[input.ownerId,input.jobId,input.generation]);
+    const workspace = brokerWorkspacePreparation.parse(row?.broker_workspace), read = source.source.read;
+    if (workspace.jobId !== input.jobId || workspace.generation !== input.generation || workspace.adoptionId !== read.scope.adoptionId ||
+        canonicalDigest(workspace.identity) !== canonicalDigest(read.expectedIdentity)) throw new OperationRefused("operation_conflict");
+    return workspace;
+  }
+  private async prepareCommit(db: PoolClient, input: { ownerId: string; jobId: string; generation: number; operationId: string;
+    request: z.infer<typeof publicationToolRequests.commit_candidate> }) {
+    const request = input.request, source = await prepareCommitSource(db,{ ownerId: input.ownerId, jobId: input.jobId, generation: input.generation,
+      candidateId: request.candidateId, reportIds: request.reportIds }), workspace = await this.commitWorkspace(db,input,source);
+    const { rows: [clock] } = await db.query("SELECT floor(extract(epoch FROM clock_timestamp()))::float8 AS seconds");
+    const person = { name: "Crew", email: "crew@users.noreply.github.com", unixSeconds: z.int().nonnegative().parse(clock.seconds) };
+    const plan = gitCommitPlan.parse({ format: source.qualification.candidate.gitTree.format, tree: source.qualification.candidate.gitTree,
+      parent: source.parent.commit, author: person, committer: person, message: request.message });
+    return { kind: "prepared", prepared: qualifiedCommitPrepared.parse({ version: 2, backend: "broker", kind: "commit_candidate",
+      commitId: input.operationId, expectedCommit: encodeGitCommit(plan).id,
+      descriptorDigest: jobOperationDescriptor("commit_candidate").descriptorDigest, bindingRevision: source.source.bindingRevision,
+      authorizationDigest: source.source.authorizationDigest, workspaceLeaseDigest: workspace.workspaceLeaseDigest,
+      parent: source.parent, qualification: source.qualification, recipe: { kind: "commit", candidate: source.qualification.candidate,
+        plan } }) } as const;
+  }
+  async validateCommit(db: PoolClient, input: { ownerId: string; jobId: string; generation: number; operationId: string;
+    request: unknown; prepared: z.infer<typeof qualifiedCommitPrepared> }) {
+    const request = publicationToolRequests.commit_candidate.parse(input.request), source = await prepareCommitSource(db,{
+      ownerId: input.ownerId, jobId: input.jobId, generation: input.generation, candidateId: request.candidateId, reportIds: request.reportIds,
+    },{ kind: "revalidate", operationId: input.operationId }), workspace = await this.commitWorkspace(db,input,source), prepared = input.prepared;
+    if (prepared.descriptorDigest !== jobOperationDescriptor("commit_candidate").descriptorDigest || prepared.bindingRevision !== source.source.bindingRevision ||
+        prepared.authorizationDigest !== source.source.authorizationDigest || prepared.workspaceLeaseDigest !== workspace.workspaceLeaseDigest ||
+        canonicalDigest(prepared.qualification) !== canonicalDigest(source.qualification) || canonicalDigest(prepared.parent) !== canonicalDigest(source.parent) ||
+        prepared.recipe.plan.message !== request.message) throw new OperationRefused("operation_conflict");
   }
   async prepareRepository(db: PoolClient, input: unknown) {
     const value = repositoryRequest.parse(input), key = { ownerId: value.ownerId, jobId: value.jobId };

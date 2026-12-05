@@ -63,7 +63,7 @@ export async function exerciseNotRunReport(db: PoolClient, input: { ownerId: str
     await db.query("ROLLBACK TO SAVEPOINT qualification_report_tamper"); await db.query("RELEASE SAVEPOINT qualification_report_tamper");
   }
   const completed = await operations.completeEvidence(db, completion);
-  const artifact = (await db.query("SELECT body FROM birbcrew_ts.job_artifacts WHERE job_id=$1 AND body->>'kind'='test'", [target.jobId])).rows[0].body;
+  const artifact = (await db.query("SELECT body FROM birbcrew_ts.job_artifacts WHERE owner_id=$1 AND job_id=$2 AND body->>'kind'='test' AND strpos(body->>'content',$3)>0", [target.ownerId,target.jobId,"Report: "+report.reportId])).rows[0].body;
   assert.equal(artifact.status, "not_run"); assert.equal(artifact.treeDigest, report.candidate.treeDigest); assert.match(artifact.content, /Source boundary only/); assert.equal(artifact.exitCode, null);
   await operations.delivered(db, { ownerId: target.ownerId, jobId: target.jobId, generation: target.generation, operationId: target.operationId, attemptId: target.attemptId });
   assert.ok(attempt.phase.kind === "completed"); const { result: _result, ...phase } = attempt.phase;
@@ -98,7 +98,7 @@ export async function exerciseRunReports(db: PoolClient, input: { ownerId: strin
     await db.query("UPDATE birbcrew_ts.job_operations SET state=$2 WHERE operation_id=$1", [operationId,JSON.stringify({ kind: "dispatched" })]);
     const start = physicalStartDecision.parse((await db.query("SELECT birbcrew_ts.claim_job_physical_start($1::jsonb,$2) AS decision", [JSON.stringify({ ...target,
       installationId: identity.installationId, instanceId: identity.instanceId, nonce: "9".repeat(64) }),physicalStartCatalogDigest])).rows[0].decision);
-    const directory = join(input.root, "controlled-run-source-" + status); await mkdir(directory, { mode: 0o700 });
+    const directory = join(input.root, "controlled-run-source-" + status + "-" + operationId); await mkdir(directory, { mode: 0o700 });
     const device = (await lstat(directory, { bigint: true })).dev.toString();
     const configuration = { directory, device }, signal = AbortSignal.timeout(10000), receipt = await materializeCandidate({ receipt: candidate, configuration, signal, source });
     let postcondition: z.infer<typeof qualificationRunReport>["postcondition"] = { kind: "unchanged", metadataDigest: receipt.metadataDigest };
@@ -127,7 +127,7 @@ export async function exerciseRunReports(db: PoolClient, input: { ownerId: strin
       await db.query("ROLLBACK TO SAVEPOINT qualification_run_tamper");await db.query("RELEASE SAVEPOINT qualification_run_tamper");
     }
     const completed = await operations.completeEvidence(db, completion);
-    const artifact = (await db.query("SELECT body FROM birbcrew_ts.job_artifacts WHERE job_id=$1 AND body->>'kind'='test' AND body->>'name'=$2", [scope.jobId,check.name])).rows[0].body;
+    const artifact = (await db.query("SELECT body FROM birbcrew_ts.job_artifacts WHERE owner_id=$1 AND job_id=$2 AND body->>'kind'='test' AND strpos(body->>'content',$3)>0", [input.ownerId,scope.jobId,"Report: "+report.reportId])).rows[0].body;
     assert.equal(artifact.treeDigest,candidate.treeDigest);assert.equal(artifact.status,status === "invalid_candidate" ? "failed" : status);
     assert.equal(artifact.exitCode,status === "failed" ? 1 : 0);
     const phase = { kind: "retired", start: start.receipt, report, resultDigest: canonicalDigest(completion.result) };

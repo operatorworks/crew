@@ -261,3 +261,21 @@ struct NativeFixtures: Decodable, Sendable {
     #expect(throws: (any Error).self) { try decode(run.merging(["env": ["SECRET": "sentinel"]]) { _, new in new }) }
     #expect(throws: (any Error).self) { try ContractValidation.codingRequest(decode(["kind": "not_run", "name": "Unavailable", "reason": ""])) }
 }
+
+@Test func commitSelectsCandidateReportsAndPreservesMessage() throws {
+    func decode(reports: [String], message: String = "  Exact e\u{301} 🪶 message\n", candidate: String = "ffffffff-ffff-ffff-ffff-ffffffffffff") throws -> Components.Schemas.CodingToolRequest {
+        let value: [String: Any] = ["kind": "commit_candidate", "candidateId": candidate, "reportIds": reports, "message": message]
+        return try CrewJSON.decoder().decode(Components.Schemas.CodingToolRequest.self, from: JSONSerialization.data(withJSONObject: value))
+    }
+    let report = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", request = try decode(reports: [report])
+    try ContractValidation.codingRequest(request)
+    guard case .case12(let commit) = request else { Issue.record("Expected a qualified commit request"); return }
+    #expect(Data(commit.message.utf8) == Data("  Exact e\u{301} 🪶 message\n".utf8))
+    for reports in [[], [report, report.uppercased()], Array(repeating: report, count: 33), ["not-a-report"]] {
+        #expect(throws: (any Error).self) { try ContractValidation.codingRequest(decode(reports: reports)) }
+    }
+    for message in ["", "Nul\u{0}message", String(repeating: "🪶", count: 16385)] {
+        #expect(throws: (any Error).self) { try ContractValidation.codingRequest(decode(reports: [report], message: message)) }
+    }
+    #expect(throws: (any Error).self) { try ContractValidation.codingRequest(decode(reports: [report], candidate: "not-a-candidate")) }
+}

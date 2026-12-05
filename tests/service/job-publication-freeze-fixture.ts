@@ -40,6 +40,8 @@ export async function qualifyNativeFreeze(input: { f: Awaited<ReturnType<typeof 
   assert.equal((await f.store.transaction(db => f.models.claimStart(db,target))).kind,"start");
   const next = await runCodingPiSegment({ checkpoint: parseCodingCheckpoint(codingJson.read(await f.readCheckpoint())), segmentId: segment.segmentId,
     signal: AbortSignal.timeout(10000) },f.profile);
+  assert.ok(next.kind === "proposed"); assert.equal(next.proposals.length,1);
+  const proposed = next.proposals[0]; assert.ok(proposed.request.kind === "freeze_candidate");
   await f.store.transaction(db => f.models.complete(db,{ ...target, checkpoint: next.checkpoint, text: next.text, usage: next.usage,
     termination: { ...f.proof, workerId: scope.workerId } }));
   assert.equal(f.requests(),before+1);
@@ -101,8 +103,8 @@ export async function qualifyNativeFreeze(input: { f: Awaited<ReturnType<typeof 
       registry = acknowledgeCandidate(registry,request.input); return { backend: "allocator", attempt: registry.attempts[0] };
     },
   } });
-  const request = publicationToolRequests.freeze_candidate.parse({ kind: "freeze_candidate", newPaths: ["new.txt"] });
-  const proposal = { ...key, generation: scope.generation, episodeId: f.input.episodeId, nativeCallId: "freeze-exact-source", request };
+  const request = publicationToolRequests.freeze_candidate.parse(proposed.request);
+  const proposal = { ...key, generation: scope.generation, episodeId: f.input.episodeId, nativeCallId: proposed.nativeCallId, request };
   const saved = await relay.advance(proposal); if (dispatchFailure) throw dispatchFailure;
   if (input.preparationOverflow) {
     assert.deepEqual(saved.state,{ kind: "cancelled", reason: "capacity_limit" }); assert.equal(saved.prepared,null);
@@ -114,7 +116,7 @@ export async function qualifyNativeFreeze(input: { f: Awaited<ReturnType<typeof 
     return;
   }
   assert.equal(saved.state.kind,"completed"); assert.ok(saved.prepared?.kind === "freeze_candidate");
-  assert.deepEqual(saved.prepared.capture.tracked,["tracked.txt"]); assert.equal(reads,1); assert.equal(dispatches,1);
+  assert.deepEqual(saved.prepared.capture.tracked,source.version === 1 ? ["tracked.txt"] : ["new.txt","tracked.txt"]); assert.equal(reads,1); assert.equal(dispatches,1);
   assert.deepEqual(await relay.advance(proposal),saved); assert.equal(reads,1); assert.equal(dispatches,1);
   await f.store.transaction(db => deliverCodingResult(db,{ ...key, generation: scope.generation, operationId: saved.operationId, attemptId: saved.attemptId }));
   const selectionRequest = { ...key, generation: scope.generation, candidateId: saved.prepared.capture.candidateId };

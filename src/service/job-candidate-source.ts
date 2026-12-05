@@ -3,7 +3,7 @@ import { z } from "zod";
 import { canonicalDigest } from "./canonical-json.ts";
 import { codingJson } from "./coding-json.ts";
 import { checkoutImport } from "./job-checkout-contract.ts";
-import { candidateSourceRequest, candidateSourceSelection } from "./job-candidate-source-contract.ts";
+import { candidateSourceRequest, candidateSourceSelection, candidateSourceManifestReceipt } from "./job-candidate-source-contract.ts";
 export { candidateSourceRequest, candidateSourceSelection } from "./job-candidate-source-contract.ts";
 import { prepareCheckoutSource } from "./job-checkout-source.ts";
 import { effectCompletion, effectRetirement, retirementMatchesCompletion } from "./job-effect-contract.ts";
@@ -11,6 +11,7 @@ import { JobOperations, OperationRefused } from "./job-operations.ts";
 import { runtimeCheckoutDispatch, runtimeCheckoutImport } from "./job-runtime-checkout-contract.ts";
 import { gitSourceTree, gitSourceTreeReceiptFor } from "./job-git-source-tree.ts";
 import { candidateCaptureRequest, candidateTarget } from "./job-candidate-contract.ts";
+import { prepareCommitParent } from "./job-commit-parent.ts";
 import { JobStore } from "./job-store.ts";
 import { physicalStartTarget } from "./job-physical-start-contract.ts";
 
@@ -47,7 +48,10 @@ export async function prepareCandidateSource(db: PoolClient, input: unknown) {
   if (source.authorizationDigest !== saved.prepared.source.authorizationDigest || source.bindingRevision !== saved.prepared.source.bindingRevision ||
       source.read.completion.target.operationId !== saved.prepared.source.read.completion.target.operationId ||
       source.read.completion.evidence.start.instanceId !== evidence.start.instanceId) throw hold();
-  return candidateSourceSelection.parse({ version: 1, installation, completionDigest: canonicalDigest(completion), retirementDigest: canonicalDigest(retirement), source });
+  const head = await prepareCommitParent(db,value,source,null), selected = { installation, completionDigest: canonicalDigest(completion), retirementDigest: canonicalDigest(retirement), source };
+  return candidateSourceSelection.parse(head.kind === "fetch" ? { version: 1, ...selected } : { version: 2, ...selected,
+    basis: { parent: head.parent, read: { version: 2, expectedIdentity: source.read.expectedIdentity, scope: source.read.scope,
+      completion: head.completion, artifact: "source", candidate: head.prepared.qualification.candidate } } });
 }
 
 /** Convert the verified broker manifest into capture's trusted tracked list.
@@ -55,7 +59,7 @@ export async function prepareCandidateSource(db: PoolClient, input: unknown) {
 export function candidateCaptureFromSource(input: unknown) {
   const { selection, source, target } = z.strictObject({ selection: candidateSourceSelection, source: gitSourceTree,
     target: candidateTarget.extend({ newPaths: candidateCaptureRequest.shape.newPaths }) }).parse(input);
-  const read = selection.source.read, receipt = read.completion.evidence.worker.facts.sourceTree;
+  const read = selection.source.read, receipt = candidateSourceManifestReceipt(selection);
   if (target.jobId !== read.scope.jobId || target.generation !== read.scope.generation ||
       canonicalDigest(gitSourceTreeReceiptFor({ sourceId: receipt.sourceId, source })) !== canonicalDigest(receipt)) throw hold();
   return candidateCaptureRequest.parse({ ...target, bindingRevision: selection.source.bindingRevision, parentTreeDigest: source.treeDigest,
