@@ -16,7 +16,8 @@ import { prepareCommitSource } from "./job-commit-source.ts";
 import { repositoryApprovalWaits } from "./job-approval-waits.ts";
 import { parseCodingCheckpoint, settleCodingTool } from "./pi-coding-state.ts";
 import { workflowPublicationScope, workflowPublicationAuthority } from "./job-workflow-approval-contract.ts";
-import { publicationPreparationInput, publicationWorkflow } from "./job-publication-preparation.ts";
+import { publicationPreparationInput } from "./job-publication-preparation.ts";
+import { publicationWorkflow } from "./job-workflow-approval-preparation.ts";
 import { preparePublicationSource } from "./job-publication-source.ts";
 
 const publicationToolRequest = z.discriminatedUnion("kind", [publicationToolRequests.read_github_issue, publicationToolRequests.fetch_repository]);
