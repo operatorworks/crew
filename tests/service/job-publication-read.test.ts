@@ -16,7 +16,7 @@ import { deliverCodingResult } from "../../src/service/job-coding-results.ts";
 import { JobRecovery } from "../../src/service/job-recovery.ts";
 import { JobRecoveryResults } from "../../src/service/job-recovery-results.ts";
 import { effectsDispatch } from "../../src/service/job-effects-contract.ts";
-import { operationEffectCompletion } from "../../src/service/job-operation-effects.ts";
+import { operationEffectCompletion, operationEffectRetirement } from "../../src/service/job-operation-effects.ts";
 import { codingJson } from "../../src/service/coding-json.ts";
 
 const repository = {host:"github.com",owner:"acme",name:"widget"} as const;
@@ -89,10 +89,27 @@ test("authorized issue reads retain one SQL attempt through lost replies, Native
       await f.store.transaction(db=>deliverCodingResult(db,{...key,generation:f.scope.generation,operationId:operation.operationId,attemptId:operation.attemptId}));
     }
     assert.equal(operation.state.kind,"completed");assert.equal(dispatches,1);
+    const originalTarget=physicalStartTarget.strip().parse(operation);
+    assert.deepEqual(await starts.inspectOriginalRetirement(originalTarget),{kind:"held",target:originalTarget,reason:"not_acknowledged"});
+    assert.ok(retained?.phase.kind==="completed");if(retained?.phase.kind!=="completed")assert.fail();
+    const {phase,...intent}=retained;
+    const physicalAck=brokerAttempt.parse({...intent,phase:{kind:"retired",handle:phase.handle,start:phase.start,death:phase.death,
+      resultDigest:canonicalDigest(phase.result),evidenceDigest:canonicalDigest(phase)}});
+    const ack=operationEffectRetirement(operation,{backend:"broker",attempt:physicalAck});
+    const writer=await f.pool.connect();
+    try {
+      await writer.query("BEGIN");await operations.acknowledgeEffectResult(writer,{ownerId:key.ownerId,observation:ack});
+      assert.equal((await starts.inspectOriginalRetirement(originalTarget)).kind,"held","An independent reader cannot use an uncommitted ordinary ACK");
+      await writer.query("ROLLBACK");
+      assert.equal((await starts.inspectOriginalRetirement(originalTarget)).kind,"held","Rolled-back ordinary ACK leaves the original retained");
+    } finally {await writer.query("ROLLBACK");writer.release();}
     await assert.rejects(relay.releaseResult({...key,generation:f.scope.generation,operationId:operation.operationId}),/lost ACK/);
     await relay.releaseResult({...key,generation:f.scope.generation,operationId:operation.operationId});
     assert.equal(acks,2);assert.equal(dispatches,1);assert.equal(missingFactsRejections,1);
     const persisted=await f.store.transaction(db=>operations.get(db,{ownerId:key.ownerId,operationId:operation.operationId}));
+    const originalRetirement=await starts.inspectOriginalRetirement(originalTarget);
+    assert.equal(originalRetirement.kind,"acknowledged");if(originalRetirement.kind!=="acknowledged")assert.fail();
+    assert.deepEqual(originalRetirement.completion,persisted.state,"Private retirement inspection decodes the full committed text without changing its digest");
     assert.equal(persisted.state.kind,"completed");
     if(persisted.state.kind!=="completed" || !("version" in persisted.state) || persisted.state.version!==2 || persisted.state.evidence.backend!=="broker")throw new Error("Missing broker receipt");
     assert.equal(persisted.state.evidence.worker?.facts.kind,"read_issue");

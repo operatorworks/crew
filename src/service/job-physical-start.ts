@@ -7,6 +7,8 @@ import { z } from "zod";
 import { brokerReadSeal, brokerReadSealQuery } from "./job-broker-read-contract.ts";
 import { pushReadTarget, pushReadPermissionTarget, pushReadJournalProbe, pushReadStartRequest, pushReadStartDecision, pushReconciledCompletion } from "./job-push-readback-contract.ts";
 import { pushReadRetirementInspection } from "./job-push-read-retirement-contract.ts";
+import { brokerRetirementInspection } from "./job-broker-retirement-inspection.ts";
+import { codingJson } from "./coding-json.ts";
 
 export class PhysicalStartRefused extends Error {
   constructor() { super("physical_start_unproven"); this.name = "PhysicalStartRefused"; }
@@ -18,6 +20,15 @@ export class PhysicalStartRefused extends Error {
 export class JobPhysicalStarts {
   private readonly pool: Pool;
   constructor(pool: Pool) { this.pool = pool; }
+  async inspectOriginalRetirement(input: unknown) {
+    const target = physicalStartTarget.extend({ backend: z.literal("broker") }).parse(input);
+    try {
+      const { rows: [row] } = await this.pool.query("SELECT birbcrew_ts.inspect_job_original_retirement($1::jsonb) AS inspection", [JSON.stringify(target)]);
+      const inspection = brokerRetirementInspection.parse(codingJson.read(row?.inspection));
+      if (canonicalDigest(inspection.target) !== canonicalDigest(target)) throw new PhysicalStartRefused();
+      return inspection;
+    } catch { throw new PhysicalStartRefused(); }
+  }
   async inspectPushReadRetirement(input: unknown) {
     const target = pushReadTarget.parse(input);
     try {

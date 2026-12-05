@@ -26,6 +26,8 @@ export async function exerciseCommittedPushAdoption(input: Parameters<typeof pre
   const first = reserved.probes[0]; assert.ok(first?.kind === "reserved");
   const permission = first.permission, target = pushReadPermissionTarget(permission), jobKey = { ownerId: key.ownerId, jobId: key.jobId };
   const held = { kind: "held", target, reason: "not_terminal" };
+  const originalHeld = { kind: "held", target: permission.original, reason: "not_acknowledged" };
+  assert.deepEqual(await starts.inspectOriginalRetirement(permission.original), originalHeld);
   assert.deepEqual(await starts.inspectPushReadRetirement(target), held);
   const decision = await starts.claimPushRead({ ...target, installationId: permission.installationId, instanceId: permission.instanceId, nonce: "8".repeat(64) });
   assert.equal(decision.kind, "claimed");
@@ -117,9 +119,18 @@ export async function exerciseCommittedPushAdoption(input: Parameters<typeof pre
     const limited = new Pool({ connectionString: url.toString(), max: 1, connectionTimeoutMillis: 10000, query_timeout: 30000 });
     try {
       const privateStarts = new JobPhysicalStarts(limited);
+      await assert.rejects(privateStarts.inspectOriginalRetirement(permission.original), PhysicalStartRefused);
       await assert.rejects(privateStarts.inspectPushReadRetirement(target), PhysicalStartRefused);
       await assert.rejects(privateStarts.inspectReconciledPush(completion.target), PhysicalStartRefused);
       await f.pool.query(`GRANT EXECUTE ON FUNCTION birbcrew_ts.inspect_job_push_read_retirement(jsonb) TO "${role}"`);
+      await f.pool.query(`GRANT EXECUTE ON FUNCTION birbcrew_ts.inspect_job_original_retirement(jsonb) TO "${role}"`);
+      assert.deepEqual(await privateStarts.inspectOriginalRetirement(permission.original), originalHeld);
+      await assert.rejects(privateStarts.inspect(permission.original), PhysicalStartRefused, "Retirement inspection cannot acquire first-start authority");
+      for (const changed of [{ ...permission.original, ownerId: "different-owner" }, { ...permission.original, attemptId: randomUUID() },
+        { ...permission.original, preparedDigest: "0".repeat(64) }]) await assert.rejects(privateStarts.inspectOriginalRetirement(changed), PhysicalStartRefused);
+      for (const changed of [{ ...permission.original, unexpected: true }, { ...permission.original, generation: String(permission.original.generation) }]) {
+        await assert.rejects(limited.query("SELECT birbcrew_ts.inspect_job_original_retirement($1::jsonb)", [JSON.stringify(changed)]), { code: "55000" });
+      }
       assert.equal((await limited.query("SELECT has_function_privilege(current_user,'birbcrew_ts.inspect_job_reconciled_push(jsonb)','EXECUTE') AS allowed")).rows[0].allowed, false);
       const selectedFact = { kind: "selected", target, terminal };
       assert.deepEqual(await privateStarts.inspectPushReadRetirement(target), selectedFact);
@@ -153,11 +164,13 @@ export async function exerciseCommittedPushAdoption(input: Parameters<typeof pre
         assert.equal((await recovery.resolve(db, { ...jobKey, commandId })).outcome.kind, "applied");
       });
       await assert.rejects(adopt(), { code: "23503" });
+      assert.deepEqual(await privateStarts.inspectOriginalRetirement(permission.original), originalHeld);
       assert.deepEqual(await privateStarts.inspectPushReadRetirement(target), selectedFact);
       await assert.rejects(privateStarts.inspectReconciledPush(completion.target), PhysicalStartRefused, "An uncommitted owner result cannot grant a physical ACK");
       assert.equal((await f.store.transaction(db => f.jobs.get(db, key.ownerId, key.jobId))).branch, null);
       await f.pool.query("INSERT INTO birbcrew_ts.fixture_semantic_commit(operation_id) VALUES($1)", [key.operationId]);
       await adopt();
+      assert.deepEqual(await privateStarts.inspectOriginalRetirement(permission.original), originalHeld, "Delivered completion is earlier than full Node ACK COMMIT");
       assert.deepEqual(await privateStarts.inspectPushReadRetirement(target), selectedFact, "Delivered semantic success is earlier than persisted full Node ACK");
       assert.deepEqual(await privateStarts.inspectReconciledPush(completion.target), completion);
       await assert.rejects(privateStarts.inspectReconciledPush({ ...completion.target, preparedDigest: "0".repeat(64) }), PhysicalStartRefused);
@@ -171,12 +184,16 @@ export async function exerciseCommittedPushAdoption(input: Parameters<typeof pre
       const commitAck = () => f.store.transaction(async db => {
         await journal.acknowledgeEffectResult(db, { ownerId: key.ownerId, observation: acknowledgment });
         assert.deepEqual(await privateStarts.inspectPushReadRetirement(target), selectedFact, "A returned full ACK row cannot authorize cleanup before COMMIT");
+        assert.deepEqual(await privateStarts.inspectOriginalRetirement(permission.original), originalHeld);
       });
       await assert.rejects(commitAck(), { code: "23503" });
+      assert.deepEqual(await privateStarts.inspectOriginalRetirement(permission.original), originalHeld, "Failed ACK COMMIT cannot authorize original removal");
       assert.deepEqual(await privateStarts.inspectPushReadRetirement(target), selectedFact, "Failed ACK COMMIT leaves the winner retained");
       await f.pool.query("INSERT INTO birbcrew_ts.fixture_retirement_commit(operation_id) VALUES($1)", [key.operationId]);
       await commitAck();
       const acknowledgedFact = { kind: "acknowledged", target, terminal, completion, acknowledgment };
+      const originalAcknowledged = { kind: "acknowledged", target: permission.original, completion, acknowledgment };
+      assert.deepEqual(await privateStarts.inspectOriginalRetirement(permission.original), originalAcknowledged);
       assert.deepEqual(await privateStarts.inspectPushReadRetirement(target), acknowledgedFact);
       // Only after full adoption/ACK, explicitly acquire a successor to test
       // historical receipts and the next publication source. No model runs.
@@ -192,6 +209,7 @@ export async function exerciseCommittedPushAdoption(input: Parameters<typeof pre
       assert.deepEqual(await privateStarts.inspectReconciledPush(completion.target), completion);
       assert.deepEqual(await privateStarts.inspectPushReadRetirement(target), acknowledgedFact);
       await f.pool.query("UPDATE birbcrew_ts.recovery_control SET phase='frozen',generation=$1 WHERE singleton", [randomUUID()]);
+      assert.deepEqual(await privateStarts.inspectOriginalRetirement(permission.original), originalAcknowledged, "Historical committed facts survive new authority and maintenance freeze");
       assert.deepEqual(await privateStarts.inspectReconciledPush(completion.target), completion);
       assert.deepEqual(await privateStarts.inspectPushReadRetirement(target), acknowledgedFact);
     } finally { await limited.end(); }

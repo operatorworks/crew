@@ -167,10 +167,12 @@ export async function qualifyNativePush(input:{f:Fixture;scope:Fixture["scope"];
     async status(){assert.ok(retained);return {backend:"broker",attempt:retained};},
     async acknowledge(value) {
       assert.ok(retained && (retained.phase.kind === "completed" || retained.phase.kind === "retired"));
+      const first = retained.phase.kind === "completed";
       const digest = z.object({backend:z.literal("broker"),input:z.object({resultDigest:z.string()})}).parse(value).input.resultDigest;
       if (retained.phase.kind === "completed") retained=brokerAttempt.parse({...retained,phase:{kind:"retired",handle:retained.phase.handle,start:retained.phase.start,
         resultDigest:digest,evidenceDigest:canonicalDigest(retained.phase),death:retained.phase.death}});
       else assert.equal(retained.phase.resultDigest,digest);
+      if (first) assert.equal((await starts.inspectOriginalRetirement(physicalStartTarget.strip().parse(retained))).kind,"held","A returned Root ACK is earlier than committed Node ACK");
       return {backend:"broker",attempt:retained};
     },
   }});
@@ -193,6 +195,7 @@ export async function qualifyNativePush(input:{f:Fixture;scope:Fixture["scope"];
     await assert.rejects(f.store.transaction(db=>preparePublicationSource(db,{...key,generation:scope.generation,commitId:request.commitId})));
     await f.store.transaction(db=>deliverCodingResult(db,{...key,generation:scope.generation,operationId:completed.operationId,attemptId:completed.attemptId}));
     await relay.releaseResult({...key,generation:scope.generation,operationId:completed.operationId});
+    assert.equal((await starts.inspectOriginalRetirement(physicalStartTarget.strip().parse(completed))).kind,"acknowledged","A fully acknowledged prewrite refusal can release only private process resources");
     const unchanged=await f.store.transaction(db=>preparePublicationSource(db,{...key,generation:scope.generation,commitId:request.commitId}));
     assert.equal(unchanged.selection.baseline.kind,"fetch");
     scope=await nextScope(scope);read=await f.store.transaction(db=>preparePublicationSource(db,{...key,generation:scope.generation,commitId:request.commitId}));
@@ -202,9 +205,14 @@ export async function qualifyNativePush(input:{f:Fixture;scope:Fixture["scope"];
     completed=await relay.advance(call);assert.ok(completed.state.kind === "completed");assert.equal(completed.state.result.isError,false);
   }
   await assert.rejects(f.store.transaction(db => preparePublicationSource(db,{...key,generation:scope.generation,commitId:request.commitId})));
+  const originalTarget = physicalStartTarget.strip().parse(completed);
+  assert.equal((await starts.inspectOriginalRetirement(originalTarget)).kind,"held");
   await f.store.transaction(db => deliverCodingResult(db,{...key,generation:scope.generation,operationId:completed.operationId,attemptId:completed.attemptId}));
   await relay.releaseResult({...key,generation:scope.generation,operationId:completed.operationId});
   await relay.releaseResult({...key,generation:scope.generation,operationId:completed.operationId});
+  const retirement = await starts.inspectOriginalRetirement(originalTarget);
+  assert.equal(retirement.kind,"acknowledged"); if(retirement.kind!=="acknowledged")assert.fail();
+  assert.deepEqual(retirement.completion,completed.state);
   const after = await f.store.transaction(db => preparePublicationSource(db,{...key,generation:scope.generation,commitId:request.commitId}));
   assert.ok(after.selection.baseline.kind === "push");assert.equal(after.selection.baseline.publication.producer.operationId,completed.operationId);
   assert.deepEqual(after.selection.baseline.tree.sourceTree.commit,input.targetManifest.commit);
