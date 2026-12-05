@@ -99,8 +99,16 @@ export class BrokerState {
   }
   private find(target: z.infer<typeof brokerTarget>) {
     this.authority(target);
+    return this.retained(target);
+  }
+  private retained(target: z.infer<typeof brokerTarget>) {
     const saved = this.value.attempts.find(attempt => attempt.operationId === target.operationId || attempt.attemptId === target.attemptId);
     if (!saved || canonicalDigest(brokerTarget.strip().parse(saved)) !== canonicalDigest(target)) return refuse("broker_conflict");
+    return saved;
+  }
+  private observation(target: z.infer<typeof brokerTarget>) {
+    const saved = this.retained(target);
+    if (saved.phase.kind !== "retired") this.authority(target);
     return saved;
   }
   private async replace(attempt: BrokerAttempt) {
@@ -140,7 +148,7 @@ export class BrokerState {
   }
   status(input: unknown) {
     const target = brokerTarget.parse(input);
-    return this.serial(async () => structuredClone(this.find(target)));
+    return this.serial(async () => structuredClone(this.observation(target)));
   }
   retainHandle(input: unknown, handleInput: unknown) {
     const target = brokerTarget.parse(input), handle = brokerHandle.parse(handleInput);
@@ -188,7 +196,7 @@ export class BrokerState {
   acknowledge(input: unknown, resultDigest: string) {
     const target = brokerTarget.parse(input);
     return this.serial(async () => {
-      const attempt = this.find(target), phase = attempt.phase;
+      const attempt = this.observation(target), phase = attempt.phase;
       if (phase.kind === "retired" && phase.resultDigest === resultDigest) return structuredClone(attempt);
       if (phase.kind !== "completed" || canonicalDigest(phase.result) !== resultDigest) return refuse("broker_conflict");
       return this.replace(brokerAttempt.parse({ ...attempt, phase: { kind: "retired", handle: phase.handle, start: phase.start,

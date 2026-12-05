@@ -149,6 +149,19 @@ test("spent gates never replay; retained completion and ACK survive replacement 
     await current.kill(); current = await reopen(f);
     assert.deepEqual(result(await current.call("ack", target, canonicalDigest(complete.result))), retired);
     assert.equal(result(await current.call("adopt", adoption)), 2);
+    assert.deepEqual(result(await current.call("status", target)), retired);
+    assert.deepEqual(result(await current.call("ack", target, canonicalDigest(complete.result))), retired);
+    assert.deepEqual(await current.call("ack", target, "0".repeat(64)), { code: "broker_conflict" });
+    for (const changed of [{ ...target, generation: 2 }, { ...target, jobId: randomUUID() }, { ...target, operationId: randomUUID() }]) {
+      assert.deepEqual(await current.call("status", changed), { code: "broker_conflict" });
+      assert.deepEqual(await current.call("ack", changed, canonicalDigest(complete.result)), { code: "broker_conflict" });
+    }
+    assert.deepEqual(await current.call("complete", target, complete), { code: "stale_generation" });
+    assert.deepEqual(await current.call("spend", target, { kind: "claimed", receipt: facts.start }), { code: "stale_generation" });
+    assert.deepEqual(await current.call("reserve", value), { code: "stale_generation" });
+    await current.kill(); current = await reopen(f);
+    assert.deepEqual(result(await current.call("status", target)), retired);
+    assert.deepEqual(result(await current.call("ack", target, canonicalDigest(complete.result))), retired);
   } finally { await current.kill(); await rm(f.directory, { recursive: true, force: true }); }
 });
 
