@@ -92,8 +92,11 @@ export async function brokerSshReceiver({ ownerUid = 1000, port = 22, publicatio
         await writeFile(hook, `#!/bin/sh\nset -eu\ncat > ${marker}\nwhile [ ! -f ${release} ]; do sleep 0.01; done\n`, { mode: 0o500 }); await chown(hook, 3000, 3000);
         let releasing: Promise<void> | undefined;
         return {
-          async observed() {
-            for (let count = 0; ; count++) {
+          async observed({ timeoutMs = 10000, signal }: { timeoutMs?: number; signal?: AbortSignal } = {}) {
+            assert.ok(Number.isSafeInteger(timeoutMs) && timeoutMs > 0 && timeoutMs <= 180000);
+            const deadline = performance.now() + timeoutMs;
+            for (;;) {
+              signal?.throwIfAborted();
               let text: string;
               try { text = await readFile(marker, "utf8"); }
               catch (error) { if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error; text = ""; }
@@ -105,7 +108,7 @@ export async function brokerSshReceiver({ ownerUid = 1000, port = 22, publicatio
                 const actual = command("/usr/bin/git", [`-c`, `safe.directory=${remote}`, `--git-dir=${remote}`, "rev-parse", "--verify", ref]).trim();
                 assert.equal(actual, target); return { old, target, ref, receivePackInvocations: await receivePackInvocations() };
               }
-              assert.ok(count < 1000, "Owned post-receive mutation barrier deadline"); await delay(10);
+              assert.ok(performance.now() < deadline, "Owned post-receive mutation barrier deadline"); await delay(10, undefined, { signal });
             }
           },
           release() { return releasing ??= (async () => {

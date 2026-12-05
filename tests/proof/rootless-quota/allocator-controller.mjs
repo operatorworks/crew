@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn, execFile, execFileSync } from 'node:child_process';
+import { promisify } from 'node:util';
 import { readFileSync, writeFileSync, existsSync, mkdirSync, chmodSync, chownSync, renameSync, rmdirSync, statSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
@@ -155,7 +156,8 @@ try {
   runtimeConfig.egress = { namespace: runtimeConfig.namespace, imageId: readFileSync(join(output, '..', 'crew-rootless-egress/proxy-image-id.txt'), 'utf8').trim(),
     ipv4Prefix: '10.240', ipv6Prefix: 'fd69:7:6372', dns: '10.240.255.12', controls: ['8.8.8.8', '2606:4700:4700::1111'] };
   ownedBroker = await startOwnedBroker({ workspaces: runtimeConfig.workspaces, installationId: config.installationId, executionUid: config.execution.uid,
-    databaseUrl: process.env.CREW_RELAY_DATABASE_URL, node, output });
+    databaseUrl: process.env.CREW_RELAY_DATABASE_URL, node, output,
+    publicationFault: { jobId: jobA, kind: scenario === 'baseline' ? 'worker' : 'manager' } });
   const productionConfig = { version: 3, installationId: runtimeConfig.installationId, directory: runtimeConfig.directory, docker: runtimeConfig.docker,
     workspaces: runtimeConfig.workspaces, egress: runtimeConfig.egress, api: runtimeConfig.api,
     checkout: { broker: ownedBroker.client, databaseUrl: process.env.CREW_RELAY_DATABASE_URL } };
@@ -219,20 +221,23 @@ try {
     ...(scenario === 'retained-stop' ? { secondaryJobId: jobB } : {}) }), { mode: 0o600 });
   chownSync(relayConfigPath, 61001, 61002);
   command('/usr/sbin/runuser', ['--user', 'crew-rootless-probe', '--', node, '-e', `require('node:assert/strict').throws(()=>require('node:fs').readFileSync('${relayConfigPath}'),e=>e.code==='EACCES')`]);
-  function relayRun(mode, expectedStatus) {
+  async function relayRun(mode, expectedStatus) {
     const args = ['--user', 'crew-runtime-proof-client', '--', '/usr/bin/env', '-i', 'PATH=/usr/sbin:/usr/bin:/sbin:/bin', node,
       '/opt/crew-relay-proof-source/tests/proof/job-runtime/relay.mts', relayConfigPath, mode];
     try {
-      const stdout = command('/usr/sbin/runuser', args, { timeout: mode === 'finish' ? 300000 : 90000, cwd: '/opt/crew-relay-proof-source' });
+      // The Root fixture's post-receive observer must run while the relay is
+      // awaiting owner recovery. A synchronous child would block that observer.
+      const { stdout } = await promisify(execFile)('/usr/sbin/runuser', args, { encoding: 'utf8', maxBuffer: 1024 * 1024,
+        timeout: mode === 'finish' ? 300000 : 90000, cwd: '/opt/crew-relay-proof-source' });
       assert.equal(expectedStatus, 0); return stdout;
     } catch (error) {
       writeFileSync(join(runtimeRoot, `output/relay-${mode}-stderr.txt`), String(error.stderr ?? error.message));
-      assert.equal(error.status, expectedStatus, `Relay ${mode}: ${error.stderr ?? error.message}`); return String(error.stdout ?? '');
+      assert.equal(error.code, expectedStatus, `Relay ${mode}: ${error.stderr ?? error.message}`); return String(error.stdout ?? '');
     }
   }
-  relayRun('start', 73); relayRun('resume', 74);
+  await relayRun('start', 73); await relayRun('resume', 74);
   freezeFault = await startPublicFreezeFault(output);
-  const relayResult = JSON.parse(relayRun('finish', 0)); assert.equal(relayResult.codingRuntimeRelay, 'passed');
+  const relayResult = JSON.parse(await relayRun('finish', 0)); assert.equal(relayResult.codingRuntimeRelay, 'passed');
   assert.equal(relayResult.checkout.actualBrokerPush,true);
   assert.equal(relayResult.checkout.publishedBranch,`codex/crew-${jobA}`);
   await ownedBroker.verifyPublished({jobId:jobA,target:relayResult.checkout.publishedTarget});

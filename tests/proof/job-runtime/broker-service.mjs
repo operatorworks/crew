@@ -7,7 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 /** Only the existing owned, disposable CI VM may install this fixture. It
  * starts the production Root service and uses generated credentials exclusively. */
-export async function startOwnedBroker({ workspaces, installationId, executionUid, databaseUrl, node, output }) {
+export async function startOwnedBroker({ workspaces, installationId, executionUid, databaseUrl, node, output, publicationFault }) {
   assert.equal(process.getuid(), 0); assert.equal(process.env.CREW_EPHEMERAL_ROOTLESS_PROBE, '1');
   assert.equal(process.env.GITHUB_ACTIONS, 'true'); assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted');
   assert.equal(process.env.ImageOS, 'ubuntu24'); assert.match(databaseUrl, /^postgres:\/\/postgres:fixture-only@127\.0\.0\.1:/);
@@ -71,30 +71,52 @@ export async function startOwnedBroker({ workspaces, installationId, executionUi
     const initialized = JSON.parse(command(launcher, [state, brokerNode, join(source, 'src/service/job-broker-initialize.ts'), configPath]));
     assert.equal(initialized.event, 'crew.broker.initialized');
     const client = { ...config.api, identity: initialized.identity };
-    const child = spawn(launcher, [state, brokerNode, join(source, 'src/service/job-broker-service.ts'), configPath],
-      { env: {}, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
-    let stdout = '', stderr = '', closed = false;
-    child.stdout.on('data', bytes => { stdout += bytes.toString(); }); child.stderr.on('data', bytes => { stderr += bytes.toString(); });
-    const done = new Promise((resolve, reject) => { child.once('error', reject); child.once('close', (code, signal) => { closed = true; resolve({ code, signal }); }); });
+    const managers = [];
+    const startManager = () => {
+      const child = spawn(launcher, [state, brokerNode, join(source, 'src/service/job-broker-service.ts'), configPath],
+        { env: {}, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+      const manager = { child, stdout: '', stderr: '', closed: false, done: null };
+      child.stdout.on('data', bytes => { manager.stdout += bytes.toString(); });
+      child.stderr.on('data', bytes => { manager.stderr += bytes.toString(); });
+      manager.done = new Promise((resolve, reject) => {
+        child.once('error', reject);
+        child.once('close', (code, signal) => { manager.closed = true; resolve({ code, signal }); });
+      });
+      manager.done.catch(() => {}); managers.push(manager); return manager;
+    };
+    const ready = async (manager, signal) => {
+      for (let count = 0; count < 300; count++) {
+        signal?.throwIfAborted();
+        if (manager.closed) throw new Error('Owned broker exited before ready: ' + manager.stderr);
+        if (manager.stderr.includes('"event":"crew.broker.ready"')) return;
+        await delay(100, undefined, { signal });
+      }
+      throw new Error('Owned broker readiness timeout');
+    };
+    let manager = startManager(), fault;
     let closing;
     const close = () => closing ??= (async () => {
       try {
-        if (!closed) process.kill(-child.pid, 'SIGTERM');
-        const result = await Promise.race([done, delay(15000, undefined, { ref: false }).then(() => { throw new Error('Owned broker did not stop'); })]);
-        assert.equal(result.code, 0, stderr); assert.equal(result.signal, null); assert.equal(stdout, '');
+        await fault?.close();
+        if (!manager.closed) process.kill(-manager.child.pid, 'SIGTERM');
+        const result = await Promise.race([manager.done, delay(15000, undefined, { ref: false }).then(() => { throw new Error('Owned broker did not stop'); })]);
+        assert.equal(result.code, 0, manager.stderr); assert.equal(result.signal, null);
+        for (const instance of managers) assert.equal(instance.stdout, '');
         assert.equal((await readFile(join(cgroupRoot, 'cgroup.procs'), 'utf8')).trim(), '');
         assert.match(await readFile(join(cgroupRoot, 'cgroup.events'), 'utf8'), /^populated 0$/m);
         const { BrokerProcesses } = await import(pathToFileURL(join(source, 'src/service/job-broker-processes.ts')).href);
-        const { brokerRegistry } = await import(pathToFileURL(join(source, 'src/service/job-broker-contract.ts')).href);
+        const { brokerRegistry, brokerOwnedPhysicalScopes } = await import(pathToFileURL(join(source, 'src/service/job-broker-contract.ts')).href);
         const retained = brokerRegistry.parse(JSON.parse(await readFile(join(state, 'broker.json'), 'utf8')));
         const processes = await BrokerProcesses.open({ cgroupRoot, credentialUid: 2000 });
         let scopes;
         try {
           scopes = await processes.inventory();
           for (const scope of scopes) {
-            const attempt = retained.attempts.find(attempt => attempt.attemptId === scope.attemptId);
-            assert.ok(attempt?.phase.kind === 'retired', 'Only a known retired handle can lose its retained fixture cgroup');
-            assert.equal(attempt.phase.handle.cgroupInode, scope.cgroupInode);
+            const physical = brokerOwnedPhysicalScopes(retained).find(record => record.attemptId === scope.attemptId);
+            const attempt = retained.attempts.find(attempt => attempt.attemptId === physical?.owner.attemptId);
+            assert.ok(attempt?.phase.kind === 'retired' && physical && !physical.unproven && physical.physical,
+              'Only a proven scope of a known retired operation can lose its retained fixture cgroup');
+            assert.equal(physical.physical.cgroupInode, scope.cgroupInode);
             assert.deepEqual(scope.pids, []); assert.equal(scope.populated, false);
           }
         } finally { await processes.close(); }
@@ -105,18 +127,50 @@ export async function startOwnedBroker({ workspaces, installationId, executionUi
         await writeFile(join(output, 'broker-lifecycle.json'), JSON.stringify({ actualRootBrokerService: true, productionNativeLock: true,
           client, ownedServiceReaped: true, emptyOwnedCgroupRemoved: true, generatedCredentialsOnly: true, brokerDispatchQualification: 'separate_proof' }));
       } finally {
-        if (!closed) { try { process.kill(-child.pid, 'SIGKILL'); } catch (error) { if (error.code !== 'ESRCH') throw error; } await done; }
-        try { await writeFile(join(output, 'broker-service-stderr.log'), stderr); }
-        finally { await receiver.close(); }
+        try {
+          for (const instance of managers) {
+            if (!instance.closed) { try { process.kill(-instance.child.pid, 'SIGKILL'); } catch (error) { if (error.code !== 'ESRCH') throw error; } }
+            await instance.done;
+          }
+          // Failed assertions must still reap this fixture's native scopes.
+          // Successful qualification above removes the root before this runs.
+          try {
+            await writeFile(join(cgroupRoot, 'cgroup.kill'), '1');
+            for (let count = 0;; count++) {
+              if (/^populated 0$/m.test(await readFile(join(cgroupRoot, 'cgroup.events'), 'utf8'))) break;
+              assert.ok(count < 1000, 'Owned broker scope teardown deadline'); await delay(10);
+            }
+            for (const entry of await readdir(cgroupRoot)) {
+              if ((await lstat(join(cgroupRoot, entry))).isDirectory()) {
+                assert.match(entry, /^crew-attempt-[a-f0-9-]{36}$/); await rmdir(join(cgroupRoot, entry));
+              }
+            }
+            await rmdir(cgroupRoot);
+          } catch (error) { if (error.code !== 'ENOENT') throw error; }
+        } finally {
+          try { await writeFile(join(output, 'broker-service-stderr.log'), managers.map(instance => instance.stderr).join('')); }
+          finally { await receiver.close(); }
+        }
       }
     })();
     try {
-      for (let count = 0; count < 300; count++) {
-        if (closed) throw new Error('Owned broker exited before ready: ' + stderr);
-        if (stderr.includes('"event":"crew.broker.ready"')) return { client, close, seedCommit: receiver.commit, verifyPublished: receiver.verifyPublished };
-        await delay(100);
+      await ready(manager);
+      if (publicationFault) {
+        const { startPublicationFault } = await import(pathToFileURL(join(source, 'tests/proof/job-runtime/publication-fault.mts')).href);
+        fault = await startPublicationFault({ fault: publicationFault, registryPath: join(state, 'broker.json'), cgroupRoot, output, receiver,
+          async crashManager(signal) {
+            signal.throwIfAborted(); assert.equal(manager.closed, false);
+            process.kill(manager.child.pid, 'SIGKILL');
+            const result = await manager.done;
+            assert.equal(result.code, null); assert.equal(result.signal, 'SIGKILL');
+          },
+          async restartManager(signal) {
+            signal.throwIfAborted(); assert.equal(manager.closed, true);
+            manager = startManager(); await ready(manager, signal);
+          } });
       }
-      throw new Error('Owned broker readiness timeout');
+      return { client, close, seedCommit: receiver.commit,
+        async verifyPublished(input) { await fault?.verify(); return receiver.verifyPublished(input); } };
     } catch (error) { await close(); throw error; }
   } catch (error) { await receiver.close(); throw error; }
 }

@@ -36,6 +36,7 @@ const brokerConsumers = new Set([
 const brokerProcessesModule = canonical(join(root, 'src/service/job-broker-processes.ts'));
 const brokerProcessesConsumers = new Set(['src/service/job-broker.ts', 'tests/fixtures/job-broker-state.mts', 'tests/proof/broker-scope-guest.mts', 'tests/proof/broker-worker-guest.mts', 'tests/proof/broker-parent-child.mjs', 'tests/service/job-broker-launch.test.ts'].map(path => canonical(join(root, path))));
 brokerProcessesConsumers.add(canonical(join(root, 'tests/proof/broker-push-read-worker-guest.mts')));
+brokerProcessesConsumers.add(canonical(join(root, 'tests/proof/job-runtime/publication-fault.mts')));
 const brokerStateModule = canonical(join(root, 'src/service/job-broker-state.ts'));
 const brokerStateConsumers = new Set(['src/service/job-broker.ts', 'tests/fixtures/job-broker-state.mts', 'tests/proof/broker-worker-driver.mts', 'tests/proof/broker-worker-guest.mts'].map(path => canonical(join(root, path))));
 const brokerSupervisor = canonical(join(root, 'src/service/job-broker.ts'));

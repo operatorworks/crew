@@ -21,7 +21,7 @@ export async function ownedCheckoutReceiver(input: { ownerUid: number; output: s
   };
   assert.equal(exists(["-S", chain]), false);
   await mkdir("/var/lib/crew-broker-scope-proof", { mode: 0o755 });
-  const receiver = await brokerSshReceiver({ ownerUid: input.ownerUid, port: 4222 });
+  const receiver = await brokerSshReceiver({ ownerUid: input.ownerUid, port: 4222, publicationWitness: true });
   const jump = ["OUTPUT", "-m", "owner", "--uid-owner", "2000", "-d", "127.0.0.1/32", "-p", "tcp", "--dport", "22", "-j", chain];
   let closing: Promise<void> | undefined;
   const close = () => closing ??= (async () => {
@@ -44,10 +44,13 @@ export async function ownedCheckoutReceiver(input: { ownerUid: number; output: s
     iptables(["-A", ...jump]);
     await writeFile(join(input.output, "checkout-ssh-route.txt"), iptables(["-S", "OUTPUT"]).split("\n").filter(line => line.includes(chain)).join("\n") + "\n" + iptables(["-S", chain]));
     return { close, credentialSource: receiver.credentialSource, commit: seed.commit,
+      armPushBarrier: () => receiver.armPushBarrier(), receivePackInvocations: () => receiver.receivePackInvocations(),
       async verifyPublished(proposed:unknown) {
         const value=z.strictObject({jobId:z.uuid(),target:gitObjectId}).parse(proposed),ref=`refs/heads/codex/crew-${value.jobId}`;
         assert.equal(await receiver.branch(ref),value.target.hex);
-        const witness={actualBareRepositoryReadback:true,jobId:value.jobId,ref,target:value.target};
+        const receivePackInvocations = await receiver.receivePackInvocations();
+        assert.equal(receivePackInvocations, 1, "Recovery must never repeat receive-pack, including no-op pushes");
+        const witness={actualBareRepositoryReadback:true,jobId:value.jobId,ref,target:value.target,receivePackInvocations};
         await writeFile(join(input.output,"checkout-push-readback.json"),JSON.stringify(witness));
         return witness;
       } };

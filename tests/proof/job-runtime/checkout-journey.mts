@@ -123,6 +123,33 @@ export async function checkoutJourney(input: { store: MemberStore; auth: DeviceA
     action: { kind: "resolveRecovery", disposition: "adopt_verified_result", acknowledgePossibleDuplication: false,
       cardId: recovery.cardId, version: recovery.version, operationId: recovery.operationId, evidenceDigest: recovery.evidenceDigest, jobRevision: recovery.jobRevision } }));
   await input.reconciler.flush();
+  const pushRecovery = await until(async () => {
+    const { rows: [row] } = await input.store.transaction(db => db.query(`SELECT card.body FROM birbcrew_ts.job_cards card
+      JOIN birbcrew_ts.job_operations operation ON operation.owner_id=card.owner_id AND operation.job_id=card.job_id
+        AND operation.operation_id::text=card.body->>'operationId'
+      WHERE card.owner_id=$1 AND card.job_id=$2 AND card.closed_at IS NULL AND card.body->>'kind'='recovery'
+        AND operation.native_call_id='checkout-owned-push'`, [key.ownerId,key.jobId]));
+    if (!row) return undefined;
+    const card = recoveryCardSchema.parse(row.body);
+    return card.terminationProven && card.dispositions.includes("adopt_verified_result") ? card : undefined;
+  }, "Actual post-mutation push death and independently verified read-only recovery", 120000);
+  const recoveredPush = await input.store.transaction(async db => {
+    const operation = await operations.get(db, { ownerId: key.ownerId, operationId: pushRecovery.operationId });
+    const journal = await operations.pushReadback(db, { ...key, operationId: operation.operationId });
+    const execution = await executions.get(db, key);
+    assert.ok(operation.state.kind === "uncertain" || operation.state.kind === "dispatched");
+    assert.equal(operation.generation, firstGeneration + 8); assert.equal(execution?.generation, operation.generation);
+    assert.equal(execution?.state.kind, "released"); assert.equal(input.requests(), before + 9);
+    assert.equal((await db.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_execution_slots WHERE job_id=$1", [key.jobId])).rows[0].n, 0);
+    assert.ok(journal?.verified); assert.equal(journal.probes.length, 1);
+    assert.equal(journal.probes[0]?.kind, "settled");
+    return { operationId: operation.operationId, journal };
+  });
+  await input.auth.within(`Bearer ${input.bearer}`, (db, actor) => jobs.admit(db, actor, key.jobId, { commandId: randomUUID(),
+    action: { kind: "resolveRecovery", disposition: "adopt_verified_result", acknowledgePossibleDuplication: false,
+      cardId: pushRecovery.cardId, version: pushRecovery.version, operationId: pushRecovery.operationId,
+      evidenceDigest: pushRecovery.evidenceDigest, jobRevision: pushRecovery.jobRevision } }));
+  await input.reconciler.flush();
   await until(async () => {
     const execution = await input.store.transaction(db => executions.get(db, key));
     return execution?.generation === previous.generation + checkoutModelCalls && execution.state.kind === "released" && input.requests() === before + checkoutModelCalls || undefined;
@@ -157,9 +184,9 @@ export async function checkoutJourney(input: { store: MemberStore; auth: DeviceA
       assert.equal(operation.delivered, true); assert.equal(operation.state.kind, "completed");
       assert.match(row.physical_start_nonce, /^[a-f0-9]{64}$/);
       const completion = effectCompletion.parse(operation.state), retirement = effectRetirement.parse(codingJson.read(row.effect_result_receipt));
-      assert.ok(completion.version === 2);
+      assert.equal(completion.version, operation.kind === "push_commit" ? 3 : 2);
       assert.equal(retirementMatchesCompletion(completion, retirement), true);
-      assert.equal(canonicalDigest(completion.evidence.backend === "broker" || "kind" in completion.evidence ? completion.evidence.start : null), canonicalDigest(row.physical_receipt));
+      assert.equal(canonicalDigest(completion.version === 3 ? completion.evidence.original.start : completion.evidence.backend === "broker" || "kind" in completion.evidence ? completion.evidence.start : null), canonicalDigest(row.physical_receipt));
     }
     const completion = effectCompletion.parse(checkout.state);
     assert.ok(completion.evidence.backend === "runtime" && "kind" in completion.evidence && completion.evidence.kind === "checkout_repository" && completion.evidence.outcome.kind === "installed");
@@ -185,8 +212,16 @@ export async function checkoutJourney(input: { store: MemberStore; auth: DeviceA
     assert.equal(prepared.commitId,committed.operationId);assert.deepEqual(facts.commit,encodeGitCommit(prepared.recipe.plan).id);
     assert.deepEqual(prepared.recipe.candidate,copied.evidence.receipt);assert.deepEqual(prepared.recipe.plan.parent,input.expected);
     assert.deepEqual(prepared.qualification.reports.map(report=>report.reportId),[checked.evidence.report.reportId,unsupported.evidence.report.reportId]);
-    const pushCompletion=effectCompletion.parse(pushed.state);assert.ok(pushCompletion.version === 2 && pushCompletion.evidence.backend === "broker" && pushCompletion.evidence.worker?.facts.kind === "push");
-    assert.deepEqual(pushCompletion.evidence.worker.facts.target,facts.commit);assert.equal(pushCompletion.evidence.worker.facts.ref,`refs/heads/codex/crew-${key.jobId}`);
+    const pushCompletion=effectCompletion.parse(pushed.state); assert.ok(pushCompletion.version === 3);
+    const { original, read: pushRead } = pushCompletion.evidence;
+    assert.equal(pushed.operationId, recoveredPush.operationId);
+    assert.deepEqual(original, recoveredPush.journal.original);
+    assert.deepEqual(pushRead.observation.target, facts.commit); assert.equal(pushRead.observation.ref, `refs/heads/codex/crew-${key.jobId}`);
+    assert.deepEqual(pushRead.exit, { kind: "exit", code: 0 }); assert.equal(pushRead.death.procsEmpty, true);
+    assert.notEqual(pushRead.permission.probeId, pushed.attemptId); assert.notEqual(pushRead.start.nonce, original.start.nonce);
+    assert.notEqual(pushRead.handle.cgroupInode, original.handle.cgroupInode);
+    assert.equal(pushRead.handle.views.mode, "read_only"); assert.equal(original.handle.views.mode, "mutation");
+    assert.equal(original.exit.kind === "unobserved" || original.exit.kind === "signal" || original.exit.code !== 0, true);
     assert.ok(pushed.prepared?.backend === "broker" && pushed.prepared.version === 3);assert.equal(pushed.prepared.workflow.kind,"unchanged");
     assert.equal(pushed.prepared.source.commit.producer.operationId,committed.operationId);assert.equal(pushed.prepared.recipe.plan.expectedOld,null);
     assert.equal((await jobs.get(db,key.ownerId,key.jobId)).branch,`codex/crew-${key.jobId}`);
@@ -205,7 +240,12 @@ export async function checkoutJourney(input: { store: MemberStore; auth: DeviceA
   assert.equal(retirementMatchesCompletion(saved.completion, repeatedRetirement), true);
   for(const operation of [saved.qualified,saved.notRun,saved.committed,saved.pushed,saved.refrozen]) {
     const acknowledged=await input.effects.acknowledge(operationEffectAcknowledgment(operation));
-    assert.equal(retirementMatchesCompletion(effectCompletion.parse(operation.state),operationEffectRetirement(operation,acknowledged)),true);
+    const retirement = operationEffectRetirement(operation, acknowledged);
+    assert.equal(retirementMatchesCompletion(effectCompletion.parse(operation.state),retirement),true);
+    if (retirement.version === 3) {
+      await input.store.transaction(db => operations.acknowledgeEffectResult(db, { ownerId: key.ownerId, observation: retirement }));
+      assert.deepEqual(await input.store.transaction(db => operations.get(db, { ownerId: key.ownerId, operationId: operation.operationId })), operation);
+    }
   }
   // The physical ACK is idempotent across adoption. SQL writes still require
   // the current generation; an old completed attempt cannot regain authority.
@@ -222,7 +262,7 @@ export async function checkoutJourney(input: { store: MemberStore; auth: DeviceA
   return { kind: "passed", realRootFetch: true, realRuntimeCheckout: true, independentGitReadback: true,
     actualSqlPhysicalReceipts: checkoutSqlPhysicalReceipts, nativeModelCalls: checkoutModelCalls, fullInstalledResultDeliveredAndAcknowledged: true,
     actualReadonlyQualificationContainer:true,sourceWriteRefused:true,freshOutputsWritable:true,treeBoundReportDelivered:true,notRunWithoutContainer:true,
-    actualBrokerCommit:true,actualBrokerPush:true,publishedBranch:`codex/crew-${key.jobId}`,publishedTarget:saved.publishedTarget,committedSourceRetained:true,refreezeUsesCommittedTrackedSource:true,
+    actualBrokerCommit:true,actualBrokerPush:true,postMutationDeathRecoveredBySeparateReadonlyNativeWorker:true,verifiedPushAdoptedByOwner:true,fullPushAckRepeatedAfterNewGeneration:true,publishedBranch:`codex/crew-${key.jobId}`,publishedTarget:saved.publishedTarget,committedSourceRetained:true,refreezeUsesCommittedTrackedSource:true,
     actualRootCandidate: saved.candidate, rootCopyRecoveredAfterServiceDeath: true, verifiedCandidateAdoptedByOwner: true,
     retiredReadbackAndRepeatedAckPreservedResult: true, staleSqlAckRefused: true, existingAllocatedJobReused: true, containerId: saved.containerId };
 }
