@@ -36,8 +36,8 @@ export async function qualifyBrokerArchive(input: { root: string; node: string; 
     tracked.push({ child, closed }); assert.ok(child.stdout); assert.ok(child.stdin);
     const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
     assert.deepEqual(await lines.next(), { value: '{"ready":true}', done: false }, error);
-    return { child, closed, async call(action: string, value: unknown) {
-      child.stdin?.write(JSON.stringify({ action, value }) + "\n"); const line = await lines.next(); assert.equal(line.done, false, error);
+    return { child, closed, async call(action: string, value: unknown, extra?: unknown) {
+      child.stdin?.write(JSON.stringify({ action, value, extra }) + "\n"); const line = await lines.next(); assert.equal(line.done, false, error);
       return z.union([z.strictObject({ result: z.unknown() }), z.strictObject({ code: z.string() })]).parse(JSON.parse(line.value));
     }, async kill() { child.kill("SIGKILL"); await closed; } };
   }
@@ -93,6 +93,18 @@ export async function qualifyBrokerArchive(input: { root: string; node: string; 
       return info.ino;
     }));
     assert.deepEqual(result(await manager.call("archive-publish", target)), receipt);
+    assert.deepEqual(await Promise.all([receiptPath, operationPath, physicalPath].map(async path => (await lstat(path)).ino)), pins);
+    const unrelated = { jobId: randomUUID(), generation: 1 };
+    assert.equal(result(await manager.call("adopt", { jobId: unrelated.jobId, previousGeneration: 0, adoptionId: randomUUID() })), 1);
+    result(await manager.call("seal", unrelated));
+    const beforeConcurrent = brokerPrivateRegistry.parse(result(await manager.call("private-snapshot", null)));
+    const concurrent = z.strictObject({ publication: z.unknown(), writes: z.int().positive(), published: z.int().nonnegative() })
+      .parse(result(await manager.call("archive-concurrent", target, unrelated)));
+    assert.deepEqual(concurrent.publication, { kind: "published", evidenceDigest: receipt.evidenceDigest });
+    assert.equal(concurrent.published, 64);
+    const afterConcurrent = brokerPrivateRegistry.parse(result(await manager.call("private-snapshot", null)));
+    assert.equal(afterConcurrent.revision - beforeConcurrent.revision, concurrent.writes);
+    assert.deepEqual(afterConcurrent.attempts, beforeConcurrent.attempts); assert.deepEqual(afterConcurrent.retiring, beforeConcurrent.retiring);
     assert.deepEqual(await Promise.all([receiptPath, operationPath, physicalPath].map(async path => (await lstat(path)).ino)), pins);
     await manager.kill(); manager = null;
 
@@ -160,6 +172,8 @@ export async function qualifyBrokerArchive(input: { root: string; node: string; 
       missingMalformedAndNullReferencesHeld: true, conflictingFinalNeverOverwritten: true, unsafeTemporaryPreserved: true,
       hotRegistryNeverEvictedByStorage: true, noHistoryEnumeration: "static_source_check_required",
       actualFreeByteAndInodeLimitsPreservedHotIntent: true, ownedCapacityMountsRemoved: true,
+      archivePublicationDuringRegistryReplacement: true,
+      concurrentPublications: concurrent.published, concurrentRegistryCommits: concurrent.writes,
       originalResourceAndSqlEvidence: "controlled_metadata_only", originalRemovalEnabled: false };
   } finally {
     for (const peer of tracked) { peer.child.kill("SIGKILL"); await peer.closed; }

@@ -12,6 +12,8 @@ const configuration = brokerRegistryIdentity.extend({ directory: z.string().refi
 const uuid = z.uuid().overwrite(value => value.toLowerCase());
 type Namespace = "receipts" | "operations" | "physical";
 type Receipt = z.infer<typeof brokerColdReceipt>;
+type JsonRead = { kind: "registry" } |
+  { kind: "immutable"; parent: number; name: string; maximum: number; mode: 0o400 | 0o600 };
 const absent = (error: unknown) => error instanceof Error && "code" in error && error.code === "ENOENT";
 const exists = (error: unknown) => error instanceof Error && "code" in error && error.code === "EEXIST";
 const path = (fd: number, name: string) => `/proc/self/fd/${fd}/${name}`;
@@ -56,7 +58,8 @@ export class BrokerArchive {
         !named.isDirectory() || named.dev !== pinned.dev || named.ino !== pinned.ino || !mount(fd) ||
         await realpath(this.config.directory) !== this.config.directory || await readlink(`/proc/self/fd/${fd}`) !== this.config.directory ||
         !lock || Number(lock[1]) !== process.pid || BigInt(lock[2]) !== pinned.ino) return hold();
-    const marker = brokerRegistryIdentity.parse(await this.readJson(fd, "broker-instance.json", brokerHistoryPolicy.aliasBytes, 0o600));
+    const marker = brokerRegistryIdentity.parse(await this.readJson({ kind: "immutable", parent: fd,
+      name: "broker-instance.json", maximum: brokerHistoryPolicy.aliasBytes, mode: 0o600 }));
     if (!same(marker, brokerRegistryIdentity.strip().parse(this.config))) return hold();
   }
   private serial<T>(run: () => Promise<T>) {
@@ -69,21 +72,30 @@ export class BrokerArchive {
     });
     this.tail = next.then(() => {}, () => {}); return next;
   }
-  private async readJson(parent: number, name: string, maximum: number, mode: number): Promise<unknown> {
+  private async readJson(input: JsonRead): Promise<unknown> {
+    const atomicRegistry = input.kind === "registry", parent = input.kind === "registry" ? this.config.lockDescriptor : input.parent;
+    const { name, maximum, mode } = input.kind === "registry" ?
+      { name: "broker.json", maximum: brokerHistoryPolicy.activeBytes, mode: 0o600 } : input;
     const file = await open(path(parent, name), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
       const before = await file.stat({ bigint: true });
-      if (!before.isFile() || before.uid !== 0n || before.gid !== 0n || before.nlink !== 1n || before.dev !== fstatSync(parent, { bigint: true }).dev ||
+      if (!before.isFile() || before.uid !== 0n || before.gid !== 0n ||
+          !(before.nlink === 1n || atomicRegistry && before.nlink === 0n) || before.dev !== fstatSync(parent, { bigint: true }).dev ||
           (before.mode & 0o7777n) !== BigInt(mode) || before.size < 1n || before.size > BigInt(maximum) || !mount(file.fd) || mount(file.fd) !== mount(parent)) return hold();
       const chunks: Buffer[] = []; let total = 0;
       for (;;) {
         const buffer = Buffer.alloc(65536), result = await file.read(buffer, 0, buffer.length, null); if (!result.bytesRead) break;
         total += result.bytesRead; if (total > maximum) return hold(); chunks.push(buffer.subarray(0, result.bytesRead));
       }
-      const after = await file.stat({ bigint: true }), named = await lstat(path(parent, name), { bigint: true });
-      if (total !== Number(before.size) || named.dev !== before.dev || named.ino !== before.ino || before.dev !== after.dev || before.ino !== after.ino ||
-          before.uid !== after.uid || before.gid !== after.gid || before.mode !== after.mode || before.nlink !== after.nlink || before.size !== after.size ||
-          before.ctimeNs !== after.ctimeNs || before.mtimeNs !== after.mtimeNs) return hold();
+      const after = await file.stat({ bigint: true }), named = atomicRegistry ? null : await lstat(path(parent, name), { bigint: true });
+      // BrokerState only replaces broker.json by rename. Its old pinned inode
+      // remains a committed snapshot after unlink; its bytes cannot change.
+      // Marker/receipt/alias files retain strict name, link and ctime checks.
+      const unlinked = atomicRegistry && before.nlink === 1n && after.nlink === 0n;
+      if (total !== Number(before.size) || named && (named.dev !== before.dev || named.ino !== before.ino) ||
+          before.dev !== after.dev || before.ino !== after.ino || before.uid !== after.uid || before.gid !== after.gid || before.mode !== after.mode ||
+          before.size !== after.size || before.mtimeNs !== after.mtimeNs ||
+          !unlinked && (before.nlink !== after.nlink || before.ctimeNs !== after.ctimeNs)) return hold();
       return JSON.parse(Buffer.concat(chunks, total).toString("utf8"));
     } finally { await file.close(); }
   }
@@ -120,7 +132,7 @@ export class BrokerArchive {
   }
   private async read(namespace: Namespace, id: string, maximum: number): Promise<{ kind: "found"; value: unknown } | { kind: "absent" }> {
     try { return { kind: "found", value: await this.bucket(namespace, id, false,
-      directory => this.readJson(directory.fd, `${id}.json`, maximum, 0o400)) }; }
+      directory => this.readJson({ kind: "immutable", parent: directory.fd, name: `${id}.json`, maximum, mode: 0o400 })) }; }
     catch (error) { if (absent(error)) return { kind: "absent" }; throw error; }
   }
   private async lookup(namespace: "operations" | "physical", id: string) {
@@ -137,7 +149,7 @@ export class BrokerArchive {
   lookupOperation(input: unknown) { const id = uuid.parse(input); return this.serial(() => this.lookup("operations", id)); }
   lookupPhysical(input: unknown) { const id = uuid.parse(input); return this.serial(() => this.lookup("physical", id)); }
   private async publishing(target: z.infer<typeof brokerTarget>) {
-    const saved = brokerPrivateRegistry.parse(await this.readJson(this.config.lockDescriptor, "broker.json", brokerHistoryPolicy.activeBytes, 0o600));
+    const saved = brokerPrivateRegistry.parse(await this.readJson({ kind: "registry" }));
     if (!same(brokerRegistryIdentity.strip().parse(saved), brokerRegistryIdentity.strip().parse(this.config))) return hold();
     const slot = saved.retiring.find(value => same(value.target, target)), attempt = saved.attempts.find(value => same(brokerTarget.strip().parse(value), target));
     if (!slot || slot.phase.kind !== "publishing" || !attempt) return hold();
@@ -164,7 +176,7 @@ export class BrokerArchive {
     await this.bucket(namespace, id, true, async directory => {
       const final = `${id}.json`, temporary = `.${id}.next`;
       let prior: unknown;
-      try { prior = await this.readJson(directory.fd, final, maximum, 0o400); }
+      try { prior = await this.readJson({ kind: "immutable", parent: directory.fd, name: final, maximum, mode: 0o400 }); }
       catch (error) { if (!absent(error)) throw error; }
       if (prior !== undefined && !same(prior, value)) return hold();
       // Only called for a target still protected by its exact durable publishing

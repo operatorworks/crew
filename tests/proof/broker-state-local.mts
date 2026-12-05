@@ -73,6 +73,8 @@ try {
       missingMalformedAndNullReferencesHeld: z.literal(true), conflictingFinalNeverOverwritten: z.literal(true), unsafeTemporaryPreserved: z.literal(true),
       hotRegistryNeverEvictedByStorage: z.literal(true), noHistoryEnumeration: z.literal("static_source_check_required"),
       actualFreeByteAndInodeLimitsPreservedHotIntent: z.literal(true), ownedCapacityMountsRemoved: z.literal(true),
+      archivePublicationDuringRegistryReplacement: z.literal(true),
+      concurrentPublications: z.literal(64), concurrentRegistryCommits: z.int().positive().max(2048),
       originalResourceAndSqlEvidence: z.literal("controlled_metadata_only"), originalRemovalEnabled: z.literal(false) }),
     credentials: z.strictObject({ selectedCredentialFiles: z.literal("passed"), selectedAccountOnly: z.literal(true), legacyAndCurrentGhFiles: z.literal(true),
       noAlternativeSourceFallback: z.literal(true), noSourceReadsForLocalRecipe: z.literal(true), actualOwnershipAndSymlinkChecks: z.literal(true),
