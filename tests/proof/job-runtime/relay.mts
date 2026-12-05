@@ -52,7 +52,10 @@ const jobs = new JobStore(), executions = new JobExecutions(), commands = new Jo
 const workerConfig = { installationId: config.installationId, directory: join(config.directory, config.jobId), helper: resolve(".proof/bin/job-worker-lock"), jobId: config.jobId };
 await mkdir(workerConfig.directory, { recursive: true, mode: 0o700 });
 const scope = { ownerId: config.ownerId, jobId: config.jobId, generation: 1 };
-const model = fauxProvider({ api: "crew-runtime-relay-fixture" }).getModel();
+// Physical recovery is the subject of this fixture. Use the same synthetic
+// context allowance as the durable-cycle fixtures; context limits have their
+// own acceptance cases and must not park this multi-journey proof midway.
+const model = { ...fauxProvider({ api: "crew-runtime-relay-fixture" }).getModel(), contextWindow: 4_000_000 };
 const modelRuntime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsStore: new InMemoryModelsStore(), modelsPath: null, refreshOnCreate: false, allowModelNetwork: false });
 let requests = 0;
 const retainedPrompt = "fixture: run a long command for explicit retained recovery";
