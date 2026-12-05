@@ -4,7 +4,7 @@ import { effectScope } from "./job-operation-contract.ts";
 import { runtimeTarget, runtimeAttempt } from "./job-runtime-state.ts";
 import { runtimeCoverage, runtimeCoverageSettledFor, runtimeCoverageHasNoJobWriters, runtimeUnrecognizedJobEndpoints } from "./job-runtime-api-contract.ts";
 import { brokerIntent, brokerTarget, brokerAttempt, brokerRegistryIdentity } from "./job-broker-contract.ts";
-import { brokerAcknowledgment, brokerCoverage, brokerCoverageSettledFor } from "./job-broker-api-contract.ts";
+import { brokerAcknowledgment, brokerCoverage, brokerCoverageSettledFor, brokerCoverageHasNoWriters } from "./job-broker-api-contract.ts";
 import { candidateCaptureRequest, candidateInspection, candidateTarget, authorizedCandidateCapture } from "./job-candidate-contract.ts";
 import { candidateServiceIdentity, candidateServiceCoverage, candidateAttempt, candidateCaptureReplyMatches } from "./job-candidate-lifecycle.ts";
 import { physicalStartTarget } from "./job-physical-start-contract.ts";
@@ -37,13 +37,8 @@ export function effectsCoverageActive(coverage: z.infer<typeof effectsCoverage>)
     runtime.adoptionId === broker.adoptionId && runtime.adoptionId === allocator.adoptionId;
 }
 export function effectsCoverageHasNoWriters(coverage: z.infer<typeof effectsCoverage>) {
-  const { jobId } = coverage.scope;
   return effectsCoverageRecognized(coverage) && runtimeCoverageHasNoJobWriters(coverage.runtime, coverage.scope) &&
-    !coverage.broker.preparations.some(scope => scope.jobId === jobId) &&
-    !coverage.broker.artifactReads.some(read => read.scope.jobId === jobId) &&
-    !coverage.broker.inflight.some(task => task.target.jobId === jobId) &&
-    !coverage.broker.scopes.some(scope => scope.populated && coverage.broker.registry.attempts.some(attempt => attempt.jobId === jobId && attempt.attemptId === scope.attemptId)) &&
-    coverage.broker.registry.attempts.filter(attempt => attempt.jobId === jobId).every(attempt => attempt.phase.kind === "completed" || attempt.phase.kind === "retired" || (attempt.phase.kind === "uncertain" && attempt.phase.death)) &&
+    brokerCoverageHasNoWriters(coverage.broker, coverage.scope) &&
     coverage.allocator.registry.attempts.every(attempt => attempt.phase.kind === "completed" || attempt.phase.kind === "retired" || (attempt.phase.kind === "uncertain" && attempt.phase.settlement));
 }
 export function effectsCoverageSettled(coverage: z.infer<typeof effectsCoverage>, quiesced: boolean) {

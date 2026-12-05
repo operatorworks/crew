@@ -33,15 +33,18 @@ export const brokerCoverage = z.strictObject({ registry: brokerRegistry, scopes:
       return !attempt || canonicalDigest(brokerTarget.strip().parse(attempt)) === canonicalDigest(task.target);
     });
 });
-export function brokerCoverageSettledFor(coverage: z.infer<typeof brokerCoverage>, scope: z.infer<typeof effectScope>, quiesced: boolean) {
-  const authority = coverage.registry.jobs.find(job => job.jobId === scope.jobId);
-  if (!authority || authority.generation !== scope.generation || authority.phase === "active" || (quiesced && authority.phase !== "quiesced") ||
-    coverage.orphanedScopes.length || coverage.changedScopes.length || coverage.inflight.some(task => task.target.jobId === scope.jobId) ||
+export function brokerCoverageHasNoWriters(coverage: z.infer<typeof brokerCoverage>, scope: z.infer<typeof effectScope>) {
+  if (coverage.orphanedScopes.length || coverage.changedScopes.length || coverage.inflight.some(task => task.target.jobId === scope.jobId) ||
     coverage.preparations.some(preparation => preparation.jobId === scope.jobId) || coverage.artifactReads.some(read => read.scope.jobId === scope.jobId)) return false;
   if (coverage.remoteReads?.some(read => read.target.original.jobId === scope.jobId)) return false;
   const owned = brokerOwnedPhysicalScopes(coverage.registry).filter(record => record.owner.jobId === scope.jobId);
   return owned.every(record => !record.unproven) &&
     coverage.scopes.every(scope => !owned.some(record => record.attemptId === scope.attemptId) || (!scope.populated && !scope.pids.length));
+}
+export function brokerCoverageSettledFor(coverage: z.infer<typeof brokerCoverage>, scope: z.infer<typeof effectScope>, quiesced: boolean) {
+  const authority = coverage.registry.jobs.find(job => job.jobId === scope.jobId);
+  return authority?.generation === scope.generation && authority.phase !== "active" && (!quiesced || authority.phase === "quiesced") &&
+    brokerCoverageHasNoWriters(coverage, scope);
 }
 export const brokerAcknowledgment = brokerTarget.extend({ resultDigest: z.string().regex(/^[a-f0-9]{64}$/) });
 const request = z.strictObject({ version: z.literal(1), expectedIdentity: brokerRegistryIdentity });

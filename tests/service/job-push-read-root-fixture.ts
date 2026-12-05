@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { z } from "zod";
 import { brokerAttempt, brokerAttemptIds, brokerIntent, brokerTarget, brokerRegistry, brokerOwnedPhysicalScopes } from "../../src/service/job-broker-contract.ts";
-import { brokerCoverage, brokerCoverageSettledFor } from "../../src/service/job-broker-api-contract.ts";
+import { brokerCoverage, brokerCoverageSettledFor, brokerCoverageHasNoWriters } from "../../src/service/job-broker-api-contract.ts";
 import { brokerPushReadProbe } from "../../src/service/job-broker-read-state-contract.ts";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { pushReadPermission, pushReadPermissionTarget, pushReadReceipt } from "../../src/service/job-push-readback-contract.ts";
@@ -78,6 +78,7 @@ export async function exerciseRootPushReadState(input: { original: z.infer<typeo
       cgroupInode: record.physical.cgroupInode, populated: false, pids: [] }] : []);
     const coverage = brokerCoverage.parse({ registry: runningRegistry, scopes, orphanedScopes: [], changedScopes: [], preparations: [], artifactReads: [], inflight: [] });
     assert.equal(brokerCoverageSettledFor(coverage, scope, true), false, "A quiesced mutation cannot hide its unproven reader");
+    assert.equal(brokerCoverageHasNoWriters(coverage, scope), false, "Source guards must include the reader independently of its original writer");
     const changed = scopes.map(item => item.attemptId === permission.probeId ? { ...item, cgroupInode: "1001" } : item);
     assert.equal(brokerCoverage.safeParse({ ...coverage, scopes: changed }).success, false, "Reader inode changes cannot disappear from coverage");
     assert.deepEqual(await current.call("read-running", readTarget), { code: "broker_recovery_required" });

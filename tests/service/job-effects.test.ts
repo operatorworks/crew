@@ -5,7 +5,7 @@ import { codingToolRequest } from "../../src/service/job-tools.ts";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { prepareWorkspaceOperation } from "../../src/service/job-operation-preparation.ts";
 import { JobEffects } from "../../src/service/job-effects.ts";
-import { effectsCleanup, effectsCoverageActive, effectsDispatch, effectsTarget, effectsObservation, effectsObservationMatches } from "../../src/service/job-effects-contract.ts";
+import { effectsCleanup, effectsCoverageActive, effectsCoverageHasNoWriters, effectsDispatch, effectsTarget, effectsObservation, effectsObservationMatches } from "../../src/service/job-effects-contract.ts";
 import { physicalStartTarget } from "../../src/service/job-physical-start-contract.ts";
 import { runtimeCoverage } from "../../src/service/job-runtime-api-contract.ts";
 import { runtimeAdoption, runtimeAttempt, runtimeTarget, runtimeAcknowledgment } from "../../src/service/job-runtime-state.ts";
@@ -74,6 +74,15 @@ test("one adoption spans every backend, and one sealed backend prevents dispatch
   f.broker.registry.jobs[0].phase = "quiescing";
   assert.equal(effectsCoverageActive(await f.effects.inventory(f.scope)), false);
   await assert.rejects(f.effects.dispatch(runtimeRequest(f.scope)), /effects_recovery_required/);
+});
+test("a registered remote read blocks source guards before a physical probe has been reserved", async () => {
+  const f = fixture(); await f.effects.adopt(f.adoption);
+  assert.equal(effectsCoverageHasNoWriters(await f.effects.inventory(f.scope)), true);
+  f.broker.remoteReads = [{ target: { original: { ...f.scope, ownerId: "fixture", operationId: randomUUID(), attemptId: randomUUID(), backend: "broker",
+    inputDigest: "a".repeat(64), preparedDigest: "b".repeat(64) }, probeId: randomUUID(), permissionDigest: "c".repeat(64) }, cleanupFailed: false }];
+  assert.equal(effectsCoverageHasNoWriters(await f.effects.inventory(f.scope)), false);
+  f.broker.remoteReads = [];
+  assert.equal(effectsCoverageHasNoWriters(await f.effects.inventory(f.scope)), true);
 });
 test("a broker outage cannot become empty cleanup and does not skip other backend cleanup", async () => {
   const f = fixture(); await f.effects.adopt(f.adoption); f.brokerOutage(true);
