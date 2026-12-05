@@ -21,6 +21,8 @@ import { candidateManifest } from "../../src/service/job-candidate-contract.ts";
 import { readCandidateBlob } from "../../src/service/job-candidate-storage.ts";
 import { materializeCandidate, verifyMaterializedCandidate } from "../../src/service/job-candidate-materialization.ts";
 import { prepareCommitSource } from "../../src/service/job-commit-source.ts";
+import { encodeQualificationCommand, qualificationOutputText } from "../../src/service/job-qualification-result-contract.ts";
+import { JobPublication } from "../../src/service/job-publication.ts";
 
 /** This is a raw SQL boundary exercise inside a rolled-back savepoint. It
  * qualifies report storage and tamper checks, never container execution. */
@@ -86,7 +88,7 @@ export async function exerciseRunReports(db: PoolClient, input: { ownerId: strin
     try { yield* readCandidateBlob({ file, uid: process.getuid?.() ?? -1, device: (await file.stat({ bigint: true })).dev.toString(),
       bytes: entry.bytes, digest: entry.digest, format: manifest.request.format }); } finally { await file.close(); }
   } } };
-  for (const status of ["passed", "failed", "invalid_candidate"] as const) {
+  for (const [status,stdout,version] of [["passed","checked",1],["passed","checked",2],["failed","checked",2],["invalid_candidate","checked",2],["passed","checked\u0000 e\u0301 🪶",2]] as const) {
     await db.query("SAVEPOINT qualification_run_report");
     const prepared = { ...input.prepared, reportId: randomUUID() }, operationId = randomUUID(), attemptId = randomUUID(),
       check = qualificationCheckSchema.options[0].parse({ kind: "run", name: "Controlled SQL run receipt", command: "printf checked" }),
@@ -112,22 +114,31 @@ export async function exerciseRunReports(db: PoolClient, input: { ownerId: strin
       const parts = entry.path.split("/");
       for (let depth=1;depth<parts.length;depth++) await chmod(join(directory,...parts.slice(0,depth)),0o700);
     }
-    const report = qualificationRunReport.parse({ version: 1, kind: "run", reportId: prepared.reportId, target, candidate, checkName: check.name, checkDigest: canonicalDigest(check),
+    const command = {kind:"command",purpose:"test",exitCode:status === "failed" ? 1 : 0,signal:null,timedOut:false,
+      stdout:{text:stdout,totalBytes:Buffer.byteLength(stdout),truncated:false},stderr:{text:"",totalBytes:0,truncated:false}};
+    const report = qualificationRunReport.parse({ version, kind: "run", reportId: prepared.reportId, target, candidate, checkName: check.name, checkDigest: canonicalDigest(check),
       policyDigest: "8".repeat(64), finishedAt: new Date().toISOString(), imageId: "sha256:" + "7".repeat(64), source: receipt, sourceMountDigest: "6".repeat(64), postcondition,
       execution: { kind: "completed", exit: { containerId: "5".repeat(64), finishedAt: new Date().toISOString(), exitCode: 0, noDescendants: true, evidenceDigest: "4".repeat(64) },
-        command: { kind: "command", purpose: "test", exitCode: status === "failed" ? 1 : 0, signal: null, timedOut: false,
-          stdout: { text: "checked", totalBytes: 7, truncated: false }, stderr: { text: "", totalBytes: 0, truncated: false } } } });
+        command:version === 2 ? encodeQualificationCommand(command) : command } });
+    assert.ok(report.execution.kind === "completed");assert.equal(qualificationOutputText(report.execution.command.stdout),stdout);
     const completion = { kind: "completed", version: 2, target, result: qualificationNativeResult(report), evidence: { backend: "runtime", kind: "qualification_run", start: start.receipt, report } };
     assert.equal(JSON.parse(completion.result.text).status, status);
-    for (const corruption of ["source", "check", "start", "mount", "status"] as const) {
+    for (const corruption of ["source", "check", "start", "mount", "status", "output", "encoding"] as const) {
+      if (version === 1 && (corruption === "output" || corruption === "encoding")) continue;
       const value = structuredClone(completion);
+      let corrupt:unknown=value;
       if(corruption === "source")value.evidence.report.source.candidate.candidateId = randomUUID();
       if(corruption === "check")value.evidence.report.checkDigest = "0".repeat(64);
       if(corruption === "start")value.evidence.start.nonce = "0".repeat(64);
       if(corruption === "mount")value.evidence.report.sourceMountDigest = "unproven";
       if(corruption === "status")value.result.text = JSON.stringify({ ...JSON.parse(value.result.text), status: "running" });
+      if (corruption === "output" || corruption === "encoding") {
+        const report=value.evidence.report;assert.ok(report.version === 2 && report.execution.kind === "completed");
+        const stdout={...report.execution.command.stdout,...(corruption === "output" ? {bytes:"AB=="} : {encoding:"raw"})};
+        corrupt={...value,evidence:{...value.evidence,report:{...report,execution:{...report.execution,command:{...report.execution.command,stdout}}}}};
+      }
       await db.query("SAVEPOINT qualification_run_tamper");
-      await assert.rejects(db.query("UPDATE birbcrew_ts.job_operations SET state=$2 WHERE operation_id=$1",[operationId,JSON.stringify(value)]),/qualification/,corruption);
+      await assert.rejects(db.query("UPDATE birbcrew_ts.job_operations SET state=$2 WHERE operation_id=$1",[operationId,codingJson.stringify(corrupt)]),/qualification/,corruption);
       await db.query("ROLLBACK TO SAVEPOINT qualification_run_tamper");await db.query("RELEASE SAVEPOINT qualification_run_tamper");
     }
     const completed = await operations.completeEvidence(db, completion);
@@ -145,7 +156,17 @@ export async function exerciseRunReports(db: PoolClient, input: { ownerId: strin
     if (status === "invalid_candidate") {
       await assert.rejects(prepareCommitSource(db,{ ...selected, reportIds: [input.prepared.reportId] }),/operation_conflict/,
         "An invalid candidate remains ineligible even when only its earlier Not run report is selected");
-    } else assert.deepEqual((await prepareCommitSource(db,selected)).reports.map(report=>report.status),[status]);
+    } else {
+      assert.deepEqual((await prepareCommitSource(db,selected)).reports.map(report=>report.status),[status]);
+      // A selected report's exact output must survive the real SQL commit
+      // preparation boundary, including text PostgreSQL jsonb cannot encode.
+      const commitId=randomUUID(),request={kind:"commit_candidate",candidateId:candidate.candidateId,reportIds:[prepared.reportId],message:"Selected controlled run report"};
+      const publication=await new JobPublication().prepare(db,{ownerId:input.ownerId,jobId:scope.jobId,generation:scope.generation,operationId:commitId,request});
+      assert.ok(publication.kind === "prepared" && publication.prepared.version === 2);
+      await db.query(`INSERT INTO birbcrew_ts.job_operations(owner_id,job_id,episode_id,native_call_id,kind,operation_id,attempt_id,generation,input,input_digest,state,backend,capability,prepared_json,physical_start_protocol)
+        VALUES($1,$2,$3,'qualification-output-commit-boundary','commit_candidate',$4,$5,$6,$7,$8,'{"kind":"reserved"}','broker','local_commit',$9,'sql_nonce_v1')`,
+        [input.ownerId,scope.jobId,input.episodeId,commitId,randomUUID(),scope.generation,codingJson.stringify(request),canonicalDigest(request),canonical(publication.prepared)]);
+    }
     await db.query("ROLLBACK TO SAVEPOINT qualification_run_report");await db.query("RELEASE SAVEPOINT qualification_run_report");
   }
 }

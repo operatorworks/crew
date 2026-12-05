@@ -6,7 +6,7 @@ import { candidateMaterializationReceipt } from "./job-candidate-materialization
 import { candidateActor, observeCandidateSettlement } from "./job-candidate-lifecycle.ts";
 import { containerExitEvidence, effectScope } from "./job-operation-contract.ts";
 import { physicalStartTarget } from "./job-physical-start-contract.ts";
-import { qualificationCommandResult } from "./job-qualification-result-contract.ts";
+import { qualificationCommandResult, encodedQualificationCommandResult } from "./job-qualification-result-contract.ts";
 import { runtimeTermination as termination } from "./job-runtime-phase-contract.ts";
 
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
@@ -22,22 +22,28 @@ export const qualificationStorageWitness = z.strictObject({ version: z.literal(1
 });
 const base = z.strictObject({ version: z.literal(1), reportId: z.uuid(), target, candidate: candidateReceipt, checkDigest: digest,
   checkName: utf8Text(200).min(1), policyDigest: digest, finishedAt: z.iso.datetime() });
-export const qualificationRunReport = base.extend({ kind: z.literal("run"), imageId: z.string().regex(/^sha256:[a-f0-9]{64}$/),
+const run = base.omit({version:true}).extend({ kind: z.literal("run"), imageId: z.string().regex(/^sha256:[a-f0-9]{64}$/),
   source: candidateMaterializationReceipt, sourceMountDigest: digest,
-  execution: z.discriminatedUnion("kind", [
-    z.strictObject({ kind: z.literal("completed"), exit: containerExitEvidence, command: qualificationCommandResult }).refine(value => value.exit.exitCode === 0),
-    z.strictObject({ kind: z.literal("terminated"), termination }),
-  ]),
   postcondition: z.discriminatedUnion("kind", [
     z.strictObject({ kind: z.literal("unchanged"), metadataDigest: digest }),
     z.strictObject({ kind: z.literal("unproven"), evidenceDigest: digest }),
   ]),
-}).refine(value => canonicalDigest(value.source.candidate) === canonicalDigest(value.candidate) &&
-  (value.postcondition.kind !== "unchanged" || value.postcondition.metadataDigest === value.source.metadataDigest));
+});
+const sourceMatches=(value:z.infer<typeof run>)=>canonicalDigest(value.source.candidate) === canonicalDigest(value.candidate) &&
+  (value.postcondition.kind !== "unchanged" || value.postcondition.metadataDigest === value.source.metadataDigest);
+const legacyRun=run.extend({version:z.literal(1),execution:z.discriminatedUnion("kind",[
+  z.strictObject({kind:z.literal("completed"),exit:containerExitEvidence,command:qualificationCommandResult}).refine(value=>value.exit.exitCode === 0),
+  z.strictObject({kind:z.literal("terminated"),termination}),
+])}).refine(sourceMatches);
+const encodedRun=run.extend({version:z.literal(2),execution:z.discriminatedUnion("kind",[
+  z.strictObject({kind:z.literal("completed"),exit:containerExitEvidence,command:encodedQualificationCommandResult}).refine(value=>value.exit.exitCode === 0),
+  z.strictObject({kind:z.literal("terminated"),termination}),
+])}).refine(sourceMatches);
+export const qualificationRunReport=z.union([legacyRun,encodedRun]);
 export const qualificationNotRunReport = base.extend({ kind: z.literal("not_run"), reason: utf8Text(4096).min(1), witness: qualificationStorageWitness })
   .refine(value => value.witness.scope.jobId === value.target.jobId && value.witness.scope.generation === value.target.generation &&
     value.witness.policyDigest === value.policyDigest);
-export const qualificationReport = z.discriminatedUnion("kind", [qualificationRunReport, qualificationNotRunReport])
+export const qualificationReport = z.union([qualificationRunReport, qualificationNotRunReport])
   .refine(value => value.candidate.jobId === value.target.jobId && value.candidate.generation <= value.target.generation &&
     Buffer.byteLength(JSON.stringify(value)) <= 65536);
 

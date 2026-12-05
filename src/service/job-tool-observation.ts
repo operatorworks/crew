@@ -7,6 +7,7 @@ import { JobStore } from "./job-store.ts";
 import { toolDisplayText, toolTextPreview } from "./job-tool-text.ts";
 import { saveNativeResult } from "./job-native-results.ts";
 import { qualificationStatus } from "./job-qualification-report.ts";
+import { qualificationOutputText } from "./job-qualification-result-contract.ts";
 
 const commandResult = z.object({ kind: z.literal("command"), exitCode: z.int().min(0).max(255).nullable(), signal: z.string().nullable(), timedOut: z.boolean() });
 function parsedCommand(text: string) {
@@ -39,8 +40,8 @@ export async function appendToolObservation(db: PoolClient, operation: JobOperat
     `Check: ${qualification.checkName}`, `Status: ${status}`, `Report: ${qualification.reportId}`, `Candidate: ${qualification.candidate.candidateId}`, `Tree: ${qualification.candidate.treeDigest}`,
     ...(qualification.kind === "not_run" ? [`Reason: ${qualification.reason}`] : qualification.execution.kind === "completed" ?
       [`Exit code: ${qualification.execution.command.exitCode ?? qualification.execution.command.signal}`, `Timed out: ${qualification.execution.command.timedOut}`,
-        `Stdout (${qualification.execution.command.stdout.totalBytes} source bytes):\n${qualification.execution.command.stdout.text}`,
-        `Stderr (${qualification.execution.command.stderr.totalBytes} source bytes):\n${qualification.execution.command.stderr.text}`] : ["The check was cancelled."]),
+        `Stdout (${qualification.execution.command.stdout.totalBytes} source bytes):\n${qualificationOutputText(qualification.execution.command.stdout)}`,
+        `Stderr (${qualification.execution.command.stderr.totalBytes} source bytes):\n${qualificationOutputText(qualification.execution.command.stderr)}`] : ["The check was cancelled."]),
   ].join("\n\n")) : toolDisplayText(state.result.text), artifactId = randomUUID();
   const common = { artifactId, jobId, content, originalBytes: Buffer.byteLength(content), truncated: false, treeDigest: qualification?.candidate.treeDigest ?? null };
   const request = z.object({ purpose: z.enum(["inspect", "test", "build", "other"]) }).safeParse(operation.input).data;

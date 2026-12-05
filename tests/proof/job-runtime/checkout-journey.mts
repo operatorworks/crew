@@ -13,6 +13,7 @@ import { JobOperations } from "../../../src/service/job-operations.ts";
 import { JobExecutions } from "../../../src/service/job-executions.ts";
 import { candidateReceipt } from "../../../src/service/job-candidate-contract.ts";
 import { qualificationStatus } from "../../../src/service/job-qualification-report.ts";
+import { qualificationOutputText } from "../../../src/service/job-qualification-result-contract.ts";
 import { recoveryCardSchema } from "@birbcrew/client/contract";
 import type { DeviceAuth } from "../../../src/service/device-auth.ts";
 import type { MemberStore } from "../../../src/service/store.ts";
@@ -31,7 +32,7 @@ assert.equal(fs.existsSync(".git"),false);assert.ok(!fs.existsSync("/workspace")
 assert.throws(()=>fs.writeFileSync("README.md","forbidden"),e=>e.code==="EROFS"||e.code==="EACCES");
 assert.equal(fs.existsSync("/outputs/result.txt"),false);fs.writeFileSync("/outputs/result.txt","owned fresh output");
 assert.equal(fs.readFileSync("/outputs/result.txt","utf8"),"owned fresh output");
-console.log(JSON.stringify({readonlySourceWriteRefused:true,freshOutputsWritable:true,mutableWorkspaceAbsent:true,gitMetadataAbsent:true}));'`;
+console.log(JSON.stringify({readonlySourceWriteRefused:true,freshOutputsWritable:true,mutableWorkspaceAbsent:true,gitMetadataAbsent:true}));process.stderr.write(String.fromCharCode(0));'`;
 
 /** Controlled proposals pass through the actual offline Native SDK. All
  * effects, source selection, physical starts and result delivery remain real. */
@@ -172,7 +173,8 @@ export async function checkoutJourney(input: { store: MemberStore; auth: DeviceA
     assert.ok(checked.evidence.backend==="runtime" && "kind" in checked.evidence && checked.evidence.kind==="qualification_run");
     assert.equal(qualificationStatus(checked.evidence.report),"passed");assert.deepEqual(checked.evidence.report.candidate,copied.evidence.receipt);
     assert.ok(checked.evidence.report.execution.kind==="completed");
-    const output=JSON.parse(checked.evidence.report.execution.command.stdout.text);
+    const output=JSON.parse(qualificationOutputText(checked.evidence.report.execution.command.stdout));
+    assert.equal(qualificationOutputText(checked.evidence.report.execution.command.stderr),"\u0000");
     assert.deepEqual(output,{readonlySourceWriteRefused:true,freshOutputsWritable:true,mutableWorkspaceAbsent:true,gitMetadataAbsent:true});
     assert.ok(unsupported.evidence.backend==="runtime" && "kind" in unsupported.evidence && unsupported.evidence.kind==="qualification_not_run");
     assert.equal(qualificationStatus(unsupported.evidence.report),"not_run");assert.equal("exit" in unsupported.evidence,false);

@@ -16,6 +16,20 @@ import { physicalStartTarget } from "../../src/service/job-physical-start-contra
 import { qualificationWorkerPermit, qualificationWorkerInput } from "../../src/service/job-qualification-worker-contract.ts";
 import { jobOperationDescriptor } from "../../src/service/job-tool-catalog.ts";
 import type { JobBrokerClient } from "../../src/service/job-broker-client.ts";
+import { encodeQualificationCommand, encodedQualificationCommandResult, qualificationOutputText } from "../../src/service/job-qualification-result-contract.ts";
+
+test("qualification reports preserve null characters and exact UTF-8 bytes in JSON-safe output",()=>{
+  const text="\ufeffe\u0301 🪶\u0000\n",command={kind:"command",purpose:"test",exitCode:0,signal:null,timedOut:false,
+    stdout:{text,totalBytes:Buffer.byteLength(text),truncated:false},stderr:{text:"\u0000",totalBytes:1,truncated:false}};
+  const encoded=encodeQualificationCommand(command),stored=encodedQualificationCommandResult.parse(JSON.parse(JSON.stringify(encoded)));
+  assert.equal(qualificationOutputText(stored.stdout),text);assert.equal(qualificationOutputText(stored.stderr),"\u0000");
+  assert.equal(qualificationOutputText(command.stdout),text);assert.ok(!JSON.stringify(encoded).includes("\\u0000"));
+  for (const bytes of ["A","AA==\n","AB==","/w==",Buffer.alloc(32769,120).toString("base64")])
+    assert.equal(encodedQualificationCommandResult.safeParse({...encoded,stdout:{...encoded.stdout,bytes}}).success,false);
+  const largest={...command,stdout:{text:"x".repeat(32000),totalBytes:32000,truncated:true}};
+  assert.equal(qualificationOutputText(encodeQualificationCommand(largest).stdout),largest.stdout.text);
+  assert.throws(()=>encodeQualificationCommand({...command,stdout:{text:"\u0000".repeat(6000),totalBytes:6000,truncated:false}}));
+});
 
 async function removeOwned(path: string): Promise<void> {
   const info = await lstat(path);

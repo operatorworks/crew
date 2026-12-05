@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { z } from "zod";
+import { encodeQualificationCommand } from "./job-qualification-result-contract.ts";
 import { canonicalDigest } from "./canonical-json.ts";
 import { RuntimeState } from "./job-runtime-state.ts";
 import { runtimeTarget } from "./job-runtime-contract.ts";
@@ -226,10 +227,10 @@ export class RuntimeQualification {
     let postcondition: z.infer<typeof qualificationRunReport>["postcondition"];
     try { await this.files.source(target, this.signal(attempt)); postcondition = { kind: "unchanged", metadataDigest: original.receipt.metadataDigest }; }
     catch { postcondition = { kind: "unproven", evidenceDigest: canonicalDigest({ target, original: original.receipt, observedAt: new Date().toISOString(), sourceUnproven: true }) }; }
-    const report = qualificationRunReport.parse({ version: 1, kind: "run", reportId: attempt.prepared.reportId, target, candidate: attempt.prepared.source.read.candidate,
+    const report = qualificationRunReport.parse({ version: 2, kind: "run", reportId: attempt.prepared.reportId, target, candidate: attempt.prepared.source.read.candidate,
       checkDigest: canonicalDigest(attempt.request.check), checkName: attempt.request.check.name, policyDigest: state.snapshot().policyDigest,
       finishedAt: new Date().toISOString(), imageId: docker.config.imageId, source: original.receipt, sourceMountDigest: mounts.evidenceDigest,
-      execution: { kind: "completed", exit, command }, postcondition });
+      execution: { kind: "completed", exit, command:encodeQualificationCommand(command) }, postcondition });
     await this.removed(observed.Id);
     const finishing = runtimeQualificationRunAttempt.parse(await state.replace({ ...attempt, phase: { kind: "finishing", start: permit.start, report } }));
     return this.completeRun(finishing, permit.start, report);
