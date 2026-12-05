@@ -130,9 +130,9 @@ try {
       return{uid:process.getuid(),bytes,immutableOriginalBytes:true};});process.stdout.write(JSON.stringify(result));`);
   assert.equal(candidateStream.uid,4000);assert.equal(candidateStream.bytes,config.candidate.bytes);assert.equal(candidateStream.immutableOriginalBytes,true);
   assert.ok(config.candidate.bytes <= 1024 ** 2);
-  const wire = await broker.withCandidate(candidateRead,AbortSignal.timeout(10000),async source=>{
+  const { wire, manifest } = await broker.withCandidate(candidateRead,AbortSignal.timeout(10000),async source=>{
     const chunks:Uint8Array[]=[];for await(const bytes of candidateSourceBytes(source,AbortSignal.timeout(10000)))chunks.push(bytes);
-    return Buffer.concat(chunks);
+    return { wire: Buffer.concat(chunks), manifest: source.manifest };
   });
   const badSocket = join(socketParent,"candidate-malformed.sock"), modes = ["identity","receipt","missing_marker","wrong_marker","length","truncated"];
   let badMode = "", badRequests = 0;
@@ -216,7 +216,16 @@ try {
     assert.equal(forwarded, 1); await until(async () => !(await broker.inventory()).inflight.length);
     assert.deepEqual(await opened.state.snapshot(), before, "Lost transport replies cannot create another attempt or rewrite its receipt");
   } finally { await new Promise<void>(resolve => proxy.close(() => resolve())); await rm(proxyPath, { force: true }); }
-  const blocked = intent(true), target = brokerTarget.strip().parse(blocked), barrier = await pool.connect();
+  const actualCandidate = (await allocator.controlCandidates({ action: "status", scope: { jobId: config.sql.jobId, generation: 1 } })).registry.attempts.find(attempt => attempt.attemptId === config.candidate.attemptId);
+  assert.ok(actualCandidate);
+  const workspaceMetadata = await lstat(join(config.workspaces.poolPath, config.sql.jobId, "workspace"), { bigint: true });
+  const history = { manifest, recovered: actualCandidate, workspace: { device: String(workspaceMetadata.dev),
+    identity: { inode: String(workspaceMetadata.ino), birthtimeNs: String(workspaceMetadata.birthtimeNs) } } };
+  const blocked = brokerIntent.parse(await refusedJournal(config.sql.refused, "prepare_commit", { history }));
+  assert.deepEqual(await refusedJournal(config.sql.refused, "prepare_commit", { history }), blocked);
+  const target = brokerTarget.strip().parse(blocked), barrier = await pool.connect();
+  assert.equal(blocked.prepared.version, 2);
+  assert.deepEqual(await starts.inspect(target), { kind: "unclaimed" });
   try {
     await barrier.query("BEGIN"); await barrier.query("SELECT 1 FROM birbcrew_ts.coding_jobs WHERE job_id=$1 FOR UPDATE", [config.sql.jobId]);
     await broker.dispatch(blocked);
@@ -231,6 +240,8 @@ try {
     await barrier.query("ROLLBACK"); await stopping;
     assert.equal(await candidateDescriptors(), 0);
   } finally { await barrier.query("ROLLBACK"); barrier.release(); }
+  assert.deepEqual(await starts.inspect(target), { kind: "unclaimed" });
+  assert.deepEqual(await refusedJournal(config.sql.refused, "cancel", { target }), { cancelled: true });
   await broker.quiesce({ jobId: config.sql.jobId, generation: 1 });
   await assert.rejects(broker.withCandidate(candidateRead,AbortSignal.timeout(10000),async source=>{for await(const _ of source.blobs()){};}));
   const coverage = await broker.inventory(); assert.equal(coverage.inflight.length, 0);
@@ -365,6 +376,7 @@ try {
   orphan.stdin?.destroy(); orphan.kill("SIGKILL"); await orphanClosed;
   evidence = { productionDispatch: "passed", actualSqlClaimRefused: true, gatedNativeScopes: 3, deniedRequestsDidNotReadCredential: true,
     readApiRefusedMissingPermission: true, readStatusDidNotLaunch: true, actualPreparedReadTargets: 3, refusedReadsDidNotSpendSqlNonce: true,
+    actualPreparedQualifiedCommit: true, upstreamProducerHistory: "controlled", originalCaptureSqlAuthorized: false,
     deniedRequestsMadeNoWorkerResult: true, duplicateDidNotLaunch: true, stopWaitedForActualSqlAndCandidateDescriptors: true,
     sourceDescriptorsClosed: true, allThreeScopesPhysicallyDead: true, originalCloseReceiptsRetained: true, newBrokerCatalogTools: "read_github_issue,fetch_repository",
     candidateStream: { actualRootRetainedBytes: true, unprivilegedClientUid: candidateStream.uid, missingCandidateRefused: true, cancelledReadJoined: true, sealedReadRefused: true, malformedResponsesRejectedWithoutRetry: true },

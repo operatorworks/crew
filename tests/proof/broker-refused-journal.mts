@@ -19,11 +19,13 @@ import { parseCodingCheckpoint } from "../../src/service/pi-coding-state.ts";
 import { codingJson } from "../../src/service/coding-json.ts";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { effectsCleanup } from "../../src/service/job-effects-contract.ts";
+import { brokerHistoryInputs, qualifiedBrokerHistory } from "./broker-qualified-history.mts";
 
 const rpc = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("reserve"), ordinal: z.int().min(1).max(2), preparation: brokerWorkspacePreparation }),
   z.strictObject({ action: z.literal("cancel"), target: brokerTarget }),
   z.strictObject({ action: z.literal("release"), effects: effectsCleanup }),
+  z.strictObject({ action: z.literal("prepare_commit"), history: brokerHistoryInputs }),
 ]);
 
 /** Real prepared SQL rows deliberately remain reserved: inspection can report
@@ -31,7 +33,7 @@ const rpc = z.discriminatedUnion("action", [
  * decision or process evidence is synthesized by this fixture coordinator. */
 export async function refusedBrokerJournal(input: {
   store: MemberStore; pool: Pool; auth: DeviceAuth; authorization: string; ownerId: string; memberId: string;
-  installationId: string; role: "dispatch" | "facade"; reads: 1 | 2;
+  installationId: string; instanceId: string; role: "dispatch" | "facade"; reads: 1 | 2;
 }) {
   const jobs = new JobStore(), commands = new JobCommands(), executions = new JobExecutions(), journal = new JobOperations();
   const key = { ownerId: input.ownerId, jobId: randomUUID() }, commandId = randomUUID();
@@ -53,6 +55,7 @@ export async function refusedBrokerJournal(input: {
   const intents = new Map<number, Extract<ReturnType<typeof operationEffectDispatch>, { backend: "broker" }>["input"]>();
   const failures: unknown[] = [], token = randomUUID();
   let preparationDigest: string | undefined, tail = Promise.resolve();
+  let commitHistory: { digest: string; result: Promise<Awaited<ReturnType<typeof qualifiedBrokerHistory>>> } | undefined;
   const server = createServer((incoming, reply) => { void (async () => {
     assert.equal(incoming.method, "POST"); assert.equal(incoming.url, "/journal");
     assert.equal(incoming.headers.authorization, `Bearer ${token}`);
@@ -60,6 +63,13 @@ export async function refusedBrokerJournal(input: {
     for await (const chunk of incoming) { assert.ok(Buffer.isBuffer(chunk)); bytes += chunk.length; assert.ok(bytes <= 65536); chunks.push(chunk); }
     const value = rpc.parse(JSON.parse(Buffer.concat(chunks).toString("utf8")));
     const result = tail.then(async () => {
+      if (value.action === "prepare_commit") {
+        assert.equal(input.role, "dispatch"); assert.equal(intents.size, input.reads);
+        const digest = canonicalDigest(value.history);
+        commitHistory ??= { digest, result: qualifiedBrokerHistory({ store: input.store, pool: input.pool, execution,
+          installationId: input.installationId, instanceId: input.instanceId, history: value.history }) };
+        assert.equal(commitHistory.digest, digest); return (await commitHistory.result).intent;
+      }
       const response = await input.store.transaction(async db => {
         if (value.action === "release") {
           assert.equal(intents.size, input.reads);
@@ -69,7 +79,8 @@ export async function refusedBrokerJournal(input: {
           return { released: true };
         }
         if (value.action === "cancel") {
-          const intent = [...intents.values()].find(intent => intent.operationId === value.target.operationId);
+          const preparedCommit = commitHistory ? (await commitHistory.result).intent : null;
+          const intent = [...intents.values(), ...(preparedCommit ? [preparedCommit] : [])].find(intent => intent.operationId === value.target.operationId);
           assert.ok(intent); assert.deepEqual(brokerTarget.strip().parse(intent), value.target);
           const target = { ...key, generation: execution.generation, operationId: intent.operationId, attemptId: intent.attemptId };
           const { rows: [row] } = await db.query("SELECT physical_start_nonce FROM birbcrew_ts.job_operations WHERE operation_id=$1", [intent.operationId]);
@@ -117,12 +128,20 @@ export async function refusedBrokerJournal(input: {
     mapping: { [hostname + ":8743"]: `127.0.0.1:${address.port}` },
     async verify() {
       assert.deepEqual(failures, []); assert.equal(intents.size, input.reads);
+      const history = commitHistory ? await commitHistory.result : null;
+      assert.equal(!!history, input.role === "dispatch");
       const { rows: [row] } = await input.pool.query(`SELECT count(*)::int AS operations,count(physical_start_nonce)::int AS starts,
         count(*) FILTER(WHERE state->>'kind'='cancelled' AND state->>'reason'='execution_cancelled' AND delivered_at IS NOT NULL)::int AS delivered_cancellations
         FROM birbcrew_ts.job_operations WHERE job_id=$1`, [key.jobId]);
-      assert.deepEqual(row, { operations: input.reads, starts: 0, delivered_cancellations: input.reads });
+      assert.deepEqual(row, { operations: input.reads + (history ? 5 : 0), starts: history ? 4 : 0, delivered_cancellations: input.reads + (history ? 1 : 0) });
+      if (history) {
+        const { rows } = await input.pool.query(`SELECT operation_id::text AS id FROM birbcrew_ts.job_operations
+          WHERE job_id=$1 AND physical_start_nonce IS NOT NULL AND state->>'kind'='completed' AND delivered_at IS NOT NULL AND effect_result_receipt IS NOT NULL`, [key.jobId]);
+        assert.deepEqual(rows.map(row => row.id).sort(), history.physicalTargets.map(target => target.operationId).sort());
+      }
       const released = await input.store.transaction(db => executions.get(db, key)); assert.equal(released?.state.kind, input.role === "facade" ? "released" : "active");
-      return { actualPreparedSqlTargets: input.reads, committedPhysicalClaims: 0, cancellationsDelivered: input.reads,
+      return { actualPreparedSqlTargets: input.reads + (history ? 1 : 0), committedPhysicalClaims: history ? 4 : 0, cancellationsDelivered: input.reads + (history ? 1 : 0),
+        qualifiedCommit: history?.evidence ?? null,
         controlledNativeProposals: true, controlledModelWorkerLifecycle: true, actualExecutionSlotReleased: input.role === "facade" };
     },
     async close() { server.closeAllConnections(); await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())); await tail; },

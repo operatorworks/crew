@@ -57,6 +57,7 @@ const physicalStartConsumers = new Set([
   'src/service/job-broker.ts', 'src/service/job-runtime.ts', 'src/service/job-runtime-checkout.ts', 'src/service/job-runtime-qualification.ts', 'src/service/job-runtime-service.ts', 'src/service/job-workspace-allocation.ts', 'tests/service/job-physical-start.test.ts', 'tests/service/job-publication-read.test.ts', 'tests/service/job-publication-fetch.test.ts', 'tests/service/job-publication-checkout.test.ts', 'tests/service/job-publication-freeze-fixture.ts', 'tests/service/job-qualification-native-fixture.ts', 'tests/service/job-publication-commit-fixture.ts', 'tests/service/job-publication-push-fixture.ts', 'tests/service/recovery.test.ts',
 ].map(path => canonical(join(root, path))));
 physicalStartConsumers.add(canonical(join(root, 'tests/service/job-push-read-claim-fixture.ts')));
+physicalStartConsumers.add(canonical(join(root, 'tests/proof/broker-qualified-history.mts')));
 const brokerDispatcher = canonical(join(root, 'src/service/job-broker-dispatch.ts'));
 const brokerNativeModules = new Set(['job-broker-native-launch.ts', 'job-broker-native-output.ts'].map(path => canonical(join(root, 'src/service', path))));
 const brokerNativeConsumers = new Set(['job-broker-dispatch.ts', 'job-broker-read-dispatch.ts'].map(path => canonical(join(root, 'src/service', path))));

@@ -22,7 +22,7 @@ const image = await ensureImageSelector(imageId,arch === "arm64" ? "aarch64" : "
 const repository = new URL("../../",import.meta.url), prefix = "/opt/crew-candidate-allocator";
 const inputs: Array<{ path: string; digest: string }> = [];
 const hash = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
-for (const path of ["tests/proof/candidate-allocator-local.mts", "tests/proof/broker-dispatch-fixture.mts", "tests/proof/broker-refused-journal.mts", "tests/proof/broker-positive-journal.mts", "tests/proof/broker-programs-local.mts", "tests/proof/broker-fetch-seed.mts", "tests/proof/broker-github-witness.mts", "src/service/job-checkout-source.ts", "src/service/job-checkout-source-contract.ts", "tests/proof/checkout-source-guards.mts"]) inputs.push({ path, digest: hash(await readFile(new URL(path, repository))) });
+for (const path of ["tests/proof/candidate-allocator-local.mts", "tests/proof/broker-dispatch-fixture.mts", "tests/proof/broker-refused-journal.mts", "tests/proof/broker-qualified-history.mts", "tests/proof/broker-positive-journal.mts", "tests/proof/broker-programs-local.mts", "tests/proof/broker-fetch-seed.mts", "tests/proof/broker-github-witness.mts", "src/service/job-checkout-source.ts", "src/service/job-checkout-source-contract.ts", "tests/proof/checkout-source-guards.mts"]) inputs.push({ path, digest: hash(await readFile(new URL(path, repository))) });
 const { httpHooks } = createHttpHooks({ allowedHosts: [] });
 let vm: VM | null = null, pid: number | null = null, birth: string | null = null;
 async function observedBirth(target: number) {

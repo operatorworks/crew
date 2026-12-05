@@ -36,7 +36,7 @@ export async function brokerDispatchDatabase() {
     await store.transaction(db => journal.claimStart(db, { ...scope, operationId: operation.operationId, attemptId: operation.attemptId, firstStart: "sql_nonce_v1" }));
     const { rows: [control] } = await pool.query('SELECT installation_id AS "installationId",instance_id AS "instanceId" FROM birbcrew_ts.recovery_control WHERE singleton');
     const before = await pool.query("SELECT to_jsonb(operation) AS value FROM birbcrew_ts.job_operations operation WHERE operation_id=$1",[operation.operationId]);
-    const refusedInput = { store, pool, auth, authorization: actor.header, ownerId: actor.ownerId, memberId: member.memberId, installationId: control.installationId };
+    const refusedInput = { store, pool, auth, authorization: actor.header, ownerId: actor.ownerId, memberId: member.memberId, installationId: control.installationId, instanceId: control.instanceId };
     refused = await refusedBrokerJournal({ ...refusedInput, role: "dispatch", reads: 2 });
     facade = await refusedBrokerJournal({ ...refusedInput, role: "facade", reads: 1 });
     witness=await githubReadWitness();
@@ -53,8 +53,8 @@ export async function brokerDispatchDatabase() {
       async verify() {
         assert.deepEqual((await pool.query("SELECT to_jsonb(operation) AS value FROM birbcrew_ts.job_operations operation WHERE operation_id=$1",[operation.operationId])).rows, before.rows);
         const { rows: [row] } = await pool.query("SELECT count(*)::int AS claims FROM birbcrew_ts.job_operations WHERE physical_start_nonce IS NOT NULL");
-        assert.equal(row.claims, 2);
-        return { actualSqlRefusedUnpreparedBroker:true,logicalRuntimeRowUnchanged:true,refusedPreparedReads:await qualifiedRefused.verify(),facadePreparedRead:await qualifiedFacade.verify(),...await qualifiedPositive.verify({kind:"read_issue",body:qualifiedWitness.body}),fetchProof:await qualifiedFetch.verify({kind:"fetch",commit:seed.commit}),committedPhysicalClaims:2,githubWitness:qualifiedWitness.verify(),qualifiedPrograms:qualifiedWitness.evidence };
+        assert.equal(row.claims, 6);
+        return { actualSqlRefusedReservedBroker:true,logicalRuntimeRowUnchanged:true,refusedPreparedReads:await qualifiedRefused.verify(),facadePreparedRead:await qualifiedFacade.verify(),...await qualifiedPositive.verify({kind:"read_issue",body:qualifiedWitness.body}),fetchProof:await qualifiedFetch.verify({kind:"fetch",commit:seed.commit}),committedPhysicalClaims:6,githubWitness:qualifiedWitness.verify(),qualifiedPrograms:qualifiedWitness.evidence };
       } };
   } catch (error) { await close(); throw error; }
 }
