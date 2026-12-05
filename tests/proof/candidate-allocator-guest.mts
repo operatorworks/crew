@@ -81,7 +81,7 @@ async function stop() {
 }
 const brokerMode = process.argv[2] === "--broker-workspaces";
 const dispatchMode = process.argv.includes("--broker-dispatch");
-const sqlFixture = dispatchMode ? z.object({ jobId: z.uuid(), installationId: z.uuid() }).parse(JSON.parse(await readFile("/run/crew-broker-dispatch-owned.json", "utf8"))) : null;
+const sqlFixture = dispatchMode ? z.object({ jobId: z.uuid(), installationId: z.uuid(), adoptionId: z.uuid() }).parse(JSON.parse(await readFile("/run/crew-broker-dispatch-owned.json", "utf8"))) : null;
 let publicBrokerMount: string | null = null;
 let publicBrokerMounted = false;
 let brokerEvidence: unknown = null;
@@ -104,7 +104,7 @@ try {
     execution: { uid: 1000, gid: 1000, writableUid: 65536, writableGid: 65536 },
     limits: { bytes: 8 * 1024 ** 2, inodes: 512, reserveBytes: 64 * 1024 ** 2, reserveInodes: 32, maxJobs: process.argv.includes("--broker-dispatch") ? 5 : 4, serviceReserveBytes: 64 * 1024 ** 2 } });
   await writeFile(configPath,JSON.stringify(config),{ mode: 0o600 }); await start();
-  const jobId = sqlFixture?.jobId ?? randomUUID(), scope = { jobId, generation: 1 }, adoption = { jobId, previousGeneration: 0, adoptionId: randomUUID() };
+  const jobId = sqlFixture?.jobId ?? randomUUID(), scope = { jobId, generation: 1 }, adoption = { jobId, previousGeneration: 0, adoptionId: sqlFixture?.adoptionId ?? randomUUID() };
   const beforeWrongPool = await readFile(join(state, "registry.json"));
   assert.equal((await call("/v1/candidate-control", { action: "adopt", adoption }, "0".repeat(64))).status, 503);
   assert.deepEqual(await readFile(join(state, "registry.json")), beforeWrongPool);

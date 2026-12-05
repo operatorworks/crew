@@ -27,11 +27,13 @@ import { checkoutSourceSelection } from "../../src/service/job-checkout-source-c
 import { candidateSourceBytes } from "../../src/service/job-candidate-stream.ts";
 import { syntheticPushReadback } from "../service/job-push-readback-fixture.ts";
 import { pushReadPermissionTarget } from "../../src/service/job-push-readback-contract.ts";
+import { JobPhysicalStarts } from "../../src/service/job-physical-start.ts";
 
 assert.equal(process.getuid?.(), 0); assert.equal(process.argv[2], "--config");
 assert.equal(process.argv[1], "/opt/crew-candidate-allocator/tests/proof/broker-dispatch-driver.mts");
 const positiveScope=z.strictObject({jobId:z.uuid(),generation:z.literal(1),adoptionId:z.uuid(),endpoint:z.url(),token:z.string().min(1)});
-const sql = z.object({ connectionString: z.string(), installationId: z.uuid(), instanceId: z.uuid(), ownerId: z.string(), jobId: z.uuid(), generation: z.literal(1), operationId: z.uuid(), attemptId: z.uuid(),positive:positiveScope,positiveFetch:positiveScope });
+const journalEndpoint = positiveScope.omit({ generation: true, adoptionId: true });
+const sql = z.object({ connectionString: z.string(), installationId: z.uuid(), instanceId: z.uuid(), ownerId: z.string(), jobId: z.uuid(), generation: z.literal(1), adoptionId:z.uuid(), refused:positiveScope,facade:positiveScope,positive:journalEndpoint,positiveFetch:journalEndpoint });
 const sshSource=z.strictObject({kind:z.literal("ssh_files"),identityFile:z.string(),knownHostsFile:z.string(),ownerUid:z.literal(1000)});
 const config = z.strictObject({ sql, ssh:sshSource, directory: z.string(), executionUid: z.literal(1000), credentialsFile: z.string(), workspaces: workspaceClientConfiguration,
   dispatch: brokerDispatchConfiguration, lease: brokerWorkspaceLease, candidate: candidateReceipt }).parse(JSON.parse(await readFile(process.argv[3], "utf8")));
@@ -55,6 +57,7 @@ assert.ok((await initial.state.snapshot()).jobs.every(job => cleanupJobs.include
 const opened = await openJobBroker(serviceConfig);
 const server = await jobBrokerServer(opened.broker, opened.api), broker = new JobBrokerClient(opened.api);
 const pool = new Pool({ connectionString: config.sql.connectionString, application_name: "crew-broker-start-fixture", max: 4, connectionTimeoutMillis: 5000, query_timeout: 10000 });
+const allocator = new JobWorkspaces(config.workspaces);
 async function until(check: () => Promise<boolean>) {
   for (let tries = 0; ; tries++) {
     try { if (await check()) return; } catch (error) { if (!(error instanceof BrokerClientRefused && error.code === "broker_recovery_required")) throw error; }
@@ -65,14 +68,19 @@ async function candidateDescriptors() {
   const links = await Promise.allSettled((await readdir("/proc/self/fd")).map(fd => readlink(`/proc/self/fd/${fd}`)));
   return links.filter(link => link.status === "fulfilled" && (link.value === join(config.workspaces.poolPath, config.sql.jobId) || link.value.includes("/candidates"))).length;
 }
-function intent(commit: boolean, original = false) {
+async function refusedJournal(scope: z.infer<typeof positiveScope>, action: string, value: object) {
+  const response = await fetch(scope.endpoint, { method: "POST", headers: { Authorization: `Bearer ${scope.token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ action, ...value }), signal: AbortSignal.timeout(15000) });
+  assert.equal(response.status, 200); return response.json();
+}
+function intent(commit: boolean) {
   const author = { name: "Owned dispatch fixture", email: "fixture@example.invalid", unixSeconds: 1700000000 };
   const prepared = brokerPrepared.parse({ version: 1, backend: "broker", kind: commit ? "commit_candidate" : "read_github_issue", descriptorDigest: "e".repeat(64),
     bindingRevision: 1, authorizationDigest: "f".repeat(64), workspaceLeaseDigest: canonicalDigest(config.lease), recipe: commit ? {
       kind: "commit", candidate: config.candidate, plan: { format: config.candidate.gitTree.format, tree: config.candidate.gitTree, parent: null, author, committer: author, message: "Must remain gated" } } : {
       kind: "read_issue", plan: { repository: { host: "github.com", owner: "fixture", name: "repository" }, number: 1 } } });
   return brokerIntent.parse({
-    ownerId: config.sql.ownerId, jobId: config.sql.jobId, generation: 1, operationId: original ? config.sql.operationId : randomUUID(), attemptId: original ? config.sql.attemptId : randomUUID(),
+    ownerId: config.sql.ownerId, jobId: config.sql.jobId, generation: 1, operationId: randomUUID(), attemptId: randomUUID(),
     backend: "broker", inputDigest: "a".repeat(64), preparedDigest: canonicalDigest(prepared), prepared });
 }
 let evidence: unknown;
@@ -84,7 +92,7 @@ try {
   const original = await opened.state.snapshot(), alien = new JobBrokerClient({ ...opened.api, identity: { ...opened.api.identity, instanceId: randomUUID() } });
   await assert.rejects(alien.adopt({ jobId: randomUUID(), previousGeneration: 0, adoptionId: randomUUID() }), error => error instanceof BrokerClientRefused && error.code === "broker_conflict");
   assert.deepEqual(await opened.state.snapshot(), original, "A wrong service epoch must be rejected before changing authority");
-  const adoptionId = randomUUID(), adopted = await broker.adopt({ jobId: config.sql.jobId, previousGeneration: 0, adoptionId }); assert.equal(adopted.generation, 1);
+  const adoptionId = config.sql.adoptionId, adopted = await broker.adopt({ jobId: config.sql.jobId, previousGeneration: 0, adoptionId }); assert.equal(adopted.generation, 1);
   const before = await lstat(config.credentialsFile, { bigint: true });
   const sshBefore=await Promise.all([config.ssh.identityFile,config.ssh.knownHostsFile].map(path=>lstat(path,{bigint:true})));
   async function sshSourcesUnloaded() {
@@ -180,13 +188,19 @@ try {
     assert.equal((await pendingOutcome)[0].status, "rejected"); await pendingStop;
     assert.equal((await broker.inventory()).preparations.length, 0);
   } finally { allocationReady.resolve(); await Promise.allSettled([pendingOutcome, pendingStop]); JobWorkspaces.prototype.allocateBroker = originalAllocate; }
-  const originalIntent = intent(true, true);
-  for (const value of [originalIntent, intent(false)]) {
+  const originalIntent = brokerIntent.parse(await refusedJournal(config.sql.refused, "reserve", { ordinal: 1, preparation: workspace }));
+  assert.deepEqual(await refusedJournal(config.sql.refused, "reserve", { ordinal: 1, preparation: workspace }), originalIntent);
+  const starts = new JobPhysicalStarts(pool);
+  for (const ordinal of [1, 2]) {
+    const value = ordinal === 1 ? originalIntent : brokerIntent.parse(await refusedJournal(config.sql.refused, "reserve", { ordinal, preparation: workspace }));
+    assert.deepEqual(await starts.inspect(brokerTarget.strip().parse(value)), { kind: "unclaimed" });
     assert.equal((await broker.dispatch(value)).phase.kind, "intent");
     await until(async () => !(await broker.inventory()).inflight.length);
     const saved = await broker.status(brokerTarget.strip().parse(value));
     assert.ok(saved.phase.kind === "uncertain" && saved.phase.death && saved.phase.launch.kind === "gated");
     await assert.rejects(broker.acknowledge({ ...brokerTarget.strip().parse(value), resultDigest: "0".repeat(64) }), error => error instanceof BrokerClientRefused && error.code === "broker_recovery_required");
+    assert.deepEqual(await starts.inspect(brokerTarget.strip().parse(value)), { kind: "unclaimed" });
+    assert.deepEqual(await refusedJournal(config.sql.refused, "cancel", { target: brokerTarget.strip().parse(value) }), { cancelled: true });
   }
   const proxyPath = socketParent + "/lost-reply.sock"; let forwarded = 0;
   const proxy = createServer(async (request, response) => {
@@ -240,8 +254,8 @@ try {
   assert.deepEqual(denied, { uid: 2000, code: "EACCES" });
   // The runtime metadata in this composition is controlled. Broker IPC,
   // allocator IPC, the SQL denial and the native broker scope are actual.
-  const allocator = new JobWorkspaces(config.workspaces), originalAllocator = await allocator.controlCandidates({ action: "status", scope: { jobId: config.sql.jobId, generation: 1 } });
-  const facadeJob = randomUUID(), facadeScope = { jobId: facadeJob, generation: 1 };
+  const originalAllocator = await allocator.controlCandidates({ action: "status", scope: { jobId: config.sql.jobId, generation: 1 } });
+  const facadeJob = config.sql.facade.jobId, facadeScope = { jobId: facadeJob, generation: 1 };
   const controlledRuntime = runtimeCoverage.parse({ registry: { version: 2, installationId: config.sql.installationId, policyDigest: "8".repeat(64),
     jobs: [], attempts: [], network: null }, containers: [], orphanedContainerIds: [], changedContainerIds: [], network: { proxies: [], networks: [], unverifiedResources: [] } });
   const unusedRuntime = async () => { throw new Error("This Root composition does not dispatch a Docker runtime"); };
@@ -255,11 +269,11 @@ try {
       async quiesce() { controlledRuntime.registry.jobs[0].phase = "quiesced"; },
       dispatchQualification: unusedRuntime, dispatchCheckout: unusedRuntime, dispatch: unusedRuntime, status: unusedRuntime, acknowledge: unusedRuntime, captureWorkspace: unusedRuntime,
     } });
-  await effects.adopt({ jobId: facadeJob, previousGeneration: 0, adoptionId: randomUUID() });
-  const facadeLease = await allocator.allocateBroker(facadeJob), facadeBase = intent(false);
-  const facadePrepared = { ...facadeBase.prepared, workspaceLeaseDigest: canonicalDigest(facadeLease) };
-  const facadeIntent = brokerIntent.parse({ ...facadeBase, ...facadeScope, prepared: facadePrepared, preparedDigest: canonicalDigest(facadePrepared) });
+  await effects.adopt({ jobId: facadeJob, previousGeneration: 0, adoptionId: config.sql.facade.adoptionId });
+  const facadePreparation = await broker.prepareWorkspace({ ...facadeScope, adoptionId: config.sql.facade.adoptionId });
+  const facadeIntent = brokerIntent.parse(await refusedJournal(config.sql.facade, "reserve", { ordinal: 1, preparation: facadePreparation }));
   const facadeTarget = brokerTarget.strip().parse(facadeIntent);
+  assert.deepEqual(await starts.inspect(facadeTarget), { kind: "unclaimed" });
   assert.equal((await effects.dispatch({ backend: "broker", input: facadeIntent })).attempt.phase.kind, "intent");
   await until(async () => {
     const observation = await effects.status({ backend: "broker", input: facadeTarget });
@@ -268,19 +282,22 @@ try {
   const facadeCleanup = await effects.quiesce(facadeScope); assert.equal(facadeCleanup.kind, "quiesced");
   const actualFacadeAttempt = facadeCleanup.coverage.broker.registry.attempts.find(attempt => attempt.attemptId === facadeIntent.attemptId);
   assert.ok(actualFacadeAttempt?.phase.kind === "uncertain" && actualFacadeAttempt.phase.death);
+  assert.deepEqual(await starts.inspect(facadeTarget), { kind: "unclaimed" });
+  assert.deepEqual(await refusedJournal(config.sql.facade, "cancel", { target: facadeTarget }), { cancelled: true });
+  assert.deepEqual(await refusedJournal(config.sql.facade, "release", { effects: facadeCleanup }), { released: true });
   assert.equal(facadeCleanup.coverage.allocator.registry.authority?.phase, "quiesced");
   await assert.rejects(effects.dispatch({ backend: "broker", input: facadeIntent }), /effects_recovery_required/);
   assert.equal((await lstat(config.credentialsFile, { bigint: true })).atimeNs, before.atimeNs);
   let artifactProof: Awaited<ReturnType<typeof qualifyBrokerArtifacts>> | null = null;
-  async function positiveOperation(positive:z.infer<typeof positiveScope>, expectedKind:"read_issue"|"fetch") {
+  async function positiveOperation(endpoint:z.infer<typeof journalEndpoint>, expectedKind:"read_issue"|"fetch") {
   const report=(stage:string)=>process.stderr.write(JSON.stringify({event:"owned_positive_step",kind:expectedKind,stage})+"\n");
   async function journal(action:string,value:object) {
-    const response=await fetch(positive.endpoint,{method:"POST",headers:{Authorization:`Bearer ${positive.token}`,"Content-Type":"application/json"},body:JSON.stringify({action,...value}),signal:AbortSignal.timeout(15000)});
+    const response=await fetch(endpoint.endpoint,{method:"POST",headers:{Authorization:`Bearer ${endpoint.token}`,"Content-Type":"application/json"},body:JSON.stringify({action,...value}),signal:AbortSignal.timeout(15000)});
     assert.equal(response.status,200);return response.json();
   }
+  const positive = positiveScope.parse({ ...endpoint, ...z.strictObject({ generation: z.literal(1), adoptionId: z.uuid() }).parse(await journal("acquire", {})) });
   report("adopt");
-  await allocator.controlCandidates({ action: "adopt", adoption: { jobId: positive.jobId, previousGeneration: 0, adoptionId: positive.adoptionId } });
-  await broker.adopt({jobId:positive.jobId,previousGeneration:0,adoptionId:positive.adoptionId});
+  await effects.adopt({ jobId: positive.jobId, previousGeneration: 0, adoptionId: positive.adoptionId });
   report("prepare_workspace");
   const actualPreparation=await broker.prepareWorkspace({jobId:positive.jobId,generation:1,adoptionId:positive.adoptionId});
   report("prepare_sql");
@@ -326,7 +343,8 @@ try {
     return;
   }
   report("terminate");
-  await broker.terminate({jobId:positive.jobId,generation:1});await broker.quiesce({jobId:positive.jobId,generation:1});
+  const cleanup = await effects.quiesce({jobId:positive.jobId,generation:1});
+  assert.deepEqual(await journal("release", { effects: cleanup }), { released: true });
   }
   await positiveOperation(config.sql.positive,"read_issue");
   await sshSourcesUnloaded();
@@ -346,7 +364,7 @@ try {
   await assert.rejects(opened.broker.dispatch(intent(false)), /broker_recovery_required/);
   orphan.stdin?.destroy(); orphan.kill("SIGKILL"); await orphanClosed;
   evidence = { productionDispatch: "passed", actualSqlClaimRefused: true, gatedNativeScopes: 3, deniedRequestsDidNotReadCredential: true,
-    readApiRefusedMissingPermission: true, readStatusDidNotLaunch: true,
+    readApiRefusedMissingPermission: true, readStatusDidNotLaunch: true, actualPreparedReadTargets: 3, refusedReadsDidNotSpendSqlNonce: true,
     deniedRequestsMadeNoWorkerResult: true, duplicateDidNotLaunch: true, stopWaitedForActualSqlAndCandidateDescriptors: true,
     sourceDescriptorsClosed: true, allThreeScopesPhysicallyDead: true, originalCloseReceiptsRetained: true, newBrokerCatalogTools: "read_github_issue,fetch_repository",
     candidateStream: { actualRootRetainedBytes: true, unprivilegedClientUid: candidateStream.uid, missingCandidateRefused: true, cancelledReadJoined: true, sealedReadRefused: true, malformedResponsesRejectedWithoutRetry: true },

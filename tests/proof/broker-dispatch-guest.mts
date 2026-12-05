@@ -71,7 +71,7 @@ export async function qualifyBrokerDispatch(workspaces: z.infer<typeof workspace
     child.stderr?.on("data", bytes => { stderr += bytes.toString(); assert.ok(Buffer.byteLength(stderr) < 65536); });
     await closed; assert.equal(child.exitCode, 0, stderr);
     const verified = z.strictObject({ productionDispatch: z.literal("passed"), actualSqlClaimRefused: z.literal(true), gatedNativeScopes: z.literal(3), deniedRequestsDidNotReadCredential: z.literal(true),
-      readApiRefusedMissingPermission: z.literal(true), readStatusDidNotLaunch: z.literal(true),
+      readApiRefusedMissingPermission: z.literal(true), readStatusDidNotLaunch: z.literal(true), actualPreparedReadTargets: z.literal(3), refusedReadsDidNotSpendSqlNonce: z.literal(true),
       candidateStream: z.strictObject({ actualRootRetainedBytes: z.literal(true), unprivilegedClientUid: z.literal(4000), missingCandidateRefused: z.literal(true), cancelledReadJoined: z.literal(true), sealedReadRefused: z.literal(true), malformedResponsesRejectedWithoutRetry: z.literal(true) }),
       deniedRequestsMadeNoWorkerResult: z.literal(true), duplicateDidNotLaunch: z.literal(true), stopWaitedForActualSqlAndCandidateDescriptors: z.literal(true),
       sourceDescriptorsClosed: z.literal(true), allThreeScopesPhysicallyDead: z.literal(true), originalCloseReceiptsRetained: z.literal(true), newBrokerCatalogTools: z.literal("read_github_issue,fetch_repository"),
