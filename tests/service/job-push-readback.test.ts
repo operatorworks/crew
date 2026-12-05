@@ -1,0 +1,105 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import test from "node:test";
+import { canonicalDigest } from "../../src/service/canonical-json.ts";
+import { pushReadObservationMatches, pushReadPermission, pushReadReceipt, verifiedPushReadReceipt,
+  pushReconciledCompletion, pushReconciledRetirement, pushReadbackPolicy, pushReadTerminal,
+  pushReadbackJournal, pushReadbackProgress } from "../../src/service/job-push-readback-contract.ts";
+import { syntheticPushReadback } from "./job-push-readback-fixture.ts";
+
+test("reconciled push preserves actual or unobserved original exits separately from the successful reader", () => {
+  const exits = [{ kind: "unobserved" }, { kind: "exit", code: 0 }, { kind: "exit", code: 23 }, { kind: "signal", signal: 9 }] satisfies Array<NonNullable<Parameters<typeof syntheticPushReadback>[0]>["exit"]>;
+  for (const exit of exits) {
+    const { original, read, completion } = syntheticPushReadback({ exit });
+    const parsed = pushReconciledCompletion.parse(JSON.parse(JSON.stringify(completion)));
+    assert.deepEqual(parsed.evidence.original.exit, exit);
+    assert.deepEqual(parsed.evidence.read.exit, { kind: "exit", code: 0 });
+    assert.notEqual(original.handle.attemptId, read.handle.attemptId);
+    assert.equal(parsed.result.isError, false);
+    const retirement = pushReconciledRetirement.parse({ version: 3, target: parsed.target, resultDigest: canonicalDigest(parsed.result),
+      completionDigest: canonicalDigest(parsed), retired: { backend: "broker", receipt: { kind: "push_readback", completion: parsed } } });
+    assert.deepEqual(pushReconciledRetirement.parse(JSON.parse(JSON.stringify(retirement))), retirement);
+    assert.equal(pushReconciledRetirement.safeParse({ ...retirement, completionDigest: "0".repeat(64) }).success, false);
+  }
+});
+
+test("readback permissions and receipts reject swapped scope, gate, exit, target and original proof", () => {
+  const { original, permission, read, completion } = syntheticPushReadback();
+  for (const changed of [{ ...permission, probeId: original.target.attemptId },
+    { ...permission, claimBy: permission.windowDeadline }, { ...permission, plan: { ...permission.plan, operationId: randomUUID() } }]) {
+    assert.equal(pushReadPermission.safeParse(changed).success, false);
+  }
+  for (const changed of [
+    { ...read, start: { ...read.start, nonce: "0".repeat(64) } },
+    { ...read, start: { ...read.start, instanceId: randomUUID() } },
+    { ...read, start: { ...read.start, readEpoch: read.start.readEpoch - 1 } },
+    { ...read, start: { ...read.start, claimedAt: permission.claimBy } },
+    { ...read, handle: { ...read.handle, views: { ...read.handle.views, mode: "mutation" } } },
+    { ...read, handle: { ...read.handle, attemptId: original.target.attemptId } },
+    { ...read, handle: { ...read.handle, workspaceLeaseDigest: "0".repeat(64) } },
+    { ...read, death: original.death }, { ...read, exit: { kind: "signal", signal: 9 } },
+    { ...read, observation: { ...read.observation, target: { ...read.observation.target, hex: "0".repeat(64) } } },
+  ]) assert.equal(pushReadReceipt.safeParse(changed).success, false);
+  assert.equal(pushReconciledCompletion.safeParse({ ...completion, result: { ...completion.result, isError: true } }).success, false);
+  assert.equal(pushReconciledCompletion.safeParse({ ...completion, evidence: { ...completion.evidence,
+    original: { ...original, exit: { kind: "exit", code: 0 } } } }).success, false);
+});
+
+test("inconclusive reads remain observations without an eligible semantic push result", () => {
+  const { read, completion } = syntheticPushReadback(), ref = read.observation.ref;
+  for (const observation of [{ kind: "absent", ref }, { kind: "unavailable", ref, reason: "transport_unproven" },
+    { kind: "unchanged", ref, observed: read.permission.plan.expectedOld },
+    { kind: "conflict", ref, observed: { format: "sha256", hex: "1".repeat(64) } }]) {
+    const parsed = pushReadReceipt.parse({ ...read, observation });
+    assert.equal(verifiedPushReadReceipt.safeParse(parsed).success, false);
+    assert.equal(pushReconciledCompletion.safeParse({ ...completion, evidence: { ...completion.evidence, read: parsed } }).success, false);
+  }
+  const noop = syntheticPushReadback({ noop: true }).read;
+  assert.equal(pushReadObservationMatches(noop.permission.plan, noop.observation), true);
+  assert.equal(pushReadObservationMatches(noop.permission.plan, { kind: "unchanged", ref: noop.observation.ref, observed: noop.permission.plan.target }), false);
+});
+
+test("bounded full actor inventories fit the reserved readback receipt and retirement bytes", () => {
+  const { read, completion } = syntheticPushReadback({ maximal: true });
+  const retirement = pushReconciledRetirement.parse({ version: 3, target: completion.target, resultDigest: canonicalDigest(completion.result),
+    completionDigest: canonicalDigest(completion), retired: { backend: "broker", receipt: { kind: "push_readback", completion } } });
+  assert.ok(Buffer.byteLength(JSON.stringify(read)) <= pushReadbackPolicy.receiptBytes);
+  assert.ok(Buffer.byteLength(JSON.stringify({ read, retirement })) < pushReadbackPolicy.reserveBytes);
+  const excess = { ...read.death, observedProcesses: [...read.death.observedProcesses, { ...read.handle.worker, pid: 123 }] };
+  const { evidenceDigest: _, ...facts } = excess;
+  assert.equal(pushReadReceipt.safeParse({ ...read, death: { ...facts, evidenceDigest: canonicalDigest(facts) } }).success, false);
+});
+
+test("Stop closes admission while preserving an exact observation accepted before its seal", () => {
+  const { original, permission, read } = syntheticPushReadback();
+  const initial = pushReadbackJournal.parse({ version: 1, revision: 1, openedAt: permission.reservedAt, deadline: permission.windowDeadline,
+    original, readEpoch: permission.readEpoch, installationReadEpoch: permission.installationReadEpoch, probes: [], closure: null, verified: null });
+  assert.deepEqual(pushReadbackProgress(initial), { kind: "waiting", nextDueAt: permission.reservedAt });
+  const reserved = pushReadbackJournal.parse({ ...initial, revision: 2, probes: [{ kind: "reserved", permission, start: null }] });
+  assert.deepEqual(pushReadbackProgress(reserved), { kind: "probing", probeId: permission.probeId });
+  const acceptedAt = read.death.observedAt;
+  const settled = { kind: "settled", permission, start: read.start, recordedAt: acceptedAt, terminal: { kind: "read", receipt: read } };
+  const selected = { probeId: permission.probeId, acceptedAt };
+  const verified = pushReadbackJournal.parse({ ...reserved, revision: 3, probes: [settled], verified: selected });
+  assert.deepEqual(pushReadbackProgress(verified), { kind: "verified", ...selected });
+  const closure = { reason: "stopped", closedAt: new Date(Date.parse(acceptedAt) + 1000).toISOString() };
+  const stopped = pushReadbackJournal.parse({ ...verified, revision: 4, closure });
+  assert.deepEqual(stopped.verified, verified.verified);
+  assert.deepEqual(pushReadbackProgress(stopped), { kind: "closed", ...closure });
+  const earlyClosure = { ...closure, closedAt: permission.reservedAt };
+  assert.equal(pushReadbackJournal.safeParse({ ...stopped, closure: earlyClosure }).success, false);
+  assert.equal(pushReadbackJournal.safeParse({ ...stopped, closure: earlyClosure, verified: null }).success, true,
+    "A late exact observation is retained diagnostically without promotion");
+});
+
+test("an interrupted reader retains its real gate and death without acquiring a remote fact", () => {
+  const { permission, read } = syntheticPushReadback();
+  const terminal = pushReadTerminal.parse({ kind: "interrupted", receipt: { version: 1, permission,
+    launch: { kind: "spent", handle: read.handle, start: read.start }, exit: { kind: "signal", signal: 9 }, death: read.death, reason: "cancelled" } });
+  assert.equal(pushReadReceipt.safeParse(terminal.receipt).success, false);
+  assert.equal(pushReadTerminal.safeParse({ kind: "interrupted", receipt: { ...terminal.receipt, observation: read.observation } }).success, false);
+  const scoped = pushReadTerminal.parse({ kind: "interrupted", receipt: { version: 1, permission,
+    launch: { kind: "scoped", scope: { attemptId: permission.probeId, bootId: read.death.bootId,
+      cgroupInode: read.death.cgroupInode, credentialUid: read.handle.credentialUid } }, exit: { kind: "unobserved" }, death: read.death, reason: "service_restarted" } });
+  assert.equal(scoped.kind, "interrupted");
+});

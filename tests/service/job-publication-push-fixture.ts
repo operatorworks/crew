@@ -22,6 +22,7 @@ import { physicalStartTarget } from "../../src/service/job-physical-start-contra
 import { parseCodingCheckpoint } from "../../src/service/pi-coding-state.ts";
 import { runCodingPiSegment } from "../../src/service/pi-coding.ts";
 import { deliverCodingResult } from "../../src/service/job-coding-results.ts";
+import { exercisePushReadbackJournal } from "./job-push-readback-sql-fixture.ts";
 
 type Fixture = Awaited<ReturnType<typeof modelFixture>>;
 
@@ -173,6 +174,10 @@ export async function qualifyNativePush(input:{f:Fixture;scope:Fixture["scope"];
   }});
   let call = {...key,generation:scope.generation,episodeId:f.input.episodeId,nativeCallId:proposal.nativeCallId,request};
   const first = await relay.advance(call);assert.equal(first.state.kind,"uncertain");
+  if (input.approval === "none" && !input.prewriteRefusal) {
+    const observed = retained; assert.ok(observed);
+    await f.store.transaction(db => exercisePushReadbackJournal(db, { f, scope, retained: observed }));
+  }
   let completed = await relay.advance(call);assert.ok(completed.state.kind === "completed");assert.equal(dispatches,1);assert.equal(reads,1);
   if (input.prewriteRefusal) {
     assert.equal(completed.state.result.isError,true);

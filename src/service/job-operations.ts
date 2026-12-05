@@ -27,6 +27,7 @@ import { appendToolObservation } from "./job-tool-observation.ts";
 import { JobPublication } from "./job-publication.ts";
 import { JobCodingCapacity } from "./job-coding-capacity.ts";
 import { jobPreparationInput } from "./job-preparation-input.ts";
+import { pushReadbackJournal, pushReadTerminal } from "./job-push-readback-contract.ts";
 
 const uuid = z.uuid();
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
@@ -79,6 +80,7 @@ function preparedReserve(value: z.infer<typeof reserveInput>) {
   return { ...value, firstStart: physicalStartProtocol.parse(value.firstStart ?? operationFirstStartProtocol(value.kind)) };
 }
 const target = scope.extend({ operationId: uuid, attemptId: uuid });
+const readbackKey = z.strictObject({ ownerId, jobId: uuid, operationId: uuid });
 const authority = z.strictObject({ generation, adoptionId: uuid, phase: z.enum(["active", "quiesced"]), termination: workerTermination.nullable() });
 export class OperationRefused extends Error {
   readonly code: "not_found" | "stale_generation" | "operation_conflict" | "operation_busy" | "recovery_required";
@@ -91,6 +93,26 @@ export class OperationRefused extends Error {
  * This class performs no process execution and never proves physical termination. */
 export class JobOperations {
   private readonly capacity = new JobCodingCapacity();
+  async pushReadback(db: PoolClient, input: unknown) {
+    const key = readbackKey.parse(input);
+    const { rows: [row] } = await db.query("SELECT push_readback FROM birbcrew_ts.job_operations WHERE owner_id=$1 AND job_id=$2 AND operation_id=$3",
+      [key.ownerId, key.jobId, key.operationId]);
+    if (!row) throw new OperationRefused("not_found");
+    return row.push_readback === null ? null : pushReadbackJournal.parse(row.push_readback);
+  }
+  /** SQL owns the bounded window, immutable identities, backoff and seals.
+   * Advancing never launches a process or acquires a coding execution. */
+  async advancePushReadback(db: PoolClient, input: unknown) {
+    const key = readbackKey.parse(input);
+    const { rows: [row] } = await db.query("SELECT birbcrew_ts.advance_job_push_readback($1::jsonb) AS journal", [JSON.stringify(key)]);
+    return pushReadbackJournal.parse(row?.journal);
+  }
+  async recordPushReadback(db: PoolClient, input: unknown) {
+    const { terminal, ...key } = readbackKey.extend({ terminal: pushReadTerminal }).parse(input);
+    const { rows: [row] } = await db.query("SELECT birbcrew_ts.record_job_push_readback($1::jsonb,$2::jsonb) AS journal",
+      [JSON.stringify(key), JSON.stringify(terminal)]);
+    return pushReadbackJournal.parse(row?.journal);
+  }
   private async lockJob(db: PoolClient, input: { ownerId: string; jobId: string }) {
     const { rowCount } = await db.query(`SELECT 1 FROM birbcrew_ts.coding_jobs WHERE owner_id=$1 AND job_id=$2 FOR UPDATE`, [input.ownerId, input.jobId]);
     if (!rowCount) throw new OperationRefused("not_found");
