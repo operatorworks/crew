@@ -31,7 +31,7 @@ type Fixture = Awaited<ReturnType<typeof modelFixture>>;
  * process metadata and the remote write are controlled, not a Git proof. */
 export async function qualifyNativePush(input:{f:Fixture;scope:Fixture["scope"];epoch:{installationId:string;instanceId:string};
   baseManifest:z.infer<typeof gitSourceTree>;targetManifest:z.infer<typeof gitSourceTree>;
-  readConfiguration?:Parameters<typeof collectGitConfiguration>[1];approval:"none"|"approve"|"reject"|"expire"|"paused"|"stop";test:TestContext;prewriteRefusal:boolean;independentRead?:boolean|"adopt"}) {
+  readConfiguration?:Parameters<typeof collectGitConfiguration>[1];approval:"none"|"approve"|"reject"|"expire"|"paused"|"stop";test:TestContext;prewriteRefusal:boolean;independentRead?:boolean|"adopt"|"pause"|"stop"}) {
   const {f,epoch} = input, key = {ownerId:input.scope.ownerId,jobId:input.scope.jobId}, before = f.requests();
   async function nextScope(previous:Fixture["scope"]) {
   const old = await f.store.transaction(db => f.executions.get(db,key)); assert.ok(old);
@@ -177,7 +177,7 @@ export async function qualifyNativePush(input:{f:Fixture;scope:Fixture["scope"];
   const first = await relay.advance(call);assert.equal(first.state.kind,"uncertain");
   if (input.independentRead) {
     assert.ok(retained);
-    if (input.independentRead === "adopt") await exerciseCommittedPushAdoption({ f, scope, retained });
+    if (typeof input.independentRead === "string") await exerciseCommittedPushAdoption({ f, scope, retained }, input.independentRead === "adopt" ? undefined : input.independentRead);
     else await exerciseCommittedPushReadClaim({ f, scope, retained });
     return { scope, published: false };
   }

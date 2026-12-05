@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { Pool } from "pg";
 import { z } from "zod";
 import { JobOperations } from "../../src/service/job-operations.ts";
@@ -10,12 +13,16 @@ import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { JobRecoveryResults } from "../../src/service/job-recovery-results.ts";
 import { JobRecovery } from "../../src/service/job-recovery.ts";
 import { preparePublicationSource } from "../../src/service/job-publication-source.ts";
+import { JobController } from "../../src/service/job-activities.ts";
+import type { JobEffects } from "../../src/service/job-effects.ts";
+import { controlledEffects, controlledCleanup } from "./job-effects-fixture.ts";
+import { brokerApiReplies } from "../../src/service/job-broker-api-contract.ts";
 
 /** Independent COMMIT boundaries and owner adoption are real. All original,
  * reader and remote process metadata remains controlled in this SQL proof. */
-export async function exerciseCommittedPushAdoption(input: Parameters<typeof preparePushReadbackJournal>[1]) {
+export async function exerciseCommittedPushAdoption(input: Parameters<typeof preparePushReadbackJournal>[1], control?: "pause" | "stop") {
   const { f, scope } = input, requests = f.requests(), journal = new JobOperations(), starts = new JobPhysicalStarts(f.pool);
-  const { key, reserved, phase } = await f.store.transaction(db => preparePushReadbackJournal(db, input));
+  const { key, reserved, phase, uncertain } = await f.store.transaction(db => preparePushReadbackJournal(db, input));
   const first = reserved.probes[0]; assert.ok(first?.kind === "reserved");
   const permission = first.permission, target = pushReadPermissionTarget(permission), jobKey = { ownerId: key.ownerId, jobId: key.jobId };
   const decision = await starts.claimPushRead({ ...target, installationId: permission.installationId, instanceId: permission.instanceId, nonce: "8".repeat(64) });
@@ -28,7 +35,57 @@ export async function exerciseCommittedPushAdoption(input: Parameters<typeof pre
   const read = pushReadReceipt.parse({ version: 1, permission, handle, start: decision.receipt, exit: { kind: "exit", code: 0 },
     death: { ...death, evidenceDigest: canonicalDigest(death) }, outputDigest: "f".repeat(64),
     observation: { kind: "verified", target: permission.plan.target, ref: `refs/heads/codex/crew-${key.jobId}` } });
-  const selected = await f.store.transaction(db => journal.recordPushReadback(db, { ...key, terminal: { kind: "read", receipt: read } }));
+  let settled = false, dispatches = 0, inspections = 0;
+  const callbacks = {
+    async readDispatch(input) { assert.deepEqual(input, permission); dispatches++; return { permission, phase: { kind: "completed", receipt: read } }; },
+    async readStatus(input) { assert.deepEqual(input, target); inspections++; return brokerApiReplies.read_status.parse({ version: 1, action: "read_status",
+      identity: { installationId: permission.installationId, instanceId: permission.instanceId, policyDigest: "e".repeat(64) }, settled,
+      probe: { permission, phase: { kind: "completed", receipt: read } } }); },
+  } satisfies Pick<JobEffects, "readDispatch" | "readStatus">;
+  const directory = await mkdtemp(join(tmpdir(), "crew-push-read-controller-"));
+  try {
+    const unavailable = async () => { throw new Error("A released recovery reader cannot start a model or coding effect"); };
+    const entered = Promise.withResolvers<void>(), joined = Promise.withResolvers<void>(); let controls = 0;
+    const controller = new JobController({ directory, helper: resolve(".proof/bin/job-worker-lock"), installationId: permission.installationId }, {
+      store: f.store, runtime: { progress: unavailable, inspectLinkedScope: unavailable, authorizeLinkedOperation: unavailable }, profile: unavailable,
+      effects: { ...controlledEffects(permission.installationId, {}), ...callbacks,
+        async quiesce(input) {
+          assert.deepEqual(input, { jobId: key.jobId, generation: scope.generation }); controls++; entered.resolve(); await joined.promise; settled = true;
+          const execution = await f.store.transaction(db => f.executions.get(db, jobKey)); assert.ok(execution);
+          return controlledCleanup({ installationId: permission.installationId, jobId: key.jobId, generation: scope.generation, adoptionId: execution.adoptionId });
+        },
+        async status(input) { assert.deepEqual(input, { backend: "broker", input: permission.original }); return { backend: "broker", attempt: uncertain }; } },
+    });
+    const context = { signal: new AbortController().signal, heartbeat() {} };
+    assert.equal((await controller.tick(jobKey, context)).kind, "waiting");
+    assert.equal((await f.store.transaction(db => journal.pushReadback(db, key)))?.verified, null, "A returned receipt cannot win while Root cleanup is unsettled");
+    if (control) {
+      await f.store.transaction(db => f.jobs.admit(db, f.actor, key.jobId, { commandId: randomUUID(), action: { kind: control } }));
+      let returned = false;
+      const stopping = controller.tick(jobKey, context).finally(() => { returned = true; }); void stopping.catch(() => {});
+      try {
+        await Promise.race([entered.promise, stopping.then(() => { throw new Error("Read control returned without joining the new reader"); })]);
+        assert.equal(returned, false); assert.equal(controls, 1, "A released coding certificate cannot replace fresh reader termination");
+        assert.equal((await f.store.transaction(db => journal.pushReadback(db, key)))?.probes[0]?.kind, "claimed");
+      } finally { joined.resolve(); }
+      assert.equal((await stopping).kind, "waiting");
+      const closed = await f.store.transaction(db => journal.pushReadback(db, key)); assert.ok(closed);
+      assert.equal(closed.closure?.reason, control === "pause" ? "paused" : "stopped"); assert.equal(closed.verified, null);
+      assert.equal(closed.probes[0]?.kind, "settled", "A cancelled reader's late exact observation is diagnostic history only");
+      if (control === "pause") {
+        await f.store.transaction(db => f.jobs.admit(db, f.actor, key.jobId, { commandId: randomUUID(), action: { kind: "resume" } }));
+        const counts = { dispatches, inspections }; await controller.tick(jobKey, context);
+        assert.deepEqual({ dispatches, inspections }, counts, "Resume cannot reopen the sealed original read window");
+      }
+      assert.equal((await f.store.transaction(db => f.executions.get(db, jobKey)))?.generation, scope.generation);
+      assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_execution_slots WHERE job_id=$1", [key.jobId])).rows[0].n, 0);
+      assert.equal(f.requests(), requests); return;
+    }
+    settled = true; assert.equal((await controller.tick(jobKey, context)).kind, "waiting");
+    const idleCounts = { dispatches, inspections }; await controller.tick(jobKey, context);
+    assert.deepEqual({ dispatches, inspections }, idleCounts, "A retained verified result performs no further polling or dispatch");
+  } finally { await rm(directory, { recursive: true, force: true }); }
+  const selected = await f.store.transaction(db => journal.pushReadback(db, key)); assert.ok(selected);
   const completion = pushReadbackCompletion(selected, read); assert.ok(completion);
   const role = "crew_semantic_read_" + randomUUID().replaceAll("-", ""), database = (await f.pool.query("SELECT current_database() AS name")).rows[0].name;
   const url = new URL(process.env.BIRBCREW_TEST_DATABASE_URL ?? ""); url.pathname = "/" + database; url.username = role; url.password = "fixture-only-semantic-read";

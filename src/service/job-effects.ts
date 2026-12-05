@@ -8,6 +8,7 @@ import { candidateTarget } from "./job-candidate-contract.ts";
 import { candidateSourceSelection } from "./job-candidate-source-contract.ts";
 import { publicationSourceRead } from "./job-publication-read-contract.ts";
 import { publicationPreparationInput } from "./job-publication-preparation.ts";
+import { pushReadPermission, pushReadTarget } from "./job-push-readback-contract.ts";
 import type { JobRuntimeClient } from "./job-runtime-client.ts";
 import type { JobBrokerClient } from "./job-broker-client.ts";
 import type { JobWorkspaces } from "./job-workspace-client.ts";
@@ -16,7 +17,7 @@ import { effectsConfiguration, effectsCoverage, effectsCoverageActive, effectsCo
 
 type Dependencies = {
   runtime: Pick<JobRuntimeClient, "inventory" | "adopt" | "dispatchCheckout" | "dispatchQualification" | "dispatch" | "status" | "acknowledge" | "terminate" | "quiesce" | "captureWorkspace">;
-  broker: Pick<JobBrokerClient, "inventory" | "adopt" | "prepareWorkspace" | "readSourceTree" | "readConfiguration" | "dispatch" | "status" | "acknowledge" | "terminate" | "quiesce">;
+  broker: Pick<JobBrokerClient, "inventory" | "adopt" | "prepareWorkspace" | "readSourceTree" | "readConfiguration" | "dispatch" | "status" | "readDispatch" | "readStatus" | "acknowledge" | "terminate" | "quiesce">;
   allocator: Pick<JobWorkspaces, "controlCandidates" | "captureSelected"> & { readonly config: Pick<JobWorkspaces["config"], "policyDigest" | "poolUuid" | "device"> };
 };
 export class EffectsRefused extends Error {
@@ -179,6 +180,18 @@ export class JobEffects {
       }
       default: { const exhaustive: never = request; return exhaustive; }
     }
+  }
+  readDispatch(input: unknown) {
+    const permission = pushReadPermission.parse(input);
+    if (permission.installationId !== this.identity.broker.installationId || permission.instanceId !== this.identity.broker.instanceId) return Promise.reject(hold());
+    // The coding writer seal stays closed. This distinct SQL permission and
+    // Root's saved remote-read floor are the read lane's admission boundary.
+    return this.tracked(permission.original.jobId, () => this.backends.broker.readDispatch(permission));
+  }
+  async readStatus(input: unknown) {
+    const result = await this.backends.broker.readStatus(pushReadTarget.parse(input));
+    if (canonicalDigest(result.identity) !== canonicalDigest(this.identity.broker)) throw hold();
+    return result;
   }
   async acknowledge(input: unknown) {
     const request = effectsAcknowledgment.parse(input);

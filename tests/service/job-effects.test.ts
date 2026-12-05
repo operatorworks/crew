@@ -12,6 +12,8 @@ import { runtimeAdoption, runtimeAttempt, runtimeTarget, runtimeAcknowledgment }
 import { brokerCoverage, brokerApiReplies } from "../../src/service/job-broker-api-contract.ts";
 import { brokerWorkspaceScope, brokerWorkspacePreparation } from "../../src/service/job-broker-contract.ts";
 import { candidateRegistry, candidateServiceCoverage, candidateControlRequest, candidateControlReplyMatches, adoptCandidateAuthority, sealCandidateAuthority, acknowledgeCandidate } from "../../src/service/job-candidate-lifecycle.ts";
+import { syntheticPushReadback } from "./job-push-readback-fixture.ts";
+import { pushReadPermission } from "../../src/service/job-push-readback-contract.ts";
 
 function runtimeRequest(scope: { jobId: string; generation: number }) {
   const request = codingToolRequest.parse({ kind: "read", path: "README.md" }), prepared = prepareWorkspaceOperation("read");
@@ -29,7 +31,7 @@ function fixture() {
   const calls: string[] = []; let brokerUnavailable = false, runtimeAdoptionBarrier: Promise<unknown> | null = null;
   const unused = async () => { throw new Error("Unexpected physical dispatch in a controlled lifecycle test"); };
   const runtimeReplies: Pick<ConstructorParameters<typeof JobEffects>[1]["runtime"], "status" | "acknowledge"> = { status: unused, acknowledge: unused };
-  const brokerReplies: Pick<ConstructorParameters<typeof JobEffects>[1]["broker"], "prepareWorkspace"> = { prepareWorkspace: unused };
+  const brokerReplies: Pick<ConstructorParameters<typeof JobEffects>[1]["broker"], "prepareWorkspace" | "readDispatch" | "readStatus"> = { prepareWorkspace: unused, readDispatch: unused, readStatus: unused };
   const effects = new JobEffects(identity, {
     runtime: {
       async inventory() { return structuredClone(runtime); },
@@ -50,7 +52,8 @@ function fixture() {
       },
       async terminate() { calls.push("broker.terminate"); if (brokerUnavailable) throw new Error("Controlled broker outage"); broker.registry.jobs[0].phase = "quiescing"; return structuredClone(broker); },
       async quiesce() { calls.push("broker.quiesce"); broker.registry.jobs[0].phase = "quiesced"; return structuredClone(broker); },
-      prepareWorkspace: input => brokerReplies.prepareWorkspace(input), readSourceTree: unused, readConfiguration: unused, dispatch: unused, status: unused, acknowledge: unused,
+      prepareWorkspace: input => brokerReplies.prepareWorkspace(input), readSourceTree: unused, readConfiguration: unused, dispatch: unused, status: unused,
+      readDispatch: input => brokerReplies.readDispatch(input), readStatus: input => brokerReplies.readStatus(input), acknowledge: unused,
     },
     allocator: { config: identity.allocator,
       async controlCandidates(input) {
@@ -83,6 +86,23 @@ test("a registered remote read blocks source guards before a physical probe has 
   assert.equal(effectsCoverageHasNoWriters(await f.effects.inventory(f.scope)), false);
   f.broker.remoteReads = [];
   assert.equal(effectsCoverageHasNoWriters(await f.effects.inventory(f.scope)), true);
+});
+test("the separate read lane keeps the coding seal and lets termination start while its reply is pending", async () => {
+  const f = fixture(); await f.effects.adopt(f.adoption); await f.effects.quiesce(f.scope);
+  const template = syntheticPushReadback().permission;
+  const permission = pushReadPermission.parse({ ...template, installationId: f.identity.broker.installationId, instanceId: f.identity.broker.instanceId,
+    original: { ...template.original, ...f.scope }, plan: { ...template.plan, jobId: f.scope.jobId } });
+  const pending = Promise.withResolvers<void>(); let calls = 0;
+  f.brokerReplies.readDispatch = async input => {
+    calls++; assert.deepEqual(input, permission); await pending.promise;
+    return { permission, phase: { kind: "intent" } };
+  };
+  await assert.rejects(f.effects.readDispatch({ ...permission, instanceId: randomUUID() }), /effects_recovery_required/);
+  assert.equal(calls, 0);
+  const reading = f.effects.readDispatch(permission), stopping = f.effects.terminate(f.scope);
+  assert.ok(f.calls.includes("broker.terminate"), "Termination must begin before waiting for the pending read reply");
+  pending.resolve(); await reading; await stopping;
+  await assert.rejects(f.effects.dispatch(runtimeRequest(f.scope)), /effects_recovery_required/);
 });
 test("a broker outage cannot become empty cleanup and does not skip other backend cleanup", async () => {
   const f = fixture(); await f.effects.adopt(f.adoption); f.brokerOutage(true);

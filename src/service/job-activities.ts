@@ -23,6 +23,7 @@ import { JobQuestions } from "./job-questions.ts";
 import { JobRecovery } from "./job-recovery.ts";
 import { JobRecoveryScopes } from "./job-recovery-scopes.ts";
 import { JobRecoveryResults } from "./job-recovery-results.ts";
+import { JobPushReconciliation } from "./job-push-reconciliation.ts";
 import { JobStopProofs } from "./job-stop-proofs.ts";
 import { JobEpisodes } from "./job-episodes.ts";
 import { JobOperations, OperationRefused, type JobOperation } from "./job-operations.ts";
@@ -39,7 +40,7 @@ const snapshot = z.strictObject({ profile: z.string().min(1), instructions: z.st
   memorySnapshot: z.array(z.strictObject({ memory_id: z.uuid(), body: z.string() })) });
 export type CodingJobProfile = (key: CodingJobKey, saved: z.infer<typeof snapshot>) => Promise<PiProfile>;
 type Runtime = Pick<JobRuntimeClient, "progress" | "inspectLinkedScope" | "authorizeLinkedOperation">;
-type Effects = Pick<JobEffects, "adopt" | "prepareBrokerWorkspace" | "readCandidateSource" | "readPublicationSource" | "terminate" | "quiesce" | "dispatch" | "status" | "acknowledge" | "captureWorkspace">;
+type Effects = Pick<JobEffects, "adopt" | "prepareBrokerWorkspace" | "readCandidateSource" | "readPublicationSource" | "terminate" | "quiesce" | "dispatch" | "status" | "readDispatch" | "readStatus" | "acknowledge" | "captureWorkspace">;
 type ModelWorker = Parameters<Parameters<typeof withJobModelWorker>[2]>[0];
 type ExecutionContext = { signal: AbortSignal; heartbeat: () => void };
 
@@ -59,9 +60,11 @@ export class JobController {
   private readonly recovery = new JobRecovery();
   private readonly operations = new JobOperations();
   private readonly relay: JobToolRelay;
+  private readonly pushReads: JobPushReconciliation;
   constructor(input: unknown, dependencies: { store: Pick<MemberStore, "transaction">; runtime: Runtime; effects: Effects; profile: CodingJobProfile }) {
     this.config = configuration.parse(input); this.store = dependencies.store; this.runtime = dependencies.runtime; this.effects = dependencies.effects; this.profile = dependencies.profile;
     this.relay = new JobToolRelay({ store: this.store, runtime: this.runtime, effects: this.effects });
+    this.pushReads = new JobPushReconciliation({ store: this.store, effects: this.effects });
   }
   private async resolveProfile(key: CodingJobKey, saved: z.infer<typeof snapshot>) {
     const profile = await this.profile(key, saved);
@@ -385,6 +388,13 @@ export class JobController {
           if(saved.execution.state.kind!=="released")await worker.release({ ...key, generation: saved.execution.generation, workerId: saved.execution.workerId }, this.effects);
           return this.finish(key);
         }
+        const pushReadLane = operation?.kind === "push_commit" && operation.prepared?.version === 3;
+        let readCleanup: Awaited<ReturnType<Effects["quiesce"]>> | undefined;
+        if (pushReadLane && saved.execution?.state.kind === "released" &&
+            (saved.job.desired !== "running" || saved.pending.some(row => row.payload.kind === "interrupt"))) {
+          try { readCleanup = await this.effects.quiesce({ jobId: key.jobId, generation: saved.execution.generation }); }
+          catch { console.error(JSON.stringify({ event: "coding_job_read_termination_pending", jobId: key.jobId })); return this.result(key); }
+        }
         if ((saved.job.desired === "stopped" || saved.pending.some(row => row.payload.kind === "interrupt")) && saved.execution) {
           // Urgent termination is attempted even while its outcome is unknown. Neither
           // a transport failure nor this request can release the retained slot.
@@ -404,7 +414,7 @@ export class JobController {
               if (claim.state.kind === "released" && "cleanup" in claim.state) {
                 // The finalized certificate already binds complete effect and
                 // model death. The new applied Stop supplies terminal consent.
-                const effects = "effects" in claim.state ? claim.state.effects : await this.effects.quiesce({ jobId: key.jobId, generation: claim.generation });
+                const effects = readCleanup ?? ("effects" in claim.state ? claim.state.effects : await this.effects.quiesce({ jobId: key.jobId, generation: claim.generation }));
                 await this.store.transaction(db => proofs.record(db, { ...scope, commandId, installationId: this.config.installationId, noDescendants: true, effects }));
                 await this.store.transaction(db => this.recovery.settleStoppedGeneration(db, scope));
               }
@@ -418,6 +428,10 @@ export class JobController {
           (saved.execution.state.kind!=="active" || !saved.pending.some(row=>row.payload.kind==="interrupt"))) {
           try { await this.prepareRecovery(key,operation,saved.execution,worker); }
           catch { console.error(JSON.stringify({event:"coding_job_recovery_cleanup_pending",jobId:key.jobId})); }
+        }
+        if (operation && pushReadLane && saved.execution?.state.kind === "released") {
+          try { await this.pushReads.step(operation); }
+          catch { console.error(JSON.stringify({ event: "coding_job_push_read_pending", jobId: key.jobId })); }
         }
         return this.result(key);
       }
