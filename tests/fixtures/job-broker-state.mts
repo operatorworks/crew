@@ -38,7 +38,7 @@ function gate() {
 }
 process.stdout.write('{"ready":true}\n');
 for await (const line of createInterface({ input: process.stdin })) {
-  const { action, value, extra } = z.strictObject({ action: z.enum(["environment", "snapshot", "private-snapshot", "adopt", "lookup", "lookup-read", "reserve", "launch-check", "status", "handle", "spend", "running", "gate-writes", "gate-race", "exit", "complete", "ack", "seal", "uncertain", "discovered", "death", "quiesce", "supervised-inventory", "supervised-adopt", "supervised-terminate", "supervised-quiesce",
+  const { action, value, extra } = z.strictObject({ action: z.enum(["environment", "snapshot", "private-snapshot", "adopt", "lookup", "lookup-read", "target", "reserve", "launch-check", "status", "handle", "spend", "running", "gate-writes", "gate-race", "exit", "complete", "ack", "seal", "uncertain", "discovered", "death", "quiesce", "supervised-inventory", "supervised-adopt", "supervised-terminate", "supervised-quiesce",
     "read-sync", "read-seal", "read-reserve", "read-status", "read-launching", "read-handle", "read-spend", "read-running", "read-exit", "read-complete", "read-unlaunched", "read-uncertain", "read-discovered", "read-death", "read-removing", "read-removed", "ack-reconciled"]),
     value: z.unknown().optional(), extra: z.unknown().optional() }).parse(JSON.parse(line));
   try {
@@ -52,6 +52,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       case "adopt": result = await state.adopt(value); break;
       case "lookup": result = await state.lookupIntent(value); break;
       case "lookup-read": result = await state.lookupRead(value); break;
+      case "target": result = await state.lookupTarget(value); break;
       case "reserve": result = await state.reserve(value, fence({ kind: "original", target: brokerTarget.strip().parse(value) }, extra)); break;
       case "launch-check": await state.assertHotLaunch(value, fence({ kind: "original", target: brokerTarget.strip().parse(value) }, extra)); result = null; break;
       case "status": result = await state.status(value); break;

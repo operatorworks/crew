@@ -177,6 +177,7 @@ export async function qualifyBrokerArchive(input: { root: string; node: string; 
       assert.deepEqual(result(await manager.call("lookup", intent)), receipt.attempt);
       assert.deepEqual(result(await manager.call("reserve", intent, "cancelled")), { fresh: false, attempt: receipt.attempt });
       assert.deepEqual(result(await manager.call("status", target)), receipt.attempt);
+      assert.deepEqual(result(await manager.call("target", target)), { kind: "archived", attempt: receipt.attempt, receipt });
       assert.deepEqual(result(await manager.call("ack", target, receipt.attempt.phase.resultDigest)), receipt.attempt);
       assert.deepEqual(await readFile(directory + "/broker.json"), beforeFacts);
     }
@@ -207,6 +208,25 @@ export async function qualifyBrokerArchive(input: { root: string; node: string; 
     assert.deepEqual(await readFile(directory + "/broker.json"), beforeBrokenLookup);
     await manager.kill(); manager = null;
     await writeFile(receiptPath, receiptBytes, { mode: 0o400 });
+    const metadataDirectory = directory + "/settlement-state", metadataConfig = directory + "/settlement-config.json";
+    await mkdir(metadataDirectory, { mode: 0o700 });
+    await writeFile(metadataDirectory + "/broker-instance.json", JSON.stringify(identity), { mode: 0o600 });
+    await writeFile(metadataConfig, JSON.stringify({ ...config, directory: metadataDirectory, rootHistory: true }), { mode: 0o600 });
+    const publishing = registry.retiring[0]; assert.ok(publishing);
+    for (const kind of ["retained", "removing", "absent", "publishing"]) {
+      const retiring = kind === "retained" ? [] : [{ target, phase: kind === "removing" ? { kind, plan: receipt.certificate.plan } :
+        kind === "absent" ? { kind, certificate: receipt.certificate } : publishing.phase }];
+      const state = brokerPrivateRegistry.parse({ ...registry, retiring });
+      await writeFile(metadataDirectory + "/broker.json", JSON.stringify(state), { mode: 0o600 });
+      const current = await connect({ directory: metadataDirectory, configPath: metadataConfig }, input.stateDriver);
+      try {
+        const before = await readFile(metadataDirectory + "/broker.json");
+        const expected = kind === "retained" ? { kind, attempt: receipt.attempt } : kind === "removing" ? { kind, attempt: receipt.attempt, plan: receipt.certificate.plan } :
+          kind === "absent" ? { kind, attempt: receipt.attempt, certificate: receipt.certificate } : { kind, attempt: receipt.attempt, publication: publishing.phase };
+        assert.deepEqual(result(await current.call("target", target)), expected);
+        assert.deepEqual(await readFile(metadataDirectory + "/broker.json"), before);
+      } finally { await current.kill(); }
+    }
     for (const [missingPath, bytes] of [[operationPath, operationBytes], [physicalPath, physicalBytes]] satisfies Array<[string, Buffer]>) {
       await unlink(missingPath);
       await writeFile(directory + "/broker.json", JSON.stringify(coldRegistry), { mode: 0o600 });
@@ -244,7 +264,7 @@ export async function qualifyBrokerArchive(input: { root: string; node: string; 
       stateHistory: { actualRootOwnedArchive: true, exactOfflineReplay: true, readOnlyRevisionAndBytes: true,
         permanentOriginalIds: true, operationAndPhysicalNamespacesSeparate: true, evictedPartialClosureHeld: true,
         exactHotPublishingPartialClosureAllowed: true, danglingReceiptHeld: true, staleLaunchRefused: true, hotLaunchIndependentOfBrokenArchive: true,
-        retirementAndSqlMetadata: "controlled", evictionEnabled: false },
+        settlementStates: "all_five_read_only", retirementAndSqlMetadata: "controlled", evictionEnabled: false },
       originalResourceAndSqlEvidence: "controlled_metadata_only", originalRemovalEnabled: false };
   } finally {
     for (const peer of tracked) { peer.child.kill("SIGKILL"); await peer.closed; }

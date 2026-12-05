@@ -7,7 +7,7 @@ import { z } from "zod";
 import { canonicalDigest } from "./canonical-json.ts";
 import { effectScope } from "./job-operation-contract.ts";
 import { physicalStartDecision } from "./job-physical-start-contract.ts";
-import { brokerAdoption, brokerAttempt, brokerAttemptIds, brokerDeath, brokerExit, brokerHandle, brokerIntent, brokerOwnedPhysicalScopes, brokerRegistry, brokerRegistryIdentity, brokerScope, brokerTarget, brokerRefusalCode, type BrokerAttempt } from "./job-broker-contract.ts";
+import { brokerAdoption, brokerAttempt, brokerAttemptIds, brokerDeath, brokerExit, brokerHandle, brokerIntent, brokerOwnedPhysicalScopes, brokerRegistry, brokerRegistryIdentity, brokerRetirement, brokerScope, brokerTarget, brokerRefusalCode, type BrokerAttempt } from "./job-broker-contract.ts";
 import { operationResult } from "./job-operation-contract.ts";
 import { brokerReadSeal } from "./job-broker-read-contract.ts";
 import { brokerReadRemovalPolicy, brokerReadRemovalPlan, brokerReadRemovalCertificate } from "./job-broker-read-removal-contract.ts";
@@ -16,7 +16,7 @@ import { pushReadRetirementInspection } from "./job-push-read-retirement-contrac
 import { pushOriginalEvidence, pushReadbackPolicy, pushReadPermission, pushReadPermissionTarget, pushReadTarget,
   pushReadStartDecision, pushReadReceipt, pushReadJournalProbe, pushReadNeverLaunchedReceipt, pushReconciledCompletion, pushReconciledRetirement } from "./job-push-readback-contract.ts";
 
-import { brokerPrivateRegistry, brokerPublicRegistry, brokerRegistryGrowthBytes, brokerHistoryPolicy, brokerColdReceipt } from "./job-broker-history-contract.ts";
+import { brokerPrivateRegistry, brokerPublicRegistry, brokerRegistryGrowthBytes, brokerHistoryPolicy, brokerColdReceipt, type brokerOriginalGcSlot } from "./job-broker-history-contract.ts";
 import type { BrokerLaunchFence } from "./job-broker-launch-fence.ts";
 import { BrokerArchive, BrokerArchiveRefused } from "./job-broker-archive.ts";
 
@@ -27,6 +27,12 @@ const configuration = identity.extend({ directory: z.string().refine(value => is
 const completion = z.strictObject({ result: operationResult, exit: brokerExit, death: brokerDeath, outputDigest: z.string().regex(/^[a-f0-9]{64}$/), worker: brokerWorkerEvidence.optional() });
 type Registry = z.infer<typeof brokerPrivateRegistry>;
 type Receipt = z.infer<typeof brokerColdReceipt>;
+type GcPhase = z.infer<typeof brokerOriginalGcSlot>["phase"];
+export type BrokerOriginalObservation = { kind: "retained"; attempt: BrokerAttempt } |
+  { kind: "removing"; attempt: Receipt["attempt"]; plan: Extract<GcPhase, { kind: "removing" }>["plan"] } |
+  { kind: "absent"; attempt: Receipt["attempt"]; certificate: Extract<GcPhase, { kind: "absent" }>["certificate"] } |
+  { kind: "publishing"; attempt: Receipt["attempt"]; publication: Extract<GcPhase, { kind: "publishing" }> } |
+  { kind: "archived"; attempt: Receipt["attempt"]; receipt: Receipt };
 type HistoryQuery = { kind: "original"; target: z.infer<typeof brokerTarget> } | { kind: "read"; target: z.infer<typeof pushReadTarget> };
 type HistoryKey = { kind: "operation" | "physical"; id: string };
 type HistoryFact = { key: HistoryKey; value: Awaited<ReturnType<BrokerArchive["lookupPhysical"]>> };
@@ -272,6 +278,24 @@ export class BrokerState {
   status(input: unknown) {
     const target = brokerTarget.parse(input);
     return this.historical({ kind: "original", target }, async receipts => structuredClone(this.historicalAttempt(target, receipts)));
+  }
+  lookupTarget(input: unknown): Promise<BrokerOriginalObservation> {
+    const target = brokerTarget.parse(input);
+    return this.historical({ kind: "original", target }, async receipts => {
+      const attempt = this.historicalAttempt(target, receipts);
+      if (this.value.attempts.includes(attempt)) {
+        const slot = this.value.retiring.find(slot => slot.target.attemptId === attempt.attemptId);
+        if (!slot) return { kind: "retained", attempt: structuredClone(attempt) };
+        const retired = brokerRetirement.parse(attempt), phase = slot.phase;
+        switch (phase.kind) {
+          case "removing": return { kind: "removing", attempt: structuredClone(retired), plan: structuredClone(phase.plan) };
+          case "absent": return { kind: "absent", attempt: structuredClone(retired), certificate: structuredClone(phase.certificate) };
+          case "publishing": return { kind: "publishing", attempt: structuredClone(retired), publication: structuredClone(phase) };
+        }
+      }
+      const receipt = receipts.find(receipt => receipt.attempt === attempt); if (!receipt) return hold();
+      return structuredClone({ kind: "archived", attempt: receipt.attempt, receipt });
+    });
   }
   assertHotLaunch(input: unknown, fence: BrokerLaunchFence) {
     const target = brokerTarget.parse(input);

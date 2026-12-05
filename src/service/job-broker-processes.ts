@@ -10,6 +10,7 @@ import { brokerWorkspaceLease } from "./job-workspace-contract.ts";
 import { brokerPushReadProbe } from "./job-broker-read-state-contract.ts";
 import { BrokerRemovalSession, BrokerRemovalFailure } from "./job-broker-removal.ts";
 import { brokerOriginalRemovalCertificate } from "./job-broker-original-removal-contract.ts";
+import { brokerNeverLaunchedAbsence } from "./job-broker-history-contract.ts";
 
 const uuid = z.uuid().overwrite(value => value.toLowerCase()), inode = brokerHandle.shape.cgroupInode;
 const configuration = z.strictObject({ cgroupRoot: z.string().startsWith("/sys/fs/cgroup/"), credentialUid: brokerHandle.shape.credentialUid });
@@ -231,11 +232,26 @@ export class BrokerProcesses {
     await this.proveRemoval(certificate.plan);
     return certificate;
   }
-  private async proveRemoval(plan: unknown) {
+  async proveNeverLaunched(input: { terminal: unknown; proof: unknown }) {
+    const proof = brokerNeverLaunchedAbsence.parse(input.proof);
+    if (proof.lease.credentialUid !== this.config.credentialUid) return hold();
+    await this.closeProofSessions();
+    let session;
+    try { session = await BrokerRemovalSession.resumeNeverLaunched({ ...input, proof, cgroupRoot: this.config.cgroupRoot }); }
+    catch (error) { if (error instanceof BrokerRemovalFailure) this.removalSessions.add(error.session); throw error; }
+    await this.assertClosedAbsent(session); return proof;
+  }
+  private async closeProofSessions() {
     for (const prior of this.removalSessions) { await prior.close(); this.removalSessions.delete(prior); }
+  }
+  private async proveRemoval(plan: unknown) {
+    await this.closeProofSessions();
     let session;
     try { session = await BrokerRemovalSession.resume({ cgroupRoot: this.config.cgroupRoot, plan }); }
     catch (error) { if (error instanceof BrokerRemovalFailure) this.removalSessions.add(error.session); throw error; }
+    await this.assertClosedAbsent(session);
+  }
+  private async assertClosedAbsent(session: BrokerRemovalSession) {
     try { await session.assertAbsent(); }
     finally { try { await session.close(); } catch (error) { this.removalSessions.add(session); throw error; } }
   }

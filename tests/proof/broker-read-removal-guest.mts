@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { chown, link, lstat, mkdir, open, readFile, readdir, rename, rm, symlink, unlink, writeFile } from "node:fs/promises";
+import { chown, link, lstat, mkdir, open, readFile, readdir, rename, rm, rmdir, symlink, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { z } from "zod";
@@ -13,6 +13,7 @@ import { BrokerRemovalSession } from "../../src/service/job-broker-removal.ts";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { brokerReadRemovalCertificate, type brokerReadRemovalPlan } from "../../src/service/job-broker-read-removal-contract.ts";
 import { brokerPushReadProbe } from "../../src/service/job-broker-read-state-contract.ts";
+import { brokerNeverLaunchedAbsence } from "../../src/service/job-broker-history-contract.ts";
 
 async function qualifyManagerLifetime(plan: z.infer<typeof brokerReadRemovalPlan>, directory: string) {
   const prefix = "/opt/crew-broker-scope", configuration = join(directory, "config.json"), large = join(plan.lease.root, "home", plan.handle.attemptId, "large");
@@ -112,13 +113,38 @@ export async function qualifyReadRemoval(input: { lease: z.infer<typeof brokerWo
   const permission = { ...receipt.permission, ordinal: 2, probeId: randomUUID() };
   const neverBody = { version: 1, permission, observedAt: new Date().toISOString() };
   const negative = { cgroupRoot, lease, terminal: { kind: "never_launched", receipt: { ...neverBody, proofDigest: canonicalDigest(neverBody) } } };
-  const absent = await BrokerRemovalSession.neverLaunched(negative); await absent.close();
+  const absent = await BrokerRemovalSession.neverLaunched(negative);
+  const proof = await absent.certifyNeverLaunched(negative.terminal); await absent.close();
+  const proofPath = `/var/lib/crew-broker-scope-proof/never-${permission.probeId}.json`;
+  const proofFile = await open(proofPath, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
+  try { await proofFile.writeFile(JSON.stringify(proof)); await proofFile.sync(); } finally { await proofFile.close(); }
+  const proofParent = await open("/var/lib/crew-broker-scope-proof", constants.O_RDONLY | constants.O_DIRECTORY);
+  try { await proofParent.sync(); } finally { await proofParent.close(); }
+  const restoredProof = brokerNeverLaunchedAbsence.parse(JSON.parse(await readFile(proofPath, "utf8")));
+  assert.deepEqual(await processes.proveNeverLaunched({ terminal: negative.terminal, proof: restoredProof }), proof);
+  const { evidenceDigest: _proofDigest, ...proofBody } = proof;
+  const changed = { ...proofBody, pins: { ...proofBody.pins, work: { ...proofBody.pins.work, inode: "9007199254740991" } } };
+  const changedProof = brokerNeverLaunchedAbsence.parse({ ...changed, evidenceDigest: canonicalDigest(changed) });
+  await assert.rejects(processes.proveNeverLaunched({ terminal: negative.terminal, proof: changedProof }));
   const unexpected = join(lease.root, "home", permission.probeId);
   await mkdir(unexpected, { mode: 0o700 }); await writeFile(join(unexpected, "must-survive"), "No deletion authority\n");
   try {
     await assert.rejects(BrokerRemovalSession.neverLaunched(negative));
     assert.equal(await readFile(join(unexpected, "must-survive"), "utf8"), "No deletion authority\n");
   } finally { await rm(unexpected, { recursive: true }); }
+  for (const path of ["home", "tmp", "output"].map(slot => join(lease.root, slot, permission.probeId)).concat(join(cgroupRoot, "crew-attempt-" + permission.probeId))) {
+    const cgroup = path.startsWith(cgroupRoot + "/");
+    await mkdir(path, { mode: 0o700 });
+    try {
+      if (!cgroup) await writeFile(join(path, "must-survive"), "No deletion authority\n", { mode: 0o600 });
+      const inode = (await lstat(path)).ino;
+      await assert.rejects(processes.proveNeverLaunched({ terminal: negative.terminal, proof }));
+      assert.equal((await lstat(path)).ino, inode);
+      if (!cgroup) assert.equal(await readFile(join(path, "must-survive"), "utf8"), "No deletion authority\n");
+    } finally { if (cgroup) await rmdir(path); else await rm(path, { recursive: true }); }
+  }
+  await unlink(proofPath);
+  assert.equal((await readdir("/proc/self/fd")).length, fds);
   const planPath = `/var/lib/crew-broker-scope-proof/removal-${id}.json`;
   try {
     const record = await open(planPath, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
@@ -144,5 +170,6 @@ export async function qualifyReadRemoval(input: { lease: z.infer<typeof brokerWo
     rawFilenameBytesRemoved: true, outsideHardlinkAndSymlinkTargetsPreserved: true, descriptorsClosed: true, repeatedAbsenceVerified: true,
     replacedParentRefusedOnResume: true, neverLaunchedVerifiedWithoutDeletion: true, neverLaunchedUnexpectedDataPreserved: true,
     authority: "controlled_not_sql", originalAndSharedWorkPreserved: true, managerDeathDuringUnlinkResumed: true,
-    nativeSingletonLockRefusedConcurrentManager: true, productionReadAbsenceProof: true };
+    nativeSingletonLockRefusedConcurrentManager: true, productionReadAbsenceProof: true,
+    negativeProofFileRoundtrip: true, changedNeverLaunchedPinsRefused: true, neverLaunchedAllNamedRecreationsRefused: true };
 }
