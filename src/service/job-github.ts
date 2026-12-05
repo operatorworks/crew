@@ -14,6 +14,8 @@ export const githubApiVersion = "2026-03-10";
 const maximumResponseBytes = 8 * 1024 ** 2, maximumRequestBytes = 512 * 1024, maximumPages = 64;
 const number = z.int().positive().max(Number.MAX_SAFE_INTEGER);
 const repositoryNumber = z.strictObject({ repository: githubRepositorySchema, number });
+const repositoryBranch = z.strictObject({repository:githubRepositorySchema,branch:githubBranch});
+const branchReference = z.object({ref:z.string().min(1).max(512),object:z.object({type:z.literal("commit"),sha:z.string().regex(/^[a-f0-9]{40}$/)})});
 const configuration = z.strictObject({ directory: z.string().refine(value => isAbsolute(value) && value !== "/" && !value.includes("\0")),
   token: z.string().regex(/^[A-Za-z0-9_-]{20,512}$/) });
 export class GitHubBrokerRefused extends Error {
@@ -142,6 +144,13 @@ export class JobGitHub {
     const facts = githubRepositoryFacts.parse((await this.invoke("GET",`/repos/${name}`)).body);
     if (facts.full_name.toLowerCase() !== name || facts.html_url !== `https://github.com/${facts.full_name}`) throw conflict(); return facts;
   }
+  async branch(input:unknown) {
+    const value=repositoryBranch.parse(input),ref=`refs/heads/${value.branch}`;
+    const path=value.branch.split("/").map(encodeURIComponent).join("/");
+    const observed=branchReference.parse((await this.invoke("GET",`/repos/${githubRepositoryName(value.repository)}/git/ref/heads/${path}`)).body);
+    if (observed.ref !== ref) throw conflict();
+    return {ref,commit:{format:"sha1",hex:observed.object.sha}} as const;
+  }
   async issue(input: unknown) {
     const value = repositoryNumber.parse(input), name = githubRepositoryName(value.repository);
     const issue = githubIssue.parse((await this.invoke("GET",`/repos/${name}/issues/${value.number}`)).body);
@@ -186,6 +195,8 @@ export class JobGitHub {
   async createDraft(input: unknown) {
     const plan = draftPullPlan.parse(input); if ((await this.principal()).id !== plan.principalId) throw conflict();
     if ((await this.repository(plan.repository)).id !== plan.repositoryId) throw conflict();
+    const head=await this.branch({repository:plan.repository,branch:plan.head});
+    if (head.commit.hex !== plan.target.hex) throw conflict();
     const result = await this.invoke("POST",`/repos/${githubRepositoryName(plan.repository)}/pulls`,
       { head: plan.head, base: plan.base, title: plan.title, body: githubPublicationBody(plan), draft: true, maintainer_can_modify: false });
     const readback = reconcileDraftPull(plan,[githubPull.parse(result.body)]); if (result.status !== 201 || readback.kind !== "verified") throw conflict(); return readback.pull;

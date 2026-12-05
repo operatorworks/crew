@@ -67,12 +67,13 @@ test("draft creation sends only the fixed draft recipe and literal body bytes, t
   const f = await fixture(t,request => {
     if (request.path === "/user") return { status: 200, body: principal };
     if (request.path === `/repos/${repository.owner}/${repository.name}`) return { status: 200, body: { id: 99, full_name: `${repository.owner}/${repository.name}`, html_url: `https://github.com/${repository.owner}/${repository.name}`, default_branch: "main" } };
+    if (request.path === `/repos/${repository.owner}/${repository.name}/git/ref/heads/${plan.head}`) return {status:200,body:{ref:`refs/heads/${plan.head}`,object:{type:"commit",sha:plan.target.hex}}};
     return { status: 201, body: expected };
   });
   assert.deepEqual(await f.api.createDraft(plan),expected);
-  assert.deepEqual(f.received[2],{ path: `/repos/${repository.owner}/${repository.name}/pulls`, method: "POST", authorization: `Bearer ${token}`, version: githubApiVersion,
+  assert.deepEqual(f.received[3],{ path: `/repos/${repository.owner}/${repository.name}/pulls`, method: "POST", authorization: `Bearer ${token}`, version: githubApiVersion,
     body: { head: plan.head, base: plan.base, title: plan.title, body: githubPublicationBody(plan), draft: true, maintainer_can_modify: false } });
-  assert.equal(f.received.length,3); await f.assertClean();
+  assert.equal(f.received.length,4);assert.equal(f.received[2].method,"GET");assert.equal(f.received[2].path,`/repos/${repository.owner}/${repository.name}/git/ref/heads/${plan.head}`); await f.assertClean();
 });
 
 test("draft readback follows all open and closed pages without sending another publication", async t => {
@@ -94,6 +95,7 @@ test("a lost draft reply is read back as one object without repeating its write"
   const f = await fixture(t,request => {
     if (request.path === "/user") return { status: 200, body: principal };
     if (request.path === `/repos/${repository.owner}/${repository.name}`) return { status: 200, body: { id: 99, full_name: `${repository.owner}/${repository.name}`, html_url: `https://github.com/${repository.owner}/${repository.name}`, default_branch: "main" } };
+    if (request.path === `/repos/${repository.owner}/${repository.name}/git/ref/heads/${plan.head}`) return {status:200,body:{ref:`refs/heads/${plan.head}`,object:{type:"commit",sha:plan.target.hex}}};
     if (request.method === "POST") { created++; return { status: 201, body: expected, disconnect: true }; }
     return { status: 200, body: [expected] };
   });
@@ -180,6 +182,7 @@ test("JSON escaping preserves a bounded literal publication body instead of chan
   const plan = draftPullPlan.parse({ ...prepared(), text: "\v".repeat(59999) }), expected = pull(plan);
   const f = await fixture(t,request => {
     if (request.path === "/user") return { status: 200, body: principal };
+    if (request.path === `/repos/${repository.owner}/${repository.name}/git/ref/heads/${plan.head}`) return {status:200,body:{ref:`refs/heads/${plan.head}`,object:{type:"commit",sha:plan.target.hex}}};
     if (request.method === "GET") return { status: 200, body: { id: 99, full_name: `${repository.owner}/${repository.name}`, html_url: `https://github.com/${repository.owner}/${repository.name}`, default_branch: "main" } };
     return { status: 201, body: expected };
   });
@@ -201,4 +204,21 @@ test("a lost conversation reply is reconciled through its own feed, without post
   await assert.rejects(f.api.createComment(plan),GitHubBrokerRefused);
   assert.deepEqual(await f.api.inspectComment(plan),{ kind: "verified", comment });
   assert.equal(f.received.filter(value => value.method === "POST").length,1); await f.assertClean();
+});
+
+
+test("draft creation refuses a moved, absent or invalid remote head before posting",async t=>{
+  for (const mode of ["moved","absent","foreign_ref","tag","invalid_sha"] as const) await t.test(mode,async t=>{
+    const plan=prepared(),expected=pull(plan),name=`${repository.owner}/${repository.name}`;
+    const f=await fixture(t,request=>{
+      if(request.path === "/user") return {status:200,body:principal};
+      if(request.path === `/repos/${name}`) return {status:200,body:{id:99,full_name:name,html_url:`https://github.com/${name}`,default_branch:"main"}};
+      if(request.method === "POST") return {status:201,body:expected};
+      if(mode === "absent") return {status:404,body:{message:"Owned missing head"}};
+      return {status:200,body:{ref:mode === "foreign_ref" ? "refs/heads/foreign" : `refs/heads/${plan.head}`,
+        object:{type:mode === "tag" ? "tag" : "commit",sha:mode === "moved" ? "b".repeat(40) : mode === "invalid_sha" ? "invalid" : plan.target.hex}}};
+    });
+    await assert.rejects(f.api.createDraft(plan));
+    assert.equal(f.received.filter(request=>request.method === "POST").length,0);await f.assertClean();
+  });
 });
