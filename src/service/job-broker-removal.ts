@@ -8,8 +8,12 @@ import type { BrokerProcesses } from "./job-broker-processes.ts";
 import { brokerReadRemovalPlan, brokerReadRemovalPolicy, brokerRemovalDirectory } from "./job-broker-read-removal-contract.ts";
 import { pushReadTerminal, pushReadPermissionTarget } from "./job-push-readback-contract.ts";
 import { brokerWorkspaceLease } from "./job-workspace-contract.ts";
+import { brokerRetirement, brokerTarget } from "./job-broker-contract.ts";
+import { brokerOriginalRemovalPlan } from "./job-broker-original-removal-contract.ts";
+import { brokerOriginalPlanMatchesAttempt } from "./job-broker-history-contract.ts";
 
-type Plan = z.infer<typeof brokerReadRemovalPlan>;
+const removalPlan = z.union([brokerReadRemovalPlan, brokerOriginalRemovalPlan]);
+type Plan = z.infer<typeof removalPlan>;
 type Pin = z.infer<typeof brokerRemovalDirectory>;
 type Directory = { file: FileHandle; pin: Pin; mount: string };
 type Path = string | Buffer;
@@ -22,9 +26,9 @@ const pinOf = (info: { dev: bigint; ino: bigint }) => brokerRemovalDirectory.par
 const same = (left: unknown, right: unknown) => canonicalDigest(left) === canonicalDigest(right);
 // Linux O_PATH pins sockets and symlinks without opening their targets or data.
 const pathOnly = 0x200000;
-export class BrokerReadRemovalFailure extends BrokerStateRefused {
-  readonly session: BrokerReadRemovalSession;
-  constructor(session: BrokerReadRemovalSession, cause: unknown) { super("broker_recovery_required"); this.session = session; this.cause = cause; }
+export class BrokerRemovalFailure extends BrokerStateRefused {
+  readonly session: BrokerRemovalSession;
+  constructor(session: BrokerRemovalSession, cause: unknown) { super("broker_recovery_required"); this.session = session; this.cause = cause; }
 }
 async function mountId(file: FileHandle) {
   const value = await readFile(`/proc/self/fdinfo/${file.fd}`, "utf8"), matches = [...value.matchAll(/^mnt_id:[\t ]+([1-9][0-9]{0,19})$/gm)];
@@ -42,7 +46,7 @@ async function protectedPath(path: string) {
 /** Root-only filesystem session. Its caller retains the exact plan durably
  * before remove; only resume may interpret that plan's missing objects. No
  * caller path, PID, removal callback or filesystem recipe crosses the API. */
-export class BrokerReadRemovalSession {
+export class BrokerRemovalSession {
   private readonly handles: FileHandle[] = [];
   private readonly readers = new Set<Dir>();
   private closed = false;
@@ -97,29 +101,49 @@ export class BrokerReadRemovalSession {
       this.directories.set(slot, { parent, child });
     }
   }
-  static async prepare(input: { cgroupRoot: string; processes: BrokerProcesses; lease: unknown; terminal: unknown; authority: Plan["authority"] }) {
+  private async prepareResources(processes: BrokerProcesses) {
+    const death = await processes.proveDeath(this.handle); await this.load();
+    const parents = { home: this.slot("home").parent.pin, tmp: this.slot("tmp").parent.pin, output: this.slot("output").parent.pin };
+    const children = { home: this.child("home").pin, tmp: this.child("tmp").pin, output: this.child("output").pin };
+    return { lease: this.lease, handle: this.handle, death, pins: { root: this.root.pin, work: this.work.pin, parents, children, cgroupRoot: this.cgroupRoot.pin } };
+  }
+  static async prepareRead(input: { cgroupRoot: string; processes: BrokerProcesses; lease: unknown; terminal: unknown; authority: z.infer<typeof brokerReadRemovalPlan>["authority"] }) {
     const terminal = pushReadTerminal.parse(input.terminal), lease = brokerWorkspaceLease.parse(input.lease);
     const handle = terminal.kind === "read" ? terminal.receipt.handle : terminal.kind === "interrupted" && "handle" in terminal.receipt.launch ? terminal.receipt.launch.handle : null;
     if (!handle || handle.views.mode !== "read_only" || canonicalDigest(lease) !== handle.workspaceLeaseDigest) throw hold();
-    const session = new BrokerReadRemovalSession({ ...input, lease, handle });
+    const session = new BrokerRemovalSession({ ...input, lease, handle });
     try {
-      const death = await input.processes.proveDeath(handle); await session.load();
-      const parents = { home: session.slot("home").parent.pin, tmp: session.slot("tmp").parent.pin, output: session.slot("output").parent.pin };
-      const children = { home: session.child("home").pin, tmp: session.child("tmp").pin, output: session.child("output").pin };
+      const resources = await session.prepareResources(input.processes);
       const body = { version: 1, target: pushReadPermissionTarget(terminal.receipt.permission), terminalDigest: canonicalDigest(terminal),
-        authority: input.authority, lease, handle, death, pins: { root: session.root.pin, work: session.work.pin, parents, children, cgroupRoot: session.cgroupRoot.pin } };
+        authority: input.authority, ...resources };
       const plan = brokerReadRemovalPlan.parse({ ...body, evidenceDigest: canonicalDigest(body) }); session.savedPlan = plan;
       return { session, plan: structuredClone(plan) };
     } catch (error) {
-      try { await session.close(); } catch (closeError) { throw new BrokerReadRemovalFailure(session, new AggregateError([error, closeError])); }
+      try { await session.close(); } catch (closeError) { throw new BrokerRemovalFailure(session, new AggregateError([error, closeError])); }
+      throw error;
+    }
+  }
+  static async prepareOriginal(input: { cgroupRoot: string; processes: BrokerProcesses; lease: unknown; attempt: unknown;
+    authority: z.infer<typeof brokerOriginalRemovalPlan>["authority"] }) {
+    const attempt = brokerRetirement.parse(input.attempt), lease = brokerWorkspaceLease.parse(input.lease), handle = attempt.phase.handle;
+    if (canonicalDigest(lease) !== handle.workspaceLeaseDigest || lease.jobId !== attempt.jobId) throw hold();
+    const session = new BrokerRemovalSession({ ...input, lease, handle });
+    try {
+      const resources = await session.prepareResources(input.processes);
+      const body = { version: 1, target: brokerTarget.strip().parse(attempt), terminalDigest: canonicalDigest(attempt), authority: input.authority, ...resources };
+      const plan = brokerOriginalRemovalPlan.parse({ ...body, evidenceDigest: canonicalDigest(body) });
+      if (!brokerOriginalPlanMatchesAttempt(attempt, plan)) throw hold();
+      session.savedPlan = plan; return { session, plan: structuredClone(plan) };
+    } catch (error) {
+      try { await session.close(); } catch (closeError) { throw new BrokerRemovalFailure(session, new AggregateError([error, closeError])); }
       throw error;
     }
   }
   static async resume(input: { cgroupRoot: string; plan: unknown }) {
-    const plan = brokerReadRemovalPlan.parse(input.plan), session = new BrokerReadRemovalSession({ ...input, lease: plan.lease, handle: plan.handle });
+    const plan = removalPlan.parse(input.plan), session = new BrokerRemovalSession({ ...input, lease: plan.lease, handle: plan.handle });
     try { await session.load(plan); session.savedPlan = plan; return session; }
     catch (error) {
-      try { await session.close(); } catch (closeError) { throw new BrokerReadRemovalFailure(session, new AggregateError([error, closeError])); }
+      try { await session.close(); } catch (closeError) { throw new BrokerRemovalFailure(session, new AggregateError([error, closeError])); }
       throw error;
     }
   }
@@ -128,7 +152,7 @@ export class BrokerReadRemovalSession {
     if (terminal.kind !== "never_launched" || terminal.receipt.permission.workspaceLeaseDigest !== canonicalDigest(lease)) throw hold();
     const target = pushReadPermissionTarget(terminal.receipt.permission);
     if (target.original.jobId !== lease.jobId) throw hold();
-    const session = new BrokerReadRemovalSession({ ...input, lease, handle: null });
+    const session = new BrokerRemovalSession({ ...input, lease, handle: null });
     try {
       await protectedPath(lease.root); await protectedPath(input.cgroupRoot);
       const root = await session.directory(lease.root, { uid: 0, gid: 0, expected: { device: lease.device, inode: lease.rootInode } });
@@ -150,7 +174,7 @@ export class BrokerReadRemovalSession {
       await session.rootsUnchanged();
       return session;
     } catch (error) {
-      try { await session.close(); } catch (closeError) { throw new BrokerReadRemovalFailure(session, new AggregateError([error, closeError])); }
+      try { await session.close(); } catch (closeError) { throw new BrokerRemovalFailure(session, new AggregateError([error, closeError])); }
       throw error;
     }
   }
@@ -209,7 +233,7 @@ export class BrokerReadRemovalSession {
   }
   async remove(input: { plan: unknown; processes: BrokerProcesses }) {
     if (this.closed || this.used) throw hold(); this.used = true;
-    const plan = brokerReadRemovalPlan.parse(input.plan);
+    const plan = removalPlan.parse(input.plan);
     if (!this.savedPlan || !same(plan, this.savedPlan)) throw hold();
     await this.rootsUnchanged();
     const budget = { entries: 0 };

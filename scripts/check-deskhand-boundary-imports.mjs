@@ -37,15 +37,16 @@ const brokerProcessesModule = canonical(join(root, 'src/service/job-broker-proce
 const brokerProcessesConsumers = new Set(['src/service/job-broker.ts', 'tests/fixtures/job-broker-state.mts', 'tests/proof/broker-scope-guest.mts', 'tests/proof/broker-worker-guest.mts', 'tests/proof/broker-parent-child.mjs', 'tests/service/job-broker-launch.test.ts'].map(path => canonical(join(root, path))));
 brokerProcessesConsumers.add(canonical(join(root, 'tests/proof/broker-push-read-worker-guest.mts')));
 brokerProcessesConsumers.add(canonical(join(root, 'tests/proof/job-runtime/publication-fault.mts')));
-brokerProcessesConsumers.add(canonical(join(root, 'src/service/job-broker-read-removal.ts')));
+brokerProcessesConsumers.add(canonical(join(root, 'src/service/job-broker-removal.ts')));
 brokerProcessesConsumers.add(canonical(join(root, 'tests/proof/broker-read-removal-guest.mts')));
+brokerProcessesConsumers.add(canonical(join(root, 'tests/proof/broker-original-preparation-guest.mts')));
 brokerProcessesConsumers.add(canonical(join(root, 'tests/proof/broker-read-removal-lifetime-child.mts')));
 const brokerStateModule = canonical(join(root, 'src/service/job-broker-state.ts'));
 const brokerStateConsumers = new Set(['src/service/job-broker.ts', 'tests/fixtures/job-broker-state.mts', 'tests/proof/broker-worker-driver.mts', 'tests/proof/broker-worker-guest.mts'].map(path => canonical(join(root, path))));
-brokerStateConsumers.add(canonical(join(root, 'src/service/job-broker-read-removal.ts')));
-const brokerRemovalModule = canonical(join(root, 'src/service/job-broker-read-removal.ts'));
+brokerStateConsumers.add(canonical(join(root, 'src/service/job-broker-removal.ts')));
+const brokerRemovalModule = canonical(join(root, 'src/service/job-broker-removal.ts'));
 const brokerRemovalConsumers = new Set(['src/service/job-broker-read-retirement.ts', 'src/service/job-broker-processes.ts', 'tests/proof/broker-read-removal-guest.mts',
-  'tests/proof/broker-read-removal-lifetime-child.mts'].map(path => canonical(join(root, path))));
+  'tests/proof/broker-read-removal-lifetime-child.mts', 'tests/proof/broker-original-preparation-guest.mts'].map(path => canonical(join(root, path))));
 const brokerSupervisor = canonical(join(root, 'src/service/job-broker.ts'));
 const brokerSupervisorConsumers = new Set(['src/service/job-broker-service.ts', 'tests/fixtures/job-broker-state.mts', 'tests/service/job-broker-dispatch.test.ts'].map(path => canonical(join(root, path))));
 const brokerCredentials = canonical(join(root, 'src/service/job-broker-credentials.ts'));

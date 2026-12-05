@@ -9,9 +9,10 @@ import type { z } from "zod";
 import type { BrokerProcesses } from "../../src/service/job-broker-processes.ts";
 import type { brokerWorkspaceLease } from "../../src/service/job-workspace-contract.ts";
 import { pushReadReceipt } from "../../src/service/job-push-readback-contract.ts";
-import { BrokerReadRemovalSession } from "../../src/service/job-broker-read-removal.ts";
+import { BrokerRemovalSession } from "../../src/service/job-broker-removal.ts";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
-import type { brokerReadRemovalPlan } from "../../src/service/job-broker-read-removal-contract.ts";
+import { brokerReadRemovalCertificate, type brokerReadRemovalPlan } from "../../src/service/job-broker-read-removal-contract.ts";
+import { brokerPushReadProbe } from "../../src/service/job-broker-read-state-contract.ts";
 
 async function qualifyManagerLifetime(plan: z.infer<typeof brokerReadRemovalPlan>, directory: string) {
   const prefix = "/opt/crew-broker-scope", configuration = join(directory, "config.json"), large = join(plan.lease.root, "home", plan.handle.attemptId, "large");
@@ -85,7 +86,7 @@ export async function qualifyReadRemoval(input: { lease: z.infer<typeof brokerWo
   const fds = (await readdir("/proc/self/fd")).length;
   const selected = { cgroupRoot, processes, lease, terminal: { kind: "read", receipt }, authority: { kind: "nonselected" } } as const;
   const refuses = async () => {
-    const result = await BrokerReadRemovalSession.prepare(selected).then(value => ({ kind: "prepared", value }) as const, () => ({ kind: "refused" }) as const);
+    const result = await BrokerRemovalSession.prepareRead(selected).then(value => ({ kind: "prepared", value }) as const, () => ({ kind: "refused" }) as const);
     if (result.kind === "prepared") { await result.value.session.close(); assert.fail("Changed private identity must refuse preparation"); }
   };
   const saved = temporary + ".saved";
@@ -102,20 +103,20 @@ export async function qualifyReadRemoval(input: { lease: z.infer<typeof brokerWo
   const bytes = Buffer.concat([Buffer.from(nested + "/"), Buffer.from([0xff, 0xfe, 0x61])]);
   const raw = await open(bytes, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
   try { await raw.writeFile("Raw filename bytes belong only to this reader\n"); } finally { await raw.close(); }
-  const prepared = await BrokerReadRemovalSession.prepare(selected);
+  const prepared = await BrokerRemovalSession.prepareRead(selected);
   await prepared.session.close();
   const parentPath = join(lease.root, "home"), parentSaved = parentPath + ".retirement-proof";
   await rename(parentPath, parentSaved); await mkdir(parentPath, { mode: 0o700 }); await chown(parentPath, lease.credentialUid, lease.credentialGid);
-  try { await assert.rejects(BrokerReadRemovalSession.resume({ cgroupRoot, plan: prepared.plan })); }
+  try { await assert.rejects(BrokerRemovalSession.resume({ cgroupRoot, plan: prepared.plan })); }
   finally { await rm(parentPath, { recursive: true }); await rename(parentSaved, parentPath); }
   const permission = { ...receipt.permission, ordinal: 2, probeId: randomUUID() };
   const neverBody = { version: 1, permission, observedAt: new Date().toISOString() };
   const negative = { cgroupRoot, lease, terminal: { kind: "never_launched", receipt: { ...neverBody, proofDigest: canonicalDigest(neverBody) } } };
-  const absent = await BrokerReadRemovalSession.neverLaunched(negative); await absent.close();
+  const absent = await BrokerRemovalSession.neverLaunched(negative); await absent.close();
   const unexpected = join(lease.root, "home", permission.probeId);
   await mkdir(unexpected, { mode: 0o700 }); await writeFile(join(unexpected, "must-survive"), "No deletion authority\n");
   try {
-    await assert.rejects(BrokerReadRemovalSession.neverLaunched(negative));
+    await assert.rejects(BrokerRemovalSession.neverLaunched(negative));
     assert.equal(await readFile(join(unexpected, "must-survive"), "utf8"), "No deletion authority\n");
   } finally { await rm(unexpected, { recursive: true }); }
   const planPath = `/var/lib/crew-broker-scope-proof/removal-${id}.json`;
@@ -130,8 +131,12 @@ export async function qualifyReadRemoval(input: { lease: z.infer<typeof brokerWo
     await qualifyManagerLifetime(prepared.plan, `/var/lib/crew-broker-scope-proof/removal-life-${id}`);
   } finally { await prepared.session.close(); }
   for (const path of [home, temporary, output, scope]) await assert.rejects(lstat(path), { code: "ENOENT" });
-  const repeated = await BrokerReadRemovalSession.resume({ cgroupRoot, plan: JSON.parse(await readFile(planPath, "utf8")) });
+  const repeated = await BrokerRemovalSession.resume({ cgroupRoot, plan: JSON.parse(await readFile(planPath, "utf8")) });
   try { await repeated.assertAbsent(); } finally { await repeated.close(); }
+  const body = { version: 1, plan: prepared.plan, absent: { scope: true, home: true, tmp: true, output: true } };
+  const certificate = brokerReadRemovalCertificate.parse({ ...body, evidenceDigest: canonicalDigest(body) });
+  const probe = brokerPushReadProbe.parse({ permission: receipt.permission, phase: { kind: "completed", receipt }, physical: { kind: "removed", certificate } });
+  assert.deepEqual(await processes.proveReadRemoval(probe), certificate);
   assert.equal((await readdir("/proc/self/fd")).length, fds);
   assert.equal(await readFile(sentinel, "utf8"), sentinelText); assert.equal((await lstat(sentinel, { bigint: true })).ino, sentinelInfo.ino);
   await unlink(sentinel); await unlink(planPath);
@@ -139,5 +144,5 @@ export async function qualifyReadRemoval(input: { lease: z.infer<typeof brokerWo
     rawFilenameBytesRemoved: true, outsideHardlinkAndSymlinkTargetsPreserved: true, descriptorsClosed: true, repeatedAbsenceVerified: true,
     replacedParentRefusedOnResume: true, neverLaunchedVerifiedWithoutDeletion: true, neverLaunchedUnexpectedDataPreserved: true,
     authority: "controlled_not_sql", originalAndSharedWorkPreserved: true, managerDeathDuringUnlinkResumed: true,
-    nativeSingletonLockRefusedConcurrentManager: true };
+    nativeSingletonLockRefusedConcurrentManager: true, productionReadAbsenceProof: true };
 }

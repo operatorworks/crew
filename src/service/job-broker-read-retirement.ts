@@ -5,7 +5,7 @@ import type { BrokerProcesses } from "./job-broker-processes.ts";
 import type { JobPhysicalStarts } from "./job-physical-start.ts";
 import type { JobWorkspaces } from "./job-workspace-client.ts";
 import type { BrokerReadDispatch } from "./job-broker-read-dispatch.ts";
-import { BrokerReadRemovalSession, BrokerReadRemovalFailure } from "./job-broker-read-removal.ts";
+import { BrokerRemovalSession, BrokerRemovalFailure } from "./job-broker-removal.ts";
 import { brokerReadRemovalPlan, brokerReadRemovalCertificate, brokerReadRetirementResult } from "./job-broker-read-removal-contract.ts";
 import { brokerPushReadTerminal } from "./job-broker-read-state-contract.ts";
 import { pushReadTarget, pushReadPermissionTarget } from "./job-push-readback-contract.ts";
@@ -14,7 +14,7 @@ type Target = z.infer<typeof pushReadTarget>;
 type Result = z.infer<typeof brokerReadRetirementResult>;
 type Options = { state: BrokerState; starts: JobPhysicalStarts; processes: BrokerProcesses;
   workspaces: JobWorkspaces; dispatch: BrokerReadDispatch; cgroupRoot: string };
-type Task = { target: Target; session: BrokerReadRemovalSession | null; failed: boolean;
+type Task = { target: Target; session: BrokerRemovalSession | null; failed: boolean;
   retainFailure: boolean;
   done: ReturnType<typeof Promise.withResolvers<Result>> };
 const hold = () => new BrokerStateRefused("broker_recovery_required");
@@ -59,7 +59,7 @@ export class BrokerReadRetirement {
       if (prior?.session) { task.session = prior.session; await prior.session.close(); task.session = null; }
       return this.run(task);
     }).then(result => { this.tasks.delete(target.probeId); task.done.resolve(result); }, (error: unknown) => {
-      if (error instanceof BrokerReadRemovalFailure) task.session = error.session;
+      if (error instanceof BrokerRemovalFailure) task.session = error.session;
       task.failed = true;
       if (!task.retainFailure && !task.session) this.tasks.delete(target.probeId);
       task.done.reject(hold());
@@ -72,14 +72,14 @@ export class BrokerReadRetirement {
     const probe = await state.readStatus(target);
     task.retainFailure = !!probe.physical;
     if (probe.physical?.kind === "removed") {
-      task.session = await BrokerReadRemovalSession.resume({ cgroupRoot, plan: probe.physical.certificate.plan });
+      task.session = await BrokerRemovalSession.resume({ cgroupRoot, plan: probe.physical.certificate.plan });
       try { await task.session.assertAbsent(); } finally { await task.session.close(); }
       return { kind: "removed", target, certificateDigest: canonicalDigest(probe.physical.certificate) };
     }
     let plan: z.infer<typeof brokerReadRemovalPlan>;
     if (probe.physical?.kind === "removing") {
       plan = probe.physical.plan;
-      task.session = await BrokerReadRemovalSession.resume({ cgroupRoot, plan });
+      task.session = await BrokerRemovalSession.resume({ cgroupRoot, plan });
     } else {
       const inspection = await starts.inspectPushReadRetirement(target);
       if (inspection.kind === "held") return { kind: "held", target, reason: "not_terminal" };
@@ -88,7 +88,7 @@ export class BrokerReadRetirement {
       if (inspection.kind === "selected") { this.awaitingAcknowledgment.add(target.probeId); return { kind: "held", target, reason: "selected_unacknowledged" }; }
       if (terminal.kind === "never_launched") {
         const lease = await workspaces.inspectBroker(target.original.jobId);
-        task.session = await BrokerReadRemovalSession.neverLaunched({ cgroupRoot, lease, terminal });
+        task.session = await BrokerRemovalSession.neverLaunched({ cgroupRoot, lease, terminal });
         await task.session.close(); this.verifiedUnlaunched.add(target.probeId);
         return { kind: "never_launched", target, proofDigest: terminal.receipt.proofDigest };
       }
@@ -96,7 +96,7 @@ export class BrokerReadRetirement {
         return { kind: "held", target, reason: "views_unproven" };
       }
       const lease = await workspaces.inspectBroker(target.original.jobId);
-      const prepared = await BrokerReadRemovalSession.prepare({ cgroupRoot, processes, lease, terminal,
+      const prepared = await BrokerRemovalSession.prepareRead({ cgroupRoot, processes, lease, terminal,
         authority: inspection.kind === "nonselected" ? { kind: "nonselected" } : { kind: "acknowledged",
           completionDigest: canonicalDigest(inspection.completion), acknowledgmentDigest: canonicalDigest(inspection.acknowledgment) } });
       task.session = prepared.session; plan = prepared.plan;

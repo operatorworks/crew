@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { BrokerProcesses } from "../../src/service/job-broker-processes.ts";
-import { BrokerReadRemovalSession } from "../../src/service/job-broker-read-removal.ts";
+import { BrokerRemovalSession } from "../../src/service/job-broker-removal.ts";
 import { brokerReadRemovalPlan } from "../../src/service/job-broker-read-removal-contract.ts";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
 
@@ -27,7 +27,7 @@ if (config.mode === "wait") {
 const descriptors = (await readdir("/proc/self/fd")).length;
 const processes = await BrokerProcesses.open({ cgroupRoot: config.cgroupRoot, credentialUid: 2000 });
 try {
-  const session = await BrokerReadRemovalSession.resume(config);
+  const session = await BrokerRemovalSession.resume(config);
   try {
     if (config.mode === "wait") {
       await writeFile(join(config.directory, "ready"), "ready\n", { flag: "wx", mode: 0o600 });

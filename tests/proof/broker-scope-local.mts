@@ -42,7 +42,7 @@ try {
     "src/service/job-operation-contract.ts", "src/service/job-workspace-contract.ts", "src/service/job-candidate-contract.ts", "src/service/job-candidate-tree.ts", "src/service/job-physical-start-contract.ts", "src/service/job-git-network.ts", "src/service/job-git-objects.ts",
     "src/service/job-github-contract.ts", "src/service/job-github.ts", "src/service/job-broker-worker.ts", "src/service/job-push-read-worker.ts", "src/service/job-broker-worker-contract.ts", "src/service/job-broker-wire.ts",
     "src/service/job-broker-credential-contract.ts", "src/service/job-broker-credentials.ts", "src/service/job-broker-git.ts", "src/service/job-git-source-tree.ts", "src/service/job-git-configuration.ts", "src/service/job-git-tree-paths.ts", "src/service/job-git-bundle-contract.ts",
-    "src/service/canonical-json.ts", "src/service/job-broker-read-removal.ts", "tests/proof/broker-read-removal-guest.mts", "tests/proof/broker-read-removal-lifetime-child.mts", "tests/proof/broker-ssh-guest.mts", "tests/proof/broker-worker-guest.mts", "tests/proof/broker-push-read-worker-guest.mts", "tests/proof/broker-worker-driver.mts", "tests/proof/broker-scope-guest.mts", "tests/proof/broker-scope-child.mjs", "tests/proof/broker-parent-child.mjs", "tests/proof/broker-resource-child.mjs", "tests/proof/broker-resource-entry.cjs"]) await stage(path,await readFile(new URL(path,repository)));
+    "src/service/canonical-json.ts", "src/service/job-broker-removal.ts", "tests/proof/broker-read-removal-guest.mts", "tests/proof/broker-original-preparation-guest.mts", "tests/proof/broker-read-removal-lifetime-child.mts", "tests/proof/broker-ssh-guest.mts", "tests/proof/broker-worker-guest.mts", "tests/proof/broker-push-read-worker-guest.mts", "tests/proof/broker-worker-driver.mts", "tests/proof/broker-scope-guest.mts", "tests/proof/broker-scope-child.mjs", "tests/proof/broker-parent-child.mjs", "tests/proof/broker-resource-child.mjs", "tests/proof/broker-resource-entry.cjs"]) await stage(path,await readFile(new URL(path,repository)));
   inputs.push({ path: "packaging/coding-tools/quota-guard.h", digest: hash(await readFile(new URL("packaging/coding-tools/quota-guard.h", repository))) });
   async function dependency(local: URL,destination: string) {
     for (const entry of await readdir(local,{ withFileTypes: true })) {
@@ -105,7 +105,10 @@ try {
         outsideHardlinkAndSymlinkTargetsPreserved: z.literal(true), descriptorsClosed: z.literal(true), repeatedAbsenceVerified: z.literal(true),
         authority: z.literal("controlled_not_sql"), originalAndSharedWorkPreserved: z.literal(true), managerDeathDuringUnlinkResumed: z.literal(true),
         replacedParentRefusedOnResume: z.literal(true), neverLaunchedVerifiedWithoutDeletion: z.literal(true), neverLaunchedUnexpectedDataPreserved: z.literal(true),
-        nativeSingletonLockRefusedConcurrentManager: z.literal(true) })).length(2),
+        nativeSingletonLockRefusedConcurrentManager: z.literal(true), productionReadAbsenceProof: z.literal(true) })).length(2),
+      originalPreparations: z.array(z.strictObject({ actualOriginalHandleAndWholeDeath: z.literal(true), exactRetiredAckBinding: z.literal(true), freshPlanDeath: z.literal(true),
+        existingPathsNotCertifiedAbsent: z.literal(true), pathsAndCgroupRetained: z.literal(true), allDescriptorsClosed: z.literal(true),
+        sqlAndAcknowledgmentAuthority: z.literal("controlled"), originalRemovalEnabled: z.literal(false) })).length(1),
       postReceiveMutationBarriers: z.literal(2), receivePackInvocations: z.literal(6), noOpReceivePacksCounted: z.literal(true), refusedReceivePacksCounted: z.literal(true), readbacksSentNoReceivePack: z.literal(true),
       exactFrozenBytesModesAndCommit: z.literal(true), corruptBlobRefusedBeforeCommit: z.literal(true), immutableBundleBytes: z.literal(true),
       actualAuthenticatedSsh: z.literal(true), onlySelectedKeyInMemoryAgent: z.literal(true), mismatchedRemoteTipRefused: z.literal(true),

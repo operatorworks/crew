@@ -8,7 +8,8 @@ import { brokerActor, brokerDeath, brokerHandle, brokerScope, brokerScopeInvento
 import { brokerLaunchReceipt, brokerResourcePolicy, brokerViewReceipt } from "./job-broker-launch-contract.ts";
 import { brokerWorkspaceLease } from "./job-workspace-contract.ts";
 import { brokerPushReadProbe } from "./job-broker-read-state-contract.ts";
-import { BrokerReadRemovalSession, BrokerReadRemovalFailure } from "./job-broker-read-removal.ts";
+import { BrokerRemovalSession, BrokerRemovalFailure } from "./job-broker-removal.ts";
+import { brokerOriginalRemovalCertificate } from "./job-broker-original-removal-contract.ts";
 
 const uuid = z.uuid().overwrite(value => value.toLowerCase()), inode = brokerHandle.shape.cgroupInode;
 const configuration = z.strictObject({ cgroupRoot: z.string().startsWith("/sys/fs/cgroup/"), credentialUid: brokerHandle.shape.credentialUid });
@@ -61,7 +62,7 @@ async function observeResolver(childPid: number, mounts: Array<{ point: string; 
 export class BrokerProcesses {
   private readonly config: z.infer<typeof configuration>;
   private readonly root: FileHandle;
-  private readonly removalSessions = new Set<BrokerReadRemovalSession>();
+  private readonly removalSessions = new Set<BrokerRemovalSession>();
   private readonly path: string;
   private constructor(config: z.infer<typeof configuration>, root: FileHandle) {
     this.config = config; this.root = root; this.path = `/proc/self/fd/${root.fd}`;
@@ -221,13 +222,22 @@ export class BrokerProcesses {
   async proveReadRemoval(input: unknown) {
     const probe = brokerPushReadProbe.parse(input);
     if (probe.physical?.kind !== "removed" || probe.physical.certificate.plan.handle.credentialUid !== this.config.credentialUid) return hold();
+    await this.proveRemoval(probe.physical.certificate.plan);
+    return probe.physical.certificate;
+  }
+  async proveOriginalRemoval(input: unknown) {
+    const certificate = brokerOriginalRemovalCertificate.parse(input);
+    if (certificate.plan.handle.credentialUid !== this.config.credentialUid) return hold();
+    await this.proveRemoval(certificate.plan);
+    return certificate;
+  }
+  private async proveRemoval(plan: unknown) {
     for (const prior of this.removalSessions) { await prior.close(); this.removalSessions.delete(prior); }
     let session;
-    try { session = await BrokerReadRemovalSession.resume({ cgroupRoot: this.config.cgroupRoot, plan: probe.physical.certificate.plan }); }
-    catch (error) { if (error instanceof BrokerReadRemovalFailure) this.removalSessions.add(error.session); throw error; }
+    try { session = await BrokerRemovalSession.resume({ cgroupRoot: this.config.cgroupRoot, plan }); }
+    catch (error) { if (error instanceof BrokerRemovalFailure) this.removalSessions.add(error.session); throw error; }
     try { await session.assertAbsent(); }
     finally { try { await session.close(); } catch (error) { this.removalSessions.add(session); throw error; } }
-    return probe.physical.certificate;
   }
   async terminate(input: unknown) { return this.death(input, true); }
   /** A crash can lose Ready before its durable handle. Discover and kill that
