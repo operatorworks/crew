@@ -48,6 +48,7 @@ const physicalStartModule = canonical(join(root, 'src/service/job-physical-start
 const physicalStartConsumers = new Set([
   'src/service/job-broker.ts', 'src/service/job-runtime.ts', 'src/service/job-runtime-checkout.ts', 'src/service/job-runtime-qualification.ts', 'src/service/job-runtime-service.ts', 'src/service/job-workspace-allocation.ts', 'tests/service/job-physical-start.test.ts', 'tests/service/job-publication-read.test.ts', 'tests/service/job-publication-fetch.test.ts', 'tests/service/job-publication-checkout.test.ts', 'tests/service/job-publication-freeze-fixture.ts', 'tests/service/job-qualification-native-fixture.ts', 'tests/service/job-publication-commit-fixture.ts', 'tests/service/job-publication-push-fixture.ts', 'tests/service/recovery.test.ts',
 ].map(path => canonical(join(root, path))));
+physicalStartConsumers.add(canonical(join(root, 'tests/service/job-push-read-claim-fixture.ts')));
 const brokerDispatcher = canonical(join(root, 'src/service/job-broker-dispatch.ts'));
 const brokerDispatchConsumers = new Set(['src/service/job-broker.ts', 'src/service/job-broker-service.ts', 'tests/proof/broker-dispatch-driver.mts', 'tests/service/job-broker-dispatch.test.ts'].map(path => canonical(join(root, path))));
 const brokerService = canonical(join(root, 'src/service/job-broker-service.ts'));

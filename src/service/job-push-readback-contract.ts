@@ -117,7 +117,7 @@ export const pushReadTerminal = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("interrupted"), receipt: pushReadInterruptedReceipt }),
   z.strictObject({ kind: z.literal("never_launched"), receipt: pushReadNeverLaunchedReceipt }),
 ]);
-const journalProbe = z.discriminatedUnion("kind", [
+export const pushReadJournalProbe = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("reserved"), permission: pushReadPermission, start: z.null() }),
   z.strictObject({ kind: z.literal("revoked"), permission: pushReadPermission, start: z.null(), revokedAt: timestamp,
     reason: z.enum(["expired", "control"]) }),
@@ -149,7 +149,7 @@ const journalProbe = z.discriminatedUnion("kind", [
 export const pushReadCloseReason = z.enum(["exhausted", "deadline", "conflict", "paused", "stopped", "binding_changed", "installation_changed", "authority_changed"]);
 export const pushReadbackJournal = z.strictObject({ version: z.literal(1), revision: integer, openedAt: timestamp, deadline: timestamp,
   original: pushOriginalEvidence, readEpoch: integer, installationReadEpoch: integer,
-  probes: z.array(journalProbe).max(pushReadbackPolicy.maximumProbes),
+  probes: z.array(pushReadJournalProbe).max(pushReadbackPolicy.maximumProbes),
   closure: z.strictObject({ reason: pushReadCloseReason, closedAt: timestamp }).nullable(),
   verified: z.strictObject({ probeId: uuid, acceptedAt: timestamp }).nullable(),
 }).refine(value => {

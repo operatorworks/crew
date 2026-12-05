@@ -5,6 +5,7 @@ import { physicalStartTarget, physicalStartRequest, physicalStartDecision, physi
 import { candidatePhysicalStartRequest } from "./job-candidate-contract.ts";
 import { z } from "zod";
 import { brokerReadSeal, brokerReadSealQuery } from "./job-broker-read-contract.ts";
+import { pushReadTarget, pushReadPermissionTarget, pushReadJournalProbe, pushReadStartRequest, pushReadStartDecision } from "./job-push-readback-contract.ts";
 
 export class PhysicalStartRefused extends Error {
   constructor() { super("physical_start_unproven"); this.name = "PhysicalStartRefused"; }
@@ -25,6 +26,29 @@ export class JobPhysicalStarts {
       if (canonicalDigest(brokerReadSealQuery.strip().parse(seal)) !== canonicalDigest(request)) throw new PhysicalStartRefused();
       return seal;
     } catch { throw new PhysicalStartRefused(); }
+  }
+  async inspectPushRead(input: unknown) {
+    const target = pushReadTarget.parse(input);
+    try {
+      const { rows: [row] } = await this.pool.query("SELECT birbcrew_ts.inspect_job_push_read($1::jsonb) AS probe", [JSON.stringify(target)]);
+      const probe = pushReadJournalProbe.parse(row?.probe);
+      if (canonicalDigest(pushReadPermissionTarget(probe.permission)) !== canonicalDigest(target)) throw new PhysicalStartRefused();
+      return probe;
+    } catch { throw new PhysicalStartRefused(); }
+  }
+  async claimPushRead(input: unknown) {
+    const request = pushReadStartRequest.parse(input);
+    const client = await this.pool.connect().catch(() => { throw new PhysicalStartRefused(); });
+    try {
+      await client.query("BEGIN");
+      const { rows: [row] } = await client.query("SELECT birbcrew_ts.claim_job_push_read($1::jsonb) AS decision", [JSON.stringify(request)]);
+      const decision = pushReadStartDecision.parse(row?.decision);
+      if (canonicalDigest(pushReadTarget.strip().parse(decision.receipt)) !== canonicalDigest(pushReadTarget.strip().parse(request)) ||
+        decision.kind === "claimed" && canonicalDigest(pushReadStartRequest.strip().parse(decision.receipt)) !== canonicalDigest(request)) throw new PhysicalStartRefused();
+      await client.query("COMMIT"); return decision;
+    } catch {
+      await client.query("ROLLBACK").catch(() => {}); throw new PhysicalStartRefused();
+    } finally { client.release(); }
   }
   async inspect(input: unknown) {
     const target = physicalStartTarget.parse(input);

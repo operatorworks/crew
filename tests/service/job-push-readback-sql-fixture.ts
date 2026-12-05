@@ -7,23 +7,43 @@ import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { brokerAttempt } from "../../src/service/job-broker-contract.ts";
 import { effectsCleanup } from "../../src/service/job-effects-contract.ts";
 import { JobOperations } from "../../src/service/job-operations.ts";
-import { pushReadPermissionTarget, pushReadStartDecision, pushReadReceipt, pushReadbackJournal } from "../../src/service/job-push-readback-contract.ts";
+import { pushReadPermissionTarget, pushReadStartDecision, pushReadReceipt, pushReadbackJournal, pushReadJournalProbe } from "../../src/service/job-push-readback-contract.ts";
 import type { modelFixture } from "./job-model-fixtures.ts";
 import { controlledCleanup } from "./job-effects-fixture.ts";
 import { exerciseRootPushReadState } from "./job-push-read-root-fixture.ts";
 
 type Fixture = Awaited<ReturnType<typeof modelFixture>>;
 
-/** Real qualified source/journal/control SQL inside a rollback-only preview.
- * All process, exit and remote metadata is controlled; no physical read occurs.
- * Committed independent claims and actual post-effect kills have separate proof. */
-export async function exercisePushReadbackJournal(db: PoolClient, input: { f: Fixture; scope: Fixture["scope"]; retained: z.infer<typeof brokerAttempt> }) {
+export async function preparePushReadbackJournal(db: PoolClient, input: { f: Fixture; scope: Fixture["scope"]; retained: z.infer<typeof brokerAttempt> }) {
   const { f, scope, retained } = input, jobKey = { ownerId: scope.ownerId, jobId: scope.jobId }, key = { ...jobKey, operationId: retained.operationId };
   assert.equal(retained.phase.kind, "completed"); if (retained.phase.kind !== "completed") assert.fail();
   const phase = retained.phase;
   const uncertain = brokerAttempt.parse({ ...retained, phase: { kind: "uncertain", launch: { kind: "spent", handle: phase.handle, start: phase.start },
     death: phase.death, reason: "result_unproven", closeObservation: { kind: "signal", signal: 9 } } });
-  const journal = new JobOperations(), termination = { ...f.proof, workerId: scope.workerId }, beforeRequests = f.requests();
+  const journal = new JobOperations(), termination = { ...f.proof, workerId: scope.workerId };
+  const job = await f.jobs.get(db, key.ownerId, key.jobId);
+  await f.jobs.transition(db, key.ownerId, key.jobId, { desired: job.desired, work: "blocked", execution: { kind: "recovery_required", operationId: operationIdSchema.parse(retained.operationId) } });
+  const execution = await f.executions.get(db, jobKey); assert.ok(execution);
+  const original = controlledCleanup({ installationId: phase.start.installationId, jobId: key.jobId, generation: scope.generation, adoptionId: execution.adoptionId });
+  const { evidenceDigest: _, ...body } = structuredClone(original);
+  body.coverage.identity.broker.instanceId = phase.start.instanceId;
+  body.coverage.broker.registry.instanceId = phase.start.instanceId;
+  body.coverage.broker.registry.attempts = [uncertain];
+  body.coverage.broker.scopes = [{ attemptId: retained.attemptId, cgroupInode: phase.handle.cgroupInode, populated: false, pids: [] }];
+  const cleanup = effectsCleanup.parse({ ...body, evidenceDigest: canonicalDigest(body) });
+  await f.executions.prepareRelease(db, { ...scope, termination, cleanup: { installationId: phase.start.installationId, effects: cleanup } });
+  await f.executions.release(db, { ...scope, termination, installationId: phase.start.installationId, effects: cleanup });
+  assert.equal((await f.executions.get(db, jobKey))?.state.kind, "released");
+  const reserved = await journal.advancePushReadback(db, key);
+  return { key, phase, uncertain, reserved };
+}
+
+/** Real qualified source/journal/control SQL inside a rollback-only preview.
+ * All process, exit and remote metadata is controlled; no physical read occurs.
+ * Committed independent claims and actual post-effect kills have separate proof. */
+export async function exercisePushReadbackJournal(db: PoolClient, input: { f: Fixture; scope: Fixture["scope"]; retained: z.infer<typeof brokerAttempt> }) {
+  const { f, scope, retained } = input, jobKey = { ownerId: scope.ownerId, jobId: scope.jobId }, key = { ...jobKey, operationId: retained.operationId };
+  const journal = new JobOperations(), beforeRequests = f.requests();
   async function refused(sql: string, parameters: string[], code = "23514") {
     await db.query("SAVEPOINT rejected_readback");
     try { await assert.rejects(db.query(sql, parameters), error => error instanceof Error && "code" in error && error.code === code); }
@@ -32,20 +52,7 @@ export async function exercisePushReadbackJournal(db: PoolClient, input: { f: Fi
   await db.query("SAVEPOINT readback_preview");
   try {
     const operationCount = (await db.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_operations WHERE owner_id=$1 AND job_id=$2", [key.ownerId, key.jobId])).rows[0].n;
-    const job = await f.jobs.get(db, key.ownerId, key.jobId);
-    await f.jobs.transition(db, key.ownerId, key.jobId, { desired: job.desired, work: "blocked", execution: { kind: "recovery_required", operationId: operationIdSchema.parse(retained.operationId) } });
-    const execution = await f.executions.get(db, jobKey); assert.ok(execution);
-    const original = controlledCleanup({ installationId: phase.start.installationId, jobId: key.jobId, generation: scope.generation, adoptionId: execution.adoptionId });
-    const { evidenceDigest: _, ...body } = structuredClone(original);
-    body.coverage.identity.broker.instanceId = phase.start.instanceId;
-    body.coverage.broker.registry.instanceId = phase.start.instanceId;
-    body.coverage.broker.registry.attempts = [uncertain];
-    body.coverage.broker.scopes = [{ attemptId: retained.attemptId, cgroupInode: phase.handle.cgroupInode, populated: false, pids: [] }];
-    const cleanup = effectsCleanup.parse({ ...body, evidenceDigest: canonicalDigest(body) });
-    await f.executions.prepareRelease(db, { ...scope, termination, cleanup: { installationId: phase.start.installationId, effects: cleanup } });
-    await f.executions.release(db, { ...scope, termination, installationId: phase.start.installationId, effects: cleanup });
-    assert.equal((await f.executions.get(db, jobKey))?.state.kind, "released");
-    const reserved = await journal.advancePushReadback(db, key), first = reserved.probes[0];
+    const { phase, uncertain, reserved } = await preparePushReadbackJournal(db, input), first = reserved.probes[0];
     assert.ok(first?.kind === "reserved");
     assert.equal(reserved.original.exit.kind, "signal");
     assert.deepEqual(await new JobOperations().advancePushReadback(db, key), reserved);
@@ -53,6 +60,9 @@ export async function exercisePushReadbackJournal(db: PoolClient, input: { f: Fi
     assert.equal((await db.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_execution_slots WHERE job_id=$1", [key.jobId])).rows[0].n, 0);
     const request = { ...pushReadPermissionTarget(first.permission), installationId: first.permission.installationId,
       instanceId: first.permission.instanceId, nonce: randomBytes(32).toString("hex") };
+    const inspect = async () => pushReadJournalProbe.parse((await db.query("SELECT birbcrew_ts.inspect_job_push_read($1::jsonb) AS probe",
+      [JSON.stringify(pushReadPermissionTarget(first.permission))])).rows[0].probe);
+    assert.deepEqual(await inspect(), first);
     const claim = async () => pushReadStartDecision.parse((await db.query("SELECT birbcrew_ts.claim_job_push_read($1::jsonb) AS decision", [JSON.stringify(request)])).rows[0].decision);
     const premature = { version: 1, permission: first.permission, observedAt: new Date().toISOString() };
     await refused("SELECT birbcrew_ts.record_job_push_readback($1::jsonb,$2::jsonb)", [JSON.stringify(key), JSON.stringify({ kind: "never_launched",
@@ -73,9 +83,11 @@ export async function exercisePushReadbackJournal(db: PoolClient, input: { f: Fi
         await refused("SELECT birbcrew_ts.claim_job_push_read($1::jsonb)", [JSON.stringify(request)], "55000");
         const closed = await journal.advancePushReadback(db, key);
         assert.ok(closed.closure); assert.equal(closed.verified, null); assert.equal(closed.probes[0]?.kind, "revoked");
+        assert.deepEqual(await inspect(), closed.probes[0]);
         const negative = { version: 1, permission: first.permission, observedAt: new Date().toISOString() };
         const settled = await journal.recordPushReadback(db, { ...key, terminal: { kind: "never_launched", receipt: { ...negative, proofDigest: canonicalDigest(negative) } } });
         assert.equal(settled.probes[0]?.kind, "settled");
+        assert.deepEqual(await inspect(), settled.probes[0]);
         assert.deepEqual(await journal.advancePushReadback(db, key), settled);
       } finally { await db.query("ROLLBACK TO SAVEPOINT before_read_seal"); await db.query("RELEASE SAVEPOINT before_read_seal"); }
     }

@@ -23,6 +23,7 @@ import { parseCodingCheckpoint } from "../../src/service/pi-coding-state.ts";
 import { runCodingPiSegment } from "../../src/service/pi-coding.ts";
 import { deliverCodingResult } from "../../src/service/job-coding-results.ts";
 import { exercisePushReadbackJournal } from "./job-push-readback-sql-fixture.ts";
+import { exerciseCommittedPushReadClaim } from "./job-push-read-claim-fixture.ts";
 
 type Fixture = Awaited<ReturnType<typeof modelFixture>>;
 
@@ -30,7 +31,7 @@ type Fixture = Awaited<ReturnType<typeof modelFixture>>;
  * process metadata and the remote write are controlled, not a Git proof. */
 export async function qualifyNativePush(input:{f:Fixture;scope:Fixture["scope"];epoch:{installationId:string;instanceId:string};
   baseManifest:z.infer<typeof gitSourceTree>;targetManifest:z.infer<typeof gitSourceTree>;
-  readConfiguration?:Parameters<typeof collectGitConfiguration>[1];approval:"none"|"approve"|"reject"|"expire"|"paused"|"stop";test:TestContext;prewriteRefusal:boolean}) {
+  readConfiguration?:Parameters<typeof collectGitConfiguration>[1];approval:"none"|"approve"|"reject"|"expire"|"paused"|"stop";test:TestContext;prewriteRefusal:boolean;independentRead?:boolean}) {
   const {f,epoch} = input, key = {ownerId:input.scope.ownerId,jobId:input.scope.jobId}, before = f.requests();
   async function nextScope(previous:Fixture["scope"]) {
   const old = await f.store.transaction(db => f.executions.get(db,key)); assert.ok(old);
@@ -174,6 +175,9 @@ export async function qualifyNativePush(input:{f:Fixture;scope:Fixture["scope"];
   }});
   let call = {...key,generation:scope.generation,episodeId:f.input.episodeId,nativeCallId:proposal.nativeCallId,request};
   const first = await relay.advance(call);assert.equal(first.state.kind,"uncertain");
+  if (input.independentRead) {
+    assert.ok(retained); await exerciseCommittedPushReadClaim({ f, scope, retained }); return { scope, published: false };
+  }
   if (input.approval === "none" && !input.prewriteRefusal) {
     const observed = retained; assert.ok(observed);
     await f.store.transaction(db => exercisePushReadbackJournal(db, { f, scope, retained: observed }));

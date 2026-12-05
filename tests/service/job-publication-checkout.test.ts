@@ -42,7 +42,17 @@ import { qualifyNativeNotRun, nativeNotRunCheck } from "./job-qualification-nati
 
 // Native proposals, SQL admission/first-start/completion/ACK and delivery are
 // real. Physical producer/runtime receipts are controlled fault injection.
-for (const [outcomeKind, recovery, unclaimedProducer, preparationOverflow, workflow, prewriteRefusal] of [["installed", false, false, false,"none",false], ["workspace_not_empty", false, false, false,"none",false], ["import_refused", false, false, false,"none",false], ["installed", true, false, false,"none",false], ["installed", false, true, false,"none",false], ["installed", false, false, true,"none",false], ["installed",false,false,false,"none",true], ...(["approve","reject","expire","paused","stop"] as const).map(choice => ["installed",false,false,false,choice,false] as const)] as const) test(`checkout ${unclaimedProducer ? "refuses an unclaimed producer" : `journals ${outcomeKind}${recovery ? " through owner recovery" : ""}${preparationOverflow ? " with an oversized freeze preparation" : ""}`} against the exact retired fetch (${workflow} workflow approval${prewriteRefusal ? ", prewrite refusal" : ""})`, async t => {
+for (const [outcomeKind, recovery, unclaimedProducer, preparationOverflow, workflow, prewriteRefusal, independentRead] of [
+  ["installed", false, false, false, "none", false, false],
+  ["workspace_not_empty", false, false, false, "none", false, false],
+  ["import_refused", false, false, false, "none", false, false],
+  ["installed", true, false, false, "none", false, false],
+  ["installed", false, true, false, "none", false, false],
+  ["installed", false, false, true, "none", false, false],
+  ["installed", false, false, false, "none", true, false],
+  ["installed", false, false, false, "none", false, true],
+  ...(["approve", "reject", "expire", "paused", "stop"] as const).map(choice => ["installed", false, false, false, choice, false, false] as const),
+] as const) test(`checkout ${unclaimedProducer ? "refuses an unclaimed producer" : `journals ${outcomeKind}${recovery ? " through owner recovery" : ""}${preparationOverflow ? " with an oversized freeze preparation" : ""}`} against the exact retired fetch (${workflow} workflow approval${prewriteRefusal ? ", prewrite refusal" : ""}${independentRead ? ", independent reader claim" : ""})`, async t => {
   let fetchOperationId: string | null = null;
   let freezeRequested = false;
   let qualificationCandidateId: string | null = null;
@@ -319,7 +329,7 @@ for (const [outcomeKind, recovery, unclaimedProducer, preparationOverflow, workf
           assert.equal(publication.selection.commit.facts.configuration.kind,"complete");
           await assert.rejects(f.store.transaction(db => preparePublicationSource(db,{...key,generation:commitScope.generation,commitId:randomUUID()})),/operation_conflict/);
           pushCommitId = selected.basis.parent.producer.operationId;
-          const pushed = await qualifyNativePush({f,scope:commitScope,epoch,baseManifest:publishedManifest,targetManifest:committedManifest,readConfiguration,approval:publishedManifest === sourceManifest ? workflow : "none",test:t,prewriteRefusal:prewriteRefusal && publishedManifest === sourceManifest});
+          const pushed = await qualifyNativePush({f,scope:commitScope,epoch,baseManifest:publishedManifest,targetManifest:committedManifest,readConfiguration,approval:publishedManifest === sourceManifest ? workflow : "none",test:t,prewriteRefusal:prewriteRefusal && publishedManifest === sourceManifest,independentRead});
           if (!pushed.published) return;
           commitScope = pushed.scope; publishedManifest = committedManifest; pushCommitId = null;
         }
