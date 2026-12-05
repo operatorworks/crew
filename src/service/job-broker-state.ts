@@ -17,6 +17,7 @@ import { pushOriginalEvidence, pushReadbackPolicy, pushReadPermission, pushReadP
   pushReadStartDecision, pushReadReceipt, pushReadJournalProbe, pushReadNeverLaunchedReceipt, pushReconciledCompletion, pushReconciledRetirement } from "./job-push-readback-contract.ts";
 
 import { brokerPrivateRegistry, brokerPublicRegistry, brokerRegistryGrowthBytes, brokerHistoryPolicy } from "./job-broker-history-contract.ts";
+import type { BrokerLaunchFence } from "./job-broker-launch-fence.ts";
 
 const identity = brokerRegistryIdentity;
 const pendingRegistry = ".broker-next";
@@ -157,11 +158,12 @@ export class BrokerState {
     const value = brokerIntent.parse(input);
     return this.serial(async () => this.priorIntent(value));
   }
-  reserve(input: unknown) {
+  reserve(input: unknown, fence: BrokerLaunchFence) {
     const value = brokerIntent.parse(input);
     return this.serial(async () => {
       const prior = this.priorIntent(value);
       if (prior) return { fresh: false, attempt: prior };
+      if (!fence.allows({ kind: "original", target: brokerTarget.strip().parse(value) })) return hold();
       if (brokerOwnedPhysicalScopes(this.value).filter(record => record.unproven).length >= 4) return refuse("broker_busy");
       const attempt = brokerAttempt.parse({ ...value, phase: { kind: "intent" } });
       const pending = [...this.value.attempts, attempt];
@@ -174,6 +176,14 @@ export class BrokerState {
   status(input: unknown) {
     const target = brokerTarget.parse(input);
     return this.serial(async () => structuredClone(this.observation(target)));
+  }
+  assertHotLaunch(input: unknown, fence: BrokerLaunchFence) {
+    const target = brokerTarget.parse(input);
+    return this.serial(async () => {
+      this.authority(target, true);
+      const attempt = this.find(target);
+      if (attempt.phase.kind !== "intent" || !fence.allows({ kind: "original", target })) return hold();
+    });
   }
   private readProbe(target: z.infer<typeof pushReadTarget>) {
     const attempt = this.observation(target.original), probe = attempt.reads?.find(probe => probe.permission.probeId === target.probeId);
@@ -211,11 +221,12 @@ export class BrokerState {
           reads: attempt.reads.map(probe => brokerPushReadLost(probe, "cancelled")) } : attempt) });
     });
   }
-  reserveRead(input: unknown) {
+  reserveRead(input: unknown, fence: BrokerLaunchFence) {
     const permission = pushReadPermission.parse(input), target = pushReadPermissionTarget(permission);
     return this.serial(async () => {
       const attempt = this.observation(permission.original), prior = attempt.reads?.find(probe => probe.permission.probeId === permission.probeId);
       if (prior) return { fresh: false, probe: structuredClone(this.readProbe(target).probe) };
+      if (!fence.binds({ kind: "read", target })) return hold();
       // Accounting an immutable permission is not permission to fork. A
       // sealed request must still retain its identifier and no-start outcome.
       this.authority(permission.original);
@@ -275,11 +286,11 @@ export class BrokerState {
       return this.replaceRead(target, { ...probe, physical: { kind: "removed", certificate } });
     });
   }
-  beginReadLaunch(input: unknown) {
+  beginReadLaunch(input: unknown, fence: BrokerLaunchFence) {
     const target = pushReadTarget.parse(input);
     return this.serial(async () => {
       const { probe } = this.readProbe(target); this.readAdmitted(probe.permission);
-      if (probe.phase.kind !== "intent") return hold();
+      if (probe.phase.kind !== "intent" || !fence.allows({ kind: "read", target })) return hold();
       return this.replaceRead(target, { ...probe, phase: { kind: "launching" } });
     });
   }

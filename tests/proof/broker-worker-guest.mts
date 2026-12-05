@@ -24,6 +24,7 @@ import { brokerCredentialMaterial } from "../../src/service/job-broker-credentia
 import { brokerSshReceiver } from "./broker-ssh-guest.mts";
 import { qualifyPushReadWorker } from "./broker-push-read-worker-guest.mts";
 import { pushReadWorkerInput } from "../../src/service/job-push-read-worker-contract.ts";
+import { BrokerLaunchSeals } from "../../src/service/job-broker-launch-fence.ts";
 
 /** Metadata is controlled; the gated worker, candidate bytes, Git objects,
  * bundle and kernel death observations are actual. SSH stays on owned loopback;
@@ -42,7 +43,8 @@ export async function qualifyBrokerWorker(leases: z.infer<typeof brokerWorkspace
   async function run(input: z.infer<typeof brokerWorkerInput>, lease: z.infer<typeof brokerWorkspaceLease>, body: Buffer, succeeds: boolean) {
     const attemptId = input.intent.attemptId, token = randomBytes(32).toString("hex"), scope = join(cgroupRoot, `crew-attempt-${attemptId}`);
     const target = brokerTarget.strip().parse(input.intent);
-    assert.equal((await state.reserve(input.intent)).fresh, true);
+    const fence = new BrokerLaunchSeals().fence({ target: { kind: "original", target }, signal: new AbortController().signal });
+    assert.equal((await state.reserve(input.intent, fence)).fresh, true);
     const child = spawn(prefix + "/bin/job-broker-launch", [cgroupRoot, attemptId, "2000", "2000", prefix + "/bin/node", prefix + "/src/service/job-broker-worker.ts", token,
       lease.root, String(lease.projectId), lease.rootInode, "mutation", String(process.pid)], { env: {}, stdio: ["pipe", "pipe", "pipe"] });
     child.stdin.on("error", () => {});

@@ -46,7 +46,8 @@ export async function exerciseRootPushReadState(input: { original: z.infer<typeo
   const config = { directory: state, installationId: permission.installationId, instanceId: permission.instanceId, policyDigest: "e".repeat(64), create: true };
   await mkdir(state, { mode: 0o700 }); await copyFile(await realpath(process.execPath), join(directory, "node")); await chmod(join(directory, "node"), 0o700);
   let source = await readFile(new URL("../fixtures/job-broker-state.mts", import.meta.url), "utf8");
-  for (const name of ["job-broker-state.ts", "job-broker-archive.ts", "job-broker.ts", "job-broker-processes.ts"]) source = source.replace(`"../../src/service/${name}"`, JSON.stringify(new URL(`../../src/service/${name}`, import.meta.url).href));
+  source = source.replaceAll(/"(\.\.\/\.\.\/src\/service\/[^"\n]+\.ts)"/g,
+    (_specifier: string, relative: string) => JSON.stringify(new URL(relative, import.meta.url).href));
   source = source.replace('"zod"', JSON.stringify(new URL("../../node_modules/zod/index.js", import.meta.url).href));
   await writeFile(join(directory, "driver.mts"), source, { mode: 0o600 });
   async function connect() {
@@ -78,10 +79,11 @@ export async function exerciseRootPushReadState(input: { original: z.infer<typeo
     if (phase.closeObservation) result(await current.call("exit", target, phase.closeObservation));
     result(await current.call("uncertain", target, "result_unproven")); result(await current.call("death", target, phase.death));
     result(await current.call("seal", scope)); result(await current.call("quiesce", scope));
-    assert.deepEqual(result(await current.call("read-reserve", permission)), { fresh: true, probe: { permission, phase: { kind: "intent" } } });
+    assert.deepEqual(result(await current.call("read-reserve", permission, "cancelled")), { fresh: true, probe: { permission, phase: { kind: "intent" } } });
     assert.deepEqual(await current.call("read-launching", pushReadPermissionTarget(permission)), { code: "broker_recovery_required" });
     const seal = { version: 1, scope, identity: { installationId: config.installationId, instanceId: config.instanceId, policyDigest: config.policyDigest }, sealedThrough: 0 };
     result(await current.call("read-sync", { seal, revision: 0 }));
+    assert.deepEqual(await current.call("read-launching", pushReadPermissionTarget(permission), "cancelled"), { code: "broker_recovery_required" });
     const reserved = result(await current.call("read-reserve", permission));
     assert.deepEqual(reserved, { fresh: false, probe: { permission, phase: { kind: "intent" } } });
     assert.deepEqual(result(await current.call("read-reserve", permission)), { fresh: false, probe: { permission, phase: { kind: "intent" } } });

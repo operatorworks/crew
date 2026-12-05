@@ -22,10 +22,8 @@ async function fixture() {
   await mkdir(join(directory, "state"), { mode: 0o700 });
   await copyFile(await realpath(process.execPath), join(directory, "node")); await chmod(join(directory, "node"), 0o700);
   const source = (await readFile(driver, "utf8"))
-    .replace('"../../src/service/job-broker-state.ts"', JSON.stringify(new URL("../../src/service/job-broker-state.ts", import.meta.url).href))
-    .replace('"../../src/service/job-broker-archive.ts"', JSON.stringify(new URL("../../src/service/job-broker-archive.ts", import.meta.url).href))
-    .replace('"../../src/service/job-broker.ts"', JSON.stringify(new URL("../../src/service/job-broker.ts", import.meta.url).href))
-    .replace('"../../src/service/job-broker-processes.ts"', JSON.stringify(new URL("../../src/service/job-broker-processes.ts", import.meta.url).href))
+    .replaceAll(/"(\.\.\/\.\.\/src\/service\/[^"\n]+\.ts)"/g,
+      (_specifier: string, relative: string) => JSON.stringify(new URL(relative, import.meta.url).href))
     .replace('"zod"', JSON.stringify(new URL("../../node_modules/zod/index.js", import.meta.url).href));
   await writeFile(join(directory, "driver.mts"), source, { mode: 0o600 });
   const config = { directory: join(directory, "state"), installationId: randomUUID(), instanceId: randomUUID(), policyDigest: "a".repeat(64), create: true };
@@ -92,6 +90,30 @@ test("broker retains a launch intent after SIGKILL, seals its generation, and re
     assert.deepEqual(await current.call("reserve", { ...value, operationId: randomUUID(), attemptId: randomUUID(), prepared, preparedDigest: canonicalDigest(prepared) }), { code: "stale_generation" });
     assert.deepEqual(await current.call("quiesce", { jobId: value.jobId, generation: 1 }), { code: "broker_recovery_required" });
     assert.equal((await stat(join(f.directory, "state/broker.json"))).mode & 0o777, 0o600);
+  } finally { await current.kill(); await rm(f.directory, { recursive: true, force: true }); }
+});
+
+test("a closed or differently bound local task cannot reserve or launch, while exact replay stays read-only", async () => {
+  const f = await fixture(), current = await connect(f);
+  try {
+    assert.ok(current.ready, current.stderr());
+    const value = intent(), target = brokerTarget.strip().parse(value);
+    result(await current.call("adopt", { jobId: value.jobId, previousGeneration: 0, adoptionId: randomUUID() }));
+    const before = result(await current.call("private-snapshot"));
+    for (const mode of ["cancelled", "sealed", "wrong_target"]) {
+      assert.deepEqual(await current.call("reserve", value, mode), { code: "broker_recovery_required" });
+      assert.deepEqual(result(await current.call("private-snapshot")), before);
+    }
+    const saved = result(await current.call("reserve", value)), reserved = result(await current.call("private-snapshot"));
+    for (const mode of ["cancelled", "sealed", "wrong_target"]) {
+      assert.deepEqual(await current.call("launch-check", target, mode), { code: "broker_recovery_required" });
+      assert.equal(z.object({ fresh: z.boolean() }).parse(result(await current.call("reserve", value, mode))).fresh, false);
+      assert.deepEqual(result(await current.call("private-snapshot")), reserved);
+    }
+    assert.deepEqual(await current.call("launch-check", target), { result: null });
+    assert.deepEqual(result(await current.call("reserve", value)), { ...z.object({ attempt: z.unknown() }).parse(saved), fresh: false });
+    result(await current.call("seal", { jobId: value.jobId, generation: 1 }));
+    assert.deepEqual(await current.call("launch-check", target), { code: "stale_generation" });
   } finally { await current.kill(); await rm(f.directory, { recursive: true, force: true }); }
 });
 

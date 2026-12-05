@@ -2,6 +2,9 @@ import { readFile, readdir, readlink } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { BrokerState, BrokerStateRefused } from "../../src/service/job-broker-state.ts";
 import { BrokerArchive, BrokerArchiveRefused } from "../../src/service/job-broker-archive.ts";
+import { BrokerLaunchSeals, type BrokerLaunchTarget } from "../../src/service/job-broker-launch-fence.ts";
+import { brokerTarget } from "../../src/service/job-broker-contract.ts";
+import { pushReadPermission, pushReadPermissionTarget, pushReadTarget } from "../../src/service/job-push-readback-contract.ts";
 import { BrokerSupervision } from "../../src/service/job-broker.ts";
 import { BrokerProcesses } from "../../src/service/job-broker-processes.ts";
 import { z } from "zod";
@@ -18,6 +21,15 @@ const archiveConfiguration = { directory: config.directory, installationId: conf
   instanceId: config.instanceId, policyDigest: config.policyDigest,
   lockDescriptor: Number(process.env.CREW_BROKER_STATE_FD ?? process.env.CREW_RUNTIME_STATE_FD) };
 const archive = config.archive ? await BrokerArchive.open(archiveConfiguration) : null;
+function fence(target: BrokerLaunchTarget, input: unknown) {
+  const mode = z.enum(["cancelled", "sealed", "wrong_target"]).optional().parse(input), owner = new BrokerLaunchSeals(), cancellation = new AbortController();
+  if (mode === "cancelled") cancellation.abort();
+  if (mode === "sealed") owner.seal(target.kind === "original" ? target.target : target.target.original);
+  const binding = mode !== "wrong_target" ? target : target.kind === "original" ?
+    { ...target, target: { ...target.target, inputDigest: "0".repeat(64) } } :
+    { ...target, target: { ...target.target, permissionDigest: "0".repeat(64) } };
+  return owner.fence({ target: binding, signal: cancellation.signal });
+}
 const gateWrites: string[] = [];
 const gateDeliveries: Array<{ bytes: string; authority: string }> = [];
 function gate() {
@@ -29,7 +41,7 @@ function gate() {
 }
 process.stdout.write('{"ready":true}\n');
 for await (const line of createInterface({ input: process.stdin })) {
-  const { action, value, extra } = z.strictObject({ action: z.enum(["environment", "snapshot", "private-snapshot", "adopt", "reserve", "status", "handle", "spend", "running", "gate-writes", "gate-race", "exit", "complete", "ack", "seal", "uncertain", "discovered", "death", "quiesce", "supervised-inventory", "supervised-adopt", "supervised-terminate", "supervised-quiesce",
+  const { action, value, extra } = z.strictObject({ action: z.enum(["environment", "snapshot", "private-snapshot", "adopt", "reserve", "launch-check", "status", "handle", "spend", "running", "gate-writes", "gate-race", "exit", "complete", "ack", "seal", "uncertain", "discovered", "death", "quiesce", "supervised-inventory", "supervised-adopt", "supervised-terminate", "supervised-quiesce",
     "read-sync", "read-seal", "read-reserve", "read-status", "read-launching", "read-handle", "read-spend", "read-running", "read-exit", "read-complete", "read-unlaunched", "read-uncertain", "read-discovered", "read-death", "read-removing", "read-removed", "ack-reconciled", "archive-publish", "archive-operation", "archive-physical", "archive-second", "archive-concurrent"]),
     value: z.unknown().optional(), extra: z.unknown().optional() }).parse(JSON.parse(line));
   try {
@@ -41,7 +53,8 @@ for await (const line of createInterface({ input: process.stdin })) {
       case "snapshot": result = await state.snapshot(); break;
       case "private-snapshot": result = await state.privateSnapshot(); break;
       case "adopt": result = await state.adopt(value); break;
-      case "reserve": result = await state.reserve(value); break;
+      case "reserve": result = await state.reserve(value, fence({ kind: "original", target: brokerTarget.strip().parse(value) }, extra)); break;
+      case "launch-check": await state.assertHotLaunch(value, fence({ kind: "original", target: brokerTarget.strip().parse(value) }, extra)); result = null; break;
       case "status": result = await state.status(value); break;
       case "handle": result = await state.retainHandle(value, extra); break;
       case "spend": result = await state.spendGate(value, extra); break;
@@ -67,9 +80,9 @@ for await (const line of createInterface({ input: process.stdin })) {
       case "quiesce": await state.quiesce(value); result = null; break;
       case "read-sync": await state.syncReadSeal(value); result = null; break;
       case "read-seal": await state.sealReads(value); result = null; break;
-      case "read-reserve": result = await state.reserveRead(value); break;
+      case "read-reserve": result = await state.reserveRead(value, fence({ kind: "read", target: pushReadPermissionTarget(pushReadPermission.parse(value)) }, extra)); break;
       case "read-status": result = await state.readStatus(value); break;
-      case "read-launching": result = await state.beginReadLaunch(value); break;
+      case "read-launching": result = await state.beginReadLaunch(value, fence({ kind: "read", target: pushReadTarget.parse(value) }, extra)); break;
       case "read-handle": result = await state.retainReadHandle(value, extra); break;
       case "read-spend": result = await state.spendReadGate(value, extra); break;
       case "read-running": { const pipe = gate(); try { result = await state.openReadGate(value, pipe); } finally { pipe.destroy(); } break; }

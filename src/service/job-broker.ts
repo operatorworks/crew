@@ -335,8 +335,8 @@ export class JobBroker extends BrokerSupervision {
     const remoteSeal = this.remote.seal(scope); void remoteSeal.catch(() => {});
     const readers = this.stopArtifactReads(scope); void readers.catch(() => {});
     const preparation = this.preparations.get(scope.jobId);
-    try { await this.execution.seal(scope); } catch (error) { failures.push(error); }
-    const results = await Promise.allSettled([super.terminateKnown(scope), this.execution.settle(scope), this.remote.settle(scope), remoteSeal, readers]);
+    const localSeal = this.execution.seal(scope); void localSeal.catch(() => {});
+    const results = await Promise.allSettled([super.terminateKnown(scope), localSeal, this.execution.settle(scope), this.remote.settle(scope), remoteSeal, readers]);
     failures.push(...results.flatMap(result => result.status === "rejected" ? [result.reason] : []));
     if (preparation) await Promise.allSettled([preparation.work]);
     try {
@@ -344,6 +344,7 @@ export class JobBroker extends BrokerSupervision {
       await this.retirement.control(scope.jobId, () => super.terminate(scope));
     } catch (error) { failures.push(error); }
     if (failures.length) throw new BrokerCleanupRefused(failures);
+    this.execution.releaseSeal(scope);
     this.remote.releaseSeal(scope);
     return (await this.options.state.snapshot()).attempts.filter(attempt => attempt.jobId === scope.jobId);
   }
