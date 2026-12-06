@@ -19,7 +19,8 @@ export const brokerWorkerInput = z.discriminatedUnion("kind", [
       case "commit": return false;
       case "export_bundle": return value.credentials.kind === "none";
       case "fetch": case "push": return value.credentials.kind === recipe.plan.transport;
-      case "create_draft": case "reply": case "read_issue": case "read_pull": case "read_pulls": case "read_comments": return value.credentials.kind === "https";
+      case "create_draft": case "reply": case "read_issue": case "read_pull": case "read_pulls": case "read_comments":
+      case "read_publication": case "publication_draft": case "publication_reply": return value.credentials.kind === "https";
       default: { const exhaustive: never = recipe; return exhaustive; }
     }
   }),
@@ -40,11 +41,13 @@ export function brokerWorkerOutputMatches(input: z.infer<typeof brokerWorkerInpu
   if (input.intent.prepared.version === 2 && (output.facts.kind !== "commit" || output.facts.commitId !== input.intent.prepared.commitId || output.facts.sourceTree?.sourceId !== input.intent.operationId)) return false;
   if (recipe.kind === "commit" && (output.facts.kind !== "commit" || !brokerCommitFactsMatch({ facts: output.facts,
     plan: recipe.plan, candidate: recipe.candidate }))) return false;
-  if ((recipe.kind === "create_draft" || recipe.kind === "reply") && !brokerMetadataFactsMatch({ facts: output.facts, recipe })) return false;
+  if ((recipe.kind === "create_draft" || recipe.kind === "reply" || recipe.kind === "read_publication" || recipe.kind === "publication_draft" || recipe.kind === "publication_reply") &&
+      !brokerMetadataFactsMatch({ facts: output.facts, recipe })) return false;
   return canonicalDigest(output.target) === canonicalDigest(brokerTarget.strip().parse(input.intent)) && output.recipeDigest === canonicalDigest(recipe) &&
     (recipe.kind !== "fetch" || output.facts.kind !== "fetch" || (output.facts.bundle.bundleId === recipe.plan.operationId &&
       (!output.facts.jobBranch || output.facts.jobBranch.ref === `refs/heads/codex/crew-${recipe.plan.jobId}`))) &&
-    (output.facts.kind === recipe.kind || (output.facts.kind === "push_refused" && recipe.kind === "push" && input.intent.prepared.version === 3) || (output.facts.kind === "read_failed" && brokerRecipeViewMode(recipe) === "read_only" && output.facts.recipe === recipe.kind));
+    (output.facts.kind === recipe.kind || (output.facts.kind === "publication_refused" && input.intent.prepared.version === 4 && output.facts.recipe === recipe.kind) ||
+    (output.facts.kind === "push_refused" && recipe.kind === "push" && input.intent.prepared.version === 3) || (output.facts.kind === "read_failed" && brokerRecipeViewMode(recipe) === "read_only" && output.facts.recipe === recipe.kind));
 }
 
 

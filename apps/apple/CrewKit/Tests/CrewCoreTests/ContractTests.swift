@@ -298,3 +298,37 @@ struct NativeFixtures: Decodable, Sendable {
         #expect(throws: (any Error).self) { try decode(commit, extra: extra) }
     }
 }
+
+@Test func publicationRequestsSelectOneSavedObservationAndPreserveBoundedLiteralText() throws {
+    func decode(_ value: [String: Any]) throws -> Components.Schemas.CodingToolRequest {
+        try CrewJSON.decoder().decode(Components.Schemas.CodingToolRequest.self, from: JSONSerialization.data(withJSONObject: value))
+    }
+    let observation = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", title = String(repeating: "🪶", count: 64)
+    let body = String(repeating: "\u{0001}", count: 60000)
+    let read = try decode(["kind": "read_publication_state"])
+    try ContractValidation.codingRequest(read)
+    guard case .case14 = read else { Issue.record("Expected publication read"); return }
+    let draft = try decode(["kind": "create_draft_pr", "observationId": observation, "title": title, "body": body])
+    try ContractValidation.codingRequest(draft)
+    guard case .case15(let published) = draft else { Issue.record("Expected a draft request"); return }
+    #expect(published.observationId == observation && published.title == title && published.body == body)
+    let reply = try decode(["kind": "reply_to_pr", "observationId": observation, "body": body])
+    try ContractValidation.codingRequest(reply)
+    guard case .case16(let posted) = reply else { Issue.record("Expected a PR conversation reply"); return }
+    #expect(posted.observationId == observation && posted.body == body)
+    for invalid in ["", "../observation", "not-a-uuid"] {
+        #expect(throws: (any Error).self) { try ContractValidation.codingRequest(decode(["kind": "reply_to_pr", "observationId": invalid, "body": "Reply"])) }
+    }
+    for invalid in ["", title + "🪶", "title\u{0000}"] {
+        #expect(throws: (any Error).self) { try ContractValidation.codingRequest(decode(["kind": "create_draft_pr", "observationId": observation, "title": invalid, "body": "Body"])) }
+    }
+    for invalid in [body + "x", String(repeating: "🪶", count: 15001), "reply\u{0000}"] {
+        #expect(throws: (any Error).self) { try ContractValidation.codingRequest(decode(["kind": "reply_to_pr", "observationId": observation, "body": invalid])) }
+    }
+    for extra: [String: Any] in [["repository": "other/repo"], ["head": "other"], ["ready": true], ["token": "sentinel"], ["commitId": observation]] {
+        var value: [String: Any] = ["kind": "reply_to_pr", "observationId": observation, "body": "Reply"]
+        for (key, entry) in extra { value[key] = entry }
+        #expect(throws: (any Error).self) { try decode(value) }
+        #expect(throws: (any Error).self) { try decode(["kind": "read_publication_state"].merging(extra) { _, rhs in rhs }) }
+    }
+}

@@ -70,7 +70,8 @@ export class JobBrokerCredentials {
           if (!/^-----BEGIN (?:OPENSSH|RSA|EC|DSA) PRIVATE KEY-----\r?\n/.test(privateKey)) throw hold();
           return brokerCredentialMaterial.parse({ kind: "ssh", privateKey, knownHosts });
         }
-        case "create_draft": case "reply": case "read_issue": case "read_pull": case "read_pulls": case "read_comments": return await this.github();
+        case "create_draft": case "reply": case "read_issue": case "read_pull": case "read_pulls": case "read_comments":
+        case "read_publication": case "publication_draft": case "publication_reply": return await this.github();
         default: { const exhaustive: never = recipe; return exhaustive; }
       }
     } catch { throw hold(); }

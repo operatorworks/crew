@@ -9,7 +9,12 @@ import { JobStore } from "./job-store.ts";
 import { JobOwnerEvidence, ownerTextFact, ownerTextPayload } from "./job-owner-evidence.ts";
 import { OperationRefused } from "./job-operations.ts";
 import { ownerRepositoryMention, repositoryMentionSchema } from "./job-repository-provenance.ts";
-import { brokerPrepared, brokerWorkspacePreparation, qualifiedCommitPrepared, qualifiedPushPrepared } from "./job-broker-contract.ts";
+import { brokerPrepared, brokerWorkspacePreparation, qualifiedCommitPrepared, qualifiedPushPrepared,
+  publicationPrepared } from "./job-broker-contract.ts";
+import { publicationBounds, publicationPreparationFits } from "./job-publication-bounds.ts";
+import { preparePublicationObservationContext, preparePublicationWriteObservation } from "./job-publication-observation.ts";
+import { publicationObservationSourceFacts, publicationObservationReadPlan, publicationObservationSummaryFor } from "./job-publication-observation-contract.ts";
+import { githubPublicationDraftPlan, githubPublicationReplyPlan, githubPublicationWriteObservationMatches } from "./job-github-publication-contract.ts";
 import { jobOperationDescriptor } from "./job-tool-catalog.ts";
 import { encodeGitCommit, gitCommitPlan } from "./job-git-objects.ts";
 import { prepareCommitSource } from "./job-commit-source.ts";
@@ -21,6 +26,8 @@ import { publicationWorkflow } from "./job-workflow-approval-preparation.ts";
 import { preparePublicationSource } from "./job-publication-source.ts";
 
 const publicationToolRequest = z.discriminatedUnion("kind", [publicationToolRequests.read_github_issue, publicationToolRequests.fetch_repository]);
+const metadataToolRequest = z.discriminatedUnion("kind", [publicationToolRequests.read_publication_state,
+  publicationToolRequests.create_draft_pr,publicationToolRequests.reply_to_pr]);
 const integer = z.int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const defaultRepositoryTransport = "ssh";
@@ -182,6 +189,26 @@ export class JobPublication {
     return applied;
   }
   async prepare(db: PoolClient, input: { ownerId: string; jobId: string; generation: number; operationId: string; request: unknown },publication?:unknown) {
+    const metadata = metadataToolRequest.safeParse(input.request);
+    if (metadata.success) {
+      await db.query("SAVEPOINT publication_metadata_selection");
+      try {
+        const result = await this.prepareMetadata(db,{ ...input, request: metadata.data });
+        await db.query("RELEASE SAVEPOINT publication_metadata_selection");
+        return result;
+      }
+      catch (error) {
+        // This branch performs local selection only and grants no physical
+        // start. Failed remote writes never enter this path.
+        if (error instanceof OperationRefused && (error.code === "operation_conflict" || error.code === "not_found") ||
+            error instanceof Error && "code" in error && error.code === "23514") {
+          await db.query("ROLLBACK TO SAVEPOINT publication_metadata_selection");
+          await db.query("RELEASE SAVEPOINT publication_metadata_selection");
+          return { kind: "publication_refused" } as const;
+        }
+        throw error;
+      }
+    }
     const push = publicationToolRequests.push_commit.safeParse(input.request);
     if (push.success) return this.preparePush(db,{...input,request:push.data},publicationPreparationInput.parse(publication));
     const commit = publicationToolRequests.commit_candidate.safeParse(input.request);
@@ -209,6 +236,50 @@ export class JobPublication {
     if (workspace.jobId !== input.jobId || workspace.generation !== input.generation || workspace.adoptionId !== read.scope.adoptionId ||
         canonicalDigest(workspace.identity) !== canonicalDigest(read.expectedIdentity)) throw new OperationRefused("operation_conflict");
     return workspace;
+  }
+  private async metadataWorkspace(db: PoolClient, input: { ownerId: string; jobId: string; generation: number }) {
+    const { rows: [row] } = await db.query(`SELECT execution.broker_workspace FROM birbcrew_ts.job_executions execution
+      CROSS JOIN birbcrew_ts.recovery_control control WHERE execution.owner_id=$1 AND execution.job_id=$2 AND execution.generation=$3
+      AND execution.state->>'kind'='active' AND execution.broker_workspace->>'adoptionId'=execution.adoption_id::text
+      AND execution.broker_workspace->'identity'->>'installationId'=control.installation_id::text
+      AND execution.broker_workspace->'identity'->>'instanceId'=control.instance_id::text`,[input.ownerId,input.jobId,input.generation]);
+    const workspace = brokerWorkspacePreparation.parse(row?.broker_workspace);
+    if (workspace.jobId !== input.jobId || workspace.generation !== input.generation) throw new OperationRefused("operation_conflict");
+    return workspace;
+  }
+  private async prepareMetadata(db: PoolClient, input: { ownerId: string; jobId: string; generation: number; operationId: string;
+    request: z.infer<typeof metadataToolRequest> }) {
+    const key = { ownerId: input.ownerId, jobId: input.jobId, generation: input.generation, operationId: input.operationId }, request = input.request;
+    const workspace = await this.metadataWorkspace(db,key), common = { version: 4, backend: "broker",
+      descriptorDigest: jobOperationDescriptor(request.kind).descriptorDigest, workspaceLeaseDigest: workspace.workspaceLeaseDigest } as const;
+    if (request.kind === "read_publication_state") {
+      const context = await preparePublicationObservationContext(db,key), source = publicationObservationSourceFacts(context.source);
+      return this.metadataPreparation(db,{ ...common, kind: request.kind, context,
+        bindingRevision: source.bindingRevision, authorizationDigest: source.authorizationDigest,
+        recipe: { kind: "read_publication", plan: publicationObservationReadPlan(context), observationId: input.operationId,
+          publication: publicationObservationSummaryFor(context) } });
+    }
+    const selected = await preparePublicationWriteObservation(db,{ ...key, observationId: request.observationId }), { source, observation, registration, facts } = selected,
+      bound = { ...common, source, observation, bindingRevision: source.bindingRevision, authorizationDigest: source.authorizationDigest },
+      plan = { repository: source.repository, repositoryId: facts.repository.id, jobId: input.jobId, operationId: input.operationId,
+        principalId: facts.principal.id, head: `codex/crew-${input.jobId}`, base: source.baseRef, target: source.commit.facts.commit,
+        baseCommit: source.remoteBase.sourceTree.commit, text: request.body };
+    if (request.kind === "create_draft_pr") {
+      const draft = githubPublicationDraftPlan.parse({ ...plan, title: request.title });
+      if (registration !== null || !githubPublicationWriteObservationMatches({ kind: "draft", plan: draft },facts)) throw new OperationRefused("operation_conflict");
+      return this.metadataPreparation(db,{ ...bound, kind: request.kind, recipe: { kind: "publication_draft", plan: draft } });
+    }
+    if (registration === null) throw new OperationRefused("operation_conflict");
+    const reply = githubPublicationReplyPlan.parse({ ...plan, number: registration.identity.number, pullId: registration.identity.id, nodeId: registration.identity.nodeId });
+    if (!githubPublicationWriteObservationMatches({ kind: "reply", plan: reply },facts)) throw new OperationRefused("operation_conflict");
+    return this.metadataPreparation(db,{ ...bound, kind: request.kind, registration, recipe: { kind: "publication_reply", plan: reply } });
+  }
+  private async metadataPreparation(db: PoolClient, candidate: z.input<typeof publicationPrepared>) {
+    if (!publicationPreparationFits(candidate)) return { kind: "capacity_required" } as const;
+    const { rows: [row] } = await db.query("SELECT octet_length($1::jsonb::text) AS bytes",[JSON.stringify(candidate)]);
+    if (z.int().nonnegative().parse(row?.bytes) + publicationBounds.acknowledgmentHeadroomBytes > publicationBounds.acknowledgmentBytes)
+      return { kind: "capacity_required" } as const;
+    return { kind: "prepared", prepared: publicationPrepared.parse(candidate) } as const;
   }
   private async preparePush(db:PoolClient,input:{ownerId:string;jobId:string;generation:number;operationId:string;
     request:z.infer<typeof publicationToolRequests.push_commit>},data:z.infer<typeof publicationPreparationInput>) {

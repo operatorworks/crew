@@ -370,6 +370,31 @@ try {
       foreignOwnerAndGenerationRefused: true, ownerPauseRefused: true, changedBrokerEpochRefused: true,
       actualOwnerApprovedBindingInvalidatedSource: true, rollbackRetainedExactOriginalSource: true });
     assert.deepEqual(sourceReply.source.read.expectedIdentity, opened.api.identity);
+    report("publication_read");
+    const publicationIntent=brokerIntent.parse(await journal("prepare_publication_read",{}));
+    assert.ok(publicationIntent.prepared.version === 4 && publicationIntent.prepared.kind === "read_publication_state");
+    assert.deepEqual(brokerIntent.parse(await journal("prepare_publication_read",{})),publicationIntent);
+    const publicationTarget=brokerTarget.strip().parse(publicationIntent);
+    await broker.dispatch(publicationIntent);await broker.dispatch(publicationIntent);
+    await until(async()=>{
+      const attempt=await broker.status(publicationTarget);
+      if(attempt.phase.kind === "uncertain") throw new Error("Actual publication read became uncertain");
+      return attempt.phase.kind === "completed";
+    });
+    const publicationCompleted=await broker.status(publicationTarget);
+    assert.ok(publicationCompleted.phase.kind === "completed" && publicationCompleted.phase.worker?.facts.kind === "read_publication");
+    assert.equal(publicationCompleted.phase.result.isError,false);
+    assert.equal(publicationCompleted.phase.worker.facts.publication.kind,"unpublished");
+    assert.equal(publicationCompleted.phase.worker.facts.observation.head.commit,null);
+    assert.ok(publicationCompleted.phase.death.observedProcesses.length<=128);
+    const publicationCommitted=z.strictObject({committed:z.literal(true),resultDigest:z.string().regex(/^[a-f0-9]{64}$/)}).parse(
+      await journal("complete_publication_read",{attempt:publicationCompleted}));
+    assert.deepEqual(await journal("complete_publication_read",{attempt:publicationCompleted}),publicationCommitted);
+    const publicationRetired=await broker.acknowledge({...publicationTarget,resultDigest:publicationCommitted.resultDigest});
+    assert.equal(publicationRetired.phase.kind,"retired");
+    assert.deepEqual(await journal("acknowledge_publication_read",{attempt:publicationRetired}),{acknowledged:true});
+    assert.deepEqual(await journal("acknowledge_publication_read",{attempt:publicationRetired}),{acknowledged:true});
+    assert.equal((await broker.inventory()).registry.attempts.filter(attempt=>attempt.jobId===positive.jobId).length,2);
     artifactProof = await qualifyBrokerArtifacts({ client: broker, direct: opened.broker, workspaces: allocator,
       read: sourceReply.source.read });
     return;
@@ -434,7 +459,7 @@ try {
     ordinaryCapacitySharedByHttpAndDirect: true, ordinaryDuplicateWaitersBounded: brokerCallPolicy.ordinary,
     ordinaryOverflowBeforeReadProof: true, stopReachedControlUnderOrdinarySaturation: true,
     deniedRequestsMadeNoWorkerResult: true, duplicateDidNotLaunch: true, stopWaitedForActualSqlAndCandidateDescriptors: true,
-    sourceDescriptorsClosed: true, allThreeScopesPhysicallyDead: true, originalCloseReceiptsRetained: true, newBrokerCatalogTools: "read_github_issue,fetch_repository",
+    sourceDescriptorsClosed: true, allThreeScopesPhysicallyDead: true, originalCloseReceiptsRetained: true, newBrokerCatalogTools: "read_github_issue,fetch_repository,read_publication_state",
     candidateStream: { actualRootRetainedBytes: true, unprivilegedClientUid: candidateStream.uid, missingCandidateRefused: true, cancelledReadJoined: true, sealedReadRefused: true, malformedResponsesRejectedWithoutRetry: true },
     actualPrivateUnixApi: true, configurationPrivacyEnforced: true, wrongEpochRejectedBeforeMutation: true, ordinaryControlGroupClientWorked: true, credentialUidSocketAccessDenied: true,
     activeSocketNeverReplaced: true, lostReplyDidNotRetry: true, journalOutsideWorkspaceQuota: true, shutdownHeldWithoutKillingOrphan: true,

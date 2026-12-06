@@ -2256,6 +2256,79 @@
               "commitId"
             ],
             "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "read_publication_state"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "create_draft_pr"
+              },
+              "observationId": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "title": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256,
+                "pattern": "^[^\\u0000]*$",
+                "x-maxUtf8Bytes": 256
+              },
+              "body": {
+                "type": "string",
+                "maxLength": 60000,
+                "pattern": "^[^\\u0000]*$",
+                "x-maxUtf8Bytes": 60000
+              }
+            },
+            "required": [
+              "kind",
+              "observationId",
+              "title",
+              "body"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "reply_to_pr"
+              },
+              "observationId": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "body": {
+                "type": "string",
+                "maxLength": 60000,
+                "pattern": "^[^\\u0000]*$",
+                "x-maxUtf8Bytes": 60000
+              }
+            },
+            "required": [
+              "kind",
+              "observationId",
+              "body"
+            ],
+            "additionalProperties": false
           }
         ]
       },

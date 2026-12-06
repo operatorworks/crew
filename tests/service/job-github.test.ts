@@ -1,22 +1,17 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
-import { Agent, createServer } from "node:https";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { connect } from "node:tls";
-import test, { type TestContext } from "node:test";
+import test from "node:test";
 import { githubRepositorySchema } from "@birbcrew/client/contract";
-import { JobGitHub, GitHubBrokerRefused, githubApiVersion } from "../../src/service/job-github.ts";
+import { GitHubBrokerRefused, githubApiVersion } from "../../src/service/job-github.ts";
 import { draftPullPlan, conversationCommentPlan, githubPublicationBody, reconcileDraftPull, reconcileConversationComment,
   githubCompactPull, githubCompactPullFor, githubCompactComment, githubCompactCommentFor, githubTextContentFor, githubMetadataPolicy } from "../../src/service/job-github-contract.ts";
 import { createHash } from "node:crypto";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
+import { brokerMetadataFactsMatch, brokerWorkerFacts, brokerWorkerResult } from "../../src/service/job-broker-facts.ts";
 import { githubPublicationReadPlan, githubPublicationObservation, githubPublicationObservationMatches,
   githubPublicationDraftPlan, githubPublicationReplyPlan } from "../../src/service/job-github-publication-contract.ts";
 
-const token = "fixture_only_gh_token_without_live_access";
+import { ownedGitHubFixture as fixture, githubFixtureToken as token, type Reply } from "./job-github-fixture.ts";
 const repository = githubRepositorySchema.parse({ host: "github.com", owner: "crew-fixture", name: "repository" });
 const principal = { id: 1234, login: "fixture-principal" }, timestamp = "2026-12-03T00:00:00Z";
 function prepared() {
@@ -31,6 +26,44 @@ function pull(plan: ReturnType<typeof prepared>) {
     head: { ref: plan.head, sha: plan.target.hex, repo }, base: { ref: plan.base, sha: "b".repeat(40), repo },
     html_url: `https://github.com/${repo.full_name}/pull/17`, created_at: timestamp, updated_at: timestamp, merged_at: null } satisfies Parameters<typeof reconcileDraftPull>[1][number];
 }
+
+test("compact publication worker facts must match the original request, observation and exact text hashes", () => {
+  const draft = draftPullPlan.parse({ ...prepared(), text: "\u0001".repeat(60000) }), raw = pull(draft),
+    plan = githubPublicationDraftPlan.parse({ ...draft, baseCommit: { format: "sha1", hex: "b".repeat(40) } }),
+    recipe = { kind: "publication_draft", plan } as const,
+    facts = brokerWorkerFacts.parse({ kind: recipe.kind, pull: githubCompactPullFor(raw) });
+  assert.equal(brokerMetadataFactsMatch({ recipe, facts }),true);
+  assert.ok(Buffer.byteLength(JSON.stringify(facts)) <= githubMetadataPolicy.compactBytes);
+  for (const changed of [
+    { ...raw, body: raw.body + "\nChanged" }, { ...raw, title: raw.title + "Changed" },
+    { ...raw, user: { ...raw.user, id: raw.user.id + 1 } }, { ...raw, head: { ...raw.head, sha: "c".repeat(40) } }, { ...raw, draft: false },
+  ]) assert.equal(brokerMetadataFactsMatch({ recipe, facts: brokerWorkerFacts.parse({ kind: recipe.kind, pull: githubCompactPullFor(changed) }) }),false);
+  const replyPlan = githubPublicationReplyPlan.parse({ repository, repositoryId: plan.repositoryId, jobId: plan.jobId, operationId: randomUUID(),
+    principalId: plan.principalId, head: plan.head, base: plan.base, target: plan.target, baseCommit: plan.baseCommit,
+    number: raw.number, pullId: raw.id, nodeId: raw.node_id, text: plan.text }), replyRecipe = { kind: "publication_reply", plan: replyPlan } as const;
+  const comment = { id: 704, node_id: "IC_compact_match", body: githubPublicationBody(replyPlan), user: principal,
+    issue_url: `https://api.github.com/repos/${repository.owner}/${repository.name}/issues/17`,
+    html_url: `https://github.com/${repository.owner}/${repository.name}/pull/17#issuecomment-704`, created_at: timestamp, updated_at: timestamp };
+  assert.equal(brokerMetadataFactsMatch({ recipe: replyRecipe, facts: brokerWorkerFacts.parse({ kind: replyRecipe.kind, comment: githubCompactCommentFor(comment) }) }),true);
+  for (const changed of [{ ...comment, body: comment.body + "Changed" }, { ...comment, user: { ...principal, id: 1 } },
+    { ...comment, issue_url: comment.issue_url.replace("issues/17","issues/18") }])
+    assert.equal(brokerMetadataFactsMatch({ recipe: replyRecipe, facts: brokerWorkerFacts.parse({ kind: replyRecipe.kind, comment: githubCompactCommentFor(changed) }) }),false);
+  const observation = githubPublicationObservation.parse({ version: 1, principal,
+    repository: { id: 99, full_name: `${repository.owner}/${repository.name}`, html_url: `https://github.com/${repository.owner}/${repository.name}`, default_branch: "main" },
+    head: { ref: `refs/heads/${plan.head}`, commit: plan.target }, base: { ref: `refs/heads/${plan.base}`, commit: plan.baseCommit },
+    pull: { kind: "absent", count: 0, scanDigest: canonicalDigest([]) } });
+  assert.equal(brokerMetadataFactsMatch({ recipe, facts: brokerWorkerFacts.parse({ kind: "publication_refused", recipe: recipe.kind, observation }) }),false);
+  const refusal = brokerWorkerFacts.parse({ kind: "publication_refused", recipe: recipe.kind,
+    observation: { ...observation, head: { ...observation.head, commit: { format: "sha1", hex: "c".repeat(40) } } } });
+  assert.equal(brokerMetadataFactsMatch({ recipe, facts: refusal }),true); assert.equal(brokerWorkerResult(refusal).isError,true);
+  const read = { kind: "read_publication", plan: githubPublicationReadPlan.parse({ repository, jobId: plan.jobId, head: plan.head, base: plan.base, registration: null }),
+    observationId: randomUUID(), publication: { kind: "published", commitId: randomUUID(), checks: { passed: 0, failed: 1, notRun: 1, cancelled: 0 } } } as const;
+  const readFacts = brokerWorkerFacts.parse({ kind: read.kind, observationId: read.observationId, publication: read.publication, observation });
+  assert.equal(brokerMetadataFactsMatch({ recipe: read, facts: readFacts }),true);
+  assert.equal(brokerMetadataFactsMatch({ recipe: { ...read, observationId: randomUUID() }, facts: readFacts }),false);
+  assert.equal(brokerMetadataFactsMatch({ recipe: { ...read, publication: { ...read.publication, checks: { ...read.publication.checks, passed: 1 } } }, facts: readFacts }),false);
+  assert.equal(brokerMetadataFactsMatch({ recipe: read, facts: brokerWorkerFacts.parse({ kind: "read_failed", recipe: read.kind, code: "broker_read_failed" }) }),true);
+});
 
 test("compact publication records preserve exact content digests and identities with maximally escaped literal text", () => {
   const plan = prepared(), original = pull(plan), text = "\u0001".repeat(60000), title = "\u0001".repeat(256);
@@ -174,34 +207,6 @@ test("publication scans reject foreign repository, branch and base sightings wit
   ]) { current = changed; await assert.rejects(f.api.readPublication(plan),GitHubBrokerRefused); }
   assert.ok(f.received.every(request => request.method === "GET")); await f.assertClean();
 });
-type Received = { path: string; method: string; authorization: string | undefined; version: string | string[] | undefined; body: unknown };
-type Reply = { status: number; body: unknown; headers?: Record<string,string>; disconnect?: boolean };
-async function fixture(t: TestContext,handler: (request: Received) => Reply) {
-  const directory = await mkdtemp(join(tmpdir(),"crew-gh-")), key = join(directory,"key.pem"), certificate = join(directory,"cert.pem");
-  execFileSync("/usr/bin/openssl",["req","-x509","-newkey","rsa:2048","-nodes","-keyout",key,"-out",certificate,"-days","1",
-    "-subj","/CN=api.github.com","-addext","subjectAltName=DNS:api.github.com"],{ stdio: "ignore" });
-  const cert = await readFile(certificate), received: Received[] = [];
-  const server = createServer({ key: await readFile(key), cert },(request,response) => {
-    void (async () => {
-      const chunks = []; for await (const chunk of request) { assert.ok(Buffer.isBuffer(chunk)); chunks.push(chunk); }
-      const raw = Buffer.concat(chunks).toString(), body: unknown = raw ? JSON.parse(raw) : null;
-      const record = { path: request.url ?? "", method: request.method ?? "", authorization: request.headers.authorization,
-        version: request.headers["x-github-api-version"], body }; received.push(record);
-      const reply = handler(record); if (reply.disconnect) { request.socket.destroy(); return; }
-      response.writeHead(reply.status,{ "Content-Type": "application/json", ...reply.headers }); response.end(JSON.stringify(reply.body));
-    })().catch(error => response.destroy(error));
-  });
-  await new Promise<void>(resolve => server.listen(0,"127.0.0.1",resolve));
-  const address = server.address(); assert.ok(address && typeof address !== "string");
-  const agent = new Agent({ keepAlive: false });
-  // Real TLS, certificate validation and gh requests; only the network address
-  // is routed into this owned fixture. No DNS or external connection occurs.
-  agent.createConnection = () => connect({ host: "127.0.0.1", port: address.port, servername: "api.github.com", ca: cert });
-  t.after(async () => { agent.destroy(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); await rm(directory,{ recursive: true, force: true }); });
-  const api = await JobGitHub.open({ directory, token },{ agent });
-  t.after(() => api.close());
-  return { api, received, directory, assertClean: async () => assert.deepEqual((await readdir(directory)).filter(name => name.startsWith(".crew-gh-")),[]) };
-}
 
 test("fixed GitHub reads use the actual gh binary with synthetic private config, pinned version and owned TLS", async t => {
   const f = await fixture(t,request => { assert.equal(request.path,"/user"); return { status: 200, body: { ...principal, ignored_private_field: "not retained" } }; });

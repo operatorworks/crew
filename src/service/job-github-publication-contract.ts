@@ -7,6 +7,10 @@ import { githubPrincipal, githubRepositoryFacts, githubCompactPull, githubMetada
 
 const identifier = z.int().positive().max(Number.MAX_SAFE_INTEGER);
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
+const checkCount = z.int().nonnegative().max(32);
+export const githubPublicationSummary = z.strictObject({ kind: z.enum(["unpublished","published"]), commitId: z.uuid().nullable(),
+  checks: z.strictObject({ passed: checkCount, failed: checkCount, notRun: checkCount, cancelled: checkCount }) })
+  .refine(value => (value.kind !== "published" || value.commitId !== null) && Object.values(value.checks).reduce((sum,count) => sum + count,0) <= 32);
 export const githubPublicationRegistration = z.strictObject({ id: identifier, number: identifier,
   nodeId: z.string().min(1).max(256), repositoryId: identifier });
 export const githubPublicationReadPlan = z.strictObject({ repository: githubRepositorySchema, jobId: z.uuid(),

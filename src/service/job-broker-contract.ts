@@ -15,13 +15,21 @@ import { gitCommitPlan, gitObjectId, encodeGitCommit } from "./job-git-objects.t
 import { draftPullPlan, conversationCommentPlan } from "./job-github-contract.ts";
 import { commitQualificationEvidence, commitParentEvidence } from "./job-commit-contract.ts";
 import { candidateReceipt } from "./job-candidate-contract.ts";
-import { publicationSourceSelection } from "./job-publication-source-contract.ts";
+import { publicationSourceSelection, publishedPublicationSourceSelection } from "./job-publication-source-contract.ts";
+import { githubPublicationReadPlan, githubPublicationDraftPlan, githubPublicationReplyPlan, githubPublicationSummary } from "./job-github-publication-contract.ts";
+import { publicationObservationContext, publicationObservationProducer, publicationRegistration,
+  publicationObservationContextMatches, publicationObservationSourceFacts, publicationObservationSummaryFor } from "./job-publication-observation-contract.ts";
 import { workflowPublicationAuthority, workflowScopeMatchesSource } from "./job-workflow-approval-contract.ts";
+import { publicationBounds, publicationPreparationFits } from "./job-publication-bounds.ts";
 
 const uuid = z.uuid().overwrite(value => value.toLowerCase()), digest = z.string().regex(/^[a-f0-9]{64}$/);
 const positive = z.int().positive().max(Number.MAX_SAFE_INTEGER);
 const repository = z.strictObject({ repository: githubRepositorySchema });
 const numbered = repository.extend({ number: positive });
+const publicationReadRecipe = z.strictObject({ kind: z.literal("read_publication"), plan: githubPublicationReadPlan,
+  observationId: uuid, publication: githubPublicationSummary });
+const publicationDraftRecipe = z.strictObject({ kind: z.literal("publication_draft"), plan: githubPublicationDraftPlan });
+const publicationReplyRecipe = z.strictObject({ kind: z.literal("publication_reply"), plan: githubPublicationReplyPlan });
 /** Fixed worker recipes. Paths, credentials, programs, environment and arbitrary
  * API endpoints are deliberately absent from persisted operation plans. */
 export const brokerRecipe = z.discriminatedUnion("kind", [
@@ -35,11 +43,12 @@ export const brokerRecipe = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("read_pull"), plan: numbered }),
   z.strictObject({ kind: z.literal("read_pulls"), plan: repository.extend({ head: githubBranch, base: githubBranch }) }),
   z.strictObject({ kind: z.literal("read_comments"), plan: numbered }),
+  publicationReadRecipe, publicationDraftRecipe, publicationReplyRecipe,
 ]);
 export function brokerRecipeViewMode(recipe: z.infer<typeof brokerRecipe>): z.infer<typeof brokerViewReceipt>["mode"] {
   switch (recipe.kind) {
-    case "read_issue": case "read_pull": case "read_pulls": case "read_comments": return "read_only";
-    case "fetch": case "commit": case "push": case "export_bundle": case "create_draft": case "reply": return "mutation";
+    case "read_issue": case "read_pull": case "read_pulls": case "read_comments": case "read_publication": return "read_only";
+    case "fetch": case "commit": case "push": case "export_bundle": case "create_draft": case "reply": case "publication_draft": case "publication_reply": return "mutation";
     default: { const exhaustive: never = recipe; return exhaustive; }
   }
 }
@@ -72,10 +81,55 @@ export const qualifiedPushPrepared = brokerPreparation.extend({version:z.literal
       canonicalDigest(plan.expectedOld) === canonicalDigest(source.baseline.kind === "fetch" ? null : source.baseline.tree.sourceTree.commit) &&
       workflowScopeMatchesSource(value.workflow.scope,source);
   });
-export const brokerPrepared = z.discriminatedUnion("version", [legacyBrokerPrepared, qualifiedCommitPrepared,qualifiedPushPrepared]);
+export const publicationReadPrepared = brokerPreparation.extend({ version: z.literal(4), kind: z.literal("read_publication_state"),
+  recipe: publicationReadRecipe, context: publicationObservationContext }).refine(value => {
+    const source = publicationObservationSourceFacts(value.context.source);
+    return value.bindingRevision === source.bindingRevision && value.authorizationDigest === source.authorizationDigest &&
+      publicationObservationContextMatches(value.context,value.recipe.plan) &&
+      canonicalDigest(value.recipe.publication) === canonicalDigest(publicationObservationSummaryFor(value.context));
+  }).refine(publicationPreparationFits);
+const publicationWritePreparation = brokerPreparation.extend({ version: z.literal(4), source: publishedPublicationSourceSelection,
+  observation: publicationObservationProducer });
+function publicationWriteSourceMatches(value: z.infer<typeof publicationWritePreparation> & {
+  recipe: z.infer<typeof publicationDraftRecipe> | z.infer<typeof publicationReplyRecipe> }) {
+  const { source, recipe: { plan } } = value;
+  return value.bindingRevision === source.bindingRevision && value.authorizationDigest === source.authorizationDigest &&
+    canonicalDigest(plan.repository) === canonicalDigest(source.repository) && plan.jobId === source.commit.producer.jobId &&
+    plan.base === source.baseRef && canonicalDigest(plan.target) === canonicalDigest(source.commit.facts.commit) &&
+    canonicalDigest(plan.baseCommit) === canonicalDigest(source.remoteBase.sourceTree.commit) &&
+    value.observation.producer.ownerId === source.commit.producer.ownerId && value.observation.producer.jobId === plan.jobId;
+}
+export const publicationDraftPrepared = publicationWritePreparation.extend({ kind: z.literal("create_draft_pr"), recipe: publicationDraftRecipe })
+  .refine(publicationWriteSourceMatches).refine(publicationPreparationFits);
+export const publicationReplyPrepared = publicationWritePreparation.extend({ kind: z.literal("reply_to_pr"), recipe: publicationReplyRecipe,
+  registration: publicationRegistration }).refine(value => {
+    const { identity, producer } = value.registration, plan = value.recipe.plan;
+    return publicationWriteSourceMatches(value) && identity.id === plan.pullId && identity.number === plan.number && identity.nodeId === plan.nodeId &&
+      identity.repositoryId === plan.repositoryId && producer.ownerId === value.source.commit.producer.ownerId && producer.jobId === plan.jobId;
+  }).refine(publicationPreparationFits);
+export const publicationPrepared = z.discriminatedUnion("kind", [publicationReadPrepared,publicationDraftPrepared,publicationReplyPrepared]);
+export const brokerPrepared = z.discriminatedUnion("version", [legacyBrokerPrepared, qualifiedCommitPrepared,qualifiedPushPrepared,publicationPrepared]);
 export const brokerTarget = physicalStartTarget.extend({ backend: z.literal("broker") });
 export const brokerIntent = brokerTarget.extend({ prepared: brokerPrepared }).refine(value => {
   const recipe = value.prepared.recipe;
+  if (value.prepared.version === 4) {
+    const prepared = value.prepared, source = prepared.kind === "read_publication_state" ? publicationObservationSourceFacts(prepared.context.source) : prepared.source;
+    if (source.remoteBase.producer.ownerId !== value.ownerId || source.remoteBase.producer.jobId !== value.jobId ||
+        source.remoteBase.producer.generation > value.generation) return false;
+    if (prepared.kind !== "read_publication_state" && (prepared.source.commit.producer.ownerId !== value.ownerId ||
+        prepared.source.commit.producer.generation > value.generation || prepared.source.baseline.tree.producer.generation > value.generation ||
+        prepared.source.baseline.publication.producer.generation > value.generation || prepared.observation.producer.generation > value.generation ||
+        (prepared.kind === "reply_to_pr" && prepared.registration.producer.generation > value.generation))) return false;
+    if (prepared.kind === "read_publication_state") {
+      if (prepared.recipe.observationId !== value.operationId) return false;
+      if (prepared.context.registration !== null && prepared.context.registration.producer.generation > value.generation) return false;
+      if (prepared.context.source.kind === "qualified") {
+        const selected = prepared.context.source.selection;
+        if (selected.commit.producer.generation > value.generation || selected.baseline.tree.producer.generation > value.generation ||
+            (selected.baseline.kind === "push" && selected.baseline.publication.producer.generation > value.generation)) return false;
+      }
+    }
+  }
   return (value.prepared.version !== 2 || (value.prepared.commitId === value.operationId && value.prepared.qualification.freeze.producer.ownerId === value.ownerId && value.prepared.parent.producer.generation <= value.generation &&
     value.prepared.qualification.reports.every(report => report.producer.generation <= value.generation))) &&
     (value.prepared.version !== 3 || value.prepared.source.commit.producer.ownerId === value.ownerId &&
@@ -83,7 +137,7 @@ export const brokerIntent = brokerTarget.extend({ prepared: brokerPrepared }).re
       value.prepared.source.remoteBase.producer.generation <= value.generation &&
       (value.prepared.source.baseline.kind !== "push" || value.prepared.source.baseline.publication.producer.generation <= value.generation)) &&
     canonicalDigest(value.prepared) === value.preparedDigest && (!("plan" in recipe) || !("jobId" in recipe.plan) ||
-    (recipe.plan.jobId === value.jobId && recipe.plan.operationId === value.operationId)) && (recipe.kind !== "commit" ||
+    (recipe.plan.jobId === value.jobId && (!("operationId" in recipe.plan) || recipe.plan.operationId === value.operationId))) && (recipe.kind !== "commit" ||
     (recipe.candidate.jobId === value.jobId && recipe.candidate.generation <= value.generation && recipe.candidate.bindingRevision === value.prepared.bindingRevision &&
       canonicalDigest(recipe.candidate.gitTree) === canonicalDigest(recipe.plan.tree)));
 });
@@ -121,6 +175,17 @@ export const brokerAttempt = brokerIntent.safeExtend({ phase: brokerPhase,
       probe.permission.workspaceLeaseDigest !== prepared.workspaceLeaseDigest)) return false;
   }
   const phase = value.phase, facts = phase.kind === "uncertain" ? phase.launch : phase;
+  if (value.prepared.version === 4) {
+    if ("death" in phase && phase.death && (phase.death.observedProcesses.length > publicationBounds.maximumActors ||
+        Buffer.byteLength(JSON.stringify({ target: brokerTarget.strip().parse(value), death: phase.death,
+          handle: "handle" in facts ? facts.handle : null, start: "start" in facts ? facts.start : null })) > publicationBounds.originalEvidenceBytes)) return false;
+    if (phase.kind === "completed") {
+      const { kind: _kind, result, ...evidence } = phase;
+      if (Buffer.byteLength(JSON.stringify({ kind: "completed", version: 2, target: brokerTarget.strip().parse(value), result,
+        evidence: { backend: "broker", ...evidence } })) > publicationBounds.completionBytes) return false;
+    }
+    if (phase.kind === "retired" && Buffer.byteLength(JSON.stringify(value)) + 8 * 1024 > publicationBounds.acknowledgmentBytes) return false;
+  }
   for (const probe of value.reads ?? []) {
     if (!probe.physical) continue;
     const plan = probe.physical.kind === "removing" ? probe.physical.plan : probe.physical.certificate.plan;
@@ -146,9 +211,11 @@ export const brokerAttempt = brokerIntent.safeExtend({ phase: brokerPhase,
       base:value.prepared.version === 3 ? {ref:`refs/heads/${value.prepared.source.baseRef}`,commit:value.prepared.source.remoteBase.sourceTree.commit} : null})) return false;
     if (recipe.kind === "commit" && (worker.facts.kind !== "commit" || !brokerCommitFactsMatch({ facts: worker.facts,
       plan: recipe.plan, candidate: recipe.candidate }))) return false;
-    if ((recipe.kind === "create_draft" || recipe.kind === "reply") && !brokerMetadataFactsMatch({ facts: worker.facts, recipe })) return false;
+    if ((recipe.kind === "create_draft" || recipe.kind === "reply" || recipe.kind === "read_publication" || recipe.kind === "publication_draft" || recipe.kind === "publication_reply") &&
+        !brokerMetadataFactsMatch({ facts: worker.facts, recipe })) return false;
     if (worker.recipeDigest !== canonicalDigest(recipe) || canonicalDigest(phase.result) !== canonicalDigest(brokerWorkerResult(worker.facts)) ||
-        !(worker.facts.kind === recipe.kind || (worker.facts.kind === "push_refused" && recipe.kind === "push" && value.prepared.version === 3) || (worker.facts.kind === "read_failed" && brokerRecipeViewMode(recipe) === "read_only" && worker.facts.recipe === recipe.kind))) return false;
+        !(worker.facts.kind === recipe.kind || (worker.facts.kind === "publication_refused" && value.prepared.version === 4 && worker.facts.recipe === recipe.kind) ||
+        (worker.facts.kind === "push_refused" && recipe.kind === "push" && value.prepared.version === 3) || (worker.facts.kind === "read_failed" && brokerRecipeViewMode(recipe) === "read_only" && worker.facts.recipe === recipe.kind))) return false;
   }
   if ("handle" in facts && (facts.handle.attemptId !== value.attemptId || facts.handle.workspaceLeaseDigest !== value.prepared.workspaceLeaseDigest ||
     facts.handle.views.mode !== brokerRecipeViewMode(value.prepared.recipe))) return false;

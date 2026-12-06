@@ -53,6 +53,8 @@ async function malformedResponses(client: JobBrokerClient, read: z.infer<typeof 
 /** Actual Root files and private Unix IPC, using only the owned SQL+SSH seed. */
 export async function qualifyBrokerArtifacts(input: { client: JobBrokerClient; direct: DirectReader; workspaces: JobWorkspaces; read: z.infer<typeof brokerArtifactRead> }) {
   const { client, direct, workspaces } = input, read = brokerFetchArtifactRead.parse(input.read), descriptor = brokerArtifactSelection(read), operationId = descriptor.operationId;
+  const originalOperations = (await client.inventory()).registry.attempts.filter(attempt => attempt.jobId === read.scope.jobId)
+    .map(attempt => attempt.operationId).sort();
   async function collect(request: typeof read) {
     const chunks: Buffer[] = []; let bytes = 0;
     const sink = new Writable({ write(chunk, _encoding, done) { bytes += chunk.length; if (bytes > 2 * 1024 ** 2) { done(new Error("Owned fixture unexpectedly large")); return; } chunks.push(Buffer.from(chunk)); done(); } });
@@ -140,7 +142,8 @@ export async function qualifyBrokerArtifacts(input: { client: JobBrokerClient; d
   assert.equal(canonicalDigest(await collect(historical)), canonicalDigest(bundle));
   const nextScope = { jobId: historical.scope.jobId, generation: historical.scope.generation };
   await client.terminate(nextScope); await client.quiesce(nextScope);
-  assert.equal((await client.inventory()).registry.attempts.filter(attempt => attempt.jobId === read.scope.jobId).length, 1);
+  assert.deepEqual((await client.inventory()).registry.attempts.filter(attempt => attempt.jobId === read.scope.jobId)
+    .map(attempt => attempt.operationId).sort(), originalOperations);
   return { completedProducerReadAfterAck: true, historicalProducerReadUnderCurrentFence: true, actualBundleAndSourceStream: true, actualConfigurationStream: true,
     tamperedOrLinkedArtifactsRefused: true, malformedResponsesRejectedWithoutRetry: true, consumerCancellationClosed: true, stopWaitedForActualArtifactDescriptors: true,
     duplicateAdoptionPreservedRead: true, staleStopDidNotSealCurrentGeneration: true, checkoutImport: imported };

@@ -32,7 +32,7 @@ test("untrusted proposals cannot supply host paths, runtime flags, credentials o
   }
   for (const name of ["exec_host", "merge", "push", "checkout", "read_credentials"]) assert.throws(() => parseCodingTool({ name, arguments: {} }));
   assert.throws(() => parseCodingTool({ name: "write_file", arguments: { path: "large", text: "💥".repeat(65537), expectedDigest: null } }));
-  assert.equal(codingToolDefinitions.length, 13);
+  assert.equal(codingToolDefinitions.length, 16);
   assert.ok(codingToolDefinitions.every(tool => tool.parameters.additionalProperties === false));
 });
 
@@ -78,4 +78,22 @@ test("push selects only a saved commit without caller-supplied publication autho
   for (const invalid of ["", "not-a-commit", "../commit"]) assert.throws(()=>parseCodingTool({name:"push_commit",arguments:{commitId:invalid}}));
   for (const extra of [{branch:"main"},{force:true},{repository:"other/repository"},{token:"sentinel"},{expectedOld:null},{approval:true}])
     assert.throws(()=>parseCodingTool({name:"push_commit",arguments:{commitId,...extra}}));
+});
+
+test("publication tools accept only a saved observation and bounded literal text", () => {
+  const observationId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", title = "🪶".repeat(64), body = "\u0001".repeat(60000);
+  assert.deepEqual(parseCodingTool({ name: "read_publication_state", arguments: {} }),{ kind: "read_publication_state" });
+  assert.deepEqual(parseCodingTool({ name: "create_draft_pr", arguments: { observationId: observationId.toUpperCase(), title, body } }),
+    { kind: "create_draft_pr", observationId, title, body });
+  assert.deepEqual(parseCodingTool({ name: "reply_to_pr", arguments: { observationId, body } }),{ kind: "reply_to_pr", observationId, body });
+  for (const extra of [{ repository: "other/repo" },{ head: "other" },{ base: "main" },{ commitId: observationId },{ pullRequestId: observationId },
+    { principalId: 1 },{ token: "forbidden" },{ ready: true },{ merge: true },{ argv: ["api"] }]) {
+    assert.throws(() => parseCodingTool({ name: "read_publication_state", arguments: extra }));
+    assert.throws(() => parseCodingTool({ name: "create_draft_pr", arguments: { observationId, title, body, ...extra } }));
+    assert.throws(() => parseCodingTool({ name: "reply_to_pr", arguments: { observationId, body, ...extra } }));
+  }
+  for (const invalid of ["", "not-an-observation", "../observation"]) assert.throws(() => parseCodingTool({ name: "reply_to_pr", arguments: { observationId: invalid, body } }));
+  for (const invalid of ["", title + "🪶", "title\u0000"]) assert.throws(() => parseCodingTool({ name: "create_draft_pr", arguments: { observationId, title: invalid, body } }));
+  for (const invalid of [body + "x", "🪶".repeat(15001), "body\u0000"]) assert.throws(() => parseCodingTool({ name: "reply_to_pr", arguments: { observationId, body: invalid } }));
+  assert.throws(() => parseCodingTool({ name: "reply_to_conversation", arguments: { observationId, body } }));
 });

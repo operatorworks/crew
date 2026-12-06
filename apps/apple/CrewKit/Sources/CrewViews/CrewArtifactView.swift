@@ -68,6 +68,15 @@ struct CrewArtifactView: View {
             content(commit.message, originalBytes: commit.message.utf8.count, truncated: false, tree: nil)
         case .case13(let push):
             Text(verbatim: "Push saved commit \(push.commitId) to the job branch")
+        case .case14:
+            Text("Read publication and pull request state")
+        case .case15(let draft):
+            Text("Create a draft pull request")
+            Text(verbatim: draft.title).font(.headline)
+            content(draft.body, originalBytes: draft.body.utf8.count, truncated: false, tree: nil)
+        case .case16(let reply):
+            Text("Reply to the job's pull request")
+            content(reply.body, originalBytes: reply.body.utf8.count, truncated: false, tree: nil)
         case .case11(let qualification):
             Text(verbatim: "Check candidate \(qualification.candidateId)")
             switch qualification.check {

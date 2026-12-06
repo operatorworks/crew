@@ -4607,6 +4607,158 @@ extension Components {
             }
             /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case13`.
             case case13(Components.Schemas.CodingToolRequest.Case13Payload)
+            /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case14`.
+            public struct Case14Payload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case14/kind`.
+                @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case readPublicationState = "read_publication_state"
+                }
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case14/kind`.
+                public var kind: Components.Schemas.CodingToolRequest.Case14Payload.KindPayload
+                /// Creates a new `Case14Payload`.
+                ///
+                /// - Parameters:
+                ///   - kind:
+                public init(kind: Components.Schemas.CodingToolRequest.Case14Payload.KindPayload) {
+                    self.kind = kind
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case kind
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.kind = try container.decode(
+                        Components.Schemas.CodingToolRequest.Case14Payload.KindPayload.self,
+                        forKey: .kind
+                    )
+                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                        "kind"
+                    ])
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case14`.
+            case case14(Components.Schemas.CodingToolRequest.Case14Payload)
+            /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case15`.
+            public struct Case15Payload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case15/kind`.
+                @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case createDraftPr = "create_draft_pr"
+                }
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case15/kind`.
+                public var kind: Components.Schemas.CodingToolRequest.Case15Payload.KindPayload
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case15/observationId`.
+                public var observationId: Swift.String
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case15/title`.
+                public var title: Swift.String
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case15/body`.
+                public var body: Swift.String
+                /// Creates a new `Case15Payload`.
+                ///
+                /// - Parameters:
+                ///   - kind:
+                ///   - observationId:
+                ///   - title:
+                ///   - body:
+                public init(
+                    kind: Components.Schemas.CodingToolRequest.Case15Payload.KindPayload,
+                    observationId: Swift.String,
+                    title: Swift.String,
+                    body: Swift.String
+                ) {
+                    self.kind = kind
+                    self.observationId = observationId
+                    self.title = title
+                    self.body = body
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case kind
+                    case observationId
+                    case title
+                    case body
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.kind = try container.decode(
+                        Components.Schemas.CodingToolRequest.Case15Payload.KindPayload.self,
+                        forKey: .kind
+                    )
+                    self.observationId = try container.decode(
+                        Swift.String.self,
+                        forKey: .observationId
+                    )
+                    self.title = try container.decode(
+                        Swift.String.self,
+                        forKey: .title
+                    )
+                    self.body = try container.decode(
+                        Swift.String.self,
+                        forKey: .body
+                    )
+                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                        "kind",
+                        "observationId",
+                        "title",
+                        "body"
+                    ])
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case15`.
+            case case15(Components.Schemas.CodingToolRequest.Case15Payload)
+            /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case16`.
+            public struct Case16Payload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case16/kind`.
+                @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case replyToPr = "reply_to_pr"
+                }
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case16/kind`.
+                public var kind: Components.Schemas.CodingToolRequest.Case16Payload.KindPayload
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case16/observationId`.
+                public var observationId: Swift.String
+                /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case16/body`.
+                public var body: Swift.String
+                /// Creates a new `Case16Payload`.
+                ///
+                /// - Parameters:
+                ///   - kind:
+                ///   - observationId:
+                ///   - body:
+                public init(
+                    kind: Components.Schemas.CodingToolRequest.Case16Payload.KindPayload,
+                    observationId: Swift.String,
+                    body: Swift.String
+                ) {
+                    self.kind = kind
+                    self.observationId = observationId
+                    self.body = body
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case kind
+                    case observationId
+                    case body
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.kind = try container.decode(
+                        Components.Schemas.CodingToolRequest.Case16Payload.KindPayload.self,
+                        forKey: .kind
+                    )
+                    self.observationId = try container.decode(
+                        Swift.String.self,
+                        forKey: .observationId
+                    )
+                    self.body = try container.decode(
+                        Swift.String.self,
+                        forKey: .body
+                    )
+                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                        "kind",
+                        "observationId",
+                        "body"
+                    ])
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/CodingToolRequest/case16`.
+            case case16(Components.Schemas.CodingToolRequest.Case16Payload)
             public init(from decoder: any Swift.Decoder) throws {
                 var errors: [any Swift.Error] = []
                 do {
@@ -4687,6 +4839,24 @@ extension Components {
                 } catch {
                     errors.append(error)
                 }
+                do {
+                    self = .case14(try .init(from: decoder))
+                    return
+                } catch {
+                    errors.append(error)
+                }
+                do {
+                    self = .case15(try .init(from: decoder))
+                    return
+                } catch {
+                    errors.append(error)
+                }
+                do {
+                    self = .case16(try .init(from: decoder))
+                    return
+                } catch {
+                    errors.append(error)
+                }
                 throw Swift.DecodingError.failedToDecodeOneOfSchema(
                     type: Self.self,
                     codingPath: decoder.codingPath,
@@ -4720,6 +4890,12 @@ extension Components {
                 case let .case12(value):
                     try value.encode(to: encoder)
                 case let .case13(value):
+                    try value.encode(to: encoder)
+                case let .case14(value):
+                    try value.encode(to: encoder)
+                case let .case15(value):
+                    try value.encode(to: encoder)
+                case let .case16(value):
                     try value.encode(to: encoder)
                 }
             }

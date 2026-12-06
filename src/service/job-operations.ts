@@ -37,7 +37,7 @@ const scope = z.strictObject({ ownerId, jobId: uuid, generation });
 const operationInputBytes = 512 * 1024;
 export const operationKind = codingToolKind;
 const uncertainReason = z.enum(["lost_reply", "handle_unproven", "termination_unproven", "result_unproven"]);
-const cancellationReason = z.enum(["owner_control", "owner_recovery", "owner_steering", "owner_question", "owner_approval", "execution_cancelled", "input_limit", "capacity_limit"]);
+const cancellationReason = z.enum(["owner_control", "owner_recovery", "owner_steering", "owner_question", "owner_approval", "execution_cancelled", "input_limit", "capacity_limit", "publication_state_changed"]);
 const dispatched = z.strictObject({ kind: z.literal("dispatched") });
 const uncertain = z.strictObject({ kind: z.literal("uncertain"), reason: uncertainReason });
 const completed = operationCompletion;
@@ -266,10 +266,12 @@ export class JobOperations {
     const publication = new JobPublication();
     const prepared = value.kind === "qualify_candidate" ? (cancellation ? null : { kind: "prepared", prepared: await this.prepareQualification(db,value) } as const) :
       value.kind === "freeze_candidate" ? (cancellation ? null : await this.prepareFreeze(db,value,id,attempt,data?.kind === "freeze_candidate" ? data : null)) :
-      value.kind === "checkout_repository" ? (cancellation ? null : { kind: "prepared", prepared: await this.prepareCheckout(db, value) } as const) : value.kind === "push_commit" || value.kind === "commit_candidate" || value.kind === "read_github_issue" || value.kind === "fetch_repository" ? (cancellation ? null : await publication.prepare(db, { ...value, operationId: id, request: value.input },data?.kind === "push_commit" ? data : undefined)) :
+      value.kind === "checkout_repository" ? (cancellation ? null : { kind: "prepared", prepared: await this.prepareCheckout(db, value) } as const) :
+      value.kind === "read_publication_state" || value.kind === "create_draft_pr" || value.kind === "reply_to_pr" || value.kind === "push_commit" || value.kind === "commit_candidate" || value.kind === "read_github_issue" || value.kind === "fetch_repository" ? (cancellation ? null : await publication.prepare(db, { ...value, operationId: id, request: value.input },data?.kind === "push_commit" ? data : undefined)) :
       { kind: "prepared", prepared: prepareWorkspaceOperation(value.kind).prepared } as const;
     if (prepared?.kind === "approval_required") cancellation = "owner_approval";
     if (prepared?.kind === "capacity_required") cancellation = "capacity_limit";
+    if (prepared?.kind === "publication_refused") cancellation = "publication_state_changed";
     const preparation = prepared?.kind === "prepared" ? prepared.prepared : null;
     await db.query(`INSERT INTO birbcrew_ts.job_operations(owner_id,job_id,episode_id,native_call_id,kind,operation_id,attempt_id,generation,input,input_digest,state,backend,capability,prepared_json,physical_start_protocol)
       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)`,
@@ -303,6 +305,7 @@ export class JobOperations {
       reportId: randomUUID(), source });
   }
   private async validateCancellation(db: PoolClient, value: Omit<z.infer<typeof reserveInput>,"firstStart">, reason: z.infer<typeof cancellationReason>, hash: string) {
+    if (reason === "publication_state_changed" && !["read_publication_state","create_draft_pr","reply_to_pr"].includes(value.kind)) throw new OperationRefused("operation_conflict");
     if (reason === "input_limit" && Buffer.byteLength(JSON.stringify(value.input)) <= operationInputBytes) throw new OperationRefused("operation_conflict");
     const { rows: [row] } = await db.query(`SELECT checkpoint FROM birbcrew_ts.job_episodes WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3`,
       [value.ownerId, value.jobId, value.episodeId]);
@@ -614,7 +617,7 @@ export class JobOperations {
       await new JobPublication().validateCommit(db,{ ...saved, generation: generation.parse(saved.generation), request: saved.input, prepared: saved.prepared });
       return saved;
     }
-    if (saved.kind === "read_github_issue" || saved.kind === "fetch_repository") {
+    if (saved.kind === "read_github_issue" || saved.kind === "fetch_repository" || saved.kind === "read_publication_state" || saved.kind === "create_draft_pr" || saved.kind === "reply_to_pr") {
       if (!saved.prepared || saved.prepared.backend !== "broker") throw new OperationRefused("operation_conflict");
       const current = await new JobPublication().prepare(db, { ...saved, generation: generation.parse(saved.generation), request: saved.input });
       if (current.kind !== "prepared" || canonicalDigest(current.prepared) !== saved.preparedDigest) throw new OperationRefused("operation_conflict");

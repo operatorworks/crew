@@ -39,6 +39,7 @@ import { codingJson } from "../../src/service/coding-json.ts";
 import { qualifyNativeFreeze } from "./job-publication-freeze-fixture.ts";
 import { qualifyNativeCommit } from "./job-publication-commit-fixture.ts";
 import { qualifyNativePush } from "./job-publication-push-fixture.ts";
+import { qualifyNativeMetadata, type MetadataRequest } from "./job-publication-metadata-fixture.ts";
 import { qualifyNativeNotRun, nativeNotRunCheck } from "./job-qualification-native-fixture.ts";
 
 // Native proposals, SQL admission/first-start/completion/ACK and delivery are
@@ -63,6 +64,7 @@ for (const [outcomeKind, recovery, unclaimedProducer, preparationOverflow, workf
   let refreeze = false;
   let commitArguments: Omit<ReturnType<typeof publicationToolRequests.commit_candidate.parse>,"kind"> | null = null, commitCalls = 0;
   let pushCommitId:string|null = null, pushCalls = 0;
+  let metadataCall: { request: MetadataRequest; nativeCallId: string } | null = null, metadataProposals = 0;
   const captureRoot = await mkdtemp(join(tmpdir(),"crew-native-freeze-")); t.after(() => rm(captureRoot,{ recursive: true, force: true }));
   await mkdir(join(captureRoot,"workspace")); await writeFile(join(captureRoot,"workspace/tracked.txt"),"old\n");
   const selectedNewPaths = workflow === "none" ? ["new.txt"] : [".github/workflows/ci.yml","new.txt"];
@@ -70,7 +72,7 @@ for (const [outcomeKind, recovery, unclaimedProducer, preparationOverflow, workf
   if (workflow !== "none") {await mkdir(join(captureRoot,"workspace/.github/workflows"),{recursive:true});await writeFile(join(captureRoot,"workspace/.github/workflows/ci.yml"),"on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo owned fixture\n");}
   const workspaceMetadata = await lstat(join(captureRoot,"workspace"),{ bigint: true });
   const fetch = publicationToolRequests.fetch_repository.parse({ kind: "fetch_repository", repository: { host: "github.com", owner: "acme", name: "widget" }, branch: "main", transport: "ssh" });
-  const f = await modelFixture(t, () => pushCommitId ? fauxAssistantMessage([fauxToolCall("push_commit",{commitId:pushCommitId},{id:"push-saved-commit-"+(++pushCalls)})],{stopReason:"toolUse"}) : refreeze ? fauxAssistantMessage([fauxToolCall("freeze_candidate",{newPaths:[]},{id:"freeze-committed-source"})],{stopReason:"toolUse"}) : commitArguments ? fauxAssistantMessage([fauxToolCall("commit_candidate",commitArguments,{ id: "commit-exact-source-"+(++commitCalls) })],{ stopReason: "toolUse" }) : qualificationCandidateId ? fauxAssistantMessage([fauxToolCall("qualify_candidate", { candidateId: qualificationCandidateId, check: nativeNotRunCheck }, { id: "qualify-exact-candidate" })], { stopReason: "toolUse" }) : freezeRequested ? fauxAssistantMessage([fauxToolCall("freeze_candidate", { newPaths: selectedNewPaths }, { id: "freeze-exact-source" })], { stopReason: "toolUse" }) : fetchOperationId ? fauxAssistantMessage([fauxToolCall("checkout_repository", { fetchOperationId }, { id: "checkout-exact-fetch" })], { stopReason: "toolUse" }) :
+  const f = await modelFixture(t, () => metadataCall ? (() => { const { kind, ...args } = metadataCall.request; return fauxAssistantMessage([fauxToolCall(kind,args,{ id: metadataCall.nativeCallId })],{ stopReason: "toolUse" }); })() : pushCommitId ? fauxAssistantMessage([fauxToolCall("push_commit",{commitId:pushCommitId},{id:"push-saved-commit-"+(++pushCalls)})],{stopReason:"toolUse"}) : refreeze ? fauxAssistantMessage([fauxToolCall("freeze_candidate",{newPaths:[]},{id:"freeze-committed-source"})],{stopReason:"toolUse"}) : commitArguments ? fauxAssistantMessage([fauxToolCall("commit_candidate",commitArguments,{ id: "commit-exact-source-"+(++commitCalls) })],{ stopReason: "toolUse" }) : qualificationCandidateId ? fauxAssistantMessage([fauxToolCall("qualify_candidate", { candidateId: qualificationCandidateId, check: nativeNotRunCheck }, { id: "qualify-exact-candidate" })], { stopReason: "toolUse" }) : freezeRequested ? fauxAssistantMessage([fauxToolCall("freeze_candidate", { newPaths: selectedNewPaths }, { id: "freeze-exact-source" })], { stopReason: "toolUse" }) : fetchOperationId ? fauxAssistantMessage([fauxToolCall("checkout_repository", { fetchOperationId }, { id: "checkout-exact-fetch" })], { stopReason: "toolUse" }) :
     fauxAssistantMessage([fauxToolCall("fetch_repository", { repository: fetch.repository, branch: fetch.branch, transport: fetch.transport }, { id: "fetch-exact-source" })], { stopReason: "toolUse" }), undefined, "Fix acme/widget#17");
   const key = { ownerId: f.scope.ownerId, jobId: f.scope.jobId }, operations = new JobOperations(), starts = new JobPhysicalStarts(f.pool);
   let generation = f.scope.generation;
@@ -369,8 +371,13 @@ for (const [outcomeKind, recovery, unclaimedProducer, preparationOverflow, workf
         refreeze = true;
         const frozenAgain = await qualifyNativeFreeze({ f, scope: refreezeScope, source: tracked, manifest: committedManifest, root: captureRoot, epoch, preparationOverflow: false });
         assert.ok(frozenAgain); assert.equal(frozenAgain.treeDigest,candidate.treeDigest); assert.equal(frozenAgain.entries,selectedNewPaths.length+1);
+        if (workflow === "none" && !prewriteRefusal && !independentRead) {
+          const metadata = await qualifyNativeMetadata({ f, scope: refreezeScope, epoch, test: t,
+            propose(request,nativeCallId) { metadataCall = { request, nativeCallId }; } });
+          metadataProposals = metadata.proposals;
+        }
       }
     }
   } else await assert.rejects(f.store.transaction(db => prepareCandidateSource(db, { ...key, generation })), /operation_conflict/);
-  assert.equal(f.requests(), qualificationCandidateId ? workflow === "approve" || prewriteRefusal ? 10 : 9 : freezeRequested ? 3 : 2); assert.equal(dispatches, 1);
+  assert.equal(f.requests(), (qualificationCandidateId ? workflow === "approve" || prewriteRefusal ? 10 : 9 : freezeRequested ? 3 : 2) + metadataProposals); assert.equal(dispatches, 1);
 });

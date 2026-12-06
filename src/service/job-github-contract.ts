@@ -54,12 +54,12 @@ export const githubPublicationMarker = (value: z.infer<typeof publicationIdentit
 export const githubPublicationBody = (value: z.infer<typeof draftPullPlan> | z.infer<typeof conversationCommentPlan>) => `${value.text}\n\n${githubPublicationMarker(value)}`;
 
 export function githubRepositoryName(value: z.infer<typeof githubRepositorySchema>) { return `${value.owner}/${value.name}`; }
-export function githubPullBinding(value: z.infer<typeof githubPull>,expected: z.infer<typeof githubRepositorySchema>) {
+export function githubPullBinding(value: Pick<z.infer<typeof githubPull>,"base"|"html_url"|"number">,expected: z.infer<typeof githubRepositorySchema>) {
   const name = githubRepositoryName(expected);
   return value.base.repo !== null && value.base.repo.full_name.toLowerCase() === name &&
     value.html_url === `https://github.com/${value.base.repo.full_name}/pull/${value.number}`;
 }
-export function githubCommentBinding(value: z.infer<typeof githubConversationComment>,expected: z.infer<typeof githubRepositorySchema>,number: number) {
+export function githubCommentBinding(value: Pick<z.infer<typeof githubConversationComment>,"id"|"issue_url"|"html_url">,expected: z.infer<typeof githubRepositorySchema>,number: number) {
   const prefix = `https://github.com/${githubRepositoryName(expected)}`;
   // API and HTML spelling can preserve case independently of the canonical
   // binding. Only repository components are case insensitive.

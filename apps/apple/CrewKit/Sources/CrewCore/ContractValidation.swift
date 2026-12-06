@@ -164,6 +164,15 @@ public enum ContractValidation {
             guard Set(reports).count == reports.count else { throw CrewFailure.invalidResponse }
         case .case13(let push):
             _ = try identifier(push.commitId)
+        case .case14:
+            break
+        case .case15(let draft):
+            _ = try identifier(draft.observationId)
+            try text(draft.title, bytes: 256, nonempty: true)
+            try text(draft.body, bytes: 60000)
+        case .case16(let reply):
+            _ = try identifier(reply.observationId)
+            try text(reply.body, bytes: 60000)
         case .case11(let qualification):
             _ = try identifier(qualification.candidateId)
             switch qualification.check {

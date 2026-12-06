@@ -30,9 +30,11 @@ const checkoutInstallConsumers = new Set(['src/service/job-runtime-checkout.ts',
 const producerContracts = new Set(['job-broker-completion-contract.ts', 'job-broker-artifact-contract.ts', 'job-checkout-source-contract.ts'].map(path => canonical(join(root, 'src/service', path))));
 const runtimeDependentContracts = new Set(['job-effect-contract.ts', 'job-runtime-state.ts', 'job-runtime-contract.ts', 'job-runtime-checkout-contract.ts'].map(path => canonical(join(root, 'src/service', path))));
 const brokerConsumers = new Set([
-  'src/service/job-broker-worker.ts', 'src/service/job-push-read-worker.ts', 'tests/service/job-github.test.ts', 'tests/service/job-broker-objects.test.ts', 'tests/service/job-git-network.test.ts',
+  'src/service/job-broker-worker.ts', 'src/service/job-push-read-worker.ts', 'tests/service/job-github.test.ts', 'tests/service/job-github-fixture.ts', 'tests/service/job-broker-objects.test.ts', 'tests/service/job-git-network.test.ts',
   'tests/proof/job-publication.mts',
 ].map(path => canonical(join(root, path))));
+const brokerGitHubFixture = canonical(join(root, 'tests/service/job-github-fixture.ts'));
+const brokerGitHubFixtureConsumers = new Set(['tests/service/job-github.test.ts', 'tests/service/job-publication-metadata-fixture.ts'].map(path => canonical(join(root, path))));
 const brokerProcessesModule = canonical(join(root, 'src/service/job-broker-processes.ts'));
 const brokerProcessesConsumers = new Set(['src/service/job-broker.ts', 'tests/fixtures/job-broker-state.mts', 'tests/proof/broker-scope-guest.mts', 'tests/proof/broker-worker-guest.mts', 'tests/proof/broker-parent-child.mjs', 'tests/service/job-broker-launch.test.ts'].map(path => canonical(join(root, path))));
 brokerProcessesConsumers.add(canonical(join(root, 'tests/proof/broker-push-read-worker-guest.mts')));
@@ -68,6 +70,7 @@ const physicalStartConsumers = new Set([
   'src/service/job-broker.ts', 'src/service/job-runtime.ts', 'src/service/job-runtime-checkout.ts', 'src/service/job-runtime-qualification.ts', 'src/service/job-runtime-service.ts', 'src/service/job-workspace-allocation.ts', 'tests/service/job-physical-start.test.ts', 'tests/service/job-publication-read.test.ts', 'tests/service/job-publication-fetch.test.ts', 'tests/service/job-publication-checkout.test.ts', 'tests/service/job-publication-freeze-fixture.ts', 'tests/service/job-qualification-native-fixture.ts', 'tests/service/job-publication-commit-fixture.ts', 'tests/service/job-publication-push-fixture.ts', 'tests/service/recovery.test.ts',
 ].map(path => canonical(join(root, path))));
 physicalStartConsumers.add(canonical(join(root, 'tests/service/job-push-read-claim-fixture.ts')));
+physicalStartConsumers.add(canonical(join(root, 'tests/service/job-publication-metadata-fixture.ts')));
 physicalStartConsumers.add(canonical(join(root, 'tests/proof/broker-qualified-history.mts')));
 const brokerDispatcher = canonical(join(root, 'src/service/job-broker-dispatch.ts'));
 const brokerNativeModules = new Set(['job-broker-native-launch.ts', 'job-broker-native-output.ts'].map(path => canonical(join(root, 'src/service', path))));
@@ -118,7 +121,7 @@ for (const file of files) {
     if (target === checkoutImportModule && !checkoutImportConsumers.has(importer)) report(file, 'checkout-import-isolator-only-edge');
     if (target === checkoutInstallModule && !checkoutInstallConsumers.has(importer)) report(file, 'checkout-install-controller-only-edge');
     if (producerContracts.has(importer) && runtimeDependentContracts.has(target)) report(file, 'broker-producer-contract-runtime-cycle');
-    if (brokerConsumers.has(target)) report(file, 'broker-entry-only-edge');
+    if (brokerConsumers.has(target) && !(target === brokerGitHubFixture && brokerGitHubFixtureConsumers.has(importer))) report(file, 'broker-entry-only-edge');
     if (target === brokerProcessesModule && !brokerProcessesConsumers.has(importer)) report(file, 'broker-processes-only-edge');
     if (target === brokerRemovalModule && !brokerRemovalConsumers.has(importer)) report(file, 'broker-removal-only-edge');
     if (target === brokerSettlementModule && !brokerSettlementConsumers.has(importer)) report(file, 'broker-settlement-only-edge');

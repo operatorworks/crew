@@ -16,6 +16,7 @@ const key = codingJobKey.extend({artifactId:z.uuid()});
 
 function preview(request:z.infer<typeof codingToolRequest>) {
   switch(request.kind) {
+    case "read_publication_state":case "create_draft_pr":case "reply_to_pr":
     case "push_commit":case "commit_candidate":case "qualify_candidate":case "freeze_candidate":case "checkout_repository":case "read_github_issue":case "fetch_repository":throw new OperationRefused("operation_conflict");
     case "command":return `Run in ${request.cwd}:\n${request.command}`;
     case "write":return `${request.expectedDigest===null ? "Create" : "Replace if unchanged"}: ${request.path}`;

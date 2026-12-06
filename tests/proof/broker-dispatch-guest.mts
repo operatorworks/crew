@@ -89,7 +89,7 @@ export async function qualifyBrokerDispatch(workspaces: z.infer<typeof workspace
       ordinaryOverflowBeforeReadProof: z.literal(true), stopReachedControlUnderOrdinarySaturation: z.literal(true),
       candidateStream: z.strictObject({ actualRootRetainedBytes: z.literal(true), unprivilegedClientUid: z.literal(4000), missingCandidateRefused: z.literal(true), cancelledReadJoined: z.literal(true), sealedReadRefused: z.literal(true), malformedResponsesRejectedWithoutRetry: z.literal(true) }),
       deniedRequestsMadeNoWorkerResult: z.literal(true), duplicateDidNotLaunch: z.literal(true), stopWaitedForActualSqlAndCandidateDescriptors: z.literal(true),
-      sourceDescriptorsClosed: z.literal(true), allThreeScopesPhysicallyDead: z.literal(true), originalCloseReceiptsRetained: z.literal(true), newBrokerCatalogTools: z.literal("read_github_issue,fetch_repository"),
+      sourceDescriptorsClosed: z.literal(true), allThreeScopesPhysicallyDead: z.literal(true), originalCloseReceiptsRetained: z.literal(true), newBrokerCatalogTools: z.literal("read_github_issue,fetch_repository,read_publication_state"),
       actualPrivateUnixApi: z.literal(true), configurationPrivacyEnforced: z.literal(true), wrongEpochRejectedBeforeMutation: z.literal(true),
       ordinaryControlGroupClientWorked: z.literal(true), credentialUidSocketAccessDenied: z.literal(true), activeSocketNeverReplaced: z.literal(true), lostReplyDidNotRetry: z.literal(true),
       journalOutsideWorkspaceQuota: z.literal(true), shutdownHeldWithoutKillingOrphan: z.literal(true),

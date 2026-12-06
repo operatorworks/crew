@@ -44,9 +44,14 @@ export const publicationToolRequests = {
     reportIds: z.array(z.uuid().overwrite(value => value.toLowerCase())).min(1).max(32).refine(values => new Set(values).size === values.length),
     message: utf8Text(65536).min(1) }),
   push_commit:z.strictObject({kind:z.literal("push_commit"),commitId:z.uuid().overwrite(value => value.toLowerCase())}),
+  read_publication_state: z.strictObject({ kind: z.literal("read_publication_state") }),
+  create_draft_pr: z.strictObject({ kind: z.literal("create_draft_pr"), observationId: z.uuid().overwrite(value => value.toLowerCase()),
+    title: utf8Text(256).min(1), body: utf8Text(60000) }),
+  reply_to_pr: z.strictObject({ kind: z.literal("reply_to_pr"), observationId: z.uuid().overwrite(value => value.toLowerCase()), body: utf8Text(60000) }),
 };
 export const publicationToolRequest = z.discriminatedUnion("kind", [publicationToolRequests.read_github_issue, publicationToolRequests.fetch_repository,
-  publicationToolRequests.checkout_repository, publicationToolRequests.freeze_candidate, publicationToolRequests.qualify_candidate, publicationToolRequests.commit_candidate,publicationToolRequests.push_commit]);
+  publicationToolRequests.checkout_repository, publicationToolRequests.freeze_candidate, publicationToolRequests.qualify_candidate, publicationToolRequests.commit_candidate,publicationToolRequests.push_commit,
+  publicationToolRequests.read_publication_state, publicationToolRequests.create_draft_pr, publicationToolRequests.reply_to_pr]);
 export const publicationToolKind = z.enum(publicationToolRequest.options.map(option => option.shape.kind.value));
 export const codingToolRequests = { ...workspaceToolRequests, ...publicationToolRequests };
 export const codingToolRequest = z.discriminatedUnion("kind", [codingToolRequests.read, ...Object.values(codingToolRequests).filter(request => request !== codingToolRequests.read)]);

@@ -5,7 +5,10 @@ import { gitSourceTreeReceipt } from "./job-git-source-tree.ts";
 import { gitConfigurationReceipt } from "./job-git-configuration.ts";
 import { gitBundleReceipt } from "./job-git-bundle-contract.ts";
 import { githubPrincipal, githubRepositoryFacts, githubIssue, githubPull, githubConversationComment,
-  draftPullPlan, conversationCommentPlan, reconcileDraftPull, reconcileConversationComment } from "./job-github-contract.ts";
+  draftPullPlan, conversationCommentPlan, reconcileDraftPull, reconcileConversationComment, githubCompactPull, githubCompactComment,
+  githubMetadataPolicy, githubPullBinding, githubCommentBinding, githubRepositoryName, githubTextContentFor, githubPublicationBody } from "./job-github-contract.ts";
+import { githubPublicationObservation, githubPublicationReadPlan, githubPublicationDraftPlan, githubPublicationReplyPlan, githubPublicationSummary,
+  githubPublicationObservationMatches, githubPublicationWriteObservationMatches } from "./job-github-publication-contract.ts";
 import { operationResult } from "./job-operation-contract.ts";
 import { canonicalDigest } from "./canonical-json.ts";
 import { gitPushRef, type gitPushPlan } from "./job-git-network.ts";
@@ -39,13 +42,18 @@ export const brokerWorkerFacts = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("read_pull"), ...github, pull: githubPull }),
   z.strictObject({ kind: z.literal("read_pulls"), ...github, pulls: z.array(githubPull).max(6400) }),
   z.strictObject({ kind: z.literal("read_comments"), ...github, pull: githubPull, comments: z.array(githubConversationComment).max(6400) }),
-  z.strictObject({ kind: z.literal("read_failed"), recipe: z.enum(["read_issue", "read_pull", "read_pulls", "read_comments"]), code: z.literal("broker_read_failed") }),
-]).refine(value => Buffer.byteLength(JSON.stringify(value)) <= brokerWorkerFactsBytes);
+  z.strictObject({ kind: z.literal("read_failed"), recipe: z.enum(["read_issue", "read_pull", "read_pulls", "read_comments", "read_publication"]), code: z.literal("broker_read_failed") }),
+  z.strictObject({ kind: z.literal("read_publication"), observationId: z.uuid(), publication: githubPublicationSummary, observation: githubPublicationObservation }),
+  z.strictObject({ kind: z.literal("publication_draft"), pull: githubCompactPull }),
+  z.strictObject({ kind: z.literal("publication_reply"), comment: githubCompactComment }),
+  z.strictObject({ kind: z.literal("publication_refused"), recipe: z.enum(["publication_draft","publication_reply"]), observation: githubPublicationObservation }),
+]).refine(value => Buffer.byteLength(JSON.stringify(value)) <=
+  (["read_publication","publication_draft","publication_reply","publication_refused"].includes(value.kind) ? githubMetadataPolicy.compactBytes : brokerWorkerFactsBytes));
 
 export function brokerWorkerResult(facts: z.infer<typeof brokerWorkerFacts>) {
   const text = JSON.stringify(facts), bytes = Buffer.from(text);
   return operationResult.parse({ text: bytes.length <= 32768 ? text : bytes.subarray(0, 32400).toString("utf8") + "\n[Truncated; full facts are retained in the private broker receipt.]",
-    isError: facts.kind === "read_failed" || facts.kind === "push_refused" });
+    isError: facts.kind === "read_failed" || facts.kind === "push_refused" || facts.kind === "publication_refused" });
 }
 export const brokerWorkerEvidence = z.strictObject({ version: z.literal(1), recipeDigest: digest,
   factsDigest: digest, facts: brokerWorkerFacts }).refine(value => value.factsDigest === canonicalDigest(value.facts));
@@ -77,11 +85,38 @@ export function brokerPublicationFactsMatch(input:{facts:z.infer<typeof brokerWo
 }
 
 export function brokerMetadataFactsMatch(input: { facts: z.infer<typeof brokerWorkerFacts>; recipe:
-  { kind: "create_draft"; plan: z.infer<typeof draftPullPlan> } | { kind: "reply"; plan: z.infer<typeof conversationCommentPlan> } }) {
+  { kind: "create_draft"; plan: z.infer<typeof draftPullPlan> } | { kind: "reply"; plan: z.infer<typeof conversationCommentPlan> } |
+  { kind: "read_publication"; plan: z.infer<typeof githubPublicationReadPlan>; observationId: string; publication: z.infer<typeof githubPublicationSummary> } |
+  { kind: "publication_draft"; plan: z.infer<typeof githubPublicationDraftPlan> } | { kind: "publication_reply"; plan: z.infer<typeof githubPublicationReplyPlan> } }) {
   const { facts, recipe } = input;
   switch (recipe.kind) {
     case "create_draft": return facts.kind === "create_draft" && reconcileDraftPull(recipe.plan, [facts.pull]).kind === "verified";
     case "reply": return facts.kind === "reply" && reconcileConversationComment(recipe.plan, [facts.comment]).kind === "verified";
+    case "read_publication": return facts.kind === "read_failed" ? facts.recipe === recipe.kind : facts.kind === "read_publication" &&
+      facts.observationId === recipe.observationId && canonicalDigest(facts.publication) === canonicalDigest(recipe.publication) &&
+      githubPublicationObservationMatches(recipe.plan,facts.observation);
+    case "publication_draft": case "publication_reply": {
+      const plan = recipe.plan;
+      if (facts.kind === "publication_refused") {
+        const write = recipe.kind === "publication_draft" ? { kind: "draft", plan: recipe.plan } as const : { kind: "reply", plan: recipe.plan } as const;
+        const registration = recipe.kind === "publication_draft" ? null :
+          { id: recipe.plan.pullId, number: recipe.plan.number, nodeId: recipe.plan.nodeId, repositoryId: recipe.plan.repositoryId };
+        return facts.recipe === recipe.kind && githubPublicationObservationMatches({ repository: plan.repository, jobId: plan.jobId,
+          head: plan.head, base: plan.base, registration },facts.observation) && !githubPublicationWriteObservationMatches(write,facts.observation);
+      }
+      if (recipe.kind === "publication_draft") {
+        if (facts.kind !== "publication_draft") return false;
+        const { pull } = facts, plan = recipe.plan;
+        return githubPullBinding(pull,plan.repository) && pull.base.repo?.id === plan.repositoryId && pull.base.ref === plan.base &&
+          pull.head.repo?.id === plan.repositoryId && pull.head.repo.full_name.toLowerCase() === githubRepositoryName(plan.repository) &&
+          pull.head.ref === plan.head && pull.head.sha === plan.target.hex && pull.user.id === plan.principalId && pull.draft &&
+          canonicalDigest(pull.title) === canonicalDigest(githubTextContentFor(plan.title)) &&
+          canonicalDigest(pull.body) === canonicalDigest(githubTextContentFor(githubPublicationBody(plan)));
+      }
+      return facts.kind === "publication_reply" && facts.comment.user.id === plan.principalId &&
+        githubCommentBinding(facts.comment,recipe.plan.repository,recipe.plan.number) &&
+        canonicalDigest(facts.comment.body) === canonicalDigest(githubTextContentFor(githubPublicationBody(recipe.plan)));
+    }
     default: { const exhaustive: never = recipe; return exhaustive; }
   }
 }

@@ -112,6 +112,17 @@ export class JobStore {
     await db.query("UPDATE birbcrew_ts.coding_jobs SET state=$3 WHERE owner_id=$1 AND job_id=$2",[ownerId,jobId,JSON.stringify(next)]);
     return this.transition(db, ownerId, jobId, { desired: job.desired, execution: job.execution, work: job.work });
   }
+  async recordPublishedPullRequest(db: PoolClient, ownerId: string, jobId: string, operationId: string) {
+    const job = await this.get(db,ownerId,jobId,true);
+    const { rows: [row] } = await db.query(`SELECT birbcrew_ts.job_confirmed_publication_draft_facts(operation)->'pull'->>'html_url' AS url
+      FROM birbcrew_ts.job_operations operation WHERE owner_id=$1 AND job_id=$2 AND operation_id=$3 AND kind='create_draft_pr'`,
+      [ownerId,jobId,uuid.parse(operationId)]);
+    if (!row?.url) throw new NativeApiError(409,"operation_conflict");
+    const next = jobSchema.parse({ ...job, pullRequest: row.url });
+    if (next.pullRequest === job.pullRequest) return job;
+    await db.query("UPDATE birbcrew_ts.coding_jobs SET state=$3 WHERE owner_id=$1 AND job_id=$2",[ownerId,jobId,JSON.stringify(next)]);
+    return this.transition(db,ownerId,jobId,{ desired: job.desired, execution: job.execution, work: job.work });
+  }
   async receipt(db: PoolClient, ownerId: string, jobId: string, commandId: string) {
     const {rows:[row]} = await db.query<{receipt:unknown}>(`SELECT receipt FROM birbcrew_ts.job_commands WHERE owner_id=$1 AND job_id=$2 AND command_id=$3`,
       [ownerId,jobIdSchema.parse(jobId),commandIdSchema.parse(commandId)]);

@@ -71,7 +71,8 @@ async function run(input: z.infer<typeof brokerWorkerInput>, reader: BrokerWireR
         } finally { await network.close(); }
       } finally { await git.close(); }
     }
-    case "create_draft": case "reply": case "read_issue": case "read_pull": case "read_pulls": case "read_comments": {
+    case "create_draft": case "reply": case "read_issue": case "read_pull": case "read_pulls": case "read_comments":
+    case "read_publication": case "publication_draft": case "publication_reply": {
       if (input.credentials.kind !== "https") throw refused();
       phase = "github";
       phase="github_program"; await program("/usr/bin/gh", true);
@@ -83,6 +84,18 @@ async function run(input: z.infer<typeof brokerWorkerInput>, reader: BrokerWireR
         switch (recipe.kind) {
           case "create_draft": return brokerWorkerFacts.parse({ kind: recipe.kind, pull: await github.createDraft(recipe.plan) });
           case "reply": return brokerWorkerFacts.parse({ kind: recipe.kind, comment: await github.createComment(recipe.plan) });
+          case "read_publication": return brokerWorkerFacts.parse({ kind: recipe.kind, observationId: recipe.observationId,
+            publication: recipe.publication, observation: await github.readPublication(recipe.plan) });
+          case "publication_draft": {
+            const result = await github.publishDraft(recipe.plan);
+            return brokerWorkerFacts.parse(result.kind === "refused" ? { kind: "publication_refused", recipe: recipe.kind, observation: result.observation } :
+              { kind: recipe.kind, pull: result.pull });
+          }
+          case "publication_reply": {
+            const result = await github.publishReply(recipe.plan);
+            return brokerWorkerFacts.parse(result.kind === "refused" ? { kind: "publication_refused", recipe: recipe.kind, observation: result.observation } :
+              { kind: recipe.kind, comment: result.comment });
+          }
           case "read_issue": case "read_pull": case "read_pulls": case "read_comments": {
             const principal = await github.principal(), repository = await github.repository(recipe.plan.repository);
             switch (recipe.kind) {

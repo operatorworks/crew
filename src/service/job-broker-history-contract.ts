@@ -7,6 +7,7 @@ import { brokerPushReadTerminal } from "./job-broker-read-state-contract.ts";
 import { pushReadPermissionTarget, pushReadTarget, pushReadbackPolicy } from "./job-push-readback-contract.ts";
 import { effectRetirement } from "./job-effect-contract.ts";
 import { brokerWorkerFactsBytes } from "./job-broker-facts.ts";
+import { publicationBounds } from "./job-publication-bounds.ts";
 
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 export const brokerHistoryPolicy = Object.freeze({ neverAbsenceBytes: brokerReadRemovalPolicy.planBytes,
@@ -98,6 +99,8 @@ export function brokerRegistryGrowthBytes(value: GrowthInput) {
   const original = brokerOwnedPhysicalScopes(value).filter(record => record.kind === "original" && record.unproven).length * (brokerWorkerFactsBytes + 256 * 1024);
   const acknowledgment = value.attempts.filter(attempt => attempt.prepared.version === 3 && attempt.phase.kind === "uncertain" &&
     attempt.phase.launch.kind === "spent" && attempt.phase.death).length * (4 * pushReadbackPolicy.receiptBytes + 1024);
+  const metadata = value.attempts.filter(attempt => attempt.prepared.version === 4 && attempt.phase.kind !== "completed" && attempt.phase.kind !== "retired")
+    .length * publicationBounds.futureReconciliationBytes;
   const readers = value.attempts.flatMap(attempt => attempt.reads ?? []).reduce((bytes, probe) => {
     if (probe.physical?.kind === "removed" || probe.phase.kind === "never_launched") return bytes;
     if (probe.physical?.kind === "removing") return bytes + 1024;
@@ -105,7 +108,7 @@ export function brokerRegistryGrowthBytes(value: GrowthInput) {
     if (probe.phase.kind === "uncertain" && probe.phase.death) return bytes;
     return bytes + pushReadbackPolicy.reserveBytes + brokerReadRemovalPolicy.physicalBytes;
   }, 0);
-  return original + acknowledgment + readers + brokerHistoryMaintenanceReserve(value);
+  return original + acknowledgment + metadata + readers + brokerHistoryMaintenanceReserve(value);
 }
 
 export function brokerPublicRegistry(value: Pick<z.infer<typeof brokerRegistry>, "installationId" | "instanceId" | "policyDigest" | "jobs" | "attempts">): z.infer<typeof brokerRegistry> {

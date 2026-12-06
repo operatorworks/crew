@@ -25,6 +25,7 @@ const cancellationText = {
   execution_cancelled: "Not dispatched: the execution was cancelled before this tool started.",
   input_limit: "Not dispatched: the encoded request exceeds the execution input limit. Reduce or split the requested input.",
   capacity_limit: codingCapacityCancellation,
+  publication_state_changed: "Not dispatched: publication state is unavailable or changed. Read publication state again after any required repository fetch or push, then use its latest completed observation for a draft or reply.",
 };
 
 /** Native delivery and its SQL receipt commit together. A restarted model worker
