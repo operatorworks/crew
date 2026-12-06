@@ -42,7 +42,7 @@ export async function qualifyBrokerWorker(leases: z.infer<typeof brokerWorkspace
   const readerPhysicalRemovals: object[] = [];
   const originalPreparations: object[] = [];
   let receiver: Awaited<ReturnType<typeof brokerSshReceiver>> | null = null;
-  async function run(input: z.infer<typeof brokerWorkerInput>, lease: z.infer<typeof brokerWorkspaceLease>, body: Buffer, succeeds: boolean, qualifyOriginal = false) {
+  async function run(input: z.infer<typeof brokerWorkerInput>, lease: z.infer<typeof brokerWorkspaceLease>, body: Buffer, succeeds: boolean, qualifyOriginal: false | z.infer<typeof gitObjectFormat> = false) {
     const attemptId = input.intent.attemptId, token = randomBytes(32).toString("hex"), scope = join(cgroupRoot, `crew-attempt-${attemptId}`);
     const target = brokerTarget.strip().parse(input.intent);
     const fence = new BrokerLaunchSeals().fence({ target: { kind: "original", target }, signal: new AbortController().signal });
@@ -77,12 +77,14 @@ export async function qualifyBrokerWorker(leases: z.infer<typeof brokerWorkspace
       assert.equal(child.exitCode, 0);
       const completed = await state.complete(target, { result: output.result, exit: { kind: "exit", code: child.exitCode }, death,
         outputDigest: createHash("sha256").update(bytes).digest("hex") });
-      if (qualifyOriginal) originalPreparations.push(await qualifyOriginalPreparation({ lease, processes, state, attempt: completed }));
+      if (qualifyOriginal) originalPreparations.push(await qualifyOriginalPreparation({ lease, processes, state, attempt: completed, format: qualifyOriginal }));
       return output;
     } finally {
       child.stdin.destroy(); child.kill("SIGKILL"); await closed;
       try { await writeFile(join(scope, "cgroup.kill"), "1"); } catch (error) { if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error; }
-      await rmdir(scope);
+      try { await rmdir(scope); } catch (error) {
+        if (!qualifyOriginal || !(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+      }
     }
   }
   try {
@@ -110,7 +112,7 @@ export async function qualifyBrokerWorker(leases: z.infer<typeof brokerWorkspace
           intent: { ownerId: "owned-worker-fixture", jobId: lease.jobId, generation: 1, operationId, attemptId: randomUUID(), backend: "broker", inputDigest: "3".repeat(64), preparedDigest: canonicalDigest(prepared), prepared } });
       }
       const body = Buffer.concat(manifest.entries.map(entry => { const bytes = files.get(entry.path); assert.ok(bytes); return bytes; }));
-      const committed = await run(inputFor({ kind: "commit", candidate: candidateReceiptFromManifest(manifest), plan }, "candidate_commit"), lease, body, true, index === 0);
+      const committed = await run(inputFor({ kind: "commit", candidate: candidateReceiptFromManifest(manifest), plan }, "candidate_commit"), lease, body, true, format);
       assert.ok(committed?.facts.kind === "commit"); const expected = encodeGitCommit(plan); assert.deepEqual(committed.facts.commit, expected.id);
       const git = (...args: string[]) => execFileSync("/usr/bin/git", ["--no-replace-objects", `--git-dir=${lease.root}/work/repository`, "-c", `safe.directory=${lease.root}/work/repository`, ...args],
         { env: { PATH: "/usr/bin:/bin", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" }, maxBuffer: 1048576 });
