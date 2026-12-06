@@ -18,6 +18,7 @@ import { gitSourceTree } from "../../src/service/job-git-source-tree.ts";
 import { collectGitConfiguration } from "../../src/service/job-git-configuration.ts";
 import { publicationPreparationInput } from "../../src/service/job-publication-preparation.ts";
 import { preparePublicationSource, preparePublishedPublicationSource } from "../../src/service/job-publication-source.ts";
+import { preparePublicationObservationSource } from "../../src/service/job-publication-observation-source.ts";
 import { publicationSourceSelection, publishedPublicationSourceSelection } from "../../src/service/job-publication-source-contract.ts";
 import { physicalStartTarget } from "../../src/service/job-physical-start-contract.ts";
 import { parseCodingCheckpoint } from "../../src/service/pi-coding-state.ts";
@@ -59,6 +60,8 @@ export async function qualifyNativePush(input:{f:Fixture;scope:Fixture["scope"];
   }
   let proposal = await propose();assert.equal(f.requests(),before+1);assert.ok(proposal.request.kind === "push_commit"); const request = proposal.request;
   let read = await f.store.transaction(db => preparePublicationSource(db,{...key,generation:scope.generation,commitId:request.commitId}));
+  assert.deepEqual(await f.store.transaction(db => preparePublicationObservationSource(db,{ ...key, generation: scope.generation })),
+    { version: 1, kind: "qualified", selection: read.selection });
   assert.equal(publishedPublicationSourceSelection.safeParse(read.selection).success, false, "A qualified tip ahead of the acknowledged push cannot authorize PR metadata");
   await assert.rejects(f.store.transaction(db => preparePublishedPublicationSource(db,{...key,generation:scope.generation,commitId:request.commitId})), /operation_conflict/);
   await assert.rejects(f.store.transaction(db => db.query("SELECT birbcrew_ts.job_published_publication_source($1,$2,$3,$4)",
@@ -211,6 +214,7 @@ export async function qualifyNativePush(input:{f:Fixture;scope:Fixture["scope"];
   }
   await assert.rejects(f.store.transaction(db => preparePublicationSource(db,{...key,generation:scope.generation,commitId:request.commitId})));
   const originalTarget = physicalStartTarget.strip().parse(completed);
+  await assert.rejects(f.store.transaction(db => preparePublicationObservationSource(db,{ ...key, generation: scope.generation })));
   assert.equal((await starts.inspectOriginalRetirement(originalTarget)).kind,"held");
   await f.store.transaction(db => deliverCodingResult(db,{...key,generation:scope.generation,operationId:completed.operationId,attemptId:completed.attemptId}));
   await relay.releaseResult({...key,generation:scope.generation,operationId:completed.operationId});
@@ -222,6 +226,8 @@ export async function qualifyNativePush(input:{f:Fixture;scope:Fixture["scope"];
   assert.ok(after.selection.baseline.kind === "push");assert.equal(after.selection.baseline.publication.producer.operationId,completed.operationId);
   assert.deepEqual(after.selection.baseline.tree.sourceTree.commit,input.targetManifest.commit);
   const published = await f.store.transaction(db => preparePublishedPublicationSource(db,{...key,generation:scope.generation,commitId:request.commitId}));
+  assert.deepEqual(await f.store.transaction(db => preparePublicationObservationSource(db,{ ...key, generation: scope.generation })),
+    { version: 1, kind: "qualified", selection: published.selection });
   assert.deepEqual(published, after);
   const sqlPublished = await f.store.transaction(db => db.query("SELECT birbcrew_ts.job_published_publication_source($1,$2,$3,$4) AS source",
     [key.ownerId,key.jobId,scope.generation,request.commitId]));

@@ -1,5 +1,6 @@
 import { collectGitConfiguration, gitConfigurationReceiptFor } from "../../src/service/job-git-configuration.ts";
 import { preparePublicationSource } from "../../src/service/job-publication-source.ts";
+import { preparePublicationObservationSource } from "../../src/service/job-publication-observation-source.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createHash, randomUUID } from "node:crypto";
@@ -80,6 +81,7 @@ for (const [outcomeKind, recovery, unclaimedProducer, preparationOverflow, workf
   const cycle = await f.start(); await f.store.transaction(db => f.models.complete(db, cycle.completion));
   const reserved = await f.store.transaction(db => operations.reserve(db, { ...key, generation, episodeId: f.input.episodeId, nativeCallId: "fetch-exact-source", kind: fetch.kind, input: fetch }));
   fetchOperationId = reserved.operationId;
+  await assert.rejects(f.store.transaction(db => preparePublicationObservationSource(db,{ ...key, generation })));
   assert.ok(reserved.prepared?.backend === "broker");
   const attemptTarget = { ...key, generation, operationId: reserved.operationId, attemptId: reserved.attemptId };
   await f.store.transaction(db => operations.claimStart(db, { ...attemptTarget, firstStart: "sql_nonce_v1" }));
@@ -110,6 +112,7 @@ for (const [outcomeKind, recovery, unclaimedProducer, preparationOverflow, workf
       outputDigest: "d".repeat(64), worker: { version: 1, recipeDigest: canonicalDigest(reserved.prepared.recipe), factsDigest: canonicalDigest(facts), facts } } });
   const producerCompletion = operationEffectCompletion(reserved, { backend: "broker", attempt: producer }); assert.ok(producerCompletion && "version" in producerCompletion);
   const completedProducer = await f.store.transaction(db => operations.completeEvidence(db, producerCompletion));
+  await assert.rejects(f.store.transaction(db => preparePublicationObservationSource(db,{ ...key, generation })));
   await f.store.transaction(db => deliverCodingResult(db, attemptTarget));
   assert.ok(producer.phase.kind === "completed"); const producerPhase = producer.phase;
   const retiredProducer = brokerAttempt.parse({ ...producer, phase: { kind: "retired", handle: producerPhase.handle, start: producerPhase.start, death: producerPhase.death,
@@ -117,6 +120,7 @@ for (const [outcomeKind, recovery, unclaimedProducer, preparationOverflow, workf
   const retirement = operationEffectRetirement(completedProducer, { backend: "broker", attempt: retiredProducer });
   await f.store.transaction(db => operations.acknowledgeEffectResult(db, { ownerId: key.ownerId, observation: retirement }));
   if (unclaimedProducer) {
+    await assert.rejects(f.store.transaction(db => preparePublicationObservationSource(db,{ ...key, generation })));
     await assert.rejects(f.store.transaction(db => prepareCheckoutSource(db, { ...key, generation, fetchOperationId })), /operation_conflict/);
     const request = publicationToolRequests.checkout_repository.parse({ kind: "checkout_repository", fetchOperationId });
     const prepared = { version: 1, backend: "runtime", kind: "checkout_repository", descriptorDigest: jobOperationDescriptor("checkout_repository").descriptorDigest,
@@ -128,6 +132,15 @@ for (const [outcomeKind, recovery, unclaimedProducer, preparationOverflow, workf
     assert.equal((await f.pool.query("SELECT physical_start_nonce FROM birbcrew_ts.job_operations WHERE operation_id=$1", [fetchOperationId])).rows[0].physical_start_nonce, null);
     assert.equal(f.requests(), 1); return;
   }
+  const fetchedObservation = await f.store.transaction(db => preparePublicationObservationSource(db,{ ...key, generation }));
+  assert.ok(facts.kind === "fetch");
+  assert.deepEqual(fetchedObservation,{ version: 1, kind: "fetched", repository: fetch.repository, transport: fetch.transport, baseRef: fetch.branch,
+    bindingRevision: reserved.prepared.bindingRevision, authorizationDigest: reserved.prepared.authorizationDigest,
+    remoteBase: { producer: producerCompletion.target, completionDigest: canonicalDigest(producerCompletion), retirementDigest: canonicalDigest(retirement),
+      sourceTree: facts.sourceTree, configuration: facts.configuration } });
+  assert.deepEqual((await f.store.transaction(db => db.query("SELECT birbcrew_ts.job_publication_observation_source($1,$2,$3) AS source",
+    [key.ownerId,key.jobId,generation]))).rows[0].source,fetchedObservation);
+  await assert.rejects(f.store.transaction(db => preparePublicationObservationSource(db,{ ...key, generation: generation + 1 })));
   // A new Native cycle uses its own released/acquired execution generation.
   await f.store.transaction(db => f.executions.prepareRelease(db, { ...f.scope, termination: f.proof }));
   await f.store.transaction(db => f.executions.release(db, { ...f.scope, termination: f.proof, installationId: epoch.installationId,
