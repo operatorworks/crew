@@ -9,7 +9,9 @@ import { connect } from "node:tls";
 import test, { type TestContext } from "node:test";
 import { githubRepositorySchema } from "@birbcrew/client/contract";
 import { JobGitHub, GitHubBrokerRefused, githubApiVersion } from "../../src/service/job-github.ts";
-import { draftPullPlan, conversationCommentPlan, githubPublicationBody, reconcileDraftPull, reconcileConversationComment } from "../../src/service/job-github-contract.ts";
+import { draftPullPlan, conversationCommentPlan, githubPublicationBody, reconcileDraftPull, reconcileConversationComment,
+  githubCompactPull, githubCompactPullFor, githubCompactComment, githubCompactCommentFor, githubTextContentFor, githubMetadataPolicy } from "../../src/service/job-github-contract.ts";
+import { createHash } from "node:crypto";
 
 const token = "fixture_only_gh_token_without_live_access";
 const repository = githubRepositorySchema.parse({ host: "github.com", owner: "crew-fixture", name: "repository" });
@@ -26,6 +28,32 @@ function pull(plan: ReturnType<typeof prepared>) {
     head: { ref: plan.head, sha: plan.target.hex, repo }, base: { ref: plan.base, sha: "b".repeat(40), repo },
     html_url: `https://github.com/${repo.full_name}/pull/17`, created_at: timestamp, updated_at: timestamp, merged_at: null } satisfies Parameters<typeof reconcileDraftPull>[1][number];
 }
+
+test("compact publication records preserve exact content digests and identities with maximally escaped literal text", () => {
+  const plan = prepared(), original = pull(plan), text = "\u0001".repeat(60000), title = "\u0001".repeat(256);
+  const body = githubPublicationBody({ ...plan, text });
+  const raw = { ...original, title, body }, snapshot = structuredClone(raw), compact = githubCompactPullFor(raw);
+  assert.ok(Buffer.byteLength(JSON.stringify(body)) > 360000);
+  assert.equal(compact.body?.utf8Bytes, Buffer.byteLength(body));
+  assert.equal(compact.body?.sha256, createHash("sha256").update(body, "utf8").digest("hex"));
+  assert.deepEqual(compact.title, githubTextContentFor(title));
+  const { title: _title, body: _body, ...identity } = raw;
+  const { title: _compactTitle, body: _compactBody, ...compactIdentity } = compact;
+  assert.deepEqual(compactIdentity, identity); assert.deepEqual(raw, snapshot);
+  assert.ok(Buffer.byteLength(JSON.stringify(compact)) <= githubMetadataPolicy.compactBytes);
+  assert.equal(githubCompactPull.safeParse({ ...compact, body }).success, false);
+  assert.equal(githubCompactPullFor({ ...raw, body: null }).body, null);
+  assert.deepEqual(githubCompactPullFor({ ...raw, body: "" }).body, githubTextContentFor(""));
+  assert.notDeepEqual(githubTextContentFor("é"), githubTextContentFor("e\u0301"));
+  const comment = { id: 551, node_id: "IC_fixture", body, user: principal,
+    issue_url: "https://api.github.com/repos/crew-fixture/repository/issues/17",
+    html_url: "https://github.com/crew-fixture/repository/pull/17#issuecomment-551", created_at: timestamp, updated_at: timestamp };
+  const compactComment = githubCompactCommentFor(comment);
+  assert.deepEqual(compactComment.body, compact.body);
+  assert.equal(compactComment.id, comment.id); assert.equal(compactComment.issue_url, comment.issue_url);
+  assert.ok(Buffer.byteLength(JSON.stringify(compactComment)) <= githubMetadataPolicy.compactBytes);
+  assert.equal(githubCompactComment.safeParse({ ...compactComment, body }).success, false);
+});
 type Received = { path: string; method: string; authorization: string | undefined; version: string | string[] | undefined; body: unknown };
 type Reply = { status: number; body: unknown; headers?: Record<string,string>; disconnect?: boolean };
 async function fixture(t: TestContext,handler: (request: Received) => Reply) {

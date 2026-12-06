@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { createHash } from "node:crypto";
 import { githubRepositorySchema, githubBranchSchema as githubBranch, utf8Text } from "@birbcrew/client/contract";
 import { gitObjectId } from "./job-git-objects.ts";
 
@@ -16,6 +17,29 @@ export const githubIssue = z.object({ id: identifier, number: identifier, state:
   created_at: timestamp, updated_at: timestamp });
 export const githubConversationComment = z.object({ id: identifier, node_id: z.string().min(1).max(256), body: utf8Text(256 * 1024),
   user: githubPrincipal, issue_url: z.url().max(2048), html_url: z.url().max(2048), created_at: timestamp, updated_at: timestamp });
+
+export const githubMetadataPolicy = Object.freeze({ compactBytes: 7 * 1024 });
+export const githubTextContent = z.strictObject({ utf8Bytes: z.int().nonnegative().max(256 * 1024),
+  sha256: z.string().regex(/^[a-f0-9]{64}$/) });
+export function githubTextContentFor(value: string) {
+  return githubTextContent.parse({ utf8Bytes: Buffer.byteLength(value), sha256: createHash("sha256").update(value, "utf8").digest("hex") });
+}
+const fitsCompactMetadata = (value: unknown) => Buffer.byteLength(JSON.stringify(value)) <= githubMetadataPolicy.compactBytes;
+export const githubCompactPull = githubPull.omit({ title: true, body: true }).extend({
+  title: githubTextContent.extend({ utf8Bytes: z.int().nonnegative().max(1024) }), body: githubTextContent.nullable(),
+}).strict().refine(fitsCompactMetadata);
+export const githubCompactComment = githubConversationComment.omit({ body: true }).extend({ body: githubTextContent })
+  .strict().refine(fitsCompactMetadata);
+
+/** Retain exact content identity without copying remote bodies into every probe. */
+export function githubCompactPullFor(value: z.infer<typeof githubPull>) {
+  const { title, body, ...identity } = value;
+  return githubCompactPull.parse({ ...identity, title: githubTextContentFor(title), body: body === null ? null : githubTextContentFor(body) });
+}
+export function githubCompactCommentFor(value: z.infer<typeof githubConversationComment>) {
+  const { body, ...identity } = value;
+  return githubCompactComment.parse({ ...identity, body: githubTextContentFor(body) });
+}
 
 export const githubRepositoryFacts = repository.extend({ html_url: z.url().max(2048), default_branch: githubBranch });
 const uuid = z.uuid().overwrite(value => value.toLowerCase());
