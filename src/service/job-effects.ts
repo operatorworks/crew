@@ -25,6 +25,20 @@ export class EffectsRefused extends Error {
 }
 const hold = () => new EffectsRefused();
 
+function reportControlFailures(scope: z.infer<typeof effectScope>, action: "terminate" | "quiesce",
+  results: [PromiseSettledResult<unknown>,PromiseSettledResult<unknown>,PromiseSettledResult<unknown>]) {
+  const [runtime,broker,allocator] = results;
+  const failures = [{ backend: "runtime", result: runtime },{ backend: "broker", result: broker },{ backend: "allocator", result: allocator }]
+    .flatMap(({ backend,result }) => {
+      if (result.status !== "rejected") return [];
+      const reason: unknown = result.reason;
+      const code = reason instanceof Error && "code" in reason && typeof reason.code === "string" ? reason.code : "unclassified";
+      return [{ backend, code: /^[A-Za-z0-9_]{1,80}$/.test(code) ? code : "unclassified" }];
+    });
+  if (failures.length) console.error(JSON.stringify({ event: "coding_job_effects_control_failed", ...scope, action, failures }));
+  return failures.length > 0;
+}
+
 /** A fixed physical backend set. SQL owns operation identity and first-start
  * decisions; this class retains only current-process admission and pending IO. */
 export class JobEffects {
@@ -228,7 +242,7 @@ export class JobEffects {
     const initial = this.stopBackends(scope), pending = [...this.pending].filter(([, jobId]) => jobId === scope.jobId).map(([work]) => work);
     const [first] = await Promise.all([initial, Promise.allSettled(pending)]);
     const results = pending.length ? await this.stopBackends(scope) : first;
-    if (results.some(result => result.status === "rejected")) throw hold();
+    if (reportControlFailures(scope,"terminate",results)) throw hold();
     const value = { version: 1, kind: "terminated", coverage: await this.inventory(scope), observedAt: new Date().toISOString() };
     return effectsCleanup.parse({ ...value, evidenceDigest: canonicalDigest(value) });
   }
@@ -236,7 +250,7 @@ export class JobEffects {
     const scope = effectScope.parse(input); await this.terminate(scope);
     const { runtime, broker, allocator } = this.backends;
     const results = await Promise.allSettled([runtime.quiesce(scope), broker.quiesce(scope), allocator.controlCandidates({ action: "seal", scope })]);
-    if (results.some(result => result.status === "rejected")) throw hold();
+    if (reportControlFailures(scope,"quiesce",results)) throw hold();
     const value = { version: 1, kind: "quiesced", coverage: await this.inventory(scope), observedAt: new Date().toISOString() };
     return effectsCleanup.parse({ ...value, evidenceDigest: canonicalDigest(value) });
   }

@@ -220,3 +220,12 @@ test("runtime historical readback and ACK use current query authority while vali
   const retired = await f.effects.acknowledge({ backend: "runtime", input: { ...target, resultDigest: canonicalDigest(result) } });
   assert.equal(retired.attempt.generation, 1); assert.equal(retired.attempt.phase.kind, "retired"); assert.equal(acknowledgments, 1);
 });
+
+test("a failed cleanup names the refusing backend while all backends receive termination", async t => {
+  const f = fixture(); await f.effects.adopt(f.adoption); f.brokerOutage(true);
+  const diagnostics: unknown[] = []; t.mock.method(console,"error",(value: unknown) => diagnostics.push(value));
+  await assert.rejects(f.effects.quiesce(f.scope),/effects_recovery_required/);
+  assert.ok(f.calls.includes("runtime.terminate")); assert.ok(f.calls.includes("broker.terminate")); assert.ok(f.calls.includes("allocator.seal"));
+  assert.deepEqual(diagnostics,[JSON.stringify({ event: "coding_job_effects_control_failed", ...f.scope, action: "terminate",
+    failures: [{ backend: "broker", code: "unclassified" }] })]);
+});
