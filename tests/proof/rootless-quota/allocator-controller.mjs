@@ -221,18 +221,24 @@ try {
     ...(scenario === 'retained-stop' ? { secondaryJobId: jobB } : {}) }), { mode: 0o600 });
   chownSync(relayConfigPath, 61001, 61002);
   command('/usr/sbin/runuser', ['--user', 'crew-rootless-probe', '--', node, '-e', `require('node:assert/strict').throws(()=>require('node:fs').readFileSync('${relayConfigPath}'),e=>e.code==='EACCES')`]);
+  const { checkoutRelayFinishTimeoutMs } = await import('/opt/crew-relay-proof-source/tests/proof/job-runtime/checkout-journey-counts.mts');
   async function relayRun(mode, expectedStatus) {
+    const timeoutMs = mode === 'finish' ? checkoutRelayFinishTimeoutMs : 90000, started = performance.now();
+    let exit = { kind: 'pending' };
     const args = ['--user', 'crew-runtime-proof-client', '--', '/usr/bin/env', '-i', 'PATH=/usr/sbin:/usr/bin:/sbin:/bin', node,
       '/opt/crew-relay-proof-source/tests/proof/job-runtime/relay.mts', relayConfigPath, mode];
     try {
       // The Root fixture's post-receive observer must run while the relay is
       // awaiting owner recovery. A synchronous child would block that observer.
       const { stdout } = await promisify(execFile)('/usr/sbin/runuser', args, { encoding: 'utf8', maxBuffer: 1024 * 1024,
-        timeout: mode === 'finish' ? 300000 : 90000, cwd: '/opt/crew-relay-proof-source' });
-      assert.equal(expectedStatus, 0); return stdout;
+        timeout: timeoutMs, cwd: '/opt/crew-relay-proof-source' });
+      exit = { kind: 'exited', code: 0 }; assert.equal(expectedStatus, 0); return stdout;
     } catch (error) {
+      exit = { kind: 'failed', code: error.code ?? null, signal: error.signal ?? null, killed: Boolean(error.killed) };
       writeFileSync(join(runtimeRoot, `output/relay-${mode}-stderr.txt`), String(error.stderr ?? error.message));
       assert.equal(error.code, expectedStatus, `Relay ${mode}: ${error.stderr ?? error.message}`); return String(error.stdout ?? '');
+    } finally {
+      writeFileSync(join(output, `relay-${mode}-lifecycle.json`), JSON.stringify({ mode, timeoutMs, elapsedMs: Math.round(performance.now() - started), exit }));
     }
   }
   await relayRun('start', 73); await relayRun('resume', 74);

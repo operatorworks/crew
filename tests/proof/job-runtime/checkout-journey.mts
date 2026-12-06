@@ -23,7 +23,7 @@ import type { JobReconciler } from "../../../src/service/job-reconciliation.ts";
 import { until } from "../delegation-control-fixture.mts";
 
 export const checkoutPrompt = "fixture: remove only the known quota, relay and linked fixture files; fetch and check out fixture/repository main, then verify the installed history and bytes, qualify and commit the frozen candidate, push its exact commit to the job branch, freeze its committed tracked source, read publication state, create a draft PR and reply with the exact owned fixture text";
-import { checkoutModelCalls, checkoutSqlPhysicalReceipts } from "./checkout-journey-counts.mts";
+import { checkoutModelCalls, checkoutSqlPhysicalReceipts, checkoutMetadataRecoverySteps, checkoutMetadataRecoveryWaitMs } from "./checkout-journey-counts.mts";
 import { publicationTitle, publicationDraftBody, publicationReplyBody } from "./publication-content.mts";
 import { githubPublicationBody } from "../../../src/service/job-github-contract.ts";
 const cleanupCommand = "rm -f -- identity relay-effects linked-effects linked-first-start";
@@ -175,7 +175,7 @@ export async function checkoutJourney(input: { store: MemberStore; auth: DeviceA
       cardId: pushRecovery.cardId, version: pushRecovery.version, operationId: pushRecovery.operationId,
       evidenceDigest: pushRecovery.evidenceDigest, jobRevision: pushRecovery.jobRevision } }));
   await input.reconciler.flush();
-  for (const [nativeCallId, calls] of [["checkout-owned-draft", 12], ["checkout-owned-reply", 14]] as const) {
+  for (const { nativeCallId, calls } of checkoutMetadataRecoverySteps) {
     const card = await until(async () => {
       const { rows: [row] } = await input.store.transaction(db => db.query(`SELECT card.body FROM birbcrew_ts.job_cards card
         JOIN birbcrew_ts.job_operations operation ON operation.owner_id=card.owner_id AND operation.job_id=card.job_id
@@ -184,7 +184,7 @@ export async function checkoutJourney(input: { store: MemberStore; auth: DeviceA
           AND operation.native_call_id=$3`, [key.ownerId, key.jobId, nativeCallId]));
       if (!row) return undefined; const card = recoveryCardSchema.parse(row.body);
       return card.terminationProven && card.dispositions.includes("adopt_verified_result") ? card : undefined;
-    }, "Actual post-mutation metadata death and independent read-only recovery: " + nativeCallId, 120000);
+    }, "Actual post-mutation metadata death and independent read-only recovery: " + nativeCallId, checkoutMetadataRecoveryWaitMs);
     await input.store.transaction(async db => {
       const operation = await operations.get(db, { ownerId: key.ownerId, operationId: card.operationId });
       const journal = await operations.pushReadback(db, { ...key, operationId: operation.operationId });
