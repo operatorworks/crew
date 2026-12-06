@@ -7,7 +7,8 @@ import { BrokerStateRefused } from "./job-broker-state.ts";
 import { brokerRegistryIdentity, brokerHandle, brokerExit, brokerDeath, brokerScope } from "./job-broker-process-contract.ts";
 import { brokerWatchTarget, brokerWatchWorkerOutput } from "./job-watch-broker-contract.ts";
 import { brokerWatchFrontier, brokerWatchReservation, brokerWatchAttempt, brokerWatchJournal } from "./job-watch-journal-contract.ts";
-import { brokerWatchStartDecision } from "./job-watch-start-contract.ts";
+import { brokerWatchStartDecision,brokerWatchInspection } from "./job-watch-start-contract.ts";
+import { brokerWatchRemovalPlan,brokerWatchRemovalCertificate } from "./job-watch-removal-contract.ts";
 
 type Journal=z.infer<typeof brokerWatchJournal>;
 type Attempt=z.infer<typeof brokerWatchAttempt>;
@@ -117,7 +118,7 @@ export class BrokerWatchJournal {
     }
     const slot=this.value.slots.find(slot=>slot.attempt===null && slot.epoch<Number.MAX_SAFE_INTEGER);
     if(!slot)throw new BrokerStateRefused("broker_busy");
-    const attempt=brokerWatchAttempt.parse({intent:{...proposed,slot:slot.slot,epoch:slot.epoch+1},phase:{kind:"reserved"},exit:null});
+    const attempt=brokerWatchAttempt.parse({intent:{...proposed,slot:slot.slot,epoch:slot.epoch+1},phase:{kind:"reserved"},exit:null,physical:null});
     await this.persist({...this.value,slots:this.value.slots.map(value=>value.slot===slot.slot?{...value,epoch:attempt.intent.epoch,attempt}:value)});
     const permit:Permit={readId:attempt.intent.target.readId};this.permits.set(permit,canonicalDigest(attempt.intent));
     return {kind:"reserved",attempt:structuredClone(attempt),permit} as const;
@@ -163,5 +164,45 @@ export class BrokerWatchJournal {
     await this.verify();const {attempt}=this.find(target),death=brokerDeath.parse(input);
     if(attempt.phase.kind!=="interrupted" || attempt.phase.death && !same(attempt.phase.death,death))throw hold();
     return this.replace({...attempt,phase:{...attempt.phase,death}});
+  });}
+  private acknowledged(attempt:Attempt,inspection:z.infer<typeof brokerWatchInspection>){
+    if(!same(inspection.target,attempt.intent.target) || !same(inspection.identity,this.value.identity) ||
+      !same(inspection.registration,attempt.intent.registration) || inspection.state==="reserved")throw hold();
+    const phase=attempt.phase,launch=phase.kind==="interrupted"?phase.launch:phase;
+    if(phase.kind!=="completed" && phase.kind!=="interrupted")throw hold();
+    if(inspection.claim!==null){if(!("claim" in launch) || !same(inspection.claim,launch.claim))throw hold();}
+    else if(phase.kind==="completed" || launch.kind==="spent")throw hold();
+    if(inspection.state==="discarded" && inspection.observationDigest===null)return;
+    const observation=phase.kind==="completed"?phase.output.observation:{kind:"deferred",reason:"github_unavailable",retryAfterMs:0} as const;
+    const expected=observation.kind==="complete"?canonicalDigest(observation.collection):canonicalDigest({reason:observation.reason,retryAfterMs:observation.retryAfterMs});
+    if(inspection.observationDigest!==expected || (phase.kind==="interrupted" && inspection.state!=="discarded"))throw hold();
+  }
+  beginRemoval(input:unknown){return this.serial(async()=>{
+    if(process.getuid?.()!==0 || process.geteuid?.()!==0)throw hold();
+    await this.verify();const {target,inspection,plan}=z.strictObject({target:brokerWatchTarget,inspection:brokerWatchInspection,plan:brokerWatchRemovalPlan}).parse(input);
+    const {attempt}=this.find(target);this.acknowledged(attempt,inspection);
+    const authority={inspectionDigest:canonicalDigest(inspection),acknowledgmentDigest:inspection.observationDigest,
+      claimDigest:inspection.claim===null?null:canonicalDigest(inspection.claim)};
+    if(!same(plan.authority,authority))throw hold();
+    if(attempt.physical!==null){if(attempt.physical.kind!=="removing" || !same(attempt.physical.plan,plan))throw hold();return structuredClone(attempt);}
+    return this.replace({...attempt,physical:{kind:"removing",plan}});
+  });}
+  finishRemoval(input:unknown){return this.serial(async()=>{
+    if(process.getuid?.()!==0 || process.geteuid?.()!==0)throw hold();
+    await this.verify();const {target,certificate}=z.strictObject({target:brokerWatchTarget,certificate:brokerWatchRemovalCertificate}).parse(input),{attempt}=this.find(target);
+    if(attempt.physical?.kind==="removed"){
+      if(!same(attempt.physical.certificate,certificate))throw hold();return structuredClone(attempt);
+    }
+    if(attempt.physical?.kind!=="removing" || !same(attempt.physical.plan,certificate.plan))throw hold();
+    return this.replace({...attempt,physical:{kind:"removed",certificate}});
+  });}
+  release(input:unknown){return this.serial(async()=>{
+    if(process.getuid?.()!==0 || process.geteuid?.()!==0)throw hold();
+    await this.verify();const {target,inspection}=z.strictObject({target:brokerWatchTarget,inspection:brokerWatchInspection}).parse(input),{slot,attempt}=this.find(target);
+    this.acknowledged(attempt,inspection);
+    if(attempt.physical?.kind!=="removed")throw hold();
+    if(inspection.claim!==null){if(inspection.retirement?.certificateDigest!==canonicalDigest(attempt.physical.certificate))throw hold();}
+    else if(inspection.retirement!==null || canonicalDigest(inspection)!==attempt.physical.certificate.plan.authority.inspectionDigest)throw hold();
+    await this.persist({...this.value,slots:this.value.slots.map(value=>value.slot===slot.slot?{...value,attempt:null}:value)});
   });}
 }

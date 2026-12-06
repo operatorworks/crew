@@ -9,6 +9,7 @@ import { githubWatchCollectionInput, jobWatchCollection, jobWatchReadFailure } f
 const digest=z.string().regex(/^[a-f0-9]{64}$/),sequence=z.int().positive().max(Number.MAX_SAFE_INTEGER);
 export const brokerWatchPolicy=Object.freeze({slots:4,inputBytes:3*1024**2,outputBytes:4*1024**2});
 export const brokerWatchTarget=codingJobKey.extend({watchId:z.uuid(),readId:z.uuid(),sequence,requestDigest:digest,registrationDigest:digest});
+export const brokerWatchCallScope=brokerWatchTarget.pick({jobId:true,watchId:true,readId:true}).extend({kind:z.literal("watch")});
 export const brokerWatchClaim=z.strictObject({version:z.literal(1),target:brokerWatchTarget,identity:brokerRegistryIdentity,
   slot:z.int().min(0).max(brokerWatchPolicy.slots-1),epoch:sequence,nonce:digest,handleDigest:digest});
 export const brokerWatchWorkerInput=z.strictObject({claim:brokerWatchClaim,request:githubWatchCollectionInput,

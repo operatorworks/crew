@@ -11,8 +11,10 @@ import { brokerWorkspaceLease } from "./job-workspace-contract.ts";
 import { brokerGcTerminalAttempt, brokerTarget } from "./job-broker-contract.ts";
 import { brokerOriginalRemovalPlan } from "./job-broker-original-removal-contract.ts";
 import { brokerOriginalPlanMatchesAttempt, brokerNeverLaunchedAbsence } from "./job-broker-history-contract.ts";
+import { brokerWatchAttempt } from "./job-watch-journal-contract.ts";
+import { brokerWatchRemovalPlan } from "./job-watch-removal-contract.ts";
 
-const removalPlan = z.union([brokerReadRemovalPlan, brokerOriginalRemovalPlan]);
+const removalPlan = z.union([brokerReadRemovalPlan, brokerOriginalRemovalPlan,brokerWatchRemovalPlan]);
 type Plan = z.infer<typeof removalPlan>;
 type Pin = z.infer<typeof brokerRemovalDirectory>;
 type Directory = { file: FileHandle; pin: Pin; mount: string };
@@ -123,6 +125,19 @@ export class BrokerRemovalSession {
     } catch (error) {
       try { await session.close(); } catch (closeError) { throw new BrokerRemovalFailure(session, new AggregateError([error, closeError])); }
       throw error;
+    }
+  }
+  static async prepareWatch(input:{cgroupRoot:string;processes:BrokerProcesses;attempt:unknown;authority:z.infer<typeof brokerWatchRemovalPlan>["authority"]}){
+    const attempt=brokerWatchAttempt.parse(input.attempt),phase=attempt.phase,launch=phase.kind==="interrupted"?phase.launch:phase;
+    if((phase.kind!=="completed" && phase.kind!=="interrupted") || !("handle" in launch) || attempt.physical!==null)throw hold();
+    const session=new BrokerRemovalSession({lease:attempt.intent.lease,cgroupRoot:input.cgroupRoot,subject:{kind:"started",handle:launch.handle}});
+    try{
+      const resources=await session.prepareResources(input.processes);
+      const body={version:1,target:attempt.intent.target,terminalDigest:canonicalDigest({intent:attempt.intent,phase,exit:attempt.exit}),authority:input.authority,...resources};
+      const plan=brokerWatchRemovalPlan.parse({...body,evidenceDigest:canonicalDigest(body)});session.savedPlan=plan;
+      return {session,plan:structuredClone(plan)};
+    }catch(error){
+      try{await session.close();}catch(closeError){throw new BrokerRemovalFailure(session,new AggregateError([error,closeError]));}throw error;
     }
   }
   static async prepareOriginal(input: { cgroupRoot: string; processes: BrokerProcesses; lease: unknown; attempt: unknown;

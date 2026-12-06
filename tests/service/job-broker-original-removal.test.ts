@@ -6,6 +6,7 @@ import { brokerOriginalRemovalPlan, brokerOriginalRemovalCertificate } from "../
 import { brokerReadRemovalPlan, brokerReadRemovalPolicy } from "../../src/service/job-broker-read-removal-contract.ts";
 import { pushReadPermissionTarget } from "../../src/service/job-publication-readback-contract.ts";
 import { syntheticPushReadback } from "./job-push-readback-fixture.ts";
+import { brokerWatchRemovalPlan,brokerWatchRemovalCertificate } from "../../src/service/job-watch-removal-contract.ts";
 
 const signed = <T extends object>(value: T) => ({ ...value, evidenceDigest: canonicalDigest(value) });
 function fixture() {
@@ -51,6 +52,25 @@ test("original cleanup metadata requires a full acknowledgment and complete name
   assert.equal(brokerOriginalRemovalCertificate.safeParse(signed({ ...value, absent: { ...value.absent, output: false } })).success, false);
   assert.equal(brokerOriginalRemovalCertificate.safeParse(signed({ ...value, absent: { home: true, tmp: true, output: true } })).success, false);
   assert.equal(brokerOriginalRemovalCertificate.safeParse({ ...signed(value), evidenceDigest: "0".repeat(64) }).success, false);
+});
+
+test("watch removal binds an actual read scope and quota pins without a coding generation",()=>{
+  const {f,resources}=fixture(),body={version:1,target:{ownerId:f.original.target.ownerId,jobId:f.lease.jobId,watchId:randomUUID(),readId:f.read.handle.attemptId,
+    sequence:1,requestDigest:"1".repeat(64),registrationDigest:"2".repeat(64)},terminalDigest:"3".repeat(64),
+    authority:{inspectionDigest:"4".repeat(64),acknowledgmentDigest:"5".repeat(64),claimDigest:"6".repeat(64)},...resources(true)};
+  const plan=brokerWatchRemovalPlan.parse(signed(body));
+  for(const invalid of [
+    {...body,target:{...body.target,generation:1}},
+    {...body,target:{...body.target,readId:randomUUID()}},
+    {...body,target:{...body.target,jobId:randomUUID()}},
+    {...body,handle:{...body.handle,views:{...body.handle.views,mode:"mutation"}}},
+    {...body,lease:{...body.lease,root:body.lease.root+"other"}},
+    {...body,pins:{...body.pins,children:{...body.pins.children,tmp:{...body.pins.children.tmp,inode:"999"}}}},
+    {...body,authority:{acknowledgmentDigest:body.authority.acknowledgmentDigest,claimDigest:body.authority.claimDigest}},
+  ])assert.equal(brokerWatchRemovalPlan.safeParse(signed(invalid)).success,false);
+  const certificate={version:1,plan,absent:{scope:true,home:true,tmp:true,output:true}};
+  assert.ok(brokerWatchRemovalCertificate.safeParse(signed(certificate)).success);
+  assert.equal(brokerWatchRemovalCertificate.safeParse(signed({...certificate,absent:{...certificate.absent,scope:false}})).success,false);
 });
 
 test("shared resource validation preserves the serialized reader plan v1 and its digest", () => {

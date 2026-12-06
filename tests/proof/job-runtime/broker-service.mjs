@@ -63,7 +63,7 @@ export async function startOwnedBroker({ workspaces, installationId, executionUi
     const config = { version: 1, ...epoch, directory: state, databaseUrl, executionUid, workspaces,
       credentials: { credentialUid: 2000, github: { kind: 'gh_hosts_file', path: credentialsPath, ownerUid, account: 'fixture' }, ssh: receiver.credentialSource },
       dispatch: { cgroupRoot, credentialUid: 2000, credentialGid: 2000, launcher: join(bin, 'job-broker-launch'), node: brokerNode,
-        worker: join(source, 'src/service/job-broker-worker.ts'), readWorker: join(source, 'src/service/job-push-read-worker.ts'), programs: { credentialHelper: join(bin, 'job-git-credential'), hooksDirectory: hooks } },
+        worker: join(source, 'src/service/job-broker-worker.ts'), readWorker: join(source, 'src/service/job-push-read-worker.ts'), watchWorker: join(source, 'src/service/job-watch-worker.ts'), programs: { credentialHelper: join(bin, 'job-git-credential'), hooksDirectory: hooks } },
       api: { socket: join(apiDirectory, 'broker.sock'), clientGid: 4000 } };
     await writeFile(configPath, JSON.stringify(config), { mode: 0o600 });
     const paths = new Set();

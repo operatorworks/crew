@@ -5,7 +5,8 @@ import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { GitHubBrokerRefused, githubApiVersion } from "../../src/service/job-github.ts";
 import { GitHubWatchRefused, githubWatchBinding } from "../../src/service/job-github-watch-contract.ts";
 import { watchFeedback } from "../../src/service/job-watch-feedback.ts";
-import { brokerWatchWorkerInput,brokerWatchWorkerOutput,brokerWatchWorkerOutputMatches } from "../../src/service/job-watch-broker-contract.ts";
+import { brokerWatchWorkerInput,brokerWatchWorkerOutput,brokerWatchWorkerOutputMatches,brokerWatchPolicy } from "../../src/service/job-watch-broker-contract.ts";
+import { BrokerWireReader,watchWorkerFrame } from "../../src/service/job-broker-wire.ts";
 import { ownedGitHubFixture, githubFixtureToken, type Received, type Reply } from "./job-github-fixture.ts";
 
 const jobId = randomUUID(), head = "a".repeat(40), oldHead = "b".repeat(40), timestamp = "2026-12-03T00:00:00Z";
@@ -59,6 +60,8 @@ test("read-worker wire results bind the exact claim and PR; credentials and codi
     requestDigest:canonicalDigest(request),registrationDigest:"1".repeat(64)},identity:{installationId:randomUUID(),instanceId:randomUUID(),policyDigest:"2".repeat(64)},
     slot:0,epoch:1,nonce:"3".repeat(64),handleDigest:"4".repeat(64)},request,credentials:{kind:"https",token:githubFixtureToken}});
   const output=brokerWatchWorkerOutput.parse({claim:input.claim,observation:{kind:"complete",collection}});
+  const wire=new BrokerWireReader(watchWorkerFrame(input));
+  assert.deepEqual(brokerWatchWorkerInput.parse(await wire.jsonHeader(brokerWatchPolicy.inputBytes)),input);await wire.end();
   assert.equal(brokerWatchWorkerOutputMatches(input,output),true);
   assert.equal(brokerWatchWorkerOutputMatches(input,brokerWatchWorkerOutput.parse({...output,claim:{...output.claim,nonce:"5".repeat(64)}})),false);
   assert.equal(brokerWatchWorkerOutputMatches(input,brokerWatchWorkerOutput.parse({...output,observation:{kind:"complete",collection:{...collection,

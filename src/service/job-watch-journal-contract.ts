@@ -4,6 +4,7 @@ import { brokerWatchPolicy, brokerWatchClaim, brokerWatchTarget, brokerWatchWork
 import { brokerRegistryIdentity, brokerHandle, brokerDeath, brokerScope, brokerExit } from "./job-broker-process-contract.ts";
 import { brokerWorkspaceLease } from "./job-workspace-contract.ts";
 import { jobWatchRegistration } from "./job-watch-contract.ts";
+import { brokerWatchPhysicalRemoval } from "./job-watch-removal-contract.ts";
 
 const counter=z.int().nonnegative().max(Number.MAX_SAFE_INTEGER),timestamp=z.iso.datetime();
 const retirement=z.strictObject({certificateDigest:z.string().regex(/^[a-f0-9]{64}$/),retiredAt:timestamp});
@@ -28,8 +29,16 @@ export const brokerWatchTerminal=z.discriminatedUnion("kind",[
   gated.extend({kind:z.literal("completed"),claimedAt:timestamp,death:brokerDeath,output:brokerWatchWorkerOutput}),
   z.strictObject({kind:z.literal("interrupted"),launch:brokerWatchLaunch,scope:brokerScope.nullable(),death:brokerDeath.nullable()}),
 ]);
-export const brokerWatchAttempt=z.strictObject({intent:brokerWatchIntent,phase:z.union([brokerWatchLaunch,brokerWatchTerminal]),exit:brokerExit.nullable()})
-  .refine(({intent,phase})=>{
+export const brokerWatchAttempt=z.strictObject({intent:brokerWatchIntent,phase:z.union([brokerWatchLaunch,brokerWatchTerminal]),exit:brokerExit.nullable(),physical:brokerWatchPhysicalRemoval.nullable()})
+  .refine(({intent,phase,exit,physical})=>{
+    if(physical!==null){
+      if(phase.kind!=="completed" && phase.kind!=="interrupted")return false;
+      const plan=physical.kind==="removing"?physical.plan:physical.certificate.plan;
+      const launch=phase.kind==="interrupted"?phase.launch:phase;
+      if(!("handle" in launch) || canonicalDigest(plan.handle)!==canonicalDigest(launch.handle) ||
+        canonicalDigest(plan.target)!==canonicalDigest(intent.target) || canonicalDigest(plan.lease)!==canonicalDigest(intent.lease) ||
+        plan.terminalDigest!==canonicalDigest({intent,phase,exit}))return false;
+    }
     const launch=phase.kind==="interrupted"?phase.launch:phase;
     if("handle" in launch){
       const {handle,claim}=launch;

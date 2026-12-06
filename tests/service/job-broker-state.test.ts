@@ -93,6 +93,9 @@ test("watch slots retain interrupted reads across SIGKILL and cannot recreate a 
     assert.ok(current.ready,current.stderr());result(await current.call("watch-open",frontier));
     const reservation=watchReservation(),first=z.object({kind:z.literal("reserved"),attempt:brokerWatchAttempt}).parse(result(await current.call("watch-reserve",reservation)));
     assert.equal(first.attempt.intent.slot,0);assert.equal(first.attempt.intent.epoch,1);
+    const beforeRemoval=await readFile(join(f.directory,"state/watch.json"));
+    for(const action of ["watch-removing","watch-removed","watch-release"])assert.deepEqual(await current.call(action,{}),{code:"broker_recovery_required"});
+    assert.deepEqual(await readFile(join(f.directory,"state/watch.json")),beforeRemoval);
     assert.deepEqual(await current.call("watch-forged-begin",reservation.target.readId),{code:"broker_recovery_required"});
     assert.equal(brokerWatchAttempt.parse(result(await current.call("watch-begin",reservation.target.readId))).phase.kind,"launching");
     assert.deepEqual(await current.call("watch-begin",reservation.target.readId),{code:"broker_recovery_required"});

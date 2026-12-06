@@ -37,7 +37,7 @@ export async function qualifyBrokerDispatch(workspaces: z.infer<typeof workspace
   const client = new JobWorkspaces(workspaces), lease = await client.allocateBroker(candidate.jobId);
   const fixtureConfig = { sql, directory: state, executionUid: 1000, credentialsFile, workspaces, lease, candidate,
     dispatch: { cgroupRoot, credentialUid: 2000, credentialGid: 2000, launcher: prefix + "/bin/job-broker-launch", node: prefix + "/bin/node",
-      worker: prefix + "/src/service/job-broker-worker.ts", readWorker: prefix + "/src/service/job-push-read-worker.ts", programs: { credentialHelper: prefix + "/bin/job-git-credential", hooksDirectory: prefix + "/hooks" } } };
+      worker: prefix + "/src/service/job-broker-worker.ts", readWorker: prefix + "/src/service/job-push-read-worker.ts", watchWorker: prefix + "/src/service/job-watch-worker.ts", programs: { credentialHelper: prefix + "/bin/job-git-credential", hooksDirectory: prefix + "/hooks" } } };
   command("/bin/mount", ["-t", "cgroup2", "none", cgroups]);
   let child: ReturnType<typeof spawn> | null = null, closed: Promise<unknown[]> | null = null, receiver: Awaited<ReturnType<typeof brokerSshReceiver>> | null = null;
   try {
@@ -53,7 +53,7 @@ export async function qualifyBrokerDispatch(workspaces: z.infer<typeof workspace
     const serviceConfig = { version: 1, installationId: sql.installationId, instanceId: sql.instanceId, directory: state, databaseUrl: sql.connectionString,
       executionUid: 1000, workspaces, credentials: { credentialUid: 2000, github: { kind: "gh_hosts_file", path: credentialsFile, ownerUid: 1000, account: "fixture" }, ssh: receiver.credentialSource },
       dispatch: { cgroupRoot, credentialUid: 2000, credentialGid: 2000, launcher: prefix + "/bin/job-broker-launch", node: prefix + "/bin/node",
-        worker: prefix + "/src/service/job-broker-worker.ts", readWorker: prefix + "/src/service/job-push-read-worker.ts", programs: { credentialHelper: prefix + "/bin/job-git-credential", hooksDirectory: prefix + "/hooks" } },
+        worker: prefix + "/src/service/job-broker-worker.ts", readWorker: prefix + "/src/service/job-push-read-worker.ts", watchWorker: prefix + "/src/service/job-watch-worker.ts", programs: { credentialHelper: prefix + "/bin/job-git-credential", hooksDirectory: prefix + "/hooks" } },
       api: { socket: "/var/lib/crew-broker-api-proof/broker.sock", clientGid: 4000 } };
     async function initialize(value: unknown) {
       await writeFile(initializedConfig, JSON.stringify(value), { mode: 0o600 });

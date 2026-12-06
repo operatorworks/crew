@@ -2,9 +2,10 @@ import { randomUUID } from "node:crypto";
 import type { z } from "zod";
 import type { effectScope } from "./job-operation-contract.ts";
 import { BrokerStateRefused } from "./job-broker-state.ts";
+import type { brokerWatchCallScope } from "./job-watch-broker-contract.ts";
 
 export const brokerCallPolicy = Object.freeze({ ordinary: 32, workers: 4 });
-type Scope = z.infer<typeof effectScope>;
+type Scope = z.infer<typeof effectScope>|z.infer<typeof brokerWatchCallScope>;
 
 /** Owns ordinary continuations and the shared original/reconciliation workers. */
 export class BrokerCalls {

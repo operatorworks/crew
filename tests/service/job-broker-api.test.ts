@@ -126,7 +126,7 @@ test("configuration pins credential and control identities while password rotati
   const value = jobBrokerConfiguration.parse({ version: 1, installationId, instanceId, directory: "/var/lib/crew/broker", databaseUrl: "postgresql://broker:owned-password@localhost/fixture",
     executionUid: 1000, workspaces: { socket: "/run/allocator/socket", poolPath: "/pool", poolUuid: randomUUID(), device: "7", policyDigest: "a".repeat(64), executionGid: 1000, writableUid: 65536, writableGid: 65536 },
     credentials: { credentialUid: 2000, github: { kind: "gh_hosts_file", path: "/selected/hosts.yml", ownerUid: 1000, account: "selected" }, ssh: null },
-    dispatch: { launcher: "/opt/crew/launch", node: "/opt/crew/node", worker: "/opt/crew/worker.ts", readWorker: "/opt/crew/read-worker.ts", programs: { credentialHelper: "/opt/crew/helper", hooksDirectory: "/opt/crew/hooks" }, cgroupRoot: "/sys/fs/cgroup/crew", credentialUid: 2000, credentialGid: 2000 },
+    dispatch: { launcher: "/opt/crew/launch", node: "/opt/crew/node", worker: "/opt/crew/worker.ts", readWorker: "/opt/crew/read-worker.ts", watchWorker: "/opt/crew/watch-worker.ts", programs: { credentialHelper: "/opt/crew/helper", hooksDirectory: "/opt/crew/hooks" }, cgroupRoot: "/sys/fs/cgroup/crew", credentialUid: 2000, credentialGid: 2000 },
     api: { socket: "/run/broker/socket", clientGid: 3000 } });
   assert.equal(jobBrokerPolicyDigest(value), jobBrokerPolicyDigest({ ...value, databaseUrl: "postgresql://broker:rotated-password@localhost/fixture" }));
   assert.notEqual(jobBrokerPolicyDigest(value), jobBrokerPolicyDigest({ ...value, credentials: { ...value.credentials, github: { ...value.credentials.github, account: "other" } } }));

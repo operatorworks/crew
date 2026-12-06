@@ -12,10 +12,10 @@ test("ordinary callers cannot construct production dispatch or inspect supplied 
 });
 
 test("the protected dispatcher configuration has fixed programs and identities without command or credential parameters", () => {
-  const config = { launcher: "/opt/crew/bin/job-broker-launch", node: "/opt/crew/bin/node", worker: "/opt/crew/src/service/job-broker-worker.ts", readWorker: "/opt/crew/src/service/job-push-read-worker.ts",
+  const config = { launcher: "/opt/crew/bin/job-broker-launch", node: "/opt/crew/bin/node", worker: "/opt/crew/src/service/job-broker-worker.ts", readWorker: "/opt/crew/src/service/job-push-read-worker.ts", watchWorker: "/opt/crew/src/service/job-watch-worker.ts",
     programs: { credentialHelper: "/opt/crew/bin/job-git-credential", hooksDirectory: "/opt/crew/hooks" }, cgroupRoot: "/sys/fs/cgroup/crew-broker", credentialUid: 2000, credentialGid: 2000 };
   assert.deepEqual(brokerDispatchConfiguration.parse(config), config);
   for (const extra of [{ command: "git push" }, { token: "credential" }, { env: {} }, { shell: "/bin/sh" }]) assert.equal(brokerDispatchConfiguration.safeParse({ ...config, ...extra }).success, false);
-  for (const extra of [{ credentialUid: 0 }, { credentialGid: 0 }, { cgroupRoot: "/tmp/cgroups" }, { worker: "relative-worker.ts" }, { readWorker: "relative-reader.ts" }, { readWorker: undefined }])
+  for (const extra of [{ credentialUid: 0 }, { credentialGid: 0 }, { cgroupRoot: "/tmp/cgroups" }, { worker: "relative-worker.ts" }, { readWorker: "relative-reader.ts" }, { readWorker: undefined },{watchWorker:"relative-watch.ts"},{watchWorker:undefined}])
     assert.equal(brokerDispatchConfiguration.safeParse({ ...config, ...extra }).success, false);
 });

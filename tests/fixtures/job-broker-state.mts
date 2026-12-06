@@ -45,7 +45,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   const { action, value, extra } = z.strictObject({ action: z.enum(["environment", "snapshot", "private-snapshot", "adopt", "lookup", "lookup-read", "target", "reserve", "launch-check", "status", "handle", "spend", "running", "gate-writes", "gate-race", "exit", "complete", "ack", "seal", "uncertain", "discovered", "death", "quiesce", "supervised-inventory", "supervised-adopt", "supervised-terminate", "supervised-quiesce",
     "read-sync", "read-seal", "read-reserve", "read-status", "read-launching", "read-handle", "read-spend", "read-running", "read-exit", "read-complete", "read-unlaunched", "read-uncertain", "read-discovered", "read-death", "read-removing", "read-removed", "ack-reconciled",
     "original-removing", "original-absent", "original-publish", "publication-grant", "publication-original",
-    "watch-open","watch-reserve","watch-begin","watch-forged-begin","watch-snapshot","watch-handle","watch-spend"]),
+    "watch-open","watch-reserve","watch-begin","watch-forged-begin","watch-snapshot","watch-handle","watch-spend","watch-removing","watch-removed","watch-release"]),
     value: z.unknown().optional(), extra: z.unknown().optional() }).parse(JSON.parse(line));
   try {
     let result: unknown;
@@ -66,6 +66,9 @@ for await (const line of createInterface({ input: process.stdin })) {
       case "watch-forged-begin":result=await watches().begin({readId:z.uuid().parse(value)});break;
       case "watch-handle":result=await watches().retainHandle(value,extra);break;
       case "watch-spend":result=await watches().spend(value,extra);break;
+      case "watch-removing":result=await watches().beginRemoval(value);break;
+      case "watch-removed":result=await watches().finishRemoval(value);break;
+      case "watch-release":result=await watches().release(value);break;
       case "environment": result = { uid: process.getuid?.(), gid: process.getgid?.(), groups: process.getgroups?.(), kernelGroups: /^Groups:[^\n]*$/m.exec(await readFile("/proc/self/status", "utf8"))?.[0].trim() ?? null,
         canary: process.env.CREW_BROKER_TEST_CANARY ?? null, inheritedCanaryFd: (await Promise.allSettled((await readdir("/proc/self/fd")).map(fd => readlink(`/proc/self/fd/${fd}`))))
           .some(link => link.status === "fulfilled" && link.value.endsWith("/inherited-canary")) }; break;

@@ -1,6 +1,7 @@
 import { brokerWorkerInput } from "./job-broker-worker-contract.ts";
 import { maximumPushReadWorkerInputBytes, publicationReadWorkerInput } from "./job-push-read-worker-contract.ts";
 import type { z } from "zod";
+import { brokerWatchWorkerInput,brokerWatchPolicy } from "./job-watch-broker-contract.ts";
 
 const maximumHeaderBytes = 40 * 1024 ** 2;
 export class BrokerWireRefused extends Error {
@@ -55,6 +56,11 @@ export async function* pushReadWorkerFrame(input: z.infer<typeof publicationRead
   const parsed = publicationReadWorkerInput.parse(input), header = Buffer.from(JSON.stringify(parsed));
   if (!header.length || header.length > maximumPushReadWorkerInputBytes) throw new BrokerWireRefused();
   yield Buffer.from(header.length.toString(16).padStart(8, "0") + "\n"); yield header;
+}
+export async function* watchWorkerFrame(input:z.infer<typeof brokerWatchWorkerInput>){
+  const header=Buffer.from(JSON.stringify(brokerWatchWorkerInput.parse(input)));
+  if(!header.length || header.length>brokerWatchPolicy.inputBytes)throw new BrokerWireRefused();
+  yield Buffer.from(header.length.toString(16).padStart(8,"0")+"\n");yield header;
 }
 
 export async function* brokerWorkerFrame(input: z.infer<typeof brokerWorkerInput>, blobs: AsyncIterable<Uint8Array>) {
