@@ -37,7 +37,8 @@ import { JobReconciler, temporalJobWake } from "../../../src/service/job-reconci
 import { codingJobQueue, codingJobWorkflowId } from "../../../src/service/job-workflow-protocol.ts";
 import { ownedProcess, temporalDevServer, until } from "../delegation-control-fixture.mts";
 import { recoveryCardSchema } from "@birbcrew/client/contract";
-import { RuntimeRefused } from "../../../src/service/job-runtime-state.ts";
+import { RuntimeRefused, runtimeAttemptSettled } from "../../../src/service/job-runtime-state.ts";
+import { runtimeContainerId, runtimeCoverageHasNoJobWriters, runtimeUnrecognizedJobEndpoints } from "../../../src/service/job-runtime-api-contract.ts";
 
 assert.equal(process.getuid?.(), 61001); assert.equal(process.getgid?.(), 61002);
 const mode = z.enum(["start", "resume", "finish"]).parse(process.argv[3]);
@@ -307,6 +308,30 @@ try {
     ]);
     process.stderr.write(JSON.stringify({event:"owned_relay_failure_state",scenario:config.scenario,requests,job:job.rows,execution:execution.rows,
       operations:operations.rows,segments:segments.rows,episodes:episodes.rows,cards:cards.rows,pending:pending.rows})+"\n");
+    const generation=execution.rows.reduce((latest,row)=>Math.max(latest,z.coerce.number().int().positive().parse(row.generation)),1),scope={jobId:key.jobId,generation};
+    const [runtimeInventory,candidateInventory]=await Promise.allSettled([client.inventory(),client.candidateControl({action:"status",scope})]);
+    const code=(reason:unknown)=>{
+      const value=reason instanceof Error && "code" in reason ? reason.code : "unclassified";
+      return typeof value==="string" && /^[A-Za-z0-9_]{1,80}$/.test(value) ? value : "unclassified";
+    };
+    const runtime=runtimeInventory.status==="fulfilled" ? (()=>{
+      const value=runtimeInventory.value,attempts=value.registry.attempts.filter(attempt=>attempt.jobId===key.jobId);
+      return {kind:"observed",authority:value.registry.jobs.find(job=>job.jobId===key.jobId),settled:runtimeCoverageHasNoJobWriters(value,scope),
+        attempts:attempts.slice(-64).map(attempt=>({generation:attempt.generation,attemptId:attempt.attemptId,phase:attempt.phase.kind,settled:runtimeAttemptSettled(attempt),containerId:runtimeContainerId(attempt)})),
+        containerCount:value.containers.length,containers:value.containers.slice(0,64),
+        orphanedCount:value.orphanedContainerIds.length,orphaned:value.orphanedContainerIds.slice(0,64),
+        changedCount:value.changedContainerIds.length,changed:value.changedContainerIds.slice(0,64),
+        unknownEndpoints:runtimeUnrecognizedJobEndpoints(value).slice(0,64),unverifiedResources:value.network.unverifiedResources.slice(0,64),
+        jobProxies:value.network.proxies.filter(proxy=>proxy.jobId===key.jobId).slice(0,8),
+        jobNetworks:value.network.networks.filter(network=>network.jobId===key.jobId).slice(0,8).map(network=>({id:network.id,name:network.name,
+          verified:network.verified,containerCount:network.containerIds.length,containerIds:network.containerIds.slice(0,64)})),
+        jobLeases:value.registry.network?.leases.filter(lease=>lease.jobId===key.jobId).slice(0,8)};
+    })() : {kind:"unavailable",code:code(runtimeInventory.reason)};
+    const allocator=candidateInventory.status==="fulfilled" ? {kind:"observed",authority:candidateInventory.value.registry.authority,
+      attempts:candidateInventory.value.registry.attempts.slice(-64).map(attempt=>({generation:attempt.generation,attemptId:attempt.attemptId,phase:attempt.phase.kind}))} :
+      {kind:"unavailable",code:code(candidateInventory.reason)};
+    const coverage=JSON.stringify({event:"owned_relay_failure_coverage",scope,runtime,allocator});
+    process.stderr.write((Buffer.byteLength(coverage)<=128*1024 ? coverage : JSON.stringify({event:"owned_relay_failure_coverage_refused",scope,code:"byte_limit"}))+"\n");
     } catch(snapshotError) { process.stderr.write(JSON.stringify({event:"owned_relay_failure_snapshot_refused",code:snapshotError instanceof Error?snapshotError.name:"unknown"})+"\n"); }
     throw error;
   } finally {
