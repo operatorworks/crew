@@ -9,7 +9,7 @@ test("controllers cannot import credentialed broker mechanics, while the gated w
   const root = await mkdtemp(join(tmpdir(),"crew-broker-boundary-")); t.after(() => rm(root,{ recursive: true, force: true }));
   await mkdir(join(root,"src/service"),{ recursive: true }); await mkdir(join(root,"tests/service"),{ recursive: true });
   await writeFile(join(root,"tsconfig.json"),JSON.stringify({ compilerOptions: { module: "nodenext", moduleResolution: "nodenext" } }));
-  for (const name of ["job-github.ts","job-broker-git.ts","job-physical-start.ts","job-broker-state.ts","job-broker-processes.ts","job-broker-credentials.ts","job-broker-candidates.ts","job-broker-dispatch.ts","job-broker-read-dispatch.ts","job-broker-removal.ts","job-broker-service.ts","job-broker-worker-session.ts","job-broker-native-launch.ts","job-broker-native-output.ts"]) await writeFile(join(root,"src/service",name),"export {};\n");
+  for (const name of ["job-github.ts","job-broker-git.ts","job-physical-start.ts","job-broker-state.ts","job-broker-processes.ts","job-broker-credentials.ts","job-broker-candidates.ts","job-broker-dispatch.ts","job-broker-read-dispatch.ts","job-broker-removal.ts","job-broker-settlement.ts","job-broker-service.ts","job-broker-worker-session.ts","job-broker-native-launch.ts","job-broker-native-output.ts"]) await writeFile(join(root,"src/service",name),"export {};\n");
   const script = new URL("../../scripts/check-deskhand-boundary-imports.mjs",import.meta.url).pathname;
   await writeFile(join(root,"src/service/job-broker-worker.ts"),'import "./job-github.ts"; import "./job-broker-git.ts";\n');
   await writeFile(join(root,"src/service/job-push-read-worker.ts"),'import "./job-broker-git.ts"; import "./job-broker-worker-session.ts";\n');
@@ -36,6 +36,7 @@ test("controllers cannot import credentialed broker mechanics, while the gated w
     ['import "./job-broker-dispatch.ts";','broker-dispatch-only-edge'],
     ['import "./job-broker-read-dispatch.ts";','broker-dispatch-only-edge'],
     ['import "./job-broker-removal.ts";','broker-removal-only-edge'],
+    ['import "./job-broker-settlement.ts";','broker-settlement-only-edge'],
     ['import "./job-broker-native-launch.ts";','broker-native-only-edge'],
     ['import "./job-broker-native-output.ts";','broker-native-only-edge'],
     ['import "./job-broker-service.ts";','broker-service-only-edge'],

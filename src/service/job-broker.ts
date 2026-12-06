@@ -16,6 +16,7 @@ import { brokerCandidateRead, candidateSourceBytes } from "./job-candidate-strea
 import { pushReadPermission, pushReadPermissionTarget, pushReadTarget } from "./job-push-readback-contract.ts";
 import { brokerAcknowledgment } from "./job-broker-api-contract.ts";
 import { brokerPushReadTerminal } from "./job-broker-read-state-contract.ts";
+import { BrokerSettlement } from "./job-broker-settlement.ts";
 
 export class BrokerCleanupRefused extends BrokerStateRefused {
   readonly failures: readonly unknown[];
@@ -29,7 +30,8 @@ const hold = () => new BrokerStateRefused("broker_recovery_required");
  * inventory must agree; neither is permission to launch or repeat an effect. */
 export class BrokerSupervision {
   protected readonly options: { state: BrokerState; processes: BrokerProcesses };
-  constructor(options: { state: BrokerState; processes: BrokerProcesses }) { this.options = options; }
+  protected readonly settlement: BrokerSettlement;
+  constructor(options: { state: BrokerState; processes: BrokerProcesses }) { this.options = options; this.settlement = new BrokerSettlement(options); }
 
   async inventory() {
     const { state, processes } = this.options, registry = await state.snapshot(), scopes = await processes.inventory();
@@ -74,7 +76,7 @@ export class BrokerSupervision {
     const value = brokerTarget.extend({ resultDigest: z.string().regex(/^[a-f0-9]{64}$/) }).parse(input);
     const target = brokerTarget.strip().parse(value), attempt = await this.options.state.status(target);
     if (attempt.phase.kind !== "completed" && attempt.phase.kind !== "retired") throw hold();
-    await this.options.processes.proveDeath(attempt.phase.handle);
+    await this.settlement.verify({ target, purpose: "replay" });
     return this.options.state.acknowledge(target, value.resultDigest);
   }
 
@@ -258,22 +260,26 @@ export class JobBroker extends BrokerSupervision {
     if (this.closing || (this.artifactSeals.get(read.scope.jobId) ?? 0) >= read.scope.generation) return Promise.reject(hold());
     if (this.artifactReads.size >= 32) return Promise.reject(new BrokerStateRefused("broker_capacity"));
     const readId = randomUUID(), cancellation = new AbortController(), combined = AbortSignal.any([signal, cancellation.signal]);
-    const active = async () => {
+    const authority = async () => {
       combined.throwIfAborted();
       if (this.closing || (this.artifactSeals.get(read.scope.jobId) ?? 0) >= read.scope.generation) throw hold();
       const registry = await this.options.state.snapshot(), authority = registry.jobs.find(job => job.jobId === read.scope.jobId);
       if (canonicalDigest(brokerRegistryIdentity.strip().parse(registry)) !== canonicalDigest(read.expectedIdentity) || !authority || authority.phase !== "active" ||
           canonicalDigest(brokerWorkspaceScope.strip().parse(authority)) !== canonicalDigest(read.scope)) throw hold();
-      const attempt = registry.attempts.find(attempt => attempt.attemptId === read.completion.target.attemptId);
-      if (!attempt || !brokerArtifactMatchesAttempt(read, attempt)) throw hold();
-      return attempt;
+    };
+    const active = async () => {
+      await authority();
+      const verified = await this.settlement.verify({ target: read.completion.target, purpose: "source" });
+      await authority();
+      if (!brokerArtifactMatchesAttempt(read, verified.attempt)) throw hold();
+      return verified.attempt;
     };
     const task = { scope: read.scope, cancellation, cleanupFailed: false, work: Promise.resolve() };
     task.work = Promise.resolve().then(async () => {
       const attempt = await active(), lease = await this.workspaces.inspectBroker(read.scope.jobId);
       if (canonicalDigest(lease) !== attempt.prepared.workspaceLeaseDigest || lease.credentialUid !== this.credentialIdentity.credentialUid ||
           lease.credentialGid !== this.credentialIdentity.credentialGid || read.completion.evidence.backend !== "broker") throw hold();
-      await this.options.processes.proveDeath(read.completion.evidence.handle); await active();
+      await active();
       const bytes = brokerArtifactBytes({ lease, descriptor, signal: combined, ready: hooks.ready, verified: hooks.verified,
         verifyAuthority: async () => { await active(); }, cleanupFailed: () => { task.cleanupFailed = true; } });
       await pipeline(Readable.from(bytes, { objectMode: false, highWaterMark: 65536 }), destination, { signal: combined });
@@ -329,7 +335,7 @@ export class JobBroker extends BrokerSupervision {
       if (!("completion" in target)) return super.acknowledge(input);
       const committed = await this.starts.inspectReconciledPush(brokerTarget.strip().parse(target));
       if (canonicalDigest(committed) !== canonicalDigest(target.completion)) throw hold();
-      await this.options.processes.proveDeath(committed.evidence.original.handle);
+      await this.settlement.verify({ target: committed.target, purpose: "replay" });
       const attempt = await this.options.state.status(committed.target), probe = attempt.reads?.find(probe => probe.permission.probeId === committed.evidence.read.permission.probeId);
       if (probe?.physical?.kind === "removed") {
         if (attempt.phase.kind !== "retired" || !attempt.phase.reconciliation || canonicalDigest(attempt.phase.reconciliation.retired.receipt.completion) !== canonicalDigest(committed)) throw hold();

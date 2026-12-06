@@ -115,6 +115,9 @@ export async function qualifyReadRemoval(input: { lease: z.infer<typeof brokerWo
   const negative = { cgroupRoot, lease, terminal: { kind: "never_launched", receipt: { ...neverBody, proofDigest: canonicalDigest(neverBody) } } };
   const absent = await BrokerRemovalSession.neverLaunched(negative);
   const proof = await absent.certifyNeverLaunched(negative.terminal); await absent.close();
+  const certified = await processes.certifyNeverLaunched({ terminal: negative.terminal, lease });
+  assert.deepEqual(certified.target, proof.target); assert.deepEqual(certified.pins, proof.pins);
+  assert.equal(certified.terminalDigest, proof.terminalDigest);
   const proofPath = `/var/lib/crew-broker-scope-proof/never-${permission.probeId}.json`;
   const proofFile = await open(proofPath, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
   try { await proofFile.writeFile(JSON.stringify(proof)); await proofFile.sync(); } finally { await proofFile.close(); }
@@ -171,5 +174,5 @@ export async function qualifyReadRemoval(input: { lease: z.infer<typeof brokerWo
     replacedParentRefusedOnResume: true, neverLaunchedVerifiedWithoutDeletion: true, neverLaunchedUnexpectedDataPreserved: true,
     authority: "controlled_not_sql", originalAndSharedWorkPreserved: true, managerDeathDuringUnlinkResumed: true,
     nativeSingletonLockRefusedConcurrentManager: true, productionReadAbsenceProof: true,
-    negativeProofFileRoundtrip: true, changedNeverLaunchedPinsRefused: true, neverLaunchedAllNamedRecreationsRefused: true };
+    negativeProofFileRoundtrip: true, changedNeverLaunchedPinsRefused: true, neverLaunchedAllNamedRecreationsRefused: true, productionNegativeProofCertification: true };
 }

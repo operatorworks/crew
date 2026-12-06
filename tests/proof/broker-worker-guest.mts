@@ -77,7 +77,7 @@ export async function qualifyBrokerWorker(leases: z.infer<typeof brokerWorkspace
       assert.equal(child.exitCode, 0);
       const completed = await state.complete(target, { result: output.result, exit: { kind: "exit", code: child.exitCode }, death,
         outputDigest: createHash("sha256").update(bytes).digest("hex") });
-      if (qualifyOriginal) originalPreparations.push(await qualifyOriginalPreparation({ lease, processes, attempt: completed }));
+      if (qualifyOriginal) originalPreparations.push(await qualifyOriginalPreparation({ lease, processes, state, attempt: completed }));
       return output;
     } finally {
       child.stdin.destroy(); child.kill("SIGKILL"); await closed;

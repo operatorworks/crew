@@ -241,6 +241,16 @@ export class BrokerProcesses {
     catch (error) { if (error instanceof BrokerRemovalFailure) this.removalSessions.add(error.session); throw error; }
     await this.assertClosedAbsent(session); return proof;
   }
+  async certifyNeverLaunched(input: { terminal: unknown; lease: unknown }) {
+    const lease = brokerWorkspaceLease.parse(input.lease);
+    if (lease.credentialUid !== this.config.credentialUid) return hold();
+    await this.closeProofSessions();
+    let session;
+    try { session = await BrokerRemovalSession.neverLaunched({ ...input, lease, cgroupRoot: this.config.cgroupRoot }); }
+    catch (error) { if (error instanceof BrokerRemovalFailure) this.removalSessions.add(error.session); throw error; }
+    try { const proof = await session.certifyNeverLaunched(input.terminal); await session.assertAbsent(); return proof; }
+    finally { await this.closeProofSession(session); }
+  }
   private async closeProofSessions() {
     for (const prior of this.removalSessions) { await prior.close(); this.removalSessions.delete(prior); }
   }
@@ -253,7 +263,10 @@ export class BrokerProcesses {
   }
   private async assertClosedAbsent(session: BrokerRemovalSession) {
     try { await session.assertAbsent(); }
-    finally { try { await session.close(); } catch (error) { this.removalSessions.add(session); throw error; } }
+    finally { await this.closeProofSession(session); }
+  }
+  private async closeProofSession(session: BrokerRemovalSession) {
+    try { await session.close(); } catch (error) { this.removalSessions.add(session); throw error; }
   }
   async terminate(input: unknown) { return this.death(input, true); }
   /** A crash can lose Ready before its durable handle. Discover and kill that

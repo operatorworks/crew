@@ -44,6 +44,9 @@ brokerProcessesConsumers.add(canonical(join(root, 'tests/proof/broker-read-remov
 const brokerStateModule = canonical(join(root, 'src/service/job-broker-state.ts'));
 const brokerStateConsumers = new Set(['src/service/job-broker.ts', 'tests/fixtures/job-broker-state.mts', 'tests/proof/broker-worker-driver.mts', 'tests/proof/broker-worker-guest.mts'].map(path => canonical(join(root, path))));
 brokerStateConsumers.add(canonical(join(root, 'src/service/job-broker-removal.ts')));
+const brokerSettlementModule = canonical(join(root, 'src/service/job-broker-settlement.ts'));
+const brokerSettlementConsumers = new Set(['src/service/job-broker.ts', 'tests/proof/broker-original-preparation-guest.mts'].map(path => canonical(join(root, path))));
+brokerStateConsumers.add(brokerSettlementModule); brokerProcessesConsumers.add(brokerSettlementModule);
 const brokerRemovalModule = canonical(join(root, 'src/service/job-broker-removal.ts'));
 const brokerRemovalConsumers = new Set(['src/service/job-broker-read-retirement.ts', 'src/service/job-broker-processes.ts', 'tests/proof/broker-read-removal-guest.mts',
   'tests/proof/broker-read-removal-lifetime-child.mts', 'tests/proof/broker-original-preparation-guest.mts'].map(path => canonical(join(root, path))));
@@ -110,6 +113,7 @@ for (const file of files) {
     if (brokerConsumers.has(target)) report(file, 'broker-entry-only-edge');
     if (target === brokerProcessesModule && !brokerProcessesConsumers.has(importer)) report(file, 'broker-processes-only-edge');
     if (target === brokerRemovalModule && !brokerRemovalConsumers.has(importer)) report(file, 'broker-removal-only-edge');
+    if (target === brokerSettlementModule && !brokerSettlementConsumers.has(importer)) report(file, 'broker-settlement-only-edge');
     if (target === brokerRetirementModule && !brokerRetirementConsumers.has(importer)) report(file, 'broker-retirement-only-edge');
     if (target === brokerStateModule && !brokerStateConsumers.has(importer)) report(file, 'broker-state-only-edge');
     if (target === brokerSupervisor && !brokerSupervisorConsumers.has(importer)) report(file, 'broker-supervisor-only-edge');

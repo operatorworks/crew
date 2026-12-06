@@ -9,15 +9,21 @@ import { brokerOriginalRemovalCertificate } from "../../src/service/job-broker-o
 import { BrokerRemovalSession } from "../../src/service/job-broker-removal.ts";
 import type { BrokerProcesses } from "../../src/service/job-broker-processes.ts";
 import type { brokerWorkspaceLease } from "../../src/service/job-workspace-contract.ts";
+import { BrokerSettlement } from "../../src/service/job-broker-settlement.ts";
 
 /** Actual original worker resources and kernel death; the terminal ACK below
  * is controlled metadata. This does not qualify SQL eligibility or delete an
  * original's private objects. Production original retirement remains unwired. */
-export async function qualifyOriginalPreparation(input: { lease: z.infer<typeof brokerWorkspaceLease>; processes: BrokerProcesses; attempt: unknown }) {
+export async function qualifyOriginalPreparation(input: { lease: z.infer<typeof brokerWorkspaceLease>; processes: BrokerProcesses; attempt: unknown;
+  state: ConstructorParameters<typeof BrokerSettlement>[0]["state"] }) {
   assert.equal(process.getuid?.(), 0);
   const attempt = brokerAttempt.parse(input.attempt), phase = attempt.phase;
   if (phase.kind !== "completed") assert.fail();
   const target = brokerTarget.strip().parse(attempt), cgroupRoot = "/sys/fs/cgroup/crew-broker-fixture";
+  const beforeSettlement = await input.state.privateSnapshot();
+  const verified = await new BrokerSettlement({ state: input.state, processes: input.processes }).verify({ target, purpose: "source" });
+  assert.equal(verified.kind, "retained_death"); assert.deepEqual(verified.attempt, attempt);
+  assert.deepEqual(await input.state.privateSnapshot(), beforeSettlement);
   const retired = brokerRetirement.parse({ ...attempt, phase: { kind: "retired", handle: phase.handle, start: phase.start,
     resultDigest: canonicalDigest(phase.result), evidenceDigest: canonicalDigest(phase), death: phase.death } });
   const { kind: _kind, result, ...evidence } = phase;
@@ -49,5 +55,5 @@ export async function qualifyOriginalPreparation(input: { lease: z.infer<typeof 
   assert.deepEqual(await Promise.all(paths.map(async path => (await lstat(path, { bigint: true })).ino)), pins);
   return { actualOriginalHandleAndWholeDeath: true, exactRetiredAckBinding: true, freshPlanDeath: true,
     existingPathsNotCertifiedAbsent: true, pathsAndCgroupRetained: true, allDescriptorsClosed: true,
-    sqlAndAcknowledgmentAuthority: "controlled", originalRemovalEnabled: false };
+    selectorRetainedWholeDeath: true, sqlAndAcknowledgmentAuthority: "controlled", originalRemovalEnabled: false };
 }
