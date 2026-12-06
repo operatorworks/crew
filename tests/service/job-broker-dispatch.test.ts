@@ -3,12 +3,13 @@ import test from "node:test";
 import { JobBroker } from "../../src/service/job-broker.ts";
 import { BrokerReadDispatch } from "../../src/service/job-broker-read-dispatch.ts";
 import { BrokerDispatch } from "../../src/service/job-broker-dispatch.ts";
+import { BrokerWatchDispatch } from "../../src/service/job-watch-dispatch.ts";
 import { brokerDispatchConfiguration } from "../../src/service/job-broker-program-contract.ts";
 
 test("ordinary callers cannot construct production dispatch or inspect supplied service dependencies", () => {
   assert.notEqual(process.getuid?.(), 0);
   const unavailable = new Proxy({}, { get() { throw new Error("Dependencies were inspected before Root admission"); } });
-  for (const constructor of [JobBroker, BrokerDispatch, BrokerReadDispatch]) assert.throws(() => Reflect.construct(constructor, [unavailable]), /broker_recovery_required/);
+  for (const constructor of [JobBroker, BrokerDispatch, BrokerReadDispatch,BrokerWatchDispatch]) assert.throws(() => Reflect.construct(constructor, [unavailable]), /broker_recovery_required/);
 });
 
 test("the protected dispatcher configuration has fixed programs and identities without command or credential parameters", () => {

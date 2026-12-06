@@ -65,7 +65,7 @@ export async function qualifyBrokerDispatch(workspaces: z.infer<typeof workspace
     assert.equal(refused.code, 1); assert.match(refused.err, /initialization_refused/); assert.deepEqual(await readdir(state), []);
     const provisioned = await initialize(serviceConfig); assert.equal(provisioned.code, 0, provisioned.err);
     z.object({ event: z.literal("crew.broker.initialized") }).parse(JSON.parse(provisioned.out));
-    assert.deepEqual((await readdir(state)).sort(), ["broker-instance.json", "broker.json"]);
+    assert.deepEqual((await readdir(state)).sort(), ["broker-instance.json", "broker.json","watch-instance.json","watch.json"]);
     const repeated = await initialize(serviceConfig); assert.equal(repeated.code, 1); assert.match(repeated.err, /initialization_refused/);
     await rm(initializedConfig);
     // Each service owns its archive for its process lifetime. A real process

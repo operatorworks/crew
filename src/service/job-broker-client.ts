@@ -27,6 +27,10 @@ const refused = z.strictObject({ code: brokerRefusalCode });
 export class JobBrokerClient {
   readonly config: z.infer<typeof brokerClientConfiguration>;
   constructor(input: unknown) { this.config = brokerClientConfiguration.parse(input); }
+  watchDispatch(input:unknown){return this.call({action:"watch_dispatch",input},brokerApiReplies.watch_dispatch).then(value=>value.result);}
+  watchStatus(input:unknown){return this.call({action:"watch_status",input},brokerApiReplies.watch_status).then(value=>value.result);}
+  watchRetire(input:unknown){return this.call({action:"watch_retire",input},brokerApiReplies.watch_retire).then(value=>value.result);}
+  watchCancel(input:unknown){return this.call({action:"watch_cancel",input},brokerApiReplies.watch_cancel).then(value=>value.result);}
   inventory() { return this.call({ action: "inventory", input: {} }, brokerApiReplies.inventory).then(value => value.coverage); }
   adopt(input: unknown) { return this.call({ action: "adopt", input: brokerAdoption.parse(input) }, brokerApiReplies.adopt); }
   prepareWorkspace(input: unknown) { return this.call({ action: "prepare_workspace", input: brokerWorkspaceScope.parse(input) }, brokerApiReplies.prepare_workspace).then(value => value.preparation); }

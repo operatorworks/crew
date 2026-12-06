@@ -131,7 +131,7 @@ export async function jobBrokerServer(broker: JobBroker, input: unknown) {
       }
       const call = brokerApiRequest.parse(decoded);
       if (canonicalDigest(call.expectedIdentity) !== canonicalDigest(config.identity)) throw new BrokerStateRefused("broker_conflict");
-      if (!classify(call.action === "terminate" || call.action === "quiesce" ? "control" : "ordinary")) throw new BrokerStateRefused("broker_busy");
+      if (!classify(call.action === "terminate" || call.action === "quiesce" || call.action==="watch_cancel" ? "control" : "ordinary")) throw new BrokerStateRefused("broker_busy");
       let body: object;
       switch (call.action) {
         case "inventory": body = { action: call.action, coverage: await broker.inventory() }; break;
@@ -144,6 +144,10 @@ export async function jobBrokerServer(broker: JobBroker, input: unknown) {
         case "authorize_publication": body={action:call.action,grant:await broker.authorizePublication(call.input)}; break;
         case "inspect_publication_scope": body = { action: call.action, scope: await broker.inspectPublicationScope(call.input) }; break;
         case "read_retire": body = { action: call.action, result: await broker.readRetire(call.input) }; break;
+        case "watch_dispatch":body={action:call.action,result:await broker.watchDispatch(call.input)};break;
+        case "watch_status":body={action:call.action,result:await broker.watchStatus(call.input)};break;
+        case "watch_retire":body={action:call.action,result:await broker.watchRetire(call.input)};break;
+        case "watch_cancel":body={action:call.action,result:await broker.watchCancel(call.input)};break;
         case "acknowledge": body = { action: call.action, attempt: await broker.acknowledge(call.input) }; break;
         case "terminate": await broker.terminate(call.input); body = { action: call.action, scope: call.input, coverage: await broker.inventory() }; break;
         case "quiesce": body = { action: call.action, scope: call.input, coverage: await broker.quiesce(call.input) }; break;

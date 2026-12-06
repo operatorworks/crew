@@ -95,6 +95,8 @@ const brokerRetirementModule = canonical(join(root, 'src/service/job-broker-read
 const brokerRetirementConsumers = new Set(['src/service/job-broker.ts'].map(path => canonical(join(root, path))));
 for (const consumers of [brokerStateConsumers, brokerProcessesConsumers, physicalStartConsumers, brokerDispatchConsumers]) consumers.add(brokerRetirementModule);
 const brokerReadDispatcher = canonical(join(root, 'src/service/job-broker-read-dispatch.ts'));
+const brokerWatchDispatcher = canonical(join(root, 'src/service/job-watch-dispatch.ts'));
+for(const consumers of [brokerStateConsumers,brokerProcessesConsumers,brokerDispatchConsumers,physicalStartConsumers,brokerCredentialConsumers,brokerNativeConsumers,brokerRemovalConsumers])consumers.add(brokerWatchDispatcher);
 brokerDispatchConsumers.add(brokerReadDispatcher);
 brokerProcessesConsumers.add(brokerReadDispatcher);
 brokerStateConsumers.add(brokerReadDispatcher);
@@ -152,6 +154,7 @@ for (const file of files) {
     if (target === physicalStartModule && !physicalStartConsumers.has(importer)) report(file, 'physical-service-only-edge');
     if (target === brokerDispatcher && !brokerDispatchConsumers.has(importer)) report(file, 'broker-dispatch-only-edge');
     if (target === brokerReadDispatcher && !brokerDispatchConsumers.has(importer)) report(file, 'broker-dispatch-only-edge');
+    if (target === brokerWatchDispatcher && importer !== brokerSupervisor && importer !== canonical(join(root,'tests/service/job-broker-dispatch.test.ts'))) report(file,'broker-watch-dispatch-root-only-edge');
     if (brokerNativeModules.has(target) && !brokerNativeConsumers.has(importer)) report(file, 'broker-native-only-edge');
     if (target === brokerService && !brokerServiceConsumers.has(importer)) report(file, 'broker-service-only-edge');
     if (inside(target) && !inside(importer) && !privateConsumers.has(importer)) report(file, 'private-edge');

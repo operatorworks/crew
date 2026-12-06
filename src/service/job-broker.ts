@@ -21,6 +21,9 @@ import { brokerPushReadTerminal, type BrokerPushReadProbe } from "./job-broker-r
 import { BrokerSettlement } from "./job-broker-settlement.ts";
 import { BrokerSources } from "./job-broker-sources.ts";
 import { BrokerCalls } from "./job-broker-calls.ts";
+import { BrokerWatchDispatch } from "./job-watch-dispatch.ts";
+import { brokerWatchTarget,brokerWatchCallScope } from "./job-watch-broker-contract.ts";
+import type { brokerWatchCoverageEntry } from "./job-watch-api-contract.ts";
 
 export class BrokerCleanupRefused extends BrokerStateRefused {
   readonly failures: readonly unknown[];
@@ -41,16 +44,21 @@ export class BrokerSupervision {
   constructor(options: { state: BrokerState; processes: BrokerProcesses }) { this.options = options; this.settlement = new BrokerSettlement(options); }
 
   inventory() { return this.calls.run(null, () => this.captureCoverage()); }
+  protected async watchCoverage():Promise<Array<z.infer<typeof brokerWatchCoverageEntry>>>{return [];}
   protected async captureCoverage() {
     const { state, processes } = this.options, registry = await state.snapshot(), scopes = await processes.inventory();
+    const watchReads=await this.watchCoverage();
     if (canonicalDigest(registry) !== canonicalDigest(await state.snapshot())) throw hold();
+    if(canonicalDigest(watchReads)!==canonicalDigest(await this.watchCoverage()))throw hold();
     const owned = brokerOwnedPhysicalScopes(registry);
-    const orphanedScopes = scopes.filter(scope => !owned.some(record => record.attemptId === scope.attemptId));
+    const orphanedScopes = scopes.filter(scope => !owned.some(record => record.attemptId === scope.attemptId) && !watchReads.some(read=>read.target.readId===scope.attemptId));
     const changedScopes = scopes.filter(scope => {
       const original = owned.find(record => record.attemptId === scope.attemptId)?.physical;
-      return original && original.cgroupInode !== scope.cgroupInode;
+      const watch=watchReads.find(read=>read.target.readId===scope.attemptId);
+      return original && original.cgroupInode !== scope.cgroupInode || watch &&
+        (watch.removed || watch.phase==="reserved" || watch.physical!==null && watch.physical.cgroupInode!==scope.cgroupInode);
     });
-    return { registry, scopes, orphanedScopes, changedScopes };
+    return { registry, scopes, orphanedScopes, changedScopes,...(watchReads.length?{watchReads}:{}) };
   }
 
   adopt(input: unknown) {
@@ -213,6 +221,7 @@ export class BrokerSupervision {
 /** The production backend always supplies SQL admission, selected credentials,
  * immutable candidate storage and the allocator alongside physical supervision. */
 export class JobBroker extends BrokerSupervision {
+  private readonly watch:BrokerWatchDispatch;
   private readonly execution: BrokerDispatch;
   private readonly remote: BrokerReadDispatch;
   private readonly retirement: BrokerReadRetirement;
@@ -233,9 +242,11 @@ export class JobBroker extends BrokerSupervision {
       verifyOriginal: async target => (await this.settlement.verify({target,purpose:"control"})).attempt,
       verifyPublicationOriginal:async target=>(await this.settlement.verify({target,purpose:"publication"})).attempt });
     this.retirement = new BrokerReadRetirement({ ...options, dispatch: this.remote, cgroupRoot: options.configuration.cgroupRoot });
+    this.watch=new BrokerWatchDispatch(options,this.calls);
     this.credentialIdentity = { credentialUid: options.configuration.credentialUid, credentialGid: options.configuration.credentialGid };
   }
   async preflight() {
+    await this.watch.preflight();
     await this.retirement.resumeExisting();
     await this.execution.preflight();
     await this.remote.preflight();
@@ -244,6 +255,11 @@ export class JobBroker extends BrokerSupervision {
   }
   startMaintenance() { this.retirement.startMaintenance(); }
   dispatch(input: unknown) { return this.execution.dispatch(input); }
+  watchDispatch(input:unknown){const target=brokerWatchTarget.parse(input);return this.calls.run(brokerWatchCallScope.strip().parse({...target,kind:"watch"}),()=>this.watch.dispatch(target));}
+  watchStatus(input:unknown){const target=brokerWatchTarget.parse(input);return this.calls.run(brokerWatchCallScope.strip().parse({...target,kind:"watch"}),()=>this.watch.status(target));}
+  watchRetire(input:unknown){const target=brokerWatchTarget.parse(input);return this.calls.run(brokerWatchCallScope.strip().parse({...target,kind:"watch"}),()=>this.watch.retire(target));}
+  watchCancel(input:unknown){return this.watch.cancel(brokerWatchTarget.parse(input));}
+  protected override watchCoverage(){return this.watch.coverage();}
   readDispatch(input: unknown) {
     const permission = publicationReadPermission.parse(input);
     return this.calls.run(effectScope.strip().parse(permission.original), () => this.readDispatchAdmitted(permission));
@@ -454,11 +470,13 @@ export class JobBroker extends BrokerSupervision {
   shutdown() {
     if (this.closing) return this.closing;
     this.execution.stopAdmission();
+    this.watch.stopAdmission();
     this.remote.stopAdmission();
     this.retirement.stopMaintenance();
     const callsDrained = this.calls.close();
     this.closing = (async () => {
       const failures: unknown[] = [];
+      try{await this.watch.shutdown();}catch(error){failures.push(error);}
       try {
         const registry = await this.options.state.snapshot();
         // Each termination checks the complete registry around kernel inventory.

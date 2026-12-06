@@ -104,6 +104,31 @@ test("HTTP classification has four nonqueued body readers and shutdown joins the
 });
 
 const identity = () => ({ installationId: randomUUID(), instanceId: randomUUID(), policyDigest: "f".repeat(64) });
+test("watch requests bind exact saved reads and cannot supply launch claims or credentials",()=>{
+  const epoch=identity(),target={ownerId:"watch-owner",jobId:randomUUID(),watchId:randomUUID(),readId:randomUUID(),sequence:1,
+    requestDigest:"1".repeat(64),registrationDigest:"2".repeat(64)};
+  for(const action of ["watch_dispatch","watch_status","watch_retire","watch_cancel"] as const){
+    const request=brokerApiRequest.parse({version:1,expectedIdentity:epoch,action,input:target});
+    const reply=brokerApiReplies[action].parse({version:1,identity:epoch,action,result:{kind:"settled",target,observation:{kind:"deferred",reason:"github_unavailable",retryAfterMs:0}}});
+    assert.equal(brokerReplyMatches(request,reply),true);
+    assert.equal(brokerReplyMatches(request,brokerApiReply.parse({...reply,result:{...reply.result,target:{...target,readId:randomUUID()}}})),false);
+    for(const extra of [{generation:1},{nonce:"3".repeat(64)},{credentials:{token:"caller-token"}},{slot:0}])
+      assert.equal(brokerApiRequest.safeParse({...request,input:{...target,...extra}}).success,false);
+  }
+});
+test("watch processes appear in global coverage without becoming coding writers or hiding changed scopes",()=>{
+  const epoch=identity(),target={ownerId:"watch-owner",jobId:randomUUID(),watchId:randomUUID(),readId:randomUUID(),sequence:1,
+    requestDigest:"1".repeat(64),registrationDigest:"2".repeat(64)},scope={attemptId:randomUUID(),cgroupInode:"10",populated:true,pids:[123]};
+  scope.attemptId=target.readId;
+  const read={target,slot:0,epoch:1,phase:"spent",physical:{attemptId:target.readId,bootId:randomUUID(),credentialUid:2000,cgroupInode:scope.cgroupInode},removed:false,cleanupFailed:false};
+  const coverage={registry:{...epoch,version:1,jobs:[{jobId:target.jobId,generation:1,adoptionId:randomUUID(),phase:"quiesced"}],attempts:[]},
+    scopes:[scope],orphanedScopes:[],changedScopes:[],preparations:[],artifactReads:[],inflight:[],watchReads:[read]};
+  assert.equal(brokerCoverageSettledFor(brokerCoverage.parse(coverage),{jobId:target.jobId,generation:1},true),true);
+  assert.equal(brokerCoverage.safeParse({...coverage,watchReads:[]}).success,false);
+  assert.equal(brokerCoverage.safeParse({...coverage,watchReads:[{...read,physical:{...read.physical,cgroupInode:"11"}}]}).success,false);
+  assert.ok(brokerCoverage.safeParse({...coverage,watchReads:[{...read,physical:{...read.physical,cgroupInode:"11"}}],changedScopes:[scope]}).success);
+  assert.equal(brokerCoverage.safeParse({...coverage,watchReads:[{...read,removed:true}]}).success,false);
+});
 test("coverage accepts the native per-scope PID bound and rejects an oversized scope without truncation", () => {
   assert.equal(brokerInventoryPolicy.scopePids, 128);
   const entry = { attemptId: randomUUID(), cgroupInode: "10", populated: true, pids: Array.from({ length: 128 }, (_, index) => 4194304 - index) };
