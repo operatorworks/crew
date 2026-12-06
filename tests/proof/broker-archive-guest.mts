@@ -10,7 +10,7 @@ import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { brokerIntent, brokerPrepared, brokerTarget } from "../../src/service/job-broker-contract.ts";
 import { brokerPrivateRegistry } from "../../src/service/job-broker-history-contract.ts";
 import { brokerArchiveReserve } from "../../src/service/job-broker-archive.ts";
-import { syntheticBrokerHistory } from "../service/job-broker-history-fixture.ts";
+import { syntheticBrokerHistory, syntheticAcknowledgedBrokerHistory } from "../service/job-broker-history-fixture.ts";
 
 /** Real Root filesystem/flock/process recovery; receipt/death/SQL eligibility
  * metadata is explicitly controlled. No original resource removal is exercised. */
@@ -227,6 +227,66 @@ export async function qualifyBrokerArchive(input: { root: string; node: string; 
         assert.deepEqual(await readFile(metadataDirectory + "/broker.json"), before);
       } finally { await current.kill(); }
     }
+    // The certificate and SQL inspection are controlled metadata. State's
+    // durable phases, archive writer, alias checks and final eviction are real.
+    const original = syntheticAcknowledgedBrokerHistory(), originalTarget = brokerTarget.strip().parse(original.receipt.attempt);
+    const publicationDirectory = directory + "/original-publication", publicationConfig = publicationDirectory + "/config.json";
+    await mkdir(publicationDirectory, { mode: 0o700 });
+    const initial = brokerPrivateRegistry.parse({ ...original.receipt.identity, version: 2, revision: 0,
+      jobs: [{ jobId: originalTarget.jobId, generation: originalTarget.generation, adoptionId: randomUUID(), phase: "quiesced" }],
+      attempts: [original.receipt.attempt], retiring: [] });
+    await writeFile(publicationDirectory + "/broker-instance.json", JSON.stringify(original.receipt.identity), { mode: 0o600 });
+    await writeFile(publicationDirectory + "/broker.json", JSON.stringify(initial), { mode: 0o600 });
+    await writeFile(publicationConfig, JSON.stringify({ ...original.receipt.identity, directory: publicationDirectory, create: false, rootHistory: true }), { mode: 0o600 });
+    let owner = await connect({ directory: publicationDirectory, configPath: publicationConfig }, input.stateDriver);
+    const removing = { target: originalTarget, inspection: original.inspection, plan: original.receipt.certificate.plan };
+    const absent = { target: originalTarget, certificate: original.receipt.certificate };
+    const publish = { target: originalTarget, neverLaunched: original.receipt.neverLaunched };
+    try {
+      const unchanged = await readFile(publicationDirectory + "/broker.json");
+      assert.deepEqual(await owner.call("original-absent", absent), { code: "broker_recovery_required" });
+      assert.deepEqual(await owner.call("original-publish", publish), { code: "broker_recovery_required" });
+      assert.deepEqual(await owner.call("original-removing", { ...removing,
+        inspection: { kind: "held", target: originalTarget, reason: "not_acknowledged" } }), { code: "broker_recovery_required" });
+      const { evidenceDigest: _oldPlanDigest, ...wrongPlan } = { ...removing.plan, terminalDigest: "0".repeat(64) };
+      assert.deepEqual(await owner.call("original-removing", { ...removing,
+        plan: { ...wrongPlan, evidenceDigest: canonicalDigest(wrongPlan) } }), { code: "broker_conflict" });
+      assert.deepEqual(await readFile(publicationDirectory + "/broker.json"), unchanged);
+      const removingSlot = result(await owner.call("original-removing", removing));
+      assert.deepEqual(removingSlot, { target: originalTarget, phase: { kind: "removing", plan: removing.plan } });
+      const removingBytes = await readFile(publicationDirectory + "/broker.json");
+      assert.deepEqual(result(await owner.call("original-removing", removing)), removingSlot);
+      assert.deepEqual(await readFile(publicationDirectory + "/broker.json"), removingBytes);
+      assert.deepEqual(result(await owner.call("original-absent", absent)), { target: originalTarget, phase: { kind: "absent", certificate: absent.certificate } });
+      const absentBytes = await readFile(publicationDirectory + "/broker.json");
+      assert.deepEqual(result(await owner.call("original-absent", absent)), { target: originalTarget, phase: { kind: "absent", certificate: absent.certificate } });
+      assert.deepEqual(await readFile(publicationDirectory + "/broker.json"), absentBytes);
+      const badAlias = publicationDirectory + `/history/physical/${originalTarget.attemptId.slice(0, 2)}/${originalTarget.attemptId}.json`;
+      await mkdir(badAlias.slice(0, badAlias.lastIndexOf("/")), { recursive: true, mode: 0o700 });
+      await writeFile(badAlias, "null", { mode: 0o400 });
+      assert.deepEqual(await owner.call("original-publish", publish), { code: "broker_recovery_required" });
+      const pending = brokerPrivateRegistry.parse(result(await owner.call("private-snapshot", null)));
+      assert.deepEqual(pending.attempts, initial.attempts); assert.equal(pending.retiring[0].phase.kind, "publishing");
+      assert.equal(await readFile(badAlias, "utf8"), "null");
+      const durable = pending.retiring[0];
+      assert.deepEqual(durable, { target: originalTarget, phase: { kind: "publishing", certificate: absent.certificate,
+        neverLaunched: publish.neverLaunched, archiveDigest: canonicalDigest(original.receipt) } });
+      await owner.kill(); await unlink(badAlias);
+      owner = await connect({ directory: publicationDirectory, configPath: publicationConfig }, input.stateDriver);
+      assert.deepEqual(result(await owner.call("original-publish", publish)), original.receipt);
+      const evicted = brokerPrivateRegistry.parse(result(await owner.call("private-snapshot", null)));
+      assert.deepEqual(evicted.attempts, []); assert.deepEqual(evicted.retiring, []); assert.deepEqual(evicted.jobs, initial.jobs);
+      const committed = await readFile(publicationDirectory + "/broker.json");
+      assert.deepEqual(result(await owner.call("status", originalTarget)), original.receipt.attempt);
+      assert.deepEqual(result(await owner.call("target", originalTarget)), { kind: "archived", attempt: original.receipt.attempt, receipt: original.receipt });
+      assert.deepEqual(result(await owner.call("original-publish", publish)), original.receipt);
+      assert.deepEqual(result(await owner.call("ack", originalTarget, original.receipt.attempt.phase.resultDigest)), original.receipt.attempt);
+      assert.deepEqual(await readFile(publicationDirectory + "/broker.json"), committed);
+      await owner.kill(); owner = await connect({ directory: publicationDirectory, configPath: publicationConfig }, input.stateDriver);
+      const offline = await readFile(publicationDirectory + "/broker.json");
+      assert.deepEqual(result(await owner.call("original-publish", publish)), original.receipt);
+      assert.deepEqual(await readFile(publicationDirectory + "/broker.json"), offline);
+    } finally { await owner.kill(); await rm(publicationDirectory, { recursive: true, force: true }); }
     for (const [missingPath, bytes] of [[operationPath, operationBytes], [physicalPath, physicalBytes]] satisfies Array<[string, Buffer]>) {
       await unlink(missingPath);
       await writeFile(directory + "/broker.json", JSON.stringify(coldRegistry), { mode: 0o600 });
@@ -257,6 +317,8 @@ export async function qualifyBrokerArchive(input: { root: string; node: string; 
       offlineExactPublicationReplay: true, exactLookupAndIdempotentInodes: true, ownedPartialTemporaryRebuilt: true,
       missingMalformedAndNullReferencesHeld: true, conflictingFinalNeverOverwritten: true, unsafeTemporaryPreserved: true,
       hotRegistryNeverEvictedByStorage: true, noHistoryEnumeration: "static_source_check_required",
+      statePublication: { durableOriginalTransitions: true, exactAliasClosureBeforeEviction: true, publishingFailureRetainedHot: true,
+        offlineResumeEvictedLast: true, exactReplayReadOnly: true, physicalAndSqlEvidence: "controlled" },
       actualFreeByteAndInodeLimitsPreservedHotIntent: true, ownedCapacityMountsRemoved: true,
       archivePublicationDuringRegistryReplacement: true,
       concurrentPublications: concurrent.published, concurrentRegistryCommits: concurrent.writes,

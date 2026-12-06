@@ -13,6 +13,7 @@ import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { brokerAttempt, brokerIntent, brokerTarget, brokerHandle, brokerPrepared } from "../../src/service/job-broker-contract.ts";
 import { effectCompletion, effectRetirement, retirementMatchesCompletion } from "../../src/service/job-effect-contract.ts";
 import { brokerHistoryPolicy, brokerPrivateRegistry } from "../../src/service/job-broker-history-contract.ts";
+import { syntheticAcknowledgedBrokerHistory } from "./job-broker-history-fixture.ts";
 
 const executable = new URL("../../.proof/bin/job-runtime-launch", import.meta.url).pathname;
 const driver = new URL("../fixtures/job-broker-state.mts", import.meta.url);
@@ -70,6 +71,22 @@ async function reopen(f: Awaited<ReturnType<typeof fixture>>) {
   f.config.create = false; await writeFile(join(f.directory, "config.json"), JSON.stringify(f.config), { mode: 0o600 });
   const connection = await connect(f); assert.ok(connection.ready, connection.stderr()); return connection;
 }
+
+test("a metadata-only unprivileged manager cannot create original retirement or publish history", async () => {
+  const f = await fixture(), current = await connect(f);
+  try {
+    assert.ok(current.ready, current.stderr());
+    const { receipt, inspection } = syntheticAcknowledgedBrokerHistory(), target = brokerTarget.strip().parse(receipt.attempt);
+    const before = await readFile(join(f.directory, "state/broker.json"));
+    for (const [action, value] of [
+      ["original-removing", { target, inspection, plan: receipt.certificate.plan }],
+      ["original-absent", { target, certificate: receipt.certificate }],
+      ["original-publish", { target, neverLaunched: receipt.neverLaunched }],
+    ] satisfies [string, unknown][]) assert.deepEqual(await current.call(action, value), { code: "broker_recovery_required" });
+    assert.deepEqual(await readFile(join(f.directory, "state/broker.json")), before);
+    assert.deepEqual((await readdir(join(f.directory, "state"))).sort(), ["broker-instance.json", "broker.json"]);
+  } finally { await current.kill(); await rm(f.directory, { recursive: true, force: true }); }
+});
 
 test("broker retains a launch intent after SIGKILL, seals its generation, and refuses concurrent managers", async () => {
   const f = await fixture(); let current = await connect(f);

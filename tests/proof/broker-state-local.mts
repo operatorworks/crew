@@ -72,6 +72,8 @@ try {
       exactLookupAndIdempotentInodes: z.literal(true), ownedPartialTemporaryRebuilt: z.literal(true),
       missingMalformedAndNullReferencesHeld: z.literal(true), conflictingFinalNeverOverwritten: z.literal(true), unsafeTemporaryPreserved: z.literal(true),
       hotRegistryNeverEvictedByStorage: z.literal(true), noHistoryEnumeration: z.literal("static_source_check_required"),
+      statePublication: z.strictObject({ durableOriginalTransitions: z.literal(true), exactAliasClosureBeforeEviction: z.literal(true),
+        publishingFailureRetainedHot: z.literal(true), offlineResumeEvictedLast: z.literal(true), exactReplayReadOnly: z.literal(true), physicalAndSqlEvidence: z.literal("controlled") }),
       actualFreeByteAndInodeLimitsPreservedHotIntent: z.literal(true), ownedCapacityMountsRemoved: z.literal(true),
       archivePublicationDuringRegistryReplacement: z.literal(true),
       concurrentPublications: z.literal(64), concurrentRegistryCommits: z.int().positive().max(2048),

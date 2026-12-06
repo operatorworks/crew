@@ -1,6 +1,8 @@
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { z } from "zod";
-import { brokerPrepared, brokerRetirement, brokerRegistryIdentity, brokerTarget } from "../../src/service/job-broker-contract.ts";
+import { brokerPrepared, brokerRetirement, brokerRegistryIdentity, brokerTarget, brokerAttempt } from "../../src/service/job-broker-contract.ts";
+import { effectCompletion, effectRetirement } from "../../src/service/job-effect-contract.ts";
+import { brokerRetirementInspection } from "../../src/service/job-broker-retirement-inspection.ts";
 import { brokerColdReceipt, brokerNeverLaunchedAbsence } from "../../src/service/job-broker-history-contract.ts";
 import { brokerOriginalRemovalPlan } from "../../src/service/job-broker-original-removal-contract.ts";
 import { pushReadPermissionTarget } from "../../src/service/job-push-readback-contract.ts";
@@ -15,7 +17,7 @@ export function syntheticColdReceipt(input: { attempt: z.infer<typeof brokerReti
   const { evidenceDigest: _deathDigest, ...oldDeath } = attempt.phase.death;
   const death = signed({ ...oldDeath, observedAt: new Date(Date.parse(oldDeath.observedAt) + 1000).toISOString() });
   const plan = signed({ version: 1, target, terminalDigest: canonicalDigest(attempt), authority,
-    ...resources, handle: attempt.phase.handle, death });
+    lease: resources.lease, pins: resources.pins, handle: attempt.phase.handle, death });
   const certificate = signed({ version: 1, plan, absent: { scope: true, home: true, tmp: true, output: true } });
   return brokerColdReceipt.parse(signed({ version: 1, identity, attempt, certificate, neverLaunched: input.neverLaunched ?? [] }));
 }
@@ -44,4 +46,24 @@ export function syntheticBrokerHistory() {
   const negative = brokerNeverLaunchedAbsence.parse(signed({ version: 1, target: pushReadPermissionTarget(f.permission), terminalDigest: "7".repeat(64),
     lease, bootId: f.read.handle.supervisor.bootId, observedAt: new Date().toISOString(), pins: negativePins, absent: receipt.certificate.absent }));
   return { receipt, negative };
+}
+
+/** Complete matching metadata for the State retirement boundary. This is not
+ * an independently committed SQL inspection or a kernel absence proof. */
+export function syntheticAcknowledgedBrokerHistory() {
+  const { receipt: base } = syntheticBrokerHistory(), { handle, start, death } = base.attempt.phase;
+  const target = brokerTarget.strip().parse(base.attempt);
+  const completed = brokerAttempt.parse({ ...base.attempt, phase: { kind: "completed", handle, start, death,
+    result: { text: "controlled original completion", isError: false }, exit: { kind: "exit", code: 0 }, outputDigest: "a".repeat(64) } });
+  if (completed.phase.kind !== "completed") throw new Error("Controlled completion did not parse");
+  const { kind: _kind, result, ...evidence } = completed.phase;
+  const completion = effectCompletion.parse({ version: 2, kind: "completed", target, result, evidence: { backend: "broker", ...evidence } });
+  const attempt = brokerRetirement.parse({ ...completed, phase: { kind: "retired", handle, start, death,
+    resultDigest: canonicalDigest(result), evidenceDigest: canonicalDigest(completed.phase) } });
+  const acknowledgment = effectRetirement.parse({ version: 2, target, resultDigest: canonicalDigest(result), completionDigest: canonicalDigest(completion),
+    retired: { backend: "broker", receipt: attempt } });
+  const inspection = brokerRetirementInspection.parse({ kind: "acknowledged", target, completion, acknowledgment });
+  const receipt = syntheticColdReceipt({ attempt, identity: base.identity, resources: base.certificate.plan,
+    authority: { kind: "acknowledged", completionDigest: canonicalDigest(completion), acknowledgmentDigest: canonicalDigest(acknowledgment) } });
+  return { receipt, inspection };
 }

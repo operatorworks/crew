@@ -16,7 +16,9 @@ import { pushReadRetirementInspection } from "./job-push-read-retirement-contrac
 import { pushOriginalEvidence, pushReadbackPolicy, pushReadPermission, pushReadPermissionTarget, pushReadTarget,
   pushReadStartDecision, pushReadReceipt, pushReadJournalProbe, pushReadNeverLaunchedReceipt, pushReconciledCompletion, pushReconciledRetirement } from "./job-push-readback-contract.ts";
 
-import { brokerPrivateRegistry, brokerPublicRegistry, brokerRegistryGrowthBytes, brokerHistoryPolicy, brokerColdReceipt, type brokerOriginalGcSlot } from "./job-broker-history-contract.ts";
+import { brokerPrivateRegistry, brokerPublicRegistry, brokerRegistryGrowthBytes, brokerHistoryPolicy, brokerColdReceipt, brokerNeverLaunchedAbsence, brokerOriginalGcSlot } from "./job-broker-history-contract.ts";
+import { brokerOriginalRemovalPlan, brokerOriginalRemovalCertificate } from "./job-broker-original-removal-contract.ts";
+import { brokerRetirementInspection } from "./job-broker-retirement-inspection.ts";
 import type { BrokerLaunchFence } from "./job-broker-launch-fence.ts";
 import { BrokerArchive, BrokerArchiveRefused } from "./job-broker-archive.ts";
 
@@ -204,6 +206,95 @@ export class BrokerState {
   }
   async snapshot() { return this.serial(async () => structuredClone(brokerPublicRegistry(this.value))); }
   async privateSnapshot() { return this.serial(async () => structuredClone(this.value)); }
+  /** Root's private retirement owner supplies committed SQL facts and fresh
+   * pinned physical evidence. Neither is accepted from the public socket. */
+  beginOriginalRemoval(input: unknown) {
+    const { target, inspection, plan } = z.strictObject({ target: brokerTarget,
+      inspection: brokerRetirementInspection, plan: brokerOriginalRemovalPlan }).parse(input);
+    return this.serial(async () => {
+      if (!this.archive || process.getuid?.() !== 0 || process.geteuid?.() !== 0) return hold();
+      const attempt = brokerRetirement.parse(this.retainedHot(target));
+      if (inspection.kind !== "acknowledged" || inspection.acknowledgment.retired.backend !== "broker") return hold();
+      const authority = { kind: "acknowledged", completionDigest: canonicalDigest(inspection.completion), acknowledgmentDigest: canonicalDigest(inspection.acknowledgment) };
+      if (canonicalDigest(inspection.target) !== canonicalDigest(target) || canonicalDigest(plan.target) !== canonicalDigest(target) ||
+          canonicalDigest(inspection.acknowledgment.retired.receipt) !== canonicalDigest(attempt) ||
+          canonicalDigest(plan.authority) !== canonicalDigest(authority) || plan.terminalDigest !== canonicalDigest(attempt)) return refuse("broker_conflict");
+      const prior = this.value.retiring.find(slot => slot.target.attemptId === target.attemptId);
+      if (prior) {
+        const saved = prior.phase.kind === "removing" ? prior.phase.plan : prior.phase.certificate.plan;
+        if (canonicalDigest(saved) !== canonicalDigest(plan)) return refuse("broker_conflict");
+        return structuredClone(prior);
+      }
+      if (this.value.retiring.length >= brokerHistoryPolicy.gcSlots) return refuse("broker_busy");
+      const slot = brokerOriginalGcSlot.parse({ target, phase: { kind: "removing", plan } });
+      await this.persist({ ...this.value, retiring: [...this.value.retiring, slot] });
+      return structuredClone(slot);
+    });
+  }
+  finishOriginalRemoval(input: unknown) {
+    const { target, certificate } = z.strictObject({ target: brokerTarget, certificate: brokerOriginalRemovalCertificate }).parse(input);
+    return this.serial(async () => {
+      if (!this.archive || process.getuid?.() !== 0 || process.geteuid?.() !== 0) return hold();
+      const slot = this.value.retiring.find(slot => canonicalDigest(slot.target) === canonicalDigest(target));
+      if (!slot || canonicalDigest(certificate.plan.target) !== canonicalDigest(target)) return hold();
+      if (slot.phase.kind !== "removing") {
+        if (canonicalDigest(slot.phase.certificate) !== canonicalDigest(certificate)) return refuse("broker_conflict");
+        return structuredClone(slot);
+      }
+      if (canonicalDigest(slot.phase.plan) !== canonicalDigest(certificate.plan)) return refuse("broker_conflict");
+      const next = brokerOriginalGcSlot.parse({ target, phase: { kind: "absent", certificate } });
+      await this.persist({ ...this.value, retiring: this.value.retiring.map(value => value === slot ? next : value) });
+      return structuredClone(next);
+    });
+  }
+  /** Freeze first, publish outside State's queue, verify every exact alias,
+   * then evict the unchanged hot record in the final durable State turn. */
+  async publishOriginal(input: unknown) {
+    const { target, neverLaunched } = z.strictObject({ target: brokerTarget,
+      neverLaunched: z.array(brokerNeverLaunchedAbsence).max(pushReadbackPolicy.maximumProbes) }).parse(input);
+    const archive = this.archive;
+    if (!archive || process.getuid?.() !== 0 || process.geteuid?.() !== 0) return hold();
+    const frozen = await this.serial(async () => {
+      if (!this.value.attempts.some(attempt => attempt.operationId === target.operationId || attempt.attemptId === target.attemptId)) return null;
+      const attempt = brokerRetirement.parse(this.retainedHot(target));
+      const slot = this.value.retiring.find(slot => canonicalDigest(slot.target) === canonicalDigest(target));
+      if (!slot || slot.phase.kind === "removing") return hold();
+      const body = { version: 1, identity: identity.strip().parse(this.value), attempt, certificate: slot.phase.certificate, neverLaunched };
+      const receipt = brokerColdReceipt.parse({ ...body, evidenceDigest: canonicalDigest(body) });
+      const publication = brokerOriginalGcSlot.parse({ target, phase: { kind: "publishing", certificate: slot.phase.certificate,
+        neverLaunched, archiveDigest: canonicalDigest(receipt) } });
+      if (slot.phase.kind === "publishing") {
+        if (canonicalDigest(slot) !== canonicalDigest(publication)) return refuse("broker_conflict");
+      } else await this.persist({ ...this.value, retiring: this.value.retiring.map(value => value === slot ? publication : value) });
+      return { receipt, publication };
+    });
+    if (!frozen) {
+      const observation = await this.lookupTarget(target);
+      if (observation.kind !== "archived") return hold();
+      if (canonicalDigest(observation.receipt.neverLaunched) !== canonicalDigest(neverLaunched)) return refuse("broker_conflict");
+      return observation.receipt;
+    }
+    try {
+      if (canonicalDigest(await archive.publish(target)) !== canonicalDigest(frozen.receipt)) return hold();
+      const facts = await this.coldFacts({ kind: "original", target });
+      return this.serial(async () => {
+        const slot = this.value.retiring.find(slot => canonicalDigest(slot.target) === canonicalDigest(target));
+        const attempt = this.value.attempts.find(attempt => canonicalDigest(brokerTarget.strip().parse(attempt)) === canonicalDigest(target));
+        if (!slot || !attempt || canonicalDigest(slot) !== canonicalDigest(frozen.publication) ||
+            canonicalDigest(attempt) !== canonicalDigest(frozen.receipt.attempt)) return hold();
+        this.validateCold(facts);
+        for (const key of receiptKeys(frozen.receipt)) {
+          const fact = facts.find(fact => keyIdentity(fact.key) === keyIdentity(key));
+          if (!fact?.value || canonicalDigest(fact.value.receipt) !== canonicalDigest(frozen.receipt)) return hold();
+        }
+        await this.persist({ ...this.value, attempts: this.value.attempts.filter(value => value !== attempt), retiring: this.value.retiring.filter(value => value !== slot) });
+        return structuredClone(frozen.receipt);
+      });
+    } catch (error) {
+      if (error instanceof BrokerArchiveRefused) return refuse(error.code);
+      throw error;
+    }
+  }
   private authority(scope: z.infer<typeof effectScope>, active = false) {
     const saved = this.value.jobs.find(job => job.jobId === scope.jobId);
     if (!saved || saved.generation !== scope.generation || (active && saved.phase !== "active")) return refuse("stale_generation");
