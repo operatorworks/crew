@@ -309,7 +309,8 @@ try {
     process.stderr.write(JSON.stringify({event:"owned_relay_failure_state",scenario:config.scenario,requests,job:job.rows,execution:execution.rows,
       operations:operations.rows,segments:segments.rows,episodes:episodes.rows,cards:cards.rows,pending:pending.rows})+"\n");
     const generation=execution.rows.reduce((latest,row)=>Math.max(latest,z.coerce.number().int().positive().parse(row.generation)),1),scope={jobId:key.jobId,generation};
-    const [runtimeInventory,candidateInventory]=await Promise.allSettled([client.inventory(),client.candidateControl({action:"status",scope})]);
+    const [runtimeInventory,candidateInventory]=await Promise.allSettled([client.inventory(),
+      new JobCandidateClient(allocatorIdentity,client).controlCandidates({action:"status",scope})]);
     const code=(reason:unknown)=>{
       const value=reason instanceof Error && "code" in reason ? reason.code : "unclassified";
       return typeof value==="string" && /^[A-Za-z0-9_]{1,80}$/.test(value) ? value : "unclassified";
