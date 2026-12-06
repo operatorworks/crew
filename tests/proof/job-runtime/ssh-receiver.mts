@@ -44,6 +44,7 @@ export async function ownedCheckoutReceiver(input: { ownerUid: number; output: s
     iptables(["-A", ...jump]);
     await writeFile(join(input.output, "checkout-ssh-route.txt"), iptables(["-S", "OUTPUT"]).split("\n").filter(line => line.includes(chain)).join("\n") + "\n" + iptables(["-S", chain]));
     return { close, credentialSource: receiver.credentialSource, commit: seed.commit,
+      branch: (ref:string) => receiver.branch(ref),
       armPushBarrier: () => receiver.armPushBarrier(), receivePackInvocations: () => receiver.receivePackInvocations(),
       async verifyPublished(proposed:unknown) {
         const value=z.strictObject({jobId:z.uuid(),target:gitObjectId}).parse(proposed),ref=`refs/heads/codex/crew-${value.jobId}`;

@@ -51,8 +51,15 @@ export async function startOwnedBroker({ workspaces, installationId, executionUi
     join(hooks, 'pre-push'), ...(await readdir(join(source, 'src/service'))).filter(name => name.endsWith('.ts')).map(name => join(source, 'src/service', name))];
   await writeFile(join(output, 'broker-source-and-binary-hashes.txt'), command('/usr/bin/sha256sum', programs));
   const { ownedCheckoutReceiver } = await import(pathToFileURL(join(source, 'tests/proof/job-runtime/ssh-receiver.mts')).href);
+  // Fetch the verified public release before the owned SSH fixture maps github.com.
+  const { pinnedGitHubCli } = await import(pathToFileURL(join(source, 'tests/proof/broker-gh-cli.mts')).href);
+  const gh = await pinnedGitHubCli();
   const receiver = await ownedCheckoutReceiver({ ownerUid, output });
+  let publication;
   try {
+    const { startOwnedPublicationGitHub } = await import(pathToFileURL(join(source, 'tests/proof/job-runtime/publication-github.mts')).href);
+    publication = await startOwnedPublicationGitHub({ token: 'fixture_only_never_a_live_operator_token_123456', port: 443, output,
+      base: receiver.commit.hex, branch: ref => receiver.branch(ref) },gh);
     const config = { version: 1, ...epoch, directory: state, databaseUrl, executionUid, workspaces,
       credentials: { credentialUid: 2000, github: { kind: 'gh_hosts_file', path: credentialsPath, ownerUid, account: 'fixture' }, ssh: receiver.credentialSource },
       dispatch: { cgroupRoot, credentialUid: 2000, credentialGid: 2000, launcher: join(bin, 'job-broker-launch'), node: brokerNode,
@@ -150,7 +157,7 @@ export async function startOwnedBroker({ workspaces, installationId, executionUi
           } catch (error) { if (error.code !== 'ENOENT') throw error; }
         } finally {
           try { await writeFile(join(output, 'broker-service-stderr.log'), managers.map(instance => instance.stderr).join('')); }
-          finally { await receiver.close(); }
+          finally { try { await publication.close(); } finally { await receiver.close(); } }
         }
       }
     })();
@@ -171,7 +178,7 @@ export async function startOwnedBroker({ workspaces, installationId, executionUi
           } });
       }
       return { client, close, seedCommit: receiver.commit,
-        async verifyPublished(input) { await fault?.verify(); return receiver.verifyPublished(input); } };
+        async verifyPublished(input) { await fault?.verify(); await publication.verify(input); return receiver.verifyPublished(input); } };
     } catch (error) { await close(); throw error; }
-  } catch (error) { await receiver.close(); throw error; }
+  } catch (error) { try { await publication?.close(); } finally { await receiver.close(); } throw error; }
 }

@@ -18,6 +18,7 @@ import { readBrokerNativeOutput } from "./job-broker-native-output.ts";
 import type { brokerWorkspaceLease } from "./job-workspace-contract.ts";
 import { BrokerLaunchSeals, type BrokerLaunchFence } from "./job-broker-launch-fence.ts";
 import { BrokerProcessCleanupFailed } from "./job-broker-processes.ts";
+import type { BrokerCalls } from "./job-broker-calls.ts";
 
 type Options = Omit<BrokerDispatchOptions, "candidates">;
 type Permission = z.infer<typeof pushReadPermission>;
@@ -32,13 +33,14 @@ const hold = () => new BrokerStateRefused("broker_recovery_required");
 export class BrokerReadDispatch {
   private readonly options: Options;
   private readonly config: z.infer<typeof brokerDispatchConfiguration>;
+  private readonly calls: BrokerCalls;
   private readonly tasks = new Map<string, Task>();
   private readonly seals = new BrokerLaunchSeals();
   private admission = Promise.resolve();
   private closed = false;
-  constructor(options: Options) {
+  constructor(options: Options, calls: BrokerCalls) {
     if (process.getuid?.() !== 0 || process.geteuid?.() !== 0) throw hold();
-    this.options = options; this.config = brokerDispatchConfiguration.parse(options.configuration);
+    this.options = options; this.calls = calls; this.config = brokerDispatchConfiguration.parse(options.configuration);
   }
   private serial<T>(run: () => Promise<T>) {
     const next = this.admission.then(run); this.admission = next.then(() => {}, () => {}); return next;
@@ -59,13 +61,14 @@ export class BrokerReadDispatch {
     if (this.closed || this.isSealed(permission.original)) return Promise.reject(hold());
     const prior = this.tasks.get(permission.probeId);
     if (prior) return canonicalDigest(prior.permission) === canonicalDigest(permission) ? prior.reserved.promise : Promise.reject(new BrokerStateRefused("broker_conflict"));
-    if (this.tasks.size >= 4) return Promise.reject(new BrokerStateRefused("broker_busy"));
     const cancellation = new AbortController();
     const task: Task = { permission, cancellation, child: null, handle: null, native: null,
       fence: this.seals.fence({ target: { kind: "read", target: pushReadPermissionTarget(permission) }, signal: cancellation.signal }),
       reserved: Promise.withResolvers<BrokerPushReadProbe>(), done: Promise.withResolvers<void>(), failed: false };
+    const releaseWorker = this.calls.acquireWorker();
+    if (!releaseWorker) return Promise.reject(new BrokerStateRefused("broker_busy"));
     task.done.promise.catch(() => {}); this.tasks.set(permission.probeId, task);
-    void this.run(task).then(() => { this.tasks.delete(permission.probeId); task.done.resolve(); }, () => { task.failed = true; task.done.reject(hold()); });
+    void this.run(task).then(() => { this.tasks.delete(permission.probeId); releaseWorker(); task.done.resolve(); }, () => { task.failed = true; task.done.reject(hold()); });
     return task.reserved.promise;
   }
   seal(scope: { jobId: string; generation: number }) {

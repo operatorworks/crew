@@ -2,7 +2,15 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { githubRepositorySchema } from "@birbcrew/client/contract";
-import { GitHubBrokerRefused, githubApiVersion } from "../../src/service/job-github.ts";
+import { JobGitHub, GitHubBrokerRefused, githubApiVersion } from "../../src/service/job-github.ts";
+import { execFileSync } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Agent } from "node:https";
+import { connect } from "node:tls";
+import { publicationGitHubWitness } from "../proof/job-runtime/publication-github.mts";
+import { publicationTitle, publicationDraftBody, publicationReplyBody } from "../proof/job-runtime/publication-content.mts";
 import { draftPullPlan, conversationCommentPlan, githubPublicationBody, reconcileDraftPull, reconcileConversationComment,
   githubCompactPull, githubCompactPullFor, githubCompactComment, githubCompactCommentFor, githubTextContentFor, githubMetadataPolicy } from "../../src/service/job-github-contract.ts";
 import { createHash } from "node:crypto";
@@ -14,6 +22,30 @@ import { githubPublicationReadPlan, githubPublicationObservation, githubPublicat
 import { ownedGitHubFixture as fixture, githubFixtureToken as token, type Reply } from "./job-github-fixture.ts";
 const repository = githubRepositorySchema.parse({ host: "github.com", owner: "crew-fixture", name: "repository" });
 const principal = { id: 1234, login: "fixture-principal" }, timestamp = "2026-12-03T00:00:00Z";
+
+test("the full-job GitHub witness reads actual disposable Git refs and receives one exact draft and ready-PR reply",async t => {
+  const directory=await mkdtemp(join(tmpdir(),"crew-publication-witness-test-")),gitDirectory=join(directory,"source.git"),jobId=randomUUID();
+  const env={PATH:"/usr/bin:/bin",GIT_CONFIG_NOSYSTEM:"1",GIT_CONFIG_GLOBAL:"/dev/null",GIT_CONFIG_SYSTEM:"/dev/null",
+    GIT_AUTHOR_NAME:"Owned fixture",GIT_AUTHOR_EMAIL:"fixture@example.invalid",GIT_COMMITTER_NAME:"Owned fixture",GIT_COMMITTER_EMAIL:"fixture@example.invalid"};
+  const git=(args:string[],input="")=>execFileSync("/usr/bin/git",[`--git-dir=${gitDirectory}`,...args],{env,input,encoding:"utf8"}).trim();
+  git(["init","--bare","--template=","--initial-branch=main",gitDirectory]);
+  const tree=git(["mktree"]),base=git(["commit-tree",tree],"Base\n"),target=git(["commit-tree",tree,"-p",base],"Published\n"),head=`codex/crew-${jobId}`;
+  git(["update-ref","refs/heads/main",base]);git(["update-ref",`refs/heads/${head}`,target]);
+  const witness=await publicationGitHubWitness({token,port:0,output:directory,base,async branch(ref){return git(["rev-parse","--verify",ref]);}}),agent=new Agent({keepAlive:false});
+  agent.createConnection=()=>connect({host:"127.0.0.1",port:witness.port,servername:"api.github.com",ca:witness.certificate});
+  const api=await JobGitHub.open({directory,token},{agent});
+  t.after(async()=>{await api.close();agent.destroy();await witness.close();await rm(directory,{recursive:true,force:true});});
+  const selected={repository:{host:"github.com",owner:"fixture",name:"repository"},repositoryId:2,principalId:1,jobId,head,base:"main",
+    baseCommit:{format:"sha1",hex:base},target:{format:"sha1",hex:target}};
+  assert.equal((await api.readPublication({repository:selected.repository,jobId,head,base:"main",registration:null})).pull.kind,"absent");
+  const draft=await api.publishDraft({...selected,operationId:randomUUID(),title:publicationTitle,text:publicationDraftBody});assert.equal(draft.kind,"sent");
+  if(draft.kind!=="sent")assert.fail();
+  const registration={id:draft.pull.id,number:draft.pull.number,nodeId:draft.pull.node_id,repositoryId:2};
+  const observed=await api.readPublication({repository:selected.repository,jobId,head,base:"main",registration});
+  assert.equal(observed.pull.kind,"registered");if(observed.pull.kind!=="registered")assert.fail();assert.equal(observed.pull.value.draft,false);
+  const reply=await api.publishReply({...selected,operationId:randomUUID(),number:1,pullId:draft.pull.id,nodeId:draft.pull.node_id,text:publicationReplyBody});
+  assert.equal(reply.kind,"sent");await witness.verify({jobId});
+});
 function prepared() {
   const jobId = randomUUID();
   return draftPullPlan.parse({ repository, repositoryId: 99, jobId, operationId: randomUUID(), principalId: principal.id,

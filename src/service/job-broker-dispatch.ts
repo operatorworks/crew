@@ -75,12 +75,13 @@ export class BrokerDispatch {
         const saved = await this.options.state.lookupIntent(intent); if (!saved) throw hold(); return saved;
       }));
     }
-    if (this.tasks.size >= 4) return Promise.reject(new BrokerStateRefused("broker_busy"));
     const cancellation = new AbortController();
     const task: Task = { intent, cancellation, reserved: Promise.withResolvers<BrokerAttempt>(), done: Promise.withResolvers<void>(), child: null, handle: null,
       fence: this.seals.fence({ target: { kind: "original", target: brokerTarget.strip().parse(intent) }, signal: cancellation.signal }), failed: false, cleanupFailed: false };
+    const releaseWorker = this.calls.acquireWorker();
+    if (!releaseWorker) return Promise.reject(new BrokerStateRefused("broker_busy"));
     task.done.promise.catch(() => {}); this.tasks.set(intent.attemptId, task);
-    void this.run(task).then(() => { this.tasks.delete(intent.attemptId); task.done.resolve(); }, () => { task.failed = true; task.done.reject(hold()); });
+    void this.run(task).then(() => { this.tasks.delete(intent.attemptId); releaseWorker(); task.done.resolve(); }, () => { task.failed = true; task.done.reject(hold()); });
     return task.reserved.promise;
   }
   seal(scope: { jobId: string; generation: number }) {

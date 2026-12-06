@@ -223,7 +223,7 @@ export class JobBroker extends BrokerSupervision {
   private closing: Promise<void> | null = null;
   constructor(options: BrokerDispatchOptions) {
     if (process.getuid?.() !== 0 || process.geteuid?.() !== 0) throw hold();
-    super(options); this.execution = new BrokerDispatch(options, this.sources, this.calls); this.remote = new BrokerReadDispatch(options); this.workspaces = options.workspaces; this.candidates = options.candidates;
+    super(options); this.execution = new BrokerDispatch(options, this.sources, this.calls); this.remote = new BrokerReadDispatch(options, this.calls); this.workspaces = options.workspaces; this.candidates = options.candidates;
     this.starts = options.starts;
     this.retirement = new BrokerReadRetirement({ ...options, dispatch: this.remote, cgroupRoot: options.configuration.cgroupRoot });
     this.credentialIdentity = { credentialUid: options.configuration.credentialUid, credentialGid: options.configuration.credentialGid };

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { contentText, fauxAssistantMessage, fauxToolCall, type Context } from "@earendil-works/pi-ai";
 import { brokerWorkerFacts } from "../../../src/service/job-broker-facts.ts";
@@ -22,8 +22,10 @@ import type { JobEffects } from "../../../src/service/job-effects.ts";
 import type { JobReconciler } from "../../../src/service/job-reconciliation.ts";
 import { until } from "../delegation-control-fixture.mts";
 
-export const checkoutPrompt = "fixture: remove only the known quota, relay and linked fixture files; fetch and check out fixture/repository main, then verify the installed history and bytes, qualify and commit the frozen candidate, push its exact commit to the job branch, and freeze its committed tracked source";
+export const checkoutPrompt = "fixture: remove only the known quota, relay and linked fixture files; fetch and check out fixture/repository main, then verify the installed history and bytes, qualify and commit the frozen candidate, push its exact commit to the job branch, freeze its committed tracked source, read publication state, create a draft PR and reply with the exact owned fixture text";
 import { checkoutModelCalls, checkoutSqlPhysicalReceipts } from "./checkout-journey-counts.mts";
+import { publicationTitle, publicationDraftBody, publicationReplyBody } from "./publication-content.mts";
+import { githubPublicationBody } from "../../../src/service/job-github-contract.ts";
 const cleanupCommand = "rm -f -- identity relay-effects linked-effects linked-first-start";
 const readbackCommand = "set -eu; git rev-parse HEAD; git status --porcelain=v1; git remote; git fsck --strict; cat README.md";
 const qualificationCommand = `node --input-type=module -e 'import assert from "node:assert/strict";import fs from "node:fs";
@@ -88,11 +90,33 @@ export function checkoutProposal(context: Context, expected: z.infer<typeof gitO
   const pushed=brokerWorkerFacts.parse(JSON.parse(contentText(results[8].content)));assert.ok(pushed.kind === "push");
   assert.deepEqual(pushed.target,committed.commit);assert.equal(pushed.ref,`refs/heads/codex/crew-${frozen.receipt.jobId}`);
   if(results.length===9)return fauxAssistantMessage([fauxToolCall("freeze_candidate",{newPaths:[]},{id:"checkout-owned-refreeze"})],{stopReason:"toolUse"});
-  assert.equal(results.length,10);assert.equal(results[9].toolCallId,"checkout-owned-refreeze");
+  assert.ok(results.length>=10);assert.equal(results[9].toolCallId,"checkout-owned-refreeze");
   const next=z.strictObject({kind:z.literal("frozen_candidate"),receipt:candidateReceipt}).parse(JSON.parse(contentText(results[9].content)));
   assert.notEqual(next.receipt.candidateId,frozen.receipt.candidateId);assert.equal(next.receipt.treeDigest,frozen.receipt.treeDigest);
   assert.deepEqual(next.receipt.gitTree,committed.tree);
-  return fauxAssistantMessage("Verified, qualified and committed the exact candidate, pushed the exact commit, then froze its trusted committed file list. The unavailable Apple check remains Not run.");
+  if(results.length===10)return fauxAssistantMessage([fauxToolCall("read_publication_state",{},{id:"checkout-owned-publication-read"})],{stopReason:"toolUse"});
+  assert.equal(results[10].toolCallId,"checkout-owned-publication-read");
+  const publication=brokerWorkerFacts.parse(JSON.parse(contentText(results[10].content)));assert.equal(publication.kind,"read_publication");
+  if(publication.kind!=="read_publication")assert.fail();
+  assert.equal(publication.publication.kind,"published");assert.equal(publication.publication.commitId,committed.commitId);
+  assert.deepEqual(publication.publication.checks,{passed:1,failed:0,notRun:1,cancelled:0});assert.equal(publication.observation.pull.kind,"absent");
+  assert.deepEqual(publication.observation.head.commit,committed.commit);
+  if(results.length===11)return fauxAssistantMessage([fauxToolCall("create_draft_pr",{observationId:publication.observationId,
+    title:publicationTitle,body:publicationDraftBody},{id:"checkout-owned-draft"})],{stopReason:"toolUse"});
+  assert.equal(results[11].toolCallId,"checkout-owned-draft");
+  const draft=brokerWorkerFacts.parse(JSON.parse(contentText(results[11].content)));assert.equal(draft.kind,"publication_draft");
+  if(draft.kind!=="publication_draft")assert.fail();assert.equal(draft.pull.draft,true);
+  if(results.length===12)return fauxAssistantMessage([fauxToolCall("read_publication_state",{},{id:"checkout-owned-registered-read"})],{stopReason:"toolUse"});
+  assert.equal(results[12].toolCallId,"checkout-owned-registered-read");
+  const registered=brokerWorkerFacts.parse(JSON.parse(contentText(results[12].content)));assert.equal(registered.kind,"read_publication");
+  if(registered.kind!=="read_publication")assert.fail();assert.equal(registered.observation.pull.kind,"registered");
+  if(registered.observation.pull.kind!=="registered")assert.fail();assert.equal(registered.observation.pull.value.id,draft.pull.id);
+  assert.equal(registered.observation.pull.value.draft,false,"An externally ready PR can receive a conversation reply");
+  if(results.length===13)return fauxAssistantMessage([fauxToolCall("reply_to_pr",{observationId:registered.observationId,
+    body:publicationReplyBody},{id:"checkout-owned-reply"})],{stopReason:"toolUse"});
+  assert.equal(results.length,14);assert.equal(results[13].toolCallId,"checkout-owned-reply");
+  assert.equal(brokerWorkerFacts.parse(JSON.parse(contentText(results[13].content))).kind,"publication_reply");
+  return fauxAssistantMessage("Published the exact qualified commit, created its draft PR and replied with the exact text. The unavailable Apple check remains Not run.");
 }
 
 export async function checkoutJourney(input: { store: MemberStore; auth: DeviceAuth; bearer: string; ownerId: string; sourceJobId: string;
@@ -159,10 +183,11 @@ export async function checkoutJourney(input: { store: MemberStore; auth: DeviceA
     const { rows } = await db.query(`SELECT operation_id,physical_start_nonce,effect_result_receipt,
       birbcrew_ts.job_physical_start_receipt(operation) AS physical_receipt
       FROM birbcrew_ts.job_operations operation WHERE owner_id=$1 AND job_id=$2
-      AND native_call_id IN ('checkout-owned-cleanup','checkout-owned-fetch','checkout-owned-install','checkout-owned-readback','checkout-owned-freeze','checkout-owned-qualification','checkout-owned-not-run','checkout-owned-commit','checkout-owned-push','checkout-owned-refreeze')
+      AND native_call_id IN ('checkout-owned-cleanup','checkout-owned-fetch','checkout-owned-install','checkout-owned-readback','checkout-owned-freeze','checkout-owned-qualification','checkout-owned-not-run','checkout-owned-commit','checkout-owned-push','checkout-owned-refreeze',
+        'checkout-owned-publication-read','checkout-owned-draft','checkout-owned-registered-read','checkout-owned-reply')
       ORDER BY generation`, [key.ownerId, key.jobId]);
-    assert.equal(rows.length, 10);
-    const [cleanupRow, fetchRow, checkoutRow, readRow, freezeRow, qualifiedRow, notRunRow, commitRow, pushRow, refreezeRow] = rows; assert.equal(cleanupRow.physical_start_nonce, null);
+    assert.equal(rows.length, 14);
+    const [cleanupRow, fetchRow, checkoutRow, readRow, freezeRow, qualifiedRow, notRunRow, commitRow, pushRow, refreezeRow,...metadataRows] = rows; assert.equal(cleanupRow.physical_start_nonce, null);
     const fetch = await operations.get(db, { ownerId: key.ownerId, operationId: z.uuid().parse(fetchRow.operation_id) });
     const checkout = await operations.get(db, { ownerId: key.ownerId, operationId: z.uuid().parse(checkoutRow.operation_id) });
     const read = await operations.get(db, { ownerId: key.ownerId, operationId: z.uuid().parse(readRow.operation_id) });
@@ -232,7 +257,27 @@ export async function checkoutJourney(input: { store: MemberStore; auth: DeviceA
     assert.deepEqual(refrozen.prepared.capture.tracked,["README.md","payload.bin"]);
     const artifacts=(await db.query("SELECT body FROM birbcrew_ts.job_artifacts WHERE owner_id=$1 AND job_id=$2 AND body->>'kind'='test' AND body->>'treeDigest'=$3",[key.ownerId,key.jobId,copied.evidence.receipt.treeDigest])).rows;
     assert.deepEqual(artifacts.map(row=>row.body.status).sort(),["not_run","passed"]);
-    return { checkout, completion, containerId: completion.evidence.exit.containerId, candidate: copied.evidence.receipt, qualified, notRun, committed, pushed, refrozen, publishedTarget:facts.commit };
+    const metadata=[];
+    for(const [index,row] of metadataRows.entries()) {
+      const operation=await operations.get(db,{ownerId:key.ownerId,operationId:z.uuid().parse(row.operation_id)});
+      assert.equal(operation.kind,["read_publication_state","create_draft_pr","read_publication_state","reply_to_pr"][index]);
+      assert.equal(operation.generation,firstGeneration+10+index);assert.equal(operation.delivered,true);
+      assert.match(row.physical_start_nonce,/^[a-f0-9]{64}$/);
+      const completed=effectCompletion.parse(operation.state),retired=effectRetirement.parse(codingJson.read(row.effect_result_receipt));
+      assert.equal(completed.version,2);if(completed.version!==2 || completed.evidence.backend!=="broker")assert.fail();
+      assert.equal(retirementMatchesCompletion(completed,retired),true);assert.deepEqual(completed.evidence.start,row.physical_receipt);
+      assert.equal(completed.evidence.death.procsEmpty,true);assert.equal(completed.evidence.handle.views.mode,index%2===0 ? "read_only" : "mutation");
+      assert.equal(completed.result.isError,false);assert.ok(operation.prepared?.backend==="broker" && operation.prepared.version===4);
+      const observed=completed.evidence.worker?.facts;assert.ok(observed);
+      if(operation.prepared.kind!=="read_publication_state") {
+        const expectedBody=githubPublicationBody(operation.prepared.recipe.plan),fingerprint={utf8Bytes:Buffer.byteLength(expectedBody),sha256:createHash("sha256").update(expectedBody).digest("hex")};
+        if(observed.kind==="publication_draft")assert.deepEqual(observed.pull.body,fingerprint);
+        else {assert.equal(observed.kind,"publication_reply");if(observed.kind!=="publication_reply")assert.fail();assert.deepEqual(observed.comment.body,fingerprint);}
+      }
+      metadata.push(operation);
+    }
+    assert.equal((await jobs.get(db,key.ownerId,key.jobId)).pullRequest,"https://github.com/fixture/repository/pull/1");
+    return { checkout, completion, containerId: completion.evidence.exit.containerId, candidate: copied.evidence.receipt, qualified, notRun, committed, pushed, refrozen, metadata, publishedTarget:facts.commit };
   });
   const retained = await input.effects.status(operationEffectTarget(saved.checkout));
   assert.equal(retained.backend, "runtime"); assert.equal(retained.attempt.phase.kind, "retired");
@@ -246,7 +291,7 @@ export async function checkoutJourney(input: { store: MemberStore; auth: DeviceA
   assert.equal(removedRead?.phase.kind, "completed"); if (removedRead?.phase.kind !== "completed") assert.fail();
   assert.deepEqual(removedRead.phase.receipt, pushed.evidence.read, "Physical removal retains the entire immutable read receipt");
   assert.equal((await input.effects.readRetire(pushReadPermissionTarget(pushed.evidence.read.permission))).kind, "removed", "Repeated retirement rechecks physical absence");
-  for(const operation of [saved.qualified,saved.notRun,saved.committed,saved.pushed,saved.refrozen]) {
+  for(const operation of [saved.qualified,saved.notRun,saved.committed,saved.pushed,saved.refrozen,...saved.metadata]) {
     const acknowledged=await input.effects.acknowledge(operationEffectAcknowledgment(operation));
     const retirement = operationEffectRetirement(operation, acknowledged);
     assert.equal(retirementMatchesCompletion(effectCompletion.parse(operation.state),retirement),true);
@@ -271,6 +316,7 @@ export async function checkoutJourney(input: { store: MemberStore; auth: DeviceA
     actualSqlPhysicalReceipts: checkoutSqlPhysicalReceipts, nativeModelCalls: checkoutModelCalls, fullInstalledResultDeliveredAndAcknowledged: true,
     actualReadonlyQualificationContainer:true,sourceWriteRefused:true,freshOutputsWritable:true,treeBoundReportDelivered:true,notRunWithoutContainer:true,
     actualBrokerCommit:true,actualBrokerPush:true,postMutationDeathRecoveredBySeparateReadonlyNativeWorker:true,verifiedPushAdoptedByOwner:true,fullPushAckRepeatedAfterNewGeneration:true,winningReaderPhysicallyRemovedAfterCommittedAcknowledgment:true,immutableReadReceiptRetainedAfterRemoval:true,repeatedRetirementVerifiedAbsence:true,publishedBranch:`codex/crew-${key.jobId}`,publishedTarget:saved.publishedTarget,committedSourceRetained:true,refreezeUsesCommittedTrackedSource:true,
+    actualBrokerPublicationReads:true,actualBrokerDraftCreation:true,actualBrokerConversationReply:true,literalPublicationBodiesMatched:true,
     actualRootCandidate: saved.candidate, rootCopyRecoveredAfterServiceDeath: true, verifiedCandidateAdoptedByOwner: true,
     retiredReadbackAndRepeatedAckPreservedResult: true, staleSqlAckRefused: true, existingAllocatedJobReused: true, containerId: saved.containerId };
 }
