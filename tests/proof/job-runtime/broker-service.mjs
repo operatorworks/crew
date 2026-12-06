@@ -119,6 +119,9 @@ export async function startOwnedBroker({ workspaces, installationId, executionUi
         let scopes;
         try {
           scopes = await processes.inventory();
+          // Retain failure evidence before the success-only cleanup assertions.
+          await writeFile(join(output, 'broker-registry-before-cleanup.json'), JSON.stringify(retained));
+          await writeFile(join(output, 'broker-scopes-before-cleanup.json'), JSON.stringify(scopes));
           for (const scope of scopes) {
             const physical = brokerOwnedPhysicalScopes(retained).find(record => record.attemptId === scope.attemptId);
             const attempt = retained.attempts.find(attempt => attempt.attemptId === physical?.owner.attemptId);
@@ -128,7 +131,6 @@ export async function startOwnedBroker({ workspaces, installationId, executionUi
             assert.deepEqual(scope.pids, []); assert.equal(scope.populated, false);
           }
         } finally { await processes.close(); }
-        await writeFile(join(output, 'broker-scopes-before-cleanup.json'), JSON.stringify(scopes));
         for (const scope of scopes) await rmdir(join(cgroupRoot, `crew-attempt-${scope.attemptId}`));
         for (const entry of await readdir(cgroupRoot)) assert.equal((await lstat(join(cgroupRoot, entry))).isDirectory(), false);
         await rmdir(cgroupRoot);

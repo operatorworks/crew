@@ -8,6 +8,11 @@ import { brokerPushReadTerminal } from "./job-broker-read-state-contract.ts";
 
 type Dependencies = { store: Pick<MemberStore, "transaction">; effects: Pick<JobEffects, "readDispatch" | "readStatus" | "readRetire"> };
 
+export function publicationReadbackEligible(operation: Pick<JobOperation, "backend" | "kind" | "prepared">) {
+  return operation.backend === "broker" && (operation.kind === "push_commit" && operation.prepared?.version === 3 ||
+    (operation.kind === "create_draft_pr" || operation.kind === "reply_to_pr") && operation.prepared?.version === 4);
+}
+
 /** One bounded recovery step. SQL alone selects identities and due times;
  * repeated dispatch uses that same permission, never a replacement write. */
 export class JobPublicationReconciliation {
@@ -16,8 +21,7 @@ export class JobPublicationReconciliation {
   private readonly dependencies: Dependencies;
   constructor(dependencies: Dependencies) { this.dependencies = dependencies; }
   async step(operation: JobOperation) {
-    if (operation.backend !== "broker" || !(operation.kind === "push_commit" && operation.prepared?.version === 3 ||
-      (operation.kind === "create_draft_pr" || operation.kind === "reply_to_pr") && operation.prepared?.version === 4)) return;
+    if (!publicationReadbackEligible(operation)) return;
     const { store, effects } = this.dependencies, key = { ownerId: operation.ownerId, jobId: operation.jobId, operationId: operation.operationId };
     const job = { ownerId: key.ownerId, jobId: key.jobId };
     const saved = await store.transaction(db => this.operations.pushReadback(db, key));

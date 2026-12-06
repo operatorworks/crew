@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import type { PoolClient } from "pg";
 import type { z } from "zod";
 import { operationIdSchema } from "@birbcrew/client/contract";
@@ -8,7 +11,7 @@ import { codingJson } from "../../src/service/coding-json.ts";
 import { brokerAttempt } from "../../src/service/job-broker-contract.ts";
 import { effectsCleanup } from "../../src/service/job-effects-contract.ts";
 import { JobPhysicalStarts, PhysicalStartRefused } from "../../src/service/job-physical-start.ts";
-import { JobPublicationReconciliation } from "../../src/service/job-publication-reconciliation.ts";
+import { JobController } from "../../src/service/job-activities.ts";
 import type { JobEffects } from "../../src/service/job-effects.ts";
 import { brokerApiReplies } from "../../src/service/job-broker-api-contract.ts";
 import { brokerPushReadProbe } from "../../src/service/job-broker-read-state-contract.ts";
@@ -21,7 +24,7 @@ import { githubCompactPullFor, githubCompactCommentFor } from "../../src/service
 import type { brokerWorkerFacts } from "../../src/service/job-broker-facts.ts";
 import type { ownedGitHubFixture } from "./job-github-fixture.ts";
 import type { modelFixture } from "./job-model-fixtures.ts";
-import { controlledCleanup } from "./job-effects-fixture.ts";
+import { controlledCleanup, controlledEffects } from "./job-effects-fixture.ts";
 
 type Fixture = Awaited<ReturnType<typeof modelFixture>>;
 
@@ -226,13 +229,22 @@ export async function recoverCommittedMetadata(input: {
     },
     async readRetire() { throw new Error("The selected reader must remain retained until full acknowledgment"); },
   } satisfies Pick<JobEffects, "readDispatch" | "readStatus" | "readRetire">;
-  const reconciliation = new JobPublicationReconciliation({ store: f.store, effects: callbacks });
-  const unknown = await f.store.transaction(db => journal.get(db, { ownerId: key.ownerId, operationId: retained.operationId }));
-  assert.equal(unknown.state.kind, "uncertain");
-  await reconciliation.step(unknown);
-  assert.equal((await f.store.transaction(db => journal.pushReadback(db, operationKey)))?.verified, null,
-    "A returned read result cannot be adopted before Root confirms whole-scope cleanup");
-  settled = true; await reconciliation.step(unknown); await reconciliation.step(unknown);
+  const directory = await mkdtemp(join(tmpdir(), "crew-metadata-recovery-controller-"));
+  try {
+    const unavailable = async () => { throw new Error("Recovery reads cannot start inference, inspect runtime scopes or authorize replacement writes"); };
+    const controller = new JobController({ directory, helper: resolve(".proof/bin/job-worker-lock"), installationId: launch.start.installationId }, {
+      store: f.store, runtime: { progress: unavailable, inspectLinkedScope: unavailable, authorizeLinkedOperation: unavailable }, profile: unavailable,
+      effects: { ...controlledEffects(launch.start.installationId, {}), ...callbacks,
+        async status() { return { backend: "broker", attempt: retained }; } },
+    });
+    const context = { signal: new AbortController().signal, heartbeat() {} };
+    assert.equal((await controller.tick(key, context)).kind, "waiting");
+    assert.equal((await f.store.transaction(db => journal.pushReadback(db, operationKey)))?.verified ?? null, null,
+      "A returned read result cannot be adopted before Root confirms whole-scope cleanup");
+    settled = true;
+    assert.equal((await controller.tick(key, context)).kind, "waiting");
+    assert.equal((await controller.tick(key, context)).kind, "waiting");
+  } finally { await rm(directory, { recursive: true, force: true }); }
   assert.equal(inspections, 1); assert.equal(f.requests(), modelRequests);
   assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_execution_slots WHERE job_id=$1", [key.jobId])).rows[0].n, 0);
   const recovery = new JobRecovery(), card = await f.store.transaction(db => recovery.open(db, key));

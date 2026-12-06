@@ -23,7 +23,7 @@ import { JobQuestions } from "./job-questions.ts";
 import { JobRecovery } from "./job-recovery.ts";
 import { JobRecoveryScopes } from "./job-recovery-scopes.ts";
 import { JobRecoveryResults } from "./job-recovery-results.ts";
-import { JobPublicationReconciliation } from "./job-publication-reconciliation.ts";
+import { JobPublicationReconciliation, publicationReadbackEligible } from "./job-publication-reconciliation.ts";
 import { JobStopProofs } from "./job-stop-proofs.ts";
 import { JobEpisodes } from "./job-episodes.ts";
 import { JobOperations, OperationRefused, type JobOperation } from "./job-operations.ts";
@@ -388,9 +388,9 @@ export class JobController {
           if(saved.execution.state.kind!=="released")await worker.release({ ...key, generation: saved.execution.generation, workerId: saved.execution.workerId }, this.effects);
           return this.finish(key);
         }
-        const pushReadLane = operation?.kind === "push_commit" && operation.prepared?.version === 3;
+        const publicationReadLane = operation !== null && publicationReadbackEligible(operation);
         let readCleanup: Awaited<ReturnType<Effects["quiesce"]>> | undefined;
-        if (pushReadLane && saved.execution?.state.kind === "released" &&
+        if (publicationReadLane && saved.execution?.state.kind === "released" &&
             (saved.job.desired !== "running" || saved.pending.some(row => row.payload.kind === "interrupt"))) {
           try { readCleanup = await this.effects.quiesce({ jobId: key.jobId, generation: saved.execution.generation }); }
           catch { console.error(JSON.stringify({ event: "coding_job_read_termination_pending", jobId: key.jobId })); return this.result(key); }
@@ -429,9 +429,9 @@ export class JobController {
           try { await this.prepareRecovery(key,operation,saved.execution,worker); }
           catch { console.error(JSON.stringify({event:"coding_job_recovery_cleanup_pending",jobId:key.jobId})); }
         }
-        if (operation && pushReadLane && saved.execution?.state.kind === "released") {
+        if (operation && publicationReadLane && saved.execution?.state.kind === "released") {
           try { await this.publicationReads.step(operation); }
-          catch { console.error(JSON.stringify({ event: "coding_job_push_read_pending", jobId: key.jobId })); }
+          catch { console.error(JSON.stringify({ event: "coding_job_publication_read_pending", jobId: key.jobId })); }
         }
         return this.result(key);
       }
