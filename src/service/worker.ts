@@ -22,6 +22,9 @@ import { ownerAdmissionActivity, MemberStore } from "./store.ts";
 import { temporalConnectionOptions, type TemporalSettings } from "./temporal-config.ts";
 import { JobReconciler, startJobReconciliation, temporalJobWake } from "./job-reconciliation.ts";
 import { codingJobQueue, type CodingJobActivities } from "./job-workflow-protocol.ts";
+import { jobWatchQueue } from "./job-watch-workflow-protocol.ts";
+import type { JobWatchController } from "./job-watch-controller.ts";
+import { JobWatchReconciler,temporalJobWatchWake } from "./job-watch-reconciliation.ts";
 
 async function touch(path: string) {
   const file = await open(path, "a");
@@ -30,21 +33,29 @@ async function touch(path: string) {
 
 /** Coding jobs have their own queue and activities. Ordinary member workflows
  * retain their existing workers and their own native checkpoint contract. */
-export async function runCodingWorker({ store, temporal, activities, heartbeat }: {
-  store: MemberStore; temporal: TemporalSettings; activities: CodingJobActivities; heartbeat?: string;
+export async function runCodingWorker({ store, temporal, activities, watch, heartbeat }: {
+  store: MemberStore; temporal: TemporalSettings; activities: CodingJobActivities; watch:Pick<JobWatchController,"tick">; heartbeat?: string;
 }) {
   const connection = await NativeConnection.connect(await temporalConnectionOptions(temporal));
-  let clientConnection: Connection | undefined, worker: Worker | undefined;
+  let clientConnection: Connection | undefined, worker: Worker | undefined,watchWorker:Worker|undefined;
   let reconciler: ReturnType<typeof startJobReconciliation> | undefined, beats: ReturnType<typeof setInterval> | undefined;
+  let watchReconciler:ReturnType<typeof startJobReconciliation>|undefined;
   let running: Promise<void> | undefined;
+  const runs:Promise<void>[]=[];
   try {
     clientConnection = await Connection.connect(await temporalConnectionOptions(temporal));
     worker = await Worker.create({ connection, namespace: temporal.namespace, taskQueue: codingJobQueue, activities,
       workflowsPath: fileURLToPath(new URL("./job-workflow.ts", import.meta.url)), maxConcurrentActivityTaskExecutions: 4 });
-    running = worker.run(); void running.catch(() => {});
-    reconciler = startJobReconciliation(new JobReconciler(store, temporalJobWake(new Client({ connection: clientConnection, namespace: temporal.namespace }))));
+    watchWorker=await Worker.create({connection,namespace:temporal.namespace,taskQueue:jobWatchQueue,
+      activities:{runWatchTick:(input:unknown)=>watch.tick(input)},workflowsPath:fileURLToPath(new URL("./job-watch-workflow.ts",import.meta.url)),maxConcurrentActivityTaskExecutions:4});
+    const codingRun=worker.run(),watchRun=watchWorker.run();void codingRun.catch(()=>{});void watchRun.catch(()=>{});
+    runs.push(codingRun,watchRun);
+    running=Promise.race([codingRun,watchRun]);void running.catch(()=>{});
+    const client=new Client({connection:clientConnection,namespace:temporal.namespace});
+    reconciler = startJobReconciliation(new JobReconciler(store, temporalJobWake(client)));
+    watchReconciler=startJobReconciliation(new JobWatchReconciler(store,temporalJobWatchWake(client)));
     if (heartbeat !== undefined) beats = setInterval(() => {
-      if (worker?.getState() === "RUNNING" && reconciler?.healthy()) void touch(heartbeat).catch(() => {
+      if (worker?.getState() === "RUNNING" && watchWorker?.getState()==="RUNNING" && reconciler?.healthy() && watchReconciler?.healthy()) void touch(heartbeat).catch(() => {
         console.error(JSON.stringify({ event: "coding_worker_heartbeat_failed" }));
       });
     }, 5_000);
@@ -53,7 +64,10 @@ export async function runCodingWorker({ store, temporal, activities, heartbeat }
     clearInterval(beats);
     try {
       if (worker?.getState() === "RUNNING") worker.shutdown();
-      await reconciler?.stop(); await running;
+      if(watchWorker?.getState()==="RUNNING")watchWorker.shutdown();
+      await Promise.all([reconciler?.stop(),watchReconciler?.stop()]);
+      const settled=await Promise.allSettled(runs);const failed=settled.find(result=>result.status==="rejected");
+      if(failed?.status==="rejected")throw failed.reason;
     } finally { try { await clientConnection?.close(); } finally { await connection.close(); } }
   }
 }

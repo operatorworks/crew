@@ -2,6 +2,7 @@ import { JobPublicationConsent } from "./job-publication-consent.ts";
 import { operationEffectCompletion } from "./job-operation-effects.ts";
 import { repositoryApprovalWaits } from "./job-approval-waits.ts";
 import { JobPublication } from "./job-publication.ts";
+import { JobWatch } from "./job-watch.ts";
 import { canonicalDigest } from "./canonical-json.ts";
 import { codingJson } from "./coding-json.ts";
 import { mkdir, lstat, realpath } from "node:fs/promises";
@@ -150,11 +151,23 @@ export class JobController {
     await this.apply(key);
     await this.store.transaction(async db => {
       const job = await this.jobs.get(db, key.ownerId, key.jobId, true);
+      const watch=await new JobWatch().register(db,key);
       const {rows:[failed]}=await db.query("SELECT birbcrew_ts.job_publication_failed_ancestor($1,$2) AS operation_id",[key.ownerId,key.jobId]);
       if(failed?.operation_id && job.desired!=="stopped") {
         if(job.execution.kind!=="recovery_required" || job.execution.operationId!==failed.operation_id)
           await this.jobs.transition(db,key.ownerId,key.jobId,{desired:job.desired,work:"blocked",execution:{kind:"recovery_required",operationId:operationIdSchema.parse(failed.operation_id)}});
-      } else if (job.execution.kind === "running") await this.jobs.transition(db, key.ownerId, key.jobId, { desired: job.desired, work: job.work, execution: { kind: "idle" } });
+      } else {
+        let work=job.work;
+        if(watch?.lifecycle==="open" && watch.activeCycleId===null && job.desired==="running" && ["running","idle"].includes(job.execution.kind) &&
+            (await this.commands.pending(db,key)).length===0){
+          const {rows:[episode]}=await db.query("SELECT checkpoint FROM birbcrew_ts.job_episodes WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3",[key.ownerId,key.jobId,job.activeEpisode]);
+          const checkpoint=episode?.checkpoint===null?null:parseCodingCheckpoint(codingJson.read(episode?.checkpoint));
+          const last=checkpoint?.messages.findLast(message=>message.role!=="system");
+          if(!checkpoint?.pending?.slots.some(slot=>slot.kind==="proposed") && last?.role==="assistant" && last.stopReason==="stop")work="watching_pr";
+        }
+        if(job.execution.kind==="running" || work!==job.work)await this.jobs.transition(db,key.ownerId,key.jobId,{desired:job.desired,work,
+          execution:job.execution.kind==="running"?{kind:"idle"}:job.execution});
+      }
     });
     return this.result(key);
   }

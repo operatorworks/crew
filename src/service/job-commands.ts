@@ -115,6 +115,7 @@ export class JobCommands {
       if (interrupt && interrupt.sequence !== null && saved.receipt.admissionSequence > interrupt.sequence) execution = { kind: "idle" };
     }
     let work = saved.job.work;
+    if(work==="watching_pr")work="implementing";
     if (work === "waiting_owner") {
       const { rowCount } = await db.query(`SELECT 1 FROM birbcrew_ts.job_cards WHERE job_id=$1 AND closed_at IS NULL LIMIT 1`, [value.jobId]);
       if (!rowCount) work = "implementing";

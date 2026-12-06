@@ -59,6 +59,7 @@ try{
         }
         case "dispatch":result=await active().client.watchDispatch(command.target);break;
         case "status":result=await active().client.watchStatus(command.target);break;
+        case "cancel":result=await active().client.watchCancel(command.target);break;
         case "inventory":result=await active().client.inventory();break;
         case "restart":{
           assert.ok(manager);const prior:ReturnType<typeof launch>=manager;assert.equal(prior.child.kill("SIGKILL"),true);

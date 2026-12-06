@@ -8,6 +8,7 @@ import { qualifyNativeCheckout,checkoutScenarios } from "../service/job-publicat
 import type { MetadataWatchProbe } from "../service/job-publication-metadata-fixture.ts";
 import { controlledCleanup } from "../service/job-effects-fixture.ts";
 import { JobWatch } from "../../src/service/job-watch.ts";
+import { JobWatchController } from "../../src/service/job-watch-controller.ts";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { codingJson } from "../../src/service/coding-json.ts";
 import { brokerWatchClaim,brokerWatchTarget } from "../../src/service/job-watch-broker-contract.ts";
@@ -76,6 +77,8 @@ export async function watchBrokerBridge(options:{configure(binding:z.infer<typeo
               assert.equal(brokerWatchStatus.parse(await call({kind:"retire",target})).kind,"settled","Unacknowledged results must retain their slot");
               await f.store.transaction(db=>reads.recordRead(db,{ownerId:target.ownerId,jobId:target.jobId,watchId:target.watchId,readId:target.readId,collection}));
               const removed=brokerWatchStatus.parse(await call({kind:"retire",target}));assert.equal(removed.kind,"removed");
+              if(removed.kind!=="removed")assert.fail();
+              await f.store.transaction(db=>reads.acknowledgeRetirement(db,{target,certificateDigest:removed.certificateDigest}));
               assert.deepEqual(await call({kind:"retire",target}),removed);assert.deepEqual(await call({kind:"dispatch",target}),removed);
               assert.ok((await f.pool.query("SELECT retired_at FROM birbcrew_ts.job_watch_read_claims WHERE read_id=$1",[target.readId])).rows[0].retired_at);return claim;
             }
@@ -123,13 +126,33 @@ export async function watchBrokerBridge(options:{configure(binding:z.infer<typeo
                 assert.deepEqual(await call({kind:"retire",target}),result,"A manager restart cannot acknowledge a Node result");
                 await f.store.transaction(db=>reads.recordReadFailure(db,{ownerId:target.ownerId,jobId:target.jobId,watchId:target.watchId,readId:target.readId,reason:"github_unavailable",retryAfterMs:0}));
                 const removed=brokerWatchStatus.parse(await call({kind:"retire",target}));assert.equal(removed.kind,"removed");
+                if(removed.kind!=="removed")assert.fail();
+                await f.store.transaction(db=>reads.acknowledgeRetirement(db,{target,certificateDigest:removed.certificateDigest}));
                 assert.deepEqual(await call({kind:"retire",target}),removed);assert.deepEqual(await call({kind:"dispatch",target}),removed);
                 assert.ok((await f.pool.query("SELECT retired_at FROM birbcrew_ts.job_watch_read_claims WHERE read_id=$1",[target.readId])).rows[0].retired_at);
               }
             }finally{deathBarrier.release();}
             await call({kind:"dispatch",target:afterRestart});await complete(afterRestart);
+            const key={ownerId:watch.ownerId,jobId:watch.jobId,watchId:watch.watchId};
+            const beforePoll=(await f.store.transaction(db=>reads.get(db,key))).readSequence;
+            await f.pool.query("UPDATE birbcrew_ts.job_watches SET next_poll_at=clock_timestamp()-interval '1 second' WHERE watch_id=$1",[watch.watchId]);
+            const controller=new JobWatchController(f.store,{
+              watchDispatch:async input=>brokerWatchStatus.parse(await call({kind:"dispatch",target:brokerWatchTarget.parse(input)})),
+              watchRetire:async input=>brokerWatchStatus.parse(await call({kind:"retire",target:brokerWatchTarget.parse(input)})),
+              watchCancel:async input=>brokerWatchStatus.parse(await call({kind:"cancel",target:brokerWatchTarget.parse(input)})),
+            });
+            const pollDeadline=Date.now()+30000;
+            for(;;){
+              await controller.tick(key);
+              const {rows:[row]}=await f.pool.query(`SELECT r.read_id,r.retirement_digest,c.claim FROM birbcrew_ts.job_watch_reads r
+                LEFT JOIN birbcrew_ts.job_watch_read_claims c ON c.read_id=r.read_id WHERE r.watch_id=$1 AND r.sequence=$2`,[watch.watchId,beforePoll+1]);
+              if(row?.retirement_digest){const claim=brokerWatchClaim.parse(codingJson.read(row.claim));assert.equal(nonces.has(claim.nonce),false);nonces.add(claim.nonce);break;}
+              assert.ok(Date.now()<pollDeadline,"The production watch controller must finish its owned read");await new Promise<void>(resolve=>setTimeout(resolve,50));
+            }
+            await controller.tick(key);
+            assert.equal((await f.store.transaction(db=>reads.get(db,key))).readSequence,beforePoll+1,"An unchanged parked watch starts no extra read");
             const saved=z.object({slots:z.array(z.object({slot:z.int(),epoch:z.int(),active:z.boolean()})).length(4),privateBytes:z.int().positive(),actualPrivateRemoval:z.literal(true)}).parse(await call({kind:"snapshot"}));
-            assert.equal(saved.slots[0]?.epoch,21);assert.ok(saved.slots.slice(1).every(slot=>slot.epoch===2));assert.ok(saved.slots.every(slot=>!slot.active));assert.ok(saved.privateBytes<8192);
+            assert.equal(saved.slots[0]?.epoch,22);assert.ok(saved.slots.slice(1).every(slot=>slot.epoch===2));assert.ok(saved.slots.every(slot=>!slot.active));assert.ok(saved.privateBytes<8192);
             assert.deepEqual(contexts.map(context=>context.f.requests()),requests);assert.equal(Number((await f.pool.query("SELECT count(*) AS n FROM birbcrew_ts.job_model_segments")).rows[0].n),modelCount);
             assert.deepEqual((await f.pool.query("SELECT slot,job_id,generation FROM birbcrew_ts.job_execution_slots ORDER BY slot")).rows,slots);
             assert.equal(nonces.size,watchProofReadCount);
@@ -174,6 +197,6 @@ export async function watchBrokerBridge(options:{configure(binding:z.infer<typeo
   return {configuration:{endpoint:"http://watch-proof.internal/commands",token},mapping:{"watch-proof.internal:80":`127.0.0.1:${address.port}`},
     async verify(){await qualification;assert.ok(finished && passed);assert.equal(pending.size,0);return {actualWatchReads:watchProofReadCount,actualSqlClaims:watchProofReadCount,actualRetirements:watchProofReadCount,
       concurrentReaders:4,validFifthRefusedWithoutSqlClaim:true,sameFifthTargetLaterCompleted:true,actualManagerSigkillReopen:true,interruptedReadersRetired:4,
-      modelRequests:0,codingSlotAcquisitions:0,publicationProducerKernelFacts:"controlled"};},
+      actualProductionControllerRead:true,modelRequests:0,codingSlotAcquisitions:0,publicationProducerKernelFacts:"controlled"};},
     async close(){closing=true;for(const reply of pending.values())reply.reject(new Error("Owned watch bridge closed"));reader?.destroy();server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));await qualification;}};
 }

@@ -12,6 +12,7 @@ import { watchFeedback, type JobWatchFeedback } from "./job-watch-feedback.ts";
 import { jobWatchCollection, jobWatchReadFailure } from "./job-github-watch-contract.ts";
 import { jobWatchKey, jobWatchRegistration, jobWatchRecord, jobWatchRead, jobWatchReadDescriptor, jobWatchCycle, jobWatchCycleCompletion,
   jobWatchPolicy, type JobWatchRecord } from "./job-watch-contract.ts";
+import { brokerWatchTarget } from "./job-watch-broker-contract.ts";
 
 const watchColumns = `owner_id AS "ownerId",job_id AS "jobId",watch_id AS "watchId",registration,lifecycle,mode,
   revision::float8 AS revision,read_sequence::float8 AS "readSequence",active_read_id AS "activeReadId",active_cycle_id AS "activeCycleId",
@@ -55,6 +56,50 @@ export class JobWatch {
       ON CONFLICT(watch_id) DO UPDATE SET revision=excluded.revision`, [watch.ownerId, watch.jobId, watch.watchId]);
   }
   async get(db: PoolClient, input: unknown) { return (await this.lock(db, input)).watch; }
+  private target(watch:JobWatchRecord,read:Pick<z.infer<typeof jobWatchRead>,"readId"|"sequence"|"requestDigest">){
+    return brokerWatchTarget.parse({ownerId:watch.ownerId,jobId:watch.jobId,watchId:watch.watchId,
+      readId:read.readId,sequence:read.sequence,requestDigest:read.requestDigest,registrationDigest:canonicalDigest(watch.registration)});
+  }
+  async retirementTargets(db:PoolClient,input:unknown){
+    const {watch}=await this.lock(db,input);
+    const {rows}=await db.query<{readId:string;sequence:number;requestDigest:string}>(`SELECT read_id AS "readId",sequence::float8 AS sequence,request_digest AS "requestDigest"
+      FROM birbcrew_ts.job_watch_reads WHERE watch_id=$1 AND state<>'reserved' AND retirement_digest IS NULL ORDER BY sequence LIMIT 4`,[watch.watchId]);
+    return rows.map(row=>this.target(watch,row));
+  }
+  async acknowledgeRetirement(db:PoolClient,input:unknown){
+    const {target,certificateDigest}=z.strictObject({target:brokerWatchTarget,certificateDigest:z.string().regex(/^[a-f0-9]{64}$/)}).parse(input);
+    const key={ownerId:target.ownerId,jobId:target.jobId,watchId:target.watchId}, {watch}=await this.lock(db,key);
+    const read=await this.read(db,{...key,readId:target.readId});
+    if(read.state==="reserved" || canonicalDigest(this.target(watch,read))!==canonicalDigest(target))throw conflict();
+    const result=await db.query(`UPDATE birbcrew_ts.job_watch_reads SET retirement_digest=$2
+      WHERE read_id=$1 AND (retirement_digest IS NULL OR retirement_digest=$2)`,[target.readId,certificateDigest]);
+    if(result.rowCount!==1)throw conflict();
+  }
+  async schedule(db:PoolClient,input:unknown){
+    const {key,watch,job,now}=await this.lock(db,input);
+    if(job.desired==="stopped" || watch.lifecycle!=="open"){
+      await this.cancelCycles(db,watch);
+      await db.query(`UPDATE birbcrew_ts.job_watch_reads SET state='discarded',completed_at=clock_timestamp()
+        WHERE watch_id=$1 AND state='reserved'`,[watch.watchId]);
+      await db.query(`UPDATE birbcrew_ts.job_watches SET lifecycle=CASE WHEN lifecycle='open' THEN 'stopped' ELSE lifecycle END,active_read_id=NULL,
+        coalesce_due_at=NULL,retry_due_at=NULL,budget_reset_at=NULL WHERE watch_id=$1`,[watch.watchId]);
+      if(watch.lifecycle==="open" || watch.activeReadId!==null || watch.coalesceDueAt!==null || watch.retryDueAt!==null || watch.budgetResetAt!==null)await this.wake(db,watch);
+      return {watch:await this.get(db,key),purpose:"poll" as const,at:now.toISOString(),terminal:true};
+    }
+    const eligible=watch.lifecycle==="open" && watch.activeCycleId===null && await this.currentBinding(db,watch) && await this.eligible(db,key,true);
+    const causes=eligible?[watch.coalesceDueAt,watch.retryDueAt,watch.budgetResetAt].filter(value=>value!==null):[];
+    const repair=causes.some(value=>Date.parse(value)<=now.getTime());
+    const at=new Date(Math.min(Date.parse(watch.nextPollAt),...causes.map(value=>Date.parse(value)))).toISOString();
+    return {watch,purpose:repair?"repair_dispatch" as const:"poll" as const,at,terminal:watch.lifecycle!=="open"};
+  }
+  async admitLatestRead(db:PoolClient,input:unknown){
+    const {key}=await this.lock(db,input);
+    const {rows:[row]}=await db.query<{readId:string}>(`SELECT r.read_id AS "readId" FROM birbcrew_ts.job_watch_reads r
+      WHERE r.watch_id=$1 AND r.purpose='repair_dispatch' AND r.state='applied' AND r.retirement_digest IS NOT NULL
+        AND NOT EXISTS(SELECT 1 FROM birbcrew_ts.job_watch_cycles c WHERE c.watch_id=r.watch_id AND c.read_id=r.read_id)
+      ORDER BY r.sequence DESC LIMIT 1`,[key.watchId]);
+    return row?this.admit(db,{...key,readId:row.readId}):{kind:"fresh_read_required" as const};
+  }
   private async currentBinding(db: PoolClient, watch: JobWatchRecord) {
     const {rows:[row]}=await db.query<{revision:string;record:unknown}>(`SELECT revision,record FROM birbcrew_ts.job_repository_bindings
       WHERE owner_id=$1 AND job_id=$2 ORDER BY revision DESC LIMIT 1`,[watch.ownerId,watch.jobId]);
@@ -127,6 +172,7 @@ export class JobWatch {
     if (read.state === "discarded") return watch;
     if (read.state !== "reserved" || watch.activeReadId !== readId) throw conflict();
     if (watch.lifecycle !== "open" || job.desired === "stopped" || !(await this.currentBinding(db,watch))) {
+      await this.cancelCycles(db,watch);
       await db.query("UPDATE birbcrew_ts.job_watch_reads SET state='discarded',completed_at=clock_timestamp() WHERE read_id=$1",[readId]);
       await db.query("UPDATE birbcrew_ts.job_watches SET active_read_id=NULL,lifecycle=CASE WHEN lifecycle='open' THEN $2 ELSE lifecycle END WHERE watch_id=$1",[watch.watchId,job.desired==="stopped" ? "stopped" : "replaced"]);
       return this.get(db,key);
