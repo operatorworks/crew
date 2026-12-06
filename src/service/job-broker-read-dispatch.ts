@@ -17,6 +17,7 @@ import { launchBrokerNative, requireProtectedBrokerProgram } from "./job-broker-
 import { readBrokerNativeOutput } from "./job-broker-native-output.ts";
 import type { brokerWorkspaceLease } from "./job-workspace-contract.ts";
 import { BrokerLaunchSeals, type BrokerLaunchFence } from "./job-broker-launch-fence.ts";
+import { BrokerProcessCleanupFailed } from "./job-broker-processes.ts";
 
 type Options = Omit<BrokerDispatchOptions, "candidates">;
 type Permission = z.infer<typeof pushReadPermission>;
@@ -147,6 +148,7 @@ export class BrokerReadDispatch {
     const { state, starts, workspaces, processes, credentials } = this.options, permission = task.permission;
     const target = pushReadPermissionTarget(permission), signal = task.cancellation.signal;
     let reserved = false, finished = false;
+    let cleanupFailed = false;
     const failures: unknown[] = [];
     try {
       const replay = await state.lookupRead(permission);
@@ -175,12 +177,13 @@ export class BrokerReadDispatch {
       await pipeline(Readable.from(pushReadWorkerFrame(input)), task.native.child.stdin, { signal });
       const exit = await task.native.closed; if (exit.code !== 0 || exit.signal !== null) throw hold();
       const death = await processes.proveDeath(task.handle);
-      const result = await readBrokerNativeOutput({ lease, attemptId: permission.probeId, maximumBytes: 65536, signal });
+      const result = await readBrokerNativeOutput({ lease, attemptId: permission.probeId, maximumBytes: 65536, signal, cleanupFailed: () => { cleanupFailed = true; } });
       const output = pushReadWorkerOutput.parse(JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(result.bytes)));
       if (!pushReadWorkerOutputMatches(input, output)) throw hold();
       await state.completeRead(target, pushReadReceipt.parse({ version: 1, permission, handle: task.handle, start: decision.receipt,
         exit: { kind: "exit", code: 0 }, death, outputDigest: result.digest, observation: output.observation })); finished = true;
     } catch (error) {
+      if (error instanceof BrokerProcessCleanupFailed) cleanupFailed = true;
       if (!reserved) task.reserved.reject(error instanceof BrokerStateRefused ? error : hold());
       if (reserved) try { await state.markReadUncertain(target, task.child ? "result_unproven" : "launch_unproven"); } catch (error) { failures.push(error); }
       process.stderr.write(JSON.stringify({ event: "crew.broker.read_unproven", jobId: permission.original.jobId, probeId: permission.probeId }) + "\n");
@@ -189,6 +192,7 @@ export class BrokerReadDispatch {
       if (!finished && task.handle) try { await processes.terminate(task.handle); } catch (error) { failures.push(error); }
       if (task.native) try { await task.native.closed; } catch (error) { failures.push(error); }
       if (reserved && !finished) try { await this.cleanup(target); } catch (error) { failures.push(error); }
+      if (cleanupFailed) failures.push(hold());
       if (failures.length) throw new AggregateError(failures, "broker_read_cleanup_unproven");
     }
   }

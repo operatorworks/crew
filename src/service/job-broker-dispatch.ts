@@ -19,6 +19,8 @@ import type { brokerWorkspaceLease } from "./job-workspace-contract.ts";
 import { launchBrokerNative, requireProtectedBrokerProgram as protectedProgram } from "./job-broker-native-launch.ts";
 import { readBrokerNativeOutput } from "./job-broker-native-output.ts";
 import { BrokerLaunchSeals, type BrokerLaunchFence } from "./job-broker-launch-fence.ts";
+import { BrokerSources, brokerDispatchSourceTargets } from "./job-broker-sources.ts";
+import { BrokerProcessCleanupFailed } from "./job-broker-processes.ts";
 
 export type BrokerDispatchOptions = { state: BrokerState; processes: BrokerProcesses; starts: JobPhysicalStarts; workspaces: JobWorkspaces;
   credentials: JobBrokerCredentials; candidates: JobBrokerCandidates; configuration: z.infer<typeof brokerDispatchConfiguration> };
@@ -28,12 +30,12 @@ type Intent = z.infer<typeof brokerIntent>;
 type Lease = z.infer<typeof brokerWorkspaceLease>;
 type Task = { intent: Intent; cancellation: AbortController; reserved: ReturnType<typeof Promise.withResolvers<BrokerAttempt>>;
   done: ReturnType<typeof Promise.withResolvers<void>>; child: ChildProcessWithoutNullStreams | null;
-  handle: Awaited<ReturnType<BrokerProcesses["observeReady"]>> | null; fence: BrokerLaunchFence; failed: boolean };
+  handle: Awaited<ReturnType<BrokerProcesses["observeReady"]>> | null; fence: BrokerLaunchFence; failed: boolean; cleanupFailed: boolean };
 
 /** Read output only after the caller has independently proved the whole
  * native scope dead. No pathname or metadata comes from worker output. */
-async function output(lease: Lease, input: z.infer<typeof brokerWorkerInput>, signal: AbortSignal) {
-  const { bytes, digest } = await readBrokerNativeOutput({ lease, attemptId: input.intent.attemptId, maximumBytes: 8 * 1024 ** 2, signal });
+async function output(lease: Lease, input: z.infer<typeof brokerWorkerInput>, signal: AbortSignal, cleanupFailed: () => void) {
+  const { bytes, digest } = await readBrokerNativeOutput({ lease, attemptId: input.intent.attemptId, maximumBytes: 8 * 1024 ** 2, signal, cleanupFailed });
   const value = brokerWorkerOutput.parse(JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes)));
   if (!brokerWorkerOutputMatches(input, value)) throw hold(); return { value, digest };
 }
@@ -42,14 +44,15 @@ async function output(lease: Lease, input: z.infer<typeof brokerWorkerInput>, si
  * launch callback, credential fallback, or alternative SQL permission path. */
 export class BrokerDispatch {
   private readonly options: BrokerDispatchOptions;
+  private readonly sources: BrokerSources;
   private readonly config: z.infer<typeof brokerDispatchConfiguration>;
   private readonly tasks = new Map<string, Task>();
   private readonly seals = new BrokerLaunchSeals();
   private admission = Promise.resolve();
   private closed = false;
-  constructor(options: BrokerDispatchOptions) {
+  constructor(options: BrokerDispatchOptions, sources: BrokerSources) {
     if (process.getuid?.() !== 0 || process.geteuid?.() !== 0) throw hold();
-    this.options = options; this.config = brokerDispatchConfiguration.parse(options.configuration);
+    this.options = options; this.sources = sources; this.config = brokerDispatchConfiguration.parse(options.configuration);
   }
   private serial<T>(run: () => Promise<T>) {
     const result = this.admission.then(run); this.admission = result.then(() => {}, () => {}); return result;
@@ -71,7 +74,7 @@ export class BrokerDispatch {
     if (this.tasks.size >= 4) return Promise.reject(new BrokerStateRefused("broker_busy"));
     const cancellation = new AbortController();
     const task: Task = { intent, cancellation, reserved: Promise.withResolvers<BrokerAttempt>(), done: Promise.withResolvers<void>(), child: null, handle: null,
-      fence: this.seals.fence({ target: { kind: "original", target: brokerTarget.strip().parse(intent) }, signal: cancellation.signal }), failed: false };
+      fence: this.seals.fence({ target: { kind: "original", target: brokerTarget.strip().parse(intent) }, signal: cancellation.signal }), failed: false, cleanupFailed: false };
     task.done.promise.catch(() => {}); this.tasks.set(intent.attemptId, task);
     void this.run(task).then(() => { this.tasks.delete(intent.attemptId); task.done.resolve(); }, () => { task.failed = true; task.done.reject(hold()); });
     return task.reserved.promise;
@@ -113,6 +116,7 @@ export class BrokerDispatch {
     let source: Awaited<ReturnType<JobBrokerCandidates["open"]>> | null = null;
     let launched: Awaited<ReturnType<BrokerDispatch["launch"]>> | null = null;
     let handle: Awaited<ReturnType<BrokerProcesses["observeReady"]>> | null = null;
+    let ticket: ReturnType<BrokerSources["dispatch"]> | null = null;
     let reserved = false, finished = false, step = "reserve";
     const failures: unknown[] = [];
     try {
@@ -121,6 +125,9 @@ export class BrokerDispatch {
       if (retained) { reserved = true; task.reserved.resolve(retained); return; }
       step="sql_inspection"; const inspection = await starts.inspect(target);
       signal.throwIfAborted(); if (inspection.kind !== "unclaimed") throw hold();
+      step="source_admission";
+      ticket = this.sources.dispatch({ scope: intent, originals: brokerDispatchSourceTargets(intent), signal });
+      await ticket.ready;
       // Inspection prevents a missing or spent SQL identity from creating a
       // fresh physical attempt. Only the later claim of a real Ready handle
       // can authorize its gate. Reservation rechecks authority after the await.
@@ -146,9 +153,10 @@ export class BrokerDispatch {
       step="send_input"; await pipeline(Readable.from(brokerWorkerFrame(input, source ? source.blobs() : (async function* () {})())), launched.child.stdin, { signal });
       step="worker_exit"; const exit = await launched.closed; if (exit.code !== 0 || exit.signal) throw hold();
       step="scope_death"; const death = await processes.proveDeath(handle);
-      step="output"; const result = await output(lease, input, signal);
+      step="output"; const result = await output(lease, input, signal, () => { task.cleanupFailed = true; });
       step="completion"; await state.complete(target, { result: result.value.result, exit: { kind: "exit", code: 0 }, death, outputDigest: result.digest, worker: { version: 1, recipeDigest: result.value.recipeDigest, factsDigest: canonicalDigest(result.value.facts), facts: result.value.facts } }); finished = true;
     } catch (error) {
+      if (error instanceof BrokerProcessCleanupFailed) task.cleanupFailed = true;
       if (!reserved) task.reserved.reject(error instanceof BrokerStateRefused ? error : hold());
       process.stderr.write(JSON.stringify({ event: reserved ? "crew.broker.attempt_uncertain" : "crew.broker.dispatch_refused", jobId: intent.jobId, attemptId: intent.attemptId,
         phase: launched ? "result_unproven" : "launch_unproven", step, exitCode: launched?.child.exitCode ?? null, signal: launched?.child.signalCode ?? null }) + "\n");
@@ -178,6 +186,8 @@ export class BrokerDispatch {
         try { await launched.closed; } catch (error) { failures.push(error); }
       }
       if (source) try { await source.close(); } catch (error) { failures.push(error); }
+      ticket?.finish(!task.cleanupFailed && failures.length === 0);
+      if (task.cleanupFailed) failures.push(hold());
       if (failures.length) {
         process.stderr.write(JSON.stringify({ event: "crew.broker.cleanup_unproven", jobId: intent.jobId, attemptId: intent.attemptId, failures: failures.length }) + "\n");
         throw new AggregateError(failures, "broker_cleanup_unproven");

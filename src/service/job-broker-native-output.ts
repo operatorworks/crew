@@ -8,7 +8,7 @@ import { BrokerStateRefused } from "./job-broker-state.ts";
 const hold = () => new BrokerStateRefused("broker_recovery_required");
 /** The caller first proves the whole native scope dead. All paths and bounds
  * are selected by Root; worker output cannot select a file or a descriptor. */
-export async function readBrokerNativeOutput(input: { lease: z.infer<typeof brokerWorkspaceLease>; attemptId: string; maximumBytes: number; signal: AbortSignal }) {
+export async function readBrokerNativeOutput(input: { lease: z.infer<typeof brokerWorkspaceLease>; attemptId: string; maximumBytes: number; signal: AbortSignal; cleanupFailed(): void }) {
   const { lease, attemptId, maximumBytes, signal } = input;
   if (!Number.isSafeInteger(maximumBytes) || maximumBytes < 1 || maximumBytes > 8 * 1024 ** 2) throw hold();
   const handles: FileHandle[] = [];
@@ -38,6 +38,6 @@ export async function readBrokerNativeOutput(input: { lease: z.infer<typeof brok
     return { bytes, digest: createHash("sha256").update(bytes).digest("hex") };
   } finally {
     const results = await Promise.allSettled(handles.map(file => file.close()));
-    if (results.some(result => result.status === "rejected")) throw hold();
+    if (results.some(result => result.status === "rejected")) { input.cleanupFailed(); throw hold(); }
   }
 }

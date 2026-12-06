@@ -46,7 +46,10 @@ const brokerStateConsumers = new Set(['src/service/job-broker.ts', 'tests/fixtur
 brokerStateConsumers.add(canonical(join(root, 'src/service/job-broker-removal.ts')));
 const brokerSettlementModule = canonical(join(root, 'src/service/job-broker-settlement.ts'));
 const brokerSettlementConsumers = new Set(['src/service/job-broker.ts', 'tests/proof/broker-original-preparation-guest.mts'].map(path => canonical(join(root, path))));
+const brokerSourcesModule = canonical(join(root, 'src/service/job-broker-sources.ts'));
+const brokerSourcesConsumers = new Set(['src/service/job-broker.ts', 'src/service/job-broker-dispatch.ts', 'tests/service/job-broker-sources.test.ts'].map(path => canonical(join(root, path))));
 brokerStateConsumers.add(brokerSettlementModule); brokerProcessesConsumers.add(brokerSettlementModule);
+brokerStateConsumers.add(canonical(join(root, 'src/service/job-broker-sources.ts')));
 const brokerRemovalModule = canonical(join(root, 'src/service/job-broker-removal.ts'));
 const brokerRemovalConsumers = new Set(['src/service/job-broker-read-retirement.ts', 'src/service/job-broker-processes.ts', 'tests/proof/broker-read-removal-guest.mts',
   'tests/proof/broker-read-removal-lifetime-child.mts', 'tests/proof/broker-original-preparation-guest.mts'].map(path => canonical(join(root, path))));
@@ -72,6 +75,7 @@ const brokerRetirementConsumers = new Set(['src/service/job-broker.ts'].map(path
 for (const consumers of [brokerStateConsumers, brokerProcessesConsumers, physicalStartConsumers, brokerDispatchConsumers]) consumers.add(brokerRetirementModule);
 const brokerReadDispatcher = canonical(join(root, 'src/service/job-broker-read-dispatch.ts'));
 brokerDispatchConsumers.add(brokerReadDispatcher);
+brokerProcessesConsumers.add(brokerReadDispatcher);
 brokerStateConsumers.add(brokerReadDispatcher);
 const brokerService = canonical(join(root, 'src/service/job-broker-service.ts'));
 const brokerServiceConsumers = new Set(['src/service/job-broker-initialize.ts', 'tests/proof/broker-dispatch-driver.mts', 'tests/service/job-broker-api.test.ts'].map(path => canonical(join(root, path))));
@@ -114,6 +118,7 @@ for (const file of files) {
     if (target === brokerProcessesModule && !brokerProcessesConsumers.has(importer)) report(file, 'broker-processes-only-edge');
     if (target === brokerRemovalModule && !brokerRemovalConsumers.has(importer)) report(file, 'broker-removal-only-edge');
     if (target === brokerSettlementModule && !brokerSettlementConsumers.has(importer)) report(file, 'broker-settlement-only-edge');
+    if (target === brokerSourcesModule && !brokerSourcesConsumers.has(importer)) report(file, 'broker-sources-only-edge');
     if (target === brokerRetirementModule && !brokerRetirementConsumers.has(importer)) report(file, 'broker-retirement-only-edge');
     if (target === brokerStateModule && !brokerStateConsumers.has(importer)) report(file, 'broker-state-only-edge');
     if (target === brokerSupervisor && !brokerSupervisorConsumers.has(importer)) report(file, 'broker-supervisor-only-edge');

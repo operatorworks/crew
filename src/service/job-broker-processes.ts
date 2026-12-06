@@ -24,6 +24,9 @@ const actorMissing = (error: unknown) => error instanceof Error && "code" in err
 export class BrokerProcessRefused extends Error {
   constructor(cause?: unknown) { super("broker_process_unproven", { cause }); this.name = "BrokerProcessRefused"; }
 }
+export class BrokerProcessCleanupFailed extends BrokerProcessRefused {
+  constructor(cause: unknown) { super(cause); this.name = "BrokerProcessCleanupFailed"; }
+}
 const hold = (cause?: unknown): never => { throw new BrokerProcessRefused(cause); };
 async function actor(pid: number) {
   const text = await readFile(`/proc/${pid}/stat`, "utf8"), end = text.lastIndexOf(")");
@@ -64,6 +67,7 @@ export class BrokerProcesses {
   private readonly config: z.infer<typeof configuration>;
   private readonly root: FileHandle;
   private readonly removalSessions = new Set<BrokerRemovalSession>();
+  private readonly failedDescriptors = new Set<FileHandle>();
   private readonly path: string;
   private constructor(config: z.infer<typeof configuration>, root: FileHandle) {
     this.config = config; this.root = root; this.path = `/proc/self/fd/${root.fd}`;
@@ -73,11 +77,18 @@ export class BrokerProcesses {
     if (process.getuid?.() !== 0 || process.geteuid?.() !== 0) return hold();
     const root = await open(config.cgroupRoot, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
     const processes = new BrokerProcesses(config, root);
-    try { await processes.verify(); return processes; } catch { await root.close(); return hold(); }
+    try { await processes.verify(); return processes; } catch { await processes.closeFile(root); return hold(); }
   }
   async close() {
-    const results = await Promise.allSettled([...this.removalSessions].map(async session => { await session.close(); this.removalSessions.delete(session); }));
-    await this.root.close(); if (results.some(result => result.status === "rejected")) return hold();
+    const results = await Promise.allSettled([
+      ...[...this.removalSessions].map(async session => { await this.closeProofSession(session); this.removalSessions.delete(session); }),
+      ...[...this.failedDescriptors].map(file => this.closeFile(file)),
+    ]);
+    await this.closeFile(this.root); if (results.some(result => result.status === "rejected")) throw new BrokerProcessCleanupFailed(results);
+  }
+  private async closeFile(file: FileHandle) {
+    try { await file.close(); this.failedDescriptors.delete(file); }
+    catch (error) { this.failedDescriptors.add(file); throw new BrokerProcessCleanupFailed(error); }
   }
   private async verify() {
     if (process.getuid?.() !== 0 || process.geteuid?.() !== 0 || await realpath(this.config.cgroupRoot) !== this.config.cgroupRoot) return hold();
@@ -98,7 +109,7 @@ export class BrokerProcesses {
       const metadata = await file.stat({ bigint: true });
       if (metadata.uid !== 0n || (metadata.mode & 0o7777n) !== 0o700n || metadata.ino.toString() !== value.cgroupInode) return hold();
       return file;
-    } catch { await file.close(); return hold(); }
+    } catch { await this.closeFile(file); return hold(); }
   }
   private async members(scope: FileHandle) {
     const path = `/proc/self/fd/${scope.fd}`;
@@ -121,7 +132,7 @@ export class BrokerProcesses {
       if (name !== `crew-attempt-${attemptId}`) return hold();
       const metadata = await lstat(join(this.path, name), { bigint: true });
       const identity = scopeIdentity.parse({ attemptId, cgroupInode: metadata.ino.toString() }), file = await this.scope(identity);
-      try { inventory.push(inventoryEntry.parse({ ...identity, ...await this.members(file) })); } finally { await file.close(); }
+      try { inventory.push(inventoryEntry.parse({ ...identity, ...await this.members(file) })); } finally { await this.closeFile(file); }
     }
     return inventory.sort((a, b) => a.attemptId.localeCompare(b.attemptId));
   }
@@ -212,12 +223,12 @@ export class BrokerProcesses {
       if (canonicalDigest((await actor(ready.pid)).identity) !== canonicalDigest(handle.supervisor) ||
         canonicalDigest((await actor(ready.childPid)).identity) !== canonicalDigest(handle.worker)) return hold();
       return handle;
-    } catch (error) { return hold(error); } finally { await file.close(); }
+    } catch (error) { return hold(error); } finally { await this.closeFile(file); }
   }
   async discoverScope(input: unknown) {
     const value = scopeIdentity.parse(input), file = await this.scope(value);
     try { return brokerScope.parse({ ...value, bootId: (await actor(process.pid)).identity.bootId, credentialUid: this.config.credentialUid }); }
-    finally { await file.close(); }
+    finally { await this.closeFile(file); }
   }
   async proveDeath(input: unknown) { return this.death(input, false); }
   async proveReadRemoval(input: unknown) {
@@ -238,7 +249,7 @@ export class BrokerProcesses {
     await this.closeProofSessions();
     let session;
     try { session = await BrokerRemovalSession.resumeNeverLaunched({ ...input, proof, cgroupRoot: this.config.cgroupRoot }); }
-    catch (error) { if (error instanceof BrokerRemovalFailure) this.removalSessions.add(error.session); throw error; }
+    catch (error) { if (error instanceof BrokerRemovalFailure) { this.removalSessions.add(error.session); throw new BrokerProcessCleanupFailed(error); } throw error; }
     await this.assertClosedAbsent(session); return proof;
   }
   async certifyNeverLaunched(input: { terminal: unknown; lease: unknown }) {
@@ -247,18 +258,18 @@ export class BrokerProcesses {
     await this.closeProofSessions();
     let session;
     try { session = await BrokerRemovalSession.neverLaunched({ ...input, lease, cgroupRoot: this.config.cgroupRoot }); }
-    catch (error) { if (error instanceof BrokerRemovalFailure) this.removalSessions.add(error.session); throw error; }
+    catch (error) { if (error instanceof BrokerRemovalFailure) { this.removalSessions.add(error.session); throw new BrokerProcessCleanupFailed(error); } throw error; }
     try { const proof = await session.certifyNeverLaunched(input.terminal); await session.assertAbsent(); return proof; }
     finally { await this.closeProofSession(session); }
   }
   private async closeProofSessions() {
-    for (const prior of this.removalSessions) { await prior.close(); this.removalSessions.delete(prior); }
+    for (const prior of this.removalSessions) { await this.closeProofSession(prior); this.removalSessions.delete(prior); }
   }
   private async proveRemoval(plan: unknown) {
     await this.closeProofSessions();
     let session;
     try { session = await BrokerRemovalSession.resume({ cgroupRoot: this.config.cgroupRoot, plan }); }
-    catch (error) { if (error instanceof BrokerRemovalFailure) this.removalSessions.add(error.session); throw error; }
+    catch (error) { if (error instanceof BrokerRemovalFailure) { this.removalSessions.add(error.session); throw new BrokerProcessCleanupFailed(error); } throw error; }
     await this.assertClosedAbsent(session);
   }
   private async assertClosedAbsent(session: BrokerRemovalSession) {
@@ -266,7 +277,7 @@ export class BrokerProcesses {
     finally { await this.closeProofSession(session); }
   }
   private async closeProofSession(session: BrokerRemovalSession) {
-    try { await session.close(); } catch (error) { this.removalSessions.add(session); throw error; }
+    try { await session.close(); } catch (error) { this.removalSessions.add(session); throw new BrokerProcessCleanupFailed(error); }
   }
   async terminate(input: unknown) { return this.death(input, true); }
   /** A crash can lose Ready before its durable handle. Discover and kill that
@@ -290,7 +301,7 @@ export class BrokerProcesses {
       }
       if (kill) {
         const control = await open(`/proc/self/fd/${file.fd}/cgroup.kill`, constants.O_WRONLY | constants.O_NOFOLLOW);
-        try { await control.writeFile("1"); } finally { await control.close(); }
+        try { await control.writeFile("1"); } finally { await this.closeFile(control); }
       }
       const deadline = Date.now() + (kill ? 10000 : 0);
       for (;;) {
@@ -308,6 +319,6 @@ export class BrokerProcesses {
         observedBy: (await actor(process.pid)).identity, observedAt: new Date().toISOString(), procsEmpty: true, populated: false,
         observedProcesses: originals, observedProcessesGone: true };
       return brokerDeath.parse({ ...evidence, evidenceDigest: canonicalDigest(evidence) });
-    } catch (error) { return hold(error); } finally { await file.close(); }
+    } catch (error) { if (error instanceof BrokerProcessCleanupFailed) throw error; return hold(error); } finally { await this.closeFile(file); }
   }
 }
