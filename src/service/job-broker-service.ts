@@ -1,4 +1,3 @@
-import { createServer } from "node:http";
 import { createConnection } from "node:net";
 import { constants } from "node:fs";
 import { chmod, chown, lstat, open, realpath, unlink } from "node:fs/promises";
@@ -19,6 +18,7 @@ import { brokerApiReply, brokerApiRequest, brokerClientConfiguration, brokerRepl
 import { jobBrokerConfiguration, jobBrokerPolicyDigest } from "./job-broker-configuration.ts";
 import { brokerArtifactRead, brokerArtifactSelection } from "./job-broker-artifact-contract.ts";
 import { brokerCandidateRead } from "./job-candidate-stream.ts";
+import { brokerHttpServer } from "./job-broker-http.ts";
 
 const hold = () => new BrokerStateRefused("broker_recovery_required");
 function rootRequired() { if (process.getuid?.() !== 0 || process.geteuid?.() !== 0 || process.getgid?.() !== 0 || process.getegid?.() !== 0) throw hold(); }
@@ -88,7 +88,7 @@ export async function jobBrokerServer(broker: JobBroker, input: unknown) {
     await unlink(config.socket);
   } catch (error) { if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error; }
   await chown(directory, 0, config.clientGid); await chmod(directory, 0o750);
-  const server = createServer({ maxHeaderSize: 4096 }, async (request, response) => {
+  const server = brokerHttpServer(async (request, response, classify) => {
     const send = (status: number, body: unknown) => {
       if (response.destroyed) return; if (response.headersSent) { response.destroy(); return; }
       const encoded = JSON.stringify(body); if (Buffer.byteLength(encoded) > maximumBrokerReplyBytes) throw hold();
@@ -102,6 +102,7 @@ export async function jobBrokerServer(broker: JobBroker, input: unknown) {
       if (request.url === "/v1/broker/candidate") {
         const read = brokerCandidateRead.parse(decoded), digest = canonicalDigest(read.candidate);
         if (canonicalDigest(read.expectedIdentity) !== canonicalDigest(config.identity)) throw new BrokerStateRefused("broker_conflict");
+        if (!classify("ordinary")) throw new BrokerStateRefused("broker_busy");
         const disconnected = new AbortController(), closed = () => { if (!response.writableFinished) disconnected.abort(); };
         response.once("close", closed);
         try {
@@ -116,6 +117,7 @@ export async function jobBrokerServer(broker: JobBroker, input: unknown) {
       if (request.url === "/v1/broker/artifact") {
         const read = brokerArtifactRead.parse(decoded), descriptor = brokerArtifactSelection(read);
         if (canonicalDigest(read.expectedIdentity) !== canonicalDigest(config.identity)) throw new BrokerStateRefused("broker_conflict");
+        if (!classify("ordinary")) throw new BrokerStateRefused("broker_busy");
         const disconnected = new AbortController(), closed = () => { if (!response.writableFinished) disconnected.abort(); };
         response.once("close", closed);
         try {
@@ -129,6 +131,7 @@ export async function jobBrokerServer(broker: JobBroker, input: unknown) {
       }
       const call = brokerApiRequest.parse(decoded);
       if (canonicalDigest(call.expectedIdentity) !== canonicalDigest(config.identity)) throw new BrokerStateRefused("broker_conflict");
+      if (!classify(call.action === "terminate" || call.action === "quiesce" ? "control" : "ordinary")) throw new BrokerStateRefused("broker_busy");
       let body: object;
       switch (call.action) {
         case "inventory": body = { action: call.action, coverage: await broker.inventory() }; break;
@@ -151,9 +154,8 @@ export async function jobBrokerServer(broker: JobBroker, input: unknown) {
       else send(503, { code: "broker_recovery_required" });
     }
   });
-  server.maxConnections = 32; server.maxRequestsPerSocket = 1; server.requestTimeout = 5000; server.headersTimeout = 5000; server.keepAliveTimeout = 1000;
   await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(config.socket, () => { server.off("error", reject); resolve(); }); });
-  try { await chown(config.socket, 0, config.clientGid); await chmod(config.socket, 0o660); } catch (error) { server.close(); throw error; }
+  try { await chown(config.socket, 0, config.clientGid); await chmod(config.socket, 0o660); } catch (error) { await server.stop(); throw error; }
   return server;
 }
 
@@ -165,12 +167,14 @@ if (import.meta.main) {
     const server = await jobBrokerServer(opened.broker, opened.api).catch(async error => { await opened.close(); throw error; });
     let closing = false;
     const shutdown = () => { if (closing) return; closing = true;
-      const stopped = new Promise<void>(resolve => server.close(() => resolve()));
-      void Promise.allSettled([opened.close(), stopped]).then(results => {
+      const stopped = server.stop();
+      void (async () => {
+        const results = await Promise.allSettled([opened.broker.shutdown(), stopped]);
+        results.push(...await Promise.allSettled([opened.close()]));
         if (results.some(result => result.status === "rejected")) {
           process.stderr.write('{"event":"crew.broker.shutdown_refused","code":"broker_recovery_required"}\n'); process.exitCode = 1;
         }
-      });
+      })();
     };
     process.once("SIGTERM", shutdown); process.once("SIGINT", shutdown);
     process.stderr.write('{"event":"crew.broker.ready"}\n');

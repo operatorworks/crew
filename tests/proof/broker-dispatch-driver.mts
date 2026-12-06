@@ -89,7 +89,7 @@ function intent(commit: boolean) {
 }
 let evidence: unknown;
 let stopPromise: Promise<void> | null = null;
-const stopTransport = () => stopPromise ??= new Promise<void>(resolve => server.close(() => resolve()));
+const stopTransport = () => stopPromise ??= server.stop();
 let orphan: ReturnType<typeof spawn> | null = null, orphanClosed: Promise<unknown[]> | null = null, shutdownHeld = false;
 try {
   await assert.rejects(jobBrokerServer(opened.broker, opened.api), /broker_busy/);
@@ -433,7 +433,9 @@ try {
   process.stderr.write(JSON.stringify({event:"owned_dispatch_proof_failed",message:error instanceof Error?error.message.slice(0,1024):"unknown",stack:error instanceof Error?error.stack?.slice(0,4096):null})+"\n");
   throw error;
 } finally {
-  const results = await Promise.allSettled([opened.close(), stopTransport(), pool.end(), (async () => { if (orphan) { orphan.stdin?.destroy(); orphan.kill("SIGKILL"); if (orphanClosed) await orphanClosed; } })()]);
+  const results = await Promise.allSettled([opened.broker.shutdown(), stopTransport(), pool.end(), (async () => { if (orphan) { orphan.stdin?.destroy(); orphan.kill("SIGKILL"); if (orphanClosed) await orphanClosed; } })()]);
+  const closed = await Promise.allSettled([opened.close()]);
+  if (closed[0].status === "rejected" && !shutdownHeld) throw closed[0].reason;
   for (const [index, result] of results.entries()) if (result.status === "rejected" && !(index === 0 && shutdownHeld)) throw result.reason;
   await rm(socketParent, { recursive: true }); await rm(servicePath);
 }

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { createServer } from "node:http";
+import { createServer, request as httpRequest } from "node:http";
+import { setImmediate } from "node:timers/promises";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,6 +15,91 @@ import { openJobBroker, readJobBrokerConfiguration, jobBrokerServer } from "../.
 import { syntheticPushReadback } from "./job-push-readback-fixture.ts";
 import { pushReadPermissionTarget } from "../../src/service/job-push-readback-contract.ts";
 import { brokerInventoryPolicy } from "../../src/service/job-broker-process-contract.ts";
+import { brokerHttpPolicy, brokerHttpServer } from "../../src/service/job-broker-http.ts";
+
+for (const disconnect of [true, false]) test(`HTTP work stays bounded with 32 ${disconnect ? "disconnected" : "connected"} unfinished ordinary requests`, { timeout: 15000 }, async () => {
+  const release = Promise.withResolvers<void>();
+  const started = Array.from({ length: brokerHttpPolicy.ordinary }, () => Promise.withResolvers<void>());
+  let ordinary = 0, controls = 0, sockets = 0;
+  const server = brokerHttpServer(async (request, response, classify) => {
+    for await (const _chunk of request) { /* Consume the actual request body before classification. */ }
+    const control = request.url === "/stop";
+    if (!classify(control ? "control" : "ordinary")) { response.writeHead(429); response.end(); return; }
+    if (control) { controls++; response.end(); return; }
+    const index = ordinary++; started[index]?.resolve();
+    await release.promise; response.end();
+  });
+  server.on("connection", socket => { sockets++; socket.once("close", () => sockets--); });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address(); if (!address || typeof address === "string") assert.fail();
+  const clients: ReturnType<typeof call>[] = [];
+  function call(path: string) {
+    const result = Promise.withResolvers<number>();
+    const request = httpRequest({ hostname: "127.0.0.1", port: typeof address === "object" && address ? address.port : 0, path, method: "POST", agent: false }, response => {
+      response.resume(); response.once("end", () => result.resolve(response.statusCode ?? 0));
+    });
+    request.once("error", () => result.resolve(0));
+    const closed = new Promise<void>(resolve => request.once("close", resolve));
+    request.end("{}");
+    return { request, result: result.promise, closed };
+  }
+  try {
+    for (let index = 0; index < started.length; index++) {
+      const client = call("/ordinary"); clients.push(client); await started[index].promise;
+      if (disconnect) { client.request.destroy(); await client.closed; }
+    }
+    if (disconnect) {
+      for (let turns = 0; sockets && turns < 100; turns++) await setImmediate();
+      assert.equal(sockets, 0);
+    } else assert.equal(sockets, brokerHttpPolicy.ordinary);
+    assert.equal(await call("/ordinary").result, 429);
+    assert.equal(ordinary, brokerHttpPolicy.ordinary, "An overflow request must not enter ordinary work");
+    assert.equal(await call("/stop").result, 200);
+    assert.equal(controls, 1, "Accepted control reaches its handler while all ordinary work is stalled");
+    let stopped = false;
+    const stopping = server.stop(); assert.equal(server.stop(), stopping);
+    void stopping.then(() => { stopped = true; });
+    await setImmediate(); assert.equal(stopped, false, "Socket closure cannot release unfinished handlers");
+    release.resolve(); await stopping;
+    if (!disconnect) assert.deepEqual(await Promise.all(clients.map(client => client.result)), Array.from({ length: started.length }, () => 200));
+  } finally {
+    release.resolve(); for (const client of clients) client.request.destroy();
+    await server.stop();
+  }
+});
+
+test("HTTP classification has four nonqueued body readers and shutdown joins their real completion", { timeout: 15000 }, async () => {
+  const started = Array.from({ length: brokerHttpPolicy.control }, () => Promise.withResolvers<void>());
+  let readers = 0;
+  const server = brokerHttpServer(async (request, response, classify) => {
+    started[readers++]?.resolve();
+    for await (const _chunk of request) { /* Hold the registered reader until its real body ends. */ }
+    if (!classify("ordinary")) { response.writeHead(429); response.end(); return; }
+    response.end();
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address(); if (!address || typeof address === "string") assert.fail();
+  const clients = [];
+  try {
+    for (let index = 0; index < started.length; index++) {
+      const request = httpRequest({ hostname: "127.0.0.1", port: address.port, method: "POST", agent: false, headers: { "content-length": "1" } });
+      request.on("error", () => {}); request.on("response", response => response.resume());
+      clients.push(request); request.flushHeaders(); await started[index].promise;
+    }
+    const status = await new Promise<number>((resolve, reject) => {
+      const request = httpRequest({ hostname: "127.0.0.1", port: address.port, method: "POST", agent: false }, response => {
+        response.resume(); response.once("end", () => resolve(response.statusCode ?? 0));
+      });
+      request.once("error", reject); request.end();
+    });
+    assert.equal(status, 429); assert.equal(readers, brokerHttpPolicy.control);
+    const stopping = server.stop();
+    for (const request of clients) request.end("x");
+    await stopping; assert.equal(readers, brokerHttpPolicy.control);
+  } finally {
+    for (const request of clients) request.destroy(); await server.stop();
+  }
+});
 
 const identity = () => ({ installationId: randomUUID(), instanceId: randomUUID(), policyDigest: "f".repeat(64) });
 test("coverage accepts the native per-scope PID bound and rejects an oversized scope without truncation", () => {
