@@ -58,7 +58,7 @@ export async function qualifyBrokerDispatch(workspaces: z.infer<typeof workspace
       api: { socket: "/var/lib/crew-broker-api-proof/broker.sock", clientGid: 4000 } };
     if(sql.watch){
       await writeFile(path,JSON.stringify({base:serviceConfig,endpoint:sql.watch}),{mode:0o600});
-      child=spawn(prefix+"/bin/job-broker-service-launch",[state,prefix+"/bin/node",prefix+"/tests/proof/broker-watch-driver.mts",path],{env:{},stdio:["ignore","pipe","pipe"]});
+      child=spawn(prefix+"/bin/node",[prefix+"/tests/proof/broker-watch-driver.mts","--config",path],{env:{},stdio:["ignore","pipe","pipe"]});
       closed=once(child,"close");let out="",err="";
       child.stdout?.on("data",value=>{out+=value.toString();assert.ok(Buffer.byteLength(out)<32768);});
       child.stderr?.on("data",value=>{err+=value.toString();assert.ok(Buffer.byteLength(err)<65536);});

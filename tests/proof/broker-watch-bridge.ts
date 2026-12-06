@@ -41,7 +41,7 @@ export async function watchBrokerBridge(options:{configure(binding:z.infer<typeo
   const start=()=>{
     if(started)return;started=true;
     qualification=(async()=>{
-      await test("actual Root watch reads retain SQL claims, enforce four workers and reuse cleaned slots without inference",async t=>{
+      await test("actual Root watch reads enforce four workers and survive manager death without replay or inference",async t=>{
         try{
           const contexts:Context[]=[];
           async function verifyReaders(){
@@ -100,8 +100,36 @@ export async function watchBrokerBridge(options:{configure(binding:z.infer<typeo
             }finally{barrier.release();}
             for(const target of running)await complete(target);
             await call({kind:"dispatch",target:overflow});await complete(overflow);
+            process.stderr.write(JSON.stringify({event:"owned_watch_capacity_reused",reads:22})+"\n");
+            const interrupted=await Promise.all(contexts.map(context=>reserve(context))),lost=interrupted.slice(0,4),afterRestart=interrupted[4];assert.ok(afterRestart);
+            const deathBarrier=options.hold();
+            try{
+              for(const target of lost)await call({kind:"dispatch",target});await deathBarrier.observed();
+              for(const target of lost){
+                const {rows:[row]}=await f.pool.query("SELECT claim FROM birbcrew_ts.job_watch_read_claims WHERE read_id=$1",[target.readId]);
+                const claim=brokerWatchClaim.parse(codingJson.read(row.claim));assert.deepEqual(claim.target,target);assert.equal(nonces.has(claim.nonce),false);nonces.add(claim.nonce);
+              }
+              assert.deepEqual(await call({kind:"restart"}),{killed:"SIGKILL",reopened:true});
+              const recovered=brokerCoverage.parse(await call({kind:"inventory"}));
+              assert.equal(recovered.watchReads?.length,4);assert.ok(recovered.watchReads?.every(read=>read.phase==="interrupted"));
+              assert.equal(recovered.scopes.length,4);assert.ok(recovered.scopes.every(scope=>!scope.populated && scope.pids.length===0));
+              assert.deepEqual(recovered.orphanedScopes,[]);assert.deepEqual(recovered.changedScopes,[]);
+              await call({kind:"overflow",target:afterRestart});
+              assert.equal((await f.pool.query("SELECT 1 FROM birbcrew_ts.job_watch_read_claims WHERE read_id=$1",[afterRestart.readId])).rowCount,0);
+              for(const target of lost){
+                const result=brokerWatchStatus.parse(await call({kind:"status",target}));assert.equal(result.kind,"settled");if(result.kind!=="settled")assert.fail();
+                assert.deepEqual(result.observation,{kind:"deferred",reason:"github_unavailable",retryAfterMs:0});
+                assert.deepEqual(await call({kind:"dispatch",target}),result);
+                assert.deepEqual(await call({kind:"retire",target}),result,"A manager restart cannot acknowledge a Node result");
+                await f.store.transaction(db=>reads.recordReadFailure(db,{ownerId:target.ownerId,jobId:target.jobId,watchId:target.watchId,readId:target.readId,reason:"github_unavailable",retryAfterMs:0}));
+                const removed=brokerWatchStatus.parse(await call({kind:"retire",target}));assert.equal(removed.kind,"removed");
+                assert.deepEqual(await call({kind:"retire",target}),removed);assert.deepEqual(await call({kind:"dispatch",target}),removed);
+                assert.ok((await f.pool.query("SELECT retired_at FROM birbcrew_ts.job_watch_read_claims WHERE read_id=$1",[target.readId])).rows[0].retired_at);
+              }
+            }finally{deathBarrier.release();}
+            await call({kind:"dispatch",target:afterRestart});await complete(afterRestart);
             const saved=z.object({slots:z.array(z.object({slot:z.int(),epoch:z.int(),active:z.boolean()})).length(4),privateBytes:z.int().positive(),actualPrivateRemoval:z.literal(true)}).parse(await call({kind:"snapshot"}));
-            assert.equal(saved.slots[0]?.epoch,19);assert.ok(saved.slots.slice(1).every(slot=>slot.epoch===1));assert.ok(saved.slots.every(slot=>!slot.active));assert.ok(saved.privateBytes<8192);
+            assert.equal(saved.slots[0]?.epoch,21);assert.ok(saved.slots.slice(1).every(slot=>slot.epoch===2));assert.ok(saved.slots.every(slot=>!slot.active));assert.ok(saved.privateBytes<8192);
             assert.deepEqual(contexts.map(context=>context.f.requests()),requests);assert.equal(Number((await f.pool.query("SELECT count(*) AS n FROM birbcrew_ts.job_model_segments")).rows[0].n),modelCount);
             assert.deepEqual((await f.pool.query("SELECT slot,job_id,generation FROM birbcrew_ts.job_execution_slots ORDER BY slot")).rows,slots);
             assert.equal(nonces.size,watchProofReadCount);
@@ -145,6 +173,7 @@ export async function watchBrokerBridge(options:{configure(binding:z.infer<typeo
   server.listen(0,"127.0.0.1");await once(server,"listening");const address=server.address();assert.ok(address && typeof address!=="string");
   return {configuration:{endpoint:"http://watch-proof.internal/commands",token},mapping:{"watch-proof.internal:80":`127.0.0.1:${address.port}`},
     async verify(){await qualification;assert.ok(finished && passed);assert.equal(pending.size,0);return {actualWatchReads:watchProofReadCount,actualSqlClaims:watchProofReadCount,actualRetirements:watchProofReadCount,
-      concurrentReaders:4,validFifthRefusedWithoutSqlClaim:true,sameFifthTargetLaterCompleted:true,modelRequests:0,codingSlotAcquisitions:0,publicationProducerKernelFacts:"controlled"};},
+      concurrentReaders:4,validFifthRefusedWithoutSqlClaim:true,sameFifthTargetLaterCompleted:true,actualManagerSigkillReopen:true,interruptedReadersRetired:4,
+      modelRequests:0,codingSlotAcquisitions:0,publicationProducerKernelFacts:"controlled"};},
     async close(){closing=true;for(const reply of pending.values())reply.reject(new Error("Owned watch bridge closed"));reader?.destroy();server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));await qualification;}};
 }

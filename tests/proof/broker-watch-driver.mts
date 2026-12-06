@@ -1,23 +1,44 @@
 import assert from "node:assert/strict";
 import { readFile,lstat,mkdir,writeFile } from "node:fs/promises";
 import { join,dirname } from "node:path";
+import { spawn } from "node:child_process";
 import { z } from "zod";
-import { openJobBroker,jobBrokerServer } from "../../src/service/job-broker-service.ts";
 import { JobBrokerClient,BrokerClientRefused } from "../../src/service/job-broker-client.ts";
-import { jobBrokerConfiguration } from "../../src/service/job-broker-configuration.ts";
+import { jobBrokerConfiguration,jobBrokerPolicyDigest } from "../../src/service/job-broker-configuration.ts";
 import { brokerWatchJournal } from "../../src/service/job-watch-journal-contract.ts";
-import { brokerCoverage } from "../../src/service/job-broker-api-contract.ts";
 import { watchProofEndpoint,watchRootResponse,watchProofReadCount } from "./broker-watch-proof-contract.ts";
 
 assert.equal(process.getuid?.(),0);assert.equal(process.argv[2],"--config");
 const config=z.strictObject({base:jobBrokerConfiguration,endpoint:watchProofEndpoint}).parse(JSON.parse(await readFile(process.argv[3],"utf8")));
-let opened:Awaited<ReturnType<typeof openJobBroker>>|null=null,server:Awaited<ReturnType<typeof jobBrokerServer>>|null=null,client:JobBrokerClient|null=null;
-let removals=0;
+let client:JobBrokerClient|null=null,manager:ReturnType<typeof launch>|null=null;
+let removals=0,restarts=0;
+const serviceConfig=join(dirname(config.base.directory),"watch-service-config.json");
+function launch(script:string){
+  const child=spawn(join(dirname(config.base.dispatch.launcher),"job-broker-service-launch"),
+    [config.base.directory,config.base.dispatch.node,join(dirname(config.base.dispatch.watchWorker),script),serviceConfig],{env:{},stdio:["ignore","pipe","pipe"]});
+  const ready=Promise.withResolvers<void>(),exit=Promise.withResolvers<{code:number|null;signal:NodeJS.Signals|null}>();
+  let stdout="",stderr="";
+  const timer=setTimeout(()=>{ready.reject(new Error("Owned Root service did not become ready"));child.kill("SIGKILL");},15000);
+  child.stdout.on("data",bytes=>{stdout+=bytes.toString();assert.ok(Buffer.byteLength(stdout)<32768);});
+  child.stderr.on("data",bytes=>{
+    stderr+=bytes.toString();assert.ok(Buffer.byteLength(stderr)<65536);
+    if(stderr.split("\n").includes('{"event":"crew.broker.ready"}')){clearTimeout(timer);ready.resolve();}
+  });
+  child.once("error",error=>{clearTimeout(timer);ready.reject(error);exit.reject(error);});
+  child.once("close",(code,signal)=>{clearTimeout(timer);ready.reject(new Error(`Owned Root service exited: ${stderr.slice(-6000)}`));exit.resolve({code,signal});});
+  ready.promise.catch(()=>{});exit.promise.catch(()=>{});
+  return {child,ready:ready.promise,exit:exit.promise,output:()=>stdout,diagnostics:()=>stderr};
+}
+async function stopManager(){
+  if(!manager)return;const current=manager;manager=null;current.child.kill("SIGTERM");
+  const timer=setTimeout(()=>current.child.kill("SIGKILL"),20000);
+  try{const exit=await current.exit;assert.deepEqual(exit,{code:0,signal:null},current.diagnostics());}finally{clearTimeout(timer);}
+}
 const rpc=async(body:unknown):Promise<unknown>=>{
   const response=await fetch(config.endpoint.endpoint,{method:"POST",headers:{"Content-Type":"application/json",Authorization:`Bearer ${config.endpoint.token}`},
     body:JSON.stringify(body),signal:AbortSignal.timeout(240000)});assert.equal(response.status,200);return response.json();
 };
-const active=()=>{if(!opened || !client)throw new Error("Watch Root is not open");return {opened,client};};
+const active=()=>{if(!manager || !client)throw new Error("Watch Root is not open");return {client};};
 try{
   for(;;){
     const next=watchRootResponse.parse(await rpc({kind:"next"}));
@@ -27,21 +48,23 @@ try{
       const command=next.command;let result:unknown;
       switch(command.kind){
         case "initialize":{
-          assert.equal(opened,null);await mkdir(dirname(config.base.api.socket),{recursive:true,mode:0o750});
-          opened=await openJobBroker({...config.base,databaseUrl:command.databaseUrl,installationId:command.installationId,instanceId:command.instanceId},"initialize");
-          server=await jobBrokerServer(opened.broker,opened.api);client=new JobBrokerClient(opened.api);result={initialized:true};break;
+          assert.equal(manager,null);await mkdir(dirname(config.base.api.socket),{recursive:true,mode:0o750});
+          const selected=jobBrokerConfiguration.parse({...config.base,databaseUrl:command.databaseUrl,installationId:command.installationId,instanceId:command.instanceId});
+          await writeFile(serviceConfig,JSON.stringify(selected),{mode:0o600});
+          const initializer=launch("job-broker-initialize.ts");assert.deepEqual(await initializer.exit,{code:0,signal:null},initializer.diagnostics());
+          const identity={installationId:selected.installationId,instanceId:selected.instanceId,policyDigest:jobBrokerPolicyDigest(selected)};
+          assert.deepEqual(z.object({event:z.literal("crew.broker.initialized"),identity:z.unknown()}).parse(JSON.parse(initializer.output())).identity,identity);
+          manager=launch("job-broker-service.ts");await manager.ready;
+          client=new JobBrokerClient({...selected.api,identity});result={initialized:true};break;
         }
         case "dispatch":result=await active().client.watchDispatch(command.target);break;
         case "status":result=await active().client.watchStatus(command.target);break;
-        case "inventory":{
-          try{result=await active().client.inventory();}
-          catch(error){
-            const direct=await active().opened.broker.inventory();
-            const parsed=brokerCoverage.safeParse(direct);
-            process.stderr.write(JSON.stringify({event:"owned_watch_inventory_failed",schemaValid:parsed.success,
-              issues:parsed.success?[]:parsed.error.issues,scopes:direct.scopes.length,watchReads:direct.watchReads?.map(read=>({slot:read.slot,phase:read.phase}))})+"\n");
-            throw error;
-          }break;
+        case "inventory":result=await active().client.inventory();break;
+        case "restart":{
+          assert.ok(manager);const prior:ReturnType<typeof launch>=manager;assert.equal(prior.child.kill("SIGKILL"),true);
+          assert.deepEqual(await prior.exit,{code:null,signal:"SIGKILL"});
+          manager=launch("job-broker-service.ts");await manager.ready;restarts++;
+          result={killed:"SIGKILL",reopened:true};break;
         }
         case "overflow":await assert.rejects(active().client.watchDispatch(command.target),error=>error instanceof BrokerClientRefused && error.code==="broker_busy");result={overflowRefused:true};break;
         case "retire":{
@@ -62,7 +85,7 @@ try{
           assert.equal(coverage.scopes.length,0);assert.equal(removals,watchProofReadCount);
           result={slots:saved.slots.map(slot=>({slot:slot.slot,epoch:slot.epoch,active:slot.attempt!==null})),privateBytes:(await lstat(path)).size,actualPrivateRemoval:true};break;
         }
-        case "shutdown":await server?.stop();server=null;await opened?.close();opened=null;client=null;result={closed:true};break;
+        case "shutdown":await stopManager();client=null;result={closed:true};break;
       }
       await rpc({kind:"result",id:next.id,result});
     }catch(error){
@@ -70,5 +93,5 @@ try{
       await rpc({kind:"failed",id:next.id,message:error instanceof Error?error.message.slice(0,2048):"Root watch failed"});
     }
   }
-  process.stdout.write(JSON.stringify({actualRootWatch:"passed",actualPrivateRemovals:removals})+"\n");
-}finally{await server?.stop();await opened?.close();}
+  assert.equal(restarts,1);process.stdout.write(JSON.stringify({actualRootWatch:"passed",actualPrivateRemovals:removals})+"\n");
+}finally{await stopManager();}
