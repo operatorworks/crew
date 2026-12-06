@@ -1,0 +1,302 @@
+import { randomUUID } from "node:crypto";
+import type { PoolClient } from "pg";
+import { z } from "zod";
+import { githubRepositorySchema } from "@birbcrew/client/contract";
+import { canonicalDigest } from "./canonical-json.ts";
+import { codingJson } from "./coding-json.ts";
+import { JobStore } from "./job-store.ts";
+import { OperationRefused } from "./job-operations.ts";
+import { codingJobKey } from "./job-workflow-protocol.ts";
+import { githubPullBinding, githubRepositoryName } from "./job-github-contract.ts";
+import { watchFeedback, type JobWatchFeedback } from "./job-watch-feedback.ts";
+import { jobWatchKey, jobWatchRegistration, jobWatchRecord, jobWatchRead, jobWatchReadDescriptor, jobWatchCycle, jobWatchCollection, jobWatchCycleCompletion, jobWatchReadFailure,
+  jobWatchPolicy, type JobWatchRecord } from "./job-watch-contract.ts";
+
+const watchColumns = `owner_id AS "ownerId",job_id AS "jobId",watch_id AS "watchId",registration,lifecycle,mode,
+  revision::float8 AS revision,read_sequence::float8 AS "readSequence",active_read_id AS "activeReadId",active_cycle_id AS "activeCycleId",
+  head_sha AS "headSha",cache,observation_digest AS "observationDigest",next_poll_at AS "nextPollAt",last_success_at AS "lastSuccessAt",
+  unchanged_count AS "unchangedCount",error_count AS "errorCount",last_error AS "lastError",last_error_at AS "lastErrorAt",
+  coalesce_due_at AS "coalesceDueAt",retry_due_at AS "retryDueAt",budget_reset_at AS "budgetResetAt"`;
+const readColumns = `watch_id AS "watchId",read_id AS "readId",sequence::float8 AS sequence,purpose,request,request_digest AS "requestDigest",
+  state,observation_digest AS "observationDigest",head_sha AS "headSha",remote_lifecycle AS "remoteLifecycle",completed_at AS "completedAt"`;
+const cycleColumns = `watch_id AS "watchId",cycle_id AS "cycleId",cause_kind AS "causeKind",cause_key AS "causeKey",read_id AS "readId",
+  head_sha AS "headSha",state,consumed_at AS "consumedAt",deadline,max_tokens AS "maxTokens",max_tools AS "maxTools",
+  reserved_tokens AS "reservedTokens",reserved_tools AS "reservedTools",push_operation_id AS "pushOperationId",finished_at AS "finishedAt"`;
+const conflict = () => new OperationRefused("operation_conflict");
+const iso = (value: unknown) => value === null ? null : z.date().parse(value).toISOString();
+function watchRow(row: Record<string, unknown>) {
+  return jobWatchRecord.parse({ ...row, registration: codingJson.read(row.registration), cache: codingJson.read(row.cache),
+    nextPollAt: iso(row.nextPollAt), lastSuccessAt: iso(row.lastSuccessAt), lastErrorAt:iso(row.lastErrorAt),coalesceDueAt: iso(row.coalesceDueAt),
+    retryDueAt: iso(row.retryDueAt), budgetResetAt: iso(row.budgetResetAt) });
+}
+function family(finding: JobWatchFeedback) {
+  const source = finding.source;
+  return canonicalDigest(source.feed === "check" ? { feed: source.feed, app: source.value.app.id, name: source.value.name } :
+    source.feed === "status" ? { feed: source.feed, context: source.value.context } : { feed: source.feed, id: source.value.id });
+}
+
+/** SQL owns watch scheduling and repair admission. These methods run in the
+ * caller's transaction; no method loads credentials, acquires execution, or
+ * calls a model. The supervised read boundary supplies completed collections. */
+export class JobWatch {
+  private readonly jobs = new JobStore();
+  private async lock(db: PoolClient, input: unknown) {
+    const key = jobWatchKey.parse(input), job = await this.jobs.get(db, key.ownerId, key.jobId, true);
+    const { rows: [row] } = await db.query<Record<string, unknown>>(`SELECT ${watchColumns} FROM birbcrew_ts.job_watches
+      WHERE owner_id=$1 AND job_id=$2 AND watch_id=$3 FOR UPDATE`, [key.ownerId, key.jobId, key.watchId]);
+    if (!row) throw conflict();
+    const { rows: [clock] } = await db.query<{ now: Date }>("SELECT clock_timestamp() AS now");
+    return { key, job, watch: watchRow(row), now: clock.now };
+  }
+  private async wake(db: PoolClient, watch: Pick<JobWatchRecord, "ownerId" | "jobId" | "watchId">) {
+    await db.query(`WITH changed AS (UPDATE birbcrew_ts.job_watches SET revision=revision+1 WHERE watch_id=$3 RETURNING revision)
+      INSERT INTO birbcrew_ts.job_watch_wakeups(owner_id,job_id,watch_id,revision) SELECT $1,$2,$3,revision FROM changed
+      ON CONFLICT(watch_id) DO UPDATE SET revision=excluded.revision`, [watch.ownerId, watch.jobId, watch.watchId]);
+  }
+  async get(db: PoolClient, input: unknown) { return (await this.lock(db, input)).watch; }
+  private async currentBinding(db: PoolClient, watch: JobWatchRecord) {
+    const {rows:[row]}=await db.query<{revision:string;record:unknown}>(`SELECT revision,record FROM birbcrew_ts.job_repository_bindings
+      WHERE owner_id=$1 AND job_id=$2 ORDER BY revision DESC LIMIT 1`,[watch.ownerId,watch.jobId]);
+    const record=z.object({scopeDigest:z.string(),repository:githubRepositorySchema}).safeParse(row?.record);
+    return row!==undefined && Number(row.revision)===watch.registration.bindingRevision && record.success &&
+      record.data.scopeDigest===watch.registration.authorizationDigest && canonicalDigest(record.data.repository)===canonicalDigest(watch.registration.binding.repository);
+  }
+  async register(db: PoolClient, input: unknown) {
+    const key = codingJobKey.parse(input);
+    const { rows: [row] } = await db.query<{ registration: unknown }>("SELECT birbcrew_ts.job_watch_registration($1,$2) AS registration", [key.ownerId, key.jobId]);
+    if (row.registration === null) return null;
+    const registration = jobWatchRegistration.parse(row.registration), registrationDigest = canonicalDigest(registration);
+    const { rows: [prior] } = await db.query<{ watch_id: string; registration_digest: string }>(`SELECT watch_id,registration_digest FROM birbcrew_ts.job_watches
+      WHERE owner_id=$1 AND job_id=$2 AND binding_revision=$3 FOR UPDATE`, [key.ownerId, key.jobId, registration.bindingRevision]);
+    if (prior) {
+      if (prior.registration_digest !== registrationDigest) throw conflict();
+      return this.get(db, { ...key, watchId: prior.watch_id });
+    }
+    // A replaced watch keeps its journal, but cannot dispatch another read or repair.
+    await db.query("UPDATE birbcrew_ts.job_watches SET lifecycle='replaced' WHERE owner_id=$1 AND job_id=$2 AND lifecycle='open'", [key.ownerId,key.jobId]);
+    const watchId = randomUUID();
+    await db.query(`INSERT INTO birbcrew_ts.job_watches(owner_id,job_id,watch_id,binding_revision,registration,registration_digest)
+      VALUES($1,$2,$3,$4,$5,$6)`, [key.ownerId,key.jobId,watchId,registration.bindingRevision,codingJson.stringify(registration),registrationDigest]);
+    await this.wake(db, { ...key, watchId });
+    return this.get(db, { ...key, watchId });
+  }
+  async read(db: PoolClient, input: unknown) {
+    const key = jobWatchKey.extend({ readId: z.uuid() }).parse(input);
+    const { rows: [row] } = await db.query<Record<string, unknown>>(`SELECT ${readColumns},
+      (SELECT cache FROM birbcrew_ts.job_watches w WHERE w.watch_id=r.watch_id) AS "currentCache" FROM birbcrew_ts.job_watch_reads r
+      WHERE watch_id=$1 AND read_id=$2 AND EXISTS(SELECT 1 FROM birbcrew_ts.job_watches w WHERE w.watch_id=r.watch_id AND w.owner_id=$3 AND w.job_id=$4)`,
+    [key.watchId,key.readId,key.ownerId,key.jobId]);
+    if (!row) throw conflict();
+    const {currentCache,...record}=row,descriptor=jobWatchReadDescriptor.parse(codingJson.read(record.request));
+    const request=record.state==="reserved" ? {binding:descriptor.binding,cache:codingJson.read(currentCache)} : null;
+    if(request && (canonicalDigest(request.cache)!==descriptor.cacheDigest || canonicalDigest(request)!==record.requestDigest))throw conflict();
+    return jobWatchRead.parse({ ...record, request, completedAt: iso(record.completedAt) });
+  }
+  async reserveRead(db: PoolClient, input: unknown) {
+    const { purpose, ...key } = jobWatchKey.extend({ purpose: jobWatchRead.shape.purpose.default("poll") }).parse(input);
+    const { watch, job, now } = await this.lock(db, key);
+    if (watch.lifecycle !== "open" || job.desired === "stopped") return { kind: "ended" } as const;
+    if (watch.activeReadId) return { kind: "reserved", read: await this.read(db, { ...key, readId: watch.activeReadId }) } as const;
+    if(!(await this.currentBinding(db,watch)))return {kind:"held"} as const;
+    if (purpose === "poll" && Date.parse(watch.nextPollAt) > now.getTime()) return { kind: "not_due", at: watch.nextPollAt } as const;
+    const request = { binding: watch.registration.binding, cache: watch.cache }, readId = randomUUID();
+    await db.query(`INSERT INTO birbcrew_ts.job_watch_reads(watch_id,read_id,sequence,purpose,request,request_digest)
+      VALUES($1,$2,$3,$4,$5,$6)`, [watch.watchId,readId,watch.readSequence+1,purpose,
+      codingJson.stringify({binding:request.binding,cacheDigest:canonicalDigest(request.cache)}),canonicalDigest(request)]);
+    await db.query("UPDATE birbcrew_ts.job_watches SET read_sequence=read_sequence+1,active_read_id=$2 WHERE watch_id=$1", [watch.watchId,readId]);
+    return { kind: "reserved", read: await this.read(db, { ...key, readId }) } as const;
+  }
+  private async cancelCycles(db: PoolClient, watch: JobWatchRecord) {
+    await db.query(`UPDATE birbcrew_ts.job_watch_cycles SET state=CASE WHEN state='queued' THEN 'cancelled' ELSE 'cancel_requested' END,
+      finished_at=CASE WHEN state='queued' THEN clock_timestamp() ELSE NULL END
+      WHERE watch_id=$1 AND state IN ('queued','running')`, [watch.watchId]);
+    await db.query(`UPDATE birbcrew_ts.job_watch_findings f SET active_cycle_id=NULL FROM birbcrew_ts.job_watch_cycles c
+      WHERE c.watch_id=$1 AND f.watch_id=c.watch_id AND f.active_cycle_id=c.cycle_id AND c.state='cancelled'`, [watch.watchId]);
+    await db.query(`UPDATE birbcrew_ts.job_watches w SET active_cycle_id=NULL WHERE watch_id=$1 AND
+      EXISTS(SELECT 1 FROM birbcrew_ts.job_watch_cycles c WHERE c.cycle_id=w.active_cycle_id AND c.state='cancelled')`, [watch.watchId]);
+  }
+  async recordRead(db: PoolClient, input: unknown) {
+    const { readId, collection, ...key } = jobWatchKey.extend({ readId: z.uuid(), collection: jobWatchCollection }).parse(input);
+    const { watch, job, now } = await this.lock(db, key), read = await this.read(db, { ...key, readId });
+    const observationDigest = canonicalDigest(collection);
+    if (read.state === "applied") {
+      if (read.observationDigest !== observationDigest) throw conflict();
+      return watch;
+    }
+    if (read.state === "discarded") return watch;
+    if (read.state !== "reserved" || watch.activeReadId !== readId) throw conflict();
+    if (watch.lifecycle !== "open" || job.desired === "stopped" || !(await this.currentBinding(db,watch))) {
+      await db.query("UPDATE birbcrew_ts.job_watch_reads SET state='discarded',completed_at=clock_timestamp() WHERE read_id=$1",[readId]);
+      await db.query("UPDATE birbcrew_ts.job_watches SET active_read_id=NULL,lifecycle=CASE WHEN lifecycle='open' THEN $2 ELSE lifecycle END WHERE watch_id=$1",[watch.watchId,job.desired==="stopped" ? "stopped" : "replaced"]);
+      return this.get(db,key);
+    }
+    const binding = watch.registration.binding, pull = collection.feeds.pull, expected = binding.registration;
+    if (collection.cache.bindingDigest !== canonicalDigest(binding) || !githubPullBinding(pull,binding.repository) ||
+        pull.id !== expected.id || pull.node_id !== expected.nodeId || pull.number !== expected.number ||
+        pull.base.repo?.id !== expected.repositoryId || pull.head.repo?.id !== expected.repositoryId ||
+        pull.head.repo.full_name.toLowerCase() !== githubRepositoryName(binding.repository) || pull.head.ref !== binding.head || pull.base.ref !== binding.base) throw conflict();
+    const lifecycle = pull.merged_at !== null ? "merged" : pull.state === "closed" ? "closed_unmerged" : "open";
+    if (lifecycle !== "open" || watch.headSha !== null && watch.headSha !== pull.head.sha) {
+      await this.cancelCycles(db,watch);
+      await this.jobs.wake(db,key.ownerId,key.jobId);
+    }
+    let added = 0;
+    for (const finding of watchFeedback(binding,collection.feeds)) {
+      const familyDigest = family(finding), source = finding.source;
+      const { rows: [addressed] } = source.feed === "check" || source.feed === "status" ? { rows: [] } : await db.query<{ evidence: unknown }>(`SELECT evidence
+        FROM birbcrew_ts.job_watch_findings WHERE watch_id=$1 AND feed=$2 AND external_id=$3 AND content_digest=$4 AND resolution='addressed' LIMIT 1`,
+      [watch.watchId,source.feed,finding.externalId,finding.contentDigest]);
+      const result = await db.query(`INSERT INTO birbcrew_ts.job_watch_findings(watch_id,key_digest,feed,external_id,content_digest,family_digest,head_sha,
+        classification,source,updated_at,resolution,evidence) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+        ON CONFLICT(watch_id,key_digest) DO NOTHING`, [watch.watchId,finding.keyDigest,source.feed,finding.externalId,finding.contentDigest,
+        familyDigest,finding.headSha,finding.classification,codingJson.stringify(source),finding.updatedAt,addressed ? "addressed" : "pending",addressed?.evidence ?? null]);
+      if (result.rowCount && !addressed && ["feedback","failed_ci"].includes(finding.classification)) added++;
+      if(!result.rowCount)await db.query("UPDATE birbcrew_ts.job_watch_findings SET updated_at=$3 WHERE watch_id=$1 AND key_digest=$2",[watch.watchId,finding.keyDigest,finding.updatedAt]);
+      await db.query(`UPDATE birbcrew_ts.job_watch_findings SET resolution='superseded',evidence=$4
+        WHERE watch_id=$1 AND family_digest=$2 AND key_digest<>$3 AND resolution='pending'`,
+      [watch.watchId,familyDigest,finding.keyDigest,codingJson.stringify({byKey:finding.keyDigest})]);
+    }
+    await db.query(`UPDATE birbcrew_ts.job_watch_findings SET resolution='superseded',evidence=$3
+      WHERE watch_id=$1 AND feed IN ('check','status') AND head_sha<>$2 AND resolution='pending'`,
+    [watch.watchId,pull.head.sha,codingJson.stringify({head:pull.head.sha})]);
+    const feedsDigest = canonicalDigest(collection.feeds), unchanged = watch.observationDigest === feedsDigest ? Math.min(watch.unchangedCount+1,16) : 0;
+    const jitter = Number.parseInt(canonicalDigest({watch:watch.watchId,sequence:read.sequence}).slice(0,8),16)%6000;
+    const delay = Math.max(collection.pollIntervalMs, Math.min(jobWatchPolicy.maximumPollMs,jobWatchPolicy.initialPollMs*2**Math.min(unchanged,6)))+jitter;
+    await db.query(`UPDATE birbcrew_ts.job_watch_reads SET state='applied',observation_digest=$2,head_sha=$3,remote_lifecycle=$4,
+      completed_at=clock_timestamp() WHERE read_id=$1`,[readId,observationDigest,pull.head.sha,lifecycle]);
+    await db.query(`UPDATE birbcrew_ts.job_watches SET lifecycle=$2,head_sha=$3,cache=$4,observation_digest=$5,active_read_id=NULL,
+      last_success_at=clock_timestamp(),next_poll_at=$6,unchanged_count=$7,error_count=0,last_error=NULL,
+      coalesce_due_at=CASE WHEN $2<>'open' THEN NULL WHEN $8>0 THEN COALESCE(coalesce_due_at,clock_timestamp()+interval '30 seconds') ELSE coalesce_due_at END,
+      retry_due_at=CASE WHEN $2<>'open' THEN NULL ELSE retry_due_at END,budget_reset_at=CASE WHEN $2<>'open' THEN NULL ELSE budget_reset_at END
+      WHERE watch_id=$1`, [watch.watchId,lifecycle,pull.head.sha,codingJson.stringify(collection.cache),feedsDigest,new Date(now.getTime()+delay),unchanged,added]);
+    if (lifecycle !== "open") {
+      await this.jobs.transition(db,key.ownerId,key.jobId,{desired:job.desired,execution:job.execution,work:lifecycle});
+      await db.query(`INSERT INTO birbcrew_ts.job_watch_notifications(watch_id,kind,episode) VALUES($1,$2,'terminal') ON CONFLICT DO NOTHING`,[watch.watchId,lifecycle]);
+    }
+    await this.wake(db,watch);
+    return this.get(db,key);
+  }
+  /** Only a settled supervised read failure belongs here. Losing contact with
+   * Root leaves the original reservation pending for reconciliation. */
+  async recordReadFailure(db:PoolClient,input:unknown) {
+    const {readId,reason,retryAfterMs,...key}=jobWatchKey.extend({readId:z.uuid(),reason:jobWatchReadFailure,
+      retryAfterMs:z.int().nonnegative().max(7*24*60*60_000).default(0)}).parse(input);
+    const {watch,job,now}=await this.lock(db,key),read=await this.read(db,{...key,readId}),failureDigest=canonicalDigest({reason,retryAfterMs});
+    if(read.state==="discarded"){
+      if(read.observationDigest!==null && read.observationDigest!==failureDigest)throw conflict();
+      return watch;
+    }
+    if(read.state!=="reserved" || watch.activeReadId!==readId)throw conflict();
+    await db.query("UPDATE birbcrew_ts.job_watch_reads SET state='discarded',observation_digest=$2,completed_at=clock_timestamp() WHERE read_id=$1",[readId,failureDigest]);
+    const count=Math.min(watch.errorCount+1,1000),delay=Math.max(retryAfterMs,Math.min(jobWatchPolicy.maximumPollMs,jobWatchPolicy.initialPollMs*2**Math.min(count,6)));
+    await db.query(`UPDATE birbcrew_ts.job_watches SET active_read_id=NULL,error_count=$2,last_error=$3,last_error_at=clock_timestamp(),next_poll_at=$4
+      WHERE watch_id=$1`,[watch.watchId,count,reason,new Date(now.getTime()+delay)]);
+    if(count===3 && watch.lifecycle==="open" && job.desired!=="stopped"){
+      const notice=await db.query(`INSERT INTO birbcrew_ts.job_watch_notifications(watch_id,kind,episode) VALUES($1,'github_unavailable',$2) ON CONFLICT DO NOTHING`,
+        [watch.watchId,watch.lastSuccessAt??watch.watchId]);
+      if(notice.rowCount)await this.jobs.append(db,key.ownerId,key.jobId,"system",{kind:"message",messageId:randomUUID(),commandId:null,
+        text:"GitHub checks are temporarily unavailable. PR observation will continue with a longer interval; no repair has been started from the failed reads."});
+    }
+    await this.wake(db,watch);return this.get(db,key);
+  }
+  async cycle(db: PoolClient, input: unknown) {
+    const { cycleId, ...key } = jobWatchKey.extend({cycleId:z.uuid()}).parse(input);
+    await this.lock(db,key);
+    const {rows:[row]} = await db.query<Record<string,unknown>>(`SELECT ${cycleColumns} FROM birbcrew_ts.job_watch_cycles WHERE watch_id=$1 AND cycle_id=$2`,[key.watchId,cycleId]);
+    if(!row)throw conflict();
+    return jobWatchCycle.parse({...row,consumedAt:iso(row.consumedAt),deadline:iso(row.deadline),finishedAt:iso(row.finishedAt)});
+  }
+  private async eligible(db: PoolClient, key: z.infer<typeof jobWatchKey>, requireWatching: boolean) {
+    const {rows:[row]} = await db.query<{eligible:boolean}>(`SELECT COALESCE(
+      j.state->>'desired'='running' AND j.state->'execution'->>'kind' NOT IN ('paused','interrupted','stopped','recovery_required')
+      AND (NOT $3 OR j.state->>'work'='watching_pr') AND j.state->>'work' NOT IN ('merged','closed_unmerged','waiting_owner')
+      AND NOT birbcrew_ts.job_has_holding_operation(j.job_id)
+      AND EXISTS(SELECT 1 FROM birbcrew_ts.recovery_control WHERE singleton AND phase='active')
+      AND EXISTS(SELECT 1 FROM birbcrew_ts.model_readiness m WHERE m.profile_id=j.profile AND m.checked_at>=clock_timestamp()-interval '15 minutes' AND m.descriptor->>'readiness'='ready')
+      AND NOT EXISTS(SELECT 1 FROM birbcrew_ts.job_commands c WHERE c.job_id=j.job_id AND c.receipt->'outcome'->>'kind'='admitted')
+      AND (NOT $3 OR NOT EXISTS(SELECT 1 FROM birbcrew_ts.job_executions e WHERE e.job_id=j.job_id AND e.state->>'kind'<>'released')),false) AS eligible
+      FROM birbcrew_ts.coding_jobs j WHERE owner_id=$1 AND job_id=$2`,[key.ownerId,key.jobId,requireWatching]);
+    return row?.eligible===true;
+  }
+  async admit(db: PoolClient, input: unknown) {
+    const {readId,...key} = jobWatchKey.extend({readId:z.uuid()}).parse(input), {watch,now} = await this.lock(db,key);
+    const {rows:[prior]} = await db.query<{cycle_id:string}>("SELECT cycle_id FROM birbcrew_ts.job_watch_cycles WHERE watch_id=$1 AND read_id=$2",[watch.watchId,readId]);
+    if(prior)return {kind:"cycle",cycle:await this.cycle(db,{...key,cycleId:prior.cycle_id})} as const;
+    if(watch.activeCycleId)return {kind:"cycle",cycle:await this.cycle(db,{...key,cycleId:watch.activeCycleId})} as const;
+    if(watch.lifecycle!=="open" || !(await this.currentBinding(db,watch)) || !(await this.eligible(db,key,true)))return {kind:"held"} as const;
+    const cause = watch.coalesceDueAt!==null && Date.parse(watch.coalesceDueAt)<=now.getTime() ? {kind:"observation",at:watch.coalesceDueAt} as const :
+      watch.retryDueAt!==null && Date.parse(watch.retryDueAt)<=now.getTime() ? {kind:"retry",at:watch.retryDueAt} as const :
+      watch.budgetResetAt!==null && Date.parse(watch.budgetResetAt)<=now.getTime() ? {kind:"budget_reset",at:watch.budgetResetAt} as const : null;
+    if(!cause)return {kind:"not_due"} as const;
+    const read = await this.read(db,{...key,readId});
+    if(read.state!=="applied" || read.purpose!=="repair_dispatch" || read.completedAt===null || Date.parse(read.completedAt)<Date.parse(cause.at) ||
+      read.headSha!==watch.headSha || read.remoteLifecycle!=="open" || read.sequence!==watch.readSequence || watch.activeReadId!==null)return {kind:"fresh_read_required"} as const;
+    const {rows:findings} = await db.query<{key_digest:string}>(`SELECT key_digest FROM birbcrew_ts.job_watch_findings
+      WHERE watch_id=$1 AND resolution='pending' AND active_cycle_id IS NULL AND classification IN ('feedback','failed_ci') ORDER BY first_seen_at,key_digest`,[watch.watchId]);
+    if(!findings.length){
+      await db.query("UPDATE birbcrew_ts.job_watches SET coalesce_due_at=NULL,retry_due_at=NULL,budget_reset_at=NULL,mode='watching' WHERE watch_id=$1",[watch.watchId]);
+      return {kind:"no_findings"} as const;
+    }
+    const {rows:[budget]} = await db.query<{count:number;reset:Date|null}>(`SELECT count(*)::int AS count,min(consumed_at)+interval '24 hours' AS reset
+      FROM birbcrew_ts.job_watch_cycles WHERE watch_id=$1 AND cause_kind<>'owner_batch' AND consumed_at>clock_timestamp()-interval '24 hours'`,[watch.watchId]);
+    if(budget.count>=jobWatchPolicy.automaticCycles){
+      if(!budget.reset)throw conflict();
+      await db.query("UPDATE birbcrew_ts.job_watches SET mode='budget_wait',coalesce_due_at=NULL,retry_due_at=NULL,budget_reset_at=$2 WHERE watch_id=$1",[watch.watchId,budget.reset]);
+      const notice=await db.query(`INSERT INTO birbcrew_ts.job_watch_notifications(watch_id,kind,episode) VALUES($1,'budget_wait',$2) ON CONFLICT DO NOTHING`,[watch.watchId,budget.reset.toISOString()]);
+      if(notice.rowCount)await this.jobs.append(db,key.ownerId,key.jobId,"system",{kind:"message",messageId:randomUUID(),commandId:null,text:"Waiting for repair budget. PR observation continues; automatic repair can resume after the rolling budget resets."});
+      await this.wake(db,watch);
+      return {kind:"budget_wait",at:budget.reset.toISOString()} as const;
+    }
+    if(watch.headSha===null)throw conflict();
+    const cycleId=randomUUID();
+    await db.query(`INSERT INTO birbcrew_ts.job_watch_cycles(watch_id,cycle_id,cause_kind,cause_key,read_id,head_sha) VALUES($1,$2,$3,$4,$5,$6)`,
+    [watch.watchId,cycleId,cause.kind,`${cause.kind}:${readId}`,readId,watch.headSha]);
+    await db.query(`INSERT INTO birbcrew_ts.job_watch_cycle_findings(watch_id,cycle_id,key_digest) SELECT watch_id,$2,key_digest FROM birbcrew_ts.job_watch_findings
+      WHERE watch_id=$1 AND resolution='pending' AND active_cycle_id IS NULL AND classification IN ('feedback','failed_ci')`,[watch.watchId,cycleId]);
+    await db.query(`UPDATE birbcrew_ts.job_watch_findings SET active_cycle_id=$2 WHERE watch_id=$1 AND key_digest IN
+      (SELECT key_digest FROM birbcrew_ts.job_watch_cycle_findings WHERE cycle_id=$2)`,[watch.watchId,cycleId]);
+    await db.query("UPDATE birbcrew_ts.job_watches SET active_cycle_id=$2,coalesce_due_at=NULL,retry_due_at=NULL,budget_reset_at=NULL,mode='watching' WHERE watch_id=$1",[watch.watchId,cycleId]);
+    await this.jobs.wake(db,key.ownerId,key.jobId);
+    await this.wake(db,watch);
+    return {kind:"cycle",cycle:await this.cycle(db,{...key,cycleId})} as const;
+  }
+  async reserveBudget(db: PoolClient, input: unknown) {
+    const {cycleId,reservationId,kind,amount,...key}=jobWatchKey.extend({cycleId:z.uuid(),reservationId:z.uuid(),
+      kind:z.enum(["model","tool","push"]),amount:z.int().positive().max(jobWatchPolicy.maxTokens)}).parse(input);
+    const {watch,now}=await this.lock(db,key),cycle=await this.cycle(db,{...key,cycleId});
+    if(watch.activeCycleId!==cycleId || watch.lifecycle!=="open" || !["queued","running"].includes(cycle.state) ||
+      !(await this.currentBinding(db,watch)) || !(await this.eligible(db,key,false)))return {kind:"held"} as const;
+    if(Date.parse(cycle.deadline)<=now.getTime())return {kind:"exhausted",reason:"timed_out"} as const;
+    const {rows:[prior]}=await db.query<{amount:number}>("SELECT amount FROM birbcrew_ts.job_watch_budget_reservations WHERE cycle_id=$1 AND reservation_id=$2 AND kind=$3",[cycleId,reservationId,kind]);
+    if(prior){if(prior.amount!==amount)throw conflict();return {kind:"reserved"} as const;}
+    if(kind==="model" && cycle.reservedTokens+amount>cycle.maxTokens)return {kind:"exhausted",reason:"token_limit"} as const;
+    if(kind==="tool" && cycle.reservedTools+amount>cycle.maxTools)return {kind:"exhausted",reason:"tool_limit"} as const;
+    if(kind==="push" && (amount!==1 || cycle.pushOperationId!==null))return {kind:"exhausted",reason:"push_limit"} as const;
+    await db.query("INSERT INTO birbcrew_ts.job_watch_budget_reservations(cycle_id,reservation_id,kind,amount) VALUES($1,$2,$3,$4)",[cycleId,reservationId,kind,amount]);
+    await db.query(`UPDATE birbcrew_ts.job_watch_cycles SET reserved_tokens=reserved_tokens+CASE WHEN $2='model' THEN $3 ELSE 0 END,
+      reserved_tools=reserved_tools+CASE WHEN $2='tool' THEN $3 ELSE 0 END,push_operation_id=CASE WHEN $2='push' THEN $4 ELSE push_operation_id END WHERE cycle_id=$1`,[cycleId,kind,amount,reservationId]);
+    return {kind:"reserved"} as const;
+  }
+  async finish(db: PoolClient,input:unknown) {
+    const {cycleId,completion,...key}=jobWatchKey.extend({cycleId:z.uuid(),completion:jobWatchCycleCompletion}).parse(input),{outcome}=completion;
+    const {watch}=await this.lock(db,key),cycle=await this.cycle(db,{...key,cycleId});
+    if(cycle.finishedAt!==null){if(cycle.state!==outcome)throw conflict();return cycle;}
+    if(watch.activeCycleId!==cycleId)throw conflict();
+    if((await db.query("SELECT 1 FROM birbcrew_ts.job_executions WHERE job_id=$1 AND state->>'kind' IN ('active','releasing') LIMIT 1",[key.jobId])).rowCount)throw new OperationRefused("operation_busy");
+    if(completion.outcome==="recovery_required") {
+      const {rowCount}=await db.query(`SELECT 1 FROM birbcrew_ts.job_operations WHERE owner_id=$1 AND job_id=$2 AND operation_id=$3
+        AND state->>'kind' IN ('dispatched','uncertain')`,[key.ownerId,key.jobId,completion.operationId]);
+      if(rowCount!==1)throw conflict();
+      await db.query(`UPDATE birbcrew_ts.job_watch_findings SET resolution='recovery_required',evidence=$3
+        WHERE watch_id=$1 AND active_cycle_id=$2 AND resolution='pending'`,[watch.watchId,cycleId,codingJson.stringify({operationId:completion.operationId})]);
+    }
+    await db.query("UPDATE birbcrew_ts.job_watch_cycles SET state=$2,finished_at=clock_timestamp() WHERE cycle_id=$1",[cycleId,outcome]);
+    await db.query("UPDATE birbcrew_ts.job_watch_findings SET active_cycle_id=NULL WHERE watch_id=$1 AND active_cycle_id=$2",[watch.watchId,cycleId]);
+    await db.query(`UPDATE birbcrew_ts.job_watches SET active_cycle_id=NULL,
+      retry_due_at=CASE WHEN lifecycle='open' AND $2 NOT IN ('recovery_required','cancelled') AND EXISTS(
+        SELECT 1 FROM birbcrew_ts.job_watch_findings f WHERE f.watch_id=$1 AND f.resolution='pending' AND f.classification IN ('feedback','failed_ci'))
+        THEN clock_timestamp()+interval '60 seconds' ELSE NULL END WHERE watch_id=$1`,[watch.watchId,outcome]);
+    await this.wake(db,watch);
+    return this.cycle(db,{...key,cycleId});
+  }
+}

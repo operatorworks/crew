@@ -10,6 +10,7 @@ import { exercisePublicationRenewalMaterial } from "./job-publication-renewal-fi
 import { JobToolRelay } from "../../src/service/job-tool-relay.ts";
 import { JobPhysicalStarts } from "../../src/service/job-physical-start.ts";
 import { JobOperations } from "../../src/service/job-operations.ts";
+import { JobWatch } from "../../src/service/job-watch.ts";
 import { operationEffectCompletion } from "../../src/service/job-operation-effects.ts";
 import { brokerRegistryGrowthBytes, brokerHistoryMaintenanceReserve } from "../../src/service/job-broker-history-contract.ts";
 import { publicationBounds } from "../../src/service/job-publication-bounds.ts";
@@ -214,7 +215,10 @@ export async function qualifyNativeMetadata(input: { f: Fixture; scope: Fixture[
     if (operation.state.kind === "completed" && !operation.delivered) {
       if (operation.kind === "read_publication_state" && !operation.state.result.isError) await assert.rejects(f.store.transaction(db => preparePublicationWriteObservation(db,
         { ...key, generation: scope.generation, observationId: operation.operationId, operationId: randomUUID() })));
-      if (operation.kind === "create_draft_pr") await assert.rejects(f.store.transaction(db => preparePublicationObservationContext(db,{ ...key, generation: scope.generation, operationId: randomUUID() })));
+      if (operation.kind === "create_draft_pr") {
+        await assert.rejects(f.store.transaction(db => preparePublicationObservationContext(db,{ ...key, generation: scope.generation, operationId: randomUUID() })));
+        await assert.rejects(f.store.transaction(db => new JobWatch().register(db,key)));
+      }
     }
     if (!operation.delivered) await f.store.transaction(db => deliverCodingResult(db,{ ...key, generation: scope.generation, operationId: operation.operationId, attemptId: operation.attemptId }));
     if (operation.state.kind === "completed") {
@@ -233,6 +237,9 @@ export async function qualifyNativeMetadata(input: { f: Fixture; scope: Fixture[
   const text = "\u0001".repeat(60000), created = await run(publicationToolRequests.create_draft_pr.parse({ kind: "create_draft_pr", observationId: current.operationId, title: "Bound exact publication", body: text }));
   if(input.physical?.operation==="create_draft_pr") {await remote.assertClean();return {kind:"physical_recovered" as const,scope,proposals:ordinal};}
   assert.ok(created.state.kind === "completed"); assert.equal(created.state.result.isError,false);
+  const watch=await f.store.transaction(db=>new JobWatch().register(db,key));assert.ok(watch);
+  assert.equal(watch.registration.binding.registration.number,17);
+  assert.deepEqual(await f.store.transaction(db=>new JobWatch().register(db,key)),watch);
   assert.equal((await f.store.transaction(db => f.jobs.get(db,key.ownerId,key.jobId))).pullRequest,"https://github.com/Acme/Widget/pull/17");
   pull = githubPull.parse({ ...githubPull.parse(pull), draft: false });
   const changedRegistration = await run(publicationToolRequests.reply_to_pr.parse({ kind: "reply_to_pr", observationId: current.operationId, body: "Old registration cannot qualify" }));
