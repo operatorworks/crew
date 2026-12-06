@@ -18,6 +18,7 @@ const tests = new Set([...behaviorSuites, typeSpecimen, canonical(join(root, 'te
 const support = canonical(join(root, 'tests/service/deskhand-results/support.ts'));
 const privateConsumers = new Set([...behaviorSuites, typeSpecimen, support]);
 const brokerModules = new Set(['job-github.ts', 'job-broker-git.ts', 'job-publication-verification.ts'].map(path => canonical(join(root, 'src/service', path))));
+const brokerWatchCollector = canonical(join(root, 'src/service/job-github-watch.ts'));
 const brokerWorkerSupport = canonical(join(root, 'src/service/job-publication-verification.ts'));
 const brokerWorkerSession = canonical(join(root, 'src/service/job-broker-worker-session.ts'));
 const brokerWorkerSessionConsumers = new Set(['src/service/job-broker-worker.ts', 'src/service/job-push-read-worker.ts'].map(path => canonical(join(root, path))));
@@ -31,11 +32,11 @@ const producerContracts = new Set(['job-broker-completion-contract.ts', 'job-bro
 const runtimeDependentContracts = new Set(['job-effect-contract.ts', 'job-runtime-state.ts', 'job-runtime-contract.ts', 'job-runtime-checkout-contract.ts'].map(path => canonical(join(root, 'src/service', path))));
 const brokerConsumers = new Set([
   'src/service/job-broker-worker.ts', 'src/service/job-push-read-worker.ts', 'tests/service/job-github.test.ts', 'tests/service/job-github-fixture.ts', 'tests/service/job-broker-objects.test.ts', 'tests/service/job-git-network.test.ts',
-  'tests/proof/job-publication.mts',
+  'tests/proof/job-publication.mts', 'tests/service/job-github-watch.test.ts',
 ].map(path => canonical(join(root, path))));
 const brokerGitHubFixture = canonical(join(root, 'tests/service/job-github-fixture.ts'));
 const brokerGitHubFixtureConsumers = new Set(['tests/service/job-github.test.ts', 'tests/service/job-publication-metadata-fixture.ts',
-  'tests/service/job-metadata-readback-sql-fixture.ts'].map(path => canonical(join(root, path))));
+  'tests/service/job-metadata-readback-sql-fixture.ts', 'tests/service/job-github-watch.test.ts'].map(path => canonical(join(root, path))));
 const brokerProcessesModule = canonical(join(root, 'src/service/job-broker-processes.ts'));
 const brokerProcessesConsumers = new Set(['src/service/job-broker.ts', 'tests/fixtures/job-broker-state.mts', 'tests/proof/broker-scope-guest.mts', 'tests/proof/broker-worker-guest.mts', 'tests/proof/broker-parent-child.mjs', 'tests/service/job-broker-launch.test.ts'].map(path => canonical(join(root, path))));
 brokerProcessesConsumers.add(canonical(join(root, 'tests/proof/broker-push-read-worker-guest.mts')));
@@ -125,6 +126,7 @@ for (const file of files) {
     const target = resolved ? canonical(resolved) : direct && existsSync(direct) ? canonical(direct) : undefined;
     if (!target) return;
     if (brokerModules.has(target) && !brokerConsumers.has(importer) && importer !== brokerWorkerSupport) report(file, 'broker-worker-only-edge');
+    if (target === brokerWatchCollector && importer !== canonical(join(root, 'src/service/job-github.ts'))) report(file, 'broker-worker-only-edge');
     if (target === brokerWorkerSession && !brokerWorkerSessionConsumers.has(importer)) report(file, 'broker-worker-session-only-edge');
     if (target === brokerArtifactsModule && !brokerArtifactsConsumers.has(importer)) report(file, 'broker-artifacts-root-only-edge');
     if (target === checkoutImportModule && !checkoutImportConsumers.has(importer)) report(file, 'checkout-import-isolator-only-edge');

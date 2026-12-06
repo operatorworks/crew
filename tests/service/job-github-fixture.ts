@@ -9,7 +9,8 @@ import type { TestContext } from "node:test";
 import { JobGitHub } from "../../src/service/job-github.ts";
 
 export const githubFixtureToken = "fixture_only_gh_token_without_live_access";
-export type Received = { path: string; method: string; authorization: string | undefined; version: string | string[] | undefined; body: unknown };
+export type Received = { path: string; method: string; authorization: string | undefined; version: string | string[] | undefined; body: unknown;
+  etag?: string | string[]; modifiedSince?: string | string[] };
 export type Reply = { status: number; body: unknown; headers?: Record<string,string>; disconnect?: boolean };
 export async function ownedGitHubFixture(t: TestContext,handler: (request: Received) => Reply) {
   const directory = await mkdtemp(join(tmpdir(),"crew-gh-")), key = join(directory,"key.pem"), certificate = join(directory,"cert.pem");
@@ -21,9 +22,11 @@ export async function ownedGitHubFixture(t: TestContext,handler: (request: Recei
       const chunks = []; for await (const chunk of request) { assert.ok(Buffer.isBuffer(chunk)); chunks.push(chunk); }
       const raw = Buffer.concat(chunks).toString(), body: unknown = raw ? JSON.parse(raw) : null;
       const record = { path: request.url ?? "", method: request.method ?? "", authorization: request.headers.authorization,
-        version: request.headers["x-github-api-version"], body }; received.push(record);
+        version: request.headers["x-github-api-version"], body,
+        ...(request.headers["if-none-match"] === undefined ? {} : {etag: request.headers["if-none-match"]}),
+        ...(request.headers["if-modified-since"] === undefined ? {} : {modifiedSince: request.headers["if-modified-since"]}) }; received.push(record);
       const reply = handler(record); if (reply.disconnect) { request.socket.destroy(); return; }
-      response.writeHead(reply.status,{ "Content-Type": "application/json", ...reply.headers }); response.end(JSON.stringify(reply.body));
+      response.writeHead(reply.status,{ "Content-Type": "application/json", ...reply.headers }); response.end(reply.status === 304 ? undefined : JSON.stringify(reply.body));
     })().catch(error => response.destroy(error));
   });
   await new Promise<void>(resolve => server.listen(0,"127.0.0.1",resolve));

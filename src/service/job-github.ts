@@ -7,6 +7,8 @@ import { lstat, mkdtemp, open, realpath, rm, writeFile, type FileHandle } from "
 import { isAbsolute, join } from "node:path";
 import { z } from "zod";
 import { canonicalDigest } from "./canonical-json.ts";
+import { collectGitHubWatch } from "./job-github-watch.ts";
+import { githubWatchValidator, type GitHubWatchResponse } from "./job-github-watch-contract.ts";
 import { githubPublicationReadPlan, githubPublicationObservation, githubPublicationObservationMatches,
   githubPublicationDraftPlan, githubPublicationReplyPlan, githubPublicationWriteObservationMatches } from "./job-github-publication-contract.ts";
 import { githubRepositorySchema, githubBranchSchema as githubBranch } from "@birbcrew/client/contract";
@@ -24,7 +26,8 @@ const configuration = z.strictObject({ directory: z.string().refine(value => isA
 export class GitHubBrokerRefused extends Error {
   readonly code: "github_unavailable" | "github_conflict" | "github_read_limit";
   readonly networkFailure?: z.infer<typeof githubNetworkFailure>;
-  constructor(code: GitHubBrokerRefused["code"], networkFailure?: z.infer<typeof githubNetworkFailure>) { super(code); this.name = "GitHubBrokerRefused"; this.code = code;this.networkFailure=networkFailure; }
+  readonly retryAfterMs?: number;
+  constructor(code: GitHubBrokerRefused["code"], networkFailure?: z.infer<typeof githubNetworkFailure>, retryAfterMs?: number) { super(code); this.name = "GitHubBrokerRefused"; this.code = code;this.networkFailure=networkFailure;this.retryAfterMs=retryAfterMs; }
 }
 const unavailable = () => new GitHubBrokerRefused("github_unavailable");
 const conflict = () => new GitHubBrokerRefused("github_conflict");
@@ -54,30 +57,41 @@ export class JobGitHub {
         !metadata.isDirectory() || metadata.uid !== uid || (metadata.mode & 0o7777) !== 0o700 ||
         metadata.dev !== pinned.dev || metadata.ino !== pinned.ino || await realpath(this.config.directory) !== this.config.directory) throw conflict();
   }
-  private async invoke(method: "GET" | "POST",path: string,body: object | null = null, missing: "refuse" | "absent" = "refuse") {
+  private async invoke(method: "GET" | "POST",path: string,body: object | null = null, missing: "refuse" | "absent" = "refuse",
+    watch?: { validator: z.infer<typeof githubWatchValidator> | null }): Promise<GitHubWatchResponse> {
     await this.verifyDirectory();
+    if (watch && (method !== "GET" || body !== null)) throw conflict();
+    const validator = watch?.validator === null || watch === undefined ? null : githubWatchValidator.parse(watch.validator);
+    const conditionalHeaders = { ...(validator?.etag ? { "If-None-Match": validator.etag } : {}),
+      ...(!validator?.etag && validator?.lastModified ? { "If-Modified-Since": validator.lastModified } : {}) };
     const directory = await mkdtemp(join(this.config.directory,".crew-gh-")), socket = join(directory,"api.sock");
     const payload = body === null ? Buffer.alloc(0) : Buffer.from(JSON.stringify(body)), token = this.config.token;
     let forwardFailure:unknown;
-    let calls = 0, response: { status: number; link: string | null; body: Buffer } | null = null;
+    const observedResponse = z.object({ status: number, link: z.string().max(16384).nullable(), body: z.instanceof(Buffer),
+      etag: githubWatchValidator.shape.etag, lastModified: githubWatchValidator.shape.lastModified,
+      pollIntervalMs: z.int().nonnegative().max(Number.MAX_SAFE_INTEGER).nullable(), retryAfterMs: z.int().nonnegative().max(Number.MAX_SAFE_INTEGER).nullable() });
+    let calls = 0, response: z.infer<typeof observedResponse> | null = null;
     const active = new Set<ClientRequest>();
     const server = createServer((request,reply) => { void forward(request,reply).catch(error => { forwardFailure=error;if (!reply.headersSent) reply.writeHead(502); reply.end(); }); });
     const forward = async (incoming: IncomingMessage,reply: ServerResponse) => {
       // gh follows redirects itself. Its private Unix transport therefore goes
       // through this one-request adapter, whose fixed HTTPS request cannot.
       if (++calls !== 1 || incoming.method !== method || incoming.url !== path || incoming.headers.host !== "api.github.com" ||
-          incoming.headers.authorization !== `token ${token}` || incoming.headers["x-github-api-version"] !== githubApiVersion) throw conflict();
+          incoming.headers.authorization !== `token ${token}` || incoming.headers["x-github-api-version"] !== githubApiVersion ||
+          incoming.headers["if-none-match"] !== conditionalHeaders["If-None-Match"] ||
+          incoming.headers["if-modified-since"] !== conditionalHeaders["If-Modified-Since"]) throw conflict();
       const chunks: Buffer[] = []; let bytes = 0;
       for await (const chunk of incoming) {
         if (!Buffer.isBuffer(chunk)) throw conflict(); bytes += chunk.length; if (bytes > maximumRequestBytes) throw conflict(); chunks.push(chunk);
       }
       if (!Buffer.concat(chunks).equals(payload)) throw conflict();
-      const observed = await new Promise<{ status: number; link: string | null; body: Buffer }>((resolve,reject) => {
+      const observed = await new Promise<z.infer<typeof observedResponse>>((resolve,reject) => {
         const upstream = httpsRequest({ hostname: "api.github.com", port: 443, method, path, agent: this.agent, rejectUnauthorized: true,
           headers: { Accept: "application/vnd.github+json", "X-GitHub-Api-Version": githubApiVersion, Authorization: `Bearer ${token}`,
-            "User-Agent": "Crew-Broker", ...(body === null ? {} : { "Content-Type": "application/json", "Content-Length": payload.length }) } },result => {
+            "User-Agent": "Crew-Broker", ...conditionalHeaders, ...(body === null ? {} : { "Content-Type": "application/json", "Content-Length": payload.length }) } },result => {
           const status = result.statusCode ?? 0;
-          if ((status < 200 || status >= 300) && !(method === "GET" && missing === "absent" && status === 404)) { result.resume(); reject(unavailable()); return; }
+          if ((status < 200 || status >= 300) && !(method === "GET" && missing === "absent" && status === 404) &&
+              !(watch && [304,403,429].includes(status))) { result.resume(); reject(unavailable()); return; }
           const chunks: Buffer[] = []; let bytes = 0;
           result.on("data",(chunk: unknown) => {
             if (!Buffer.isBuffer(chunk)) { upstream.destroy(unavailable()); return; }
@@ -87,7 +101,15 @@ export class JobGitHub {
           result.once("end",() => {
             const link = result.headers.link ?? null;
             if (link !== null && typeof link !== "string") { reject(conflict()); return; }
-            resolve({ status, link, body: Buffer.concat(chunks) });
+            const seconds = (value: string | string[] | undefined) => typeof value === "string" && /^\d{1,12}$/.test(value) ? Number(value) * 1000 : null;
+            const retry = seconds(result.headers["retry-after"]), reset = result.headers["x-ratelimit-remaining"] === "0" ? seconds(result.headers["x-ratelimit-reset"]) : null;
+            const rateLimited = status === 429 || status === 403 && (retry !== null || reset !== null);
+            const metadata = observedResponse.safeParse({ status, link, body: Buffer.concat(chunks),
+              etag: watch ? result.headers.etag ?? null : null, lastModified: watch ? result.headers["last-modified"] ?? null : null,
+              pollIntervalMs: watch ? seconds(result.headers["x-poll-interval"]) : null,
+              retryAfterMs: watch && rateLimited ? Math.max(60_000, retry ?? 0, reset === null ? 0 : reset - Date.now()) : null });
+            if (!metadata.success) { reject(conflict()); return; }
+            resolve(metadata.data);
           });
         });
         active.add(upstream); upstream.once("close",() => active.delete(upstream)); upstream.once("error",reject);
@@ -99,6 +121,7 @@ export class JobGitHub {
       await writeFile(join(directory,"config.yml"),`http_unix_socket: ${JSON.stringify(socket)}\n`,{ mode: 0o600 });
       server.listen(socket); await once(server,"listening");
       const args = ["api","--hostname","github.com","--method",method,"--silent","-H","Accept: application/vnd.github+json","-H",`X-GitHub-Api-Version: ${githubApiVersion}`,
+        ...Object.entries(conditionalHeaders).flatMap(([name,value]) => ["-H",`${name}: ${value}`]),
         ...(body === null ? [] : ["--input","-"]),path.slice(1)];
       await new Promise<void>((resolve,reject) => {
         const child = execFile("/usr/bin/gh",args,{ cwd: directory, env: { PATH: "/usr/bin:/bin", HOME: directory, XDG_CONFIG_HOME: directory,
@@ -109,14 +132,21 @@ export class JobGitHub {
         child.stdin?.on("error",() => {}); child.stdin?.end(payload);
       });
       // The response is assigned by the async request handler, before gh exits.
-      const observed = z.object({ status: number, link: z.string().max(16384).nullable(), body: z.instanceof(Buffer) }).parse(response);
+      const observed = observedResponse.parse(response);
       if (calls !== 1) throw conflict();
+      if (watch && observed.retryAfterMs !== null) throw new GitHubBrokerRefused("github_unavailable",undefined,observed.retryAfterMs);
+      if (watch && observed.status === 304) return { ...observed, body: null };
       const parsed: unknown = JSON.parse(new TextDecoder("utf-8",{ fatal: true }).decode(observed.body));
-      return { status: observed.status, link: observed.link, body: parsed };
+      return { ...observed, body: parsed };
     } catch (error) {
+      const observed = observedResponse.safeParse(response);
+      if (watch && calls === 1 && forwardFailure === undefined && observed.success) {
+        if (observed.data.retryAfterMs !== null) throw new GitHubBrokerRefused("github_unavailable",undefined,observed.data.retryAfterMs);
+        if (observed.data.status === 304) return { ...observed.data, body: null };
+      }
       const absent = z.object({ status: z.literal(404) }).safeParse(response);
       if (method === "GET" && missing === "absent" && calls === 1 && forwardFailure === undefined && absent.success)
-        return { status: 404, link: null, body: null };
+        return { status: 404, link: null, body: null, etag: null, lastModified: null, pollIntervalMs: null };
       if (forwardFailure instanceof GitHubBrokerRefused) throw forwardFailure;
       if (forwardFailure instanceof Error) {
         const code=githubNetworkFailure.safeParse("code" in forwardFailure?forwardFailure.code:undefined);
@@ -129,6 +159,9 @@ export class JobGitHub {
       server.closeAllConnections(); if (server.listening) await new Promise<void>(resolve => server.close(() => resolve()));
       await rm(directory,{ recursive: true, force: true });
     }
+  }
+  async collectWatch(input: unknown) {
+    return collectGitHubWatch(input, (path, validator) => this.invoke("GET",path,null,"refuse",{validator}));
   }
   private nextPage(link: string | null,path: string,page: number) {
     if (!link) return false;
