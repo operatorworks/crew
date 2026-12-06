@@ -317,11 +317,14 @@ try {
   }
   const serverVersion = (await pool.query("SHOW server_version")).rows[0].server_version;
   assert.ok(checkedOut);
-  process.stdout.write(JSON.stringify({ codingRuntimeRelay: "passed", scenario: config.scenario, retainedStop, linkedOperation:linked, checkout: { ...checkedOut, stopped: true }, postgresqlVersion: serverVersion, workerUid: process.getuid?.(), workerPrimaryGid: process.getgid?.(),
+  const evidence = { codingRuntimeRelay: "passed", scenario: config.scenario, retainedStop, linkedOperation:linked, checkout: { ...checkedOut, stopped: true }, postgresqlVersion: serverVersion, workerUid: process.getuid?.(), workerPrimaryGid: process.getgid?.(),
     actualConfinedPiWorker: true, committedSqlBeforeRuntime: true, workerDeathAfterDispatchRecovered: true, oneLogicalAttempt: true,
     actualWorkspaceEffectCount: 1, completionSurvivedNativeDeliveryLoss: true, deliveryRollbackAtomic: true, storedResultReachedFreshPiWorker: true,
     modelRequestsInFinishProcess: requests, operationId: saved.operationId, attemptId: saved.attemptId,
     actualModelProcessReceiptAndScopedCleanup: true, temporalWorkflowIntegration: "passed", temporalRuntimeRead: true,
     actualOwnerAdoptedVerifiedResult: true, lostDispatchReplyHeldForOwnerDecision: true,
-    lostRuntimeAcknowledgmentAfterNativeDeliveryRecovered: true, releasedGenerations: (await pool.query("SELECT generation::float8 AS generation FROM birbcrew_ts.job_executions WHERE owner_id=$1 AND job_id=$2 AND state->>'kind'='released' ORDER BY generation",[config.ownerId,config.jobId])).rows.map(row=>z.int().positive().parse(row.generation)), stoppedWorkflowAndFreedSlots: true }));
+    lostRuntimeAcknowledgmentAfterNativeDeliveryRecovered: true, releasedGenerations: (await pool.query("SELECT generation::float8 AS generation FROM birbcrew_ts.job_executions WHERE owner_id=$1 AND job_id=$2 AND state->>'kind'='released' ORDER BY generation",[config.ownerId,config.jobId])).rows.map(row=>z.int().positive().parse(row.generation)), stoppedWorkflowAndFreedSlots: true };
+  const serialized = JSON.stringify(evidence);
+  await writeFile(join(config.directory,"relay-result.json"),serialized,{mode:0o600,flag:"wx"});
+  process.stdout.write(serialized);
 } finally { await pool.end(); }

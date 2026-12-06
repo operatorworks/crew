@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
-import { readFileSync, writeFileSync, existsSync, mkdirSync, chmodSync, chownSync, renameSync, rmdirSync, statSync, unlinkSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, chmodSync, chownSync, renameSync, rmdirSync, statSync, unlinkSync, lstatSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { request } from 'node:http';
@@ -237,7 +237,15 @@ try {
   }
   await relayRun('start', 73); await relayRun('resume', 74);
   freezeFault = await startPublicFreezeFault(output);
-  const relayResult = JSON.parse(await relayRun('finish', 0)); assert.equal(relayResult.codingRuntimeRelay, 'passed');
+  const relayResultPath = join(relayDirectory, 'relay-result.json'); assert.equal(existsSync(relayResultPath), false);
+  const relayStdout = await relayRun('finish', 0);
+  writeFileSync(join(output, 'relay-finish-stdout.log'), relayStdout);
+  // SDK diagnostics may use stdout. Only the trusted fixture's fresh, private
+  // result file carries its protocol; require the producer to have exited first.
+  const relayMetadata = lstatSync(relayResultPath);
+  assert.ok(relayMetadata.isFile()); assert.equal(relayMetadata.uid, 61001);
+  assert.equal(relayMetadata.mode & 0o7777, 0o600); assert.equal(relayMetadata.nlink, 1); assert.ok(relayMetadata.size <= 1024 * 1024);
+  const relayResult = JSON.parse(readFileSync(relayResultPath, 'utf8')); assert.equal(relayResult.codingRuntimeRelay, 'passed');
   assert.equal(relayResult.checkout.actualBrokerPush,true);
   assert.equal(relayResult.checkout.publishedBranch,`codex/crew-${jobA}`);
   await ownedBroker.verifyPublished({jobId:jobA,target:relayResult.checkout.publishedTarget});
