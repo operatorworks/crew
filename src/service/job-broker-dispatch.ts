@@ -20,6 +20,7 @@ import { launchBrokerNative, requireProtectedBrokerProgram as protectedProgram }
 import { readBrokerNativeOutput } from "./job-broker-native-output.ts";
 import { BrokerLaunchSeals, type BrokerLaunchFence } from "./job-broker-launch-fence.ts";
 import { BrokerSources, brokerDispatchSourceTargets } from "./job-broker-sources.ts";
+import { BrokerCalls } from "./job-broker-calls.ts";
 import { BrokerProcessCleanupFailed } from "./job-broker-processes.ts";
 
 export type BrokerDispatchOptions = { state: BrokerState; processes: BrokerProcesses; starts: JobPhysicalStarts; workspaces: JobWorkspaces;
@@ -45,14 +46,15 @@ async function output(lease: Lease, input: z.infer<typeof brokerWorkerInput>, si
 export class BrokerDispatch {
   private readonly options: BrokerDispatchOptions;
   private readonly sources: BrokerSources;
+  private readonly calls: BrokerCalls;
   private readonly config: z.infer<typeof brokerDispatchConfiguration>;
   private readonly tasks = new Map<string, Task>();
   private readonly seals = new BrokerLaunchSeals();
   private admission = Promise.resolve();
   private closed = false;
-  constructor(options: BrokerDispatchOptions, sources: BrokerSources) {
+  constructor(options: BrokerDispatchOptions, sources: BrokerSources, calls: BrokerCalls) {
     if (process.getuid?.() !== 0 || process.geteuid?.() !== 0) throw hold();
-    this.options = options; this.sources = sources; this.config = brokerDispatchConfiguration.parse(options.configuration);
+    this.options = options; this.sources = sources; this.calls = calls; this.config = brokerDispatchConfiguration.parse(options.configuration);
   }
   private serial<T>(run: () => Promise<T>) {
     const result = this.admission.then(run); this.admission = result.then(() => {}, () => {}); return result;
@@ -69,7 +71,9 @@ export class BrokerDispatch {
     const intent = brokerIntent.parse(input), prior = this.tasks.get(intent.attemptId);
     if (prior) {
       if (canonicalDigest(prior.intent) !== canonicalDigest(intent)) return Promise.reject(new BrokerStateRefused("broker_conflict"));
-      return prior.reserved.promise.then(async () => { const saved = await this.options.state.lookupIntent(intent); if (!saved) throw hold(); return saved; });
+      return this.calls.run({ jobId: intent.jobId, generation: intent.generation }, () => prior.reserved.promise.then(async () => {
+        const saved = await this.options.state.lookupIntent(intent); if (!saved) throw hold(); return saved;
+      }));
     }
     if (this.tasks.size >= 4) return Promise.reject(new BrokerStateRefused("broker_busy"));
     const cancellation = new AbortController();

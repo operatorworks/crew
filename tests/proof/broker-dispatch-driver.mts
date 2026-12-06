@@ -21,6 +21,7 @@ import { candidateReceipt } from "../../src/service/job-candidate-contract.ts";
 import { brokerWorkspaceLease } from "../../src/service/job-workspace-contract.ts";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { brokerApiRequest } from "../../src/service/job-broker-api-contract.ts";
+import { brokerCallPolicy } from "../../src/service/job-broker-calls.ts";
 import { brokerLaunchReceipt } from "../../src/service/job-broker-launch-contract.ts";
 import { qualifyBrokerArtifacts } from "./broker-artifacts-guest.mts";
 import { checkoutSourceSelection } from "../../src/service/job-checkout-source-contract.ts";
@@ -391,11 +392,19 @@ try {
     const pending = await broker.inventory(); assert.deepEqual(pending.registry,beforePending.registry);assert.deepEqual(pending.scopes,beforePending.scopes);
     assert.equal(pending.inflight.length,4);assert.equal(await candidateDescriptors(),0);
     assert.equal((await pool.query("SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid() AND wait_event_type='Lock' AND query LIKE '%inspect_job_physical_start%'")).rows[0].n,4,"A duplicate and an over-capacity request cannot create another SQL inspection");
+    // One HTTP duplicate and31 direct duplicates share the same ordinary budget.
+    const directWaiters = Promise.allSettled(Array.from({ length: brokerCallPolicy.ordinary - 1 }, () => opened.broker.dispatch(pendingIntent)));
+    await assert.rejects(opened.broker.inventory(), { message: "broker_busy" });
+    await assert.rejects(opened.broker.status(brokerTarget.strip().parse(pendingIntent)), { message: "broker_busy" });
+    await assert.rejects(opened.broker.readDispatch(missingPermission), { message: "broker_busy" });
+    await assert.rejects(broker.inventory(), error => error instanceof BrokerClientRefused && error.code === "broker_busy");
+    assert.equal((await pool.query("SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid() AND wait_event_type='Lock' AND query LIKE '%inspect_job_physical_start%'")).rows[0].n,4);
     let stopped=false;stopping=broker.terminate({jobId:positive.jobId,generation:1}).then(()=>{stopped=true;});
-    await until(async ()=>(await broker.inventory()).registry.jobs.find(job=>job.jobId===positive.jobId)?.phase==="quiescing");
-    assert.equal(stopped,false);assert.deepEqual((await broker.inventory()).registry.attempts,beforePending.registry.attempts);
+    await until(async ()=>(await opened.state.snapshot()).jobs.find(job=>job.jobId===positive.jobId)?.phase==="quiescing");
+    assert.equal(stopped,false);assert.deepEqual((await opened.state.snapshot()).attempts,beforePending.registry.attempts);
     await barrier.query("ROLLBACK");
-    assert.ok((await first).every(result=>result.status==="rejected"));assert.equal((await second)[0].status,"rejected");await stopping;
+    assert.ok((await first).every(result=>result.status==="rejected"));assert.equal((await second)[0].status,"rejected");
+    assert.ok((await directWaiters).every(result=>result.status==="rejected")); await stopping;
     assert.deepEqual((await broker.inventory()).registry.attempts,beforePending.registry.attempts);
   } finally {await barrier.query("ROLLBACK");barrier.release();await stopping;}
   const cleanup = await effects.quiesce({jobId:positive.jobId,generation:1});
@@ -422,6 +431,8 @@ try {
     readApiRefusedMissingPermission: true, readStatusDidNotLaunch: true, actualPreparedReadTargets: 3, refusedReadsDidNotSpendSqlNonce: true,
     actualPreparedQualifiedCommit: true, upstreamProducerHistory: "controlled", originalCaptureSqlAuthorized: false,
     sqlInspectionBeforeAllocation: true, spentSqlTargetDidNotLaunch: true, pendingInspectionDuplicateJoined: true, stopJoinedPendingInspection: true, pendingSqlInspectionsBounded: 4,
+    ordinaryCapacitySharedByHttpAndDirect: true, ordinaryDuplicateWaitersBounded: brokerCallPolicy.ordinary,
+    ordinaryOverflowBeforeReadProof: true, stopReachedControlUnderOrdinarySaturation: true,
     deniedRequestsMadeNoWorkerResult: true, duplicateDidNotLaunch: true, stopWaitedForActualSqlAndCandidateDescriptors: true,
     sourceDescriptorsClosed: true, allThreeScopesPhysicallyDead: true, originalCloseReceiptsRetained: true, newBrokerCatalogTools: "read_github_issue,fetch_repository",
     candidateStream: { actualRootRetainedBytes: true, unprivilegedClientUid: candidateStream.uid, missingCandidateRefused: true, cancelledReadJoined: true, sealedReadRefused: true, malformedResponsesRejectedWithoutRetry: true },

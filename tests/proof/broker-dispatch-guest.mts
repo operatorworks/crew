@@ -85,6 +85,8 @@ export async function qualifyBrokerDispatch(workspaces: z.infer<typeof workspace
       actualPreparedQualifiedCommit: z.literal(true), upstreamProducerHistory: z.literal("controlled"), originalCaptureSqlAuthorized: z.literal(false),
       sqlInspectionBeforeAllocation: z.literal(true), spentSqlTargetDidNotLaunch: z.literal(true), pendingInspectionDuplicateJoined: z.literal(true), stopJoinedPendingInspection: z.literal(true),
       pendingSqlInspectionsBounded: z.literal(4),
+      ordinaryCapacitySharedByHttpAndDirect: z.literal(true), ordinaryDuplicateWaitersBounded: z.literal(32),
+      ordinaryOverflowBeforeReadProof: z.literal(true), stopReachedControlUnderOrdinarySaturation: z.literal(true),
       candidateStream: z.strictObject({ actualRootRetainedBytes: z.literal(true), unprivilegedClientUid: z.literal(4000), missingCandidateRefused: z.literal(true), cancelledReadJoined: z.literal(true), sealedReadRefused: z.literal(true), malformedResponsesRejectedWithoutRetry: z.literal(true) }),
       deniedRequestsMadeNoWorkerResult: z.literal(true), duplicateDidNotLaunch: z.literal(true), stopWaitedForActualSqlAndCandidateDescriptors: z.literal(true),
       sourceDescriptorsClosed: z.literal(true), allThreeScopesPhysicallyDead: z.literal(true), originalCloseReceiptsRetained: z.literal(true), newBrokerCatalogTools: z.literal("read_github_issue,fetch_repository"),
