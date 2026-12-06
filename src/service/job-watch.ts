@@ -13,6 +13,8 @@ import { jobWatchCollection, jobWatchReadFailure } from "./job-github-watch-cont
 import { jobWatchKey, jobWatchRegistration, jobWatchRecord, jobWatchRead, jobWatchReadDescriptor, jobWatchCycle, jobWatchCycleCompletion,
   jobWatchPolicy, type JobWatchRecord } from "./job-watch-contract.ts";
 import { brokerWatchTarget } from "./job-watch-broker-contract.ts";
+import { codingContextEvidence } from "./pi-coding-context.ts";
+import { WatchModelRefused } from "./job-watch-limit.ts";
 
 const watchColumns = `owner_id AS "ownerId",job_id AS "jobId",watch_id AS "watchId",registration,lifecycle,mode,
   revision::float8 AS revision,read_sequence::float8 AS "readSequence",active_read_id AS "activeReadId",active_cycle_id AS "activeCycleId",
@@ -309,20 +311,44 @@ export class JobWatch {
   }
   async reserveBudget(db: PoolClient, input: unknown) {
     const {cycleId,reservationId,kind,amount,...key}=jobWatchKey.extend({cycleId:z.uuid(),reservationId:z.uuid(),
-      kind:z.enum(["model","tool","push"]),amount:z.int().positive().max(jobWatchPolicy.maxTokens)}).parse(input);
+      kind:z.enum(["model","model_payload","tool","push"]),amount:z.int().positive().max(Number.MAX_SAFE_INTEGER)}).parse(input);
     const {watch,now}=await this.lock(db,key),cycle=await this.cycle(db,{...key,cycleId});
     if(watch.activeCycleId!==cycleId || watch.lifecycle!=="open" || !["queued","running"].includes(cycle.state) ||
       !(await this.currentBinding(db,watch)) || !(await this.eligible(db,key,false)))return {kind:"held"} as const;
     if(Date.parse(cycle.deadline)<=now.getTime())return {kind:"exhausted",reason:"timed_out"} as const;
     const {rows:[prior]}=await db.query<{amount:number}>("SELECT amount FROM birbcrew_ts.job_watch_budget_reservations WHERE cycle_id=$1 AND reservation_id=$2 AND kind=$3",[cycleId,reservationId,kind]);
     if(prior){if(prior.amount!==amount)throw conflict();return {kind:"reserved"} as const;}
-    if(kind==="model" && cycle.reservedTokens+amount>cycle.maxTokens)return {kind:"exhausted",reason:"token_limit"} as const;
+    if((kind==="model" || kind==="model_payload") && amount>cycle.maxTokens-cycle.reservedTokens)return {kind:"exhausted",reason:"token_limit"} as const;
     if(kind==="tool" && cycle.reservedTools+amount>cycle.maxTools)return {kind:"exhausted",reason:"tool_limit"} as const;
     if(kind==="push" && (amount!==1 || cycle.pushOperationId!==null))return {kind:"exhausted",reason:"push_limit"} as const;
     await db.query("INSERT INTO birbcrew_ts.job_watch_budget_reservations(cycle_id,reservation_id,kind,amount) VALUES($1,$2,$3,$4)",[cycleId,reservationId,kind,amount]);
-    await db.query(`UPDATE birbcrew_ts.job_watch_cycles SET reserved_tokens=reserved_tokens+CASE WHEN $2='model' THEN $3 ELSE 0 END,
+    await db.query(`UPDATE birbcrew_ts.job_watch_cycles SET reserved_tokens=reserved_tokens+CASE WHEN $2 IN ('model','model_payload') THEN $3 ELSE 0 END,
       reserved_tools=reserved_tools+CASE WHEN $2='tool' THEN $3 ELSE 0 END,push_operation_id=CASE WHEN $2='push' THEN $4 ELSE push_operation_id END WHERE cycle_id=$1`,[cycleId,kind,amount,reservationId]);
     return {kind:"reserved"} as const;
+  }
+  async requireModelInput(db:PoolClient,input:unknown){
+    const value=codingJobKey.extend({generation:z.int().positive(),workerId:z.uuid(),segmentId:z.uuid(),budget:codingContextEvidence}).parse(input);
+    const {rows:[execution]}=await db.query<{cycleId:string|null;watchId:string|null;active:boolean}>(`SELECT e.watch_cycle_id AS "cycleId",c.watch_id AS "watchId",e.state->>'kind'='active' AS active
+      FROM birbcrew_ts.job_executions e LEFT JOIN birbcrew_ts.job_watch_cycles c ON c.cycle_id=e.watch_cycle_id
+      WHERE e.owner_id=$1 AND e.job_id=$2 AND e.generation=$3 AND e.worker_id=$4`,[value.ownerId,value.jobId,value.generation,value.workerId]);
+    if(!execution)throw conflict();if(execution.cycleId===null)return;
+    const key=jobWatchKey.extend({cycleId:z.uuid()}).parse({ownerId:value.ownerId,jobId:value.jobId,watchId:execution.watchId,cycleId:execution.cycleId});
+    if(!execution.active)throw new WatchModelRefused({cycleId:key.cycleId,reason:"cancelled"});
+    const reserve=async(kind:"model"|"model_payload",amount:number)=>{
+      const result=await this.reserveBudget(db,{...key,reservationId:value.segmentId,kind,amount});
+      if(result.kind==="held")throw new WatchModelRefused({cycleId:key.cycleId,reason:"cancelled"});
+      if(result.kind==="exhausted"){
+        if(result.reason!=="token_limit" && result.reason!=="timed_out")throw conflict();
+        throw new WatchModelRefused({cycleId:key.cycleId,reason:result.reason});
+      }
+    };
+    const amount=value.budget.inputBytes+value.budget.framingTokens+value.budget.responseTokens;
+    if(value.budget.stage==="rendered"){await reserve("model",amount);return;}
+    const {rows:[rendered]}=await db.query<{amount:number}>(`SELECT amount FROM birbcrew_ts.job_watch_budget_reservations
+      WHERE cycle_id=$1 AND reservation_id=$2 AND kind='model'`,[key.cycleId,value.segmentId]);
+    if(!rendered)throw conflict();
+    await reserve("model",rendered.amount);
+    if(amount>rendered.amount)await reserve("model_payload",amount-rendered.amount);
   }
   async finish(db: PoolClient,input:unknown) {
     const {cycleId,completion,...key}=jobWatchKey.extend({cycleId:z.uuid(),completion:jobWatchCycleCompletion}).parse(input),{outcome}=completion;
@@ -340,7 +366,8 @@ export class JobWatch {
     await db.query("UPDATE birbcrew_ts.job_watch_cycles SET state=$2,finished_at=clock_timestamp() WHERE cycle_id=$1",[cycleId,outcome]);
     await db.query("UPDATE birbcrew_ts.job_watch_findings SET active_cycle_id=NULL WHERE watch_id=$1 AND active_cycle_id=$2",[watch.watchId,cycleId]);
     await db.query(`UPDATE birbcrew_ts.job_watches SET active_cycle_id=NULL,
-      retry_due_at=CASE WHEN lifecycle='open' AND $2 NOT IN ('recovery_required','cancelled') AND EXISTS(
+      retry_due_at=CASE WHEN lifecycle='open' AND $2<>'recovery_required' AND EXISTS(
+        SELECT 1 FROM birbcrew_ts.coding_jobs j WHERE j.owner_id=job_watches.owner_id AND j.job_id=job_watches.job_id AND j.state->>'desired'<>'stopped') AND EXISTS(
         SELECT 1 FROM birbcrew_ts.job_watch_findings f WHERE f.watch_id=$1 AND f.resolution='pending' AND f.classification IN ('feedback','failed_ci'))
         THEN clock_timestamp()+interval '60 seconds' ELSE NULL END WHERE watch_id=$1`,[watch.watchId,outcome]);
     await this.wake(db,watch);

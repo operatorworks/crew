@@ -117,7 +117,7 @@ export class JobEpisodes {
     if (saved.job.desired !== "running" || ["paused","interrupted","stopping","stopped","recovery_required"].includes(saved.job.execution.kind) ||
         ["merged","closed_unmerged","watching_pr"].includes(saved.job.work) || !saved.checkpoint || saved.checkpoint.pending?.slots.some(slot => slot.kind === "proposed")) throw busy();
     const claim = await this.executions.get(db, saved.key);
-    if (claim && claim.state.kind !== "released" && (!execution || claim.generation !== execution.generation || claim.workerId !== execution.workerId || claim.origin.kind !== "model")) throw busy();
+    if (claim && claim.state.kind !== "released" && (!execution || claim.generation !== execution.generation || claim.workerId !== execution.workerId || !["model","watch_repair"].includes(claim.origin.kind))) throw busy();
     if ((await db.query(`SELECT 1 WHERE birbcrew_ts.job_has_holding_operation($1)
       UNION ALL SELECT 1 FROM birbcrew_ts.job_model_segments WHERE job_id=$1 AND state->>'kind' IN ('reserved','started')
       UNION ALL SELECT 1 FROM birbcrew_ts.job_cards WHERE job_id=$1 AND closed_at IS NULL
@@ -243,7 +243,7 @@ export class JobEpisodes {
     if (!row) throw busy(); const summary = await this.models.get(db, { ownerId: value.ownerId, segmentId: row.segment_id });
     if (summary.purpose.kind !== "episode_summary" || summary.state.kind !== "summary_completed" || summary.purpose.request.sourceId !== current.sourceId || summary.purpose.request.sourceDigest !== current.sourceDigest) throw busy();
     const claim = await this.executions.get(db, saved.key);
-    if (!claim || claim.state.kind !== "released" || claim.workerId !== summary.workerId || claim.generation !== summary.generation || claim.origin.kind !== "model" ||
+    if (!claim || claim.state.kind !== "released" || claim.workerId !== summary.workerId || claim.generation !== summary.generation || !["model","watch_repair"].includes(claim.origin.kind) ||
         canonicalDigest(claim.state.termination) !== canonicalDigest(summary.state.termination)) throw busy();
     const { rows: [artifact] } = await db.query("SELECT body FROM birbcrew_ts.job_artifacts WHERE owner_id=$1 AND job_id=$2 AND artifact_id=$3", [value.ownerId,value.jobId,current.sourceId]);
     const source = codingSummarySource.parse(codingJson.read(artifact?.body));

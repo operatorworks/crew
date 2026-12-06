@@ -137,7 +137,7 @@ export class JobController {
       [key.ownerId,key.jobId,saved.job.activeEpisode]))).rowCount) return { kind: "waiting", revision, delayMs: 10_000 };
       const ready = checkpoint && !checkpoint.pending?.slots.some(slot => slot.kind === "proposed") ? readyCodingCheckpoint(checkpoint) : null;
       if (ready && (await this.store.transaction(db => db.query(`SELECT 1 FROM birbcrew_ts.job_model_segments WHERE owner_id=$1 AND job_id=$2
-        AND episode_id=$3 AND input_digest=$4 AND state->>'kind' IN ('rejected','input_rejected') LIMIT 1`, [key.ownerId,key.jobId,ready.episodeId,canonicalDigest(ready)]))).rowCount) {
+        AND episode_id=$3 AND input_digest=$4 AND state->>'kind' IN ('rejected','input_rejected','watch_rejected') LIMIT 1`, [key.ownerId,key.jobId,ready.episodeId,canonicalDigest(ready)]))).rowCount) {
         return { kind: "waiting", revision, delayMs: 10_000 };
       }
       const last = ready?.messages.findLast(message => message.role !== "system");
@@ -279,7 +279,7 @@ export class JobController {
           (state->>'kind'='completed' AND (delivered_at IS NULL OR NOT birbcrew_ts.job_result_acknowledged(runtime_result_receipt,effect_result_receipt)))) LIMIT 2`,[key.ownerId,key.jobId]);
       if(rows.length>1)throw new OperationRefused("operation_conflict");
       const execution=await this.executions.get(db,key);
-      const id=rows[0]?.operation_id ?? (execution && execution.state.kind!=="released" && execution.origin.kind!=="model" ? execution.origin.operationId : null);
+      const id=rows[0]?.operation_id ?? (execution && execution.state.kind!=="released" && (execution.origin.kind==="owner_linked" || execution.origin.kind==="publication_owner") ? execution.origin.operationId : null);
       return id ? this.operations.get(db,{ownerId:key.ownerId,operationId:id}) : null;
     });
   }
@@ -389,7 +389,7 @@ export class JobController {
     return withJobModelWorker({ ...this.config, directory, jobId: key.jobId }, this.store, async worker => {
       let saved = await this.read(key);
       let profile: PiProfile | undefined;
-      if (saved.execution && (saved.execution.origin.kind === "model" || saved.execution.state.kind === "released")) {
+      if (saved.execution && (saved.execution.origin.kind === "model" || saved.execution.origin.kind==="watch_repair" || saved.execution.state.kind === "released")) {
         const generation = saved.execution.generation;
         const completed = await this.store.transaction(db => db.query<{ operation_id: string }>(`SELECT operation_id FROM birbcrew_ts.job_operations
           WHERE owner_id=$1 AND job_id=$2 AND generation=$3 AND state->>'kind'='completed' AND delivered_at IS NOT NULL AND NOT birbcrew_ts.job_result_acknowledged(runtime_result_receipt,effect_result_receipt)`,

@@ -12,7 +12,7 @@ import type { PiProfile } from "./pi.ts";
 import { removePrivate } from "./private-directory.ts";
 import { replyBytes } from "./pi-state.ts";
 import { toolPreviewReporter } from "./tool-preview.ts";
-import { codingResponseTokens, requireCodingInput } from "./pi-coding-context.ts";
+import { codingResponseTokens, requireCodingInput,codingInputBudget,type codingContextEvidence } from "./pi-coding-context.ts";
 
 const source = fileURLToPath(new URL("../..", import.meta.url)).replace(/\/$/, "");
 const launcher = join(source, ".proof/bin/member-launch");
@@ -51,6 +51,7 @@ export interface PiHost {
   /** Runs in the spawning turn, before the worker receives any model context.
    * Return synchronously: durable process identity must precede first input. */
   onWorkerStarted?: (pid: number) => undefined;
+  onCodingInput?: (budget:z.infer<typeof codingContextEvidence>)=>Promise<void>;
 }
 
 export interface Delivered { toolCallId: string; toolName: string; text: string; isError: boolean }
@@ -204,14 +205,20 @@ function supervise(directory: string, command: PiCommand, host: PiHost) {
       let settled = false;
       const sent = new Map<number, number>();
       try {
-        if (command.kind === "coding" || command.kind === "coding_summary") requireCodingInput(context, profile.model);
+        if (command.kind === "coding" || command.kind === "coding_summary") {
+          requireCodingInput(context, profile.model);
+          await host.onCodingInput?.(codingInputBudget(context,profile.model).budget);
+        }
         const extension = await (hooks ??= providerHooks(profile));
         const events = profile.modelRuntime.streamSimple(profile.model, context, {
           ...options, maxRetries: 0, identity: identity(), ...extension.options, signal: AbortSignal.any([working(), controller.signal]),
           ...(command.kind === "coding" || command.kind === "coding_summary" ? { maxTokens: Math.min(codingResponseTokens, profile.model.maxTokens),
             async onPayload(payload: unknown) {
               const projected = await extension.options.onPayload?.(payload) ?? payload;
-              try { requireCodingInput(projected, profile.model, "payload"); }
+              try {
+                requireCodingInput(projected, profile.model, "payload");
+                await host.onCodingInput?.(codingInputBudget(projected,profile.model,"payload").budget);
+              }
               catch (error) { fail(error); throw error; }
               return projected;
             },

@@ -1,4 +1,5 @@
 import { workerTermination } from "./job-operation-contract.ts";
+import { watchModelRefusal } from "./job-watch-limit.ts";
 import { codingJson } from "./coding-json.ts";
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
@@ -30,6 +31,7 @@ const state = z.discriminatedUnion("kind", [
     artifactId: z.uuid(), usage: segmentUsage, termination: workerTermination }),
   z.strictObject({ kind: z.literal("input_rejected"), reason: z.literal("context_capacity"), providerRequests: z.literal(0),
     budget: codingContextRefusal, termination: workerTermination }),
+  watchModelRefusal.extend({kind:z.literal("watch_rejected"),providerRequests:z.literal(0),termination:workerTermination}),
   z.strictObject({ kind: z.literal("summary_completed"), text: utf8Text(32768).min(1), responseDigest: digest, usage: segmentUsage, termination: workerTermination }),
   z.strictObject({ kind: z.literal("summary_rejected"), reason: z.literal("invalid_summary"), artifactId: z.uuid(), responseDigest: digest, usage: segmentUsage, termination: workerTermination }),
   z.strictObject({ kind: z.literal("abandoned"), reason, wasStarted: z.boolean(), usage: segmentUsage.options[1], termination: workerTermination }),
@@ -94,7 +96,7 @@ export class JobModelSegments {
       [value.ownerId,value.jobId,value.episodeId])).rowCount) throw new OperationRefused("operation_busy");
     const prepared = readyCodingCheckpoint(await this.checkpoint(db, value));
     if ((await db.query(`SELECT 1 FROM birbcrew_ts.job_model_segments WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3
-      AND input_digest=$4 AND state->>'kind' IN ('rejected','input_rejected') LIMIT 1`, [value.ownerId,value.jobId,value.episodeId,canonicalDigest(prepared)])).rowCount) throw new OperationRefused("operation_busy");
+      AND input_digest=$4 AND state->>'kind' IN ('rejected','input_rejected','watch_rejected') LIMIT 1`, [value.ownerId,value.jobId,value.episodeId,canonicalDigest(prepared)])).rowCount) throw new OperationRefused("operation_busy");
     const last = prepared.messages.findLast(message => message.role !== "system");
     if (last?.role === "custom" && last.customType === "crew.episode-summary.v1") throw new OperationRefused("operation_busy");
     if (!prepared.messages.some(message => message.role === "user") || prepared.segmentIds.length >= 128) throw new OperationRefused("recovery_required");
@@ -249,6 +251,24 @@ export class JobModelSegments {
       text: "The current prompt exceeds the selected model's context budget. No model request was sent. The conversation history is preserved." });
     await this.jobs.transition(db, saved.ownerId, saved.jobId, { desired: job.desired, execution: job.execution, work: "blocked" });
     return result;
+  }
+  async refuseWatchInput(db:PoolClient,input:unknown){
+    const value=target.extend({...watchModelRefusal.shape,termination:workerTermination}).parse(input),saved=await this.current(db,value);
+    if(value.termination.workerId!==saved.workerId)throw new OperationRefused("operation_conflict");
+    const rejected=state.parse({kind:"watch_rejected",cycleId:value.cycleId,reason:value.reason,providerRequests:0,termination:value.termination});
+    if(saved.state.kind==="watch_rejected"){
+      if(canonicalDigest(saved.state)!==canonicalDigest(rejected))throw new OperationRefused("operation_conflict");return saved;
+    }
+    const claim=await this.executions.get(db,{ownerId:value.ownerId,jobId:value.jobId});
+    if(saved.state.kind!=="started" || !await this.matchesInput(db,saved) || claim?.workerId!==saved.workerId ||
+      claim.origin.kind!=="watch_repair" || claim.origin.cycleId!==value.cycleId ||
+      (await db.query("SELECT 1 FROM birbcrew_ts.job_model_streams WHERE segment_id=$1",[saved.segmentId])).rowCount)throw new OperationRefused("operation_conflict");
+    const updated=await this.setState(db,saved,rejected),job=await this.jobs.get(db,value.ownerId,value.jobId);
+    await this.jobs.append(db,value.ownerId,value.jobId,"system",{kind:"message",messageId:`watch-model-limit:${saved.segmentId}`,commandId:null,
+      text:value.reason==="token_limit"?"Automatic repair reached its model budget before another request was sent.":
+        value.reason==="timed_out"?"Automatic repair reached its time limit before another model request was sent.":"Automatic repair yielded before another model request was sent."});
+    if(job.desired==="running" && !["merged","closed_unmerged"].includes(job.work))await this.jobs.transition(db,value.ownerId,value.jobId,{desired:job.desired,execution:job.execution,work:"blocked"});
+    return updated;
   }
   async completeSummary(db: PoolClient, input: unknown) {
     const value = target.extend({ accepted: z.boolean(), sourceId: z.uuid(), sourceDigest: digest, responseDigest: digest,

@@ -14,6 +14,7 @@ import { createCodingReference } from "../../src/service/pi-coding-references.ts
 import { codingJobWorkflowId } from "../../src/service/job-workflow-protocol.ts";
 import { runCodingSummary } from "../../src/service/pi-coding-summary.ts";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
+import { WatchModelRefused } from "../../src/service/job-watch-limit.ts";
 
 async function goFixture(modelId: GoModelId, proposeTool = false, ownerQuestions = 0) {
   const jobId = randomUUID();
@@ -40,6 +41,30 @@ async function goFixture(modelId: GoModelId, proposeTool = false, ownerQuestions
   const input = { checkpoint, segmentId: randomUUID(), signal: new AbortController().signal };
   return { profile, requests, input };
 }
+
+test("repair budget refusal at either actual Go input boundary sends no model POST",async t=>{
+  for(const id of goModelIdSchema.options)for(const stage of ["rendered","payload"] as const)await t.test(`${id} ${stage}`,async()=>{
+    const f=await goFixture(id),observed:string[]=[],refusal=new WatchModelRefused({cycleId:randomUUID(),reason:"token_limit"});
+    await assert.rejects(runCodingPiSegment({...f.input,onCodingInput:async budget=>{
+      observed.push(budget.stage);assert.ok(budget.inputBytes>0);assert.ok(budget.responseTokens>0);
+      if(budget.stage===stage)throw refusal;
+    }},f.profile),error=>error===refusal);
+    assert.deepEqual(observed,stage==="rendered"?["rendered"]:["rendered","payload"]);
+    assert.equal(f.requests.filter(request=>request.method==="POST").length,0);
+  });
+});
+
+test("episode summaries cannot bypass a repair refusal at either model input boundary",async t=>{
+  for(const stage of ["rendered","payload"] as const)await t.test(stage,async()=>{
+    const f=await goFixture(goModelIdSchema.options[0]),checkpoint=f.input.checkpoint,referenceText=JSON.stringify({checkpoint,instructions:f.profile.instructions});
+    const request={jobId:checkpoint.jobId,episodeId:checkpoint.episodeId,sessionId:randomUUID(),sourceId:randomUUID(),sourceDigest:canonicalDigest(referenceText),referenceText,model:checkpoint.model};
+    const refusal=new WatchModelRefused({cycleId:randomUUID(),reason:"timed_out"});
+    await assert.rejects(runCodingSummary({request,signal:new AbortController().signal,onCodingInput:async budget=>{
+      if(budget.stage===stage)throw refusal;
+    }},f.profile),error=>error===refusal);
+    assert.equal(f.requests.filter(request=>request.method==="POST").length,0);
+  });
+});
 
 test("both exposed descriptor policies count UTF-8 JSON, framing and response reserve at the strict sixty-percent boundary", () => {
   for (const id of goModelIdSchema.options) {

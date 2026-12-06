@@ -18,6 +18,7 @@ const target = scope.extend({ generation: z.int().positive().max(Number.MAX_SAFE
 const releasing = z.strictObject({ kind: z.enum(["releasing", "released"]), termination: workerTermination });
 const execution = target.extend({ slot: z.int().positive(), adoptionId: z.uuid(), origin:z.discriminatedUnion("kind",[
   z.strictObject({kind:z.literal("model")}),z.strictObject({kind:z.literal("owner_linked"),operationId:z.uuid()}),
+  z.strictObject({kind:z.literal("watch_repair"),watchId:z.uuid(),cycleId:z.uuid()}),
   z.strictObject({kind:z.literal("publication_owner"),operationId:z.uuid(),attemptId:z.uuid(),grantDigest:z.string().regex(/^[a-f0-9]{64}$/)})]), state: z.union([
   z.strictObject({ kind: z.literal("active") }),
   releasing, releasing.extend({ cleanup: recoveryCleanupPreparation }),
@@ -37,7 +38,10 @@ export function jobExecutionAdoption(claim:JobExecution) {
     workerId:claim.workerId,child:{operationId:claim.origin.operationId,attemptId:claim.origin.attemptId},grantDigest:claim.origin.grantDigest});
 }
 const columns = `owner_id AS "ownerId",job_id AS "jobId",generation::float8 AS generation,worker_id AS "workerId",adoption_id AS "adoptionId",slot,state,
-  CASE WHEN owner_operation_id IS NULL THEN jsonb_build_object('kind','model') ELSE
+  CASE WHEN watch_cycle_id IS NOT NULL THEN
+    (SELECT jsonb_build_object('kind','watch_repair','watchId',cycle.watch_id,'cycleId',cycle.cycle_id)
+      FROM birbcrew_ts.job_watch_cycles cycle WHERE cycle.cycle_id=job_executions.watch_cycle_id)
+  WHEN owner_operation_id IS NULL THEN jsonb_build_object('kind','model') ELSE
     (SELECT CASE WHEN operation.backend='broker' THEN jsonb_build_object('kind','publication_owner','operationId',operation.operation_id,
       'attemptId',operation.attempt_id,'grantDigest',operation.linked_permission->>'grantDigest')
     ELSE jsonb_build_object('kind','owner_linked','operationId',operation.operation_id) END FROM birbcrew_ts.job_operations operation
@@ -85,16 +89,24 @@ export class JobExecutions {
     return preparation;
   }
   async acquire(db: PoolClient, input: unknown) {
-    return this.acquireClaim(db,scope.parse(input),null);
+    return this.acquireClaim(db,scope.parse(input),null,null);
   }
   async acquireLinked(db:PoolClient,input:unknown) {
     const {operationId,...value}=scope.extend({operationId:z.uuid()}).parse(input);
-    return this.acquireClaim(db,value,operationId);
+    return this.acquireClaim(db,value,operationId,null);
   }
-  private async acquireClaim(db:PoolClient,value:z.infer<typeof scope>,operationId:string|null) {
+  async acquireWatch(db:PoolClient,input:unknown){
+    const {cycleId,...value}=scope.extend({cycleId:z.uuid()}).parse(input);
+    return this.acquireClaim(db,value,null,cycleId);
+  }
+  private async acquireClaim(db:PoolClient,value:z.infer<typeof scope>,operationId:string|null,cycleId:string|null) {
     const job = await this.jobs.get(db, value.ownerId, value.jobId, true), prior = await this.latest(db, value);
-    if(prior && prior.state.kind!=="released" && prior.origin.kind!=="model" && prior.origin.operationId!==operationId)throw new OperationRefused("operation_conflict");
-    if(operationId && prior?.state.kind==="active" && (prior.origin.kind==="model" || prior.origin.operationId!==operationId))throw new OperationRefused("operation_conflict");
+    const origin=prior?.origin;
+    if(prior && prior.state.kind!=="released"){
+      if(origin?.kind==="watch_repair" ? origin.cycleId!==cycleId : cycleId!==null)throw new OperationRefused("operation_conflict");
+      if((origin?.kind==="owner_linked" || origin?.kind==="publication_owner") && origin.operationId!==operationId)throw new OperationRefused("operation_conflict");
+      if(operationId && (origin?.kind==="model" || origin?.kind==="watch_repair"))throw new OperationRefused("operation_conflict");
+    }
     if (prior?.state.kind === "releasing") {
       await this.assigned(db, prior);
       await this.operations.quiesce(db, { ownerId: value.ownerId, jobId: value.jobId, generation: prior.generation, termination: prior.state.termination });
@@ -112,8 +124,8 @@ export class JobExecutions {
     const adoption={...value,previousGeneration:prior?.generation??0,adoptionId};
     const generation = operationId ? await this.operations.adoptLinked(db,{...adoption,operationId}) : await this.operations.adopt(db,adoption);
     const saved = { ...value, generation, workerId, adoptionId, slot: slot.slot, state: { kind: "active" } };
-    await db.query(`INSERT INTO birbcrew_ts.job_executions(owner_id,job_id,generation,worker_id,adoption_id,slot,state,owner_operation_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
-      [saved.ownerId, saved.jobId, saved.generation, saved.workerId, saved.adoptionId, saved.slot, JSON.stringify(saved.state),operationId]);
+    await db.query(`INSERT INTO birbcrew_ts.job_executions(owner_id,job_id,generation,worker_id,adoption_id,slot,state,owner_operation_id,watch_cycle_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+      [saved.ownerId, saved.jobId, saved.generation, saved.workerId, saved.adoptionId, saved.slot, JSON.stringify(saved.state),operationId,cycleId]);
     const assigned = await db.query(`UPDATE birbcrew_ts.job_execution_slots SET job_id=$2,generation=$3,worker_id=$4,heartbeat_at=clock_timestamp(),termination_proven=false
       WHERE slot=$1 AND job_id IS NULL AND termination_proven`, [saved.slot, saved.jobId, saved.generation, saved.workerId]);
     if (assigned.rowCount !== 1) throw new OperationRefused("recovery_required");

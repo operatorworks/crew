@@ -13,11 +13,11 @@ const response = z.strictObject({ sourceId: z.uuid(), sourceDigest: z.string(), 
 
 /** One tool-free request through the same confined worker and host provider.
  * The journal supplies the immutable source; no owner receipt is fabricated. */
-export async function runCodingSummary(input: { request: unknown; signal: AbortSignal; onWorkerStarted?: PiHost["onWorkerStarted"] }, profile: PiProfile) {
+export async function runCodingSummary(input: { request: unknown; signal: AbortSignal; onWorkerStarted?: PiHost["onWorkerStarted"];onCodingInput?:PiHost["onCodingInput"] }, profile: PiProfile) {
   const request = codingSummaryInput.parse(input.request);
   if (!isDeepStrictEqual(request.model, { api: profile.model.api, provider: profile.model.provider, id: profile.model.id })) throw new Error("Coding summary model mismatch");
   const { result, observed, streamed, delivered } = await runPiWorker({ kind: "coding_summary", instructions: codingSummaryInstructions, input: request },
-    { profile, signal: AbortSignal.any([input.signal, AbortSignal.timeout(600000)]), modelRequests: 1, translatedText: true, onWorkerStarted: input.onWorkerStarted });
+    { profile, signal: AbortSignal.any([input.signal, AbortSignal.timeout(600000)]), modelRequests: 1, translatedText: true, onWorkerStarted: input.onWorkerStarted,onCodingInput:input.onCodingInput });
   const reply = response.parse(result), assistant = observed[0];
   if (observed.length !== 1 || delivered.length || reply.sourceId !== request.sourceId || reply.sourceDigest !== request.sourceDigest ||
       assistant.api !== request.model.api || assistant.provider !== request.model.provider || assistant.model !== request.model.id ||

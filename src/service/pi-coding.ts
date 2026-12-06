@@ -8,14 +8,14 @@ import { codingCalls, codingSessionPrefix, parseCodingCheckpoint, readyCodingChe
 import { piUsage } from "./usage-capture.ts";
 
 /** Host side. Physical tools are reserved and settled separately through JobOperations. */
-export async function runCodingPiSegment(input: { checkpoint: unknown; segmentId: string; signal: AbortSignal; onText?: (text: string) => void | Promise<void>; onWorkerStarted?: PiHost["onWorkerStarted"] }, profile: PiProfile) {
+export async function runCodingPiSegment(input: { checkpoint: unknown; segmentId: string; signal: AbortSignal; onText?: (text: string) => void | Promise<void>; onWorkerStarted?: PiHost["onWorkerStarted"];onCodingInput?:PiHost["onCodingInput"] }, profile: PiProfile) {
   const prior = readyCodingCheckpoint(input.checkpoint), segmentId = z.uuid().parse(input.segmentId);
   if (prior.segmentIds.includes(segmentId)) throw new Error("Coding segment already committed");
   const model = { id: profile.model.id, api: profile.model.api, provider: profile.model.provider };
   if (!isDeepStrictEqual(prior.model, model) || !prior.messages.length) throw new Error("Coding model or initial history mismatch");
   const signal = AbortSignal.any([input.signal, AbortSignal.timeout(600000)]);
   const { result, observed, streamed, directory, delivered } = await runPiWorker({ kind: "coding", instructions: profile.instructions,
-    input: { checkpoint: prior, segmentId } }, { profile, signal, modelRequests: 1, translatedText: true, onText: input.onText, onWorkerStarted: input.onWorkerStarted });
+    input: { checkpoint: prior, segmentId } }, { profile, signal, modelRequests: 1, translatedText: true, onText: input.onText, onWorkerStarted: input.onWorkerStarted,onCodingInput:input.onCodingInput });
   const next = parseCodingCheckpoint(result);
   if (observed.length !== 1 || delivered.length) throw new Error("Coding model cycle mismatch");
   // Pi records the effective level after provider delivery. Models that cannot

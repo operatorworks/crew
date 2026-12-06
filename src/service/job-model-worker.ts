@@ -19,7 +19,10 @@ import { canonicalDigest } from "./canonical-json.ts";
 import { segmentUsage } from "./usage-capture.ts";
 import { recoveryCleanupRequest } from "./job-recovery-cleanups.ts";
 import { CodingContextRejected, codingContextRefusal } from "./pi-coding-context.ts";
+import { JobWatch } from "./job-watch.ts";
+import { WatchModelRefused,watchModelRefusal } from "./job-watch-limit.ts";
 import { runCodingSummary } from "./pi-coding-summary.ts";
+import type { PiHost } from "./pi-launch.ts";
 
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const identity = z.strictObject({ machine: digest, boot: z.uuid(), pid: z.int().positive(), ticks: z.string().regex(/^[0-9]+$/), uid: z.int().nonnegative() });
@@ -27,7 +30,8 @@ const success = z.strictObject({ kind: z.literal("result"), checkpoint: z.unknow
 const summarySuccess = z.strictObject({ kind: z.literal("summary_result"), accepted: z.boolean(), sourceId: z.uuid(), sourceDigest: digest, responseDigest: digest,
   text: z.string().max(65536).refine(text => text.isWellFormed() && Buffer.byteLength(text) <= 65536), usage: segmentUsage });
 const outcome = z.discriminatedUnion("kind", [success, z.strictObject({ kind: z.literal("failed") }),
-  z.strictObject({ kind: z.literal("input_rejected"), budget: codingContextRefusal }), summarySuccess]);
+  z.strictObject({ kind: z.literal("input_rejected"), budget: codingContextRefusal }),
+  watchModelRefusal.extend({kind:z.literal("watch_rejected")}),summarySuccess]);
 const record = z.strictObject({ version: z.literal(1), installationId: z.uuid(), jobId: z.uuid(), generation: z.int().positive().max(Number.MAX_SAFE_INTEGER),
   workerId: z.uuid(), segmentId: z.uuid(), inputDigest: digest,
   phase: z.discriminatedUnion("kind", [
@@ -91,7 +95,7 @@ export async function withJobModelWorker<T>(input: unknown, store: Pick<MemberSt
   run: (worker: ScopedWorker) => Promise<T>) {
   const config = configuration.parse(input);
   return withJobWorkerLock({ directory: config.directory, helper: config.helper }, async () => {
-    const host = hostIdentity(), models = new JobModelSegments(), jobs = new JobStore(), executions = new JobExecutions();
+    const host = hostIdentity(), models = new JobModelSegments(), jobs = new JobStore(), executions = new JobExecutions(),watches=new JobWatch();
     const fd = openSync(config.directory, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
     const pinned = `/proc/self/fd/${fd}`, stopping = new AbortController();
     const pending = new Set<Promise<JobModelSegment>>();
@@ -141,6 +145,8 @@ export async function withJobModelWorker<T>(input: unknown, store: Pick<MemberSt
       persist(segment, saved);
       let child: z.infer<typeof identity> | null = null;
       let output: z.infer<typeof outcome>;
+      const onCodingInput:NonNullable<PiHost["onCodingInput"]>=budget=>store.transaction(db=>watches.requireModelInput(db,{
+        ownerId:segment.ownerId,jobId:segment.jobId,generation:segment.generation,workerId:segment.workerId,segmentId:segment.segmentId,budget}));
       let text = "", validText = "", persistedText = "", writtenAt = 0;
       const writeProgress = async () => {
         if (!validText || validText === persistedText) return;
@@ -157,7 +163,8 @@ export async function withJobModelWorker<T>(input: unknown, store: Pick<MemberSt
       };
       try {
         if (segment.purpose.kind === "episode_summary") {
-          output = summarySuccess.parse(await runCodingSummary({ request: segment.purpose.request, signal: options.signal, onWorkerStarted }, options.profile));
+          output = summarySuccess.parse(await runCodingSummary({ request: segment.purpose.request, signal: options.signal, onWorkerStarted,
+            onCodingInput }, options.profile));
         } else {
           const result = await runCodingPiSegment({ checkpoint, segmentId: segment.segmentId, signal: options.signal,
             async onText(delta) {
@@ -168,10 +175,12 @@ export async function withJobModelWorker<T>(input: unknown, store: Pick<MemberSt
               await options.onText?.(delta);
             },
             onWorkerStarted,
+            onCodingInput,
           }, options.profile);
           output = success.parse({ kind: "result", checkpoint: result.checkpoint, text: result.text, usage: result.usage });
         }
-      } catch (error) { output = error instanceof CodingContextRejected ? { kind: "input_rejected", budget: error.budget } : { kind: "failed" }; }
+      } catch (error) { output = error instanceof CodingContextRejected ? { kind: "input_rejected", budget: error.budget } :
+        error instanceof WatchModelRefused?{kind:"watch_rejected",...error.refusal}:{ kind: "failed" }; }
       // runCodingPiSegment settles after native close, including launch refusal
       // and cancellation. Neither a timeout nor heartbeat manufactures this proof.
       const settled = settle(segment, saved, child, output, "native_child_closed");
@@ -211,6 +220,10 @@ export async function withJobModelWorker<T>(input: unknown, store: Pick<MemberSt
       catch (error) { await markRecovery(); throw error; }
       if (saved.phase.kind !== "settled") throw hold();
       const target = { ...scope, segmentId: claim.segment.segmentId };
+      if(saved.phase.outcome.kind==="watch_rejected"){
+        const refusal=saved.phase.outcome,termination=saved.phase.termination;
+        return store.transaction(db=>models.refuseWatchInput(db,{...target,cycleId:refusal.cycleId,reason:refusal.reason,termination}));
+      }
       if (saved.phase.outcome.kind === "input_rejected") {
         const budget = saved.phase.outcome.budget, termination = saved.phase.termination;
         const committed = await store.transaction(db => models.refuseInput(db, { ...target, budget, termination }));

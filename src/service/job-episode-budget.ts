@@ -18,7 +18,7 @@ export class JobEpisodeBudget {
     const value = key.parse(input), job = await this.jobs.get(db, value.ownerId, value.jobId, true);
     const { rows: [row] } = await db.query(`SELECT checkpoint,
       (SELECT count(*)::float8 FROM birbcrew_ts.job_model_segments WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3
-        AND purpose->>'kind'='coding' AND (state->>'kind' IN ('started','completed','rejected','input_rejected') OR
+        AND purpose->>'kind'='coding' AND (state->>'kind' IN ('started','completed','rejected','input_rejected','watch_rejected') OR
           (state->>'kind'='abandoned' AND state->>'wasStarted'='true'))) AS models,
       (SELECT count(*)::float8 FROM birbcrew_ts.job_cards WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3 AND body->>'kind'='question') AS answers
       FROM birbcrew_ts.job_episodes WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3`, [value.ownerId,value.jobId,job.activeEpisode]);
