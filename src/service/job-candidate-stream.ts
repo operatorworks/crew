@@ -56,16 +56,19 @@ export async function consumeCandidateStream<T>(input: { bytes: AsyncIterable<Ui
     const value = await input.run({ manifest, blobs() {
       if (started) throw hold(); started = true;
       reader = (async function* () {
-        let size = 0;
-        for (;;) {
+        // Transport fragmentation must not become one file write per byte.
+        let remaining = receipt.bytes;
+        while (remaining > 0) {
           input.signal.throwIfAborted();
-          if (pending.length) {
-            const bytes = pending; pending = Buffer.alloc(0); size += bytes.length;
-            if (size > receipt.bytes) throw hold(); yield bytes;
-          }
-          const value = await next(); if (value.done) break; pending = Buffer.from(value.value);
+          const bytes = await take(Math.min(64 * 1024, remaining));
+          remaining -= bytes.length; yield bytes;
         }
-        if (size !== receipt.bytes) throw hold(); done = true;
+        if (pending.length) throw hold();
+        for (;;) {
+          const value = await next(); if (value.done) break;
+          if (value.value.byteLength) throw hold();
+        }
+        done = true;
       })(); return reader;
     } });
     if (!done) throw hold(); input.signal.throwIfAborted(); return value;
