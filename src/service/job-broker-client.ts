@@ -1,3 +1,4 @@
+import { brokerPublicationGrantRequest } from "./job-publication-grant-contract.ts";
 import { request } from "node:http";
 import { lstat, realpath } from "node:fs/promises";
 import { dirname } from "node:path";
@@ -36,6 +37,12 @@ export class JobBrokerClient {
   readRetire(input: unknown) { return this.call({ action: "read_retire", input: pushReadTarget.parse(input) }, brokerApiReplies.read_retire); }
   acknowledge(input: unknown) { return this.call({ action: "acknowledge", input: brokerAcknowledgment.parse(input) }, brokerApiReplies.acknowledge).then(value => value.attempt); }
   terminate(input: unknown) { return this.call({ action: "terminate", input: effectScope.parse(input) }, brokerApiReplies.terminate).then(value => value.coverage); }
+  authorizePublication(input:unknown) {
+    return this.call({action:"authorize_publication",input:brokerPublicationGrantRequest.parse(input)},brokerApiReplies.authorize_publication).then(value=>value.grant);
+  }
+  inspectPublicationScope(input: unknown) {
+    return this.call({ action: "inspect_publication_scope", input: brokerTarget.parse(input) }, brokerApiReplies.inspect_publication_scope).then(value => value.scope);
+  }
   quiesce(input: unknown) { return this.call({ action: "quiesce", input: effectScope.parse(input) }, brokerApiReplies.quiesce).then(value => value.coverage); }
   async withCandidate<T>(input: unknown, signal: AbortSignal, run: Parameters<typeof consumeCandidateStream<T>>[0]["run"]) {
     const read = brokerCandidateRead.parse(input), { config } = this, digest = canonicalDigest(read.candidate);

@@ -6,7 +6,7 @@ import type { BrokerProcesses } from "./job-broker-processes.ts";
 import { brokerPushReadTerminal } from "./job-broker-read-state-contract.ts";
 
 type Options = { state: BrokerState; processes: BrokerProcesses };
-type Purpose = "replay" | "source" | "control";
+type Purpose = "replay" | "source" | "control" | "publication";
 const hold = () => new BrokerStateRefused("broker_recovery_required");
 
 /** Original-scope proof, never logical permission. Retained reader accounting
@@ -19,8 +19,9 @@ class VerifiedOriginal {
     this.attempt = structuredClone(input.attempt); this.kind = input.kind; this.identity = input.identity;
   }
   static async inspect(options: Options, target: z.infer<typeof brokerTarget>, purpose: Purpose) {
-    const { state, processes } = options, before = await state.lookupTarget(target), identity = canonicalDigest(before);
-    const current = async () => { if (canonicalDigest(await state.lookupTarget(target)) !== identity) throw hold(); };
+    const { state, processes } = options,lookup=()=>purpose==="publication" ? state.lookupPublicationOriginal(target) : state.lookupTarget(target);
+    const before=await lookup(),identity=canonicalDigest(before);
+    const current = async () => { if (canonicalDigest(await lookup()) !== identity) throw hold(); };
     let kind: VerifiedOriginal["kind"];
     if (before.kind === "retained") {
       const original = brokerOwnedPhysicalScopes({ attempts: [before.attempt] }).find(record => record.kind === "original");

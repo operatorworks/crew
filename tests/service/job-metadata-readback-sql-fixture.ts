@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { publicationRenewalClosedReads } from "../../src/service/job-publication-renewal-contract.ts";
+import { exercisePublicationRenewalOffer, exercisePublicationRenewalReview, exercisePublicationRenewalScopeRead } from "./job-publication-renewal-fixture.ts";
 import { randomBytes, randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -17,6 +19,7 @@ import { brokerApiReplies } from "../../src/service/job-broker-api-contract.ts";
 import { brokerPushReadProbe } from "../../src/service/job-broker-read-state-contract.ts";
 import { JobOperations } from "../../src/service/job-operations.ts";
 import { JobRecovery } from "../../src/service/job-recovery.ts";
+import { operationEffectCompletion } from "../../src/service/job-operation-effects.ts";
 import { JobRecoveryResults } from "../../src/service/job-recovery-results.ts";
 import { metadataReadbackJournal, metadataReadReceipt, publicationReadbackCompletion, metadataReconciledRetirement,
   pushReadPermissionTarget, pushReadStartDecision, publicationReadJournalProbe, metadataReadPermission, metadataReadbackPolicy, pushReadbackPolicy } from "../../src/service/job-publication-readback-contract.ts";
@@ -71,6 +74,14 @@ export async function exerciseMetadataReadbackJournal(db:PoolClient,input:{f:Fix
     const cleanup=effectsCleanup.parse({...cleanupBody,evidenceDigest:canonicalDigest(cleanupBody)}),termination={...f.proof,workerId:scope.workerId};
     await f.executions.prepareRelease(db,{...scope,termination,cleanup:{installationId:phase.start.installationId,effects:cleanup}});
     await f.executions.release(db,{...scope,termination,installationId:phase.start.installationId,effects:cleanup});
+    const context = (await db.query("SELECT birbcrew_ts.job_publication_renewal_context($1,$2) AS context",[key.ownerId,key.operationId])).rows[0].context;
+    assert.equal(canonicalDigest(context),retained.prepared.observation.contextDigest);
+    await db.query("SAVEPOINT metadata_active_authority");
+    await assert.rejects(db.query(`SELECT birbcrew_ts.require_metadata_preparation(operation)
+      FROM birbcrew_ts.job_operations operation WHERE operation_id=$1`,[key.operationId]), /current repository and workspace authority/);
+    await db.query("ROLLBACK TO SAVEPOINT metadata_active_authority");
+    await db.query("RELEASE SAVEPOINT metadata_active_authority");
+
     const evidence = new JobRecoveryResults(), originalOperation = await journal.get(db,{ownerId:key.ownerId,operationId:key.operationId});
     const originalCard = await new JobRecovery().open(db,jobKey); assert.ok(originalCard);
     const reserved=metadataReadbackJournal.parse(await journal.advancePushReadback(db,key)),first=reserved.probes[0];assert.equal(first?.kind,"reserved");assert.ok(first);
@@ -113,6 +124,35 @@ export async function exerciseMetadataReadbackJournal(db:PoolClient,input:{f:Fix
       {...read,handle:{...handle,views:{...handle.views,mode:"mutation"}}},
       {...read,observation:{kind:"verified",facts:{kind:"publication_refused"}}},
     ])await refused("SELECT birbcrew_ts.record_job_push_readback($1,$2)",[key,{kind:"read",receipt:forged}]);
+    await db.query("SAVEPOINT metadata_unknown_closed_offer");
+    try {
+      const desired = (await f.jobs.get(db,key.ownerId,key.jobId)).desired;
+      const negative = metadataReadReceipt.parse({ ...read, observation: { kind: "conflict" } });
+      const closed = await journal.recordPushReadback(db,{ ...key,terminal:{ kind:"read",receipt:negative } });
+      assert.equal(closed.closure?.reason,"conflict"); assert.equal(closed.verified,null);
+      const sealed = (await db.query("SELECT birbcrew_ts.seal_job_publication_renewal_reads($1) AS value",[key])).rows[0].value;
+      assert.deepEqual(sealed,closed);
+      const facts = publicationRenewalClosedReads.parse((await db.query("SELECT birbcrew_ts.inspect_job_publication_closed_reads($1) AS value",[closed.original.target])).rows[0].value);
+      assert.deepEqual(facts.readers.map(reader => reader.kind),["terminal"]);
+      const offer = exercisePublicationRenewalOffer({ original:retained.prepared,closed:facts,
+        identity:{installationId:phase.start.installationId,instanceId:phase.start.instanceId,policyDigest:"e".repeat(64)} });
+      await exercisePublicationRenewalReview(db,retained.prepared,offer);
+      await exercisePublicationRenewalScopeRead(db,offer,f.actor);
+      assert.equal((await f.jobs.get(db,key.ownerId,key.jobId)).desired,desired,"Closing an unknown window must not auto-Pause");
+      const original = await journal.get(db,{ownerId:key.ownerId,operationId:key.operationId});
+      assert.equal(original.state.kind,"uncertain"); assert.equal(original.delivered,false);
+      await db.query("SAVEPOINT known_original_result");
+      try {
+        const completion=operationEffectCompletion(original,{backend:"broker",attempt:retained}); assert.ok(completion && "version" in completion);
+        await new JobRecoveryResults().record(db,{...jobKey,observation:completion});
+        for(const sql of ["SELECT birbcrew_ts.inspect_job_publication_closed_reads($1)","SELECT birbcrew_ts.seal_job_publication_renewal_reads($1)"]) {
+          await db.query("SAVEPOINT known_result_denial");
+          await assert.rejects(db.query(sql,[sql.includes("inspect_") ? closed.original.target : key]),error=>error instanceof Error && "code" in error && error.code==="55000");
+          await db.query("ROLLBACK TO SAVEPOINT known_result_denial"); await db.query("RELEASE SAVEPOINT known_result_denial");
+        }
+      } finally {await db.query("ROLLBACK TO SAVEPOINT known_original_result");await db.query("RELEASE SAVEPOINT known_original_result");}
+
+    } finally { await db.query("ROLLBACK TO SAVEPOINT metadata_unknown_closed_offer"); await db.query("RELEASE SAVEPOINT metadata_unknown_closed_offer"); }
     const settled=metadataReadbackJournal.parse(await journal.recordPushReadback(db,{...key,terminal}));assert.equal(settled.verified?.probeId,permission.probeId);
     const completion=publicationReadbackCompletion(settled,read);assert.ok(completion?.version===4);
     assert.equal(completion.evidence.original.exit.kind,"signal");assert.deepEqual(completion.evidence.read.exit,{kind:"exit",code:0});

@@ -69,6 +69,7 @@ export async function linkedOperationJourney(input:{store:MemberStore;auth:Devic
   }
   assert.equal(captured,true);assert.equal(abandoned,1);
   const scope=await input.store.transaction(db=>new JobRecoveryScopes().get(db,{...key,artifactId:card.linkedScope.kind==="available" ? card.linkedScope.artifactId : ""}));
+  assert.equal(scope.body.version,1); if(scope.body.version!==1)assert.fail();
   assert.deepEqual(scope.body.request,original.input);assert.equal(scope.scopeDigest,card.linkedScope.scopeDigest);
   assert.equal(input.requests(),before+1);
   const commandId=randomUUID();

@@ -32,6 +32,7 @@ export async function qualifyNativeCommit(input: { f: Fixture; scope: Fixture["s
   readConfiguration?:Parameters<typeof collectGitConfiguration>[1] }) {
   const { f, epoch } = input, key = { ownerId: input.scope.ownerId, jobId: input.scope.jobId }, before = f.requests();
   const old = await f.store.transaction(db => f.executions.get(db,key)); assert.ok(old);
+  const workspace=await f.store.transaction(db=>f.executions.brokerWorkspace(db,input.scope));assert.ok(workspace);
   const termination = { ...f.proof, workerId: input.scope.workerId };
   await f.store.transaction(db => f.executions.prepareRelease(db,{ ...input.scope, termination }));
   await f.store.transaction(db => f.executions.release(db,{ ...input.scope, termination, installationId: epoch.installationId,
@@ -40,7 +41,7 @@ export async function qualifyNativeCommit(input: { f: Fixture; scope: Fixture["s
   const execution = acquired.execution, scope = { ...key, generation: execution.generation, workerId: execution.workerId };
   await f.store.transaction(db => f.executions.recordBrokerWorkspace(db,{ ...scope, installationId: epoch.installationId,
     preparation: { version: 1, jobId: key.jobId, generation: scope.generation, adoptionId: execution.adoptionId,
-      identity: { ...epoch, policyDigest: "e".repeat(64) }, workspaceLeaseDigest: "a".repeat(64), preparedAt: new Date().toISOString() } }));
+      identity: { ...epoch, policyDigest: "e".repeat(64) }, workspaceLeaseDigest: workspace.workspaceLeaseDigest, preparedAt: new Date().toISOString() } }));
   const segment = await f.store.transaction(db => f.models.reserve(db,{ ...scope, episodeId: f.input.episodeId })), modelTarget = { ...scope, segmentId: segment.segmentId };
   assert.equal((await f.store.transaction(db => f.models.claimStart(db,modelTarget))).kind,"start");
   const next = await runCodingPiSegment({ checkpoint: parseCodingCheckpoint(codingJson.read(await f.readCheckpoint())), segmentId: segment.segmentId,

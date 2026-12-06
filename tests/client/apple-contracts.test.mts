@@ -15,7 +15,7 @@ test('committed synthetic fixtures match both wire validators and exact command 
  for(const command of value.commands){assert.equal(canonical(JSON.parse(command.bodyCanonical)),command.bodyCanonical);assert.equal(canonicalDigest(JSON.parse(command.payloadCanonical)),command.payloadDigest);}
  const mirrored=await readFile(new URL('../../apps/apple/CrewKit/Tests/CrewCoreTests/Fixtures/native.json',import.meta.url));
  assert.deepEqual(mirrored,await readFile(new URL('../fixtures/jobs/native.json',import.meta.url)));
- assert.equal(value.snapshots.length,9);
+ assert.equal(value.snapshots.length,12);
 });
 
 test('pinned-generator schema rewrites preserve nullable and recovery restrictions',async()=>{

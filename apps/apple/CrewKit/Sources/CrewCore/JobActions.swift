@@ -12,7 +12,7 @@ public enum JobActions {
         case .case3(let value): return .init(id: value.cardId.lowercased(), version: value.version)
         case .case4(let value): return .init(id: value.cardId.lowercased(), version: value.version)
         case .RecoveryResolution(let value):
-            switch value { case .case1(let item): return .init(id: item.cardId.lowercased(), version: item.version); case .case2(let item): return .init(id: item.cardId.lowercased(), version: item.version) }
+            switch value { case .case1(let item): return .init(id: item.cardId.lowercased(), version: item.version); case .case2(let item): return .init(id: item.cardId.lowercased(), version: item.version); case .case3(let item): return .init(id: item.cardId.lowercased(), version: item.version) }
         default: return nil
         }
     }
@@ -52,9 +52,10 @@ public enum JobActions {
     }
     public static func recover(_ card: Components.Schemas.RecoveryCard, choice: RecoveryChoice, acknowledged: Bool) throws -> Components.Schemas.JobCommand.ActionPayload {
         let value = RecoveryFields(card)
+        guard choice != .authorizeNewPublication else { throw CrewFailure.invalidInput }
         guard value.dispositions.contains(choice.rawValue) else { throw CrewFailure.conflict }
         if choice == .authorizeLinkedOperation {
-            guard value.terminationProven, acknowledged, let scope = value.linkedScope else { throw CrewFailure.invalidInput }
+            guard value.terminationProven, acknowledged, let scope = value.linkedScope, scope.kind == .runtime else { throw CrewFailure.invalidInput }
             return .RecoveryResolution(.case1(.init(kind: .resolveRecovery, cardId: value.cardID, version: value.version,
                 operationId: value.operationID, evidenceDigest: value.evidenceDigest, jobRevision: value.revision,
                 disposition: .authorizeLinkedOperation, acknowledgePossibleDuplication: true, scopeArtifactId: scope.artifactId, scopeDigest: scope.scopeDigest)))
@@ -63,6 +64,27 @@ public enum JobActions {
             operationId: value.operationID, evidenceDigest: value.evidenceDigest, jobRevision: value.revision,
             disposition: choice == .adoptVerifiedResult ? .adoptVerifiedResult : .retainUncertaintyAndStop,
             acknowledgePossibleDuplication: false)))
+    }
+    public static func recoverPublication(_ card: Components.Schemas.RecoveryCard, artifact: Components.Schemas.JobArtifact.Case6Payload,
+        acknowledged: Bool, approveWorkflows: Bool) throws -> Components.Schemas.JobCommand.ActionPayload {
+        let fields = RecoveryFields(card)
+        guard fields.terminationProven, acknowledged, fields.dispositions.contains(RecoveryChoice.authorizeNewPublication.rawValue),
+              let scope = fields.linkedScope, scope.kind == .publication, scope.artifactId == artifact.artifactId,
+              scope.scopeDigest == artifact.scopeDigest, fields.operationID == artifact.operationId else { throw CrewFailure.invalidInput }
+        try ContractValidation.artifact(.case6(artifact), jobID: artifact.jobId, artifactID: artifact.artifactId)
+        let workflow: Components.Schemas.PublicationRecoveryWorkflowDecision
+        switch artifact.review.workflow {
+        case .case1:
+            guard !approveWorkflows else { throw CrewFailure.invalidInput }
+            workflow = .case1(.init(kind: .notRequired))
+        case .case2(let approval):
+            guard approveWorkflows else { throw CrewFailure.invalidInput }
+            workflow = .case2(.init(kind: .approve, scopeDigest: approval.scopeDigest))
+        }
+        return .RecoveryResolution(.case3(.init(kind: .resolveRecovery, cardId: fields.cardID, version: fields.version,
+            operationId: fields.operationID, evidenceDigest: fields.evidenceDigest, jobRevision: fields.revision,
+            disposition: .authorizeNewPublication, acknowledgePossibleDuplication: true, scopeArtifactId: scope.artifactId,
+            scopeDigest: scope.scopeDigest, workflowApproval: workflow)))
     }
     public static func validate(_ action: Components.Schemas.JobCommand.ActionPayload, snapshot: Components.Schemas.JobSnapshot) throws {
         switch action {
@@ -82,6 +104,10 @@ public enum JobActions {
             case .case2(let value):
                 id = value.cardId; version = value.version; operation = value.operationId; digest = value.evidenceDigest; revision = value.jobRevision; disposition = value.disposition.rawValue
                 linked = nil
+            case .case3(let value):
+                guard value.acknowledgePossibleDuplication else { throw CrewFailure.invalidInput }
+                id = value.cardId; version = value.version; operation = value.operationId; digest = value.evidenceDigest; revision = value.jobRevision; disposition = value.disposition.rawValue
+                linked = (value.scopeArtifactId, value.scopeDigest)
             }
             guard revision == snapshot.job.revision, snapshot.cards.contains(where: {
                 guard case .RecoveryCard(let card) = $0 else { return false }

@@ -92,11 +92,16 @@ struct CrewJobView: View {
     }
     private var standaloneArtifacts: [Components.Schemas.JobArtifact] {
         model.artifacts.filter { artifact in
-            guard case .case5(let scope) = artifact else { return true }
+            let identity: (artifact: String, digest: String, operation: String, kind: RecoveryScopeFields.Kind)
+            switch artifact {
+            case .case5(let scope): identity = (scope.artifactId, scope.scopeDigest, scope.operationId, .runtime)
+            case .case6(let scope): identity = (scope.artifactId, scope.scopeDigest, scope.operationId, .publication)
+            default: return true
+            }
             let presentedByCard = model.observation.snapshot?.cards.contains { card in
                 guard case .RecoveryCard(let recovery) = card else { return false }
                 let fields = RecoveryFields(recovery)
-                return fields.linkedScope?.artifactId == scope.artifactId && fields.linkedScope?.scopeDigest == scope.scopeDigest && fields.operationID == scope.operationId
+                return fields.linkedScope?.artifactId == identity.artifact && fields.linkedScope?.scopeDigest == identity.digest && fields.operationID == identity.operation && fields.linkedScope?.kind == identity.kind
             } ?? false
             return !presentedByCard
         }

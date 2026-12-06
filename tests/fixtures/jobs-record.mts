@@ -38,6 +38,28 @@ commands.push({name:'linked',bodyCanonical:canonical(linked),payloadCanonical:ca
 const artifacts=[jobArtifactSchema.parse({kind:'test',artifactId:'10000000-0000-4000-8000-000000000008',jobId:ids.job,content:'2 fixture tests passed.',originalBytes:23,truncated:false,treeDigest:'c'.repeat(64),name:'Fixture tests',status:'passed',exitCode:0,durationMillis:121}),jobArtifactSchema.parse({kind:'diff',artifactId:'10000000-0000-4000-8000-000000000009',jobId:ids.job,content:'--- a/example.txt\n+++ b/example.txt\n@@ -1 +1 @@\n-old\n+new\n',originalBytes:59,truncated:false,treeDigest:'c'.repeat(64),files:['example.txt']})];
 artifacts.push(jobArtifactSchema.parse({kind:'recovery_scope',artifactId:scopeArtifactId,jobId:ids.job,content:scopePreview,originalBytes:Buffer.byteLength(scopePreview),truncated:false,treeDigest:null,
   operationId:ids.operation,scopeDigest,request:{kind:'command',cwd:'.',command:'npm test',purpose:'test',timeoutMs:600000}}));
+for (const [index,kind] of ["push_commit","create_draft_pr","reply_to_pr"].entries()) {
+  const artifactId="10000000-0000-4000-8000-"+String(20+index).padStart(12,"0"),newOperationId="10000000-0000-4000-8000-"+String(30+index).padStart(12,"0");
+  const digest=String(index+1).repeat(64),branch="codex/crew-"+ids.job;
+  const postedBody="Exact e\u0301 and é 🪶\u0001\r\nBody preserved.\n\n<!-- crew-job:"+ids.job+" crew-operation:"+newOperationId+" -->";
+  const publication=kind==="push_commit" ? {kind,expectedOld:"b".repeat(40),target:"a".repeat(40)} : kind==="create_draft_pr" ?
+    {kind,principalId:17,principalLogin:"fixture-bot",title:"Saved exact draft title",postedBody} : {kind,principalId:17,principalLogin:"fixture-bot",number:42,postedBody};
+  const workflow=kind==="push_commit" ? {kind:"approval_required",scopeDigest:"c".repeat(64),analysis:"complete",comparisonBase:"b".repeat(40),target:"a".repeat(40)} : {kind:"not_required"};
+  const review={version:1,newOperationId,repository:{host:"github.com",owner:"example",name:"fixture"},transport:"https",branch,base:"main",
+    commit:"a".repeat(40),commitMessage:"Saved commit message e\u0301 🪶\r\n",tests:[{reportId:ids.operation,name:"Owned test",status:"passed"},
+      {reportId:ids.episode,name:"Explicit skipped check",status:"not_run",reason:"Not run in this fixture"}],workflow,publication};
+  const warning="The earlier effect may already have happened. This separate operation may duplicate it.",preview="Review the complete saved publication before authorizing a separate operation.";
+  const card={kind:"recovery",cardId:ids.card,version:5+index,jobRevision:4,operationId:ids.operation,attemptHandles:[],evidenceDigest:"a".repeat(64),
+    partialEffect:warning,terminationProven:true,linkedScope:{kind:"publication_available",artifactId,scopeDigest:digest,preview,originalBytes:Buffer.byteLength(preview),truncated:false},
+    dispositions:["retain_uncertainty_and_stop","authorize_new_publication"]};
+  snapshots.push({name:"recovery-publication-"+kind,value:jobSnapshotSchema.parse({...base,job:{...job,branch,work:"blocked",execution:{kind:"recovery_required",operationId:ids.operation}},activeTools:[],cards:[card]})});
+  artifacts.push(jobArtifactSchema.parse({kind:"publication_recovery_scope",artifactId,jobId:ids.job,operationId:ids.operation,scopeDigest:digest,
+    content:warning,originalBytes:Buffer.byteLength(warning),truncated:false,treeDigest:null,review}));
+  const command=jobCommandSchema.parse({commandId:ids.command,action:{kind:"resolveRecovery",disposition:"authorize_new_publication",cardId:ids.card,
+    version:card.version,jobRevision:4,operationId:ids.operation,evidenceDigest:card.evidenceDigest,acknowledgePossibleDuplication:true,scopeArtifactId:artifactId,
+    scopeDigest:digest,workflowApproval:kind==="push_commit" ? {kind:"approve",scopeDigest:"c".repeat(64)} : {kind:"not_required"}}});
+  commands.push({name:"authorize-new-"+kind,bodyCanonical:canonical(command),payloadCanonical:canonical(command.action),payloadDigest:canonicalDigest(command.action)});
+}
 const document=JSON.stringify({version:1,ids,snapshots,events,commands,artifacts},null,2)+'\n';
 const encoder=new EventEncoder();
 const stream=`id: 40\n${encoder.encode({type:EventType.STATE_SNAPSHOT,snapshot:base})}`;

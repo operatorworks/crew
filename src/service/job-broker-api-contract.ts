@@ -1,4 +1,6 @@
+import { brokerPublicationGrantRequest, brokerPublicationGrant } from "./job-publication-grant-contract.ts";
 import { z } from "zod";
+import { brokerPublicationClosedScope } from "./job-publication-renewal-contract.ts";
 import { canonicalDigest } from "./canonical-json.ts";
 import { effectScope } from "./job-operation-contract.ts";
 import { publicationReadPermission, pushReadPermissionTarget, pushReadTarget, publicationReconciledCompletion } from "./job-publication-readback-contract.ts";
@@ -6,7 +8,7 @@ import { brokerPushReadProbe } from "./job-broker-read-state-contract.ts";
 import { brokerReadRetirementResult } from "./job-broker-read-removal-contract.ts";
 import { brokerInventoryPolicy } from "./job-broker-process-contract.ts";
 import { brokerAdoption, brokerAttempt, brokerIntent, brokerOwnedPhysicalScopes, brokerRegistry, brokerRegistryIdentity, brokerTarget, brokerScopeInventoryEntry,
-  brokerWorkspaceScope, brokerWorkspacePreparation } from "./job-broker-contract.ts";
+  brokerWorkspaceScope, brokerWorkspacePreparation, brokerPublicationOwnerMarker } from "./job-broker-contract.ts";
 
 export const maximumBrokerRequestBytes = 8 * 1024 ** 2;
 export const maximumBrokerReplyBytes = 64 * 1024 ** 2;
@@ -65,12 +67,16 @@ export const brokerApiRequest = z.discriminatedUnion("action", [
   request.extend({ action: z.literal("read_dispatch"), input: publicationReadPermission }),
   request.extend({ action: z.literal("read_status"), input: pushReadTarget }),
   request.extend({ action: z.literal("read_retire"), input: pushReadTarget }),
+  request.extend({ action: z.literal("inspect_publication_scope"), input: brokerTarget }),
+  request.extend({ action: z.literal("authorize_publication"), input: brokerPublicationGrantRequest }),
   request.extend({ action: z.literal("acknowledge"), input: brokerAcknowledgment }),
   request.extend({ action: z.literal("terminate"), input: effectScope }),
   request.extend({ action: z.literal("quiesce"), input: effectScope }),
 ]);
 const reply = z.strictObject({ version: z.literal(1), identity: brokerRegistryIdentity });
 export const brokerApiReplies = {
+  inspect_publication_scope: reply.extend({ action: z.literal("inspect_publication_scope"), scope: brokerPublicationClosedScope }),
+  authorize_publication: reply.extend({ action: z.literal("authorize_publication"), grant:brokerPublicationGrant }),
   inventory: reply.extend({ action: z.literal("inventory"), coverage: brokerCoverage }),
   adopt: reply.extend({ action: z.literal("adopt"), generation: z.int().positive(), coverage: brokerCoverage }),
   prepare_workspace: reply.extend({ action: z.literal("prepare_workspace"), preparation: brokerWorkspacePreparation }),
@@ -83,11 +89,14 @@ export const brokerApiReplies = {
   terminate: reply.extend({ action: z.literal("terminate"), scope: effectScope, coverage: brokerCoverage }),
   quiesce: reply.extend({ action: z.literal("quiesce"), scope: effectScope, coverage: brokerCoverage }),
 };
-export const brokerApiReply = z.discriminatedUnion("action", [brokerApiReplies.inventory, brokerApiReplies.adopt, brokerApiReplies.prepare_workspace, brokerApiReplies.dispatch,
+export const brokerApiReply = z.discriminatedUnion("action", [brokerApiReplies.authorize_publication, brokerApiReplies.inspect_publication_scope, brokerApiReplies.inventory, brokerApiReplies.adopt, brokerApiReplies.prepare_workspace, brokerApiReplies.dispatch,
   brokerApiReplies.status, brokerApiReplies.read_dispatch, brokerApiReplies.read_status, brokerApiReplies.read_retire, brokerApiReplies.acknowledge, brokerApiReplies.terminate, brokerApiReplies.quiesce]);
 
 export function brokerReplyMatches(request: z.infer<typeof brokerApiRequest>, reply: z.infer<typeof brokerApiReply>) {
   if (request.action !== reply.action || canonicalDigest(request.expectedIdentity) !== canonicalDigest(reply.identity)) return false;
+  if(request.action==="authorize_publication" && reply.action==="authorize_publication")return canonicalDigest(brokerPublicationGrantRequest.strip().parse(reply.grant))===canonicalDigest(request.input) &&
+    canonicalDigest(reply.grant.identity)===canonicalDigest(reply.identity);
+  if (request.action === "inspect_publication_scope" && reply.action === "inspect_publication_scope") return canonicalDigest(reply.scope.original) === canonicalDigest(request.input) && canonicalDigest(reply.scope.identity) === canonicalDigest(reply.identity);
   if ("probe" in reply && (reply.probe.permission.installationId !== reply.identity.installationId || reply.probe.permission.instanceId !== reply.identity.instanceId)) return false;
   if (request.action === "read_dispatch" && reply.action === "read_dispatch") return canonicalDigest(reply.probe.permission) === canonicalDigest(request.input);
   if (request.action === "read_status" && reply.action === "read_status") return canonicalDigest(pushReadPermissionTarget(reply.probe.permission)) === canonicalDigest(request.input);
@@ -107,6 +116,7 @@ export function brokerReplyMatches(request: z.infer<typeof brokerApiRequest>, re
   if (request.action === "adopt" && reply.action === "adopt") {
     const authority = reply.coverage.registry.jobs.find(job => job.jobId === request.input.jobId);
     return reply.generation === request.input.previousGeneration + 1 && authority?.generation === reply.generation && authority.adoptionId === request.input.adoptionId && authority.phase === "active" &&
+      ("version" in request.input ? !!authority.publicationOwner && canonicalDigest(authority.publicationOwner)===canonicalDigest(brokerPublicationOwnerMarker.strip().parse(request.input)) : authority.publicationOwner===undefined) &&
       !reply.coverage.orphanedScopes.length && !reply.coverage.changedScopes.length;
   }
   if ((request.action === "terminate" && reply.action === "terminate") || (request.action === "quiesce" && reply.action === "quiesce"))

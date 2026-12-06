@@ -13,6 +13,8 @@ import { JobRecovery } from "../../src/service/job-recovery.ts";
 import { codingJson } from "../../src/service/coding-json.ts";
 import type { modelFixture } from "./job-model-fixtures.ts";
 import { controlledCleanup } from "./job-effects-fixture.ts";
+import { exercisePublicationRenewalOffer, exercisePublicationRenewalReview, exercisePublicationRenewalScopeRead } from "./job-publication-renewal-fixture.ts";
+import { publicationRenewalClosedReads } from "../../src/service/job-publication-renewal-contract.ts";
 import { exerciseRootPushReadState } from "./job-push-read-root-fixture.ts";
 
 type Fixture = Awaited<ReturnType<typeof modelFixture>>;
@@ -66,6 +68,7 @@ export async function exercisePushReadbackJournal(db: PoolClient, input: { f: Fi
     const inspect = async () => pushReadJournalProbe.parse((await db.query("SELECT birbcrew_ts.inspect_job_push_read($1::jsonb) AS probe",
       [JSON.stringify(pushReadPermissionTarget(first.permission))])).rows[0].probe);
     assert.deepEqual(await inspect(), first);
+    await refused("SELECT birbcrew_ts.seal_job_publication_renewal_reads($1)", [JSON.stringify(key)], "55000");
     const claim = async () => pushReadStartDecision.parse((await db.query("SELECT birbcrew_ts.claim_job_push_read($1::jsonb) AS decision", [JSON.stringify(request)])).rows[0].decision);
     const premature = { version: 1, permission: first.permission, observedAt: new Date().toISOString() };
     await refused("SELECT birbcrew_ts.record_job_push_readback($1::jsonb,$2::jsonb)", [JSON.stringify(key), JSON.stringify({ kind: "never_launched",
@@ -100,6 +103,36 @@ export async function exercisePushReadbackJournal(db: PoolClient, input: { f: Fi
         const closed = await journal.advancePushReadback(db, key);
         assert.ok(closed.closure); assert.equal(closed.verified, null); assert.equal(closed.probes[0]?.kind, "revoked");
         assert.deepEqual(await inspect(), closed.probes[0]);
+        if (kind === "pause") {
+          const desired = (await f.jobs.get(db,key.ownerId,key.jobId)).desired;
+          const snapshot = async () => publicationRenewalClosedReads.parse((await db.query(`SELECT birbcrew_ts.job_publication_closed_reads(operation) AS value
+            FROM birbcrew_ts.job_operations operation WHERE operation_id=$1`,[key.operationId])).rows[0].value);
+          const before = await snapshot();
+          assert.ok(retained.prepared.version === 3);
+          const offer = exercisePublicationRenewalOffer({ original: retained.prepared, closed: before,
+            identity: { installationId: phase.start.installationId, instanceId: phase.start.instanceId, policyDigest: "e".repeat(64) } });
+          await exercisePublicationRenewalReview(db,retained.prepared,offer);
+          await exercisePublicationRenewalScopeRead(db,offer,f.actor);
+
+          assert.deepEqual((await db.query("SELECT birbcrew_ts.inspect_job_publication_closed_reads($1) AS value",[before.original])).rows[0].value,before);
+
+          assert.deepEqual(before.readers.map(reader => reader.kind),["revoked"]);
+          assert.equal(before.original.operationId,key.operationId);
+          assert.equal(before.readbackDigest,canonicalDigest(closed));
+          const sealed = pushReadbackJournal.parse((await db.query("SELECT birbcrew_ts.seal_job_publication_renewal_reads($1) AS value",[key])).rows[0].value);
+          assert.deepEqual(sealed,closed);
+          assert.deepEqual((await db.query("SELECT birbcrew_ts.seal_job_publication_renewal_reads($1) AS value",[key])).rows[0].value,closed);
+          assert.deepEqual(await snapshot(),before);
+          assert.equal((await f.jobs.get(db,key.ownerId,key.jobId)).desired,desired);
+          const job = await f.jobs.get(db,key.ownerId,key.jobId);
+          await f.jobs.transition(db,key.ownerId,key.jobId,{ desired: "paused", work: job.work, execution: job.execution });
+          const { rows: [floor] } = await db.query(`SELECT sealed_through FROM birbcrew_ts.job_remote_read_seals
+            WHERE owner_id=$1 AND job_id=$2 AND generation=$3`,[key.ownerId,key.jobId,retained.generation]);
+          assert.ok(Number(floor.sealed_through)>before.readEpoch);
+          assert.deepEqual(await snapshot(),before,"A stronger permanent floor preserves the reviewed closed-window facts");
+
+        }
+
         const negative = { version: 1, permission: first.permission, observedAt: new Date().toISOString() };
         const settled = await journal.recordPushReadback(db, { ...key, terminal: { kind: "never_launched", receipt: { ...negative, proofDigest: canonicalDigest(negative) } } });
         assert.equal(settled.probes[0]?.kind, "settled");

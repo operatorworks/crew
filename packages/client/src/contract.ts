@@ -7,6 +7,7 @@ export * from "./coding-tools.ts";
 export * from "./devices.ts";
 export * from "./models.ts";
 export * from "./publication.ts";
+export * from "./publication-recovery.ts";
 
 /** Shared validation source for the portable client and the Crew server. */
 export const engineSchema = z.enum(["pi", "claude", "codex", "cursor", "opencode"]);

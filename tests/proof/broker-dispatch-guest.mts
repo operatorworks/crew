@@ -1,3 +1,5 @@
+import { qualifyPublicationAuthority } from "./broker-publication-driver.mts";
+import { publicationProofEndpoint } from "./broker-publication-proof-contract.ts";
 import { brokerSshReceiver } from "./broker-ssh-guest.mts";
 import { gitObjectId } from "../../src/service/job-git-objects.ts";
 import { qualifyPublicResolver } from "./broker-resolver-guest.mts";
@@ -18,7 +20,8 @@ export async function qualifyBrokerDispatch(workspaces: z.infer<typeof workspace
   const base = "/var/lib/crew-candidate-allocator-proof", prefix = "/opt/crew-candidate-allocator";
   const cgroups = "/sys/fs/cgroup", cgroupRoot = join(cgroups, "crew-broker-dispatch-fixture");
   assert.notEqual((await statfs(cgroups)).type, 0x63677270);
-  const sql = z.object({ connectionString: z.string(), installationId: z.uuid(), instanceId: z.uuid(), syntheticGithubToken:z.string().regex(/^[A-Za-z0-9_-]{20,512}$/) }).passthrough().parse(JSON.parse(await readFile("/run/crew-broker-dispatch-owned.json", "utf8")));
+  const sql = z.object({ connectionString: z.string(), installationId: z.uuid(), instanceId: z.uuid(), syntheticGithubToken:z.string().regex(/^[A-Za-z0-9_-]{20,512}$/),publication:publicationProofEndpoint.optional() }).passthrough().parse(JSON.parse(await readFile("/run/crew-broker-dispatch-owned.json", "utf8")));
+  if(sql.publication)return {publicationAuthority:await qualifyPublicationAuthority({endpoint:sql.publication,workspaces})};
   const state = join(base, "broker-state"), credentialsFile = join(base, "selected-hosts.yml"), path = join(base, "broker-config.json");
   const command = (file: string, args: string[]) => execFileSync(file, args, { env: {}, encoding: "utf8", timeout: 10000 });
   await mkdir(state, { mode: 0o700 });

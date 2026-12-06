@@ -138,10 +138,19 @@ export class JobOperations {
   async adoptLinked(db:PoolClient,input:unknown) {
     const {operationId,...value}=z.strictObject({ownerId,jobId:uuid,previousGeneration:generation,adoptionId:uuid,operationId:uuid}).parse(input);
     await this.lockJob(db,value);
-    const {rows:[row]}=await db.query(`SELECT 1 FROM birbcrew_ts.job_operations child JOIN birbcrew_ts.job_operations parent ON parent.operation_id=child.parent_operation_id
+    const {rows:[row]}=await db.query(`SELECT child.backend FROM birbcrew_ts.job_operations child JOIN birbcrew_ts.job_operations parent ON parent.operation_id=child.parent_operation_id
       WHERE child.owner_id=$1 AND child.job_id=$2 AND child.operation_id=$3 AND child.state->>'kind'='authorized' AND child.generation IS NULL
         AND child.linked_permission IS NOT NULL AND parent.linked_successor_id=child.operation_id`,[value.ownerId,value.jobId,operationId]);
     if(!row)throw new OperationRefused("recovery_required");
+    if(row.backend==="broker") {
+      await db.query("SAVEPOINT publication_pending_admission");
+      try {await db.query("SELECT birbcrew_ts.require_job_publication_pending_child($1,$2)",[value.ownerId,operationId]);}
+      catch(error) {
+        await db.query("ROLLBACK TO SAVEPOINT publication_pending_admission");
+        if(error instanceof Error && "code" in error && (error.code==="23514" || error.code==="55000"))throw new OperationRefused("operation_busy");
+        throw error;
+      } finally {await db.query("RELEASE SAVEPOINT publication_pending_admission");}
+    }
     return this.adoptGeneration(db,value,operationId);
   }
   private async adoptGeneration(db:PoolClient,value:{ownerId:string;jobId:string;previousGeneration:number;adoptionId:string},linkedOperationId:string|null) {
@@ -428,7 +437,7 @@ export class JobOperations {
       action.scopeArtifactId!==value.scopeArtifactId || action.scopeDigest!==value.scopeDigest || receipt.payloadDigest!==canonicalDigest(action))throw new OperationRefused("operation_conflict");
     const {rows:[artifact]}=await db.query("SELECT body FROM birbcrew_ts.job_artifacts WHERE owner_id=$1 AND job_id=$2 AND artifact_id=$3",[value.ownerId,value.jobId,value.scopeArtifactId]);
     const body=linkedScopeArtifact.parse(codingJson.read(artifact?.body));
-    if(body.ownerId!==value.ownerId || body.jobId!==value.jobId || body.predecessorOperationId!==action.operationId || canonicalDigest(body)!==value.scopeDigest)throw new OperationRefused("operation_conflict");
+    if(body.version!==1 || body.ownerId!==value.ownerId || body.jobId!==value.jobId || body.predecessorOperationId!==action.operationId || canonicalDigest(body)!==value.scopeDigest)throw new OperationRefused("operation_conflict");
     const parent=await this.read(db,value.ownerId,body.predecessorOperationId);
     const {rows:[jobRow]}=await db.query("SELECT state FROM birbcrew_ts.coding_jobs WHERE owner_id=$1 AND job_id=$2",[value.ownerId,value.jobId]);
     const job=jobSchema.parse(jobRow.state);
@@ -460,7 +469,7 @@ export class JobOperations {
     if(jobSchema.parse(job.state).desired==="stopped")throw new OperationRefused("operation_busy");
     const {rows:[artifact]}=await db.query("SELECT body FROM birbcrew_ts.job_artifacts WHERE owner_id=$1 AND job_id=$2 AND artifact_id=$3",[value.ownerId,value.jobId,saved.origin.scopeArtifactId]);
     const body=linkedScopeArtifact.parse(codingJson.read(artifact?.body)),parent=await this.read(db,value.ownerId,saved.origin.predecessorOperationId);
-    if(canonicalDigest(body)!==saved.origin.scopeDigest || body.physicalScope.installationId!==value.installationId || parent.generation===null ||
+    if(body.version!==1 || canonicalDigest(body)!==saved.origin.scopeDigest || body.physicalScope.installationId!==value.installationId || parent.generation===null ||
       parent.state.kind!=="uncertain" || !parent.delivered || parent.inputDigest!==saved.inputDigest)throw new OperationRefused("operation_conflict");
     return {scope:body.physicalScope,permission:runtimeLinkedOperation.parse({jobId:value.jobId,generation:parent.generation,
       operationId:parent.operationId,attemptId:parent.attemptId,commandId:saved.origin.commandId,newOperationId:saved.operationId,
@@ -562,7 +571,7 @@ export class JobOperations {
     return { kind: "start", operation: next, containerName: `crew-attempt-${saved.attemptId}` } as const;
   }
   async claimLinkedStart(db:PoolClient,input:unknown) {
-    const {firstStart,...value}=scope.extend({operationId:uuid,firstStart:physicalStartProtocol.default("legacy_runtime")}).parse(input);await this.authority(db,value);
+    const value=scope.extend({operationId:uuid}).parse(input);await this.authority(db,value);
     let saved=await this.read(db,value.ownerId,value.operationId);
     if(saved.jobId!==value.jobId || saved.origin.kind!=="owner_linked")throw new OperationRefused("operation_conflict");
     const {rowCount}=await db.query(`SELECT 1 FROM birbcrew_ts.job_executions e JOIN birbcrew_ts.job_execution_slots s
@@ -578,13 +587,15 @@ export class JobOperations {
       return {kind:assigned.state.kind==="completed" ? "settled" : "reconcile",operation:assigned} as const;
     }
     if(saved.state.kind!=="authorized")throw new OperationRefused("operation_busy");
-    await this.requireStartProtocol(db,saved.operationId,firstStart);
+    await this.requireStartProtocol(db,saved.operationId,operationFirstStartProtocol(saved.kind));
     const job=await this.requireSafeBoundary(db,value.jobId);
     const {rows:[episode]}=await db.query("SELECT checkpoint FROM birbcrew_ts.job_episodes WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3",[saved.ownerId,saved.jobId,saved.episodeId]);
     requireCodingReferenceCapacity(codingJson.read(episode?.checkpoint));
-    saved=await this.prepareNeverStarted(db,saved);
+    if(saved.backend==="broker")await db.query(`SELECT birbcrew_ts.require_job_publication_named_preparation(operation,$3)
+      FROM birbcrew_ts.job_operations operation WHERE owner_id=$1 AND operation_id=$2`,[saved.ownerId,saved.operationId,value.generation]);
+    else saved=await this.prepareNeverStarted(db,saved);
     await db.query("UPDATE birbcrew_ts.job_operations SET generation=$2,state=$3 WHERE operation_id=$1",[saved.operationId,value.generation,JSON.stringify({kind:"dispatched"})]);
-    await new JobStore().transition(db,value.ownerId,value.jobId,{desired:job.desired,work:job.work,
+    await new JobStore().transition(db,value.ownerId,value.jobId,{desired:job.desired,work:"implementing",
       execution:{kind:"running",operationId:operationIdSchema.parse(saved.operationId),generation:value.generation}});
     const assigned=assignedOperation.parse(await this.read(db,value.ownerId,value.operationId));
     await appendToolObservation(db, assigned);
@@ -658,7 +669,7 @@ export class JobOperations {
   validateCompletionEvidence(saved: JobOperation, next: z.infer<typeof effectCompletion>) {
     if (next.version !== 2) {
       const { original, read } = next.evidence, permission = read.permission, prepared = saved.prepared;
-      if (saved.origin.kind !== "native" || prepared?.backend !== "broker" ||
+      if (prepared?.backend !== "broker" ||
           (next.version === 3 ? saved.kind !== "push_commit" || prepared.version !== 3 || permission.version !== 1 ||
             canonicalDigest(permission.plan) !== canonicalDigest(prepared.recipe.plan) :
             prepared.version !== 4 || prepared.kind === "read_publication_state" || saved.kind !== prepared.kind || permission.version !== 2 ||

@@ -68,6 +68,13 @@
     "test:runtime:local": "node tests/proof/gondolin-local.mts",
     "test:runtime:allocator": "node tests/proof/candidate-allocator-local.mts",
     "test:runtime:broker-dispatch": "node tests/proof/candidate-allocator-local.mts --broker-dispatch",
+    "test:runtime:publication-recovery": "node tests/proof/candidate-allocator-local.mts --publication-renewal",
+    "test:runtime:publication-controls": "node tests/proof/candidate-allocator-local.mts --publication-stop",
+    "test:runtime:publication-workflow": "node tests/proof/candidate-allocator-local.mts --publication-workflow",
+    "test:runtime:publication-draft": "node tests/proof/candidate-allocator-local.mts --publication-draft",
+    "test:runtime:publication-reply": "node tests/proof/candidate-allocator-local.mts --publication-reply",
+    "test:runtime:publication-controller": "node tests/proof/candidate-allocator-local.mts --publication-controller",
+    "test:runtime:publication-cold": "node tests/proof/candidate-allocator-local.mts --publication-cold",
     "test:runtime:broker-state": "node tests/proof/broker-state-local.mts",
     "test:runtime:broker-scope": "node tests/proof/broker-scope-local.mts"
   },

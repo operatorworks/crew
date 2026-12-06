@@ -1,3 +1,4 @@
+import { syntheticPublicationGrant } from "./job-publication-grant-fixture.ts";
 import { brokerWorkerFacts, brokerWorkerResult } from "../../src/service/job-broker-facts.ts";
 import { brokerResourcePolicy } from "../../src/service/job-broker-launch-contract.ts";
 import assert from "node:assert/strict";
@@ -80,6 +81,8 @@ test("a metadata-only unprivileged manager cannot create original retirement or 
     const before = await readFile(join(f.directory, "state/broker.json"));
     for (const [action, value] of [
       ["original-removing", { target, inspection, plan: receipt.certificate.plan }],
+      ["publication-grant", syntheticPublicationGrant().inspection.grant],
+      ["publication-original", target],
       ["original-absent", { target, certificate: receipt.certificate }],
       ["original-publish", { target, neverLaunched: receipt.neverLaunched }],
     ] satisfies [string, unknown][]) assert.deepEqual(await current.call(action, value), { code: "broker_recovery_required" });

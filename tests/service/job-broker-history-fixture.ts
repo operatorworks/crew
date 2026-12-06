@@ -19,7 +19,9 @@ export function syntheticColdReceipt(input: { attempt: z.infer<typeof brokerReti
   const plan = signed({ version: 1, target, terminalDigest: canonicalDigest(attempt), authority,
     lease: resources.lease, pins: resources.pins, handle: attempt.phase.handle, death });
   const certificate = signed({ version: 1, plan, absent: { scope: true, home: true, tmp: true, output: true } });
-  return brokerColdReceipt.parse(signed({ version: 1, identity, attempt, certificate, neverLaunched: input.neverLaunched ?? [] }));
+  const receipt=brokerColdReceipt.parse(signed({ version: 1, identity, attempt, certificate, neverLaunched: input.neverLaunched ?? [] }));
+  if(receipt.version!==1)throw new Error("Expected a controlled acknowledged retirement receipt");
+  return receipt;
 }
 export function syntheticBrokerHistory() {
   // Controlled metadata for decoding/binding. No filesystem absence, SQL ACK,

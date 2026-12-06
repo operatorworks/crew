@@ -1,3 +1,6 @@
+import type { VerifiedPublicationAdoption, VerifiedPublicationControl,VerifiedPublicationDischarge,VerifiedPublicationDischargeResume } from "./job-broker-publication-scopes.ts";
+import { brokerPublicationGrant } from "./job-publication-grant-contract.ts";
+import { publicationRenewalOriginal, publicationRenewalAnchor } from "./job-publication-renewal.ts";
 import { brokerWorkerEvidence } from "./job-broker-facts.ts";
 import { constants, fstatSync, readFileSync } from "node:fs";
 import { lstat, open, readdir, realpath, rename, statfs, unlink } from "node:fs/promises";
@@ -7,7 +10,7 @@ import { z } from "zod";
 import { canonicalDigest } from "./canonical-json.ts";
 import { effectScope } from "./job-operation-contract.ts";
 import { physicalStartDecision } from "./job-physical-start-contract.ts";
-import { brokerAdoption, brokerAttempt, brokerAttemptIds, brokerDeath, brokerExit, brokerHandle, brokerIntent, brokerOwnedPhysicalScopes, brokerRegistry, brokerRegistryIdentity, brokerRetirement, brokerScope, brokerTarget, brokerRefusalCode, type BrokerAttempt } from "./job-broker-contract.ts";
+import { brokerAdoption, brokerOrdinaryAdoption, brokerPublicationOwnerMarker, brokerAttempt, brokerAttemptIds, brokerDeath, brokerExit, brokerHandle, brokerIntent, brokerOwnedPhysicalScopes, brokerRegistry, brokerRegistryIdentity, brokerRetirement,brokerGcTerminalAttempt,brokerPublicationAncestor, brokerScope, brokerTarget, brokerRefusalCode, type BrokerAttempt } from "./job-broker-contract.ts";
 import { operationResult } from "./job-operation-contract.ts";
 import { brokerReadSeal } from "./job-broker-read-contract.ts";
 import { brokerReadRemovalPolicy, brokerReadRemovalPlan, brokerReadRemovalCertificate } from "./job-broker-read-removal-contract.ts";
@@ -196,12 +199,16 @@ export class BrokerState {
       if (result.kind === "resolved") return result.value;
     }
   }
-  private historicalAttempt(target: z.infer<typeof brokerTarget>, receipts: Receipt[]) {
+  private originalFor(target: z.infer<typeof brokerTarget>, receipts: Receipt[]) {
     const matches = (attempt: BrokerAttempt) => attempt.operationId === target.operationId || brokerAttemptIds({ attempts: [attempt] }).includes(target.attemptId);
     const hot = this.value.attempts.find(matches), cold = receipts.find(receipt => matches(receipt.attempt));
     const attempt = hot ?? cold?.attempt;
     if (!attempt || canonicalDigest(brokerTarget.strip().parse(attempt)) !== canonicalDigest(target)) return refuse("broker_conflict");
-    if (hot && hot.phase.kind !== "retired") this.authority(target);
+    return attempt;
+  }
+  private historicalAttempt(target:z.infer<typeof brokerTarget>,receipts:Receipt[]) {
+    const attempt=this.originalFor(target,receipts);
+    if(this.value.attempts.includes(attempt) && attempt.phase.kind!=="retired")this.authority(target);
     return attempt;
   }
   async snapshot() { return this.serial(async () => structuredClone(brokerPublicRegistry(this.value))); }
@@ -219,17 +226,40 @@ export class BrokerState {
       if (canonicalDigest(inspection.target) !== canonicalDigest(target) || canonicalDigest(plan.target) !== canonicalDigest(target) ||
           canonicalDigest(inspection.acknowledgment.retired.receipt) !== canonicalDigest(attempt) ||
           canonicalDigest(plan.authority) !== canonicalDigest(authority) || plan.terminalDigest !== canonicalDigest(attempt)) return refuse("broker_conflict");
-      const prior = this.value.retiring.find(slot => slot.target.attemptId === target.attemptId);
-      if (prior) {
-        const saved = prior.phase.kind === "removing" ? prior.phase.plan : prior.phase.certificate.plan;
-        if (canonicalDigest(saved) !== canonicalDigest(plan)) return refuse("broker_conflict");
-        return structuredClone(prior);
-      }
-      if (this.value.retiring.length >= brokerHistoryPolicy.gcSlots) return refuse("broker_busy");
-      const slot = brokerOriginalGcSlot.parse({ target, phase: { kind: "removing", plan } });
-      await this.persist({ ...this.value, retiring: [...this.value.retiring, slot] });
-      return structuredClone(slot);
+      return this.retainOriginalRemovalPlan(target,plan);
     });
+  }
+  beginPublicationOriginalRemoval(verified:VerifiedPublicationDischarge,input:unknown) {
+    const plan=brokerOriginalRemovalPlan.parse(input);
+    return this.serial(async()=>{
+      if(!this.archive || process.getuid?.()!==0 || process.geteuid?.()!==0 ||
+        !verified.matchesRegistry(canonicalDigest(brokerPublicRegistry(this.value))))return hold();
+      const {target,terminalDigest,authority}=verified.proof,attempt=brokerPublicationAncestor.parse(this.retainedHot(target));
+      if(canonicalDigest(plan.target)!==canonicalDigest(target) || plan.terminalDigest!==terminalDigest ||
+        canonicalDigest(attempt)!==terminalDigest || canonicalDigest(plan.authority)!==canonicalDigest(authority) ||
+        canonicalDigest(plan.handle)!==canonicalDigest(attempt.phase.launch.handle))return refuse("broker_conflict");
+      return this.retainOriginalRemovalPlan(target,plan);
+    });
+  }
+  resumePublicationOriginalRemoval(verified:VerifiedPublicationDischargeResume) {
+    return this.serial(async()=>{
+      if(!this.archive || process.getuid?.()!==0 || process.geteuid?.()!==0 || !verified.matchesSnapshot(canonicalDigest(this.value)))return hold();
+      const {target,planDigest}=verified.proof,slot=this.value.retiring.find(slot=>canonicalDigest(slot.target)===canonicalDigest(target));
+      if(!slot || slot.phase.kind!=="removing" || slot.phase.plan.authority.kind!=="closed_publication_chain" ||
+        canonicalDigest(slot.phase.plan)!==planDigest)return hold();
+      return structuredClone(slot.phase.plan);
+    });
+  }
+  private async retainOriginalRemovalPlan(target:z.infer<typeof brokerTarget>,plan:z.infer<typeof brokerOriginalRemovalPlan>) {
+    const prior=this.value.retiring.find(slot=>slot.target.attemptId===target.attemptId);
+    if(prior) {
+      const saved=prior.phase.kind==="removing" ? prior.phase.plan : prior.phase.certificate.plan;
+      if(canonicalDigest(saved)!==canonicalDigest(plan))return refuse("broker_conflict");
+      return structuredClone(prior);
+    }
+    if(this.value.retiring.length>=brokerHistoryPolicy.gcSlots)return refuse("broker_busy");
+    const slot=brokerOriginalGcSlot.parse({target,phase:{kind:"removing",plan}});
+    await this.persist({...this.value,retiring:[...this.value.retiring,slot]});return structuredClone(slot);
   }
   finishOriginalRemoval(input: unknown) {
     const { target, certificate } = z.strictObject({ target: brokerTarget, certificate: brokerOriginalRemovalCertificate }).parse(input);
@@ -256,10 +286,10 @@ export class BrokerState {
     if (!archive || process.getuid?.() !== 0 || process.geteuid?.() !== 0) return hold();
     const frozen = await this.serial(async () => {
       if (!this.value.attempts.some(attempt => attempt.operationId === target.operationId || attempt.attemptId === target.attemptId)) return null;
-      const attempt = brokerRetirement.parse(this.retainedHot(target));
+      const attempt = brokerGcTerminalAttempt.parse(this.retainedHot(target));
       const slot = this.value.retiring.find(slot => canonicalDigest(slot.target) === canonicalDigest(target));
       if (!slot || slot.phase.kind === "removing") return hold();
-      const body = { version: 1, identity: identity.strip().parse(this.value), attempt, certificate: slot.phase.certificate, neverLaunched };
+      const body = { version: attempt.phase.kind==="uncertain" ? 2 : 1, identity: identity.strip().parse(this.value), attempt, certificate: slot.phase.certificate, neverLaunched };
       const receipt = brokerColdReceipt.parse({ ...body, evidenceDigest: canonicalDigest(body) });
       const publication = brokerOriginalGcSlot.parse({ target, phase: { kind: "publishing", certificate: slot.phase.certificate,
         neverLaunched, archiveDigest: canonicalDigest(receipt) } });
@@ -322,12 +352,87 @@ export class BrokerState {
     await this.persist({ ...this.value, attempts: this.value.attempts.map((saved, position) => position === index ? parsed : saved) });
     return structuredClone(parsed);
   }
+  publicationOriginal(input:unknown) {
+    return this.lookupPublicationOriginal(input).then(observation=>observation.attempt);
+  }
+  lookupPublicationOriginal(input:unknown):Promise<BrokerOriginalObservation> {
+    const target=brokerTarget.parse(input);
+    if(!this.archive || process.getuid?.()!==0 || process.geteuid?.()!==0)return hold();
+    return this.historical({kind:"original",target},async receipts=>{
+      const attempt=this.originalFor(target,receipts),authority=this.value.jobs.find(job=>job.jobId===target.jobId);
+      if(!authority || authority.generation<target.generation || !attempt.publicationGrant || attempt.phase.kind!=="uncertain")return hold();
+      return this.originalObservation(attempt,receipts);
+    });
+  }
+  savePublicationGrant(input:unknown) {
+    const grant=brokerPublicationGrant.parse(input);
+    return this.serial(async()=>{
+      if(!this.archive || process.getuid?.()!==0 || process.geteuid?.()!==0)return hold();
+      if(canonicalDigest(grant.identity)!==canonicalDigest(brokerRegistryIdentity.strip().parse(this.value)))return hold();
+      const authority=this.authority(grant.original),attempt=this.retainedHot(grant.original),phase=attempt.phase;
+      if(authority.phase!=="quiesced" || phase.kind!=="uncertain" || phase.launch.kind!=="spent" || !phase.death ||
+        publicationRenewalAnchor(publicationRenewalOriginal.parse(attempt.prepared))!==grant.contentAnchor ||
+        attempt.reads?.some(probe=>brokerPushReadUnproven(probe) || probe.phase.kind!=="never_launched" && probe.physical?.kind!=="removed"))return hold();
+      if(attempt.publicationGrant) {
+        if(canonicalDigest(attempt.publicationGrant)!==canonicalDigest(grant))return refuse("broker_conflict");
+        return structuredClone(attempt.publicationGrant);
+      }
+      await this.replaceHot(attempt,{...attempt,publicationGrant:grant});
+      return structuredClone(grant);
+    });
+  }
+  sealPendingPublication(verified:VerifiedPublicationControl) {
+    return this.serial(async()=>{
+      if(!this.archive || process.getuid?.()!==0 || process.geteuid?.()!==0 ||
+        !verified.matchesRegistry(canonicalDigest(brokerPublicRegistry(this.value))))return hold();
+      const {inspection}=verified.proof,{adoption,scope,grant}=inspection,prior=this.value.jobs.find(job=>job.jobId===scope.jobId);
+      const original=this.retainedHot(grant.original);
+      if(!prior || prior.generation!==scope.generation-1 || prior.phase!=="quiesced" || !original.publicationGrant ||
+        canonicalDigest(original.publicationGrant)!==canonicalDigest(grant) ||
+        canonicalDigest(inspection.identity)!==canonicalDigest(brokerRegistryIdentity.strip().parse(this.value)) ||
+        this.value.retiring.some(slot=>slot.target.jobId===scope.jobId) ||
+        this.value.attempts.some(attempt=>attempt.jobId===scope.jobId && unsettled(attempt)))return hold();
+      const next={...scope,adoptionId:adoption.adoptionId,phase:"quiesced" as const,
+        publicationOwner:brokerPublicationOwnerMarker.strip().parse(adoption)};
+      await this.persist({...this.value,jobs:[...this.value.jobs.filter(job=>job.jobId!==scope.jobId),next]});
+      return this.value.attempts.filter(attempt=>attempt.jobId===scope.jobId).map(attempt=>structuredClone(attempt));
+    });
+  }
+  adoptVerifiedPublication(verified:VerifiedPublicationAdoption) {
+    return this.serial(async()=>{
+      if(!this.archive || process.getuid?.()!==0 || process.geteuid?.()!==0 ||
+        !verified.matchesRegistry(canonicalDigest(brokerPublicRegistry(this.value))))return hold();
+      const proof=verified.proof,value=proof.adoption,prior=this.value.jobs.find(job=>job.jobId===value.jobId);
+      const marker="version" in value ? brokerPublicationOwnerMarker.strip().parse(value) : null;
+      if(proof.kind==="replay") {
+        if(!prior || prior.generation!==value.previousGeneration+1 || prior.adoptionId!==value.adoptionId || prior.phase!=="active" ||
+          (marker ? !prior.publicationOwner || canonicalDigest(prior.publicationOwner)!==canonicalDigest(marker) : prior.publicationOwner!==undefined))return hold();
+        return prior.generation;
+      }
+      if(!prior || prior.generation!==value.previousGeneration || prior.phase!=="quiesced" ||
+        this.value.retiring.some(slot=>slot.target.jobId===value.jobId))return hold();
+      for(const attempt of this.value.attempts.filter(attempt=>attempt.jobId===value.jobId)) {
+        if(unsettled(attempt))return hold();
+        if(attempt.phase.kind==="retired")continue;
+        const allowed=proof.unknowns.find(allowed=>allowed.target.operationId===attempt.operationId);
+        if(attempt.phase.kind!=="uncertain" || !allowed || !attempt.publicationGrant ||
+          attempt.publicationGrant.grantDigest!==allowed.grantDigest || canonicalDigest(allowed.target)!==canonicalDigest(brokerTarget.strip().parse(attempt)))return hold();
+      }
+      const next={jobId:value.jobId,generation:value.previousGeneration+1,adoptionId:value.adoptionId,phase:"active" as const,
+        ...(marker ? {publicationOwner:marker} : {})};
+      await this.persist({...this.value,jobs:[...this.value.jobs.filter(job=>job.jobId!==value.jobId),next]});
+      return next.generation;
+    });
+  }
   adopt(input: unknown) {
-    const value = brokerAdoption.parse(input);
+    const value = brokerOrdinaryAdoption.parse(input);
     return this.serial(async () => {
       if (this.value.retiring.some(slot => slot.target.jobId === value.jobId) || brokerOwnedPhysicalScopes(this.value).some(record => record.owner.jobId === value.jobId && record.cleanupPending)) return hold();
       const prior = this.value.jobs.find(job => job.jobId === value.jobId);
-      if (prior?.generation === value.previousGeneration + 1 && prior.adoptionId === value.adoptionId) return prior.generation;
+      if (prior?.generation === value.previousGeneration + 1 && prior.adoptionId === value.adoptionId) {
+        if(prior.publicationOwner)return hold();
+        return prior.generation;
+      }
       if ((prior?.generation ?? 0) !== value.previousGeneration) return refuse("stale_generation");
       if ((prior && prior.phase !== "quiesced") || this.value.attempts.some(attempt => attempt.jobId === value.jobId && (attempt.phase.kind !== "retired" || unsettled(attempt)))) return hold();
       const next = { jobId: value.jobId, generation: value.previousGeneration + 1, adoptionId: value.adoptionId, phase: "active" } satisfies z.infer<typeof brokerRegistry>["jobs"][number];
@@ -342,7 +447,13 @@ export class BrokerState {
       if (prior.phase.kind !== "retired") this.authority(value);
       return structuredClone(prior);
     }
-    this.authority(value, true);
+    const authority=this.authority(value,true);
+    if(authority.publicationOwner) {
+      const owner=authority.publicationOwner,grant=this.value.attempts.find(attempt=>attempt.jobId===value.jobId &&
+        attempt.publicationGrant?.grantDigest===owner.grantDigest)?.publicationGrant;
+      if(!grant || owner.ownerId!==value.ownerId || owner.child.operationId!==value.operationId || owner.child.attemptId!==value.attemptId ||
+        grant.preparedDigest!==value.preparedDigest || grant.original.inputDigest!==value.inputDigest)return hold();
+    }
     if (this.value.retiring.some(slot => slot.target.jobId === value.jobId)) return hold();
     if (brokerAttemptIds(this.value).includes(value.attemptId)) return refuse("broker_conflict");
     return null;
@@ -373,20 +484,22 @@ export class BrokerState {
   lookupTarget(input: unknown): Promise<BrokerOriginalObservation> {
     const target = brokerTarget.parse(input);
     return this.historical({ kind: "original", target }, async receipts => {
-      const attempt = this.historicalAttempt(target, receipts);
+      return this.originalObservation(this.historicalAttempt(target,receipts),receipts);
+    });
+  }
+  private originalObservation(attempt:BrokerAttempt,receipts:Receipt[]):BrokerOriginalObservation {
       if (this.value.attempts.includes(attempt)) {
         const slot = this.value.retiring.find(slot => slot.target.attemptId === attempt.attemptId);
         if (!slot) return { kind: "retained", attempt: structuredClone(attempt) };
-        const retired = brokerRetirement.parse(attempt), phase = slot.phase;
+        const terminal = brokerGcTerminalAttempt.parse(attempt), phase = slot.phase;
         switch (phase.kind) {
-          case "removing": return { kind: "removing", attempt: structuredClone(retired), plan: structuredClone(phase.plan) };
-          case "absent": return { kind: "absent", attempt: structuredClone(retired), certificate: structuredClone(phase.certificate) };
-          case "publishing": return { kind: "publishing", attempt: structuredClone(retired), publication: structuredClone(phase) };
+          case "removing": return { kind: "removing", attempt: structuredClone(terminal), plan: structuredClone(phase.plan) };
+          case "absent": return { kind: "absent", attempt: structuredClone(terminal), certificate: structuredClone(phase.certificate) };
+          case "publishing": return { kind: "publishing", attempt: structuredClone(terminal), publication: structuredClone(phase) };
         }
       }
       const receipt = receipts.find(receipt => receipt.attempt === attempt); if (!receipt) return hold();
       return structuredClone({ kind: "archived", attempt: receipt.attempt, receipt });
-    });
   }
   assertHotLaunch(input: unknown, fence: BrokerLaunchFence) {
     const target = brokerTarget.parse(input);

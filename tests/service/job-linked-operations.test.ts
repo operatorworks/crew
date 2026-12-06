@@ -52,7 +52,7 @@ test("fresh linked consent atomically retains the real Native outcome, cancels s
       phase:{kind:"uncertain",containerId:termination.containerId,reason:"result_unproven",termination}};
     const scopeObservation={jobId:original.jobId,generation:claim.generation,operationId:original.operationId,attemptId:original.attemptId,
       inputDigest:original.inputDigest,installationId:f.config.installationId,policyDigest:"c".repeat(64),workspaceDigest:"d".repeat(64),terminationDigest:canonicalDigest(termination)};
-    let scope:Awaited<ReturnType<JobRecoveryScopes["record"]>>;
+    let scope:Awaited<ReturnType<JobRecoveryScopes["get"]>>;
     if(mode.startsWith("controller automatic")) {
       if(initiallyPaused)await f.admit("pause");
       if(mode==="controller automatic interrupted")await f.admit("interrupt");

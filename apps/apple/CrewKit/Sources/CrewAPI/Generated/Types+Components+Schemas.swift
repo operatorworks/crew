@@ -2135,6 +2135,138 @@ extension Components {
             }
             /// - Remark: Generated from `#/components/schemas/JobArtifact/case5`.
             case case5(Components.Schemas.JobArtifact.Case5Payload)
+            /// - Remark: Generated from `#/components/schemas/JobArtifact/case6`.
+            public struct Case6Payload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/JobArtifact/case6/artifactId`.
+                public var artifactId: Swift.String
+                /// - Remark: Generated from `#/components/schemas/JobArtifact/case6/jobId`.
+                public var jobId: Swift.String
+                /// - Remark: Generated from `#/components/schemas/JobArtifact/case6/content`.
+                public var content: Swift.String
+                /// - Remark: Generated from `#/components/schemas/JobArtifact/case6/originalBytes`.
+                public var originalBytes: Swift.Int
+                /// - Remark: Generated from `#/components/schemas/JobArtifact/case6/truncated`.
+                public var truncated: Swift.Bool
+                /// - Remark: Generated from `#/components/schemas/JobArtifact/case6/treeDigest`.
+                public var treeDigest: Swift.String?
+                /// - Remark: Generated from `#/components/schemas/JobArtifact/case6/kind`.
+                @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case publicationRecoveryScope = "publication_recovery_scope"
+                }
+                /// - Remark: Generated from `#/components/schemas/JobArtifact/case6/kind`.
+                public var kind: Components.Schemas.JobArtifact.Case6Payload.KindPayload
+                /// - Remark: Generated from `#/components/schemas/JobArtifact/case6/operationId`.
+                public var operationId: Swift.String
+                /// - Remark: Generated from `#/components/schemas/JobArtifact/case6/scopeDigest`.
+                public var scopeDigest: Swift.String
+                /// - Remark: Generated from `#/components/schemas/JobArtifact/case6/review`.
+                public var review: Components.Schemas.PublicationRecoveryReview
+                /// Creates a new `Case6Payload`.
+                ///
+                /// - Parameters:
+                ///   - artifactId:
+                ///   - jobId:
+                ///   - content:
+                ///   - originalBytes:
+                ///   - truncated:
+                ///   - treeDigest:
+                ///   - kind:
+                ///   - operationId:
+                ///   - scopeDigest:
+                ///   - review:
+                public init(
+                    artifactId: Swift.String,
+                    jobId: Swift.String,
+                    content: Swift.String,
+                    originalBytes: Swift.Int,
+                    truncated: Swift.Bool,
+                    treeDigest: Swift.String? = nil,
+                    kind: Components.Schemas.JobArtifact.Case6Payload.KindPayload,
+                    operationId: Swift.String,
+                    scopeDigest: Swift.String,
+                    review: Components.Schemas.PublicationRecoveryReview
+                ) {
+                    self.artifactId = artifactId
+                    self.jobId = jobId
+                    self.content = content
+                    self.originalBytes = originalBytes
+                    self.truncated = truncated
+                    self.treeDigest = treeDigest
+                    self.kind = kind
+                    self.operationId = operationId
+                    self.scopeDigest = scopeDigest
+                    self.review = review
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case artifactId
+                    case jobId
+                    case content
+                    case originalBytes
+                    case truncated
+                    case treeDigest
+                    case kind
+                    case operationId
+                    case scopeDigest
+                    case review
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.artifactId = try container.decode(
+                        Swift.String.self,
+                        forKey: .artifactId
+                    )
+                    self.jobId = try container.decode(
+                        Swift.String.self,
+                        forKey: .jobId
+                    )
+                    self.content = try container.decode(
+                        Swift.String.self,
+                        forKey: .content
+                    )
+                    self.originalBytes = try container.decode(
+                        Swift.Int.self,
+                        forKey: .originalBytes
+                    )
+                    self.truncated = try container.decode(
+                        Swift.Bool.self,
+                        forKey: .truncated
+                    )
+                    self.treeDigest = try container.decodeIfPresent(
+                        Swift.String.self,
+                        forKey: .treeDigest
+                    )
+                    self.kind = try container.decode(
+                        Components.Schemas.JobArtifact.Case6Payload.KindPayload.self,
+                        forKey: .kind
+                    )
+                    self.operationId = try container.decode(
+                        Swift.String.self,
+                        forKey: .operationId
+                    )
+                    self.scopeDigest = try container.decode(
+                        Swift.String.self,
+                        forKey: .scopeDigest
+                    )
+                    self.review = try container.decode(
+                        Components.Schemas.PublicationRecoveryReview.self,
+                        forKey: .review
+                    )
+                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                        "artifactId",
+                        "jobId",
+                        "content",
+                        "originalBytes",
+                        "truncated",
+                        "treeDigest",
+                        "kind",
+                        "operationId",
+                        "scopeDigest",
+                        "review"
+                    ])
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/JobArtifact/case6`.
+            case case6(Components.Schemas.JobArtifact.Case6Payload)
             public init(from decoder: any Swift.Decoder) throws {
                 var errors: [any Swift.Error] = []
                 do {
@@ -2167,6 +2299,12 @@ extension Components {
                 } catch {
                     errors.append(error)
                 }
+                do {
+                    self = .case6(try .init(from: decoder))
+                    return
+                } catch {
+                    errors.append(error)
+                }
                 throw Swift.DecodingError.failedToDecodeOneOfSchema(
                     type: Self.self,
                     codingPath: decoder.codingPath,
@@ -2184,6 +2322,8 @@ extension Components {
                 case let .case4(value):
                     try value.encode(to: encoder)
                 case let .case5(value):
+                    try value.encode(to: encoder)
+                case let .case6(value):
                     try value.encode(to: encoder)
                 }
             }
@@ -3081,6 +3221,7 @@ extension Components {
                     case adoptVerifiedResult = "adopt_verified_result"
                     case retainUncertaintyAndStop = "retain_uncertainty_and_stop"
                     case authorizeLinkedOperation = "authorize_linked_operation"
+                    case authorizeNewPublication = "authorize_new_publication"
                 }
                 /// - Remark: Generated from `#/components/schemas/RecoveryCard/case2/dispositions`.
                 public typealias DispositionsPayload = [Components.Schemas.RecoveryCard.Case2Payload.DispositionsPayloadPayload]
@@ -3483,6 +3624,153 @@ extension Components {
             }
             /// - Remark: Generated from `#/components/schemas/RecoveryResolution/case2`.
             case case2(Components.Schemas.RecoveryResolution.Case2Payload)
+            /// - Remark: Generated from `#/components/schemas/RecoveryResolution/case3`.
+            public struct Case3Payload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/RecoveryResolution/case3/kind`.
+                @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case resolveRecovery = "resolveRecovery"
+                }
+                /// - Remark: Generated from `#/components/schemas/RecoveryResolution/case3/kind`.
+                public var kind: Components.Schemas.RecoveryResolution.Case3Payload.KindPayload
+                /// - Remark: Generated from `#/components/schemas/RecoveryResolution/case3/cardId`.
+                public var cardId: Swift.String
+                /// - Remark: Generated from `#/components/schemas/RecoveryResolution/case3/version`.
+                public var version: Swift.Int
+                /// - Remark: Generated from `#/components/schemas/RecoveryResolution/case3/operationId`.
+                public var operationId: Swift.String
+                /// - Remark: Generated from `#/components/schemas/RecoveryResolution/case3/evidenceDigest`.
+                public var evidenceDigest: Swift.String
+                /// - Remark: Generated from `#/components/schemas/RecoveryResolution/case3/jobRevision`.
+                public var jobRevision: Swift.Int
+                /// - Remark: Generated from `#/components/schemas/RecoveryResolution/case3/disposition`.
+                @frozen public enum DispositionPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case authorizeNewPublication = "authorize_new_publication"
+                }
+                /// - Remark: Generated from `#/components/schemas/RecoveryResolution/case3/disposition`.
+                public var disposition: Components.Schemas.RecoveryResolution.Case3Payload.DispositionPayload
+                /// - Remark: Generated from `#/components/schemas/RecoveryResolution/case3/acknowledgePossibleDuplication`.
+                public var acknowledgePossibleDuplication: Swift.Bool
+                /// - Remark: Generated from `#/components/schemas/RecoveryResolution/case3/scopeArtifactId`.
+                public var scopeArtifactId: Swift.String
+                /// - Remark: Generated from `#/components/schemas/RecoveryResolution/case3/scopeDigest`.
+                public var scopeDigest: Swift.String
+                /// - Remark: Generated from `#/components/schemas/RecoveryResolution/case3/workflowApproval`.
+                public var workflowApproval: Components.Schemas.PublicationRecoveryWorkflowDecision
+                /// Creates a new `Case3Payload`.
+                ///
+                /// - Parameters:
+                ///   - kind:
+                ///   - cardId:
+                ///   - version:
+                ///   - operationId:
+                ///   - evidenceDigest:
+                ///   - jobRevision:
+                ///   - disposition:
+                ///   - acknowledgePossibleDuplication:
+                ///   - scopeArtifactId:
+                ///   - scopeDigest:
+                ///   - workflowApproval:
+                public init(
+                    kind: Components.Schemas.RecoveryResolution.Case3Payload.KindPayload,
+                    cardId: Swift.String,
+                    version: Swift.Int,
+                    operationId: Swift.String,
+                    evidenceDigest: Swift.String,
+                    jobRevision: Swift.Int,
+                    disposition: Components.Schemas.RecoveryResolution.Case3Payload.DispositionPayload,
+                    acknowledgePossibleDuplication: Swift.Bool,
+                    scopeArtifactId: Swift.String,
+                    scopeDigest: Swift.String,
+                    workflowApproval: Components.Schemas.PublicationRecoveryWorkflowDecision
+                ) {
+                    self.kind = kind
+                    self.cardId = cardId
+                    self.version = version
+                    self.operationId = operationId
+                    self.evidenceDigest = evidenceDigest
+                    self.jobRevision = jobRevision
+                    self.disposition = disposition
+                    self.acknowledgePossibleDuplication = acknowledgePossibleDuplication
+                    self.scopeArtifactId = scopeArtifactId
+                    self.scopeDigest = scopeDigest
+                    self.workflowApproval = workflowApproval
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case kind
+                    case cardId
+                    case version
+                    case operationId
+                    case evidenceDigest
+                    case jobRevision
+                    case disposition
+                    case acknowledgePossibleDuplication
+                    case scopeArtifactId
+                    case scopeDigest
+                    case workflowApproval
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.kind = try container.decode(
+                        Components.Schemas.RecoveryResolution.Case3Payload.KindPayload.self,
+                        forKey: .kind
+                    )
+                    self.cardId = try container.decode(
+                        Swift.String.self,
+                        forKey: .cardId
+                    )
+                    self.version = try container.decode(
+                        Swift.Int.self,
+                        forKey: .version
+                    )
+                    self.operationId = try container.decode(
+                        Swift.String.self,
+                        forKey: .operationId
+                    )
+                    self.evidenceDigest = try container.decode(
+                        Swift.String.self,
+                        forKey: .evidenceDigest
+                    )
+                    self.jobRevision = try container.decode(
+                        Swift.Int.self,
+                        forKey: .jobRevision
+                    )
+                    self.disposition = try container.decode(
+                        Components.Schemas.RecoveryResolution.Case3Payload.DispositionPayload.self,
+                        forKey: .disposition
+                    )
+                    self.acknowledgePossibleDuplication = try container.decode(
+                        Swift.Bool.self,
+                        forKey: .acknowledgePossibleDuplication
+                    )
+                    self.scopeArtifactId = try container.decode(
+                        Swift.String.self,
+                        forKey: .scopeArtifactId
+                    )
+                    self.scopeDigest = try container.decode(
+                        Swift.String.self,
+                        forKey: .scopeDigest
+                    )
+                    self.workflowApproval = try container.decode(
+                        Components.Schemas.PublicationRecoveryWorkflowDecision.self,
+                        forKey: .workflowApproval
+                    )
+                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                        "kind",
+                        "cardId",
+                        "version",
+                        "operationId",
+                        "evidenceDigest",
+                        "jobRevision",
+                        "disposition",
+                        "acknowledgePossibleDuplication",
+                        "scopeArtifactId",
+                        "scopeDigest",
+                        "workflowApproval"
+                    ])
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/RecoveryResolution/case3`.
+            case case3(Components.Schemas.RecoveryResolution.Case3Payload)
             public init(from decoder: any Swift.Decoder) throws {
                 var errors: [any Swift.Error] = []
                 do {
@@ -3493,6 +3781,12 @@ extension Components {
                 }
                 do {
                     self = .case2(try .init(from: decoder))
+                    return
+                } catch {
+                    errors.append(error)
+                }
+                do {
+                    self = .case3(try .init(from: decoder))
                     return
                 } catch {
                     errors.append(error)
@@ -3508,6 +3802,8 @@ extension Components {
                 case let .case1(value):
                     try value.encode(to: encoder)
                 case let .case2(value):
+                    try value.encode(to: encoder)
+                case let .case3(value):
                     try value.encode(to: encoder)
                 }
             }
@@ -5041,6 +5337,950 @@ extension Components {
             }
             /// - Remark: Generated from `#/components/schemas/LinkedScopeOffer/case2`.
             case case2(Components.Schemas.LinkedScopeOffer.Case2Payload)
+            /// - Remark: Generated from `#/components/schemas/LinkedScopeOffer/case3`.
+            public struct Case3Payload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/LinkedScopeOffer/case3/kind`.
+                @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case publicationAvailable = "publication_available"
+                }
+                /// - Remark: Generated from `#/components/schemas/LinkedScopeOffer/case3/kind`.
+                public var kind: Components.Schemas.LinkedScopeOffer.Case3Payload.KindPayload
+                /// - Remark: Generated from `#/components/schemas/LinkedScopeOffer/case3/artifactId`.
+                public var artifactId: Swift.String
+                /// - Remark: Generated from `#/components/schemas/LinkedScopeOffer/case3/scopeDigest`.
+                public var scopeDigest: Swift.String
+                /// - Remark: Generated from `#/components/schemas/LinkedScopeOffer/case3/preview`.
+                public var preview: Swift.String
+                /// - Remark: Generated from `#/components/schemas/LinkedScopeOffer/case3/originalBytes`.
+                public var originalBytes: Swift.Int
+                /// - Remark: Generated from `#/components/schemas/LinkedScopeOffer/case3/truncated`.
+                public var truncated: Swift.Bool
+                /// Creates a new `Case3Payload`.
+                ///
+                /// - Parameters:
+                ///   - kind:
+                ///   - artifactId:
+                ///   - scopeDigest:
+                ///   - preview:
+                ///   - originalBytes:
+                ///   - truncated:
+                public init(
+                    kind: Components.Schemas.LinkedScopeOffer.Case3Payload.KindPayload,
+                    artifactId: Swift.String,
+                    scopeDigest: Swift.String,
+                    preview: Swift.String,
+                    originalBytes: Swift.Int,
+                    truncated: Swift.Bool
+                ) {
+                    self.kind = kind
+                    self.artifactId = artifactId
+                    self.scopeDigest = scopeDigest
+                    self.preview = preview
+                    self.originalBytes = originalBytes
+                    self.truncated = truncated
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case kind
+                    case artifactId
+                    case scopeDigest
+                    case preview
+                    case originalBytes
+                    case truncated
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.kind = try container.decode(
+                        Components.Schemas.LinkedScopeOffer.Case3Payload.KindPayload.self,
+                        forKey: .kind
+                    )
+                    self.artifactId = try container.decode(
+                        Swift.String.self,
+                        forKey: .artifactId
+                    )
+                    self.scopeDigest = try container.decode(
+                        Swift.String.self,
+                        forKey: .scopeDigest
+                    )
+                    self.preview = try container.decode(
+                        Swift.String.self,
+                        forKey: .preview
+                    )
+                    self.originalBytes = try container.decode(
+                        Swift.Int.self,
+                        forKey: .originalBytes
+                    )
+                    self.truncated = try container.decode(
+                        Swift.Bool.self,
+                        forKey: .truncated
+                    )
+                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                        "kind",
+                        "artifactId",
+                        "scopeDigest",
+                        "preview",
+                        "originalBytes",
+                        "truncated"
+                    ])
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/LinkedScopeOffer/case3`.
+            case case3(Components.Schemas.LinkedScopeOffer.Case3Payload)
+            public init(from decoder: any Swift.Decoder) throws {
+                var errors: [any Swift.Error] = []
+                do {
+                    self = .case1(try .init(from: decoder))
+                    return
+                } catch {
+                    errors.append(error)
+                }
+                do {
+                    self = .case2(try .init(from: decoder))
+                    return
+                } catch {
+                    errors.append(error)
+                }
+                do {
+                    self = .case3(try .init(from: decoder))
+                    return
+                } catch {
+                    errors.append(error)
+                }
+                throw Swift.DecodingError.failedToDecodeOneOfSchema(
+                    type: Self.self,
+                    codingPath: decoder.codingPath,
+                    errors: errors
+                )
+            }
+            public func encode(to encoder: any Swift.Encoder) throws {
+                switch self {
+                case let .case1(value):
+                    try value.encode(to: encoder)
+                case let .case2(value):
+                    try value.encode(to: encoder)
+                case let .case3(value):
+                    try value.encode(to: encoder)
+                }
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/PublicationRecoveryReview`.
+        public struct PublicationRecoveryReview: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/PublicationRecoveryReview/version`.
+            public var version: Swift.Double
+            /// - Remark: Generated from `#/components/schemas/PublicationRecoveryReview/newOperationId`.
+            public var newOperationId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/PublicationRecoveryReview/repository`.
+            public struct RepositoryPayload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/PublicationRecoveryReview/repository/host`.
+                @frozen public enum HostPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case github_com = "github.com"
+                }
+                /// - Remark: Generated from `#/components/schemas/PublicationRecoveryReview/repository/host`.
+                public var host: Components.Schemas.PublicationRecoveryReview.RepositoryPayload.HostPayload
+                /// - Remark: Generated from `#/components/schemas/PublicationRecoveryReview/repository/owner`.
+                public var owner: Swift.String
+                /// - Remark: Generated from `#/components/schemas/PublicationRecoveryReview/repository/name`.
+                public var name: Swift.String
+                /// Creates a new `RepositoryPayload`.
+                ///
+                /// - Parameters:
+                ///   - host:
+                ///   - owner:
+                ///   - name:
+                public init(
+                    host: Components.Schemas.PublicationRecoveryReview.RepositoryPayload.HostPayload,
+                    owner: Swift.String,
+                    name: Swift.String
+                ) {
+                    self.host = host
+                    self.owner = owner
+                    self.name = name
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case host
+                    case owner
+                    case name
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.host = try container.decode(
+                        Components.Schemas.PublicationRecoveryReview.RepositoryPayload.HostPayload.self,
+                        forKey: .host
+                    )
+                    self.owner = try container.decode(
+                        Swift.String.self,
+                        forKey: .owner
+                    )
+                    self.name = try container.decode(
+                        Swift.String.self,
+                        forKey: .name
+                    )
+                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                        "host",
+                        "owner",
+                        "name"
+                    ])
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/PublicationRecoveryReview/repository`.
+            public var repository: Components.Schemas.PublicationRecoveryReview.RepositoryPayload
+            /// - Remark: Generated from `#/components/schemas/PublicationRecoveryReview/transport`.
+            @frozen public enum TransportPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case ssh = "ssh"
+                case https = "https"
+            }
+            /// - Remark: Generated from `#/components/schemas/PublicationRecoveryReview/transport`.
+            public var transport: Components.Schemas.PublicationRecoveryReview.TransportPayload
+            /// - Remark: Generated from `#/components/schemas/PublicationRecoveryReview/branch`.
+            public var branch: Swift.String
+            /// - Remark: Generated from `#/components/schemas/PublicationRecoveryReview/base`.
+            public var base: Swift.String
+            /// - Remark: Generated from `#/components/schemas/PublicationRecoveryReview/commit`.
+            public var commit: Swift.String
+            /// - Remark: Generated from `#/components/schemas/PublicationRecoveryReview/commitMessage`.
+            public var commitMessage: Swift.String
+            /// - Remark: Generated from `#/components/schemas/PublicationRecoveryReview/tests`.
+            public var tests: [Components.Schemas.PublicationRecoveryTest]
+            /// - Remark: Generated from `#/components/schemas/PublicationRecoveryReview/workflow`.
+            public var workflow: Components.Schemas.PublicationRecoveryWorkflow
+            /// - Remark: Generated from `#/components/schemas/PublicationRecoveryReview/publication`.
+            @frozen public enum PublicationPayload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/PublicationRecoveryReview/publication/case1`.
+                public struct Case1Payload: Codable, Hashable, Sendable {
+                    /// - Remark: Generated from `#/components/schemas/PublicationRecoveryReview/publication/case1/kind`.
+                    @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                        case pushCommit = "push_commit"
+                    }
+                    /// - Remark: Generated from `#/components/schemas/PublicationRecoveryReview/publication/case1/kind`.
+                    public var kind: Components.Schemas.PublicationRecoveryReview.PublicationPayload.Case1Payload.KindPayload
+                    /// - Remark: Generated from `#/components/schemas/PublicationRecoveryReview/publication/case1/expectedOld`.
+                    public var expectedOld: Swift.String?
+                    /// - Remark: Generated from `#/components/schemas/PublicationRecoveryReview/publication/case1/target`.
+                    public var target: Swift.String
+                    /// Creates a new `Case1Payload`.
+                    ///
+                    /// - Parameters:
+                    ///   - kind:
+                    ///   - expectedOld:
+                    ///   - target:
+                    public init(
+                        kind: Components.Schemas.PublicationRecoveryReview.PublicationPayload.Case1Payload.KindPayload,
+                        expectedOld: Swift.String? = nil,
+                        target: Swift.String
+                    ) {
+                        self.kind = kind
+                        self.expectedOld = expectedOld
+                        self.target = target
+                    }
+                    public enum CodingKeys: String, CodingKey {
+                        case kind
+                        case expectedOld
+                        case target
+                    }
+                    public init(from decoder: any Swift.Decoder) throws {
+                        let container = try decoder.container(keyedBy: CodingKeys.self)
+                        self.kind = try container.decode(
+                            Components.Schemas.PublicationRecoveryReview.PublicationPayload.Case1Payload.KindPayload.self,
+                            forKey: .kind
+                        )
+                        self.expectedOld = try container.decodeIfPresent(
+                            Swift.String.self,
+                            forKey: .expectedOld
+                        )
+                        self.target = try container.decode(
+                            Swift.String.self,
+                            forKey: .target
+                        )
+                        try decoder.ensureNoAdditionalProperties(knownKeys: [
+                            "kind",
+                            "expectedOld",
+                            "target"
+                        ])
+                    }
+                }
+                /// - Remark: Generated from `#/components/schemas/PublicationRecoveryReview/publication/case1`.
+                case case1(Components.Schemas.PublicationRecoveryReview.PublicationPayload.Case1Payload)
+                /// - Remark: Generated from `#/components/schemas/PublicationRecoveryReview/publication/case2`.
+                public struct Case2Payload: Codable, Hashable, Sendable {
+                    /// - Remark: Generated from `#/components/schemas/PublicationRecoveryReview/publication/case2/kind`.
+                    @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                        case createDraftPr = "create_draft_pr"
+                    }
+                    /// - Remark: Generated from `#/components/schemas/PublicationRecoveryReview/publication/case2/kind`.
+                    public var kind: Components.Schemas.PublicationRecoveryReview.PublicationPayload.Case2Payload.KindPayload
+                    /// - Remark: Generated from `#/components/schemas/PublicationRecoveryReview/publication/case2/principalId`.
+                    public var principalId: Swift.Int
+                    /// - Remark: Generated from `#/components/schemas/PublicationRecoveryReview/publication/case2/principalLogin`.
+                    public var principalLogin: Swift.String
+                    /// - Remark: Generated from `#/components/schemas/PublicationRecoveryReview/publication/case2/title`.
+                    public var title: Swift.String
+                    /// - Remark: Generated from `#/components/schemas/PublicationRecoveryReview/publication/case2/postedBody`.
+                    public var postedBody: Swift.String
+                    /// Creates a new `Case2Payload`.
+                    ///
+                    /// - Parameters:
+                    ///   - kind:
+                    ///   - principalId:
+                    ///   - principalLogin:
+                    ///   - title:
+                    ///   - postedBody:
+                    public init(
+                        kind: Components.Schemas.PublicationRecoveryReview.PublicationPayload.Case2Payload.KindPayload,
+                        principalId: Swift.Int,
+                        principalLogin: Swift.String,
+                        title: Swift.String,
+                        postedBody: Swift.String
+                    ) {
+                        self.kind = kind
+                        self.principalId = principalId
+                        self.principalLogin = principalLogin
+                        self.title = title
+                        self.postedBody = postedBody
+                    }
+                    public enum CodingKeys: String, CodingKey {
+                        case kind
+                        case principalId
+                        case principalLogin
+                        case title
+                        case postedBody
+                    }
+                    public init(from decoder: any Swift.Decoder) throws {
+                        let container = try decoder.container(keyedBy: CodingKeys.self)
+                        self.kind = try container.decode(
+                            Components.Schemas.PublicationRecoveryReview.PublicationPayload.Case2Payload.KindPayload.self,
+                            forKey: .kind
+                        )
+                        self.principalId = try container.decode(
+                            Swift.Int.self,
+                            forKey: .principalId
+                        )
+                        self.principalLogin = try container.decode(
+                            Swift.String.self,
+                            forKey: .principalLogin
+                        )
+                        self.title = try container.decode(
+                            Swift.String.self,
+                            forKey: .title
+                        )
+                        self.postedBody = try container.decode(
+                            Swift.String.self,
+                            forKey: .postedBody
+                        )
+                        try decoder.ensureNoAdditionalProperties(knownKeys: [
+                            "kind",
+                            "principalId",
+                            "principalLogin",
+                            "title",
+                            "postedBody"
+                        ])
+                    }
+                }
+                /// - Remark: Generated from `#/components/schemas/PublicationRecoveryReview/publication/case2`.
+                case case2(Components.Schemas.PublicationRecoveryReview.PublicationPayload.Case2Payload)
+                /// - Remark: Generated from `#/components/schemas/PublicationRecoveryReview/publication/case3`.
+                public struct Case3Payload: Codable, Hashable, Sendable {
+                    /// - Remark: Generated from `#/components/schemas/PublicationRecoveryReview/publication/case3/kind`.
+                    @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                        case replyToPr = "reply_to_pr"
+                    }
+                    /// - Remark: Generated from `#/components/schemas/PublicationRecoveryReview/publication/case3/kind`.
+                    public var kind: Components.Schemas.PublicationRecoveryReview.PublicationPayload.Case3Payload.KindPayload
+                    /// - Remark: Generated from `#/components/schemas/PublicationRecoveryReview/publication/case3/principalId`.
+                    public var principalId: Swift.Int
+                    /// - Remark: Generated from `#/components/schemas/PublicationRecoveryReview/publication/case3/principalLogin`.
+                    public var principalLogin: Swift.String
+                    /// - Remark: Generated from `#/components/schemas/PublicationRecoveryReview/publication/case3/number`.
+                    public var number: Swift.Int
+                    /// - Remark: Generated from `#/components/schemas/PublicationRecoveryReview/publication/case3/postedBody`.
+                    public var postedBody: Swift.String
+                    /// Creates a new `Case3Payload`.
+                    ///
+                    /// - Parameters:
+                    ///   - kind:
+                    ///   - principalId:
+                    ///   - principalLogin:
+                    ///   - number:
+                    ///   - postedBody:
+                    public init(
+                        kind: Components.Schemas.PublicationRecoveryReview.PublicationPayload.Case3Payload.KindPayload,
+                        principalId: Swift.Int,
+                        principalLogin: Swift.String,
+                        number: Swift.Int,
+                        postedBody: Swift.String
+                    ) {
+                        self.kind = kind
+                        self.principalId = principalId
+                        self.principalLogin = principalLogin
+                        self.number = number
+                        self.postedBody = postedBody
+                    }
+                    public enum CodingKeys: String, CodingKey {
+                        case kind
+                        case principalId
+                        case principalLogin
+                        case number
+                        case postedBody
+                    }
+                    public init(from decoder: any Swift.Decoder) throws {
+                        let container = try decoder.container(keyedBy: CodingKeys.self)
+                        self.kind = try container.decode(
+                            Components.Schemas.PublicationRecoveryReview.PublicationPayload.Case3Payload.KindPayload.self,
+                            forKey: .kind
+                        )
+                        self.principalId = try container.decode(
+                            Swift.Int.self,
+                            forKey: .principalId
+                        )
+                        self.principalLogin = try container.decode(
+                            Swift.String.self,
+                            forKey: .principalLogin
+                        )
+                        self.number = try container.decode(
+                            Swift.Int.self,
+                            forKey: .number
+                        )
+                        self.postedBody = try container.decode(
+                            Swift.String.self,
+                            forKey: .postedBody
+                        )
+                        try decoder.ensureNoAdditionalProperties(knownKeys: [
+                            "kind",
+                            "principalId",
+                            "principalLogin",
+                            "number",
+                            "postedBody"
+                        ])
+                    }
+                }
+                /// - Remark: Generated from `#/components/schemas/PublicationRecoveryReview/publication/case3`.
+                case case3(Components.Schemas.PublicationRecoveryReview.PublicationPayload.Case3Payload)
+                public init(from decoder: any Swift.Decoder) throws {
+                    var errors: [any Swift.Error] = []
+                    do {
+                        self = .case1(try .init(from: decoder))
+                        return
+                    } catch {
+                        errors.append(error)
+                    }
+                    do {
+                        self = .case2(try .init(from: decoder))
+                        return
+                    } catch {
+                        errors.append(error)
+                    }
+                    do {
+                        self = .case3(try .init(from: decoder))
+                        return
+                    } catch {
+                        errors.append(error)
+                    }
+                    throw Swift.DecodingError.failedToDecodeOneOfSchema(
+                        type: Self.self,
+                        codingPath: decoder.codingPath,
+                        errors: errors
+                    )
+                }
+                public func encode(to encoder: any Swift.Encoder) throws {
+                    switch self {
+                    case let .case1(value):
+                        try value.encode(to: encoder)
+                    case let .case2(value):
+                        try value.encode(to: encoder)
+                    case let .case3(value):
+                        try value.encode(to: encoder)
+                    }
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/PublicationRecoveryReview/publication`.
+            public var publication: Components.Schemas.PublicationRecoveryReview.PublicationPayload
+            /// Creates a new `PublicationRecoveryReview`.
+            ///
+            /// - Parameters:
+            ///   - version:
+            ///   - newOperationId:
+            ///   - repository:
+            ///   - transport:
+            ///   - branch:
+            ///   - base:
+            ///   - commit:
+            ///   - commitMessage:
+            ///   - tests:
+            ///   - workflow:
+            ///   - publication:
+            public init(
+                version: Swift.Double,
+                newOperationId: Swift.String,
+                repository: Components.Schemas.PublicationRecoveryReview.RepositoryPayload,
+                transport: Components.Schemas.PublicationRecoveryReview.TransportPayload,
+                branch: Swift.String,
+                base: Swift.String,
+                commit: Swift.String,
+                commitMessage: Swift.String,
+                tests: [Components.Schemas.PublicationRecoveryTest],
+                workflow: Components.Schemas.PublicationRecoveryWorkflow,
+                publication: Components.Schemas.PublicationRecoveryReview.PublicationPayload
+            ) {
+                self.version = version
+                self.newOperationId = newOperationId
+                self.repository = repository
+                self.transport = transport
+                self.branch = branch
+                self.base = base
+                self.commit = commit
+                self.commitMessage = commitMessage
+                self.tests = tests
+                self.workflow = workflow
+                self.publication = publication
+            }
+            public enum CodingKeys: String, CodingKey {
+                case version
+                case newOperationId
+                case repository
+                case transport
+                case branch
+                case base
+                case commit
+                case commitMessage
+                case tests
+                case workflow
+                case publication
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.version = try container.decode(
+                    Swift.Double.self,
+                    forKey: .version
+                )
+                self.newOperationId = try container.decode(
+                    Swift.String.self,
+                    forKey: .newOperationId
+                )
+                self.repository = try container.decode(
+                    Components.Schemas.PublicationRecoveryReview.RepositoryPayload.self,
+                    forKey: .repository
+                )
+                self.transport = try container.decode(
+                    Components.Schemas.PublicationRecoveryReview.TransportPayload.self,
+                    forKey: .transport
+                )
+                self.branch = try container.decode(
+                    Swift.String.self,
+                    forKey: .branch
+                )
+                self.base = try container.decode(
+                    Swift.String.self,
+                    forKey: .base
+                )
+                self.commit = try container.decode(
+                    Swift.String.self,
+                    forKey: .commit
+                )
+                self.commitMessage = try container.decode(
+                    Swift.String.self,
+                    forKey: .commitMessage
+                )
+                self.tests = try container.decode(
+                    [Components.Schemas.PublicationRecoveryTest].self,
+                    forKey: .tests
+                )
+                self.workflow = try container.decode(
+                    Components.Schemas.PublicationRecoveryWorkflow.self,
+                    forKey: .workflow
+                )
+                self.publication = try container.decode(
+                    Components.Schemas.PublicationRecoveryReview.PublicationPayload.self,
+                    forKey: .publication
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "version",
+                    "newOperationId",
+                    "repository",
+                    "transport",
+                    "branch",
+                    "base",
+                    "commit",
+                    "commitMessage",
+                    "tests",
+                    "workflow",
+                    "publication"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/PublicationRecoveryTest`.
+        @frozen public enum PublicationRecoveryTest: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/PublicationRecoveryTest/case1`.
+            public struct Case1Payload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/PublicationRecoveryTest/case1/reportId`.
+                public var reportId: Swift.String
+                /// - Remark: Generated from `#/components/schemas/PublicationRecoveryTest/case1/name`.
+                public var name: Swift.String
+                /// - Remark: Generated from `#/components/schemas/PublicationRecoveryTest/case1/status`.
+                @frozen public enum StatusPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case passed = "passed"
+                    case failed = "failed"
+                    case cancelled = "cancelled"
+                    case invalidCandidate = "invalid_candidate"
+                }
+                /// - Remark: Generated from `#/components/schemas/PublicationRecoveryTest/case1/status`.
+                public var status: Components.Schemas.PublicationRecoveryTest.Case1Payload.StatusPayload
+                /// Creates a new `Case1Payload`.
+                ///
+                /// - Parameters:
+                ///   - reportId:
+                ///   - name:
+                ///   - status:
+                public init(
+                    reportId: Swift.String,
+                    name: Swift.String,
+                    status: Components.Schemas.PublicationRecoveryTest.Case1Payload.StatusPayload
+                ) {
+                    self.reportId = reportId
+                    self.name = name
+                    self.status = status
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case reportId
+                    case name
+                    case status
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.reportId = try container.decode(
+                        Swift.String.self,
+                        forKey: .reportId
+                    )
+                    self.name = try container.decode(
+                        Swift.String.self,
+                        forKey: .name
+                    )
+                    self.status = try container.decode(
+                        Components.Schemas.PublicationRecoveryTest.Case1Payload.StatusPayload.self,
+                        forKey: .status
+                    )
+                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                        "reportId",
+                        "name",
+                        "status"
+                    ])
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/PublicationRecoveryTest/case1`.
+            case case1(Components.Schemas.PublicationRecoveryTest.Case1Payload)
+            /// - Remark: Generated from `#/components/schemas/PublicationRecoveryTest/case2`.
+            public struct Case2Payload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/PublicationRecoveryTest/case2/reportId`.
+                public var reportId: Swift.String
+                /// - Remark: Generated from `#/components/schemas/PublicationRecoveryTest/case2/name`.
+                public var name: Swift.String
+                /// - Remark: Generated from `#/components/schemas/PublicationRecoveryTest/case2/status`.
+                @frozen public enum StatusPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case notRun = "not_run"
+                }
+                /// - Remark: Generated from `#/components/schemas/PublicationRecoveryTest/case2/status`.
+                public var status: Components.Schemas.PublicationRecoveryTest.Case2Payload.StatusPayload
+                /// - Remark: Generated from `#/components/schemas/PublicationRecoveryTest/case2/reason`.
+                public var reason: Swift.String
+                /// Creates a new `Case2Payload`.
+                ///
+                /// - Parameters:
+                ///   - reportId:
+                ///   - name:
+                ///   - status:
+                ///   - reason:
+                public init(
+                    reportId: Swift.String,
+                    name: Swift.String,
+                    status: Components.Schemas.PublicationRecoveryTest.Case2Payload.StatusPayload,
+                    reason: Swift.String
+                ) {
+                    self.reportId = reportId
+                    self.name = name
+                    self.status = status
+                    self.reason = reason
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case reportId
+                    case name
+                    case status
+                    case reason
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.reportId = try container.decode(
+                        Swift.String.self,
+                        forKey: .reportId
+                    )
+                    self.name = try container.decode(
+                        Swift.String.self,
+                        forKey: .name
+                    )
+                    self.status = try container.decode(
+                        Components.Schemas.PublicationRecoveryTest.Case2Payload.StatusPayload.self,
+                        forKey: .status
+                    )
+                    self.reason = try container.decode(
+                        Swift.String.self,
+                        forKey: .reason
+                    )
+                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                        "reportId",
+                        "name",
+                        "status",
+                        "reason"
+                    ])
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/PublicationRecoveryTest/case2`.
+            case case2(Components.Schemas.PublicationRecoveryTest.Case2Payload)
+            public init(from decoder: any Swift.Decoder) throws {
+                var errors: [any Swift.Error] = []
+                do {
+                    self = .case1(try .init(from: decoder))
+                    return
+                } catch {
+                    errors.append(error)
+                }
+                do {
+                    self = .case2(try .init(from: decoder))
+                    return
+                } catch {
+                    errors.append(error)
+                }
+                throw Swift.DecodingError.failedToDecodeOneOfSchema(
+                    type: Self.self,
+                    codingPath: decoder.codingPath,
+                    errors: errors
+                )
+            }
+            public func encode(to encoder: any Swift.Encoder) throws {
+                switch self {
+                case let .case1(value):
+                    try value.encode(to: encoder)
+                case let .case2(value):
+                    try value.encode(to: encoder)
+                }
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/PublicationRecoveryWorkflow`.
+        @frozen public enum PublicationRecoveryWorkflow: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/PublicationRecoveryWorkflow/case1`.
+            public struct Case1Payload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/PublicationRecoveryWorkflow/case1/kind`.
+                @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case notRequired = "not_required"
+                }
+                /// - Remark: Generated from `#/components/schemas/PublicationRecoveryWorkflow/case1/kind`.
+                public var kind: Components.Schemas.PublicationRecoveryWorkflow.Case1Payload.KindPayload
+                /// Creates a new `Case1Payload`.
+                ///
+                /// - Parameters:
+                ///   - kind:
+                public init(kind: Components.Schemas.PublicationRecoveryWorkflow.Case1Payload.KindPayload) {
+                    self.kind = kind
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case kind
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.kind = try container.decode(
+                        Components.Schemas.PublicationRecoveryWorkflow.Case1Payload.KindPayload.self,
+                        forKey: .kind
+                    )
+                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                        "kind"
+                    ])
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/PublicationRecoveryWorkflow/case1`.
+            case case1(Components.Schemas.PublicationRecoveryWorkflow.Case1Payload)
+            /// - Remark: Generated from `#/components/schemas/PublicationRecoveryWorkflow/case2`.
+            public struct Case2Payload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/PublicationRecoveryWorkflow/case2/kind`.
+                @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case approvalRequired = "approval_required"
+                }
+                /// - Remark: Generated from `#/components/schemas/PublicationRecoveryWorkflow/case2/kind`.
+                public var kind: Components.Schemas.PublicationRecoveryWorkflow.Case2Payload.KindPayload
+                /// - Remark: Generated from `#/components/schemas/PublicationRecoveryWorkflow/case2/scopeDigest`.
+                public var scopeDigest: Swift.String
+                /// - Remark: Generated from `#/components/schemas/PublicationRecoveryWorkflow/case2/analysis`.
+                @frozen public enum AnalysisPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case complete = "complete"
+                    case incomplete = "incomplete"
+                }
+                /// - Remark: Generated from `#/components/schemas/PublicationRecoveryWorkflow/case2/analysis`.
+                public var analysis: Components.Schemas.PublicationRecoveryWorkflow.Case2Payload.AnalysisPayload
+                /// - Remark: Generated from `#/components/schemas/PublicationRecoveryWorkflow/case2/comparisonBase`.
+                public var comparisonBase: Swift.String
+                /// - Remark: Generated from `#/components/schemas/PublicationRecoveryWorkflow/case2/target`.
+                public var target: Swift.String
+                /// Creates a new `Case2Payload`.
+                ///
+                /// - Parameters:
+                ///   - kind:
+                ///   - scopeDigest:
+                ///   - analysis:
+                ///   - comparisonBase:
+                ///   - target:
+                public init(
+                    kind: Components.Schemas.PublicationRecoveryWorkflow.Case2Payload.KindPayload,
+                    scopeDigest: Swift.String,
+                    analysis: Components.Schemas.PublicationRecoveryWorkflow.Case2Payload.AnalysisPayload,
+                    comparisonBase: Swift.String,
+                    target: Swift.String
+                ) {
+                    self.kind = kind
+                    self.scopeDigest = scopeDigest
+                    self.analysis = analysis
+                    self.comparisonBase = comparisonBase
+                    self.target = target
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case kind
+                    case scopeDigest
+                    case analysis
+                    case comparisonBase
+                    case target
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.kind = try container.decode(
+                        Components.Schemas.PublicationRecoveryWorkflow.Case2Payload.KindPayload.self,
+                        forKey: .kind
+                    )
+                    self.scopeDigest = try container.decode(
+                        Swift.String.self,
+                        forKey: .scopeDigest
+                    )
+                    self.analysis = try container.decode(
+                        Components.Schemas.PublicationRecoveryWorkflow.Case2Payload.AnalysisPayload.self,
+                        forKey: .analysis
+                    )
+                    self.comparisonBase = try container.decode(
+                        Swift.String.self,
+                        forKey: .comparisonBase
+                    )
+                    self.target = try container.decode(
+                        Swift.String.self,
+                        forKey: .target
+                    )
+                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                        "kind",
+                        "scopeDigest",
+                        "analysis",
+                        "comparisonBase",
+                        "target"
+                    ])
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/PublicationRecoveryWorkflow/case2`.
+            case case2(Components.Schemas.PublicationRecoveryWorkflow.Case2Payload)
+            public init(from decoder: any Swift.Decoder) throws {
+                var errors: [any Swift.Error] = []
+                do {
+                    self = .case1(try .init(from: decoder))
+                    return
+                } catch {
+                    errors.append(error)
+                }
+                do {
+                    self = .case2(try .init(from: decoder))
+                    return
+                } catch {
+                    errors.append(error)
+                }
+                throw Swift.DecodingError.failedToDecodeOneOfSchema(
+                    type: Self.self,
+                    codingPath: decoder.codingPath,
+                    errors: errors
+                )
+            }
+            public func encode(to encoder: any Swift.Encoder) throws {
+                switch self {
+                case let .case1(value):
+                    try value.encode(to: encoder)
+                case let .case2(value):
+                    try value.encode(to: encoder)
+                }
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/PublicationRecoveryWorkflowDecision`.
+        @frozen public enum PublicationRecoveryWorkflowDecision: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/PublicationRecoveryWorkflowDecision/case1`.
+            public struct Case1Payload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/PublicationRecoveryWorkflowDecision/case1/kind`.
+                @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case notRequired = "not_required"
+                }
+                /// - Remark: Generated from `#/components/schemas/PublicationRecoveryWorkflowDecision/case1/kind`.
+                public var kind: Components.Schemas.PublicationRecoveryWorkflowDecision.Case1Payload.KindPayload
+                /// Creates a new `Case1Payload`.
+                ///
+                /// - Parameters:
+                ///   - kind:
+                public init(kind: Components.Schemas.PublicationRecoveryWorkflowDecision.Case1Payload.KindPayload) {
+                    self.kind = kind
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case kind
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.kind = try container.decode(
+                        Components.Schemas.PublicationRecoveryWorkflowDecision.Case1Payload.KindPayload.self,
+                        forKey: .kind
+                    )
+                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                        "kind"
+                    ])
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/PublicationRecoveryWorkflowDecision/case1`.
+            case case1(Components.Schemas.PublicationRecoveryWorkflowDecision.Case1Payload)
+            /// - Remark: Generated from `#/components/schemas/PublicationRecoveryWorkflowDecision/case2`.
+            public struct Case2Payload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/PublicationRecoveryWorkflowDecision/case2/kind`.
+                @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case approve = "approve"
+                }
+                /// - Remark: Generated from `#/components/schemas/PublicationRecoveryWorkflowDecision/case2/kind`.
+                public var kind: Components.Schemas.PublicationRecoveryWorkflowDecision.Case2Payload.KindPayload
+                /// - Remark: Generated from `#/components/schemas/PublicationRecoveryWorkflowDecision/case2/scopeDigest`.
+                public var scopeDigest: Swift.String
+                /// Creates a new `Case2Payload`.
+                ///
+                /// - Parameters:
+                ///   - kind:
+                ///   - scopeDigest:
+                public init(
+                    kind: Components.Schemas.PublicationRecoveryWorkflowDecision.Case2Payload.KindPayload,
+                    scopeDigest: Swift.String
+                ) {
+                    self.kind = kind
+                    self.scopeDigest = scopeDigest
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case kind
+                    case scopeDigest
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.kind = try container.decode(
+                        Components.Schemas.PublicationRecoveryWorkflowDecision.Case2Payload.KindPayload.self,
+                        forKey: .kind
+                    )
+                    self.scopeDigest = try container.decode(
+                        Swift.String.self,
+                        forKey: .scopeDigest
+                    )
+                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                        "kind",
+                        "scopeDigest"
+                    ])
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/PublicationRecoveryWorkflowDecision/case2`.
+            case case2(Components.Schemas.PublicationRecoveryWorkflowDecision.Case2Payload)
             public init(from decoder: any Swift.Decoder) throws {
                 var errors: [any Swift.Error] = []
                 do {

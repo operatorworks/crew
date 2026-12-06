@@ -29,8 +29,48 @@ struct CrewArtifactView: View {
                     Label("Separate operation", systemImage: "doc.text.magnifyingglass").font(.headline)
                     Text(verbatim: scope.content)
                     request(scope.request)
+                case .case6(let scope):
+                    Label("New publication", systemImage: "doc.text.magnifyingglass").font(.headline)
+                    Text(verbatim: scope.content)
+                    publication(scope.review)
+
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+    @ViewBuilder private func publication(_ review: Components.Schemas.PublicationRecoveryReview) -> some View {
+        Text(verbatim: review.repository.owner + "/" + review.repository.name).font(.headline)
+        Text(verbatim: "Branch: " + review.branch + " · base: " + review.base).font(.caption)
+        Text(verbatim: "Saved commit: " + review.commit).font(.caption.monospaced()).textSelection(.enabled)
+        content(review.commitMessage, originalBytes: review.commitMessage.utf8.count, truncated: false, tree: nil)
+        Text("Saved test results").font(.headline)
+        ForEach(Array(review.tests.enumerated()), id: \.offset) { _, test in
+            switch test {
+            case .case1(let test): Text(verbatim: test.name + ": " + test.status.rawValue.replacingOccurrences(of: "_", with: " "))
+            case .case2(let test):
+                Text(verbatim: test.name + ": not run")
+                content(test.reason, originalBytes: test.reason.utf8.count, truncated: false, tree: nil)
+            }
+        }
+        switch review.publication {
+        case .case1(let push):
+            Text(verbatim: "Expected branch value: " + (push.expectedOld ?? "Branch must not exist")).font(.caption.monospaced())
+            Text(verbatim: "Push commit: " + push.target).font(.caption.monospaced())
+        case .case2(let draft):
+            Text(verbatim: "Post as " + draft.principalLogin)
+            Text("Draft pull request title").font(.headline)
+            content(draft.title, originalBytes: draft.title.utf8.count, truncated: false, tree: nil)
+            Text("Complete posted body").font(.headline)
+            content(draft.postedBody, originalBytes: draft.postedBody.utf8.count, truncated: false, tree: nil)
+        case .case3(let reply):
+            Text(verbatim: "Reply to PR #\(reply.number) as " + reply.principalLogin)
+            Text("Complete posted body").font(.headline)
+            content(reply.postedBody, originalBytes: reply.postedBody.utf8.count, truncated: false, tree: nil)
+        }
+        if case .case2(let workflow) = review.workflow {
+            Text("Workflow and action changes require fresh approval").font(.headline)
+            Text(verbatim: "Compare " + workflow.comparisonBase + " with " + workflow.target).font(.caption.monospaced())
+            if workflow.analysis == .incomplete { Text("The saved workflow comparison is incomplete.") }
         }
     }
     @ViewBuilder private func request(_ request: Components.Schemas.CodingToolRequest) -> some View {

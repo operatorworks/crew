@@ -518,6 +518,207 @@
         ],
         "omittedMessages": 3
       }
+    },
+    {
+      "name": "recovery-publication-push_commit",
+      "value": {
+        "job": {
+          "jobId": "10000000-0000-4000-8000-000000000001",
+          "memberId": "10000000-0000-4000-8000-000000000002",
+          "title": "Fixture issue",
+          "revision": 4,
+          "desired": "running",
+          "execution": {
+            "kind": "recovery_required",
+            "operationId": "10000000-0000-4000-8000-000000000004"
+          },
+          "work": "blocked",
+          "activeEpisode": "10000000-0000-4000-8000-000000000003",
+          "latestEventSequence": 40,
+          "repository": "example/fixture",
+          "branch": "codex/crew-10000000-0000-4000-8000-000000000001",
+          "pullRequest": null
+        },
+        "cursor": 40,
+        "observedAt": "2026-12-01T12:00:00.000Z",
+        "messages": [
+          {
+            "messageId": "10000000-0000-4000-8000-000000000006",
+            "role": "owner",
+            "text": "  Fix https://github.com/example/fixture/issues/42\r\nKeep é and é distinct. 🐦\n  ",
+            "phase": "committed",
+            "truncated": false
+          },
+          {
+            "messageId": "model-1",
+            "role": "model",
+            "text": "I’m checking the fixture.",
+            "phase": "partial",
+            "truncated": false
+          }
+        ],
+        "activeTools": [],
+        "cards": [
+          {
+            "kind": "recovery",
+            "cardId": "10000000-0000-4000-8000-000000000005",
+            "version": 5,
+            "jobRevision": 4,
+            "operationId": "10000000-0000-4000-8000-000000000004",
+            "attemptHandles": [],
+            "evidenceDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "partialEffect": "The earlier effect may already have happened. This separate operation may duplicate it.",
+            "terminationProven": true,
+            "linkedScope": {
+              "kind": "publication_available",
+              "artifactId": "10000000-0000-4000-8000-000000000020",
+              "scopeDigest": "1111111111111111111111111111111111111111111111111111111111111111",
+              "preview": "Review the complete saved publication before authorizing a separate operation.",
+              "originalBytes": 78,
+              "truncated": false
+            },
+            "dispositions": [
+              "retain_uncertainty_and_stop",
+              "authorize_new_publication"
+            ]
+          }
+        ],
+        "omittedMessages": 3
+      }
+    },
+    {
+      "name": "recovery-publication-create_draft_pr",
+      "value": {
+        "job": {
+          "jobId": "10000000-0000-4000-8000-000000000001",
+          "memberId": "10000000-0000-4000-8000-000000000002",
+          "title": "Fixture issue",
+          "revision": 4,
+          "desired": "running",
+          "execution": {
+            "kind": "recovery_required",
+            "operationId": "10000000-0000-4000-8000-000000000004"
+          },
+          "work": "blocked",
+          "activeEpisode": "10000000-0000-4000-8000-000000000003",
+          "latestEventSequence": 40,
+          "repository": "example/fixture",
+          "branch": "codex/crew-10000000-0000-4000-8000-000000000001",
+          "pullRequest": null
+        },
+        "cursor": 40,
+        "observedAt": "2026-12-01T12:00:00.000Z",
+        "messages": [
+          {
+            "messageId": "10000000-0000-4000-8000-000000000006",
+            "role": "owner",
+            "text": "  Fix https://github.com/example/fixture/issues/42\r\nKeep é and é distinct. 🐦\n  ",
+            "phase": "committed",
+            "truncated": false
+          },
+          {
+            "messageId": "model-1",
+            "role": "model",
+            "text": "I’m checking the fixture.",
+            "phase": "partial",
+            "truncated": false
+          }
+        ],
+        "activeTools": [],
+        "cards": [
+          {
+            "kind": "recovery",
+            "cardId": "10000000-0000-4000-8000-000000000005",
+            "version": 6,
+            "jobRevision": 4,
+            "operationId": "10000000-0000-4000-8000-000000000004",
+            "attemptHandles": [],
+            "evidenceDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "partialEffect": "The earlier effect may already have happened. This separate operation may duplicate it.",
+            "terminationProven": true,
+            "linkedScope": {
+              "kind": "publication_available",
+              "artifactId": "10000000-0000-4000-8000-000000000021",
+              "scopeDigest": "2222222222222222222222222222222222222222222222222222222222222222",
+              "preview": "Review the complete saved publication before authorizing a separate operation.",
+              "originalBytes": 78,
+              "truncated": false
+            },
+            "dispositions": [
+              "retain_uncertainty_and_stop",
+              "authorize_new_publication"
+            ]
+          }
+        ],
+        "omittedMessages": 3
+      }
+    },
+    {
+      "name": "recovery-publication-reply_to_pr",
+      "value": {
+        "job": {
+          "jobId": "10000000-0000-4000-8000-000000000001",
+          "memberId": "10000000-0000-4000-8000-000000000002",
+          "title": "Fixture issue",
+          "revision": 4,
+          "desired": "running",
+          "execution": {
+            "kind": "recovery_required",
+            "operationId": "10000000-0000-4000-8000-000000000004"
+          },
+          "work": "blocked",
+          "activeEpisode": "10000000-0000-4000-8000-000000000003",
+          "latestEventSequence": 40,
+          "repository": "example/fixture",
+          "branch": "codex/crew-10000000-0000-4000-8000-000000000001",
+          "pullRequest": null
+        },
+        "cursor": 40,
+        "observedAt": "2026-12-01T12:00:00.000Z",
+        "messages": [
+          {
+            "messageId": "10000000-0000-4000-8000-000000000006",
+            "role": "owner",
+            "text": "  Fix https://github.com/example/fixture/issues/42\r\nKeep é and é distinct. 🐦\n  ",
+            "phase": "committed",
+            "truncated": false
+          },
+          {
+            "messageId": "model-1",
+            "role": "model",
+            "text": "I’m checking the fixture.",
+            "phase": "partial",
+            "truncated": false
+          }
+        ],
+        "activeTools": [],
+        "cards": [
+          {
+            "kind": "recovery",
+            "cardId": "10000000-0000-4000-8000-000000000005",
+            "version": 7,
+            "jobRevision": 4,
+            "operationId": "10000000-0000-4000-8000-000000000004",
+            "attemptHandles": [],
+            "evidenceDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "partialEffect": "The earlier effect may already have happened. This separate operation may duplicate it.",
+            "terminationProven": true,
+            "linkedScope": {
+              "kind": "publication_available",
+              "artifactId": "10000000-0000-4000-8000-000000000022",
+              "scopeDigest": "3333333333333333333333333333333333333333333333333333333333333333",
+              "preview": "Review the complete saved publication before authorizing a separate operation.",
+              "originalBytes": 78,
+              "truncated": false
+            },
+            "dispositions": [
+              "retain_uncertainty_and_stop",
+              "authorize_new_publication"
+            ]
+          }
+        ],
+        "omittedMessages": 3
+      }
     }
   ],
   "events": [
@@ -571,6 +772,24 @@
       "bodyCanonical": "{\"action\":{\"acknowledgePossibleDuplication\":true,\"cardId\":\"10000000-0000-4000-8000-000000000005\",\"disposition\":\"authorize_linked_operation\",\"evidenceDigest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"jobRevision\":4,\"kind\":\"resolveRecovery\",\"operationId\":\"10000000-0000-4000-8000-000000000004\",\"scopeArtifactId\":\"10000000-0000-4000-8000-000000000010\",\"scopeDigest\":\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"version\":4},\"commandId\":\"10000000-0000-4000-8000-000000000006\"}",
       "payloadCanonical": "{\"acknowledgePossibleDuplication\":true,\"cardId\":\"10000000-0000-4000-8000-000000000005\",\"disposition\":\"authorize_linked_operation\",\"evidenceDigest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"jobRevision\":4,\"kind\":\"resolveRecovery\",\"operationId\":\"10000000-0000-4000-8000-000000000004\",\"scopeArtifactId\":\"10000000-0000-4000-8000-000000000010\",\"scopeDigest\":\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"version\":4}",
       "payloadDigest": "e71e116ea6e0c0214c509468323f17d245d5618dad4c460a78251dc082976200"
+    },
+    {
+      "name": "authorize-new-push_commit",
+      "bodyCanonical": "{\"action\":{\"acknowledgePossibleDuplication\":true,\"cardId\":\"10000000-0000-4000-8000-000000000005\",\"disposition\":\"authorize_new_publication\",\"evidenceDigest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"jobRevision\":4,\"kind\":\"resolveRecovery\",\"operationId\":\"10000000-0000-4000-8000-000000000004\",\"scopeArtifactId\":\"10000000-0000-4000-8000-000000000020\",\"scopeDigest\":\"1111111111111111111111111111111111111111111111111111111111111111\",\"version\":5,\"workflowApproval\":{\"kind\":\"approve\",\"scopeDigest\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\"}},\"commandId\":\"10000000-0000-4000-8000-000000000006\"}",
+      "payloadCanonical": "{\"acknowledgePossibleDuplication\":true,\"cardId\":\"10000000-0000-4000-8000-000000000005\",\"disposition\":\"authorize_new_publication\",\"evidenceDigest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"jobRevision\":4,\"kind\":\"resolveRecovery\",\"operationId\":\"10000000-0000-4000-8000-000000000004\",\"scopeArtifactId\":\"10000000-0000-4000-8000-000000000020\",\"scopeDigest\":\"1111111111111111111111111111111111111111111111111111111111111111\",\"version\":5,\"workflowApproval\":{\"kind\":\"approve\",\"scopeDigest\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\"}}",
+      "payloadDigest": "76605007a6ecb03637c2a56c020e87a9f340fd46d0078cd5d8d3419c817a38e3"
+    },
+    {
+      "name": "authorize-new-create_draft_pr",
+      "bodyCanonical": "{\"action\":{\"acknowledgePossibleDuplication\":true,\"cardId\":\"10000000-0000-4000-8000-000000000005\",\"disposition\":\"authorize_new_publication\",\"evidenceDigest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"jobRevision\":4,\"kind\":\"resolveRecovery\",\"operationId\":\"10000000-0000-4000-8000-000000000004\",\"scopeArtifactId\":\"10000000-0000-4000-8000-000000000021\",\"scopeDigest\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"version\":6,\"workflowApproval\":{\"kind\":\"not_required\"}},\"commandId\":\"10000000-0000-4000-8000-000000000006\"}",
+      "payloadCanonical": "{\"acknowledgePossibleDuplication\":true,\"cardId\":\"10000000-0000-4000-8000-000000000005\",\"disposition\":\"authorize_new_publication\",\"evidenceDigest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"jobRevision\":4,\"kind\":\"resolveRecovery\",\"operationId\":\"10000000-0000-4000-8000-000000000004\",\"scopeArtifactId\":\"10000000-0000-4000-8000-000000000021\",\"scopeDigest\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"version\":6,\"workflowApproval\":{\"kind\":\"not_required\"}}",
+      "payloadDigest": "1eaeb579d15cbfd2a4feb8de57b905c5d42a831dcfde884170f8a511cc8465de"
+    },
+    {
+      "name": "authorize-new-reply_to_pr",
+      "bodyCanonical": "{\"action\":{\"acknowledgePossibleDuplication\":true,\"cardId\":\"10000000-0000-4000-8000-000000000005\",\"disposition\":\"authorize_new_publication\",\"evidenceDigest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"jobRevision\":4,\"kind\":\"resolveRecovery\",\"operationId\":\"10000000-0000-4000-8000-000000000004\",\"scopeArtifactId\":\"10000000-0000-4000-8000-000000000022\",\"scopeDigest\":\"3333333333333333333333333333333333333333333333333333333333333333\",\"version\":7,\"workflowApproval\":{\"kind\":\"not_required\"}},\"commandId\":\"10000000-0000-4000-8000-000000000006\"}",
+      "payloadCanonical": "{\"acknowledgePossibleDuplication\":true,\"cardId\":\"10000000-0000-4000-8000-000000000005\",\"disposition\":\"authorize_new_publication\",\"evidenceDigest\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"jobRevision\":4,\"kind\":\"resolveRecovery\",\"operationId\":\"10000000-0000-4000-8000-000000000004\",\"scopeArtifactId\":\"10000000-0000-4000-8000-000000000022\",\"scopeDigest\":\"3333333333333333333333333333333333333333333333333333333333333333\",\"version\":7,\"workflowApproval\":{\"kind\":\"not_required\"}}",
+      "payloadDigest": "70c80865be90b400fd2d408b727f9f620ecc4d70ec98c13b364d5b5dc65bf7d2"
     }
   ],
   "artifacts": [
@@ -615,6 +834,152 @@
         "command": "npm test",
         "purpose": "test",
         "timeoutMs": 600000
+      }
+    },
+    {
+      "artifactId": "10000000-0000-4000-8000-000000000020",
+      "jobId": "10000000-0000-4000-8000-000000000001",
+      "content": "The earlier effect may already have happened. This separate operation may duplicate it.",
+      "originalBytes": 87,
+      "truncated": false,
+      "treeDigest": null,
+      "kind": "publication_recovery_scope",
+      "operationId": "10000000-0000-4000-8000-000000000004",
+      "scopeDigest": "1111111111111111111111111111111111111111111111111111111111111111",
+      "review": {
+        "version": 1,
+        "newOperationId": "10000000-0000-4000-8000-000000000030",
+        "repository": {
+          "host": "github.com",
+          "owner": "example",
+          "name": "fixture"
+        },
+        "transport": "https",
+        "branch": "codex/crew-10000000-0000-4000-8000-000000000001",
+        "base": "main",
+        "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "commitMessage": "Saved commit message é 🪶\r\n",
+        "tests": [
+          {
+            "reportId": "10000000-0000-4000-8000-000000000004",
+            "name": "Owned test",
+            "status": "passed"
+          },
+          {
+            "reportId": "10000000-0000-4000-8000-000000000003",
+            "name": "Explicit skipped check",
+            "status": "not_run",
+            "reason": "Not run in this fixture"
+          }
+        ],
+        "workflow": {
+          "kind": "approval_required",
+          "scopeDigest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "analysis": "complete",
+          "comparisonBase": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "target": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "publication": {
+          "kind": "push_commit",
+          "expectedOld": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "target": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+      }
+    },
+    {
+      "artifactId": "10000000-0000-4000-8000-000000000021",
+      "jobId": "10000000-0000-4000-8000-000000000001",
+      "content": "The earlier effect may already have happened. This separate operation may duplicate it.",
+      "originalBytes": 87,
+      "truncated": false,
+      "treeDigest": null,
+      "kind": "publication_recovery_scope",
+      "operationId": "10000000-0000-4000-8000-000000000004",
+      "scopeDigest": "2222222222222222222222222222222222222222222222222222222222222222",
+      "review": {
+        "version": 1,
+        "newOperationId": "10000000-0000-4000-8000-000000000031",
+        "repository": {
+          "host": "github.com",
+          "owner": "example",
+          "name": "fixture"
+        },
+        "transport": "https",
+        "branch": "codex/crew-10000000-0000-4000-8000-000000000001",
+        "base": "main",
+        "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "commitMessage": "Saved commit message é 🪶\r\n",
+        "tests": [
+          {
+            "reportId": "10000000-0000-4000-8000-000000000004",
+            "name": "Owned test",
+            "status": "passed"
+          },
+          {
+            "reportId": "10000000-0000-4000-8000-000000000003",
+            "name": "Explicit skipped check",
+            "status": "not_run",
+            "reason": "Not run in this fixture"
+          }
+        ],
+        "workflow": {
+          "kind": "not_required"
+        },
+        "publication": {
+          "kind": "create_draft_pr",
+          "principalId": 17,
+          "principalLogin": "fixture-bot",
+          "title": "Saved exact draft title",
+          "postedBody": "Exact é and é 🪶\u0001\r\nBody preserved.\n\n<!-- crew-job:10000000-0000-4000-8000-000000000001 crew-operation:10000000-0000-4000-8000-000000000031 -->"
+        }
+      }
+    },
+    {
+      "artifactId": "10000000-0000-4000-8000-000000000022",
+      "jobId": "10000000-0000-4000-8000-000000000001",
+      "content": "The earlier effect may already have happened. This separate operation may duplicate it.",
+      "originalBytes": 87,
+      "truncated": false,
+      "treeDigest": null,
+      "kind": "publication_recovery_scope",
+      "operationId": "10000000-0000-4000-8000-000000000004",
+      "scopeDigest": "3333333333333333333333333333333333333333333333333333333333333333",
+      "review": {
+        "version": 1,
+        "newOperationId": "10000000-0000-4000-8000-000000000032",
+        "repository": {
+          "host": "github.com",
+          "owner": "example",
+          "name": "fixture"
+        },
+        "transport": "https",
+        "branch": "codex/crew-10000000-0000-4000-8000-000000000001",
+        "base": "main",
+        "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "commitMessage": "Saved commit message é 🪶\r\n",
+        "tests": [
+          {
+            "reportId": "10000000-0000-4000-8000-000000000004",
+            "name": "Owned test",
+            "status": "passed"
+          },
+          {
+            "reportId": "10000000-0000-4000-8000-000000000003",
+            "name": "Explicit skipped check",
+            "status": "not_run",
+            "reason": "Not run in this fixture"
+          }
+        ],
+        "workflow": {
+          "kind": "not_required"
+        },
+        "publication": {
+          "kind": "reply_to_pr",
+          "principalId": 17,
+          "principalLogin": "fixture-bot",
+          "number": 42,
+          "postedBody": "Exact é and é 🪶\u0001\r\nBody preserved.\n\n<!-- crew-job:10000000-0000-4000-8000-000000000001 crew-operation:10000000-0000-4000-8000-000000000032 -->"
+        }
       }
     }
   ]

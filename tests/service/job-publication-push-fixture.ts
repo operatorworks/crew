@@ -6,12 +6,13 @@ import type { modelFixture } from "./job-model-fixtures.ts";
 import { controlledCleanup } from "./job-effects-fixture.ts";
 import { canonical, canonicalDigest } from "../../src/service/canonical-json.ts";
 import { codingJson } from "../../src/service/coding-json.ts";
+import { exercisePublicationRenewalMaterial } from "./job-publication-renewal-fixture.ts";
 import { JobOperations } from "../../src/service/job-operations.ts";
 import { JobPhysicalStarts } from "../../src/service/job-physical-start.ts";
 import { JobToolRelay } from "../../src/service/job-tool-relay.ts";
 import { JobPublication } from "../../src/service/job-publication.ts";
 import { JobCommands } from "../../src/service/job-commands.ts";
-import { brokerAttempt, brokerIntent } from "../../src/service/job-broker-contract.ts";
+import { brokerAttempt, brokerIntent, brokerWorkspacePreparation } from "../../src/service/job-broker-contract.ts";
 import { brokerResourcePolicy } from "../../src/service/job-broker-launch-contract.ts";
 import { brokerWorkerFacts, brokerWorkerResult } from "../../src/service/job-broker-facts.ts";
 import { gitSourceTree } from "../../src/service/job-git-source-tree.ts";
@@ -28,15 +29,22 @@ import { exercisePushReadbackJournal } from "./job-push-readback-sql-fixture.ts"
 import { exerciseCommittedPushReadClaim, exerciseCommittedPushAdoption } from "./job-push-read-claim-fixture.ts";
 
 type Fixture = Awaited<ReturnType<typeof modelFixture>>;
+export type PhysicalPublicationFixture = {
+  operation:"push_commit"|"create_draft_pr"|"reply_to_pr";
+  workspace(input:{f:Fixture;scope:Fixture["scope"];epoch:{installationId:string;instanceId:string};adoptionId:string}):Promise<z.infer<typeof brokerWorkspacePreparation>>;
+  dispatch(input:{f:Fixture;scope:Fixture["scope"];intent:z.infer<typeof brokerIntent>}):Promise<z.infer<typeof brokerAttempt>>;
+  recover(input:{f:Fixture;scope:Fixture["scope"];original:z.infer<typeof brokerAttempt>}):Promise<void>;
+};
 
 /** Real Native proposals, SQL source/nonce/completion/delivery/ACK. Broker
  * process metadata and the remote write are controlled, not a Git proof. */
 export async function qualifyNativePush(input:{f:Fixture;scope:Fixture["scope"];epoch:{installationId:string;instanceId:string};
   baseManifest:z.infer<typeof gitSourceTree>;targetManifest:z.infer<typeof gitSourceTree>;
-  readConfiguration?:Parameters<typeof collectGitConfiguration>[1];approval:"none"|"approve"|"reject"|"expire"|"paused"|"stop";test:TestContext;prewriteRefusal:boolean;independentRead?:boolean|"adopt"|"pause"|"stop"}) {
+  readConfiguration?:Parameters<typeof collectGitConfiguration>[1];approval:"none"|"approve"|"reject"|"expire"|"paused"|"stop";test:TestContext;prewriteRefusal:boolean;independentRead?:boolean|"adopt"|"pause"|"stop";physical?:PhysicalPublicationFixture}) {
   const {f,epoch} = input, key = {ownerId:input.scope.ownerId,jobId:input.scope.jobId}, before = f.requests();
   async function nextScope(previous:Fixture["scope"]) {
   const old = await f.store.transaction(db => f.executions.get(db,key)); assert.ok(old);
+  const workspace=await f.store.transaction(db=>f.executions.brokerWorkspace(db,previous));assert.ok(workspace);
   const termination = {...f.proof,workerId:previous.workerId};
   await f.store.transaction(db => f.executions.prepareRelease(db,{...previous,termination}));
   await f.store.transaction(db => f.executions.release(db,{...previous,termination,installationId:epoch.installationId,
@@ -45,7 +53,7 @@ export async function qualifyNativePush(input:{f:Fixture;scope:Fixture["scope"];
   const execution = acquired.execution, scope = {...key,generation:execution.generation,workerId:execution.workerId};
   await f.store.transaction(db => f.executions.recordBrokerWorkspace(db,{...scope,installationId:epoch.installationId,
     preparation:{version:1,jobId:key.jobId,generation:scope.generation,adoptionId:execution.adoptionId,identity:{...epoch,policyDigest:"e".repeat(64)},
-      workspaceLeaseDigest:"a".repeat(64),preparedAt:new Date().toISOString()}}));
+      workspaceLeaseDigest:workspace.workspaceLeaseDigest,preparedAt:new Date().toISOString()}}));
   return scope;
   }
   let scope = await nextScope(input.scope);
@@ -125,6 +133,7 @@ export async function qualifyNativePush(input:{f:Fixture;scope:Fixture["scope"];
     }
     const operationId = randomUUID(), checked = await new JobPublication().prepare(db,{...scope,operationId,request},data);
     assert.ok(checked.kind === "prepared" && checked.prepared.version === 3);
+    await exercisePublicationRenewalMaterial(db,checked.prepared);
     assert.equal(checked.prepared.workflow.kind,input.approval === "none" ? "unchanged" : "approved");
     for (const mutation of ["target","expected_old","branch","candidate","report","scope","grant","workspace"] as const) {
       const body = structuredClone(checked.prepared); let corrupt:unknown = body;
@@ -155,6 +164,10 @@ export async function qualifyNativePush(input:{f:Fixture;scope:Fixture["scope"];
     async dispatch(value) {
       dispatches++;const {input:intent} = z.strictObject({backend:z.literal("broker"),input:brokerIntent}).parse(value);
       assert.ok(intent.prepared.version === 3);assert.equal(intent.prepared.source.commit.producer.operationId,request.commitId);
+      if(input.physical?.operation==="push_commit") {
+        retained=await input.physical.dispatch({f,scope,intent});
+        throw new Error("Owned physical producer reply lost after scope death");
+      }
       const target = physicalStartTarget.extend({backend:z.literal("broker")}).strip().parse(intent);
       const start = await starts.claim({...target,...epoch,nonce:randomBytes(32).toString("hex")});assert.ok(start.kind === "claimed");
       const bootId = randomUUID(), actor = {bootId,pid:301,birth:"1"}, handle = {version:1,deadlineNs:"123456789012345",
@@ -186,6 +199,11 @@ export async function qualifyNativePush(input:{f:Fixture;scope:Fixture["scope"];
   }});
   let call = {...key,generation:scope.generation,episodeId:f.input.episodeId,nativeCallId:proposal.nativeCallId,request};
   const first = await relay.advance(call);assert.equal(first.state.kind,"uncertain");
+  if(input.physical?.operation==="push_commit") {
+    assert.ok(retained);assert.equal(dispatches,1);
+    await input.physical.recover({f,scope,original:retained});
+    return {scope,published:false};
+  }
   if (input.independentRead) {
     assert.ok(retained);
     if (typeof input.independentRead === "string") await exerciseCommittedPushAdoption({ f, scope, retained }, input.independentRead === "adopt" ? undefined : input.independentRead);

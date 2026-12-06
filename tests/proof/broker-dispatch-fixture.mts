@@ -3,6 +3,9 @@ import { publicationToolRequests } from "@birbcrew/client/contract";
 import { githubReadWitness } from "./broker-github-witness.mts";
 import { positiveBrokerJournal } from "./broker-positive-journal.mts";
 import { refusedBrokerJournal } from "./broker-refused-journal.mts";
+import { publicationBrokerBridge } from "./broker-publication-bridge.ts";
+import type { publicationProofScenario } from "./broker-publication-proof-contract.ts";
+import type { z } from "zod";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { Pool } from "pg";
@@ -13,7 +16,7 @@ import { JobOperations } from "../../src/service/job-operations.ts";
 import { enrolled } from "../service/native-fixtures.ts";
 
 /** A disposable database for refused starts and one exact authorized read. */
-export async function brokerDispatchDatabase() {
+export async function brokerDispatchDatabase(options:{publication?:z.infer<typeof publicationProofScenario>}={}) {
   const url = process.env.BIRBCREW_TEST_DATABASE_URL; assert.ok(url);
   const selected = new URL(url); assert.ok(["127.0.0.1", "localhost"].includes(selected.hostname), "Use the owned local fixture only");
   const admin = new Pool({ connectionString: url }), database = "broker_dispatch_" + randomUUID().replaceAll("-", "");
@@ -22,7 +25,8 @@ export async function brokerDispatchDatabase() {
   const pool = new Pool({ connectionString: selected.toString() });
   let witness:Awaited<ReturnType<typeof githubReadWitness>>|null=null,positive:Awaited<ReturnType<typeof positiveBrokerJournal>>|null=null,fetchJournal:Awaited<ReturnType<typeof positiveBrokerJournal>>|null=null;
   let refused: Awaited<ReturnType<typeof refusedBrokerJournal>> | null = null, facade: Awaited<ReturnType<typeof refusedBrokerJournal>> | null = null;
-  const close = async () => { await facade?.close(); await refused?.close(); await fetchJournal?.close();await positive?.close();await witness?.close();await pool.end(); try { await admin.query(`DROP DATABASE "${database}"`); } finally { await admin.end(); } };
+  let publication:Awaited<ReturnType<typeof publicationBrokerBridge>>|null=null;
+  const close = async () => { await publication?.close();await facade?.close(); await refused?.close(); await fetchJournal?.close();await positive?.close();await witness?.close();await pool.end(); try { await admin.query(`DROP DATABASE "${database}"`); } finally { await admin.end(); } };
   try {
     const store = new MemberStore(pool); await store.migrate();
     const auth = new DeviceAuth(store), actor = await enrolled(auth), jobs = new JobStore(), journal = new JobOperations();
@@ -46,14 +50,19 @@ export async function brokerDispatchDatabase() {
       request:publicationToolRequests.fetch_repository.parse({kind:"fetch_repository",repository:{host:"github.com",owner:"fixture",name:"repository"},branch:"main",transport:"ssh"})});
     const qualifiedWitness=witness,qualifiedPositive=positive,qualifiedFetch=fetchJournal,qualifiedRefused=refused,qualifiedFacade=facade,seed=await brokerFetchSeed();
     qualifiedWitness.publicationRead(qualifiedFetch.configuration.jobId,seed.commit.hex);
+    if(options.publication)publication=await publicationBrokerBridge(options.publication);
     const guest = new URL(selected); guest.hostname = "proof-sql.internal"; guest.port = "5432";
-    return { close, mapping: { "proof-sql.internal:5432": `${selected.hostname}:${selected.port || "5432"}`,...qualifiedWitness.mapping,...qualifiedPositive.mapping,...qualifiedFetch.mapping,...qualifiedRefused.mapping,...qualifiedFacade.mapping },
+    return { close, mapping: { "proof-sql.internal:5432": `${selected.hostname}:${selected.port || "5432"}`,...qualifiedWitness.mapping,...qualifiedPositive.mapping,...qualifiedFetch.mapping,...qualifiedRefused.mapping,...qualifiedFacade.mapping,...publication?.mapping },
       qualificationPrograms:{seedBundle:seed.bundle,gh:qualifiedWitness.gh,certificate:qualifiedWitness.certificate,evidence:qualifiedWitness.evidence},
       configuration: { connectionString: guest.toString(), ...control, ownerId:actor.ownerId, ...qualifiedRefused.configuration, refused:qualifiedRefused.configuration, facade:qualifiedFacade.configuration,
-        diagnostic: { ...scope, operationId: operation.operationId, attemptId: operation.attemptId }, positive:qualifiedPositive.configuration,positiveFetch:qualifiedFetch.configuration,seedCommit:seed.commit,syntheticGithubToken:qualifiedWitness.token },
+        diagnostic: { ...scope, operationId: operation.operationId, attemptId: operation.attemptId }, positive:qualifiedPositive.configuration,positiveFetch:qualifiedFetch.configuration,seedCommit:seed.commit,syntheticGithubToken:qualifiedWitness.token,publication:publication?.configuration },
       async verify() {
         assert.deepEqual((await pool.query("SELECT to_jsonb(operation) AS value FROM birbcrew_ts.job_operations operation WHERE operation_id=$1",[operation.operationId])).rows, before.rows);
         const { rows: [row] } = await pool.query("SELECT count(*)::int AS claims FROM birbcrew_ts.job_operations WHERE physical_start_nonce IS NOT NULL");
+        if(publication) {
+          assert.equal(row.claims,0,"Publication qualification uses its own Native journal and no legacy fixture launches");
+          return {publicationAuthority:await publication.verify(),legacyFixturePhysicalClaims:0};
+        }
         assert.equal(row.claims, 7);
         return { actualSqlRefusedReservedBroker:true,logicalRuntimeRowUnchanged:true,refusedPreparedReads:await qualifiedRefused.verify(),facadePreparedRead:await qualifiedFacade.verify(),...await qualifiedPositive.verify({kind:"read_issue",body:qualifiedWitness.body}),fetchProof:await qualifiedFetch.verify({kind:"fetch",commit:seed.commit}),committedPhysicalClaims:7,githubWitness:qualifiedWitness.verify(),qualifiedPrograms:qualifiedWitness.evidence };
       } };

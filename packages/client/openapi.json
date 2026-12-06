@@ -1127,6 +1127,77 @@
               "request"
             ],
             "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "artifactId": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "jobId": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "content": {
+                "type": "string",
+                "maxLength": 1048576,
+                "pattern": "^[^\\u0000]*$",
+                "x-maxUtf8Bytes": 1048576
+              },
+              "originalBytes": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "truncated": {
+                "type": "boolean",
+                "const": false
+              },
+              "treeDigest": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "const": null
+              },
+              "kind": {
+                "type": "string",
+                "const": "publication_recovery_scope"
+              },
+              "operationId": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "scopeDigest": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "review": {
+                "$ref": "#/components/schemas/PublicationRecoveryReview"
+              }
+            },
+            "required": [
+              "artifactId",
+              "jobId",
+              "content",
+              "originalBytes",
+              "truncated",
+              "treeDigest",
+              "kind",
+              "operationId",
+              "scopeDigest",
+              "review"
+            ],
+            "additionalProperties": false
           }
         ]
       },
@@ -1572,7 +1643,8 @@
                   "enum": [
                     "adopt_verified_result",
                     "retain_uncertainty_and_stop",
-                    "authorize_linked_operation"
+                    "authorize_linked_operation",
+                    "authorize_new_publication"
                   ]
                 }
               }
@@ -1607,18 +1679,50 @@
                 "dispositions": {
                   "contains": {
                     "const": "authorize_linked_operation"
+                  },
+                  "items": {
+                    "not": {
+                      "const": "authorize_new_publication"
+                    }
                   }
                 }
               }
             },
             "else": {
-              "properties": {
-                "dispositions": {
-                  "items": {
-                    "enum": [
-                      "adopt_verified_result",
-                      "retain_uncertainty_and_stop"
-                    ]
+              "if": {
+                "properties": {
+                  "linkedScope": {
+                    "properties": {
+                      "kind": {
+                        "const": "publication_available"
+                      }
+                    }
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "dispositions": {
+                    "contains": {
+                      "const": "authorize_new_publication"
+                    },
+                    "items": {
+                      "not": {
+                        "const": "authorize_linked_operation"
+                      }
+                    }
+                  }
+                }
+              },
+              "else": {
+                "properties": {
+                  "dispositions": {
+                    "items": {
+                      "enum": [
+                        "adopt_verified_result",
+                        "retain_uncertainty_and_stop"
+                      ]
+                    }
                   }
                 }
               }
@@ -1742,6 +1846,73 @@
               "jobRevision",
               "disposition",
               "acknowledgePossibleDuplication"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "resolveRecovery"
+              },
+              "cardId": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "version": {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
+              "operationId": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "evidenceDigest": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "jobRevision": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "disposition": {
+                "type": "string",
+                "const": "authorize_new_publication"
+              },
+              "acknowledgePossibleDuplication": {
+                "type": "boolean",
+                "const": true
+              },
+              "scopeArtifactId": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "scopeDigest": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "workflowApproval": {
+                "$ref": "#/components/schemas/PublicationRecoveryWorkflowDecision"
+              }
+            },
+            "required": [
+              "kind",
+              "cardId",
+              "version",
+              "operationId",
+              "evidenceDigest",
+              "jobRevision",
+              "disposition",
+              "acknowledgePossibleDuplication",
+              "scopeArtifactId",
+              "scopeDigest",
+              "workflowApproval"
             ],
             "additionalProperties": false
           }
@@ -2395,6 +2566,420 @@
               "preview",
               "originalBytes",
               "truncated"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "publication_available"
+              },
+              "artifactId": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "scopeDigest": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "preview": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^[^\\u0000]*$",
+                "x-maxUtf8Bytes": 4096
+              },
+              "originalBytes": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "truncated": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "kind",
+              "artifactId",
+              "scopeDigest",
+              "preview",
+              "originalBytes",
+              "truncated"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "PublicationRecoveryReview": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "number",
+            "const": 1
+          },
+          "newOperationId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "repository": {
+            "type": "object",
+            "properties": {
+              "host": {
+                "type": "string",
+                "const": "github.com"
+              },
+              "owner": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100,
+                "pattern": "^[A-Za-z0-9_.-]+$"
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 100,
+                "pattern": "^[A-Za-z0-9_.-]+$"
+              }
+            },
+            "required": [
+              "host",
+              "owner",
+              "name"
+            ],
+            "additionalProperties": false
+          },
+          "transport": {
+            "type": "string",
+            "enum": [
+              "ssh",
+              "https"
+            ]
+          },
+          "branch": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 240,
+            "pattern": "^[^\\u0000]*$",
+            "x-maxUtf8Bytes": 240
+          },
+          "base": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 240,
+            "pattern": "^[^\\u0000]*$",
+            "x-maxUtf8Bytes": 240
+          },
+          "commit": {
+            "type": "string",
+            "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
+          },
+          "commitMessage": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 65536,
+            "pattern": "^[^\\u0000]*$",
+            "x-maxUtf8Bytes": 65536
+          },
+          "tests": {
+            "minItems": 1,
+            "maxItems": 32,
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PublicationRecoveryTest"
+            }
+          },
+          "workflow": {
+            "$ref": "#/components/schemas/PublicationRecoveryWorkflow"
+          },
+          "publication": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "const": "push_commit"
+                  },
+                  "expectedOld": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "target": {
+                    "type": "string",
+                    "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "expectedOld",
+                  "target"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "const": "create_draft_pr"
+                  },
+                  "principalId": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "principalLogin": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256,
+                    "pattern": "^[^\\u0000]*$",
+                    "x-maxUtf8Bytes": 256
+                  },
+                  "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256,
+                    "pattern": "^[^\\u0000]*$",
+                    "x-maxUtf8Bytes": 256
+                  },
+                  "postedBody": {
+                    "type": "string",
+                    "maxLength": 60512,
+                    "pattern": "^[^\\u0000]*$",
+                    "x-maxUtf8Bytes": 60512
+                  }
+                },
+                "required": [
+                  "kind",
+                  "principalId",
+                  "principalLogin",
+                  "title",
+                  "postedBody"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "const": "reply_to_pr"
+                  },
+                  "principalId": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "principalLogin": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 256,
+                    "pattern": "^[^\\u0000]*$",
+                    "x-maxUtf8Bytes": 256
+                  },
+                  "number": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "postedBody": {
+                    "type": "string",
+                    "maxLength": 60512,
+                    "pattern": "^[^\\u0000]*$",
+                    "x-maxUtf8Bytes": 60512
+                  }
+                },
+                "required": [
+                  "kind",
+                  "principalId",
+                  "principalLogin",
+                  "number",
+                  "postedBody"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          }
+        },
+        "required": [
+          "version",
+          "newOperationId",
+          "repository",
+          "transport",
+          "branch",
+          "base",
+          "commit",
+          "commitMessage",
+          "tests",
+          "workflow",
+          "publication"
+        ],
+        "additionalProperties": false
+      },
+      "PublicationRecoveryTest": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "reportId": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200,
+                "pattern": "^[^\\u0000]*$",
+                "x-maxUtf8Bytes": 200
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "passed",
+                  "failed",
+                  "cancelled",
+                  "invalid_candidate"
+                ]
+              }
+            },
+            "required": [
+              "reportId",
+              "name",
+              "status"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "reportId": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200,
+                "pattern": "^[^\\u0000]*$",
+                "x-maxUtf8Bytes": 200
+              },
+              "status": {
+                "type": "string",
+                "const": "not_run"
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096,
+                "pattern": "^[^\\u0000]*$",
+                "x-maxUtf8Bytes": 4096
+              }
+            },
+            "required": [
+              "reportId",
+              "name",
+              "status",
+              "reason"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "PublicationRecoveryWorkflow": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "not_required"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "approval_required"
+              },
+              "scopeDigest": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "analysis": {
+                "type": "string",
+                "enum": [
+                  "complete",
+                  "incomplete"
+                ]
+              },
+              "comparisonBase": {
+                "type": "string",
+                "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
+              },
+              "target": {
+                "type": "string",
+                "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$"
+              }
+            },
+            "required": [
+              "kind",
+              "scopeDigest",
+              "analysis",
+              "comparisonBase",
+              "target"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "PublicationRecoveryWorkflowDecision": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "not_required"
+              }
+            },
+            "required": [
+              "kind"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "approve"
+              },
+              "scopeDigest": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              }
+            },
+            "required": [
+              "kind",
+              "scopeDigest"
             ],
             "additionalProperties": false
           }

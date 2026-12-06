@@ -8,7 +8,7 @@ import type { BrokerProcesses } from "./job-broker-processes.ts";
 import { brokerReadRemovalPlan, brokerReadRemovalPolicy, brokerRemovalDirectory } from "./job-broker-read-removal-contract.ts";
 import { publicationReadTerminal, pushReadPermissionTarget, type pushReadTarget } from "./job-publication-readback-contract.ts";
 import { brokerWorkspaceLease } from "./job-workspace-contract.ts";
-import { brokerRetirement, brokerTarget } from "./job-broker-contract.ts";
+import { brokerGcTerminalAttempt, brokerTarget } from "./job-broker-contract.ts";
 import { brokerOriginalRemovalPlan } from "./job-broker-original-removal-contract.ts";
 import { brokerOriginalPlanMatchesAttempt, brokerNeverLaunchedAbsence } from "./job-broker-history-contract.ts";
 
@@ -127,7 +127,8 @@ export class BrokerRemovalSession {
   }
   static async prepareOriginal(input: { cgroupRoot: string; processes: BrokerProcesses; lease: unknown; attempt: unknown;
     authority: z.infer<typeof brokerOriginalRemovalPlan>["authority"] }) {
-    const attempt = brokerRetirement.parse(input.attempt), lease = brokerWorkspaceLease.parse(input.lease), handle = attempt.phase.handle;
+    const attempt = brokerGcTerminalAttempt.parse(input.attempt), lease = brokerWorkspaceLease.parse(input.lease),
+      handle = attempt.phase.kind==="uncertain" ? attempt.phase.launch.handle : attempt.phase.handle;
     if (canonicalDigest(lease) !== handle.workspaceLeaseDigest || lease.jobId !== attempt.jobId) throw hold();
     const session = new BrokerRemovalSession({ lease, cgroupRoot: input.cgroupRoot, subject: { kind: "started", handle } });
     try {

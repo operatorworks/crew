@@ -1,3 +1,4 @@
+import { JobPublicationConsent } from "./job-publication-consent.ts";
 import { operationEffectCompletion } from "./job-operation-effects.ts";
 import { repositoryApprovalWaits } from "./job-approval-waits.ts";
 import { JobPublication } from "./job-publication.ts";
@@ -17,10 +18,11 @@ import type { JobRuntimeClient } from "./job-runtime-client.ts";
 import { JobStore } from "./job-store.ts";
 import type { JobExecution } from "./job-executions.ts";
 import { JobLinkedResults } from "./job-linked-results.ts";
-import { JobExecutions } from "./job-executions.ts";
+import { JobExecutions,jobExecutionAdoption } from "./job-executions.ts";
 import { JobCommands } from "./job-commands.ts";
 import { JobQuestions } from "./job-questions.ts";
 import { JobRecovery } from "./job-recovery.ts";
+import { JobPublicationRecovery } from "./job-publication-recovery.ts";
 import { JobRecoveryScopes } from "./job-recovery-scopes.ts";
 import { JobRecoveryResults } from "./job-recovery-results.ts";
 import { JobPublicationReconciliation, publicationReadbackEligible } from "./job-publication-reconciliation.ts";
@@ -40,7 +42,7 @@ const snapshot = z.strictObject({ profile: z.string().min(1), instructions: z.st
   memorySnapshot: z.array(z.strictObject({ memory_id: z.uuid(), body: z.string() })) });
 export type CodingJobProfile = (key: CodingJobKey, saved: z.infer<typeof snapshot>) => Promise<PiProfile>;
 type Runtime = Pick<JobRuntimeClient, "progress" | "inspectLinkedScope" | "authorizeLinkedOperation">;
-type Effects = Pick<JobEffects, "adopt" | "prepareBrokerWorkspace" | "readCandidateSource" | "readPublicationSource" | "terminate" | "quiesce" | "dispatch" | "status" | "readDispatch" | "readStatus" | "readRetire" | "acknowledge" | "captureWorkspace">;
+type Effects = Pick<JobEffects, "adopt" | "prepareBrokerWorkspace" | "readCandidateSource" | "readPublicationSource" | "terminate" | "quiesce" | "dispatch" | "status" | "readDispatch" | "readStatus" | "readRetire" | "inspectPublicationScope" | "authorizePublication" | "acknowledge" | "captureWorkspace">;
 type ModelWorker = Parameters<Parameters<typeof withJobModelWorker>[2]>[0];
 type ExecutionContext = { signal: AbortSignal; heartbeat: () => void };
 
@@ -61,7 +63,9 @@ export class JobController {
   private readonly operations = new JobOperations();
   private readonly relay: JobToolRelay;
   private readonly publicationReads: JobPublicationReconciliation;
+  private readonly publicationRecovery: JobPublicationRecovery;
   constructor(input: unknown, dependencies: { store: Pick<MemberStore, "transaction">; runtime: Runtime; effects: Effects; profile: CodingJobProfile }) {
+    this.publicationRecovery = new JobPublicationRecovery(dependencies);
     this.config = configuration.parse(input); this.store = dependencies.store; this.runtime = dependencies.runtime; this.effects = dependencies.effects; this.profile = dependencies.profile;
     this.relay = new JobToolRelay({ store: this.store, runtime: this.runtime, effects: this.effects });
     this.publicationReads = new JobPublicationReconciliation({ store: this.store, effects: this.effects });
@@ -146,7 +150,11 @@ export class JobController {
     await this.apply(key);
     await this.store.transaction(async db => {
       const job = await this.jobs.get(db, key.ownerId, key.jobId, true);
-      if (job.execution.kind === "running") await this.jobs.transition(db, key.ownerId, key.jobId, { desired: job.desired, work: job.work, execution: { kind: "idle" } });
+      const {rows:[failed]}=await db.query("SELECT birbcrew_ts.job_publication_failed_ancestor($1,$2) AS operation_id",[key.ownerId,key.jobId]);
+      if(failed?.operation_id && job.desired!=="stopped") {
+        if(job.execution.kind!=="recovery_required" || job.execution.operationId!==failed.operation_id)
+          await this.jobs.transition(db,key.ownerId,key.jobId,{desired:job.desired,work:"blocked",execution:{kind:"recovery_required",operationId:operationIdSchema.parse(failed.operation_id)}});
+      } else if (job.execution.kind === "running") await this.jobs.transition(db, key.ownerId, key.jobId, { desired: job.desired, work: job.work, execution: { kind: "idle" } });
     });
     return this.result(key);
   }
@@ -210,14 +218,14 @@ export class JobController {
     // A committed SQL claim can survive a crash before every backend adopts it.
     // Seal admission immediately while reconciling that same adoption; cleanup
     // then covers any authority whose adoption reply arrived late.
-    const adopting = this.effects.adopt({ jobId: claim.jobId, previousGeneration: claim.generation - 1, adoptionId: claim.adoptionId });
+    const adopting = this.effects.adopt(jobExecutionAdoption(claim));
     const stopping = this.effects.terminate({ jobId: claim.jobId, generation: claim.generation });
     const [, result] = await Promise.allSettled([adopting, stopping]);
     if (result.status === "rejected") throw result.reason;
     return result.value;
   }
   private async adoptExecution(claim: JobExecution, prepareWorkspace: boolean) {
-    const adopted = await this.effects.adopt({ jobId: claim.jobId, previousGeneration: claim.generation - 1, adoptionId: claim.adoptionId });
+    const adopted = await this.effects.adopt(jobExecutionAdoption(claim));
     if (adopted.generation !== claim.generation) throw new OperationRefused("operation_conflict");
     if (effectsCoverageActive(adopted.coverage) && prepareWorkspace) {
       const scope = { ownerId: claim.ownerId, jobId: claim.jobId, generation: claim.generation, workerId: claim.workerId };
@@ -258,7 +266,7 @@ export class JobController {
           (state->>'kind'='completed' AND (delivered_at IS NULL OR NOT birbcrew_ts.job_result_acknowledged(runtime_result_receipt,effect_result_receipt)))) LIMIT 2`,[key.ownerId,key.jobId]);
       if(rows.length>1)throw new OperationRefused("operation_conflict");
       const execution=await this.executions.get(db,key);
-      const id=rows[0]?.operation_id ?? (execution?.state.kind!=="released" && execution?.origin.kind==="owner_linked" ? execution.origin.operationId : null);
+      const id=rows[0]?.operation_id ?? (execution && execution.state.kind!=="released" && execution.origin.kind!=="model" ? execution.origin.operationId : null);
       return id ? this.operations.get(db,{ownerId:key.ownerId,operationId:id}) : null;
     });
   }
@@ -274,26 +282,46 @@ export class JobController {
         });
       } catch(error) { if(error instanceof CodingCapacityError)return {kind:"waiting",revision:saved.revision,delayMs:10_000}; throw error; }
       const permissionKey={...key,operationId:operation.operationId,installationId:this.config.installationId};
-      const request=await this.store.transaction(db=>this.operations.linkedPermissionRequest(db,permissionKey));
       const recorded=await this.store.transaction(async db=>(await db.query("SELECT linked_permission IS NOT NULL AS saved FROM birbcrew_ts.job_operations WHERE operation_id=$1",[operation.operationId])).rows[0].saved===true);
+      if(recorded && operation.backend==="runtime")await this.store.transaction(db=>this.operations.linkedPermissionRequest(db,permissionKey));
       if(!recorded) {
-        if(!saved.execution)throw new OperationRefused("recovery_required");
-        const scope=await this.runtime.inspectLinkedScope({generation:saved.execution.generation,
-          jobId:key.jobId,operationId:request.permission.operationId,attemptId:request.permission.attemptId});
-        if(canonicalDigest(scope)!==canonicalDigest(request.scope))throw new OperationRefused("operation_conflict");
-        const permission=await this.runtime.authorizeLinkedOperation(request.permission);
-        await this.apply(key);
-        operation=await this.store.transaction(db=>this.operations.get(db,{ownerId:key.ownerId,operationId:operation.operationId}));
-        if(operation.state.kind!=="authorized")return this.finish(key);
-        try { await this.store.transaction(db=>this.operations.saveLinkedPermission(db,{...permissionKey,scope,permission})); }
-        catch(error) {if(error instanceof OperationRefused && error.code==="operation_busy")return this.result(key);throw error;}
+        if(operation.backend==="broker") {
+          const consent=new JobPublicationConsent(),request=await this.store.transaction(db=>consent.permissionRequest(db,{...key,operationId:operation.operationId}));
+          const grant=await this.effects.authorizePublication(request);
+          await this.apply(key);
+          operation=await this.store.transaction(db=>this.operations.get(db,{ownerId:key.ownerId,operationId:operation.operationId}));
+          if(operation.state.kind!=="authorized")return this.finish(key);
+          try {await this.store.transaction(db=>consent.savePermission(db,{...{...key,operationId:operation.operationId},grant}));}
+          catch(error) {if(error instanceof OperationRefused && error.code==="operation_busy")return this.result(key);throw error;}
+        } else {
+          const request=await this.store.transaction(db=>this.operations.linkedPermissionRequest(db,permissionKey));
+          if(!saved.execution)throw new OperationRefused("recovery_required");
+          const scope=await this.runtime.inspectLinkedScope({generation:saved.execution.generation,
+            jobId:key.jobId,operationId:request.permission.operationId,attemptId:request.permission.attemptId});
+          if(canonicalDigest(scope)!==canonicalDigest(request.scope))throw new OperationRefused("operation_conflict");
+          const permission=await this.runtime.authorizeLinkedOperation(request.permission);
+          await this.apply(key);
+          operation=await this.store.transaction(db=>this.operations.get(db,{ownerId:key.ownerId,operationId:operation.operationId}));
+          if(operation.state.kind!=="authorized")return this.finish(key);
+          try {await this.store.transaction(db=>this.operations.saveLinkedPermission(db,{...permissionKey,scope,permission}));}
+          catch(error) {if(error instanceof OperationRefused && error.code==="operation_busy")return this.result(key);throw error;}
+        }
       }
     }
     saved=await this.read(key);
     if(operation.state.kind==="authorized" && (!saved.execution || saved.execution.state.kind==="released") &&
       (saved.job.desired!=="running" || saved.job.execution.kind==="interrupted" || context.signal.aborted))return this.result(key);
     if(operation.state.kind==="cancelled_unstarted" && (!saved.execution || saved.execution.state.kind==="released"))return this.finish(key);
-    const admission=await this.store.transaction(db=>this.executions.acquireLinked(db,{...key,operationId:operation.operationId}));
+    const admission=await this.store.transaction(async db=>{
+      try {return await this.executions.acquireLinked(db,{...key,operationId:operation.operationId});}
+      catch(error) {
+        if(!(error instanceof OperationRefused) || error.code!=="operation_busy")throw error;
+        const job=await this.jobs.get(db,key.ownerId,key.jobId,true);
+        if(job.work!=="blocked")await this.jobs.transition(db,key.ownerId,key.jobId,{desired:job.desired,work:"blocked",execution:job.execution});
+        return {kind:"held_source"} as const;
+      }
+    });
+    if(admission.kind==="held_source")return {kind:"waiting",revision:(await this.read(key)).revision,delayMs:10_000};
     if(admission.kind==="parked")return this.result(key);
     if(admission.kind==="waiting_capacity")return {kind:"waiting",revision:saved.revision,delayMs:1_000};
     const claim=admission.execution,scope={...key,generation:claim.generation,workerId:claim.workerId};
@@ -333,6 +361,7 @@ export class JobController {
       }
       return; // The worker is sealed. A fresh tick may inspect the released scope.
     }
+    if(operation.backend==="broker")return this.publicationRecovery.prepare(operation);
     if(operation.backend!=="runtime" || jobOperationDescriptor(operation.kind).descriptor.ownerLinkedRecovery!=="same_scope" || operation.state.kind!=="uncertain" || operation.delivered || !("cleanup" in claim.state))return;
     const scopes=new JobRecoveryScopes();
     if(await this.store.transaction(db=>scopes.current(db,operation)))return;
@@ -424,12 +453,13 @@ export class JobController {
           }
           catch { console.error(JSON.stringify({ event: "coding_job_recovery_termination_pending", jobId: key.jobId })); }
         }
+        let publicationScopeReady=false;
         if(operation && saved.execution && saved.job.desired!=="stopped" &&
           (saved.execution.state.kind!=="active" || !saved.pending.some(row=>row.payload.kind==="interrupt"))) {
-          try { await this.prepareRecovery(key,operation,saved.execution,worker); }
+          try { publicationScopeReady=(await this.prepareRecovery(key,operation,saved.execution,worker))==="scope_ready"; }
           catch { console.error(JSON.stringify({event:"coding_job_recovery_cleanup_pending",jobId:key.jobId})); }
         }
-        if (operation && publicationReadLane && saved.execution?.state.kind === "released") {
+        if (operation && publicationReadLane && !publicationScopeReady && saved.execution?.state.kind === "released") {
           try { await this.publicationReads.step(operation); }
           catch { console.error(JSON.stringify({ event: "coding_job_publication_read_pending", jobId: key.jobId })); }
         }

@@ -153,7 +153,7 @@ export class BrokerArchive {
     if (!same(brokerRegistryIdentity.strip().parse(saved), brokerRegistryIdentity.strip().parse(this.config))) return hold();
     const slot = saved.retiring.find(value => same(value.target, target)), attempt = saved.attempts.find(value => same(brokerTarget.strip().parse(value), target));
     if (!slot || slot.phase.kind !== "publishing" || !attempt) return hold();
-    const body = { version: 1, identity: brokerRegistryIdentity.strip().parse(saved), attempt,
+    const body = { version: attempt.phase.kind==="uncertain" ? 2 : 1, identity: brokerRegistryIdentity.strip().parse(saved), attempt,
       certificate: slot.phase.certificate, neverLaunched: slot.phase.neverLaunched };
     const receipt = brokerColdReceipt.parse({ ...body, evidenceDigest: canonicalDigest(body) });
     if (canonicalDigest(receipt) !== slot.phase.archiveDigest) return hold(); return receipt;

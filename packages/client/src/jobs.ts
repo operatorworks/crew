@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { publicationRecoveryReviewSchema, publicationRecoveryWorkflowDecisionSchema } from "./publication-recovery.ts";
 import { codingToolRequest } from "./coding-tools.ts";
 
 import { utf8Text } from "./text.ts";
@@ -12,14 +13,16 @@ export const cardIdSchema = z.uuid().overwrite(value => value.toLowerCase()).bra
 export const digestSchema = z.string().regex(/^[a-f0-9]{64}$/);
 export const sequenceSchema = z.int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 export const recoveryDispositionSchema = z.enum([
-  "adopt_verified_result", "retain_uncertainty_and_stop", "authorize_linked_operation",
+  "adopt_verified_result", "retain_uncertainty_and_stop", "authorize_linked_operation", "authorize_new_publication",
 ]);
 const recoveryResolutionFields = { kind: z.literal("resolveRecovery"), cardId: cardIdSchema, version: z.int().positive(),
   operationId: operationIdSchema, evidenceDigest: digestSchema, jobRevision: sequenceSchema };
 export const recoveryResolutionSchema = z.discriminatedUnion("disposition", [
   z.strictObject({...recoveryResolutionFields,disposition:z.literal("authorize_linked_operation"),acknowledgePossibleDuplication:z.literal(true),
     scopeArtifactId:artifactIdSchema,scopeDigest:digestSchema}),
-  z.strictObject({...recoveryResolutionFields,disposition:recoveryDispositionSchema.exclude(["authorize_linked_operation"]),acknowledgePossibleDuplication:z.boolean()}),
+  z.strictObject({...recoveryResolutionFields,disposition:recoveryDispositionSchema.exclude(["authorize_linked_operation","authorize_new_publication"]),acknowledgePossibleDuplication:z.boolean()}),
+  z.strictObject({...recoveryResolutionFields,disposition:z.literal("authorize_new_publication"),acknowledgePossibleDuplication:z.literal(true),
+    scopeArtifactId:artifactIdSchema,scopeDigest:digestSchema,workflowApproval:publicationRecoveryWorkflowDecisionSchema}),
 ]);
 export const jobMessageActionSchema = z.strictObject({ kind: z.literal("message"), text: utf8Text(65_536).min(1) });
 export const jobAnswerActionSchema = z.strictObject({ kind: z.literal("answer"), cardId: cardIdSchema, version: z.int().positive(), text: utf8Text(65_536).min(1) });
@@ -64,18 +67,26 @@ export const linkedScopeOfferSchema = z.discriminatedUnion("kind",[unavailableSc
   z.strictObject({kind:z.literal("available"),artifactId:artifactIdSchema,scopeDigest:digestSchema,
     preview:utf8Text(4096),originalBytes:sequenceSchema,truncated:z.boolean()})
     .refine(value=>value.truncated ? new TextEncoder().encode(value.preview).length<value.originalBytes : new TextEncoder().encode(value.preview).length===value.originalBytes),
+  z.strictObject({kind:z.literal("publication_available"),artifactId:artifactIdSchema,scopeDigest:digestSchema,
+    preview:utf8Text(4096),originalBytes:sequenceSchema,truncated:z.boolean()})
+    .refine(value=>value.truncated ? new TextEncoder().encode(value.preview).length<value.originalBytes : new TextEncoder().encode(value.preview).length===value.originalBytes),
 ]);
 const linkedOfferConstraint = {
   if:{properties:{linkedScope:{properties:{kind:{const:"available"}}}}},
-  then:{properties:{dispositions:{contains:{const:"authorize_linked_operation"}}}},
-  else:{properties:{dispositions:{items:{enum:["adopt_verified_result","retain_uncertainty_and_stop"]}}}},
+  then:{properties:{dispositions:{contains:{const:"authorize_linked_operation"},items:{not:{const:"authorize_new_publication"}}}}},
+  else:{
+    if:{properties:{linkedScope:{properties:{kind:{const:"publication_available"}}}}},
+    then:{properties:{dispositions:{contains:{const:"authorize_new_publication"},items:{not:{const:"authorize_linked_operation"}}}}},
+    else:{properties:{dispositions:{items:{enum:["adopt_verified_result","retain_uncertainty_and_stop"]}}}},
+  },
 };
 export const recoveryCardSchema = z.discriminatedUnion("terminationProven", [
   z.strictObject({...recoveryCardFields,terminationProven:z.literal(false),linkedScope:unavailableScope,
     dispositions:z.tuple([z.literal("retain_uncertainty_and_stop")]).meta({minItems:1,maxItems:1})}),
   z.strictObject({...recoveryCardFields,terminationProven:z.literal(true),linkedScope:linkedScopeOfferSchema,
     dispositions:z.array(recoveryDispositionSchema).min(1).max(3)})
-    .refine(value=>(value.linkedScope.kind==="available")===value.dispositions.includes("authorize_linked_operation"),"Linked disposition requires its exact scope offer")
+    .refine(value=>(value.linkedScope.kind==="available")===value.dispositions.includes("authorize_linked_operation") &&
+      (value.linkedScope.kind==="publication_available")===value.dispositions.includes("authorize_new_publication"),"Authorization requires its exact scope offer")
     .meta(linkedOfferConstraint),
 ]);
 const ownerCardFields = { cardId: cardIdSchema, version: z.int().positive(), operationId: operationIdSchema,
@@ -123,6 +134,9 @@ export const jobArtifactSchema = z.discriminatedUnion("kind",[
   z.strictObject({...artifactFields,kind:z.literal("log"),operationId:operationIdSchema}),
   z.strictObject({...artifactFields,kind:z.literal("summary")}),
   z.strictObject({...artifactFields,kind:z.literal("recovery_scope"),truncated:z.literal(false),treeDigest:digestSchema.nullable().meta({const:null}),operationId:operationIdSchema,scopeDigest:digestSchema,request:codingToolRequest})
+    .refine(value=>value.treeDigest===null && value.originalBytes===new TextEncoder().encode(value.content).length),
+  z.strictObject({...artifactFields,kind:z.literal("publication_recovery_scope"),truncated:z.literal(false),treeDigest:digestSchema.nullable().meta({const:null}),
+    operationId:operationIdSchema,scopeDigest:digestSchema,review:publicationRecoveryReviewSchema})
     .refine(value=>value.treeDigest===null && value.originalBytes===new TextEncoder().encode(value.content).length),
 ]);
 export const jobPageQuerySchema = z.strictObject({ limit: z.int().min(1).max(100).optional(), after: jobIdSchema.optional() });

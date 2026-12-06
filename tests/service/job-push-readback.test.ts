@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
+import { publicationRenewalClosedReads } from "../../src/service/job-publication-renewal-contract.ts";
 import { canonicalDigest, canonical } from "../../src/service/canonical-json.ts";
 import { pushReadObservationMatches, pushReadPermission, pushReadPermissionTarget, pushReadReceipt, verifiedPushReadReceipt,
   pushReconciledCompletion, pushReconciledRetirement, pushReadbackPolicy, pushReadTerminal,
@@ -273,4 +274,18 @@ test("metadata reader accepts only its retained recipe, HTTPS credentials and ex
     assert.equal(metadataReconciledCompletion.safeParse({ kind: "completed", version: 4, target: original.target, result: { text: "{}", isError: false },
       evidence: { backend: "broker", kind: "publication_readback", original, read: negative } }).success, false);
   }
+});
+
+
+test("closed read facts cover the full owner identifier and all four probes without an extra receipt cap", () => {
+  const {permission}=syntheticPushReadback(),original={...permission.original,ownerId:"\u0001".repeat(256),generation:Number.MAX_SAFE_INTEGER};
+  const value={version:1,original,originalEvidenceDigest:permission.originalEvidenceDigest,readbackRevision:Number.MAX_SAFE_INTEGER,
+    readbackDigest:"d".repeat(64),readEpoch:Number.MAX_SAFE_INTEGER,installationReadEpoch:Number.MAX_SAFE_INTEGER,
+    closure:{reason:"authority_changed",closedAt:"2026-12-06T00:00:00.000Z"},cleanupDigest:"e".repeat(64),
+    readers:Array.from({length:4},()=>({kind:"terminal",target:{original,probeId:randomUUID(),permissionDigest:"f".repeat(64)},terminalDigest:"e".repeat(64)}))};
+  assert.ok(Buffer.byteLength(JSON.stringify(value))>8192,"Valid escaped owner identifiers exceed eight KiB without embedding full receipts");
+  assert.deepEqual(publicationRenewalClosedReads.parse(value),value);
+  assert.equal(publicationRenewalClosedReads.safeParse({...value,readers:[...value.readers,value.readers[0]]}).success,false);
+  assert.equal(publicationRenewalClosedReads.safeParse({...value,readers:[{...value.readers[0],target:{...value.readers[0].target,
+    original:{...original,preparedDigest:"0".repeat(64)}}}]}).success,false);
 });

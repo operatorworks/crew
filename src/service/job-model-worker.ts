@@ -10,7 +10,7 @@ import type { PiProfile } from "./pi.ts";
 import { runCodingPiSegment } from "./pi-coding.ts";
 import { parseCodingCheckpoint } from "./pi-coding-state.ts";
 import { JobModelSegments, type JobModelSegment } from "./job-model-segments.ts";
-import { JobExecutions, type JobExecution } from "./job-executions.ts";
+import { JobExecutions, jobExecutionAdoption, type JobExecution } from "./job-executions.ts";
 import { JobStore } from "./job-store.ts";
 import { OperationRefused } from "./job-operations.ts";
 import type { JobEffects } from "./job-effects.ts";
@@ -263,7 +263,7 @@ export async function withJobModelWorker<T>(input: unknown, store: Pick<MemberSt
       if (prior.state.kind === "released") return prior;
       stopping.abort(); await Promise.allSettled(pending);
       if (prior.state.kind === "active") {
-        const adopted = await runtime.adopt({ jobId: value.jobId, previousGeneration: value.generation - 1, adoptionId: prior.adoptionId });
+        const adopted = await runtime.adopt(jobExecutionAdoption(prior));
         if (adopted.generation !== value.generation) throw new OperationRefused("operation_conflict");
       }
       const prepared = prior.state.kind === "releasing" ? prior : await store.transaction(async db => {

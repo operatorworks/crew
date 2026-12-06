@@ -112,6 +112,7 @@ try {
   await assert.rejects(broker.readDispatch(missingPermission), BrokerClientRefused);
   await assert.rejects(broker.readStatus(missingTarget), BrokerClientRefused);
   await assert.rejects(broker.readRetire(missingTarget), BrokerClientRefused);
+  await assert.rejects(broker.inspectPublicationScope(missingPermission.original), BrokerClientRefused);
   await until(async () => !(await broker.inventory()).remoteReads?.length);
   const afterMissing = await broker.inventory();
   assert.deepEqual(afterMissing.registry, beforeMissing.registry);

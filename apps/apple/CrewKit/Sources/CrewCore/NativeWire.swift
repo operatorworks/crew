@@ -37,6 +37,11 @@ public enum NativeWire {
             case "jobArtifact":
                 try require(["treeDigest"], in: root)
                 if (root["kind"] as? String) == "test" { try require(["exitCode", "durationMillis"], in: root) }
+                if (root["kind"] as? String) == "publication_recovery_scope", let review = root["review"] as? [String: Any],
+                   let publication = review["publication"] as? [String: Any], (publication["kind"] as? String) == "push_commit" {
+                    try require(["expectedOld"], in: publication)
+                }
+
                 if (root["kind"] as? String) == "recovery_scope", let request = root["request"] as? [String: Any], (request["kind"] as? String) == "write" {
                     try require(["expectedDigest"], in: request)
                 }

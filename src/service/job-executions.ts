@@ -9,6 +9,7 @@ import { JobOperations, OperationRefused } from "./job-operations.ts";
 import { recoveryCleanupEvidence, recoveryCleanupPreparation, recoveryCleanupArtifact, prepareRecoveryCleanup, finalizeRecoveryCleanup } from "./job-recovery-cleanups.ts";
 import { effectsCleanup } from "./job-effects-contract.ts";
 import { brokerWorkspacePreparation } from "./job-broker-contract.ts";
+import { brokerPublicationOwnerAdoption } from "./job-publication-grant-contract.ts";
 import { canonicalDigest } from "./canonical-json.ts";
 import { parseCodingCheckpoint } from "./pi-coding-state.ts";
 
@@ -16,7 +17,8 @@ const scope = z.strictObject({ ownerId: z.string().min(1).max(256), jobId: z.uui
 const target = scope.extend({ generation: z.int().positive().max(Number.MAX_SAFE_INTEGER), workerId: z.uuid() });
 const releasing = z.strictObject({ kind: z.enum(["releasing", "released"]), termination: workerTermination });
 const execution = target.extend({ slot: z.int().positive(), adoptionId: z.uuid(), origin:z.discriminatedUnion("kind",[
-  z.strictObject({kind:z.literal("model")}),z.strictObject({kind:z.literal("owner_linked"),operationId:z.uuid()})]), state: z.union([
+  z.strictObject({kind:z.literal("model")}),z.strictObject({kind:z.literal("owner_linked"),operationId:z.uuid()}),
+  z.strictObject({kind:z.literal("publication_owner"),operationId:z.uuid(),attemptId:z.uuid(),grantDigest:z.string().regex(/^[a-f0-9]{64}$/)})]), state: z.union([
   z.strictObject({ kind: z.literal("active") }),
   releasing, releasing.extend({ cleanup: recoveryCleanupPreparation }),
   releasing.extend({ kind: z.literal("released"), version: z.literal(2), effects: effectsCleanup }),
@@ -28,8 +30,18 @@ const execution = target.extend({ slot: z.int().positive(), adoptionId: z.uuid()
   (!("effects" in value.state) || (value.state.effects.kind === "quiesced" && value.state.effects.coverage.scope.jobId === value.jobId &&
     value.state.effects.coverage.scope.generation === value.generation)));
 export type JobExecution = z.infer<typeof execution>;
+export function jobExecutionAdoption(claim:JobExecution) {
+  const ordinary={jobId:claim.jobId,previousGeneration:claim.generation-1,adoptionId:claim.adoptionId};
+  if(claim.origin.kind!=="publication_owner")return ordinary;
+  return brokerPublicationOwnerAdoption.parse({...ordinary,version:2,kind:"publication_owner",ownerId:claim.ownerId,
+    workerId:claim.workerId,child:{operationId:claim.origin.operationId,attemptId:claim.origin.attemptId},grantDigest:claim.origin.grantDigest});
+}
 const columns = `owner_id AS "ownerId",job_id AS "jobId",generation::float8 AS generation,worker_id AS "workerId",adoption_id AS "adoptionId",slot,state,
-  CASE WHEN owner_operation_id IS NULL THEN jsonb_build_object('kind','model') ELSE jsonb_build_object('kind','owner_linked','operationId',owner_operation_id) END AS origin`;
+  CASE WHEN owner_operation_id IS NULL THEN jsonb_build_object('kind','model') ELSE
+    (SELECT CASE WHEN operation.backend='broker' THEN jsonb_build_object('kind','publication_owner','operationId',operation.operation_id,
+      'attemptId',operation.attempt_id,'grantDigest',operation.linked_permission->>'grantDigest')
+    ELSE jsonb_build_object('kind','owner_linked','operationId',operation.operation_id) END FROM birbcrew_ts.job_operations operation
+    WHERE operation.owner_id=job_executions.owner_id AND operation.job_id=job_executions.job_id AND operation.operation_id=job_executions.owner_operation_id) END AS origin`;
 
 /** SQL admission only. An existing claim names the same supervised worker; it
  * never authorizes another process launch. Heartbeat expiry cannot free a slot.
@@ -81,8 +93,8 @@ export class JobExecutions {
   }
   private async acquireClaim(db:PoolClient,value:z.infer<typeof scope>,operationId:string|null) {
     const job = await this.jobs.get(db, value.ownerId, value.jobId, true), prior = await this.latest(db, value);
-    if(prior?.state.kind!=="released" && prior?.origin.kind==="owner_linked" && prior.origin.operationId!==operationId)throw new OperationRefused("operation_conflict");
-    if(operationId && prior?.state.kind==="active" && (prior.origin.kind!=="owner_linked" || prior.origin.operationId!==operationId))throw new OperationRefused("operation_conflict");
+    if(prior && prior.state.kind!=="released" && prior.origin.kind!=="model" && prior.origin.operationId!==operationId)throw new OperationRefused("operation_conflict");
+    if(operationId && prior?.state.kind==="active" && (prior.origin.kind==="model" || prior.origin.operationId!==operationId))throw new OperationRefused("operation_conflict");
     if (prior?.state.kind === "releasing") {
       await this.assigned(db, prior);
       await this.operations.quiesce(db, { ownerId: value.ownerId, jobId: value.jobId, generation: prior.generation, termination: prior.state.termination });
@@ -99,14 +111,15 @@ export class JobExecutions {
     const workerId = randomUUID(), adoptionId = randomUUID();
     const adoption={...value,previousGeneration:prior?.generation??0,adoptionId};
     const generation = operationId ? await this.operations.adoptLinked(db,{...adoption,operationId}) : await this.operations.adopt(db,adoption);
-    const saved = execution.parse({ ...value, generation, workerId, adoptionId, slot: slot.slot, state: { kind: "active" },
-      origin:operationId ? {kind:"owner_linked",operationId} : {kind:"model"} });
+    const saved = { ...value, generation, workerId, adoptionId, slot: slot.slot, state: { kind: "active" } };
     await db.query(`INSERT INTO birbcrew_ts.job_executions(owner_id,job_id,generation,worker_id,adoption_id,slot,state,owner_operation_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`,
       [saved.ownerId, saved.jobId, saved.generation, saved.workerId, saved.adoptionId, saved.slot, JSON.stringify(saved.state),operationId]);
     const assigned = await db.query(`UPDATE birbcrew_ts.job_execution_slots SET job_id=$2,generation=$3,worker_id=$4,heartbeat_at=clock_timestamp(),termination_proven=false
       WHERE slot=$1 AND job_id IS NULL AND termination_proven`, [saved.slot, saved.jobId, saved.generation, saved.workerId]);
     if (assigned.rowCount !== 1) throw new OperationRefused("recovery_required");
-    return { kind: "acquired", execution: saved } as const;
+    const claimed=await this.latest(db,value);
+    if(!claimed || claimed.generation!==saved.generation || claimed.workerId!==saved.workerId)throw new OperationRefused("operation_conflict");
+    return { kind: "acquired", execution: claimed } as const;
   }
   private async current(db: PoolClient, value: z.infer<typeof target>) {
     await this.jobs.get(db, value.ownerId, value.jobId, true);

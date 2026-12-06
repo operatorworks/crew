@@ -40,7 +40,7 @@ process.stdout.write('{"ready":true}\n');
 for await (const line of createInterface({ input: process.stdin })) {
   const { action, value, extra } = z.strictObject({ action: z.enum(["environment", "snapshot", "private-snapshot", "adopt", "lookup", "lookup-read", "target", "reserve", "launch-check", "status", "handle", "spend", "running", "gate-writes", "gate-race", "exit", "complete", "ack", "seal", "uncertain", "discovered", "death", "quiesce", "supervised-inventory", "supervised-adopt", "supervised-terminate", "supervised-quiesce",
     "read-sync", "read-seal", "read-reserve", "read-status", "read-launching", "read-handle", "read-spend", "read-running", "read-exit", "read-complete", "read-unlaunched", "read-uncertain", "read-discovered", "read-death", "read-removing", "read-removed", "ack-reconciled",
-    "original-removing", "original-absent", "original-publish"]),
+    "original-removing", "original-absent", "original-publish", "publication-grant", "publication-original"]),
     value: z.unknown().optional(), extra: z.unknown().optional() }).parse(JSON.parse(line));
   try {
     let result: unknown;
@@ -78,6 +78,8 @@ for await (const line of createInterface({ input: process.stdin })) {
       case "uncertain": result = await state.markUncertain(value, z.enum(["launch_unproven", "result_unproven"]).parse(extra)); break;
       case "discovered": result = await state.retainDiscoveredScope(value, extra); break;
       case "death": result = await state.recordDeath(value, extra); break;
+      case "publication-original": result = await state.publicationOriginal(value); break;
+      case "publication-grant": result = await state.savePublicationGrant(value); break;
       case "quiesce": await state.quiesce(value); result = null; break;
       case "read-sync": await state.syncReadSeal(value); result = null; break;
       case "read-seal": await state.sealReads(value); result = null; break;

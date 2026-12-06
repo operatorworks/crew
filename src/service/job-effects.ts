@@ -1,13 +1,16 @@
+import { brokerPublicationOwnerMarker } from "./job-broker-contract.ts";
+import { brokerPublicationGrantRequest, brokerPublicationGrant, brokerPublicationOwnerAdoption } from "./job-publication-grant-contract.ts";
 import { z } from "zod";
 import { canonicalDigest } from "./canonical-json.ts";
 import { effectScope } from "./job-operation-contract.ts";
 import { runtimeAdoption, runtimeDispatch, runtimeTarget } from "./job-runtime-state.ts";
-import { brokerRegistryIdentity, brokerWorkspaceScope, brokerWorkspacePreparation } from "./job-broker-contract.ts";
+import { brokerRegistryIdentity, brokerWorkspaceScope, brokerWorkspacePreparation, brokerTarget } from "./job-broker-contract.ts";
 import { workspaceSnapshotRequest } from "./job-workspace-snapshot-contract.ts";
 import { candidateTarget } from "./job-candidate-contract.ts";
 import { candidateSourceSelection } from "./job-candidate-source-contract.ts";
 import { publicationSourceRead } from "./job-publication-read-contract.ts";
 import { publicationPreparationInput } from "./job-publication-preparation.ts";
+import { brokerPublicationClosedScope } from "./job-publication-renewal-contract.ts";
 import { publicationReadPermission, pushReadTarget } from "./job-publication-readback-contract.ts";
 import type { JobRuntimeClient } from "./job-runtime-client.ts";
 import type { JobBrokerClient } from "./job-broker-client.ts";
@@ -17,7 +20,7 @@ import { effectsConfiguration, effectsCoverage, effectsCoverageActive, effectsCo
 
 type Dependencies = {
   runtime: Pick<JobRuntimeClient, "inventory" | "adopt" | "dispatchCheckout" | "dispatchQualification" | "dispatch" | "status" | "acknowledge" | "terminate" | "quiesce" | "captureWorkspace">;
-  broker: Pick<JobBrokerClient, "inventory" | "adopt" | "prepareWorkspace" | "readSourceTree" | "readConfiguration" | "dispatch" | "status" | "readDispatch" | "readStatus" | "readRetire" | "acknowledge" | "terminate" | "quiesce">;
+  broker: Pick<JobBrokerClient, "inventory" | "adopt" | "prepareWorkspace" | "readSourceTree" | "readConfiguration" | "dispatch" | "status" | "readDispatch" | "readStatus" | "readRetire" | "inspectPublicationScope" | "authorizePublication" | "acknowledge" | "terminate" | "quiesce">;
   allocator: Pick<JobWorkspaces, "controlCandidates" | "captureSelected"> & { readonly config: Pick<JobWorkspaces["config"], "policyDigest" | "poolUuid" | "device"> };
 };
 export class EffectsRefused extends Error {
@@ -91,7 +94,11 @@ export class JobEffects {
     return reply;
   }
   adopt(input: unknown) {
-    const value = runtimeAdoption.parse(input), scope = { jobId: value.jobId, generation: value.previousGeneration + 1 };
+    const value = z.union([runtimeAdoption,brokerPublicationOwnerAdoption]).parse(input);
+    const legacy=runtimeAdoption.strip().parse(value),scope={jobId:value.jobId,generation:value.previousGeneration+1};
+    const marker="version" in value ? brokerPublicationOwnerMarker.strip().parse(value) : null;
+    const markerMatches=(authority:z.infer<typeof effectsCoverage>["broker"]["registry"]["jobs"][number])=>marker ?
+      !!authority.publicationOwner && canonicalDigest(authority.publicationOwner)===canonicalDigest(marker) : authority.publicationOwner===undefined;
     return this.tracked(value.jobId, async () => {
       const { runtime, broker, allocator } = this.backends;
       // Broker adoption cannot reopen a sealed replay. Inspect its saved
@@ -100,18 +107,23 @@ export class JobEffects {
         const coverage = await broker.inventory();
         if (canonicalDigest(brokerRegistryIdentity.strip().parse(coverage.registry)) !== canonicalDigest(this.identity.broker)) throw hold();
         const prior = coverage.registry.jobs.find(job => job.jobId === value.jobId);
-        if (prior?.generation === scope.generation && prior.adoptionId === value.adoptionId) return;
+        if (prior?.generation === scope.generation && prior.adoptionId === value.adoptionId) {
+          if(!markerMatches(prior))throw hold();
+          return;
+        }
         await broker.adopt(value);
       };
       const adoptingRuntime = async () => {
         await this.checkedRuntime();
-        await runtime.adopt(value);
+        await runtime.adopt(legacy);
       };
-      const results = await Promise.allSettled([adoptingRuntime(), adoptingBroker(), allocator.controlCandidates({ action: "adopt", adoption: value })]);
+      const results = await Promise.allSettled([adoptingRuntime(), adoptingBroker(), allocator.controlCandidates({ action: "adopt", adoption: legacy })]);
       if (results.some(result => result.status === "rejected")) throw hold();
       const coverage = await this.inventory(scope), authorities = [coverage.runtime.registry.jobs.find(job => job.jobId === value.jobId),
         coverage.broker.registry.jobs.find(job => job.jobId === value.jobId), coverage.allocator.registry.authority];
       if (!effectsCoverageRecognized(coverage) || authorities.some(authority => !authority || authority.generation !== scope.generation || authority.adoptionId !== value.adoptionId)) throw hold();
+      const brokerAuthority=coverage.broker.registry.jobs.find(job=>job.jobId===value.jobId);
+      if(!brokerAuthority || !markerMatches(brokerAuthority))throw hold();
       return { generation: scope.generation, coverage };
     });
   }
@@ -234,6 +246,17 @@ export class JobEffects {
   private async stopBackends(scope: z.infer<typeof effectScope>) {
     const { runtime, broker, allocator } = this.backends;
     return Promise.allSettled([runtime.terminate(scope), broker.terminate(scope), allocator.controlCandidates({ action: "seal", scope })]);
+  }
+  async authorizePublication(input:unknown) {
+    const request=brokerPublicationGrantRequest.parse(input),grant=brokerPublicationGrant.parse(await this.backends.broker.authorizePublication(request));
+    if(canonicalDigest(brokerPublicationGrantRequest.strip().parse(grant))!==canonicalDigest(request) ||
+      canonicalDigest(grant.identity)!==canonicalDigest(this.identity.broker))throw hold();
+    return grant;
+  }
+  async inspectPublicationScope(input: unknown) {
+    const target=brokerTarget.parse(input), scope=brokerPublicationClosedScope.parse(await this.backends.broker.inspectPublicationScope(target));
+    if(canonicalDigest(scope.original)!==canonicalDigest(target) || canonicalDigest(scope.identity)!==canonicalDigest(this.identity.broker))throw hold();
+    return scope;
   }
   async terminate(input: unknown) {
     const scope = effectScope.parse(input); this.sealed.set(scope.jobId, Math.max(this.sealed.get(scope.jobId) ?? 0, scope.generation));

@@ -1,3 +1,4 @@
+import { brokerPublicationGrant, brokerPublicationOwnerAdoption } from "./job-publication-grant-contract.ts";
 import { brokerWorkerEvidence, brokerWorkerResult, brokerCommitFactsMatch, brokerPublicationFactsMatch, brokerMetadataFactsMatch } from "./job-broker-facts.ts";
 import { z } from "zod";
 import { githubRepositorySchema, githubBranchSchema as githubBranch } from "@birbcrew/client/contract";
@@ -141,8 +142,11 @@ export const brokerIntent = brokerTarget.extend({ prepared: brokerPrepared }).re
     (recipe.candidate.jobId === value.jobId && recipe.candidate.generation <= value.generation && recipe.candidate.bindingRevision === value.prepared.bindingRevision &&
       canonicalDigest(recipe.candidate.gitTree) === canonicalDigest(recipe.plan.tree)));
 });
-export const brokerAuthority = effectScope.extend({ adoptionId: uuid, phase: z.enum(["active", "quiescing", "quiesced"]), readAdmission: brokerReadAdmission.optional() });
-export const brokerAdoption = z.strictObject({ jobId: uuid, previousGeneration: effectScope.shape.generation.or(z.literal(0)), adoptionId: uuid });
+export const brokerPublicationOwnerMarker=brokerPublicationOwnerAdoption.omit({jobId:true,previousGeneration:true,adoptionId:true});
+export const brokerAuthority = effectScope.extend({ adoptionId: uuid, phase: z.enum(["active", "quiescing", "quiesced"]),
+  readAdmission: brokerReadAdmission.optional(),publicationOwner:brokerPublicationOwnerMarker.optional() });
+export const brokerOrdinaryAdoption = z.strictObject({ jobId: uuid, previousGeneration: effectScope.shape.generation.or(z.literal(0)), adoptionId: uuid });
+export const brokerAdoption=z.union([brokerOrdinaryAdoption,brokerPublicationOwnerAdoption]);
 const launched = z.strictObject({ handle: brokerHandle, start: physicalStartReceipt });
 const launch = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("intent") }),
@@ -154,6 +158,8 @@ export const brokerCompletedPhase = launched.extend({ kind: z.literal("completed
 export const brokerRetiredPhase = launched.extend({ kind: z.literal("retired"), resultDigest: digest, evidenceDigest: digest, death: brokerDeath,
   reconciliation: publicationReconciledRetirement.optional() });
 const closeObservation = { closeObservation: brokerExit.optional() };
+export const brokerUncertainPhase=z.strictObject({kind:z.literal("uncertain"),launch,
+  reason:z.enum(["service_restarted","launch_unproven","result_unproven","termination_requested"]),death:brokerDeath.nullable(),...closeObservation});
 export const brokerPhase = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("intent"), ...closeObservation }),
   z.strictObject({ kind: z.literal("gated"), handle: brokerHandle, ...closeObservation }),
@@ -161,10 +167,13 @@ export const brokerPhase = z.discriminatedUnion("kind", [
   launched.extend({ kind: z.literal("running"), ...closeObservation }),
   brokerCompletedPhase,
   brokerRetiredPhase,
-  z.strictObject({ kind: z.literal("uncertain"), launch, reason: z.enum(["service_restarted", "launch_unproven", "result_unproven", "termination_requested"]), death: brokerDeath.nullable(), ...closeObservation }),
+  brokerUncertainPhase,
 ]);
-export const brokerAttempt = brokerIntent.safeExtend({ phase: brokerPhase,
+export const brokerAttempt = brokerIntent.safeExtend({ phase: brokerPhase, publicationGrant:brokerPublicationGrant.optional(),
   reads: z.array(brokerPushReadProbe).max(pushReadbackPolicy.maximumProbes).optional() }).refine(value => {
+  if(value.publicationGrant && (canonicalDigest(value.publicationGrant.original)!==canonicalDigest(brokerTarget.strip().parse(value)) ||
+    value.phase.kind!=="uncertain" || value.phase.launch.kind!=="spent" || !value.phase.death ||
+    !(value.prepared.version===3 || value.prepared.version===4 && value.prepared.kind!=="read_publication_state")))return false;
   if (value.reads?.length) {
     const prepared = value.prepared;
     if (value.phase.kind === "retired" && value.reads.some(brokerPushReadUnproven)) return false;
@@ -245,6 +254,12 @@ export function brokerAttemptScope(attempt: BrokerAttempt) {
   return "handle" in phase ? phase.handle : "scope" in phase ? phase.scope : null;
 }
 export const brokerRetirement = brokerAttempt.safeExtend({ phase: brokerRetiredPhase });
+/** An unknown publication remains unknown after resource retirement. Its
+ * separate successful descendant must be independently proved before removal. */
+export const brokerPublicationAncestor=brokerAttempt.safeExtend({publicationGrant:brokerPublicationGrant,
+  phase:brokerUncertainPhase.safeExtend({launch:launched.extend({kind:z.literal("spent")}),death:brokerDeath}),
+}).refine(value=>value.reads?.every(probe=>probe.phase.kind==="never_launched" || probe.physical?.kind==="removed")??true);
+export const brokerGcTerminalAttempt=z.union([brokerRetirement,brokerPublicationAncestor]);
 export const brokerWorkspaceScope = effectScope.extend({ adoptionId: uuid });
 export const brokerWorkspacePreparation = brokerWorkspaceScope.extend({ version: z.literal(1), identity: brokerRegistryIdentity,
   workspaceLeaseDigest: digest, preparedAt: z.iso.datetime() });
@@ -257,6 +272,7 @@ export function brokerRegistryMembersMatch(value: Pick<z.infer<typeof brokerRegi
     new Set(value.attempts.map(attempt => attempt.operationId)).size === value.attempts.length &&
     owned.length <= 4096 && new Set(identifiers).size === identifiers.length &&
     value.attempts.every(attempt => value.jobs.some(job => job.jobId === attempt.jobId && job.generation >= attempt.generation) &&
+      (!attempt.publicationGrant || attempt.publicationGrant.identity.installationId===value.installationId && attempt.publicationGrant.identity.instanceId===value.instanceId) &&
       (!attempt.reads || attempt.reads.every(probe => probe.permission.installationId === value.installationId && probe.permission.instanceId === value.instanceId)) &&
       (!("start" in attempt.phase) || (attempt.phase.start.installationId === value.installationId && attempt.phase.start.instanceId === value.instanceId)) &&
       (attempt.phase.kind !== "uncertain" || attempt.phase.launch.kind !== "spent" ||

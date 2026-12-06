@@ -230,8 +230,9 @@ try {
     try {
       // The Root fixture's post-receive observer must run while the relay is
       // awaiting owner recovery. A synchronous child would block that observer.
-      const { stdout } = await promisify(execFile)('/usr/sbin/runuser', args, { encoding: 'utf8', maxBuffer: 1024 * 1024,
+      const { stdout, stderr } = await promisify(execFile)('/usr/sbin/runuser', args, { encoding: 'utf8', maxBuffer: 1024 * 1024,
         timeout: timeoutMs, cwd: '/opt/crew-relay-proof-source' });
+      writeFileSync(join(runtimeRoot, `output/relay-${mode}-stderr.txt`), stderr, { mode: 0o600 });
       exit = { kind: 'exited', code: 0 }; assert.equal(expectedStatus, 0); return stdout;
     } catch (error) {
       exit = { kind: 'failed', code: error.code ?? null, signal: error.signal ?? null, killed: Boolean(error.killed) };

@@ -141,6 +141,8 @@ export async function jobBrokerServer(broker: JobBroker, input: unknown) {
         case "status": body = { action: call.action, attempt: await broker.status(call.input) }; break;
         case "read_dispatch": body = { action: call.action, probe: await broker.readDispatch(call.input) }; break;
         case "read_status": body = { action: call.action, ...await broker.readStatus(call.input) }; break;
+        case "authorize_publication": body={action:call.action,grant:await broker.authorizePublication(call.input)}; break;
+        case "inspect_publication_scope": body = { action: call.action, scope: await broker.inspectPublicationScope(call.input) }; break;
         case "read_retire": body = { action: call.action, result: await broker.readRetire(call.input) }; break;
         case "acknowledge": body = { action: call.action, attempt: await broker.acknowledge(call.input) }; break;
         case "terminate": await broker.terminate(call.input); body = { action: call.action, scope: call.input, coverage: await broker.inventory() }; break;

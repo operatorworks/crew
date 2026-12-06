@@ -57,7 +57,7 @@ brokerStateConsumers.add(brokerSettlementModule); brokerProcessesConsumers.add(b
 brokerStateConsumers.add(canonical(join(root, 'src/service/job-broker-sources.ts')));
 const brokerRemovalModule = canonical(join(root, 'src/service/job-broker-removal.ts'));
 const brokerRemovalConsumers = new Set(['src/service/job-broker-read-retirement.ts', 'src/service/job-broker-processes.ts', 'tests/proof/broker-read-removal-guest.mts',
-  'tests/proof/broker-read-removal-lifetime-child.mts', 'tests/proof/broker-original-preparation-guest.mts'].map(path => canonical(join(root, path))));
+  'tests/proof/broker-read-removal-lifetime-child.mts', 'tests/proof/broker-original-preparation-guest.mts', 'tests/proof/broker-publication-root-guest.mts'].map(path => canonical(join(root, path))));
 const brokerOriginalArchiveFixture = canonical(join(root, 'tests/proof/broker-original-archive-guest.mts'));
 for (const consumers of [brokerStateConsumers, brokerProcessesConsumers, brokerRemovalConsumers, brokerSettlementConsumers, brokerArtifactsConsumers]) consumers.add(brokerOriginalArchiveFixture);
 const brokerSupervisor = canonical(join(root, 'src/service/job-broker.ts'));
@@ -68,12 +68,19 @@ const brokerCandidateConsumers = new Set(['src/service/job-broker.ts', 'src/serv
 const brokerCredentialConsumers = new Set(['src/service/job-broker.ts', 'src/service/job-broker-service.ts', 'tests/proof/broker-credentials-guest.mts', 'tests/proof/broker-ssh-guest.mts', 'tests/service/job-broker-credentials.test.ts'].map(path => canonical(join(root, path))));
 const physicalStartModule = canonical(join(root, 'src/service/job-physical-start.ts'));
 const physicalStartConsumers = new Set([
-  'src/service/job-broker.ts', 'src/service/job-runtime.ts', 'src/service/job-runtime-checkout.ts', 'src/service/job-runtime-qualification.ts', 'src/service/job-runtime-service.ts', 'src/service/job-workspace-allocation.ts', 'tests/service/job-physical-start.test.ts', 'tests/service/job-publication-read.test.ts', 'tests/service/job-publication-fetch.test.ts', 'tests/service/job-publication-checkout.test.ts', 'tests/service/job-publication-freeze-fixture.ts', 'tests/service/job-qualification-native-fixture.ts', 'tests/service/job-publication-commit-fixture.ts', 'tests/service/job-publication-push-fixture.ts', 'tests/service/recovery.test.ts',
+  'src/service/job-broker.ts', 'src/service/job-runtime.ts', 'src/service/job-runtime-checkout.ts', 'src/service/job-runtime-qualification.ts', 'src/service/job-runtime-service.ts', 'src/service/job-workspace-allocation.ts', 'tests/service/job-physical-start.test.ts', 'tests/service/job-publication-read.test.ts', 'tests/service/job-publication-fetch.test.ts', 'tests/service/job-publication-checkout-fixture.ts', 'tests/service/job-publication-freeze-fixture.ts', 'tests/service/job-qualification-native-fixture.ts', 'tests/service/job-publication-commit-fixture.ts', 'tests/service/job-publication-push-fixture.ts', 'tests/service/recovery.test.ts',
 ].map(path => canonical(join(root, path))));
 physicalStartConsumers.add(canonical(join(root, 'tests/service/job-push-read-claim-fixture.ts')));
 physicalStartConsumers.add(canonical(join(root, 'tests/service/job-publication-metadata-fixture.ts')));
 physicalStartConsumers.add(canonical(join(root, 'tests/service/job-metadata-readback-sql-fixture.ts')));
 physicalStartConsumers.add(canonical(join(root, 'tests/proof/broker-qualified-history.mts')));
+const brokerPublicationScopeModule = canonical(join(root, 'src/service/job-broker-publication-scopes.ts'));
+const brokerPublicationScopeConsumers = new Set(['src/service/job-broker.ts'].map(path => canonical(join(root, path))));
+brokerPublicationScopeConsumers.add(brokerStateModule);
+for (const consumers of [brokerStateConsumers, brokerProcessesConsumers, brokerSourcesConsumers, physicalStartConsumers]) consumers.add(brokerPublicationScopeModule);
+const brokerPublicationFixture=canonical(join(root,'tests/proof/broker-publication-root-guest.mts'));
+for(const consumers of [brokerStateConsumers,brokerProcessesConsumers,brokerSourcesConsumers,brokerSettlementConsumers,brokerSupervisorConsumers,
+  physicalStartConsumers,brokerPublicationScopeConsumers])consumers.add(brokerPublicationFixture);
 const brokerDispatcher = canonical(join(root, 'src/service/job-broker-dispatch.ts'));
 const brokerNativeModules = new Set(['job-broker-native-launch.ts', 'job-broker-native-output.ts'].map(path => canonical(join(root, 'src/service', path))));
 const brokerNativeConsumers = new Set(['job-broker-dispatch.ts', 'job-broker-read-dispatch.ts'].map(path => canonical(join(root, 'src/service', path))));
@@ -128,6 +135,7 @@ for (const file of files) {
     if (target === brokerRemovalModule && !brokerRemovalConsumers.has(importer)) report(file, 'broker-removal-only-edge');
     if (target === brokerSettlementModule && !brokerSettlementConsumers.has(importer)) report(file, 'broker-settlement-only-edge');
     if (target === brokerSourcesModule && !brokerSourcesConsumers.has(importer)) report(file, 'broker-sources-only-edge');
+    if (target === brokerPublicationScopeModule && !brokerPublicationScopeConsumers.has(importer)) report(file, 'broker-publication-scope-only-edge');
     if (target === brokerRetirementModule && !brokerRetirementConsumers.has(importer)) report(file, 'broker-retirement-only-edge');
     if (target === brokerStateModule && !brokerStateConsumers.has(importer)) report(file, 'broker-state-only-edge');
     if (target === brokerSupervisor && !brokerSupervisorConsumers.has(importer)) report(file, 'broker-supervisor-only-edge');

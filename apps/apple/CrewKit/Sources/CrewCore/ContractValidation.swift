@@ -82,7 +82,8 @@ public enum ContractValidation {
                   fields.terminationProven || fields.dispositions == [RecoveryChoice.retainUncertaintyAndStop.rawValue] else { throw CrewFailure.invalidResponse }
             for handle in fields.attempts { try text(handle, bytes: 256) }
             try digest(fields.evidenceDigest); try text(fields.partialEffect, bytes: 4096)
-            guard (fields.linkedScope != nil) == fields.dispositions.contains(RecoveryChoice.authorizeLinkedOperation.rawValue) else { throw CrewFailure.invalidResponse }
+            guard (fields.linkedScope?.kind == .runtime) == fields.dispositions.contains(RecoveryChoice.authorizeLinkedOperation.rawValue),
+                  (fields.linkedScope?.kind == .publication) == fields.dispositions.contains(RecoveryChoice.authorizeNewPublication.rawValue) else { throw CrewFailure.invalidResponse }
             if let scope = fields.linkedScope {
                 guard fields.terminationProven else { throw CrewFailure.invalidResponse }
                 _ = try identifier(scope.artifactId); try digest(scope.scopeDigest)
@@ -117,6 +118,12 @@ public enum ContractValidation {
             try common(id: scope.artifactId, owner: scope.jobId, content: scope.content, originalBytes: scope.originalBytes, tree: scope.treeDigest)
             _ = try identifier(scope.operationId); try digest(scope.scopeDigest); try codingRequest(scope.request)
             guard !scope.truncated, scope.treeDigest == nil, scope.originalBytes == scope.content.utf8.count else { throw CrewFailure.invalidResponse }
+        case .case6(let scope):
+            try common(id: scope.artifactId, owner: scope.jobId, content: scope.content, originalBytes: scope.originalBytes, tree: scope.treeDigest)
+            _ = try identifier(scope.operationId); try digest(scope.scopeDigest); try publicationReview(scope.review, jobID: scope.jobId)
+            guard !scope.truncated, scope.treeDigest == nil, scope.originalBytes == scope.content.utf8.count,
+                  scope.review.branch == "codex/crew-" + scope.jobId else { throw CrewFailure.invalidResponse }
+
         }
     }
     public static func codingRequest(_ value: Components.Schemas.CodingToolRequest) throws {
@@ -306,6 +313,14 @@ public enum ContractValidation {
                 try canonicalIdentifier(other.cardId); try canonicalIdentifier(other.operationId)
                 try digest(other.evidenceDigest); try sequence(other.jobRevision); try sequence(other.version)
                 guard other.version > 0 else { throw CrewFailure.invalidInput }
+            case .case3(let publication):
+                guard publication.acknowledgePossibleDuplication, publication.version > 0 else { throw CrewFailure.invalidInput }
+                try canonicalIdentifier(publication.cardId); try canonicalIdentifier(publication.operationId); try canonicalIdentifier(publication.scopeArtifactId)
+                try digest(publication.evidenceDigest); try digest(publication.scopeDigest); try sequence(publication.jobRevision); try sequence(publication.version)
+                switch publication.workflowApproval {
+                case .case1: break
+                case .case2(let approval): try digest(approval.scopeDigest)
+                }
             }
         }
     }
@@ -327,6 +342,7 @@ public enum RecoveryChoice: String, Codable, CaseIterable, Sendable {
     case adoptVerifiedResult = "adopt_verified_result"
     case retainUncertaintyAndStop = "retain_uncertainty_and_stop"
     case authorizeLinkedOperation = "authorize_linked_operation"
+    case authorizeNewPublication = "authorize_new_publication"
 }
 
 public struct RecoveryFields: Sendable {
@@ -339,7 +355,7 @@ public struct RecoveryFields: Sendable {
     public let attempts: [String]
     public let terminationProven: Bool
     public let dispositions: [String]
-    public let linkedScope: Components.Schemas.LinkedScopeOffer.Case2Payload?
+    public let linkedScope: RecoveryScopeFields?
 
     public init(_ card: Components.Schemas.RecoveryCard) {
         switch card {
@@ -352,7 +368,7 @@ public struct RecoveryFields: Sendable {
             cardID=value.cardId; version=value.version; revision=value.jobRevision; operationID=value.operationId
             evidenceDigest=value.evidenceDigest; partialEffect=value.partialEffect; attempts=value.attemptHandles
             terminationProven=value.terminationProven; dispositions=value.dispositions.map(\.rawValue)
-            if case .case2(let scope) = value.linkedScope { linkedScope = scope } else { linkedScope = nil }
+            linkedScope = RecoveryScopeFields(value.linkedScope)
         }
     }
 }

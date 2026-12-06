@@ -1,3 +1,4 @@
+import { brokerPublicationGrantRequest, brokerPublicationGrantInspection, brokerPublicationOwnerAdoption, brokerPublicationOwnerInspection, brokerPublicationChainInspection, brokerPublicationControlInspection } from "./job-publication-grant-contract.ts";
 import { physicalStartCatalogDigest } from "./job-tool-catalog.ts";
 import type { Pool } from "pg";
 import { canonicalDigest } from "./canonical-json.ts";
@@ -7,6 +8,7 @@ import { z } from "zod";
 import { brokerReadSeal, brokerReadSealQuery } from "./job-broker-read-contract.ts";
 import { pushReadTarget, pushReadPermissionTarget, publicationReadJournalProbe, pushReadStartRequest, pushReadStartDecision, publicationReconciledCompletion } from "./job-publication-readback-contract.ts";
 import { pushReadRetirementInspection } from "./job-push-read-retirement-contract.ts";
+import { publicationRenewalClosedReads } from "./job-publication-renewal-contract.ts";
 import { brokerRetirementInspection } from "./job-broker-retirement-inspection.ts";
 import { codingJson } from "./coding-json.ts";
 
@@ -20,6 +22,69 @@ export class PhysicalStartRefused extends Error {
 export class JobPhysicalStarts {
   private readonly pool: Pool;
   constructor(pool: Pool) { this.pool = pool; }
+  async inspectPublicationControl(input:unknown) {
+    const scope=brokerPublicationControlInspection.shape.scope.parse(input);
+    const client=await this.pool.connect().catch(()=>{throw new PhysicalStartRefused();});
+    try {
+      await client.query("BEGIN");
+      const {rows:[row]}=await client.query("SELECT birbcrew_ts.inspect_job_publication_control($1::jsonb) AS inspection",[JSON.stringify(scope)]);
+      const inspection=brokerPublicationControlInspection.parse(codingJson.read(row?.inspection));
+      if(canonicalDigest(inspection.scope)!==canonicalDigest(scope))throw new PhysicalStartRefused();
+      await client.query("COMMIT");
+      return inspection;
+    } catch {
+      await client.query("ROLLBACK").catch(()=>{});
+      throw new PhysicalStartRefused();
+    } finally {client.release();}
+  }
+  async inspectPublicationChain(input:unknown) {
+    const target=physicalStartTarget.extend({backend:z.literal("broker")}).parse(input);
+    try {
+      const {rows:[row]}=await this.pool.query("SELECT birbcrew_ts.inspect_job_publication_chain($1::jsonb) AS inspection",[JSON.stringify(target)]);
+      const inspection=brokerPublicationChainInspection.parse(codingJson.read(row?.inspection));
+      if(canonicalDigest(inspection.selected)!==canonicalDigest(target))throw new PhysicalStartRefused();
+      return inspection;
+    } catch {throw new PhysicalStartRefused();}
+  }
+  async inspectPublicationOwner(input:unknown) {
+    const request=brokerPublicationOwnerAdoption.parse(input);
+    const client=await this.pool.connect().catch(()=>{throw new PhysicalStartRefused();});
+    try {
+      await client.query("BEGIN");
+      const {rows:[row]}=await client.query("SELECT birbcrew_ts.inspect_job_publication_owner($1::jsonb) AS inspection",[JSON.stringify(request)]);
+      const inspection=brokerPublicationOwnerInspection.parse(codingJson.read(row?.inspection));
+      if(canonicalDigest(inspection.adoption)!==canonicalDigest(request))throw new PhysicalStartRefused();
+      await client.query("COMMIT");
+      return inspection;
+    } catch {
+      await client.query("ROLLBACK").catch(()=>{});
+      throw new PhysicalStartRefused();
+    } finally {client.release();}
+  }
+  async inspectPublicationGrant(input:unknown) {
+    const request=brokerPublicationGrantRequest.parse(input);
+    const client=await this.pool.connect().catch(()=>{throw new PhysicalStartRefused();});
+    try {
+      await client.query("BEGIN");
+      const {rows:[row]}=await client.query("SELECT birbcrew_ts.inspect_job_publication_grant($1::jsonb) AS inspection",[JSON.stringify(request)]);
+      const inspection=brokerPublicationGrantInspection.parse(codingJson.read(row?.inspection));
+      if(canonicalDigest(brokerPublicationGrantRequest.strip().parse(inspection.grant))!==canonicalDigest(request))throw new PhysicalStartRefused();
+      await client.query("COMMIT");
+      return inspection;
+    } catch {
+      await client.query("ROLLBACK").catch(()=>{});
+      throw new PhysicalStartRefused();
+    } finally {client.release();}
+  }
+  async inspectPublicationClosedReads(input: unknown) {
+    const target = physicalStartTarget.extend({ backend: z.literal("broker") }).parse(input);
+    try {
+      const { rows: [row] } = await this.pool.query("SELECT birbcrew_ts.inspect_job_publication_closed_reads($1::jsonb) AS inspection", [JSON.stringify(target)]);
+      const inspection = publicationRenewalClosedReads.parse(codingJson.read(row?.inspection));
+      if (canonicalDigest(inspection.original) !== canonicalDigest(target)) throw new PhysicalStartRefused();
+      return inspection;
+    } catch { throw new PhysicalStartRefused(); }
+  }
   async inspectOriginalRetirement(input: unknown) {
     const target = physicalStartTarget.extend({ backend: z.literal("broker") }).parse(input);
     try {

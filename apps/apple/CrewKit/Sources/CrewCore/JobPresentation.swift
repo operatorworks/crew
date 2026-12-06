@@ -77,17 +77,20 @@ public enum JobPresentation {
 
 extension JobPresentation {
     public static func fileText(_ text: String) -> String {
-        guard text.contains("\u{0}") else { return text }
+        guard text.unicodeScalars.contains(where: { scalar in
+            (scalar.value < 0x20 && ![0x09, 0x0a, 0x0d].contains(scalar.value)) ||
+            (0x7f...0x9f).contains(scalar.value) || (0x202a...0x202e).contains(scalar.value) || (0x2066...0x2069).contains(scalar.value)
+        }) else { return text }
         var escaped = "\""
         for scalar in text.unicodeScalars {
             switch scalar.value {
             case 0x22: escaped += "\\\""
             case 0x5c: escaped += "\\\\"
-            case 0..<0x20: escaped += String(format: "\\u%04x", scalar.value)
+            case 0..<0x20, 0x7f...0x9f, 0x202a...0x202e, 0x2066...0x2069: escaped += String(format: "\\u%04x", scalar.value)
             default: escaped.unicodeScalars.append(scalar)
             }
         }
-        return "Text shown as a JSON string to preserve null characters:\n" + escaped + "\""
+        return "Text with control characters shown as escapes:\n" + escaped + "\""
     }
 
     public static func requestTitle(_ entry: JournalEntry) -> String {

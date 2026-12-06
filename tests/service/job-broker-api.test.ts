@@ -1,3 +1,6 @@
+import { syntheticPublicationGrant, syntheticPublicationOwner } from "./job-publication-grant-fixture.ts";
+import { brokerPublicationGrant } from "../../src/service/job-publication-grant-contract.ts";
+import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { createServer, request as httpRequest } from "node:http";
@@ -6,9 +9,8 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { brokerIntent, brokerWorkspacePreparation } from "../../src/service/job-broker-contract.ts";
-import { brokerApiRequest, brokerApiReply, brokerCoverage, brokerCoverageSettledFor, brokerReplyMatches } from "../../src/service/job-broker-api-contract.ts";
+import { brokerApiRequest, brokerApiReplies, brokerApiReply, brokerCoverage, brokerCoverageSettledFor, brokerReplyMatches } from "../../src/service/job-broker-api-contract.ts";
 import { JobBrokerClient, BrokerClientRefused } from "../../src/service/job-broker-client.ts";
 import { jobBrokerConfiguration, jobBrokerPolicyDigest } from "../../src/service/job-broker-configuration.ts";
 import { openJobBroker, readJobBrokerConfiguration, jobBrokerServer } from "../../src/service/job-broker-service.ts";
@@ -226,4 +228,53 @@ test("the client refuses an ordinary-owned Unix peer before sending a request", 
   await new Promise<void>(resolve => server.listen(socket, resolve));
   try { await assert.rejects(new JobBrokerClient({ socket, clientGid: 3000, identity: identity() }).inventory(), BrokerClientRefused); assert.equal(requests, 0); }
   finally { await new Promise<void>(resolve => server.close(() => resolve())); }
+});
+
+
+test("publication closure replies bind the exact original and Root identity", () => {
+  const { permission } = syntheticPushReadback();
+  const identity = { installationId: permission.installationId, instanceId: permission.instanceId, policyDigest: "a".repeat(64) };
+  const request = brokerApiRequest.parse({ version: 1, expectedIdentity: identity, action: "inspect_publication_scope", input: permission.original });
+  const scope = { version: 1, identity, original: permission.original, originalEvidenceDigest: permission.originalEvidenceDigest,
+    closureDigest: "b".repeat(64), readerClosureDigest: "c".repeat(64), workspaceLeaseDigest: permission.workspaceLeaseDigest, noWritersDigest: "d".repeat(64) };
+  const reply = brokerApiReplies.inspect_publication_scope.parse({ version: 1, identity, action: "inspect_publication_scope", scope });
+  assert.equal(brokerReplyMatches(request,reply),true);
+  for (const changed of [{ ...scope, original: { ...scope.original, inputDigest: "e".repeat(64) } },
+    { ...scope, identity: { ...identity, policyDigest: "e".repeat(64) } }]) {
+    assert.equal(brokerReplyMatches(request,brokerApiReplies.inspect_publication_scope.parse({ ...reply, scope: changed })),false);
+  }
+});
+
+test("publication grants bind the preallocated child, applied command and Root identity",()=>{
+  const {request:input,inspection}=syntheticPublicationGrant(),identity=inspection.grant.identity;
+  const request=brokerApiRequest.parse({version:1,expectedIdentity:identity,action:"authorize_publication",input});
+  const reply=brokerApiReplies.authorize_publication.parse({version:1,identity,action:"authorize_publication",grant:inspection.grant});
+  assert.equal(brokerReplyMatches(request,reply),true);
+  const {grantDigest:_,...body}=inspection.grant;
+  for(const changed of [{...body,child:{...body.child,operationId:randomUUID()}},{...body,commandId:randomUUID()},
+    {...body,scopeArtifactId:randomUUID()},{...body,scopeDigest:"3".repeat(64)},{...body,identity:{...identity,instanceId:randomUUID()}}]) {
+    const wrong=brokerApiReplies.authorize_publication.parse({...reply,grant:{...changed,grantDigest:canonicalDigest(changed)}});
+    assert.equal(brokerReplyMatches(request,wrong),false);
+  }
+  const escaped={...body,original:{...body.original,ownerId:"\u0001".repeat(256)}};
+  const bounded=brokerPublicationGrant.parse({...escaped,grantDigest:canonicalDigest(escaped)});
+  assert.ok(Buffer.byteLength(JSON.stringify(bounded))<8192);
+  assert.equal(brokerPublicationGrant.safeParse({...bounded,grantDigest:"0".repeat(64)}).success,false);
+});
+
+test("named publication adoption replies require their exact retained owner marker",()=>{
+  const {adoption,inspection}=syntheticPublicationOwner(),identity=inspection.identity;
+  const {previousGeneration:_,jobId:_job,adoptionId:_adoption,...marker}=adoption;
+  const authority={jobId:adoption.jobId,generation:adoption.previousGeneration+1,adoptionId:adoption.adoptionId,phase:"active",publicationOwner:marker};
+  const coverage={registry:{version:1,...identity,jobs:[authority],attempts:[]},scopes:[],orphanedScopes:[],changedScopes:[],preparations:[],artifactReads:[],inflight:[]};
+  const request=brokerApiRequest.parse({version:1,expectedIdentity:identity,action:"adopt",input:adoption});
+  const reply=brokerApiReplies.adopt.parse({version:1,identity,action:"adopt",generation:authority.generation,coverage});
+  assert.equal(brokerReplyMatches(request,reply),true);
+  for(const publicationOwner of [undefined,{...marker,workerId:randomUUID()},{...marker,child:{...marker.child,operationId:randomUUID()}},
+    {...marker,grantDigest:"0".repeat(64)}]) {
+    const wrong=brokerApiReplies.adopt.parse({...reply,coverage:{...coverage,registry:{...coverage.registry,jobs:[{...authority,publicationOwner}]}}});
+    assert.equal(brokerReplyMatches(request,wrong),false);
+  }
+  const ordinary=brokerApiRequest.parse({...request,input:{jobId:adoption.jobId,previousGeneration:adoption.previousGeneration,adoptionId:adoption.adoptionId}});
+  assert.equal(brokerReplyMatches(ordinary,reply),false);
 });

@@ -1,4 +1,6 @@
+import { brokerPublicationGrantRequest } from "./job-publication-grant-contract.ts";
 import { z } from "zod";
+import { BrokerPublicationScopes } from "./job-broker-publication-scopes.ts";
 import { randomUUID } from "node:crypto";
 import { Readable, type Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -56,6 +58,7 @@ export class BrokerSupervision {
     return this.calls.run({ jobId: value.jobId, generation: value.previousGeneration + 1 }, () => this.adoptAdmitted(value));
   }
   protected async adoptAdmitted(value: z.infer<typeof brokerAdoption>) {
+    if("version" in value)throw hold();
     const coverage = await this.captureCoverage();
     if (coverage.orphanedScopes.length || coverage.changedScopes.length) throw hold();
     const prior = coverage.registry.jobs.find(job => job.jobId === value.jobId);
@@ -217,6 +220,7 @@ export class JobBroker extends BrokerSupervision {
   private readonly workspaces: BrokerDispatchOptions["workspaces"];
   private readonly candidates: BrokerDispatchOptions["candidates"];
   private readonly credentialIdentity: Pick<BrokerDispatchOptions["configuration"], "credentialUid" | "credentialGid">;
+  private readonly publicationScopes: BrokerPublicationScopes;
   private readonly preparations = new Map<string, { scope: z.infer<typeof brokerWorkspaceScope>; work: Promise<z.infer<typeof brokerWorkspacePreparation>> }>();
   private readonly artifactReads = new Map<string, { scope: z.infer<typeof brokerWorkspaceScope>; cancellation: AbortController; work: Promise<void>; cleanupFailed: boolean }>();
   private readonly artifactSeals = new Map<string, number>();
@@ -225,6 +229,9 @@ export class JobBroker extends BrokerSupervision {
     if (process.getuid?.() !== 0 || process.geteuid?.() !== 0) throw hold();
     super(options); this.execution = new BrokerDispatch(options, this.sources, this.calls); this.remote = new BrokerReadDispatch(options, this.calls); this.workspaces = options.workspaces; this.candidates = options.candidates;
     this.starts = options.starts;
+    this.publicationScopes = new BrokerPublicationScopes({ ...options, sources: this.sources, coverage: () => this.captureCoverage(),
+      verifyOriginal: async target => (await this.settlement.verify({target,purpose:"control"})).attempt,
+      verifyPublicationOriginal:async target=>(await this.settlement.verify({target,purpose:"publication"})).attempt });
     this.retirement = new BrokerReadRetirement({ ...options, dispatch: this.remote, cgroupRoot: options.configuration.cgroupRoot });
     this.credentialIdentity = { credentialUid: options.configuration.credentialUid, credentialGid: options.configuration.credentialGid };
   }
@@ -273,6 +280,17 @@ export class JobBroker extends BrokerSupervision {
     const before = this.retirement.pending(target);
     const observed = await this.remote.status(target);
     return { ...observed, settled: observed.settled && !before && !this.retirement.pending(target) && observed.probe.physical?.kind !== "removing" };
+  }
+  authorizePublication(input:unknown) {
+    const request=brokerPublicationGrantRequest.parse(input);
+    if(this.closing)return Promise.reject(hold());
+    return this.calls.run(effectScope.strip().parse(request.original),()=>
+      this.retirement.control(request.original.jobId,()=>this.publicationScopes.grant(request)));
+  }
+  inspectPublicationScope(input: unknown) {
+    const target = brokerTarget.parse(input);
+    return this.calls.run(effectScope.strip().parse(target), () =>
+      this.retirement.control(target.jobId, () => this.publicationScopes.inspect(target)));
   }
   readRetire(input: unknown) { if (this.closing) return Promise.reject(hold()); return this.retirement.retire(input); }
   readCandidate(input: unknown, destination: Writable, hooks: { ready(): void; verified(): void }, signal: AbortSignal) {
@@ -380,7 +398,13 @@ export class JobBroker extends BrokerSupervision {
     if (this.closing) throw hold();
     await this.stopArtifactReads({ jobId: value.jobId, generation: value.previousGeneration }); await this.execution.settle(value); await this.remote.settle(value);
     await this.retirement.resumeExisting(value); await this.retirement.settle(value);
-    return this.retirement.control(value.jobId, () => { if (this.closing) throw hold(); return super.adoptAdmitted(value); });
+    return this.retirement.control(value.jobId, async () => {
+      if (this.closing) throw hold();
+      const snapshot=await this.options.state.snapshot();
+      if("version" in value || snapshot.attempts.some(attempt=>attempt.jobId===value.jobId && attempt.phase.kind==="uncertain"))
+        return this.options.state.adoptVerifiedPublication(await this.publicationScopes.verifyAdoption(value));
+      return super.adoptAdmitted(value);
+    });
   }
   override inventory() { return this.calls.run(null, () => this.captureCoverage()); }
   protected override async captureCoverage() { return { ...await super.captureCoverage(), inflight: this.execution.inventory(), preparations: [...this.preparations.values()].map(preparation => preparation.scope),
@@ -404,6 +428,13 @@ export class JobBroker extends BrokerSupervision {
   }
   override async terminate(input: unknown) {
     const scope = effectScope.parse(input), failures: unknown[] = [];
+    const prior=(await this.options.state.snapshot()).jobs.find(job=>job.jobId===scope.jobId);
+    if(prior && prior.generation<scope.generation) {
+      // Only a committed live owner slot may advance a backend that never
+      // adopted it. The transition seals the new generation, never activates it.
+      const verified=await this.publicationScopes.verifyControl(scope,previous=>this.quiesce(previous));
+      return this.options.state.sealPendingPublication(verified);
+    }
     const remoteSeal = this.remote.seal(scope); void remoteSeal.catch(() => {});
     const readers = this.stopArtifactReads(scope); void readers.catch(() => {});
     const preparation = this.preparations.get(scope.jobId);

@@ -31,14 +31,14 @@ struct NativeFixtures: Decodable, Sendable {
 @Test func sharedContractSnapshotsDecodeAndValidate() throws {
     let fixture = try NativeFixtures.load()
     #expect(fixture.version == 1)
-    #expect(fixture.snapshots.count == 9)
+    #expect(fixture.snapshots.count == 12)
     for snapshot in fixture.snapshots {
         try ContractValidation.snapshot(snapshot.value, jobID: fixture.id("job"))
         let roundtrip = try CrewJSON.decoder().decode(Components.Schemas.JobSnapshot.self, from: CrewJSON.encoder().encode(snapshot.value))
         #expect(roundtrip == snapshot.value)
     }
     #expect(fixture.events.count == 2)
-    #expect(fixture.artifacts.count == 3)
+    #expect(fixture.artifacts.count == 6)
 }
 
 @Test func publishedAGUIDecoderReadsRecordedSnapshotFrame() throws {
@@ -330,5 +330,51 @@ struct NativeFixtures: Decodable, Sendable {
         for (key, entry) in extra { value[key] = entry }
         #expect(throws: (any Error).self) { try decode(value) }
         #expect(throws: (any Error).self) { try decode(["kind": "read_publication_state"].merging(extra) { _, rhs in rhs }) }
+    }
+}
+
+
+@Test func publicationConsentRequiresTheDisplayedArtifactAndFreshWorkflowChoice() throws {
+    let fixture = try NativeFixtures.load()
+    for kind in ["push_commit", "create_draft_pr", "reply_to_pr"] {
+        let snapshot = try #require(fixture.snapshots.first { $0.name == "recovery-publication-" + kind }).value
+        guard case .RecoveryCard(let card) = snapshot.cards[0] else { Issue.record("Missing publication recovery"); return }
+        let fields = RecoveryFields(card), offer = try #require(fields.linkedScope)
+        #expect(offer.kind == .publication)
+        let artifact = try #require(fixture.artifacts.compactMap { value -> Components.Schemas.JobArtifact.Case6Payload? in
+            guard case .case6(let scope) = value, scope.artifactId == offer.artifactId else { return nil }; return scope
+        }.first)
+        try ContractValidation.artifact(.case6(artifact), jobID: snapshot.job.jobId, artifactID: artifact.artifactId)
+        #expect(throws: CrewFailure.invalidInput) { try JobActions.recover(card, choice: .authorizeNewPublication, acknowledged: true) }
+        #expect(throws: CrewFailure.invalidInput) { try JobActions.recoverPublication(card, artifact: artifact, acknowledged: false, approveWorkflows: kind == "push_commit") }
+        #expect(throws: CrewFailure.invalidInput) { try JobActions.recoverPublication(card, artifact: artifact, acknowledged: true, approveWorkflows: kind != "push_commit") }
+        let action = try JobActions.recoverPublication(card, artifact: artifact, acknowledged: true, approveWorkflows: kind == "push_commit")
+        try JobActions.validate(action, snapshot: snapshot)
+        #expect(try CanonicalCommandJSON.encode(action) == Data(fixture.command("authorize-new-" + kind).payloadCanonical.utf8))
+        var changed = artifact; changed.scopeDigest = String(repeating: "f", count: 64)
+        #expect(throws: CrewFailure.invalidInput) { try JobActions.recoverPublication(card, artifact: changed, acknowledged: true, approveWorkflows: kind == "push_commit") }
+    }
+}
+
+@Test func publicationReviewChecksLiteralMarkersAndRequiredNullableBranchState() throws {
+    let fixture = try NativeFixtures.load()
+    let scopes = fixture.artifacts.compactMap { value -> Components.Schemas.JobArtifact.Case6Payload? in
+        guard case .case6(let scope) = value else { return nil }; return scope
+    }
+    for scope in scopes {
+        var review = scope.review
+        switch review.publication {
+        case .case1(var push):
+            let data = try CrewJSON.encoder().encode(Components.Schemas.JobArtifact.case6(scope))
+            var root = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            var rawReview = try #require(root["review"] as? [String: Any]), publication = try #require(rawReview["publication"] as? [String: Any])
+            publication.removeValue(forKey: "expectedOld"); rawReview["publication"] = publication; root["review"] = rawReview
+            let missing = try JSONSerialization.data(withJSONObject: root)
+            #expect(throws: CrewFailure.invalidResponse) { try NativeWire.validateResponse(missing, operationID: "jobArtifact") }
+            push.target = String(repeating: "d", count: 40); review.publication = .case1(push)
+        case .case2(var draft): draft.postedBody += "changed"; review.publication = .case2(draft)
+        case .case3(var reply): reply.postedBody += "changed"; review.publication = .case3(reply)
+        }
+        #expect(throws: CrewFailure.invalidResponse) { try ContractValidation.publicationReview(review, jobID: scope.jobId) }
     }
 }

@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { readFile } from "node:fs/promises";
 import { CrewClient,CrewUnknownOutcomeError } from "@birbcrew/client";
-import { createJobSchema,jobCommandSchema,jobRoutes,deviceRoutes,modelRoutes,codingToolRequest } from "@birbcrew/client/contract";
+import { createJobSchema,jobCommandSchema,jobRoutes,deviceRoutes,modelRoutes,codingToolRequest,recoveryCardSchema,publicationRecoveryReviewSchema } from "@birbcrew/client/contract";
 
 test("tool strings reject unpaired surrogates before UTF-8 conversion while preserving valid null file content",()=>{
   for(const invalid of ["before\ud800after","before\udc00after"]) {
@@ -53,4 +53,39 @@ test("native route OpenAPI coverage includes explicit read-only POST AG-UI and o
   const observation=document.paths["/v1/jobs/{jobId}/events"];
   assert.ok(observation.post);assert.equal(observation.get,undefined);
   assert.ok(observation.post.responses[200].content["text/event-stream"]);
+});
+
+
+test("publication authorization requires its own reviewed scope and an explicit workflow choice",()=>{
+  const action={kind:"resolveRecovery",disposition:"authorize_new_publication",acknowledgePossibleDuplication:true,
+    cardId:randomUUID(),version:1,operationId:randomUUID(),evidenceDigest:"a".repeat(64),jobRevision:2,
+    scopeArtifactId:randomUUID(),scopeDigest:"b".repeat(64),workflowApproval:{kind:"approve",scopeDigest:"c".repeat(64)}};
+  const command={commandId:randomUUID(),action};assert.deepEqual(jobCommandSchema.parse(command),command);
+  for(const changed of [{...action,acknowledgePossibleDuplication:false},{...action,workflowApproval:undefined},
+    {...action,workflowApproval:{kind:"approve"}},{...action,recipe:{kind:"push"}}, {...action,generation:3}]) {
+    assert.equal(jobCommandSchema.safeParse({...command,action:changed}).success,false);
+  }
+  const card={kind:"recovery",cardId:action.cardId,version:1,jobRevision:2,operationId:action.operationId,
+    attemptHandles:[],evidenceDigest:action.evidenceDigest,partialEffect:"Earlier effect unknown",terminationProven:true,
+    linkedScope:{kind:"publication_available",artifactId:action.scopeArtifactId,scopeDigest:action.scopeDigest,preview:"",originalBytes:0,truncated:false},
+    dispositions:["authorize_new_publication","retain_uncertainty_and_stop"]};
+  assert.deepEqual(recoveryCardSchema.parse(card),card);
+  assert.equal(recoveryCardSchema.safeParse({...card,linkedScope:{...card.linkedScope,kind:"available"}}).success,false);
+  assert.equal(recoveryCardSchema.safeParse({...card,dispositions:[...card.dispositions,"authorize_linked_operation"]}).success,false);
+  assert.equal(recoveryCardSchema.safeParse({...card,terminationProven:false}).success,false);
+});
+
+test("the publication review preserves the complete marked body and keeps physical authority out of the owner contract",()=>{
+  const postedBody="\ufeff\u0001 exact e\u0301 🪶\r\n\n<!-- crew-job:"+randomUUID()+" crew-operation:"+randomUUID()+" -->";
+  const review={version:1,newOperationId:randomUUID(),repository:{host:"github.com",owner:"fixture",name:"repository"},transport:"https",
+    branch:"codex/crew-"+randomUUID(),base:"main",commit:"a".repeat(40),commitMessage:"Saved exact commit\r\n",
+    tests:[{reportId:randomUUID(),name:"Owned test",status:"not_run",reason:"Explicitly not run"}],workflow:{kind:"not_required"},
+    publication:{kind:"reply_to_pr",principalId:1,principalLogin:"owned-fixture",number:17,postedBody}};
+  const parsed=publicationRecoveryReviewSchema.parse(review);assert.deepEqual(parsed,review);
+  assert.ok(parsed.publication.kind==="reply_to_pr");assert.deepEqual(Buffer.from(parsed.publication.postedBody),Buffer.from(postedBody));
+  for(const changed of [{...review,nonce:"b".repeat(64)},{...review,attemptId:randomUUID()},
+    {...review,publication:{...review.publication,postedBody:"🪶".repeat(15129)}},
+    {...review,workflow:{kind:"approval_required",scopeDigest:"b".repeat(64),analysis:"complete",comparisonBase:review.commit,target:review.commit}}]) {
+    assert.equal(publicationRecoveryReviewSchema.safeParse(changed).success,false);
+  }
 });

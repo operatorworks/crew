@@ -1,3 +1,4 @@
+import { syntheticPublicationGrant, syntheticPublicationOwner, syntheticPublicationControl } from "./job-publication-grant-fixture.ts";
 import { physicalStartCatalogDigest } from "../../src/service/job-tool-catalog.ts";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -184,4 +185,62 @@ test("a narrowly granted physical-service login can claim and inspect, but canno
       await assert.rejects(limited.query("UPDATE birbcrew_ts.job_operations SET physical_start_nonce=NULL"),{ code: "42501" });
     } finally { await limited.end(); }
   } finally { await f.pool.query(`DROP OWNED BY "${role}"`); await f.pool.query(`DROP ROLE "${role}"`); }
+});
+
+test("publication grant inspection returns no grant when its independent commit fails",async t=>{
+  const {pool}=await nativeDatabase(t),starts=new JobPhysicalStarts(pool),{request,inspection}=syntheticPublicationGrant();
+  await assert.rejects(starts.inspectPublicationGrant(request),PhysicalStartRefused,"An absent applied child cannot authorize a grant");
+  // Replace this isolated database's inspector solely to exercise the real
+  // connection/COMMIT boundary with valid, explicitly controlled result data.
+  await pool.query("CREATE TABLE birbcrew_ts.fixture_grant_response(response jsonb NOT NULL)");
+  await pool.query("INSERT INTO birbcrew_ts.fixture_grant_response VALUES($1)",[inspection]);
+  await pool.query("CREATE TABLE birbcrew_ts.fixture_grant_parent(id integer PRIMARY KEY)");
+  await pool.query(`CREATE TABLE birbcrew_ts.fixture_grant_commit(id integer REFERENCES birbcrew_ts.fixture_grant_parent(id) DEFERRABLE INITIALLY DEFERRED)`);
+  await pool.query(`CREATE OR REPLACE FUNCTION birbcrew_ts.inspect_job_publication_grant(request jsonb) RETURNS jsonb LANGUAGE plpgsql AS $$
+    BEGIN INSERT INTO birbcrew_ts.fixture_grant_commit VALUES(1);
+      RETURN (SELECT response FROM birbcrew_ts.fixture_grant_response); END $$`);
+  await assert.rejects(starts.inspectPublicationGrant(request),PhysicalStartRefused);
+  assert.equal((await pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.fixture_grant_commit")).rows[0].n,0);
+  await pool.query("INSERT INTO birbcrew_ts.fixture_grant_parent VALUES(1)");
+  assert.deepEqual(await starts.inspectPublicationGrant(request),inspection);
+  assert.equal((await pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.fixture_grant_commit")).rows[0].n,1);
+});
+
+test("named publication adoption returns no authority before its independent inspection commits",async t=>{
+  const {pool}=await nativeDatabase(t),starts=new JobPhysicalStarts(pool),{adoption,inspection}=syntheticPublicationOwner();
+  await assert.rejects(starts.inspectPublicationOwner(adoption),PhysicalStartRefused,"A grant does not supply a live named execution slot");
+  await assert.rejects(pool.query("SELECT birbcrew_ts.inspect_job_publication_owner($1)",[adoption]),{code:"55000"});
+  await pool.query("CREATE TABLE birbcrew_ts.fixture_owner_response(response jsonb NOT NULL)");
+  await pool.query("INSERT INTO birbcrew_ts.fixture_owner_response VALUES($1)",[inspection]);
+  await pool.query("CREATE TABLE birbcrew_ts.fixture_owner_parent(id integer PRIMARY KEY)");
+  await pool.query("CREATE TABLE birbcrew_ts.fixture_owner_commit(id integer REFERENCES birbcrew_ts.fixture_owner_parent(id) DEFERRABLE INITIALLY DEFERRED)");
+  await pool.query(`CREATE OR REPLACE FUNCTION birbcrew_ts.inspect_job_publication_owner(request jsonb) RETURNS jsonb LANGUAGE plpgsql AS $$
+    BEGIN INSERT INTO birbcrew_ts.fixture_owner_commit VALUES(1);
+      RETURN (SELECT response FROM birbcrew_ts.fixture_owner_response); END $$`);
+  await assert.rejects(starts.inspectPublicationOwner(adoption),PhysicalStartRefused);
+  assert.equal((await pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.fixture_owner_commit")).rows[0].n,0);
+  await pool.query("INSERT INTO birbcrew_ts.fixture_owner_parent VALUES(1)");
+  const wrong={...adoption,workerId:randomUUID()};
+  await assert.rejects(starts.inspectPublicationOwner(wrong),PhysicalStartRefused,"A returned proof for another worker cannot authorize adoption");
+  assert.deepEqual(await starts.inspectPublicationOwner(adoption),inspection);
+  assert.equal((await pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.fixture_owner_commit")).rows[0].n,1);
+});
+
+test("partial owner adoption control requires an independently committed exact slot",async t=>{
+  const {pool}=await nativeDatabase(t),starts=new JobPhysicalStarts(pool),{scope,inspection}=syntheticPublicationControl();
+  await assert.rejects(starts.inspectPublicationControl(scope),PhysicalStartRefused,"A future generation alone is no control authority");
+  await assert.rejects(pool.query("SELECT birbcrew_ts.inspect_job_publication_control($1)",[scope]),{code:"55000"});
+  await pool.query("CREATE TABLE birbcrew_ts.fixture_control_response(response jsonb NOT NULL)");
+  await pool.query("INSERT INTO birbcrew_ts.fixture_control_response VALUES($1)",[inspection]);
+  await pool.query("CREATE TABLE birbcrew_ts.fixture_control_parent(id integer PRIMARY KEY)");
+  await pool.query("CREATE TABLE birbcrew_ts.fixture_control_commit(id integer REFERENCES birbcrew_ts.fixture_control_parent(id) DEFERRABLE INITIALLY DEFERRED)");
+  await pool.query(`CREATE OR REPLACE FUNCTION birbcrew_ts.inspect_job_publication_control(scope jsonb) RETURNS jsonb LANGUAGE plpgsql AS $$
+    BEGIN INSERT INTO birbcrew_ts.fixture_control_commit VALUES(1);
+      RETURN (SELECT response FROM birbcrew_ts.fixture_control_response); END $$`);
+  await assert.rejects(starts.inspectPublicationControl(scope),PhysicalStartRefused);
+  assert.equal((await pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.fixture_control_commit")).rows[0].n,0);
+  await pool.query("INSERT INTO birbcrew_ts.fixture_control_parent VALUES(1)");
+  await assert.rejects(starts.inspectPublicationControl({...scope,generation:scope.generation+1}),PhysicalStartRefused);
+  assert.deepEqual(await starts.inspectPublicationControl(scope),inspection);
+  assert.equal((await pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.fixture_control_commit")).rows[0].n,1);
 });

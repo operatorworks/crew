@@ -1,3 +1,4 @@
+import { syntheticPublicationGrant } from "./job-publication-grant-fixture.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
@@ -10,7 +11,7 @@ import { physicalStartTarget } from "../../src/service/job-physical-start-contra
 import { runtimeCoverage } from "../../src/service/job-runtime-api-contract.ts";
 import { runtimeAdoption, runtimeAttempt, runtimeTarget, runtimeAcknowledgment } from "../../src/service/job-runtime-state.ts";
 import { brokerCoverage, brokerApiReplies } from "../../src/service/job-broker-api-contract.ts";
-import { brokerWorkspaceScope, brokerWorkspacePreparation } from "../../src/service/job-broker-contract.ts";
+import { brokerWorkspaceScope, brokerWorkspacePreparation, brokerAdoption, brokerPublicationOwnerMarker } from "../../src/service/job-broker-contract.ts";
 import { candidateRegistry, candidateServiceCoverage, candidateControlRequest, candidateControlReplyMatches, adoptCandidateAuthority, sealCandidateAuthority, acknowledgeCandidate } from "../../src/service/job-candidate-lifecycle.ts";
 import { syntheticPushReadback } from "./job-push-readback-fixture.ts";
 import { pushReadPermission, pushReadPermissionTarget } from "../../src/service/job-publication-readback-contract.ts";
@@ -28,15 +29,16 @@ function fixture() {
     containers: [], orphanedContainerIds: [], changedContainerIds: [], network: { proxies: [], networks: [], unverifiedResources: [] } });
   const broker = brokerCoverage.parse({ registry: { version: 1, ...identity.broker, jobs: [], attempts: [] }, scopes: [], orphanedScopes: [], changedScopes: [], preparations: [], artifactReads: [], inflight: [] });
   let allocator = candidateRegistry.parse({ version: 1, authority: null, attempts: [] });
+  const adoptions:{backend:string;input:unknown}[]=[];
   const calls: string[] = []; let brokerUnavailable = false, runtimeAdoptionBarrier: Promise<unknown> | null = null;
   const unused = async () => { throw new Error("Unexpected physical dispatch in a controlled lifecycle test"); };
   const runtimeReplies: Pick<ConstructorParameters<typeof JobEffects>[1]["runtime"], "status" | "acknowledge"> = { status: unused, acknowledge: unused };
-  const brokerReplies: Pick<ConstructorParameters<typeof JobEffects>[1]["broker"], "prepareWorkspace" | "readDispatch" | "readStatus" | "readRetire"> = { prepareWorkspace: unused, readDispatch: unused, readStatus: unused, readRetire: unused };
+  const brokerReplies: Pick<ConstructorParameters<typeof JobEffects>[1]["broker"], "prepareWorkspace" | "readDispatch" | "readStatus" | "readRetire" | "inspectPublicationScope" | "authorizePublication"> = { prepareWorkspace: unused, readDispatch: unused, readStatus: unused, readRetire: unused, inspectPublicationScope: unused, authorizePublication: unused };
   const effects = new JobEffects(identity, {
     runtime: {
       async inventory() { return structuredClone(runtime); },
       async adopt(input) {
-        calls.push("runtime.adopt"); const request = runtimeAdoption.parse(input); if (runtimeAdoptionBarrier) await runtimeAdoptionBarrier;
+        adoptions.push({backend:"runtime",input});calls.push("runtime.adopt"); const request = runtimeAdoption.parse(input); if (runtimeAdoptionBarrier) await runtimeAdoptionBarrier;
         runtime.registry.jobs = [{ jobId, generation: request.previousGeneration + 1, adoptionId: request.adoptionId, phase: "active" }]; return request.previousGeneration + 1;
       },
       async terminate() { calls.push("runtime.terminate"); const job = runtime.registry.jobs[0]; if (!job) throw new Error("Not adopted"); job.phase = "quiescing"; return []; },
@@ -46,19 +48,22 @@ function fixture() {
     broker: {
       async inventory() { if (brokerUnavailable) throw new Error("Controlled broker outage"); return structuredClone(broker); },
       async adopt(input) {
-        calls.push("broker.adopt"); if (brokerUnavailable) throw new Error("Controlled broker outage"); const request = runtimeAdoption.parse(input);
-        broker.registry.jobs = [{ jobId, generation: request.previousGeneration + 1, adoptionId: request.adoptionId, phase: "active" }];
+        adoptions.push({backend:"broker",input});calls.push("broker.adopt"); if (brokerUnavailable) throw new Error("Controlled broker outage"); const request = brokerAdoption.parse(input);
+        broker.registry.jobs = [{ jobId, generation: request.previousGeneration + 1, adoptionId: request.adoptionId, phase: "active",
+          ...("version" in request ? {publicationOwner:brokerPublicationOwnerMarker.strip().parse(request)} : {}) }];
         return brokerApiReplies.adopt.parse({ version: 1, action: "adopt", identity: identity.broker, generation: request.previousGeneration + 1, coverage: broker });
       },
       async terminate() { calls.push("broker.terminate"); if (brokerUnavailable) throw new Error("Controlled broker outage"); broker.registry.jobs[0].phase = "quiescing"; return structuredClone(broker); },
       async quiesce() { calls.push("broker.quiesce"); broker.registry.jobs[0].phase = "quiesced"; return structuredClone(broker); },
       prepareWorkspace: input => brokerReplies.prepareWorkspace(input), readSourceTree: unused, readConfiguration: unused, dispatch: unused, status: unused,
+      inspectPublicationScope: input => brokerReplies.inspectPublicationScope(input),
+      authorizePublication: input => brokerReplies.authorizePublication(input),
       readDispatch: input => brokerReplies.readDispatch(input), readStatus: input => brokerReplies.readStatus(input), readRetire: input => brokerReplies.readRetire(input), acknowledge: unused,
     },
     allocator: { config: identity.allocator,
       async controlCandidates(input) {
         const request = candidateControlRequest.parse(input); calls.push("allocator." + request.action);
-        if (request.action === "adopt") allocator = adoptCandidateAuthority(allocator, request.adoption);
+        if (request.action === "adopt") {adoptions.push({backend:"allocator",input:request.adoption});allocator = adoptCandidateAuthority(allocator, request.adoption);}
         else if (request.action === "seal") allocator = sealCandidateAuthority(allocator, request.scope);
         else if (request.action === "acknowledge") allocator = acknowledgeCandidate(allocator, request.acknowledgment);
         else if (request.action !== "status" && request.action !== "inspect") throw new Error("Unexpected allocator operation");
@@ -67,7 +72,7 @@ function fixture() {
         return reply;
       }, captureSelected: unused },
   });
-  return { effects, scope, adoption, runtime, runtimeReplies, brokerReplies, broker, identity, calls,
+  return { adoptions,effects, scope, adoption, runtime, runtimeReplies, brokerReplies, broker, identity, calls,
     retainedAllocator(input: unknown) { allocator = candidateRegistry.parse(input); },
     brokerOutage(value: boolean) { brokerUnavailable = value; }, blockRuntimeAdoption(value: Promise<unknown>) { runtimeAdoptionBarrier = value; } };
 }
@@ -228,4 +233,46 @@ test("a failed cleanup names the refusing backend while all backends receive ter
   assert.ok(f.calls.includes("runtime.terminate")); assert.ok(f.calls.includes("broker.terminate")); assert.ok(f.calls.includes("allocator.seal"));
   assert.deepEqual(diagnostics,[JSON.stringify({ event: "coding_job_effects_control_failed", ...f.scope, action: "terminate",
     failures: [{ backend: "broker", code: "unclassified" }] })]);
+});
+
+test("closed publication inspection works under the coding seal and rejects a foreign Root or original", async () => {
+  const f=fixture(); await f.effects.adopt(f.adoption); await f.effects.quiesce(f.scope);
+  const {permission}=syntheticPushReadback(),target=permission.original;
+  const expected=brokerApiReplies.inspect_publication_scope.parse({version:1,action:"inspect_publication_scope",identity:f.identity.broker,
+    scope:{version:1,identity:f.identity.broker,original:target,originalEvidenceDigest:permission.originalEvidenceDigest,
+      closureDigest:"a".repeat(64),readerClosureDigest:"b".repeat(64),workspaceLeaseDigest:permission.workspaceLeaseDigest,noWritersDigest:"c".repeat(64)}}).scope;
+  f.brokerReplies.inspectPublicationScope=async input=>{assert.deepEqual(input,target);return expected;};
+  assert.deepEqual(await f.effects.inspectPublicationScope(target),expected);
+  await assert.rejects(f.effects.dispatch(runtimeRequest(f.scope)),/effects_recovery_required/);
+  f.brokerReplies.inspectPublicationScope=async()=>({...expected,identity:{...expected.identity,instanceId:randomUUID()}});
+  await assert.rejects(f.effects.inspectPublicationScope(target),/effects_recovery_required/);
+  f.brokerReplies.inspectPublicationScope=async()=>({...expected,original:{...target,inputDigest:"f".repeat(64)}});
+  await assert.rejects(f.effects.inspectPublicationScope(target),/effects_recovery_required/);
+});
+
+test("private publication grants require the configured Root and exact preallocated child",async()=>{
+  const f=fixture(),{request,inspection}=syntheticPublicationGrant();
+  const {grantDigest:_,...body}=inspection.grant;
+  const expectedBody={...body,identity:f.identity.broker},expected={...expectedBody,grantDigest:canonicalDigest(expectedBody)};
+  f.brokerReplies.authorizePublication=async input=>{assert.deepEqual(input,request);return expected;};
+  assert.deepEqual(await f.effects.authorizePublication(request),expected);
+  for(const changed of [{...expectedBody,child:{...expectedBody.child,attemptId:randomUUID()}},
+    {...expectedBody,identity:{...expectedBody.identity,instanceId:randomUUID()}}]) {
+    f.brokerReplies.authorizePublication=async()=>({...changed,grantDigest:canonicalDigest(changed)});
+    await assert.rejects(f.effects.authorizePublication(request),/effects_recovery_required/);
+  }
+});
+
+test("named Broker adoption preserves ordinary runtime and allocator payloads",async()=>{
+  const f=fixture();await f.effects.adopt(f.adoption);await f.effects.quiesce(f.scope);f.adoptions.length=0;
+  const request={version:2,kind:"publication_owner",ownerId:"fixture",...f.adoption,previousGeneration:1,adoptionId:randomUUID(),
+    child:{operationId:randomUUID(),attemptId:randomUUID()},workerId:randomUUID(),grantDigest:"f".repeat(64)};
+  const legacy=runtimeAdoption.strip().parse(request);
+  const result=await f.effects.adopt(request);
+  assert.equal(effectsCoverageActive(result.coverage),true);
+  assert.deepEqual(f.adoptions.find(value=>value.backend==="runtime")?.input,legacy);
+  assert.deepEqual(f.adoptions.find(value=>value.backend==="allocator")?.input,legacy);
+  assert.deepEqual(f.adoptions.find(value=>value.backend==="broker")?.input,request);
+  await assert.rejects(f.effects.adopt({...request,workerId:randomUUID()}),/effects_recovery_required/);
+  assert.equal(f.adoptions.filter(value=>value.backend==="broker").length,1,"A conflicting named replay cannot be accepted from the ordinary saved receipt");
 });
