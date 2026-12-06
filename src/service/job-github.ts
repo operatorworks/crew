@@ -6,9 +6,11 @@ import { request as httpsRequest, Agent } from "node:https";
 import { lstat, mkdtemp, open, realpath, rm, writeFile, type FileHandle } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { z } from "zod";
+import { canonicalDigest } from "./canonical-json.ts";
+import { githubPublicationReadPlan, githubPublicationObservation, githubPublicationObservationMatches } from "./job-github-publication-contract.ts";
 import { githubRepositorySchema, githubBranchSchema as githubBranch } from "@birbcrew/client/contract";
 import { draftPullPlan, conversationCommentPlan, githubPrincipal, githubIssue, githubPull, githubConversationComment,
-  githubNetworkFailure, githubRepositoryName, githubPullBinding, githubRepositoryFacts, githubPublicationBody, reconcileDraftPull, reconcileConversationComment } from "./job-github-contract.ts";
+  githubNetworkFailure, githubRepositoryName, githubPullBinding, githubRepositoryFacts, githubPublicationBody, githubCompactPullFor, reconcileDraftPull, reconcileConversationComment } from "./job-github-contract.ts";
 
 export const githubApiVersion = "2026-03-10";
 const maximumResponseBytes = 8 * 1024 ** 2, maximumRequestBytes = 512 * 1024, maximumPages = 64;
@@ -51,7 +53,7 @@ export class JobGitHub {
         !metadata.isDirectory() || metadata.uid !== uid || (metadata.mode & 0o7777) !== 0o700 ||
         metadata.dev !== pinned.dev || metadata.ino !== pinned.ino || await realpath(this.config.directory) !== this.config.directory) throw conflict();
   }
-  private async invoke(method: "GET" | "POST",path: string,body: object | null = null) {
+  private async invoke(method: "GET" | "POST",path: string,body: object | null = null, missing: "refuse" | "absent" = "refuse") {
     await this.verifyDirectory();
     const directory = await mkdtemp(join(this.config.directory,".crew-gh-")), socket = join(directory,"api.sock");
     const payload = body === null ? Buffer.alloc(0) : Buffer.from(JSON.stringify(body)), token = this.config.token;
@@ -74,7 +76,7 @@ export class JobGitHub {
           headers: { Accept: "application/vnd.github+json", "X-GitHub-Api-Version": githubApiVersion, Authorization: `Bearer ${token}`,
             "User-Agent": "Crew-Broker", ...(body === null ? {} : { "Content-Type": "application/json", "Content-Length": payload.length }) } },result => {
           const status = result.statusCode ?? 0;
-          if (status < 200 || status >= 300) { result.resume(); reject(unavailable()); return; }
+          if ((status < 200 || status >= 300) && !(method === "GET" && missing === "absent" && status === 404)) { result.resume(); reject(unavailable()); return; }
           const chunks: Buffer[] = []; let bytes = 0;
           result.on("data",(chunk: unknown) => {
             if (!Buffer.isBuffer(chunk)) { upstream.destroy(unavailable()); return; }
@@ -111,6 +113,9 @@ export class JobGitHub {
       const parsed: unknown = JSON.parse(new TextDecoder("utf-8",{ fatal: true }).decode(observed.body));
       return { status: observed.status, link: observed.link, body: parsed };
     } catch (error) {
+      const absent = z.object({ status: z.literal(404) }).safeParse(response);
+      if (method === "GET" && missing === "absent" && calls === 1 && forwardFailure === undefined && absent.success)
+        return { status: 404, link: null, body: null };
       if (forwardFailure instanceof GitHubBrokerRefused) throw forwardFailure;
       if (forwardFailure instanceof Error) {
         const code=githubNetworkFailure.safeParse("code" in forwardFailure?forwardFailure.code:undefined);
@@ -144,12 +149,19 @@ export class JobGitHub {
     const facts = githubRepositoryFacts.parse((await this.invoke("GET",`/repos/${name}`)).body);
     if (facts.full_name.toLowerCase() !== name || facts.html_url !== `https://github.com/${facts.full_name}`) throw conflict(); return facts;
   }
-  async branch(input:unknown) {
+  private async branchObservation(input:unknown, missing: "refuse" | "absent") {
     const value=repositoryBranch.parse(input),ref=`refs/heads/${value.branch}`;
     const path=value.branch.split("/").map(encodeURIComponent).join("/");
-    const observed=branchReference.parse((await this.invoke("GET",`/repos/${githubRepositoryName(value.repository)}/git/ref/heads/${path}`)).body);
+    const response = await this.invoke("GET",`/repos/${githubRepositoryName(value.repository)}/git/ref/heads/${path}`,null,missing);
+    if (response.status === 404) return null;
+    const observed=branchReference.parse(response.body);
     if (observed.ref !== ref) throw conflict();
     return {ref,commit:{format:"sha1",hex:observed.object.sha}} as const;
+  }
+  async branch(input:unknown) {
+    const observed = await this.branchObservation(input,"refuse");
+    if (!observed) throw unavailable();
+    return observed;
   }
   async issue(input: unknown) {
     const value = repositoryNumber.parse(input), name = githubRepositoryName(value.repository);
@@ -181,6 +193,26 @@ export class JobGitHub {
   async comments(input: unknown) {
     const plan = repositoryNumber.parse(input);
     return this.pages(`/repos/${githubRepositoryName(plan.repository)}/issues/${plan.number}/comments?per_page=100&page=1`, githubConversationComment);
+  }
+  async readPublication(input: unknown) {
+    const plan = githubPublicationReadPlan.parse(input), principal = await this.principal(), repository = await this.repository(plan.repository);
+    if (plan.registration !== null && repository.id !== plan.registration.repositoryId) throw conflict();
+    const head = await this.branchObservation({ repository: plan.repository, branch: plan.head },"absent"),
+      base = await this.branch({ repository: plan.repository, branch: plan.base });
+    let pull: z.infer<typeof githubPublicationObservation>["pull"];
+    if (plan.registration !== null) {
+      pull = { kind: "registered", value: githubCompactPullFor(await this.pull({ repository: plan.repository, number: plan.registration.number })) };
+    } else {
+      const pulls = await this.pulls({ repository: plan.repository, head: plan.head, base: plan.base });
+      if (pulls.some(value => !githubPullBinding(value,plan.repository) || value.base.repo?.id !== repository.id || value.base.ref !== plan.base ||
+          value.head.repo?.id !== repository.id || value.head.repo.full_name.toLowerCase() !== githubRepositoryName(plan.repository) || value.head.ref !== plan.head)) throw conflict();
+      const scanDigest = canonicalDigest(pulls);
+      pull = pulls.length === 0 ? { kind: "absent", count: 0, scanDigest } : { kind: "unregistered", count: pulls.length, scanDigest };
+    }
+    const observation = githubPublicationObservation.parse({ version: 1, principal, repository,
+      head: head ?? { ref: `refs/heads/${plan.head}`, commit: null }, base, pull });
+    if (!githubPublicationObservationMatches(plan,observation)) throw conflict();
+    return observation;
   }
   async inspectDraft(input: unknown) {
     const plan = draftPullPlan.parse(input);

@@ -12,6 +12,8 @@ import { JobGitHub, GitHubBrokerRefused, githubApiVersion } from "../../src/serv
 import { draftPullPlan, conversationCommentPlan, githubPublicationBody, reconcileDraftPull, reconcileConversationComment,
   githubCompactPull, githubCompactPullFor, githubCompactComment, githubCompactCommentFor, githubTextContentFor, githubMetadataPolicy } from "../../src/service/job-github-contract.ts";
 import { createHash } from "node:crypto";
+import { canonicalDigest } from "../../src/service/canonical-json.ts";
+import { githubPublicationReadPlan, githubPublicationObservation, githubPublicationObservationMatches } from "../../src/service/job-github-publication-contract.ts";
 
 const token = "fixture_only_gh_token_without_live_access";
 const repository = githubRepositorySchema.parse({ host: "github.com", owner: "crew-fixture", name: "repository" });
@@ -53,6 +55,123 @@ test("compact publication records preserve exact content digests and identities 
   assert.equal(compactComment.id, comment.id); assert.equal(compactComment.issue_url, comment.issue_url);
   assert.ok(Buffer.byteLength(JSON.stringify(compactComment)) <= githubMetadataPolicy.compactBytes);
   assert.equal(githubCompactComment.safeParse({ ...compactComment, body }).success, false);
+});
+
+test("publication reads retain the principal and exact branches after a complete all-state scan", async t => {
+  const draft = prepared(), name = `${repository.owner}/${repository.name}`,
+    plan = githubPublicationReadPlan.parse({ repository, jobId: draft.jobId, head: draft.head, base: draft.base, registration: null });
+  let hasPull = false;
+  const f = await fixture(t,request => {
+    assert.equal(request.method,"GET");
+    if (request.path === "/user") return { status: 200, body: principal };
+    if (request.path === `/repos/${name}`) return { status: 200, body: { id: 99, full_name: name, html_url: `https://github.com/${name}`, default_branch: "different-default" } };
+    if (request.path.includes("/git/ref/heads/")) {
+      const head = request.path.endsWith(draft.head);
+      return { status: 200, body: { ref: `refs/heads/${head ? draft.head : draft.base}`, object: { type: "commit", sha: head ? draft.target.hex : "b".repeat(40) } } };
+    }
+    const url = new URL(`https://api.github.com${request.path}`);
+    assert.equal(url.searchParams.get("state"),"all"); assert.equal(url.searchParams.get("head"),`${repository.owner}:${draft.head}`);
+    assert.equal(url.searchParams.get("base"),draft.base);
+    if (url.searchParams.get("page") === "1") {
+      url.searchParams.set("page","2"); return { status: 200, body: [], headers: { Link: `<${url}>; rel="next"` } };
+    }
+    return { status: 200, body: hasPull ? [{ ...pull(draft), state: "closed" }] : [] };
+  });
+  const empty = await f.api.readPublication(plan);
+  assert.deepEqual(empty.principal,principal); assert.equal(empty.repository.id,99);
+  assert.deepEqual(empty.head,{ ref: `refs/heads/${draft.head}`, commit: draft.target });
+  assert.deepEqual(empty.base,{ ref: `refs/heads/${draft.base}`, commit: { format: "sha1", hex: "b".repeat(40) } });
+  assert.deepEqual(empty.pull,{ kind: "absent", count: 0, scanDigest: canonicalDigest([]) });
+  assert.equal(f.received.length,6); assert.equal(githubPublicationObservationMatches(plan,empty),true);
+  for (const changed of [
+    { ...empty, head: { ...empty.head, ref: "refs/heads/other-job" } },
+    { ...empty, base: { ...empty.base, ref: "refs/heads/other-base" } },
+    { ...empty, repository: { ...empty.repository, full_name: "foreign/repository" } },
+    { ...empty, repository: { ...empty.repository, html_url: "https://github.com/foreign/repository" } },
+    { ...empty, pull: { kind: "absent", count: 0, scanDigest: "f".repeat(64) } },
+  ]) assert.equal(githubPublicationObservationMatches(plan,githubPublicationObservation.parse(changed)),false);
+  hasPull = true;
+  const seen = await f.api.readPublication(plan);
+  assert.deepEqual(seen.pull,{ kind: "unregistered", count: 1, scanDigest: canonicalDigest([{ ...pull(draft), state: "closed" }]) });
+  assert.equal(f.received.length,12); await f.assertClean();
+});
+
+test("only an observed missing job branch becomes a null tip; failed reads and missing base remain unavailable", async t => {
+  const draft = prepared(), name = `${repository.owner}/${repository.name}`,
+    plan = githubPublicationReadPlan.parse({ repository, jobId: draft.jobId, head: draft.head, base: draft.base, registration: null });
+  let mode: "missing_head" | "head_denied" | "base_missing" | "later_page" = "missing_head";
+  const f = await fixture(t,request => {
+    assert.equal(request.method,"GET");
+    if (request.path === "/user") return { status: 200, body: principal };
+    if (request.path === `/repos/${name}`) return { status: 200, body: { id: 99, full_name: name, html_url: `https://github.com/${name}`, default_branch: "main" } };
+    if (request.path.endsWith(draft.head)) return { status: mode === "head_denied" ? 403 : 404, body: { message: "Owned head read response" } };
+    if (request.path.includes("/git/ref/heads/")) return mode === "base_missing" ? { status: 404, body: {} } :
+      { status: 200, body: { ref: `refs/heads/${draft.base}`, object: { type: "commit", sha: "b".repeat(40) } } };
+    if (mode === "later_page") {
+      const url = new URL(`https://api.github.com${request.path}`);
+      if (url.searchParams.get("page") === "2") return { status: 503, body: {} };
+      url.searchParams.set("page","2"); return { status: 200, body: [], headers: { Link: `<${url}>; rel="next"` } };
+    }
+    return { status: 200, body: [] };
+  });
+  const empty = await f.api.readPublication(plan);
+  assert.equal(empty.head.commit,null); assert.equal(empty.pull.kind,"absent");
+  for (const failure of ["head_denied","base_missing","later_page"] as const) {
+    mode = failure; await assert.rejects(f.api.readPublication(plan),GitHubBrokerRefused);
+  }
+  assert.ok(f.received.every(request => request.method === "GET")); await f.assertClean();
+});
+
+test("registered publication reads retain compact current PR facts without adopting another numeric identity", async t => {
+  const draft = prepared(), raw = { ...pull(draft), body: "\u0001".repeat(60000), draft: false, head: { ...pull(draft).head, sha: "c".repeat(40) } },
+    name = `${repository.owner}/${repository.name}`, plan = githubPublicationReadPlan.parse({ repository, jobId: draft.jobId, head: draft.head,
+      base: draft.base, registration: { id: raw.id, number: raw.number, nodeId: raw.node_id, repositoryId: 99 } });
+  let current = raw;
+  const f = await fixture(t,request => {
+    assert.equal(request.method,"GET");
+    if (request.path === "/user") return { status: 200, body: principal };
+    if (request.path === `/repos/${name}`) return { status: 200, body: { id: 99, full_name: name, html_url: `https://github.com/${name}`, default_branch: "main" } };
+    if (request.path.includes("/git/ref/heads/")) {
+      const head = request.path.endsWith(draft.head);
+      return { status: 200, body: { ref: `refs/heads/${head ? draft.head : draft.base}`, object: { type: "commit", sha: head ? current.head.sha : "b".repeat(40) } } };
+    }
+    assert.equal(request.path,`/repos/${name}/pulls/17`); return { status: 200, body: current };
+  });
+  const seen = await f.api.readPublication(plan);
+  assert.deepEqual(seen.pull,{ kind: "registered", value: githubCompactPullFor(raw) });
+  assert.ok(Buffer.byteLength(JSON.stringify(seen)) <= githubMetadataPolicy.compactBytes);
+  assert.equal(githubPublicationObservationMatches(plan,seen),true);
+  assert.equal(githubPublicationObservationMatches({ ...plan, registration: null },seen),false);
+  assert.equal(githubPublicationObservationMatches({ ...plan, registration: { id: raw.id, number: raw.number, nodeId: raw.node_id, repositoryId: 100 } },seen),false);
+  assert.equal(githubPublicationReadPlan.safeParse({ ...plan, head: "other-job" }).success,false);
+  assert.equal(githubPublicationReadPlan.safeParse({ ...plan, base: plan.head }).success,false);
+  for (const changed of [{ ...raw, id: raw.id + 1 }, { ...raw, node_id: "PR_other" }, { ...raw, base: { ...raw.base, repo: { id: 100, full_name: name } } }]) {
+    current = changed; await assert.rejects(f.api.readPublication(plan),GitHubBrokerRefused);
+  }
+  assert.equal(f.received.length,20); await f.assertClean();
+});
+
+test("publication scans reject foreign repository, branch and base sightings without inventing absence", async t => {
+  const draft = prepared(), raw = pull(draft), name = `${repository.owner}/${repository.name}`,
+    plan = githubPublicationReadPlan.parse({ repository, jobId: draft.jobId, head: draft.head, base: draft.base, registration: null });
+  let current = raw;
+  const f = await fixture(t,request => {
+    if (request.path === "/user") return { status: 200, body: principal };
+    if (request.path === `/repos/${name}`) return { status: 200, body: { id: 99, full_name: name, html_url: `https://github.com/${name}`, default_branch: "main" } };
+    if (request.path.includes("/git/ref/heads/")) {
+      const head = request.path.endsWith(draft.head);
+      return { status: 200, body: { ref: `refs/heads/${head ? draft.head : draft.base}`, object: { type: "commit", sha: head ? draft.target.hex : "b".repeat(40) } } };
+    }
+    return { status: 200, body: [current] };
+  });
+  for (const changed of [
+    { ...raw, head: { ...raw.head, ref: "other-job" } },
+    { ...raw, head: { ...raw.head, repo: { ...raw.head.repo, id: 100 } } },
+    { ...raw, head: { ...raw.head, repo: { ...raw.head.repo, full_name: "foreign/repository" } } },
+    { ...raw, base: { ...raw.base, ref: "other-base" } },
+    { ...raw, base: { ...raw.base, repo: { ...raw.base.repo, id: 100 } } },
+  ]) { current = changed; await assert.rejects(f.api.readPublication(plan),GitHubBrokerRefused); }
+  assert.ok(f.received.every(request => request.method === "GET")); await f.assertClean();
 });
 type Received = { path: string; method: string; authorization: string | undefined; version: string | string[] | undefined; body: unknown };
 type Reply = { status: number; body: unknown; headers?: Record<string,string>; disconnect?: boolean };
