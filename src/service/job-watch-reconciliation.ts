@@ -17,6 +17,7 @@ export function temporalJobWatchWake(client:Client){
 export class JobWatchReconciler {
   private readonly store:Pick<MemberStore,"transaction">;
   private readonly send:(input:Wakeup)=>Promise<void>;
+  private cursor:string|null=null;
   constructor(store:Pick<MemberStore,"transaction">,send:(input:Wakeup)=>Promise<void>){this.store=store;this.send=send;}
   private acknowledge(row:Wakeup){return this.store.transaction(async db=>{
     const result=await db.query(`DELETE FROM birbcrew_ts.job_watch_wakeups WHERE watch_id=$1 AND revision=$2`,[row.watchId,row.revision]);return result.rowCount??0;
@@ -29,10 +30,11 @@ export class JobWatchReconciler {
     const rows=await this.store.transaction(async db=>{
       const {rows:[control]}=await db.query("SELECT phase FROM birbcrew_ts.recovery_control WHERE singleton");if(control?.phase!=="active")return [];
       const {rows}=await db.query(`SELECT owner_id AS "ownerId",job_id AS "jobId",watch_id AS "watchId",revision::float8 AS revision
-        FROM birbcrew_ts.job_watch_wakeups ORDER BY watch_id LIMIT 64`);return rows.map(row=>wakeup.parse(row));
+        FROM birbcrew_ts.job_watch_wakeups ORDER BY (watch_id>$1::uuid) DESC NULLS LAST,watch_id LIMIT 64`,[this.cursor]);return rows.map(row=>wakeup.parse(row));
     });
     let acknowledged=0,unavailable=0;
     for(const row of rows){
+      this.cursor=row.watchId;
       try{if(!await this.settled(row))await this.send(row);acknowledged+=await this.acknowledge(row);}
       catch{if(await this.settled(row).catch(()=>false))acknowledged+=await this.acknowledge(row);else unavailable++;}
     }
