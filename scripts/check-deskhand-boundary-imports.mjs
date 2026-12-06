@@ -102,6 +102,7 @@ brokerProcessesConsumers.add(brokerReadDispatcher);
 brokerStateConsumers.add(brokerReadDispatcher);
 const brokerService = canonical(join(root, 'src/service/job-broker-service.ts'));
 const brokerServiceConsumers = new Set(['src/service/job-broker-initialize.ts', 'tests/proof/broker-dispatch-driver.mts', 'tests/service/job-broker-api.test.ts'].map(path => canonical(join(root, path))));
+brokerServiceConsumers.add(canonical(join(root,'tests/proof/broker-watch-driver.mts')));
 for (const consumers of [brokerProcessesConsumers, brokerStateConsumers, brokerCredentialConsumers, brokerCandidateConsumers, physicalStartConsumers]) consumers.add(brokerDispatcher);
 for (const consumers of [brokerProcessesConsumers, brokerStateConsumers, physicalStartConsumers]) consumers.add(canonical(join(root, 'src/service/job-broker-service.ts')));
 for (const consumers of [brokerSupervisorConsumers, brokerProcessesConsumers, brokerStateConsumers, brokerCredentialConsumers, brokerCandidateConsumers, physicalStartConsumers]) consumers.add(canonical(join(root, 'tests/proof/broker-dispatch-driver.mts')));

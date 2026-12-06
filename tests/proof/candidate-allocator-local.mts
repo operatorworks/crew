@@ -32,17 +32,18 @@ async function observedBirth(target: number) {
 let evidence: unknown;
 let sqlFixture: Awaited<ReturnType<typeof brokerDispatchDatabase>> | null = null;
 const publicationMode=process.argv.includes("--publication-stop") ? "stop" : process.argv.includes("--publication-workflow") ? "workflow" : process.argv.includes("--publication-draft") ? "draft" : process.argv.includes("--publication-reply") ? "reply" : process.argv.includes("--publication-controller") ? "controller" : process.argv.includes("--publication-cold") ? "cold" : process.argv.includes("--publication-renewal") ? "resume" : null;
-const dispatchMode = process.argv.includes("--broker-dispatch") || publicationMode!==null;
+const watchMode=process.argv.includes("--broker-watch");
+const dispatchMode = process.argv.includes("--broker-dispatch") || publicationMode!==null || watchMode;
 try {
-  if (dispatchMode) sqlFixture = await brokerDispatchDatabase({publication:publicationMode??undefined});
-  if(publicationMode)for(const path of execFileSync("git",["ls-files","-z","src/service","tests/service","tests/proof","packages/client/src","package.json","package-lock.json"],
+  if (dispatchMode) sqlFixture = await brokerDispatchDatabase({publication:publicationMode??undefined,watch:watchMode});
+  if(publicationMode || watchMode)for(const path of execFileSync("git",["ls-files","-z","src/service","tests/service","tests/proof","packages/client/src","package.json","package-lock.json"],
     {cwd:fileURLToPath(repository),encoding:"utf8",env:{PATH:process.env.PATH??""}}).split("\0").filter(Boolean))
     inputs.push({path,digest:hash(await readFile(new URL(path,repository)))});
   vm = await VM.create({ sandbox: { vmm: "qemu", qemuPath: qemu, accel: "kvm", cpu: "host", imagePath: image.assetDir, netEnabled: dispatchMode, autoRestart: false },
     ...(sqlFixture ? { tcp: { hosts: sqlFixture.mapping }, dns: { mode: "synthetic", syntheticHostMapping: "per-host" } } : {}),
     httpHooks, vfs: null, rootfs: { mode: "cow", size: "8G" }, tmpfs: {}, env: {}, cpus: 1, memory: "2G", startTimeoutMs: 60000 });
   await vm.start(); pid = z.int().positive().parse(vm.getHostPid()); birth = await observedBirth(pid); assert.ok(birth);
-  if(publicationMode)process.stderr.write(JSON.stringify({event:"owned_publication_vm_started",pid,birth})+"\n");
+  if(publicationMode || watchMode)process.stderr.write(JSON.stringify({event:"owned_publication_vm_started",pid,birth})+"\n");
   assert.equal((await stat(`/proc/${pid}`)).uid,process.getuid?.());
   const activeVm = vm;
   const hostPrograms = sqlFixture ? await stageBrokerPrograms(vm, "pinned") : [];
@@ -68,6 +69,8 @@ try {
   await source("tests/proof/checkout-stage-guest.mts");
   await source("tests/proof/candidate-allocator-server.mts");
   await source("tests/proof/broker-dispatch-guest.mts");
+  await source("tests/proof/broker-watch-proof-contract.ts");
+  if(watchMode)await source("tests/proof/broker-watch-driver.mts");
   await source("tests/proof/broker-gh-transport-guest.mts");
   await source("tests/proof/broker-ssh-guest.mts");
   await source("tests/proof/broker-resolver-guest.mts");
@@ -190,7 +193,7 @@ try {
   }
   // The extra Native/SQL journey has its own window alongside the existing
   // physical broker window; ordinary dispatch keeps its original deadline.
-  const brokerResult = await vm.exec(["/usr/bin/node", `${prefix}/tests/proof/candidate-allocator-guest.mts`, "--broker-workspaces", ...(sqlFixture ? ["--broker-dispatch"] : [])], { env: { NODE_OPTIONS: "", NODE_PATH: "" }, signal: AbortSignal.timeout(120000+(publicationMode ? 120000 : 0)) });
+  const brokerResult = await vm.exec(["/usr/bin/node", `${prefix}/tests/proof/candidate-allocator-guest.mts`, "--broker-workspaces", ...(sqlFixture ? ["--broker-dispatch"] : [])], { env: { NODE_OPTIONS: "", NODE_PATH: "" }, signal: AbortSignal.timeout(120000+(publicationMode || watchMode ? 120000 : 0)) });
   assert.equal(brokerResult.exitCode, 0, brokerResult.stderr);
   const brokerVerified = z.strictObject({ evidence: z.object({ privilegedCandidateAllocator: z.literal("passed"),
     brokerEvidence: z.object({ sharedProjectAndBudget: z.literal(true), exactPrivateRootAndCredentialOwnership: z.literal(true),
@@ -204,7 +207,7 @@ try {
 } finally {
   await vm?.close();
   if (pid) { for (let count = 0; count < 100 && await observedBirth(pid) === birth; count++) await delay(10); assert.notEqual(await observedBirth(pid),birth); }
-  if(publicationMode && pid)process.stderr.write(JSON.stringify({event:"owned_publication_vm_reaped",pid,birth})+"\n");
+  if((publicationMode || watchMode) && pid)process.stderr.write(JSON.stringify({event:"owned_publication_vm_reaped",pid,birth})+"\n");
   await rm(directory,{ recursive: true, force: true });
   await sqlFixture?.close();
 }

@@ -68,6 +68,7 @@
     "test:runtime:local": "node tests/proof/gondolin-local.mts",
     "test:runtime:allocator": "node tests/proof/candidate-allocator-local.mts",
     "test:runtime:broker-dispatch": "node tests/proof/candidate-allocator-local.mts --broker-dispatch",
+    "test:runtime:broker-watch": "node tests/proof/candidate-allocator-local.mts --broker-watch",
     "test:runtime:publication-recovery": "node tests/proof/candidate-allocator-local.mts --publication-renewal",
     "test:runtime:publication-controls": "node tests/proof/candidate-allocator-local.mts --publication-stop",
     "test:runtime:publication-workflow": "node tests/proof/candidate-allocator-local.mts --publication-workflow",

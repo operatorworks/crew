@@ -1,0 +1,15 @@
+import { z } from "zod";
+import { brokerWatchTarget } from "../../src/service/job-watch-broker-contract.ts";
+
+export const watchProofEndpoint=z.strictObject({endpoint:z.url(),token:z.string().min(1)});
+export const watchRootCommand=z.discriminatedUnion("kind",[
+  z.strictObject({kind:z.literal("initialize"),databaseUrl:z.url(),installationId:z.uuid(),instanceId:z.uuid()}),
+  z.strictObject({kind:z.enum(["dispatch","status","retire"]),target:brokerWatchTarget}),
+  z.strictObject({kind:z.literal("snapshot")}),
+  z.strictObject({kind:z.literal("shutdown")}),
+]);
+export const watchRootResponse=z.discriminatedUnion("kind",[
+  z.strictObject({kind:z.literal("waiting")}),
+  z.strictObject({kind:z.literal("command"),id:z.uuid(),command:watchRootCommand}),
+  z.strictObject({kind:z.enum(["done","failed"]),message:z.string()}),
+]);

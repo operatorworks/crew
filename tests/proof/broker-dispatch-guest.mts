@@ -1,5 +1,6 @@
 import { qualifyPublicationAuthority } from "./broker-publication-driver.mts";
 import { publicationProofEndpoint } from "./broker-publication-proof-contract.ts";
+import { watchProofEndpoint } from "./broker-watch-proof-contract.ts";
 import { brokerSshReceiver } from "./broker-ssh-guest.mts";
 import { gitObjectId } from "../../src/service/job-git-objects.ts";
 import { qualifyPublicResolver } from "./broker-resolver-guest.mts";
@@ -20,7 +21,7 @@ export async function qualifyBrokerDispatch(workspaces: z.infer<typeof workspace
   const base = "/var/lib/crew-candidate-allocator-proof", prefix = "/opt/crew-candidate-allocator";
   const cgroups = "/sys/fs/cgroup", cgroupRoot = join(cgroups, "crew-broker-dispatch-fixture");
   assert.notEqual((await statfs(cgroups)).type, 0x63677270);
-  const sql = z.object({ connectionString: z.string(), installationId: z.uuid(), instanceId: z.uuid(), syntheticGithubToken:z.string().regex(/^[A-Za-z0-9_-]{20,512}$/),publication:publicationProofEndpoint.optional() }).passthrough().parse(JSON.parse(await readFile("/run/crew-broker-dispatch-owned.json", "utf8")));
+  const sql = z.object({ connectionString: z.string(), installationId: z.uuid(), instanceId: z.uuid(), syntheticGithubToken:z.string().regex(/^[A-Za-z0-9_-]{20,512}$/),publication:publicationProofEndpoint.optional(),watch:watchProofEndpoint.optional() }).passthrough().parse(JSON.parse(await readFile("/run/crew-broker-dispatch-owned.json", "utf8")));
   if(sql.publication)return {publicationAuthority:await qualifyPublicationAuthority({endpoint:sql.publication,workspaces})};
   const state = join(base, "broker-state"), credentialsFile = join(base, "selected-hosts.yml"), path = join(base, "broker-config.json");
   const command = (file: string, args: string[]) => execFileSync(file, args, { env: {}, encoding: "utf8", timeout: 10000 });
@@ -55,6 +56,15 @@ export async function qualifyBrokerDispatch(workspaces: z.infer<typeof workspace
       dispatch: { cgroupRoot, credentialUid: 2000, credentialGid: 2000, launcher: prefix + "/bin/job-broker-launch", node: prefix + "/bin/node",
         worker: prefix + "/src/service/job-broker-worker.ts", readWorker: prefix + "/src/service/job-push-read-worker.ts", watchWorker: prefix + "/src/service/job-watch-worker.ts", programs: { credentialHelper: prefix + "/bin/job-git-credential", hooksDirectory: prefix + "/hooks" } },
       api: { socket: "/var/lib/crew-broker-api-proof/broker.sock", clientGid: 4000 } };
+    if(sql.watch){
+      await writeFile(path,JSON.stringify({base:serviceConfig,endpoint:sql.watch}),{mode:0o600});
+      child=spawn(prefix+"/bin/job-broker-service-launch",[state,prefix+"/bin/node",prefix+"/tests/proof/broker-watch-driver.mts",path],{env:{},stdio:["ignore","pipe","pipe"]});
+      closed=once(child,"close");let out="",err="";
+      child.stdout?.on("data",value=>{out+=value.toString();assert.ok(Buffer.byteLength(out)<32768);});
+      child.stderr?.on("data",value=>{err+=value.toString();assert.ok(Buffer.byteLength(err)<65536);});
+      await closed;assert.equal(child.exitCode,0,err);
+      return {watchAuthority:z.strictObject({actualRootWatch:z.literal("passed"),actualPrivateRemovals:z.literal(17)}).parse(JSON.parse(out))};
+    }
     async function initialize(value: unknown) {
       await writeFile(initializedConfig, JSON.stringify(value), { mode: 0o600 });
       const child = spawn(prefix + "/bin/job-broker-service-launch", [state, prefix + "/bin/node", prefix + "/src/service/job-broker-initialize.ts", initializedConfig], { env: {}, stdio: ["ignore", "pipe", "pipe"] });
