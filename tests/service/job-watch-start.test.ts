@@ -17,6 +17,9 @@ test("a watch row without acknowledged publication history cannot authorize a ph
   const claim=brokerWatchClaim.parse({version:1,target:{...f.key,readId:read.read.readId,sequence:read.read.sequence,
     requestDigest:read.read.requestDigest,registrationDigest:canonicalDigest(f.registration)},identity:{...epoch,policyDigest:"e".repeat(64)},
     slot:0,epoch:1,nonce:randomBytes(32).toString("hex"),handleDigest:randomBytes(32).toString("hex")});
+  const frontier=await starts.inspectWatchFrontier(claim.identity);
+  assert.deepEqual(frontier.slots,Array.from({length:4},(_,slot)=>({slot,epoch:0,claim:null,retirement:null})));
+  await assert.rejects(starts.inspectWatchFrontier({...claim.identity,instanceId:randomUUID()}),PhysicalStartRefused);
   await assert.rejects(starts.claimWatchRead(claim),PhysicalStartRefused);
   assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_watch_read_claims")).rows[0].n,0);
 });
@@ -87,6 +90,9 @@ test("watch launch authority commits once, preserves spent claims, and requires 
     assert.equal((await starts.claimWatchRead(next)).kind,"claimed");
     const nextAck=await settle(next);
     await starts.retireWatchRead({claim:next,certificateDigest:"c".repeat(64),acknowledgmentDigest:nextAck.observationDigest});
+    const frontier=await starts.inspectWatchFrontier(identity);
+    assert.equal(frontier.slots[0]?.epoch,2);assert.deepEqual(frontier.slots[0]?.claim,next);
+    assert.equal(frontier.slots[0]?.retirement?.certificateDigest,"c".repeat(64));
     await f.pool.query("ALTER TABLE birbcrew_ts.job_watch_read_claims DROP CONSTRAINT fixture_watch_commit");
 
     const held=await reserve(3);

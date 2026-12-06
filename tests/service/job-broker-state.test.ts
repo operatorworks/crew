@@ -15,6 +15,8 @@ import { brokerAttempt, brokerIntent, brokerTarget, brokerHandle, brokerPrepared
 import { effectCompletion, effectRetirement, retirementMatchesCompletion } from "../../src/service/job-effect-contract.ts";
 import { brokerHistoryPolicy, brokerPrivateRegistry } from "../../src/service/job-broker-history-contract.ts";
 import { syntheticAcknowledgedBrokerHistory } from "./job-broker-history-fixture.ts";
+import { brokerWatchJournal,brokerWatchReservation,brokerWatchAttempt,brokerWatchFrontier } from "../../src/service/job-watch-journal-contract.ts";
+import { jobWatchRegistration } from "../../src/service/job-watch-contract.ts";
 
 const executable = new URL("../../.proof/bin/job-runtime-launch", import.meta.url).pathname;
 const driver = new URL("../fixtures/job-broker-state.mts", import.meta.url);
@@ -72,6 +74,72 @@ async function reopen(f: Awaited<ReturnType<typeof fixture>>) {
   f.config.create = false; await writeFile(join(f.directory, "config.json"), JSON.stringify(f.config), { mode: 0o600 });
   const connection = await connect(f); assert.ok(connection.ready, connection.stderr()); return connection;
 }
+
+function watchReservation(){
+  const {receipt}=syntheticAcknowledgedBrokerHistory(),producer=brokerTarget.strip().parse(receipt.attempt),lease=receipt.certificate.plan.lease;
+  const key={ownerId:producer.ownerId,jobId:producer.jobId},identity={id:4321,number:17,nodeId:"PR_watch_journal",repositoryId:99};
+  const registration=jobWatchRegistration.parse({...key,bindingRevision:1,authorizationDigest:"1".repeat(64),
+    binding:{repository:{host:"github.com",owner:"fixture",name:"repository"},jobId:key.jobId,head:`codex/crew-${key.jobId}`,base:"main",registration:identity},
+    publication:{producer,completionDigest:"2".repeat(64),retirementDigest:"3".repeat(64),planDigest:"4".repeat(64),identity}});
+  return brokerWatchReservation.parse({target:{...key,watchId:randomUUID(),readId:randomUUID(),sequence:1,requestDigest:"5".repeat(64),registrationDigest:canonicalDigest(registration)},
+    registration,lease,bootId:randomUUID(),createdAt:new Date().toISOString()});
+}
+
+test("watch slots retain interrupted reads across SIGKILL and cannot recreate a launch permit from saved JSON",async()=>{
+  const f=await fixture();let current=await connect(f);
+  const frontier=brokerWatchFrontier.parse({installationId:f.config.installationId,instanceId:f.config.instanceId,policyDigest:f.config.policyDigest,
+    slots:Array.from({length:4},(_,slot)=>({slot,epoch:0,claim:null,retirement:null}))});
+  try{
+    assert.ok(current.ready,current.stderr());result(await current.call("watch-open",frontier));
+    const reservation=watchReservation(),first=z.object({kind:z.literal("reserved"),attempt:brokerWatchAttempt}).parse(result(await current.call("watch-reserve",reservation)));
+    assert.equal(first.attempt.intent.slot,0);assert.equal(first.attempt.intent.epoch,1);
+    assert.deepEqual(await current.call("watch-forged-begin",reservation.target.readId),{code:"broker_recovery_required"});
+    assert.equal(brokerWatchAttempt.parse(result(await current.call("watch-begin",reservation.target.readId))).phase.kind,"launching");
+    assert.deepEqual(await current.call("watch-begin",reservation.target.readId),{code:"broker_recovery_required"});
+    const source=receipts(f,intent()).handle,lease=reservation.lease,bootId=reservation.bootId;
+    const handle=brokerHandle.parse({...source,attemptId:reservation.target.readId,workspaceLeaseDigest:canonicalDigest(lease),credentialUid:lease.credentialUid,
+      supervisor:{...source.supervisor,bootId},worker:{...source.worker,bootId},
+      views:{...source.views,mode:"read_only",device:lease.device,projectId:lease.projectId,rootInode:lease.rootInode,hardBytes:lease.bytes,hardInodes:lease.inodes}});
+    const gated=brokerWatchAttempt.parse(result(await current.call("watch-handle",reservation.target,handle)));
+    assert.equal(gated.phase.kind,"gated");if(gated.phase.kind!=="gated")assert.fail();
+    const decision={kind:"claimed",claim:gated.phase.claim,claimedAt:new Date().toISOString()};
+    assert.deepEqual(await current.call("watch-spend",reservation.target,{...decision,kind:"spent"}),{code:"broker_recovery_required"});
+    result(await current.call("watch-spend",reservation.target,decision));
+    assert.deepEqual(await current.call("watch-spend",reservation.target,decision),{code:"broker_recovery_required"});
+    frontier.slots[0]={slot:0,epoch:1,claim:gated.phase.claim,retirement:null};
+    await current.kill();await writeFile(join(f.directory,"state/.watch-next"),"{interrupted write",{mode:0o600});
+    current=await reopen(f);result(await current.call("watch-open",frontier));
+    assert.ok(!(await readdir(join(f.directory,"state"))).includes(".watch-next"));
+    const replay=z.object({kind:z.literal("existing"),attempt:brokerWatchAttempt}).parse(result(await current.call("watch-reserve",reservation)));
+    assert.equal(replay.attempt.phase.kind,"interrupted");
+    assert.deepEqual(await current.call("watch-begin",reservation.target.readId),{code:"broker_recovery_required"});
+    for(let index=1;index<4;index++)result(await current.call("watch-reserve",watchReservation()));
+    assert.deepEqual(await current.call("watch-reserve",watchReservation()),{code:"broker_busy"});
+    const saved=brokerWatchJournal.parse(result(await current.call("watch-snapshot")));
+    assert.equal(saved.slots.length,4);assert.ok(saved.slots.every(slot=>slot.epoch===1 && slot.attempt!==null));
+    assert.ok((await readdir(join(f.directory,"state"))).includes("watch-instance.json"));
+  }finally{await current.kill();await rm(f.directory,{recursive:true,force:true});}
+});
+
+test("a missing or changed private watch journal cannot silently reset its slots",async()=>{
+  const f=await fixture();let current=await connect(f);
+  const frontier=brokerWatchFrontier.parse({installationId:f.config.installationId,instanceId:f.config.instanceId,policyDigest:f.config.policyDigest,
+    slots:Array.from({length:4},(_,slot)=>({slot,epoch:0,claim:null,retirement:null}))});
+  try{
+    const reservation=watchReservation();
+    const claimedFrontier={...frontier,slots:frontier.slots.map(slot=>slot.slot!==0?slot:{...slot,epoch:1,claim:{version:1,target:reservation.target,
+      identity:{installationId:f.config.installationId,instanceId:f.config.instanceId,policyDigest:f.config.policyDigest},slot:0,epoch:1,nonce:"7".repeat(64),handleDigest:"8".repeat(64)}})};
+    assert.deepEqual(await current.call("watch-open",claimedFrontier),{code:"broker_recovery_required"});
+    result(await current.call("watch-open",frontier));
+    const path=join(f.directory,"state/watch.json"),saved=await readFile(path);
+    await writeFile(path,"{}",{mode:0o600});
+    assert.deepEqual(await current.call("watch-snapshot"),{code:"broker_recovery_required"});
+    await writeFile(path,saved,{mode:0o600});
+    assert.deepEqual(await current.call("watch-snapshot"),{code:"broker_recovery_required"});
+    await current.kill();await unlink(path);current=await reopen(f);
+    assert.ok("code" in await current.call("watch-open",frontier));
+  }finally{await current.kill();await rm(f.directory,{recursive:true,force:true});}
+});
 
 test("a metadata-only unprivileged manager cannot create original retirement or publish history", async () => {
   const f = await fixture(), current = await connect(f);

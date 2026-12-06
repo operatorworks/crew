@@ -28,6 +28,10 @@ function fence(target: BrokerLaunchTarget, input: unknown) {
   return owner.fence({ target: binding, signal: cancellation.signal });
 }
 const gateWrites: string[] = [];
+type WatchJournal=Awaited<ReturnType<BrokerState["openWatchJournal"]>>;
+let watch:WatchJournal|null=null;
+const watchPermits=new Map<string,Extract<Awaited<ReturnType<WatchJournal["reserve"]>>,{kind:"reserved"}>["permit"]>();
+const watches=()=>{if(!watch)throw new Error("watch-not-open");return watch;};
 const gateDeliveries: Array<{ bytes: string; authority: string }> = [];
 function gate() {
   const pipe = new PassThrough(); pipe.on("data", bytes => {
@@ -40,11 +44,28 @@ process.stdout.write('{"ready":true}\n');
 for await (const line of createInterface({ input: process.stdin })) {
   const { action, value, extra } = z.strictObject({ action: z.enum(["environment", "snapshot", "private-snapshot", "adopt", "lookup", "lookup-read", "target", "reserve", "launch-check", "status", "handle", "spend", "running", "gate-writes", "gate-race", "exit", "complete", "ack", "seal", "uncertain", "discovered", "death", "quiesce", "supervised-inventory", "supervised-adopt", "supervised-terminate", "supervised-quiesce",
     "read-sync", "read-seal", "read-reserve", "read-status", "read-launching", "read-handle", "read-spend", "read-running", "read-exit", "read-complete", "read-unlaunched", "read-uncertain", "read-discovered", "read-death", "read-removing", "read-removed", "ack-reconciled",
-    "original-removing", "original-absent", "original-publish", "publication-grant", "publication-original"]),
+    "original-removing", "original-absent", "original-publish", "publication-grant", "publication-original",
+    "watch-open","watch-reserve","watch-begin","watch-forged-begin","watch-snapshot","watch-handle","watch-spend"]),
     value: z.unknown().optional(), extra: z.unknown().optional() }).parse(JSON.parse(line));
   try {
     let result: unknown;
     switch (action) {
+      case "watch-open": watch=await state.openWatchJournal(value);result=await watch.snapshot();break;
+      case "watch-snapshot":result=await watches().snapshot();break;
+      case "watch-reserve":{
+        const reserved=await watches().reserve(value);
+        if(reserved.kind==="reserved"){
+          const {permit,...publicResult}=reserved;watchPermits.set(permit.readId,permit);result=publicResult;
+        }else result=reserved;
+        break;
+      }
+      case "watch-begin":{
+        const readId=z.uuid().parse(value),permit=watchPermits.get(readId);watchPermits.delete(readId);
+        result=await watches().begin(permit??{readId});break;
+      }
+      case "watch-forged-begin":result=await watches().begin({readId:z.uuid().parse(value)});break;
+      case "watch-handle":result=await watches().retainHandle(value,extra);break;
+      case "watch-spend":result=await watches().spend(value,extra);break;
       case "environment": result = { uid: process.getuid?.(), gid: process.getgid?.(), groups: process.getgroups?.(), kernelGroups: /^Groups:[^\n]*$/m.exec(await readFile("/proc/self/status", "utf8"))?.[0].trim() ?? null,
         canary: process.env.CREW_BROKER_TEST_CANARY ?? null, inheritedCanaryFd: (await Promise.allSettled((await readdir("/proc/self/fd")).map(fd => readlink(`/proc/self/fd/${fd}`))))
           .some(link => link.status === "fulfilled" && link.value.endsWith("/inherited-canary")) }; break;

@@ -24,6 +24,7 @@ import { brokerOriginalRemovalPlan, brokerOriginalRemovalCertificate } from "./j
 import { brokerRetirementInspection } from "./job-broker-retirement-inspection.ts";
 import type { BrokerLaunchFence } from "./job-broker-launch-fence.ts";
 import { BrokerArchive, BrokerArchiveRefused } from "./job-broker-archive.ts";
+import { BrokerWatchJournal } from "./job-watch-journal.ts";
 
 const identity = brokerRegistryIdentity;
 const pendingRegistry = ".broker-next";
@@ -72,6 +73,7 @@ export class BrokerState {
   private readonly root: string;
   private value: Registry;
   private archive: BrokerArchive | null = null;
+  private watch: BrokerWatchJournal | null = null;
   private constructor(config: z.infer<typeof configuration>, value: Registry) {
     this.config = config; this.root = `/proc/self/fd/${config.lockDescriptor}`; this.value = value;
   }
@@ -212,6 +214,13 @@ export class BrokerState {
     return attempt;
   }
   async snapshot() { return this.serial(async () => structuredClone(brokerPublicRegistry(this.value))); }
+  async openWatchJournal(frontier:unknown) {
+    return this.serial(async()=>{
+      if(!this.watch)this.watch=await BrokerWatchJournal.open({root:this.root,identity:identity.strip().parse(this.config),frontier,
+        serial:operation=>this.serial(operation)});
+      return this.watch;
+    });
+  }
   async privateSnapshot() { return this.serial(async () => structuredClone(this.value)); }
   /** Root's private retirement owner supplies committed SQL facts and fresh
    * pinned physical evidence. Neither is accepted from the public socket. */

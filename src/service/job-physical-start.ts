@@ -13,6 +13,8 @@ import { brokerRetirementInspection } from "./job-broker-retirement-inspection.t
 import { codingJson } from "./coding-json.ts";
 import { brokerWatchClaim } from "./job-watch-broker-contract.ts";
 import { brokerWatchInspectionRequest,brokerWatchInspection,brokerWatchStartDecision,brokerWatchRetirementRequest } from "./job-watch-start-contract.ts";
+import { brokerWatchFrontier } from "./job-watch-journal-contract.ts";
+import { brokerRegistryIdentity } from "./job-broker-process-contract.ts";
 
 export class PhysicalStartRefused extends Error {
   constructor() { super("physical_start_unproven"); this.name = "PhysicalStartRefused"; }
@@ -24,6 +26,16 @@ export class PhysicalStartRefused extends Error {
 export class JobPhysicalStarts {
   private readonly pool: Pool;
   constructor(pool: Pool) { this.pool = pool; }
+  async inspectWatchFrontier(input:unknown) {
+    const identity=brokerRegistryIdentity.parse(input),client=await this.pool.connect().catch(()=>{throw new PhysicalStartRefused();});
+    try {
+      await client.query("BEGIN");
+      const {rows:[row]}=await client.query("SELECT birbcrew_ts.inspect_job_watch_frontier($1::jsonb) AS frontier",[JSON.stringify(identity)]);
+      const frontier=brokerWatchFrontier.parse(codingJson.read(row?.frontier));
+      if(canonicalDigest(brokerRegistryIdentity.strip().parse(frontier))!==canonicalDigest(identity))throw new PhysicalStartRefused();
+      await client.query("COMMIT");return frontier;
+    } catch {await client.query("ROLLBACK").catch(()=>{});throw new PhysicalStartRefused();}finally{client.release();}
+  }
   async inspectWatchRead(input:unknown) {
     const request=brokerWatchInspectionRequest.parse(input),client=await this.pool.connect().catch(()=>{throw new PhysicalStartRefused();});
     try {
