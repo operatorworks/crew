@@ -5,7 +5,7 @@ import { contentText, fauxAssistantMessage, fauxToolCall, type Context } from "@
 import { brokerWorkerFacts } from "../../../src/service/job-broker-facts.ts";
 import { gitObjectId, encodeGitCommit } from "../../../src/service/job-git-objects.ts";
 import { canonicalDigest } from "../../../src/service/canonical-json.ts";
-import { pushReadPermissionTarget } from "../../../src/service/job-push-readback-contract.ts";
+import { pushReadPermissionTarget } from "../../../src/service/job-publication-readback-contract.ts";
 import { codingJson } from "../../../src/service/coding-json.ts";
 import { effectCompletion, effectRetirement, retirementMatchesCompletion } from "../../../src/service/job-effect-contract.ts";
 import { operationEffectTarget, operationEffectAcknowledgment, operationEffectRetirement } from "../../../src/service/job-operation-effects.ts";
@@ -175,6 +175,31 @@ export async function checkoutJourney(input: { store: MemberStore; auth: DeviceA
       cardId: pushRecovery.cardId, version: pushRecovery.version, operationId: pushRecovery.operationId,
       evidenceDigest: pushRecovery.evidenceDigest, jobRevision: pushRecovery.jobRevision } }));
   await input.reconciler.flush();
+  for (const [nativeCallId, calls] of [["checkout-owned-draft", 12], ["checkout-owned-reply", 14]] as const) {
+    const card = await until(async () => {
+      const { rows: [row] } = await input.store.transaction(db => db.query(`SELECT card.body FROM birbcrew_ts.job_cards card
+        JOIN birbcrew_ts.job_operations operation ON operation.owner_id=card.owner_id AND operation.job_id=card.job_id
+          AND operation.operation_id::text=card.body->>'operationId'
+        WHERE card.owner_id=$1 AND card.job_id=$2 AND card.closed_at IS NULL AND card.body->>'kind'='recovery'
+          AND operation.native_call_id=$3`, [key.ownerId, key.jobId, nativeCallId]));
+      if (!row) return undefined; const card = recoveryCardSchema.parse(row.body);
+      return card.terminationProven && card.dispositions.includes("adopt_verified_result") ? card : undefined;
+    }, "Actual post-mutation metadata death and independent read-only recovery: " + nativeCallId, 120000);
+    await input.store.transaction(async db => {
+      const operation = await operations.get(db, { ownerId: key.ownerId, operationId: card.operationId });
+      const journal = await operations.pushReadback(db, { ...key, operationId: operation.operationId });
+      const execution = await executions.get(db, key);
+      assert.equal(operation.state.kind, "uncertain"); assert.equal(operation.generation, firstGeneration + calls - 1);
+      assert.equal(execution?.state.kind, "released"); assert.equal(input.requests(), before + calls);
+      assert.equal((await db.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_execution_slots WHERE job_id=$1", [key.jobId])).rows[0].n, 0);
+      assert.ok(journal?.verified); assert.equal(journal.version, 2); assert.equal(journal.probes.length, 1);
+      assert.equal(journal.probes[0]?.kind, "settled");
+    });
+    await input.auth.within(`Bearer ${input.bearer}`, (db, actor) => jobs.admit(db, actor, key.jobId, { commandId: randomUUID(),
+      action: { kind: "resolveRecovery", disposition: "adopt_verified_result", acknowledgePossibleDuplication: false,
+        cardId: card.cardId, version: card.version, operationId: card.operationId, evidenceDigest: card.evidenceDigest, jobRevision: card.jobRevision } }));
+    await input.reconciler.flush();
+  }
   await until(async () => {
     const execution = await input.store.transaction(db => executions.get(db, key));
     return execution?.generation === previous.generation + checkoutModelCalls && execution.state.kind === "released" && input.requests() === before + checkoutModelCalls || undefined;
@@ -264,11 +289,21 @@ export async function checkoutJourney(input: { store: MemberStore; auth: DeviceA
       assert.equal(operation.generation,firstGeneration+10+index);assert.equal(operation.delivered,true);
       assert.match(row.physical_start_nonce,/^[a-f0-9]{64}$/);
       const completed=effectCompletion.parse(operation.state),retired=effectRetirement.parse(codingJson.read(row.effect_result_receipt));
-      assert.equal(completed.version,2);if(completed.version!==2 || completed.evidence.backend!=="broker")assert.fail();
-      assert.equal(retirementMatchesCompletion(completed,retired),true);assert.deepEqual(completed.evidence.start,row.physical_receipt);
-      assert.equal(completed.evidence.death.procsEmpty,true);assert.equal(completed.evidence.handle.views.mode,index%2===0 ? "read_only" : "mutation");
+      assert.equal(retirementMatchesCompletion(completed,retired),true);
       assert.equal(completed.result.isError,false);assert.ok(operation.prepared?.backend==="broker" && operation.prepared.version===4);
-      const observed=completed.evidence.worker?.facts;assert.ok(observed);
+      let observed: z.infer<typeof brokerWorkerFacts>;
+      if (index % 2 === 0) {
+        assert.ok(completed.version === 2 && completed.evidence.backend === "broker");
+        assert.deepEqual(completed.evidence.start,row.physical_receipt); assert.equal(completed.evidence.death.procsEmpty,true);
+        assert.equal(completed.evidence.handle.views.mode,"read_only"); assert.ok(completed.evidence.worker);
+        observed = completed.evidence.worker.facts;
+      } else {
+        assert.ok(completed.version === 4); assert.deepEqual(completed.evidence.original.start,row.physical_receipt);
+        assert.equal(completed.evidence.original.handle.views.mode,"mutation"); assert.equal(completed.evidence.original.death.procsEmpty,true);
+        assert.equal(completed.evidence.read.handle.views.mode,"read_only"); assert.deepEqual(completed.evidence.read.exit,{kind:"exit",code:0});
+        assert.equal(completed.evidence.read.start.nonce === completed.evidence.original.start.nonce,false);
+        assert.ok(completed.evidence.read.observation.kind === "verified"); observed = completed.evidence.read.observation.facts;
+      }
       if(operation.prepared.kind!=="read_publication_state") {
         const expectedBody=githubPublicationBody(operation.prepared.recipe.plan),fingerprint={utf8Bytes:Buffer.byteLength(expectedBody),sha256:createHash("sha256").update(expectedBody).digest("hex")};
         if(observed.kind==="publication_draft")assert.deepEqual(observed.pull.body,fingerprint);
@@ -292,10 +327,18 @@ export async function checkoutJourney(input: { store: MemberStore; auth: DeviceA
   assert.deepEqual(removedRead.phase.receipt, pushed.evidence.read, "Physical removal retains the entire immutable read receipt");
   assert.equal((await input.effects.readRetire(pushReadPermissionTarget(pushed.evidence.read.permission))).kind, "removed", "Repeated retirement rechecks physical absence");
   for(const operation of [saved.qualified,saved.notRun,saved.committed,saved.pushed,saved.refrozen,...saved.metadata]) {
+    const completion = effectCompletion.parse(operation.state);
+    if (completion.version === 4) {
+      const status = await input.effects.status(operationEffectTarget(operation)); assert.ok(status.backend === "broker");
+      const reader = status.attempt.reads?.find(probe => probe.permission.probeId === completion.evidence.read.permission.probeId);
+      assert.ok(reader?.physical?.kind === "removed" && reader.phase.kind === "completed");
+      assert.deepEqual(reader.phase.receipt, completion.evidence.read);
+      assert.equal((await input.effects.readRetire(pushReadPermissionTarget(completion.evidence.read.permission))).kind,"removed");
+    }
     const acknowledged=await input.effects.acknowledge(operationEffectAcknowledgment(operation));
     const retirement = operationEffectRetirement(operation, acknowledged);
     assert.equal(retirementMatchesCompletion(effectCompletion.parse(operation.state),retirement),true);
-    if (retirement.version === 3) {
+    if (retirement.version !== 2) {
       await input.store.transaction(db => operations.acknowledgeEffectResult(db, { ownerId: key.ownerId, observation: retirement }));
       assert.deepEqual(await input.store.transaction(db => operations.get(db, { ownerId: key.ownerId, operationId: operation.operationId })), operation);
     }
@@ -317,6 +360,7 @@ export async function checkoutJourney(input: { store: MemberStore; auth: DeviceA
     actualReadonlyQualificationContainer:true,sourceWriteRefused:true,freshOutputsWritable:true,treeBoundReportDelivered:true,notRunWithoutContainer:true,
     actualBrokerCommit:true,actualBrokerPush:true,postMutationDeathRecoveredBySeparateReadonlyNativeWorker:true,verifiedPushAdoptedByOwner:true,fullPushAckRepeatedAfterNewGeneration:true,winningReaderPhysicallyRemovedAfterCommittedAcknowledgment:true,immutableReadReceiptRetainedAfterRemoval:true,repeatedRetirementVerifiedAbsence:true,publishedBranch:`codex/crew-${key.jobId}`,publishedTarget:saved.publishedTarget,committedSourceRetained:true,refreezeUsesCommittedTrackedSource:true,
     actualBrokerPublicationReads:true,actualBrokerDraftCreation:true,actualBrokerConversationReply:true,literalPublicationBodiesMatched:true,
+    draftAndReplyLostResponsesRecoveredBySeparateReadonlyWorkers:true,metadataOriginalDeathProven:true,metadataOwnerAdoptionAndFullAck:true,metadataSelectedReadersPhysicallyRemoved:true,
     actualRootCandidate: saved.candidate, rootCopyRecoveredAfterServiceDeath: true, verifiedCandidateAdoptedByOwner: true,
     retiredReadbackAndRepeatedAckPreservedResult: true, staleSqlAckRefused: true, existingAllocatedJobReused: true, containerId: saved.containerId };
 }

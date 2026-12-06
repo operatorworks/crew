@@ -13,7 +13,7 @@ import { brokerPushReadProbe, brokerPushReadTerminal } from "../../src/service/j
 import { brokerArchiveAlias, brokerArchiveAliasMatchesReceipt, brokerNeverLaunchedAbsence, brokerPrivateRegistry } from "../../src/service/job-broker-history-contract.ts";
 import { syntheticColdReceipt } from "./job-broker-history-fixture.ts";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
-import { pushReadPermission, pushReadPermissionTarget, pushReadReceipt, pushReconciledCompletion, pushReconciledRetirement, reconciledPushResult, verifiedPushReadReceipt } from "../../src/service/job-push-readback-contract.ts";
+import { pushReadPermission, pushReadPermissionTarget, pushReadReceipt, pushReconciledCompletion, pushReconciledRetirement, reconciledPushResult, verifiedPushReadReceipt } from "../../src/service/job-publication-readback-contract.ts";
 import { brokerWorkspaceLease } from "../../src/service/job-workspace-contract.ts";
 import { brokerReadRemovalPlan, brokerReadRemovalCertificate } from "../../src/service/job-broker-read-removal-contract.ts";
 

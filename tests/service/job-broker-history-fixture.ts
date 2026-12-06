@@ -5,7 +5,7 @@ import { effectCompletion, effectRetirement } from "../../src/service/job-effect
 import { brokerRetirementInspection } from "../../src/service/job-broker-retirement-inspection.ts";
 import { brokerColdReceipt, brokerNeverLaunchedAbsence } from "../../src/service/job-broker-history-contract.ts";
 import { brokerOriginalRemovalPlan } from "../../src/service/job-broker-original-removal-contract.ts";
-import { pushReadPermissionTarget } from "../../src/service/job-push-readback-contract.ts";
+import { pushReadPermissionTarget } from "../../src/service/job-publication-readback-contract.ts";
 import { syntheticPushReadback } from "./job-push-readback-fixture.ts";
 
 const signed = <T extends object>(value: T) => ({ ...value, evidenceDigest: canonicalDigest(value) });

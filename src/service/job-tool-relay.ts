@@ -15,7 +15,7 @@ import { captureToolProgress } from "./job-tool-progress.ts";
 import { prepareCandidateSource } from "./job-candidate-source.ts";
 import { jobPreparationInput } from "./job-preparation-input.ts";
 import { preparePublicationSource } from "./job-publication-source.ts";
-import { pushReadPermissionTarget } from "./job-push-readback-contract.ts";
+import { pushReadPermissionTarget } from "./job-publication-readback-contract.ts";
 
 const scope = effectScope.extend({ ownerId: z.string().min(1).max(256) });
 const proposal = scope.extend({ episodeId: z.uuid(), nativeCallId: z.string().min(1).max(256), request: codingToolRequest });
@@ -130,7 +130,7 @@ export class JobToolRelay {
     }
     const receipt = operationEffectRetirement(saved, observed);
     await this.store.transaction(db => this.journal.acknowledgeEffectResult(db, { ownerId: value.ownerId, observation: receipt }));
-    if (saved.state.version === 3) {
+    if (saved.state.version !== 2) {
       const result = await this.effects.readRetire(pushReadPermissionTarget(saved.state.evidence.read.permission));
       if (result.kind !== "removed") throw new OperationRefused("recovery_required");
     }

@@ -8,7 +8,7 @@ import type { BrokerReadDispatch } from "./job-broker-read-dispatch.ts";
 import { BrokerRemovalSession, BrokerRemovalFailure } from "./job-broker-removal.ts";
 import { brokerReadRemovalPlan, brokerReadRemovalCertificate, brokerReadRetirementResult } from "./job-broker-read-removal-contract.ts";
 import { brokerPushReadTerminal } from "./job-broker-read-state-contract.ts";
-import { pushReadTarget, pushReadPermissionTarget } from "./job-push-readback-contract.ts";
+import { pushReadTarget, pushReadPermissionTarget } from "./job-publication-readback-contract.ts";
 
 type Target = z.infer<typeof pushReadTarget>;
 type Result = z.infer<typeof brokerReadRetirementResult>;

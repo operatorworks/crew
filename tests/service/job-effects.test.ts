@@ -13,7 +13,7 @@ import { brokerCoverage, brokerApiReplies } from "../../src/service/job-broker-a
 import { brokerWorkspaceScope, brokerWorkspacePreparation } from "../../src/service/job-broker-contract.ts";
 import { candidateRegistry, candidateServiceCoverage, candidateControlRequest, candidateControlReplyMatches, adoptCandidateAuthority, sealCandidateAuthority, acknowledgeCandidate } from "../../src/service/job-candidate-lifecycle.ts";
 import { syntheticPushReadback } from "./job-push-readback-fixture.ts";
-import { pushReadPermission, pushReadPermissionTarget } from "../../src/service/job-push-readback-contract.ts";
+import { pushReadPermission, pushReadPermissionTarget } from "../../src/service/job-publication-readback-contract.ts";
 
 function runtimeRequest(scope: { jobId: string; generation: number }) {
   const request = codingToolRequest.parse({ kind: "read", path: "README.md" }), prepared = prepareWorkspaceOperation("read");

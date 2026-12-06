@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { pushReadbackPolicy } from "../../src/service/job-push-readback-contract.ts";
+import { pushReadbackPolicy } from "../../src/service/job-publication-readback-contract.ts";
 import { spawn, execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { createInterface } from "node:readline";

@@ -3,7 +3,7 @@ import { createInterface } from "node:readline";
 import { BrokerState, BrokerStateRefused } from "../../src/service/job-broker-state.ts";
 import { BrokerLaunchSeals, type BrokerLaunchTarget } from "../../src/service/job-broker-launch-fence.ts";
 import { brokerTarget } from "../../src/service/job-broker-contract.ts";
-import { pushReadPermission, pushReadPermissionTarget, pushReadTarget } from "../../src/service/job-push-readback-contract.ts";
+import { pushReadPermission, pushReadPermissionTarget, pushReadTarget } from "../../src/service/job-publication-readback-contract.ts";
 import { BrokerSupervision } from "../../src/service/job-broker.ts";
 import { BrokerProcesses } from "../../src/service/job-broker-processes.ts";
 import { z } from "zod";

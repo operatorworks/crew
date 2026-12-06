@@ -4,7 +4,7 @@ import test from "node:test";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { brokerOriginalRemovalPlan, brokerOriginalRemovalCertificate } from "../../src/service/job-broker-original-removal-contract.ts";
 import { brokerReadRemovalPlan, brokerReadRemovalPolicy } from "../../src/service/job-broker-read-removal-contract.ts";
-import { pushReadPermissionTarget } from "../../src/service/job-push-readback-contract.ts";
+import { pushReadPermissionTarget } from "../../src/service/job-publication-readback-contract.ts";
 import { syntheticPushReadback } from "./job-push-readback-fixture.ts";
 
 const signed = <T extends object>(value: T) => ({ ...value, evidenceDigest: canonicalDigest(value) });

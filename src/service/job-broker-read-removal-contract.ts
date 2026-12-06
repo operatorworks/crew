@@ -3,7 +3,7 @@ import { canonicalDigest } from "./canonical-json.ts";
 import { brokerDeath, brokerHandle } from "./job-broker-process-contract.ts";
 import { brokerResourcePolicy } from "./job-broker-launch-contract.ts";
 import { brokerWorkspaceLease } from "./job-workspace-contract.ts";
-import { pushReadTarget, pushReadbackPolicy } from "./job-push-readback-contract.ts";
+import { pushReadTarget, pushReadbackPolicy } from "./job-publication-readback-contract.ts";
 
 const digest = z.string().regex(/^[a-f0-9]{64}$/), inode = z.string().regex(/^[1-9][0-9]{0,19}$/);
 const device = z.string().regex(/^(?:0|[1-9][0-9]{0,19})$/);

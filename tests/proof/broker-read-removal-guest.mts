@@ -8,7 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { z } from "zod";
 import type { BrokerProcesses } from "../../src/service/job-broker-processes.ts";
 import type { brokerWorkspaceLease } from "../../src/service/job-workspace-contract.ts";
-import { pushReadReceipt } from "../../src/service/job-push-readback-contract.ts";
+import { pushReadReceipt } from "../../src/service/job-publication-readback-contract.ts";
 import { BrokerRemovalSession } from "../../src/service/job-broker-removal.ts";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { brokerReadRemovalCertificate, type brokerReadRemovalPlan } from "../../src/service/job-broker-read-removal-contract.ts";

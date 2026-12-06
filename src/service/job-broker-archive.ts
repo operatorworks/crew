@@ -5,7 +5,7 @@ import { z } from "zod";
 import { canonicalDigest } from "./canonical-json.ts";
 import { brokerIntent, brokerRegistryIdentity, brokerTarget } from "./job-broker-contract.ts";
 import { brokerArchiveAlias, brokerArchiveAliasMatchesReceipt, brokerColdReceipt, brokerHistoryPolicy, brokerPrivateRegistry } from "./job-broker-history-contract.ts";
-import { pushReadPermissionTarget, pushReadbackPolicy } from "./job-push-readback-contract.ts";
+import { pushReadPermissionTarget, pushReadbackPolicy } from "./job-publication-readback-contract.ts";
 
 const configuration = brokerRegistryIdentity.extend({ directory: z.string().refine(value => isAbsolute(value) && value !== "/"),
   lockDescriptor: z.int().min(3).max(64) });

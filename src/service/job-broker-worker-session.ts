@@ -25,6 +25,11 @@ export async function requireBrokerWorkerProgram(path: string, executable: boole
   const metadata = await lstat(path);
   if (metadata.uid !== 0 || (metadata.mode & 0o022) || (executable ? !metadata.isFile() || !(metadata.mode & 0o111) : !metadata.isDirectory())) throw refused();
 }
+export async function requireBrokerGitHubProgram() {
+  await requireBrokerWorkerProgram("/usr/bin/gh",true);
+  const version=await execute("/usr/bin/gh",["--version"],{env:brokerWorkerEnvironment,timeout:10000,killSignal:"SIGKILL",maxBuffer:8192});
+  if(!version.stdout.startsWith("gh version 2.106.0 "))throw refused();
+}
 async function privateFile(name: string, bytes: string) {
   const path = join(root, "home", name), file = await open(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
   try { await file.writeFile(bytes); } finally { await file.close(); } return path;

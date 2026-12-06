@@ -59,7 +59,7 @@ export async function startOwnedBroker({ workspaces, installationId, executionUi
   try {
     const { startOwnedPublicationGitHub } = await import(pathToFileURL(join(source, 'tests/proof/job-runtime/publication-github.mts')).href);
     publication = await startOwnedPublicationGitHub({ token: 'fixture_only_never_a_live_operator_token_123456', port: 443, output,
-      base: receiver.commit.hex, branch: ref => receiver.branch(ref) },gh);
+      interruptMetadata: Boolean(publicationFault), base: receiver.commit.hex, branch: ref => receiver.branch(ref) },gh);
     const config = { version: 1, ...epoch, directory: state, databaseUrl, executionUid, workspaces,
       credentials: { credentialUid: 2000, github: { kind: 'gh_hosts_file', path: credentialsPath, ownerUid, account: 'fixture' }, ssh: receiver.credentialSource },
       dispatch: { cgroupRoot, credentialUid: 2000, credentialGid: 2000, launcher: join(bin, 'job-broker-launch'), node: brokerNode,
@@ -165,7 +165,7 @@ export async function startOwnedBroker({ workspaces, installationId, executionUi
       await ready(manager);
       if (publicationFault) {
         const { startPublicationFault } = await import(pathToFileURL(join(source, 'tests/proof/job-runtime/publication-fault.mts')).href);
-        fault = await startPublicationFault({ fault: publicationFault, registryPath: join(state, 'broker.json'), cgroupRoot, output, receiver,
+        fault = await startPublicationFault({ fault: publicationFault, registryPath: join(state, 'broker.json'), cgroupRoot, output, receiver, publication,
           async crashManager(signal) {
             signal.throwIfAborted(); assert.equal(manager.closed, false);
             process.kill(manager.child.pid, 'SIGKILL');

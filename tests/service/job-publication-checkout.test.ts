@@ -44,8 +44,9 @@ import { qualifyNativeNotRun, nativeNotRunCheck } from "./job-qualification-nati
 
 // Native proposals, SQL admission/first-start/completion/ACK and delivery are
 // real. Physical producer/runtime receipts are controlled fault injection.
-for (const [outcomeKind, recovery, unclaimedProducer, preparationOverflow, workflow, prewriteRefusal, independentRead] of [
+for (const [outcomeKind, recovery, unclaimedProducer, preparationOverflow, workflow, prewriteRefusal, independentRead, metadataRecovery] of [
   ["installed", false, false, false, "none", false, false],
+  ["installed", false, false, false, "none", false, false, true],
   ["workspace_not_empty", false, false, false, "none", false, false],
   ["import_refused", false, false, false, "none", false, false],
   ["installed", true, false, false, "none", false, false],
@@ -57,7 +58,7 @@ for (const [outcomeKind, recovery, unclaimedProducer, preparationOverflow, workf
   ["installed", false, false, false, "none", false, "pause"],
   ["installed", false, false, false, "none", false, "stop"],
   ...(["approve", "reject", "expire", "paused", "stop"] as const).map(choice => ["installed", false, false, false, choice, false, false] as const),
-] as const) test(`checkout ${unclaimedProducer ? "refuses an unclaimed producer" : `journals ${outcomeKind}${recovery ? " through owner recovery" : ""}${preparationOverflow ? " with an oversized freeze preparation" : ""}`} against the exact retired fetch (${workflow} workflow approval${prewriteRefusal ? ", prewrite refusal" : ""}${independentRead === "adopt" ? ", independent semantic adoption" : typeof independentRead === "string" ? ", reader " + independentRead : independentRead ? ", independent reader claim" : ""})`, async t => {
+] as const) test(`checkout ${unclaimedProducer ? "refuses an unclaimed producer" : `journals ${outcomeKind}${recovery ? " through owner recovery" : ""}${preparationOverflow ? " with an oversized freeze preparation" : ""}`} against the exact retired fetch (${workflow} workflow approval${prewriteRefusal ? ", prewrite refusal" : ""}${metadataRecovery ? ", lost metadata responses" : ""}${independentRead === "adopt" ? ", independent semantic adoption" : typeof independentRead === "string" ? ", reader " + independentRead : independentRead ? ", independent reader claim" : ""})`, async t => {
   let fetchOperationId: string | null = null;
   let freezeRequested = false;
   let qualificationCandidateId: string | null = null;
@@ -372,7 +373,7 @@ for (const [outcomeKind, recovery, unclaimedProducer, preparationOverflow, workf
         const frozenAgain = await qualifyNativeFreeze({ f, scope: refreezeScope, source: tracked, manifest: committedManifest, root: captureRoot, epoch, preparationOverflow: false });
         assert.ok(frozenAgain); assert.equal(frozenAgain.treeDigest,candidate.treeDigest); assert.equal(frozenAgain.entries,selectedNewPaths.length+1);
         if (workflow === "none" && !prewriteRefusal && !independentRead) {
-          const metadata = await qualifyNativeMetadata({ f, scope: refreezeScope, epoch, test: t,
+          const metadata = await qualifyNativeMetadata({ f, scope: refreezeScope, epoch, test: t, recoverLostWrites: metadataRecovery,
             propose(request,nativeCallId) { metadataCall = { request, nativeCallId }; } });
           metadataProposals = metadata.proposals;
         }

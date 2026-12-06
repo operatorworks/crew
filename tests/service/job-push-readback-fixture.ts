@@ -5,7 +5,7 @@ import { brokerHandle, brokerDeath } from "../../src/service/job-broker-process-
 import { brokerResourcePolicy } from "../../src/service/job-broker-launch-contract.ts";
 import { brokerWorkspaceLease } from "../../src/service/job-workspace-contract.ts";
 import { pushOriginalEvidence, pushReadPermission, pushReadPermissionTarget, verifiedPushReadReceipt,
-  pushReconciledCompletion, reconciledPushResult } from "../../src/service/job-push-readback-contract.ts";
+  pushReconciledCompletion, reconciledPushResult } from "../../src/service/job-publication-readback-contract.ts";
 
 /** Controlled receipt metadata for contract/SQL tests, never physical proof. */
 export function syntheticPushReadback(input: { exit?: z.infer<typeof pushOriginalEvidence>["exit"]; maximal?: boolean; noop?: boolean; leaseRoot?: string } = {}) {

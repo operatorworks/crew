@@ -13,8 +13,8 @@ import { brokerReadSeal } from "./job-broker-read-contract.ts";
 import { brokerReadRemovalPolicy, brokerReadRemovalPlan, brokerReadRemovalCertificate } from "./job-broker-read-removal-contract.ts";
 import { brokerPushReadProbe, brokerPushReadLost, brokerPushReadUnproven, brokerPushReadTerminal, type BrokerPushReadProbe } from "./job-broker-read-state-contract.ts";
 import { pushReadRetirementInspection } from "./job-push-read-retirement-contract.ts";
-import { pushOriginalEvidence, pushReadbackPolicy, pushReadPermission, pushReadPermissionTarget, pushReadTarget,
-  pushReadStartDecision, pushReadReceipt, pushReadJournalProbe, pushReadNeverLaunchedReceipt, pushReconciledCompletion, pushReconciledRetirement } from "./job-push-readback-contract.ts";
+import { pushOriginalEvidence, pushReadbackPolicy, publicationReadPermission, pushReadPermissionTarget, pushReadTarget,
+  pushReadStartDecision, publicationReadReceipt, publicationReadJournalProbe, publicationReadNeverLaunchedReceipt, publicationReconciledCompletion, publicationReconciledRetirement } from "./job-publication-readback-contract.ts";
 
 import { brokerPrivateRegistry, brokerPublicRegistry, brokerRegistryGrowthBytes, brokerHistoryPolicy, brokerColdReceipt, brokerNeverLaunchedAbsence, brokerOriginalGcSlot } from "./job-broker-history-contract.ts";
 import { brokerOriginalRemovalPlan, brokerOriginalRemovalCertificate } from "./job-broker-original-removal-contract.ts";
@@ -407,7 +407,7 @@ export class BrokerState {
     return { attempt, probe };
   }
   lookupRead(input: unknown) {
-    const permission = pushReadPermission.parse(input), target = pushReadPermissionTarget(permission);
+    const permission = publicationReadPermission.parse(input), target = pushReadPermissionTarget(permission);
     return this.historical({ kind: "read", target }, async receipts => {
       const attempt = this.historicalAttempt(target.original, receipts);
       if (!attempt.reads?.some(probe => probe.permission.probeId === target.probeId)) return null;
@@ -419,7 +419,7 @@ export class BrokerState {
     await this.replaceHot(attempt, { ...attempt, reads: attempt.reads?.map(prior => prior.permission.probeId === target.probeId ? parsed : prior) });
     return structuredClone(parsed);
   }
-  private readAdmitted(permission: z.infer<typeof pushReadPermission>) {
+  private readAdmitted(permission: z.infer<typeof publicationReadPermission>) {
     const authority = this.authority(permission.original);
     if (authority.phase !== "quiesced" || !authority.readAdmission || authority.readAdmission.pending ||
       authority.readAdmission.sealedThrough >= permission.readEpoch) return hold();
@@ -446,7 +446,7 @@ export class BrokerState {
     });
   }
   reserveRead(input: unknown, fence: BrokerLaunchFence) {
-    const permission = pushReadPermission.parse(input), target = pushReadPermissionTarget(permission);
+    const permission = publicationReadPermission.parse(input), target = pushReadPermissionTarget(permission);
     return this.historical({ kind: "read", target }, async receipts => {
       const attempt = this.historicalAttempt(permission.original, receipts), prior = attempt.reads?.find(probe => probe.permission.probeId === permission.probeId);
       if (prior) return { fresh: false, probe: structuredClone(this.historicalRead(target, receipts).probe) };
@@ -457,7 +457,8 @@ export class BrokerState {
       this.authority(permission.original);
       if (attempt.reads?.some(brokerPushReadUnproven)) return refuse("broker_busy");
       const phase = attempt.phase;
-      if (attempt.prepared.version !== 3 || phase.kind !== "uncertain" || phase.launch.kind !== "spent" || !phase.death ||
+      if ((permission.version === 1 ? attempt.prepared.version !== 3 : attempt.prepared.version !== 4 || attempt.prepared.kind === "read_publication_state") ||
+        phase.kind !== "uncertain" || phase.launch.kind !== "spent" || !phase.death ||
         permission.installationId !== this.value.installationId || permission.instanceId !== this.value.instanceId) return hold();
       const original = pushOriginalEvidence.parse({ target: permission.original, handle: phase.launch.handle, start: phase.launch.start,
         exit: phase.closeObservation ?? { kind: "unobserved" }, death: phase.death });
@@ -559,7 +560,7 @@ export class BrokerState {
     });
   }
   completeRead(input: unknown, receiptInput: unknown) {
-    const target = pushReadTarget.parse(input), receipt = pushReadReceipt.parse(receiptInput);
+    const target = pushReadTarget.parse(input), receipt = publicationReadReceipt.parse(receiptInput);
     return this.serial(async () => {
       const { probe } = this.readHotProbe(target), { phase } = probe;
       if (phase.kind === "completed" && canonicalDigest(phase.receipt) === canonicalDigest(receipt)) return structuredClone(probe);
@@ -570,7 +571,7 @@ export class BrokerState {
     });
   }
   completeReadUnlaunched(input: unknown, receiptInput: unknown, withdrawnInput: unknown) {
-    const target = pushReadTarget.parse(input), receipt = pushReadNeverLaunchedReceipt.parse(receiptInput), withdrawn = pushReadJournalProbe.parse(withdrawnInput);
+    const target = pushReadTarget.parse(input), receipt = publicationReadNeverLaunchedReceipt.parse(receiptInput), withdrawn = publicationReadJournalProbe.parse(withdrawnInput);
     return this.serial(async () => {
       const { probe } = this.readHotProbe(target), { phase } = probe;
       if (phase.kind === "never_launched" && canonicalDigest(phase.receipt) === canonicalDigest(receipt)) return structuredClone(probe);
@@ -672,7 +673,7 @@ export class BrokerState {
     });
   }
   acknowledgeReconciled(input: unknown) {
-    const completion = pushReconciledCompletion.parse(input);
+    const completion = publicationReconciledCompletion.parse(input);
     return this.historical({ kind: "original", target: completion.target }, async receipts => {
       const attempt = this.historicalAttempt(completion.target, receipts), phase = attempt.phase;
       if (phase.kind === "retired" && phase.reconciliation &&
@@ -683,8 +684,8 @@ export class BrokerState {
       const read = attempt.reads?.find(probe => probe.permission.probeId === completion.evidence.read.permission.probeId);
       if (canonicalDigest(original) !== canonicalDigest(completion.evidence.original) || read?.phase.kind !== "completed" ||
           canonicalDigest(read.phase.receipt) !== canonicalDigest(completion.evidence.read)) return refuse("broker_conflict");
-      const reconciliation = pushReconciledRetirement.parse({ version: 3, target: completion.target, resultDigest: canonicalDigest(completion.result),
-        completionDigest: canonicalDigest(completion), retired: { backend: "broker", receipt: { kind: "push_readback", completion } } });
+      const reconciliation = publicationReconciledRetirement.parse({ version: completion.version, target: completion.target, resultDigest: canonicalDigest(completion.result),
+        completionDigest: canonicalDigest(completion), retired: { backend: "broker", receipt: { kind: completion.evidence.kind, completion } } });
       return this.replaceHot(attempt, brokerAttempt.parse({ ...attempt, phase: { kind: "retired", handle: phase.launch.handle, start: phase.launch.start,
         death: phase.death, resultDigest: reconciliation.resultDigest, evidenceDigest: reconciliation.completionDigest, reconciliation } }));
     });

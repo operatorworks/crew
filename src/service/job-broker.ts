@@ -13,7 +13,7 @@ import { BrokerReadRetirement } from "./job-broker-read-retirement.ts";
 import { brokerArtifactRead, brokerArtifactSelection, brokerArtifactMatchesAttempt } from "./job-broker-artifact-contract.ts";
 import { brokerArtifactBytes } from "./job-broker-artifacts.ts";
 import { brokerCandidateRead, candidateSourceBytes } from "./job-candidate-stream.ts";
-import { pushReadPermission, pushReadPermissionTarget, pushReadTarget } from "./job-push-readback-contract.ts";
+import { publicationReadPermission, pushReadPermissionTarget, pushReadTarget } from "./job-publication-readback-contract.ts";
 import { brokerAcknowledgment } from "./job-broker-api-contract.ts";
 import { brokerPushReadTerminal, type BrokerPushReadProbe } from "./job-broker-read-state-contract.ts";
 import { BrokerSettlement } from "./job-broker-settlement.ts";
@@ -238,10 +238,10 @@ export class JobBroker extends BrokerSupervision {
   startMaintenance() { this.retirement.startMaintenance(); }
   dispatch(input: unknown) { return this.execution.dispatch(input); }
   readDispatch(input: unknown) {
-    const permission = pushReadPermission.parse(input);
+    const permission = publicationReadPermission.parse(input);
     return this.calls.run(effectScope.strip().parse(permission.original), () => this.readDispatchAdmitted(permission));
   }
-  private async readDispatchAdmitted(permission: z.infer<typeof pushReadPermission>) {
+  private async readDispatchAdmitted(permission: z.infer<typeof publicationReadPermission>) {
     if (this.closing) throw hold();
     const target = pushReadPermissionTarget(permission);
     const replay = await this.options.state.lookupRead(permission);

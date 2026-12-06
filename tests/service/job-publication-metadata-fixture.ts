@@ -24,6 +24,8 @@ import { deliverCodingResult } from "../../src/service/job-coding-results.ts";
 import { preparePublicationObservationSource } from "../../src/service/job-publication-observation-source.ts";
 import { preparePublicationObservationContext, preparePublicationWriteObservation } from "../../src/service/job-publication-observation.ts";
 import { githubPull, githubConversationComment } from "../../src/service/job-github-contract.ts";
+import { metadataReconciledCompletion, metadataReconciledRetirement, pushReadTarget } from "../../src/service/job-publication-readback-contract.ts";
+import { exerciseMetadataReadbackJournal, recoverCommittedMetadata } from "./job-metadata-readback-sql-fixture.ts";
 
 type Fixture = Awaited<ReturnType<typeof modelFixture>>;
 export type MetadataRequest = z.infer<typeof publicationToolRequests.read_publication_state> | z.infer<typeof publicationToolRequests.create_draft_pr> | z.infer<typeof publicationToolRequests.reply_to_pr>;
@@ -32,7 +34,7 @@ export type MetadataRequest = z.infer<typeof publicationToolRequests.read_public
  * against owned TLS. Physical handles/death remain controlled SQL fixtures;
  * this is not qualification of an actual Native broker process scope. */
 export async function qualifyNativeMetadata(input: { f: Fixture; scope: Fixture["scope"]; epoch: { installationId: string; instanceId: string };
-  test: TestContext; propose(request: MetadataRequest, nativeCallId: string): void }) {
+  test: TestContext; recoverLostWrites?: boolean; propose(request: MetadataRequest, nativeCallId: string): void }) {
   const { f, epoch } = input, key = { ownerId: input.scope.ownerId, jobId: input.scope.jobId }, starts = new JobPhysicalStarts(f.pool);
   let scope = input.scope, ordinal = 0, dispatches = 0, failRead = false;
   const source = await f.store.transaction(db => preparePublicationObservationSource(db,{ ...key, generation: scope.generation }));
@@ -64,13 +66,19 @@ export async function qualifyNativeMetadata(input: { f: Fixture; scope: Fixture[
         issue_url: "https://api.github.com/repos/acme/widget/issues/17", html_url: `https://github.com/Acme/Widget/pull/17#issuecomment-${id}`,
         created_at: timestamp, updated_at: timestamp }); comments.push(comment); return { status: 201, body: comment };
     }
+    if (request.path.startsWith("/repos/acme/widget/issues/17/comments?") && request.method === "GET") return {status:200,body:comments};
     assert.ok(request.path.startsWith("/repos/acme/widget/pulls?")); assert.equal(request.method,"GET");
     return { status: 200, body: pull === null ? [] : [pull] };
   });
-  let retained: z.infer<typeof brokerAttempt> | undefined;
+  let retained: z.infer<typeof brokerAttempt> | undefined, previewFailure: unknown;
   const unexpected = async () => { throw new Error("Metadata preparation must not read a source through a physical backend"); };
   const relay = new JobToolRelay({ store: f.store, runtime: { async progress() { return { kind: "unavailable" }; } }, effects: {
-    readCandidateSource: unexpected, readPublicationSource: unexpected, readRetire: unexpected,
+    readCandidateSource: unexpected, readPublicationSource: unexpected,
+    async readRetire(value) {
+      assert.ok(input.recoverLostWrites);
+      assert.equal((await starts.inspectPushReadRetirement(value)).kind, "acknowledged");
+      return { kind: "removed", target: pushReadTarget.parse(value), certificateDigest: "f".repeat(64) };
+    },
     async dispatch(value) {
       dispatches++; const { input: intent } = z.strictObject({ backend: z.literal("broker"), input: brokerIntent }).parse(value);
       assert.equal(intent.prepared.version,4); const recipe = intent.prepared.recipe, target = physicalStartTarget.strip().parse(intent);
@@ -119,11 +127,35 @@ export async function qualifyNativeMetadata(input: { f: Fixture; scope: Fixture[
         const registry = { attempts: [uncertain], revision: 0, retiring: [] };
         assert.equal(brokerRegistryGrowthBytes(registry)-brokerHistoryMaintenanceReserve(registry),publicationBounds.futureReconciliationBytes);
       }
+      if (input.recoverLostWrites && (recipe.kind === "publication_draft" || recipe.kind === "publication_reply")) {
+        assert.ok(retained.phase.kind === "completed");
+        retained = brokerAttempt.parse({ ...retained, phase: { kind: "uncertain", launch: { kind: "spent", handle, start: start.receipt },
+          reason: "result_unproven", death: retained.phase.death, closeObservation: { kind: "signal", signal: 9 } } });
+      } else if(recipe.kind==="publication_draft" || recipe.kind==="publication_reply")try {
+        await f.store.transaction(db=>exerciseMetadataReadbackJournal(db,{f,scope,retained:brokerAttempt.parse(retained),github:remote.api}));
+      } catch(error) {previewFailure=error;throw error;}
       return { backend: "broker", attempt: retained };
     },
     async status() { assert.ok(retained); return { backend: "broker", attempt: retained }; },
     async acknowledge(value) {
-      assert.ok(retained); const { resultDigest } = z.object({ input: z.object({ resultDigest: z.string() }) }).parse(value).input;
+      assert.ok(retained);
+      const semantic = z.object({ input: z.object({ completion: metadataReconciledCompletion }) }).safeParse(value);
+      if (semantic.success) {
+        const completion = semantic.data.input.completion;
+        if (retained.phase.kind === "uncertain") {
+          assert.ok(retained.phase.launch.kind === "spent" && retained.phase.death);
+          const reconciliation = metadataReconciledRetirement.parse({ version: 4, target: completion.target,
+            resultDigest: canonicalDigest(completion.result), completionDigest: canonicalDigest(completion),
+            retired: { backend: "broker", receipt: { kind: "publication_readback", completion } } });
+          retained = brokerAttempt.parse({ ...retained, phase: { kind: "retired", handle: retained.phase.launch.handle,
+            start: retained.phase.launch.start, death: retained.phase.death, resultDigest: reconciliation.resultDigest,
+            evidenceDigest: reconciliation.completionDigest, reconciliation } });
+        }
+        assert.ok(retained.phase.kind === "retired" && retained.phase.reconciliation);
+        assert.deepEqual(retained.phase.reconciliation.retired.receipt.completion, completion);
+        return { backend: "broker", attempt: retained };
+      }
+      const { resultDigest } = z.object({ input: z.object({ resultDigest: z.string() }) }).parse(value).input;
       if (retained.phase.kind === "completed") retained = brokerAttempt.parse({ ...retained, phase: { kind: "retired", handle: retained.phase.handle, start: retained.phase.start,
         resultDigest, evidenceDigest: canonicalDigest(retained.phase), death: retained.phase.death } });
       assert.ok(retained.phase.kind === "retired"); assert.equal(retained.phase.resultDigest,resultDigest);
@@ -133,9 +165,11 @@ export async function qualifyNativeMetadata(input: { f: Fixture; scope: Fixture[
   async function run(request: MetadataRequest) {
     const old = await f.store.transaction(db => f.executions.get(db,key)); assert.ok(old);
     const termination = { ...f.proof, workerId: scope.workerId };
+    if (old.state.kind !== "released") {
     await f.store.transaction(db => f.executions.prepareRelease(db,{ ...scope, termination }));
     await f.store.transaction(db => f.executions.release(db,{ ...scope, termination, installationId: epoch.installationId,
       effects: controlledCleanup({ installationId: epoch.installationId, jobId: key.jobId, generation: scope.generation, adoptionId: old.adoptionId }) }));
+    }
     const acquired = await f.store.transaction(db => f.executions.acquire(db,key)); assert.ok(acquired.kind === "acquired");
     scope = { ...key, generation: acquired.execution.generation, workerId: acquired.execution.workerId };
     await f.store.transaction(db => f.executions.recordBrokerWorkspace(db,{ ...scope, installationId: epoch.installationId, preparation: {
@@ -147,14 +181,21 @@ export async function qualifyNativeMetadata(input: { f: Fixture; scope: Fixture[
     const next = await runCodingPiSegment({ checkpoint: parseCodingCheckpoint(codingJson.read(await f.readCheckpoint())), segmentId: segment.segmentId, signal: AbortSignal.timeout(10000) },f.profile);
     await f.store.transaction(db => f.models.complete(db,{ ...segmentTarget, checkpoint: next.checkpoint, text: next.text, usage: next.usage, termination: { ...f.proof, workerId: scope.workerId } }));
     assert.ok(next.kind === "proposed"); assert.equal(next.proposals.length,1); assert.deepEqual(next.proposals[0].request,request);
-    const call = { ...key, generation: scope.generation, episodeId: f.input.episodeId, nativeCallId, request }, operation = await relay.advance(call);
+    const call = { ...key, generation: scope.generation, episodeId: f.input.episodeId, nativeCallId, request };
+    let operation = await relay.advance(call);
+    if(previewFailure)throw previewFailure;
     assert.deepEqual(await relay.advance(call),operation);
-    if (operation.state.kind === "completed") {
+    if (input.recoverLostWrites && operation.state.kind === "uncertain") {
+      assert.ok(retained);
+      const recovered = await recoverCommittedMetadata({ f, scope, retained, github: remote.api });
+      retained = brokerAttempt.parse({ ...retained, reads: [recovered.probe] }); operation = recovered.adopted;
+    }
+    if (operation.state.kind === "completed" && !operation.delivered) {
       if (operation.kind === "read_publication_state" && !operation.state.result.isError) await assert.rejects(f.store.transaction(db => preparePublicationWriteObservation(db,
         { ...key, generation: scope.generation, observationId: operation.operationId, operationId: randomUUID() })));
       if (operation.kind === "create_draft_pr") await assert.rejects(f.store.transaction(db => preparePublicationObservationContext(db,{ ...key, generation: scope.generation, operationId: randomUUID() })));
     }
-    await f.store.transaction(db => deliverCodingResult(db,{ ...key, generation: scope.generation, operationId: operation.operationId, attemptId: operation.attemptId }));
+    if (!operation.delivered) await f.store.transaction(db => deliverCodingResult(db,{ ...key, generation: scope.generation, operationId: operation.operationId, attemptId: operation.attemptId }));
     if (operation.state.kind === "completed") {
       if (operation.kind === "read_publication_state" && !operation.state.result.isError) await assert.rejects(f.store.transaction(db => preparePublicationWriteObservation(db,
         { ...key, generation: scope.generation, observationId: operation.operationId, operationId: randomUUID() })));

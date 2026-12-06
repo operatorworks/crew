@@ -12,7 +12,7 @@ import { gitSourceTree, gitSourceTreeReceiptFor, maximumGitSourceMetadataBytes }
 import { gitConfigurationReceiptFor, maximumGitConfigurationMetadataBytes, verifyGitConfiguration } from "./job-git-configuration.ts";
 import { brokerAdoption, brokerIntent, brokerTarget, brokerRefusalCode, brokerWorkspaceScope } from "./job-broker-contract.ts";
 import { effectScope } from "./job-operation-contract.ts";
-import { pushReadPermission, pushReadTarget } from "./job-push-readback-contract.ts";
+import { publicationReadPermission, pushReadTarget } from "./job-publication-readback-contract.ts";
 import { brokerAcknowledgment, brokerApiRequest, brokerApiReplies, brokerApiReply, brokerClientConfiguration, brokerReplyMatches, maximumBrokerReplyBytes, maximumBrokerRequestBytes } from "./job-broker-api-contract.ts";
 
 export class BrokerClientRefused extends Error {
@@ -31,7 +31,7 @@ export class JobBrokerClient {
   prepareWorkspace(input: unknown) { return this.call({ action: "prepare_workspace", input: brokerWorkspaceScope.parse(input) }, brokerApiReplies.prepare_workspace).then(value => value.preparation); }
   dispatch(input: unknown) { return this.call({ action: "dispatch", input: brokerIntent.parse(input) }, brokerApiReplies.dispatch).then(value => value.attempt); }
   status(input: unknown) { return this.call({ action: "status", input: brokerTarget.parse(input) }, brokerApiReplies.status).then(value => value.attempt); }
-  readDispatch(input: unknown) { return this.call({ action: "read_dispatch", input: pushReadPermission.parse(input) }, brokerApiReplies.read_dispatch).then(value => value.probe); }
+  readDispatch(input: unknown) { return this.call({ action: "read_dispatch", input: publicationReadPermission.parse(input) }, brokerApiReplies.read_dispatch).then(value => value.probe); }
   readStatus(input: unknown) { return this.call({ action: "read_status", input: pushReadTarget.parse(input) }, brokerApiReplies.read_status); }
   readRetire(input: unknown) { return this.call({ action: "read_retire", input: pushReadTarget.parse(input) }, brokerApiReplies.read_retire); }
   acknowledge(input: unknown) { return this.call({ action: "acknowledge", input: brokerAcknowledgment.parse(input) }, brokerApiReplies.acknowledge).then(value => value.attempt); }

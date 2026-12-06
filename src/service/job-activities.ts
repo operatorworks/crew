@@ -23,7 +23,7 @@ import { JobQuestions } from "./job-questions.ts";
 import { JobRecovery } from "./job-recovery.ts";
 import { JobRecoveryScopes } from "./job-recovery-scopes.ts";
 import { JobRecoveryResults } from "./job-recovery-results.ts";
-import { JobPushReconciliation } from "./job-push-reconciliation.ts";
+import { JobPublicationReconciliation } from "./job-publication-reconciliation.ts";
 import { JobStopProofs } from "./job-stop-proofs.ts";
 import { JobEpisodes } from "./job-episodes.ts";
 import { JobOperations, OperationRefused, type JobOperation } from "./job-operations.ts";
@@ -60,11 +60,11 @@ export class JobController {
   private readonly recovery = new JobRecovery();
   private readonly operations = new JobOperations();
   private readonly relay: JobToolRelay;
-  private readonly pushReads: JobPushReconciliation;
+  private readonly publicationReads: JobPublicationReconciliation;
   constructor(input: unknown, dependencies: { store: Pick<MemberStore, "transaction">; runtime: Runtime; effects: Effects; profile: CodingJobProfile }) {
     this.config = configuration.parse(input); this.store = dependencies.store; this.runtime = dependencies.runtime; this.effects = dependencies.effects; this.profile = dependencies.profile;
     this.relay = new JobToolRelay({ store: this.store, runtime: this.runtime, effects: this.effects });
-    this.pushReads = new JobPushReconciliation({ store: this.store, effects: this.effects });
+    this.publicationReads = new JobPublicationReconciliation({ store: this.store, effects: this.effects });
   }
   private async resolveProfile(key: CodingJobKey, saved: z.infer<typeof snapshot>) {
     const profile = await this.profile(key, saved);
@@ -430,7 +430,7 @@ export class JobController {
           catch { console.error(JSON.stringify({event:"coding_job_recovery_cleanup_pending",jobId:key.jobId})); }
         }
         if (operation && pushReadLane && saved.execution?.state.kind === "released") {
-          try { await this.pushReads.step(operation); }
+          try { await this.publicationReads.step(operation); }
           catch { console.error(JSON.stringify({ event: "coding_job_push_read_pending", jobId: key.jobId })); }
         }
         return this.result(key);

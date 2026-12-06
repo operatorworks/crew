@@ -7,7 +7,7 @@ import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { brokerAttempt } from "../../src/service/job-broker-contract.ts";
 import { effectsCleanup } from "../../src/service/job-effects-contract.ts";
 import { JobOperations } from "../../src/service/job-operations.ts";
-import { pushReadPermissionTarget, pushReadStartDecision, pushReadReceipt, pushReadbackJournal, pushReadJournalProbe, pushReadbackCompletion, pushReconciledRetirement } from "../../src/service/job-push-readback-contract.ts";
+import { pushReadPermissionTarget, pushReadStartDecision, pushReadReceipt, pushReadbackJournal, pushReadJournalProbe, pushReadbackCompletion, pushReconciledRetirement } from "../../src/service/job-publication-readback-contract.ts";
 import { JobRecoveryResults } from "../../src/service/job-recovery-results.ts";
 import { JobRecovery } from "../../src/service/job-recovery.ts";
 import { codingJson } from "../../src/service/coding-json.ts";
@@ -37,7 +37,7 @@ export async function preparePushReadbackJournal(db: PoolClient, input: { f: Fix
   await f.executions.prepareRelease(db, { ...scope, termination, cleanup: { installationId: phase.start.installationId, effects: cleanup } });
   await f.executions.release(db, { ...scope, termination, installationId: phase.start.installationId, effects: cleanup });
   assert.equal((await f.executions.get(db, jobKey))?.state.kind, "released");
-  const reserved = await journal.advancePushReadback(db, key);
+  const reserved = pushReadbackJournal.parse(await journal.advancePushReadback(db, key));
   return { key, phase, uncertain, reserved };
 }
 
@@ -146,12 +146,12 @@ export async function exercisePushReadbackJournal(db: PoolClient, input: { f: Fi
         if (timing === "after_stop") assert.equal((await claim()).kind, "spent", "Historical facts cannot reopen the gate");
         const receipt = timing === "inconclusive" ? pushReadReceipt.parse({ ...read, observation: { kind: "absent", ref: read.observation.ref } }) : read;
         const terminal = { kind: "read", receipt };
-        let settled = await journal.recordPushReadback(db, { ...key, terminal });
+        let settled = pushReadbackJournal.parse(await journal.recordPushReadback(db, { ...key, terminal }));
         assert.deepEqual(await new JobOperations().recordPushReadback(db, { ...key, terminal }), settled);
         assert.equal(settled.verified !== null, timing === "before_stop");
         if (timing === "before_stop") {
           await f.jobs.admit(db, f.actor, key.jobId, { commandId: randomUUID(), action: { kind: "stop" } });
-          const stopped = await journal.pushReadback(db, key); assert.ok(stopped);
+          const stopped = pushReadbackJournal.parse(await journal.pushReadback(db, key)); assert.ok(stopped);
           assert.deepEqual(stopped.verified, settled.verified); assert.equal(stopped.closure?.reason, "stopped"); settled = stopped;
         }
         assert.deepEqual(await journal.advancePushReadback(db, key), settled);

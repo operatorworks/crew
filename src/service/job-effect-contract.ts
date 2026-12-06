@@ -9,7 +9,7 @@ import { runtimeCheckoutOutcome } from "./job-runtime-checkout-contract.ts";
 import { runtimeRetirement } from "./job-runtime-state.ts";
 import { brokerCompletionEvidence, brokerCompletionMatches } from "./job-broker-completion-contract.ts";
 import { qualificationRunReport, qualificationNotRunReport, qualificationStorageSettlement, qualificationNativeResult } from "./job-qualification-report.ts";
-import { pushReconciledCompletion, pushReconciledRetirement } from "./job-push-readback-contract.ts";
+import { publicationReconciledCompletion, publicationReconciledRetirement } from "./job-publication-readback-contract.ts";
 
 export const qualificationCompletionEvidence = z.union([
   z.strictObject({ backend: z.literal("runtime"), kind: z.literal("qualification_run"), start: physicalStartReceipt, report: qualificationRunReport }),
@@ -51,7 +51,7 @@ const physicalEffectCompletion = z.strictObject({ kind: z.literal("completed"), 
     default: { const exhaustive: never = evidence; return exhaustive; }
   }
 });
-export const effectCompletion = z.union([physicalEffectCompletion, pushReconciledCompletion]);
+export const effectCompletion = z.union([physicalEffectCompletion, publicationReconciledCompletion]);
 /** Legacy bodies remain exact values; decoding never adds version/evidence or
  * changes the historical result, ACK or source digest. */
 export const operationCompletion = z.union([containerCompletion, effectCompletion]);
@@ -76,16 +76,16 @@ const physicalEffectRetirement = z.strictObject({ version: z.literal(2), target:
     default: { const exhaustive: never = retired; return exhaustive; }
   }
 });
-export const effectRetirement = z.union([physicalEffectRetirement, pushReconciledRetirement]);
+export const effectRetirement = z.union([physicalEffectRetirement, publicationReconciledRetirement]);
 export type EffectRetirement = z.infer<typeof effectRetirement>;
 /** Compare the physical retirement with the exact committed completion. A
  * candidate retires its copy receipt, without claiming allocator process death. */
 export function retirementMatchesCompletion(completion: z.infer<typeof effectCompletion>, acknowledgment: EffectRetirement) {
   if (canonicalDigest(completion.target) !== canonicalDigest(acknowledgment.target) || canonicalDigest(completion) !== acknowledgment.completionDigest ||
     canonicalDigest(completion.result) !== acknowledgment.resultDigest) return false;
-  if (completion.version === 3) return acknowledgment.version === 3 &&
+  if (completion.version !== 2) return acknowledgment.version === completion.version &&
     canonicalDigest(acknowledgment.retired.receipt.completion) === canonicalDigest(completion);
-  if (acknowledgment.version === 3) return false;
+  if (acknowledgment.version !== 2) return false;
   const { evidence } = completion, { retired } = acknowledgment;
   switch (retired.backend) {
     case "runtime": {
@@ -117,7 +117,7 @@ export function retirementMatchesCompletion(completion: z.infer<typeof effectCom
 }
 export function completionFinishedAt(value: OperationCompletion) {
   if ("exit" in value) return value.exit.finishedAt;
-  if (value.version === 3) return value.evidence.read.death.observedAt;
+  if (value.version !== 2) return value.evidence.read.death.observedAt;
   switch (value.evidence.backend) {
     case "runtime": return "report" in value.evidence ? value.evidence.report.finishedAt : value.evidence.exit.finishedAt;
     case "broker": return value.evidence.death.observedAt;

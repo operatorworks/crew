@@ -7,7 +7,7 @@ import { Pool } from "pg";
 import { z } from "zod";
 import { JobOperations } from "../../src/service/job-operations.ts";
 import { JobPhysicalStarts, PhysicalStartRefused } from "../../src/service/job-physical-start.ts";
-import { pushReadPermissionTarget, pushReadReceipt, pushReadbackCompletion, pushReconciledRetirement } from "../../src/service/job-push-readback-contract.ts";
+import { pushReadPermissionTarget, pushReadReceipt, pushReadbackJournal, pushReadbackCompletion, pushReconciledRetirement } from "../../src/service/job-publication-readback-contract.ts";
 import { preparePushReadbackJournal } from "./job-push-readback-sql-fixture.ts";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { JobRecoveryResults } from "../../src/service/job-recovery-results.ts";
@@ -110,7 +110,7 @@ export async function exerciseCommittedPushAdoption(input: Parameters<typeof pre
     assert.deepEqual({ dispatches, inspections }, idleCounts, "A retained verified result performs no further polling or dispatch");
   } finally { await rm(directory, { recursive: true, force: true }); }
   const selected = await f.store.transaction(db => journal.pushReadback(db, key)); assert.ok(selected);
-  const completion = pushReadbackCompletion(selected, read); assert.ok(completion);
+  const completion = pushReadbackCompletion(pushReadbackJournal.parse(selected), read); assert.ok(completion);
   const role = "crew_semantic_read_" + randomUUID().replaceAll("-", ""), database = (await f.pool.query("SELECT current_database() AS name")).rows[0].name;
   const url = new URL(process.env.BIRBCREW_TEST_DATABASE_URL ?? ""); url.pathname = "/" + database; url.username = role; url.password = "fixture-only-semantic-read";
   await f.pool.query(`CREATE ROLE "${role}" LOGIN PASSWORD 'fixture-only-semantic-read'`);

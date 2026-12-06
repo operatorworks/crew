@@ -216,14 +216,16 @@ export class JobGitHub {
     return observation;
   }
   async inspectDraft(input: unknown) {
-    const plan = draftPullPlan.parse(input);
-    return reconcileDraftPull(plan, await this.pulls({ repository: plan.repository, head: plan.head, base: plan.base }));
+    const plan = z.union([draftPullPlan,githubPublicationDraftPlan]).parse(input);
+    if ("baseCommit" in plan && ((await this.principal()).id !== plan.principalId || (await this.repository(plan.repository)).id !== plan.repositoryId)) throw conflict();
+    return reconcileDraftPull(draftPullPlan.strip().parse(plan), await this.pulls({ repository: plan.repository, head: plan.head, base: plan.base }));
   }
   async inspectComment(input: unknown) {
-    const plan = conversationCommentPlan.parse(input);
+    const plan = z.union([conversationCommentPlan,githubPublicationReplyPlan]).parse(input);
+    if ("baseCommit" in plan && ((await this.principal()).id !== plan.principalId || (await this.repository(plan.repository)).id !== plan.repositoryId)) throw conflict();
     const pull = await this.pull({ repository: plan.repository, number: plan.number });
-    if (pull.id !== plan.pullId || pull.base.repo?.id !== plan.repositoryId) throw conflict();
-    return reconcileConversationComment(plan, await this.comments({ repository: plan.repository, number: plan.number }));
+    if (pull.id !== plan.pullId || pull.base.repo?.id !== plan.repositoryId || "nodeId" in plan && pull.node_id !== plan.nodeId) throw conflict();
+    return reconcileConversationComment(conversationCommentPlan.strip().parse(plan), await this.comments({ repository: plan.repository, number: plan.number }));
   }
   async createDraft(input: unknown) {
     const plan = draftPullPlan.parse(input); if ((await this.principal()).id !== plan.principalId) throw conflict();

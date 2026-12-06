@@ -1,6 +1,6 @@
 import type { z } from "zod";
 import type { brokerTarget } from "./job-broker-contract.ts";
-import type { pushReadTarget } from "./job-push-readback-contract.ts";
+import type { pushReadTarget } from "./job-publication-readback-contract.ts";
 import { canonicalDigest } from "./canonical-json.ts";
 
 type Scope = Pick<z.infer<typeof brokerTarget>, "jobId" | "generation">;

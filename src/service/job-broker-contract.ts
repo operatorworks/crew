@@ -7,7 +7,7 @@ import { physicalStartReceipt, physicalStartTarget } from "./job-physical-start-
 import { brokerViewReceipt } from "./job-broker-launch-contract.ts";
 import { brokerHandle, brokerScope, brokerDeath, brokerExit, brokerRegistryIdentity } from "./job-broker-process-contract.ts";
 import { brokerPushReadProbe, brokerPushReadScope, brokerPushReadUnproven, brokerPushReadCleanupPending } from "./job-broker-read-state-contract.ts";
-import { pushReadbackPolicy, pushReconciledRetirement } from "./job-push-readback-contract.ts";
+import { pushReadbackPolicy, publicationReconciledRetirement, metadataReadRecipeMatchesPermission } from "./job-publication-readback-contract.ts";
 import { brokerReadAdmission } from "./job-broker-read-contract.ts";
 export { brokerActor, brokerScope, brokerScopeInventoryEntry, brokerHandle, brokerDeath, brokerExit, brokerRegistryIdentity } from "./job-broker-process-contract.ts";
 import { gitFetchPlan, gitBranchFetchRequest, gitPushPlan } from "./job-git-network.ts";
@@ -152,7 +152,7 @@ const launch = z.discriminatedUnion("kind", [
 ]);
 export const brokerCompletedPhase = launched.extend({ kind: z.literal("completed"), result: operationResult, exit: brokerExit, death: brokerDeath, outputDigest: digest, worker: brokerWorkerEvidence.optional() });
 export const brokerRetiredPhase = launched.extend({ kind: z.literal("retired"), resultDigest: digest, evidenceDigest: digest, death: brokerDeath,
-  reconciliation: pushReconciledRetirement.optional() });
+  reconciliation: publicationReconciledRetirement.optional() });
 const closeObservation = { closeObservation: brokerExit.optional() };
 export const brokerPhase = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("intent"), ...closeObservation }),
@@ -168,11 +168,14 @@ export const brokerAttempt = brokerIntent.safeExtend({ phase: brokerPhase,
   if (value.reads?.length) {
     const prepared = value.prepared;
     if (value.phase.kind === "retired" && value.reads.some(brokerPushReadUnproven)) return false;
-    if (prepared.version !== 3 || value.reads.some((probe, index) => probe.permission.ordinal !== index + 1 ||
+    if (value.reads.some((probe, index) => probe.permission.ordinal !== index + 1 ||
       canonicalDigest(probe.permission.original) !== canonicalDigest(brokerTarget.strip().parse(value)) ||
-      canonicalDigest(probe.permission.plan) !== canonicalDigest(prepared.recipe.plan) ||
+      (probe.permission.version === 1 ? prepared.version !== 3 || canonicalDigest(probe.permission.plan) !== canonicalDigest(prepared.recipe.plan) :
+        prepared.version !== 4 || prepared.kind === "read_publication_state" || !metadataReadRecipeMatchesPermission(probe.permission,prepared.recipe)) ||
       probe.permission.bindingRevision !== prepared.bindingRevision || probe.permission.authorizationDigest !== prepared.authorizationDigest ||
-      probe.permission.workspaceLeaseDigest !== prepared.workspaceLeaseDigest)) return false;
+      probe.permission.workspaceLeaseDigest !== prepared.workspaceLeaseDigest ||
+      probe.phase.kind === "completed" && probe.phase.receipt.version === 2 && probe.phase.receipt.observation.kind === "verified" &&
+        (prepared.version !== 4 || prepared.kind === "read_publication_state" || !brokerMetadataFactsMatch({recipe:prepared.recipe,facts:probe.phase.receipt.observation.facts})))) return false;
   }
   const phase = value.phase, facts = phase.kind === "uncertain" ? phase.launch : phase;
   if (value.prepared.version === 4) {
@@ -198,7 +201,9 @@ export const brokerAttempt = brokerIntent.safeExtend({ phase: brokerPhase,
   if (phase.kind === "retired" && phase.reconciliation) {
     const acknowledgment = phase.reconciliation, completion = acknowledgment.retired.receipt.completion, original = completion.evidence.original;
     const selected = value.reads?.find(probe => probe.permission.probeId === completion.evidence.read.permission.probeId);
-    if (value.prepared.version !== 3 || canonicalDigest(acknowledgment.target) !== canonicalDigest(brokerTarget.strip().parse(value)) ||
+    if ((completion.version === 3 ? value.prepared.version !== 3 : value.prepared.version !== 4 || value.prepared.kind === "read_publication_state" ||
+        !brokerMetadataFactsMatch({recipe:value.prepared.recipe,facts:completion.evidence.read.observation.facts})) ||
+        canonicalDigest(acknowledgment.target) !== canonicalDigest(brokerTarget.strip().parse(value)) ||
         phase.resultDigest !== acknowledgment.resultDigest || phase.evidenceDigest !== acknowledgment.completionDigest ||
         canonicalDigest(phase.handle) !== canonicalDigest(original.handle) || canonicalDigest(phase.start) !== canonicalDigest(original.start) ||
         canonicalDigest(phase.death) !== canonicalDigest(original.death) || selected?.phase.kind !== "completed" ||

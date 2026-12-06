@@ -34,7 +34,8 @@ const brokerConsumers = new Set([
   'tests/proof/job-publication.mts',
 ].map(path => canonical(join(root, path))));
 const brokerGitHubFixture = canonical(join(root, 'tests/service/job-github-fixture.ts'));
-const brokerGitHubFixtureConsumers = new Set(['tests/service/job-github.test.ts', 'tests/service/job-publication-metadata-fixture.ts'].map(path => canonical(join(root, path))));
+const brokerGitHubFixtureConsumers = new Set(['tests/service/job-github.test.ts', 'tests/service/job-publication-metadata-fixture.ts',
+  'tests/service/job-metadata-readback-sql-fixture.ts'].map(path => canonical(join(root, path))));
 const brokerProcessesModule = canonical(join(root, 'src/service/job-broker-processes.ts'));
 const brokerProcessesConsumers = new Set(['src/service/job-broker.ts', 'tests/fixtures/job-broker-state.mts', 'tests/proof/broker-scope-guest.mts', 'tests/proof/broker-worker-guest.mts', 'tests/proof/broker-parent-child.mjs', 'tests/service/job-broker-launch.test.ts'].map(path => canonical(join(root, path))));
 brokerProcessesConsumers.add(canonical(join(root, 'tests/proof/broker-push-read-worker-guest.mts')));
@@ -71,6 +72,7 @@ const physicalStartConsumers = new Set([
 ].map(path => canonical(join(root, path))));
 physicalStartConsumers.add(canonical(join(root, 'tests/service/job-push-read-claim-fixture.ts')));
 physicalStartConsumers.add(canonical(join(root, 'tests/service/job-publication-metadata-fixture.ts')));
+physicalStartConsumers.add(canonical(join(root, 'tests/service/job-metadata-readback-sql-fixture.ts')));
 physicalStartConsumers.add(canonical(join(root, 'tests/proof/broker-qualified-history.mts')));
 const brokerDispatcher = canonical(join(root, 'src/service/job-broker-dispatch.ts'));
 const brokerNativeModules = new Set(['job-broker-native-launch.ts', 'job-broker-native-output.ts'].map(path => canonical(join(root, 'src/service', path))));

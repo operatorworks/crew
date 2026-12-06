@@ -13,7 +13,7 @@ import { JobBrokerClient, BrokerClientRefused } from "../../src/service/job-brok
 import { jobBrokerConfiguration, jobBrokerPolicyDigest } from "../../src/service/job-broker-configuration.ts";
 import { openJobBroker, readJobBrokerConfiguration, jobBrokerServer } from "../../src/service/job-broker-service.ts";
 import { syntheticPushReadback } from "./job-push-readback-fixture.ts";
-import { pushReadPermissionTarget } from "../../src/service/job-push-readback-contract.ts";
+import { pushReadPermissionTarget } from "../../src/service/job-publication-readback-contract.ts";
 import { brokerInventoryPolicy } from "../../src/service/job-broker-process-contract.ts";
 import { brokerHttpPolicy, brokerHttpServer } from "../../src/service/job-broker-http.ts";
 

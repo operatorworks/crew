@@ -38,7 +38,7 @@ export function operationEffectDispatch(operation: JobOperation) {
 export function operationEffectAcknowledgment(operation: JobOperation) {
   if (operation.state.kind !== "completed") throw new Error("operation_effect_conflict");
   const target = operationEffectTarget(operation), resultDigest = canonicalDigest(operation.state.result);
-  if ("version" in operation.state && operation.state.version === 3) {
+  if ("version" in operation.state && operation.state.version !== 2) {
     return effectsAcknowledgment.parse({ backend: "broker", input: { ...target.input, completion: operation.state } });
   }
   if (target.backend === "allocator") {
@@ -90,7 +90,7 @@ export function operationEffectCompletion(operation: JobOperation, observed: z.i
 }
 export function operationEffectRetirement(operation: JobOperation, observed: z.infer<typeof effectsObservation>) {
   const completed = effectCompletion.parse(operation.state);
-  if (completed.version === 3) {
+  if (completed.version !== 2) {
     if (observed.backend !== "broker" || observed.attempt.phase.kind !== "retired" || !observed.attempt.phase.reconciliation ||
         canonicalDigest(observed.attempt.phase.reconciliation.retired.receipt.completion) !== canonicalDigest(completed)) throw new Error("operation_effect_conflict");
     return effectRetirement.parse(observed.attempt.phase.reconciliation);

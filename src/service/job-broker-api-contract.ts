@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { canonicalDigest } from "./canonical-json.ts";
 import { effectScope } from "./job-operation-contract.ts";
-import { pushReadPermission, pushReadPermissionTarget, pushReadTarget, pushReconciledCompletion } from "./job-push-readback-contract.ts";
+import { publicationReadPermission, pushReadPermissionTarget, pushReadTarget, publicationReconciledCompletion } from "./job-publication-readback-contract.ts";
 import { brokerPushReadProbe } from "./job-broker-read-state-contract.ts";
 import { brokerReadRetirementResult } from "./job-broker-read-removal-contract.ts";
 import { brokerInventoryPolicy } from "./job-broker-process-contract.ts";
@@ -53,7 +53,7 @@ export function brokerCoverageSettledFor(coverage: z.infer<typeof brokerCoverage
 }
 export const brokerAcknowledgment = z.union([
   brokerTarget.extend({ resultDigest: z.string().regex(/^[a-f0-9]{64}$/) }),
-  brokerTarget.extend({ completion: pushReconciledCompletion }).refine(value => canonicalDigest(brokerTarget.strip().parse(value)) === canonicalDigest(value.completion.target)),
+  brokerTarget.extend({ completion: publicationReconciledCompletion }).refine(value => canonicalDigest(brokerTarget.strip().parse(value)) === canonicalDigest(value.completion.target)),
 ]);
 const request = z.strictObject({ version: z.literal(1), expectedIdentity: brokerRegistryIdentity });
 export const brokerApiRequest = z.discriminatedUnion("action", [
@@ -62,7 +62,7 @@ export const brokerApiRequest = z.discriminatedUnion("action", [
   request.extend({ action: z.literal("prepare_workspace"), input: brokerWorkspaceScope }),
   request.extend({ action: z.literal("dispatch"), input: brokerIntent }),
   request.extend({ action: z.literal("status"), input: brokerTarget }),
-  request.extend({ action: z.literal("read_dispatch"), input: pushReadPermission }),
+  request.extend({ action: z.literal("read_dispatch"), input: publicationReadPermission }),
   request.extend({ action: z.literal("read_status"), input: pushReadTarget }),
   request.extend({ action: z.literal("read_retire"), input: pushReadTarget }),
   request.extend({ action: z.literal("acknowledge"), input: brokerAcknowledgment }),

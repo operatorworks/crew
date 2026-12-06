@@ -532,11 +532,17 @@ test("a lost publication POST reply remains unknown and is never retried by the 
       return { status: 200, body: kind === "draft" ? posted ? [raw] : [] : [comment] };
     });
     if (kind === "draft") {
-      await assert.rejects(f.api.publishDraft(githubPublicationDraftPlan.parse({ ...draft, baseCommit })),GitHubBrokerRefused);
-      assert.deepEqual(await f.api.inspectDraft(draft),{ kind: "verified", pull: raw });
+      const plan=githubPublicationDraftPlan.parse({...draft,baseCommit});
+      await assert.rejects(f.api.publishDraft(plan),GitHubBrokerRefused);
+      assert.deepEqual(await f.api.inspectDraft(plan),{ kind: "verified", pull: raw });
+      await assert.rejects(f.api.inspectDraft({...plan,principalId:plan.principalId+1}),GitHubBrokerRefused);
+      await assert.rejects(f.api.inspectDraft({...plan,repositoryId:plan.repositoryId+1}),GitHubBrokerRefused);
     } else {
-      await assert.rejects(f.api.publishReply(githubPublicationReplyPlan.parse({ ...reply, baseCommit, nodeId: raw.node_id })),GitHubBrokerRefused);
-      assert.deepEqual(await f.api.inspectComment(reply),{ kind: "verified", comment });
+      const plan=githubPublicationReplyPlan.parse({...reply,baseCommit,nodeId:raw.node_id});
+      await assert.rejects(f.api.publishReply(plan),GitHubBrokerRefused);
+      assert.deepEqual(await f.api.inspectComment(plan),{ kind: "verified", comment });
+      await assert.rejects(f.api.inspectComment({...plan,nodeId:"PR_unrelated"}),GitHubBrokerRefused);
+      await assert.rejects(f.api.inspectComment({...plan,repositoryId:plan.repositoryId+1}),GitHubBrokerRefused);
     }
     assert.equal(f.received.filter(request => request.method === "POST").length,1); await f.assertClean();
   });

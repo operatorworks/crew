@@ -27,7 +27,7 @@ import { qualifyBrokerArtifacts } from "./broker-artifacts-guest.mts";
 import { checkoutSourceSelection } from "../../src/service/job-checkout-source-contract.ts";
 import { candidateSourceBytes } from "../../src/service/job-candidate-stream.ts";
 import { syntheticPushReadback } from "../service/job-push-readback-fixture.ts";
-import { pushReadPermissionTarget } from "../../src/service/job-push-readback-contract.ts";
+import { pushReadPermission, pushReadPermissionTarget } from "../../src/service/job-publication-readback-contract.ts";
 import { JobPhysicalStarts } from "../../src/service/job-physical-start.ts";
 
 assert.equal(process.getuid?.(), 0); assert.equal(process.argv[2], "--config");
@@ -399,6 +399,38 @@ try {
       read: sourceReply.source.read });
     return;
   }
+  // Both kinds share the same four-worker reservation before SQL inspection.
+  // Actual Root API calls wait on an owned table lock; no child or credential
+  // access is permitted while those independent inspections are blocked.
+  const mixedBarrier = await pool.connect(), mixedBefore = await broker.inventory();
+  let mixed: Promise<PromiseSettledResult<unknown>[]> | undefined, duplicateMixed: Promise<PromiseSettledResult<unknown>[]> | undefined;
+  try {
+    await mixedBarrier.query("BEGIN"); await mixedBarrier.query("LOCK TABLE birbcrew_ts.job_operations IN ACCESS EXCLUSIVE MODE");
+    const originals = Array.from({length: 2}, () => brokerIntent.parse({...positiveIntent, operationId: randomUUID(), attemptId: randomUUID()}));
+    const retainedJobs = [...new Map(mixedBefore.registry.attempts.filter(attempt => !attempt.reads?.length)
+      .map(attempt => [attempt.jobId, attempt])).values()].slice(0, 3); assert.equal(retainedJobs.length, 3);
+    const readerPermissions = retainedJobs.map(attempt => pushReadPermission.parse({ ...missingPermission, probeId: randomUUID(),
+      original: brokerTarget.strip().parse(attempt), plan: { ...missingPermission.plan, jobId: attempt.jobId, operationId: attempt.operationId } }));
+    const readers = readerPermissions.slice(0, 2);
+    mixed = Promise.allSettled([...originals.map(value => broker.dispatch(value)), ...readers.map(value => broker.readDispatch(value))]);
+    const inspections = async () => (await pool.query(`SELECT count(*)::int AS n FROM pg_stat_activity
+      WHERE datname=current_database() AND pid<>pg_backend_pid() AND wait_event_type='Lock'
+        AND (query LIKE '%inspect_job_physical_start%' OR query LIKE '%inspect_job_push_read%')`)).rows[0].n;
+    await until(async () => await inspections() === 4);
+    duplicateMixed = Promise.allSettled([broker.dispatch(originals[0]), broker.readDispatch(readers[0])]);
+    await assert.rejects(broker.dispatch({...originals[0], operationId: randomUUID(), attemptId: randomUUID()}),
+      error => error instanceof BrokerClientRefused && error.code === "broker_busy");
+    await assert.rejects(broker.readDispatch(readerPermissions[2]),
+      error => error instanceof BrokerClientRefused && error.code === "broker_busy");
+    assert.equal(await inspections(), 4, "Mixed duplicates and a fifth worker cannot add SQL admission queries");
+    const coverage = await broker.inventory(); assert.deepEqual(coverage.registry, mixedBefore.registry); assert.deepEqual(coverage.scopes, mixedBefore.scopes);
+    assert.equal(coverage.inflight.length, 2); assert.equal(coverage.remoteReads?.length, 2); assert.equal(await candidateDescriptors(), 0);
+  } finally {
+    await mixedBarrier.query("ROLLBACK"); mixedBarrier.release();
+    if (mixed) assert.ok((await mixed).every(value => value.status === "rejected"));
+    if (duplicateMixed) assert.ok((await duplicateMixed).every(value => value.status === "rejected"));
+  }
+  await until(async () => { const coverage = await broker.inventory(); return !coverage.inflight.length && !coverage.remoteReads?.length; });
   report("terminate");
   // A real SQL table lock holds inspection before reservation. The duplicate
   // joins that same admission, and Stop cannot finish until its query settles.
@@ -456,6 +488,7 @@ try {
     readApiRefusedMissingPermission: true, readStatusDidNotLaunch: true, actualPreparedReadTargets: 3, refusedReadsDidNotSpendSqlNonce: true,
     actualPreparedQualifiedCommit: true, upstreamProducerHistory: "controlled", originalCaptureSqlAuthorized: false,
     sqlInspectionBeforeAllocation: true, spentSqlTargetDidNotLaunch: true, pendingInspectionDuplicateJoined: true, stopJoinedPendingInspection: true, pendingSqlInspectionsBounded: 4,
+    mixedOriginalAndRecoveryWorkerCapacity: 4, mixedCapacityCheckedBeforeSql: true, mixedOverflowRefusedBothKinds: true,
     ordinaryCapacitySharedByHttpAndDirect: true, ordinaryDuplicateWaitersBounded: brokerCallPolicy.ordinary,
     ordinaryOverflowBeforeReadProof: true, stopReachedControlUnderOrdinarySaturation: true,
     deniedRequestsMadeNoWorkerResult: true, duplicateDidNotLaunch: true, stopWaitedForActualSqlAndCandidateDescriptors: true,

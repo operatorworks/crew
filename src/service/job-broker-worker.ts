@@ -1,8 +1,6 @@
 import { constants } from "node:fs";
 import { open, rename } from "node:fs/promises";
 import { join } from "node:path";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { BrokerGitRepository } from "./job-broker-git.ts";
@@ -13,9 +11,9 @@ import { brokerTarget, brokerRecipeViewMode } from "./job-broker-contract.ts";
 import { brokerWorkerFacts, brokerWorkerOutput, brokerWorkerResult, brokerWorkerPhase, brokerWorkerDiagnostic, type brokerWorkerInput } from "./job-broker-worker-contract.ts";
 import { BrokerWireReader } from "./job-broker-wire.ts";
 import { verifyPublicationSource, publicationPrewriteCheck } from "./job-publication-verification.ts";
-import { brokerWorkerRoot as root, brokerWorkerEnvironment as env, requireBrokerWorkerProgram as program, openBrokerWorkerCredentials } from "./job-broker-worker-session.ts";
+import { brokerWorkerRoot as root, requireBrokerWorkerProgram as program, requireBrokerGitHubProgram, openBrokerWorkerCredentials } from "./job-broker-worker-session.ts";
 
-const execute = promisify(execFile), repository = join(root, "work/repository");
+const repository = join(root, "work/repository");
 let phase: z.infer<typeof brokerWorkerPhase> = "input";
 const refused = () => new Error("broker_worker_unproven");
 
@@ -75,9 +73,7 @@ async function run(input: z.infer<typeof brokerWorkerInput>, reader: BrokerWireR
     case "read_publication": case "publication_draft": case "publication_reply": {
       if (input.credentials.kind !== "https") throw refused();
       phase = "github";
-      phase="github_program"; await program("/usr/bin/gh", true);
-      phase="github_version"; const version = await execute("/usr/bin/gh", ["--version"], { env, timeout: 10000, killSignal: "SIGKILL", maxBuffer: 8192 });
-      if (!version.stdout.startsWith("gh version 2.106.0 ")) throw refused();
+      phase="github_program"; await requireBrokerGitHubProgram();
       phase="github_directory"; const github = await JobGitHub.open({ directory: root + "/tmp", token: input.credentials.token });
       try {
         phase="github";

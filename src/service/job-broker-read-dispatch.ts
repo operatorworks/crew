@@ -10,8 +10,8 @@ import { brokerDispatchConfiguration } from "./job-broker-program-contract.ts";
 import { BrokerStateRefused } from "./job-broker-state.ts";
 import type { BrokerDispatchOptions } from "./job-broker-dispatch.ts";
 import { brokerPushReadTerminal, type BrokerPushReadProbe } from "./job-broker-read-state-contract.ts";
-import { pushReadPermission, pushReadPermissionTarget, pushReadTarget, pushReadReceipt } from "./job-push-readback-contract.ts";
-import { pushReadWorkerInput, pushReadWorkerOutput, pushReadWorkerOutputMatches } from "./job-push-read-worker-contract.ts";
+import { publicationReadPermission, pushReadPermissionTarget, pushReadTarget, publicationReadReceipt } from "./job-publication-readback-contract.ts";
+import { publicationReadWorkerInput, publicationReadWorkerOutput, publicationReadWorkerOutputMatches } from "./job-push-read-worker-contract.ts";
 import { pushReadWorkerFrame } from "./job-broker-wire.ts";
 import { launchBrokerNative, requireProtectedBrokerProgram } from "./job-broker-native-launch.ts";
 import { readBrokerNativeOutput } from "./job-broker-native-output.ts";
@@ -21,7 +21,7 @@ import { BrokerProcessCleanupFailed } from "./job-broker-processes.ts";
 import type { BrokerCalls } from "./job-broker-calls.ts";
 
 type Options = Omit<BrokerDispatchOptions, "candidates">;
-type Permission = z.infer<typeof pushReadPermission>;
+type Permission = z.infer<typeof publicationReadPermission>;
 type Task = { permission: Permission; cancellation: AbortController; child: ChildProcessWithoutNullStreams | null;
   handle: z.infer<typeof brokerHandle> | null; native: ReturnType<typeof launchBrokerNative> | null;
   fence: BrokerLaunchFence;
@@ -57,7 +57,7 @@ export class BrokerReadDispatch {
     return { probe, settled: !before && !this.tasks.has(target.probeId) };
   }
   dispatch(input: unknown) {
-    const permission = pushReadPermission.parse(input);
+    const permission = publicationReadPermission.parse(input);
     if (this.closed || this.isSealed(permission.original)) return Promise.reject(hold());
     const prior = this.tasks.get(permission.probeId);
     if (prior) return canonicalDigest(prior.permission) === canonicalDigest(permission) ? prior.reserved.promise : Promise.reject(new BrokerStateRefused("broker_conflict"));
@@ -131,7 +131,7 @@ export class BrokerReadDispatch {
       let withdrawn: Awaited<ReturnType<Options["starts"]["withdrawPushRead"]>>;
       try { withdrawn = await starts.withdrawPushRead(target); } catch { return; }
       if (withdrawn.kind !== "revoked") throw hold();
-      const body = { version: 1, permission: probe.permission, observedAt: new Date().toISOString() };
+      const body = { version: probe.permission.version, permission: probe.permission, observedAt: new Date().toISOString() };
       await state.completeReadUnlaunched(target, { ...body, proofDigest: canonicalDigest(body) }, withdrawn); return;
     }
     if ("handle" in phase.launch) {
@@ -174,16 +174,24 @@ export class BrokerReadDispatch {
       await state.retainReadHandle(target, task.handle); this.active(task);
       const decision = await starts.claimPushRead({ ...target, installationId: permission.installationId, instanceId: permission.instanceId, nonce: task.native.nonce });
       this.active(task); await state.spendReadGate(target, decision); this.active(task);
-      const material = await credentials.load({ kind: "push", plan: permission.plan }); this.active(task);
-      const input = pushReadWorkerInput.parse({ version: 1, permission, credentials: material, programs: this.config.programs, maxBytes: lease.bytes });
+      let input: z.infer<typeof publicationReadWorkerInput>;
+      if (permission.version === 1) {
+        const material = await credentials.load({ kind: "push", plan: permission.plan }); this.active(task);
+        input = publicationReadWorkerInput.parse({ version: 1, permission, credentials: material, programs: this.config.programs, maxBytes: lease.bytes });
+      } else {
+        const original = await state.status(permission.original), prepared = original.prepared; this.active(task);
+        if (prepared.version !== 4 || prepared.kind === "read_publication_state") throw hold();
+        const material = await credentials.load(prepared.recipe); this.active(task);
+        input = publicationReadWorkerInput.parse({ version: 2, permission, recipe: prepared.recipe, credentials: material, programs: this.config.programs, maxBytes: lease.bytes });
+      }
       await state.openReadGate(target, task.native.child.stdin); this.active(task);
       await pipeline(Readable.from(pushReadWorkerFrame(input)), task.native.child.stdin, { signal });
       const exit = await task.native.closed; if (exit.code !== 0 || exit.signal !== null) throw hold();
       const death = await processes.proveDeath(task.handle);
       const result = await readBrokerNativeOutput({ lease, attemptId: permission.probeId, maximumBytes: 65536, signal, cleanupFailed: () => { cleanupFailed = true; } });
-      const output = pushReadWorkerOutput.parse(JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(result.bytes)));
-      if (!pushReadWorkerOutputMatches(input, output)) throw hold();
-      await state.completeRead(target, pushReadReceipt.parse({ version: 1, permission, handle: task.handle, start: decision.receipt,
+      const output = publicationReadWorkerOutput.parse(JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(result.bytes)));
+      if (!publicationReadWorkerOutputMatches(input, output)) throw hold();
+      await state.completeRead(target, publicationReadReceipt.parse({ version: permission.version, permission, handle: task.handle, start: decision.receipt,
         exit: { kind: "exit", code: 0 }, death, outputDigest: result.digest, observation: output.observation })); finished = true;
     } catch (error) {
       if (error instanceof BrokerProcessCleanupFailed) cleanupFailed = true;

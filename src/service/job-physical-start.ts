@@ -5,7 +5,7 @@ import { physicalStartTarget, physicalStartRequest, physicalStartDecision, physi
 import { candidatePhysicalStartRequest } from "./job-candidate-contract.ts";
 import { z } from "zod";
 import { brokerReadSeal, brokerReadSealQuery } from "./job-broker-read-contract.ts";
-import { pushReadTarget, pushReadPermissionTarget, pushReadJournalProbe, pushReadStartRequest, pushReadStartDecision, pushReconciledCompletion } from "./job-push-readback-contract.ts";
+import { pushReadTarget, pushReadPermissionTarget, publicationReadJournalProbe, pushReadStartRequest, pushReadStartDecision, publicationReconciledCompletion } from "./job-publication-readback-contract.ts";
 import { pushReadRetirementInspection } from "./job-push-read-retirement-contract.ts";
 import { brokerRetirementInspection } from "./job-broker-retirement-inspection.ts";
 import { codingJson } from "./coding-json.ts";
@@ -42,7 +42,7 @@ export class JobPhysicalStarts {
     const target = physicalStartTarget.extend({ backend: z.literal("broker") }).parse(input);
     try {
       const { rows: [row] } = await this.pool.query("SELECT birbcrew_ts.inspect_job_reconciled_push($1::jsonb) AS completion", [JSON.stringify(target)]);
-      const completion = pushReconciledCompletion.parse(row?.completion);
+      const completion = publicationReconciledCompletion.parse(row?.completion);
       if (canonicalDigest(completion.target) !== canonicalDigest(target)) throw new PhysicalStartRefused();
       return completion;
     } catch { throw new PhysicalStartRefused(); }
@@ -61,7 +61,7 @@ export class JobPhysicalStarts {
     const target = pushReadTarget.parse(input);
     try {
       const { rows: [row] } = await this.pool.query("SELECT birbcrew_ts.inspect_job_push_read($1::jsonb) AS probe", [JSON.stringify(target)]);
-      const probe = pushReadJournalProbe.parse(row?.probe);
+      const probe = publicationReadJournalProbe.parse(row?.probe);
       if (canonicalDigest(pushReadPermissionTarget(probe.permission)) !== canonicalDigest(target)) throw new PhysicalStartRefused();
       return probe;
     } catch { throw new PhysicalStartRefused(); }
@@ -86,7 +86,7 @@ export class JobPhysicalStarts {
     try {
       await client.query("BEGIN");
       const { rows: [row] } = await client.query("SELECT birbcrew_ts.withdraw_job_push_read($1::jsonb) AS probe", [JSON.stringify(target)]);
-      const probe = pushReadJournalProbe.parse(row?.probe);
+      const probe = publicationReadJournalProbe.parse(row?.probe);
       if (canonicalDigest(pushReadPermissionTarget(probe.permission)) !== canonicalDigest(target)) throw new PhysicalStartRefused();
       await client.query("COMMIT"); return probe;
     } catch {

@@ -11,7 +11,7 @@ import { codingJobKey } from "./job-workflow-protocol.ts";
 import { JobRecoveryScopes } from "./job-recovery-scopes.ts";
 import { codingJson } from "./coding-json.ts";
 import { JobToolProgress } from "./job-tool-progress.ts";
-import { pushReadbackCompletion } from "./job-push-readback-contract.ts";
+import { publicationReadbackCompletion } from "./job-publication-readback-contract.ts";
 
 const completed = runtimeWorkspaceAttempt.extend({ phase: containerCompletion });
 const recoveryObservation = z.union([completed, effectCompletion]);
@@ -47,9 +47,9 @@ export class JobRecoveryResults {
           operation.kind !== observation.toolKind || operation.backend !== "runtime" || observation.containerName !== `crew-attempt-${operation.attemptId}`)) throw new OperationRefused("operation_conflict");
     if ("version" in observation) {
       new JobOperations().validateCompletionEvidence(operation, observation);
-      if (observation.version === 3) {
+      if (observation.version !== 2) {
         const journal = await new JobOperations().pushReadback(db, { ownerId: operation.ownerId, jobId: operation.jobId, operationId: operation.operationId });
-        const selected = journal && pushReadbackCompletion(journal, observation.evidence.read);
+        const selected = journal && publicationReadbackCompletion(journal, observation.evidence.read);
         if (!selected || canonicalDigest(selected) !== canonicalDigest(observation)) throw new OperationRefused("operation_conflict");
       }
     }

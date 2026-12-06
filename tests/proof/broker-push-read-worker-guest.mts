@@ -12,7 +12,7 @@ import type { BrokerProcesses } from "../../src/service/job-broker-processes.ts"
 import type { brokerWorkspaceLease } from "../../src/service/job-workspace-contract.ts";
 import { brokerLaunchReceipt } from "../../src/service/job-broker-launch-contract.ts";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
-import { pushReadPermission, pushReadPermissionTarget } from "../../src/service/job-push-readback-contract.ts";
+import { pushReadPermission, pushReadPermissionTarget } from "../../src/service/job-publication-readback-contract.ts";
 import { pushReadWorkerInput, pushReadWorkerOutput, pushReadWorkerOutputMatches } from "../../src/service/job-push-read-worker-contract.ts";
 import { pushReadWorkerFrame } from "../../src/service/job-broker-wire.ts";
 import { qualifyReadRemoval } from "./broker-read-removal-guest.mts";

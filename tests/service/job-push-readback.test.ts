@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
-import { canonicalDigest } from "../../src/service/canonical-json.ts";
+import { canonicalDigest, canonical } from "../../src/service/canonical-json.ts";
 import { pushReadObservationMatches, pushReadPermission, pushReadPermissionTarget, pushReadReceipt, verifiedPushReadReceipt,
   pushReconciledCompletion, pushReconciledRetirement, pushReadbackPolicy, pushReadTerminal,
-  pushReadbackJournal, pushReadbackProgress } from "../../src/service/job-push-readback-contract.ts";
+  pushReadbackJournal, pushReadbackProgress } from "../../src/service/job-publication-readback-contract.ts";
+import { metadataReadRecipe, metadataReadPermission, verifiedMetadataReadReceipt, metadataReadReceipt, metadataReadbackJournal, metadataReconciledCompletion, metadataReconciledRetirement, metadataReadbackPolicy, publicationReadbackCompletion } from "../../src/service/job-publication-readback-contract.ts";
+import { metadataReadWorkerInput, metadataReadWorkerOutput, publicationReadWorkerOutputMatches } from "../../src/service/job-push-read-worker-contract.ts";
+import { githubCompactPullFor, githubCompactCommentFor, githubPublicationBody } from "../../src/service/job-github-contract.ts";
 import { syntheticPushReadback } from "./job-push-readback-fixture.ts";
 import { maximumPushReadWorkerInputBytes, pushReadWorkerInput, pushReadWorkerOutput, pushReadWorkerOutputMatches } from "../../src/service/job-push-read-worker-contract.ts";
 import { BrokerWireReader, BrokerWireRefused, pushReadWorkerFrame } from "../../src/service/job-broker-wire.ts";
@@ -190,4 +193,84 @@ test("physical retirement preserves immutable read evidence while separately tra
   assert.equal(brokerPushReadProbe.safeParse({ ...removed, permission: { ...permission, probeId: randomUUID() } }).success, false);
   const changed = { ...body, handle: { ...body.handle, views: { ...body.handle.views, mode: "mutation" } } };
   assert.equal(brokerReadRemovalPlan.safeParse({ ...changed, evidenceDigest: canonicalDigest(changed) }).success, false);
+});
+
+function syntheticMetadataReadback(kind: "draft" | "reply") {
+  const fixture = syntheticPushReadback({ maximal: true }), { original } = fixture;
+  const identity = { jobId: original.target.jobId, operationId: original.target.operationId,
+    repository: fixture.permission.plan.repository, repositoryId: Number.MAX_SAFE_INTEGER, principalId: Number.MAX_SAFE_INTEGER,
+    head: `codex/crew-${original.target.jobId}`, base: "main", target: { format: "sha1", hex: "f".repeat(40) },
+    baseCommit: { format: "sha1", hex: "b".repeat(40) }, text: "\u0001".repeat(60000) };
+  const recipe = metadataReadRecipe.parse(kind === "draft" ? { kind: "publication_draft", plan: { ...identity, title: "\u0001".repeat(256) } } :
+    { kind: "publication_reply", plan: { ...identity, number: Number.MAX_SAFE_INTEGER, pullId: Number.MAX_SAFE_INTEGER, nodeId: "\u0001".repeat(256) } });
+  const { plan: _plan, ...authority } = fixture.permission;
+  const permission = metadataReadPermission.parse({ ...authority, version: 2, kind: kind === "draft" ? "draft_readback" : "reply_readback", planDigest: canonicalDigest(recipe.plan) });
+  const principal = { id: identity.principalId, login: "\u0001".repeat(100) }, repository = { id: identity.repositoryId,
+    full_name: `${identity.repository.owner}/${identity.repository.name}` }, time = fixture.read.death.observedAt;
+  const facts = recipe.kind === "publication_draft" ? { kind: recipe.kind, pull: githubCompactPullFor({
+    id: Number.MAX_SAFE_INTEGER, number: Number.MAX_SAFE_INTEGER, node_id: "\u0001".repeat(256), state: "closed", draft: true,
+    title: recipe.plan.title, body: githubPublicationBody(recipe.plan), user: principal,
+    head: { ref: recipe.plan.head, sha: recipe.plan.target.hex, repo: repository },
+    base: { ref: recipe.plan.base, sha: recipe.plan.baseCommit.hex, repo: repository },
+    html_url: `https://github.com/${repository.full_name}/pull/${Number.MAX_SAFE_INTEGER}`, created_at: time, updated_at: time, merged_at: null,
+  }) } : { kind: recipe.kind, comment: githubCompactCommentFor({ id: Number.MAX_SAFE_INTEGER, node_id: "\u0001".repeat(256),
+    body: githubPublicationBody(recipe.plan), user: principal, issue_url: `https://api.github.com/repos/${repository.full_name}/issues/${recipe.plan.number}`,
+    html_url: `https://github.com/${repository.full_name}/pull/${recipe.plan.number}#issuecomment-${Number.MAX_SAFE_INTEGER}`, created_at: time, updated_at: time }) };
+  const read = verifiedMetadataReadReceipt.parse({ ...fixture.read, version: 2, permission,
+    start: { ...fixture.read.start, ...pushReadPermissionTarget(permission) }, observation: { kind: "verified", facts } });
+  return { original, permission, read, recipe };
+}
+
+for (const kind of ["draft", "reply"] as const) test(`metadata ${kind} recovery keeps maximum text out of compact authority and fits four full actor histories`, () => {
+  const { original, permission, read, recipe } = syntheticMetadataReadback(kind);
+  const probes = Array.from({ length: 4 }, (_, index) => {
+    const next = metadataReadPermission.parse({ ...permission, probeId: randomUUID(), ordinal: index + 1 });
+    const handle = { ...read.handle, attemptId: next.probeId };
+    const { evidenceDigest: _digest, ...death } = read.death;
+    const changedDeath = { ...death, attemptId: next.probeId };
+    const receipt = metadataReadReceipt.parse({ ...read, permission: next, handle,
+      start: { ...read.start, ...pushReadPermissionTarget(next) }, death: { ...changedDeath, evidenceDigest: canonicalDigest(changedDeath) },
+      observation: index === 3 ? read.observation : { kind: "unavailable", reason: "transport_unproven" } });
+    return { kind: "settled", permission: next, start: receipt.start, recordedAt: receipt.death.observedAt, terminal: { kind: "read", receipt } };
+  });
+  const winner = probes[3]; assert.ok(winner);
+  const journal = metadataReadbackJournal.parse({ version: 2, revision: 9, openedAt: permission.reservedAt, deadline: permission.windowDeadline,
+    original, readEpoch: permission.readEpoch, installationReadEpoch: permission.installationReadEpoch, probes, closure: null,
+    verified: { probeId: winner.permission.probeId, acceptedAt: winner.recordedAt } });
+  const completion = publicationReadbackCompletion(journal, metadataReadReceipt.parse(winner.terminal.receipt)); assert.ok(completion?.version === 4);
+  const acknowledgment = metadataReconciledRetirement.parse({ version: 4, target: completion.target, resultDigest: canonicalDigest(completion.result),
+    completionDigest: canonicalDigest(completion), retired: { backend: "broker", receipt: { kind: "publication_readback", completion } } });
+  for (const [value, limit] of [[permission, metadataReadbackPolicy.permissionBytes], [read.observation, metadataReadbackPolicy.observationBytes],
+    [original, metadataReadbackPolicy.originalBytes], [read, pushReadbackPolicy.receiptBytes], [journal, 8 * pushReadbackPolicy.receiptBytes],
+    [completion, metadataReadbackPolicy.completionBytes], [acknowledgment, metadataReadbackPolicy.acknowledgmentBytes]] as const) {
+    assert.ok(Buffer.byteLength(JSON.stringify(value)) <= limit); assert.ok(Buffer.byteLength(canonical(value)) <= limit);
+  }
+  assert.equal(original.death.observedProcesses.length, 128); assert.equal(read.death.observedProcesses.length, 128);
+  assert.equal("plan" in permission, false); assert.equal(JSON.stringify(journal).includes("\\u0001".repeat(60000)), false);
+  assert.equal(metadataReadPermission.safeParse({ ...permission, plan: recipe.plan }).success, false);
+  assert.equal(metadataReadbackJournal.safeParse({ ...journal, probes: [...probes, probes[0]] }).success, false);
+  const excess = { ...read.death, observedProcesses: [...read.death.observedProcesses, { ...read.handle.worker, pid: 123 }] };
+  const { evidenceDigest: _digest, ...excessBody } = excess;
+  assert.equal(metadataReadReceipt.safeParse({ ...read, death: { ...excessBody, evidenceDigest: canonicalDigest(excessBody) } }).success, false);
+  assert.equal(metadataReconciledCompletion.safeParse({ ...completion, result: { text: "{}", isError: false } }).success, false);
+});
+
+test("metadata reader accepts only its retained recipe, HTTPS credentials and exact compact facts", () => {
+  const { permission, read, recipe, original } = syntheticMetadataReadback("draft");
+  const input = metadataReadWorkerInput.parse({ version: 2, permission, recipe, maxBytes: 1048576,
+    programs: { credentialHelper: "/usr/libexec/crew/git-credential", hooksDirectory: "/usr/libexec/crew/hooks" },
+    credentials: { kind: "https", token: "synthetic-token-0000000000" } });
+  const output = metadataReadWorkerOutput.parse({ version: 2, target: pushReadPermissionTarget(permission), observation: read.observation });
+  assert.equal(publicationReadWorkerOutputMatches(input, output), true);
+  assert.equal(metadataReadWorkerInput.safeParse({ ...input, recipe: { ...recipe, plan: { ...recipe.plan, text: "Changed" } } }).success, false);
+  assert.equal(metadataReadWorkerInput.safeParse({ ...input, credentials: { kind: "ssh", privateKey: "metadata only", knownHosts: "metadata only" } }).success, false);
+  assert.equal(publicationReadWorkerOutputMatches(input, { ...output, target: { ...output.target, probeId: original.target.attemptId } }), false);
+  assert.ok(output.observation.kind === "verified" && output.observation.facts.kind === "publication_draft");
+  assert.equal(publicationReadWorkerOutputMatches(input, { ...output, observation: { kind: "verified", facts: {
+    kind: "publication_draft", pull: { ...output.observation.facts.pull, draft: false } } } }), false);
+  for (const observation of [{ kind: "absent" }, { kind: "conflict" }, { kind: "unavailable", reason: "authentication_unproven" }] as const) {
+    const negative = metadataReadReceipt.parse({ ...read, observation });
+    assert.equal(metadataReconciledCompletion.safeParse({ kind: "completed", version: 4, target: original.target, result: { text: "{}", isError: false },
+      evidence: { backend: "broker", kind: "publication_readback", original, read: negative } }).success, false);
+  }
 });

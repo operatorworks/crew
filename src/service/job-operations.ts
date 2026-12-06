@@ -1,4 +1,5 @@
 import { brokerAttempt } from "./job-broker-contract.ts";
+import { brokerMetadataFactsMatch } from "./job-broker-facts.ts";
 import { operationCompletion, effectCompletion, effectRetirement, retirementMatchesCompletion, completionContainerExit } from "./job-effect-contract.ts";
 import { containerCompletion, containerExitEvidence, operationResult, workerTermination } from "./job-operation-contract.ts";
 import { codingJson } from "./coding-json.ts";
@@ -27,7 +28,7 @@ import { appendToolObservation } from "./job-tool-observation.ts";
 import { JobPublication } from "./job-publication.ts";
 import { JobCodingCapacity } from "./job-coding-capacity.ts";
 import { jobPreparationInput } from "./job-preparation-input.ts";
-import { pushReadbackJournal, pushReadTerminal } from "./job-push-readback-contract.ts";
+import { publicationReadbackJournal, publicationReadTerminal, metadataReadRecipeMatchesPermission } from "./job-publication-readback-contract.ts";
 
 const uuid = z.uuid();
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
@@ -98,20 +99,20 @@ export class JobOperations {
     const { rows: [row] } = await db.query("SELECT push_readback FROM birbcrew_ts.job_operations WHERE owner_id=$1 AND job_id=$2 AND operation_id=$3",
       [key.ownerId, key.jobId, key.operationId]);
     if (!row) throw new OperationRefused("not_found");
-    return row.push_readback === null ? null : pushReadbackJournal.parse(row.push_readback);
+    return row.push_readback === null ? null : publicationReadbackJournal.parse(row.push_readback);
   }
   /** SQL owns the bounded window, immutable identities, backoff and seals.
    * Advancing never launches a process or acquires a coding execution. */
   async advancePushReadback(db: PoolClient, input: unknown) {
     const key = readbackKey.parse(input);
     const { rows: [row] } = await db.query("SELECT birbcrew_ts.advance_job_push_readback($1::jsonb) AS journal", [JSON.stringify(key)]);
-    return pushReadbackJournal.parse(row?.journal);
+    return publicationReadbackJournal.parse(row?.journal);
   }
   async recordPushReadback(db: PoolClient, input: unknown) {
-    const { terminal, ...key } = readbackKey.extend({ terminal: pushReadTerminal }).parse(input);
+    const { terminal, ...key } = readbackKey.extend({ terminal: publicationReadTerminal }).parse(input);
     const { rows: [row] } = await db.query("SELECT birbcrew_ts.record_job_push_readback($1::jsonb,$2::jsonb) AS journal",
       [JSON.stringify(key), JSON.stringify(terminal)]);
-    return pushReadbackJournal.parse(row?.journal);
+    return publicationReadbackJournal.parse(row?.journal);
   }
   private async lockJob(db: PoolClient, input: { ownerId: string; jobId: string }) {
     const { rowCount } = await db.query(`SELECT 1 FROM birbcrew_ts.coding_jobs WHERE owner_id=$1 AND job_id=$2 FOR UPDATE`, [input.ownerId, input.jobId]);
@@ -402,7 +403,7 @@ export class JobOperations {
       if (canonicalDigest(effect.data.target) !== canonicalDigest(physicalStartTarget.strip().parse(saved))) throw new OperationRefused("operation_conflict");
       // Older saved readback can lack full worker facts. Adopting preserves
       // that exact bounded evidence; it cannot invent a publication receipt.
-      if (effect.data.version === 3 || effect.data.evidence.backend !== "broker" || effect.data.evidence.worker) this.validateCompletionEvidence(saved,effect.data);
+      if (effect.data.version !== 2 || effect.data.evidence.backend !== "broker" || effect.data.evidence.worker) this.validateCompletionEvidence(saved,effect.data);
       return this.setState(db,saved,effect.data);
     }
     const observed = runtimeWorkspaceAttempt.extend({ phase: containerCompletion }).parse(raw);
@@ -535,9 +536,9 @@ export class JobOperations {
     }
     if (row.effect_result_receipt) {
       if (canonicalDigest(codingJson.read(row.effect_result_receipt)) !== canonicalDigest(observed)) throw new OperationRefused("operation_conflict");
-      if (completion.data.version === 3) return observed; // Full semantic history is independent of current-generation admission.
+      if (completion.data.version !== 2) return observed; // Full semantic history is independent of current-generation admission.
     }
-    if (completion.data.version === 3) await this.forAttempt(db, observed.target);
+    if (completion.data.version !== 2) await this.forAttempt(db, observed.target);
     await db.query("UPDATE birbcrew_ts.job_operations SET effect_result_receipt=$2 WHERE operation_id=$1", [saved.operationId, codingJson.stringify(observed)]);
     return observed;
   }
@@ -655,10 +656,14 @@ export class JobOperations {
     return this.finish(db, saved, next);
   }
   validateCompletionEvidence(saved: JobOperation, next: z.infer<typeof effectCompletion>) {
-    if (next.version === 3) {
+    if (next.version !== 2) {
       const { original, read } = next.evidence, permission = read.permission, prepared = saved.prepared;
-      if (saved.origin.kind !== "native" || saved.kind !== "push_commit" || prepared?.backend !== "broker" || prepared.version !== 3 ||
-          canonicalDigest(permission.plan) !== canonicalDigest(prepared.recipe.plan) || permission.bindingRevision !== prepared.bindingRevision ||
+      if (saved.origin.kind !== "native" || prepared?.backend !== "broker" ||
+          (next.version === 3 ? saved.kind !== "push_commit" || prepared.version !== 3 || permission.version !== 1 ||
+            canonicalDigest(permission.plan) !== canonicalDigest(prepared.recipe.plan) :
+            prepared.version !== 4 || prepared.kind === "read_publication_state" || saved.kind !== prepared.kind || permission.version !== 2 ||
+              !metadataReadRecipeMatchesPermission(permission,prepared.recipe) || !brokerMetadataFactsMatch({recipe:prepared.recipe,facts:next.evidence.read.observation.facts})) ||
+          permission.bindingRevision !== prepared.bindingRevision ||
           permission.authorizationDigest !== prepared.authorizationDigest || permission.workspaceLeaseDigest !== prepared.workspaceLeaseDigest)
         throw new OperationRefused("operation_conflict");
       brokerAttempt.parse({ ...next.target, prepared, phase: { kind: "uncertain", reason: "result_unproven",

@@ -1,6 +1,8 @@
 import { z } from "zod";
 import { canonicalDigest } from "./canonical-json.ts";
-import { pushReadObservation, pushReadObservationMatches, pushReadPermission, pushReadPermissionTarget, pushReadTarget } from "./job-push-readback-contract.ts";
+import { pushReadObservation, pushReadObservationMatches, pushReadPermission, pushReadPermissionTarget, pushReadTarget,
+  metadataReadPermission, metadataReadRecipe, metadataReadRecipeMatchesPermission, metadataReadObservation, metadataReadObservationMatches } from "./job-publication-readback-contract.ts";
+import { brokerMetadataFactsMatch } from "./job-broker-facts.ts";
 import { brokerCredentialMaterial } from "./job-broker-credential-contract.ts";
 import { brokerWorkerPrograms } from "./job-broker-program-contract.ts";
 
@@ -13,4 +15,16 @@ export const pushReadWorkerOutput = z.strictObject({ version: z.literal(1), targ
 export function pushReadWorkerOutputMatches(input: z.infer<typeof pushReadWorkerInput>, output: z.infer<typeof pushReadWorkerOutput>) {
   return canonicalDigest(output.target) === canonicalDigest(pushReadPermissionTarget(input.permission)) &&
     pushReadObservationMatches(input.permission.plan, output.observation);
+}
+export const metadataReadWorkerInput = z.strictObject({version:z.literal(2),permission:metadataReadPermission,recipe:metadataReadRecipe,
+  credentials:brokerCredentialMaterial.options[1],programs:brokerWorkerPrograms,maxBytes:pushReadWorkerInput.shape.maxBytes})
+  .refine(value=>metadataReadRecipeMatchesPermission(value.permission,value.recipe));
+export const publicationReadWorkerInput = z.discriminatedUnion("version",[pushReadWorkerInput,metadataReadWorkerInput]);
+export const metadataReadWorkerOutput = z.strictObject({version:z.literal(2),target:pushReadTarget,observation:metadataReadObservation});
+export const publicationReadWorkerOutput = z.discriminatedUnion("version",[pushReadWorkerOutput,metadataReadWorkerOutput]);
+export function publicationReadWorkerOutputMatches(input:z.infer<typeof publicationReadWorkerInput>,output:z.infer<typeof publicationReadWorkerOutput>) {
+  if(input.version===1)return output.version===1 && pushReadWorkerOutputMatches(input,output);
+  return output.version===2 && canonicalDigest(output.target)===canonicalDigest(pushReadPermissionTarget(input.permission)) &&
+    metadataReadObservationMatches(input.permission,output.observation) &&
+    (output.observation.kind!=="verified" || brokerMetadataFactsMatch({recipe:input.recipe,facts:output.observation.facts}));
 }

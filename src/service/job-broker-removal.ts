@@ -6,7 +6,7 @@ import { canonicalDigest } from "./canonical-json.ts";
 import { BrokerStateRefused } from "./job-broker-state.ts";
 import type { BrokerProcesses } from "./job-broker-processes.ts";
 import { brokerReadRemovalPlan, brokerReadRemovalPolicy, brokerRemovalDirectory } from "./job-broker-read-removal-contract.ts";
-import { pushReadTerminal, pushReadPermissionTarget, type pushReadTarget } from "./job-push-readback-contract.ts";
+import { publicationReadTerminal, pushReadPermissionTarget, type pushReadTarget } from "./job-publication-readback-contract.ts";
 import { brokerWorkspaceLease } from "./job-workspace-contract.ts";
 import { brokerRetirement, brokerTarget } from "./job-broker-contract.ts";
 import { brokerOriginalRemovalPlan } from "./job-broker-original-removal-contract.ts";
@@ -110,7 +110,7 @@ export class BrokerRemovalSession {
     return { lease: this.lease, handle: this.handle, death, pins: { root: this.root.pin, work: this.work.pin, parents, children, cgroupRoot: this.cgroupRoot.pin } };
   }
   static async prepareRead(input: { cgroupRoot: string; processes: BrokerProcesses; lease: unknown; terminal: unknown; authority: z.infer<typeof brokerReadRemovalPlan>["authority"] }) {
-    const terminal = pushReadTerminal.parse(input.terminal), lease = brokerWorkspaceLease.parse(input.lease);
+    const terminal = publicationReadTerminal.parse(input.terminal), lease = brokerWorkspaceLease.parse(input.lease);
     const handle = terminal.kind === "read" ? terminal.receipt.handle : terminal.kind === "interrupted" && "handle" in terminal.receipt.launch ? terminal.receipt.launch.handle : null;
     if (!handle || handle.views.mode !== "read_only" || canonicalDigest(lease) !== handle.workspaceLeaseDigest) throw hold();
     const session = new BrokerRemovalSession({ lease, cgroupRoot: input.cgroupRoot, subject: { kind: "started", handle } });
@@ -150,7 +150,7 @@ export class BrokerRemovalSession {
     }
   }
   static async neverLaunched(input: { cgroupRoot: string; lease: unknown; terminal: unknown }) {
-    const lease = brokerWorkspaceLease.parse(input.lease), terminal = pushReadTerminal.parse(input.terminal);
+    const lease = brokerWorkspaceLease.parse(input.lease), terminal = publicationReadTerminal.parse(input.terminal);
     if (terminal.kind !== "never_launched" || terminal.receipt.permission.workspaceLeaseDigest !== canonicalDigest(lease)) throw hold();
     const target = pushReadPermissionTarget(terminal.receipt.permission);
     if (target.original.jobId !== lease.jobId) throw hold();
@@ -177,7 +177,7 @@ export class BrokerRemovalSession {
     }
   }
   async certifyNeverLaunched(input: unknown) {
-    const terminal = pushReadTerminal.parse(input);
+    const terminal = publicationReadTerminal.parse(input);
     if (this.closed || this.subject.kind !== "never_launched" || terminal.kind !== "never_launched" ||
         !same(pushReadPermissionTarget(terminal.receipt.permission), this.subject.target)) throw hold();
     await this.assertAbsent(); await this.rootsUnchanged();
@@ -189,7 +189,7 @@ export class BrokerRemovalSession {
     return brokerNeverLaunchedAbsence.parse({ ...body, evidenceDigest: canonicalDigest(body) });
   }
   static async resumeNeverLaunched(input: { cgroupRoot: string; terminal: unknown; proof: unknown }) {
-    const proof = brokerNeverLaunchedAbsence.parse(input.proof), terminal = pushReadTerminal.parse(input.terminal);
+    const proof = brokerNeverLaunchedAbsence.parse(input.proof), terminal = publicationReadTerminal.parse(input.terminal);
     if (terminal.kind !== "never_launched" || proof.terminalDigest !== canonicalDigest(terminal) ||
         !same(proof.target, pushReadPermissionTarget(terminal.receipt.permission))) throw hold();
     const session = await this.neverLaunched({ cgroupRoot: input.cgroupRoot, lease: proof.lease, terminal });

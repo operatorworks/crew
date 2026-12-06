@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { once } from "node:events";
 import { createServer } from "node:https";
 import { chmod, lstat, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -13,13 +14,19 @@ import type { pinnedGitHubCli } from "../broker-gh-cli.mts";
 
 /** Owned HTTPS only. Branch SHAs come from the actual disposable Git receiver. */
 export async function publicationGitHubWitness(input: { token: string; port: number; output: string;
-  base: string; branch(ref: string): Promise<string | null> }) {
+  interruptMetadata?: boolean; base: string; branch(ref: string): Promise<string | null> }) {
   const directory = await mkdtemp(join(tmpdir(),"crew-publication-github-")), key = join(directory,"key.pem"), certificate = join(directory,"cert.pem");
   execFileSync("/usr/bin/openssl",["req","-x509","-newkey","rsa:2048","-nodes","-days","1","-keyout",key,"-out",certificate,
     "-subj","/CN=api.github.com","-addext","subjectAltName=DNS:api.github.com","-addext","basicConstraints=critical,CA:TRUE",
     "-addext","keyUsage=critical,digitalSignature,keyEncipherment,keyCertSign","-addext","extendedKeyUsage=serverAuth"],{env:{},stdio:"ignore",timeout:10000});
   const pem = await readFile(certificate), principal = { id: 1, login: "fixture" }, repository = { id: 2, full_name: "fixture/repository" },
     seen: Array<{method:string;path:string}> = [], failures: string[] = [], created: z.infer<typeof githubPull>[] = [], comments: z.infer<typeof githubConversationComment>[] = [];
+  const barriers = new Map((['create_draft_pr', 'reply_to_pr'] as const).map(kind => [kind,
+    { observed: Promise.withResolvers<void>(), released: Promise.withResolvers<void>() }]));
+  async function applied(kind: 'create_draft_pr' | 'reply_to_pr') {
+    if (!input.interruptMetadata) return;
+    const barrier = barriers.get(kind); assert.ok(barrier); barrier.observed.resolve(); await barrier.released.promise;
+  }
   let jobId: string | null = null;
   const now = new Date().toISOString();
   const server = createServer({key:await readFile(key),cert:pem},(request,response) => { void (async () => {
@@ -65,19 +72,33 @@ export async function publicationGitHubWitness(input: { token: string; port: num
       const pull = githubPull.parse({id:3,number:1,node_id:"PR_owned",state:"open",draft:true,title:proposed.title,body:proposed.body,user:principal,
         head:{ref:proposed.head,sha,repo:repository},base:{ref:"main",sha:input.base,repo:repository},
         html_url:"https://github.com/fixture/repository/pull/1",created_at:now,updated_at:now,merged_at:null});
-      created.push(pull); send(pull,201); return;
+      created.push(pull); await applied("create_draft_pr"); send(pull,201); return;
     }
     assert.equal(url.pathname,"/repos/fixture/repository/issues/1/comments"); assert.equal(created.length,1); assert.equal(comments.length,0);
     const proposed = z.strictObject({body:z.string()}).parse(body); marked(proposed.body,publicationReplyBody);
     const comment = githubConversationComment.parse({id:4,node_id:"IC_owned",body:proposed.body,user:principal,
       issue_url:"https://api.github.com/repos/fixture/repository/issues/1",html_url:"https://github.com/fixture/repository/pull/1#issuecomment-4",created_at:now,updated_at:now});
-    comments.push(comment); send(comment,201);
+    comments.push(comment); await applied("reply_to_pr"); send(comment,201);
   })().catch(error => { failures.push(error instanceof Error ? error.message : "unknown"); response.destroy(); }); });
   server.on("tlsClientError",error => { failures.push(error.message); });
   server.listen(input.port,"127.0.0.1");
   try { await once(server,"listening"); } catch (error) { await rm(directory,{recursive:true,force:true}); throw error; }
   const address = server.address(); assert.ok(address && typeof address !== "string");
   return { certificate: pem, port: address.port,
+    metadataBarrier(kind: 'create_draft_pr' | 'reply_to_pr') {
+      assert.ok(input.interruptMetadata); const barrier = barriers.get(kind); assert.ok(barrier);
+      return {
+        async observed(signal: AbortSignal) {
+          const timeout = new AbortController(), combined = AbortSignal.any([signal, timeout.signal]);
+          try {
+            await Promise.race([barrier.observed.promise, delay(120000, undefined, { signal: combined }).then(() => {
+              throw new Error("Owned metadata mutation did not reach its response barrier");
+            })]); signal.throwIfAborted();
+          } finally { timeout.abort(); }
+        },
+        async release() { barrier.released.resolve(); },
+      };
+    },
     async verify(expected: {jobId:string}) {
       assert.deepEqual(failures,[]); assert.equal(jobId,expected.jobId); assert.equal(created.length,1); assert.equal(comments.length,1);
       assert.equal(seen.filter(request => request.method === "POST").length,2);
@@ -85,7 +106,7 @@ export async function publicationGitHubWitness(input: { token: string; port: num
         readyPullAcceptedForReply:true,literalMaximumBodiesMatched:true,requests:seen};
       await writeFile(join(input.output,"publication-github.json"),JSON.stringify(evidence)); return evidence;
     },
-    async close() { server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); await rm(directory,{recursive:true,force:true}); }
+    async close() { for (const barrier of barriers.values()) barrier.released.resolve(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); await rm(directory,{recursive:true,force:true}); }
   };
 }
 
@@ -114,6 +135,6 @@ export async function startOwnedPublicationGitHub(input: Parameters<typeof publi
     await writeFile("/usr/bin/gh",cli.binary); await chmod("/usr/bin/gh",0o555);
     await writeFile("/etc/hosts",(await readFile("/etc/hosts","utf8"))+"\n"+hostsLine);
     await writeFile(join(input.output,"publication-gh-program.json"),JSON.stringify(cli.evidence));
-    return {close,verify:witness.verify};
+    return {close,verify:witness.verify,metadataBarrier:witness.metadataBarrier};
   } catch (error) { await close(); throw error; }
 }

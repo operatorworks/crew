@@ -8,7 +8,7 @@ import { candidateTarget } from "./job-candidate-contract.ts";
 import { candidateSourceSelection } from "./job-candidate-source-contract.ts";
 import { publicationSourceRead } from "./job-publication-read-contract.ts";
 import { publicationPreparationInput } from "./job-publication-preparation.ts";
-import { pushReadPermission, pushReadTarget } from "./job-push-readback-contract.ts";
+import { publicationReadPermission, pushReadTarget } from "./job-publication-readback-contract.ts";
 import type { JobRuntimeClient } from "./job-runtime-client.ts";
 import type { JobBrokerClient } from "./job-broker-client.ts";
 import type { JobWorkspaces } from "./job-workspace-client.ts";
@@ -182,7 +182,7 @@ export class JobEffects {
     }
   }
   readDispatch(input: unknown) {
-    const permission = pushReadPermission.parse(input);
+    const permission = publicationReadPermission.parse(input);
     if (permission.installationId !== this.identity.broker.installationId || permission.instanceId !== this.identity.broker.instanceId) return Promise.reject(hold());
     // The coding writer seal stays closed. This distinct SQL permission and
     // Root's saved remote-read floor are the read lane's admission boundary.
