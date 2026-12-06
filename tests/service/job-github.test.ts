@@ -13,7 +13,8 @@ import { draftPullPlan, conversationCommentPlan, githubPublicationBody, reconcil
   githubCompactPull, githubCompactPullFor, githubCompactComment, githubCompactCommentFor, githubTextContentFor, githubMetadataPolicy } from "../../src/service/job-github-contract.ts";
 import { createHash } from "node:crypto";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
-import { githubPublicationReadPlan, githubPublicationObservation, githubPublicationObservationMatches } from "../../src/service/job-github-publication-contract.ts";
+import { githubPublicationReadPlan, githubPublicationObservation, githubPublicationObservationMatches,
+  githubPublicationDraftPlan, githubPublicationReplyPlan } from "../../src/service/job-github-publication-contract.ts";
 
 const token = "fixture_only_gh_token_without_live_access";
 const repository = githubRepositorySchema.parse({ host: "github.com", owner: "crew-fixture", name: "repository" });
@@ -400,5 +401,131 @@ test("draft creation refuses a moved, absent or invalid remote head before posti
     });
     await assert.rejects(f.api.createDraft(plan));
     assert.equal(f.received.filter(request=>request.method === "POST").length,0);await f.assertClean();
+  });
+});
+
+test("publication writes re-read the principal, repository, head, base and PR before one literal POST", async t => {
+  for (const kind of ["draft","reply"] as const) await t.test(kind,async t => {
+    const draft = draftPullPlan.parse({ ...prepared(), text: "\u0001".repeat(60000) }), raw = { ...pull(draft), draft: kind === "draft" },
+      name = `${repository.owner}/${repository.name}`, baseCommit = { format: "sha1", hex: "b".repeat(40) };
+    const reply = conversationCommentPlan.parse({ repository, repositoryId: 99, jobId: draft.jobId, operationId: randomUUID(),
+      principalId: principal.id, head: draft.head, base: draft.base, target: draft.target, number: raw.number, pullId: raw.id, text: draft.text });
+    const comment = { id: 701, node_id: "IC_publication", body: githubPublicationBody(reply), user: principal,
+      issue_url: `https://api.github.com/repos/${name}/issues/17`, html_url: `https://github.com/${name}/pull/17#issuecomment-701`,
+      created_at: timestamp, updated_at: timestamp };
+    const f = await fixture(t,request => {
+      if (request.path === "/user") return { status: 200, body: principal };
+      if (request.path === `/repos/${name}`) return { status: 200, body: { id: 99, full_name: name, html_url: `https://github.com/${name}`, default_branch: "other-default" } };
+      if (request.path.includes("/git/ref/heads/")) {
+        const head = request.path.endsWith(draft.head);
+        return { status: 200, body: { ref: `refs/heads/${head ? draft.head : draft.base}`, object: { type: "commit", sha: head ? draft.target.hex : baseCommit.hex } } };
+      }
+      if (request.method === "POST") return { status: 201, body: kind === "draft" ? raw : comment };
+      return { status: 200, body: kind === "draft" ? [] : raw };
+    });
+    if (kind === "draft") assert.deepEqual(await f.api.publishDraft(githubPublicationDraftPlan.parse({ ...draft, baseCommit })),
+      { kind: "sent", pull: githubCompactPullFor(raw) });
+    else assert.deepEqual(await f.api.publishReply(githubPublicationReplyPlan.parse({ ...reply, baseCommit, nodeId: raw.node_id })),
+      { kind: "sent", comment: githubCompactCommentFor(comment) });
+    assert.equal(f.received.length,6); assert.ok(f.received.slice(0,5).every(request => request.method === "GET"));
+    const post = f.received[5]; assert.equal(post.method,"POST");
+    assert.equal(post.path,`/repos/${name}/${kind === "draft" ? "pulls" : "issues/17/comments"}`);
+    assert.deepEqual(post.body,kind === "draft" ? { head: draft.head, base: draft.base, title: draft.title,
+      body: githubPublicationBody(draft), draft: true, maintainer_can_modify: false } : { body: githubPublicationBody(reply) });
+    assert.ok(Buffer.byteLength(JSON.stringify(post.body)) > 360000); await f.assertClean();
+  });
+});
+
+test("publication writes record changed observed authority without sending a POST", async t => {
+  for (const kind of ["draft","reply"] as const) await t.test(kind,async t => {
+    const draft = prepared(), raw = { ...pull(draft), draft: false }, name = `${repository.owner}/${repository.name}`,
+      baseCommit = { format: "sha1", hex: "b".repeat(40) },
+      reply = conversationCommentPlan.parse({ repository, repositoryId: 99, jobId: draft.jobId, operationId: randomUUID(), principalId: principal.id,
+        head: draft.head, base: draft.base, target: draft.target, number: raw.number, pullId: raw.id, text: "Bounded reply" });
+    let mode = "principal";
+    const f = await fixture(t,request => {
+      assert.equal(request.method,"GET");
+      if (request.path === "/user") return { status: 200, body: mode === "principal" ? { ...principal, id: 2345 } : principal };
+      if (request.path === `/repos/${name}`) return { status: 200, body: { id: mode === "repository" ? 100 : 99, full_name: name, html_url: `https://github.com/${name}`, default_branch: "main" } };
+      if (request.path.includes("/git/ref/heads/")) {
+        const head = request.path.endsWith(draft.head);
+        if (head && mode === "missing_head") return { status: 404, body: {} };
+        return { status: 200, body: { ref: `refs/heads/${head ? draft.head : draft.base}`,
+          object: { type: "commit", sha: head ? mode === "head" ? "c".repeat(40) : draft.target.hex : mode === "base" ? "c".repeat(40) : baseCommit.hex } } };
+      }
+      if (kind === "draft") return { status: 200, body: mode === "existing_closed" ? [{ ...raw, state: "closed" }] : [] };
+      return { status: 200, body: mode === "closed" ? { ...raw, state: "closed" } : mode === "merged" ? { ...raw, merged_at: timestamp } :
+        mode === "pr_head" ? { ...raw, head: { ...raw.head, sha: "c".repeat(40) } } :
+        mode === "pr_base" ? { ...raw, base: { ...raw.base, ref: "changed-base" } } : raw };
+    });
+    const cases = kind === "draft" ? ["principal","repository","head","base","missing_head","existing_closed"] :
+      ["principal","head","base","missing_head","closed","merged","pr_head","pr_base"];
+    for (mode of cases) {
+      const result = kind === "draft" ? await f.api.publishDraft(githubPublicationDraftPlan.parse({ ...draft, baseCommit })) :
+        await f.api.publishReply(githubPublicationReplyPlan.parse({ ...reply, baseCommit, nodeId: raw.node_id }));
+      assert.equal(result.kind,"refused",`${kind}:${mode}`);
+    }
+    if (kind === "reply") {
+      mode = "repository";
+      await assert.rejects(f.api.publishReply(githubPublicationReplyPlan.parse({ ...reply, baseCommit, nodeId: raw.node_id })),GitHubBrokerRefused);
+    }
+    assert.equal(f.received.filter(request => request.method === "POST").length,0); await f.assertClean();
+  });
+});
+
+test("a lost publication POST reply remains unknown and is never retried by the fixed recipe", async t => {
+  for (const kind of ["draft","reply"] as const) await t.test(kind,async t => {
+    const draft = prepared(), raw = pull(draft), name = `${repository.owner}/${repository.name}`,
+      baseCommit = { format: "sha1", hex: "b".repeat(40) },
+      reply = conversationCommentPlan.parse({ repository, repositoryId: 99, jobId: draft.jobId, operationId: randomUUID(), principalId: principal.id,
+        head: draft.head, base: draft.base, target: draft.target, number: raw.number, pullId: raw.id, text: "Original operation only" });
+    const comment = { id: 702, node_id: "IC_publication_lost", body: githubPublicationBody(reply), user: principal,
+      issue_url: `https://api.github.com/repos/${name}/issues/17`, html_url: `https://github.com/${name}/pull/17#issuecomment-702`,
+      created_at: timestamp, updated_at: timestamp };
+    let posted = false;
+    const f = await fixture(t,request => {
+      if (request.path === "/user") return { status: 200, body: principal };
+      if (request.path === `/repos/${name}`) return { status: 200, body: { id: 99, full_name: name, html_url: `https://github.com/${name}`, default_branch: "main" } };
+      if (request.path.includes("/git/ref/heads/")) {
+        const head = request.path.endsWith(draft.head);
+        return { status: 200, body: { ref: `refs/heads/${head ? draft.head : draft.base}`, object: { type: "commit", sha: head ? draft.target.hex : baseCommit.hex } } };
+      }
+      if (request.method === "POST") { posted = true; return { status: 201, body: kind === "draft" ? raw : comment, disconnect: true }; }
+      if (request.path.endsWith("/pulls/17")) return { status: 200, body: raw };
+      return { status: 200, body: kind === "draft" ? posted ? [raw] : [] : [comment] };
+    });
+    if (kind === "draft") {
+      await assert.rejects(f.api.publishDraft(githubPublicationDraftPlan.parse({ ...draft, baseCommit })),GitHubBrokerRefused);
+      assert.deepEqual(await f.api.inspectDraft(draft),{ kind: "verified", pull: raw });
+    } else {
+      await assert.rejects(f.api.publishReply(githubPublicationReplyPlan.parse({ ...reply, baseCommit, nodeId: raw.node_id })),GitHubBrokerRefused);
+      assert.deepEqual(await f.api.inspectComment(reply),{ kind: "verified", comment });
+    }
+    assert.equal(f.received.filter(request => request.method === "POST").length,1); await f.assertClean();
+  });
+});
+
+test("mismatching publication POST bodies remain unknown after one sent write", async t => {
+  for (const kind of ["draft","reply"] as const) await t.test(kind,async t => {
+    const draft = prepared(), raw = pull(draft), name = `${repository.owner}/${repository.name}`,
+      baseCommit = { format: "sha1", hex: "b".repeat(40) },
+      reply = conversationCommentPlan.parse({ repository, repositoryId: 99, jobId: draft.jobId, operationId: randomUUID(), principalId: principal.id,
+        head: draft.head, base: draft.base, target: draft.target, number: raw.number, pullId: raw.id, text: "This exact reply" });
+    const f = await fixture(t,request => {
+      if (request.path === "/user") return { status: 200, body: principal };
+      if (request.path === `/repos/${name}`) return { status: 200, body: { id: 99, full_name: name, html_url: `https://github.com/${name}`, default_branch: "main" } };
+      if (request.path.includes("/git/ref/heads/")) {
+        const head = request.path.endsWith(draft.head);
+        return { status: 200, body: { ref: `refs/heads/${head ? draft.head : draft.base}`, object: { type: "commit", sha: head ? draft.target.hex : baseCommit.hex } } };
+      }
+      if (request.method === "GET") return { status: 200, body: kind === "draft" ? [] : raw };
+      return { status: 201, body: kind === "draft" ? { ...raw, body: raw.body + "\nChanged" } : {
+        id: 703, node_id: "IC_wrong_reply", body: githubPublicationBody(reply) + "\nChanged", user: principal,
+        issue_url: `https://api.github.com/repos/${name}/issues/17`, html_url: `https://github.com/${name}/pull/17#issuecomment-703`,
+        created_at: timestamp, updated_at: timestamp } };
+    });
+    if (kind === "draft") await assert.rejects(f.api.publishDraft(githubPublicationDraftPlan.parse({ ...draft, baseCommit })),GitHubBrokerRefused);
+    else await assert.rejects(f.api.publishReply(githubPublicationReplyPlan.parse({ ...reply, baseCommit, nodeId: raw.node_id })),GitHubBrokerRefused);
+    assert.equal(f.received.filter(request => request.method === "POST").length,1); await f.assertClean();
   });
 });

@@ -7,10 +7,11 @@ import { lstat, mkdtemp, open, realpath, rm, writeFile, type FileHandle } from "
 import { isAbsolute, join } from "node:path";
 import { z } from "zod";
 import { canonicalDigest } from "./canonical-json.ts";
-import { githubPublicationReadPlan, githubPublicationObservation, githubPublicationObservationMatches } from "./job-github-publication-contract.ts";
+import { githubPublicationReadPlan, githubPublicationObservation, githubPublicationObservationMatches,
+  githubPublicationDraftPlan, githubPublicationReplyPlan, githubPublicationWriteObservationMatches } from "./job-github-publication-contract.ts";
 import { githubRepositorySchema, githubBranchSchema as githubBranch } from "@birbcrew/client/contract";
 import { draftPullPlan, conversationCommentPlan, githubPrincipal, githubIssue, githubPull, githubConversationComment,
-  githubNetworkFailure, githubRepositoryName, githubPullBinding, githubRepositoryFacts, githubPublicationBody, githubCompactPullFor, reconcileDraftPull, reconcileConversationComment } from "./job-github-contract.ts";
+  githubNetworkFailure, githubRepositoryName, githubPullBinding, githubRepositoryFacts, githubPublicationBody, githubCompactPullFor, githubCompactCommentFor, reconcileDraftPull, reconcileConversationComment } from "./job-github-contract.ts";
 
 export const githubApiVersion = "2026-03-10";
 const maximumResponseBytes = 8 * 1024 ** 2, maximumRequestBytes = 512 * 1024, maximumPages = 64;
@@ -229,6 +230,9 @@ export class JobGitHub {
     if ((await this.repository(plan.repository)).id !== plan.repositoryId) throw conflict();
     const head=await this.branch({repository:plan.repository,branch:plan.head});
     if (head.commit.hex !== plan.target.hex) throw conflict();
+    return this.postDraft(plan);
+  }
+  private async postDraft(plan: z.infer<typeof draftPullPlan>) {
     const result = await this.invoke("POST",`/repos/${githubRepositoryName(plan.repository)}/pulls`,
       { head: plan.head, base: plan.base, title: plan.title, body: githubPublicationBody(plan), draft: true, maintainer_can_modify: false });
     const readback = reconcileDraftPull(plan,[githubPull.parse(result.body)]); if (result.status !== 201 || readback.kind !== "verified") throw conflict(); return readback.pull;
@@ -239,8 +243,24 @@ export class JobGitHub {
     if (pull.id !== plan.pullId || pull.base.repo?.id !== plan.repositoryId || pull.base.ref !== plan.base ||
         pull.head.repo?.id !== plan.repositoryId || pull.head.repo.full_name.toLowerCase() !== githubRepositoryName(plan.repository) ||
         pull.head.ref !== plan.head || pull.head.sha !== plan.target.hex || pull.state !== "open" || pull.merged_at !== null) throw conflict();
+    return this.postComment(plan);
+  }
+  private async postComment(plan: z.infer<typeof conversationCommentPlan>) {
     const result = await this.invoke("POST",`/repos/${githubRepositoryName(plan.repository)}/issues/${plan.number}/comments`,{ body: githubPublicationBody(plan) });
     const readback = reconcileConversationComment(plan,[githubConversationComment.parse(result.body)]);
     if (result.status !== 201 || readback.kind !== "verified") throw conflict(); return readback.comment;
+  }
+  async publishDraft(input: unknown) {
+    const plan = githubPublicationDraftPlan.parse(input), observation = await this.readPublication({ repository: plan.repository,
+      jobId: plan.jobId, head: plan.head, base: plan.base, registration: null });
+    if (!githubPublicationWriteObservationMatches({ kind: "draft", plan },observation)) return { kind: "refused", observation } as const;
+    return { kind: "sent", pull: githubCompactPullFor(await this.postDraft(draftPullPlan.strip().parse(plan))) } as const;
+  }
+  async publishReply(input: unknown) {
+    const plan = githubPublicationReplyPlan.parse(input), observation = await this.readPublication({ repository: plan.repository,
+      jobId: plan.jobId, head: plan.head, base: plan.base,
+      registration: { id: plan.pullId, number: plan.number, nodeId: plan.nodeId, repositoryId: plan.repositoryId } });
+    if (!githubPublicationWriteObservationMatches({ kind: "reply", plan },observation)) return { kind: "refused", observation } as const;
+    return { kind: "sent", comment: githubCompactCommentFor(await this.postComment(conversationCommentPlan.strip().parse(plan))) } as const;
   }
 }
