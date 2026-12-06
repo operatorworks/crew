@@ -27,10 +27,14 @@ export async function githubReadWitness() {
     const responses:Record<string,unknown>={"/user":principal,"/repos/fixture/repository":{id:2,full_name:"fixture/repository",html_url:"https://github.com/fixture/repository",default_branch:"main"},"/repos/fixture/repository/issues/1":issue};
     let missingHead:string|null=null;const publicationReads:string[]=[];
     const watches=new Map<string,{binding:z.infer<typeof githubWatchBinding>;pull:unknown}>(),watchFeeds=new Set<string>();
+    let barrier:{expected:number;replies:Map<string,()=>void>;observed:ReturnType<typeof Promise.withResolvers<void>>}|null=null;
     const server=createServer({key:await readFile(key),cert:pem},(request,reply)=>{
       const path=request.url ?? "";
-      const selected=new URL(path,"https://api.github.com"),watch=[...watches.values()].find(value=>selected.pathname.startsWith(`/repos/${value.binding.repository.owner}/${value.binding.repository.name}/`));
-      let watchResponse:unknown;
+      const selected=new URL(path,"https://api.github.com"),watch=[...watches.values()].find(value=>{
+        const base=`/repos/${value.binding.repository.owner}/${value.binding.repository.name}`,pull=`${base}/pulls/${value.binding.registration.number}`;
+        return selected.pathname===pull || selected.pathname.startsWith(pull+"/") || selected.pathname===`${base}/issues/${value.binding.registration.number}/comments` || selected.pathname.startsWith(base+"/commits/");
+      });
+      let watchResponse:unknown,watchFeed:string|null=null;
       if(watch){
         const base=`/repos/${watch.binding.repository.owner}/${watch.binding.repository.name}`,pull=`${base}/pulls/${watch.binding.registration.number}`;
         const routes:Record<string,{feed:string;body:unknown}>={
@@ -38,13 +42,19 @@ export async function githubReadWitness() {
           [`${base}/issues/${watch.binding.registration.number}/comments`]:{feed:"conversation",body:[]},
           [`${base}/commits/${"a".repeat(40)}/check-runs`]:{feed:"checks",body:{total_count:0,check_runs:[]}},
           [`${base}/commits/${"a".repeat(40)}/statuses`]:{feed:"statuses",body:[]}};
-        const route=routes[selected.pathname];if(route && (!selected.searchParams.has("page") || selected.searchParams.get("page")==="1")){watchResponse=route.body;watchFeeds.add(route.feed);}
+        const route=routes[selected.pathname];if(route && (!selected.searchParams.has("page") || selected.searchParams.get("page")==="1")){watchResponse=route.body;watchFeed=route.feed;watchFeeds.add(route.feed);}
       }
       if(request.method!=="GET" || request.headers.host!=="api.github.com" || request.headers.authorization!==`Bearer ${token}` ||
           request.headers["x-github-api-version"]!=="2026-03-10" || (!(path in responses) && watchResponse===undefined)) {
         refused.push(`${request.method} ${path}`);request.resume();reply.writeHead(403);reply.end();return;
       }
-      seen.push(path);reply.writeHead(path === missingHead ? 404 : 200,{"Content-Type":"application/json"});reply.end(JSON.stringify(watchResponse??responses[path]));
+      seen.push(path);
+      const respond=()=>{reply.writeHead(path === missingHead ? 404 : 200,{"Content-Type":"application/json"});reply.end(JSON.stringify(watchResponse??responses[path]));};
+      if(barrier && watch && watchFeed==="pull"){
+        assert.equal(barrier.replies.has(watch.binding.jobId),false);barrier.replies.set(watch.binding.jobId,respond);
+        if(barrier.replies.size===barrier.expected)barrier.observed.resolve();return;
+      }
+      respond();
     });
     server.on("tlsClientError",error=>{tlsFailures.push("code" in error ? String(error.code) : error.name);});
     server.listen(0,"127.0.0.1");await once(server,"listening");const address=server.address();assert.ok(address && typeof address!=="string");
@@ -58,6 +68,13 @@ export async function githubReadWitness() {
         publicationReads.push("/user","/repos/fixture/repository",missingHead,basePath,scan);
       },
       evidence:cli.evidence,
+      holdWatchReads(expected:number){
+        assert.equal(barrier,null);const held={expected:z.int().positive().max(4).parse(expected),replies:new Map<string,()=>void>(),observed:Promise.withResolvers<void>()};barrier=held;
+        return {async observed(){let timer:ReturnType<typeof setTimeout>|undefined;
+          try{await Promise.race([held.observed.promise,new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new Error("Four actual watch requests did not reach the owned receiver")),15000);})]);}
+          finally{clearTimeout(timer);}},
+          release(){if(barrier!==held)return;barrier=null;for(const respond of held.replies.values())respond();}};
+      },
       watch(binding:unknown){
         const value=githubWatchBinding.parse(binding),repository={id:value.registration.repositoryId,full_name:`${value.repository.owner}/${value.repository.name}`};
         watches.set(value.jobId,{binding:value,pull:{id:value.registration.id,number:value.registration.number,node_id:value.registration.nodeId,state:"open",draft:true,

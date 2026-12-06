@@ -3,10 +3,11 @@ import { readFile,lstat,mkdir,writeFile } from "node:fs/promises";
 import { join,dirname } from "node:path";
 import { z } from "zod";
 import { openJobBroker,jobBrokerServer } from "../../src/service/job-broker-service.ts";
-import { JobBrokerClient } from "../../src/service/job-broker-client.ts";
+import { JobBrokerClient,BrokerClientRefused } from "../../src/service/job-broker-client.ts";
 import { jobBrokerConfiguration } from "../../src/service/job-broker-configuration.ts";
 import { brokerWatchJournal } from "../../src/service/job-watch-journal-contract.ts";
-import { watchProofEndpoint,watchRootResponse } from "./broker-watch-proof-contract.ts";
+import { brokerCoverage } from "../../src/service/job-broker-api-contract.ts";
+import { watchProofEndpoint,watchRootResponse,watchProofReadCount } from "./broker-watch-proof-contract.ts";
 
 assert.equal(process.getuid?.(),0);assert.equal(process.argv[2],"--config");
 const config=z.strictObject({base:jobBrokerConfiguration,endpoint:watchProofEndpoint}).parse(JSON.parse(await readFile(process.argv[3],"utf8")));
@@ -32,6 +33,17 @@ try{
         }
         case "dispatch":result=await active().client.watchDispatch(command.target);break;
         case "status":result=await active().client.watchStatus(command.target);break;
+        case "inventory":{
+          try{result=await active().client.inventory();}
+          catch(error){
+            const direct=await active().opened.broker.inventory();
+            const parsed=brokerCoverage.safeParse(direct);
+            process.stderr.write(JSON.stringify({event:"owned_watch_inventory_failed",schemaValid:parsed.success,
+              issues:parsed.success?[]:parsed.error.issues,scopes:direct.scopes.length,watchReads:direct.watchReads?.map(read=>({slot:read.slot,phase:read.phase}))})+"\n");
+            throw error;
+          }break;
+        }
+        case "overflow":await assert.rejects(active().client.watchDispatch(command.target),error=>error instanceof BrokerClientRefused && error.code==="broker_busy");result={overflowRefused:true};break;
         case "retire":{
           const {client}=active(),saved=brokerWatchJournal.parse(JSON.parse(await readFile(join(config.base.directory,"watch.json"),"utf8")));
           const attempt=saved.slots.find(slot=>slot.attempt?.intent.target.readId===command.target.readId)?.attempt;
@@ -47,14 +59,14 @@ try{
         case "snapshot":{
           const path=join(config.base.directory,"watch.json"),saved=brokerWatchJournal.parse(JSON.parse(await readFile(path,"utf8")));
           const coverage=await active().client.inventory();assert.deepEqual(coverage.orphanedScopes,[]);assert.deepEqual(coverage.changedScopes,[]);
-          assert.equal(coverage.scopes.length,0);assert.equal(removals,17);
+          assert.equal(coverage.scopes.length,0);assert.equal(removals,watchProofReadCount);
           result={slots:saved.slots.map(slot=>({slot:slot.slot,epoch:slot.epoch,active:slot.attempt!==null})),privateBytes:(await lstat(path)).size,actualPrivateRemoval:true};break;
         }
         case "shutdown":await server?.stop();server=null;await opened?.close();opened=null;client=null;result={closed:true};break;
       }
       await rpc({kind:"result",id:next.id,result});
     }catch(error){
-      process.stderr.write(JSON.stringify({event:"owned_watch_root_failed",message:error instanceof Error?error.message.slice(0,2048):"Root watch failed",stack:error instanceof Error?error.stack?.slice(0,6000):null})+"\n");
+      process.stderr.write(JSON.stringify({event:"owned_watch_root_failed",command:next.command.kind,message:error instanceof Error?error.message.slice(0,2048):"Root watch failed",stack:error instanceof Error?error.stack?.slice(0,6000):null})+"\n");
       await rpc({kind:"failed",id:next.id,message:error instanceof Error?error.message.slice(0,2048):"Root watch failed"});
     }
   }

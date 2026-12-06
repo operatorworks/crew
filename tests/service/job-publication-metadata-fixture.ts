@@ -30,15 +30,16 @@ import { metadataReconciledCompletion, metadataReconciledRetirement, pushReadTar
 import { exerciseMetadataReadbackJournal, recoverCommittedMetadata } from "./job-metadata-readback-sql-fixture.ts";
 
 type Fixture = Awaited<ReturnType<typeof modelFixture>>;
-export type MetadataWatchProbe = (input: { f: Fixture; watch: Awaited<ReturnType<JobWatch["get"]>> }) => Promise<void>;
+export type MetadataWatchProbe = (input: { f: Fixture; watch: Awaited<ReturnType<JobWatch["get"]>>; scope:Fixture["scope"] }) => Promise<void>;
 export type MetadataRequest = z.infer<typeof publicationToolRequests.read_publication_state> | z.infer<typeof publicationToolRequests.create_draft_pr> | z.infer<typeof publicationToolRequests.reply_to_pr>;
 
 /** Actual Native proposals, SQL start/completion/delivery/full ACK, and real gh
  * against owned TLS. Physical handles/death remain controlled SQL fixtures;
  * this is not qualification of an actual Native broker process scope. */
 export async function qualifyNativeMetadata(input: { f: Fixture; scope: Fixture["scope"]; epoch: { installationId: string; instanceId: string };
-  test: TestContext; recoverLostWrites?: boolean;physical?:import("./job-publication-push-fixture.ts").PhysicalPublicationFixture; watchProbe?: MetadataWatchProbe; propose(request: MetadataRequest, nativeCallId: string): void }) {
+  test: TestContext; recoverLostWrites?: boolean;physical?:import("./job-publication-push-fixture.ts").PhysicalPublicationFixture; watchProbe?: MetadataWatchProbe;pullNumber?:number; propose(request: MetadataRequest, nativeCallId: string): void }) {
   const { f, epoch } = input, key = { ownerId: input.scope.ownerId, jobId: input.scope.jobId }, starts = new JobPhysicalStarts(f.pool);
+  const pullNumber=z.int().positive().max(10000).parse(input.pullNumber??17);
   let scope = input.scope, ordinal = 0, dispatches = 0, failRead = false;
   const workspace=await f.store.transaction(db=>f.executions.brokerWorkspace(db,scope));assert.ok(workspace);
   const workspaceLeaseDigest=workspace.workspaceLeaseDigest;
@@ -59,19 +60,19 @@ export async function qualifyNativeMetadata(input: { f: Fixture; scope: Fixture[
     }
     if (request.path === "/repos/acme/widget/pulls" && request.method === "POST") {
       assert.equal(pull,null); const body = z.object({ title: z.string(), body: z.string(), draft: z.literal(true) }).parse(request.body);
-      pull = githubPull.parse({ ...body, id: 4321, number: 17, node_id: "PR_native_sql", state: "open", user: principal,
+      pull = githubPull.parse({ ...body, id: 4304+pullNumber, number: pullNumber, node_id: pullNumber===17?"PR_native_sql":`PR_native_sql_${pullNumber}`, state: "open", user: principal,
         head: { ref: head, sha: target.hex, repo: repository }, base: { ref: base, sha: baseCommit.hex, repo: repository },
-        html_url: "https://github.com/Acme/Widget/pull/17", created_at: timestamp, updated_at: timestamp, merged_at: null });
+        html_url: `https://github.com/Acme/Widget/pull/${pullNumber}`, created_at: timestamp, updated_at: timestamp, merged_at: null });
       return { status: 201, body: pull };
     }
-    if (request.path === "/repos/acme/widget/pulls/17") { assert.ok(pull); return { status: 200, body: pull }; }
-    if (request.path === "/repos/acme/widget/issues/17/comments" && request.method === "POST") {
+    if (request.path === `/repos/acme/widget/pulls/${pullNumber}`) { assert.ok(pull); return { status: 200, body: pull }; }
+    if (request.path === `/repos/acme/widget/issues/${pullNumber}/comments` && request.method === "POST") {
       const body = z.object({ body: z.string() }).parse(request.body), id = 701 + comments.length;
       const comment = githubConversationComment.parse({ id, node_id: "IC_native_sql", ...body, user: principal,
-        issue_url: "https://api.github.com/repos/acme/widget/issues/17", html_url: `https://github.com/Acme/Widget/pull/17#issuecomment-${id}`,
+        issue_url: `https://api.github.com/repos/acme/widget/issues/${pullNumber}`, html_url: `https://github.com/Acme/Widget/pull/${pullNumber}#issuecomment-${id}`,
         created_at: timestamp, updated_at: timestamp }); comments.push(comment); return { status: 201, body: comment };
     }
-    if (request.path.startsWith("/repos/acme/widget/issues/17/comments?") && request.method === "GET") return {status:200,body:comments};
+    if (request.path.startsWith(`/repos/acme/widget/issues/${pullNumber}/comments?`) && request.method === "GET") return {status:200,body:comments};
     assert.ok(request.path.startsWith("/repos/acme/widget/pulls?")); assert.equal(request.method,"GET");
     return { status: 200, body: pull === null ? [] : [pull] };
   });
@@ -239,9 +240,9 @@ export async function qualifyNativeMetadata(input: { f: Fixture; scope: Fixture[
   if(input.physical?.operation==="create_draft_pr") {await remote.assertClean();return {kind:"physical_recovered" as const,scope,proposals:ordinal};}
   assert.ok(created.state.kind === "completed"); assert.equal(created.state.result.isError,false);
   const watch=await f.store.transaction(db=>new JobWatch().register(db,key));assert.ok(watch);
-  assert.equal(watch.registration.binding.registration.number,17);
+  assert.equal(watch.registration.binding.registration.number,pullNumber);
   assert.deepEqual(await f.store.transaction(db=>new JobWatch().register(db,key)),watch);
-  assert.equal((await f.store.transaction(db => f.jobs.get(db,key.ownerId,key.jobId))).pullRequest,"https://github.com/Acme/Widget/pull/17");
+  assert.equal((await f.store.transaction(db => f.jobs.get(db,key.ownerId,key.jobId))).pullRequest,`https://github.com/Acme/Widget/pull/${pullNumber}`);
   pull = githubPull.parse({ ...githubPull.parse(pull), draft: false });
   const changedRegistration = await run(publicationToolRequests.reply_to_pr.parse({ kind: "reply_to_pr", observationId: current.operationId, body: "Old registration cannot qualify" }));
   assert.deepEqual(changedRegistration.state,{ kind: "cancelled", reason: "publication_state_changed" });
@@ -256,6 +257,6 @@ export async function qualifyNativeMetadata(input: { f: Fixture; scope: Fixture[
   assert.deepEqual(fallback.state,{ kind: "cancelled", reason: "publication_state_changed" });
   assert.equal(remote.received.filter(request => request.method === "POST").length,2); assert.equal(comments.length,1); assert.equal(dispatches,7);
   assert.ok(remote.received.every(request => request.method === "GET" || request.method === "POST")); await remote.assertClean();
-  await input.watchProbe?.({f,watch});
+  await input.watchProbe?.({f,watch,scope});
   return {kind:"qualified" as const, scope, proposals: ordinal };
 }

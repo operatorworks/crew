@@ -65,7 +65,8 @@ export function checkoutScenarioName([outcomeKind, recovery, unclaimedProducer, 
   return `checkout ${unclaimedProducer ? "refuses an unclaimed producer" : `journals ${outcomeKind}${recovery ? " through owner recovery" : ""}${preparationOverflow ? " with an oversized freeze preparation" : ""}`} against the exact retired fetch (${workflow} workflow approval${prewriteRefusal ? ", prewrite refusal" : ""}${metadataRecovery ? ", lost metadata responses" : ""}${independentRead === "adopt" ? ", independent semantic adoption" : typeof independentRead === "string" ? ", reader " + independentRead : independentRead ? ", independent reader claim" : ""})`;
 }
 
-export async function qualifyNativeCheckout(t:TestContext, [outcomeKind, recovery, unclaimedProducer, preparationOverflow, workflow, prewriteRefusal, independentRead, metadataRecovery]:CheckoutScenario, physical?:PhysicalPublicationFixture, watchProbe?:MetadataWatchProbe) {
+export async function qualifyNativeCheckout(t:TestContext, [outcomeKind, recovery, unclaimedProducer, preparationOverflow, workflow, prewriteRefusal, independentRead, metadataRecovery]:CheckoutScenario, physical?:PhysicalPublicationFixture, watchProbe?:MetadataWatchProbe,
+  options:{database?:Parameters<typeof modelFixture>[4];pullNumber?:number}={}) {
   let fetchOperationId: string | null = null;
   let freezeRequested = false;
   let qualificationCandidateId: string | null = null;
@@ -81,7 +82,7 @@ export async function qualifyNativeCheckout(t:TestContext, [outcomeKind, recover
   const workspaceMetadata = await lstat(join(captureRoot,"workspace"),{ bigint: true });
   const fetch = publicationToolRequests.fetch_repository.parse({ kind: "fetch_repository", repository: { host: "github.com", owner: "acme", name: "widget" }, branch: "main", transport: "ssh" });
   const f = await modelFixture(t, () => metadataCall ? (() => { const { kind, ...args } = metadataCall.request; return fauxAssistantMessage([fauxToolCall(kind,args,{ id: metadataCall.nativeCallId })],{ stopReason: "toolUse" }); })() : pushCommitId ? fauxAssistantMessage([fauxToolCall("push_commit",{commitId:pushCommitId},{id:"push-saved-commit-"+(++pushCalls)})],{stopReason:"toolUse"}) : refreeze ? fauxAssistantMessage([fauxToolCall("freeze_candidate",{newPaths:[]},{id:"freeze-committed-source"})],{stopReason:"toolUse"}) : commitArguments ? fauxAssistantMessage([fauxToolCall("commit_candidate",commitArguments,{ id: "commit-exact-source-"+(++commitCalls) })],{ stopReason: "toolUse" }) : qualificationCandidateId ? fauxAssistantMessage([fauxToolCall("qualify_candidate", { candidateId: qualificationCandidateId, check: nativeNotRunCheck }, { id: "qualify-exact-candidate" })], { stopReason: "toolUse" }) : freezeRequested ? fauxAssistantMessage([fauxToolCall("freeze_candidate", { newPaths: selectedNewPaths }, { id: "freeze-exact-source" })], { stopReason: "toolUse" }) : fetchOperationId ? fauxAssistantMessage([fauxToolCall("checkout_repository", { fetchOperationId }, { id: "checkout-exact-fetch" })], { stopReason: "toolUse" }) :
-    fauxAssistantMessage([fauxToolCall("fetch_repository", { repository: fetch.repository, branch: fetch.branch, transport: fetch.transport }, { id: "fetch-exact-source" })], { stopReason: "toolUse" }), undefined, "Fix acme/widget#17");
+    fauxAssistantMessage([fauxToolCall("fetch_repository", { repository: fetch.repository, branch: fetch.branch, transport: fetch.transport }, { id: "fetch-exact-source" })], { stopReason: "toolUse" }), undefined, `Fix acme/widget#${options.pullNumber??17}`,options.database);
   const key = { ownerId: f.scope.ownerId, jobId: f.scope.jobId }, operations = new JobOperations(), starts = new JobPhysicalStarts(f.pool);
   let generation = f.scope.generation;
   const execution = await f.store.transaction(db => f.executions.get(db, key)); assert.ok(execution);
@@ -383,7 +384,7 @@ export async function qualifyNativeCheckout(t:TestContext, [outcomeKind, recover
         const frozenAgain = await qualifyNativeFreeze({ f, scope: refreezeScope, source: tracked, manifest: committedManifest, root: captureRoot, epoch, preparationOverflow: false });
         assert.ok(frozenAgain); assert.equal(frozenAgain.treeDigest,candidate.treeDigest); assert.equal(frozenAgain.entries,selectedNewPaths.length+1);
         if (workflow === "none" && !prewriteRefusal && !independentRead) {
-          const metadata = await qualifyNativeMetadata({ f, scope: refreezeScope, epoch, test: t, recoverLostWrites: metadataRecovery,physical,watchProbe,
+          const metadata = await qualifyNativeMetadata({ f, scope: refreezeScope, epoch, test: t, recoverLostWrites: metadataRecovery,physical,watchProbe,pullNumber:options.pullNumber,
             propose(request,nativeCallId) { metadataCall = { request, nativeCallId }; } });
           metadataProposals = metadata.proposals;
           if(metadata.kind==="physical_recovered")return;

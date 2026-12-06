@@ -53,7 +53,7 @@ export async function brokerDispatchDatabase(options:{publication?:z.infer<typeo
     const qualifiedWitness=witness,qualifiedPositive=positive,qualifiedFetch=fetchJournal,qualifiedRefused=refused,qualifiedFacade=facade,seed=await brokerFetchSeed();
     if(!options.watch)qualifiedWitness.publicationRead(qualifiedFetch.configuration.jobId,seed.commit.hex);
     if(options.publication)publication=await publicationBrokerBridge(options.publication);
-    if(options.watch)watch=await watchBrokerBridge(binding=>qualifiedWitness.watch(binding));
+    if(options.watch)watch=await watchBrokerBridge({configure:binding=>qualifiedWitness.watch(binding),hold:()=>qualifiedWitness.holdWatchReads(4)});
     const guest = new URL(selected); guest.hostname = "proof-sql.internal"; guest.port = "5432";
     return { close, mapping: { "proof-sql.internal:5432": `${selected.hostname}:${selected.port || "5432"}`,...qualifiedWitness.mapping,...qualifiedPositive.mapping,...qualifiedFetch.mapping,...qualifiedRefused.mapping,...qualifiedFacade.mapping,...publication?.mapping,...watch?.mapping },
       qualificationPrograms:{seedBundle:seed.bundle,gh:qualifiedWitness.gh,certificate:qualifiedWitness.certificate,evidence:qualifiedWitness.evidence},

@@ -12,6 +12,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { ensureImageSelector, VM, createHttpHooks } from "@earendil-works/gondolin";
 import { z } from "zod";
 import { brokerDispatchDatabase } from "./broker-dispatch-fixture.mts";
+import { watchProofJobCount } from "./broker-watch-proof-contract.ts";
 
 assert.equal(process.platform,"linux"); assert.equal(process.versions.node,"24.22.3");
 const arch = z.enum(["arm64","x64"]).parse(process.arch), imageId = arch === "arm64" ? "54dcf475-f250-58af-9aec-79b62dab0ad1" : "4f070f59-d228-53fd-bdcc-0ad0c8c9e7f9";
@@ -193,7 +194,7 @@ try {
   }
   // The extra Native/SQL journey has its own window alongside the existing
   // physical broker window; ordinary dispatch keeps its original deadline.
-  const brokerResult = await vm.exec(["/usr/bin/node", `${prefix}/tests/proof/candidate-allocator-guest.mts`, "--broker-workspaces", ...(sqlFixture ? ["--broker-dispatch"] : [])], { env: { NODE_OPTIONS: "", NODE_PATH: "" }, signal: AbortSignal.timeout(120000+(publicationMode || watchMode ? 120000 : 0)) });
+  const brokerResult = await vm.exec(["/usr/bin/node", `${prefix}/tests/proof/candidate-allocator-guest.mts`, "--broker-workspaces", ...(sqlFixture ? ["--broker-dispatch"] : [])], { env: { NODE_OPTIONS: "", NODE_PATH: "" }, signal: AbortSignal.timeout(120000+(watchMode?watchProofJobCount*120000:publicationMode?120000:0)) });
   assert.equal(brokerResult.exitCode, 0, brokerResult.stderr);
   const brokerVerified = z.strictObject({ evidence: z.object({ privilegedCandidateAllocator: z.literal("passed"),
     brokerEvidence: z.object({ sharedProjectAndBudget: z.literal(true), exactPrivateRootAndCredentialOwnership: z.literal(true),

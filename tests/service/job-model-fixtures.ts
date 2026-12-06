@@ -14,8 +14,9 @@ import { runCodingPiSegment } from "../../src/service/pi-coding.ts";
 import { enrolled, nativeDatabase } from "./native-fixtures.ts";
 
 export async function modelFixture(t: TestContext, tools: boolean | ((context: Context, ordinal: number) => AssistantMessage) = false,
-  publish?: (output: ReturnType<typeof createAssistantMessageEventStream>, message: AssistantMessage) => void, initialText?: string) {
-  const { store, pool, auth } = await nativeDatabase(t), actor = await enrolled(auth), jobs = new JobStore(), executions = new JobExecutions(), models = new JobModelSegments();
+  publish?: (output: ReturnType<typeof createAssistantMessageEventStream>, message: AssistantMessage) => void, initialText?: string,
+  database?:Awaited<ReturnType<typeof nativeDatabase>>) {
+  const { store, pool, auth } = database??await nativeDatabase(t), actor = await enrolled(auth), jobs = new JobStore(), executions = new JobExecutions(), models = new JobModelSegments();
   const member = await store.spawn({ ownerId: actor.ownerId, requestId: randomUUID(), engine: "pi", profile: "fixture.v1" }), jobId = randomUUID(), commandId = randomUUID();
   const text = initialText ?? "  Preserve e\u0301 exactly.\n";
   await auth.within(actor.header, (db, device) => jobs.create(db, device, member.memberId, { jobId, commandId, title: "Model cycle", text }));

@@ -5,21 +5,25 @@ import { once } from "node:events";
 import test from "node:test";
 import { z } from "zod";
 import { qualifyNativeCheckout,checkoutScenarios } from "../service/job-publication-checkout-fixture.ts";
+import type { MetadataWatchProbe } from "../service/job-publication-metadata-fixture.ts";
+import { controlledCleanup } from "../service/job-effects-fixture.ts";
 import { JobWatch } from "../../src/service/job-watch.ts";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { codingJson } from "../../src/service/coding-json.ts";
 import { brokerWatchClaim,brokerWatchTarget } from "../../src/service/job-watch-broker-contract.ts";
 import { brokerWatchStatus } from "../../src/service/job-watch-api-contract.ts";
 import { githubWatchBinding } from "../../src/service/job-github-watch-contract.ts";
-import { watchRootCommand } from "./broker-watch-proof-contract.ts";
+import { brokerCoverage } from "../../src/service/job-broker-api-contract.ts";
+import { watchRootCommand,watchProofJobCount,watchProofReadCount } from "./broker-watch-proof-contract.ts";
 
 const message=z.discriminatedUnion("kind",[z.strictObject({kind:z.literal("next")}),
   z.strictObject({kind:z.literal("result"),id:z.uuid(),result:z.unknown()}),z.strictObject({kind:z.literal("failed"),id:z.uuid(),message:z.string().max(2048)})]);
 type Command=z.infer<typeof watchRootCommand>;
+type Context=Parameters<MetadataWatchProbe>[0];
 
 /** Actual Native/SQL publication history with controlled producer kernel facts;
  * every watch launch/claim/gh read/death/removal comes from the real guest broker. */
-export async function watchBrokerBridge(configure:(binding:z.infer<typeof githubWatchBinding>)=>void){
+export async function watchBrokerBridge(options:{configure(binding:z.infer<typeof githubWatchBinding>):void;hold():{observed():Promise<void>;release():void}}){
   const token=randomUUID(),pending=new Map<string,ReturnType<typeof Promise.withResolvers<unknown>>>(),queue:Array<{id:string;command:Command}>=[];
   let reader:ServerResponse|null=null,started=false,finished=false,passed=false,closing=false,rootOpen=false,qualification:Promise<void>|null=null;
   const send=(response:ServerResponse,value:unknown)=>{response.writeHead(200,{"Content-Type":"application/json"});response.end(JSON.stringify(value));};
@@ -31,28 +35,31 @@ export async function watchBrokerBridge(configure:(binding:z.infer<typeof github
   async function call(command:Command){
     assert.equal(closing,false);const id=randomUUID(),reply=Promise.withResolvers<unknown>();pending.set(id,reply);queue.push({id,command:watchRootCommand.parse(command)});flush();
     try{const result=await reply.promise;if(command.kind==="initialize")rootOpen=true;if(command.kind==="shutdown")rootOpen=false;return result;}
+    catch(error){throw new Error(`Owned watch command ${command.kind} failed`,{cause:error});}
     finally{pending.delete(id);}
   }
   const start=()=>{
     if(started)return;started=true;
     qualification=(async()=>{
-      await test("actual Root watch reads retain exact SQL claims and reuse one cleaned slot without inference",async t=>{
+      await test("actual Root watch reads retain SQL claims, enforce four workers and reuse cleaned slots without inference",async t=>{
         try{
-          await qualifyNativeCheckout(t,checkoutScenarios[0],undefined,async({f,watch})=>{
-            configure(watch.registration.binding);
+          const contexts:Context[]=[];
+          async function verifyReaders(){
+            const primary=contexts[0];assert.ok(primary);const {f,watch}=primary;
             const {rows:[epoch]}=await f.pool.query('SELECT installation_id AS "installationId",instance_id AS "instanceId" FROM birbcrew_ts.recovery_control WHERE singleton');
             const selected=new URL(z.url().parse(f.pool.options.connectionString));selected.hostname="proof-sql.internal";selected.port="5432";
             await call({kind:"initialize",databaseUrl:selected.toString(),installationId:z.uuid().parse(epoch.installationId),instanceId:z.uuid().parse(epoch.instanceId)});
-            const reads=new JobWatch(),key={ownerId:watch.ownerId,jobId:watch.jobId,watchId:watch.watchId},requests=f.requests();
+            const reads=new JobWatch(),requests=contexts.map(context=>context.f.requests()),nonces=new Set<string>();
             const modelCount=Number((await f.pool.query("SELECT count(*) AS n FROM birbcrew_ts.job_model_segments")).rows[0].n);
             const slots=(await f.pool.query("SELECT slot,job_id,generation FROM birbcrew_ts.job_execution_slots ORDER BY slot")).rows;
-            let previousNonce:string|null=null,previousEpoch=0;
-            for(let index=0;index<17;index++){
-              const reservation=await f.store.transaction(db=>reads.reserveRead(db,{...key,purpose:"repair_dispatch"}));
+            async function reserve(context:Context){
+              const key={ownerId:context.watch.ownerId,jobId:context.watch.jobId,watchId:context.watch.watchId};
+              const reservation=await context.f.store.transaction(db=>reads.reserveRead(db,{...key,purpose:"repair_dispatch"}));
               assert.equal(reservation.kind,"reserved");if(reservation.kind!=="reserved")assert.fail();
-              const read=reservation.read,target=brokerWatchTarget.parse({...key,readId:read.readId,sequence:read.sequence,
-                requestDigest:read.requestDigest,registrationDigest:canonicalDigest(watch.registration)});
-              await call({kind:"dispatch",target});
+              const read=reservation.read;
+              return brokerWatchTarget.parse({...key,readId:read.readId,sequence:read.sequence,requestDigest:read.requestDigest,registrationDigest:canonicalDigest(context.watch.registration)});
+            }
+            async function complete(target:z.infer<typeof brokerWatchTarget>){
               let result=brokerWatchStatus.parse(await call({kind:"status",target}));
               const deadline=Date.now()+30000;
               while(result.kind==="pending"){
@@ -62,23 +69,63 @@ export async function watchBrokerBridge(configure:(binding:z.infer<typeof github
               assert.equal(result.kind,"settled");if(result.kind!=="settled")assert.fail();
               assert.equal(result.observation.kind,"complete");if(result.observation.kind!=="complete")assert.fail();
               const collection=result.observation.collection;
-              const {rows:[row]}=await f.pool.query("SELECT claim,retired_at FROM birbcrew_ts.job_watch_read_claims WHERE read_id=$1",[read.readId]);
+              const {rows:[row]}=await f.pool.query("SELECT claim,retired_at FROM birbcrew_ts.job_watch_read_claims WHERE read_id=$1",[target.readId]);
               assert.ok(row);const claim=brokerWatchClaim.parse(codingJson.read(row.claim));
-              assert.deepEqual(claim.target,target);assert.equal(claim.slot,0);assert.equal(claim.epoch,previousEpoch+1);assert.notEqual(claim.nonce,previousNonce);assert.equal(row.retired_at,null);
-              previousEpoch=claim.epoch;previousNonce=claim.nonce;
+              assert.deepEqual(claim.target,target);assert.equal(nonces.has(claim.nonce),false);nonces.add(claim.nonce);assert.equal(row.retired_at,null);
               assert.deepEqual(await call({kind:"dispatch",target}),result,"A repeated dispatch must report the saved result");
               assert.equal(brokerWatchStatus.parse(await call({kind:"retire",target})).kind,"settled","Unacknowledged results must retain their slot");
-              await f.store.transaction(db=>reads.recordRead(db,{...key,readId:read.readId,collection}));
+              await f.store.transaction(db=>reads.recordRead(db,{ownerId:target.ownerId,jobId:target.jobId,watchId:target.watchId,readId:target.readId,collection}));
               const removed=brokerWatchStatus.parse(await call({kind:"retire",target}));assert.equal(removed.kind,"removed");
               assert.deepEqual(await call({kind:"retire",target}),removed);assert.deepEqual(await call({kind:"dispatch",target}),removed);
-              assert.ok((await f.pool.query("SELECT retired_at FROM birbcrew_ts.job_watch_read_claims WHERE read_id=$1",[read.readId])).rows[0].retired_at);
+              assert.ok((await f.pool.query("SELECT retired_at FROM birbcrew_ts.job_watch_read_claims WHERE read_id=$1",[target.readId])).rows[0].retired_at);return claim;
             }
+            for(let index=0;index<17;index++){
+              const target=await reserve(primary);await call({kind:"dispatch",target});const claim=await complete(target);
+              assert.equal(claim.slot,0);assert.equal(claim.epoch,index+1);
+            }
+            process.stderr.write(JSON.stringify({event:"owned_watch_reused",reads:17})+"\n");
+            const concurrent=await Promise.all(contexts.map(context=>reserve(context))),running=concurrent.slice(0,4),overflow=concurrent[4];assert.ok(overflow);
+            const barrier=options.hold();
+            try{
+              for(const target of running)await call({kind:"dispatch",target});await barrier.observed();
+              process.stderr.write(JSON.stringify({event:"owned_watch_four_requests_held"})+"\n");
+              const inventory=brokerCoverage.parse(await call({kind:"inventory"}));
+              assert.equal(inventory.watchReads?.length,4);assert.equal(inventory.scopes.length,4);
+              assert.ok(inventory.scopes.every(scope=>scope.populated && scope.pids.length>0));assert.deepEqual(inventory.orphanedScopes,[]);assert.deepEqual(inventory.changedScopes,[]);
+              assert.deepEqual(new Set(inventory.watchReads?.map(read=>read.target.readId)),new Set(running.map(target=>target.readId)));
+              assert.equal(Number((await f.pool.query("SELECT count(*) AS n FROM birbcrew_ts.job_watch_read_claims WHERE retired_at IS NULL")).rows[0].n),4);
+              assert.deepEqual(await call({kind:"overflow",target:overflow}),{overflowRefused:true});
+              assert.equal((await f.pool.query("SELECT 1 FROM birbcrew_ts.job_watch_read_claims WHERE read_id=$1",[overflow.readId])).rowCount,0);
+              assert.equal(brokerCoverage.parse(await call({kind:"inventory"})).scopes.length,4);
+            }finally{barrier.release();}
+            for(const target of running)await complete(target);
+            await call({kind:"dispatch",target:overflow});await complete(overflow);
             const saved=z.object({slots:z.array(z.object({slot:z.int(),epoch:z.int(),active:z.boolean()})).length(4),privateBytes:z.int().positive(),actualPrivateRemoval:z.literal(true)}).parse(await call({kind:"snapshot"}));
-            assert.equal(saved.slots[0]?.epoch,17);assert.ok(saved.slots.every(slot=>!slot.active));assert.ok(saved.privateBytes<8192);
-            assert.equal(f.requests(),requests);assert.equal(Number((await f.pool.query("SELECT count(*) AS n FROM birbcrew_ts.job_model_segments")).rows[0].n),modelCount);
+            assert.equal(saved.slots[0]?.epoch,19);assert.ok(saved.slots.slice(1).every(slot=>slot.epoch===1));assert.ok(saved.slots.every(slot=>!slot.active));assert.ok(saved.privateBytes<8192);
+            assert.deepEqual(contexts.map(context=>context.f.requests()),requests);assert.equal(Number((await f.pool.query("SELECT count(*) AS n FROM birbcrew_ts.job_model_segments")).rows[0].n),modelCount);
             assert.deepEqual((await f.pool.query("SELECT slot,job_id,generation FROM birbcrew_ts.job_execution_slots ORDER BY slot")).rows,slots);
+            assert.equal(nonces.size,watchProofReadCount);
             await call({kind:"shutdown"});
-          });passed=true;
+          }
+          async function prepare(index:number,database?:Pick<Context["f"],"store"|"pool"|"auth">):Promise<void>{
+            process.stderr.write(JSON.stringify({event:"owned_watch_preparing_job",ordinal:index+1,total:watchProofJobCount})+"\n");
+            await qualifyNativeCheckout(t,checkoutScenarios[0],undefined,async context=>{
+              contexts.push(context);options.configure(context.watch.registration.binding);
+              // Historical publication producers in this fixture are controlled;
+              // release their completed model scopes before preparing another job.
+              const {f,scope}=context,current=await f.store.transaction(db=>f.executions.get(db,{ownerId:scope.ownerId,jobId:scope.jobId}));assert.ok(current);
+              const {rows:[control]}=await f.pool.query('SELECT installation_id AS "installationId" FROM birbcrew_ts.recovery_control WHERE singleton');
+              const termination={...f.proof,workerId:scope.workerId};
+              if(current.state.kind!=="released"){
+                await f.store.transaction(db=>f.executions.prepareRelease(db,{...scope,termination}));
+                await f.store.transaction(db=>f.executions.release(db,{...scope,termination,installationId:z.uuid().parse(control.installationId),effects:controlledCleanup({
+                  installationId:z.uuid().parse(control.installationId),jobId:scope.jobId,generation:scope.generation,adoptionId:current.adoptionId})}));
+              }
+              process.stderr.write(JSON.stringify({event:"owned_watch_job_ready",ordinal:index+1,total:watchProofJobCount})+"\n");
+              if(index+1<watchProofJobCount)await prepare(index+1,f);else await verifyReaders();
+            },{database,pullNumber:17+index});
+          }
+          await prepare(0);passed=true;
         }catch(error){process.stderr.write(JSON.stringify({event:"owned_watch_native_failed",message:error instanceof Error?error.message.slice(0,2048):"watch failed",stack:error instanceof Error?error.stack?.slice(0,6000):null})+"\n");throw error;}
         finally{if(rootOpen && !closing)await call({kind:"shutdown"});}
       });finished=true;flush();
@@ -97,6 +144,7 @@ export async function watchBrokerBridge(configure:(binding:z.infer<typeof github
   })().catch(()=>{response.writeHead(500);response.end("owned watch bridge refused");});});
   server.listen(0,"127.0.0.1");await once(server,"listening");const address=server.address();assert.ok(address && typeof address!=="string");
   return {configuration:{endpoint:"http://watch-proof.internal/commands",token},mapping:{"watch-proof.internal:80":`127.0.0.1:${address.port}`},
-    async verify(){await qualification;assert.ok(finished && passed);assert.equal(pending.size,0);return {actualWatchReads:17,actualSqlClaims:17,actualRetirements:17,modelRequests:0,codingSlotAcquisitions:0,publicationProducerKernelFacts:"controlled"};},
+    async verify(){await qualification;assert.ok(finished && passed);assert.equal(pending.size,0);return {actualWatchReads:watchProofReadCount,actualSqlClaims:watchProofReadCount,actualRetirements:watchProofReadCount,
+      concurrentReaders:4,validFifthRefusedWithoutSqlClaim:true,sameFifthTargetLaterCompleted:true,modelRequests:0,codingSlotAcquisitions:0,publicationProducerKernelFacts:"controlled"};},
     async close(){closing=true;for(const reply of pending.values())reply.reject(new Error("Owned watch bridge closed"));reader?.destroy();server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));await qualification;}};
 }
