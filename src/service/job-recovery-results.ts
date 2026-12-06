@@ -31,7 +31,7 @@ export class JobRecoveryResults {
     const scope = await new JobRecoveryScopes().current(db,operation);
     const facts = scope ? {operation,verifiedResult:result,linkedScope:{artifactId:scope.artifactId,scopeDigest:scope.scopeDigest}} : result ? { operation, verifiedResult: result } : operation;
     const key = { ownerId: operation.ownerId, jobId: operation.jobId, operationId: operation.operationId };
-    const readback = operation.kind === "push_commit" ? await new JobOperations().pushReadback(db, key) : null;
+    const readback = operation.backend === "broker" ? await new JobOperations().pushReadback(db, key) : null;
     return { result, scope, digest: canonicalDigest(readback ? { evidence: facts,
       readback: { revision: readback.revision, closure: readback.closure, verified: readback.verified } } : facts) };
   }

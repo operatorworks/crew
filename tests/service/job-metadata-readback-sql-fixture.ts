@@ -68,14 +68,36 @@ export async function exerciseMetadataReadbackJournal(db:PoolClient,input:{f:Fix
     const cleanup=effectsCleanup.parse({...cleanupBody,evidenceDigest:canonicalDigest(cleanupBody)}),termination={...f.proof,workerId:scope.workerId};
     await f.executions.prepareRelease(db,{...scope,termination,cleanup:{installationId:phase.start.installationId,effects:cleanup}});
     await f.executions.release(db,{...scope,termination,installationId:phase.start.installationId,effects:cleanup});
+    const evidence = new JobRecoveryResults(), originalOperation = await journal.get(db,{ownerId:key.ownerId,operationId:key.operationId});
+    const originalCard = await new JobRecovery().open(db,jobKey); assert.ok(originalCard);
     const reserved=metadataReadbackJournal.parse(await journal.advancePushReadback(db,key)),first=reserved.probes[0];assert.equal(first?.kind,"reserved");assert.ok(first);
     assert.equal(first.permission.version,2);if(first.permission.version!==2)assert.fail();
     const permission=first.permission,target=pushReadPermissionTarget(permission);
     assert.equal("plan" in permission,false);assert.equal(permission.planDigest,canonicalDigest(recipe.plan));
     assert.deepEqual(await journal.advancePushReadback(db,key),reserved);
+    assert.notEqual((await evidence.evidence(db,originalOperation)).digest, originalCard.evidenceDigest,
+      "A newly reserved metadata probe invalidates the earlier owner decision");
+    const staleCommandId = randomUUID();
+    await f.jobs.admit(db,f.actor,key.jobId,{commandId:staleCommandId,action:{kind:"resolveRecovery",disposition:"retain_uncertainty_and_stop",
+      acknowledgePossibleDuplication:false,cardId:originalCard.cardId,version:originalCard.version,operationId:originalCard.operationId,
+      evidenceDigest:originalCard.evidenceDigest,jobRevision:originalCard.jobRevision}});
+    assert.deepEqual((await new JobRecovery().resolve(db,{...jobKey,commandId:staleCommandId})).outcome,
+      {kind:"rejected",reason:"Recovery evidence changed"});
+    const reservedCard = await new JobRecovery().open(db,jobKey); assert.ok(reservedCard);
+
     const decision=pushReadStartDecision.parse((await db.query("SELECT birbcrew_ts.claim_job_push_read($1) AS decision",[
       {...target,installationId:permission.installationId,instanceId:permission.instanceId,nonce:randomBytes(32).toString("hex")}])).rows[0].decision);
     assert.equal(decision.kind,"claimed");
+    const claimedEvidence = await evidence.evidence(db,originalOperation);
+    assert.notEqual(claimedEvidence.digest,reservedCard.evidenceDigest,"Committing a new reader start invalidates a reserved-only card");
+    await db.query("SAVEPOINT metadata_card_seal");
+    try {
+      await f.jobs.admit(db,f.actor,key.jobId,{commandId:randomUUID(),action:{kind:"pause"}});
+      await journal.advancePushReadback(db,key);
+      assert.notEqual((await evidence.evidence(db,originalOperation)).digest,claimedEvidence.digest,
+        "Sealing a metadata window invalidates the prior card even without a verified result");
+    } finally {await db.query("ROLLBACK TO SAVEPOINT metadata_card_seal");await db.query("RELEASE SAVEPOINT metadata_card_seal");}
+
     const handle={...phase.handle,attemptId:permission.probeId,nonce:decision.receipt.nonce,views:{...phase.handle.views,mode:"read_only"},
       supervisor:{...phase.handle.supervisor,pid:401},worker:{...phase.handle.worker,pid:402},cgroupInode:"1000"};
     const {evidenceDigest:_oldDeath,...oldDeath}=phase.death,death={...oldDeath,attemptId:permission.probeId,cgroupInode:handle.cgroupInode,
