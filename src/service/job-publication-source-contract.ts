@@ -38,3 +38,10 @@ export const publicationSourceSelection = z.strictObject({version:z.literal(1),r
     (value.baseline.kind !== "push" || value.baseline.publication.producer.ownerId === current.ownerId &&
       value.baseline.publication.producer.jobId === current.jobId && value.baseline.publication.producer.generation >= base.generation);
 });
+
+/** Metadata publication describes the exact qualified tip already acknowledged
+ * as pushed, rather than a qualified commit still ahead of the remote branch. */
+export const publishedPublicationSourceSelection = publicationSourceSelection.safeExtend({ baseline: publicationBaseline.options[1] })
+  .refine(value => canonicalDigest(value.baseline.tree.sourceTree.commit) === canonicalDigest(value.commit.facts.commit) &&
+    canonicalDigest(value.baseline.tree.sourceTree.gitTree) === canonicalDigest(value.commit.facts.tree))
+  .brand<"PublishedPublicationSourceSelection">();

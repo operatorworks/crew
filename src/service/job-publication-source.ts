@@ -5,7 +5,7 @@ import { codingJson } from "./coding-json.ts";
 import { prepareCandidateSource } from "./job-candidate-source.ts";
 import { prepareCommitSource } from "./job-commit-source.ts";
 import { brokerArtifactRead, brokerCommittedSourceRead } from "./job-broker-artifact-contract.ts";
-import { publicationSourceSelection, publicationCommit, publicationProducer } from "./job-publication-source-contract.ts";
+import { publicationSourceSelection, publicationCommit, publicationProducer, publishedPublicationSourceSelection } from "./job-publication-source-contract.ts";
 import { JobOperations, OperationRefused } from "./job-operations.ts";
 
 const request = z.strictObject({ownerId:z.string().min(1).max(256),jobId:z.uuid(),generation:z.int().positive().max(Number.MAX_SAFE_INTEGER),commitId:z.uuid()});
@@ -40,4 +40,12 @@ export async function preparePublicationSource(db:PoolClient,input:unknown,purpo
     base = brokerCommittedSourceRead.parse({...current.basis.read,completion:previous.state,candidate:previous.prepared.qualification.candidate});
   }
   return publicationSourceRead.parse({selection,base,target:current.basis.read});
+}
+
+export async function preparePublishedPublicationSource(db: PoolClient, input: unknown,
+  purpose: Parameters<typeof preparePublicationSource>[2] = { kind: "reserve" }) {
+  const read = await preparePublicationSource(db, input, purpose);
+  const published = publishedPublicationSourceSelection.safeParse(read.selection);
+  if (!published.success) throw hold();
+  return { ...read, selection: published.data };
 }

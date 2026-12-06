@@ -17,7 +17,8 @@ import { brokerWorkerFacts, brokerWorkerResult } from "../../src/service/job-bro
 import { gitSourceTree } from "../../src/service/job-git-source-tree.ts";
 import { collectGitConfiguration } from "../../src/service/job-git-configuration.ts";
 import { publicationPreparationInput } from "../../src/service/job-publication-preparation.ts";
-import { preparePublicationSource } from "../../src/service/job-publication-source.ts";
+import { preparePublicationSource, preparePublishedPublicationSource } from "../../src/service/job-publication-source.ts";
+import { publicationSourceSelection, publishedPublicationSourceSelection } from "../../src/service/job-publication-source-contract.ts";
 import { physicalStartTarget } from "../../src/service/job-physical-start-contract.ts";
 import { parseCodingCheckpoint } from "../../src/service/pi-coding-state.ts";
 import { runCodingPiSegment } from "../../src/service/pi-coding.ts";
@@ -58,6 +59,10 @@ export async function qualifyNativePush(input:{f:Fixture;scope:Fixture["scope"];
   }
   let proposal = await propose();assert.equal(f.requests(),before+1);assert.ok(proposal.request.kind === "push_commit"); const request = proposal.request;
   let read = await f.store.transaction(db => preparePublicationSource(db,{...key,generation:scope.generation,commitId:request.commitId}));
+  assert.equal(publishedPublicationSourceSelection.safeParse(read.selection).success, false, "A qualified tip ahead of the acknowledged push cannot authorize PR metadata");
+  await assert.rejects(f.store.transaction(db => preparePublishedPublicationSource(db,{...key,generation:scope.generation,commitId:request.commitId})), /operation_conflict/);
+  await assert.rejects(f.store.transaction(db => db.query("SELECT birbcrew_ts.job_published_publication_source($1,$2,$3,$4)",
+    [key.ownerId,key.jobId,scope.generation,request.commitId])), /metadata requires an acknowledged published qualified tip/);
   const noFiles = async function* () { throw new Error("No configuration file selected in this source fixture"); };
   let data = publicationPreparationInput.parse({kind:"push_commit",read,baseManifest:input.baseManifest,targetManifest:input.targetManifest,
     baseConfiguration:await collectGitConfiguration(input.baseManifest,input.readConfiguration ?? noFiles),targetConfiguration:await collectGitConfiguration(input.targetManifest,input.readConfiguration ?? noFiles)});
@@ -216,6 +221,17 @@ export async function qualifyNativePush(input:{f:Fixture;scope:Fixture["scope"];
   const after = await f.store.transaction(db => preparePublicationSource(db,{...key,generation:scope.generation,commitId:request.commitId}));
   assert.ok(after.selection.baseline.kind === "push");assert.equal(after.selection.baseline.publication.producer.operationId,completed.operationId);
   assert.deepEqual(after.selection.baseline.tree.sourceTree.commit,input.targetManifest.commit);
+  const published = await f.store.transaction(db => preparePublishedPublicationSource(db,{...key,generation:scope.generation,commitId:request.commitId}));
+  assert.deepEqual(published, after);
+  const sqlPublished = await f.store.transaction(db => db.query("SELECT birbcrew_ts.job_published_publication_source($1,$2,$3,$4) AS source",
+    [key.ownerId,key.jobId,scope.generation,request.commitId]));
+  assert.deepEqual(sqlPublished.rows[0].source, published.selection);
+  const differentTree = { format: after.selection.commit.facts.tree.format, hex: "f".repeat(after.selection.commit.facts.tree.hex.length) };
+  const substituted = { ...after.selection, baseline: { ...after.selection.baseline, tree: { ...after.selection.baseline.tree,
+    sourceTree: { ...after.selection.baseline.tree.sourceTree, gitTree: differentTree },
+    configuration: { ...after.selection.baseline.tree.configuration, gitTree: differentTree } } } };
+  assert.equal(publicationSourceSelection.safeParse(substituted).success, true);
+  assert.equal(publishedPublicationSourceSelection.safeParse(substituted).success, false, "Matching commit IDs do not excuse a substituted baseline tree");
   assert.equal((await f.store.transaction(db => f.jobs.get(db,key.ownerId,key.jobId))).branch,`codex/crew-${key.jobId}`);
   for (const branch of [null,"main",`codex/crew-${randomUUID()}`]) {
     await assert.rejects(f.store.transaction(db => db.query("UPDATE birbcrew_ts.coding_jobs SET state=jsonb_set(state,'{branch}',$3::jsonb) WHERE owner_id=$1 AND job_id=$2",
