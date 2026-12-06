@@ -23,7 +23,9 @@ const publicationIdentity = z.strictObject({ repository: githubRepositorySchema,
 export const draftPullPlan = publicationIdentity.extend({ head: githubBranch, base: githubBranch,
   target: gitObjectId, title: utf8Text(256).min(1), text: utf8Text(60000) })
   .refine(value => value.target.format === "sha1" && value.head === `codex/crew-${value.jobId}` && value.head !== value.base);
-export const conversationCommentPlan = publicationIdentity.extend({ number: identifier, pullId: identifier, text: utf8Text(60000) });
+export const conversationCommentPlan = publicationIdentity.extend({ number: identifier, pullId: identifier,
+  head: githubBranch, base: githubBranch, target: gitObjectId, text: utf8Text(60000) })
+  .refine(value => value.target.format === "sha1" && value.head === `codex/crew-${value.jobId}` && value.head !== value.base);
 export const githubPublicationMarker = (value: z.infer<typeof publicationIdentity>) => `<!-- crew-job:${value.jobId} crew-operation:${value.operationId} -->`;
 export const githubPublicationBody = (value: z.infer<typeof draftPullPlan> | z.infer<typeof conversationCommentPlan>) => `${value.text}\n\n${githubPublicationMarker(value)}`;
 

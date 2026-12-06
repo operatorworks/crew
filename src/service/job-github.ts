@@ -204,7 +204,9 @@ export class JobGitHub {
   async createComment(input: unknown) {
     const plan = conversationCommentPlan.parse(input); if ((await this.principal()).id !== plan.principalId) throw conflict();
     const pull = await this.pull({ repository: plan.repository, number: plan.number });
-    if (pull.id !== plan.pullId || pull.base.repo?.id !== plan.repositoryId || pull.state !== "open" || pull.merged_at !== null) throw conflict();
+    if (pull.id !== plan.pullId || pull.base.repo?.id !== plan.repositoryId || pull.base.ref !== plan.base ||
+        pull.head.repo?.id !== plan.repositoryId || pull.head.repo.full_name.toLowerCase() !== githubRepositoryName(plan.repository) ||
+        pull.head.ref !== plan.head || pull.head.sha !== plan.target.hex || pull.state !== "open" || pull.merged_at !== null) throw conflict();
     const result = await this.invoke("POST",`/repos/${githubRepositoryName(plan.repository)}/issues/${plan.number}/comments`,{ body: githubPublicationBody(plan) });
     const readback = reconcileConversationComment(plan,[githubConversationComment.parse(result.body)]);
     if (result.status !== 201 || readback.kind !== "verified") throw conflict(); return readback.comment;

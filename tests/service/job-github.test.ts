@@ -128,7 +128,7 @@ test("redirects and foreign pagination links cannot send credentials or requests
 
 test("conversation replies use the issue comment feed with exact principal, PR and marked content", async t => {
   const original = prepared(), expected = pull(original), plan = conversationCommentPlan.parse({ repository, repositoryId: 99, jobId: original.jobId, operationId: randomUUID(),
-    principalId: principal.id, number: expected.number, pullId: expected.id, text: "Literal conversation reply" });
+    principalId: principal.id, number: expected.number, pullId: expected.id, head: original.head, base: original.base, target: original.target, text: "Literal conversation reply" });
   const comment = { id: 551, node_id: "IC_fixture", body: githubPublicationBody(plan), user: principal,
     issue_url: `https://api.github.com/repos/${repository.owner}/${repository.name}/issues/17`,
     html_url: `https://github.com/${repository.owner}/${repository.name}/pull/17#issuecomment-551`, created_at: timestamp, updated_at: timestamp };
@@ -192,18 +192,51 @@ test("JSON escaping preserves a bounded literal publication body instead of chan
 
 test("a lost conversation reply is reconciled through its own feed, without posting twice", async t => {
   const original = prepared(), expected = pull(original), plan = conversationCommentPlan.parse({ repository, repositoryId: 99, jobId: original.jobId,
-    operationId: randomUUID(), principalId: principal.id, number: 17, pullId: expected.id, text: "One reply only" });
+    operationId: randomUUID(), principalId: principal.id, number: 17, pullId: expected.id,
+    head: original.head, base: original.base, target: original.target, text: "One reply only" });
+  let head = expected.head;
   const comment = { id: 552, node_id: "IC_lost_reply", body: githubPublicationBody(plan), user: principal,
     issue_url: `https://api.github.com/repos/${repository.owner}/${repository.name}/issues/17`,
     html_url: `https://github.com/${repository.owner}/${repository.name}/pull/17#issuecomment-552`, created_at: timestamp, updated_at: timestamp };
   const f = await fixture(t,request => {
     if (request.path === "/user") return { status: 200, body: principal };
-    if (request.path.endsWith("/pulls/17")) return { status: 200, body: expected };
+    if (request.path.endsWith("/pulls/17")) return { status: 200, body: { ...expected, head } };
     return request.method === "POST" ? { status: 201, body: comment, disconnect: true } : { status: 200, body: [comment] };
   });
   await assert.rejects(f.api.createComment(plan),GitHubBrokerRefused);
+  head = { ...head, sha: "c".repeat(40) };
   assert.deepEqual(await f.api.inspectComment(plan),{ kind: "verified", comment });
   assert.equal(f.received.filter(value => value.method === "POST").length,1); await f.assertClean();
+});
+
+test("conversation publication refuses a changed PR binding or saved head before posting", async t => {
+  const original = prepared(), expected = pull(original), plan = conversationCommentPlan.parse({ repository, repositoryId: 99,
+    jobId: original.jobId, operationId: randomUUID(), principalId: principal.id, number: expected.number, pullId: expected.id,
+    head: original.head, base: original.base, target: original.target, text: "Reply to this saved version" });
+  const variants = [
+    { ...expected, head: { ...expected.head, sha: "c".repeat(40) } },
+    { ...expected, head: { ...expected.head, ref: "other-job" } },
+    { ...expected, head: { ...expected.head, repo: null } },
+    { ...expected, head: { ...expected.head, repo: { ...expected.head.repo, id: 101 } } },
+    { ...expected, head: { ...expected.head, repo: { ...expected.head.repo, full_name: "foreign/repository" } } },
+    { ...expected, base: { ...expected.base, ref: "other-base" } },
+    { ...expected, base: { ...expected.base, repo: { ...expected.base.repo, id: 101 } } },
+    { ...expected, id: expected.id + 1 },
+    { ...expected, state: "closed" },
+    { ...expected, merged_at: timestamp },
+  ];
+  let current = variants[0];
+  const f = await fixture(t, request => {
+    if (request.path === "/user") return { status: 200, body: principal };
+    assert.equal(request.path, `/repos/${repository.owner}/${repository.name}/pulls/${plan.number}`);
+    return { status: 200, body: current };
+  });
+  for (const variant of variants) {
+    current = variant; await assert.rejects(f.api.createComment(plan), GitHubBrokerRefused);
+  }
+  assert.equal(f.received.length, variants.length * 2);
+  assert.equal(f.received.filter(request => request.method === "POST").length, 0);
+  await f.assertClean();
 });
 
 
