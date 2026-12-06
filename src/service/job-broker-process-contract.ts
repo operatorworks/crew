@@ -3,12 +3,15 @@ import { canonicalDigest } from "./canonical-json.ts";
 import { brokerLaunchReceipt, brokerResourcePolicy, brokerViewReceipt } from "./job-broker-launch-contract.ts";
 
 const uuid = z.uuid().overwrite(value => value.toLowerCase()), digest = z.string().regex(/^[a-f0-9]{64}$/);
+const maximumPid = 4194304;
+export const brokerInventoryPolicy = Object.freeze({ scopes: 4096, directoryEntries: 8192, directoryBufferEntries: 32,
+  scopePids: brokerResourcePolicy.pids, pidTextBytes: brokerResourcePolicy.pids * (String(maximumPid).length + 1), eventsBytes: 4096 });
 export const brokerRegistryIdentity = z.strictObject({ installationId: uuid, instanceId: uuid, policyDigest: digest });
-export const brokerActor = z.strictObject({ bootId: uuid, pid: z.int().positive().max(4194304), birth: z.string().regex(/^[0-9]{1,20}$/) });
+export const brokerActor = z.strictObject({ bootId: uuid, pid: z.int().positive().max(maximumPid), birth: z.string().regex(/^[0-9]{1,20}$/) });
 export const brokerScope = z.strictObject({ attemptId: uuid, bootId: uuid, credentialUid: z.int().min(1000).max(60000),
   cgroupInode: z.string().regex(/^[1-9][0-9]{0,19}$/) });
 export const brokerScopeInventoryEntry = brokerScope.pick({ attemptId: true, cgroupInode: true }).extend({ populated: z.boolean(),
-  pids: z.array(brokerActor.shape.pid).max(65536).refine(value => new Set(value).size === value.length) });
+  pids: z.array(brokerActor.shape.pid).max(brokerInventoryPolicy.scopePids).refine(value => new Set(value).size === value.length) });
 export const brokerHandle = z.strictObject({ version: z.literal(1), attemptId: uuid, nonce: digest, resourcePolicyDigest: digest,
   workspaceLeaseDigest: digest, views: brokerViewReceipt,
   deadlineNs: brokerLaunchReceipt.shape.deadlineNs,

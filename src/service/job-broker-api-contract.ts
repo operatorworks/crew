@@ -4,14 +4,15 @@ import { effectScope } from "./job-operation-contract.ts";
 import { pushReadPermission, pushReadPermissionTarget, pushReadTarget, pushReconciledCompletion } from "./job-push-readback-contract.ts";
 import { brokerPushReadProbe } from "./job-broker-read-state-contract.ts";
 import { brokerReadRetirementResult } from "./job-broker-read-removal-contract.ts";
+import { brokerInventoryPolicy } from "./job-broker-process-contract.ts";
 import { brokerAdoption, brokerAttempt, brokerIntent, brokerOwnedPhysicalScopes, brokerRegistry, brokerRegistryIdentity, brokerTarget, brokerScopeInventoryEntry,
   brokerWorkspaceScope, brokerWorkspacePreparation } from "./job-broker-contract.ts";
 
 export const maximumBrokerRequestBytes = 8 * 1024 ** 2;
 export const maximumBrokerReplyBytes = 64 * 1024 ** 2;
 export const brokerClientConfiguration = z.strictObject({ socket: z.string().min(2).max(4096).startsWith("/"), clientGid: z.int().min(1000).max(60000), identity: brokerRegistryIdentity });
-export const brokerCoverage = z.strictObject({ registry: brokerRegistry, scopes: z.array(brokerScopeInventoryEntry).max(4096),
-  orphanedScopes: z.array(brokerScopeInventoryEntry).max(4096), changedScopes: z.array(brokerScopeInventoryEntry).max(4096),
+export const brokerCoverage = z.strictObject({ registry: brokerRegistry, scopes: z.array(brokerScopeInventoryEntry).max(brokerInventoryPolicy.scopes),
+  orphanedScopes: z.array(brokerScopeInventoryEntry).max(brokerInventoryPolicy.scopes), changedScopes: z.array(brokerScopeInventoryEntry).max(brokerInventoryPolicy.scopes),
   preparations: z.array(brokerWorkspaceScope).max(1024),
   artifactReads: z.array(z.strictObject({ readId: z.uuid(), scope: brokerWorkspaceScope, cleanupFailed: z.boolean() })).max(32),
   remoteReads: z.array(z.strictObject({ target: pushReadTarget, cleanupFailed: z.boolean() })).max(4).optional(),

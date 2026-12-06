@@ -43,7 +43,7 @@ try {
     "src/service/job-operation-contract.ts", "src/service/job-workspace-contract.ts", "src/service/job-candidate-contract.ts", "src/service/job-candidate-tree.ts", "src/service/job-physical-start-contract.ts", "src/service/job-git-network.ts", "src/service/job-git-objects.ts",
     "src/service/job-github-contract.ts", "src/service/job-github.ts", "src/service/job-broker-worker.ts", "src/service/job-push-read-worker.ts", "src/service/job-broker-worker-contract.ts", "src/service/job-broker-wire.ts",
     "src/service/job-broker-credential-contract.ts", "src/service/job-broker-credentials.ts", "src/service/job-broker-git.ts", "src/service/job-git-source-tree.ts", "src/service/job-git-configuration.ts", "src/service/job-git-tree-paths.ts", "src/service/job-git-bundle-contract.ts",
-    "src/service/canonical-json.ts", "src/service/job-broker-removal.ts", "tests/proof/broker-read-removal-guest.mts", "tests/proof/broker-original-preparation-guest.mts", "tests/proof/broker-original-archive-guest.mts", "tests/proof/broker-read-removal-lifetime-child.mts", "tests/proof/broker-ssh-guest.mts", "tests/proof/broker-worker-guest.mts", "tests/proof/broker-push-read-worker-guest.mts", "tests/proof/broker-worker-driver.mts", "tests/proof/broker-scope-guest.mts", "tests/proof/broker-scope-child.mjs", "tests/proof/broker-parent-child.mjs", "tests/proof/broker-resource-child.mjs", "tests/proof/broker-resource-entry.cjs"]) await stage(path,await readFile(new URL(path,repository)));
+    "src/service/canonical-json.ts", "src/service/job-broker-removal.ts", "tests/proof/broker-read-removal-guest.mts", "tests/proof/broker-original-preparation-guest.mts", "tests/proof/broker-original-archive-guest.mts", "tests/proof/broker-inventory-bound-guest.mts", "tests/proof/broker-read-removal-lifetime-child.mts", "tests/proof/broker-ssh-guest.mts", "tests/proof/broker-worker-guest.mts", "tests/proof/broker-push-read-worker-guest.mts", "tests/proof/broker-worker-driver.mts", "tests/proof/broker-scope-guest.mts", "tests/proof/broker-scope-child.mjs", "tests/proof/broker-parent-child.mjs", "tests/proof/broker-resource-child.mjs", "tests/proof/broker-resource-entry.cjs"]) await stage(path,await readFile(new URL(path,repository)));
   inputs.push({ path: "packaging/coding-tools/quota-guard.h", digest: hash(await readFile(new URL("packaging/coding-tools/quota-guard.h", repository))) });
   async function dependency(local: URL,destination: string) {
     for (const entry of await readdir(local,{ withFileTypes: true })) {
@@ -87,7 +87,10 @@ try {
   const result = await vm.exec(["/usr/bin/node",`${prefix}/tests/proof/broker-scope-guest.mts`,token],{ env: { NODE_OPTIONS: "", NODE_PATH: "" }, signal: AbortSignal.timeout(240000) });
   assert.equal(result.exitCode,0,result.stderr);
   const verified = z.object({ evidence: z.object({ brokerProcessScope: z.literal("passed"), scope: z.literal("native-launch-gate-and-whole-cgroup-only"),
-    sqlAndCredentialedGitBroker: z.literal("not_exercised"), gateWithheldDidNotExecute: z.literal(true), incorrectAndExpiredGateRefused: z.literal(true),
+    sqlAndCredentialedGitBroker: z.literal("not_exercised"),
+    boundedInventory: z.strictObject({ exactKernelScopeCount: z.literal(4096), allNamedInodesCaptured: z.literal(true),
+      overflowRefusedWithoutPrefix: z.literal(true), overflowObjectPreserved: z.literal(true), allDescriptorsClosed: z.literal(true), journalOwnershipQualified: z.literal(false) }),
+    gateWithheldDidNotExecute: z.literal(true), incorrectAndExpiredGateRefused: z.literal(true),
     replaceableProgramAncestorRefused: z.literal(true), duplicateAttemptRefused: z.literal(true),
     outsideSameUidMigrationPositiveControl: z.literal(true), writableAncestorRefused: z.literal(true), protectedAncestorMigrationDenied: z.literal(true), outsideSameUidProcHidden: z.literal(true),
     realHandleIndependentlyObserved: z.literal(true), productionScopeDeathReceipt: z.literal(true), liveAndWrongScopeDeathRefused: z.literal(true), lostReadyScopeTerminatedWithoutFakeHandle: z.literal(true),

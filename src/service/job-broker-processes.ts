@@ -1,5 +1,5 @@
-import { constants } from "node:fs";
-import { lstat, open, readFile, readdir, readlink, realpath, statfs, type FileHandle } from "node:fs/promises";
+import { constants, type Dir } from "node:fs";
+import { lstat, open, opendir, readFile, readdir, readlink, realpath, statfs, type FileHandle } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
@@ -11,13 +11,15 @@ import { brokerPushReadProbe } from "./job-broker-read-state-contract.ts";
 import { BrokerRemovalSession, BrokerRemovalFailure } from "./job-broker-removal.ts";
 import { brokerOriginalRemovalCertificate } from "./job-broker-original-removal-contract.ts";
 import { brokerNeverLaunchedAbsence } from "./job-broker-history-contract.ts";
+import { brokerInventoryPolicy } from "./job-broker-process-contract.ts";
 
 const uuid = z.uuid().overwrite(value => value.toLowerCase()), inode = brokerHandle.shape.cgroupInode;
 const configuration = z.strictObject({ cgroupRoot: z.string().startsWith("/sys/fs/cgroup/"), credentialUid: brokerHandle.shape.credentialUid });
 const scopeIdentity = z.strictObject({ attemptId: uuid, cgroupInode: inode });
 const viewContext = z.strictObject({ lease: brokerWorkspaceLease, mode: brokerViewReceipt.shape.mode });
 const pidList = z.string().refine(value => value === "" || /^(?:[1-9][0-9]*\n)+$/.test(value))
-  .transform(value => value === "" ? [] : value.trimEnd().split("\n").map(value => brokerActor.shape.pid.parse(Number(value))));
+  .transform(value => value === "" ? [] : value.trimEnd().split("\n").map(value => brokerActor.shape.pid.parse(Number(value))))
+  .pipe(inventoryEntry.shape.pids);
 // An open /proc/<pid>/stat descriptor reports ESRCH if the task is reaped
 // before read; opening after removal reports ENOENT. Neither proves scope death.
 const actorMissing = (error: unknown) => error instanceof Error && "code" in error && (error.code === "ENOENT" || error.code === "ESRCH");
@@ -68,6 +70,7 @@ export class BrokerProcesses {
   private readonly root: FileHandle;
   private readonly removalSessions = new Set<BrokerRemovalSession>();
   private readonly failedDescriptors = new Set<FileHandle>();
+  private readonly failedReaders = new Set<Dir>();
   private readonly path: string;
   private constructor(config: z.infer<typeof configuration>, root: FileHandle) {
     this.config = config; this.root = root; this.path = `/proc/self/fd/${root.fd}`;
@@ -83,12 +86,28 @@ export class BrokerProcesses {
     const results = await Promise.allSettled([
       ...[...this.removalSessions].map(async session => { await this.closeProofSession(session); this.removalSessions.delete(session); }),
       ...[...this.failedDescriptors].map(file => this.closeFile(file)),
+      ...[...this.failedReaders].map(reader => this.closeReader(reader)),
     ]);
     await this.closeFile(this.root); if (results.some(result => result.status === "rejected")) throw new BrokerProcessCleanupFailed(results);
   }
   private async closeFile(file: FileHandle) {
     try { await file.close(); this.failedDescriptors.delete(file); }
     catch (error) { this.failedDescriptors.add(file); throw new BrokerProcessCleanupFailed(error); }
+  }
+  private async closeReader(reader: Dir) {
+    try { await reader.close(); this.failedReaders.delete(reader); }
+    catch (error) { this.failedReaders.add(reader); throw new BrokerProcessCleanupFailed(error); }
+  }
+  private async kernelText(path: string, maximum: number) {
+    const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const buffer = Buffer.alloc(maximum + 1); let bytes = 0;
+      for (;;) {
+        const next = await file.read(buffer, bytes, buffer.length - bytes, null); bytes += next.bytesRead;
+        if (bytes > maximum) return hold();
+        if (!next.bytesRead) return buffer.subarray(0, bytes).toString("utf8");
+      }
+    } finally { await this.closeFile(file); }
   }
   private async verify() {
     if (process.getuid?.() !== 0 || process.geteuid?.() !== 0 || await realpath(this.config.cgroupRoot) !== this.config.cgroupRoot) return hold();
@@ -113,8 +132,8 @@ export class BrokerProcesses {
   }
   private async members(scope: FileHandle) {
     const path = `/proc/self/fd/${scope.fd}`;
-    const pids = pidList.parse(await readFile(join(path, "cgroup.procs"), "utf8"));
-    const events = await readFile(join(path, "cgroup.events"), "utf8");
+    const pids = pidList.parse(await this.kernelText(join(path, "cgroup.procs"), brokerInventoryPolicy.pidTextBytes));
+    const events = await this.kernelText(join(path, "cgroup.events"), brokerInventoryPolicy.eventsBytes);
     const populated = /^populated ([01])$/m.exec(events);
     if (!populated) return hold();
     return { pids, populated: populated[1] === "1" };
@@ -122,18 +141,25 @@ export class BrokerProcesses {
   async inventory() {
     await this.verify();
     const inventory: z.infer<typeof inventoryEntry>[] = [];
-    for (const name of await readdir(this.path)) {
-      if (!name.startsWith("crew-attempt-")) {
-        // Kernel control files are allowed; any other child scope is an orphan.
-        if ((await lstat(join(this.path, name))).isDirectory()) return hold();
-        continue;
+    const reader = await opendir(this.path, { bufferSize: brokerInventoryPolicy.directoryBufferEntries }); let entries = 0;
+    try {
+      for (;;) {
+        const entry = await reader.read(); if (!entry) break;
+        if (++entries > brokerInventoryPolicy.directoryEntries) return hold();
+        const name = entry.name;
+        if (!name.startsWith("crew-attempt-")) {
+          // Kernel control files are allowed; any other child scope is an orphan.
+          if ((await lstat(join(this.path, name))).isDirectory()) return hold();
+          continue;
+        }
+        if (inventory.length >= brokerInventoryPolicy.scopes) return hold();
+        const attemptId = uuid.parse(name.slice("crew-attempt-".length));
+        if (name !== `crew-attempt-${attemptId}`) return hold();
+        const metadata = await lstat(join(this.path, name), { bigint: true });
+        const identity = scopeIdentity.parse({ attemptId, cgroupInode: metadata.ino.toString() }), file = await this.scope(identity);
+        try { inventory.push(inventoryEntry.parse({ ...identity, ...await this.members(file) })); } finally { await this.closeFile(file); }
       }
-      const attemptId = uuid.parse(name.slice("crew-attempt-".length));
-      if (name !== `crew-attempt-${attemptId}`) return hold();
-      const metadata = await lstat(join(this.path, name), { bigint: true });
-      const identity = scopeIdentity.parse({ attemptId, cgroupInode: metadata.ino.toString() }), file = await this.scope(identity);
-      try { inventory.push(inventoryEntry.parse({ ...identity, ...await this.members(file) })); } finally { await this.closeFile(file); }
-    }
+    } finally { await this.closeReader(reader); }
     return inventory.sort((a, b) => a.attemptId.localeCompare(b.attemptId));
   }
   private async observeViews(ready: z.infer<typeof brokerLaunchReceipt>, input: unknown) {
@@ -223,7 +249,7 @@ export class BrokerProcesses {
       if (canonicalDigest((await actor(ready.pid)).identity) !== canonicalDigest(handle.supervisor) ||
         canonicalDigest((await actor(ready.childPid)).identity) !== canonicalDigest(handle.worker)) return hold();
       return handle;
-    } catch (error) { return hold(error); } finally { await this.closeFile(file); }
+    } catch (error) { if (error instanceof BrokerProcessCleanupFailed) throw error; return hold(error); } finally { await this.closeFile(file); }
   }
   async discoverScope(input: unknown) {
     const value = scopeIdentity.parse(input), file = await this.scope(value);

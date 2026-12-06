@@ -13,8 +13,19 @@ import { jobBrokerConfiguration, jobBrokerPolicyDigest } from "../../src/service
 import { openJobBroker, readJobBrokerConfiguration, jobBrokerServer } from "../../src/service/job-broker-service.ts";
 import { syntheticPushReadback } from "./job-push-readback-fixture.ts";
 import { pushReadPermissionTarget } from "../../src/service/job-push-readback-contract.ts";
+import { brokerInventoryPolicy } from "../../src/service/job-broker-process-contract.ts";
 
 const identity = () => ({ installationId: randomUUID(), instanceId: randomUUID(), policyDigest: "f".repeat(64) });
+test("coverage accepts the native per-scope PID bound and rejects an oversized scope without truncation", () => {
+  assert.equal(brokerInventoryPolicy.scopePids, 128);
+  const entry = { attemptId: randomUUID(), cgroupInode: "10", populated: true, pids: Array.from({ length: 128 }, (_, index) => 4194304 - index) };
+  const coverage = { registry: { ...identity(), version: 1, jobs: [], attempts: [] }, scopes: [entry], orphanedScopes: [entry], changedScopes: [],
+    preparations: [], artifactReads: [], inflight: [] };
+  assert.equal(brokerCoverage.parse(coverage).scopes[0].pids.length, 128);
+  const overflow = { ...entry, pids: [...entry.pids, 1] };
+  assert.equal(brokerCoverage.safeParse({ ...coverage, scopes: [overflow], orphanedScopes: [overflow] }).success, false);
+  assert.equal(overflow.pids.length, 129);
+});
 test("ordinary callers cannot read Root configuration, open a backend, or start the private server", async () => {
   assert.notEqual(process.getuid?.(), 0);
   const unreadable = new Proxy({}, { get() { throw new Error("Root dependencies inspected before admission"); } });

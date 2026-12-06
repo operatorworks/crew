@@ -13,6 +13,7 @@ import { brokerWorkspaceLease } from "../../src/service/job-workspace-contract.t
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { brokerLaunchReceipt } from "../../src/service/job-broker-launch-contract.ts";
 import { z } from "zod";
+import { qualifyBrokerInventoryBound } from "./broker-inventory-bound-guest.mts";
 
 const prefix = "/opt/crew-broker-scope", root = "/var/lib/crew-broker-scope-proof", cgroups = "/sys/fs/cgroup";
 assert.equal(process.argv[1],prefix + "/tests/proof/broker-scope-guest.mts");
@@ -122,6 +123,7 @@ try {
   assert.equal(await exists(join(brokerRoot, `crew-attempt-${wrongParentAttempt}`)), false);
   processes = await BrokerProcesses.open({ cgroupRoot: brokerRoot, credentialUid: 2000 });
   const activeProcesses = processes;
+  const boundedInventory = await qualifyBrokerInventoryBound();
   await mkdir(supervisedRoot, { mode: 0o700 });
   await writeFile(join(supervisedRoot, "cgroup.subtree_control"), "+cpu +memory +pids");
   const supervisedProcesses = await BrokerProcesses.open({ cgroupRoot: supervisedRoot, credentialUid: 2000 });
@@ -357,6 +359,7 @@ try {
   await delay(100); assert.equal((await stat(join(timed.output, "heartbeat"))).size, timedStopped);
   assert.ok(await empty(timed.scope)); assert.equal(peer.child.exitCode, null);
   evidence = { brokerProcessScope: "passed", scope: "native-launch-gate-and-whole-cgroup-only", sqlAndCredentialedGitBroker: "not_exercised",
+    boundedInventory,
     gateWithheldDidNotExecute: true, incorrectAndExpiredGateRefused: true, replaceableProgramAncestorRefused: true,
     duplicateAttemptRefused: true, outsideSameUidMigrationPositiveControl: true, writableAncestorRefused: true,
     protectedAncestorMigrationDenied: observed.ancestorMigrationDenied, outsideSameUidProcHidden: observed.outsideSameUidProcHidden,

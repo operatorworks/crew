@@ -40,6 +40,7 @@ brokerProcessesConsumers.add(canonical(join(root, 'tests/proof/job-runtime/publi
 brokerProcessesConsumers.add(canonical(join(root, 'src/service/job-broker-removal.ts')));
 brokerProcessesConsumers.add(canonical(join(root, 'tests/proof/broker-read-removal-guest.mts')));
 brokerProcessesConsumers.add(canonical(join(root, 'tests/proof/broker-original-preparation-guest.mts')));
+brokerProcessesConsumers.add(canonical(join(root, 'tests/proof/broker-inventory-bound-guest.mts')));
 brokerProcessesConsumers.add(canonical(join(root, 'tests/proof/broker-read-removal-lifetime-child.mts')));
 const brokerStateModule = canonical(join(root, 'src/service/job-broker-state.ts'));
 const brokerStateConsumers = new Set(['src/service/job-broker.ts', 'tests/fixtures/job-broker-state.mts', 'tests/proof/broker-worker-driver.mts', 'tests/proof/broker-worker-guest.mts'].map(path => canonical(join(root, path))));
