@@ -39,7 +39,7 @@ import { codingJson } from "../../src/service/coding-json.ts";
 import { qualifyNativeFreeze } from "./job-publication-freeze-fixture.ts";
 import { qualifyNativeCommit } from "./job-publication-commit-fixture.ts";
 import { qualifyNativePush, type PhysicalPublicationFixture } from "./job-publication-push-fixture.ts";
-import { qualifyNativeMetadata, type MetadataRequest } from "./job-publication-metadata-fixture.ts";
+import { qualifyNativeMetadata, type MetadataRequest, type MetadataWatchProbe } from "./job-publication-metadata-fixture.ts";
 import { qualifyNativeNotRun, nativeNotRunCheck } from "./job-qualification-native-fixture.ts";
 
 // Native proposals, SQL admission/first-start/completion/ACK and delivery are
@@ -65,7 +65,7 @@ export function checkoutScenarioName([outcomeKind, recovery, unclaimedProducer, 
   return `checkout ${unclaimedProducer ? "refuses an unclaimed producer" : `journals ${outcomeKind}${recovery ? " through owner recovery" : ""}${preparationOverflow ? " with an oversized freeze preparation" : ""}`} against the exact retired fetch (${workflow} workflow approval${prewriteRefusal ? ", prewrite refusal" : ""}${metadataRecovery ? ", lost metadata responses" : ""}${independentRead === "adopt" ? ", independent semantic adoption" : typeof independentRead === "string" ? ", reader " + independentRead : independentRead ? ", independent reader claim" : ""})`;
 }
 
-export async function qualifyNativeCheckout(t:TestContext, [outcomeKind, recovery, unclaimedProducer, preparationOverflow, workflow, prewriteRefusal, independentRead, metadataRecovery]:CheckoutScenario, physical?:PhysicalPublicationFixture) {
+export async function qualifyNativeCheckout(t:TestContext, [outcomeKind, recovery, unclaimedProducer, preparationOverflow, workflow, prewriteRefusal, independentRead, metadataRecovery]:CheckoutScenario, physical?:PhysicalPublicationFixture, watchProbe?:MetadataWatchProbe) {
   let fetchOperationId: string | null = null;
   let freezeRequested = false;
   let qualificationCandidateId: string | null = null;
@@ -383,7 +383,7 @@ export async function qualifyNativeCheckout(t:TestContext, [outcomeKind, recover
         const frozenAgain = await qualifyNativeFreeze({ f, scope: refreezeScope, source: tracked, manifest: committedManifest, root: captureRoot, epoch, preparationOverflow: false });
         assert.ok(frozenAgain); assert.equal(frozenAgain.treeDigest,candidate.treeDigest); assert.equal(frozenAgain.entries,selectedNewPaths.length+1);
         if (workflow === "none" && !prewriteRefusal && !independentRead) {
-          const metadata = await qualifyNativeMetadata({ f, scope: refreezeScope, epoch, test: t, recoverLostWrites: metadataRecovery,physical,
+          const metadata = await qualifyNativeMetadata({ f, scope: refreezeScope, epoch, test: t, recoverLostWrites: metadataRecovery,physical,watchProbe,
             propose(request,nativeCallId) { metadataCall = { request, nativeCallId }; } });
           metadataProposals = metadata.proposals;
           if(metadata.kind==="physical_recovered")return;

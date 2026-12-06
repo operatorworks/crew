@@ -11,6 +11,8 @@ import { pushReadRetirementInspection } from "./job-push-read-retirement-contrac
 import { publicationRenewalClosedReads } from "./job-publication-renewal-contract.ts";
 import { brokerRetirementInspection } from "./job-broker-retirement-inspection.ts";
 import { codingJson } from "./coding-json.ts";
+import { brokerWatchClaim } from "./job-watch-broker-contract.ts";
+import { brokerWatchInspectionRequest,brokerWatchInspection,brokerWatchStartDecision,brokerWatchRetirementRequest } from "./job-watch-start-contract.ts";
 
 export class PhysicalStartRefused extends Error {
   constructor() { super("physical_start_unproven"); this.name = "PhysicalStartRefused"; }
@@ -22,6 +24,39 @@ export class PhysicalStartRefused extends Error {
 export class JobPhysicalStarts {
   private readonly pool: Pool;
   constructor(pool: Pool) { this.pool = pool; }
+  async inspectWatchRead(input:unknown) {
+    const request=brokerWatchInspectionRequest.parse(input),client=await this.pool.connect().catch(()=>{throw new PhysicalStartRefused();});
+    try {
+      await client.query("BEGIN");
+      const {rows:[row]}=await client.query("SELECT birbcrew_ts.inspect_job_watch_read($1::jsonb,$2::jsonb) AS inspection",[JSON.stringify(request.target),JSON.stringify(request.identity)]);
+      const inspection=brokerWatchInspection.parse(codingJson.read(row?.inspection));
+      if(canonicalDigest(inspection.target)!==canonicalDigest(request.target) || canonicalDigest(inspection.identity)!==canonicalDigest(request.identity))throw new PhysicalStartRefused();
+      await client.query("COMMIT");return inspection;
+    } catch {await client.query("ROLLBACK").catch(()=>{});throw new PhysicalStartRefused();}finally{client.release();}
+  }
+  async claimWatchRead(input:unknown) {
+    const request=brokerWatchClaim.parse(input),client=await this.pool.connect().catch(()=>{throw new PhysicalStartRefused();});
+    try {
+      await client.query("BEGIN");
+      const {rows:[before]}=await client.query("SELECT birbcrew_ts.inspect_job_watch_read($1::jsonb,$2::jsonb) AS inspection",[JSON.stringify(request.target),JSON.stringify(request.identity)]);
+      const inspection=brokerWatchInspection.parse(codingJson.read(before?.inspection));
+      if(canonicalDigest(inspection.target)!==canonicalDigest(request.target) || canonicalDigest(inspection.identity)!==canonicalDigest(request.identity))throw new PhysicalStartRefused();
+      const {rows:[row]}=await client.query("SELECT birbcrew_ts.claim_job_watch_read($1::jsonb) AS decision",[JSON.stringify(request)]);
+      const decision=brokerWatchStartDecision.parse(codingJson.read(row?.decision));
+      if(canonicalDigest(decision.claim.target)!==canonicalDigest(request.target) || decision.kind==="claimed" && canonicalDigest(decision.claim)!==canonicalDigest(request))throw new PhysicalStartRefused();
+      await client.query("COMMIT");return decision;
+    } catch {await client.query("ROLLBACK").catch(()=>{});throw new PhysicalStartRefused();}finally{client.release();}
+  }
+  async retireWatchRead(input:unknown) {
+    const request=brokerWatchRetirementRequest.parse(input),client=await this.pool.connect().catch(()=>{throw new PhysicalStartRefused();});
+    try {
+      await client.query("BEGIN");
+      const {rows:[row]}=await client.query("SELECT birbcrew_ts.retire_job_watch_read($1::jsonb,$2,$3) AS inspection",[JSON.stringify(request.claim),request.certificateDigest,request.acknowledgmentDigest]);
+      const inspection=brokerWatchInspection.parse(codingJson.read(row?.inspection));
+      if(canonicalDigest(inspection.claim)!==canonicalDigest(request.claim) || inspection.retirement?.certificateDigest!==request.certificateDigest)throw new PhysicalStartRefused();
+      await client.query("COMMIT");return inspection;
+    } catch {await client.query("ROLLBACK").catch(()=>{});throw new PhysicalStartRefused();}finally{client.release();}
+  }
   async inspectPublicationControl(input:unknown) {
     const scope=brokerPublicationControlInspection.shape.scope.parse(input);
     const client=await this.pool.connect().catch(()=>{throw new PhysicalStartRefused();});

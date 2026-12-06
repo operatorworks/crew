@@ -30,13 +30,14 @@ import { metadataReconciledCompletion, metadataReconciledRetirement, pushReadTar
 import { exerciseMetadataReadbackJournal, recoverCommittedMetadata } from "./job-metadata-readback-sql-fixture.ts";
 
 type Fixture = Awaited<ReturnType<typeof modelFixture>>;
+export type MetadataWatchProbe = (input: { f: Fixture; watch: Awaited<ReturnType<JobWatch["get"]>> }) => Promise<void>;
 export type MetadataRequest = z.infer<typeof publicationToolRequests.read_publication_state> | z.infer<typeof publicationToolRequests.create_draft_pr> | z.infer<typeof publicationToolRequests.reply_to_pr>;
 
 /** Actual Native proposals, SQL start/completion/delivery/full ACK, and real gh
  * against owned TLS. Physical handles/death remain controlled SQL fixtures;
  * this is not qualification of an actual Native broker process scope. */
 export async function qualifyNativeMetadata(input: { f: Fixture; scope: Fixture["scope"]; epoch: { installationId: string; instanceId: string };
-  test: TestContext; recoverLostWrites?: boolean;physical?:import("./job-publication-push-fixture.ts").PhysicalPublicationFixture; propose(request: MetadataRequest, nativeCallId: string): void }) {
+  test: TestContext; recoverLostWrites?: boolean;physical?:import("./job-publication-push-fixture.ts").PhysicalPublicationFixture; watchProbe?: MetadataWatchProbe; propose(request: MetadataRequest, nativeCallId: string): void }) {
   const { f, epoch } = input, key = { ownerId: input.scope.ownerId, jobId: input.scope.jobId }, starts = new JobPhysicalStarts(f.pool);
   let scope = input.scope, ordinal = 0, dispatches = 0, failRead = false;
   const workspace=await f.store.transaction(db=>f.executions.brokerWorkspace(db,scope));assert.ok(workspace);
@@ -255,5 +256,6 @@ export async function qualifyNativeMetadata(input: { f: Fixture; scope: Fixture[
   assert.deepEqual(fallback.state,{ kind: "cancelled", reason: "publication_state_changed" });
   assert.equal(remote.received.filter(request => request.method === "POST").length,2); assert.equal(comments.length,1); assert.equal(dispatches,7);
   assert.ok(remote.received.every(request => request.method === "GET" || request.method === "POST")); await remote.assertClean();
+  await input.watchProbe?.({f,watch});
   return {kind:"qualified" as const, scope, proposals: ordinal };
 }
