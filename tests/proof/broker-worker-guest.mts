@@ -26,6 +26,7 @@ import { qualifyPushReadWorker } from "./broker-push-read-worker-guest.mts";
 import { pushReadWorkerInput } from "../../src/service/job-push-read-worker-contract.ts";
 import { BrokerLaunchSeals } from "../../src/service/job-broker-launch-fence.ts";
 import { qualifyOriginalPreparation } from "./broker-original-preparation-guest.mts";
+import { qualifyArchivedOriginalSource } from "./broker-original-archive-guest.mts";
 
 /** Metadata is controlled; the gated worker, candidate bytes, Git objects,
  * bundle and kernel death observations are actual. SSH stays on owned loopback;
@@ -41,8 +42,10 @@ export async function qualifyBrokerWorker(leases: z.infer<typeof brokerWorkspace
   const readWorkerReceipts: object[] = [];
   const readerPhysicalRemovals: object[] = [];
   const originalPreparations: object[] = [];
+  const archivedOriginals: object[] = [];
   let receiver: Awaited<ReturnType<typeof brokerSshReceiver>> | null = null;
-  async function run(input: z.infer<typeof brokerWorkerInput>, lease: z.infer<typeof brokerWorkspaceLease>, body: Buffer, succeeds: boolean, qualifyOriginal: false | z.infer<typeof gitObjectFormat> = false) {
+  async function run(input: z.infer<typeof brokerWorkerInput>, lease: z.infer<typeof brokerWorkspaceLease>, body: Buffer, succeeds: boolean,
+    qualify: { kind: "private" | "archive"; format: z.infer<typeof gitObjectFormat> } | null = null) {
     const attemptId = input.intent.attemptId, token = randomBytes(32).toString("hex"), scope = join(cgroupRoot, `crew-attempt-${attemptId}`);
     const target = brokerTarget.strip().parse(input.intent);
     const fence = new BrokerLaunchSeals().fence({ target: { kind: "original", target }, signal: new AbortController().signal });
@@ -76,14 +79,16 @@ export async function qualifyBrokerWorker(leases: z.infer<typeof brokerWorkspace
       assert.equal(brokerWorkerOutputMatches(input, output), true);
       assert.equal(child.exitCode, 0);
       const completed = await state.complete(target, { result: output.result, exit: { kind: "exit", code: child.exitCode }, death,
-        outputDigest: createHash("sha256").update(bytes).digest("hex") });
-      if (qualifyOriginal) originalPreparations.push(await qualifyOriginalPreparation({ lease, processes, state, attempt: completed, format: qualifyOriginal }));
+        outputDigest: createHash("sha256").update(bytes).digest("hex"), worker: { version: 1, recipeDigest: output.recipeDigest,
+          factsDigest: canonicalDigest(output.facts), facts: output.facts } });
+      if (qualify?.kind === "private") originalPreparations.push(await qualifyOriginalPreparation({ lease, processes, state, attempt: completed, format: qualify.format }));
+      if (qualify?.kind === "archive") archivedOriginals.push(await qualifyArchivedOriginalSource({ lease, processes, state, attempt: completed, format: qualify.format }));
       return output;
     } finally {
       child.stdin.destroy(); child.kill("SIGKILL"); await closed;
       try { await writeFile(join(scope, "cgroup.kill"), "1"); } catch (error) { if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error; }
       try { await rmdir(scope); } catch (error) {
-        if (!qualifyOriginal || !(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+        if (!qualify || !(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
       }
     }
   }
@@ -112,7 +117,7 @@ export async function qualifyBrokerWorker(leases: z.infer<typeof brokerWorkspace
           intent: { ownerId: "owned-worker-fixture", jobId: lease.jobId, generation: 1, operationId, attemptId: randomUUID(), backend: "broker", inputDigest: "3".repeat(64), preparedDigest: canonicalDigest(prepared), prepared } });
       }
       const body = Buffer.concat(manifest.entries.map(entry => { const bytes = files.get(entry.path); assert.ok(bytes); return bytes; }));
-      const committed = await run(inputFor({ kind: "commit", candidate: candidateReceiptFromManifest(manifest), plan }, "candidate_commit"), lease, body, true, format);
+      const committed = await run(inputFor({ kind: "commit", candidate: candidateReceiptFromManifest(manifest), plan }, "candidate_commit"), lease, body, true, { kind: "private", format });
       assert.ok(committed?.facts.kind === "commit"); const expected = encodeGitCommit(plan); assert.deepEqual(committed.facts.commit, expected.id);
       const git = (...args: string[]) => execFileSync("/usr/bin/git", ["--no-replace-objects", `--git-dir=${lease.root}/work/repository`, "-c", `safe.directory=${lease.root}/work/repository`, ...args],
         { env: { PATH: "/usr/bin:/bin", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" }, maxBuffer: 1048576 });
@@ -129,7 +134,7 @@ export async function qualifyBrokerWorker(leases: z.infer<typeof brokerWorkspace
       const fetch = { kind: "fetch", plan: { jobId: lease.jobId, operationId: randomUUID(), repository: { host: "github.com", owner: "fixture", name: "repository" },
         transport: "ssh", branch: "main", ...(format === "sha256" ? { expected: expected.id } : {}) } };
       const selected = await receiver.load(fetch); assert.equal(selected.kind, "ssh");
-      const fetched = await run(inputFor(fetch, "recipe", selected), lease, Buffer.alloc(0), true);
+      const fetched = await run(inputFor(fetch, "recipe", selected), lease, Buffer.alloc(0), true, { kind: "archive", format });
       assert.ok(fetched?.facts.kind === "fetch"); assert.deepEqual(fetched.facts.commit, expected.id);
       assert.deepEqual(fetched.facts.jobBranch,{ref:`refs/heads/codex/crew-${lease.jobId}`,tip:null});
       assert.ok(fetched.facts.sourceTree); assert.equal(fetched.facts.sourceTree.sourceId, fetch.plan.operationId); assert.deepEqual(fetched.facts.sourceTree.gitTree, tree.gitTree);
@@ -179,7 +184,7 @@ export async function qualifyBrokerWorker(leases: z.infer<typeof brokerWorkspace
     }
     assert.ok(receiver.authenticated() >= 6);
     return { privateWorker: "passed", gitVersion, actualNativeGatedWorkers: 16 + readWorkerReceipts.length, actualDeathReceipts, formats: ["sha1", "sha256"],
-      separateReadOnlyWorkers: readWorkerReceipts.length, readOnlyRepositoryUnchanged: true, readWorkerReceipts, readerPhysicalRemovals, originalPreparations,
+      separateReadOnlyWorkers: readWorkerReceipts.length, readOnlyRepositoryUnchanged: true, readWorkerReceipts, readerPhysicalRemovals, originalPreparations, archivedOriginals,
       postReceiveMutationBarriers: 2, receivePackInvocations: await receiver.receivePackInvocations(), noOpReceivePacksCounted: true, refusedReceivePacksCounted: true, readbacksSentNoReceivePack: true,
       exactFrozenBytesModesAndCommit: true, corruptBlobRefusedBeforeCommit: true, immutableBundleBytes: true,
       actualAuthenticatedSsh: true, onlySelectedKeyInMemoryAgent: true, mismatchedRemoteTipRefused: true,

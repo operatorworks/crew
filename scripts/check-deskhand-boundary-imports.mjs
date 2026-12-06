@@ -53,6 +53,8 @@ brokerStateConsumers.add(canonical(join(root, 'src/service/job-broker-sources.ts
 const brokerRemovalModule = canonical(join(root, 'src/service/job-broker-removal.ts'));
 const brokerRemovalConsumers = new Set(['src/service/job-broker-read-retirement.ts', 'src/service/job-broker-processes.ts', 'tests/proof/broker-read-removal-guest.mts',
   'tests/proof/broker-read-removal-lifetime-child.mts', 'tests/proof/broker-original-preparation-guest.mts'].map(path => canonical(join(root, path))));
+const brokerOriginalArchiveFixture = canonical(join(root, 'tests/proof/broker-original-archive-guest.mts'));
+for (const consumers of [brokerStateConsumers, brokerProcessesConsumers, brokerRemovalConsumers, brokerSettlementConsumers, brokerArtifactsConsumers]) consumers.add(brokerOriginalArchiveFixture);
 const brokerSupervisor = canonical(join(root, 'src/service/job-broker.ts'));
 const brokerSupervisorConsumers = new Set(['src/service/job-broker-service.ts', 'tests/fixtures/job-broker-state.mts', 'tests/service/job-broker-dispatch.test.ts'].map(path => canonical(join(root, path))));
 const brokerCredentials = canonical(join(root, 'src/service/job-broker-credentials.ts'));

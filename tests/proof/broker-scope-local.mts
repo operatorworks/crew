@@ -10,6 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { ensureImageSelector, VM, createHttpHooks } from "@earendil-works/gondolin";
 import { z } from "zod";
 import { stageBrokerPrograms } from "./broker-programs-local.mts";
+import { brokerTarget } from "../../src/service/job-broker-contract.ts";
 
 assert.equal(process.platform,"linux"); assert.equal(process.versions.node,"24.22.3");
 const arch = z.enum(["arm64","x64"]).parse(process.arch), imageId = arch === "arm64" ? "54dcf475-f250-58af-9aec-79b62dab0ad1" : "4f070f59-d228-53fd-bdcc-0ad0c8c9e7f9";
@@ -42,7 +43,7 @@ try {
     "src/service/job-operation-contract.ts", "src/service/job-workspace-contract.ts", "src/service/job-candidate-contract.ts", "src/service/job-candidate-tree.ts", "src/service/job-physical-start-contract.ts", "src/service/job-git-network.ts", "src/service/job-git-objects.ts",
     "src/service/job-github-contract.ts", "src/service/job-github.ts", "src/service/job-broker-worker.ts", "src/service/job-push-read-worker.ts", "src/service/job-broker-worker-contract.ts", "src/service/job-broker-wire.ts",
     "src/service/job-broker-credential-contract.ts", "src/service/job-broker-credentials.ts", "src/service/job-broker-git.ts", "src/service/job-git-source-tree.ts", "src/service/job-git-configuration.ts", "src/service/job-git-tree-paths.ts", "src/service/job-git-bundle-contract.ts",
-    "src/service/canonical-json.ts", "src/service/job-broker-removal.ts", "tests/proof/broker-read-removal-guest.mts", "tests/proof/broker-original-preparation-guest.mts", "tests/proof/broker-read-removal-lifetime-child.mts", "tests/proof/broker-ssh-guest.mts", "tests/proof/broker-worker-guest.mts", "tests/proof/broker-push-read-worker-guest.mts", "tests/proof/broker-worker-driver.mts", "tests/proof/broker-scope-guest.mts", "tests/proof/broker-scope-child.mjs", "tests/proof/broker-parent-child.mjs", "tests/proof/broker-resource-child.mjs", "tests/proof/broker-resource-entry.cjs"]) await stage(path,await readFile(new URL(path,repository)));
+    "src/service/canonical-json.ts", "src/service/job-broker-removal.ts", "tests/proof/broker-read-removal-guest.mts", "tests/proof/broker-original-preparation-guest.mts", "tests/proof/broker-original-archive-guest.mts", "tests/proof/broker-read-removal-lifetime-child.mts", "tests/proof/broker-ssh-guest.mts", "tests/proof/broker-worker-guest.mts", "tests/proof/broker-push-read-worker-guest.mts", "tests/proof/broker-worker-driver.mts", "tests/proof/broker-scope-guest.mts", "tests/proof/broker-scope-child.mjs", "tests/proof/broker-parent-child.mjs", "tests/proof/broker-resource-child.mjs", "tests/proof/broker-resource-entry.cjs"]) await stage(path,await readFile(new URL(path,repository)));
   inputs.push({ path: "packaging/coding-tools/quota-guard.h", digest: hash(await readFile(new URL("packaging/coding-tools/quota-guard.h", repository))) });
   async function dependency(local: URL,destination: string) {
     for (const entry of await readdir(local,{ withFileTypes: true })) {
@@ -112,10 +113,16 @@ try {
         selectorRetainedWholeDeath: z.literal(true), actualOwnedOriginalPrivateRemoval: z.literal(true), fixturePlanAndCertificateDurable: z.literal(true),
         recreatedPrivateObjectsRefusedAndPreserved: z.literal(true), entireSharedWorkAndGitRetained: z.literal(true), retainedMetadataCannotReplaceAbsenceProof: z.literal(true),
         sqlAndAcknowledgmentAuthority: z.literal("controlled"), productionOriginalRemovalEnabled: z.literal(false) })).length(2).refine(values => new Set(values.map(value => value.format)).size === 2),
+      archivedOriginals: z.array(z.strictObject({ format: z.enum(["sha1", "sha256"]), target: brokerTarget,
+        actualRootArchiveAndPrivateRemoval: z.literal(true), durableRemovingBeforeUnlink: z.literal(true),
+        unpublishedAbsenceHeldForSourceAndControl: z.literal(true), archivedSelectorFreshAbsenceAllPurposes: z.literal(true),
+        recreatedPrivateObjectsRefusedAndPreserved: z.literal(true), actualHistoricalSourceBytesAfterRemoval: z.literal(true),
+        exactReplayReadOnly: z.literal(true), entireSharedWorkAndGitRetained: z.literal(true), allDescriptorsClosed: z.literal(true),
+        sqlAndAcknowledgmentAuthority: z.literal("controlled"), productionRetirementOwnerQualified: z.literal(false) })).length(2).refine(values => new Set(values.map(value => value.format)).size === 2),
       postReceiveMutationBarriers: z.literal(2), receivePackInvocations: z.literal(6), noOpReceivePacksCounted: z.literal(true), refusedReceivePacksCounted: z.literal(true), readbacksSentNoReceivePack: z.literal(true),
       exactFrozenBytesModesAndCommit: z.literal(true), corruptBlobRefusedBeforeCommit: z.literal(true), immutableBundleBytes: z.literal(true),
       actualAuthenticatedSsh: z.literal(true), onlySelectedKeyInMemoryAgent: z.literal(true), mismatchedRemoteTipRefused: z.literal(true),
-      actualPersistedGateHandoffs: z.literal(16), actualRetainedCompletions: z.literal(12), failedWorkerDeathRetained: z.literal(4), startReceipts: z.literal("controlled_not_sql_claims"),
+      actualPersistedGateHandoffs: z.literal(16), actualRetainedCompletions: z.literal(12), actualArchivedOriginalCompletions: z.literal(2), failedWorkerDeathRetained: z.literal(4), startReceipts: z.literal("controlled_not_sql_claims"),
       candidateMetadata: z.literal("controlled"), sqlStartAndGitHubNetwork: z.literal("not_exercised") }),
     noCredentialsBeforeGate: z.literal(true), inheritedEnvironmentCleared: z.literal(true) }).passthrough(), ownedProcessesReaped: z.literal(true),
     ownedCgroupsRemoved: z.literal(true), ownedCgroupMountRemoved: z.literal(true), ownedPoolMountRemoved: z.literal(true), ownedLoopRemoved: z.literal(true) }).parse(JSON.parse(result.stdout));

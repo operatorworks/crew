@@ -13,7 +13,7 @@ import type { brokerWorkspaceLease } from "../../src/service/job-workspace-contr
 import { BrokerSettlement } from "../../src/service/job-broker-settlement.ts";
 import type { gitObjectFormat } from "../../src/service/job-git-objects.ts";
 
-async function sharedWorkDigest(root: string) {
+export async function sharedWorkDigest(root: string) {
   const entries: object[] = [];
   async function visit(path: Buffer, relative: Buffer) {
     const info = await lstat(path, { bigint: true });
