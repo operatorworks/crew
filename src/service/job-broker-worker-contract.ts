@@ -1,5 +1,5 @@
 import { githubNetworkFailure } from "./job-github-contract.ts";
-import { brokerWorkerFacts, brokerWorkerResult, brokerCommitFactsMatch, brokerPublicationFactsMatch } from "./job-broker-facts.ts";
+import { brokerWorkerFacts, brokerWorkerResult, brokerCommitFactsMatch, brokerPublicationFactsMatch, brokerMetadataFactsMatch } from "./job-broker-facts.ts";
 export { brokerWorkerFacts, brokerWorkerResult } from "./job-broker-facts.ts";
 import { z } from "zod";
 import { canonicalDigest } from "./canonical-json.ts";
@@ -40,6 +40,7 @@ export function brokerWorkerOutputMatches(input: z.infer<typeof brokerWorkerInpu
   if (input.intent.prepared.version === 2 && (output.facts.kind !== "commit" || output.facts.commitId !== input.intent.prepared.commitId || output.facts.sourceTree?.sourceId !== input.intent.operationId)) return false;
   if (recipe.kind === "commit" && (output.facts.kind !== "commit" || !brokerCommitFactsMatch({ facts: output.facts,
     plan: recipe.plan, candidate: recipe.candidate }))) return false;
+  if ((recipe.kind === "create_draft" || recipe.kind === "reply") && !brokerMetadataFactsMatch({ facts: output.facts, recipe })) return false;
   return canonicalDigest(output.target) === canonicalDigest(brokerTarget.strip().parse(input.intent)) && output.recipeDigest === canonicalDigest(recipe) &&
     (recipe.kind !== "fetch" || output.facts.kind !== "fetch" || (output.facts.bundle.bundleId === recipe.plan.operationId &&
       (!output.facts.jobBranch || output.facts.jobBranch.ref === `refs/heads/codex/crew-${recipe.plan.jobId}`))) &&

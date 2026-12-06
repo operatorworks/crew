@@ -1,4 +1,4 @@
-import { brokerWorkerEvidence, brokerWorkerResult, brokerCommitFactsMatch, brokerPublicationFactsMatch } from "./job-broker-facts.ts";
+import { brokerWorkerEvidence, brokerWorkerResult, brokerCommitFactsMatch, brokerPublicationFactsMatch, brokerMetadataFactsMatch } from "./job-broker-facts.ts";
 import { z } from "zod";
 import { githubRepositorySchema, githubBranchSchema as githubBranch } from "@birbcrew/client/contract";
 import { canonicalDigest } from "./canonical-json.ts";
@@ -146,6 +146,7 @@ export const brokerAttempt = brokerIntent.safeExtend({ phase: brokerPhase,
       base:value.prepared.version === 3 ? {ref:`refs/heads/${value.prepared.source.baseRef}`,commit:value.prepared.source.remoteBase.sourceTree.commit} : null})) return false;
     if (recipe.kind === "commit" && (worker.facts.kind !== "commit" || !brokerCommitFactsMatch({ facts: worker.facts,
       plan: recipe.plan, candidate: recipe.candidate }))) return false;
+    if ((recipe.kind === "create_draft" || recipe.kind === "reply") && !brokerMetadataFactsMatch({ facts: worker.facts, recipe })) return false;
     if (worker.recipeDigest !== canonicalDigest(recipe) || canonicalDigest(phase.result) !== canonicalDigest(brokerWorkerResult(worker.facts)) ||
         !(worker.facts.kind === recipe.kind || (worker.facts.kind === "push_refused" && recipe.kind === "push" && value.prepared.version === 3) || (worker.facts.kind === "read_failed" && brokerRecipeViewMode(recipe) === "read_only" && worker.facts.recipe === recipe.kind))) return false;
   }

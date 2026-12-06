@@ -4,7 +4,8 @@ import { gitObjectId, gitCommitPlan, encodeGitCommit } from "./job-git-objects.t
 import { gitSourceTreeReceipt } from "./job-git-source-tree.ts";
 import { gitConfigurationReceipt } from "./job-git-configuration.ts";
 import { gitBundleReceipt } from "./job-git-bundle-contract.ts";
-import { githubPrincipal, githubRepositoryFacts, githubIssue, githubPull, githubConversationComment } from "./job-github-contract.ts";
+import { githubPrincipal, githubRepositoryFacts, githubIssue, githubPull, githubConversationComment,
+  draftPullPlan, conversationCommentPlan, reconcileDraftPull, reconcileConversationComment } from "./job-github-contract.ts";
 import { operationResult } from "./job-operation-contract.ts";
 import { canonicalDigest } from "./canonical-json.ts";
 import { gitPushRef, type gitPushPlan } from "./job-git-network.ts";
@@ -73,4 +74,14 @@ export function brokerPublicationFactsMatch(input:{facts:z.infer<typeof brokerWo
   const {facts,plan,base}=input;
   if (facts.kind === "push") return brokerPushFactsMatch({facts,plan});
   return facts.kind === "push_refused" && base !== null && facts.baseRef === base.ref && canonicalDigest(facts.expectedBase) === canonicalDigest(base.commit);
+}
+
+export function brokerMetadataFactsMatch(input: { facts: z.infer<typeof brokerWorkerFacts>; recipe:
+  { kind: "create_draft"; plan: z.infer<typeof draftPullPlan> } | { kind: "reply"; plan: z.infer<typeof conversationCommentPlan> } }) {
+  const { facts, recipe } = input;
+  switch (recipe.kind) {
+    case "create_draft": return facts.kind === "create_draft" && reconcileDraftPull(recipe.plan, [facts.pull]).kind === "verified";
+    case "reply": return facts.kind === "reply" && reconcileConversationComment(recipe.plan, [facts.comment]).kind === "verified";
+    default: { const exhaustive: never = recipe; return exhaustive; }
+  }
 }

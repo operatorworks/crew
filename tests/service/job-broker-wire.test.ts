@@ -7,6 +7,7 @@ import { prepareCandidateTree } from "../../src/service/job-candidate-tree.ts";
 import { encodeGitBlob, encodeGitCommit, gitObjectFormat } from "../../src/service/job-git-objects.ts";
 import { brokerWorkerDiagnostic, brokerWorkerInput, brokerWorkerFacts, brokerWorkerOutput, brokerWorkerOutputMatches, brokerWorkerResult } from "../../src/service/job-broker-worker-contract.ts";
 import { BrokerWireReader, BrokerWireRefused, brokerWorkerFrame } from "../../src/service/job-broker-wire.ts";
+import { draftPullPlan, conversationCommentPlan, githubPublicationBody } from "../../src/service/job-github-contract.ts";
 
 function fixture(format: typeof gitObjectFormat.options[number]) {
   const files = new Map([["binary", Buffer.from([0, 255, 1, 0, 10])], ["e\u0301 🪶.txt", Buffer.from("Exact bytes 🪶\n")]]);
@@ -85,6 +86,49 @@ test("broker read diagnostics retain only bounded public codes", () => {
     { ...diagnostic, networkFailure: "https://synthetic-private-endpoint.invalid" },
     { ...diagnostic, phase: "arbitrary subprocess error" },
   ]) assert.equal(brokerWorkerDiagnostic.safeParse(value).success, false);
+});
+
+test("self-consistent PR and comment worker replies cannot replace the saved publication plan", () => {
+  const source = fixture("sha1").input, principal = { id: 1234, login: "fixture" }, timestamp = "2026-12-06T00:00:00Z";
+  const draft = draftPullPlan.parse({ repository: { host: "github.com", owner: "fixture", name: "repository" }, repositoryId: 99,
+    jobId: source.intent.jobId, operationId: source.intent.operationId, principalId: principal.id,
+    head: `codex/crew-${source.intent.jobId}`, base: "main", target: { format: "sha1", hex: "a".repeat(40) }, title: "Saved title", text: "Saved literal reply 🪶" });
+  const { title: _title, ...commentIdentity } = draft;
+  const comment = conversationCommentPlan.parse({ ...commentIdentity, number: 17, pullId: 4321 });
+  const repo = { id: 99, full_name: "fixture/repository" };
+  const pull = { id: 4321, number: 17, node_id: "PR_fixture", state: "open", draft: true, title: draft.title,
+    body: githubPublicationBody(draft), user: principal, head: { ref: draft.head, sha: draft.target.hex, repo },
+    base: { ref: draft.base, sha: "b".repeat(40), repo }, html_url: "https://github.com/fixture/repository/pull/17",
+    created_at: timestamp, updated_at: timestamp, merged_at: null };
+  const reply = { id: 551, node_id: "IC_fixture", body: githubPublicationBody(comment), user: principal,
+    issue_url: "https://api.github.com/repos/fixture/repository/issues/17", html_url: "https://github.com/fixture/repository/pull/17#issuecomment-551",
+    created_at: timestamp, updated_at: timestamp };
+  for (const kind of ["create_draft", "reply"]) {
+    const recipe = kind === "create_draft" ? { kind, plan: draft } : { kind, plan: comment };
+    const prepared = { version: 1, backend: "broker", kind: kind === "create_draft" ? "create_draft_pr" : "reply_to_conversation",
+      descriptorDigest: "1".repeat(64), bindingRevision: 1, authorizationDigest: "2".repeat(64), workspaceLeaseDigest: "3".repeat(64), recipe };
+    const input = brokerWorkerInput.parse({ version: 1, kind: "recipe", credentials: { kind: "https", token: "fixture_only_unused_credential" },
+      maxBytes: source.maxBytes, programs: source.programs, intent: { ...source.intent, prepared, preparedDigest: canonicalDigest(prepared) } });
+    const facts = brokerWorkerFacts.parse(kind === "create_draft" ? { kind, pull } : { kind, comment: reply });
+    const { prepared: _prepared, ...target } = input.intent;
+    const output = brokerWorkerOutput.parse({ version: 1, target, recipeDigest: canonicalDigest(recipe), facts, result: brokerWorkerResult(facts) });
+    assert.equal(brokerWorkerOutputMatches(input, output), true);
+    const substituted = facts.kind === "create_draft" ? [
+      { ...facts, pull: { ...facts.pull, body: facts.pull.body + " changed" } },
+      { ...facts, pull: { ...facts.pull, user: { ...principal, id: 321 } } },
+      { ...facts, pull: { ...facts.pull, head: { ...facts.pull.head, sha: "c".repeat(40) } } },
+    ] : facts.kind === "reply" ? [
+      { ...facts, comment: { ...facts.comment, body: facts.comment.body + " changed" } },
+      { ...facts, comment: { ...facts.comment, user: { ...principal, id: 321 } } },
+      { ...facts, comment: { ...facts.comment, issue_url: facts.comment.issue_url.replace("issues/17", "issues/18") } },
+    ] : [];
+    assert.equal(substituted.length, 3);
+    for (const value of substituted) {
+      const changed = brokerWorkerFacts.parse(value);
+      const envelope = brokerWorkerOutput.parse({ ...output, facts: changed, result: brokerWorkerResult(changed) });
+      assert.equal(brokerWorkerOutputMatches(input, envelope), false, "A matching envelope cannot authorize different publication facts");
+    }
+  }
 });
 
 test("fetch facts preserve historical bundles and bind new source inventories to the fetched commit", () => {
