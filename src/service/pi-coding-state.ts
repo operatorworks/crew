@@ -8,6 +8,7 @@ import { systemEntrySchema } from "./pi-state.ts";
 import { canonicalDigest } from "./canonical-json.ts";
 import { codingReferenceMessage, codingReferenceBytes } from "./pi-coding-references.ts";
 import { codingEpisodeReference } from "./pi-coding-episode-reference.ts";
+import { codingWatchReference } from "./pi-coding-watch-reference.ts";
 
 export const codingCheckpointBytes = 2 * 1024 * 1024;
 export const codingMessageLimit = 256;
@@ -31,7 +32,7 @@ export const codingUserMessage = z.looseObject({ role: z.literal("user"), timest
 export const codingToolResult = z.strictObject({ role: z.literal("toolResult"), timestamp: z.number().finite(), toolName: codingSessionToolName, toolCallId: z.string().min(1).max(256),
   isError: z.boolean(), content: z.array(text).length(1) }) satisfies z.ZodType<ToolResultMessage>;
 const system = systemEntrySchema(codingSessionToolName, text);
-const message = z.union([system, codingUserMessage, nativeAssistant, codingToolResult, codingReferenceMessage, codingEpisodeReference]);
+const message = z.union([system, codingUserMessage, nativeAssistant, codingToolResult, codingReferenceMessage, codingEpisodeReference,codingWatchReference]);
 const slot = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("proposed"), nativeCallId: z.string(), toolName: codingSessionToolName }),
   z.strictObject({ kind: z.literal("settled"), nativeCallId: z.string(), toolName: codingSessionToolName, result: codingToolResult }),
@@ -56,7 +57,8 @@ export function parseCodingCheckpoint(input: unknown): CodingCheckpoint {
   for (const entry of state.messages) {
     if (entry.role === "custom") {
       const report = entry.details.report;
-      const key = entry.customType + ":" + (entry.customType === "crew.linked-effect-result.v1" ? entry.details.report.operationId : entry.details.report.sourceId);
+      const key = entry.customType + ":" + (entry.customType === "crew.linked-effect-result.v1" ? entry.details.report.operationId :
+        entry.customType==="crew.pr-feedback.v1"?entry.details.report.cycleId:entry.details.report.sourceId);
       if (report.jobId !== state.jobId || report.episodeId !== state.episodeId || references.has(key)) throw new Error("Coding reference identity conflict");
       references.add(key);
     }
@@ -140,4 +142,13 @@ export function appendCodingReference(input: unknown, value: unknown) {
   const ready = readyCodingCheckpoint(state);
   if(ready.messages.length>=codingMessageLimit)throw new CodingCapacityError();
   return parseCodingCheckpoint({ ...ready, messages: [...ready.messages, reference] });
+}
+
+export function appendCodingWatchReference(input:unknown,value:unknown){
+  const state=parseCodingCheckpoint(input),reference=codingWatchReference.parse(value),report=reference.details.report;
+  if(report.jobId!==state.jobId || report.episodeId!==state.episodeId)throw new Error("Coding watch reference identity conflict");
+  const prior=state.messages.find(message=>message.role==="custom" && message.customType==="crew.pr-feedback.v1" && message.details.report.cycleId===report.cycleId);
+  if(prior){if(!isDeepStrictEqual(prior,reference))throw new Error("Coding watch reference delivery conflict");return state;}
+  const ready=readyCodingCheckpoint(state);if(ready.messages.length>=codingMessageLimit)throw new CodingCapacityError();
+  return parseCodingCheckpoint({...ready,messages:[...ready.messages,reference]});
 }

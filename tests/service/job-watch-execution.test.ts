@@ -7,6 +7,7 @@ import { watchFixture } from "./job-watch-fixture.ts";
 test("repair execution cannot bypass a fresh Root observation with an ordinary claim or a running flag",async t=>{
   const f=await watchFixture(t);await f.record();await f.due();const read=await f.record();
   const admitted=await f.store.transaction(db=>f.watch.admit(db,{...f.key,readId:read.readId}));assert.equal(admitted.kind,"cycle");if(admitted.kind!=="cycle")assert.fail();
+  assert.equal((await f.store.transaction(db=>f.watch.beginCycle(db,{ownerId:f.key.ownerId,jobId:f.key.jobId}))).kind,"fresh_read_required");
   await f.store.transaction(async db=>{const job=await f.jobs.get(db,f.key.ownerId,f.key.jobId,true);
     await f.jobs.transition(db,f.key.ownerId,f.key.jobId,{desired:job.desired,execution:job.execution,work:"implementing"});});
   const executions=new JobExecutions(),key={ownerId:f.key.ownerId,jobId:f.key.jobId};

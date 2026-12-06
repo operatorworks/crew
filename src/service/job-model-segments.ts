@@ -98,9 +98,15 @@ export class JobModelSegments {
     if ((await db.query(`SELECT 1 FROM birbcrew_ts.job_model_segments WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3
       AND input_digest=$4 AND state->>'kind' IN ('rejected','input_rejected','watch_rejected') LIMIT 1`, [value.ownerId,value.jobId,value.episodeId,canonicalDigest(prepared)])).rowCount) throw new OperationRefused("operation_busy");
     const last = prepared.messages.findLast(message => message.role !== "system");
+    const watchInput=last?.role==="custom" && last.customType==="crew.pr-feedback.v1";
+    if(watchInput){
+      const claim=await this.executions.get(db,{ownerId:value.ownerId,jobId:value.jobId});
+      if(claim?.workerId!==value.workerId || claim.origin.kind!=="watch_repair" || claim.origin.watchId!==last.details.report.watchId ||
+        claim.origin.cycleId!==last.details.report.cycleId)throw new OperationRefused("operation_conflict");
+    }
     if (last?.role === "custom" && last.customType === "crew.episode-summary.v1") throw new OperationRefused("operation_busy");
     if (!prepared.messages.some(message => message.role === "user") || prepared.segmentIds.length >= 128) throw new OperationRefused("recovery_required");
-    if (last?.role !== "user" && last?.role !== "toolResult" && !(last?.role === "custom" && last.customType === "crew.linked-effect-result.v1")) throw new OperationRefused("operation_busy");
+    if (last?.role !== "user" && last?.role !== "toolResult" && !(last?.role === "custom" && last.customType === "crew.linked-effect-result.v1") && !watchInput) throw new OperationRefused("operation_busy");
     await this.budgets.admitModel(db, { ownerId: value.ownerId, jobId: value.jobId });
     const saved = segment.parse({ ...value, segmentId: randomUUID(), sessionId: prepared.sessionId, inputDigest: canonicalDigest(prepared), modelDigest: canonicalDigest(prepared.model), purpose: { kind: "coding" }, state: { kind: "reserved" } });
     await db.query(`UPDATE birbcrew_ts.job_episodes SET checkpoint=$3 WHERE owner_id=$1 AND episode_id=$2`, [value.ownerId, value.episodeId, codingJson.stringify(prepared)]);

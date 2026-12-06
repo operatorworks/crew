@@ -3,11 +3,12 @@ import { codingJobKey } from "./job-workflow-protocol.ts";
 import { githubWatchBinding, githubWatchCache, jobWatchReadFailure } from "./job-github-watch-contract.ts";
 import { publicationRegistration } from "./job-publication-observation-contract.ts";
 import { canonicalDigest } from "./canonical-json.ts";
+import { watchFeedbackBatchLimit } from "./job-watch-feedback.ts";
 
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const integer = z.int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const timestamp = z.iso.datetime();
-export const jobWatchPolicy = Object.freeze({ automaticCycles: 3, windowMs: 24 * 60 * 60_000,
+export const jobWatchPolicy = Object.freeze({ automaticCycles: 3, findingsPerCycle:watchFeedbackBatchLimit, windowMs: 24 * 60 * 60_000,
   coalesceMs: 30_000, retryMs: 60_000, maxTokens: 64_000, maxTools: 100, cycleMs: 20 * 60_000,
   initialPollMs: 60_000, maximumPollMs: 60 * 60_000 });
 export const jobWatchRegistration = codingJobKey.extend({ bindingRevision: integer.positive(), authorizationDigest: digest,

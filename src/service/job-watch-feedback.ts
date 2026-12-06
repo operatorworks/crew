@@ -3,6 +3,8 @@ import { canonicalDigest } from "./canonical-json.ts";
 import { githubWatchBinding, githubWatchFeeds, githubWatchReview, githubWatchInlineComment,
   githubWatchConversation, githubWatchCheck, githubWatchStatus } from "./job-github-watch-contract.ts";
 
+export const watchFeedbackBatchLimit=128;
+
 export const jobWatchFeedbackSource = z.discriminatedUnion("feed", [
   z.strictObject({ feed: z.literal("review"), value: githubWatchReview }),
   z.strictObject({ feed: z.literal("inline"), value: githubWatchInlineComment }),

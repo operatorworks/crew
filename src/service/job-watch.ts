@@ -8,13 +8,15 @@ import { JobStore } from "./job-store.ts";
 import { OperationRefused } from "./job-operations.ts";
 import { codingJobKey } from "./job-workflow-protocol.ts";
 import { githubPullBinding, githubRepositoryName } from "./job-github-contract.ts";
-import { watchFeedback, type JobWatchFeedback } from "./job-watch-feedback.ts";
+import { watchFeedback,jobWatchFeedbackSource, type JobWatchFeedback } from "./job-watch-feedback.ts";
 import { jobWatchCollection, jobWatchReadFailure } from "./job-github-watch-contract.ts";
 import { jobWatchKey, jobWatchRegistration, jobWatchRecord, jobWatchRead, jobWatchReadDescriptor, jobWatchCycle, jobWatchCycleCompletion,
   jobWatchPolicy, type JobWatchRecord } from "./job-watch-contract.ts";
 import { brokerWatchTarget } from "./job-watch-broker-contract.ts";
 import { codingContextEvidence } from "./pi-coding-context.ts";
 import { WatchModelRefused } from "./job-watch-limit.ts";
+import { appendCodingWatchReference,parseCodingCheckpoint,CodingCapacityError } from "./pi-coding-state.ts";
+import { createCodingWatchReference,CodingWatchReferenceTooLarge } from "./pi-coding-watch-reference.ts";
 
 const watchColumns = `owner_id AS "ownerId",job_id AS "jobId",watch_id AS "watchId",registration,lifecycle,mode,
   revision::float8 AS revision,read_sequence::float8 AS "readSequence",active_read_id AS "activeReadId",active_cycle_id AS "activeCycleId",
@@ -58,6 +60,49 @@ export class JobWatch {
       ON CONFLICT(watch_id) DO UPDATE SET revision=excluded.revision`, [watch.ownerId, watch.jobId, watch.watchId]);
   }
   async get(db: PoolClient, input: unknown) { return (await this.lock(db, input)).watch; }
+  async currentCycle(db:PoolClient,input:unknown){
+    const key=codingJobKey.parse(input);await this.jobs.get(db,key.ownerId,key.jobId,true);
+    const {rows:[row]}=await db.query<{watchId:string;cycleId:string}>(`SELECT watch_id AS "watchId",active_cycle_id AS "cycleId"
+      FROM birbcrew_ts.job_watches WHERE owner_id=$1 AND job_id=$2 AND active_cycle_id IS NOT NULL ORDER BY created_at,watch_id LIMIT 1 FOR UPDATE`,[key.ownerId,key.jobId]);
+    if(!row)return null;
+    const watchKey={...key,watchId:row.watchId};
+    return {watch:await this.get(db,watchKey),cycle:await this.cycle(db,{...watchKey,cycleId:row.cycleId})};
+  }
+  async beginCycle(db:PoolClient,input:unknown){
+    const key=codingJobKey.parse(input),current=await this.currentCycle(db,key);if(!current)return {kind:"absent" as const};
+    const {watch,cycle}=current,watchKey={...key,watchId:watch.watchId};
+    if(watch.lifecycle!=="open" || !["queued","running"].includes(cycle.state) || cycle.headSha!==watch.headSha ||
+      !await this.currentBinding(db,watch) || !await this.eligible(db,watchKey,false) ||
+      (await db.query("SELECT 1 FROM birbcrew_ts.job_executions WHERE job_id=$1 AND state->>'kind'<>'released' LIMIT 1",[key.jobId])).rowCount)return {kind:"held" as const};
+    const {rows:[fresh]}=await db.query<{fresh:boolean;expired:boolean}>(`SELECT $2::timestamptz<=clock_timestamp() AS expired,EXISTS(
+      SELECT 1 FROM birbcrew_ts.job_watch_reads r JOIN birbcrew_ts.job_watch_read_claims claim ON claim.read_id=r.read_id
+      WHERE r.watch_id=$1 AND r.purpose='repair_dispatch' AND r.state='applied' AND r.head_sha=$3
+        AND r.completed_at>=clock_timestamp()-interval '60 seconds' AND claim.retired_at IS NOT NULL) AS fresh`,[watch.watchId,cycle.deadline,cycle.headSha]);
+    if(fresh.expired)return {kind:"expired" as const};
+    if(!fresh.fresh){await this.wake(db,watch);return {kind:"fresh_read_required" as const};}
+    const job=await this.jobs.get(db,key.ownerId,key.jobId,true);
+    const {rows:[episode]}=await db.query("SELECT checkpoint FROM birbcrew_ts.job_episodes WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3",[key.ownerId,key.jobId,job.activeEpisode]);
+    const checkpoint=parseCodingCheckpoint(codingJson.read(episode?.checkpoint));
+    if(checkpoint.pending?.slots.some(slot=>slot.kind==="proposed"))return {kind:"held" as const};
+    const {rows:findings}=await db.query<{keyDigest:string;source:unknown}>(`SELECT f.key_digest AS "keyDigest",f.source FROM birbcrew_ts.job_watch_cycle_findings membership
+      JOIN birbcrew_ts.job_watch_findings f ON f.watch_id=membership.watch_id AND f.key_digest=membership.key_digest
+      WHERE membership.watch_id=$1 AND membership.cycle_id=$2 ORDER BY f.first_seen_at,f.key_digest LIMIT $3`,[watch.watchId,cycle.cycleId,jobWatchPolicy.findingsPerCycle]);
+    let next:ReturnType<typeof parseCodingCheckpoint>;
+    try{
+      const reference=createCodingWatchReference({jobId:key.jobId,episodeId:job.activeEpisode,watchId:watch.watchId,cycleId:cycle.cycleId,headSha:cycle.headSha,
+        deadline:cycle.deadline,timestamp:Date.parse(cycle.consumedAt),findings:findings.map(finding=>({keyDigest:finding.keyDigest,source:jobWatchFeedbackSource.parse(codingJson.read(finding.source))}))});
+      next=appendCodingWatchReference(checkpoint,reference);
+    }catch(error){
+      if(!(error instanceof CodingWatchReferenceTooLarge) && !(error instanceof CodingCapacityError))throw error;
+      await this.finish(db,{...watchKey,cycleId:cycle.cycleId,completion:{outcome:"token_limit"}});
+      await this.jobs.transition(db,key.ownerId,key.jobId,{desired:job.desired,execution:job.execution,work:"watching_pr"});
+      return {kind:"input_limited" as const};
+    }
+    await db.query("UPDATE birbcrew_ts.job_episodes SET checkpoint=$4 WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3",[key.ownerId,key.jobId,job.activeEpisode,codingJson.stringify(next)]);
+    await db.query("UPDATE birbcrew_ts.job_watch_cycles SET state='running' WHERE cycle_id=$1",[cycle.cycleId]);
+    if(job.work!=="implementing")await this.jobs.transition(db,key.ownerId,key.jobId,{desired:job.desired,execution:job.execution,work:"implementing"});
+    return {kind:"cycle" as const,watchId:watch.watchId,cycle:await this.cycle(db,{...watchKey,cycleId:cycle.cycleId})};
+  }
   private target(watch:JobWatchRecord,read:Pick<z.infer<typeof jobWatchRead>,"readId"|"sequence"|"requestDigest">){
     return brokerWatchTarget.parse({ownerId:watch.ownerId,jobId:watch.jobId,watchId:watch.watchId,
       readId:read.readId,sequence:read.sequence,requestDigest:read.requestDigest,registrationDigest:canonicalDigest(watch.registration)});
@@ -281,7 +326,7 @@ export class JobWatch {
     if(read.state!=="applied" || read.purpose!=="repair_dispatch" || read.completedAt===null || Date.parse(read.completedAt)<Date.parse(cause.at) ||
       read.headSha!==watch.headSha || read.remoteLifecycle!=="open" || read.sequence!==watch.readSequence || watch.activeReadId!==null)return {kind:"fresh_read_required"} as const;
     const {rows:findings} = await db.query<{key_digest:string}>(`SELECT key_digest FROM birbcrew_ts.job_watch_findings
-      WHERE watch_id=$1 AND resolution='pending' AND active_cycle_id IS NULL AND classification IN ('feedback','failed_ci') ORDER BY first_seen_at,key_digest`,[watch.watchId]);
+      WHERE watch_id=$1 AND resolution='pending' AND active_cycle_id IS NULL AND classification IN ('feedback','failed_ci') LIMIT 1`,[watch.watchId]);
     if(!findings.length){
       await db.query("UPDATE birbcrew_ts.job_watches SET coalesce_due_at=NULL,retry_due_at=NULL,budget_reset_at=NULL,mode='watching' WHERE watch_id=$1",[watch.watchId]);
       return {kind:"no_findings"} as const;
@@ -301,7 +346,7 @@ export class JobWatch {
     await db.query(`INSERT INTO birbcrew_ts.job_watch_cycles(watch_id,cycle_id,cause_kind,cause_key,read_id,head_sha) VALUES($1,$2,$3,$4,$5,$6)`,
     [watch.watchId,cycleId,cause.kind,`${cause.kind}:${readId}`,readId,watch.headSha]);
     await db.query(`INSERT INTO birbcrew_ts.job_watch_cycle_findings(watch_id,cycle_id,key_digest) SELECT watch_id,$2,key_digest FROM birbcrew_ts.job_watch_findings
-      WHERE watch_id=$1 AND resolution='pending' AND active_cycle_id IS NULL AND classification IN ('feedback','failed_ci')`,[watch.watchId,cycleId]);
+      WHERE watch_id=$1 AND resolution='pending' AND active_cycle_id IS NULL AND classification IN ('feedback','failed_ci') ORDER BY first_seen_at,key_digest LIMIT $3`,[watch.watchId,cycleId,jobWatchPolicy.findingsPerCycle]);
     await db.query(`UPDATE birbcrew_ts.job_watch_findings SET active_cycle_id=$2 WHERE watch_id=$1 AND key_digest IN
       (SELECT key_digest FROM birbcrew_ts.job_watch_cycle_findings WHERE cycle_id=$2)`,[watch.watchId,cycleId]);
     await db.query("UPDATE birbcrew_ts.job_watches SET active_cycle_id=$2,coalesce_due_at=NULL,retry_due_at=NULL,budget_reset_at=NULL,mode='watching' WHERE watch_id=$1",[watch.watchId,cycleId]);

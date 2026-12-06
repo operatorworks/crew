@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
+import { jobWatchPolicy } from "../../src/service/job-watch-contract.ts";
 import { JobWatch } from "../../src/service/job-watch.ts";
 import { codingJson } from "../../src/service/coding-json.ts";
 import { jobWatchFeedbackSource } from "../../src/service/job-watch-feedback.ts";
@@ -180,4 +181,17 @@ test("a closed unmerged PR remains distinct from a merge",async t=>{
   assert.equal((await f.store.transaction(db=>f.watch.get(db,f.key))).lifecycle,"closed_unmerged");
   assert.equal((await f.store.transaction(db=>f.jobs.get(db,f.key.ownerId,f.key.jobId))).work,"closed_unmerged");
   assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_watch_notifications WHERE kind='merged'")).rows[0].n,0);
+});
+
+test("one repair admits a bounded feedback batch and retains the remaining pending findings",async t=>{
+  const f=await watchFixture(t),prototype=f.collection.feeds.reviews[0];assert.ok(prototype);
+  const count=jobWatchPolicy.findingsPerCycle+2;
+  const reviews=Array.from({length:count},(_,index)=>({...prototype,id:1000+index,body:`Investigate finding ${index}`,
+    html_url:`https://github.com/crew-fixture/repository/pull/17#pullrequestreview-${1000+index}`}));
+  const collection=jobWatchCollection.parse({...f.collection,feeds:{...f.collection.feeds,reviews,checks:[]}});
+  await f.record(collection);await f.due();const fresh=await f.record(collection);
+  const admitted=await f.store.transaction(db=>f.watch.admit(db,{...f.key,readId:fresh.readId}));assert.equal(admitted.kind,"cycle");if(admitted.kind!=="cycle")assert.fail();
+  assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_watch_cycle_findings WHERE cycle_id=$1",[admitted.cycle.cycleId])).rows[0].n,jobWatchPolicy.findingsPerCycle);
+  assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_watch_findings WHERE resolution='pending' AND active_cycle_id IS NULL")).rows[0].n,2);
+  assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_model_segments")).rows[0].n,0);
 });

@@ -8,6 +8,10 @@ import { JobWatch } from "../../src/service/job-watch.ts";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { qualifyNativeCheckout, checkoutScenarios } from "./job-publication-checkout-fixture.ts";
 import { watchFixture } from "./job-watch-fixture.ts";
+import { controlledCleanup } from "./job-effects-fixture.ts";
+import { jobWatchCollection } from "../../src/service/job-github-watch-contract.ts";
+import { codingInputBudget } from "../../src/service/pi-coding-context.ts";
+import { WatchModelRefused } from "../../src/service/job-watch-limit.ts";
 
 test("a watch row without acknowledged publication history cannot authorize a physical read",async t=>{
   const f=await watchFixture(t),starts=new JobPhysicalStarts(f.pool);
@@ -29,7 +33,7 @@ test("a watch row without acknowledged publication history cannot authorize a ph
 // does not claim to launch or remove a physical worker.
 test("watch launch authority commits once, preserves spent claims, and requires result acknowledgment before slot reuse",async t=>{
   let exercised=false;
-  await qualifyNativeCheckout(t,checkoutScenarios[0],undefined,async ({f,watch})=>{
+  await qualifyNativeCheckout(t,checkoutScenarios[0],undefined,async ({f,watch,scope})=>{
     exercised=true;
     const starts=new JobPhysicalStarts(f.pool),watches=new JobWatch(),key={ownerId:watch.ownerId,jobId:watch.jobId,watchId:watch.watchId};
     const {rows:[epoch]}=await f.pool.query(`SELECT installation_id AS "installationId",instance_id AS "instanceId" FROM birbcrew_ts.recovery_control WHERE singleton`);
@@ -95,7 +99,64 @@ test("watch launch authority commits once, preserves spent claims, and requires 
     assert.equal(frontier.slots[0]?.retirement?.certificateDigest,"c".repeat(64));
     await f.pool.query("ALTER TABLE birbcrew_ts.job_watch_read_claims DROP CONSTRAINT fixture_watch_commit");
 
-    const held=await reserve(3);
+    // These additional claims, termination certificates, readiness and input
+    // envelopes are controlled SQL inputs. Publication provenance remains the
+    // actual acknowledged Native history above; no model request is sent here.
+    const historical=await f.store.transaction(db=>f.executions.get(db,{ownerId:scope.ownerId,jobId:scope.jobId}));assert.ok(historical);
+    const historicalTermination={...f.proof,workerId:scope.workerId};
+    await f.store.transaction(db=>f.executions.prepareRelease(db,{...scope,termination:historicalTermination}));
+    await f.store.transaction(db=>f.executions.release(db,{...scope,termination:historicalTermination,installationId:identity.installationId,
+      effects:controlledCleanup({installationId:identity.installationId,jobId:scope.jobId,generation:scope.generation,adoptionId:historical.adoptionId})}));
+    await f.store.transaction(async db=>{
+      const job=await f.jobs.get(db,key.ownerId,key.jobId,true);
+      await f.jobs.transition(db,key.ownerId,key.jobId,{desired:job.desired,execution:{kind:"idle"},work:"watching_pr"});
+      await db.query(`INSERT INTO birbcrew_ts.model_readiness(profile_id,descriptor)
+        SELECT profile,$2::jsonb FROM birbcrew_ts.coding_jobs WHERE job_id=$1 ON CONFLICT(profile_id) DO UPDATE SET descriptor=excluded.descriptor,checked_at=clock_timestamp()`,
+      [key.jobId,JSON.stringify({readiness:"ready",provider:f.profile.model.provider,modelId:f.profile.model.id})]);
+    });
+    const binding=watch.registration.binding,registered=binding.registration,head="a".repeat(40),timestamp="2026-12-06T00:00:00Z";
+    const name=`${binding.repository.owner}/${binding.repository.name}`,repo={id:registered.repositoryId,full_name:name};
+    const collection=jobWatchCollection.parse({cache:{bindingDigest:canonicalDigest(binding),updatedThrough:null,pages:[]},pollIntervalMs:0,
+      feeds:{pull:{id:registered.id,number:registered.number,node_id:registered.nodeId,state:"open",draft:true,title:"Registered PR",body:"Untrusted description",user:{id:1,login:"agent"},
+        head:{ref:binding.head,sha:head,repo},base:{ref:binding.base,sha:"b".repeat(40),repo},html_url:`https://github.com/${name}/pull/${registered.number}`,
+        created_at:timestamp,updated_at:timestamp,merged_at:null},reviews:[{id:10,user:{id:2,login:"reviewer"},body:"Please fix the failing test.",state:"CHANGES_REQUESTED",submitted_at:timestamp,
+          commit_id:head,html_url:`https://github.com/${name}/pull/${registered.number}#pullrequestreview-10`,pull_request_url:`https://api.github.com/repos/${name}/pulls/${registered.number}`}],
+        inline:[],conversation:[],checks:[],statuses:[]}});
+    async function observe(slotEpoch:number){
+      const value=await reserve(slotEpoch);assert.equal((await starts.claimWatchRead(value)).kind,"claimed");
+      await f.store.transaction(db=>watches.recordRead(db,{...key,readId:value.target.readId,collection}));
+      const inspection=await starts.inspectWatchRead({target:value.target,identity}),certificateDigest="d".repeat(64);
+      await starts.retireWatchRead({claim:value,certificateDigest,acknowledgmentDigest:inspection.observationDigest});
+      await f.store.transaction(db=>watches.acknowledgeRetirement(db,{target:value.target,certificateDigest}));return value;
+    }
+    await observe(3);await f.pool.query("UPDATE birbcrew_ts.job_watches SET coalesce_due_at=clock_timestamp()-interval '1 second' WHERE watch_id=$1",[watch.watchId]);
+    const dispatch=await observe(4),admission=await f.store.transaction(db=>watches.admit(db,{...key,readId:dispatch.target.readId}));
+    assert.equal(admission.kind,"cycle");if(admission.kind!=="cycle")assert.fail();
+    const begun=await f.store.transaction(db=>watches.beginCycle(db,{ownerId:key.ownerId,jobId:key.jobId}));assert.equal(begun.kind,"cycle");
+    const acquired=await f.store.transaction(db=>f.executions.acquireWatch(db,{ownerId:key.ownerId,jobId:key.jobId,cycleId:admission.cycle.cycleId}));
+    assert.equal(acquired.kind,"acquired");if(acquired.kind!=="acquired")assert.fail();const execution=acquired.execution;
+    assert.deepEqual(execution.origin,{kind:"watch_repair",watchId:watch.watchId,cycleId:admission.cycle.cycleId});
+    await assert.rejects(f.pool.query("UPDATE birbcrew_ts.job_executions SET watch_cycle_id=NULL WHERE worker_id=$1",[execution.workerId]),/immutable watch execution origin/);
+    const active={ownerId:key.ownerId,jobId:key.jobId,generation:execution.generation,workerId:execution.workerId},segmentId=randomUUID();
+    const limits={contextWindow:1000000,maxTokens:1200};
+    const rendered=codingInputBudget({messages:[{role:"user",content:"r".repeat(100)}]},limits).budget;
+    const payload=codingInputBudget({messages:[{role:"user",content:"p".repeat(500)}]},limits,"payload").budget;
+    await f.store.transaction(db=>watches.requireModelInput(db,{...active,segmentId,budget:rendered}));
+    await f.store.transaction(db=>watches.requireModelInput(db,{...active,segmentId,budget:payload}));
+    await f.store.transaction(db=>watches.requireModelInput(db,{...active,segmentId,budget:payload}));
+    assert.equal((await f.store.transaction(db=>watches.cycle(db,{...key,cycleId:admission.cycle.cycleId}))).reservedTokens,
+      payload.inputBytes+payload.framingTokens+payload.responseTokens);
+    const nextSegment=randomUUID(),oversized=codingInputBudget({messages:[{role:"user",content:"x".repeat(100000)}]},limits,"payload").budget;
+    await f.store.transaction(db=>watches.requireModelInput(db,{...active,segmentId:nextSegment,budget:rendered}));
+    await assert.rejects(f.store.transaction(db=>watches.requireModelInput(db,{...active,segmentId:nextSegment,budget:oversized})),
+      error=>error instanceof WatchModelRefused && error.refusal.reason==="token_limit");
+    const termination={...f.proof,workerId:execution.workerId};
+    await f.store.transaction(db=>f.executions.prepareRelease(db,{...active,termination}));
+    await f.store.transaction(db=>f.executions.release(db,{...active,termination,installationId:identity.installationId,
+      effects:controlledCleanup({installationId:identity.installationId,jobId:key.jobId,generation:execution.generation,adoptionId:execution.adoptionId})}));
+    await f.store.transaction(db=>watches.finish(db,{...key,cycleId:admission.cycle.cycleId,completion:{outcome:"token_limit"}}));
+
+    const held=await reserve(5);
     await f.pool.query("UPDATE birbcrew_ts.recovery_control SET phase='frozen',generation=$1 WHERE singleton",[randomUUID()]);
     assert.equal((await starts.inspectWatchRead({target:held.target,identity})).startEligible,false);
     await assert.rejects(starts.claimWatchRead(held),PhysicalStartRefused);
@@ -106,7 +167,7 @@ test("watch launch authority commits once, preserves spent claims, and requires 
     await assert.rejects(starts.claimWatchRead(held),PhysicalStartRefused);
     assert.equal(f.requests(),beforeRequests);
     assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_model_segments")).rows[0].n,beforeSegments);
-    assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_watch_read_claims")).rows[0].n,2);
+    assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_watch_read_claims")).rows[0].n,4);
   });
   assert.equal(exercised,true);
 });
