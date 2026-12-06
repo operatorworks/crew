@@ -4,7 +4,7 @@ import { Readable, type Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { canonicalDigest } from "./canonical-json.ts";
 import { effectScope } from "./job-operation-contract.ts";
-import { brokerAdoption, brokerTarget, brokerOwnedPhysicalScopes, brokerRegistryIdentity, brokerWorkspaceScope, brokerWorkspacePreparation } from "./job-broker-contract.ts";
+import { brokerAdoption, brokerTarget, brokerOwnedPhysicalScopes, brokerRegistryIdentity, brokerWorkspaceScope, brokerWorkspacePreparation, type BrokerAttempt } from "./job-broker-contract.ts";
 import { BrokerState, BrokerStateRefused } from "./job-broker-state.ts";
 import { BrokerProcesses, BrokerProcessCleanupFailed } from "./job-broker-processes.ts";
 import { BrokerDispatch, type BrokerDispatchOptions } from "./job-broker-dispatch.ts";
@@ -15,7 +15,7 @@ import { brokerArtifactBytes } from "./job-broker-artifacts.ts";
 import { brokerCandidateRead, candidateSourceBytes } from "./job-candidate-stream.ts";
 import { pushReadPermission, pushReadPermissionTarget, pushReadTarget } from "./job-push-readback-contract.ts";
 import { brokerAcknowledgment } from "./job-broker-api-contract.ts";
-import { brokerPushReadTerminal } from "./job-broker-read-state-contract.ts";
+import { brokerPushReadTerminal, type BrokerPushReadProbe } from "./job-broker-read-state-contract.ts";
 import { BrokerSettlement } from "./job-broker-settlement.ts";
 import { BrokerSources } from "./job-broker-sources.ts";
 
@@ -26,6 +26,7 @@ export class BrokerCleanupRefused extends BrokerStateRefused {
   }
 }
 const hold = () => new BrokerStateRefused("broker_recovery_required");
+type SupervisedPhysical = { kind: "original"; value: BrokerAttempt } | { kind: "read"; value: BrokerPushReadProbe };
 
 /** Root physical supervision. The retained registry and complete kernel
  * inventory must agree; neither is permission to launch or repeat an effect. */
@@ -52,6 +53,7 @@ export class BrokerSupervision {
     if (coverage.orphanedScopes.length || coverage.changedScopes.length) throw hold();
     const prior = coverage.registry.jobs.find(job => job.jobId === value.jobId);
     for (const attempt of coverage.registry.attempts.filter(attempt => attempt.jobId === value.jobId)) {
+      if (attempt.phase.kind === "retired") await this.settlement.verify({ target: brokerTarget.strip().parse(attempt), purpose: "control" });
       for (const probe of attempt.reads ?? []) if (probe.physical?.kind === "removed") await this.options.processes.proveReadRemoval(probe);
     }
     if (prior?.generation === value.previousGeneration + 1 && prior.adoptionId === value.adoptionId) {
@@ -59,7 +61,6 @@ export class BrokerSupervision {
     } else {
       for (const attempt of coverage.registry.attempts.filter(attempt => attempt.jobId === value.jobId)) {
         if (attempt.phase.kind !== "retired") throw hold();
-        await this.options.processes.proveDeath(attempt.phase.handle);
       }
       for (const record of brokerOwnedPhysicalScopes(coverage.registry).filter(record => record.owner.jobId === value.jobId && record.kind === "push_read")) {
         if (record.unproven || record.cleanupPending || !record.physical) throw hold();
@@ -87,35 +88,52 @@ export class BrokerSupervision {
     // Seal and retain uncertainty before any external operation. One bad scope
     // must not prevent termination of the remaining independently owned scopes.
     const attempts = await state.beginTermination(value), failures: unknown[] = [];
+    const work: SupervisedPhysical[] = [];
     for (const attempt of attempts) {
+      work.push({ kind: "original", value: attempt });
+      for (const probe of attempt.reads ?? []) work.push({ kind: "read", value: probe });
+    }
+    // Recovered live scopes have no dispatcher task to kill them. Settle all
+    // uncertain scopes before any completed scope can wait on cold history.
+    const priority = (item: SupervisedPhysical) => {
+      const phase = item.value.phase;
+      if (phase.kind !== "uncertain" || item.kind === "read" && item.value.physical) return 2;
+      return "handle" in phase.launch || phase.launch.kind === "scoped" ? 0 : 1;
+    };
+    work.sort((a, b) => priority(a) - priority(b));
+    for (const item of work) {
       try {
-        const target = brokerTarget.strip().parse(attempt), phase = attempt.phase;
-        if (phase.kind === "completed" || phase.kind === "retired") {
-          await processes.proveDeath(phase.handle);
-        } else {
-          if (phase.kind !== "uncertain") throw hold();
-          const launch = phase.launch;
-          if ("handle" in launch) {
-            const death = await processes.terminate(launch.handle);
-            if (!phase.death) await state.recordDeath(target, death);
+        if (item.kind === "original") {
+          const attempt = item.value;
+          const target = brokerTarget.strip().parse(attempt), phase = attempt.phase;
+          if (phase.kind === "completed" || phase.kind === "retired") {
+            const observation = await state.lookupTarget(target);
+            if (observation.kind === "retained" || observation.kind === "archived") await this.settlement.verify({ target, purpose: "control" });
+            // A registered retirement may still finish publication. The final
+            // control check after owner settlement must reject any pending stage.
           } else {
-            let scope;
-            if (launch.kind === "scoped") scope = launch.scope;
-            else {
-              const found = (await processes.inventory()).find(scope => scope.attemptId === attempt.attemptId);
-              // A missing or still-empty scope can precede native attachment.
-              // Without a retained launch actor it cannot prove launch death.
-              if (!found || !found.populated || !found.pids.length) throw hold();
-              scope = await processes.discoverScope({ attemptId: found.attemptId, cgroupInode: found.cgroupInode });
-              await state.retainDiscoveredScope(target, scope);
+            if (phase.kind !== "uncertain") throw hold();
+            const launch = phase.launch;
+            if ("handle" in launch) {
+              const death = await processes.terminate(launch.handle);
+              if (!phase.death) await state.recordDeath(target, death);
+            } else {
+              let scope;
+              if (launch.kind === "scoped") scope = launch.scope;
+              else {
+                const found = (await processes.inventory()).find(scope => scope.attemptId === attempt.attemptId);
+                // A missing or still-empty scope can precede native attachment.
+                // Without a retained launch actor it cannot prove launch death.
+                if (!found || !found.populated || !found.pids.length) throw hold();
+                scope = await processes.discoverScope({ attemptId: found.attemptId, cgroupInode: found.cgroupInode });
+                await state.retainDiscoveredScope(target, scope);
+              }
+              const death = await processes.terminateDiscovered(scope);
+              if (!phase.death) await state.recordDeath(target, death);
             }
-            const death = await processes.terminateDiscovered(scope);
-            if (!phase.death) await state.recordDeath(target, death);
           }
-        }
-      } catch (error) { failures.push(error); }
-      for (const probe of attempt.reads ?? []) {
-        try {
+        } else {
+          const probe = item.value;
           if (probe.physical?.kind === "removed") { await processes.proveReadRemoval(probe); continue; }
           if (probe.physical?.kind === "removing") continue;
           const target = pushReadPermissionTarget(probe.permission), phase = probe.phase;
@@ -145,8 +163,8 @@ export class BrokerSupervision {
             const death = await processes.terminateDiscovered(scope);
             if (!phase.death) await state.recordReadDeath(target, death);
           }
-        } catch (error) { failures.push(error); }
-      }
+        }
+      } catch (error) { failures.push(error); }
     }
     try {
       const coverage = await this.inventory();
@@ -160,6 +178,9 @@ export class BrokerSupervision {
 
   async terminate(input: unknown) {
     const attempts = await this.terminateKnown(input);
+    for (const attempt of attempts) if (attempt.phase.kind === "completed" || attempt.phase.kind === "retired") {
+      await this.settlement.verify({ target: brokerTarget.strip().parse(attempt), purpose: "control" });
+    }
     if (attempts.some(attempt => attempt.reads?.some(probe => probe.physical?.kind === "removing"))) throw hold();
     return attempts;
   }
