@@ -8,12 +8,13 @@ import { brokerLaunchReceipt, brokerViewReceipt } from "./job-broker-launch-cont
 import { brokerExit } from "./job-broker-process-contract.ts";
 import { brokerWorkerDiagnostic } from "./job-broker-worker-contract.ts";
 import { pushReadWorkerDiagnostic } from "./job-push-read-worker-contract.ts";
+import { brokerWatchWorkerDiagnostic } from "./job-watch-broker-contract.ts";
 import type { brokerDispatchConfiguration } from "./job-broker-program-contract.ts";
 import type { brokerWorkspaceLease } from "./job-workspace-contract.ts";
 import { BrokerStateRefused } from "./job-broker-state.ts";
 
 const hold = () => new BrokerStateRefused("broker_recovery_required");
-const nativeDiagnostic = z.union([brokerWorkerDiagnostic, pushReadWorkerDiagnostic]);
+const nativeDiagnostic = z.union([brokerWorkerDiagnostic, pushReadWorkerDiagnostic,brokerWatchWorkerDiagnostic]);
 export async function requireProtectedBrokerProgram(path: string, executable: boolean, directory = false) {
   if (await realpath(path) !== path) throw hold();
   for (let parent = dirname(path); ; parent = dirname(parent)) {

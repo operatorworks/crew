@@ -53,7 +53,12 @@ export class JobBrokerCredentials {
     if (selected.user !== source.account) throw hold();
     const token = selected.users ? account.parse(selected.users[source.account]).oauth_token : selected.oauth_token;
     if (!token || (selected.oauth_token && selected.oauth_token !== token)) throw hold();
-    return brokerCredentialMaterial.parse({ kind: "https", token });
+    return { kind: "https", token } as const;
+  }
+
+  async loadWatch() {
+    if(process.getuid?.()!==0 || process.geteuid?.()!==0)throw hold();
+    try {return await this.github();}catch{throw hold();}
   }
 
   async load(input: unknown): Promise<z.infer<typeof brokerCredentialMaterial>> {

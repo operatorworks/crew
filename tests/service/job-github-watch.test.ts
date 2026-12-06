@@ -5,6 +5,7 @@ import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { GitHubBrokerRefused, githubApiVersion } from "../../src/service/job-github.ts";
 import { GitHubWatchRefused, githubWatchBinding } from "../../src/service/job-github-watch-contract.ts";
 import { watchFeedback } from "../../src/service/job-watch-feedback.ts";
+import { brokerWatchWorkerInput,brokerWatchWorkerOutput,brokerWatchWorkerOutputMatches } from "../../src/service/job-watch-broker-contract.ts";
 import { ownedGitHubFixture, githubFixtureToken, type Received, type Reply } from "./job-github-fixture.ts";
 
 const jobId = randomUUID(), head = "a".repeat(40), oldHead = "b".repeat(40), timestamp = "2026-12-03T00:00:00Z";
@@ -48,6 +49,24 @@ test("watch collection uses all six actual gh/TLS GET feeds with literal untrust
     assert.equal(request.method, "GET"); assert.equal(request.body, null);
     assert.equal(request.authorization, `Bearer ${githubFixtureToken}`); assert.equal(request.version, githubApiVersion);
   }
+  await fixture.assertClean();
+});
+
+test("read-worker wire results bind the exact claim and PR; credentials and coding generations cannot enter returned facts",async t=>{
+  const fixture=await ownedGitHubFixture(t,standard),collection=await fixture.api.collectWatch({binding,cache:null}),request={binding,cache:null};
+  // Controlled wire identities; actual Root launch/nonce/death are separate.
+  const input=brokerWatchWorkerInput.parse({claim:{version:1,target:{ownerId:"wire-fixture",jobId,watchId:randomUUID(),readId:randomUUID(),sequence:1,
+    requestDigest:canonicalDigest(request),registrationDigest:"1".repeat(64)},identity:{installationId:randomUUID(),instanceId:randomUUID(),policyDigest:"2".repeat(64)},
+    slot:0,epoch:1,nonce:"3".repeat(64),handleDigest:"4".repeat(64)},request,credentials:{kind:"https",token:githubFixtureToken}});
+  const output=brokerWatchWorkerOutput.parse({claim:input.claim,observation:{kind:"complete",collection}});
+  assert.equal(brokerWatchWorkerOutputMatches(input,output),true);
+  assert.equal(brokerWatchWorkerOutputMatches(input,brokerWatchWorkerOutput.parse({...output,claim:{...output.claim,nonce:"5".repeat(64)}})),false);
+  assert.equal(brokerWatchWorkerOutputMatches(input,brokerWatchWorkerOutput.parse({...output,observation:{kind:"complete",collection:{...collection,
+    feeds:{...collection.feeds,pull:{...collection.feeds.pull,id:1}}}}})),false);
+  assert.equal(brokerWatchWorkerOutput.safeParse({...output,credentials:input.credentials}).success,false);
+  assert.equal(brokerWatchWorkerInput.safeParse({...input,claim:{...input.claim,target:{...input.claim.target,generation:1}}}).success,false);
+  const foreign={...collection.cache,bindingDigest:"0".repeat(64)},changed={binding,cache:foreign};
+  assert.equal(brokerWatchWorkerInput.safeParse({...input,request:changed,claim:{...input.claim,target:{...input.claim.target,requestDigest:canonicalDigest(changed)}}}).success,false);
   await fixture.assertClean();
 });
 

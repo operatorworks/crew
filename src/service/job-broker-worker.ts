@@ -1,7 +1,5 @@
-import { constants } from "node:fs";
-import { open, rename } from "node:fs/promises";
 import { join } from "node:path";
-import { randomUUID } from "node:crypto";
+import { retainBrokerWorkerOutput } from "./job-broker-worker-output.ts";
 import { z } from "zod";
 import { BrokerGitRepository } from "./job-broker-git.ts";
 import { GitHubBrokerRefused, JobGitHub } from "./job-github.ts";
@@ -123,12 +121,7 @@ async function run(input: z.infer<typeof brokerWorkerInput>, reader: BrokerWireR
 async function retain(input: z.infer<typeof brokerWorkerInput>, facts: z.infer<typeof brokerWorkerFacts>) {
   phase = "result";
   const output = brokerWorkerOutput.parse({ version: 1, target: brokerTarget.strip().parse(input.intent), recipeDigest: canonicalDigest(input.intent.prepared.recipe), facts, result: brokerWorkerResult(facts) });
-  const directory = root + "/output", temporary = join(directory, `.result-${randomUUID()}`);
-  const file = await open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o400);
-  try { await file.writeFile(JSON.stringify(output)); await file.sync(); } finally { await file.close(); }
-  await rename(temporary, join(directory, "result.json"));
-  const parent = await open(directory, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
-  try { await parent.sync(); } finally { await parent.close(); }
+  await retainBrokerWorkerOutput(output);
 }
 if (import.meta.main) {
   try {

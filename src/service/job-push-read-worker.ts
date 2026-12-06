@@ -1,7 +1,5 @@
-import { constants } from "node:fs";
-import { open, rename } from "node:fs/promises";
 import { join } from "node:path";
-import { randomUUID } from "node:crypto";
+import { retainBrokerWorkerOutput } from "./job-broker-worker-output.ts";
 import type { z } from "zod";
 import { BrokerGitRepository } from "./job-broker-git.ts";
 import { BrokerWireReader } from "./job-broker-wire.ts";
@@ -52,14 +50,6 @@ async function observeMetadata(input:z.infer<typeof metadataReadWorkerInput>):Pr
     }
   } finally {await github.close();}
 }
-async function retain(output: z.infer<typeof publicationReadWorkerOutput>) {
-  const directory = join(root, "output"), temporary = join(directory, `.result-${randomUUID()}`);
-  const file = await open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o400);
-  try { await file.writeFile(JSON.stringify(output)); await file.sync(); } finally { await file.close(); }
-  await rename(temporary, join(directory, "result.json"));
-  const parent = await open(directory, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
-  try { await parent.sync(); } finally { await parent.close(); }
-}
 if (import.meta.main) {
   try {
     const uid = process.getuid?.();
@@ -67,7 +57,7 @@ if (import.meta.main) {
     const reader = new BrokerWireReader(process.stdin);
     const input = publicationReadWorkerInput.parse(await reader.jsonHeader(maximumPushReadWorkerInputBytes)); await reader.end();
     const observation = input.version===1 ? await observe(input) : await observeMetadata(input);
-    await retain(publicationReadWorkerOutput.parse({ version: input.version, target: pushReadPermissionTarget(input.permission), observation }));
+    await retainBrokerWorkerOutput(publicationReadWorkerOutput.parse({ version: input.version, target: pushReadPermissionTarget(input.permission), observation }));
   } catch {
     process.stderr.write('{"event":"crew.broker.read_worker_refused","code":"broker_read_unproven"}\n'); process.exitCode = 1;
   }

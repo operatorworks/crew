@@ -8,6 +8,7 @@ const timestamp = z.iso.datetime();
 const sha = z.string().regex(/^[a-f0-9]{40}$/);
 const url = z.url().max(2048);
 const body = utf8Text(256 * 1024);
+export const jobWatchReadFailure=z.enum(["github_unavailable","rate_limited","malformed_response","binding","read_limit"]);
 export const githubWatchPolicy = Object.freeze({ pages: 64, bytes: 2 * 1024 ** 2, overlapMs: 120_000 });
 export const githubWatchBinding = z.strictObject({ repository: githubRepositorySchema, jobId: z.uuid(),
   head: githubBranchSchema, base: githubBranchSchema, registration: githubPublicationRegistration })
@@ -51,6 +52,8 @@ export const githubWatchFeeds = z.strictObject({ pull: githubPull,
   reviews: z.array(githubWatchReview).max(6400), inline: z.array(githubWatchInlineComment).max(6400),
   conversation: z.array(githubWatchConversation).max(6400), checks: z.array(githubWatchCheck).max(6400),
   statuses: z.array(githubWatchStatus).max(6400) });
+export const jobWatchCollection = z.strictObject({ feeds: githubWatchFeeds, cache: githubWatchCache,
+  pollIntervalMs: z.int().nonnegative().max(Number.MAX_SAFE_INTEGER) });
 export type GitHubWatchResponse = { status: number; link: string | null; body: unknown;
   etag: string | null; lastModified: string | null; pollIntervalMs: number | null };
 export class GitHubWatchRefused extends Error {

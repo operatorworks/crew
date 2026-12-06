@@ -1,13 +1,12 @@
 import { z } from "zod";
 import { codingJobKey } from "./job-workflow-protocol.ts";
-import { githubWatchBinding, githubWatchCache, githubWatchFeeds } from "./job-github-watch-contract.ts";
+import { githubWatchBinding, githubWatchCache, jobWatchReadFailure } from "./job-github-watch-contract.ts";
 import { publicationRegistration } from "./job-publication-observation-contract.ts";
 import { canonicalDigest } from "./canonical-json.ts";
 
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const integer = z.int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const timestamp = z.iso.datetime();
-export const jobWatchReadFailure=z.enum(["github_unavailable","rate_limited","malformed_response","binding","read_limit"]);
 export const jobWatchPolicy = Object.freeze({ automaticCycles: 3, windowMs: 24 * 60 * 60_000,
   coalesceMs: 30_000, retryMs: 60_000, maxTokens: 64_000, maxTools: 100, cycleMs: 20 * 60_000,
   initialPollMs: 60_000, maximumPollMs: 60 * 60_000 });
@@ -15,8 +14,6 @@ export const jobWatchRegistration = codingJobKey.extend({ bindingRevision: integ
   binding: githubWatchBinding, publication: publicationRegistration }).refine(value => value.jobId === value.binding.jobId &&
   value.publication.producer.ownerId === value.ownerId && value.publication.producer.jobId === value.jobId &&
   canonicalDigest(value.publication.identity) === canonicalDigest(value.binding.registration));
-export const jobWatchCollection = z.strictObject({ feeds: githubWatchFeeds, cache: githubWatchCache,
-  pollIntervalMs: integer });
 export const jobWatchKey = codingJobKey.extend({ watchId: z.uuid() });
 export const jobWatchRecord = jobWatchKey.extend({ registration: jobWatchRegistration,
   lifecycle: z.enum(["open","stopped","merged","closed_unmerged","replaced"]), mode: z.enum(["watching","budget_wait"]),

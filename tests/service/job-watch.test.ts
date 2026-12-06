@@ -4,7 +4,7 @@ import test from "node:test";
 import { JobWatch } from "../../src/service/job-watch.ts";
 import { codingJson } from "../../src/service/coding-json.ts";
 import { jobWatchFeedbackSource } from "../../src/service/job-watch-feedback.ts";
-import { jobWatchCollection } from "../../src/service/job-watch-contract.ts";
+import { jobWatchCollection } from "../../src/service/job-github-watch-contract.ts";
 import { watchFixture } from "./job-watch-fixture.ts";
 
 test("duplicate polls and concurrent admission coalesce feedback into one recoverable cycle and one wake",async t=>{

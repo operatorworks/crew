@@ -9,7 +9,8 @@ import { OperationRefused } from "./job-operations.ts";
 import { codingJobKey } from "./job-workflow-protocol.ts";
 import { githubPullBinding, githubRepositoryName } from "./job-github-contract.ts";
 import { watchFeedback, type JobWatchFeedback } from "./job-watch-feedback.ts";
-import { jobWatchKey, jobWatchRegistration, jobWatchRecord, jobWatchRead, jobWatchReadDescriptor, jobWatchCycle, jobWatchCollection, jobWatchCycleCompletion, jobWatchReadFailure,
+import { jobWatchCollection, jobWatchReadFailure } from "./job-github-watch-contract.ts";
+import { jobWatchKey, jobWatchRegistration, jobWatchRecord, jobWatchRead, jobWatchReadDescriptor, jobWatchCycle, jobWatchCycleCompletion,
   jobWatchPolicy, type JobWatchRecord } from "./job-watch-contract.ts";
 
 const watchColumns = `owner_id AS "ownerId",job_id AS "jobId",watch_id AS "watchId",registration,lifecycle,mode,
