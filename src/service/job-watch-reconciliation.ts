@@ -1,5 +1,6 @@
 import type { Client } from "@temporalio/client";
 import type { MemberStore } from "./store.ts";
+import { maintenanceAdmissionOpen } from "./installation-maintenance.ts";
 import { jobWatchInput,jobWatchQueue,jobWatchWakeSignal,jobWatchWorkflowId } from "./job-watch-workflow-protocol.ts";
 import { JobWatch } from "./job-watch.ts";
 import type { z } from "zod";
@@ -28,7 +29,7 @@ export class JobWatchReconciler {
   });}
   async flush(){
     const rows=await this.store.transaction(async db=>{
-      const {rows:[control]}=await db.query("SELECT phase FROM birbcrew_ts.recovery_control WHERE singleton");if(control?.phase!=="active")return [];
+      const {rows:[control]}=await db.query("SELECT phase FROM birbcrew_ts.recovery_control WHERE singleton");if(control?.phase!=="active" || !await maintenanceAdmissionOpen(db))return [];
       const {rows}=await db.query(`SELECT owner_id AS "ownerId",job_id AS "jobId",watch_id AS "watchId",revision::float8 AS revision
         FROM birbcrew_ts.job_watch_wakeups ORDER BY (watch_id>$1::uuid) DESC NULLS LAST,watch_id LIMIT 64`,[this.cursor]);return rows.map(row=>wakeup.parse(row));
     });

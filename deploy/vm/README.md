@@ -215,6 +215,29 @@ resource closure produce a failed stop. Their journals remain for reconciliation
 Stopping these processes does not establish a coordinated database/filesystem
 capture; backup maintenance must also drain application writers and Temporal.
 
+## Hold new work before draining writers
+
+The private recovery operator supports `maintenance-begin OPERATOR_MODULE UUID
+backup` (or `rollback`), `maintenance-status OPERATOR_MODULE`, and
+`maintenance-release OPERATOR_MODULE UUID`. A hold has a fresh durable identity.
+Repeating the same active hold is idempotent. Another hold, a release naming a
+different identity, or reuse of any previously released identity is refused.
+
+Maintenance blocks new jobs, execution claims, model reservation/first start,
+physical first-start nonces and watch reservation/first start. SQL enforces the
+admission boundary even if a caller races the hold. New native lifetime leases
+are refused; existing leases can drain. Watch polling workflows wait, and job/watch
+wake outboxes preserve their rows. Existing model results, stream prefixes and
+cleanup can still commit. Owner Pause/Stop intent is not changed by beginning or
+releasing the hold; explicit owner controls remain available.
+
+This hold is separate from the recovery write freeze and external deployment
+fence. It proves neither process death nor backup consistency. The capture
+procedure must still drain active work, reconcile interrupted commands, stop all
+writers and Temporal, and then establish the existing recovery freeze before
+capturing matching databases/files. Releasing maintenance is an explicit operator
+decision; the admission primitive does not yet orchestrate a nightly capture.
+
 ## Encrypt and authenticate a captured generation
 
 `backup-crypto.py` packages an already captured, quiesced generation from

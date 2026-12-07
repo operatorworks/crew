@@ -3,6 +3,7 @@ import type { MemberStore } from "./store.ts";
 import { type JobBrokerClient,BrokerClientRefused } from "./job-broker-client.ts";
 import { brokerWatchTarget } from "./job-watch-broker-contract.ts";
 import { JobWatch } from "./job-watch.ts";
+import { maintenanceAdmissionOpen } from "./installation-maintenance.ts";
 import { jobWatchKey } from "./job-watch-contract.ts";
 import type { JobWatchTickResult } from "./job-watch-workflow-protocol.ts";
 
@@ -28,6 +29,7 @@ export class JobWatchController {
         await this.store.transaction(db=>this.watches.acknowledgeRetirement(db,{target,certificateDigest:result.certificateDigest}));
       }
       if(schedule.terminal)return {kind:"terminal",revision:(await this.store.transaction(db=>this.watches.get(db,key))).revision};
+      if(!await this.store.transaction(maintenanceAdmissionOpen))return waiting(1000);
       if(schedule.purpose==="repair_dispatch"){
         const admission=await this.store.transaction(db=>this.watches.admitLatestRead(db,key));
         if(!["fresh_read_required","not_due"].includes(admission.kind))return waiting(1000);

@@ -11,6 +11,7 @@ import { JobOperations, OperationRefused } from "../../src/service/job-operation
 import { JobPhysicalStarts, PhysicalStartRefused } from "../../src/service/job-physical-start.ts";
 import { physicalStartRequest, physicalStartTarget, physicalStartProtocol } from "../../src/service/job-physical-start-contract.ts";
 import { runtimeStartRequest,runtimeStartServiceReply,runtimeStartReplyMatches } from "../../src/service/job-runtime-start-contract.ts";
+import { InstallationMaintenance } from "../../src/service/installation-maintenance.ts";
 
 test("watch preflight refuses each disabled admission guard and a missing control inspector", async t => {
   const {pool} = await nativeDatabase(t), starts = new JobPhysicalStarts(pool);
@@ -58,6 +59,17 @@ test("independent SQL first start commits one immutable claim without changing l
   assert.deepEqual(await f.store.transaction(db => f.journal.get(db,key)),before);
   const { rows: [actual] } = await f.pool.query("SELECT physical_start_nonce,count(*) OVER()::int AS operations FROM birbcrew_ts.job_operations");
   assert.equal(actual.physical_start_nonce,f.request.nonce); assert.equal(actual.operations,1);
+});
+
+test("maintenance refuses a fresh physical nonce while preserving a historical spent receipt", async t => {
+  const f = await fixture(t), maintenance = new InstallationMaintenance(f.pool), holdId = randomUUID();
+  await maintenance.begin({ holdId, purpose: "backup" });
+  await assert.rejects(f.starts.claim(f.request), PhysicalStartRefused);
+  assert.deepEqual(await f.starts.inspect(f.probe), { kind: "unclaimed" });
+  await maintenance.release(holdId);
+  const started = await f.starts.claim(f.request); assert.equal(started.kind, "claimed");
+  await maintenance.begin({ holdId: randomUUID(), purpose: "backup" });
+  assert.deepEqual(await f.starts.claim(f.request), { kind: "spent", receipt: started.receipt });
 });
 
 test("runtime start proxy binds the full request and preserves spent as a historical fact rather than fresh permission",async t=>{

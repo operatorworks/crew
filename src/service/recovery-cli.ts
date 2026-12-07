@@ -3,17 +3,21 @@
 import {pathToFileURL} from 'node:url';
 import {resolve} from 'node:path';
 import {InstallationRecovery,readRecoveryManifest,RecoveryRefusedError,type RecoveryHooks,type RecoveryPins} from './recovery.ts';
+import {InstallationMaintenance} from './installation-maintenance.ts';
 export interface RecoveryOperator {
  recovery:InstallationRecovery; pins:RecoveryPins; hooks:RecoveryHooks; close():Promise<void>;
 }
 const [command,modulePath,...args]=process.argv.slice(2);
 let operator:RecoveryOperator|undefined;
 try {
- if(!modulePath||!['initialize-fence','hold-for-restore','capture','verify','accept-restore','resume','status'].includes(command)) throw new Error('usage');
+ if(!modulePath||!['initialize-fence','hold-for-restore','capture','verify','accept-restore','resume','status','maintenance-begin','maintenance-release','maintenance-status'].includes(command)) throw new Error('usage');
  operator=(await import(pathToFileURL(resolve(modulePath)).href)).operator;
  if(!operator||!(operator.recovery instanceof InstallationRecovery)) throw new Error('operator');
  let receipt:unknown;
  switch(command) {
+ case 'maintenance-begin': if(args.length!==2) throw new Error('usage');receipt=await new InstallationMaintenance(operator.recovery.pool).begin({holdId:args[0],purpose:args[1]});break;
+ case 'maintenance-release': if(args.length!==1) throw new Error('usage');receipt=await new InstallationMaintenance(operator.recovery.pool).release(args[0]);break;
+ case 'maintenance-status': if(args.length) throw new Error('usage');receipt=await new InstallationMaintenance(operator.recovery.pool).status();break;
  case 'initialize-fence': await operator.recovery.initializeFence();receipt={status:'initialized'};break;
  case 'hold-for-restore': if(args.length!==1) throw new Error('usage');receipt=await operator.recovery.holdForRestore(args[0],operator.hooks);break;
  case 'capture': if(args.length!==1) throw new Error('usage');receipt=await operator.recovery.capture(resolve(args[0]),operator.pins,operator.hooks);break;

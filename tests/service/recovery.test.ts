@@ -33,6 +33,7 @@ import {after,test,type TestContext} from 'node:test';
 import {Pool} from 'pg';
 import {MemberStore} from '../../src/service/store.ts';
 import {InstallationRecovery,readRecoveryManifest,RecoveryRefusedError,type RecoveryPins,type RecoveryHooks} from '../../src/service/recovery.ts';
+import {InstallationMaintenance,maintenanceAdmissionOpen} from '../../src/service/installation-maintenance.ts';
 import {FileRecoveryFence,fenceEpochLimit} from '../../src/service/recovery-fence.ts';
 import {auditQuerySchema,readAudit} from '../../src/service/audit.ts';
 import type {MemberClient} from '../../src/service/client.ts';
@@ -92,6 +93,23 @@ async function setup(context:TestContext) {
  return {name,pool,store,directory,fence,recovery,bundle,hooks,defer};
 }
 type Fixture=Awaited<ReturnType<typeof setup>>;
+
+test('maintenance remains a separate durable admission hold across capture and source resume',async context=>{
+ const t=await setup(context),maintenance=new InstallationMaintenance(t.pool),holdId=randomUUID();
+ await maintenance.begin({holdId,purpose:'backup'});
+ assert.equal((await t.recovery.status()).control.phase,'active');
+ await t.store.spawn({ownerId:'owner',requestId:randomUUID(),engine:'pi',profile:'fixture'});
+ await t.recovery.capture(t.bundle,pins,t.hooks);
+ const manifest=await readRecoveryManifest(t.bundle);
+ assert.equal(manifest.inventory.installation_maintenance,1);
+ assert.equal(manifest.inventory.installation_maintenance_identities,1);
+ await assert.rejects(maintenance.release(holdId),/active recovery timeline/);
+ await t.recovery.resume(t.hooks);
+ assert.equal((await t.recovery.status()).control.phase,'active');
+ assert.equal(await maintenanceAdmissionOpen(t.pool),false);
+ await maintenance.release(holdId);
+ assert.equal(await maintenanceAdmissionOpen(t.pool),true);
+});
 
 test('freeze blocks every domain writer including TRUNCATE, survives reconnect, and interrupted capture stays held',async context=>{
  const t=await setup(context);

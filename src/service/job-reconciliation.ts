@@ -3,6 +3,7 @@ import type { MemberStore } from "./store.ts";
 import type { PoolClient } from "pg";
 import { z } from "zod";
 import { JobStore } from "./job-store.ts";
+import { maintenanceAdmissionOpen } from "./installation-maintenance.ts";
 import { codingJobKey, codingJobQueue, codingJobWakeSignal, codingJobWorkflowId, jobWakeRevision } from "./job-workflow-protocol.ts";
 
 const wakeup = codingJobKey.extend({ revision: jobWakeRevision });
@@ -40,7 +41,7 @@ export class JobReconciler {
   async flush() {
     const rows = await this.store.transaction(async db => {
       const { rows: [installation] } = await db.query("SELECT phase FROM birbcrew_ts.recovery_control WHERE singleton=true");
-      if (installation?.phase !== "active") return [];
+      if (installation?.phase !== "active" || !await maintenanceAdmissionOpen(db)) return [];
       const { rows } = await db.query(`SELECT owner_id,job_id,revision FROM birbcrew_ts.job_wakeups ORDER BY job_id LIMIT 64`);
       return rows.map(row => wakeup.parse({ ownerId: row.owner_id, jobId: row.job_id, revision: Number(row.revision) }));
     });

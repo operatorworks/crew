@@ -7,6 +7,7 @@ import { NativeApiError, type DeviceActor } from "./device-auth.ts";
 import { memberFixedContext } from "./instructions.ts";
 import { jobWakeRevision } from "./job-workflow-protocol.ts";
 import { enqueueJobNotification } from "./job-notifications.ts";
+import { maintenanceAdmissionOpen } from "./installation-maintenance.ts";
 
 /** Core persistence only. Callers authenticate/lock their device in the same transaction.
  * No workflow, slot acquisition or effect dispatch is implemented here. */
@@ -19,6 +20,7 @@ export class JobStore {
     await this.lockCommand(db,actor.ownerId,value.commandId);
     const previous = await this.replay(db,actor.ownerId,value.jobId,value.commandId,payload);
     if (previous) return previous;
+    if (!await maintenanceAdmissionOpen(db)) throw new NativeApiError(503,"installation_maintenance");
     const {rows:[agent]} = await db.query<{profile:string}>(`SELECT profile FROM birbcrew_ts.members
       WHERE owner_id=$1 AND member_id=$2 AND engine='pi' FOR SHARE`,[actor.ownerId,member]);
     if (!agent) throw new NativeApiError(404,"not_found");
