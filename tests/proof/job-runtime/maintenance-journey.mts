@@ -33,13 +33,14 @@ export function holdMaintenanceResponse(emit:()=>void){
  * teardown. The command must never acquire a nonce or a physical attempt. */
 export async function maintenanceCodingJourney(input:{pool:Pool;store:MemberStore;auth:DeviceAuth;bearer:string;
   ownerId:string;jobId:string;runtime:JobRuntimeClient;reconciler:JobReconciler;requests():number;
-  prepareBatch(commandId:string):Promise<unknown>}){
+  admission:{kind:"ordinary"}|{kind:"watched";prepareBatch(commandId:string):Promise<unknown>}}){
   const jobs=new JobStore(),maintenance=new InstallationMaintenance(input.pool),before=input.requests();
   const key={ownerId:input.ownerId,jobId:input.jobId},holdId=randomUUID(),commandId=randomUUID();let held=false;
   try{
     await input.auth.within(`Bearer ${input.bearer}`,(db,actor)=>jobs.admit(db,actor,input.jobId,
       {commandId,action:{kind:"message",text:maintenancePrompt}}));
-    await input.prepareBatch(commandId);await input.reconciler.flush();
+    if(input.admission.kind==="watched")await input.admission.prepareBatch(commandId);
+    await input.reconciler.flush();
     await until(async()=>responseHeld?true:undefined,"Owned maintenance Native request reached its provider",60000);
     await observed.promise;await maintenance.begin({holdId,purpose:"backup"});held=true;release.resolve();
     const operation=await until(async()=>{

@@ -278,6 +278,13 @@ try {
       return claim?.generation === 3 && claim.state.kind === "released" || undefined;
     }, "Real Temporal/runtime generations", 90_000);
     assert.equal(requests, 2); assert.equal(lostAcknowledgment, true); assert.equal(lostDispatchReply, true);
+    // Keep this independent scenario before checkout's existing episode
+    // rollover so it does not enlarge the later bounded linked-read context.
+    if(config.scenario==="baseline"){
+      maintenance=await maintenanceCodingJourney({pool,store,auth,bearer,...key,runtime:client,reconciler,requests:()=>requests,
+        admission:{kind:"ordinary"}});
+      await writeFile(join(config.directory,"maintenance-qualification-evidence.json"),JSON.stringify({scenario:config.scenario,...maintenance}),{mode:0o600});
+    }
     assert.equal((await store.transaction(db => jobs.receipt(db, config.ownerId, config.jobId, adoptionCommand))).outcome.kind, "applied");
     const adopted = await store.transaction(db => journal.get(db, { ownerId: config.ownerId, operationId: unknown.operationId }));
     assert.equal(adopted.state.kind, "completed"); assert.equal(adopted.delivered, true); assert.equal(adopted.attemptId, unknown.attemptId);
@@ -286,9 +293,11 @@ try {
     checkedOut = await checkoutJourney({ store, auth, bearer, ownerId: config.ownerId, sourceJobId: config.jobId,
       effects, reconciler, requests: () => requests, expected: config.seedCommit });
     await writeFile(join(config.directory,"checkout-qualification-evidence.json"),JSON.stringify({scenario:config.scenario,...checkedOut}),{mode:0o600});
-    maintenance=await maintenanceCodingJourney({pool,store,auth,bearer,...key,runtime:client,reconciler,requests:()=>requests,
-      prepareBatch:commandId=>driveOwnerWatchBatch({store,broker,reconciler,...key,commandId,model})});
-    await writeFile(join(config.directory,"maintenance-qualification-evidence.json"),JSON.stringify({scenario:config.scenario,...maintenance}),{mode:0o600});
+    if(config.scenario==="retained-stop"){
+      maintenance=await maintenanceCodingJourney({pool,store,auth,bearer,...key,runtime:client,reconciler,requests:()=>requests,
+        admission:{kind:"watched",prepareBatch:commandId=>driveOwnerWatchBatch({store,broker,reconciler,...key,commandId,model})}});
+      await writeFile(join(config.directory,"maintenance-qualification-evidence.json"),JSON.stringify({scenario:config.scenario,...maintenance}),{mode:0o600});
+    }
     // Both journeys deliberately retain an unknown effect. A new ordinary
     // cycle cannot follow that state, so each scenario owns its recovery case.
     linked=config.scenario==="baseline" ? await linkedOperationJourney({store,auth,bearer,ownerId:config.ownerId,sourceJobId:config.jobId,runtime:client,reconciler,requests:()=>requests,
