@@ -3,8 +3,10 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
+import signal
 import tempfile
 import uuid
 
@@ -18,6 +20,7 @@ root = args.keep or Path(tempfile.mkdtemp(prefix='crew-vm-install-'))
 root.mkdir(exist_ok=True)
 assert not list(root.iterdir()), 'Use an empty owned staging root'
 private = root / 'etc/crew'
+private.parent.mkdir(mode=0o755)
 private.mkdir(parents=True, mode=0o711)
 credentials = {}
 for name in ['gateway.env', 'coding.env', 'notifications.env', 'go.json', 'apns.p8', 'spaces.json', 'github.json', 'temporal-postgres.json']:
@@ -27,9 +30,31 @@ for name in ['gateway.env', 'coding.env', 'notifications.env', 'go.json', 'apns.
     credentials[name] = (path.read_bytes(), path.stat().st_mode, path.stat().st_mtime_ns)
 command = ['/usr/bin/python3', str(source / 'deploy/vm/install.py'), '--root', str(root), '--source', str(source),
     '--commit', commit, '--tools', str(args.tools), '--installation-id', str(uuid.uuid4()), '--hostname', 'crew.example.com']
+
+
+def run_install(timeout, check=True):
+    process = subprocess.Popen(command, start_new_session=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        stdout, stderr = process.communicate(timeout=timeout)
+    except BaseException:
+        os.killpg(process.pid, signal.SIGKILL)
+        process.communicate()
+        raise
+    result = subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+    if check:
+        if result.returncode:
+            raise RuntimeError('Installation failed; inspect the owned fixture diagnostics at ' + str(root))
+        print(stdout.decode().strip())
+    return result
+
+
 try:
+    private.parent.chmod(0o775)
+    refused = run_install(timeout=30, check=False)
+    assert refused.returncode != 0, 'A writable installation parent must be refused'
+    private.parent.chmod(0o755)
     for attempt in range(2):
-        subprocess.run(command, check=True, timeout=1000)
+        run_install(timeout=1000)
         for name, original in credentials.items():
             path = private / name
             assert (path.read_bytes(), path.stat().st_mode, path.stat().st_mtime_ns) == original

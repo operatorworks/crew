@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Stage an immutable Crew release and render services; never start services."""
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -53,6 +54,10 @@ def main():
     root.mkdir(parents=True, exist_ok=True)
     if root.resolve() != root or (root == Path('/') and os.geteuid() != 0):
         raise ValueError('Installation requires a real root directory and its owner')
+    # The descriptor stays open for this installer process. Builds inherit no
+    # lock; after an interrupted install a retry uses a separate staging tree.
+    lock_descriptor = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    fcntl.flock(lock_descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
     def directory(relative):
         current = root
@@ -67,6 +72,8 @@ def main():
         return current
 
     directory('var/lib/crew')
+    for relative in ('etc/systemd/system', 'etc/crew/public', 'usr/lib/sysusers.d', 'usr/lib/tmpfiles.d'):
+        directory(relative)
     public = root / 'var/lib/crew/deployment.json'
     if public.is_symlink():
         raise ValueError('The deployment record cannot be a symbolic link')
@@ -108,12 +115,7 @@ def main():
             # Logs belong only to this private build directory. Shared output
             # contains version receipts, never package/provider diagnostics.
             logs = directory('var/lib/crew/install-logs')
-            log_path = logs / (args.commit + '.log')
-            if log_path.is_symlink():
-                raise ValueError('Installation logs cannot be symbolic links')
-            descriptor = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
-            os.fchmod(descriptor, 0o600)
-            with os.fdopen(descriptor, 'wb') as log:
+            with tempfile.NamedTemporaryFile(dir=logs, prefix=args.commit + '-', suffix='.log', delete=False) as log:
                 for command in [['ci', '--ignore-scripts', '--no-audit', '--no-fund'], ['run', 'build']]:
                     subprocess.run([node, npm, *command], cwd=staging, env=environment,
                         stdout=log, stderr=subprocess.STDOUT, check=True, timeout=900)

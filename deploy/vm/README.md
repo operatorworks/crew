@@ -97,7 +97,7 @@ must match their recorded bytes and modes before reuse.
 
 The build uses a fresh home and a fixed environment without inherited provider
 credentials. Its log is private at
-`/var/lib/crew/install-logs/FULL_SHA.log`. The public deployment record binds the
+`/var/lib/crew/install-logs/FULL_SHA-ATTEMPT.log`. The public deployment record binds the
 commit, lockfile, runtime binaries and generated units. It records that services
 have not been activated and the runtime has not been qualified. Changing the
 installation UUID or hostname through an update is rejected. Installation never
