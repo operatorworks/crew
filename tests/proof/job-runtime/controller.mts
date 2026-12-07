@@ -7,6 +7,7 @@ import { randomUUID, createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { candidateReceipt } from "../../../src/service/job-candidate-contract.ts";
+import { checkoutRelaySupervisorTimeoutMs } from "./checkout-journey-counts.mts";
 import { runtimeAdoption, runtimeAttempt, runtimeLinkedScope, RuntimeRefused, type RuntimeAttempt } from "../../../src/service/job-runtime-state.ts";
 import { JobRuntimeClient, runtimeClientConfiguration } from "../../../src/service/job-runtime-client.ts";
 import { canonicalDigest } from "../../../src/service/canonical-json.ts";
@@ -129,7 +130,8 @@ try {
   if (config.scenario === "baseline") assert.equal(await invoke("adopt", originalAdoption), 1);
   await writeFile(join(config.output, "relay-ready"), "ready");
   let relayVerified = false;
-  for (let i = 0; i < 4200; i++) {
+  const relayDeadline=performance.now()+checkoutRelaySupervisorTimeoutMs;
+  while(performance.now()<relayDeadline) {
     try { if ((await readFile(join(config.output, "relay-verified"), "utf8")) === "verified") { relayVerified = true; break; } }
     catch (error) { if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error; }
     await delay(100);
@@ -146,6 +148,7 @@ try {
     stopped:z.literal(true),containerId:z.string().regex(/^[a-f0-9]{64}$/)}),linkedOperation:z.union([z.object({kind:z.literal("passed"),
     originalEffectActuallyInterrupted:z.literal(true),automaticCleanupAndFullScope:z.literal(true),interruptPreservedThroughConsent:z.literal(true),
     exactNamedOperationCompleted:z.literal(true),originalUnknownPreserved:z.literal(true),realCustomReferenceReachedLaterModel:z.literal(true),modelRequests:z.literal(2),
+    actualRootWatchReadsRetired:z.literal(true),boundedOwnerBatches:z.literal(2),zeroFeedbackRecoveryReturnedToWatch:z.literal(true),
     actualToolProgressObserved:z.literal(true),twoAuthenticatedObservers:z.literal(true),midCommandJoin:z.literal(true),disconnectPreservedRunning:z.literal(true),
     abandonedPartialRetained:z.literal(true),completionRemovedProvisional:z.literal(true)}),z.strictObject({kind:z.literal("not_requested")})])})
     .parse(JSON.parse(await readFile(join(config.output,"relay-result.json"),"utf8")));

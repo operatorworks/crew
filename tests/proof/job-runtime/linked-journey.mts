@@ -15,19 +15,23 @@ import type { JobRuntimeClient } from "../../../src/service/job-runtime-client.t
 import type { JobReconciler } from "../../../src/service/job-reconciliation.ts";
 import { until } from "../delegation-control-fixture.mts";
 import { withJobObservers } from "./observers.mts";
+import type { driveOwnerWatchBatch } from "./watch-batches.mts";
 
 export const linkedPrompt="fixture: explicitly authorize one separate operation after an unknown effect";
+export const linkedContinuationPrompt="fixture: review the confirmed named operation in one new bounded batch";
 export const linkedCommand="if test ! -e linked-first-start; then touch linked-first-start; printf original >> linked-effects; printf linked_partial; trap '' TERM; while :; do sleep 1; done; fi; printf linked >> linked-effects; head -c 8 linked-effects; sleep 3; tail -c 6 linked-effects";
 
 /** Runs only inside the owned privileged fixture. All calls use the production
  * controller, SQL journal, private runtime, actual confined Pi and device auth. */
 export async function linkedOperationJourney(input:{store:MemberStore;auth:DeviceAuth;bearer:string;ownerId:string;sourceJobId:string;
-  runtime:JobRuntimeClient;reconciler:JobReconciler;requests:()=>number}) {
+  runtime:JobRuntimeClient;reconciler:JobReconciler;requests:()=>number;prepareBatch:(commandId:string)=>ReturnType<typeof driveOwnerWatchBatch>}) {
   const jobs=new JobStore(),operations=new JobOperations(),executions=new JobExecutions(),key={ownerId:input.ownerId,jobId:input.sourceJobId};
   return withJobObservers({store:input.store,ownerId:key.ownerId,jobId:key.jobId,bearer:input.bearer},async views=>{
   const before=input.requests(),prior=await input.store.transaction(db=>executions.get(db,key));assert.ok(prior?.state.kind==="released");
-  await input.auth.within(`Bearer ${input.bearer}`,(db,actor)=>jobs.admit(db,actor,key.jobId,{commandId:randomUUID(),action:{kind:"message",text:linkedPrompt}}));
+  const ownerCommandId=randomUUID();
+  await input.auth.within(`Bearer ${input.bearer}`,(db,actor)=>jobs.admit(db,actor,key.jobId,{commandId:ownerCommandId,action:{kind:"message",text:linkedPrompt}}));
   await input.reconciler.flush();
+  const watched=await input.prepareBatch(ownerCommandId);
   const original=await until(async()=>input.store.transaction(async db=>{
     const {rows:[row]}=await db.query("SELECT operation_id FROM birbcrew_ts.job_operations WHERE owner_id=$1 AND job_id=$2 AND native_call_id='linked-original'",[key.ownerId,key.jobId]);
     if(!row)return undefined;
@@ -38,6 +42,12 @@ export async function linkedOperationJourney(input:{store:MemberStore;auth:Devic
       return observed.phase.kind==="running" ? saved : undefined;
     } catch(error) {if(error instanceof RuntimeRefused && error.code==="attempt_not_found")return undefined;throw error;}
   }),"Original linked fixture command running",60_000);
+  const originalExecution=await input.store.transaction(db=>executions.get(db,key));assert.ok(originalExecution);
+  assert.deepEqual(originalExecution.origin,{kind:"watch_repair",watchId:watched.watchId,cycleId:watched.cycleId});
+  const {rows:[spent]}=await input.store.transaction(db=>db.query(`SELECT reserved_tokens,reserved_tools,
+    (SELECT count(*)::int FROM birbcrew_ts.job_watch_cycle_findings WHERE cycle_id=$1) AS findings
+    FROM birbcrew_ts.job_watch_cycles WHERE cycle_id=$1`,[watched.cycleId]));
+  assert.equal(spent.findings,0);assert.ok(Number(spent.reserved_tokens)>0);
   const liveText=()=>views.second.snapshot().activeTools.find(tool=>tool.operationId===original.operationId)?.text;
   const originalPartial=(text:string|undefined)=>Boolean(text?.startsWith("Partial command output:") && text.includes("Stdout (14 source bytes):\nlinked_partial"));
   await until(()=>Promise.resolve(originalPartial(liveText()) && views.first.snapshot().activeTools.some(tool=>tool.operationId===original.operationId && originalPartial(tool.text)) || undefined),"Actual command progress reaches two official observers",15_000);
@@ -90,8 +100,9 @@ export async function linkedOperationJourney(input:{store:MemberStore;auth:Devic
     joined.snapshot().activeTools.some(tool=>tool.operationId===child.operationId && namedPartial(tool.text)) || undefined),"Actual named operation streams progress before completion",30_000);
   await until(async()=>{
     const claim=await input.store.transaction(db=>executions.get(db,key));
-    return claim?.generation===prior.generation+3 && claim.state.kind==="released" && input.requests()===before+2 || undefined;
-  },"Actual named operation and later model continuation",90_000);
+    const job=await input.store.transaction(db=>jobs.get(db,key.ownerId,key.jobId));
+    return claim?.generation===prior.generation+2 && claim.state.kind==="released" && input.requests()===before+1 && job.work==="watching_pr" || undefined;
+  },"Actual named operation returns to watch without an unbounded model continuation",90_000);
   const completed=await input.store.transaction(db=>operations.get(db,{ownerId:key.ownerId,operationId:child.operationId}));
   assert.ok(completed.state.kind==="completed");assert.equal(completed.delivered,true);assert.equal(completed.generation,prior.generation+2);
   assert.equal(JSON.parse(completed.state.result.text).stdout.text,"originallinked");
@@ -104,8 +115,22 @@ export async function linkedOperationJourney(input:{store:MemberStore;auth:Devic
   assert.equal(delivery.reference.details.report.operationId,child.operationId);assert.equal(delivery.reference.details.report.outcome.kind,"completed");
   assert.equal(delivery.checkpoint.messages.filter(message=>message.role==="custom" && canonicalDigest(message)===canonicalDigest(delivery.reference)).length,1);
   assert.equal(delivery.checkpoint.messages.filter(message=>message.role==="toolResult" && message.toolCallId==="linked-original").length,1);
+  const {rows:[recovered]}=await input.store.transaction(db=>db.query("SELECT state,recovered_result_operation_id,reserved_tokens,reserved_tools FROM birbcrew_ts.job_watch_cycles WHERE cycle_id=$1",[watched.cycleId]));
+  assert.equal(recovered.state,"recovery_required");assert.equal(recovered.recovered_result_operation_id,child.operationId);
+  assert.equal(recovered.reserved_tokens,spent.reserved_tokens);assert.equal(recovered.reserved_tools,spent.reserved_tools);
+  const continuationId=randomUUID();
+  await input.auth.within(`Bearer ${input.bearer}`,(db,actor)=>jobs.admit(db,actor,key.jobId,{commandId:continuationId,action:{kind:"message",text:linkedContinuationPrompt}}));
+  const continuation=await input.prepareBatch(continuationId);assert.equal(continuation.watchId,watched.watchId);assert.notEqual(continuation.cycleId,watched.cycleId);
+  await until(async()=>{
+    const claim=await input.store.transaction(db=>executions.get(db,key));
+    return claim?.generation===prior.generation+3 && claim.state.kind==="released" && input.requests()===before+2 || undefined;
+  },"A separate authenticated bounded batch reads the confirmed named outcome",90000);
+  const continued=await input.store.transaction(db=>executions.get(db,key));assert.ok(continued);
+  assert.deepEqual(continued.origin,{kind:"watch_repair",watchId:continuation.watchId,cycleId:continuation.cycleId});
+  assert.equal((await input.store.transaction(db=>jobs.get(db,key.ownerId,key.jobId))).work,"watching_pr");
   return {kind:"passed",originalEffectActuallyInterrupted:true,automaticCleanupAndFullScope:true,interruptPreservedThroughConsent:true,
     exactNamedOperationCompleted:true,originalUnknownPreserved:true,realCustomReferenceReachedLaterModel:true,modelRequests:input.requests()-before,
+    actualRootWatchReadsRetired:true,boundedOwnerBatches:2,zeroFeedbackRecoveryReturnedToWatch:true,
     actualToolProgressObserved:true,twoAuthenticatedObservers:true,midCommandJoin:true,disconnectPreservedRunning:true,abandonedPartialRetained:true,completionRemovedProvisional:true};
   });
 }

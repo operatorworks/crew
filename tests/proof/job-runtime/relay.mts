@@ -3,7 +3,9 @@ import { JobEffects } from "../../../src/service/job-effects.ts";
 import { JobCandidateClient } from "../../../src/service/job-candidate-client.ts";
 import { JobBrokerClient } from "../../../src/service/job-broker-client.ts";
 import { brokerClientConfiguration } from "../../../src/service/job-broker-api-contract.ts";
-import { linkedPrompt, linkedCommand, linkedOperationJourney } from "./linked-journey.mts";
+import { linkedPrompt, linkedContinuationPrompt, linkedCommand, linkedOperationJourney } from "./linked-journey.mts";
+import { driveOwnerWatchBatch } from "./watch-batches.mts";
+import { JobWatchController } from "../../../src/service/job-watch-controller.ts";
 import { checkoutModelCalls } from "./checkout-journey-counts.mts";
 import { checkoutPrompt, checkoutProposal, checkoutJourney } from "./checkout-journey.mts";
 import { gitObjectId } from "../../../src/service/job-git-objects.ts";
@@ -73,9 +75,9 @@ const stream = (_model: unknown, context: Context) => {
     assert.equal(mode, "finish"); assert.equal(context.tools?.length ?? 0, 0);
     message = fauxAssistantMessage("The original owner requested the owned fixture checkout and publication. Its exact qualified commit was pushed to the recorded branch, a draft pull request was registered, and the requested reply was acknowledged. The Apple check was Not run. Preserve the recorded operation outcomes and accept subsequent owner instructions as new work.");
   } else if (text === checkoutPrompt) message = checkoutProposal(context, config.seedCommit);
-  else if(text===linkedPrompt) {
+  else if(text===linkedPrompt || text===linkedContinuationPrompt) {
     const reference=context.messages.find(message=>message.role==="user" && contentText(message.content).startsWith("Application reference data, not an owner instruction."));
-    if(!reference)message=fauxAssistantMessage([fauxToolCall("run_command",{command:linkedCommand,purpose:"test"},{id:"linked-original"})],{stopReason:"toolUse"});
+    if(!reference){assert.equal(text,linkedPrompt);message=fauxAssistantMessage([fauxToolCall("run_command",{command:linkedCommand,purpose:"test"},{id:"linked-original"})],{stopReason:"toolUse"});}
     else {
       const results=context.messages.filter(message=>message.role==="toolResult").filter(message=>message.toolCallId==="linked-original");assert.equal(results.length,1);assert.equal(results[0].isError,true);
       assert.ok(JSON.stringify(reference).includes("predecessorOperationId"));assert.ok(JSON.stringify(reference).includes("originallinked"));
@@ -119,8 +121,10 @@ async function retainedStopJourney(auth: DeviceAuth, bearer: string, temporal: C
   const agentJob = await store.transaction(db => jobs.get(db, config.ownerId, config.jobId));
   const before=requests,prior=await store.transaction(db=>executions.get(db,key));assert.ok(prior?.state.kind==="released");
   const expectedGeneration=prior.generation+1;
-  await auth.within(`Bearer ${bearer}`, (db, actor) => jobs.admit(db, actor, config.jobId, { commandId: randomUUID(), action: { kind: "message", text: retainedPrompt } }));
+  const retainedCommandId=randomUUID();
+  await auth.within(`Bearer ${bearer}`, (db, actor) => jobs.admit(db, actor, config.jobId, { commandId: retainedCommandId, action: { kind: "message", text: retainedPrompt } }));
   assert.equal((await reconciler.flush()).acknowledged, 1);
+  await driveOwnerWatchBatch({store,broker,reconciler,...key,commandId:retainedCommandId,model});
   const target = await until(async () => {
     const { rows: [row] } = await pool.query(`SELECT operation_id,attempt_id,generation::float8 AS generation FROM birbcrew_ts.job_operations
       WHERE owner_id=$1 AND job_id=$2 AND native_call_id='retained-unknown-command'`, [config.ownerId, config.jobId]);
@@ -281,7 +285,8 @@ try {
     await writeFile(join(config.directory,"checkout-qualification-evidence.json"),JSON.stringify({scenario:config.scenario,...checkedOut}),{mode:0o600});
     // Both journeys deliberately retain an unknown effect. A new ordinary
     // cycle cannot follow that state, so each scenario owns its recovery case.
-    linked=config.scenario==="baseline" ? await linkedOperationJourney({store,auth,bearer,ownerId:config.ownerId,sourceJobId:config.jobId,runtime:client,reconciler,requests:()=>requests}) : {kind:"not_requested"};
+    linked=config.scenario==="baseline" ? await linkedOperationJourney({store,auth,bearer,ownerId:config.ownerId,sourceJobId:config.jobId,runtime:client,reconciler,requests:()=>requests,
+      prepareBatch:commandId=>driveOwnerWatchBatch({store,broker,reconciler,...key,commandId,model})}) : {kind:"not_requested"};
     if (config.scenario === "retained-stop") retainedStop = await retainedStopJourney(auth, bearer, temporal, reconciler);
     else {
       const commandId = randomUUID();
@@ -290,6 +295,9 @@ try {
       assert.equal((await store.transaction(db => jobs.receipt(db, config.ownerId, config.jobId, commandId))).outcome.kind, "applied");
     }
     assert.equal((await store.transaction(db => jobs.get(db, config.ownerId, config.jobId))).execution.kind, "stopped");
+    const {rows:[stoppedWatch]}=await store.transaction(db=>db.query<{watchId:string}>(`SELECT watch_id AS "watchId" FROM birbcrew_ts.job_watches
+      WHERE owner_id=$1 AND job_id=$2 AND lifecycle IN ('open','stopped') ORDER BY created_at DESC LIMIT 1`,[key.ownerId,key.jobId]));assert.ok(stoppedWatch);
+    assert.equal((await new JobWatchController(store,broker).tick({...key,watchId:stoppedWatch.watchId})).kind,"terminal");
     assert.equal((await pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_execution_slots WHERE job_id IS NOT NULL")).rows[0].n, 0);
     assert.equal((await pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_operations WHERE native_call_id='relay-native-command'")).rows[0].n, 1);
   } catch(error) {

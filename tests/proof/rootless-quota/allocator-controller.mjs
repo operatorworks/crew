@@ -221,9 +221,9 @@ try {
     ...(scenario === 'retained-stop' ? { secondaryJobId: jobB } : {}) }), { mode: 0o600 });
   chownSync(relayConfigPath, 61001, 61002);
   command('/usr/sbin/runuser', ['--user', 'crew-rootless-probe', '--', node, '-e', `require('node:assert/strict').throws(()=>require('node:fs').readFileSync('${relayConfigPath}'),e=>e.code==='EACCES')`]);
-  const { checkoutRelayFinishTimeoutMs } = await import('/opt/crew-relay-proof-source/tests/proof/job-runtime/checkout-journey-counts.mts');
+  const { checkoutRelayFinishTimeoutMs,checkoutRelayBootstrapTimeoutMs } = await import('/opt/crew-relay-proof-source/tests/proof/job-runtime/checkout-journey-counts.mts');
   async function relayRun(mode, expectedStatus) {
-    const timeoutMs = mode === 'finish' ? checkoutRelayFinishTimeoutMs : 90000, started = performance.now();
+    const timeoutMs = mode === 'finish' ? checkoutRelayFinishTimeoutMs : checkoutRelayBootstrapTimeoutMs, started = performance.now();
     let exit = { kind: 'pending' };
     const args = ['--user', 'crew-runtime-proof-client', '--', '/usr/bin/env', '-i', 'PATH=/usr/sbin:/usr/bin:/sbin:/bin', node,
       '/opt/crew-relay-proof-source/tests/proof/job-runtime/relay.mts', relayConfigPath, mode];

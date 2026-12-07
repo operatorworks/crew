@@ -58,6 +58,9 @@ export async function publicationGitHubWitness(input: { token: string; port: num
         assert.equal(created.length,1); send({...created[0],draft:false}); return;
       }
       if (url.pathname === "/repos/fixture/repository/issues/1/comments") { send(comments); return; }
+      if (["/repos/fixture/repository/pulls/1/reviews","/repos/fixture/repository/pulls/1/comments"].includes(url.pathname)) { send([]); return; }
+      const checks=/^\/repos\/fixture\/repository\/commits\/([a-f0-9]{40})\/(check-runs|statuses)$/.exec(url.pathname);
+      if(checks){assert.equal(created.length,1);assert.equal(checks[1],created[0].head.sha);send(checks[2]==="check-runs"?{total_count:0,check_runs:[]}:[]);return;}
     }
     assert.equal(method,"POST"); assert.ok(jobId);
     const marked = (text:string,expected:string) => {

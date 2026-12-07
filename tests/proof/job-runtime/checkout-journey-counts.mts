@@ -8,3 +8,7 @@ export const checkoutMetadataRecoverySteps = [
 ];
 // Existing runtime/linked journeys plus each added write's bounded recovery.
 export const checkoutRelayFinishTimeoutMs = 300000 + checkoutMetadataRecoverySteps.length * checkoutMetadataRecoveryWaitMs;
+export const checkoutRelayBootstrapTimeoutMs = 90000;
+// The supervisor starts waiting before start/resume/finish. It must retain the
+// runtime for all three declared child windows and their handoff cleanup.
+export const checkoutRelaySupervisorTimeoutMs = 2*checkoutRelayBootstrapTimeoutMs+checkoutRelayFinishTimeoutMs+30000;
