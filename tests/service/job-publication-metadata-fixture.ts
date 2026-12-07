@@ -91,12 +91,15 @@ export async function qualifyNativeMetadata(input: { f: Fixture; scope: Fixture[
     return { status: 200, body: pull === null ? [] : [pull] };
   });
   let retained: z.infer<typeof brokerAttempt> | undefined, previewFailure: unknown;
+  let failReadRetirement = input.recoverLostWrites ?? false, readRetirements = 0;
   const unexpected = async () => { throw new Error("Metadata preparation must not read a source through a physical backend"); };
   const relay = new JobToolRelay({ store: f.store, runtime: { async progress() { return { kind: "unavailable" }; } }, effects: {
     readCandidateSource: unexpected, readPublicationSource: unexpected,
     async readRetire(value) {
       assert.ok(input.recoverLostWrites);
       assert.equal((await starts.inspectPushReadRetirement(value)).kind, "acknowledged");
+      readRetirements++;
+      if (failReadRetirement) { failReadRetirement = false; throw new Error("Reader removal reply lost after primary SQL acknowledgment"); }
       return { kind: "removed", target: pushReadTarget.parse(value), certificateDigest: "f".repeat(64) };
     },
     async dispatch(value) {
@@ -251,8 +254,15 @@ export async function qualifyNativeMetadata(input: { f: Fixture; scope: Fixture[
     if (operation.state.kind === "completed") {
       if (operation.kind === "read_publication_state" && !operation.state.result.isError) await assert.rejects(f.store.transaction(db => preparePublicationWriteObservation(db,
         { ...key, generation: scope.generation, observationId: operation.operationId, operationId: randomUUID() })));
+      const semantic = "version" in operation.state && operation.state.version !== 2;
+      if (semantic && failReadRetirement) {
+        await assert.rejects(relay.releaseResult({ ...key, generation: scope.generation, operationId: operation.operationId }), /Reader removal reply lost/);
+        assert.equal((await f.pool.query("SELECT effect_result_receipt IS NOT NULL AS acknowledged FROM birbcrew_ts.job_operations WHERE operation_id=$1", [operation.operationId])).rows[0].acknowledged, true);
+      }
+      const beforeRetirement = readRetirements;
       await relay.releaseResult({ ...key, generation: scope.generation, operationId: operation.operationId });
       await relay.releaseResult({ ...key, generation: scope.generation, operationId: operation.operationId });
+      if (semantic) assert.equal(readRetirements - beforeRetirement, 2, "Primary SQL acknowledgment cannot bypass auxiliary reader cleanup");
       assert.equal((await f.pool.query("SELECT birbcrew_ts.job_metadata_acknowledged(operation) AS acknowledged FROM birbcrew_ts.job_operations operation WHERE operation_id=$1",[operation.operationId])).rows[0].acknowledged,true);
     }
     return operation;

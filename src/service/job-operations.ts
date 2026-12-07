@@ -31,6 +31,8 @@ import { JobCodingCapacity } from "./job-coding-capacity.ts";
 import { jobPreparationInput } from "./job-preparation-input.ts";
 import { recordWatchResolutionSource } from "./job-watch-resolution-sources.ts";
 import { publicationReadbackJournal, publicationReadTerminal, metadataReadRecipeMatchesPermission } from "./job-publication-readback-contract.ts";
+import { effectsObservation, effectsObservationMatches } from "./job-effects-contract.ts";
+import { operationEffectAcknowledgment } from "./job-operation-effects.ts";
 
 const uuid = z.uuid();
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
@@ -548,6 +550,32 @@ export class JobOperations {
     if(saved.state.kind!=="cancelled_unstarted")throw new OperationRefused("operation_conflict");
     await db.query("UPDATE birbcrew_ts.job_operations SET delivered_at=COALESCE(delivered_at,clock_timestamp()) WHERE operation_id=$1",[saved.operationId]);
     return this.read(db,value.ownerId,value.operationId);
+  }
+  /** An immutable, fully acknowledged result remains readable after adoption.
+   * Semantic readbacks still require their separate physical reader cleanup. */
+  async acknowledgedResult(db: PoolClient, input: unknown) {
+    const value = scope.extend({ operationId: uuid }).parse(input);
+    const saved = await this.read(db, value.ownerId, value.operationId);
+    const refuse = () => new OperationRefused("operation_conflict");
+    if (saved.jobId !== value.jobId || saved.generation !== value.generation) throw refuse();
+    if (saved.state.kind !== "completed" || "version" in saved.state && saved.state.version !== 2) return null;
+    const { rows: [row] } = await db.query("SELECT runtime_result_receipt,effect_result_receipt FROM birbcrew_ts.job_operations WHERE owner_id=$1 AND operation_id=$2", [value.ownerId, value.operationId]);
+    if (!row.runtime_result_receipt && !row.effect_result_receipt) return null;
+    if (row.runtime_result_receipt && row.effect_result_receipt) throw refuse();
+    let observed: z.infer<typeof effectsObservation>;
+    if (row.runtime_result_receipt) {
+      const receipt = runtimeWorkspaceAttempt.parse(row.runtime_result_receipt), exit = completionContainerExit(saved.state);
+      if (receipt.phase.kind !== "retired" || receipt.containerName !== `crew-attempt-${saved.attemptId}` ||
+          !exit || canonicalDigest(receipt.phase.exit) !== canonicalDigest(exit)) throw refuse();
+      observed = effectsObservation.parse({ backend: "runtime", attempt: receipt });
+    } else {
+      const receipt = effectRetirement.parse(codingJson.read(row.effect_result_receipt));
+      if (!retirementMatchesCompletion(effectCompletion.parse(saved.state), receipt)) throw refuse();
+      observed = effectsObservation.parse({ backend: receipt.retired.backend, attempt: receipt.retired.receipt });
+    }
+    if (!effectsObservationMatches(operationEffectAcknowledgment(saved), observed) ||
+        observed.backend === "runtime" && observed.attempt.toolKind !== saved.kind) throw refuse();
+    return observed;
   }
   async acknowledgeResult(db: PoolClient, input: unknown) {
     const value = z.strictObject({ ownerId, observation: runtimeWorkspaceAttempt }).parse(input), observed = value.observation;

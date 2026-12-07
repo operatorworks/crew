@@ -10,6 +10,10 @@ import { enrolled, nativeDatabase } from "./native-fixtures.ts";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { createCodingCheckpoint, parseCodingCheckpoint, readyCodingCheckpoint } from "../../src/service/pi-coding-state.ts";
 import { deliverCodingResult } from "../../src/service/job-coding-results.ts";
+import { JobToolRelay } from "../../src/service/job-tool-relay.ts";
+import { operationEffectAcknowledgment, operationEffectRetirement } from "../../src/service/job-operation-effects.ts";
+import { effectsObservation } from "../../src/service/job-effects-contract.ts";
+import { codingJson } from "../../src/service/coding-json.ts";
 
 async function fixture(t: TestContext) {
   const { store, auth, pool } = await nativeDatabase(t), actor = await enrolled(auth);
@@ -83,6 +87,77 @@ test("a committed start with a lost request holds its original identity and bloc
   assert.deepEqual(replay.state, { kind: "uncertain", reason: "handle_unproven" });
   await assert.rejects(relay.advance({ ...f.input, nativeCallId: "new-call" }), error => error instanceof OperationRefused && error.code === "operation_busy");
   assert.deepEqual(f.counts(), { dispatches: 0, acknowledgments: 0 });
+});
+
+function unavailableBackends(store: Awaited<ReturnType<typeof fixture>>["store"]) {
+  let calls = 0;
+  const unavailable = async () => { calls++; throw new Error("Old physical backend is unavailable"); };
+  const relay = new JobToolRelay({ store, runtime: { progress: unavailable }, effects: {
+    dispatch: unavailable, status: unavailable, acknowledge: unavailable,
+    readCandidateSource: unavailable, readPublicationSource: unavailable, readRetire: unavailable,
+  } });
+  return { relay, calls: () => calls };
+}
+
+for (const format of ["legacy", "version2", "version2-runtime-ack"] as const) {
+  test(`acknowledged ${format} results replay from SQL after quiescence and fresh adoption without old backends`, async t => {
+    const f = await fixture(t), relay = controlledToolRelay({ store: f.store, runtime: f.runtime });
+    let saved;
+    if (format === "legacy") {
+      const { request, ...identity } = f.input;
+      const reserved = await f.store.transaction(db => f.journal.reserve(db, { ...identity, kind: "command", input: request }));
+      const target = { ownerId: f.input.ownerId, jobId: f.input.jobId, generation: f.input.generation, operationId: reserved.operationId, attemptId: reserved.attemptId };
+      await f.store.transaction(db => f.journal.claimStart(db, target));
+      const observed = await f.runtime.dispatch({ jobId: target.jobId, generation: target.generation, operationId: target.operationId, attemptId: target.attemptId, request });
+      const phase = observed.phase;
+      assert.equal(phase.kind, "completed"); if (phase.kind !== "completed") assert.fail();
+      saved = await f.store.transaction(db => f.journal.complete(db, { ...target, result: phase.result, exit: phase.exit }));
+    } else saved = await relay.advance(f.input);
+    const target = { ownerId: f.input.ownerId, jobId: f.input.jobId, generation: f.input.generation, operationId: saved.operationId };
+    await f.store.transaction(db => f.journal.delivered(db, { ...target, attemptId: saved.attemptId }));
+    if (format === "version2-runtime-ack") {
+      const ack = operationEffectAcknowledgment(saved); assert.equal(ack.backend, "runtime"); if (ack.backend !== "runtime") assert.fail();
+      const observation = await f.runtime.acknowledge(runtimeAcknowledgment.strip().parse(ack.input));
+      await f.store.transaction(db => f.journal.acknowledgeResult(db, { ownerId: target.ownerId, observation }));
+    } else await relay.releaseResult(target);
+    const expected = effectsObservation.parse({ backend: "runtime", attempt: f.retained() });
+    const snapshot = async () => (await f.pool.query("SELECT to_jsonb(op)::text AS receipt FROM birbcrew_ts.job_operations op WHERE operation_id=$1", [saved.operationId])).rows[0].receipt;
+    const before = await snapshot(), replacement = unavailableBackends(f.store);
+    assert.deepEqual((await replacement.relay.advance(f.input)).state, saved.state);
+    assert.deepEqual(await replacement.relay.releaseResult(target), expected);
+    for (const changed of [{ ownerId: randomUUID() }, { jobId: randomUUID() }, { generation: target.generation + 1 }])
+      await assert.rejects(replacement.relay.releaseResult({ ...target, ...changed }), error => error instanceof OperationRefused);
+    const termination = { workerId: randomUUID(), terminatedAt: new Date().toISOString(), evidenceDigest: "d".repeat(64) };
+    await f.store.transaction(db => f.journal.quiesce(db, { ownerId: target.ownerId, jobId: target.jobId, generation: target.generation, termination }));
+    assert.deepEqual(await replacement.relay.releaseResult(target), expected);
+    assert.equal(await f.store.transaction(db => f.journal.adopt(db, { ownerId: target.ownerId, jobId: target.jobId, previousGeneration: target.generation, adoptionId: randomUUID() })), target.generation + 1);
+    await f.pool.query("UPDATE birbcrew_ts.recovery_control SET instance_id=$1,phase='restored',generation=$2", [randomUUID(), randomUUID()]);
+    assert.deepEqual(await replacement.relay.releaseResult(target), expected);
+    assert.equal(await snapshot(), before, "Historical replay must preserve the entire SQL operation and receipt");
+    assert.equal(replacement.calls(), 0);
+    assert.deepEqual(f.counts(), { dispatches: 1, acknowledgments: 1 });
+  });
+}
+
+test("missing or conflicting retirement never authorizes SQL-only success or changes retained evidence", async t => {
+  const f = await fixture(t), relay = controlledToolRelay({ store: f.store, runtime: f.runtime });
+  const saved = await relay.advance(f.input);
+  const target = { ownerId: f.input.ownerId, jobId: f.input.jobId, generation: f.input.generation, operationId: saved.operationId };
+  await f.store.transaction(db => f.journal.delivered(db, { ...target, attemptId: saved.attemptId }));
+  const acknowledgment = operationEffectAcknowledgment(saved); assert.equal(acknowledgment.backend, "runtime"); if (acknowledgment.backend !== "runtime") assert.fail();
+  const retired = effectsObservation.parse({ backend: "runtime", attempt: await f.runtime.acknowledge(runtimeAcknowledgment.strip().parse(acknowledgment.input)) });
+  const receipt = operationEffectRetirement(saved, retired), changed = { ...receipt, completionDigest: "0".repeat(64) };
+  const snapshot = async () => (await f.pool.query("SELECT to_jsonb(op)::text AS receipt FROM birbcrew_ts.job_operations op WHERE operation_id=$1", [saved.operationId])).rows[0].receipt;
+  const before = await snapshot(), replacement = unavailableBackends(f.store);
+  await assert.rejects(f.store.transaction(db => f.journal.acknowledgeEffectResult(db, { ownerId: target.ownerId, observation: changed })), error => error instanceof OperationRefused && error.code === "operation_conflict");
+  assert.equal(await snapshot(), before);
+  await assert.rejects(replacement.relay.releaseResult(target), /Old physical backend/);
+  assert.equal(replacement.calls(), 1); assert.equal(await snapshot(), before);
+  // A structurally valid first receipt still needs the TypeScript completion binding.
+  await f.pool.query("UPDATE birbcrew_ts.job_operations SET effect_result_receipt=$2 WHERE operation_id=$1", [saved.operationId, codingJson.stringify(changed)]);
+  const corrupt = await snapshot();
+  await assert.rejects(replacement.relay.releaseResult(target), error => error instanceof OperationRefused && error.code === "operation_conflict");
+  assert.equal(replacement.calls(), 1); assert.equal(await snapshot(), corrupt);
 });
 
 test("SQL completion failure leaves the runtime result available for a later retry", async t => {

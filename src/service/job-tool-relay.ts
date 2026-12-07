@@ -119,6 +119,8 @@ export class JobToolRelay {
    * digest against the same operation; the journal remains authoritative. */
   async releaseResult(input: unknown) {
     const value = target.parse(input);
+    const cached = await this.store.transaction(db => this.journal.acknowledgedResult(db, value));
+    if (cached) return cached;
     const saved = await this.store.transaction(async db => {
       const saved = await this.journal.get(db, { ownerId: value.ownerId, operationId: value.operationId });
       if (saved.jobId !== value.jobId) throw new OperationRefused("operation_conflict");
