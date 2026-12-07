@@ -33,6 +33,7 @@ export const jobWatchRead = z.strictObject({ watchId: z.uuid(), readId: z.uuid()
 export const jobWatchCycle = z.strictObject({ watchId: z.uuid(), cycleId: z.uuid(),
   causeKind: z.enum(["observation","retry","budget_reset","owner_batch"]), causeKey: z.string().min(1).max(256), readId: z.uuid(),
   headSha: z.string().regex(/^[a-f0-9]{40}$/), state: z.enum(["queued","running","cancel_requested","completed","timed_out","token_limit","tool_limit","recovery_required","cancelled"]),
+  stopReason: z.enum(["timed_out","token_limit","tool_limit","cancelled"]).nullable(),
   consumedAt: timestamp, deadline: timestamp, maxTokens: integer.positive(), maxTools: integer.positive(),
   reservedTokens: integer, reservedTools: integer, pushOperationId: z.uuid().nullable(), finishedAt: timestamp.nullable() });
 export type JobWatchCycle = z.infer<typeof jobWatchCycle>;

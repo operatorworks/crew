@@ -58,7 +58,7 @@ export class JobModelSegments {
   private readonly capacity = new JobCodingCapacity();
   private async authority(db: PoolClient, value: z.infer<typeof scope>) {
     const execution=await this.executions.heartbeat(db, { ownerId: value.ownerId, jobId: value.jobId, generation: value.generation, workerId: value.workerId });
-    if(execution.origin.kind!=="model")throw new OperationRefused("operation_busy");
+    if(execution.origin.kind!=="model" && execution.origin.kind!=="watch_repair")throw new OperationRefused("operation_busy");
     return execution;
   }
   async get(db: PoolClient, input: unknown) {

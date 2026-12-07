@@ -62,6 +62,7 @@ export class BrokerWatchDispatch {
     const config=this.options.configuration;
     if(process.versions.node!=="24.22.3" || await realpath(process.execPath)!==config.node)throw hold();
     await requireProtectedBrokerProgram(config.watchWorker,false);
+    await this.options.starts.assertWatchControls();
     const journal=await this.initialize(),snapshot=await journal.snapshot();
     for(const slot of snapshot.slots)if(slot.attempt && !this.tasks.has(slot.attempt.intent.target.readId)){
       const task=this.retain(slot.attempt.intent.target);task.ready.resolve();

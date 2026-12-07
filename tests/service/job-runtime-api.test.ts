@@ -91,10 +91,11 @@ test("the Unix client rejects incomplete or unrelated Stop coverage and never re
     assert.equal(calls, 4);
   } finally { await new Promise<void>(resolve => server.close(() => resolve())); await rm(directory, { recursive: true, force: true }); }
 });
-test("native-locked runtime cleanup attempts every remaining scope after network and first-container failures", { timeout: 15000 }, async () => {
+test("native-locked runtime cleanup attempts every remaining scope after network and first-container failures", { timeout: 15000 }, async t => {
   const directory = await mkdtemp(join(tmpdir(), "crew-runtime-cleanup-"));
   let child: ReturnType<typeof spawn> | null = null;
   let closed: Promise<void> | null = null;
+  const abort = () => { child?.kill("SIGKILL"); };
   try {
     await mkdir(join(directory, "state"), { mode: 0o700 });
     await copyFile(await realpath(process.execPath), join(directory, "node")); await chmod(join(directory, "node"), 0o700);
@@ -106,6 +107,7 @@ test("native-locked runtime cleanup attempts every remaining scope after network
     await writeFile(join(directory, "config.json"), JSON.stringify({ directory: join(directory, "state") }), { mode: 0o600 });
     child = spawn(new URL("../../.proof/bin/job-runtime-launch", import.meta.url).pathname,
       [join(directory, "state"), join(directory, "node"), join(directory, "driver.mts"), join(directory, "config.json")], { stdio: ["ignore", "pipe", "pipe"] });
+    t.signal.addEventListener("abort", abort, { once: true });
     let stdout = "", stderr = ""; child.stdout?.on("data", bytes => { stdout += bytes.toString(); }); child.stderr?.on("data", bytes => { stderr += bytes.toString(); });
     closed = new Promise<void>((resolve, reject) => { child?.once("error", reject); child?.once("close", () => resolve()); });
     await closed; assert.equal(child.exitCode, 0, stderr);
@@ -114,7 +116,7 @@ test("native-locked runtime cleanup attempts every remaining scope after network
       candidateProxyQueueIndependent: true, candidateProxyWrongEpochHeld: true,
       candidateCaptureBeforeAsyncFence: true, candidateCaptureLostReplyHeld: true, candidateSealQueueIndependent: true, runtimeOriginalTargetAfterAdoption: true,
       preparationDoesNotBlockSiblingStop: true, sameJobPreparationSealedBeforeWaiting: true, latePreparationCannotStartContainer: true, lostSnapshotReplyFenced: true, preparedDispatchStartedOnce: true });
-  } finally { child?.kill("SIGKILL"); if (closed) await closed; await rm(directory, { recursive: true, force: true }); }
+  } finally { t.signal.removeEventListener("abort", abort); child?.kill("SIGKILL"); if (closed) await closed; await rm(directory, { recursive: true, force: true }); }
 });
 
 test("Docker observations preserve null unconfigured options without qualifying a helper", () => {

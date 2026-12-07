@@ -25,6 +25,7 @@ const cancellationText = {
   execution_cancelled: "Not dispatched: the execution was cancelled before this tool started.",
   input_limit: "Not dispatched: the encoded request exceeds the execution input limit. Reduce or split the requested input.",
   capacity_limit: codingCapacityCancellation,
+  repair_limit: "Not dispatched: this bounded repair has reached a limit or its authority has ended. Wait for the next eligible repair cycle.",
   publication_state_changed: "Not dispatched: publication state is unavailable or changed. Read publication state again after any required repository fetch or push, then use its latest completed observation for a draft or reply.",
 };
 

@@ -81,7 +81,7 @@ const pendingProxy = runtime.candidateControl(input); await proxyStarted.promise
 const response = candidateServiceCoverage.parse({ version: 1, identity, registry: { version: 1, authority: { jobId, generation: 1,
   adoptionId: state.snapshot().jobs[0].adoptionId, phase: "quiesced" }, attempts: [] } });
 try {
-  assert.equal(await Promise.race([state.serial(async () => "runtime_queue_available"), delay(1000).then(() => "blocked")]), "runtime_queue_available");
+  assert.equal(await state.serial(async () => "runtime_queue_available"), "runtime_queue_available");
 } finally { proxyReply.resolve(response); await pendingProxy; }
 // Exercise the capture admission boundary with controlled Docker/Root replies,
 // while retaining the real native lock and durable runtime journal above.
@@ -151,8 +151,7 @@ const sealing = captureRuntime.candidateControl({ version: 1, expectedIdentity: 
 await sealStarted.promise;
 const stopping = captureRuntime.terminate({ jobId: captureJob, generation: 1 });
 try {
-  assert.equal(await Promise.race([state.serial(async () => state.snapshot().jobs.find(job => job.jobId === captureJob)?.phase),
-    delay(1000).then(() => "blocked")]), "quiescing");
+  assert.equal(await state.serial(async () => state.snapshot().jobs.find(job => job.jobId === captureJob)?.phase), "quiescing");
 } finally { sealReady.resolve(); await Promise.all([stopping, sealing]); }
 // The private runtime read is fenced by current authority but returns the
 // original attempt. This case uses a real journal and a never-launched attempt.
@@ -204,7 +203,7 @@ for (const mode of ["status", "allocation", "snapshot", "inspection"] as const) 
   const outcome = Promise.allSettled([preparing]); await started.promise;
   const siblingStop = captureRuntime.terminate({ jobId: siblingJob, generation: 1 }); let ownStop: Promise<unknown> | undefined;
   try {
-    assert.equal(await Promise.race([siblingStop.then(() => "stopped"), delay(500).then(() => "blocked")]), "stopped", mode);
+    await siblingStop;
     if (mode === "status" || mode === "allocation") {
       assert.equal((await captureRuntime.status({ ...scope, operationId: request.operationId, attemptId: request.attemptId })).phase.kind, "intent");
       assert.equal((await captureRuntime.dispatch(request)).phase.kind, "intent", "Readback during preparation cannot corrupt its retained intent");

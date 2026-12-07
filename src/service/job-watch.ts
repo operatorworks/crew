@@ -1,3 +1,4 @@
+import { jobWatchBudgetResult } from "./job-watch-budget-contract.ts";
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { z } from "zod";
@@ -26,7 +27,7 @@ const watchColumns = `owner_id AS "ownerId",job_id AS "jobId",watch_id AS "watch
 const readColumns = `watch_id AS "watchId",read_id AS "readId",sequence::float8 AS sequence,purpose,request,request_digest AS "requestDigest",
   state,observation_digest AS "observationDigest",head_sha AS "headSha",remote_lifecycle AS "remoteLifecycle",completed_at AS "completedAt"`;
 const cycleColumns = `watch_id AS "watchId",cycle_id AS "cycleId",cause_kind AS "causeKind",cause_key AS "causeKey",read_id AS "readId",
-  head_sha AS "headSha",state,consumed_at AS "consumedAt",deadline,max_tokens AS "maxTokens",max_tools AS "maxTools",
+  head_sha AS "headSha",state,stop_reason AS "stopReason",consumed_at AS "consumedAt",deadline,max_tokens AS "maxTokens",max_tools AS "maxTools",
   reserved_tokens AS "reservedTokens",reserved_tools AS "reservedTools",push_operation_id AS "pushOperationId",finished_at AS "finishedAt"`;
 const conflict = () => new OperationRefused("operation_conflict");
 const iso = (value: unknown) => value === null ? null : z.date().parse(value).toISOString();
@@ -186,16 +187,20 @@ export class JobWatch {
     return jobWatchRead.parse({ ...record, request, completedAt: iso(record.completedAt) });
   }
   async reserveRead(db: PoolClient, input: unknown) {
-    const { purpose, ...key } = jobWatchKey.extend({ purpose: jobWatchRead.shape.purpose.default("poll") }).parse(input);
+    const value = z.union([
+      jobWatchKey.extend({ purpose: z.enum(["poll","repair_dispatch"]).default("poll") }),
+      jobWatchKey.extend({ purpose: z.literal("publication"), operationId: z.uuid() }),
+    ]).parse(input), key = jobWatchKey.strip().parse(value), purpose = value.purpose;
     const { watch, job, now } = await this.lock(db, key);
     if (watch.lifecycle !== "open" || job.desired === "stopped") return { kind: "ended" } as const;
     if (watch.activeReadId) return { kind: "reserved", read: await this.read(db, { ...key, readId: watch.activeReadId }) } as const;
     if(!(await this.currentBinding(db,watch)))return {kind:"held"} as const;
     if (purpose === "poll" && Date.parse(watch.nextPollAt) > now.getTime()) return { kind: "not_due", at: watch.nextPollAt } as const;
     const request = { binding: watch.registration.binding, cache: watch.cache }, readId = randomUUID();
-    await db.query(`INSERT INTO birbcrew_ts.job_watch_reads(watch_id,read_id,sequence,purpose,request,request_digest)
-      VALUES($1,$2,$3,$4,$5,$6)`, [watch.watchId,readId,watch.readSequence+1,purpose,
-      codingJson.stringify({binding:request.binding,cacheDigest:canonicalDigest(request.cache)}),canonicalDigest(request)]);
+    await db.query(`INSERT INTO birbcrew_ts.job_watch_reads(watch_id,read_id,sequence,purpose,request,request_digest,publication_operation_id)
+      VALUES($1,$2,$3,$4,$5,$6,$7)`, [watch.watchId,readId,watch.readSequence+1,purpose,
+      codingJson.stringify({binding:request.binding,cacheDigest:canonicalDigest(request.cache)}),canonicalDigest(request),
+      value.purpose === "publication" ? value.operationId : null]);
     await db.query("UPDATE birbcrew_ts.job_watches SET read_sequence=read_sequence+1,active_read_id=$2 WHERE watch_id=$1", [watch.watchId,readId]);
     return { kind: "reserved", read: await this.read(db, { ...key, readId }) } as const;
   }
@@ -357,20 +362,11 @@ export class JobWatch {
   async reserveBudget(db: PoolClient, input: unknown) {
     const {cycleId,reservationId,kind,amount,...key}=jobWatchKey.extend({cycleId:z.uuid(),reservationId:z.uuid(),
       kind:z.enum(["model","model_payload","tool","push"]),amount:z.int().positive().max(Number.MAX_SAFE_INTEGER)}).parse(input);
-    const {watch,now}=await this.lock(db,key),cycle=await this.cycle(db,{...key,cycleId});
-    if(watch.activeCycleId!==cycleId || watch.lifecycle!=="open" || !["queued","running"].includes(cycle.state) ||
-      !(await this.currentBinding(db,watch)) || !(await this.eligible(db,key,false)))return {kind:"held"} as const;
-    if(Date.parse(cycle.deadline)<=now.getTime())return {kind:"exhausted",reason:"timed_out"} as const;
-    const {rows:[prior]}=await db.query<{amount:number}>("SELECT amount FROM birbcrew_ts.job_watch_budget_reservations WHERE cycle_id=$1 AND reservation_id=$2 AND kind=$3",[cycleId,reservationId,kind]);
-    if(prior){if(prior.amount!==amount)throw conflict();return {kind:"reserved"} as const;}
-    if((kind==="model" || kind==="model_payload") && amount>cycle.maxTokens-cycle.reservedTokens)return {kind:"exhausted",reason:"token_limit"} as const;
-    if(kind==="tool" && cycle.reservedTools+amount>cycle.maxTools)return {kind:"exhausted",reason:"tool_limit"} as const;
-    if(kind==="push" && (amount!==1 || cycle.pushOperationId!==null))return {kind:"exhausted",reason:"push_limit"} as const;
-    await db.query("INSERT INTO birbcrew_ts.job_watch_budget_reservations(cycle_id,reservation_id,kind,amount) VALUES($1,$2,$3,$4)",[cycleId,reservationId,kind,amount]);
-    await db.query(`UPDATE birbcrew_ts.job_watch_cycles SET reserved_tokens=reserved_tokens+CASE WHEN $2 IN ('model','model_payload') THEN $3 ELSE 0 END,
-      reserved_tools=reserved_tools+CASE WHEN $2='tool' THEN $3 ELSE 0 END,push_operation_id=CASE WHEN $2='push' THEN $4 ELSE push_operation_id END WHERE cycle_id=$1`,[cycleId,kind,amount,reservationId]);
-    return {kind:"reserved"} as const;
+    const {rows:[row]}=await db.query("SELECT birbcrew_ts.reserve_job_watch_budget($1,$2,$3,$4,$5,$6,$7) AS result",
+      [key.ownerId,key.jobId,key.watchId,cycleId,reservationId,kind,amount]);
+    return jobWatchBudgetResult.parse(codingJson.read(row?.result));
   }
+
   async requireModelInput(db:PoolClient,input:unknown){
     const value=codingJobKey.extend({generation:z.int().positive(),workerId:z.uuid(),segmentId:z.uuid(),budget:codingContextEvidence}).parse(input);
     const {rows:[execution]}=await db.query<{cycleId:string|null;watchId:string|null;active:boolean}>(`SELECT e.watch_cycle_id AS "cycleId",c.watch_id AS "watchId",e.state->>'kind'='active' AS active

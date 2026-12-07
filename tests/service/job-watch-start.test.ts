@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import test from "node:test";
 import { JobPhysicalStarts, PhysicalStartRefused } from "../../src/service/job-physical-start.ts";
 import { brokerRegistryIdentity } from "../../src/service/job-broker-process-contract.ts";
@@ -8,7 +11,10 @@ import { JobWatch } from "../../src/service/job-watch.ts";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { qualifyNativeCheckout, checkoutScenarios } from "./job-publication-checkout-fixture.ts";
 import { watchFixture } from "./job-watch-fixture.ts";
-import { controlledCleanup } from "./job-effects-fixture.ts";
+import { controlledCleanup, withControlledJobModelWorker } from "./job-effects-fixture.ts";
+import { JobOperations } from "../../src/service/job-operations.ts";
+import { physicalStartCatalogDigest } from "../../src/service/job-tool-catalog.ts";
+import { physicalStartRequest, physicalStartTarget } from "../../src/service/job-physical-start-contract.ts";
 import { jobWatchCollection } from "../../src/service/job-github-watch-contract.ts";
 import { codingInputBudget } from "../../src/service/pi-coding-context.ts";
 import { WatchModelRefused } from "../../src/service/job-watch-limit.ts";
@@ -150,10 +156,65 @@ test("watch launch authority commits once, preserves spent claims, and requires 
     await f.store.transaction(db=>watches.requireModelInput(db,{...active,segmentId:nextSegment,budget:rendered}));
     await assert.rejects(f.store.transaction(db=>watches.requireModelInput(db,{...active,segmentId:nextSegment,budget:oversized})),
       error=>error instanceof WatchModelRefused && error.refusal.reason==="token_limit");
-    const termination={...f.proof,workerId:execution.workerId};
-    await f.store.transaction(db=>f.executions.prepareRelease(db,{...active,termination}));
-    await f.store.transaction(db=>f.executions.release(db,{...active,termination,installationId:identity.installationId,
-      effects:controlledCleanup({installationId:identity.installationId,jobId:key.jobId,generation:execution.generation,adoptionId:execution.adoptionId})}));
+
+    // Controlled logical tool input exercises the actual SQL first-start gate.
+    // Every successful claim below rolls back; no effect is dispatched.
+    const operations=new JobOperations(),job=await f.store.transaction(db=>f.jobs.get(db,key.ownerId,key.jobId));
+    const toolInput={ownerId:key.ownerId,jobId:key.jobId,generation:execution.generation,episodeId:job.activeEpisode,
+      nativeCallId:"controlled-watch-tool",kind:"command",input:{command:"true",cwd:".",purpose:"Controlled SQL admission probe"},firstStart:"sql_nonce_v1"};
+    const tool=await f.store.transaction(db=>operations.reserve(db,toolInput));
+    assert.equal((await f.store.transaction(db=>operations.reserve(db,toolInput))).operationId,tool.operationId);
+    assert.equal((await f.store.transaction(db=>watches.cycle(db,{...key,cycleId:admission.cycle.cycleId}))).reservedTools,1);
+    assert.equal((await f.pool.query("SELECT watch_cycle_id FROM birbcrew_ts.job_operations WHERE operation_id=$1",[tool.operationId])).rows[0].watch_cycle_id,admission.cycle.cycleId);
+    await assert.rejects(f.pool.query("UPDATE birbcrew_ts.job_operations SET watch_cycle_id=NULL WHERE operation_id=$1",[tool.operationId]),/immutable repair operation origin/);
+    const target={ownerId:key.ownerId,jobId:key.jobId,generation:execution.generation,operationId:tool.operationId,attemptId:tool.attemptId};
+    const request=physicalStartRequest.parse({...target,backend:tool.backend,inputDigest:tool.inputDigest,preparedDigest:tool.preparedDigest,
+      installationId:identity.installationId,instanceId:identity.instanceId,nonce:randomBytes(32).toString("hex")});
+    const rolledBack=new Error("controlled claim rolled back");
+    await assert.rejects(f.store.transaction(async db=>{
+      assert.equal((await operations.claimStart(db,{...target,firstStart:"sql_nonce_v1"})).kind,"start");
+      const {rows:[row]}=await db.query("SELECT birbcrew_ts.claim_job_physical_start($1::jsonb,$2) AS decision",[JSON.stringify(request),physicalStartCatalogDigest]);
+      assert.equal(row.decision.kind,"claimed");throw rolledBack;
+    }),error=>error===rolledBack);
+    assert.equal((await starts.inspect(physicalStartTarget.strip().parse(request))).kind,"unclaimed");
+    await assert.rejects(f.store.transaction(async db=>{
+      await db.query("UPDATE birbcrew_ts.job_watch_cycles SET deadline=clock_timestamp()-interval '1 second' WHERE cycle_id=$1",[admission.cycle.cycleId]);
+      const decision=await operations.claimStart(db,{...target,firstStart:"sql_nonce_v1"});
+      assert.equal(decision.kind,"settled");assert.deepEqual(decision.operation.state,{kind:"cancelled",reason:"repair_limit"});
+      assert.equal((await watches.cycle(db,{...key,cycleId:admission.cycle.cycleId})).stopReason,"timed_out");
+      throw rolledBack;
+    }),error=>error===rolledBack);
+    await assert.rejects(f.store.transaction(async db=>{
+      await operations.claimStart(db,{...target,firstStart:"sql_nonce_v1"});
+      await db.query("UPDATE birbcrew_ts.job_watch_cycles SET deadline=clock_timestamp()-interval '1 second' WHERE cycle_id=$1",[admission.cycle.cycleId]);
+      await db.query("SELECT birbcrew_ts.claim_job_physical_start($1::jsonb,$2)",[JSON.stringify(request),physicalStartCatalogDigest]);
+    }),/repair first start is held by cycle authority/);
+    await f.store.transaction(db=>operations.cancelBeforeDispatch(db,{...target,reason:"execution_cancelled"}));
+    await assert.rejects(f.store.transaction(async db=>{
+      assert.equal((await watches.reserveBudget(db,{...key,cycleId:admission.cycle.cycleId,reservationId:randomUUID(),kind:"tool",amount:99})).kind,"reserved");
+      const {rows:[row]}=await db.query("SELECT birbcrew_ts.reserve_job_watch_scope_budget($1,$2,$3,$4,'tool') AS result",
+        [key.ownerId,key.jobId,execution.generation,randomUUID()]);
+      assert.deepEqual(row.result,{kind:"refused",reason:"tool_limit"});
+      assert.equal((await watches.cycle(db,{...key,cycleId:admission.cycle.cycleId})).stopReason,"tool_limit");
+      throw rolledBack;
+    }),error=>error===rolledBack);
+
+    // The Native worker and its process termination are real. Only external
+    // cleanup is controlled; the exhausted budget must prevent every POST.
+    const used=(await f.store.transaction(db=>watches.cycle(db,{...key,cycleId:admission.cycle.cycleId}))).reservedTokens;
+    await f.store.transaction(db=>watches.reserveBudget(db,{...key,cycleId:admission.cycle.cycleId,reservationId:randomUUID(),kind:"model",amount:64000-used}));
+    const directory=await mkdtemp(join(tmpdir(),"crew-watch-model-"));t.after(()=>rm(directory,{recursive:true,force:true}));
+    await withControlledJobModelWorker({directory,helper:resolve(".proof/bin/job-worker-lock"),installationId:identity.installationId,jobId:key.jobId},f.store,async worker=>{
+      const input={...active,episodeId:job.activeEpisode},options={profile:f.profile,signal:new AbortController().signal};
+      const model=await worker.advance(input,options);assert.equal(model.state.kind,"watch_rejected");
+      if(model.state.kind!=="watch_rejected")assert.fail();
+      assert.equal(model.state.providerRequests,0);assert.equal(model.state.reason,"token_limit");
+      assert.deepEqual(await worker.advance(input,options),model);
+      assert.equal(f.requests(),beforeRequests);
+      const released=await worker.release(active,{async adopt(){return execution.generation;},async quiesce(){}});
+      assert.equal(released.state.kind,"released");
+      assert.deepEqual(released.state.termination,model.state.termination);
+    });
     await f.store.transaction(db=>watches.finish(db,{...key,cycleId:admission.cycle.cycleId,completion:{outcome:"token_limit"}}));
 
     const held=await reserve(5);
@@ -166,7 +227,7 @@ test("watch launch authority commits once, preserves spent claims, and requires 
     assert.equal((await starts.inspectWatchRead({target:held.target,identity})).startEligible,false);
     await assert.rejects(starts.claimWatchRead(held),PhysicalStartRefused);
     assert.equal(f.requests(),beforeRequests);
-    assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_model_segments")).rows[0].n,beforeSegments);
+    assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_model_segments")).rows[0].n,beforeSegments+1);
     assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_watch_read_claims")).rows[0].n,4);
   });
   assert.equal(exercised,true);

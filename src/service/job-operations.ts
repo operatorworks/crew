@@ -1,3 +1,4 @@
+import { jobWatchScopeBudgetResult } from "./job-watch-budget-contract.ts";
 import { brokerAttempt } from "./job-broker-contract.ts";
 import { brokerMetadataFactsMatch } from "./job-broker-facts.ts";
 import { operationCompletion, effectCompletion, effectRetirement, retirementMatchesCompletion, completionContainerExit } from "./job-effect-contract.ts";
@@ -38,7 +39,7 @@ const scope = z.strictObject({ ownerId, jobId: uuid, generation });
 const operationInputBytes = 512 * 1024;
 export const operationKind = codingToolKind;
 const uncertainReason = z.enum(["lost_reply", "handle_unproven", "termination_unproven", "result_unproven"]);
-const cancellationReason = z.enum(["owner_control", "owner_recovery", "owner_steering", "owner_question", "owner_approval", "execution_cancelled", "input_limit", "capacity_limit", "publication_state_changed"]);
+const cancellationReason = z.enum(["owner_control", "owner_recovery", "owner_steering", "owner_question", "owner_approval", "execution_cancelled", "input_limit", "capacity_limit", "publication_state_changed", "repair_limit"]);
 const dispatched = z.strictObject({ kind: z.literal("dispatched") });
 const uncertain = z.strictObject({ kind: z.literal("uncertain"), reason: uncertainReason });
 const completed = operationCompletion;
@@ -267,12 +268,13 @@ export class JobOperations {
       if (admission.kind === "reject") throw new OperationRefused("operation_busy");
       if (admission.kind === "cancel") cancellation = "capacity_limit";
     }
+    const id = randomUUID(), attempt = randomUUID(), descriptor = jobOperationDescriptor(value.kind);
+    if (!cancellation && !(await this.reserveWatchBudget(db, value, id, "tool"))) cancellation = "repair_limit";
     if (cancellation) await this.validateCancellation(db, value, cancellation, hash);
     else {
       await this.requireNoOtherOperation(db, value.jobId);
       await this.requireSafeBoundary(db, value.jobId);
     }
-    const id = randomUUID(), attempt = randomUUID(), descriptor = jobOperationDescriptor(value.kind);
     const publication = new JobPublication();
     const prepared = value.kind === "qualify_candidate" ? (cancellation ? null : { kind: "prepared", prepared: await this.prepareQualification(db,value) } as const) :
       value.kind === "freeze_candidate" ? (cancellation ? null : await this.prepareFreeze(db,value,id,attempt,data?.kind === "freeze_candidate" ? data : null)) :
@@ -292,6 +294,14 @@ export class JobOperations {
     if (prepared?.kind === "approval_required") await publication.openApproval(db, { ...value, operationId: id, scope: prepared.scope },data?.kind === "push_commit" ? data : undefined);
     if (saved.state.kind === "cancelled") await appendToolObservation(db, saved);
     return saved;
+  }
+  private async reserveWatchBudget(db: PoolClient, value: z.infer<typeof scope>, operationId: string, kind: "tool" | "push") {
+    const {rows:[row]} = await db.query("SELECT birbcrew_ts.reserve_job_watch_scope_budget($1,$2,$3,$4,$5) AS result",
+      [value.ownerId,value.jobId,value.generation,operationId,kind]);
+    const result = jobWatchScopeBudgetResult.parse(codingJson.read(row?.result));
+    if (result.kind === "reserved") return true;
+    await new JobStore().wake(db,value.ownerId,value.jobId);
+    return false;
   }
   private async prepareCheckout(db: PoolClient, value: { ownerId: string; jobId: string; generation: number; input: unknown }) {
     const request = runtimeCheckoutRequest.parse(value.input), descriptor = jobOperationDescriptor("checkout_repository");
@@ -315,6 +325,9 @@ export class JobOperations {
       reportId: randomUUID(), source });
   }
   private async validateCancellation(db: PoolClient, value: Omit<z.infer<typeof reserveInput>,"firstStart">, reason: z.infer<typeof cancellationReason>, hash: string) {
+    if (reason === "repair_limit" && !(await db.query(`SELECT 1 FROM birbcrew_ts.job_executions e
+      JOIN birbcrew_ts.job_watch_cycles c ON c.cycle_id=e.watch_cycle_id WHERE e.owner_id=$1 AND e.job_id=$2 AND e.generation=$3
+      AND c.state NOT IN ('queued','running')`,[value.ownerId,value.jobId,value.generation])).rowCount) throw new OperationRefused("operation_conflict");
     if (reason === "publication_state_changed" && !["read_publication_state","create_draft_pr","reply_to_pr"].includes(value.kind)) throw new OperationRefused("operation_conflict");
     if (reason === "input_limit" && Buffer.byteLength(JSON.stringify(value.input)) <= operationInputBytes) throw new OperationRefused("operation_conflict");
     const { rows: [row] } = await db.query(`SELECT checkpoint FROM birbcrew_ts.job_episodes WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3`,
@@ -566,7 +579,13 @@ export class JobOperations {
         episodeId: saved.episodeId, nativeCallId: saved.origin.nativeCallId, kind: saved.kind, input: saved.input }, "capacity_limit", saved.inputDigest);
       return { kind: "settled", operation: await this.cancelBeforeDispatch(db, { ...value, reason: "capacity_limit" }) } as const;
     }
+    if (!(await this.reserveWatchBudget(db,value,saved.operationId,"tool"))) {
+      return { kind: "settled", operation: await this.cancelBeforeDispatch(db,{...value,reason:"repair_limit"}) } as const;
+    }
     saved = assignedOperation.parse(await this.prepareNeverStarted(db,saved));
+    if (saved.kind === "push_commit" && !(await this.reserveWatchBudget(db,value,saved.operationId,"push"))) {
+      return { kind: "settled", operation: await this.cancelBeforeDispatch(db,{...value,reason:"repair_limit"}) } as const;
+    }
     const next = await this.setState(db, saved, { kind: "dispatched" });
     return { kind: "start", operation: next, containerName: `crew-attempt-${saved.attemptId}` } as const;
   }

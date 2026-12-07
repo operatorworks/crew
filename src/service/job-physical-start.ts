@@ -15,6 +15,7 @@ import { brokerWatchClaim } from "./job-watch-broker-contract.ts";
 import { brokerWatchInspectionRequest,brokerWatchInspection,brokerWatchStartDecision,brokerWatchRetirementRequest } from "./job-watch-start-contract.ts";
 import { brokerWatchFrontier } from "./job-watch-journal-contract.ts";
 import { brokerRegistryIdentity } from "./job-broker-process-contract.ts";
+import { jobWatchControls } from "./job-watch-budget-contract.ts";
 
 export class PhysicalStartRefused extends Error {
   constructor() { super("physical_start_unproven"); this.name = "PhysicalStartRefused"; }
@@ -26,6 +27,12 @@ export class PhysicalStartRefused extends Error {
 export class JobPhysicalStarts {
   private readonly pool: Pool;
   constructor(pool: Pool) { this.pool = pool; }
+  async assertWatchControls() {
+    try {
+      const {rows:[row]} = await this.pool.query("SELECT birbcrew_ts.inspect_job_watch_controls() AS controls");
+      jobWatchControls.parse(codingJson.read(row?.controls));
+    } catch { throw new PhysicalStartRefused(); }
+  }
   async inspectWatchFrontier(input:unknown) {
     const identity=brokerRegistryIdentity.parse(input),client=await this.pool.connect().catch(()=>{throw new PhysicalStartRefused();});
     try {

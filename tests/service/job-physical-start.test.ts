@@ -11,6 +11,22 @@ import { JobOperations, OperationRefused } from "../../src/service/job-operation
 import { JobPhysicalStarts, PhysicalStartRefused } from "../../src/service/job-physical-start.ts";
 import { physicalStartRequest, physicalStartTarget, physicalStartProtocol } from "../../src/service/job-physical-start-contract.ts";
 
+test("watch preflight refuses each disabled admission guard and a missing control inspector", async t => {
+  const {pool} = await nativeDatabase(t), starts = new JobPhysicalStarts(pool);
+  await starts.assertWatchControls();
+  for (const [table, trigger] of [
+    ["job_operations", "watch_operation_origin"], ["job_operations", "watch_operation_first_start"],
+    ["job_watch_reads", "watch_publication_read_binding"], ["job_executions", "watch_execution_guard"],
+  ]) {
+    await pool.query(`ALTER TABLE birbcrew_ts.${table} DISABLE TRIGGER ${trigger}`);
+    await assert.rejects(starts.assertWatchControls(), PhysicalStartRefused);
+    await pool.query(`ALTER TABLE birbcrew_ts.${table} ENABLE TRIGGER ${trigger}`);
+    await starts.assertWatchControls();
+  }
+  await pool.query("DROP FUNCTION birbcrew_ts.inspect_job_watch_controls()");
+  await assert.rejects(starts.assertWatchControls(), PhysicalStartRefused);
+});
+
 async function fixture(t: TestContext,dispatch = true,firstStart: typeof physicalStartProtocol.options[number] = "sql_nonce_v1") {
   const { store, auth, pool } = await nativeDatabase(t), actor = await enrolled(auth), jobs = new JobStore(), journal = new JobOperations();
   const member = await store.spawn({ ownerId: actor.ownerId, requestId: randomUUID(), engine: "pi", profile: "fixture.v1" }), jobId = randomUUID();
