@@ -1,13 +1,13 @@
 import { stageBrokerPrograms } from "./broker-programs-local.mts";
-import { stageServiceImports } from "./service-imports.mts";
+import { stageServiceImports, createProofPackageStager } from "./service-imports.mts";
+import { reopenColdWorkspace } from "./workspace-cold-restore-host.mts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { access, constants, mkdtemp, readFile, readdir, readlink, rm, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { tmpdir } from "node:os";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { ensureImageSelector, VM, createHttpHooks } from "@earendil-works/gondolin";
 import { z } from "zod";
@@ -23,7 +23,7 @@ const image = await ensureImageSelector(imageId,arch === "arm64" ? "aarch64" : "
 const repository = new URL("../../",import.meta.url), prefix = "/opt/crew-candidate-allocator";
 const inputs: Array<{ path: string; digest: string }> = [];
 const hash = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
-for (const path of ["tests/proof/candidate-allocator-local.mts", "tests/proof/broker-dispatch-fixture.mts", "tests/proof/broker-refused-journal.mts", "tests/proof/broker-qualified-history.mts", "tests/proof/broker-positive-journal.mts", "tests/proof/broker-programs-local.mts", "tests/proof/broker-fetch-seed.mts", "tests/proof/broker-github-witness.mts", "src/service/job-checkout-source.ts", "src/service/job-checkout-source-contract.ts", "tests/proof/checkout-source-guards.mts"]) inputs.push({ path, digest: hash(await readFile(new URL(path, repository))) });
+for (const path of ["tests/proof/candidate-allocator-local.mts", "tests/proof/workspace-cold-restore-host.mts", "tests/proof/broker-dispatch-fixture.mts", "tests/proof/broker-refused-journal.mts", "tests/proof/broker-qualified-history.mts", "tests/proof/broker-positive-journal.mts", "tests/proof/broker-programs-local.mts", "tests/proof/broker-fetch-seed.mts", "tests/proof/broker-github-witness.mts", "src/service/job-checkout-source.ts", "src/service/job-checkout-source-contract.ts", "tests/proof/checkout-source-guards.mts"]) inputs.push({ path, digest: hash(await readFile(new URL(path, repository))) });
 const { httpHooks } = createHttpHooks({ allowedHosts: [] });
 let vm: VM | null = null, pid: number | null = null, birth: string | null = null;
 async function observedBirth(target: number) {
@@ -34,7 +34,9 @@ let evidence: unknown;
 let sqlFixture: Awaited<ReturnType<typeof brokerDispatchDatabase>> | null = null;
 const publicationMode=process.argv.includes("--publication-stop") ? "stop" : process.argv.includes("--publication-workflow") ? "workflow" : process.argv.includes("--publication-draft") ? "draft" : process.argv.includes("--publication-reply") ? "reply" : process.argv.includes("--publication-controller") ? "controller" : process.argv.includes("--publication-cold") ? "cold" : process.argv.includes("--publication-renewal") ? "resume" : null;
 const watchMode=process.argv.includes("--broker-watch");
+const coldMode=process.argv.includes("--cold-workspaces");
 const dispatchMode = process.argv.includes("--broker-dispatch") || publicationMode!==null || watchMode;
+if(coldMode)assert.equal(dispatchMode,false);
 try {
   if (dispatchMode) sqlFixture = await brokerDispatchDatabase({publication:publicationMode??undefined,watch:watchMode});
   if(publicationMode || watchMode)for(const path of execFileSync("git",["ls-files","-z","src/service","tests/service","tests/proof","packages/client/src","package.json","package-lock.json"],
@@ -76,14 +78,8 @@ try {
   await source("tests/proof/broker-ssh-guest.mts");
   await source("tests/proof/broker-resolver-guest.mts");
   inputs.push({ path: "packaging/coding-tools/quota-guard.h", digest: hash(await readFile(new URL("packaging/coding-tools/quota-guard.h", repository))) });
-  async function dependency(local: URL,destination: string) {
-    for (const entry of await readdir(local,{ withFileTypes: true })) {
-      if (entry.isDirectory()) await dependency(new URL(`${entry.name}/`,local),`${destination}/${entry.name}`);
-      else if (entry.isFile()) await stage(`${destination}/${entry.name}`,await readFile(new URL(entry.name,local)));
-      else throw new Error("Fixture dependency must contain only directories and files");
-    }
-  }
-  await dependency(new URL("node_modules/zod/",repository),"node_modules/zod");
+  const packageFiles=createProofPackageStager({repository,stage});
+  await packageFiles("zod");
   if (sqlFixture) {
     const checkoutContext = join(directory, "checkout-context");
     const stagedCheckout = z.strictObject({ inputs: z.array(z.strictObject({ path: z.string(), digest: z.string().regex(/^[a-f0-9]{64}$/) })) }).parse(JSON.parse(
@@ -121,21 +117,7 @@ try {
     await source("tests/proof/checkout-import-child.mts");
     await source("tests/proof/checkout-install-guest.mts");
     await source("tests/proof/checkout-install-child.mts");
-    await dependency(new URL("node_modules/yaml/", repository), "node_modules/yaml");
-    const seen = new Set<string>();
-    async function packageFiles(name: string, require = createRequire(import.meta.url)) {
-      if (seen.has(name)) return; seen.add(name);
-      const schema = z.object({ name: z.string(), dependencies: z.record(z.string(), z.string()).optional() });
-      let directory = dirname(require.resolve(name)), metadata: z.infer<typeof schema> | null = null;
-      for (;;) {
-        try { const value = schema.parse(JSON.parse(await readFile(join(directory, "package.json"), "utf8"))); if (value.name === name) { metadata = value; break; } }
-        catch (error) { if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error; }
-        assert.notEqual(directory, "/", "Resolved dependency must have its own manifest"); directory = dirname(directory);
-      }
-      const manifest = join(directory, "package.json"); assert.ok(metadata);
-      await dependency(new URL("./", pathToFileURL(manifest)), "node_modules/" + name);
-      for (const child of Object.keys(metadata.dependencies ?? {})) await packageFiles(child, createRequire(manifest));
-    }
+    await packageFiles("yaml");
     await packageFiles("pg");
     await vm.fs.writeFile("/run/crew-broker-dispatch-owned.json", JSON.stringify(sqlFixture.configuration));
     await vm.fs.writeFile("/run/crew-fetch-owned.bundle", sqlFixture.qualificationPrograms.seedBundle);
@@ -149,10 +131,6 @@ try {
     assert.equal(caOwnership.exitCode,0,caOwnership.stderr);
     for(const entry of await readdir(new URL("src/service/",repository))) if(entry.endsWith(".ts")) inputs.push({path:`src/service/${entry}`,digest:hash(await readFile(new URL(`src/service/${entry}`,repository)))});
     for(const entry of await readdir(new URL("src/service/sql/",repository))) if(entry.endsWith(".sql")) inputs.push({path:`src/service/sql/${entry}`,digest:hash(await readFile(new URL(`src/service/sql/${entry}`,repository)))});
-  }
-  await stage("node_modules/@birbcrew/client/package.json",await readFile(new URL("packages/client/package.json",repository)));
-  for (const entry of await readdir(new URL("packages/client/dist/",repository))) if (entry.endsWith(".js")) {
-    await stage(`node_modules/@birbcrew/client/dist/${entry}`,await readFile(new URL(`packages/client/dist/${entry}`,repository)));
   }
   for (const [path,name] of [["tests/proof/checkout-import-launch.c","checkout-import-launch"],["native/job-workspace.c","job-workspace"],["native/job-peer-credentials.c","job-peer-credentials"],["tests/proof/candidate-allocator-capabilities.c","capabilities"],["tests/proof/project-quota-owner-probe.c","project-quota-owner-probe"]]) {
     const bytes = await readFile(new URL(path,repository)); inputs.push({ path, digest: hash(bytes) });
@@ -178,7 +156,10 @@ try {
       const mode = await vm.exec(["/bin/chmod", "0555", join(prefix, destination)]); assert.equal(mode.exitCode, 0, mode.stderr);
     }
   }
-  inputs.push(await stageServiceImports({repository,paths:[...stagedPaths],stage}));
+  if(coldMode) {
+    await source('tests/proof/workspace-cold-restore-guest.mts');
+  }
+  inputs.push(await stageServiceImports({repository,paths:[...stagedPaths],stage,stagePackage:packageFiles}));
   await stage("package.json",Buffer.from('{"type":"module","private":true}'));
   const permissions = await vm.exec(["/bin/chmod","0555",`${prefix}/bin/checkout-import-launch`, `${prefix}/bin/job-workspace`,`${prefix}/bin/capabilities`,`${prefix}/bin/project-quota-owner-probe`]); assert.equal(permissions.exitCode,0,permissions.stderr);
   const result = await vm.exec(["/usr/bin/node",`${prefix}/tests/proof/candidate-allocator-guest.mts`],{ env: { NODE_OPTIONS: "", NODE_PATH: "" }, signal: AbortSignal.timeout(120000) });
@@ -199,17 +180,22 @@ try {
   }
   // The extra Native/SQL journey has its own window alongside the existing
   // physical broker window; ordinary dispatch keeps its original deadline.
-  const brokerResult = await vm.exec(["/usr/bin/node", `${prefix}/tests/proof/candidate-allocator-guest.mts`, "--broker-workspaces", ...(sqlFixture ? ["--broker-dispatch"] : [])], { env: { NODE_OPTIONS: "", NODE_PATH: "" }, signal: AbortSignal.timeout(120000+(watchMode?watchProofJobCount*120000:publicationMode?120000:0)) });
+  const brokerResult = await vm.exec(["/usr/bin/node", `${prefix}/tests/proof/candidate-allocator-guest.mts`, "--broker-workspaces", ...(sqlFixture ? ["--broker-dispatch"] : []),...(coldMode?['--retain-cold-fixture']:[])], { env: { NODE_OPTIONS: "", NODE_PATH: "" }, signal: AbortSignal.timeout(120000+(watchMode?watchProofJobCount*120000:publicationMode?120000:0)) });
   assert.equal(brokerResult.exitCode, 0, brokerResult.stderr);
   const brokerVerified = z.strictObject({ evidence: z.object({ privilegedCandidateAllocator: z.literal("passed"),
     brokerEvidence: z.object({ sharedProjectAndBudget: z.literal(true), exactPrivateRootAndCredentialOwnership: z.literal(true),
       kernelBrokerWriteEDQUOT: z.literal(true), clientUid: z.literal(2000), missingKnownViewRefused: z.literal(true), repeatedAllocationSameLease: z.literal(true), inputCannotSelectUidOrPath: z.literal(true) }).passthrough(), checkoutStages: z.strictObject({ actualPrivateAllocatorStage: z.literal(true), lostReplyAndRestartRetainedOriginalReceipt: z.literal(true), missingV3HistoryHeld: z.literal(true), staleOrChangedRequestRefused: z.literal(true), occupiedStagePreserved: z.literal(true), intentNeverRecreated: z.literal(true), pendingSealWaitedForStageIO: z.literal(true), actualAllocatorKilledBeforeMutation: z.literal(true), sealedPreparationHasNoSideEffects: z.literal(true), historicalInspectionAfterSeal: z.literal(true), historicalInspectionAfterAdoption: z.literal(true) }) }).passthrough(),
     ownedDaemonReaped: z.literal(true), ownedPoolUnmountedAndLoopDetached: z.literal(true) }).parse(JSON.parse(brokerResult.stdout));
+  let coldEvidence:unknown;
+  if(coldMode) {
+    const cold=await reopenColdWorkspace({vm,directory,prefix,pid,birth});
+    vm=cold.vm;pid=cold.pid;birth=cold.birth;coldEvidence=cold.evidence;
+  }
   const descriptors = await Promise.allSettled((await readdir(`/proc/${pid}/fd`)).map(fd => readlink(`/proc/${pid}/fd/${fd}`)));
   assert.ok(descriptors.some(result => result.status === "fulfilled" && result.value.includes("kvm-vm")));
   assert.equal(await observedBirth(pid),birth);
   evidence = { hostPrograms, currentHostAllocatorVm: "passed", imageId, qemuPid: pid, qemuBirth: birth, actualKvmDescriptorObserved: true, ...verified, brokerWorkspaceProof: brokerVerified,
-    ...(sqlFixture ? { actualSqlProof: await sqlFixture.verify() } : {}), inputs };
+    ...(sqlFixture ? { actualSqlProof: await sqlFixture.verify() } : {}),...(coldMode?{coldWorkspaceReopen:coldEvidence}:{}), inputs };
 } finally {
   await vm?.close();
   if (pid) { for (let count = 0; count < 100 && await observedBirth(pid) === birth; count++) await delay(10); assert.notEqual(await observedBirth(pid),birth); }

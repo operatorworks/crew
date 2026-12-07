@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { chmod, chown, copyFile, lstat, mkdir, readFile, readdir, readlink, rename, rm, statfs, symlink, unlink, writeFile } from "node:fs/promises";
-import { randomUUID } from "node:crypto";
+import { randomUUID, createHash } from "node:crypto";
 import { request } from "node:http";
 import { join } from "node:path";
 import { constants } from "node:os";
@@ -15,7 +15,7 @@ import { candidateManifest } from "../../src/service/job-candidate-contract.ts";
 import { candidateRegistry, candidateServiceCoverage } from "../../src/service/job-candidate-lifecycle.ts";
 import { JobWorkspaces } from "../../src/service/job-workspace-client.ts";
 import { JobBrokerCandidates } from "../../src/service/job-broker-candidates.ts";
-import { workspaceLease } from "../../src/service/job-workspace-contract.ts";
+import { workspaceLease, brokerWorkspaceLease } from "../../src/service/job-workspace-contract.ts";
 import { workspaceAllocatorConfig, workspaceAllocatorPolicyDigest } from "../../src/service/job-workspace-allocation.ts";
 import { qualifyCheckoutStages } from "./checkout-stage-guest.mts";
 import { checkoutStageRecord } from "../../src/service/job-checkout-stage-contract.ts";
@@ -82,6 +82,8 @@ async function stop() {
 }
 const brokerMode = process.argv[2] === "--broker-workspaces";
 const dispatchMode = process.argv.includes("--broker-dispatch");
+const retainColdFixture = process.argv.includes("--retain-cold-fixture");
+if(retainColdFixture)assert.ok(brokerMode && !dispatchMode);
 const sqlFixture = dispatchMode ? z.object({ jobId: z.uuid(), installationId: z.uuid(), adoptionId: z.uuid(),watch:watchProofEndpoint.optional() }).parse(JSON.parse(await readFile("/run/crew-broker-dispatch-owned.json", "utf8"))) : null;
 let publicBrokerMount: string | null = null;
 let publicBrokerMounted = false;
@@ -341,11 +343,17 @@ exec ${helper} "$@"
     sourcePermissionsUnchanged: true, staleFirstDispatchRefused: true, sealedAdoptionCannotReactivate: true, missingRegistryHeld: true,
     candidateProvisioningStable: true, candidateProvisioningMissingMarkerHeld: true, lateCaptureDidNotAllocate: true, lateSnapshotDidNotAllocate: true, activeSnapshotGuarded: true,
     originalCaptureReadableAndAcknowledgedAfterAdoption: true, attempt };
+  if(retainColdFixture) {
+    const broker=brokerWorkspaceLease.parse(z.object({lease:brokerWorkspaceLease}).parse(brokerEvidence).lease);
+    await writeFile(join(base,"cold.json"),JSON.stringify({config,jobId,workspace:allocatedLease,broker,
+      privateDigest:createHash("sha256").update(await readFile(source)).digest("hex"),
+      bootId:(await readFile('/proc/sys/kernel/random/boot_id','utf8')).trim(),stateInode:String((await lstat(state)).ino)}),{mode:0o600,flag:'wx'});
+  }
 } finally {
   if (publicBrokerMount) { if (publicBrokerMounted) command("/bin/umount", [publicBrokerMount]); await rm(publicBrokerMount, { recursive: true, force: true }); }
   await stop();
   if (mounted) command("/bin/umount",[pool]);
   if (loopAttached) command("/sbin/losetup",["-d","/dev/loop0"]);
-  await rm(base,{ recursive: true, force: true });
+  if(!retainColdFixture)await rm(base,{ recursive: true, force: true });
 }
 process.stdout.write(JSON.stringify({ evidence, ownedDaemonReaped: true, ownedPoolUnmountedAndLoopDetached: true }) + "\n");

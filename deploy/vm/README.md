@@ -238,6 +238,29 @@ writers and Temporal, and then establish the existing recovery freeze before
 capturing matching databases/files. Releasing maintenance is an explicit operator
 decision; the admission primitive does not yet orchestrate a nightly capture.
 
+## Verify retained workspace identity after a cold boot
+
+`npm run test:runtime:workspace-cold` uses the pinned Gondolin image and KVM on
+the current Linux host. It runs the real allocator/quota checks, stops the
+allocator, unmounts its workspace pool, and reaps the source VM before booting a
+new VM. It copies the Root journal directory and raw workspace backing file to
+new inodes, reserves the copied file's blocks, and attaches that image to the
+same loop-device number. The actual allocator must reopen the exact workspace
+and broker leases and read the original uncommitted bytes. Attaching the image
+under a different device identity must be refused. Both VMs and their mounts are
+reaped; the proof records its executed input hashes.
+
+This qualifies the filesystem/lease primitive. It does not restore PostgreSQL or
+Temporal, import a new broker/runtime generation, validate historical broker
+receipts, or establish independent source fencing. Those checks belong to the
+coordinated restore drill. A raw workspace image is not a complete VM backup.
+
+The owned VM payload builder follows relative runtime imports in service and
+test modules and includes their runtime packages and declared dependencies.
+Allocator-only and dispatch modes use the same dependency discovery. The local
+client package contributes only its manifest and built distribution; operator
+configuration and credentials are not payload dependencies.
+
 ## Encrypt and authenticate a captured generation
 
 `backup-crypto.py` packages an already captured, quiesced generation from

@@ -1,4 +1,4 @@
-import { stageServiceImports } from "./service-imports.mts";
+import { stageServiceImports, createProofPackageStager } from "./service-imports.mts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -31,7 +31,9 @@ try {
   await vm.start(); pid = z.int().positive().parse(vm.getHostPid()); birth = await observedBirth(pid); assert.ok(birth);
   assert.equal((await stat(`/proc/${pid}`)).uid,process.getuid?.());
   const activeVm = vm;
+  const stagedPaths=new Set<string>();
   async function stage(path: string,bytes: Buffer) {
+    stagedPaths.add(path);
     await activeVm.fs.mkdir(dirname(join(prefix,path)),{ recursive: true, mode: 0o755 }); await activeVm.fs.writeFile(join(prefix,path),bytes);
     inputs.push({ path, digest: hash(bytes) });
   }
@@ -46,7 +48,7 @@ try {
       else throw new Error("Fixture dependency must contain only directories and files");
     }
   }
-  inputs.push(await stageServiceImports({repository,paths:inputs.map(input => input.path),stage}));
+  inputs.push(await stageServiceImports({repository,paths:[...stagedPaths],stage,stagePackage:createProofPackageStager({repository,stage})}));
   await dependency(new URL("node_modules/zod/",repository),"node_modules/zod");
   await dependency(new URL("node_modules/yaml/",repository),"node_modules/yaml");
   await dependency(new URL("packages/client/dist/", repository), "node_modules/@birbcrew/client/dist");
