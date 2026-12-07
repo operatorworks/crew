@@ -26,7 +26,8 @@ async function fixture(t: TestContext, answer?: string) {
   const started = await f.start(); await f.store.transaction(db => f.models.complete(db, started.completion));
   const questions = new JobQuestions(), scope = { ownerId: f.scope.ownerId, jobId: f.scope.jobId };
   const source = { ...scope, episodeId: f.input.episodeId, nativeCallId: "native-question" };
-  return { ...f, questions, source, card: await f.store.transaction(db => questions.open(db, source)),
+  const card=await f.store.transaction(db=>questions.open(db,source));assert.ok(card);
+  return { ...f, questions, source, card,
     async answer(text: string, cardId: string, version = 1, header = f.actor.header) {
       const commandId = randomUUID();
       await f.auth.within(header, (db, actor) => f.jobs.admit(db, actor, f.scope.jobId, { commandId, action: { kind: "answer", cardId, version, text } }));
@@ -37,7 +38,7 @@ async function fixture(t: TestContext, answer?: string) {
 test("question open and answer retries preserve one card, exact full owner text, and atomic native delivery", async t => {
   const answer = " 🪶".repeat(13107) + "\n", f = await fixture(t, answer);
   const copies = await Promise.all(Array.from({ length: 6 }, () => f.store.transaction(db => new JobQuestions().open(db, f.source))));
-  assert.ok(copies.every(card => card.cardId === f.card.cardId));
+  assert.ok(copies.every(card => card?.cardId === f.card.cardId));
   assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_cards")).rows[0].n, 1);
   const other = await enrolled(f.auth, f.scope.ownerId), target = await f.answer(answer, f.card.cardId, 1, other.header);
   const checkpoint = await f.readCheckpoint();
@@ -45,7 +46,7 @@ test("question open and answer retries preserve one card, exact full owner text,
   assert.deepEqual(await f.readCheckpoint(), checkpoint); assert.equal((await f.pool.query("SELECT closed_at FROM birbcrew_ts.job_cards")).rows[0].closed_at, null);
   const receipts = await Promise.all(Array.from({ length: 6 }, () => f.store.transaction(db => new JobQuestions().answer(db, target))));
   assert.ok(receipts.every(receipt => JSON.stringify(receipt) === JSON.stringify(receipts[0]))); assert.equal(receipts[0].outcome.kind, "applied");
-  const closed = await f.store.transaction(db => f.questions.open(db, f.source)); assert.equal(closed.closed, true); assert.equal(closed.cardId, f.card.cardId);
+  const closed = await f.store.transaction(db => f.questions.open(db, f.source)); assert.ok(closed);assert.equal(closed.closed, true); assert.equal(closed.cardId, f.card.cardId);
   const result = await runCodingPiSegment({ checkpoint: await f.readCheckpoint(), segmentId: randomUUID(), signal: new AbortController().signal }, f.profile);
   assert.equal(result.kind, "complete"); assert.equal(f.requests(), 2);
   const history = await f.store.transaction(db => f.jobs.history(db, f.scope.ownerId, f.scope.jobId, {}));
@@ -89,18 +90,18 @@ test("reused native call IDs in a new episode cannot alias an earlier closed que
       [f.scope.ownerId, f.scope.jobId, episodeId, f.source.episodeId, JSON.stringify(result.checkpoint)]);
     await db.query("UPDATE birbcrew_ts.coding_jobs SET state=jsonb_set(state,'{activeEpisode}',$2::jsonb) WHERE job_id=$1", [f.scope.jobId, JSON.stringify(episodeId)]);
   });
-  const next = await f.store.transaction(db => f.questions.open(db, { ...f.source, episodeId })); assert.notEqual(next.cardId, f.card.cardId);
-  const old = await f.store.transaction(db => f.questions.open(db, f.source)); assert.equal(old.closed, true);
+  const next = await f.store.transaction(db => f.questions.open(db, { ...f.source, episodeId })); assert.ok(next);assert.notEqual(next.cardId, f.card.cardId);
+  const old = await f.store.transaction(db => f.questions.open(db, f.source)); assert.ok(old);assert.equal(old.closed, true);
   const stale = await f.answer("Old card must stay closed", f.card.cardId);
   assert.deepEqual((await f.store.transaction(db => f.questions.answer(db, stale))).outcome, { kind: "rejected", reason: "Card closed" });
-  assert.equal((await f.store.transaction(db => f.questions.open(db, { ...f.source, episodeId }))).closed, false);
+  assert.equal((await f.store.transaction(db => f.questions.open(db, { ...f.source, episodeId })))?.closed, false);
 });
 
 test("restored installations retain question evidence and refuse answer delivery while frozen", async t => {
   const f = await fixture(t), target = await f.answer("Saved answer", f.card.cardId), before = await f.readCheckpoint();
   await f.pool.query("UPDATE birbcrew_ts.recovery_control SET phase='frozen',generation=$1", [randomUUID()]);
   await assert.rejects(f.store.transaction(db => f.questions.answer(db, target)), { code: "55000" });
-  assert.deepEqual(await f.readCheckpoint(), before); assert.equal((await f.store.transaction(db => f.questions.open(db, f.source))).closed, false);
+  assert.deepEqual(await f.readCheckpoint(), before); assert.equal((await f.store.transaction(db => f.questions.open(db, f.source)))?.closed, false);
   await f.pool.query("UPDATE birbcrew_ts.recovery_control SET phase='active',generation=NULL");
   assert.equal((await f.store.transaction(db => f.questions.answer(db, target))).outcome.kind, "applied");
   await assert.rejects(f.pool.query("UPDATE birbcrew_ts.job_cards SET native_call_id='wrong' WHERE card_id=$1", [f.card.cardId]), { code: "23514" });
@@ -116,7 +117,7 @@ test("an answer after the recorded deadline closes the question as expired and l
   const job = await f.store.transaction(db => f.jobs.get(db, f.scope.ownerId, f.scope.jobId)); assert.equal(job.work, "waiting_owner");
   const checkpoint = parseCodingCheckpoint(await f.readCheckpoint()), slot = checkpoint.pending?.slots[0]; assert.equal(slot?.kind, "settled");
   if (slot?.kind === "settled") assert.equal(slot.result.isError, true);
-  assert.equal((await f.store.transaction(db => f.questions.open(db, f.source))).closed, true);
+  assert.equal((await f.store.transaction(db => f.questions.open(db, f.source)))?.closed, true);
   const commandId = randomUUID();
   await f.auth.within(f.actor.header, (db, actor) => f.jobs.admit(db, actor, f.scope.jobId, { commandId, action: { kind: "message", text: "Continue with this new instruction" } }));
   await f.store.transaction(db => new JobCommands().applyMessage(db, { ownerId: f.scope.ownerId, jobId: f.scope.jobId, commandId }));
@@ -145,6 +146,7 @@ test("a question ends its tool batch and releases capacity only after later repo
   await f.store.transaction(db => deliverCodingResult(db, { ownerId: f.scope.ownerId, jobId: f.scope.jobId, generation: f.scope.generation,
     operationId: cancelled.operationId, attemptId: cancelled.attemptId }));
   const card = await f.store.transaction(db => questions.open(db, source));
+  assert.ok(card);
   await f.store.transaction(db => releaseSqlFixture(db, f.executions, { ...f.scope, termination: f.proof }));
   assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_execution_slots WHERE job_id IS NOT NULL")).rows[0].n, 0);
   const commandId = randomUUID();

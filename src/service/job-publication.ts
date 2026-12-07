@@ -24,6 +24,7 @@ import { workflowPublicationScope, workflowPublicationAuthority } from "./job-wo
 import { publicationPreparationInput } from "./job-publication-preparation.ts";
 import { publicationWorkflow } from "./job-workflow-approval-preparation.ts";
 import { preparePublicationSource } from "./job-publication-source.ts";
+import { JobWatch } from "./job-watch.ts";
 
 const publicationToolRequest = z.discriminatedUnion("kind", [publicationToolRequests.read_github_issue, publicationToolRequests.fetch_repository]);
 const metadataToolRequest = z.discriminatedUnion("kind", [publicationToolRequests.read_publication_state,
@@ -160,6 +161,7 @@ export class JobPublication {
     const {rows:[episode]} = await db.query("SELECT checkpoint FROM birbcrew_ts.job_episodes WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3",[value.ownerId,value.jobId,job.activeEpisode]);
     const checkpoint = parseCodingCheckpoint(codingJson.read(episode?.checkpoint));
     if (!(await repositoryApprovalWaits(db,value,checkpoint)).some(wait => wait.cardId === card.cardId)) throw new OperationRefused("operation_conflict");
+    if((await new JobWatch().interactionBoundary(db,{ownerId:value.ownerId,jobId:value.jobId,episodeId:job.activeEpisode,nativeCallId:card.nativeCallId})).kind==="stopping")return reject("Repair cycle ended");
     const {rows:[clock]} = await db.query("SELECT clock_timestamp() AS now");
     const now = z.coerce.date().parse(clock.now), expired = card.expiresAt !== null && Date.parse(card.expiresAt) <= now.getTime();
     const approved = !expired && action.choice === "approve";

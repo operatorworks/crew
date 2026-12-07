@@ -23,6 +23,10 @@ import { WatchModelRefused } from "../../src/service/job-watch-limit.ts";
 import { parseCodingCheckpoint } from "../../src/service/pi-coding-state.ts";
 import { codingJson } from "../../src/service/coding-json.ts";
 import { JobEpisodes } from "../../src/service/job-episodes.ts";
+import { JobCommands } from "../../src/service/job-commands.ts";
+import { JobQuestions } from "../../src/service/job-questions.ts";
+import { JobPublication } from "../../src/service/job-publication.ts";
+import { publicationToolRequests } from "@birbcrew/client/contract";
 import { localEpisodeCapture } from "./job-episode-fixtures.ts";
 
 test("a watch row without acknowledged publication history cannot authorize a physical read",async t=>{
@@ -44,8 +48,9 @@ test("a watch row without acknowledged publication history cannot authorize a ph
 // handles, nonces and removal certificates are controlled SQL inputs. Summary
 // and final model workers have actual confined process and termination receipts.
 test("watch launch authority commits once, preserves spent claims, and requires result acknowledgment before slot reuse",async t=>{
+  for(const interaction of ["question","approval","question_limit"] as const)await t.test(interaction,async t=>{
   let exercised=false;
-  await qualifyNativeCheckout(t,checkoutScenarios[0],undefined,async ({f,watch,scope,selectPlainResponse,runWatched,continueWatched})=>{
+  await qualifyNativeCheckout(t,checkoutScenarios[0],undefined,async ({f,watch,scope,selectPlainResponse,selectInteractionResponse,runWatched,continueWatched})=>{
     exercised=true;
     const starts=new JobPhysicalStarts(f.pool),watches=new JobWatch(),key={ownerId:watch.ownerId,jobId:watch.jobId,watchId:watch.watchId};
     const {rows:[epoch]}=await f.pool.query(`SELECT installation_id AS "installationId",instance_id AS "instanceId" FROM birbcrew_ts.recovery_control WHERE singleton`);
@@ -347,7 +352,81 @@ test("watch launch authority commits once, preserves spent claims, and requires 
       const beforeIdle=f.requests();await controller.tick(jobKey,tickContext);assert.equal(f.requests(),beforeIdle);
     }finally{invocation.abort();await Promise.allSettled([running]);f.profile.modelRuntime.streamSimple=originalStream;}
 
-    const held=await reserve(8);
+    await f.pool.query("UPDATE birbcrew_ts.job_watches SET retry_due_at=clock_timestamp()-interval '1 second' WHERE watch_id=$1",[watch.watchId]);
+    const questionRead=await observe(8),questionCycle=await f.store.transaction(db=>watches.admit(db,{...key,readId:questionRead.target.readId}));
+    assert.equal(questionCycle.kind,"cycle");if(questionCycle.kind!=="cycle")assert.fail();
+    assert.equal((await f.store.transaction(db=>watches.beginCycle(db,jobKey))).kind,"cycle");
+    const questionClaim=await f.store.transaction(db=>f.executions.acquireWatch(db,{...jobKey,cycleId:questionCycle.cycle.cycleId}));
+    assert.equal(questionClaim.kind,"acquired");if(questionClaim.kind!=="acquired")assert.fail();
+    // Controlled exhausted allowance; the following Native model, refusal,
+    // scope release and terminal cycle settlement use the public controller.
+    if(interaction==="question_limit")await f.pool.query("UPDATE birbcrew_ts.job_watch_cycles SET reserved_tools=max_tools WHERE cycle_id=$1",[questionCycle.cycle.cycleId]);
+    selectInteractionResponse(interaction!=="approval"?{kind:"question",question:"Which failing check should this bounded repair prioritize?"}:
+      {kind:"approval",request:publicationToolRequests.read_github_issue.parse({kind:"read_github_issue",repository:{host:"github.com",owner:"acme",name:"other"},number:3})});
+    assert.equal((await controller.tick(jobKey,tickContext)).kind,"waiting");
+    if(interaction==="question_limit"){
+      assert.equal((await f.store.transaction(db=>watches.cycle(db,{...key,cycleId:questionCycle.cycle.cycleId}))).state,"tool_limit");
+      assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_cards WHERE job_id=$1 AND body->>'kind'='question'",[key.jobId])).rows[0].n,0);
+      assert.equal((await f.store.transaction(db=>f.executions.get(db,jobKey)))?.state.kind,"released");
+      assert.equal((await f.store.transaction(db=>f.jobs.get(db,key.ownerId,key.jobId))).work,"watching_pr");
+      assert.equal(f.requests(),beforeRequests+6);
+      return;
+    }
+    assert.equal((await f.store.transaction(db=>f.jobs.get(db,key.ownerId,key.jobId))).work,"waiting_owner");
+    assert.equal((await f.store.transaction(db=>f.executions.get(db,jobKey)))?.state.kind,"released");
+    const {rows:[question]}=await f.pool.query("SELECT card_id,version,body FROM birbcrew_ts.job_cards WHERE job_id=$1 AND closed_at IS NULL AND body->>'kind'=$2",[key.jobId,interaction]);
+    assert.ok(question);
+    if(interaction==="question"){
+      const tools=(await f.store.transaction(db=>watches.cycle(db,{...key,cycleId:questionCycle.cycle.cycleId}))).reservedTools;
+      assert.equal(tools,1);
+      const card=await f.store.transaction(async db=>new JobQuestions().open(db,{...jobKey,episodeId:(await f.jobs.get(db,key.ownerId,key.jobId)).activeEpisode,nativeCallId:"watch-owner-interaction"}));
+      assert.ok(card);assert.equal(card.cardId,question.card_id);
+      assert.equal((await f.store.transaction(db=>watches.cycle(db,{...key,cycleId:questionCycle.cycle.cycleId}))).reservedTools,tools);
+    }
+    for(const control of ["pause","message"] as const)await assert.rejects(f.auth.within(f.actor.header,async(db,actor)=>{
+      const commandId=randomUUID(),action=control==="pause"?{kind:"pause" as const}:{kind:"message" as const,text:"Prioritize this new owner instruction instead of the pending repair question."};
+      await f.jobs.admit(db,actor,key.jobId,{commandId,action});
+      const commands=new JobCommands();
+      if(control==="pause")await commands.applyControl(db,{...jobKey,commandId});
+      assert.deepEqual(await watches.settleCycle(db,jobKey),{kind:"finished",outcome:"cancelled",ownerSteered:control==="message"});
+      assert.ok((await db.query("SELECT closed_at FROM birbcrew_ts.job_cards WHERE card_id=$1",[question.card_id])).rows[0].closed_at);
+      if(control==="message")assert.equal((await commands.applyMessage(db,{...jobKey,commandId})).outcome.kind,"applied");
+      else assert.equal((await f.jobs.get(db,key.ownerId,key.jobId)).execution.kind,"paused");
+      throw rolledBack;
+    }),error=>error===rolledBack);
+    await assert.rejects(f.auth.within(f.actor.header,async(db,actor)=>{
+      await db.query("UPDATE birbcrew_ts.job_watch_cycles SET deadline=clock_timestamp()-interval '1 second' WHERE cycle_id=$1",[questionCycle.cycle.cycleId]);
+      const commandId=randomUUID();
+      await f.jobs.admit(db,actor,key.jobId,{commandId,action:interaction==="question"?
+        {kind:"answer",cardId:question.card_id,version:question.version,text:"An answer after the cycle deadline must not join the Native conversation."}:
+        {kind:"decide",cardId:question.card_id,version:question.version,choice:"approve"}});
+      const receipt=interaction==="question"?await new JobQuestions().answer(db,{...jobKey,commandId}):await new JobPublication().decide(db,{...jobKey,commandId});
+      assert.deepEqual(receipt.outcome,{kind:"rejected",reason:"Repair cycle ended"});
+      assert.deepEqual(await watches.settleCycle(db,jobKey),{kind:"finished",outcome:"timed_out",ownerSteered:false});
+      throw rolledBack;
+    }),error=>error===rolledBack);
+    await f.pool.query("UPDATE birbcrew_ts.job_watch_cycles SET deadline=clock_timestamp()-interval '1 second' WHERE cycle_id=$1",[questionCycle.cycle.cycleId]);
+    await controller.tick(jobKey,tickContext);
+    assert.equal((await f.store.transaction(db=>watches.cycle(db,{...key,cycleId:questionCycle.cycle.cycleId}))).state,"timed_out");
+    assert.equal((await f.store.transaction(db=>f.jobs.get(db,key.ownerId,key.jobId))).work,"watching_pr");
+    assert.ok((await f.pool.query("SELECT closed_at FROM birbcrew_ts.job_cards WHERE card_id=$1",[question.card_id])).rows[0].closed_at);
+    const {rows:[closedEpisode]}=await f.pool.query("SELECT checkpoint FROM birbcrew_ts.job_episodes WHERE job_id=$1 AND episode_id=(SELECT state->>'activeEpisode' FROM birbcrew_ts.coding_jobs WHERE job_id=$1)::uuid",[key.jobId]);
+    const closedCheckpoint=parseCodingCheckpoint(codingJson.read(closedEpisode.checkpoint)),slot=closedCheckpoint.pending?.slots.find(slot=>slot.nativeCallId==="watch-owner-interaction");
+    assert.equal(slot?.kind,"settled");if(slot?.kind!=="settled")assert.fail();
+    assert.equal(slot.result.isError,true);assert.match(JSON.stringify(slot.result.content),interaction==="question"?/Repair ended \(timed_out\) before the owner answered/:/Approval closed because this repair ended \(timed_out\)/);
+    const lateAnswer=randomUUID();
+    await f.auth.within(f.actor.header,(db,actor)=>f.jobs.admit(db,actor,key.jobId,{commandId:lateAnswer,action:interaction==="question"?
+      {kind:"answer",cardId:question.card_id,version:question.version,text:"Too late"}:{kind:"decide",cardId:question.card_id,version:question.version,choice:"approve"}}));
+    await controller.tick(jobKey,tickContext);
+    assert.deepEqual((await f.store.transaction(db=>f.jobs.receipt(db,key.ownerId,key.jobId,lateAnswer))).outcome,{kind:"rejected",reason:"Card closed"});
+    assert.equal(f.requests(),beforeRequests+6);
+    if(interaction==="approval"){
+      const {rows:[operation]}=await f.pool.query("SELECT state,delivered_at,physical_start_nonce FROM birbcrew_ts.job_operations WHERE operation_id=$1",[question.body.operationId]);
+      assert.deepEqual(operation.state,{kind:"cancelled",reason:"owner_approval"});assert.ok(operation.delivered_at);assert.equal(operation.physical_start_nonce,null);
+      assert.equal((await f.pool.query("SELECT record->'repository'->>'name' AS name FROM birbcrew_ts.job_repository_bindings WHERE job_id=$1 ORDER BY revision DESC LIMIT 1",[key.jobId])).rows[0].name,"widget");
+    }
+
+    const held=await reserve(9);
     await f.pool.query("UPDATE birbcrew_ts.recovery_control SET phase='frozen',generation=$1 WHERE singleton",[randomUUID()]);
     assert.equal((await starts.inspectWatchRead({target:held.target,identity})).startEligible,false);
     await assert.rejects(starts.claimWatchRead(held),PhysicalStartRefused);
@@ -356,9 +435,10 @@ test("watch launch authority commits once, preserves spent claims, and requires 
     await f.auth.within(f.actor.header,(db,actor)=>f.jobs.admit(db,actor,key.jobId,{commandId:randomUUID(),action:{kind:"stop"}}));
     assert.equal((await starts.inspectWatchRead({target:held.target,identity})).startEligible,false);
     await assert.rejects(starts.claimWatchRead(held),PhysicalStartRefused);
-    assert.equal(f.requests(),beforeRequests+5);
-    assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_model_segments")).rows[0].n,beforeSegments+6);
-    assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_watch_read_claims")).rows[0].n,7);
+    assert.equal(f.requests(),beforeRequests+6);
+    assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_model_segments")).rows[0].n,beforeSegments+7);
+    assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_watch_read_claims")).rows[0].n,8);
   },{metadataBody:"Owned bounded publication fixture",minimalWatch:true});
   assert.equal(exercised,true);
+  });
 });

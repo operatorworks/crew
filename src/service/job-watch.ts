@@ -2,7 +2,7 @@ import { jobWatchBudgetResult } from "./job-watch-budget-contract.ts";
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { z } from "zod";
-import { githubRepositorySchema } from "@birbcrew/client/contract";
+import { githubRepositorySchema,jobCardSchema } from "@birbcrew/client/contract";
 import { canonicalDigest } from "./canonical-json.ts";
 import { codingJson } from "./coding-json.ts";
 import { JobStore } from "./job-store.ts";
@@ -16,8 +16,9 @@ import { jobWatchKey, jobWatchRegistration, jobWatchRecord, jobWatchRead, jobWat
 import { brokerWatchTarget } from "./job-watch-broker-contract.ts";
 import { codingContextEvidence } from "./pi-coding-context.ts";
 import { WatchModelRefused,watchModelRefusal } from "./job-watch-limit.ts";
-import { appendCodingWatchReference,parseCodingCheckpoint,CodingCapacityError } from "./pi-coding-state.ts";
+import { appendCodingWatchReference,parseCodingCheckpoint,settleCodingTool,CodingCapacityError } from "./pi-coding-state.ts";
 import { createCodingWatchReference,CodingWatchReferenceTooLarge } from "./pi-coding-watch-reference.ts";
+import { repositoryApprovalWaits } from "./job-approval-waits.ts";
 
 const watchColumns = `owner_id AS "ownerId",job_id AS "jobId",watch_id AS "watchId",registration,lifecycle,mode,
   revision::float8 AS revision,read_sequence::float8 AS "readSequence",active_read_id AS "activeReadId",active_cycle_id AS "activeCycleId",
@@ -415,6 +416,24 @@ export class JobWatch {
     return this.cycleBoundary(db,{ownerId:value.ownerId,jobId:value.jobId,watchId:origin.watchId,cycleId:origin.cycleId,
       ...(value.kind==="stop"?{kind:"stop",reason:value.reason}:{kind:"inspect"})});
   }
+  async interactionBoundary(db:PoolClient,input:unknown){
+    const value=codingJobKey.extend({episodeId:z.uuid(),nativeCallId:z.string().min(1).max(256)}).parse(input);
+    const job=await this.jobs.get(db,value.ownerId,value.jobId,true);
+    const {rows:[episode]}=await db.query("SELECT checkpoint FROM birbcrew_ts.job_episodes WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3",[value.ownerId,value.jobId,value.episodeId]);
+    const checkpoint=parseCodingCheckpoint(codingJson.read(episode?.checkpoint));
+    if(job.activeEpisode!==value.episodeId || !checkpoint.pending?.slots.some(slot=>slot.kind==="proposed" && slot.nativeCallId===value.nativeCallId))throw conflict();
+    const {rows:[row]}=await db.query(`SELECT e.watch_cycle_id AS "cycleId",c.watch_id AS "watchId",m.state->>'kind'='completed' AS completed
+      FROM birbcrew_ts.job_model_segments m JOIN birbcrew_ts.job_executions e ON e.job_id=m.job_id AND e.generation=m.generation AND e.worker_id=m.worker_id
+      LEFT JOIN birbcrew_ts.job_watch_cycles c ON c.cycle_id=e.watch_cycle_id
+      WHERE m.owner_id=$1 AND m.job_id=$2 AND m.episode_id=$3 AND m.segment_id=$4`,[value.ownerId,value.jobId,value.episodeId,checkpoint.segmentIds.at(-1)]);
+    if(!row || row.cycleId===null)return {kind:"ordinary" as const};
+    const origin=z.strictObject({cycleId:z.uuid(),watchId:z.uuid(),completed:z.boolean()}).parse(row);
+    if(!origin.completed)throw new OperationRefused("operation_busy");
+    const {rows:[owner]}=await db.query<{pending:boolean}>("SELECT pending FROM birbcrew_ts.job_watch_owner_boundary($1)",[origin.cycleId]);
+    const cancelled=owner.pending || job.desired!=="running" || ["paused","interrupted","stopped"].includes(job.execution.kind);
+    return this.cycleBoundary(db,{ownerId:value.ownerId,jobId:value.jobId,watchId:origin.watchId,cycleId:origin.cycleId,
+      ...(cancelled?{kind:"stop",reason:"cancelled"}:{kind:"inspect"})});
+  }
   async cycleBoundary(db:PoolClient,input:unknown){
     const target=jobWatchKey.extend({cycleId:z.uuid()}),value=z.discriminatedUnion("kind",[
       target.extend({kind:z.literal("inspect")}),target.extend({kind:z.literal("stop"),reason:jobWatchCycle.shape.stopReason.unwrap()}),
@@ -436,7 +455,8 @@ export class JobWatch {
   async settleCycle(db:PoolClient,input:unknown){
     const key=codingJobKey.parse(input),current=await this.currentCycle(db,key);if(!current)return {kind:"absent" as const};
     const {watch,cycle}=current,watchKey={...key,watchId:watch.watchId};
-    const boundary=await this.cycleBoundary(db,{...watchKey,cycleId:cycle.cycleId,kind:"inspect"}),job=await this.jobs.get(db,key.ownerId,key.jobId,true);
+    let boundary=await this.cycleBoundary(db,{...watchKey,cycleId:cycle.cycleId,kind:"inspect"});
+    const job=await this.jobs.get(db,key.ownerId,key.jobId,true);
     if((await db.query("SELECT 1 FROM birbcrew_ts.job_executions WHERE job_id=$1 AND state->>'kind'<>'released' LIMIT 1",[key.jobId])).rowCount)return {kind:"held" as const};
     const {rows:[unknown]}=await db.query<{operationId:string}>(`SELECT operation_id AS "operationId" FROM birbcrew_ts.job_operations
       WHERE job_id=$1 AND state->>'kind' IN ('dispatched','uncertain') AND linked_successor_id IS NULL ORDER BY created_at LIMIT 1`,[key.jobId]);
@@ -447,15 +467,43 @@ export class JobWatch {
     }
     if(job.execution.kind==="recovery_required" || (await db.query("SELECT 1 WHERE birbcrew_ts.job_has_holding_operation($1)",[key.jobId])).rowCount)return {kind:"held" as const};
     const {rows:[episode]}=await db.query("SELECT checkpoint FROM birbcrew_ts.job_episodes WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3",[key.ownerId,key.jobId,job.activeEpisode]);
-    const checkpoint=parseCodingCheckpoint(codingJson.read(episode?.checkpoint));
-    if(checkpoint.pending?.slots.some(slot=>slot.kind==="proposed"))return {kind:"held" as const};
-    const {rows:[owner]}=await db.query<{steered:boolean}>("SELECT steered FROM birbcrew_ts.job_watch_owner_boundary($1)",[cycle.cycleId]);
+    let checkpoint=parseCodingCheckpoint(codingJson.read(episode?.checkpoint));
+    const {rows:[owner]}=await db.query<{steered:boolean;pending:boolean}>("SELECT steered,pending FROM birbcrew_ts.job_watch_owner_boundary($1)",[cycle.cycleId]);
+    if(boundary.kind==="active" && (owner.pending || job.desired!=="running" || ["paused","interrupted","stopped"].includes(job.execution.kind)))
+      boundary=await this.cycleBoundary(db,{...watchKey,cycleId:cycle.cycleId,kind:"stop",reason:"cancelled"});
     const {rows:[model]}=await db.query<{state:unknown;segmentId:string}>(`SELECT m.state,m.segment_id AS "segmentId" FROM birbcrew_ts.job_model_segments m JOIN birbcrew_ts.job_executions e
       ON e.job_id=m.job_id AND e.generation=m.generation AND e.worker_id=m.worker_id WHERE e.watch_cycle_id=$1 ORDER BY e.generation DESC LIMIT 1`,[cycle.cycleId]);
     const rejection=model?watchModelRefusal.extend({kind:z.literal("watch_rejected")}).strip().safeParse(codingJson.read(model.state)):null;
     if(rejection?.success && rejection.data.cycleId!==cycle.cycleId)throw conflict();
     const refusal=rejection?.success?rejection.data.reason:null;
     const completed=model && checkpoint.segmentIds.at(-1)===model.segmentId && z.object({kind:z.literal("completed")}).safeParse(codingJson.read(model.state)).success;
+    if(checkpoint.pending?.slots.some(slot=>slot.kind==="proposed")){
+      // A released execution may retain questions and never-dispatched approval
+      // waits. Its completed model must own this exact Native batch before a
+      // cycle boundary can close it. Recovery cards are outside this batch.
+      if(boundary.kind!=="stopping" || !completed)return {kind:"held" as const};
+      const approvals=await repositoryApprovalWaits(db,key,checkpoint);
+      const proposed=checkpoint.pending.slots.filter(slot=>slot.kind==="proposed");
+      if(proposed.some(slot=>slot.toolName!=="ask_owner" && !approvals.some(card=>card.nativeCallId===slot.nativeCallId)))return {kind:"held" as const};
+      for(const card of approvals){
+        const delivered=await db.query(`UPDATE birbcrew_ts.job_operations SET delivered_at=clock_timestamp()
+          WHERE owner_id=$1 AND job_id=$2 AND operation_id=$3 AND watch_cycle_id=$4
+            AND state->>'kind'='cancelled' AND state->>'reason'='owner_approval' AND delivered_at IS NULL`,[key.ownerId,key.jobId,card.operationId,cycle.cycleId]);
+        if(delivered.rowCount!==1)throw conflict();
+      }
+      for(const slot of proposed)checkpoint=settleCodingTool(checkpoint,{role:"toolResult",toolCallId:slot.nativeCallId,toolName:slot.toolName,
+        timestamp:Date.now(),content:[{type:"text",text:slot.toolName==="ask_owner"?
+          `Repair ended (${boundary.reason}) before the owner answered.`:`Approval closed because this repair ended (${boundary.reason}). The original request did not run.`}],isError:true});
+      const {rows:cards}=await db.query(`SELECT card_id,version,body FROM birbcrew_ts.job_cards WHERE owner_id=$1 AND job_id=$2
+        AND episode_id=$3 AND native_call_id=ANY($4::text[]) AND closed_at IS NULL FOR UPDATE`,[key.ownerId,key.jobId,job.activeEpisode,proposed.map(slot=>slot.nativeCallId)]);
+      for(const row of cards){
+        const card=jobCardSchema.parse(codingJson.read(row.body));
+        if(card.kind==="recovery" || card.cardId!==row.card_id || card.version!==row.version || !proposed.some(slot=>slot.nativeCallId===card.nativeCallId))throw conflict();
+        await db.query("UPDATE birbcrew_ts.job_cards SET closed_at=clock_timestamp() WHERE owner_id=$1 AND job_id=$2 AND card_id=$3",[key.ownerId,key.jobId,card.cardId]);
+        await this.jobs.append(db,key.ownerId,key.jobId,"system",{kind:"card_closed",cardId:card.cardId,version:card.version,resolution:"expired"});
+      }
+      await db.query("UPDATE birbcrew_ts.job_episodes SET checkpoint=$4 WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3",[key.ownerId,key.jobId,job.activeEpisode,codingJson.stringify(checkpoint)]);
+    }
     const {rows:[publication]}=await db.query<{pushed:boolean}>(`SELECT EXISTS(SELECT 1 FROM birbcrew_ts.job_operations WHERE watch_cycle_id=$1
       AND kind='push_commit' AND state->>'kind'='completed' AND state->'result'->>'isError'='false'
       AND birbcrew_ts.job_result_acknowledged(runtime_result_receipt,effect_result_receipt)) AS pushed`,[cycle.cycleId]);
@@ -465,7 +513,7 @@ export class JobWatch {
         (completed && last?.role==="assistant" && last.stopReason==="stop") || publication.pushed?"completed":null);
     if(outcome===null)return {kind:"active" as const};
     await this.finish(db,{...watchKey,cycleId:cycle.cycleId,completion:{outcome}});
-    return {kind:"finished" as const,outcome,ownerSteered:owner.steered};
+    return {kind:"finished" as const,outcome,ownerSteered:owner.steered || owner.pending};
   }
 
   async requireModelInput(db:PoolClient,input:unknown){

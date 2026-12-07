@@ -10,6 +10,7 @@ import { parseCodingProposal } from "./job-tool-catalog.ts";
 import { codingCapacityCancellation } from "./pi-coding-capacity.ts";
 import { JobCodingCapacity } from "./job-coding-capacity.ts";
 import { canonicalDigest } from "./canonical-json.ts";
+import { JobWatch } from "./job-watch.ts";
 
 const scope = z.strictObject({ ownerId: z.string().min(1).max(256), jobId: z.uuid() });
 const source = scope.extend({ episodeId: z.uuid(), nativeCallId: utf8Text(256).min(1) });
@@ -73,6 +74,18 @@ export class JobQuestions {
     if (count.n >= 32) throw new OperationRefused("operation_busy");
     const card = questionCardSchema.parse({ kind: "question", cardId: randomUUID(), version: 1, operationId: randomUUID(), nativeCallId: value.nativeCallId,
       question: proposal.question, createdAt: new Date().toISOString(), expiresAt: null });
+    const watches=new JobWatch(),boundary=await watches.interactionBoundary(db,value);
+    if(boundary.kind==="stopping")return null;
+    if(boundary.kind==="active"){
+      const current=await watches.currentCycle(db,{ownerId:value.ownerId,jobId:value.jobId});
+      if(!current || current.cycle.cycleId!==boundary.cycleId)throw new OperationRefused("operation_conflict");
+      const target={ownerId:value.ownerId,jobId:value.jobId,watchId:current.watch.watchId,cycleId:boundary.cycleId};
+      const budget=await watches.reserveBudget(db,{...target,reservationId:card.operationId,kind:"tool",amount:1});
+      if(budget.kind!=="reserved"){
+        const reason=budget.kind==="exhausted" && (budget.reason==="tool_limit" || budget.reason==="timed_out")?budget.reason:"cancelled";
+        await watches.cycleBoundary(db,{...target,kind:"stop",reason});return null;
+      }
+    }
     await db.query(`INSERT INTO birbcrew_ts.job_cards(owner_id,job_id,card_id,version,body,episode_id,native_call_id) VALUES($1,$2,$3,$4,$5,$6,$7)`,
       [value.ownerId, value.jobId, card.cardId, card.version, codingJson.stringify(card), value.episodeId, value.nativeCallId]);
     await this.jobs.append(db, value.ownerId, value.jobId, "model", { kind: "card", card });
@@ -104,6 +117,7 @@ export class JobQuestions {
       AND payload->>'kind'='answer' AND payload->>'cardId'=$3 AND payload->>'version'=$4 LIMIT 1`, [value.jobId, receipt.admissionSequence, action.cardId, String(action.version)]);
     if (rowCount) throw new OperationRefused("operation_busy");
     await this.settled(db, value.jobId);
+    if((await new JobWatch().interactionBoundary(db,{ownerId:value.ownerId,jobId:value.jobId,episodeId:card.episodeId,nativeCallId:card.nativeCallId})).kind==="stopping")return reject("Repair cycle ended");
     let expired = false;
     if (card.body.expiresAt !== null) {
       const { rows: [deadline] } = await db.query(`SELECT $1::timestamptz<=clock_timestamp() AS expired`, [card.body.expiresAt]);

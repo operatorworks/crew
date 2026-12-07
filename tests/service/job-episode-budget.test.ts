@@ -61,6 +61,7 @@ test("real model starts and offered answer reservations count once, including ac
   await f.store.transaction(db => f.models.complete(db, started.completion));
   assert.equal((await read()).used, 2); assert.equal(planCodingSettlement(started.completion.checkpoint).kind, "admit");
   const first = await f.store.transaction(db => questions.open(db, { ...key, episodeId: f.input.episodeId, nativeCallId: "first" }));
+  assert.ok(first);
   await f.store.transaction(db => questions.open(db, { ...key, episodeId: f.input.episodeId, nativeCallId: "first" }));
   await f.store.transaction(db => questions.open(db, { ...key, episodeId: f.input.episodeId, nativeCallId: "second" }));
   assert.equal((await read()).used, 4); assert.equal((await read()).answerAdmissions, 2);

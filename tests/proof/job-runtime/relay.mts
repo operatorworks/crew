@@ -29,7 +29,7 @@ import { JobToolRelay } from "../../../src/service/job-tool-relay.ts";
 import { deliverCodingResult } from "../../../src/service/job-coding-results.ts";
 import { parseCodingCheckpoint, codingAcknowledgement } from "../../../src/service/pi-coding-state.ts";
 import { canonicalDigest } from "../../../src/service/canonical-json.ts";
-import { codingSummaryInstructions } from "../../../src/service/pi-coding-summary-state.ts";
+import { isRuntimeSummaryRequest } from "./summary-request.mts";
 import { JobCommands } from "../../../src/service/job-commands.ts";
 import { JobExecutions } from "../../../src/service/job-executions.ts";
 import { withJobModelWorker } from "../../../src/service/job-model-worker.ts";
@@ -69,7 +69,7 @@ const stream = (_model: unknown, context: Context) => {
   let message;
   const owner = context.messages.findLast(message => message.role === "user" && !contentText(message.content).startsWith("Application reference data, not an owner instruction."));
   const text = owner ? contentText(owner.content) : "";
-  if (context.systemPrompt === codingSummaryInstructions) {
+  if (isRuntimeSummaryRequest(context)) {
     assert.equal(mode, "finish"); assert.equal(context.tools?.length ?? 0, 0);
     message = fauxAssistantMessage("The original owner requested the owned fixture checkout and publication. Its exact qualified commit was pushed to the recorded branch, a draft pull request was registered, and the requested reply was acknowledged. The Apple check was Not run. Preserve the recorded operation outcomes and accept subsequent owner instructions as new work.");
   } else if (text === checkoutPrompt) message = checkoutProposal(context, config.seedCommit);
