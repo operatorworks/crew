@@ -5,6 +5,10 @@ set -Eeuo pipefail
   echo 'Daemon activation fixture requires the owned ephemeral Ubuntu CI VM' >&2; exit 1;
 }
 [[ -n ${RUNNER_TEMP:-} && -d $RUNNER_TEMP/crew-install-fixture && ! -L $RUNNER_TEMP && ! -e /opt/crew ]]
+# Hosted runners make /opt world-writable. Only this guarded disposable host
+# receives the protected parent layout required on the reference VM.
+[[ -d /opt && ! -L /opt && $(stat -c %u /opt) == 0 ]]
+chmod 0755 /opt
 crew_fixture=$RUNNER_TEMP/crew-install-fixture
 cleanup() {
   local status=$?
