@@ -13,6 +13,7 @@ struct NativeFixtures: Decodable, Sendable {
     let events: [Components.Schemas.JobEvent]
     let commands: [Command]
     let artifacts: [Components.Schemas.JobArtifact]
+    let notifications: Components.Schemas.NotificationInbox
     static func load() throws -> Self {
         let url = try #require(Bundle.module.url(forResource: "native", withExtension: "json", subdirectory: "Fixtures"))
         return try CrewJSON.decoder().decode(Self.self, from: Data(contentsOf: url))
@@ -32,6 +33,10 @@ struct NativeFixtures: Decodable, Sendable {
     let fixture = try NativeFixtures.load()
     #expect(fixture.version == 1)
     #expect(fixture.snapshots.count == 19)
+    #expect(fixture.notifications.unreadCount == 1)
+    #expect(fixture.notifications.items.first?.kind == .question)
+    #expect(fixture.notifications.items.first?.read == false)
+    #expect(try ContractValidation.identifier(fixture.notifications.serverId) == fixture.notifications.serverId)
     for snapshot in fixture.snapshots {
         try ContractValidation.snapshot(snapshot.value, jobID: fixture.id("job"))
         let roundtrip = try CrewJSON.decoder().decode(Components.Schemas.JobSnapshot.self, from: CrewJSON.encoder().encode(snapshot.value))

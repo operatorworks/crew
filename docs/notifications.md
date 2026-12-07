@@ -47,6 +47,12 @@ Restore activation revokes captured devices, clears registrations, and cancels p
 
 `tests/service/job-notifications.test.ts` uses an owned TLS HTTP/2 server and generated test signing keys. It checks signed provider requests, destination restrictions, retries, registration rotation, stale invalid-token responses, replay, revocation, and unread isolation. The recovery suite performs an actual PostgreSQL archive and restore with an in-flight notification.
 
-Native permission prompts, registration callbacks, signed entitlements, and authenticated tap navigation remain implementation work. Real signed-device delivery on Mac, iPhone, and iPad is an outstanding release check. Local fixtures and simulator notification injection do not qualify Apple delivery.
+Native apps expose an Updates inbox and device notification controls. Permission denial preserves the inbox and every job action. App delegates request fresh Apple tokens on launch after authorization and forward confirmations through the authenticated API. Tokens stay in memory. Opt-out unregisters delivery without changing jobs.
+
+A tap validates the paired device and obtains the configured server's identity through a fresh authenticated inbox request. It then fetches current job state. Foreign-device hints stop before network access; foreign-server hints cannot open a job. Revoked credentials clear the connection. Taps never submit job commands or mark notifications read automatically.
+
+`CREW_APNS_ENVIRONMENT` supplies both the app's entitlement and its public environment declaration. Debug uses `development`, which maps to the sandbox API; Release uses `production`. Signed builds require a matching Apple profile and enabled App ID. The current Xcode fixture build disables code signing.
+
+Portable Swift tests qualify hint validation, authenticated navigation, revocation, registration, and unread markers. A fixture UI journey covers denied permission and opening an update. Actual Apple callback execution and real signed-device delivery on Mac, iPhone, and iPad remain outstanding release checks. Local fixtures and simulator notification injection do not qualify Apple delivery.
 
 The APNs protocol follows Apple's [request format](https://developer.apple.com/documentation/usernotifications/sending-notification-requests-to-apns), [response rules](https://developer.apple.com/documentation/usernotifications/handling-notification-responses-from-apns), and [provider token contract](https://developer.apple.com/documentation/usernotifications/establishing-a-token-based-connection-to-apns).

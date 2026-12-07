@@ -96,6 +96,14 @@ struct CrewSettingsView: View {
                         }
                     }
                 }
+                Section("Notifications") {
+                    Text(workspace.pushDelivery.description).accessibilityIdentifier("push-delivery-status")
+                    Button("Enable push notifications") { Task { await workspace.enableNotifications() } }
+                        .accessibilityIdentifier("enable-notifications")
+                    Button("Turn off push in Crew") { Task { await workspace.disableNotifications() } }
+                        .accessibilityIdentifier("disable-notifications")
+                    Text("Your jobs and in-app updates work with notifications off.").font(.caption).foregroundStyle(.secondary)
+                }
                 Section("Pair another device") {
                     if let invitation = workspace.invitation {
                         Text(verbatim: invitation).font(.system(.body, design: .monospaced)).textSelection(.enabled).privacySensitive()

@@ -39,6 +39,7 @@ private struct PreviewArchive: Sendable {
         output["listDevices"] = try JSONSerialization.data(withJSONObject: ["devices": [["deviceId": deviceID, "name": "Preview device", "platform": "ios", "createdAt": timestamp, "lastSeenAt": timestamp, "revokedAt": NSNull()]]])
         output["listModels"] = try JSONSerialization.data(withJSONObject: ["models": [["profileId": profile, "engine": "pi", "provider": "opencode-go", "modelId": "glm-5.3", "descriptorDigest": String(repeating: "b", count: 64), "protocol": "openai-completions", "readiness": "ready", "checkedAt": timestamp]]])
         output["jobHistory"] = Data("{\"events\":[],\"next\":null}".utf8)
+        if let notifications = root["notifications"] { output["notificationInbox"] = try JSONSerialization.data(withJSONObject: notifications) }
         var files: [String: Data] = [:]
         for artifact in root["artifacts"] as? [[String: Any]] ?? [] {
             guard let id = artifact["artifactId"] as? String else { throw CrewFailure.invalidInput }
@@ -84,6 +85,8 @@ private actor PreviewHTTP: ClientTransport {
             }
             page.append(Data(("],\"next\":" + (end < 40 ? String(end) : "null") + "}").utf8))
             status = 200; data = page
+        } else if operationID == "markNotificationsRead", let body {
+            status = 200; data = try await Data(collecting: body, upTo: 1_024)
         } else if operationID == "jobArtifact", let id = request.path?.split(separator: "/").last, let artifact = archive.artifacts[String(id)] {
             status = 200; data = artifact
         } else if let response = archive.responses[operationID] { status = 200; data = response }

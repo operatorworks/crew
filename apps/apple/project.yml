@@ -8,6 +8,11 @@ settings:
     SWIFT_STRICT_CONCURRENCY: complete
     CODE_SIGNING_ALLOWED: "NO"
     GENERATE_INFOPLIST_FILE: "YES"
+  configs:
+    Debug:
+      CREW_APNS_ENVIRONMENT: development
+    Release:
+      CREW_APNS_ENVIRONMENT: production
 packages:
   CrewKit:
     path: CrewKit
@@ -27,11 +32,13 @@ targets:
         CFBundleDisplayName: Crew
         LSApplicationCategoryType: public.app-category.developer-tools
         NSLocalNetworkUsageDescription: Connect to your Crew server on your network.
+        CrewAPNSEnvironment: $(CREW_APNS_ENVIRONMENT)
     entitlements:
       path: .generated/CrewMac.entitlements
       properties:
         com.apple.security.app-sandbox: true
         com.apple.security.network.client: true
+        com.apple.developer.aps-environment: $(CREW_APNS_ENVIRONMENT)
     dependencies:
       - package: CrewKit
         product: CrewCore
@@ -55,6 +62,11 @@ targets:
         CFBundleDisplayName: Crew
         UILaunchScreen: {}
         NSLocalNetworkUsageDescription: Connect to your Crew server on your network.
+        CrewAPNSEnvironment: $(CREW_APNS_ENVIRONMENT)
+    entitlements:
+      path: .generated/CrewIOS.entitlements
+      properties:
+        aps-environment: $(CREW_APNS_ENVIRONMENT)
     dependencies:
       - package: CrewKit
         product: CrewCore

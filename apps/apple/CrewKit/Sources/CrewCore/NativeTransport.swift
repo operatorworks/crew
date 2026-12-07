@@ -15,6 +15,7 @@ struct NativeTransport: ClientTransport {
         "pairDevice": 201, "createPairing": 201, "listDevices": 200,
         "revokeDevice": 200, "registerPush": 200, "unregisterPush": 200,
         "listModels": 200, "createMember": 201, "listMembers": 200,
+        "notificationInbox": 200, "markNotificationsRead": 200,
     ]
 
     func send(_ original: HTTPRequest, body: HTTPBody?, baseURL: URL, operationID: String) async throws -> (HTTPResponse, HTTPBody?) {

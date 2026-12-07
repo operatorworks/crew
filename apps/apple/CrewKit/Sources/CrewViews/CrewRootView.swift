@@ -12,7 +12,7 @@ public struct CrewRootView: View {
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
     #endif
-    private enum Sheet: String, Identifiable { case settings, agent, job; var id: String { rawValue } }
+    private enum Sheet: String, Identifiable { case settings, agent, job, notifications; var id: String { rawValue } }
     public init(workspace: CrewWorkspace, preferences: UserDefaults = .standard) { self.workspace = workspace; self.preferences = preferences }
     public var body: some View {
         Group {
@@ -22,9 +22,13 @@ public struct CrewRootView: View {
         .onChange(of: workspace.phase) { _, value in
             if value != .connected { sheet = nil; selectedJob = nil; selectedAgent = nil }
         }
+        .onChange(of: workspace.notificationNavigation) { _, value in
+            if let value { sheet = nil; selectedAgent = nil; selectedJob = value.jobID }
+        }
         .sheet(item: $sheet) { item in
             switch item {
             case .settings: CrewSettingsView(workspace: workspace, preferences: preferences)
+            case .notifications: CrewNotificationsView(workspace: workspace)
             case .agent: CrewAgentForm(workspace: workspace)
             case .job: CrewJobForm(workspace: workspace) { selectedJob = $0 }
             }
@@ -52,6 +56,11 @@ public struct CrewRootView: View {
     }
     private var sidebar: some View {
         List {
+            Section {
+                Button("Updates (\(workspace.notificationInbox?.unreadCount ?? 0) unread)", systemImage: "bell") { sheet = .notifications }
+                    .accessibilityIdentifier("notification-inbox")
+                if let notice = workspace.notificationNotice { Text(verbatim: notice).font(.caption).foregroundStyle(.secondary) }
+            }
             if let notice = workspace.featureNotice { Section { Text(verbatim: notice).foregroundStyle(.secondary) } }
             if let error = workspace.error { Section { Text(verbatim: error).foregroundStyle(.red) } }
             Section("Agents") {

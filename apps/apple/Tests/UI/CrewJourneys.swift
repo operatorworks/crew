@@ -5,13 +5,14 @@ import XCTest
     private let previewSession = UUID().uuidString
     private let jobID = "10000000-0000-4000-8000-000000000001"
     override func setUpWithError() throws { continueAfterFailure = false }
-    private func launch(_ scenario: String) {
-        app.launchArguments = ["--crew-fixture", scenario]
+    private func launch(_ scenario: String, selectJob: Bool = true, arguments: [String] = []) {
+        app.launchArguments = ["--crew-fixture", scenario] + arguments
         app.launchEnvironment["CREW_PREVIEW_SESSION"] = previewSession
         app.launch()
         XCTAssertTrue(app.staticTexts["preview-banner"].waitForExistence(timeout: 20))
         let job = app.buttons["job-" + jobID]
         XCTAssertTrue(job.waitForExistence(timeout: 20))
+        if !selectJob { return }
         job.tap()
         XCTAssertTrue(app.staticTexts["execution-state"].waitForExistence(timeout: 20))
         capture("Initial " + scenario)
@@ -105,5 +106,18 @@ import XCTest
         XCTAssertTrue(app.staticTexts["job-error"].waitForExistence(timeout: 20))
         XCTAssertNotEqual(text(app.staticTexts["execution-state"]), "Stopped")
         XCTAssertFalse(app.buttons["control-stop"].isEnabled)
+    }
+    func testDeniedNotificationsPreserveInAppUpdatesAndOpenCurrentJob() {
+        launch("running", selectJob: false, arguments: ["--crew-notifications-denied"])
+        let inbox = app.buttons["notification-inbox"]
+        XCTAssertTrue(inbox.waitForExistence(timeout: 10)); inbox.tap()
+        let limitation = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", "denied", "denied")).firstMatch
+        XCTAssertTrue(limitation.waitForExistence(timeout: 10))
+        let update = app.buttons["notification-10000000-0000-4000-8000-000000000009"]
+        XCTAssertTrue(update.waitForExistence(timeout: 10)); update.tap()
+        XCTAssertTrue(app.staticTexts["execution-state"].waitForExistence(timeout: 20))
+        XCTAssertEqual(text(app.staticTexts["execution-state"]), "Working")
+        XCTAssertFalse(app.staticTexts["job-error"].exists)
+        capture("In-app updates with notification permission denied")
     }
 }

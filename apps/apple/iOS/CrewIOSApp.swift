@@ -1,6 +1,7 @@
 import SwiftUI
 
 @main struct CrewIOSApp: App {
+    @UIApplicationDelegateAdaptor(CrewAppDelegate.self) private var delegate
     @State private var application = CrewApplication()
     @Environment(\.scenePhase) private var phase
     var body: some Scene {

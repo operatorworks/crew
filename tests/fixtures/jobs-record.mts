@@ -6,6 +6,7 @@ import {EventEncoder} from '@ag-ui/encoder';
 import {EventType} from '@ag-ui/core';
 import {jobSnapshotSchema,jobEventSchema,jobCommandSchema,createJobSchema,jobArtifactSchema} from '../../packages/client/src/jobs.ts';
 import {createMemberSchema} from '../../packages/client/src/contract.ts';
+import {notificationInboxSchema} from '../../packages/client/src/notifications.ts';
 import {createHash} from 'node:crypto';
 import {canonical,canonicalDigest} from '../../src/service/canonical-json.ts';
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'../..');
@@ -73,7 +74,10 @@ for(const [name,repair,lastRepairOutcome,readFailure] of [
   job:{...job,work:name==="watch-recovery"?"blocked":"watching_pr",execution:name==="watch-recovery"?{kind:"recovery_required",operationId:ids.operation}:{kind:"idle"},
     pullRequest:"https://github.com/example/fixture/pull/17"},activeTools:[],watch:{...watchBase,repair,
       ...(lastRepairOutcome?{lastRepairOutcome}:{}),...(readFailure?{readFailure}:{})}})});
-const document=JSON.stringify({version:1,ids,snapshots,events,commands,artifacts},null,2)+'\n';
+const notifications=notificationInboxSchema.parse({serverId:'10000000-0000-4000-8000-000000000008',items:[{
+  notificationId:'10000000-0000-4000-8000-000000000009',jobId:ids.job,eventSequence:12,sequence:1,
+  kind:'question',createdAt:at,read:false}],unreadCount:1,next:null});
+const document=JSON.stringify({version:1,ids,snapshots,events,commands,artifacts,notifications},null,2)+'\n';
 const encoder=new EventEncoder();
 const stream=`id: 40\n${encoder.encode({type:EventType.STATE_SNAPSHOT,snapshot:base})}`;
 const watched=snapshots.find(snapshot=>snapshot.name==="watch-budget-wait");if(!watched)throw new Error("Missing watched snapshot fixture");

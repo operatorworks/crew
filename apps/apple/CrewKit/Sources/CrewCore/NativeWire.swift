@@ -7,6 +7,7 @@ public enum NativeWire {
         do {
             guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw CrewFailure.invalidResponse }
             switch operationID {
+            case "notificationInbox": try require(["next"], in: root)
             case "pairDevice": try require(["revokedAt"], in: root)
             case "listDevices":
                 guard let devices = root["devices"] as? [[String: Any]] else { throw CrewFailure.invalidResponse }

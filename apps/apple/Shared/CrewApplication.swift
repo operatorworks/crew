@@ -22,6 +22,7 @@ import SwiftUI
                 workspace = try PreviewConnection.make(data: Data(contentsOf: url), scenario: scenario,
                     directory: FileManager.default.temporaryDirectory.appending(path: "crew-preview-" + session.uuidString))
                 preview = true
+                if CommandLine.arguments.contains("--crew-notifications-denied") { workspace?.setPushDelivery(.denied) }
                 return
             }
             #endif
@@ -31,11 +32,17 @@ import SwiftUI
     }
     func launch() async {
         guard !started else { return }; started = true
+        if !preview, let workspace { CrewPushNotifications.shared.configure(workspace: workspace, preferences: preferences) }
         let address = preview ? "https://crew.example" : preferences.string(forKey: "crew.server")
         if let address { await workspace?.connect(address) }
+        await connected()
     }
     func background() async { await workspace?.flushDrafts(); workspace?.suspend() }
-    func foreground() async { await workspace?.refresh(); workspace?.resume() }
+    func foreground() async { await workspace?.refresh(); workspace?.resume(); await connected() }
+    func connected() async {
+        await workspace?.refreshNotifications()
+        if !preview { await CrewPushNotifications.shared.synchronize() }
+    }
 }
 
 struct CrewApplicationView: View {
@@ -43,7 +50,12 @@ struct CrewApplicationView: View {
     var body: some View {
         VStack(spacing: 0) {
             if application.preview { Text("Preview data · no server connected").font(.caption).padding(6).frame(maxWidth: .infinity).background(Color.accentColor.opacity(0.15)).accessibilityIdentifier("preview-banner") }
-            if let workspace = application.workspace { CrewRootView(workspace: workspace, preferences: application.preferences) }
+            if let workspace = application.workspace {
+                CrewRootView(workspace: workspace, preferences: application.preferences)
+                    .onChange(of: workspace.phase) { _, phase in
+                        if phase == .connected { Task { await application.connected() } }
+                    }
+            }
             else { ContentUnavailableView("Unable to start Crew", systemImage: "exclamationmark.triangle", description: Text(verbatim: application.error ?? "Check your device and try again.")) }
         }.task { await application.launch() }
     }

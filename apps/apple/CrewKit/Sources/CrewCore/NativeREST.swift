@@ -90,6 +90,55 @@ public actor NativeREST {
             return values
         }
     }
+    public func notifications(before: Int? = nil, limit: Int = 50) async throws -> Components.Schemas.NotificationInbox {
+        guard (1...100).contains(limit) else { throw CrewFailure.invalidInput }
+        if let before, !(1...ContractValidation.maximumSequence).contains(before) { throw CrewFailure.invalidInput }
+        return try await perform { client in
+            let value = try await client.notificationInbox(.init(query: .init(before: before, limit: limit))).ok.body.json
+            _ = try ContractValidation.identifier(value.serverId)
+            try ContractValidation.sequence(value.unreadCount)
+            guard value.items.count <= limit, Set(value.items.map(\.notificationId)).count == value.items.count,
+                  value.unreadCount >= value.items.filter({ !$0.read }).count else { throw CrewFailure.invalidResponse }
+            var previous = before
+            for item in value.items {
+                _ = try ContractValidation.identifier(item.notificationId)
+                _ = try ContractValidation.identifier(item.jobId)
+                try ContractValidation.sequence(item.eventSequence)
+                guard item.eventSequence > 0, (1...ContractValidation.maximumSequence).contains(item.sequence),
+                      previous.map({ item.sequence < $0 }) ?? true else { throw CrewFailure.invalidResponse }
+                previous = item.sequence
+            }
+            if let next = value.next {
+                guard next == value.items.last?.sequence else { throw CrewFailure.invalidResponse }
+            }
+            return value
+        }
+    }
+    public func markNotificationsRead(jobID: String, through: Int) async throws -> Components.Schemas.MarkNotificationsRead {
+        let id = try ContractValidation.identifier(jobID)
+        guard (0...ContractValidation.maximumSequence).contains(through) else { throw CrewFailure.invalidInput }
+        return try await perform { client in
+            let value = try await client.markNotificationsRead(.init(body: .json(.init(jobId: id, through: through)))).ok.body.json
+            guard value.jobId == id, value.through >= through else { throw CrewFailure.invalidResponse }
+            try ContractValidation.sequence(value.through)
+            return value
+        }
+    }
+    public func registerPush(token: Data, topic: String, environment: String) async throws {
+        guard (32...100).contains(token.count),
+              let topic = Components.Schemas.RegisterPushBody.TopicPayload(rawValue: topic),
+              let environment = Components.Schemas.RegisterPushBody.EnvironmentPayload(rawValue: environment) else { throw CrewFailure.invalidInput }
+        let body = Components.Schemas.RegisterPushBody(token: token.map { String(format: "%02x", $0) }.joined(), topic: topic, environment: environment)
+        try await registerPush(body)
+    }
+    public func openNotification(_ hint: NotificationHint) async throws -> Components.Schemas.JobSnapshot {
+        // Match the paired device before network access. The fresh authenticated
+        // inbox binds the configured endpoint to its installation identity.
+        guard try await session.deviceID() == hint.deviceId else { throw CrewFailure.invalidInput }
+        let inbox = try await notifications(limit: 1)
+        guard inbox.serverId == hint.serverId else { throw CrewFailure.invalidInput }
+        return try await snapshot(jobID: hint.jobId)
+    }
     public func jobs(after: String? = nil, limit: Int = 100) async throws -> Components.Schemas.ListJobsResponse {
         guard (1...100).contains(limit) else { throw CrewFailure.invalidInput }
         let after = try after.map(ContractValidation.identifier)
@@ -155,7 +204,8 @@ public actor NativeREST {
         }
     }
     public func registerPush(_ value: Components.Schemas.RegisterPushBody) async throws {
-        guard (64...200).contains(value.token.utf8.count), value.token.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { throw CrewFailure.invalidInput }
+        guard (64...200).contains(value.token.utf8.count), value.token.utf8.count % 2 == 0,
+              value.token.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { throw CrewFailure.invalidInput }
         try await perform(mutation: true) { client in
             let result = try await client.registerPush(.init(body: .json(value))).ok.body.json
             guard result.registered else { throw CrewFailure.invalidResponse }

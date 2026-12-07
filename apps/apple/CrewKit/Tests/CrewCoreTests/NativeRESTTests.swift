@@ -68,6 +68,100 @@ private func deviceJSON(id: String, name: String = "Fixture phone", revoked: Boo
     try JSONSerialization.data(withJSONObject: ["deviceId": id, "name": name, "platform": "ios", "createdAt": "2026-12-01T12:00:00.000Z", "lastSeenAt": "2026-12-01T12:00:00.000Z", "revokedAt": revoked ? "2026-12-01T13:00:00.000Z" : NSNull()])
 }
 
+private func notificationHint(serverID: String, deviceID: String, jobID: String, version: Any = 1) throws -> NotificationHint {
+    try NotificationHint(data: JSONSerialization.data(withJSONObject: ["version": version, "serverId": serverID, "deviceId": deviceID,
+        "jobId": jobID, "notificationId": UUID().uuidString.lowercased()]))
+}
+
+@Test func notificationTapChecksCurrentServerAndDeviceThenFetchesStateWithoutSendingACommand() async throws {
+    let fixture = try NativeFixtures.load(), serverID = UUID().uuidString.lowercased()
+    let deviceID = try fixture.id("device"), jobID = try fixture.id("job")
+    let snapshot = try #require(fixture.snapshots.first).value
+    let url = try #require(Bundle.module.url(forResource: "native", withExtension: "json", subdirectory: "Fixtures"))
+    let root = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+    let snapshotData = try JSONSerialization.data(withJSONObject: #require((root["snapshots"] as? [[String: Any]])?.first?["value"]))
+    let inboxData = try JSONSerialization.data(withJSONObject: ["serverId": serverID, "items": [], "unreadCount": 0, "next": NSNull()])
+    let http = TestHTTP { call in
+        #expect(call.body == nil)
+        switch call.operation {
+        case "notificationInbox": return json(200, inboxData)
+        case "job": return json(200, snapshotData)
+        default: Issue.record("A notification submitted an unexpected operation"); throw CrewFailure.invalidInput
+        }
+    }
+    let rest = NativeREST(session: try session(TestVault(active(fixture))), transport: http)
+    let hint = try notificationHint(serverID: serverID, deviceID: deviceID, jobID: jobID)
+    #expect(try await rest.openNotification(hint) == snapshot)
+    #expect(await http.calls.map(\.operation) == ["notificationInbox", "job"])
+    let foreignDevice = try notificationHint(serverID: serverID, deviceID: UUID().uuidString.lowercased(), jobID: jobID)
+    await #expect(throws: CrewFailure.invalidInput) { try await rest.openNotification(foreignDevice) }
+    #expect(await http.calls.count == 2)
+    let foreignServer = try notificationHint(serverID: UUID().uuidString.lowercased(), deviceID: deviceID, jobID: jobID)
+    await #expect(throws: CrewFailure.invalidInput) { try await rest.openNotification(foreignServer) }
+    #expect(await http.calls.map(\.operation) == ["notificationInbox", "job", "notificationInbox"])
+    #expect(throws: CrewFailure.invalidInput) { try notificationHint(serverID: serverID, deviceID: deviceID, jobID: jobID, version: 2) }
+    #expect(throws: CrewFailure.invalidInput) { try notificationHint(serverID: serverID, deviceID: deviceID, jobID: jobID, version: true) }
+    #expect(throws: CrewFailure.invalidInput) { try NotificationHint(data: Data(repeating: 32, count: 1_025)) }
+}
+
+@Test func notificationTapAfterRevocationClearsCredentialsAndNeverOpensCachedState() async throws {
+    let fixture = try NativeFixtures.load(), vault = try TestVault(active(fixture))
+    let http = TestHTTP { call in
+        #expect(call.operation == "notificationInbox")
+        return json(401, Data("{\"error\":\"authentication_required\"}".utf8))
+    }
+    let rest = NativeREST(session: try session(vault), transport: http)
+    let hint = try notificationHint(serverID: UUID().uuidString.lowercased(), deviceID: fixture.id("device"), jobID: fixture.id("job"))
+    await #expect(throws: CrewFailure.unauthenticated) { try await rest.openNotification(hint) }
+    #expect(await vault.stored == nil)
+    #expect(await http.calls.count == 1)
+}
+
+@Test func pushRegistrationAndUnreadMarkersUseOnlyTheirAuthenticatedRoutes() async throws {
+    let fixture = try NativeFixtures.load(), jobID = try fixture.id("job")
+    let http = TestHTTP { call in
+        switch call.operation {
+        case "registerPush":
+            let data = try #require(call.body)
+            let object = try #require(JSONSerialization.jsonObject(with: data) as? [String: String])
+            #expect(object == ["token": String(repeating: "ab", count: 32), "topic": "com.birbcrew.CrewIOS", "environment": "sandbox"])
+            return json(200, Data("{\"registered\":true}".utf8))
+        case "unregisterPush": return json(200, Data("{\"registered\":false}".utf8))
+        case "markNotificationsRead":
+            let value = try CrewJSON.decoder().decode(Components.Schemas.MarkNotificationsRead.self, from: #require(call.body))
+            #expect(value.jobId == jobID); #expect(value.through == 7)
+            return json(200, try CrewJSON.encoder().encode(value))
+        default: Issue.record("Unexpected notification mutation"); throw CrewFailure.invalidInput
+        }
+    }
+    let rest = NativeREST(session: try session(TestVault(active(fixture))), transport: http)
+    try await rest.registerPush(token: Data(repeating: 0xab, count: 32), topic: "com.birbcrew.CrewIOS", environment: "sandbox")
+    try await rest.unregisterPush()
+    #expect(try await rest.markNotificationsRead(jobID: jobID, through: 7).through == 7)
+    await #expect(throws: CrewFailure.invalidInput) { try await rest.registerPush(token: Data(repeating: 0xab, count: 32), topic: "other", environment: "sandbox") }
+    #expect(await http.calls.map(\.operation) == ["registerPush", "unregisterPush", "markNotificationsRead"])
+}
+
+#if DEBUG
+@MainActor @Test func deniedPushStillAllowsUnreadUpdatesAndAuthenticatedJobNavigation() async throws {
+    let url = try #require(Bundle.module.url(forResource: "native", withExtension: "json", subdirectory: "Fixtures"))
+    let directory = FileManager.default.temporaryDirectory.appending(path: "crew-notification-preview-" + UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let workspace = try PreviewConnection.make(data: Data(contentsOf: url), scenario: "running", directory: directory, hash: credentialDigest)
+    await workspace.connect("https://crew.example")
+    #expect(workspace.phase == .connected)
+    workspace.setPushDelivery(.denied)
+    await workspace.refreshNotifications()
+    let item = try #require(workspace.notificationInbox?.items.first)
+    #expect(workspace.notificationInbox?.unreadCount == 1)
+    await workspace.openNotification(item)
+    #expect(workspace.notificationNavigation?.jobID == item.jobId)
+    #expect(workspace.jobs.first?.desired == .running)
+    #expect(workspace.requests.isEmpty)
+    #expect(workspace.pushDelivery.description.contains("denied"))
+}
+#endif
+
 @Test func pairingPersistsBeforeNetworkOmitsBearerAndRecoversLostReply() async throws {
     let vault = TestVault(), credentials = try session(vault)
     let request = try await credentials.preparePairing(invitation: String(repeating: "A", count: 43), name: "Fixture phone", platform: .ios)

@@ -18,6 +18,29 @@ import OpenAPIRuntime
     public private(set) var featureNotice: String?
     public private(set) var busy = false
     public private(set) var invitation: String?
+    public private(set) var notificationInbox: Components.Schemas.NotificationInbox?
+    public private(set) var notificationNotice: String?
+    public private(set) var pushDelivery = PushDelivery.notEnabled
+    public struct NotificationNavigation: Equatable, Sendable {
+        public let id: UUID
+        public let jobID: String
+    }
+    public enum PushDelivery: Sendable {
+        case notEnabled, denied, registering, available, disabled, unavailable
+        public var description: String {
+            switch self {
+            case .notEnabled: "Push notifications are not enabled. All job updates remain available here."
+            case .denied: "Notifications are denied in system settings. All job updates remain available here."
+            case .registering: "Setting up notifications. All job updates remain available here."
+            case .available: "Push notifications are enabled on this device."
+            case .disabled: "Push notifications are off in Crew. All job updates remain available here."
+            case .unavailable: "Push delivery is currently unavailable. All job updates remain available here."
+            }
+        }
+    }
+    public private(set) var notificationNavigation: NotificationNavigation?
+    @ObservationIgnored public var authorizeNotifications: (@MainActor () async -> Void)?
+    @ObservationIgnored public var optOutOfNotifications: (@MainActor () async -> Void)?
     private let vault: any CrewCredentialVault
     private let directory: URL
     private let transport: any ClientTransport
@@ -30,6 +53,8 @@ import OpenAPIRuntime
     private var commands: NativeCommands?
     private var screens: [String: JobScreenModel] = [:]
     private var generation = 0
+    private var notificationReadRequest = 0
+    private var notificationOpenRequest = 0
 
     public init(vault: any CrewCredentialVault, directory: URL,
                 transport: any ClientTransport = LiveRESTTransport(), observer: any JobObserver = LiveJobObserver(),
@@ -47,7 +72,10 @@ import OpenAPIRuntime
         generation += 1
         let expected = generation
         busy = true; defer { if generation == expected { busy = false } }
-        await flushDrafts(); clearConnection(); session = nil; rest = nil; phase = .setup
+        await flushDrafts()
+        try? await rest?.unregisterPush()
+        guard generation == expected else { return }
+        clearConnection(); session = nil; rest = nil; phase = .setup
         do {
             let endpoint = try CrewEndpoint(address)
             let credentials = CredentialSession(endpoint: endpoint, vault: vault, digest: hash, secret: secret)
@@ -160,6 +188,107 @@ import OpenAPIRuntime
         screens[jobID] = screen
         return screen
     }
+    public func refreshNotifications(before: Int? = nil) async {
+        guard phase == .connected, let rest else { return }
+        let expected = generation
+        notificationReadRequest += 1
+        let request = notificationReadRequest
+        do {
+            let value = try await rest.notifications(before: before)
+            guard generation == expected, notificationReadRequest == request else { return }
+            // Pages replace the bounded inbox window; unreadCount remains global.
+            notificationInbox = value; notificationNotice = nil
+        } catch {
+            guard generation == expected else { return }
+            if (error as? CrewFailure) == .unauthenticated { authenticationLost(expected: expected) }
+            else if notificationReadRequest == request { notificationNotice = JobPresentation.failure(error) }
+        }
+    }
+    public func markNotificationRead(_ value: Components.Schemas.JobNotification) async {
+        guard phase == .connected, let rest else { return }
+        let expected = generation
+        notificationReadRequest += 1
+        do {
+            _ = try await rest.markNotificationsRead(jobID: value.jobId, through: value.eventSequence)
+            guard generation == expected else { return }
+            await refreshNotifications()
+        } catch {
+            guard generation == expected else { return }
+            notificationNotice = JobPresentation.failure(error)
+            if (error as? CrewFailure) == .unauthenticated { authenticationLost(expected: expected) }
+        }
+    }
+    public func openNotification(_ hint: NotificationHint) async {
+        guard phase == .connected, let rest else { return }
+        let expected = generation
+        notificationOpenRequest += 1
+        let request = notificationOpenRequest
+        do {
+            let snapshot = try await rest.openNotification(hint)
+            guard generation == expected, notificationOpenRequest == request else { return }
+            navigateToNotification(snapshot.job)
+        } catch {
+            guard generation == expected else { return }
+            notificationNotice = JobPresentation.failure(error)
+            if (error as? CrewFailure) == .unauthenticated { authenticationLost(expected: expected) }
+        }
+    }
+    public func openNotification(_ value: Components.Schemas.JobNotification) async {
+        guard phase == .connected, let rest else { return }
+        let expected = generation
+        notificationOpenRequest += 1
+        let request = notificationOpenRequest
+        do {
+            let snapshot = try await rest.snapshot(jobID: value.jobId)
+            guard generation == expected, notificationOpenRequest == request else { return }
+            navigateToNotification(snapshot.job)
+        } catch {
+            guard generation == expected else { return }
+            notificationNotice = JobPresentation.failure(error)
+            if (error as? CrewFailure) == .unauthenticated { authenticationLost(expected: expected) }
+        }
+    }
+    private func navigateToNotification(_ job: Components.Schemas.Job) {
+        if let index = jobs.firstIndex(where: { $0.jobId == job.jobId }) { jobs[index] = job }
+        else { jobs.insert(job, at: 0); jobs = Array(jobs.prefix(100)) }
+        notificationNotice = nil
+        notificationNavigation = .init(id: UUID(), jobID: job.jobId)
+    }
+    public func setPushDelivery(_ state: PushDelivery) { pushDelivery = state }
+    public func enableNotifications() async {
+        if let authorizeNotifications { await authorizeNotifications() }
+        else { pushDelivery = .unavailable }
+    }
+    public func disableNotifications() async {
+        if let optOutOfNotifications { await optOutOfNotifications() }
+        else { await unregisterPush() }
+    }
+    public func registerPush(token: Data, topic: String, environment: String) async {
+        guard phase == .connected, let rest else { return }
+        let expected = generation
+        do {
+            try await rest.registerPush(token: token, topic: topic, environment: environment)
+            guard generation == expected else { return }
+            pushDelivery = .available
+        } catch {
+            guard generation == expected else { return }
+            pushDelivery = .unavailable
+            if (error as? CrewFailure) == .unauthenticated { authenticationLost(expected: expected) }
+        }
+    }
+    public func unregisterPush() async {
+        guard phase == .connected, let rest else { return }
+        let expected = generation
+        do {
+            try await rest.unregisterPush()
+            guard generation == expected else { return }
+            pushDelivery = .disabled
+        } catch {
+            guard generation == expected else { return }
+            pushDelivery = .unavailable
+            if (error as? CrewFailure) == .unauthenticated { authenticationLost(expected: expected) }
+        }
+    }
     public func reconcile() async {
         let expected = generation
         do { try await commands?.reconcile() } catch { if generation == expected { report(error, expected: expected) } }
@@ -199,6 +328,7 @@ import OpenAPIRuntime
         let expected = generation
         busy = true; defer { if generation == expected { busy = false } }
         phase = .setup
+        try? await rest?.unregisterPush()
         await flushDrafts(); suspend(); await session?.invalidate()
         clearConnection(); session = nil; rest = nil; server = ""
     }
@@ -221,6 +351,7 @@ import OpenAPIRuntime
         if generation == expected { requests = values }
     }
     private func clearConnection() {
+        notificationInbox = nil; notificationNotice = nil; notificationNavigation = nil; pushDelivery = .notEnabled
         suspend(); screens = [:]; commands = nil; journal = nil; devices = []; models = []; members = []; jobs = []; requests = []; invitation = nil
     }
 }

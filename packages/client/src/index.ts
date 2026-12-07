@@ -16,6 +16,7 @@ import {
   jobIdSchema, commandIdSchema, deviceIdSchema, artifactIdSchema,
   createJobSchema, jobCommandSchema, pairDeviceSchema, pushRegistrationSchema,
   jobPageQuerySchema, historyQuerySchema,
+  notificationInboxQuerySchema,markNotificationsReadSchema,
   memberSubmitEnvelopeSchema,
   type ApprovalDetailIdentity,
   type OwnerApprovalDetail,
@@ -306,6 +307,14 @@ export class CrewClient {
   }
   async unregisterPush(options: CallOptions = {}) {
     return this.#call(routes.unregisterPush, { ...options, command: { kind: "push_removal" } });
+  }
+  async notifications(input: z.input<typeof notificationInboxQuerySchema> = {}, options: CallOptions = {}) {
+    const query=new URLSearchParams(Object.entries(notificationInboxQuerySchema.parse(input)).filter(([,value])=>value!==undefined).map(([key,value])=>[key,String(value)]));
+    return this.#call(routes.notificationInbox,{...options,query:query.toString()});
+  }
+  async markNotificationsRead(input: z.input<typeof markNotificationsReadSchema>, options: CallOptions = {}) {
+    const body=markNotificationsReadSchema.parse(input);
+    return this.#call(routes.markNotificationsRead,{...options,body,expect:value=>value.jobId===body.jobId && value.through>=body.through});
   }
   async createJob(memberId: string, input: z.input<typeof createJobSchema>, options: CallOptions = {}) {
     const body = createJobSchema.parse(input), member = uuid.parse(memberId);

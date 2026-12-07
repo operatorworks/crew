@@ -5,10 +5,11 @@ import {execFileSync} from 'node:child_process';
 import {Ajv2020} from 'ajv/dist/2020.js';
 import {z} from 'zod';
 import {jobSnapshotSchema,jobEventSchema,jobArtifactSchema} from '../../packages/client/src/jobs.ts';
+import {notificationInboxSchema} from '../../packages/client/src/notifications.ts';
 import {canonical,canonicalDigest} from '../../src/service/canonical-json.ts';
 const fixtures=z.strictObject({version:z.literal(1),ids:z.record(z.string(),z.string()),
  snapshots:z.array(z.strictObject({name:z.string(),value:jobSnapshotSchema})),events:z.array(jobEventSchema),
- commands:z.array(z.strictObject({name:z.string(),bodyCanonical:z.string(),payloadCanonical:z.string(),payloadDigest:z.string(),instructionDigest:z.string().optional()})),artifacts:z.array(jobArtifactSchema)});
+ commands:z.array(z.strictObject({name:z.string(),bodyCanonical:z.string(),payloadCanonical:z.string(),payloadDigest:z.string(),instructionDigest:z.string().optional()})),artifacts:z.array(jobArtifactSchema),notifications:notificationInboxSchema});
 
 test('committed synthetic fixtures match both wire validators and exact command digests',async()=>{
  const value=fixtures.parse(JSON.parse(await readFile(new URL('../fixtures/jobs/native.json',import.meta.url),'utf8')));
@@ -24,6 +25,12 @@ test('pinned-generator schema rewrites preserve nullable and recovery restrictio
  const original=JSON.parse(await readFile(new URL('../../packages/client/openapi.json',import.meta.url),'utf8'));
  const normalized=JSON.parse(execFileSync('python3',['tools/apple/normalize_openapi.py'],{cwd:new URL('../..',import.meta.url),input:JSON.stringify(original),maxBuffer:10*1024*1024,encoding:'utf8'}));
  const input=fixtures.parse(JSON.parse(await readFile(new URL('../fixtures/jobs/native.json',import.meta.url),'utf8')));
+ for(const doc of [original,normalized]){
+  const validate=new Ajv2020({strict:false,formats:{uuid:true,'date-time':true}}).compile({components:doc.components,$ref:'#/components/schemas/NotificationInbox'});
+  assert.equal(validate(input.notifications),true,JSON.stringify(validate.errors));
+  assert.equal(validate({...input.notifications,items:[{...input.notifications.items[0],kind:'unknown'}]}),false);
+  const {next,...missingCursor}=input.notifications;assert.equal(next,null);assert.equal(validate(missingCursor),false);
+ }
  const validators=[original,normalized].map(doc=>new Ajv2020({strict:false,formats:{uuid:true,'date-time':true,uri:true}}).compile({components:doc.components,$ref:'#/components/schemas/JobSnapshot'}));
  const artifactValidators=[original,normalized].map(doc=>new Ajv2020({strict:false,formats:{uuid:true}}).compile({components:doc.components,$ref:'#/components/schemas/JobArtifact'}));
  for(const validate of artifactValidators){

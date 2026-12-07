@@ -22,6 +22,10 @@ The observation reducer accepts complete official AG-UI `STATE_SNAPSHOT` frames 
 
 ## Verification
 
+The **Updates** inbox remains available when notification permission is denied. Open an update to fetch current job state; use **Mark read** to advance this device's unread position. **Devices and connection → Notifications** enables push or turns it off in Crew. These actions do not change job intent. Closing or backgrounding the app leaves jobs running.
+
+Push delivery needs the server's optional [APNs worker](../../docs/notifications.md) and a signed native build with a matching Apple profile. Debug entitlements and the app's public environment declaration use `development`; Release uses `production`. Build setting `CREW_APNS_ENVIRONMENT` supplies both values. Tokens are requested again at launch and are never cached on disk. Physical-device delivery remains a release gate.
+
 On a Mac with the selected Swift 6.2 toolchain:
 
 ```sh

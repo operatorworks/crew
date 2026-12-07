@@ -7,6 +7,7 @@ import { chmod,mkdtemp,readFile,rm,symlink,writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test,{type TestContext} from "node:test";
+import { CrewClient } from "@birbcrew/client";
 import { ApnsClient,type ApnsHint,type ApnsResult } from "../../src/service/apns.ts";
 import { JobNotificationDelivery } from "../../src/service/job-notification-delivery.ts";
 import { JobNotifications,enqueueJobNotification } from "../../src/service/job-notifications.ts";
@@ -61,6 +62,7 @@ test("authenticated inbox pagination and read markers submit no job commands",as
   const server=createDeviceGateway(f.store);server.listen(0,"127.0.0.1");await once(server,"listening");
   t.after(async()=>{server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));});
   const address=server.address();assert.ok(address && typeof address!=="string");const url=`http://127.0.0.1:${address.port}/v1/notifications`;
+  const client=new CrewClient({baseUrl:`http://127.0.0.1:${address.port}`,token:f.a.bearer,allowInsecureLoopback:true});
   const before=await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_commands");
   assert.equal((await fetch(url)).status,401);
   const response=await fetch(url+"?limit=1",{headers:{Authorization:f.a.header}});assert.equal(response.status,200);
@@ -68,8 +70,9 @@ test("authenticated inbox pagination and read markers submit no job commands",as
   const page=await fetch(url+"?limit=1&before="+body.next,{headers:{Authorization:f.a.header}});
   assert.notEqual((await page.json()).items[0].notificationId,body.items[0].notificationId);
   assert.equal((await fetch(url+"?unexpected=1",{headers:{Authorization:f.a.header}})).status,400);
-  const read=await fetch(url+"/read",{method:"PUT",headers:{Authorization:f.a.header},body:JSON.stringify({jobId:f.key.jobId,through:body.items[0].eventSequence})});
-  assert.equal(read.status,200);assert.equal((await f.inbox()).unreadCount,0);
+  assert.equal((await client.notifications({limit:1})).items[0].notificationId,body.items[0].notificationId);
+  const read=await client.markNotificationsRead({jobId:f.key.jobId,through:body.items[0].eventSequence});
+  assert.equal(read.through,body.items[0].eventSequence);assert.equal((await f.inbox()).unreadCount,0);
   assert.deepEqual((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_commands")).rows,before.rows);
 });
 
