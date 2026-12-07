@@ -99,7 +99,20 @@ export const jobMessageSchema = z.strictObject({messageId:utf8Text(256).min(1),r
   text:utf8Text(65_536),phase:z.enum(["partial","committed","abandoned"]),truncated:z.boolean()});
 export const jobToolSchema = z.strictObject({operationId:operationIdSchema,generation:sequenceSchema,name:utf8Text(200).min(1),
   phase:z.enum(["running","stopping","recovery_required"]),text:utf8Text(32_768),originalBytes:sequenceSchema,truncated:z.boolean()});
-export const jobSnapshotSchema = z.strictObject({job:jobSchema,cursor:sequenceSchema,observedAt:z.iso.datetime(),
+export const jobRepairOutcomeSchema=z.enum(["completed","timed_out","token_limit","tool_limit","cancelled","recovery_required"]);
+export const jobWatchRepairSchema=z.discriminatedUnion("kind",[
+  z.strictObject({kind:z.literal("watching")}),
+  z.strictObject({kind:z.literal("awaiting_read")}),
+  z.strictObject({kind:z.literal("repairing"),phase:z.enum(["queued","running","stopping"]),origin:z.enum(["automatic","owner"]),deadline:z.iso.datetime()}),
+  z.strictObject({kind:z.literal("retry_wait"),at:z.iso.datetime()}),
+  z.strictObject({kind:z.literal("budget_wait"),at:z.iso.datetime()}),
+  z.strictObject({kind:z.literal("recovery_required")}),
+]);
+export const jobWatchStatusSchema=z.strictObject({lifecycle:z.enum(["open","stopped","merged","closed_unmerged"]),
+  lastCheckedAt:z.iso.datetime().nullable(),nextCheckAt:z.iso.datetime(),
+  readFailure:z.enum(["unavailable","rate_limited","invalid_response","authorization_changed","response_too_large"]).optional(),
+  repair:jobWatchRepairSchema,lastRepairOutcome:jobRepairOutcomeSchema.optional()});
+export const jobSnapshotSchema = z.strictObject({job:jobSchema,cursor:sequenceSchema,observedAt:z.iso.datetime(),watch:jobWatchStatusSchema.optional(),
   messages:z.array(jobMessageSchema).max(100),activeTools:z.array(jobToolSchema).max(24),cards:z.array(jobCardSchema).max(32),
   omittedMessages:sequenceSchema,
 }).refine(snapshot => new Set(snapshot.messages.map(message=>message.messageId)).size === snapshot.messages.length,

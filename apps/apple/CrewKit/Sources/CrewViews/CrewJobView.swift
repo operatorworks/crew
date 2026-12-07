@@ -17,6 +17,7 @@ struct CrewJobView: View {
                     Text(verbatim: snapshot.job.title).font(.title2.bold())
                     Text(JobPresentation.execution(snapshot.job)).font(.headline).accessibilityIdentifier("execution-state")
                     Text(JobPresentation.work(snapshot.job)).foregroundStyle(.secondary)
+                    if let watch = snapshot.watch { watchStatus(watch) }
                     HStack {
                         Text("Observed \(snapshot.observedAt.formatted(date: .omitted, time: .standard))").font(.caption)
                         if let raw = snapshot.job.pullRequest, let url = URL(string: raw), url.scheme == "https", url.host == "github.com" { Link("Open pull request", destination: url) }
@@ -89,6 +90,25 @@ struct CrewJobView: View {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
+    }
+    @ViewBuilder private func watchStatus(_ watch: Components.Schemas.JobWatchStatus) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(JobPresentation.watchRepair(watch)).font(.subheadline.bold()).accessibilityIdentifier("pr-watch-status")
+            if let checked = watch.lastCheckedAt {
+                Text("Last successful PR check: \(checked.formatted(date: .abbreviated, time: .shortened))")
+            } else { Text("Waiting for the first successful PR check.") }
+            if watch.lifecycle == .open {
+                Text("Next scheduled check: \(watch.nextCheckAt.formatted(date: .abbreviated, time: .shortened))")
+            }
+            if let failure = JobPresentation.watchReadFailure(watch) { Text(failure) }
+            switch watch.repair {
+            case .case3(let repair): Text("Repair deadline: \(repair.deadline.formatted(date: .abbreviated, time: .shortened))")
+            case .case4(let retry): Text("Next repair eligible: \(retry.at.formatted(date: .abbreviated, time: .shortened))")
+            case .case5(let budget): Text("Repair budget resets: \(budget.at.formatted(date: .abbreviated, time: .shortened))")
+            default: EmptyView()
+            }
+            if let outcome = JobPresentation.watchOutcome(watch) { Text(outcome) }
+        }.font(.caption).foregroundStyle(.secondary)
     }
     private var standaloneArtifacts: [Components.Schemas.JobArtifact] {
         model.artifacts.filter { artifact in

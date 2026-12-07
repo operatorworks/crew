@@ -7,6 +7,7 @@ import { JobStore } from "./job-store.ts";
 import { JobRecoveryScopes } from "./job-recovery-scopes.ts";
 import { JobLinkedResults } from "./job-linked-results.ts";
 import { codingJobKey } from "./job-workflow-protocol.ts";
+import { readJobWatchStatus } from "./job-watch-status.ts";
 import { commandProgressFrame } from "./job-tool-progress-protocol.ts";
 import { toolProgressText } from "./job-tool-text.ts";
 
@@ -102,7 +103,8 @@ export class JobObservation {
       messages.unshift(message);
       if(size()>projectionLimit){messages.shift();break;}
     }
-    return jobSnapshotSchema.parse({job,cursor:job.latestEventSequence,observedAt:new Date().toISOString(),messages,activeTools,cards,omittedMessages:total-messages.length});
+    const watch=await readJobWatchStatus(db,key);
+    return jobSnapshotSchema.parse({job,cursor:job.latestEventSequence,observedAt:new Date().toISOString(),...(watch?{watch}:{}),messages,activeTools,cards,omittedMessages:total-messages.length});
   }
   async artifact(db:PoolClient,input:unknown) {
     const value=codingJobKey.extend({artifactId:z.uuid()}).parse(input);

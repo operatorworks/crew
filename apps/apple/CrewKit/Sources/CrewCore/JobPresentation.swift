@@ -3,6 +3,48 @@ import CrewAPI
 import Foundation
 
 public enum JobPresentation {
+    public static func watchRepair(_ watch: Components.Schemas.JobWatchStatus) -> String {
+        switch watch.lifecycle {
+        case .stopped: return "PR observation stopped"
+        case .merged: return "Pull request merged"
+        case .closedUnmerged: return "Pull request closed"
+        case .open: break
+        }
+        switch watch.repair {
+        case .case1: return "Watching pull request"
+        case .case2: return "Waiting for a fresh PR check"
+        case .case3(let repair):
+            switch repair.phase {
+            case .queued: return "Repair queued"
+            case .running: return repair.origin == .owner ? "Working on your repair batch" : "Repairing PR feedback"
+            case .stopping: return "Finishing repair cleanup"
+            }
+        case .case4: return "Waiting to retry repair"
+        case .case5: return "Waiting for repair budget"
+        case .case6: return "Recovery required"
+        }
+    }
+    public static func watchOutcome(_ watch: Components.Schemas.JobWatchStatus) -> String? {
+        switch watch.lastRepairOutcome {
+        case .completed: "Previous repair batch finished."
+        case .timedOut: "Previous repair reached its time limit."
+        case .tokenLimit: "Previous repair reached its model allowance."
+        case .toolLimit: "Previous repair reached its tool limit."
+        case .cancelled: "Previous repair batch was cancelled."
+        case .recoveryRequired: "Previous repair stopped for recovery."
+        case nil: nil
+        }
+    }
+    public static func watchReadFailure(_ watch: Components.Schemas.JobWatchStatus) -> String? {
+        switch watch.readFailure {
+        case .unavailable: "PR checks are temporarily unavailable."
+        case .rateLimited: "GitHub asked us to wait before checking again."
+        case .invalidResponse: "The latest PR check could not be read."
+        case .authorizationChanged: "Repository access changed. PR checks need attention."
+        case .responseTooLarge: "The latest PR response exceeded its reading limit."
+        case nil: nil
+        }
+    }
     public static func execution(_ job: Components.Schemas.Job) -> String {
         switch job.execution {
         case .case1(let state):

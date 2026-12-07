@@ -61,6 +61,7 @@ export class JobWatch {
     await db.query(`WITH changed AS (UPDATE birbcrew_ts.job_watches SET revision=revision+1 WHERE watch_id=$3 RETURNING revision)
       INSERT INTO birbcrew_ts.job_watch_wakeups(owner_id,job_id,watch_id,revision) SELECT $1,$2,$3,revision FROM changed
       ON CONFLICT(watch_id) DO UPDATE SET revision=excluded.revision`, [watch.ownerId, watch.jobId, watch.watchId]);
+    await this.jobs.observe(db,watch.ownerId,watch.jobId);
   }
   async get(db: PoolClient, input: unknown) { return (await this.lock(db, input)).watch; }
   async queueOwnerBatch(db:PoolClient,input:unknown){

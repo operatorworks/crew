@@ -31,7 +31,7 @@ struct NativeFixtures: Decodable, Sendable {
 @Test func sharedContractSnapshotsDecodeAndValidate() throws {
     let fixture = try NativeFixtures.load()
     #expect(fixture.version == 1)
-    #expect(fixture.snapshots.count == 12)
+    #expect(fixture.snapshots.count == 19)
     for snapshot in fixture.snapshots {
         try ContractValidation.snapshot(snapshot.value, jobID: fixture.id("job"))
         let roundtrip = try CrewJSON.decoder().decode(Components.Schemas.JobSnapshot.self, from: CrewJSON.encoder().encode(snapshot.value))
@@ -50,6 +50,23 @@ struct NativeFixtures: Decodable, Sendable {
     let value = try CrewJSON.decoder().decode(Components.Schemas.JobSnapshot.self, from: snapshot.snapshot)
     #expect(value.cursor == 40)
     try ContractValidation.snapshot(value, jobID: value.job.jobId)
+}
+
+@Test func sharedWatchSnapshotKeepsItsBudgetAndStopReasonAcrossRESTAndAGUI() throws {
+    let fixture = try NativeFixtures.load()
+    let expected = try #require(fixture.snapshots.first { $0.name == "watch-budget-wait" }?.value)
+    let watch = try #require(expected.watch)
+    #expect(watch.lastRepairOutcome == .toolLimit)
+    guard case .case5(let budget) = watch.repair else { Issue.record("Missing repair budget state"); return }
+    #expect(budget.at > watch.nextCheckAt)
+    let url = try #require(Bundle.module.url(forResource: "watch-status", withExtension: "sse", subdirectory: "Fixtures"))
+    let frame = try String(contentsOf: url, encoding: .utf8)
+    let line = try #require(frame.split(separator: "\n").first { $0.hasPrefix("data: ") })
+    let event = try AGUIEventDecoder().decode(Data(line.dropFirst(6).utf8))
+    let snapshot = try #require(event as? StateSnapshotEvent)
+    let actual = try CrewJSON.decoder().decode(Components.Schemas.JobSnapshot.self, from: snapshot.snapshot)
+    #expect(actual == expected)
+    try ContractValidation.snapshot(actual, jobID: fixture.id("job"))
 }
 
 @Test func canonicalEncodingMatchesTypeScriptAndPreservesExactText() throws {

@@ -15,7 +15,9 @@ test('committed synthetic fixtures match both wire validators and exact command 
  for(const command of value.commands){assert.equal(canonical(JSON.parse(command.bodyCanonical)),command.bodyCanonical);assert.equal(canonicalDigest(JSON.parse(command.payloadCanonical)),command.payloadDigest);}
  const mirrored=await readFile(new URL('../../apps/apple/CrewKit/Tests/CrewCoreTests/Fixtures/native.json',import.meta.url));
  assert.deepEqual(mirrored,await readFile(new URL('../fixtures/jobs/native.json',import.meta.url)));
- assert.equal(value.snapshots.length,12);
+ assert.equal(value.snapshots.length,19);
+ const watchStream=await readFile(new URL('../fixtures/jobs/watch-status.sse',import.meta.url));
+ assert.deepEqual(watchStream,await readFile(new URL('../../apps/apple/CrewKit/Tests/CrewCoreTests/Fixtures/watch-status.sse',import.meta.url)));
 });
 
 test('pinned-generator schema rewrites preserve nullable and recovery restrictions',async()=>{
@@ -32,6 +34,10 @@ test('pinned-generator schema rewrites preserve nullable and recovery restrictio
  }
  for(const validate of validators){
   for(const {value} of input.snapshots) assert.equal(validate(value),true,JSON.stringify(validate.errors));
+  const watched=input.snapshots.find(item=>item.name==='watch-budget-wait')?.value;assert.ok(watched?.watch);
+  assert.equal(validate({...watched,watch:{...watched.watch,readFailure:'unknown'}}),false);
+  assert.equal(validate({...watched,watch:{...watched.watch,lastRepairOutcome:'unknown'}}),false);
+  assert.equal(validate({...watched,watch:{...watched.watch,repair:{kind:'budget_wait',at:null}}}),false);
   const recovery=input.snapshots.find(item=>item.name==='recovery')?.value;assert.ok(recovery);
   const card=recovery.cards[0];assert.equal(card.kind,'recovery');
   assert.equal(validate({...recovery,cards:[{...card,dispositions:['authorize_linked_operation']}]}),false);

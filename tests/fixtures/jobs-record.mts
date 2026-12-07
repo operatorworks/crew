@@ -60,14 +60,31 @@ for (const [index,kind] of ["push_commit","create_draft_pr","reply_to_pr"].entri
     scopeDigest:digest,workflowApproval:kind==="push_commit" ? {kind:"approve",scopeDigest:"c".repeat(64)} : {kind:"not_required"}}});
   commands.push({name:"authorize-new-"+kind,bodyCanonical:canonical(command),payloadCanonical:canonical(command.action),payloadDigest:canonicalDigest(command.action)});
 }
+const watchBase={lifecycle:"open",lastCheckedAt:at,nextCheckAt:"2026-12-01T12:01:00.000Z"};
+for(const [name,repair,lastRepairOutcome,readFailure] of [
+  ["watch-observing",{kind:"watching"},null,null],
+  ["watch-owner-queued",{kind:"awaiting_read"},null,null],
+  ["watch-repairing",{kind:"repairing",phase:"running",origin:"owner",deadline:"2026-12-01T12:20:00.000Z"},null,null],
+  ["watch-retry",{kind:"retry_wait",at:"2026-12-01T12:02:00.000Z"},"timed_out",null],
+  ["watch-budget-wait",{kind:"budget_wait",at:"2026-12-02T12:00:00.000Z"},"tool_limit",null],
+  ["watch-recovery",{kind:"recovery_required"},"recovery_required",null],
+  ["watch-rate-limit",{kind:"watching"},null,"rate_limited"],
+] as const)snapshots.push({name,value:jobSnapshotSchema.parse({...base,
+  job:{...job,work:name==="watch-recovery"?"blocked":"watching_pr",execution:name==="watch-recovery"?{kind:"recovery_required",operationId:ids.operation}:{kind:"idle"},
+    pullRequest:"https://github.com/example/fixture/pull/17"},activeTools:[],watch:{...watchBase,repair,
+      ...(lastRepairOutcome?{lastRepairOutcome}:{}),...(readFailure?{readFailure}:{})}})});
 const document=JSON.stringify({version:1,ids,snapshots,events,commands,artifacts},null,2)+'\n';
 const encoder=new EventEncoder();
 const stream=`id: 40\n${encoder.encode({type:EventType.STATE_SNAPSHOT,snapshot:base})}`;
+const watched=snapshots.find(snapshot=>snapshot.name==="watch-budget-wait");if(!watched)throw new Error("Missing watched snapshot fixture");
+const watchStream=`id: 40\n${encoder.encode({type:EventType.STATE_SNAPSHOT,snapshot:watched.value})}`;
 const outputs=new Map([
  ['tests/fixtures/jobs/native.json',document],
  ['tests/fixtures/jobs/snapshot.sse',stream],
  ['apps/apple/CrewKit/Tests/CrewCoreTests/Fixtures/native.json',document],
  ['apps/apple/CrewKit/Tests/CrewCoreTests/Fixtures/snapshot.sse',stream],
+ ['tests/fixtures/jobs/watch-status.sse',watchStream],
+ ['apps/apple/CrewKit/Tests/CrewCoreTests/Fixtures/watch-status.sse',watchStream],
 ]);
 for(const [path,content] of outputs){const absolute=resolve(root,path);if(process.argv.includes('--check')){if(await readFile(absolute,'utf8')!==content)throw new Error(`Stale native fixture: ${path}`);}else{await mkdir(dirname(absolute),{recursive:true});await writeFile(absolute,content);}}
 console.log(process.argv.includes('--check')?'Native fixtures are current':'Recorded synthetic native fixtures');

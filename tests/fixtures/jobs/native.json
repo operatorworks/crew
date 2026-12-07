@@ -719,6 +719,366 @@
         ],
         "omittedMessages": 3
       }
+    },
+    {
+      "name": "watch-observing",
+      "value": {
+        "job": {
+          "jobId": "10000000-0000-4000-8000-000000000001",
+          "memberId": "10000000-0000-4000-8000-000000000002",
+          "title": "Fixture issue",
+          "revision": 4,
+          "desired": "running",
+          "execution": {
+            "kind": "idle"
+          },
+          "work": "watching_pr",
+          "activeEpisode": "10000000-0000-4000-8000-000000000003",
+          "latestEventSequence": 40,
+          "repository": "example/fixture",
+          "branch": "crew/fixture",
+          "pullRequest": "https://github.com/example/fixture/pull/17"
+        },
+        "cursor": 40,
+        "observedAt": "2026-12-01T12:00:00.000Z",
+        "watch": {
+          "lifecycle": "open",
+          "lastCheckedAt": "2026-12-01T12:00:00.000Z",
+          "nextCheckAt": "2026-12-01T12:01:00.000Z",
+          "repair": {
+            "kind": "watching"
+          }
+        },
+        "messages": [
+          {
+            "messageId": "10000000-0000-4000-8000-000000000006",
+            "role": "owner",
+            "text": "  Fix https://github.com/example/fixture/issues/42\r\nKeep é and é distinct. 🐦\n  ",
+            "phase": "committed",
+            "truncated": false
+          },
+          {
+            "messageId": "model-1",
+            "role": "model",
+            "text": "I’m checking the fixture.",
+            "phase": "partial",
+            "truncated": false
+          }
+        ],
+        "activeTools": [],
+        "cards": [],
+        "omittedMessages": 3
+      }
+    },
+    {
+      "name": "watch-owner-queued",
+      "value": {
+        "job": {
+          "jobId": "10000000-0000-4000-8000-000000000001",
+          "memberId": "10000000-0000-4000-8000-000000000002",
+          "title": "Fixture issue",
+          "revision": 4,
+          "desired": "running",
+          "execution": {
+            "kind": "idle"
+          },
+          "work": "watching_pr",
+          "activeEpisode": "10000000-0000-4000-8000-000000000003",
+          "latestEventSequence": 40,
+          "repository": "example/fixture",
+          "branch": "crew/fixture",
+          "pullRequest": "https://github.com/example/fixture/pull/17"
+        },
+        "cursor": 40,
+        "observedAt": "2026-12-01T12:00:00.000Z",
+        "watch": {
+          "lifecycle": "open",
+          "lastCheckedAt": "2026-12-01T12:00:00.000Z",
+          "nextCheckAt": "2026-12-01T12:01:00.000Z",
+          "repair": {
+            "kind": "awaiting_read"
+          }
+        },
+        "messages": [
+          {
+            "messageId": "10000000-0000-4000-8000-000000000006",
+            "role": "owner",
+            "text": "  Fix https://github.com/example/fixture/issues/42\r\nKeep é and é distinct. 🐦\n  ",
+            "phase": "committed",
+            "truncated": false
+          },
+          {
+            "messageId": "model-1",
+            "role": "model",
+            "text": "I’m checking the fixture.",
+            "phase": "partial",
+            "truncated": false
+          }
+        ],
+        "activeTools": [],
+        "cards": [],
+        "omittedMessages": 3
+      }
+    },
+    {
+      "name": "watch-repairing",
+      "value": {
+        "job": {
+          "jobId": "10000000-0000-4000-8000-000000000001",
+          "memberId": "10000000-0000-4000-8000-000000000002",
+          "title": "Fixture issue",
+          "revision": 4,
+          "desired": "running",
+          "execution": {
+            "kind": "idle"
+          },
+          "work": "watching_pr",
+          "activeEpisode": "10000000-0000-4000-8000-000000000003",
+          "latestEventSequence": 40,
+          "repository": "example/fixture",
+          "branch": "crew/fixture",
+          "pullRequest": "https://github.com/example/fixture/pull/17"
+        },
+        "cursor": 40,
+        "observedAt": "2026-12-01T12:00:00.000Z",
+        "watch": {
+          "lifecycle": "open",
+          "lastCheckedAt": "2026-12-01T12:00:00.000Z",
+          "nextCheckAt": "2026-12-01T12:01:00.000Z",
+          "repair": {
+            "kind": "repairing",
+            "phase": "running",
+            "origin": "owner",
+            "deadline": "2026-12-01T12:20:00.000Z"
+          }
+        },
+        "messages": [
+          {
+            "messageId": "10000000-0000-4000-8000-000000000006",
+            "role": "owner",
+            "text": "  Fix https://github.com/example/fixture/issues/42\r\nKeep é and é distinct. 🐦\n  ",
+            "phase": "committed",
+            "truncated": false
+          },
+          {
+            "messageId": "model-1",
+            "role": "model",
+            "text": "I’m checking the fixture.",
+            "phase": "partial",
+            "truncated": false
+          }
+        ],
+        "activeTools": [],
+        "cards": [],
+        "omittedMessages": 3
+      }
+    },
+    {
+      "name": "watch-retry",
+      "value": {
+        "job": {
+          "jobId": "10000000-0000-4000-8000-000000000001",
+          "memberId": "10000000-0000-4000-8000-000000000002",
+          "title": "Fixture issue",
+          "revision": 4,
+          "desired": "running",
+          "execution": {
+            "kind": "idle"
+          },
+          "work": "watching_pr",
+          "activeEpisode": "10000000-0000-4000-8000-000000000003",
+          "latestEventSequence": 40,
+          "repository": "example/fixture",
+          "branch": "crew/fixture",
+          "pullRequest": "https://github.com/example/fixture/pull/17"
+        },
+        "cursor": 40,
+        "observedAt": "2026-12-01T12:00:00.000Z",
+        "watch": {
+          "lifecycle": "open",
+          "lastCheckedAt": "2026-12-01T12:00:00.000Z",
+          "nextCheckAt": "2026-12-01T12:01:00.000Z",
+          "repair": {
+            "kind": "retry_wait",
+            "at": "2026-12-01T12:02:00.000Z"
+          },
+          "lastRepairOutcome": "timed_out"
+        },
+        "messages": [
+          {
+            "messageId": "10000000-0000-4000-8000-000000000006",
+            "role": "owner",
+            "text": "  Fix https://github.com/example/fixture/issues/42\r\nKeep é and é distinct. 🐦\n  ",
+            "phase": "committed",
+            "truncated": false
+          },
+          {
+            "messageId": "model-1",
+            "role": "model",
+            "text": "I’m checking the fixture.",
+            "phase": "partial",
+            "truncated": false
+          }
+        ],
+        "activeTools": [],
+        "cards": [],
+        "omittedMessages": 3
+      }
+    },
+    {
+      "name": "watch-budget-wait",
+      "value": {
+        "job": {
+          "jobId": "10000000-0000-4000-8000-000000000001",
+          "memberId": "10000000-0000-4000-8000-000000000002",
+          "title": "Fixture issue",
+          "revision": 4,
+          "desired": "running",
+          "execution": {
+            "kind": "idle"
+          },
+          "work": "watching_pr",
+          "activeEpisode": "10000000-0000-4000-8000-000000000003",
+          "latestEventSequence": 40,
+          "repository": "example/fixture",
+          "branch": "crew/fixture",
+          "pullRequest": "https://github.com/example/fixture/pull/17"
+        },
+        "cursor": 40,
+        "observedAt": "2026-12-01T12:00:00.000Z",
+        "watch": {
+          "lifecycle": "open",
+          "lastCheckedAt": "2026-12-01T12:00:00.000Z",
+          "nextCheckAt": "2026-12-01T12:01:00.000Z",
+          "repair": {
+            "kind": "budget_wait",
+            "at": "2026-12-02T12:00:00.000Z"
+          },
+          "lastRepairOutcome": "tool_limit"
+        },
+        "messages": [
+          {
+            "messageId": "10000000-0000-4000-8000-000000000006",
+            "role": "owner",
+            "text": "  Fix https://github.com/example/fixture/issues/42\r\nKeep é and é distinct. 🐦\n  ",
+            "phase": "committed",
+            "truncated": false
+          },
+          {
+            "messageId": "model-1",
+            "role": "model",
+            "text": "I’m checking the fixture.",
+            "phase": "partial",
+            "truncated": false
+          }
+        ],
+        "activeTools": [],
+        "cards": [],
+        "omittedMessages": 3
+      }
+    },
+    {
+      "name": "watch-recovery",
+      "value": {
+        "job": {
+          "jobId": "10000000-0000-4000-8000-000000000001",
+          "memberId": "10000000-0000-4000-8000-000000000002",
+          "title": "Fixture issue",
+          "revision": 4,
+          "desired": "running",
+          "execution": {
+            "kind": "recovery_required",
+            "operationId": "10000000-0000-4000-8000-000000000004"
+          },
+          "work": "blocked",
+          "activeEpisode": "10000000-0000-4000-8000-000000000003",
+          "latestEventSequence": 40,
+          "repository": "example/fixture",
+          "branch": "crew/fixture",
+          "pullRequest": "https://github.com/example/fixture/pull/17"
+        },
+        "cursor": 40,
+        "observedAt": "2026-12-01T12:00:00.000Z",
+        "watch": {
+          "lifecycle": "open",
+          "lastCheckedAt": "2026-12-01T12:00:00.000Z",
+          "nextCheckAt": "2026-12-01T12:01:00.000Z",
+          "repair": {
+            "kind": "recovery_required"
+          },
+          "lastRepairOutcome": "recovery_required"
+        },
+        "messages": [
+          {
+            "messageId": "10000000-0000-4000-8000-000000000006",
+            "role": "owner",
+            "text": "  Fix https://github.com/example/fixture/issues/42\r\nKeep é and é distinct. 🐦\n  ",
+            "phase": "committed",
+            "truncated": false
+          },
+          {
+            "messageId": "model-1",
+            "role": "model",
+            "text": "I’m checking the fixture.",
+            "phase": "partial",
+            "truncated": false
+          }
+        ],
+        "activeTools": [],
+        "cards": [],
+        "omittedMessages": 3
+      }
+    },
+    {
+      "name": "watch-rate-limit",
+      "value": {
+        "job": {
+          "jobId": "10000000-0000-4000-8000-000000000001",
+          "memberId": "10000000-0000-4000-8000-000000000002",
+          "title": "Fixture issue",
+          "revision": 4,
+          "desired": "running",
+          "execution": {
+            "kind": "idle"
+          },
+          "work": "watching_pr",
+          "activeEpisode": "10000000-0000-4000-8000-000000000003",
+          "latestEventSequence": 40,
+          "repository": "example/fixture",
+          "branch": "crew/fixture",
+          "pullRequest": "https://github.com/example/fixture/pull/17"
+        },
+        "cursor": 40,
+        "observedAt": "2026-12-01T12:00:00.000Z",
+        "watch": {
+          "lifecycle": "open",
+          "lastCheckedAt": "2026-12-01T12:00:00.000Z",
+          "nextCheckAt": "2026-12-01T12:01:00.000Z",
+          "readFailure": "rate_limited",
+          "repair": {
+            "kind": "watching"
+          }
+        },
+        "messages": [
+          {
+            "messageId": "10000000-0000-4000-8000-000000000006",
+            "role": "owner",
+            "text": "  Fix https://github.com/example/fixture/issues/42\r\nKeep é and é distinct. 🐦\n  ",
+            "phase": "committed",
+            "truncated": false
+          },
+          {
+            "messageId": "model-1",
+            "role": "model",
+            "text": "I’m checking the fixture.",
+            "phase": "partial",
+            "truncated": false
+          }
+        ],
+        "activeTools": [],
+        "cards": [],
+        "omittedMessages": 3
+      }
     }
   ],
   "events": [

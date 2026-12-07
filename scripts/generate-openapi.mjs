@@ -4,6 +4,7 @@ import { RunAgentInputSchema } from "@ag-ui/core/schemas";
 import {
   routes,
   jobSchema,jobSnapshotSchema,jobEventSchema,jobCardSchema,jobMessageSchema,jobToolSchema,jobArtifactSchema,
+  jobWatchRepairSchema,jobWatchStatusSchema,
   commandReceiptSchema,createJobSchema,jobCommandSchema,recoveryCardSchema,recoveryResolutionSchema,
   codingToolRequest,linkedScopeOfferSchema,
   publicationRecoveryReviewSchema,publicationRecoveryTestSchema,publicationRecoveryWorkflowSchema,publicationRecoveryWorkflowDecisionSchema,
@@ -36,6 +37,7 @@ const content = (value) => {
 };
 for (const [id, value] of Object.entries({
   Job:jobSchema, JobSnapshot:jobSnapshotSchema, JobEvent:jobEventSchema, JobCard:jobCardSchema,
+  JobWatchRepair:jobWatchRepairSchema, JobWatchStatus:jobWatchStatusSchema,
   JobMessage:jobMessageSchema, JobTool:jobToolSchema, JobArtifact:jobArtifactSchema,
   CommandReceipt:commandReceiptSchema, CreateJob:createJobSchema, JobCommand:jobCommandSchema,
   RecoveryCard:recoveryCardSchema, RecoveryResolution:recoveryResolutionSchema,

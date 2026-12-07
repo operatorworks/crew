@@ -2,6 +2,27 @@ import Foundation
 import Testing
 @testable import CrewCore
 
+@Test func sharedWatchStatesExplainTheWaitAndPreviousLimit() throws {
+    let fixture = try NativeFixtures.load()
+    for (name, title) in [
+        ("watch-observing", "Watching pull request"),
+        ("watch-owner-queued", "Waiting for a fresh PR check"),
+        ("watch-repairing", "Working on your repair batch"),
+        ("watch-retry", "Waiting to retry repair"),
+        ("watch-budget-wait", "Waiting for repair budget"),
+        ("watch-recovery", "Recovery required")
+    ] {
+        let watch = try #require(fixture.snapshots.first { $0.name == name }?.value.watch)
+        #expect(JobPresentation.watchRepair(watch) == title)
+    }
+    let budget = try #require(fixture.snapshots.first { $0.name == "watch-budget-wait" }?.value.watch)
+    #expect(JobPresentation.watchOutcome(budget) == "Previous repair reached its tool limit.")
+    let retry = try #require(fixture.snapshots.first { $0.name == "watch-retry" }?.value.watch)
+    #expect(JobPresentation.watchOutcome(retry) == "Previous repair reached its time limit.")
+    let limited = try #require(fixture.snapshots.first { $0.name == "watch-rate-limit" }?.value.watch)
+    #expect(JobPresentation.watchReadFailure(limited) == "GitHub asked us to wait before checking again.")
+}
+
 @Test func recoveryFileTextWithNullCharactersIsVisibleAndLossless() throws {
     let original = "literal \\u0000, actual \u{0}, quote \"\n\t\r\u{1}e\u{301} 🪶"
     let displayed = JobPresentation.fileText(original)

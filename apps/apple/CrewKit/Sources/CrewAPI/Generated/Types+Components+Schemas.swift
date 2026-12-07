@@ -419,6 +419,8 @@ extension Components {
             public var cursor: Swift.Int
             /// - Remark: Generated from `#/components/schemas/JobSnapshot/observedAt`.
             public var observedAt: Foundation.Date
+            /// - Remark: Generated from `#/components/schemas/JobSnapshot/watch`.
+            public var watch: Components.Schemas.JobWatchStatus?
             /// - Remark: Generated from `#/components/schemas/JobSnapshot/messages`.
             public var messages: [Components.Schemas.JobMessage]
             /// - Remark: Generated from `#/components/schemas/JobSnapshot/activeTools`.
@@ -433,6 +435,7 @@ extension Components {
             ///   - job:
             ///   - cursor:
             ///   - observedAt:
+            ///   - watch:
             ///   - messages:
             ///   - activeTools:
             ///   - cards:
@@ -441,6 +444,7 @@ extension Components {
                 job: Components.Schemas.Job,
                 cursor: Swift.Int,
                 observedAt: Foundation.Date,
+                watch: Components.Schemas.JobWatchStatus? = nil,
                 messages: [Components.Schemas.JobMessage],
                 activeTools: [Components.Schemas.JobTool],
                 cards: [Components.Schemas.JobCard],
@@ -449,6 +453,7 @@ extension Components {
                 self.job = job
                 self.cursor = cursor
                 self.observedAt = observedAt
+                self.watch = watch
                 self.messages = messages
                 self.activeTools = activeTools
                 self.cards = cards
@@ -458,6 +463,7 @@ extension Components {
                 case job
                 case cursor
                 case observedAt
+                case watch
                 case messages
                 case activeTools
                 case cards
@@ -476,6 +482,10 @@ extension Components {
                 self.observedAt = try container.decode(
                     Foundation.Date.self,
                     forKey: .observedAt
+                )
+                self.watch = try container.decodeIfPresent(
+                    Components.Schemas.JobWatchStatus.self,
+                    forKey: .watch
                 )
                 self.messages = try container.decode(
                     [Components.Schemas.JobMessage].self,
@@ -497,6 +507,7 @@ extension Components {
                     "job",
                     "cursor",
                     "observedAt",
+                    "watch",
                     "messages",
                     "activeTools",
                     "cards",
@@ -1347,6 +1358,433 @@ extension Components {
                 case let .RecoveryCard(value):
                     try value.encode(to: encoder)
                 }
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/JobWatchRepair`.
+        @frozen public enum JobWatchRepair: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/JobWatchRepair/case1`.
+            public struct Case1Payload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/JobWatchRepair/case1/kind`.
+                @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case watching = "watching"
+                }
+                /// - Remark: Generated from `#/components/schemas/JobWatchRepair/case1/kind`.
+                public var kind: Components.Schemas.JobWatchRepair.Case1Payload.KindPayload
+                /// Creates a new `Case1Payload`.
+                ///
+                /// - Parameters:
+                ///   - kind:
+                public init(kind: Components.Schemas.JobWatchRepair.Case1Payload.KindPayload) {
+                    self.kind = kind
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case kind
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.kind = try container.decode(
+                        Components.Schemas.JobWatchRepair.Case1Payload.KindPayload.self,
+                        forKey: .kind
+                    )
+                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                        "kind"
+                    ])
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/JobWatchRepair/case1`.
+            case case1(Components.Schemas.JobWatchRepair.Case1Payload)
+            /// - Remark: Generated from `#/components/schemas/JobWatchRepair/case2`.
+            public struct Case2Payload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/JobWatchRepair/case2/kind`.
+                @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case awaitingRead = "awaiting_read"
+                }
+                /// - Remark: Generated from `#/components/schemas/JobWatchRepair/case2/kind`.
+                public var kind: Components.Schemas.JobWatchRepair.Case2Payload.KindPayload
+                /// Creates a new `Case2Payload`.
+                ///
+                /// - Parameters:
+                ///   - kind:
+                public init(kind: Components.Schemas.JobWatchRepair.Case2Payload.KindPayload) {
+                    self.kind = kind
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case kind
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.kind = try container.decode(
+                        Components.Schemas.JobWatchRepair.Case2Payload.KindPayload.self,
+                        forKey: .kind
+                    )
+                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                        "kind"
+                    ])
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/JobWatchRepair/case2`.
+            case case2(Components.Schemas.JobWatchRepair.Case2Payload)
+            /// - Remark: Generated from `#/components/schemas/JobWatchRepair/case3`.
+            public struct Case3Payload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/JobWatchRepair/case3/kind`.
+                @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case repairing = "repairing"
+                }
+                /// - Remark: Generated from `#/components/schemas/JobWatchRepair/case3/kind`.
+                public var kind: Components.Schemas.JobWatchRepair.Case3Payload.KindPayload
+                /// - Remark: Generated from `#/components/schemas/JobWatchRepair/case3/phase`.
+                @frozen public enum PhasePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case queued = "queued"
+                    case running = "running"
+                    case stopping = "stopping"
+                }
+                /// - Remark: Generated from `#/components/schemas/JobWatchRepair/case3/phase`.
+                public var phase: Components.Schemas.JobWatchRepair.Case3Payload.PhasePayload
+                /// - Remark: Generated from `#/components/schemas/JobWatchRepair/case3/origin`.
+                @frozen public enum OriginPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case automatic = "automatic"
+                    case owner = "owner"
+                }
+                /// - Remark: Generated from `#/components/schemas/JobWatchRepair/case3/origin`.
+                public var origin: Components.Schemas.JobWatchRepair.Case3Payload.OriginPayload
+                /// - Remark: Generated from `#/components/schemas/JobWatchRepair/case3/deadline`.
+                public var deadline: Foundation.Date
+                /// Creates a new `Case3Payload`.
+                ///
+                /// - Parameters:
+                ///   - kind:
+                ///   - phase:
+                ///   - origin:
+                ///   - deadline:
+                public init(
+                    kind: Components.Schemas.JobWatchRepair.Case3Payload.KindPayload,
+                    phase: Components.Schemas.JobWatchRepair.Case3Payload.PhasePayload,
+                    origin: Components.Schemas.JobWatchRepair.Case3Payload.OriginPayload,
+                    deadline: Foundation.Date
+                ) {
+                    self.kind = kind
+                    self.phase = phase
+                    self.origin = origin
+                    self.deadline = deadline
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case kind
+                    case phase
+                    case origin
+                    case deadline
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.kind = try container.decode(
+                        Components.Schemas.JobWatchRepair.Case3Payload.KindPayload.self,
+                        forKey: .kind
+                    )
+                    self.phase = try container.decode(
+                        Components.Schemas.JobWatchRepair.Case3Payload.PhasePayload.self,
+                        forKey: .phase
+                    )
+                    self.origin = try container.decode(
+                        Components.Schemas.JobWatchRepair.Case3Payload.OriginPayload.self,
+                        forKey: .origin
+                    )
+                    self.deadline = try container.decode(
+                        Foundation.Date.self,
+                        forKey: .deadline
+                    )
+                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                        "kind",
+                        "phase",
+                        "origin",
+                        "deadline"
+                    ])
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/JobWatchRepair/case3`.
+            case case3(Components.Schemas.JobWatchRepair.Case3Payload)
+            /// - Remark: Generated from `#/components/schemas/JobWatchRepair/case4`.
+            public struct Case4Payload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/JobWatchRepair/case4/kind`.
+                @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case retryWait = "retry_wait"
+                }
+                /// - Remark: Generated from `#/components/schemas/JobWatchRepair/case4/kind`.
+                public var kind: Components.Schemas.JobWatchRepair.Case4Payload.KindPayload
+                /// - Remark: Generated from `#/components/schemas/JobWatchRepair/case4/at`.
+                public var at: Foundation.Date
+                /// Creates a new `Case4Payload`.
+                ///
+                /// - Parameters:
+                ///   - kind:
+                ///   - at:
+                public init(
+                    kind: Components.Schemas.JobWatchRepair.Case4Payload.KindPayload,
+                    at: Foundation.Date
+                ) {
+                    self.kind = kind
+                    self.at = at
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case kind
+                    case at
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.kind = try container.decode(
+                        Components.Schemas.JobWatchRepair.Case4Payload.KindPayload.self,
+                        forKey: .kind
+                    )
+                    self.at = try container.decode(
+                        Foundation.Date.self,
+                        forKey: .at
+                    )
+                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                        "kind",
+                        "at"
+                    ])
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/JobWatchRepair/case4`.
+            case case4(Components.Schemas.JobWatchRepair.Case4Payload)
+            /// - Remark: Generated from `#/components/schemas/JobWatchRepair/case5`.
+            public struct Case5Payload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/JobWatchRepair/case5/kind`.
+                @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case budgetWait = "budget_wait"
+                }
+                /// - Remark: Generated from `#/components/schemas/JobWatchRepair/case5/kind`.
+                public var kind: Components.Schemas.JobWatchRepair.Case5Payload.KindPayload
+                /// - Remark: Generated from `#/components/schemas/JobWatchRepair/case5/at`.
+                public var at: Foundation.Date
+                /// Creates a new `Case5Payload`.
+                ///
+                /// - Parameters:
+                ///   - kind:
+                ///   - at:
+                public init(
+                    kind: Components.Schemas.JobWatchRepair.Case5Payload.KindPayload,
+                    at: Foundation.Date
+                ) {
+                    self.kind = kind
+                    self.at = at
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case kind
+                    case at
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.kind = try container.decode(
+                        Components.Schemas.JobWatchRepair.Case5Payload.KindPayload.self,
+                        forKey: .kind
+                    )
+                    self.at = try container.decode(
+                        Foundation.Date.self,
+                        forKey: .at
+                    )
+                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                        "kind",
+                        "at"
+                    ])
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/JobWatchRepair/case5`.
+            case case5(Components.Schemas.JobWatchRepair.Case5Payload)
+            /// - Remark: Generated from `#/components/schemas/JobWatchRepair/case6`.
+            public struct Case6Payload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/JobWatchRepair/case6/kind`.
+                @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case recoveryRequired = "recovery_required"
+                }
+                /// - Remark: Generated from `#/components/schemas/JobWatchRepair/case6/kind`.
+                public var kind: Components.Schemas.JobWatchRepair.Case6Payload.KindPayload
+                /// Creates a new `Case6Payload`.
+                ///
+                /// - Parameters:
+                ///   - kind:
+                public init(kind: Components.Schemas.JobWatchRepair.Case6Payload.KindPayload) {
+                    self.kind = kind
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case kind
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.kind = try container.decode(
+                        Components.Schemas.JobWatchRepair.Case6Payload.KindPayload.self,
+                        forKey: .kind
+                    )
+                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                        "kind"
+                    ])
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/JobWatchRepair/case6`.
+            case case6(Components.Schemas.JobWatchRepair.Case6Payload)
+            public init(from decoder: any Swift.Decoder) throws {
+                var errors: [any Swift.Error] = []
+                do {
+                    self = .case1(try .init(from: decoder))
+                    return
+                } catch {
+                    errors.append(error)
+                }
+                do {
+                    self = .case2(try .init(from: decoder))
+                    return
+                } catch {
+                    errors.append(error)
+                }
+                do {
+                    self = .case3(try .init(from: decoder))
+                    return
+                } catch {
+                    errors.append(error)
+                }
+                do {
+                    self = .case4(try .init(from: decoder))
+                    return
+                } catch {
+                    errors.append(error)
+                }
+                do {
+                    self = .case5(try .init(from: decoder))
+                    return
+                } catch {
+                    errors.append(error)
+                }
+                do {
+                    self = .case6(try .init(from: decoder))
+                    return
+                } catch {
+                    errors.append(error)
+                }
+                throw Swift.DecodingError.failedToDecodeOneOfSchema(
+                    type: Self.self,
+                    codingPath: decoder.codingPath,
+                    errors: errors
+                )
+            }
+            public func encode(to encoder: any Swift.Encoder) throws {
+                switch self {
+                case let .case1(value):
+                    try value.encode(to: encoder)
+                case let .case2(value):
+                    try value.encode(to: encoder)
+                case let .case3(value):
+                    try value.encode(to: encoder)
+                case let .case4(value):
+                    try value.encode(to: encoder)
+                case let .case5(value):
+                    try value.encode(to: encoder)
+                case let .case6(value):
+                    try value.encode(to: encoder)
+                }
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/JobWatchStatus`.
+        public struct JobWatchStatus: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/JobWatchStatus/lifecycle`.
+            @frozen public enum LifecyclePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case open = "open"
+                case stopped = "stopped"
+                case merged = "merged"
+                case closedUnmerged = "closed_unmerged"
+            }
+            /// - Remark: Generated from `#/components/schemas/JobWatchStatus/lifecycle`.
+            public var lifecycle: Components.Schemas.JobWatchStatus.LifecyclePayload
+            /// - Remark: Generated from `#/components/schemas/JobWatchStatus/lastCheckedAt`.
+            public var lastCheckedAt: Foundation.Date?
+            /// - Remark: Generated from `#/components/schemas/JobWatchStatus/nextCheckAt`.
+            public var nextCheckAt: Foundation.Date
+            /// - Remark: Generated from `#/components/schemas/JobWatchStatus/readFailure`.
+            @frozen public enum ReadFailurePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case unavailable = "unavailable"
+                case rateLimited = "rate_limited"
+                case invalidResponse = "invalid_response"
+                case authorizationChanged = "authorization_changed"
+                case responseTooLarge = "response_too_large"
+            }
+            /// - Remark: Generated from `#/components/schemas/JobWatchStatus/readFailure`.
+            public var readFailure: Components.Schemas.JobWatchStatus.ReadFailurePayload?
+            /// - Remark: Generated from `#/components/schemas/JobWatchStatus/repair`.
+            public var repair: Components.Schemas.JobWatchRepair
+            /// - Remark: Generated from `#/components/schemas/JobWatchStatus/lastRepairOutcome`.
+            @frozen public enum LastRepairOutcomePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case completed = "completed"
+                case timedOut = "timed_out"
+                case tokenLimit = "token_limit"
+                case toolLimit = "tool_limit"
+                case cancelled = "cancelled"
+                case recoveryRequired = "recovery_required"
+            }
+            /// - Remark: Generated from `#/components/schemas/JobWatchStatus/lastRepairOutcome`.
+            public var lastRepairOutcome: Components.Schemas.JobWatchStatus.LastRepairOutcomePayload?
+            /// Creates a new `JobWatchStatus`.
+            ///
+            /// - Parameters:
+            ///   - lifecycle:
+            ///   - lastCheckedAt:
+            ///   - nextCheckAt:
+            ///   - readFailure:
+            ///   - repair:
+            ///   - lastRepairOutcome:
+            public init(
+                lifecycle: Components.Schemas.JobWatchStatus.LifecyclePayload,
+                lastCheckedAt: Foundation.Date? = nil,
+                nextCheckAt: Foundation.Date,
+                readFailure: Components.Schemas.JobWatchStatus.ReadFailurePayload? = nil,
+                repair: Components.Schemas.JobWatchRepair,
+                lastRepairOutcome: Components.Schemas.JobWatchStatus.LastRepairOutcomePayload? = nil
+            ) {
+                self.lifecycle = lifecycle
+                self.lastCheckedAt = lastCheckedAt
+                self.nextCheckAt = nextCheckAt
+                self.readFailure = readFailure
+                self.repair = repair
+                self.lastRepairOutcome = lastRepairOutcome
+            }
+            public enum CodingKeys: String, CodingKey {
+                case lifecycle
+                case lastCheckedAt
+                case nextCheckAt
+                case readFailure
+                case repair
+                case lastRepairOutcome
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.lifecycle = try container.decode(
+                    Components.Schemas.JobWatchStatus.LifecyclePayload.self,
+                    forKey: .lifecycle
+                )
+                self.lastCheckedAt = try container.decodeIfPresent(
+                    Foundation.Date.self,
+                    forKey: .lastCheckedAt
+                )
+                self.nextCheckAt = try container.decode(
+                    Foundation.Date.self,
+                    forKey: .nextCheckAt
+                )
+                self.readFailure = try container.decodeIfPresent(
+                    Components.Schemas.JobWatchStatus.ReadFailurePayload.self,
+                    forKey: .readFailure
+                )
+                self.repair = try container.decode(
+                    Components.Schemas.JobWatchRepair.self,
+                    forKey: .repair
+                )
+                self.lastRepairOutcome = try container.decodeIfPresent(
+                    Components.Schemas.JobWatchStatus.LastRepairOutcomePayload.self,
+                    forKey: .lastRepairOutcome
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "lifecycle",
+                    "lastCheckedAt",
+                    "nextCheckAt",
+                    "readFailure",
+                    "repair",
+                    "lastRepairOutcome"
+                ])
             }
         }
         /// - Remark: Generated from `#/components/schemas/JobMessage`.
