@@ -1,4 +1,4 @@
-import { createServer } from "node:http";
+import { jobServiceHttpServer } from "./job-service-http.ts";
 import { JobBrokerClient } from "./job-broker-client.ts";
 import { brokerClientConfiguration } from "./job-broker-api-contract.ts";
 import { chmod, chown, lstat, realpath, unlink, open } from "node:fs/promises";
@@ -81,7 +81,7 @@ export async function jobRuntimeServer(runtime: JobRuntime, input: { socketPath:
     await unlink(config.socketPath);
   } catch (error) { if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error; }
   await runtime.preflight();
-  const server = createServer({ maxHeaderSize: 4096 }, async (request, response) => {
+  const server = jobServiceHttpServer(async (request, response) => {
     const send = (status: number, body: unknown) => {
       if (response.destroyed) return;
       const encoded = JSON.stringify(body); if (Buffer.byteLength(encoded) > maximumRuntimeReplyBytes) throw new RuntimeRefused("runtime_capacity");
@@ -129,9 +129,8 @@ export async function jobRuntimeServer(runtime: JobRuntime, input: { socketPath:
       else if (error instanceof RuntimeRefused) send(error.code === "runtime_busy" || error.code === "runtime_capacity" ? 429 : error.code === "stale_generation" || error.code === "runtime_conflict" ? 409 : 503, { code: error.code });
       else send(503, { code: "runtime_recovery_required" });
     }
-  });
+  }, () => runtime.close());
   server.maxConnections = 32; server.maxRequestsPerSocket = 1;
-  server.once("close", () => runtime.close());
   server.requestTimeout = 5000; server.headersTimeout = 5000; server.keepAliveTimeout = 1000;
   try { await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(config.socketPath, () => { server.off("error", reject); resolve(); }); }); }
   catch (error) { runtime.close(); throw error; }
@@ -145,7 +144,19 @@ if (import.meta.main) {
     const args = parseArgs({ options: { config: { type: "string" } }, strict: true, allowPositionals: false }).values;
     if (!args.config) throw new RuntimeRefused("host_unqualified");
     const { runtime, config } = await openJobRuntime(await readJobRuntimeConfiguration(args.config));
-    await jobRuntimeServer(runtime, { socketPath: config.api.socket, clientGid: config.api.clientGid },config.clientUids);
+    const server = await jobRuntimeServer(runtime, { socketPath: config.api.socket, clientGid: config.api.clientGid },config.clientUids);
+    let closing = false;
+    const shutdown = () => {
+      if (closing) return; closing = true;
+      void (async () => {
+        const stopped = await Promise.allSettled([server.stop()]);
+        const runtimeStopped = await Promise.allSettled([runtime.shutdown()]);
+        if ([...stopped, ...runtimeStopped].some(result => result.status === "rejected")) {
+          process.stderr.write('{"event":"crew.runtime.shutdown_refused","code":"runtime_recovery_required"}\n'); process.exitCode = 1;
+        } else process.stderr.write('{"event":"crew.runtime.stopped"}\n');
+      })();
+    };
+    process.once("SIGTERM", shutdown); process.once("SIGINT", shutdown);
     process.stderr.write(JSON.stringify({ event: "crew.runtime.ready" }) + "\n");
   } catch (error) {
     process.stderr.write(JSON.stringify({ event: "crew.runtime.startup_refused", code: error instanceof RuntimeRefused ? error.code : "host_unqualified" }) + "\n");

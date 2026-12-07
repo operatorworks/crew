@@ -1,4 +1,4 @@
-import { createServer } from "node:http";
+import { jobServiceHttpServer } from "./job-service-http.ts";
 import { chmod, chown, lstat, realpath } from "node:fs/promises";
 import { dirname } from "node:path";
 import { parseArgs } from "node:util";
@@ -14,7 +14,7 @@ export async function workspaceAllocatorServer(allocator: WorkspaceAllocator, so
   const directory = dirname(socketPath), metadata = await lstat(directory);
   if (!metadata.isDirectory() || metadata.uid !== 0 || (metadata.mode & 0o022) || await realpath(directory) !== directory) throw new WorkspaceAllocationRefused("host_unqualified");
   await chown(directory, 0, allocator.config.execution.gid); await chmod(directory, 0o750);
-  const server = createServer({ maxHeaderSize: 4096 }, async (request, response) => {
+  const server = jobServiceHttpServer(async (request, response) => {
     const send = (status: number, body: unknown) => { if (response.destroyed) return; response.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", connection: "close" }); response.end(JSON.stringify(body)); };
     try {
       try{await authenticateUnixPeer(request.socket,[0,allocator.config.execution.uid]);}
@@ -87,8 +87,7 @@ export async function workspaceAllocatorServer(allocator: WorkspaceAllocator, so
       else if (error instanceof WorkspaceAllocationRefused) send(error.code === "workspace_capacity" ? 429 : 503, { code: error.code });
       else send(400, { code: "invalid_request" });
     }
-  });
-  server.once("close", () => { void allocator.close().catch(() => process.stderr.write('{"event":"crew.allocator.close_unproven"}\n')); });
+  }, () => allocator.close());
   server.maxConnections = 32; server.maxRequestsPerSocket = 1;
   server.requestTimeout = 5000; server.headersTimeout = 5000; server.keepAliveTimeout = 1000;
   await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(socketPath, () => { server.off("error", reject); resolve(); }); });
@@ -101,7 +100,19 @@ if (import.meta.main) {
   try {
     const args = parseArgs({ options: { config: { type: "string" } }, strict: true, allowPositionals: false }).values;
     if (!args.config) throw new Error("Missing root configuration");
-    await workspaceAllocatorServer(await WorkspaceAllocator.fromFile(args.config));
+    const allocator = await WorkspaceAllocator.fromFile(args.config), server = await workspaceAllocatorServer(allocator);
+    let closing = false;
+    const shutdown = () => {
+      if (closing) return; closing = true;
+      void (async () => {
+        const stopped = await Promise.allSettled([server.stop()]);
+        const allocatorStopped = await Promise.allSettled([allocator.close()]);
+        if ([...stopped, ...allocatorStopped].some(result => result.status === "rejected")) {
+          process.stderr.write('{"event":"crew.allocator.close_unproven"}\n'); process.exitCode = 1;
+        } else process.stderr.write('{"event":"crew.allocator.stopped"}\n');
+      })();
+    };
+    process.once("SIGTERM", shutdown); process.once("SIGINT", shutdown);
   } catch {
     process.stderr.write("Workspace allocator refused to start. Check the protected configuration, pool identity, and kernel lock.\n");
     process.exitCode = 1;

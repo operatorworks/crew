@@ -23,7 +23,7 @@ ProtectControlGroups=true
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 IPAddressDeny=any
 IPAddressAllow=localhost
-ReadWritePaths=/var/lib/crew/workspaces /var/lib/crew/runtime-state /run/crew-workspace
+ReadWritePaths=/var/lib/crew/workspaces /var/lib/crew/workspace-state /run/crew-workspace
 CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER CAP_SYS_ADMIN
 
 [Install]

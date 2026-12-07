@@ -34,7 +34,7 @@ install -m 0555 "$GITHUB_WORKSPACE/.proof/bin/temporal" /opt/crew-relay-proof-so
 install -d -m 0755 "$crew_out" /opt/crew/runtime/bin "$crew_programs/app/src/service" "$crew_programs/app/node_modules" "$crew_programs/app/tests/proof/rootless-quota" "$crew_programs/app/tests/proof/job-runtime" /etc/crew /var/lib/crew
 install -d -m 0755 "$crew_programs/app/.proof/bin"
 install -m 0555 "$GITHUB_WORKSPACE/.proof/bin/job-peer-credentials" "$crew_programs/app/.proof/bin/job-peer-credentials"
-install -d -m 0700 /var/lib/crew/runtime-state /var/lib/crew/runtime-state/jobs
+install -d -m 0700 /var/lib/crew/workspace-state /var/lib/crew/workspace-state/jobs
 install -d -m 0711 /var/lib/crew/workspaces
 crew_bound=0;crew_complete=0
 cleanup(){
@@ -98,7 +98,7 @@ python3 - "$crew_dev" "$crew_uuid" "$crew_backing" "$crew_loop" "$crew_uid" "$cr
 import json,os,sys,uuid
 actual=json.load(open(sys.argv[9]));MiB=1024**2
 config={'version':3,'databaseUrl':os.environ['CREW_RELAY_DATABASE_URL'],'broker':{'uid':2000,'gid':2000},'installationId':str(uuid.uuid4()),'pool':{'path':'/var/lib/crew/workspaces','device':sys.argv[1],'uuid':sys.argv[2]},
- 'backing':{'path':sys.argv[3],'loopDevice':sys.argv[4],'bytes':256*MiB},'stateDirectory':'/var/lib/crew/runtime-state','helper':'/opt/crew/runtime/bin/job-workspace',
+ 'backing':{'path':sys.argv[3],'loopDevice':sys.argv[4],'bytes':256*MiB},'stateDirectory':'/var/lib/crew/workspace-state','helper':'/opt/crew/runtime/bin/job-workspace',
  'serviceDataPath':'/opt/crew-rootless-probe-29.10.1/quota-backing',
  'execution':dict(zip(['uid','gid','writableUid','writableGid'],map(int,sys.argv[5:9]))),
  'limits':{'bytes':32*MiB,'inodes':128,'reserveBytes':actual['availableBytes']-80*MiB,'reserveInodes':32,'maxJobs':16}}
@@ -124,5 +124,5 @@ sha256sum /opt/crew/runtime/bin/job-workspace /opt/crew/runtime/bin/node "$crew_
 CREW_ALLOCATOR_PROOF_ROOT="$crew_programs" CREW_ALLOCATOR_PROOF_OUTPUT="$crew_out" CREW_RELAY_DATABASE_URL="$CREW_RELAY_DATABASE_URL" \
   /opt/crew/runtime/bin/node "$crew_programs/allocator-controller.mjs"
 jq -e '.privilegedWorkspaceAllocator=="passed" and .allocatorUnitStopped==true and .allKnownContainersRemoved==true' "$crew_out/result.json" >/dev/null || fail 'allocator proof incomplete'
-cp -a /var/lib/crew/runtime-state "$crew_out/allocator-state"
+cp -a /var/lib/crew/workspace-state "$crew_out/allocator-state"
 crew_complete=1

@@ -252,9 +252,17 @@ captureOptions.docker.start = async () => { assert.ok(positiveObservation); posi
 captureOptions.docker.remove = async () => { positiveObservation = null; };
 const positiveRequest = { jobId: positiveJob, generation: 1, operationId: randomUUID(), attemptId: randomUUID(), request: { kind: "read", path: "README.md" } };
 assert.equal((await captureRuntime.dispatch(positiveRequest)).phase.kind, "running"); assert.equal(positiveStarts, 1);
-await captureRuntime.terminate({ jobId: positiveJob, generation: 1 });
+const shuttingDown = captureRuntime.shutdown();
+assert.equal(captureRuntime.shutdown(), shuttingDown);
+await shuttingDown;
+assert.equal(positiveObservation, null);
+assert.equal(positiveStarts, 1);
+assert.equal(state.snapshot().jobs.every(job => job.phase === "quiesced"), true);
+await assert.rejects(runtime.shutdown(), /runtime_recovery_required/);
+assert.equal(observations.has(orphanId), true, "Shutdown cannot remove an unrecognized container");
 process.stdout.write(JSON.stringify({ controlledFaultInjection: "passed", actualNativeLockAndJournal: true, allRemainingCleanupsAttempted: true,
   unrecognizedContainersPreserved: true, allocatorLifecycleOwnedByFacade: true, networkFailureHeld: true, fabricatedPhysicalQualification: false,
   candidateProxyQueueIndependent: true, candidateProxyWrongEpochHeld: true,
   candidateCaptureBeforeAsyncFence: true, candidateCaptureLostReplyHeld: true, candidateSealQueueIndependent: true, runtimeOriginalTargetAfterAdoption: true,
-  preparationDoesNotBlockSiblingStop: true, sameJobPreparationSealedBeforeWaiting: true, latePreparationCannotStartContainer: true, lostSnapshotReplyFenced: true, preparedDispatchStartedOnce: true }) + "\n");
+  preparationDoesNotBlockSiblingStop: true, sameJobPreparationSealedBeforeWaiting: true, latePreparationCannotStartContainer: true, lostSnapshotReplyFenced: true, preparedDispatchStartedOnce: true,
+  shutdownRemovesKnownWriters: true, shutdownRejectsUnknownWriters: true }) + "\n");

@@ -129,6 +129,9 @@ twice and checks private bytes, permissions, owners and modification times.
 The runtime, broker and workspace control groups are separate from each
 account's primary group. The runtime and coding worker share the control
 API groups required by the service contracts.
+The Root allocator journals live in `/var/lib/crew/workspace-state`; execution
+runtime journals live in `/var/lib/crew/runtime-state`. The allocator's writable
+service paths never grant it a shared journal directory owned by execution.
 
 The private servers additionally check the connecting UID with Linux
 `SO_PEERCRED`. Set `clientUids: [2002]` in the runtime and broker configurations
@@ -202,6 +205,15 @@ ephemeral CI VM. A real container reads back configured memory/PID/CPU limits,
 and the worker is denied access to the daemon socket. This check does not replace
 the adversarial memory, process, network and termination qualification or the
 combined two-job capacity gate.
+
+The runtime and allocator handle service-stop signals by closing admission and
+joining asynchronous requests, including work whose caller disconnected. Runtime
+shutdown then uses the existing per-scope termination and quiescence protocol;
+it does not infer container death from its own process exiting. Unknown or
+changed container identities, leftover networks, unproved copies or failed
+resource closure produce a failed stop. Their journals remain for reconciliation.
+Stopping these processes does not establish a coordinated database/filesystem
+capture; backup maintenance must also drain application writers and Temporal.
 
 ## Encrypt and authenticate a captured generation
 

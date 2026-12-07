@@ -55,6 +55,7 @@ export class JobRuntime {
   private readonly checkout: RuntimeCheckout | null;
   private readonly qualification: RuntimeQualification | null;
   private closing: Promise<void> | null = null;
+  private shuttingDown: Promise<void> | null = null;
   constructor(options: Options) {
     this.options = options;
     const policy = { docker: options.docker.config, workspaces: options.workspaces.config, networkPolicyDigest: options.networks.policyDigest };
@@ -109,6 +110,29 @@ export class JobRuntime {
       await this.options.state.serial(async () => {});
     })();
     void this.closing.catch(error => this.report(null, error)); return this.closing;
+  }
+  /** Call after the private server has stopped admitting and joined handlers.
+   * Process exit alone cannot stop containers owned by the separate user daemon. */
+  shutdown() {
+    return this.shuttingDown ??= (async () => {
+      await this.close();
+      const failures: unknown[] = [];
+      for (const job of this.options.state.snapshot().jobs) {
+        try {
+          if (job.phase !== "quiesced") {
+            await this.terminate({ jobId: job.jobId, generation: job.generation });
+            await this.quiesce({ jobId: job.jobId, generation: job.generation });
+          }
+        } catch (error) { failures.push(error); }
+      }
+      const coverage = await this.inventory();
+      if (coverage.registry.jobs.some(job => job.phase !== "quiesced") || coverage.containers.length ||
+          coverage.orphanedContainerIds.length || coverage.changedContainerIds.length ||
+          coverage.network.unverifiedResources.length || coverage.network.proxies.length || coverage.network.networks.length ||
+          coverage.registry.network?.leases.length || runtimeUnrecognizedJobEndpoints(coverage).length ||
+          this.candidateCopies.size || this.workspaceCopies.size) failures.push(hold());
+      if (failures.length) throw new AggregateError(failures, "runtime_recovery_required");
+    })();
   }
   provisionCandidates(input: unknown) { z.strictObject({}).parse(input); return this.options.workspaces.provisionCandidates(); }
   /** Transport only. These waits never occupy the runtime queue that must

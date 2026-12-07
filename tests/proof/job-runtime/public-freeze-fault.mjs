@@ -10,7 +10,7 @@ const base = '/opt/crew-rootless-probe-29.10.1/quota-fixtures';
 const configPath = '/etc/crew/workspaces.json', unit = 'crew-workspace-allocator.service';
 const helper = '/opt/crew/runtime/bin/job-workspace', node = '/opt/crew/runtime/bin/node';
 const ready = join(base,'public-freeze-fault-ready'), finished = join(base,'public-freeze-fault-finished');
-const observed = '/var/lib/crew/runtime-state/public-freeze-pause-observed';
+const observed = '/var/lib/crew/workspace-state/public-freeze-pause-observed';
 const pauseHelper = join(base,'public-freeze-pause-helper');
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const command = (...args) => execFileSync('/usr/bin/systemctl',args,{ encoding:'utf8', timeout:30000, env:{} });
@@ -48,7 +48,7 @@ export async function startPublicFreezeFault(output) {
 if(process.argv[2]==='--watch') {
   ownedHost();const output=process.argv[3];assert.ok(output.endsWith('/crew-workspace-allocator'));
   const original=await readFile(configPath),config=JSON.parse(original);
-  assert.equal(config.version,3);assert.equal(config.stateDirectory,'/var/lib/crew/runtime-state');
+  assert.equal(config.version,3);assert.equal(config.stateDirectory,'/var/lib/crew/workspace-state');
   assert.equal(config.pool.path,'/var/lib/crew/workspaces');assert.equal(config.helper,helper);
   assert.match(config.databaseUrl,/^postgres:\/\/postgres:fixture-only@127\.0\.0\.1:/);
   const abort=new AbortController();process.once('SIGTERM',()=>abort.abort());
@@ -57,7 +57,7 @@ if(process.argv[2]==='--watch') {
     await writeFile(pauseHelper,`#!/bin/sh
 set -eu
 if [ "$1" = verify-candidates ]; then
- ${helper} "$@" > /var/lib/crew/runtime-state/public-freeze-project-readback.json
+ ${helper} "$@" > /var/lib/crew/workspace-state/public-freeze-project-readback.json
  printf ready > ${observed}
  while :; do sleep 1; done
 fi
