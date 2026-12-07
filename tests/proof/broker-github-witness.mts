@@ -71,7 +71,7 @@ export async function githubReadWitness() {
       holdWatchReads(expected:number){
         assert.equal(barrier,null);const held={expected:z.int().positive().max(4).parse(expected),replies:new Map<string,()=>void>(),observed:Promise.withResolvers<void>()};barrier=held;
         return {async observed(){let timer:ReturnType<typeof setTimeout>|undefined;
-          try{await Promise.race([held.observed.promise,new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new Error("Four actual watch requests did not reach the owned receiver")),15000);})]);}
+          try{await Promise.race([held.observed.promise,new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new Error(`${held.expected} actual watch requests did not reach the owned receiver`)),15000);})]);}
           finally{clearTimeout(timer);}},
           release(){if(barrier!==held)return;barrier=null;for(const respond of held.replies.values())respond();}};
       },

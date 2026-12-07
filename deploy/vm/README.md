@@ -237,6 +237,11 @@ procedure must still drain active work, reconcile interrupted commands, stop all
 writers and Temporal, and then establish the existing recovery freeze before
 capturing matching databases/files. Releasing maintenance is an explicit operator
 decision; the admission primitive does not yet orchestrate a nightly capture.
+While held, the watch controller uses only the status endpoint for an existing
+reserved read, commits a completed observation, and retries its physical
+retirement. It creates no additional read or repair cycle. A reservation with
+no Root attempt stays pending for explicit maintenance interruption; the status
+check does not turn it into a launch.
 
 ## Prepare the workspace filesystem
 

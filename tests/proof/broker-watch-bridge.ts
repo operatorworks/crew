@@ -10,6 +10,7 @@ import { controlledCleanup } from "../service/job-effects-fixture.ts";
 import { JobWatch } from "../../src/service/job-watch.ts";
 import { JobCommands } from "../../src/service/job-commands.ts";
 import { JobWatchController } from "../../src/service/job-watch-controller.ts";
+import { InstallationMaintenance } from "../../src/service/installation-maintenance.ts";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { codingJson } from "../../src/service/coding-json.ts";
 import { brokerWatchClaim,brokerWatchTarget } from "../../src/service/job-watch-broker-contract.ts";
@@ -25,7 +26,7 @@ type Context=Parameters<MetadataWatchProbe>[0];
 
 /** Actual Native/SQL publication history with controlled producer kernel facts;
  * every watch launch/claim/gh read/death/removal comes from the real guest broker. */
-export async function watchBrokerBridge(options:{configure(binding:z.infer<typeof githubWatchBinding>):void;hold():{observed():Promise<void>;release():void}}){
+export async function watchBrokerBridge(options:{configure(binding:z.infer<typeof githubWatchBinding>):void;hold(expected:number):{observed():Promise<void>;release():void}}){
   const token=randomUUID(),pending=new Map<string,ReturnType<typeof Promise.withResolvers<unknown>>>(),queue:Array<{id:string;command:Command}>=[];
   let reader:ServerResponse|null=null,started=false,finished=false,passed=false,closing=false,rootOpen=false,qualification:Promise<void>|null=null;
   const send=(response:ServerResponse,value:unknown)=>{response.writeHead(200,{"Content-Type":"application/json"});response.end(JSON.stringify(value));};
@@ -89,7 +90,7 @@ export async function watchBrokerBridge(options:{configure(binding:z.infer<typeo
             }
             process.stderr.write(JSON.stringify({event:"owned_watch_reused",reads:17})+"\n");
             const concurrent=await Promise.all(contexts.map(context=>reserve(context))),running=concurrent.slice(0,4),overflow=concurrent[4];assert.ok(overflow);
-            const barrier=options.hold();
+            const barrier=options.hold(4);
             try{
               for(const target of running)await call({kind:"dispatch",target});await barrier.observed();
               process.stderr.write(JSON.stringify({event:"owned_watch_four_requests_held"})+"\n");
@@ -106,7 +107,7 @@ export async function watchBrokerBridge(options:{configure(binding:z.infer<typeo
             await call({kind:"dispatch",target:overflow});await complete(overflow);
             process.stderr.write(JSON.stringify({event:"owned_watch_capacity_reused",reads:22})+"\n");
             const interrupted=await Promise.all(contexts.map(context=>reserve(context))),lost=interrupted.slice(0,4),afterRestart=interrupted[4];assert.ok(afterRestart);
-            const deathBarrier=options.hold();
+            const deathBarrier=options.hold(4);
             try{
               for(const target of lost)await call({kind:"dispatch",target});await deathBarrier.observed();
               for(const target of lost){
@@ -138,18 +139,30 @@ export async function watchBrokerBridge(options:{configure(binding:z.infer<typeo
             const beforePoll=(await f.store.transaction(db=>reads.get(db,key))).readSequence;
             await f.pool.query("UPDATE birbcrew_ts.job_watches SET next_poll_at=clock_timestamp()-interval '1 second' WHERE watch_id=$1",[watch.watchId]);
             const controller=new JobWatchController(f.store,{
+              watchStatus:async input=>brokerWatchStatus.parse(await call({kind:"status",target:brokerWatchTarget.parse(input)})),
               watchDispatch:async input=>brokerWatchStatus.parse(await call({kind:"dispatch",target:brokerWatchTarget.parse(input)})),
               watchRetire:async input=>brokerWatchStatus.parse(await call({kind:"retire",target:brokerWatchTarget.parse(input)})),
               watchCancel:async input=>brokerWatchStatus.parse(await call({kind:"cancel",target:brokerWatchTarget.parse(input)})),
             });
-            const pollDeadline=Date.now()+30000;
-            for(;;){
+            const pollDeadline=Date.now()+30000,maintenance=new InstallationMaintenance(f.pool),holdId=randomUUID(),drainBarrier=options.hold(1);
+            let held=false;
+            try{
+              await controller.tick(key);await drainBarrier.observed();
+              await maintenance.begin({holdId,purpose:"backup"});held=true;
               await controller.tick(key);
-              const {rows:[row]}=await f.pool.query(`SELECT r.read_id,r.retirement_digest,c.claim FROM birbcrew_ts.job_watch_reads r
-                LEFT JOIN birbcrew_ts.job_watch_read_claims c ON c.read_id=r.read_id WHERE r.watch_id=$1 AND r.sequence=$2`,[watch.watchId,beforePoll+1]);
-              if(row?.retirement_digest){const claim=brokerWatchClaim.parse(codingJson.read(row.claim));assert.equal(nonces.has(claim.nonce),false);nonces.add(claim.nonce);break;}
-              assert.ok(Date.now()<pollDeadline,"The production watch controller must finish its owned read");await new Promise<void>(resolve=>setTimeout(resolve,50));
-            }
+              assert.ok((await f.store.transaction(db=>reads.get(db,key))).activeReadId,"The actual bounded read remains pending during maintenance");
+              drainBarrier.release();
+              for(;;){
+                await controller.tick(key);
+                const {rows:[row]}=await f.pool.query(`SELECT r.read_id,r.retirement_digest,c.claim FROM birbcrew_ts.job_watch_reads r
+                  LEFT JOIN birbcrew_ts.job_watch_read_claims c ON c.read_id=r.read_id WHERE r.watch_id=$1 AND r.sequence=$2`,[watch.watchId,beforePoll+1]);
+                if(row?.retirement_digest){const claim=brokerWatchClaim.parse(codingJson.read(row.claim));assert.equal(nonces.has(claim.nonce),false);nonces.add(claim.nonce);break;}
+                assert.ok(Date.now()<pollDeadline,"The production watch controller must finish its owned read");await new Promise<void>(resolve=>setTimeout(resolve,50));
+              }
+              assert.equal((await maintenance.status()).phase,"held");
+              assert.equal((await f.store.transaction(db=>f.jobs.get(db,key.ownerId,key.jobId))).desired,"running");
+              process.stderr.write(JSON.stringify({event:"owned_watch_maintenance_drained",noAdditionalDispatch:true})+"\n");
+            }finally{drainBarrier.release();if(held)await maintenance.release(holdId);}
             await controller.tick(key);
             assert.equal((await f.store.transaction(db=>reads.get(db,key))).readSequence,beforePoll+1,"An unchanged parked watch starts no extra read");
             // Stop after SQL reservation, before Root ever admits this read.
@@ -234,6 +247,6 @@ export async function watchBrokerBridge(options:{configure(binding:z.infer<typeo
   return {configuration:{endpoint:"http://watch-proof.internal/commands",token},mapping:{"watch-proof.internal:80":`127.0.0.1:${address.port}`},
     async verify(){await qualification;assert.ok(finished && passed);assert.equal(pending.size,0);return {actualWatchReads:watchProofReadCount,actualSqlClaims:watchProofReadCount,actualRetirements:watchProofReadCount,
       concurrentReaders:4,validFifthRefusedWithoutSqlClaim:true,sameFifthTargetLaterCompleted:true,actualManagerSigkillReopen:true,interruptedReadersRetired:4,
-      actualProductionControllerRead:true,actualNeverAdmittedStop:true,actualUnclaimedGatedStop:true,actualPreclaimFaultPhases:[...watchProofFaultPhases],actualPartialRemovalRestart:true,historicalCancellationAck:"actual",modelRequests:0,codingSlotAcquisitions:0,publicationProducerKernelFacts:"controlled"};},
+      actualProductionControllerRead:true,actualMaintenanceReadDrain:true,actualNeverAdmittedStop:true,actualUnclaimedGatedStop:true,actualPreclaimFaultPhases:[...watchProofFaultPhases],actualPartialRemovalRestart:true,historicalCancellationAck:"actual",modelRequests:0,codingSlotAcquisitions:0,publicationProducerKernelFacts:"controlled"};},
     async close(){closing=true;for(const reply of pending.values())reply.reject(new Error("Owned watch bridge closed"));reader?.destroy();server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));await qualification;}};
 }

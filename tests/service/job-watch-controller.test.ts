@@ -17,7 +17,7 @@ test("a timer poll applies one observation and retires it without a model or cod
   const f=await watchFixture(t);let dispatches=0,retirements=0;
   await f.pool.query("UPDATE birbcrew_ts.job_watches SET next_poll_at=clock_timestamp()-interval '1 second' WHERE watch_id=$1",[f.key.watchId]);
   const controller=new JobWatchController(f.store,{
-    async watchDispatch(target){dispatches++;return {kind:"settled",target:brokerWatchTarget.parse(target),observation:{kind:"complete",collection:f.collection}};},
+    async watchStatus(){assert.fail("A normal tick must use dispatch");},async watchDispatch(target){dispatches++;return {kind:"settled",target:brokerWatchTarget.parse(target),observation:{kind:"complete",collection:f.collection}};},
     async watchRetire(input){const target=brokerWatchTarget.parse(input);retirements++;
       assert.equal((await f.pool.query("SELECT state FROM birbcrew_ts.job_watch_reads WHERE read_id=$1",[target.readId])).rows[0].state,"applied");
       return {kind:"removed",target,certificateDigest:digest};},async watchCancel(){assert.fail("A live poll does not cancel Root");},
@@ -33,7 +33,7 @@ test("a timer poll applies one observation and retires it without a model or cod
 test("a lost removal reply survives controller restart after the active read was cleared",async t=>{
   const f=await watchFixture(t);let dispatches=0,retirements=0;let selected:Target|null=null;
   await f.pool.query("UPDATE birbcrew_ts.job_watches SET next_poll_at=clock_timestamp()-interval '1 second' WHERE watch_id=$1",[f.key.watchId]);
-  const broker={async watchDispatch(input:unknown){const target=brokerWatchTarget.parse(input);selected=target;dispatches++;
+  const broker={async watchStatus(){assert.fail("A normal tick must use dispatch");},async watchDispatch(input:unknown){const target=brokerWatchTarget.parse(input);selected=target;dispatches++;
     return {kind:"settled" as const,target,observation:{kind:"complete" as const,collection:f.collection}};},
     async watchRetire(input:unknown){const target=brokerWatchTarget.parse(input);assert.deepEqual(target,selected);retirements++;
       if(retirements===1)throw new Error("Lost Root removal reply");return {kind:"removed" as const,target,certificateDigest:digest};},
@@ -52,7 +52,7 @@ test("a lost removal reply survives controller restart after the active read was
 test("Root capacity preserves the same pending read and a settled rate limit backs off without inference",async t=>{
   const f=await watchFixture(t);let selected:Target|null=null,calls=0;
   await f.pool.query("UPDATE birbcrew_ts.job_watches SET next_poll_at=clock_timestamp()-interval '1 second' WHERE watch_id=$1",[f.key.watchId]);
-  const broker={async watchDispatch(input:unknown){const target=brokerWatchTarget.parse(input);calls++;
+  const broker={async watchStatus(){assert.fail("A normal tick must use dispatch");},async watchDispatch(input:unknown){const target=brokerWatchTarget.parse(input);calls++;
     if(calls===1){selected=target;throw new BrokerClientRefused("broker_busy");}assert.deepEqual(target,selected);
     return {kind:"settled" as const,target,observation:{kind:"deferred" as const,reason:"rate_limited" as const,retryAfterMs:600000}};},
     async watchRetire(input:unknown){return {kind:"removed" as const,target:brokerWatchTarget.parse(input),certificateDigest:digest};},async watchCancel(){assert.fail();}};
@@ -67,7 +67,7 @@ test("Root capacity preserves the same pending read and a settled rate limit bac
 test("Stop cancels and retires the saved read before its watch workflow ends",async t=>{
   const f=await watchFixture(t);let selected:Target|null=null,cancelled=false;
   await f.pool.query("UPDATE birbcrew_ts.job_watches SET next_poll_at=clock_timestamp()-interval '1 second' WHERE watch_id=$1",[f.key.watchId]);
-  const broker={async watchDispatch(input:unknown){const target=brokerWatchTarget.parse(input);selected=target;return {kind:"pending" as const,target};},
+  const broker={async watchStatus(){assert.fail("A normal tick must use dispatch");},async watchDispatch(input:unknown){const target=brokerWatchTarget.parse(input);selected=target;return {kind:"pending" as const,target};},
     async watchCancel(input:unknown){const target=brokerWatchTarget.parse(input);assert.deepEqual(target,selected);cancelled=true;return {kind:"pending" as const,target};},
     async watchRetire(input:unknown){assert.equal(cancelled,true);return {kind:"removed" as const,target:brokerWatchTarget.parse(input),certificateDigest:digest};}};
   const controller=new JobWatchController(f.store,broker);await controller.tick(f.key);await f.control("stop");
@@ -82,7 +82,7 @@ test("a fresh dispatch observation is retired before one durable follow-up is ad
   await f.record(f.collection,"poll");await f.due();
   // The preceding observation is an already-retired controlled historical read.
   await f.pool.query("UPDATE birbcrew_ts.job_watch_reads SET retirement_digest=$1 WHERE state='applied'",[digest]);
-  const broker={async watchDispatch(input:unknown){const target=brokerWatchTarget.parse(input);dispatches++;return {kind:"settled" as const,target,
+  const broker={async watchStatus(){assert.fail("A normal tick must use dispatch");},async watchDispatch(input:unknown){const target=brokerWatchTarget.parse(input);dispatches++;return {kind:"settled" as const,target,
     observation:{kind:"complete" as const,collection:f.collection}};},async watchRetire(input:unknown){return {kind:"removed" as const,target:brokerWatchTarget.parse(input),certificateDigest:digest};},async watchCancel(){assert.fail();}};
   const controller=new JobWatchController(f.store,broker);await controller.tick(f.key);
   assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_watch_cycles")).rows[0].n,0);

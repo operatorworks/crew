@@ -9,6 +9,7 @@ import test from "node:test";
 import { InstallationMaintenance, maintenanceAdmissionOpen } from "../../src/service/installation-maintenance.ts";
 import { acquireRecoveryNativeLease, requireRecoveryActive } from "../../src/service/recovery-admission.ts";
 import { JobWatchController } from "../../src/service/job-watch-controller.ts";
+import { brokerWatchTarget } from "../../src/service/job-watch-broker-contract.ts";
 import { JobWatchReconciler } from "../../src/service/job-watch-reconciliation.ts";
 import { JobReconciler } from "../../src/service/job-reconciliation.ts";
 import { nativeDatabase } from "./native-fixtures.ts";
@@ -112,7 +113,7 @@ test("maintenance parks watch observation and preserves wake intent while allowi
   await maintenance.begin({ holdId, purpose: "backup" });
   let calls = 0;
   const unused = async (): Promise<never> => { calls++; throw new Error("Unexpected watch effect during maintenance"); };
-  const result = await new JobWatchController(f.store, { watchDispatch: unused, watchRetire: unused, watchCancel: unused }).tick(f.key);
+  const result = await new JobWatchController(f.store, { watchStatus: unused, watchDispatch: unused, watchRetire: unused, watchCancel: unused }).tick(f.key);
   assert.equal(result.kind, "waiting"); assert.equal(calls, 0);
   await assert.rejects(f.store.transaction(db => f.watch.reserveRead(db, { ...f.key, purpose: "repair_dispatch" })), { code: "55000" });
   await f.pool.query(`INSERT INTO birbcrew_ts.job_watch_wakeups(owner_id,job_id,watch_id,revision) VALUES($1,$2,$3,1)
@@ -122,4 +123,55 @@ test("maintenance parks watch observation and preserves wake intent while allowi
   await f.control("stop");
   assert.equal((await f.store.transaction(db => f.jobs.get(db, f.key.ownerId, f.key.jobId))).desired, "stopped");
   assert.equal((await maintenance.status()).phase, "held");
+});
+
+test("maintenance drains a dispatched observation and retries its retirement without another dispatch", async t => {
+  const f = await watchFixture(t), maintenance = new InstallationMaintenance(f.pool), holdId = randomUUID();
+  let dispatches = 0, statuses = 0, retirements = 0, completed = false;
+  const certificateDigest = "e".repeat(64);
+  await f.pool.query("UPDATE birbcrew_ts.job_watches SET next_poll_at=clock_timestamp()-interval '1 second' WHERE watch_id=$1", [f.key.watchId]);
+  const controller = new JobWatchController(f.store, {
+    async watchDispatch(input) { dispatches++; return { kind: "pending", target: brokerWatchTarget.parse(input) }; },
+    async watchStatus(input) {
+      statuses++; const target = brokerWatchTarget.parse(input);
+      return completed ? { kind: "settled", target, observation: { kind: "complete", collection: f.collection } } : { kind: "pending", target };
+    },
+    async watchRetire(input) {
+      retirements++; if (retirements === 1) throw new Error("Lost maintenance retirement reply");
+      return { kind: "removed", target: brokerWatchTarget.parse(input), certificateDigest };
+    },
+    async watchCancel() { assert.fail("Maintenance must let an existing bounded read drain"); },
+  });
+  await controller.tick(f.key);
+  const before = await f.store.transaction(db => f.watch.get(db, f.key)); assert.ok(before.activeReadId);
+  await maintenance.begin({ holdId, purpose: "backup" });
+  await controller.tick(f.key); assert.equal(statuses, 1); assert.equal(dispatches, 1);
+  completed = true;
+  await assert.rejects(controller.tick(f.key), /Lost maintenance retirement reply/);
+  await controller.tick(f.key); await controller.tick(f.key);
+  const saved = await f.store.transaction(db => f.watch.get(db, f.key));
+  assert.equal(saved.activeReadId, null); assert.equal(saved.lifecycle, "open"); assert.equal(saved.readSequence, before.readSequence);
+  assert.deepEqual((await f.pool.query("SELECT state,retirement_digest FROM birbcrew_ts.job_watch_reads")).rows,
+    [{ state: "applied", retirement_digest: certificateDigest }]);
+  assert.equal(dispatches, 1); assert.equal(statuses, 2); assert.equal(retirements, 2);
+  assert.equal((await f.store.transaction(db => f.jobs.get(db, f.key.ownerId, f.key.jobId))).desired, "running");
+  assert.equal(Number((await f.pool.query("SELECT count(*) FROM birbcrew_ts.job_watch_cycles")).rows[0].count), 0);
+  assert.equal((await maintenance.status()).phase, "held"); await maintenance.release(holdId);
+});
+
+test("maintenance never dispatches an existing reservation that has no Root attempt", async t => {
+  const f = await watchFixture(t), maintenance = new InstallationMaintenance(f.pool);
+  await f.pool.query("UPDATE birbcrew_ts.job_watches SET next_poll_at=clock_timestamp()-interval '1 second' WHERE watch_id=$1", [f.key.watchId]);
+  const reserved = await f.store.transaction(db => f.watch.reserveRead(db, { ...f.key, purpose: "poll" }));
+  assert.equal(reserved.kind, "reserved"); if (reserved.kind !== "reserved") assert.fail();
+  await maintenance.begin({ holdId: randomUUID(), purpose: "backup" });
+  let statuses = 0;
+  const unused = async (): Promise<never> => { assert.fail("No physical watch mutation is admitted"); };
+  const controller = new JobWatchController(f.store, { watchDispatch: unused, watchRetire: unused, watchCancel: unused,
+    async watchStatus(input) { statuses++; const target = brokerWatchTarget.parse(input); assert.equal(target.readId, reserved.read.readId); return { kind: "pending", target }; },
+  });
+  await controller.tick(f.key); await controller.tick(f.key);
+  assert.equal(statuses, 2);
+  assert.equal((await f.store.transaction(db => f.watch.get(db, f.key))).activeReadId, reserved.read.readId);
+  assert.equal(Number((await f.pool.query("SELECT count(*) FROM birbcrew_ts.job_watch_read_claims")).rows[0].count), 0);
 });
