@@ -11,9 +11,9 @@ import { runtimeDispatch,runtimeTarget,runtimeAcknowledgment,type RuntimeWorkspa
 
 /** Executes only the owned test's fixed command against its real files.
  * Container identity and termination witnesses are controlled SQL inputs. */
-export function watchWorkspaceFixture(input:{f:Awaited<ReturnType<typeof modelFixture>>;installationId:string;root:string;command:string}){
+export function watchWorkspaceFixture(input:{f:Awaited<ReturnType<typeof modelFixture>>;installationId:string;root:string;command:string;loseReply?:boolean}){
   const attempts=new Map<string,RuntimeWorkspaceAttempt>();
-  let dispatches=0;
+  let dispatches=0,readable=!input.loseReply;
   function saved(value:ReturnType<typeof runtimeTarget.parse>){
     const attempt=attempts.get(value.attemptId);assert.ok(attempt);
     assert.equal(attempt.jobId,value.jobId);assert.equal(attempt.generation,value.generation);assert.equal(attempt.operationId,value.operationId);
@@ -34,7 +34,8 @@ export function watchWorkspaceFixture(input:{f:Awaited<ReturnType<typeof modelFi
         phase:{kind:"completed",result,exit:{containerId:"c".repeat(64),finishedAt:new Date().toISOString(),exitCode:0,noDescendants:true,evidenceDigest:"e".repeat(64)}}};
       attempts.set(attempt.attemptId,attempt);return attempt;
     },
-    async status(value:unknown){return saved(runtimeTarget.parse(value));},
+    async status(value:unknown){if(!readable)throw new Error("Owned retained command reply is unavailable");return saved(runtimeTarget.parse(value));},
+    async terminate(){return [...attempts.values()];},
     async acknowledge(value:unknown){
       const receipt=runtimeAcknowledgment.parse(value),attempt=saved(receipt);
       if(attempt.phase.kind==="retired"){assert.equal(attempt.phase.resultDigest,receipt.resultDigest);return attempt;}
@@ -45,8 +46,12 @@ export function watchWorkspaceFixture(input:{f:Awaited<ReturnType<typeof modelFi
     },
     async progress(){return {kind:"unavailable" as const};},
   };
-  const effects=controlledEffects(input.installationId,runtime);
-  return {relay:new JobToolRelay({store:input.f.store,runtime,effects}),
+  const retainedEffects=controlledEffects(input.installationId,runtime);
+  const effects={...retainedEffects,async dispatch(value:unknown){
+    const result=await retainedEffects.dispatch(value);
+    if(input.loseReply)throw new Error("Owned lost command dispatch reply");return result;
+  }};
+  return {runtime,exposeCompletion(){readable=true;},relay:new JobToolRelay({store:input.f.store,runtime,effects}),
     async adopt(execution:JobExecution){await effects.adopt(jobExecutionAdoption(execution));},
     get dispatches(){return dispatches;}};
 }

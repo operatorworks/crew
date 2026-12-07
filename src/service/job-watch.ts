@@ -531,6 +531,52 @@ export class JobWatch {
     return {kind:"finished" as const,outcome,ownerSteered:owner.steered || owner.pending};
   }
 
+  async settleRecovered(db:PoolClient,input:unknown){
+    const {key,watch,job}=await this.lock(db,input);
+    if(job.execution.kind==="recovery_required" || (await db.query(`SELECT 1 WHERE birbcrew_ts.job_has_holding_operation($1)
+      UNION ALL SELECT 1 FROM birbcrew_ts.job_executions WHERE job_id=$1 AND state->>'kind'<>'released' LIMIT 1`,[key.jobId])).rowCount)
+      return {kind:"held" as const};
+    const {rows:recovered}=await db.query<{cycleId:string;operationId:string;ownerSteered:boolean}>(`SELECT DISTINCT c.cycle_id AS "cycleId",
+      original.operation_id AS "operationId",owner.pending OR owner.steered AS "ownerSteered"
+      FROM birbcrew_ts.job_watch_cycles c JOIN birbcrew_ts.job_watch_cycle_findings membership ON membership.cycle_id=c.cycle_id
+      JOIN birbcrew_ts.job_watch_findings f ON f.watch_id=membership.watch_id AND f.key_digest=membership.key_digest
+      JOIN birbcrew_ts.job_operations original ON original.owner_id=$2 AND original.job_id=$3 AND original.operation_id::text=f.evidence->>'operationId'
+      JOIN birbcrew_ts.job_operations result ON result.owner_id=original.owner_id AND result.job_id=original.job_id
+        AND result.operation_id=COALESCE(original.linked_successor_id,original.operation_id)
+      CROSS JOIN LATERAL birbcrew_ts.job_watch_owner_boundary(c.cycle_id) owner
+      WHERE c.watch_id=$1 AND c.state='recovery_required' AND f.resolution='recovery_required'
+        AND result.state->>'kind'='completed' AND result.delivered_at IS NOT NULL
+        AND birbcrew_ts.job_result_acknowledged(result.runtime_result_receipt,result.effect_result_receipt)
+        AND EXISTS(SELECT 1 FROM birbcrew_ts.job_commands command WHERE command.owner_id=$2 AND command.job_id=$3
+          AND command.payload->>'kind'='resolveRecovery' AND command.receipt->'outcome'->>'kind'='applied'
+          AND ((command.payload->>'disposition'='adopt_verified_result' AND command.payload->>'operationId'=result.operation_id::text)
+            OR (result.parent_operation_id=original.operation_id AND result.owner_command_id=command.command_id
+              AND command.payload->>'operationId'=original.operation_id::text
+              AND command.payload->>'disposition' IN ('authorize_linked_operation','authorize_new_publication'))))`,[watch.watchId,key.ownerId,key.jobId]);
+    if(!recovered.length)return {kind:"absent" as const};
+    for(const recovery of recovered){
+      // Observation can advance during recovery. Old CI and replaced feedback
+      // stay historical; accepting an operation never addresses a finding.
+      await db.query(`WITH settled AS (SELECT f.key_digest,CASE WHEN
+          (f.feed IN ('check','status') AND f.head_sha<>$4) OR EXISTS(SELECT 1 FROM birbcrew_ts.job_watch_findings newer
+            WHERE newer.watch_id=f.watch_id AND newer.family_digest=f.family_digest AND newer.key_digest<>f.key_digest
+              AND newer.head_sha=$4 AND newer.first_seen_at>=f.first_seen_at) THEN 'superseded' ELSE 'pending' END AS resolution
+        FROM birbcrew_ts.job_watch_findings f
+        WHERE f.watch_id=$1 AND f.resolution='recovery_required' AND f.evidence->>'operationId'=$3
+          AND EXISTS(SELECT 1 FROM birbcrew_ts.job_watch_cycle_findings membership
+            WHERE membership.cycle_id=$2 AND membership.watch_id=f.watch_id AND membership.key_digest=f.key_digest))
+        UPDATE birbcrew_ts.job_watch_findings f SET resolution=settled.resolution,
+          evidence=CASE WHEN settled.resolution='pending' THEN NULL ELSE $5::jsonb END,active_cycle_id=NULL
+        FROM settled WHERE f.watch_id=$1 AND f.key_digest=settled.key_digest`,
+      [watch.watchId,recovery.cycleId,recovery.operationId,watch.headSha,codingJson.stringify({recoveredOperationId:recovery.operationId})]);
+    }
+    await db.query(`UPDATE birbcrew_ts.job_watches SET retry_due_at=CASE WHEN lifecycle='open' AND $2<>'stopped'
+      AND EXISTS(SELECT 1 FROM birbcrew_ts.job_watch_findings f WHERE f.watch_id=$1 AND f.resolution='pending'
+        AND f.classification IN ('feedback','failed_ci')) THEN clock_timestamp()+interval '60 seconds' ELSE NULL END WHERE watch_id=$1`,[watch.watchId,job.desired]);
+    await this.wake(db,watch);
+    return {kind:"resumed" as const,ownerSteered:recovered.some(recovery=>recovery.ownerSteered)};
+  }
+
   async requireModelInput(db:PoolClient,input:unknown){
     const value=codingJobKey.extend({generation:z.int().positive(),workerId:z.uuid(),segmentId:z.uuid(),budget:codingContextEvidence}).parse(input);
     const {rows:[execution]}=await db.query<{cycleId:string|null;watchId:string|null;active:boolean}>(`SELECT e.watch_cycle_id AS "cycleId",c.watch_id AS "watchId",e.state->>'kind'='active' AS active

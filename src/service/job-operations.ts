@@ -253,7 +253,7 @@ export class JobOperations {
     try { await this.authority(db, value); }
     catch (error) {
       if (!(error instanceof OperationRefused) || error.code !== "stale_generation" || (cancellation !== "owner_control" && cancellation !== "owner_recovery")) throw error;
-      await this.retainedRecoveryAuthority(db, value);
+      await this.retainedRecoveryAuthority(db, value, cancellation);
     }
     const hash = canonicalDigest(value.input);
     const { rows: [priorRow] } = await db.query(`SELECT operation_id AS "operationId",physical_start_protocol AS "firstStart" FROM birbcrew_ts.job_operations
@@ -388,9 +388,16 @@ export class JobOperations {
   async currentAttempt(db: PoolClient, input: unknown) {
     return this.forAttempt(db, target.parse(input));
   }
-  private async retainedRecoveryAuthority(db: PoolClient, value: z.infer<typeof scope>) {
+  private async retainedRecoveryAuthority(db: PoolClient, value: z.infer<typeof scope>, cancellation: "owner_control"|"owner_recovery"|null=null) {
     await this.recoveryAuthority(db, value);
-    const { rows: [row] } = await db.query("SELECT birbcrew_ts.repository_retained_for_owner($1,$2) AS permitted", [value.jobId, value.generation]);
+    const { rows: [row] } = await db.query(`SELECT birbcrew_ts.repository_retained_for_owner($1,$2) OR ($3='owner_recovery' AND EXISTS(
+      SELECT 1 FROM birbcrew_ts.job_operations operation JOIN birbcrew_ts.job_watch_cycles cycle ON cycle.cycle_id=operation.watch_cycle_id
+      JOIN birbcrew_ts.job_commands command ON command.owner_id=operation.owner_id AND command.job_id=operation.job_id
+        AND command.payload->>'operationId'=operation.operation_id::text
+      WHERE operation.owner_id=$4 AND operation.job_id=$1 AND operation.generation=$2 AND operation.state->>'kind'='completed'
+        AND cycle.state='recovery_required' AND command.payload->>'kind'='resolveRecovery'
+        AND command.payload->>'disposition'='adopt_verified_result' AND command.receipt->'outcome'->>'kind'='applied')) AS permitted`,
+    [value.jobId,value.generation,cancellation,value.ownerId]);
     if (row?.permitted !== true) throw new OperationRefused("recovery_required");
   }
   private async recoveryAuthority(db: PoolClient, value: z.infer<typeof scope>) {

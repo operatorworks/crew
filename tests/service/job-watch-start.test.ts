@@ -1,3 +1,4 @@
+import { recoveryCardSchema } from "@birbcrew/client/contract";
 import { runtimeAdoption } from "../../src/service/job-runtime-state.ts";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -76,7 +77,7 @@ test("a watch row without acknowledged publication history cannot authorize a ph
 // handles, nonces and removal certificates are controlled SQL inputs. Summary
 // and final model workers have actual confined process and termination receipts.
 test("watch launch authority commits once, preserves spent claims, and requires result acknowledgment before slot reuse",async t=>{
-  for(const interaction of ["question","approval","question_limit","summary_success","summary_spent","summary_limit","capture_block","resolution","summary_auto","summary_auto_stale","repair"] as const)await t.test(interaction,async t=>{
+  for(const interaction of ["question","approval","question_limit","summary_success","summary_spent","summary_limit","capture_block","resolution","summary_auto","summary_auto_stale","repair","recovery"] as const)await t.test(interaction,async t=>{
   let exercised=false;
   await qualifyNativeCheckout(t,checkoutScenarios[0],undefined,async ({f,watch,scope,repair,selectPlainResponse,selectInteractionResponse,runWatched,continueWatched})=>{
     exercised=true;
@@ -159,12 +160,16 @@ test("watch launch authority commits once, preserves spent claims, and requires 
     const controllerDirectory=await mkdtemp(join(tmpdir(),"crew-watch-controller-"));t.after(()=>rm(controllerDirectory,{recursive:true,force:true}));
     const captureRuntime=await localEpisodeCapture(t,key.jobId,identity.installationId);
     let captureUnavailable=false,captureAttempts=0;
+    let watchedWorkspace:ReturnType<typeof watchWorkspaceFixture>|null=null;
     const unexpected=async():Promise<never>=>{throw new Error("No repository effect belongs to initial watch context preparation");};
     const controller=controlledJobController({directory:controllerDirectory,helper:resolve(".proof/bin/job-worker-lock"),installationId:identity.installationId},{
       store:f.store,profile:async()=>f.profile,runtime:{
-        async adopt(input){return runtimeAdoption.parse(input).previousGeneration+1;},async quiesce(){},async terminate(){return [];},
+        async adopt(input){return runtimeAdoption.parse(input).previousGeneration+1;},async quiesce(){},async terminate(){return watchedWorkspace?watchedWorkspace.runtime.terminate():[];},
         async progress(){return {kind:"unavailable"};},async captureWorkspace(input){captureAttempts++;if(captureUnavailable)throw new Error("Owned unavailable repair snapshot");return captureRuntime(input);},
-        dispatch:unexpected,status:unexpected,acknowledge:unexpected,inspectLinkedScope:unexpected,authorizeLinkedOperation:unexpected,
+        dispatch:input=>watchedWorkspace?watchedWorkspace.runtime.dispatch(input):unexpected(),
+        status:input=>watchedWorkspace?watchedWorkspace.runtime.status(input):unexpected(),
+        acknowledge:input=>watchedWorkspace?watchedWorkspace.runtime.acknowledge(input):unexpected(),
+        inspectLinkedScope:unexpected,authorizeLinkedOperation:unexpected,
       },
     });
     const tickContext={signal:new AbortController().signal,heartbeat(){}};selectPlainResponse();
@@ -291,6 +296,66 @@ test("watch launch authority commits once, preserves spent claims, and requires 
       const next=await f.store.transaction(db=>f.executions.acquireWatch(db,{ownerId:key.ownerId,jobId:key.jobId,cycleId:nextCycleId}));
       assert.equal(next.kind,"acquired");if(next.kind!=="acquired")assert.fail();execution=next.execution;
       active={ownerId:key.ownerId,jobId:key.jobId,generation:execution.generation,workerId:execution.workerId};
+    }
+    if(interaction==="recovery"){
+      const command="set -eu; printf 'Recovered owned edit\\n' > tracked.txt; printf 'owned command completed\\n'";
+      const workspace=watchWorkspaceFixture({f,installationId:identity.installationId,root:repair.root,command,loseReply:true});watchedWorkspace=workspace;
+      await workspace.adopt(execution);
+      const request=workspaceToolRequests.command.parse({kind:"command",cwd:".",command,purpose:"test",timeoutMs:5000});
+      repair.propose([{id:"recovery-workspace-command",request},{id:"superseded-recovery-command",request}]);
+      const proposed=await advanceNativeFixture({f,scope:active});assert.equal(proposed.next.kind,"proposed");
+      const operation=await workspace.relay.advance({...jobKey,generation:execution.generation,episodeId:proposed.episodeId,nativeCallId:"recovery-workspace-command",request});
+      assert.equal(operation.state.kind,"uncertain");assert.equal(workspace.dispatches,1);
+      assert.equal(await readFile(join(repair.root,"workspace/tracked.txt"),"utf8"),"Recovered owned edit\n");
+      const beforeRecovery=f.requests();
+      for(let tick=0;tick<5;tick++){
+        await controller.tick(jobKey,tickContext);
+        const cycle=await f.store.transaction(db=>watches.cycle(db,{...key,cycleId}));if(cycle.state==="recovery_required")break;
+      }
+      assert.equal(f.requests(),beforeRecovery);assert.equal(workspace.dispatches,1);
+      assert.equal((await f.store.transaction(db=>watches.cycle(db,{...key,cycleId}))).state,"recovery_required");
+      assert.ok((await f.pool.query("SELECT resolution FROM birbcrew_ts.job_watch_findings WHERE watch_id=$1",[watch.watchId])).rows.every(row=>row.resolution==="recovery_required"));
+      const spent=(await f.store.transaction(db=>watches.cycle(db,{...key,cycleId}))).reservedTokens;
+      await f.pool.query("UPDATE birbcrew_ts.job_watches SET budget_reset_at=clock_timestamp()-interval '1 second' WHERE watch_id=$1",[watch.watchId]);
+      const unknownRead=await observe(5);
+      assert.equal((await f.store.transaction(db=>watches.admit(db,{...key,readId:unknownRead.target.readId}))).kind,"held");
+      assert.equal(f.requests(),beforeRecovery);assert.equal(workspace.dispatches,1);
+      workspace.exposeCompletion();await controller.tick(jobKey,tickContext);
+      const {rows:[row]}=await f.pool.query("SELECT body FROM birbcrew_ts.job_cards WHERE job_id=$1 AND closed_at IS NULL",[key.jobId]);
+      const card=recoveryCardSchema.parse(codingJson.read(row?.body));assert.ok(card.terminationProven);assert.ok(card.dispositions.includes("adopt_verified_result"));
+      const commandId=randomUUID();
+      await f.auth.within(f.actor.header,(db,actor)=>f.jobs.admit(db,actor,key.jobId,{commandId,action:{kind:"resolveRecovery",disposition:"adopt_verified_result",
+        cardId:card.cardId,version:card.version,operationId:card.operationId,evidenceDigest:card.evidenceDigest,jobRevision:card.jobRevision,acknowledgePossibleDuplication:false}}));
+      await controller.tick(jobKey,tickContext);
+      assert.equal((await f.store.transaction(db=>f.jobs.receipt(db,key.ownerId,key.jobId,commandId))).outcome.kind,"applied");
+      assert.equal((await f.store.transaction(db=>f.jobs.get(db,key.ownerId,key.jobId))).work,"watching_pr");
+      assert.equal(f.requests(),beforeRecovery);assert.equal(workspace.dispatches,1);
+      const {rows:[sibling]}=await f.pool.query("SELECT state,delivered_at FROM birbcrew_ts.job_operations WHERE job_id=$1 AND native_call_id='superseded-recovery-command'",[key.jobId]);
+      assert.equal(sibling?.state.kind,"cancelled");assert.equal(sibling?.state.reason,"owner_recovery");assert.ok(sibling?.delivered_at);
+      const after=await f.store.transaction(db=>watches.get(db,key));assert.ok(after.retryDueAt);assert.equal(after.activeCycleId,null);
+      assert.ok((await f.pool.query("SELECT resolution,active_cycle_id FROM birbcrew_ts.job_watch_findings WHERE watch_id=$1",[watch.watchId])).rows
+        .every(finding=>finding.resolution==="pending" && finding.active_cycle_id===null));
+      await controller.tick(jobKey,tickContext);assert.equal(f.requests(),beforeRecovery);
+      assert.equal((await f.store.transaction(db=>watches.get(db,key))).retryDueAt,after.retryDueAt);
+      async function control(kind:"pause"|"resume"){
+        const commandId=randomUUID();
+        await f.auth.within(f.actor.header,(db,actor)=>f.jobs.admit(db,actor,key.jobId,{commandId,action:{kind}}));
+        await controller.tick(jobKey,tickContext);
+        assert.equal((await f.store.transaction(db=>f.jobs.receipt(db,key.ownerId,key.jobId,commandId))).outcome.kind,"applied");
+        assert.equal(f.requests(),beforeRecovery);
+      }
+      await control("pause");
+      await f.pool.query("UPDATE birbcrew_ts.job_watches SET retry_due_at=clock_timestamp()-interval '1 second' WHERE watch_id=$1",[watch.watchId]);
+      const fresh=await observe(6);
+      assert.equal((await f.store.transaction(db=>watches.admit(db,{...key,readId:fresh.target.readId}))).kind,"held");
+      await control("resume");
+      const retry=await f.store.transaction(db=>watches.admit(db,{...key,readId:fresh.target.readId}));
+      assert.equal(retry.kind,"cycle");if(retry.kind!=="cycle")assert.fail();assert.notEqual(retry.cycle.cycleId,cycleId);
+      assert.equal(retry.cycle.causeKind,"retry");assert.equal(retry.cycle.reservedTokens,0);
+      assert.equal((await f.store.transaction(db=>watches.beginCycle(db,jobKey))).kind,"cycle");
+      const history=await f.store.transaction(db=>watches.cycle(db,{...key,cycleId}));assert.equal(history.state,"recovery_required");assert.equal(history.reservedTokens,spent);
+      assert.equal(f.requests(),beforeRecovery);assert.equal(workspace.dispatches,1);
+      return;
     }
     if(interaction==="repair"){
       let repairCycleId=cycleId,readSequence=4,retainedRepairFacts="";

@@ -155,14 +155,16 @@ export class JobController {
       const settled=await this.watches.settleCycle(db,key);
       const job = await this.jobs.get(db, key.ownerId, key.jobId, true);
       const watch=await this.watches.register(db,key);
+      const recovered=watch?await this.watches.settleRecovered(db,{...key,watchId:watch.watchId}):null;
       const {rows:[failed]}=await db.query("SELECT birbcrew_ts.job_publication_failed_ancestor($1,$2) AS operation_id",[key.ownerId,key.jobId]);
       const unknown=settled.kind==="recovery_required"?settled.operationId:failed?.operation_id;
       if(unknown && job.desired!=="stopped") {
         if(job.execution.kind!=="recovery_required" || job.execution.operationId!==unknown)
           await this.jobs.transition(db,key.ownerId,key.jobId,{desired:job.desired,work:"blocked",execution:{kind:"recovery_required",operationId:operationIdSchema.parse(unknown)}});
       } else {
-        const closed=(settled.kind==="finished" || settled.kind==="episode_blocked") && job.desired!=="stopped" && !["merged","closed_unmerged"].includes(job.work);
+        const closed=(settled.kind==="finished" || settled.kind==="episode_blocked" || recovered?.kind==="resumed") && job.desired!=="stopped" && !["merged","closed_unmerged"].includes(job.work);
         let work=closed && settled.kind==="episode_blocked"?"blocked" as const:closed && settled.kind==="finished" && !settled.ownerSteered?"watching_pr" as const:job.work;
+        if(closed && recovered?.kind==="resumed" && !recovered.ownerSteered && watch?.lifecycle==="open")work="watching_pr";
         if(settled.kind!=="episode_blocked" && watch?.lifecycle==="open" && watch.activeCycleId===null && job.desired==="running" && ["running","idle"].includes(job.execution.kind) &&
             (await this.commands.pending(db,key)).length===0){
           const {rows:[episode]}=await db.query("SELECT checkpoint FROM birbcrew_ts.job_episodes WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3",[key.ownerId,key.jobId,job.activeEpisode]);
