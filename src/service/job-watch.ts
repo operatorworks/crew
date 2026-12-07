@@ -22,7 +22,7 @@ import { createCodingWatchReference,CodingWatchReferenceTooLarge } from "./pi-co
 import { repositoryApprovalWaits } from "./job-approval-waits.ts";
 
 const watchColumns = `owner_id AS "ownerId",job_id AS "jobId",watch_id AS "watchId",registration,lifecycle,mode,
-  revision::float8 AS revision,read_sequence::float8 AS "readSequence",active_read_id AS "activeReadId",active_cycle_id AS "activeCycleId",
+  revision::float8 AS revision,read_sequence::float8 AS "readSequence",active_read_id AS "activeReadId",active_cycle_id AS "activeCycleId",owner_batch_command_id AS "ownerBatchCommandId",
   head_sha AS "headSha",cache,observation_digest AS "observationDigest",next_poll_at AS "nextPollAt",last_success_at AS "lastSuccessAt",
   unchanged_count AS "unchangedCount",error_count AS "errorCount",last_error AS "lastError",last_error_at AS "lastErrorAt",
   coalesce_due_at AS "coalesceDueAt",retry_due_at AS "retryDueAt",budget_reset_at AS "budgetResetAt"`;
@@ -63,6 +63,32 @@ export class JobWatch {
       ON CONFLICT(watch_id) DO UPDATE SET revision=excluded.revision`, [watch.ownerId, watch.jobId, watch.watchId]);
   }
   async get(db: PoolClient, input: unknown) { return (await this.lock(db, input)).watch; }
+  async queueOwnerBatch(db:PoolClient,input:unknown){
+    const {commandId,...key}=codingJobKey.extend({commandId:z.uuid()}).parse(input);
+    await this.jobs.get(db,key.ownerId,key.jobId,true);
+    const {rows:[row]}=await db.query<{watchId:string}>(`SELECT watch_id AS "watchId" FROM birbcrew_ts.job_watches
+      WHERE owner_id=$1 AND job_id=$2 AND lifecycle='open' FOR UPDATE`,[key.ownerId,key.jobId]);
+    if(!row)return;
+    const watch=await this.get(db,{...key,watchId:row.watchId});if(!await this.currentBinding(db,watch))return;
+    await db.query("UPDATE birbcrew_ts.job_watches SET owner_batch_command_id=$2 WHERE watch_id=$1",[watch.watchId,commandId]);
+    await this.wake(db,watch);
+  }
+  async pendingOwnerBatch(db:PoolClient,input:unknown){
+    const key=codingJobKey.parse(input);await this.jobs.get(db,key.ownerId,key.jobId,true);
+    const {rows:[row]}=await db.query<{watchId:string}>(`SELECT watch_id AS "watchId" FROM birbcrew_ts.job_watches
+      WHERE owner_id=$1 AND job_id=$2 AND lifecycle='open' AND owner_batch_command_id IS NOT NULL AND active_cycle_id IS NULL`,[key.ownerId,key.jobId]);
+    return row!==undefined && this.currentBinding(db,await this.get(db,{...key,watchId:row.watchId}));
+  }
+  private async ownerBatch(db:PoolClient,watch:JobWatchRecord){
+    if(watch.ownerBatchCommandId===null)return null;
+    const {rows:[row]}=await db.query<{at:string}>(`SELECT event.event->>'at' AS at FROM birbcrew_ts.job_commands command
+      JOIN birbcrew_ts.job_events event ON event.owner_id=command.owner_id AND event.job_id=command.job_id
+        AND event.sequence=(command.receipt->'outcome'->>'eventSequence')::bigint
+      WHERE command.owner_id=$1 AND command.job_id=$2 AND command.command_id=$3 AND command.payload->>'kind'='message'
+        AND command.receipt->'outcome'->>'kind'='applied'`,[watch.ownerId,watch.jobId,watch.ownerBatchCommandId]);
+    if(!row)throw conflict();
+    return {commandId:watch.ownerBatchCommandId,at:z.iso.datetime().parse(row.at)};
+  }
   async currentCycle(db:PoolClient,input:unknown){
     const key=codingJobKey.parse(input);await this.jobs.get(db,key.ownerId,key.jobId,true);
     const {rows:[row]}=await db.query<{watchId:string;cycleId:string}>(`SELECT watch_id AS "watchId",active_cycle_id AS "cycleId"
@@ -148,8 +174,9 @@ export class JobWatch {
       if(watch.lifecycle==="open" || watch.activeReadId!==null || watch.coalesceDueAt!==null || watch.retryDueAt!==null || watch.budgetResetAt!==null)await this.wake(db,watch);
       return {watch:await this.get(db,key),purpose:"poll" as const,at:now.toISOString(),terminal:true};
     }
-    const eligible=watch.lifecycle==="open" && watch.activeCycleId===null && await this.currentBinding(db,watch) && await this.eligible(db,key,true);
-    const causes=eligible?[watch.coalesceDueAt,watch.retryDueAt,watch.budgetResetAt].filter(value=>value!==null):[];
+    const owner=await this.ownerBatch(db,watch);
+    const eligible=watch.lifecycle==="open" && watch.activeCycleId===null && await this.currentBinding(db,watch) && await this.eligible(db,key,owner===null);
+    const causes=eligible?[owner?.at??null,watch.coalesceDueAt,watch.retryDueAt,watch.budgetResetAt].filter(value=>value!==null):[];
     const repair=causes.some(value=>Date.parse(value)<=now.getTime());
     const at=new Date(Math.min(Date.parse(watch.nextPollAt),...causes.map(value=>Date.parse(value)))).toISOString();
     return {watch,purpose:repair?"repair_dispatch" as const:"poll" as const,at,terminal:watch.lifecycle!=="open"};
@@ -365,8 +392,9 @@ export class JobWatch {
     const {rows:[prior]} = await db.query<{cycle_id:string}>("SELECT cycle_id FROM birbcrew_ts.job_watch_cycles WHERE watch_id=$1 AND read_id=$2",[watch.watchId,readId]);
     if(prior)return {kind:"cycle",cycle:await this.cycle(db,{...key,cycleId:prior.cycle_id})} as const;
     if(watch.activeCycleId)return {kind:"cycle",cycle:await this.cycle(db,{...key,cycleId:watch.activeCycleId})} as const;
-    if(watch.lifecycle!=="open" || !(await this.currentBinding(db,watch)) || !(await this.eligible(db,key,true)))return {kind:"held"} as const;
-    const cause = watch.coalesceDueAt!==null && Date.parse(watch.coalesceDueAt)<=now.getTime() ? {kind:"observation",at:watch.coalesceDueAt} as const :
+    const owner=await this.ownerBatch(db,watch);
+    if(watch.lifecycle!=="open" || !(await this.currentBinding(db,watch)) || !(await this.eligible(db,key,owner===null)))return {kind:"held"} as const;
+    const cause = owner?{kind:"owner_batch",at:owner.at} as const:watch.coalesceDueAt!==null && Date.parse(watch.coalesceDueAt)<=now.getTime() ? {kind:"observation",at:watch.coalesceDueAt} as const :
       watch.retryDueAt!==null && Date.parse(watch.retryDueAt)<=now.getTime() ? {kind:"retry",at:watch.retryDueAt} as const :
       watch.budgetResetAt!==null && Date.parse(watch.budgetResetAt)<=now.getTime() ? {kind:"budget_reset",at:watch.budgetResetAt} as const : null;
     if(!cause)return {kind:"not_due"} as const;
@@ -375,13 +403,13 @@ export class JobWatch {
       read.headSha!==watch.headSha || read.remoteLifecycle!=="open" || read.sequence!==watch.readSequence || watch.activeReadId!==null)return {kind:"fresh_read_required"} as const;
     const {rows:findings} = await db.query<{key_digest:string}>(`SELECT key_digest FROM birbcrew_ts.job_watch_findings
       WHERE watch_id=$1 AND resolution='pending' AND active_cycle_id IS NULL AND classification IN ('feedback','failed_ci') LIMIT 1`,[watch.watchId]);
-    if(!findings.length){
+    if(!findings.length && !owner){
       await db.query("UPDATE birbcrew_ts.job_watches SET coalesce_due_at=NULL,retry_due_at=NULL,budget_reset_at=NULL,mode='watching' WHERE watch_id=$1",[watch.watchId]);
       return {kind:"no_findings"} as const;
     }
     const {rows:[budget]} = await db.query<{count:number;reset:Date|null}>(`SELECT count(*)::int AS count,min(consumed_at)+interval '24 hours' AS reset
       FROM birbcrew_ts.job_watch_cycles WHERE watch_id=$1 AND cause_kind<>'owner_batch' AND consumed_at>clock_timestamp()-interval '24 hours'`,[watch.watchId]);
-    if(budget.count>=jobWatchPolicy.automaticCycles){
+    if(!owner && budget.count>=jobWatchPolicy.automaticCycles){
       if(!budget.reset)throw conflict();
       await db.query("UPDATE birbcrew_ts.job_watches SET mode='budget_wait',coalesce_due_at=NULL,retry_due_at=NULL,budget_reset_at=$2 WHERE watch_id=$1",[watch.watchId,budget.reset]);
       const notice=await db.query(`INSERT INTO birbcrew_ts.job_watch_notifications(watch_id,kind,episode) VALUES($1,'budget_wait',$2) ON CONFLICT DO NOTHING`,[watch.watchId,budget.reset.toISOString()]);
@@ -392,12 +420,12 @@ export class JobWatch {
     if(watch.headSha===null)throw conflict();
     const cycleId=randomUUID();
     await db.query(`INSERT INTO birbcrew_ts.job_watch_cycles(watch_id,cycle_id,cause_kind,cause_key,read_id,head_sha) VALUES($1,$2,$3,$4,$5,$6)`,
-    [watch.watchId,cycleId,cause.kind,`${cause.kind}:${readId}`,readId,watch.headSha]);
+    [watch.watchId,cycleId,cause.kind,owner?`owner:${owner.commandId}`:`${cause.kind}:${readId}`,readId,watch.headSha]);
     await db.query(`INSERT INTO birbcrew_ts.job_watch_cycle_findings(watch_id,cycle_id,key_digest) SELECT watch_id,$2,key_digest FROM birbcrew_ts.job_watch_findings
       WHERE watch_id=$1 AND resolution='pending' AND active_cycle_id IS NULL AND classification IN ('feedback','failed_ci') ORDER BY first_seen_at,key_digest LIMIT $3`,[watch.watchId,cycleId,jobWatchPolicy.findingsPerCycle]);
     await db.query(`UPDATE birbcrew_ts.job_watch_findings SET active_cycle_id=$2 WHERE watch_id=$1 AND key_digest IN
       (SELECT key_digest FROM birbcrew_ts.job_watch_cycle_findings WHERE cycle_id=$2)`,[watch.watchId,cycleId]);
-    await db.query("UPDATE birbcrew_ts.job_watches SET active_cycle_id=$2,coalesce_due_at=NULL,retry_due_at=NULL,budget_reset_at=NULL,mode='watching' WHERE watch_id=$1",[watch.watchId,cycleId]);
+    await db.query("UPDATE birbcrew_ts.job_watches SET active_cycle_id=$2,owner_batch_command_id=NULL,coalesce_due_at=NULL,retry_due_at=NULL,budget_reset_at=NULL,mode='watching' WHERE watch_id=$1",[watch.watchId,cycleId]);
     await this.jobs.wake(db,key.ownerId,key.jobId);
     await this.wake(db,watch);
     return {kind:"cycle",cycle:await this.cycle(db,{...key,cycleId})} as const;

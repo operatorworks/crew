@@ -165,7 +165,7 @@ export class JobController {
         const closed=(settled.kind==="finished" || settled.kind==="episode_blocked" || recovered?.kind==="resumed") && job.desired!=="stopped" && !["merged","closed_unmerged"].includes(job.work);
         let work=closed && settled.kind==="episode_blocked"?"blocked" as const:closed && settled.kind==="finished" && !settled.ownerSteered?"watching_pr" as const:job.work;
         if(closed && recovered?.kind==="resumed" && !recovered.ownerSteered && watch?.lifecycle==="open")work="watching_pr";
-        if(settled.kind!=="episode_blocked" && watch?.lifecycle==="open" && watch.activeCycleId===null && job.desired==="running" && ["running","idle"].includes(job.execution.kind) &&
+        if(!closed && settled.kind!=="episode_blocked" && watch?.lifecycle==="open" && watch.activeCycleId===null && job.desired==="running" && ["running","idle"].includes(job.execution.kind) &&
             (await this.commands.pending(db,key)).length===0){
           const {rows:[episode]}=await db.query("SELECT checkpoint FROM birbcrew_ts.job_episodes WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3",[key.ownerId,key.jobId,job.activeEpisode]);
           const checkpoint=episode?.checkpoint===null?null:parseCodingCheckpoint(codingJson.read(episode?.checkpoint));
@@ -546,6 +546,10 @@ export class JobController {
       }
       const owner=await this.ownerOperation(key);
       if(owner)return this.runOwner(key,owner,worker,context);
+      if(await this.store.transaction(db=>this.watches.pendingOwnerBatch(db,key))){
+        await this.apply(key);saved=await this.read(key);
+        if(saved.job.desired!=="stopped" && await this.store.transaction(db=>this.watches.pendingOwnerBatch(db,key)))return {kind:"waiting",revision:saved.revision,delayMs:1000};
+      }
       if ((await this.store.transaction(db => this.episodes.state(db, key))).kind !== "open") return this.runEpisode(key, worker, context);
       if (!saved.execution || saved.execution.state.kind === "released") {
         if (!saved.checkpoint && !saved.pending.some(command => command.payload.kind === "stop")) {
@@ -554,6 +558,7 @@ export class JobController {
           await this.store.transaction(db => this.commands.initialize(db, key, model));
         }
         await this.apply(key); saved = await this.read(key);
+        if(saved.job.desired!=="stopped" && await this.store.transaction(db=>this.watches.pendingOwnerBatch(db,key)))return {kind:"waiting",revision:saved.revision,delayMs:1000};
         const outcome = await this.result(key);
         const cycle=await this.store.transaction(db=>this.watches.currentCycle(db,key));
         const repair=cycle && ["queued","running"].includes(cycle.cycle.state) && saved.job.desired==="running" &&

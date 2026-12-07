@@ -18,7 +18,7 @@ export const jobWatchRegistration = codingJobKey.extend({ bindingRevision: integ
 export const jobWatchKey = codingJobKey.extend({ watchId: z.uuid() });
 export const jobWatchRecord = jobWatchKey.extend({ registration: jobWatchRegistration,
   lifecycle: z.enum(["open","stopped","merged","closed_unmerged","replaced"]), mode: z.enum(["watching","budget_wait"]),
-  revision: integer, readSequence: integer, activeReadId: z.uuid().nullable(), activeCycleId: z.uuid().nullable(),
+  revision: integer, readSequence: integer, activeReadId: z.uuid().nullable(), activeCycleId: z.uuid().nullable(), ownerBatchCommandId:z.uuid().nullable(),
   headSha: z.string().regex(/^[a-f0-9]{40}$/).nullable(), cache: githubWatchCache.nullable(), observationDigest: digest.nullable(),
   nextPollAt: timestamp, lastSuccessAt: timestamp.nullable(), unchangedCount: integer, errorCount: integer,
   lastError:jobWatchReadFailure.nullable(),lastErrorAt:timestamp.nullable(),

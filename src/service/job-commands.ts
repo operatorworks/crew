@@ -11,6 +11,7 @@ import { appendCodingOwnerMessage, createCodingCheckpoint, parseCodingCheckpoint
 import { canonicalDigest } from "./canonical-json.ts";
 import { closeOwnerInteractions } from "./job-owner-interactions.ts";
 import { JobEpisodeBudget } from "./job-episode-budget.ts";
+import { JobWatch } from "./job-watch.ts";
 
 const scope = z.strictObject({ ownerId: z.string().min(1).max(256), jobId: z.uuid() });
 const target = scope.extend({ commandId: z.uuid() });
@@ -121,7 +122,9 @@ export class JobCommands {
       if (!rowCount) work = "implementing";
     }
     const job = await this.jobs.transition(db, value.ownerId, value.jobId, { desired: saved.job.desired, execution, work });
-    return this.receipt(db, value, saved.receipt, job.latestEventSequence);
+    const applied=await this.receipt(db, value, saved.receipt, job.latestEventSequence);
+    if(saved.payload.kind==="message")await new JobWatch().queueOwnerBatch(db,value);
+    return applied;
   }
   async applyControl(db: PoolClient, input: unknown) {
     const value = target.parse(input), saved = await this.current(db, value);

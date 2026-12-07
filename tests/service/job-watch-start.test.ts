@@ -77,7 +77,7 @@ test("a watch row without acknowledged publication history cannot authorize a ph
 // handles, nonces and removal certificates are controlled SQL inputs. Summary
 // and final model workers have actual confined process and termination receipts.
 test("watch launch authority commits once, preserves spent claims, and requires result acknowledgment before slot reuse",async t=>{
-  for(const interaction of ["question","approval","question_limit","summary_success","summary_spent","summary_limit","capture_block","resolution","summary_auto","summary_auto_stale","repair","recovery"] as const)await t.test(interaction,async t=>{
+  for(const interaction of ["question","approval","question_limit","summary_success","summary_spent","summary_limit","capture_block","resolution","summary_auto","summary_auto_stale","repair","recovery","owner_batch"] as const)await t.test(interaction,async t=>{
   let exercised=false;
   await qualifyNativeCheckout(t,checkoutScenarios[0],undefined,async ({f,watch,scope,repair,selectPlainResponse,selectInteractionResponse,runWatched,continueWatched})=>{
     exercised=true;
@@ -278,6 +278,48 @@ test("watch launch authority commits once, preserves spent claims, and requires 
       assert.ok(models.rows.every(row=>row.amount>0 && row.watch_cycle_id===cycleId));
       assert.equal(f.requests(),beforeRequests+4);
       assert.equal((await f.store.transaction(db=>f.executions.get(db,jobKey)))?.state.kind,"released");
+      return;
+    }
+    if(interaction==="owner_batch"){
+      let consumed=cycleId,latest=dispatch;
+      const beforeOwner=f.requests();
+      for(let index=0;index<3;index++){
+        await f.store.transaction(db=>watches.cycleBoundary(db,{...key,cycleId:consumed,kind:"stop",reason:"timed_out"}));
+        await controller.tick(jobKey,tickContext);
+        assert.equal((await f.store.transaction(db=>watches.cycle(db,{...key,cycleId:consumed}))).state,"timed_out");
+        assert.equal((await f.store.transaction(db=>f.jobs.get(db,key.ownerId,key.jobId))).work,"watching_pr");
+        await f.pool.query("UPDATE birbcrew_ts.job_watches SET retry_due_at=clock_timestamp()-interval '1 second' WHERE watch_id=$1",[watch.watchId]);
+        const fresh=await observe(5+index),next=await f.store.transaction(db=>watches.admit(db,{...key,readId:fresh.target.readId}));
+        latest=fresh;
+        if(index<2){assert.equal(next.kind,"cycle");if(next.kind!=="cycle")assert.fail();consumed=next.cycle.cycleId;}
+        else assert.equal(next.kind,"budget_wait");
+      }
+      assert.equal(f.requests(),beforeOwner);
+      const commandId=randomUUID(),text="Use one bounded repair batch to investigate my selected change now.";
+      await f.auth.within(f.actor.header,(db,actor)=>f.jobs.admit(db,actor,key.jobId,{commandId,action:{kind:"message",text}}));
+      await controller.tick(jobKey,tickContext);
+      assert.equal((await f.store.transaction(db=>f.jobs.receipt(db,key.ownerId,key.jobId,commandId))).outcome.kind,"applied");
+      assert.equal(f.requests(),beforeOwner,"Owner follow-up must wait for a fresh PR read and bounded cycle");
+      assert.equal((await f.store.transaction(db=>watches.admit(db,{...key,readId:latest.target.readId}))).kind,"fresh_read_required");
+      await assert.rejects(f.store.transaction(db=>f.executions.acquire(db,jobKey)),/owner follow-up requires its bounded watch cycle/);
+      for(const kind of ["pause","resume"] as const){
+        const controlId=randomUUID();
+        await f.auth.within(f.actor.header,(db,actor)=>f.jobs.admit(db,actor,key.jobId,{commandId:controlId,action:{kind}}));
+        await controller.tick(jobKey,tickContext);
+        assert.equal((await f.store.transaction(db=>f.jobs.receipt(db,key.ownerId,key.jobId,controlId))).outcome.kind,"applied");
+        assert.equal(f.requests(),beforeOwner);
+      }
+      const fresh=await observe(8),owner=await f.store.transaction(db=>watches.admit(db,{...key,readId:fresh.target.readId}));
+      assert.equal(owner.kind,"cycle");if(owner.kind!=="cycle")assert.fail();assert.equal(owner.cycle.causeKind,"owner_batch");
+      assert.equal(owner.cycle.maxTokens,admission.cycle.maxTokens);assert.equal(owner.cycle.maxTools,admission.cycle.maxTools);
+      assert.equal((await f.store.transaction(db=>watches.admit(db,{...key,readId:fresh.target.readId}))).kind,"cycle");
+      selectPlainResponse();await controller.tick(jobKey,tickContext);
+      assert.equal(f.requests(),beforeOwner+1);
+      assert.equal((await f.store.transaction(db=>watches.cycle(db,{...key,cycleId:owner.cycle.cycleId}))).state,"completed");
+      assert.equal((await f.store.transaction(db=>f.jobs.get(db,key.ownerId,key.jobId))).work,"watching_pr");
+      assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_watch_cycles WHERE watch_id=$1 AND cause_kind<>'owner_batch'",[watch.watchId])).rows[0].n,3);
+      const execution=await f.store.transaction(db=>f.executions.get(db,jobKey));assert.ok(execution);
+      assert.deepEqual(execution.origin,{kind:"watch_repair",watchId:watch.watchId,cycleId:owner.cycle.cycleId});
       return;
     }
     const acquired=await f.store.transaction(db=>f.executions.acquireWatch(db,{ownerId:key.ownerId,jobId:key.jobId,cycleId:admission.cycle.cycleId}));

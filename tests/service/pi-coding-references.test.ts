@@ -29,6 +29,16 @@ test("PR feedback remains immutable untrusted data without adding an owner recei
     source:{...source,value:{...source.value,description:"x".repeat(30000)}}}]}),CodingWatchReferenceTooLarge);
 });
 
+test("an owner-authorized repair can carry an empty feedback set without inventing authority",()=>{
+  const {checkpoint}=fixture(),commandId=randomUUID(),text="Investigate the selected change 🪶\nKeep this exact text.";
+  const owned=appendCodingOwnerMessage(checkpoint,{commandId,text,timestamp:1});
+  const reference=createCodingWatchReference({jobId:owned.jobId,episodeId:owned.episodeId,watchId:randomUUID(),cycleId:randomUUID(),
+    headSha:"a".repeat(40),deadline:"2026-12-07T00:00:00Z",timestamp:2,findings:[]});
+  const next=appendCodingWatchReference(owned,reference);
+  assert.deepEqual(next.ownerReceipts,owned.ownerReceipts);assert.deepEqual(next.messages.slice(0,-1),owned.messages);
+  assert.equal(reference.details.provenance,"untrusted_github");assert.deepEqual(reference.details.report.findings,[]);
+});
+
 test("episode reference bounds preserve complete questions and faithful summary evidence across encodings", () => {
   const { checkpoint } = fixture(), question = "\u0001".repeat(4096);
   for (const text of ["Unfinished task 🪶", "HEAD" + "\u0001".repeat(32760) + "TAIL", "HEAD" + "🪶".repeat(8190) + "TAIL"]) {
