@@ -51,7 +51,7 @@ Native apps expose an Updates inbox and device notification controls. Permission
 
 A tap validates the paired device and obtains the configured server's identity through a fresh authenticated inbox request. It then fetches current job state. Foreign-device hints stop before network access; foreign-server hints cannot open a job. Revoked credentials clear the connection. Taps never submit job commands or mark notifications read automatically.
 
-`CREW_APNS_ENVIRONMENT` supplies both the app's entitlement and its public environment declaration. Debug uses `development`, which maps to the sandbox API; Release uses `production`. Signed builds require a matching Apple profile and enabled App ID. The current Xcode fixture build disables code signing.
+`CREW_APNS_ENVIRONMENT` supplies both the app's entitlement and its public environment declaration. Debug uses `development`, which maps to the sandbox API; Release uses `production`. Signed builds require a matching Apple profile and enabled App ID. iOS simulator fixtures disable signing. The Mac UI verifier uses ad hoc signing and temporarily omits the restricted APNs entitlement; it restores the normal generated entitlement file after testing. It does not qualify signed push delivery.
 
 Portable Swift tests qualify hint validation, authenticated navigation, revocation, registration, and unread markers. A fixture UI journey covers denied permission and opening an update. Actual Apple callback execution and real signed-device delivery on Mac, iPhone, and iPad remain outstanding release checks. Local fixtures and simulator notification injection do not qualify Apple delivery.
 

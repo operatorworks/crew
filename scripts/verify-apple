@@ -62,6 +62,22 @@ xcrun swift test --package-path "$apple_root/CrewKit" --disable-automatic-resolu
   cd "$apple_root"
   xcodegen generate --spec project.yml
 )
+fixture_entitlements=''
+restore_fixture_entitlements() {
+  if [[ -n $fixture_entitlements ]]; then
+    cp "$fixture_entitlements" "$apple_root/.generated/CrewMac.entitlements"
+    fixture_entitlements=''
+  fi
+}
+trap restore_fixture_entitlements EXIT
+if [[ $platform == macos ]]; then
+  # Ad hoc fixture signing has no Apple provisioning profile. Keep the normal
+  # generated entitlement intact for subsequent profile-managed builds.
+  fixture_entitlements="$derived_data/CrewMac.profile-entitlements.plist"
+  cp "$apple_root/.generated/CrewMac.entitlements" "$fixture_entitlements"
+  python3 "$repo_root/tools/apple/fixture_entitlements.py" "$fixture_entitlements" "$apple_root/.generated/CrewMac.entitlements"
+  shasum -a 256 "$fixture_entitlements" "$apple_root/.generated/CrewMac.entitlements" > "$derived_data/fixture-signing-inputs.txt"
+fi
 project_lock="$apple_root/Crew.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
 mkdir -p "$(dirname "$project_lock")"
 cp "$apple_root/CrewKit/Package.resolved" "$project_lock"
@@ -75,6 +91,8 @@ xcodebuild -project "$apple_root/Crew.xcodeproj" -scheme "$scheme" \
   -derivedDataPath "$derived_data" -clonedSourcePackagesDirPath "$derived_data/SourcePackages" \
   -disableAutomaticPackageResolution -onlyUsePackageVersionsFromResolvedFile \
   -parallel-testing-enabled NO "${signing[@]}" test
+restore_fixture_entitlements
+trap - EXIT
 
 xcrun swift "$repo_root/tools/apple/check-package-pins.swift" "$apple_root/CrewKit/Package.resolved" "$project_lock"
 if [[ -n $source_status || -n $(git -C "$repo_root" status --porcelain) || $(git -C "$repo_root" rev-parse HEAD) != "$source_sha" ]]; then
