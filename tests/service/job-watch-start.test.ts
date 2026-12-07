@@ -66,7 +66,7 @@ test("a watch row without acknowledged publication history cannot authorize a ph
 // handles, nonces and removal certificates are controlled SQL inputs. Summary
 // and final model workers have actual confined process and termination receipts.
 test("watch launch authority commits once, preserves spent claims, and requires result acknowledgment before slot reuse",async t=>{
-  for(const interaction of ["question","approval","question_limit","summary_success","summary_spent","summary_limit","capture_block","resolution"] as const)await t.test(interaction,async t=>{
+  for(const interaction of ["question","approval","question_limit","summary_success","summary_spent","summary_limit","capture_block","resolution","summary_auto","summary_auto_stale"] as const)await t.test(interaction,async t=>{
   let exercised=false;
   await qualifyNativeCheckout(t,checkoutScenarios[0],undefined,async ({f,watch,scope,selectPlainResponse,selectInteractionResponse,runWatched,continueWatched})=>{
     exercised=true;
@@ -200,6 +200,39 @@ test("watch launch authority commits once, preserves spent claims, and requires 
     assert.equal(admission.kind,"cycle");if(admission.kind!=="cycle")assert.fail();
     const cycleId=admission.cycle.cycleId;
     const begun=await f.store.transaction(db=>watches.beginCycle(db,{ownerId:key.ownerId,jobId:key.jobId}));assert.equal(begun.kind,"cycle");
+    if(interaction==="summary_auto" || interaction==="summary_auto_stale"){
+      const predecessor=(await f.store.transaction(db=>f.jobs.get(db,key.ownerId,key.jobId))).activeEpisode;
+      await f.store.transaction(db=>watches.reserveBudget(db,{...key,cycleId,reservationId:randomUUID(),kind:"model",amount:admission.cycle.maxTokens}));
+      await controller.tick(jobKey,tickContext);
+      assert.equal(f.requests(),beforeRequests+2);
+      assert.equal((await f.store.transaction(db=>watches.cycle(db,{...key,cycleId}))).state,"token_limit");
+      await f.pool.query("UPDATE birbcrew_ts.job_watches SET retry_due_at=clock_timestamp()-interval '1 second' WHERE watch_id=$1",[watch.watchId]);
+      const fresh=await observe(5),retry=await f.store.transaction(db=>watches.admit(db,{...key,readId:fresh.target.readId}));
+      assert.equal(retry.kind,"cycle");if(retry.kind!=="cycle")assert.fail();
+      if(interaction==="summary_auto_stale"){
+        await f.pool.query("UPDATE birbcrew_ts.job_watch_reads SET completed_at=clock_timestamp()-interval '2 minutes' WHERE watch_id=$1",[watch.watchId]);
+        assert.equal((await controller.tick(jobKey,tickContext)).kind,"waiting");
+        assert.equal(f.requests(),beforeRequests+2);
+        assert.equal((await f.store.transaction(db=>f.jobs.get(db,key.ownerId,key.jobId))).activeEpisode,predecessor);
+        assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_executions WHERE watch_cycle_id=$1",[retry.cycle.cycleId])).rows[0].n,0);
+        assert.equal((await f.store.transaction(db=>f.executions.get(db,jobKey)))?.state.kind,"released");
+        return;
+      }
+      selectPlainResponse();await controller.tick(jobKey,tickContext);
+      assert.notEqual((await f.store.transaction(db=>f.jobs.get(db,key.ownerId,key.jobId))).activeEpisode,predecessor,"The next bounded cycle must summarize before another coding request");
+      selectPlainResponse();await controller.tick(jobKey,tickContext);
+      const {rows:models}=await f.pool.query(`SELECT m.purpose->>'kind' AS purpose,m.state->>'kind' AS state,r.amount
+        FROM birbcrew_ts.job_model_segments m JOIN birbcrew_ts.job_executions e ON e.job_id=m.job_id AND e.worker_id=m.worker_id
+        JOIN birbcrew_ts.job_watch_budget_reservations r ON r.reservation_id=m.segment_id AND r.kind='model'
+        WHERE e.watch_cycle_id=$1 ORDER BY m.generation`,[retry.cycle.cycleId]);
+      assert.deepEqual(models.map(model=>[model.purpose,model.state]),[["episode_summary","summary_completed"],["coding","completed"]]);
+      assert.ok(models.every(model=>model.amount>0));
+      assert.equal((await f.store.transaction(db=>watches.cycle(db,{...key,cycleId:retry.cycle.cycleId}))).state,"completed");
+      assert.equal(f.requests(),beforeRequests+4);
+      assert.equal((await f.store.transaction(db=>watches.cycle(db,{...key,cycleId}))).reservedTokens,admission.cycle.maxTokens);
+      const beforeIdle=f.requests();await controller.tick(jobKey,tickContext);assert.equal(f.requests(),beforeIdle);
+      return;
+    }
     if(interaction==="capture_block"){
       captureUnavailable=true;const beforeCapture=captureAttempts;
       await f.store.transaction(db=>episodes.request(db,{...jobKey,reason:"context"}));

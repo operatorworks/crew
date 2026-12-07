@@ -196,6 +196,32 @@ export class JobController {
       return this.executions.acquire(db,key);
     });
   }
+  private prepareRepairEpisode(key:CodingJobKey){
+    return this.store.transaction(async db=>{
+      const job=await this.jobs.get(db,key.ownerId,key.jobId,true),cycle=await this.watches.currentCycle(db,key);
+      if(!cycle || cycle.cycle.state!=="queued" || job.desired!=="running")return "ready" as const;
+      const execution=await this.executions.get(db,key);
+      if(!execution || execution.state.kind!=="released" || execution.origin.kind!=="watch_repair" || execution.origin.watchId!==cycle.watch.watchId)return "ready" as const;
+      const {rows:[episode]}=await db.query("SELECT checkpoint,rollover->>'kind' AS phase FROM birbcrew_ts.job_episodes WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3",[key.ownerId,key.jobId,job.activeEpisode]);
+      if(episode?.phase!=="open")return "ready" as const;
+      const checkpoint=readyCodingCheckpoint(parseCodingCheckpoint(codingJson.read(episode.checkpoint)));
+      const {rowCount}=await db.query(`SELECT 1 FROM birbcrew_ts.job_model_segments m
+        JOIN birbcrew_ts.job_watch_cycles previous ON previous.cycle_id=$7
+        WHERE m.owner_id=$1 AND m.job_id=$2 AND m.episode_id=$3 AND m.generation=$4 AND m.worker_id=$5
+          AND m.input_digest=$6 AND m.purpose->>'kind'='coding' AND m.state->>'kind'='watch_rejected'
+          AND m.state->>'reason'='token_limit' AND m.state->>'cycleId'=previous.cycle_id::text
+          AND previous.state='token_limit' AND previous.finished_at IS NOT NULL`,
+        [key.ownerId,key.jobId,job.activeEpisode,execution.generation,execution.workerId,canonicalDigest(checkpoint),execution.origin.cycleId]);
+      // A new cycle pays for this summary before it retries the exact prompt
+      // its predecessor could not afford. No old reservation is refunded.
+      if(rowCount){
+        const begun=await this.watches.beginCycle(db,key);
+        if(begun.kind!=="cycle")return "waiting_watch" as const;
+        await this.episodes.request(db,{...key,reason:"context"});
+      }
+      return "ready" as const;
+    });
+  }
   private async runEpisode(key: CodingJobKey, worker: ModelWorker, context: ExecutionContext): Promise<JobTickResult> {
     await this.apply(key);
     let saved = await this.read(key), source = await this.store.transaction(db => this.episodes.retryCapture(db, key));
@@ -533,6 +559,7 @@ export class JobController {
         if (outcome.kind === "ready" || repair || (saved.job.desired === "running" && saved.pending.some(row => row.payload.kind === "create" || row.payload.kind === "message"))) {
           profile ??= await this.resolveProfile(key, saved.snapshot);
         }
+        if(repair && await this.prepareRepairEpisode(key)==="waiting_watch")return {kind:"waiting",revision:(await this.read(key)).revision,delayMs:1000};
         if ((await this.store.transaction(db => this.episodes.prepare(db, key))).kind !== "open") return this.runEpisode(key, worker, context);
         if (outcome.kind !== "ready" && !repair) return outcome;
         profile ??= await this.resolveProfile(key, saved.snapshot);
