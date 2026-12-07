@@ -11,6 +11,7 @@ const database = z.url().refine(value => {
   const url = new URL(value); return ["postgres:", "postgresql:"].includes(url.protocol) && !!url.hostname && !!url.username && !!url.password && url.pathname.length > 1;
 });
 export const jobBrokerConfiguration = brokerRegistryIdentity.pick({ installationId: true, instanceId: true }).extend({ version: z.literal(1), directory: path,
+  clientUids:z.array(z.int().min(1000).max(65535)).max(16).default([]),
   databaseUrl: database, executionUid: z.int().min(1000).max(60000), workspaces: workspaceClientConfiguration,
   credentials: brokerCredentialConfiguration, dispatch: brokerDispatchConfiguration,
   api: z.strictObject({ socket: path, clientGid: z.int().min(1000).max(60000) }) }).refine(value =>

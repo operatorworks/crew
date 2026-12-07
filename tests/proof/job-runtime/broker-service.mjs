@@ -60,7 +60,7 @@ export async function startOwnedBroker({ workspaces, installationId, executionUi
     const { startOwnedPublicationGitHub } = await import(pathToFileURL(join(source, 'tests/proof/job-runtime/publication-github.mts')).href);
     publication = await startOwnedPublicationGitHub({ token: 'fixture_only_never_a_live_operator_token_123456', port: 443, output,
       interruptMetadata: Boolean(publicationFault), base: receiver.commit.hex, branch: ref => receiver.branch(ref) },gh);
-    const config = { version: 1, ...epoch, directory: state, databaseUrl, executionUid, workspaces,
+    const config = { version: 1, ...epoch, directory: state, databaseUrl, executionUid, workspaces,clientUids:[61001],
       credentials: { credentialUid: 2000, github: { kind: 'gh_hosts_file', path: credentialsPath, ownerUid, account: 'fixture' }, ssh: receiver.credentialSource },
       dispatch: { cgroupRoot, credentialUid: 2000, credentialGid: 2000, launcher: join(bin, 'job-broker-launch'), node: brokerNode,
         worker: join(source, 'src/service/job-broker-worker.ts'), readWorker: join(source, 'src/service/job-push-read-worker.ts'), watchWorker: join(source, 'src/service/job-watch-worker.ts'), programs: { credentialHelper: join(bin, 'job-git-credential'), hooksDirectory: hooks } },

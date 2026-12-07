@@ -159,14 +159,16 @@ try {
     databaseUrl: process.env.CREW_RELAY_DATABASE_URL, node, output,
     publicationFault: { jobId: jobA, kind: scenario === 'baseline' ? 'worker' : 'manager' } });
   const productionConfig = { version: 3, installationId: runtimeConfig.installationId, directory: runtimeConfig.directory, docker: runtimeConfig.docker,
+    clientUids:[61001],
     workspaces: runtimeConfig.workspaces, egress: runtimeConfig.egress, api: runtimeConfig.api,
-    checkout: { broker: ownedBroker.client, databaseUrl: process.env.CREW_RELAY_DATABASE_URL } };
+    checkout: { broker: ownedBroker.client } };
   runtimeConfig.policyDigest = (await import('./app/src/service/job-runtime-service.ts')).jobRuntimePolicyDigest(productionConfig);
   runtimeConfig.runtimeConfigurationPath = join(runtimeRoot, 'runtime.json');
   writeFileSync(runtimeConfig.runtimeConfigurationPath, JSON.stringify(productionConfig), { mode: 0o640 }); chownSync(runtimeConfig.runtimeConfigurationPath, 0, config.execution.gid);
   const checkoutAccess = JSON.parse(command('/usr/sbin/runuser', ['--user', 'crew-rootless-probe', '--', '/usr/bin/env', '-i', node,
     join(base, 'app/tests/proof/job-runtime/runtime2-access.mts'), runtimeConfig.runtimeConfigurationPath]));
-  assert.equal(checkoutAccess.checkoutConfigurationVersion, 3); assert.equal(checkoutAccess.stagedSqlDriverConnected, true);
+  assert.equal(checkoutAccess.checkoutConfigurationVersion, 3); assert.equal(checkoutAccess.runtimeConfigurationContainsNoDatabaseUrl, true);
+  assert.equal(checkoutAccess.runtimeLoadsWithSqlImportsDenied,true);
   writeFileSync(join(runtimeRoot, 'output/checkout-runtime-access.json'), JSON.stringify(checkoutAccess));
   const runtimeConfigPath = join(runtimeRoot, 'config.json'); writeFileSync(runtimeConfigPath, JSON.stringify(runtimeConfig), { mode: 0o600 }); chownSync(runtimeConfigPath, config.execution.uid, config.execution.gid);
   dnsCapture = await startDnsCapture(output);

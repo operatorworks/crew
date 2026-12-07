@@ -19,6 +19,7 @@ import { jobBrokerConfiguration, jobBrokerPolicyDigest } from "./job-broker-conf
 import { brokerArtifactRead, brokerArtifactSelection } from "./job-broker-artifact-contract.ts";
 import { brokerCandidateRead } from "./job-candidate-stream.ts";
 import { brokerHttpServer } from "./job-broker-http.ts";
+import { authenticateUnixPeer } from "./unix-peer.ts";
 
 const hold = () => new BrokerStateRefused("broker_recovery_required");
 function rootRequired() { if (process.getuid?.() !== 0 || process.geteuid?.() !== 0 || process.getgid?.() !== 0 || process.getegid?.() !== 0) throw hold(); }
@@ -70,7 +71,7 @@ export async function openJobBroker(input: unknown, mode: "open" | "initialize" 
 
 /** The caller owns shutdown and resource closure. The Unix group grants only
  * trusted application workers access; job processes never receive this socket. */
-export async function jobBrokerServer(broker: JobBroker, input: unknown) {
+export async function jobBrokerServer(broker: JobBroker, input: unknown,clientUids:readonly number[]=[]) {
   rootRequired(); const config = brokerClientConfiguration.parse(input), directory = dirname(config.socket);
   await protectedAncestors(directory);
   const parent = await lstat(directory);
@@ -96,6 +97,8 @@ export async function jobBrokerServer(broker: JobBroker, input: unknown) {
     };
     if (request.method !== "POST" || !["/v1/broker", "/v1/broker/artifact", "/v1/broker/candidate"].includes(request.url ?? "")) { request.resume(); send(404, { code: "not_found" }); return; }
     try {
+      try{await authenticateUnixPeer(request.socket,[0,...clientUids]);}
+      catch{request.resume();send(403,{code:"broker_recovery_required"});return;}
       let bytes = 0; const chunks: Buffer[] = [];
       for await (const chunk of request) { bytes += chunk.length; if (bytes > maximumBrokerRequestBytes) { send(413, { code: "request_too_large" }); request.destroy(); return; } chunks.push(chunk); }
       const decoded: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(Buffer.concat(chunks)));
@@ -169,8 +172,8 @@ if (import.meta.main) {
   try {
     const args = parseArgs({ options: { config: { type: "string" } }, strict: true, allowPositionals: false }).values;
     if (!args.config) throw hold();
-    const opened = await openJobBroker(await readJobBrokerConfiguration(args.config));
-    const server = await jobBrokerServer(opened.broker, opened.api).catch(async error => { await opened.close(); throw error; });
+    const configuration=await readJobBrokerConfiguration(args.config),opened = await openJobBroker(configuration);
+    const server = await jobBrokerServer(opened.broker, opened.api,[configuration.executionUid,...configuration.clientUids]).catch(async error => { await opened.close(); throw error; });
     let closing = false;
     const shutdown = () => { if (closing) return; closing = true;
       const stopped = server.stop();

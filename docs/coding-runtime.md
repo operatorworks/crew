@@ -230,6 +230,32 @@ After a crash the service replaces only its verified, inactive Unix socket.
 `job-runtime-launch` refuses root and holds an exclusive kernel lock on the
 private state directory across exec. It supplies a cleared environment.
 
+Checkout-enabled runtime configuration contains the broker control identity;
+it rejects database URLs. The execution account has no SQL connection or driver
+dependency. A narrow `/v1/runtime-start` request forwards the exact prepared
+start identity through the allocator's protected Unix socket. The Root
+allocator requires its version-3 SQL policy, matching installation and pool,
+and commits the existing one-use claim. The runtime checks the echoed request
+and complete receipt before opening its retained handle's gate. A lost claim
+reply cannot be retried as permission: SQL returns `spent`, which preserves the
+historical receipt and never authorizes a second start.
+
+The broker, allocator and runtime also authenticate each private control request
+using Linux `SO_PEERCRED`. A bounded native reader receives the live accepted
+socket descriptor; caller headers and body fields cannot supply its identity.
+The allocator allows Root and its configured execution UID. Broker/runtime
+configuration lists permitted worker UIDs in `clientUids`; Root and the runtime's
+own account retain their administrative/control access. Socket group permissions
+remain required. An omitted worker UID fails closed even if that user belongs
+to the socket group.
+
+The descriptor bridge uses Node's internal socket handle and therefore requires
+the pinned Node 24.22.3. A changed Node version or missing descriptor/helper
+refuses the request. The owned VM proof checks that the configured execution UID
+can connect while another UID in the same socket group receives 403, including
+when it sends a forged identity header. No process ID read here is used to
+signal a process or infer command completion.
+
 The physical registry retains the highest adopted generation for each job and
 stable operation/attempt/container identities. It writes start intent before
 issuing a start. Retries inspect that original attempt; missing containers and

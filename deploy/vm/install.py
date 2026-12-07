@@ -133,7 +133,7 @@ def main():
     directory(runtime.relative_to(root))
     programs = {name: Path(path) for name, path in commands.items() if name != 'npm'}
     for name in ('member-launch', 'job-workspace', 'job-runtime-launch', 'job-network-guard',
-                 'job-worker-lock', 'job-broker-launch', 'job-broker-service-launch',
+                 'job-worker-lock', 'job-peer-credentials', 'job-broker-launch', 'job-broker-service-launch',
                  'job-git-push-guard', 'job-git-credential'):
         programs[name] = release / '.proof/bin' / name
     for name, source in programs.items():

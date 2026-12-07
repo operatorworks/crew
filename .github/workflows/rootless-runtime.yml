@@ -21,6 +21,7 @@ on:
       - 'src/service/go-models.ts'
       - 'src/service/worker.ts'
       - 'src/service/coding-*.ts'
+      - 'src/service/unix-peer.ts'
       - 'src/service/pi-launch.ts'
       - 'src/service/sql/**'
       - 'src/service/pi-coding*.ts'
@@ -47,6 +48,8 @@ on:
       - 'native/job-runtime-launch.c'
       - 'native/job-network-guard.c'
       - 'native/job-worker-lock.c'
+      - 'native/job-peer-credentials.c'
+      - 'tests/service/unix-peer.test.ts'
       - 'native/job-broker-launch.c'
       - 'native/job-git-push-guard.c'
       - 'native/job-git-credential.c'
@@ -188,6 +191,7 @@ jobs:
           scripts/build-native
           scripts/install-temporal-cli .proof/bin
           npm run typecheck
+          node --test tests/service/unix-peer.test.ts
           node --test tests/service/job-git-credential.test.ts tests/service/job-broker-credentials.test.ts tests/service/job-git-push-guard.test.ts tests/service/job-broker-launch.test.ts tests/service/job-worker-lock.test.ts tests/service/job-runtime-state.test.ts tests/service/job-runtime-configuration.test.ts tests/service/job-runtime-api.test.ts tests/service/job-runtime-checkout.test.ts tests/service/job-tool-inspector.test.ts tests/service/job-workspace-snapshot.test.ts tests/service/job-workspace-allocation.test.ts
           node --test tests/service/pi-coding.test.ts tests/service/pi-coding-references.test.ts
       - name: Provision only the owned ephemeral fixture VM and probe prerequisites

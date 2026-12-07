@@ -3,6 +3,7 @@ import { lstat, realpath } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { RuntimeRefused } from "./job-runtime-refusal.ts";
+import { runtimeStartRequest,runtimeStartServiceRequest,runtimeStartServiceReply,runtimeStartReplyMatches } from "./job-runtime-start-contract.ts";
 import { workspaceSnapshotRequest, workspaceSnapshotReceipt } from "./job-workspace-snapshot-contract.ts";
 import { candidateCaptureRequest, authorizedCandidateCapture } from "./job-candidate-contract.ts";
 import { candidateAttempt, candidateServiceCoverage, candidateControlRequest, candidateControlServiceRequest, candidateCaptureServiceRequest,
@@ -22,6 +23,12 @@ const hold = () => new RuntimeRefused("host_unqualified");
 export class JobWorkspaces {
   readonly config: z.infer<typeof workspaceClientConfiguration>;
   constructor(input: unknown) { this.config = workspaceClientConfiguration.parse(input); }
+  async claimRuntimeStart(input:unknown){
+    const request=runtimeStartRequest.parse(input),call=runtimeStartServiceRequest.parse({version:1,expectedPool:this.candidatePool(),input:request});
+    const reply=await this.call("/v1/runtime-start",call,runtimeStartServiceReply,30000);
+    if(!runtimeStartReplyMatches(request,reply))throw hold();
+    return reply.decision;
+  }
   private async call<T extends z.ZodType>(path: string, body: unknown, schema: T, timeoutMs = 10000): Promise<z.output<T>> {
     const { config } = this;
     const parentPath = dirname(config.socket), parent = await lstat(parentPath), socket = await lstat(config.socket);

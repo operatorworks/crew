@@ -7,6 +7,7 @@ import { promisify } from "node:util";
 import { z } from "zod";
 import type { Pool } from "pg";
 import { JobPhysicalStarts } from "./job-physical-start.ts";
+import { runtimeStartServiceRequest,runtimeStartServiceReply,runtimeStartReplyMatches } from "./job-runtime-start-contract.ts";
 import { physicalStartTarget } from "./job-physical-start-contract.ts";
 import { canonicalDigest } from "./canonical-json.ts";
 import { captureWorkspaceSnapshot } from "./job-workspace-snapshot.ts";
@@ -145,12 +146,23 @@ export class WorkspaceAllocator {
       const { Pool } = await import("pg");
       this.startPool = new Pool({ connectionString: config.databaseUrl, max: 2,
         connectionTimeoutMillis: 10000, idleTimeoutMillis: 1000, statement_timeout: 15000, lock_timeout: 10000, query_timeout: 20000,
-        application_name: "crew-candidate-start" });
+        application_name: "crew-allocator-start" });
       this.startPool.on("error", () => process.stderr.write('{"event":"crew.allocator.database_unavailable"}\n'));
       return new JobPhysicalStarts(this.startPool);
     })();
   }
   close() { return this.closing ??= this.serial(async () => { await this.starts?.catch(() => {}); await this.startPool?.end(); }); }
+  async claimRuntimeStart(input:unknown){
+    const call=runtimeStartServiceRequest.parse(input);this.checkCandidatePool(call.expectedPool);
+    if(this.config.version!==3 || call.input.installationId!==this.config.installationId)throw refused();
+    await this.preflight();
+    // SQL can wait for a job lock. Do not hold the allocator's shared pool queue
+    // across that wait, and never retain or replay a successful claim response.
+    const decision=await (await this.physicalStarts()).claim(call.input);
+    const reply=runtimeStartServiceReply.parse({version:1,request:call.input,decision});
+    if(!runtimeStartReplyMatches(call.input,reply))throw refused();
+    return reply;
+  }
   async capture(input: unknown) {
     const request = workspaceSnapshotRequest.parse(input);
     return this.serial(async () => {

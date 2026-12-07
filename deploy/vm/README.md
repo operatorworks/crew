@@ -113,6 +113,15 @@ The runtime, broker and workspace control groups are separate from each
 account's primary group. The runtime and coding worker share the control
 API groups required by the service contracts.
 
+The private servers additionally check the connecting UID with Linux
+`SO_PEERCRED`. Set `clientUids: [2002]` in the runtime and broker configurations
+for the installed coding-worker account. The broker also permits its configured
+execution UID; the allocator permits its configured execution UID and Root.
+Membership in the socket group alone grants no request authority. These checks
+use the pinned Node version and the compiled `job-peer-credentials` helper.
+The runtime's `checkout` contains only its broker identity; database connection
+settings belong to the Root allocator and are rejected in runtime configuration.
+
 Install private configuration separately. The gateway, coding worker and
 notification units read their distinct root-only `.env` files for database and
 Temporal settings. Systemd delivers their JSON configuration through credentials.

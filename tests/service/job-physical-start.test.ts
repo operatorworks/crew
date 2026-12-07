@@ -10,6 +10,7 @@ import { JobStore } from "../../src/service/job-store.ts";
 import { JobOperations, OperationRefused } from "../../src/service/job-operations.ts";
 import { JobPhysicalStarts, PhysicalStartRefused } from "../../src/service/job-physical-start.ts";
 import { physicalStartRequest, physicalStartTarget, physicalStartProtocol } from "../../src/service/job-physical-start-contract.ts";
+import { runtimeStartRequest,runtimeStartServiceReply,runtimeStartReplyMatches } from "../../src/service/job-runtime-start-contract.ts";
 
 test("watch preflight refuses each disabled admission guard and a missing control inspector", async t => {
   const {pool} = await nativeDatabase(t), starts = new JobPhysicalStarts(pool);
@@ -57,6 +58,21 @@ test("independent SQL first start commits one immutable claim without changing l
   assert.deepEqual(await f.store.transaction(db => f.journal.get(db,key)),before);
   const { rows: [actual] } = await f.pool.query("SELECT physical_start_nonce,count(*) OVER()::int AS operations FROM birbcrew_ts.job_operations");
   assert.equal(actual.physical_start_nonce,f.request.nonce); assert.equal(actual.operations,1);
+});
+
+test("runtime start proxy binds the full request and preserves spent as a historical fact rather than fresh permission",async t=>{
+  const f=await fixture(t),request=runtimeStartRequest.parse(f.request);
+  const claimed=await f.starts.claim(request),reply=runtimeStartServiceReply.parse({version:1,request,decision:claimed});
+  assert.equal(runtimeStartReplyMatches(request,reply),true);
+  const nonce=(request.nonce[0]==="0"?"1":"0")+request.nonce.slice(1),retry={...request,nonce};
+  assert.equal(runtimeStartReplyMatches(retry,{...reply,request:retry}),false,"An echoed request cannot relabel an old claimed grant");
+  const spent=await f.starts.claim(retry);assert.equal(spent.kind,"spent");
+  assert.equal(runtimeStartReplyMatches(retry,{version:1,request:retry,decision:spent}),true);
+  assert.equal(spent.receipt.nonce,request.nonce,"The historical receipt retains its original nonce");
+  for(const changed of [{...request,jobId:randomUUID()},{...request,attemptId:randomUUID()},{...request,inputDigest:"f".repeat(64)}])
+    assert.equal(runtimeStartReplyMatches(changed,{...reply,request:changed}),false);
+  assert.equal(runtimeStartReplyMatches(request,{...reply,decision:{...claimed,receipt:{...claimed.receipt,catalogDigest:"f".repeat(64)}}}),false);
+  assert.equal(runtimeStartRequest.safeParse({...request,backend:"broker"}).success,false);
 });
 
 test("competing physical first-start requests produce one grant and one spent receipt", async t => {

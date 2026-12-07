@@ -1,9 +1,9 @@
 name: Reference VM deployment (fixture only)
 on:
   pull_request:
-    paths: ['deploy/vm/**', 'tests/proof/persistent-temporal*', 'tests/proof/vm-install.py', 'tests/proof/backup-crypto.py', 'src/service/backup-upload.ts', 'tests/service/backup-upload.test.ts', 'src/service/job-worker-lock.ts', 'native/job-worker-lock.c', 'package.json', 'package-lock.json', '.github/workflows/vm-deployment.yml']
+    paths: ['deploy/vm/**', 'tests/proof/persistent-temporal*', 'tests/proof/vm-install.py', 'tests/proof/backup-crypto.py', 'src/service/backup-upload.ts', 'tests/service/backup-upload.test.ts', 'src/service/job-worker-lock.ts', 'native/job-worker-lock.c', 'src/service/unix-peer.ts', 'native/job-peer-credentials.c', 'tests/service/unix-peer.test.ts', 'package.json', 'package-lock.json', '.github/workflows/vm-deployment.yml']
   push:
-    paths: ['deploy/vm/**', 'tests/proof/persistent-temporal*', 'tests/proof/vm-install.py', 'tests/proof/backup-crypto.py', 'src/service/backup-upload.ts', 'tests/service/backup-upload.test.ts', 'src/service/job-worker-lock.ts', 'native/job-worker-lock.c', 'package.json', 'package-lock.json', '.github/workflows/vm-deployment.yml']
+    paths: ['deploy/vm/**', 'tests/proof/persistent-temporal*', 'tests/proof/vm-install.py', 'tests/proof/backup-crypto.py', 'src/service/backup-upload.ts', 'tests/service/backup-upload.test.ts', 'src/service/job-worker-lock.ts', 'native/job-worker-lock.c', 'src/service/unix-peer.ts', 'native/job-peer-credentials.c', 'tests/service/unix-peer.test.ts', 'package.json', 'package-lock.json', '.github/workflows/vm-deployment.yml']
 permissions:
   contents: read
 jobs:
@@ -37,6 +37,8 @@ jobs:
         run: |
           export BIRBCREW_TEST_AGE="$(sed -n 's/^age=//p' "$RUNNER_TEMP/crew-tools.txt")"
           node --test tests/service/backup-upload.test.ts
+      - name: Verify actual kernel credentials for private Unix control channels
+        run: node --test tests/service/unix-peer.test.ts
       - name: Build and stage the actual release twice with private credential sentinels
         run: python3 tests/proof/vm-install.py --tools "$RUNNER_TEMP/crew-tools" --keep "$RUNNER_TEMP/crew-install-fixture"
       - name: Qualify a persistent timer across a server restart

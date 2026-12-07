@@ -78,7 +78,7 @@ const options: ConstructorParameters<typeof JobRuntime>[0] = { state,
         policyDigest: workspaceConfig.policyDigest, candidatePolicyDigest: "d".repeat(64) }, registry: { version: 1, authority: { ...authority, phase: "active" }, attempts: [] } });
     } },
   networks: { policyDigest: "c".repeat(64), acquire: unused, async release() {}, async inventory() { return { proxies: [], networks: [], unverifiedResources: [] }; } },
-  checkout: { kind: "enabled", qualification: "enabled", async close() {}, starts: { async claim(input) {
+  checkout: { kind: "enabled", qualification: "enabled", starts: { async claim(input) {
     counts.claimed++; if (mode === "claim_pending") { entered.resolve(); await release.promise; }
     return { kind: "claimed", receipt: physicalStartReceipt.parse({ ...physicalStartRequest.parse(input), version: 1, catalogDigest: "d".repeat(64), claimedAt: new Date().toISOString() }) };
   } }, broker: { config: brokerConfig, readArtifact: unused,

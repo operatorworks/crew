@@ -5,6 +5,7 @@ import { parseArgs } from "node:util";
 import { z } from "zod";
 import { WorkspaceAllocator, WorkspaceAllocationRefused } from "./job-workspace-allocation.ts";
 import { CandidateLifecycleRefused } from "./job-candidate-lifecycle.ts";
+import { authenticateUnixPeer } from "./unix-peer.ts";
 
 /** Private Unix API. The parent directory and socket grant access only to the
  * rootless execution account. This process never listens on a network address. */
@@ -16,6 +17,14 @@ export async function workspaceAllocatorServer(allocator: WorkspaceAllocator, so
   const server = createServer({ maxHeaderSize: 4096 }, async (request, response) => {
     const send = (status: number, body: unknown) => { if (response.destroyed) return; response.writeHead(status, { "content-type": "application/json", "cache-control": "no-store", connection: "close" }); response.end(JSON.stringify(body)); };
     try {
+      try{await authenticateUnixPeer(request.socket,[0,allocator.config.execution.uid]);}
+      catch{request.resume();send(403,{code:"host_unqualified"});return;}
+      if(request.method==="POST" && request.url==="/v1/runtime-start"){
+        let size=0;const chunks:Buffer[]=[];
+        for await(const chunk of request){size+=chunk.length;if(size>8192){send(413,{code:"request_too_large"});request.destroy();return;}chunks.push(chunk);}
+        const input:unknown=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(Buffer.concat(chunks)));
+        send(200,await allocator.claimRuntimeStart(input));return;
+      }
       if (request.method === "POST" && (request.url === "/v1/checkout-stage" || request.url === "/v1/checkout-stage-inspect")) {
         let size = 0; const chunks: Buffer[] = [];
         for await (const chunk of request) { size += chunk.length; if (size > 4096) { send(413, { code: "request_too_large" }); request.destroy(); return; } chunks.push(chunk); }

@@ -31,7 +31,7 @@ export interface JobNetworks {
 type Options = { state: RuntimeState;
   docker: Pick<JobDocker, "config" | "managed" | "inspect" | "confirmEmpty" | "confirmProcessScope" | "commandProgress" | "create" | "start" | "stop" | "remove" | "logs">;
   workspaces: Pick<JobWorkspaces, "config" | "controlCandidates" | "provisionCandidates" | "allocate" | "capture" | "captureSelected" | "prepareCheckoutStage">; networks: JobNetworks;
-  checkout: { kind: "disabled" } | { kind: "enabled"; qualification: "enabled" | "disabled"; broker: Pick<JobBrokerClient, "config" | "readArtifact" | "withCandidate" | "inventory">; starts: Pick<JobPhysicalStarts, "claim">; close(): Promise<void> } };
+  checkout: { kind: "disabled" } | { kind: "enabled"; qualification: "enabled" | "disabled"; broker: Pick<JobBrokerClient, "config" | "readArtifact" | "withCandidate" | "inventory">; starts: Pick<JobPhysicalStarts, "claim"> } };
 type PolicyInput = { docker: JobDocker["config"]; workspaces: JobWorkspaces["config"]; networkPolicyDigest: string } &
   ({ version: 1 } | { version: 2 | 3; broker: JobBrokerClient["config"] });
 export const runtimePolicyDigest = (input: PolicyInput) =>
@@ -105,10 +105,8 @@ export class JobRuntime {
     this.checkout?.close();
     this.qualification?.close();
     this.closing = (async () => {
-      try {
-        await Promise.allSettled([...this.preparations.keys()]);
-        await this.options.state.serial(async () => {});
-      } finally { if (this.options.checkout.kind === "enabled") await this.options.checkout.close(); }
+      await Promise.allSettled([...this.preparations.keys()]);
+      await this.options.state.serial(async () => {});
     })();
     void this.closing.catch(error => this.report(null, error)); return this.closing;
   }

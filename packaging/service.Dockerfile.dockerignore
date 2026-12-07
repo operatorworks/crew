@@ -12,6 +12,8 @@
 !packages/client/src/
 !packages/client/src/**
 !scripts/build-native
-!native/member-launch.c
+!native/
+!native/**
+!packaging/coding-tools/quota-guard.h
 !src/service/
 !src/service/**

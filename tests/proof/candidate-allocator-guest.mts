@@ -105,6 +105,14 @@ try {
     execution: { uid: 1000, gid: 1000, writableUid: 65536, writableGid: 65536 },
     limits: { bytes: 8 * 1024 ** 2, inodes: 512, reserveBytes: 64 * 1024 ** 2, reserveInodes: 32, maxJobs: sqlFixture?.watch ? watchProofJobCount+1 : dispatchMode ? 5 : 4, serviceReserveBytes: 64 * 1024 ** 2 } });
   await writeFile(configPath,JSON.stringify(config),{ mode: 0o600 }); await start();
+  const peerProbe=`import {request} from 'node:http';
+    process.setgroups([]);process.setgid(Number(process.argv[3]));process.setuid(Number(process.argv[2]));
+    const call=request({socketPath:process.argv[1],path:'/peer-probe',method:'GET',headers:{'x-crew-uid':'1000'}},response=>{
+      response.resume();response.once('end',()=>process.stdout.write(JSON.stringify({status:response.statusCode})));});
+    call.once('error',()=>process.exitCode=1);call.end();`;
+  const sameGroup=async(uid:number)=>z.strictObject({status:z.int()}).parse(JSON.parse(command(node,["--input-type=module","-e",peerProbe,socket,String(uid),String(config.execution.gid)]))).status;
+  assert.equal(await sameGroup(config.execution.uid),404,"The configured execution UID can reach the typed Unix service");
+  assert.equal(await sameGroup(3000),403,"A different UID in the permitted socket group cannot spoof its identity with a header");
   const jobId = sqlFixture?.jobId ?? randomUUID(), scope = { jobId, generation: 1 }, adoption = { jobId, previousGeneration: 0, adoptionId: sqlFixture?.adoptionId ?? randomUUID() };
   const beforeWrongPool = await readFile(join(state, "registry.json"));
   assert.equal((await call("/v1/candidate-control", { action: "adopt", adoption }, "0".repeat(64))).status, 503);
@@ -324,6 +332,7 @@ exec ${helper} "$@"
   }
   finally { await rename(join(state,"candidates.saved"),join(state,"candidates.json")); }
   evidence = { privilegedCandidateAllocator: "passed", scope: "actual-allocator-and-private-unix-api", node: process.versions.node,
+    kernelPeerCredentials: true,sameGroupOtherUidDenied:true,identityHeaderSpoofDenied:true,
     productionSystemdDockerStack: "not_exercised", noNewPrivilegesAndProductionCapabilityBound: true, materialization,
     kernelProjectQuota: true, brokerEvidence, brokerCandidateRead, brokerDispatch, checkoutStages: checkoutStages ? { ...checkoutStages, historicalInspectionAfterAdoption: true } : null, unguardedProjectOwner, projectOwnerProbe, actualRetainedBlobEDQUOT: true, quotaWriteErrno: -constants.errno.EDQUOT,
     poolReserveUsesFilesystemView: true, projectAvailableBytes: String(jobFree.bavail * jobFree.bsize),

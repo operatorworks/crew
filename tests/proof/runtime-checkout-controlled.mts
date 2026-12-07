@@ -40,7 +40,6 @@ const counts = { created: 0, started: 0, claimed: 0, reads: 0, installed: 0 };
 let mode: "normal" | "claim_pending" | "stream_pending" | "stage_pending" | "lost_start" | "lost_create" | "retained_install_intent" | "bad_receipt" | "helper_refused" | "stop_after_helper" = "normal";
 let entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
 let streamJoined = false;
-let closeCalls = 0;
 let stoppingAfterHelper: Promise<unknown> | null = null;
 const unused = async () => { throw new Error("Unexpected controlled call"); };
 const options: ConstructorParameters<typeof JobRuntime>[0] = { state,
@@ -103,7 +102,7 @@ const options: ConstructorParameters<typeof JobRuntime>[0] = { state,
       return { kind: "created" as const, request, receipt };
     } },
   networks: { policyDigest: "c".repeat(64), acquire: unused, async release() {}, async inventory() { return { networks: [], proxies: [], unverifiedResources: [] }; } },
-  checkout: { kind: "enabled", qualification: "disabled", async close() { closeCalls++; },
+  checkout: { kind: "enabled", qualification: "disabled",
     starts: { async claim(input) {
       counts.claimed++; const request = physicalStartRequest.parse(input);
       if (mode === "claim_pending") { entered.resolve(); await release.promise; }
@@ -214,9 +213,9 @@ await runtime.acknowledge({ ...target(workerRefused), resultDigest: canonicalDig
 mode = "claim_pending"; entered = Promise.withResolvers(); release = Promise.withResolvers(); const shuttingDown = await request(), shutdownStarts = counts.started;
 const pendingShutdownDispatch = runtime.dispatchCheckout(shuttingDown); await entered.promise;
 let closed = false; const closing = runtime.close().then(() => { closed = true; });
-assert.equal(runtime.close(), runtime.close()); await delay(20); assert.equal(closed, false); assert.equal(closeCalls, 0);
+assert.equal(runtime.close(), runtime.close()); await delay(20); assert.equal(closed, false);
 release.resolve(); await closing; await pendingShutdownDispatch;
-assert.equal(closeCalls, 1); assert.equal(counts.started, shutdownStarts);
+assert.equal(counts.started, shutdownStarts);
 runtime = new JobRuntime(options); await runtime.terminate(scope(shuttingDown)); assert.equal(observations.size, 0);
 assert.equal(counts.installed, 1);
 process.stdout.write(JSON.stringify({ controlledBoundaries: true, actualNativeLockAndJournal: true, actualStreamsAndAtomicRename: true,

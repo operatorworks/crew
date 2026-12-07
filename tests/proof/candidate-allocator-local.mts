@@ -154,11 +154,15 @@ try {
   for (const entry of await readdir(new URL("packages/client/dist/",repository))) if (entry.endsWith(".js")) {
     await stage(`node_modules/@birbcrew/client/dist/${entry}`,await readFile(new URL(`packages/client/dist/${entry}`,repository)));
   }
-  for (const [path,name] of [["tests/proof/checkout-import-launch.c","checkout-import-launch"],["native/job-workspace.c","job-workspace"],["tests/proof/candidate-allocator-capabilities.c","capabilities"],["tests/proof/project-quota-owner-probe.c","project-quota-owner-probe"]]) {
+  for (const [path,name] of [["tests/proof/checkout-import-launch.c","checkout-import-launch"],["native/job-workspace.c","job-workspace"],["native/job-peer-credentials.c","job-peer-credentials"],["tests/proof/candidate-allocator-capabilities.c","capabilities"],["tests/proof/project-quota-owner-probe.c","project-quota-owner-probe"]]) {
     const bytes = await readFile(new URL(path,repository)); inputs.push({ path, digest: hash(bytes) });
     const binary = join(directory,name);
     execFileSync("cc",["-static","-std=c11","-O2","-Wall","-Wextra","-Werror","-Wl,-z,relro,-z,now",fileURLToPath(new URL(path,repository)),"-o",binary],{ timeout: 30000 });
-    await stage(`bin/${name}`,await readFile(binary));
+    const destination=name==="job-peer-credentials"?".proof/bin/job-peer-credentials":`bin/${name}`;
+    await stage(destination,await readFile(binary));
+    if(name==="job-peer-credentials"){
+      const mode=await vm.exec(["/bin/chmod","0555",join(prefix,destination)]);assert.equal(mode.exitCode,0,mode.stderr);
+    }
   }
   if (sqlFixture) {
     for (const path of ["native/job-broker-path.h", "native/job-broker-views.h"]) inputs.push({ path, digest: hash(await readFile(new URL(path, repository))) });
@@ -180,6 +184,7 @@ try {
   const result = await vm.exec(["/usr/bin/node",`${prefix}/tests/proof/candidate-allocator-guest.mts`],{ env: { NODE_OPTIONS: "", NODE_PATH: "" }, signal: AbortSignal.timeout(120000) });
   assert.equal(result.exitCode,0,result.stderr);
   const verified = z.object({ evidence: z.object({ privilegedCandidateAllocator: z.literal("passed"), scope: z.literal("actual-allocator-and-private-unix-api"),
+    kernelPeerCredentials:z.literal(true),sameGroupOtherUidDenied:z.literal(true),identityHeaderSpoofDenied:z.literal(true),
     productionSystemdDockerStack: z.literal("not_exercised"), noNewPrivilegesAndProductionCapabilityBound: z.literal(true),
     kernelProjectQuota: z.literal(true), actualRetainedBlobEDQUOT: z.literal(true), poolReserveUsesFilesystemView: z.literal(true), quotaRefusesDuplicateRetainedBytes: z.literal(true), sameBootDaemonDeathAndLostReplyRecovered: z.literal(true),
     pendingSealWaitedForCallback: z.literal(true), immutablePrivateZeroPermissionBytes: z.literal(true), sourcePermissionsUnchanged: z.literal(true),
