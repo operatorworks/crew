@@ -1,8 +1,34 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { randomUUID } from "node:crypto";
+import { randomUUID,createHash } from "node:crypto";
 import { JobExecutions } from "../../src/service/job-executions.ts";
 import { watchFixture } from "./job-watch-fixture.ts";
+import { resolutionSourceFromManifests } from "../../src/service/job-watch-resolution-sources.ts";
+import { watchResolutionArguments } from "../../src/service/job-watch-resolution-contract.ts";
+import { prepareCandidateTree } from "../../src/service/job-candidate-tree.ts";
+import { encodeGitBlob } from "../../src/service/job-git-objects.ts";
+import { gitSourceTree } from "../../src/service/job-git-source-tree.ts";
+import { canonicalDigest } from "../../src/service/canonical-json.ts";
+
+test("repair path evidence includes additions, deletions and mode changes while excluding unchanged files",()=>{
+  function manifest(files:Array<{path:string;text:string;mode:"100644"|"100755"}>){
+    const tree=prepareCandidateTree({format:"sha1",entries:files.map(file=>{
+      const bytes=Buffer.from(file.text);
+      return {kind:"file",path:file.path,mode:file.mode,bytes:bytes.length,digest:createHash("sha256").update(bytes).digest("hex"),gitBlob:encodeGitBlob({format:"sha1",bytes}).id};
+    })});
+    return gitSourceTree.parse({version:1,commit:{format:"sha1",hex:"a".repeat(40)},gitTree:tree.gitTree,treeDigest:tree.treeDigest,entries:tree.entries,bytes:tree.entries.reduce((sum,entry)=>sum+entry.bytes,0)});
+  }
+  const file=(path:string,text:string,mode:"100644"|"100755"="100644")=>({path,text,mode});
+  const baseManifest=manifest([file("unchanged","same"),file("edit","old"),file("deleted","old"),file("executable","same")]);
+  const targetManifest=manifest([file("unchanged","same"),file("edit","new"),file("added","new"),file("executable","same","100755")]);
+  const source=resolutionSourceFromManifests({baseManifest,targetManifest});
+  assert.deepEqual(source.changedPaths,["added","deleted","edit","executable"]);
+  assert.equal(source.baseManifestDigest,canonicalDigest(baseManifest));assert.equal(source.targetManifestDigest,canonicalDigest(targetManifest));
+  assert.deepEqual(resolutionSourceFromManifests({baseManifest,targetManifest:baseManifest}).changedPaths,[]);
+  const finding={keyDigest:"a".repeat(64),explanation:"An explicit explanation",paths:["edit"]};
+  for(const findings of [[finding,finding],[{...finding,paths:["../escape"]}],[{...finding,paths:["edit","edit"]}]])
+    assert.equal(watchResolutionArguments.safeParse({publication:{kind:"commit",commitId:randomUUID(),findings}}).success,false);
+});
 
 test("an immutable owner admission boundary holds repairs after newer instructions leave the queue",async t=>{
   const f=await watchFixture(t);await f.record();await f.due();const read=await f.record();

@@ -10,6 +10,7 @@ import { OperationRefused } from "./job-operations.ts";
 import { codingJobKey } from "./job-workflow-protocol.ts";
 import { githubPullBinding, githubRepositoryName } from "./job-github-contract.ts";
 import { watchFeedback,jobWatchFeedbackSource, type JobWatchFeedback } from "./job-watch-feedback.ts";
+import { JobWatchResolutions } from "./job-watch-resolutions.ts";
 import { jobWatchCollection, jobWatchReadFailure } from "./job-github-watch-contract.ts";
 import { jobWatchKey, jobWatchRegistration, jobWatchRecord, jobWatchRead, jobWatchReadDescriptor, jobWatchCycle, jobWatchCycleCompletion,
   jobWatchPolicy, type JobWatchRecord } from "./job-watch-contract.ts";
@@ -567,6 +568,7 @@ export class JobWatch {
       await db.query(`UPDATE birbcrew_ts.job_watch_findings SET resolution='recovery_required',evidence=$3
         WHERE watch_id=$1 AND active_cycle_id=$2 AND resolution='pending'`,[watch.watchId,cycleId,codingJson.stringify({operationId:completion.operationId})]);
     }
+    if(outcome!=="recovery_required")await new JobWatchResolutions().finalize(db,{...key,cycleId});
     await db.query("UPDATE birbcrew_ts.job_watch_cycles SET state=$2,finished_at=clock_timestamp() WHERE cycle_id=$1",[cycleId,outcome]);
     await db.query("UPDATE birbcrew_ts.job_watch_findings SET active_cycle_id=NULL WHERE watch_id=$1 AND active_cycle_id=$2",[watch.watchId,cycleId]);
     await db.query(`UPDATE birbcrew_ts.job_watches SET active_cycle_id=NULL,

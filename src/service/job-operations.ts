@@ -29,6 +29,7 @@ import { appendToolObservation } from "./job-tool-observation.ts";
 import { JobPublication } from "./job-publication.ts";
 import { JobCodingCapacity } from "./job-coding-capacity.ts";
 import { jobPreparationInput } from "./job-preparation-input.ts";
+import { recordWatchResolutionSource } from "./job-watch-resolution-sources.ts";
 import { publicationReadbackJournal, publicationReadTerminal, metadataReadRecipeMatchesPermission } from "./job-publication-readback-contract.ts";
 
 const uuid = z.uuid();
@@ -291,6 +292,8 @@ export class JobOperations {
       JSON.stringify(cancellation ? { kind: "cancelled", reason: cancellation } : { kind: "reserved" }),
       descriptor.descriptor.backend,descriptor.descriptor.capability,preparation === null ? null : canonical(preparation),value.firstStart]);
     const saved = nativeOperation.parse(await this.read(db, value.ownerId, id));
+    if(preparation?.kind==="push_commit" && preparation.version===3 && data?.kind==="push_commit")
+      await recordWatchResolutionSource(db,{operationId:id,prepared:preparation,preparation:data});
     if (prepared?.kind === "approval_required") await publication.openApproval(db, { ...value, operationId: id, scope: prepared.scope },data?.kind === "push_commit" ? data : undefined);
     if (saved.state.kind === "cancelled") await appendToolObservation(db, saved);
     return saved;

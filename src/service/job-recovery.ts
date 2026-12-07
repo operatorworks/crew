@@ -38,6 +38,7 @@ export class JobRecovery {
       const slot = checkpoint?.pending?.slots.find(slot => slot.nativeCallId === call.id);
       if (slot?.kind !== "proposed" || slot.toolName === "ask_owner" || approvals.some(card => card.nativeCallId === call.id)) continue;
       const request = parseCodingProposal({ name: call.name, arguments: call.arguments });
+      if (request.kind === "record_feedback_resolution") continue;
       if (request.kind === "ask_owner") throw new OperationRefused("operation_conflict");
       let operation = await operations.cancelProposal(db, { ...key, generation: scope.generation, episodeId: job.activeEpisode,
         nativeCallId: call.id, kind: request.kind, input: request, reason: "owner_control" });
@@ -167,6 +168,7 @@ export class JobRecovery {
         const slot=checkpoint.pending?.slots.find(slot=>slot.nativeCallId===call.id);
         if(slot?.kind!=="proposed" || call.name==="ask_owner" || approvals.some(card => card.nativeCallId === call.id))continue;
         const request=parseCodingProposal({name:call.name,arguments:call.arguments});
+        if(request.kind==="record_feedback_resolution")continue;
         if(request.kind==="ask_owner")throw new OperationRefused("operation_conflict");
         const operation=await operations.cancelProposal(db,{...key,generation:original.generation,episodeId:original.episodeId,
           nativeCallId:call.id,kind:request.kind,input:request,reason:"owner_recovery"});

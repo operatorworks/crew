@@ -4,6 +4,7 @@ import type { PoolClient } from "pg";
 import { workspaceToolRequests as codingToolRequests, publicationToolRequests, codingToolRequest, questionCardSchema } from "@birbcrew/client/contract";
 import { physicalBackend } from "./job-operation-contract.ts";
 import { canonicalDigest } from "./canonical-json.ts";
+import { watchResolutionArguments,watchResolutionRequest } from "./job-watch-resolution-contract.ts";
 
 function workspaceTool<Kind extends keyof typeof codingToolRequests, const Name extends string, Schema extends z.ZodObject<z.ZodRawShape>>(
   kind: Kind, name: Name, request: Schema, description: string, capability: "workspace_read" | "workspace_write" | "workspace_command",
@@ -61,6 +62,9 @@ export const jobToolCatalog = {
   ask_owner: { kind: "ask_owner", name: "ask_owner", family: "interaction", reservation: "owner_answer",
     description: "Ask the owner a question. This ends the model cycle and waits for a durable owner answer before continuing.",
     arguments: question, request: question.extend({ kind: z.literal("ask_owner") }) },
+  record_feedback_resolution:{kind:"record_feedback_resolution",name:"record_feedback_resolution",family:"interaction",reservation:"finding_evidence",
+    description:"Record specific findings addressed by a qualified commit and its changed paths, or by a PR reply. A commit must be pushed before its findings resolve. Publication must be confirmed and acknowledged. This tool grants no repository authority.",
+    arguments:watchResolutionArguments,request:watchResolutionRequest},
 } as const;
 
 const operationTools = Object.values(operationToolCatalog);
@@ -81,6 +85,7 @@ export function parseCodingTool(input: unknown) {
 export function parseCodingProposal(input: unknown) {
   const call = z.strictObject({ name: codingSessionToolName, arguments: z.unknown() }).parse(input);
   if (call.name === "ask_owner") return jobToolCatalog.ask_owner.request.parse({ ...question.parse(call.arguments), kind: "ask_owner" });
+  if(call.name==="record_feedback_resolution")return watchResolutionRequest.parse({...watchResolutionArguments.parse(call.arguments),kind:"record_feedback_resolution"});
   return parseCodingTool(call);
 }
 

@@ -11,6 +11,10 @@ import { JobPhysicalStarts, PhysicalStartRefused } from "../../src/service/job-p
 import { brokerRegistryIdentity } from "../../src/service/job-broker-process-contract.ts";
 import { brokerWatchClaim } from "../../src/service/job-watch-broker-contract.ts";
 import { JobWatch } from "../../src/service/job-watch.ts";
+import { JobWatchResolutions } from "../../src/service/job-watch-resolutions.ts";
+import { closeOwnerInteractions } from "../../src/service/job-owner-interactions.ts";
+import { modelFixture } from "./job-model-fixtures.ts";
+import { fauxToolCall } from "@earendil-works/pi-ai";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { qualifyNativeCheckout, checkoutScenarios } from "./job-publication-checkout-fixture.ts";
 import { watchFixture } from "./job-watch-fixture.ts";
@@ -29,6 +33,19 @@ import { JobQuestions } from "../../src/service/job-questions.ts";
 import { JobPublication } from "../../src/service/job-publication.ts";
 import { publicationToolRequests } from "@birbcrew/client/contract";
 import { localEpisodeCapture } from "./job-episode-fixtures.ts";
+
+test("finding evidence cannot create repair authority in an ordinary Native batch",async t=>{
+  const f=await modelFixture(t,()=>fauxAssistantMessage([fauxToolCall("record_feedback_resolution",{publication:{kind:"reply",replyOperationId:randomUUID(),
+    findings:[{keyDigest:"a".repeat(64),explanation:"This untrusted claim cannot grant authority."}]}},{id:"ordinary-resolution"})],{stopReason:"toolUse"}));
+  const started=await f.start();await f.store.transaction(db=>f.models.complete(db,started.completion));
+  const value={ownerId:f.scope.ownerId,jobId:f.scope.jobId,generation:f.scope.generation,episodeId:f.input.episodeId,nativeCallId:"ordinary-resolution",action:"record"};
+  const resolver=new JobWatchResolutions(),checkpoint=await f.store.transaction(db=>resolver.record(db,value));
+  const result=checkpoint.pending?.slots[0];assert.equal(result?.kind,"settled");if(result?.kind!=="settled")assert.fail();
+  assert.equal(result.result.isError,true);assert.match(JSON.stringify(result.result),/requires an active PR repair/);
+  assert.deepEqual(await f.store.transaction(db=>resolver.record(db,value)),checkpoint);
+  assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_watch_resolution_requests")).rows[0].n,0);
+  assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_operations")).rows[0].n,0);
+});
 
 test("a watch row without acknowledged publication history cannot authorize a physical read",async t=>{
   const f=await watchFixture(t),starts=new JobPhysicalStarts(f.pool);
@@ -49,7 +66,7 @@ test("a watch row without acknowledged publication history cannot authorize a ph
 // handles, nonces and removal certificates are controlled SQL inputs. Summary
 // and final model workers have actual confined process and termination receipts.
 test("watch launch authority commits once, preserves spent claims, and requires result acknowledgment before slot reuse",async t=>{
-  for(const interaction of ["question","approval","question_limit","summary_success","summary_spent","summary_limit","capture_block"] as const)await t.test(interaction,async t=>{
+  for(const interaction of ["question","approval","question_limit","summary_success","summary_spent","summary_limit","capture_block","resolution"] as const)await t.test(interaction,async t=>{
   let exercised=false;
   await qualifyNativeCheckout(t,checkoutScenarios[0],undefined,async ({f,watch,scope,selectPlainResponse,selectInteractionResponse,runWatched,continueWatched})=>{
     exercised=true;
@@ -170,6 +187,7 @@ test("watch launch authority commits once, preserves spent claims, and requires 
         created_at:timestamp,updated_at:timestamp,merged_at:null},reviews:[{id:10,user:{id:2,login:"reviewer"},body:"Please fix the failing test.",state:"CHANGES_REQUESTED",submitted_at:timestamp,
           commit_id:head,html_url:`https://github.com/${name}/pull/${registered.number}#pullrequestreview-10`,pull_request_url:`https://api.github.com/repos/${name}/pulls/${registered.number}`}],
         inline:[],conversation:[],checks:[],statuses:[]}});
+    if(interaction==="resolution")collection.feeds.reviews.push({...collection.feeds.reviews[0],id:11,body:"Please explain the separate design decision."});
     async function observe(slotEpoch:number){
       const value=await reserve(slotEpoch);assert.equal((await starts.claimWatchRead(value)).kind,"claimed");
       await f.store.transaction(db=>watches.recordRead(db,{...key,readId:value.target.readId,collection}));
@@ -227,6 +245,26 @@ test("watch launch authority commits once, preserves spent claims, and requires 
       assert.equal(next.kind,"acquired");if(next.kind!=="acquired")assert.fail();execution=next.execution;
       active={ownerId:key.ownerId,jobId:key.jobId,generation:execution.generation,workerId:execution.workerId};
     }
+    // Logical accounting probes use the unused cycle and roll back together.
+    // They cannot consume the subsequent real Native repair's allowance.
+    const accountingRolledBack=new Error("model accounting probe rolled back");
+    await assert.rejects(f.store.transaction(async db=>{
+      const before=await watches.cycle(db,{...key,cycleId}),segmentId=randomUUID();
+      const limits={contextWindow:1000000,maxTokens:1};
+      const rendered=codingInputBudget({messages:[{role:"user",content:"r".repeat(100)}]},limits).budget;
+      const payload=codingInputBudget({messages:[{role:"user",content:"p".repeat(500)}]},limits,"payload").budget;
+      await watches.requireModelInput(db,{...active,segmentId,budget:rendered});
+      await watches.requireModelInput(db,{...active,segmentId,budget:payload});
+      await watches.requireModelInput(db,{...active,segmentId,budget:payload});
+      assert.equal((await watches.cycle(db,{...key,cycleId})).reservedTokens,
+        before.reservedTokens+payload.inputBytes+payload.framingTokens+payload.responseTokens);
+      const nextSegment=randomUUID(),oversized=codingInputBudget({messages:[{role:"user",content:"x".repeat(100000)}]},limits,"payload").budget;
+      await watches.requireModelInput(db,{...active,segmentId:nextSegment,budget:rendered});
+      await assert.rejects(watches.requireModelInput(db,{...active,segmentId:nextSegment,budget:oversized}),
+        error=>error instanceof WatchModelRefused && error.refusal.reason==="token_limit");
+      throw accountingRolledBack;
+    }),error=>error===accountingRolledBack);
+
     // Native proposals and gh HTTP requests are real; these intermediate scope
     // handles and Root read certificates remain controlled SQL inputs.
     const publicationRead=await runWatched({kind:"read_publication_state"},execution);
@@ -250,6 +288,79 @@ test("watch launch authority commits once, preserves spent claims, and requires 
     assert.equal((await f.pool.query("SELECT publication_operation_id FROM birbcrew_ts.job_watch_reads WHERE read_id=$1",[publicationTarget.target.readId])).rows[0].publication_operation_id,reply.operationId);
     assert.equal((await continueWatched(reply)).state.kind,"completed");
     await nextWatchedExecution();
+    if(interaction==="resolution"){
+      const termination={...f.proof,workerId:execution.workerId};
+      await f.store.transaction(db=>f.executions.prepareRelease(db,{...active,termination}));
+      await f.store.transaction(db=>f.executions.release(db,{...active,termination,installationId:identity.installationId,
+        effects:controlledCleanup({installationId:identity.installationId,jobId:key.jobId,generation:execution.generation,adoptionId:execution.adoptionId})}));
+      await f.store.transaction(async db=>{
+        await watches.finish(db,{...key,cycleId,completion:{outcome:"completed"}});
+        const job=await f.jobs.get(db,key.ownerId,key.jobId);
+        await f.jobs.transition(db,key.ownerId,key.jobId,{desired:job.desired,execution:{kind:"idle"},work:"watching_pr"});
+      });
+      assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_watch_findings WHERE watch_id=$1 AND resolution='pending'",[watch.watchId])).rows[0].n,2);
+      await f.pool.query("UPDATE birbcrew_ts.job_watches SET retry_due_at=clock_timestamp()-interval '1 second' WHERE watch_id=$1",[watch.watchId]);
+      const read=await observe(7),next=await f.store.transaction(db=>watches.admit(db,{...key,readId:read.target.readId}));
+      assert.equal(next.kind,"cycle");if(next.kind!=="cycle")assert.fail();
+      const {rows:findings}=await f.pool.query<{key_digest:string;external_id:number}>("SELECT key_digest,external_id FROM birbcrew_ts.job_watch_findings WHERE watch_id=$1 ORDER BY external_id",[watch.watchId]);
+      assert.equal(findings.length,2);
+      selectInteractionResponse({kind:"resolution",publication:{kind:"reply",replyOperationId:reply.operationId,
+        findings:[{keyDigest:findings[0].key_digest,explanation:"The acknowledged reply explains this review finding."}]}});
+      assert.equal((await f.store.transaction(db=>watches.beginCycle(db,jobKey))).kind,"cycle");
+      const claimed=await f.store.transaction(db=>f.executions.acquireWatch(db,{...jobKey,cycleId:next.cycle.cycleId}));
+      assert.equal(claimed.kind,"acquired");if(claimed.kind!=="acquired")assert.fail();
+      const claimedScope={...jobKey,generation:claimed.execution.generation,workerId:claimed.execution.workerId};
+      const episodeId=(await f.store.transaction(db=>f.jobs.get(db,key.ownerId,key.jobId))).activeEpisode;
+      const beforeRecord=f.requests();
+      await withControlledJobModelWorker({jobId:key.jobId,directory:join(controllerDirectory,key.jobId),helper:resolve(".proof/bin/job-worker-lock"),installationId:identity.installationId},f.store,async worker=>{
+        const model=await worker.advance({...claimedScope,episodeId},{profile:f.profile,signal:AbortSignal.timeout(30000)});
+        assert.equal(model.state.kind,"completed");
+      });
+      assert.equal(f.requests(),beforeRecord+1);
+      const resolver=new JobWatchResolutions(),record={...jobKey,generation:claimedScope.generation,episodeId,nativeCallId:"watch-owner-interaction",action:"record"};
+      const rollback=new Error("resolution negative probe rolled back");
+      for(const condition of ["wrong_cycle","ci","ended","cancel","limit","newer_finding","stop","recovery"] as const){
+        await assert.rejects(f.store.transaction(async db=>{
+          if(condition==="wrong_cycle")await db.query("UPDATE birbcrew_ts.job_watch_findings SET active_cycle_id=NULL WHERE watch_id=$1",[watch.watchId]);
+          if(condition==="ci")await db.query("UPDATE birbcrew_ts.job_watch_findings SET classification='failed_ci' WHERE watch_id=$1",[watch.watchId]);
+          if(condition==="ended")await watches.cycleBoundary(db,{...key,cycleId:next.cycle.cycleId,kind:"stop",reason:"cancelled"});
+          if(condition==="limit"){
+            const cycle=await watches.cycle(db,{...key,cycleId:next.cycle.cycleId});
+            assert.equal((await watches.reserveBudget(db,{...key,cycleId:cycle.cycleId,reservationId:randomUUID(),kind:"tool",amount:cycle.maxTools})).kind,"reserved");
+          }
+          if(condition==="newer_finding")await db.query("UPDATE birbcrew_ts.job_watch_findings SET first_seen_at=clock_timestamp()+interval '1 minute' WHERE watch_id=$1",[watch.watchId]);
+          if(condition==="stop" || condition==="recovery"){
+            const {rows:[episode]}=await db.query("SELECT checkpoint FROM birbcrew_ts.job_episodes WHERE episode_id=$1",[episodeId]);
+            const closed=await closeOwnerInteractions(db,jobKey,parseCodingCheckpoint(codingJson.read(episode.checkpoint)),condition);
+            const slot=closed?.pending?.slots[0];assert.equal(slot?.kind,"settled");if(slot?.kind!=="settled")assert.fail();assert.equal(slot.result.isError,true);
+          }else{
+            const result=await resolver.record(db,{...record,action:condition==="cancel"?"cancel":"record"});
+            const slot=result.pending?.slots[0];assert.equal(slot?.kind,"settled");if(slot?.kind!=="settled")assert.fail();
+            assert.equal(slot.result.isError,condition!=="newer_finding");
+          }
+          assert.equal((await db.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_watch_findings WHERE resolution<>'pending'")).rows[0].n,0);
+          assert.equal((await db.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_operations WHERE native_call_id='watch-owner-interaction'")).rows[0].n,0);
+          throw rollback;
+        }),error=>error===rollback);
+      }
+      await controller.tick(jobKey,tickContext);assert.equal(f.requests(),beforeRecord+1);
+      const {rows:resolved}=await f.pool.query("SELECT resolution,evidence FROM birbcrew_ts.job_watch_findings WHERE watch_id=$1 ORDER BY external_id",[watch.watchId]);
+      assert.deepEqual(resolved.map(finding=>finding.resolution),["addressed","pending"]);
+      assert.equal(resolved[0].evidence.publicationOperationId,reply.operationId);
+      const {rows:requests}=await f.pool.query("SELECT * FROM birbcrew_ts.job_watch_resolution_requests WHERE watch_id=$1",[watch.watchId]);
+      assert.equal(requests.length,1);assert.equal(requests[0].outcome.kind,"recorded");assert.equal(requests[0].cycle_id,next.cycle.cycleId);
+      assert.equal((await f.store.transaction(db=>watches.cycle(db,{...key,cycleId:next.cycle.cycleId}))).reservedTools,1);
+      const current=await f.store.transaction(db=>f.executions.get(db,jobKey));assert.ok(current);
+      assert.equal(current.state.kind,"released");
+      const replay={...jobKey,generation:current.generation,episodeId:requests[0].episode_id,nativeCallId:requests[0].native_call_id,action:"record"};
+      await f.store.transaction(db=>resolver.record(db,replay));await f.store.transaction(db=>resolver.finalize(db,{...key,cycleId:next.cycle.cycleId}));
+      assert.equal((await f.store.transaction(db=>watches.cycle(db,{...key,cycleId:next.cycle.cycleId}))).reservedTools,1);
+      assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_watch_resolution_requests")).rows[0].n,1);
+      for(const sql of ["UPDATE birbcrew_ts.job_watch_resolution_requests SET outcome='{\"kind\":\"rejected\"}'","DELETE FROM birbcrew_ts.job_watch_resolution_requests","TRUNCATE birbcrew_ts.job_watch_resolution_requests"])
+        await assert.rejects(f.pool.query(sql),{code:"23514"});
+      assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_operations WHERE native_call_id='watch-owner-interaction'")).rows[0].n,0);
+      return;
+    }
     await assert.rejects(f.store.transaction(async db=>{
       const termination={...f.proof,workerId:execution.workerId};
       await f.executions.prepareRelease(db,{...active,termination});
@@ -260,20 +371,7 @@ test("watch launch authority commits once, preserves spent claims, and requires 
       const current=await f.jobs.get(db,key.ownerId,key.jobId);
       await f.models.reserve(db,{...jobKey,generation:ordinary.execution.generation,workerId:ordinary.execution.workerId,episodeId:current.activeEpisode});
     }),error=>error instanceof Error && "code" in error && error.code==="operation_conflict");
-    const priorCycle=await f.store.transaction(db=>watches.cycle(db,{...key,cycleId:admission.cycle.cycleId}));
-    const segmentId=randomUUID();
-    const limits={contextWindow:1000000,maxTokens:1};
-    const rendered=codingInputBudget({messages:[{role:"user",content:"r".repeat(100)}]},limits).budget;
-    const payload=codingInputBudget({messages:[{role:"user",content:"p".repeat(500)}]},limits,"payload").budget;
-    await f.store.transaction(db=>watches.requireModelInput(db,{...active,segmentId,budget:rendered}));
-    await f.store.transaction(db=>watches.requireModelInput(db,{...active,segmentId,budget:payload}));
-    await f.store.transaction(db=>watches.requireModelInput(db,{...active,segmentId,budget:payload}));
-    assert.equal((await f.store.transaction(db=>watches.cycle(db,{...key,cycleId:admission.cycle.cycleId}))).reservedTokens,
-      priorCycle.reservedTokens+payload.inputBytes+payload.framingTokens+payload.responseTokens);
-    const nextSegment=randomUUID(),oversized=codingInputBudget({messages:[{role:"user",content:"x".repeat(100000)}]},limits,"payload").budget;
-    await f.store.transaction(db=>watches.requireModelInput(db,{...active,segmentId:nextSegment,budget:rendered}));
-    await assert.rejects(f.store.transaction(db=>watches.requireModelInput(db,{...active,segmentId:nextSegment,budget:oversized})),
-      error=>error instanceof WatchModelRefused && error.refusal.reason==="token_limit");
+    const priorCycle=await f.store.transaction(db=>watches.cycle(db,{...key,cycleId}));
 
     // Controlled logical tool input exercises the actual SQL first-start gate.
     // Every probe, including its logical reservation, rolls back; no effect

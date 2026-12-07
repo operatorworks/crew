@@ -3,6 +3,7 @@ import { operationEffectCompletion } from "./job-operation-effects.ts";
 import { repositoryApprovalWaits } from "./job-approval-waits.ts";
 import { JobPublication } from "./job-publication.ts";
 import { JobWatch } from "./job-watch.ts";
+import { JobWatchResolutions } from "./job-watch-resolutions.ts";
 import { canonicalDigest } from "./canonical-json.ts";
 import { codingJson } from "./coding-json.ts";
 import { mkdir, lstat, realpath } from "node:fs/promises";
@@ -583,6 +584,11 @@ export class JobController {
           const value = { ...key, generation: claim.generation, episodeId: saved.job.activeEpisode, nativeCallId: call.id, request };
           const calls = codingCalls(proposal), yielded = calls.slice(0, calls.findIndex(proposal => proposal.id === call.id)).some(proposal => proposal.name === "ask_owner" || approvals.some(card => card.nativeCallId === proposal.id));
           const reason = yielded ? "owner_question" : saved.pending.some(row => ["pause", "resume", "interrupt", "stop"].includes(row.payload.kind)) || saved.job.desired !== "running" ? "owner_control" : saved.pending.length ? "owner_steering" : signal.aborted ? "execution_cancelled" : null;
+          if(request.kind==="record_feedback_resolution"){
+            await this.store.transaction(db=>new JobWatchResolutions().record(db,{...key,generation:claim.generation,
+              episodeId:saved.job.activeEpisode,nativeCallId:call.id,action:reason?"cancel":"record"}));
+            continue;
+          }
           let operation: JobOperation;
           try {
             operation = reason ? await this.store.transaction(db => this.operations.cancelProposal(db, { ...key, generation: claim.generation,

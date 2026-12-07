@@ -107,7 +107,7 @@ test("a real SDK reference survives fresh confined workers without inventing a c
 
 test("confined coding worker returns one native batch with no effects or SDK acknowledgement in its checkpoint", async () => {
   const f = await fixture(context => {
-    assert.deepEqual(getCurrentTools(context.messages).map(tool => tool.name).sort(), ["ask_owner", "checkout_repository", "commit_candidate", "create_draft_pr", "fetch_repository", "freeze_candidate", "list_files", "patch_file", "push_commit", "qualify_candidate", "read_file", "read_github_issue", "read_publication_state", "reply_to_pr", "run_command", "search_files", "write_file"]);
+    assert.deepEqual(getCurrentTools(context.messages).map(tool => tool.name).sort(), ["ask_owner", "checkout_repository", "commit_candidate", "create_draft_pr", "fetch_repository", "freeze_candidate", "list_files", "patch_file", "push_commit", "qualify_candidate", "read_file", "read_github_issue", "read_publication_state", "record_feedback_resolution", "reply_to_pr", "run_command", "search_files", "write_file"]);
     const owner = context.messages.findLast(message => message.role === "user"); assert.ok(owner);
     assert.equal(contentText(owner.content), "  Inspect e\u0301 exactly.\n");
     return proposed();

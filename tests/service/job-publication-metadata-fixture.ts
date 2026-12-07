@@ -29,9 +29,11 @@ import { preparePublicationObservationContext, preparePublicationWriteObservatio
 import { githubPull, githubConversationComment } from "../../src/service/job-github-contract.ts";
 import { metadataReconciledCompletion, metadataReconciledRetirement, pushReadTarget } from "../../src/service/job-publication-readback-contract.ts";
 import { exerciseMetadataReadbackJournal, recoverCommittedMetadata } from "./job-metadata-readback-sql-fixture.ts";
+import type { WatchResolutionPublication } from "../../src/service/job-watch-resolution-contract.ts";
 
 type Fixture = Awaited<ReturnType<typeof modelFixture>>;
-export type WatchInteractionResponse={kind:"question";question:string}|{kind:"approval";request:z.infer<typeof publicationToolRequests.read_github_issue>};
+export type WatchInteractionResponse={kind:"question";question:string}|{kind:"approval";request:z.infer<typeof publicationToolRequests.read_github_issue>}|
+  {kind:"resolution";publication:WatchResolutionPublication};
 export type MetadataWatchProbe = (input: { f: Fixture; watch: Awaited<ReturnType<JobWatch["get"]>>; scope:Fixture["scope"];
   selectPlainResponse():void;
   selectInteractionResponse(response:WatchInteractionResponse):void;

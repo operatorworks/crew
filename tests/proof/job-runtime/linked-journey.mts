@@ -102,7 +102,7 @@ export async function linkedOperationJourney(input:{store:MemberStore;auth:Devic
   assert.equal(canonicalDigest(completed.input),original.inputDigest);
   const delivery=await input.store.transaction(db=>new JobLinkedResults().deliver(db,{...key,operationId:child.operationId}));
   assert.equal(delivery.reference.details.report.operationId,child.operationId);assert.equal(delivery.reference.details.report.outcome.kind,"completed");
-  assert.equal(delivery.checkpoint.messages.filter(message=>message.role==="custom").length,1);
+  assert.equal(delivery.checkpoint.messages.filter(message=>message.role==="custom" && canonicalDigest(message)===canonicalDigest(delivery.reference)).length,1);
   assert.equal(delivery.checkpoint.messages.filter(message=>message.role==="toolResult" && message.toolCallId==="linked-original").length,1);
   return {kind:"passed",originalEffectActuallyInterrupted:true,automaticCleanupAndFullScope:true,interruptPreservedThroughConsent:true,
     exactNamedOperationCompleted:true,originalUnknownPreserved:true,realCustomReferenceReachedLaterModel:true,modelRequests:input.requests()-before,
