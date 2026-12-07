@@ -198,8 +198,8 @@ export class JobRecovery {
       const event = await this.jobs.append(db, key.ownerId, key.jobId, "owner", { kind: "card_closed", cardId: card.cardId, version: card.version, resolution: "recovered" });
       const next = commandReceiptSchema.parse({ ...receipt, outcome: { kind: "applied", eventSequence: event.sequence } });
       await db.query("UPDATE birbcrew_ts.job_commands SET receipt=$3 WHERE owner_id=$1 AND command_id=$2", [key.ownerId, commandId, codingJson.stringify(next)]);
-      if((await db.query(`SELECT 1 FROM birbcrew_ts.job_watch_findings f JOIN birbcrew_ts.job_watches w ON w.watch_id=f.watch_id
-        WHERE w.owner_id=$1 AND w.job_id=$2 AND f.resolution='recovery_required' AND f.evidence->>'operationId'=$3 LIMIT 1`,
+      if((await db.query(`SELECT 1 FROM birbcrew_ts.job_operations operation JOIN birbcrew_ts.job_watch_cycles cycle ON cycle.cycle_id=operation.watch_cycle_id
+        WHERE operation.owner_id=$1 AND operation.job_id=$2 AND operation.operation_id=$3 AND cycle.state='recovery_required'`,
       [key.ownerId,key.jobId,adopted.operationId])).rowCount)await this.closeRecoveredBatch(db,key,adopted,job.activeEpisode);
       return next;
     }

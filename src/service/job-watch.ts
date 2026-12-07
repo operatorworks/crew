@@ -565,22 +565,31 @@ export class JobWatch {
     if(job.execution.kind==="recovery_required" || (await db.query(`SELECT 1 WHERE birbcrew_ts.job_has_holding_operation($1)
       UNION ALL SELECT 1 FROM birbcrew_ts.job_executions WHERE job_id=$1 AND state->>'kind'<>'released' LIMIT 1`,[key.jobId])).rowCount)
       return {kind:"held" as const};
-    const {rows:recovered}=await db.query<{cycleId:string;operationId:string;ownerSteered:boolean}>(`SELECT DISTINCT c.cycle_id AS "cycleId",
-      original.operation_id AS "operationId",owner.pending OR owner.steered AS "ownerSteered"
-      FROM birbcrew_ts.job_watch_cycles c JOIN birbcrew_ts.job_watch_cycle_findings membership ON membership.cycle_id=c.cycle_id
-      JOIN birbcrew_ts.job_watch_findings f ON f.watch_id=membership.watch_id AND f.key_digest=membership.key_digest
-      JOIN birbcrew_ts.job_operations original ON original.owner_id=$2 AND original.job_id=$3 AND original.operation_id::text=f.evidence->>'operationId'
+    const {rows:recovered}=await db.query<{cycleId:string;operationId:string;resultOperationId:string;ownerSteered:boolean}>(`WITH RECURSIVE descendants(root_operation_id,operation_id) AS (
+      SELECT operation.operation_id,operation.operation_id FROM birbcrew_ts.job_operations operation
+        JOIN birbcrew_ts.job_watch_cycles cycle ON cycle.cycle_id=operation.watch_cycle_id
+        WHERE operation.owner_id=$2 AND operation.job_id=$3 AND cycle.watch_id=$1 AND cycle.state='recovery_required'
+          AND cycle.recovered_result_operation_id IS NULL
+      UNION SELECT path.root_operation_id,child.operation_id FROM descendants path
+        JOIN birbcrew_ts.job_operations parent ON parent.operation_id=path.operation_id
+        JOIN birbcrew_ts.job_operations child ON child.operation_id=parent.linked_successor_id AND child.parent_operation_id=parent.operation_id
+          AND child.owner_id=$2 AND child.job_id=$3)
+      SELECT DISTINCT c.cycle_id AS "cycleId",
+      original.operation_id AS "operationId",result.operation_id AS "resultOperationId",owner.pending OR owner.steered AS "ownerSteered"
+      FROM birbcrew_ts.job_watch_cycles c JOIN birbcrew_ts.job_operations original
+        ON original.watch_cycle_id=c.cycle_id AND original.owner_id=$2 AND original.job_id=$3
+      JOIN descendants path ON path.root_operation_id=original.operation_id
       JOIN birbcrew_ts.job_operations result ON result.owner_id=original.owner_id AND result.job_id=original.job_id
-        AND result.operation_id=COALESCE(original.linked_successor_id,original.operation_id)
+        AND result.operation_id=path.operation_id AND result.linked_successor_id IS NULL
       CROSS JOIN LATERAL birbcrew_ts.job_watch_owner_boundary(c.cycle_id) owner
-      WHERE c.watch_id=$1 AND c.state='recovery_required' AND f.resolution='recovery_required'
+      WHERE c.watch_id=$1 AND c.state='recovery_required' AND c.recovered_result_operation_id IS NULL
         AND result.state->>'kind'='completed' AND result.delivered_at IS NOT NULL
         AND birbcrew_ts.job_result_acknowledged(result.runtime_result_receipt,result.effect_result_receipt)
         AND EXISTS(SELECT 1 FROM birbcrew_ts.job_commands command WHERE command.owner_id=$2 AND command.job_id=$3
           AND command.payload->>'kind'='resolveRecovery' AND command.receipt->'outcome'->>'kind'='applied'
           AND ((command.payload->>'disposition'='adopt_verified_result' AND command.payload->>'operationId'=result.operation_id::text)
-            OR (result.parent_operation_id=original.operation_id AND result.owner_command_id=command.command_id
-              AND command.payload->>'operationId'=original.operation_id::text
+            OR (result.parent_operation_id IS NOT NULL AND result.owner_command_id=command.command_id
+              AND command.payload->>'operationId'=result.parent_operation_id::text
               AND command.payload->>'disposition' IN ('authorize_linked_operation','authorize_new_publication'))))`,[watch.watchId,key.ownerId,key.jobId]);
     if(!recovered.length)return {kind:"absent" as const};
     for(const recovery of recovered){
@@ -598,6 +607,7 @@ export class JobWatch {
           evidence=CASE WHEN settled.resolution='pending' THEN NULL ELSE $5::jsonb END,active_cycle_id=NULL
         FROM settled WHERE f.watch_id=$1 AND f.key_digest=settled.key_digest`,
       [watch.watchId,recovery.cycleId,recovery.operationId,watch.headSha,codingJson.stringify({recoveredOperationId:recovery.operationId})]);
+      await db.query("UPDATE birbcrew_ts.job_watch_cycles SET recovered_result_operation_id=$2,recovered_at=clock_timestamp() WHERE cycle_id=$1",[recovery.cycleId,recovery.resultOperationId]);
     }
     await db.query(`UPDATE birbcrew_ts.job_watches SET retry_due_at=CASE WHEN lifecycle='open' AND $2<>'stopped'
       AND EXISTS(SELECT 1 FROM birbcrew_ts.job_watch_findings f WHERE f.watch_id=$1 AND f.resolution='pending'

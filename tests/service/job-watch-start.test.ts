@@ -77,7 +77,7 @@ test("a watch row without acknowledged publication history cannot authorize a ph
 // handles, nonces and removal certificates are controlled SQL inputs. Summary
 // and final model workers have actual confined process and termination receipts.
 test("watch launch authority commits once, preserves spent claims, and requires result acknowledgment before slot reuse",async t=>{
-  for(const interaction of ["question","approval","question_limit","summary_success","summary_spent","summary_limit","capture_block","resolution","summary_auto","summary_auto_stale","repair","recovery","owner_batch"] as const)await t.test(interaction,async t=>{
+  for(const interaction of ["question","approval","question_limit","summary_success","summary_spent","summary_limit","capture_block","resolution","summary_auto","summary_auto_stale","repair","recovery","owner_batch","recovery_empty"] as const)await t.test(interaction,async t=>{
   let exercised=false;
   await qualifyNativeCheckout(t,checkoutScenarios[0],undefined,async ({f,watch,scope,repair,selectPlainResponse,selectInteractionResponse,runWatched,continueWatched})=>{
     exercised=true;
@@ -211,7 +211,14 @@ test("watch launch authority commits once, preserves spent claims, and requires 
       await starts.retireWatchRead({claim:value,certificateDigest,acknowledgmentDigest:inspection.observationDigest});
       await f.store.transaction(db=>watches.acknowledgeRetirement(db,{target:value.target,certificateDigest}));return value;
     }
-    await observe(3);await f.pool.query("UPDATE birbcrew_ts.job_watches SET coalesce_due_at=clock_timestamp()-interval '1 second' WHERE watch_id=$1",[watch.watchId]);
+    if(interaction==="recovery_empty")collection.feeds.reviews=[];
+    await observe(3);
+    if(interaction==="recovery_empty"){
+      const commandId=randomUUID();
+      await f.auth.within(f.actor.header,(db,actor)=>f.jobs.admit(db,actor,key.jobId,{commandId,action:{kind:"message",text:"Investigate my selected change in one bounded owner batch."}}));
+      const beforeOwner=f.requests();await controller.tick(jobKey,tickContext);assert.equal(f.requests(),beforeOwner);
+    }
+    await f.pool.query("UPDATE birbcrew_ts.job_watches SET coalesce_due_at=clock_timestamp()-interval '1 second' WHERE watch_id=$1",[watch.watchId]);
     const dispatch=await observe(4),admission=await f.store.transaction(db=>watches.admit(db,{...key,readId:dispatch.target.readId}));
     assert.equal(admission.kind,"cycle");if(admission.kind!=="cycle")assert.fail();
     const cycleId=admission.cycle.cycleId;
@@ -339,7 +346,7 @@ test("watch launch authority commits once, preserves spent claims, and requires 
       assert.equal(next.kind,"acquired");if(next.kind!=="acquired")assert.fail();execution=next.execution;
       active={ownerId:key.ownerId,jobId:key.jobId,generation:execution.generation,workerId:execution.workerId};
     }
-    if(interaction==="recovery"){
+    if(interaction==="recovery" || interaction==="recovery_empty"){
       const command="set -eu; printf 'Recovered owned edit\\n' > tracked.txt; printf 'owned command completed\\n'";
       const workspace=watchWorkspaceFixture({f,installationId:identity.installationId,root:repair.root,command,loseReply:true});watchedWorkspace=workspace;
       await workspace.adopt(execution);
@@ -374,7 +381,19 @@ test("watch launch authority commits once, preserves spent claims, and requires 
       assert.equal(f.requests(),beforeRecovery);assert.equal(workspace.dispatches,1);
       const {rows:[sibling]}=await f.pool.query("SELECT state,delivered_at FROM birbcrew_ts.job_operations WHERE job_id=$1 AND native_call_id='superseded-recovery-command'",[key.jobId]);
       assert.equal(sibling?.state.kind,"cancelled");assert.equal(sibling?.state.reason,"owner_recovery");assert.ok(sibling?.delivered_at);
-      const after=await f.store.transaction(db=>watches.get(db,key));assert.ok(after.retryDueAt);assert.equal(after.activeCycleId,null);
+      const after=await f.store.transaction(db=>watches.get(db,key));assert.equal(after.activeCycleId,null);
+      if(interaction==="recovery_empty"){
+        assert.equal(after.retryDueAt,null);
+        const {rows:[resolved]}=await f.pool.query("SELECT recovered_result_operation_id FROM birbcrew_ts.job_watch_cycles WHERE cycle_id=$1",[cycleId]);
+        assert.equal(resolved.recovered_result_operation_id,operation.operationId);
+        await assert.rejects(f.pool.query("UPDATE birbcrew_ts.job_watch_cycles SET recovered_result_operation_id=NULL,recovered_at=NULL WHERE cycle_id=$1",[cycleId]),
+          /immutable recovered repair result/);
+        assert.equal((await f.store.transaction(db=>watches.settleRecovered(db,key))).kind,"absent");
+        assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_watch_findings WHERE watch_id=$1",[watch.watchId])).rows[0].n,0);
+        await controller.tick(jobKey,tickContext);assert.equal(f.requests(),beforeRecovery);assert.equal(workspace.dispatches,1);
+        return;
+      }
+      assert.ok(after.retryDueAt);
       assert.ok((await f.pool.query("SELECT resolution,active_cycle_id FROM birbcrew_ts.job_watch_findings WHERE watch_id=$1",[watch.watchId])).rows
         .every(finding=>finding.resolution==="pending" && finding.active_cycle_id===null));
       await controller.tick(jobKey,tickContext);assert.equal(f.requests(),beforeRecovery);
