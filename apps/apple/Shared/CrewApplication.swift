@@ -10,6 +10,7 @@ import SwiftUI
     private(set) var preview = false
     private(set) var preferences = UserDefaults.standard
     private var started = false
+    private var previewDeniedNotifications = false
     init() {
         do {
             #if DEBUG
@@ -22,7 +23,7 @@ import SwiftUI
                 workspace = try PreviewConnection.make(data: Data(contentsOf: url), scenario: scenario,
                     directory: FileManager.default.temporaryDirectory.appending(path: "crew-preview-" + session.uuidString))
                 preview = true
-                if CommandLine.arguments.contains("--crew-notifications-denied") { workspace?.setPushDelivery(.denied) }
+                previewDeniedNotifications = CommandLine.arguments.contains("--crew-notifications-denied")
                 return
             }
             #endif
@@ -40,7 +41,9 @@ import SwiftUI
     func background() async { await workspace?.flushDrafts(); workspace?.suspend() }
     func foreground() async { await workspace?.refresh(); workspace?.resume(); await connected() }
     func connected() async {
-        await workspace?.refreshNotifications()
+        guard let workspace, workspace.phase == .connected else { return }
+        if preview && previewDeniedNotifications { workspace.setPushDelivery(.denied) }
+        await workspace.refreshNotifications()
         if !preview { await CrewPushNotifications.shared.synchronize() }
     }
 }
