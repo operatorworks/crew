@@ -1,6 +1,6 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { Client, type PoolClient } from "pg";
-import { deviceSchema, pairDeviceSchema, pairingSecretSchema, type Device } from "@birbcrew/client/contract";
+import { deviceSchema, pairDeviceSchema, pairingSecretSchema, pushRegistrationSchema, type Device } from "@birbcrew/client/contract";
 import { z } from "zod";
 import { canonicalDigest, hasProtoKey } from "./canonical-json.ts";
 import type { MemberStore } from "./store.ts";
@@ -124,7 +124,25 @@ export class DeviceAuth {
     const changed = await db.query(`UPDATE birbcrew_ts.devices SET revoked_at=coalesce(revoked_at,clock_timestamp())
       WHERE owner_id=$1 AND device_id=$2`, [ownerId, deviceId]);
     if (!changed.rowCount) throw new NativeApiError(404, "not_found");
+    await this.unregisterPush(db,{ownerId,deviceId});
     return this.get(db, ownerId, deviceId);
+  }
+  async registerPush(db:PoolClient,actor:DeviceActor,input:unknown){
+    const registration=pushRegistrationSchema.parse(input),device=await this.get(db,actor.ownerId,actor.deviceId);
+    if(device.revokedAt!==null)throw unauthenticated();
+    if(registration.topic!==(device.platform==="macos"?"com.birbcrew.CrewMac":"com.birbcrew.CrewIOS"))throw new NativeApiError(400,"invalid_input");
+    // Every fresh confirmation supersedes earlier APNs responses, including
+    // confirmation of the same token. Opt-out keeps the generation tombstone.
+    await db.query(`INSERT INTO birbcrew_ts.device_push_registrations(owner_id,device_id,token,topic,environment) VALUES($1,$2,$3,$4,$5)
+      ON CONFLICT(device_id) DO UPDATE SET generation=device_push_registrations.generation+1,token=excluded.token,
+        topic=excluded.topic,environment=excluded.environment,active=true,registered_at=clock_timestamp(),disabled_at=NULL
+      WHERE device_push_registrations.owner_id=excluded.owner_id`,[actor.ownerId,actor.deviceId,registration.token,registration.topic,registration.environment]);
+    return {registered:true as const};
+  }
+  async unregisterPush(db:PoolClient,actor:DeviceActor){
+    await db.query(`UPDATE birbcrew_ts.device_push_registrations SET active=false,token=NULL,disabled_at=clock_timestamp()
+      WHERE owner_id=$1 AND device_id=$2 AND active`,[actor.ownerId,actor.deviceId]);
+    return {registered:false as const};
   }
 
   /** One private connection bounds acquisition and read together; a failing DB closes observation. */

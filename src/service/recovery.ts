@@ -52,6 +52,7 @@ async function settleRestoredState(db:PoolClient,activate:()=>Promise<boolean>) 
  if(!await activate()) return;
  // A backup must never resurrect a device or invitation revoked after capture.
  await db.query("UPDATE birbcrew_ts.devices SET revoked_at=coalesce(revoked_at,clock_timestamp())");
+ await db.query("UPDATE birbcrew_ts.device_push_registrations SET active=false,token=NULL,disabled_at=coalesce(disabled_at,clock_timestamp())");
  await db.query("DELETE FROM birbcrew_ts.device_pairings");
  await changeDelegationControl(db,{commandId:randomUUID(),expectedRevision:(await controlState(db)).revision,scope:{kind:'global'},
   enabled:false,actor:'recovery',reason:'restored installation activation'});

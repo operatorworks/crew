@@ -8,7 +8,7 @@ export const deviceSchema = z.strictObject({ deviceId: deviceIdSchema, name: utf
 export const revokedDeviceSchema = deviceSchema.extend({revokedAt:z.iso.datetime()});
 export const pairDeviceSchema = z.strictObject({ invitation: pairingSecretSchema, deviceId: deviceIdSchema,
   bearerDigest: digestSchema, name: utf8Text(200).min(1), platform: deviceSchema.shape.platform });
-export const pushRegistrationSchema = z.strictObject({ token: z.string().regex(/^[a-f0-9]{64,200}$/),
+export const pushRegistrationSchema = z.strictObject({ token: z.string().regex(/^(?:[a-f0-9]{2}){32,100}$/),
   topic: z.enum(["com.birbcrew.CrewMac", "com.birbcrew.CrewIOS"]), environment: z.enum(["sandbox", "production"]) });
 export const deviceRoutes = {
   pairDevice: { method: "POST", path: "/v1/devices/pair", public: true, body: pairDeviceSchema, response: deviceSchema, statuses: [201], command: true, native: true },

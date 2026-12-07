@@ -180,6 +180,8 @@ async function restoreBundle(t:Fixture,bundle=t.bundle) {
 test('real PostgreSQL archive restores mappings, checkpoint, committed replay and observation to isolated database; pending remains held',async context=>{
  const t=await setup(context);
  const device=await enrolled(new DeviceAuth(t.store),'owner');
+ const auth=new DeviceAuth(t.store);
+ await auth.within(device.header,(db,actor)=>auth.registerPush(db,actor,{token:'ab'.repeat(32),topic:'com.birbcrew.CrewIOS',environment:'sandbox'}));
  const member=await t.store.spawn({ownerId:'owner',requestId:randomUUID(),engine:'pi',profile:'fixture'});
  const key={ownerId:'owner',conversationId:randomUUID()};await t.store.openConversation({...key,memberId:member.memberId});
  const request={...key,requestId:randomUUID(),text:'remember fixture'};
@@ -218,6 +220,9 @@ test('real PostgreSQL archive restores mappings, checkpoint, committed replay an
  assert.equal(manifest.inventory.audit_events,audit.length);
  await recovery.resume(t.hooks,manifest);
  assert.equal(await new DeviceAuth(store).validForStream(device.header),false,'restore never reactivates a captured bearer');
+ const push=(await restored.query('SELECT active,token,generation::int FROM birbcrew_ts.device_push_registrations WHERE device_id=$1',[device.deviceId])).rows[0];
+ assert.deepEqual(push,{active:false,token:null,generation:1},'restore erases captured APNs tokens and preserves their generation tombstones');
+ assert.equal((await t.pool.query('SELECT active FROM birbcrew_ts.device_push_registrations WHERE device_id=$1',[device.deviceId])).rows[0].active,true,'restoring the copy does not alter the held source registration');
  assert.equal((await restored.query('SELECT count(*)::int AS n FROM birbcrew_ts.device_pairings')).rows[0].n,0);
  await store.spawn({ownerId:'owner',requestId:randomUUID(),engine:'pi',profile:'fixture'});
  const {rows:[next]}=await restored.query("SELECT max(event_id)::text AS id FROM birbcrew_ts.audit_events WHERE event_type='member.spawned'");

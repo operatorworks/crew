@@ -65,6 +65,8 @@ export function createDeviceGateway(store: MemberStore) {
         return {status:201,body:await auth.invitation(db,actor.ownerId)};
       }
       if (path === "/v1/devices" && request.method === "GET") return {status:200,body:await auth.list(db,actor.ownerId)};
+      if(path==="/v1/devices/current/push" && request.method==="PUT")return {status:200,body:await auth.registerPush(db,actor,input)};
+      if(path==="/v1/devices/current/push" && request.method==="DELETE")return {status:200,body:await auth.unregisterPush(db,actor)};
       if (path === "/v1/models" && request.method === "GET") return {status:200,body:await readModelCatalog(db)};
       const revoke = /^\/v1\/devices\/([0-9A-Fa-f-]{36})\/revoke$/.exec(path);
       if (revoke && request.method === "POST") {
