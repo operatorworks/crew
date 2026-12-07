@@ -71,7 +71,7 @@ try {
   await source("tests/proof/candidate-allocator-server.mts");
   await source("tests/proof/broker-dispatch-guest.mts");
   await source("tests/proof/broker-watch-proof-contract.ts");
-  if(watchMode)await source("tests/proof/broker-watch-driver.mts");
+  if(watchMode){await source("tests/proof/broker-watch-driver.mts");await source("tests/proof/broker-watch-fault-child.mts");}
   await source("tests/proof/broker-gh-transport-guest.mts");
   await source("tests/proof/broker-ssh-guest.mts");
   await source("tests/proof/broker-resolver-guest.mts");

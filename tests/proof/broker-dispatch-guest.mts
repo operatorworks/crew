@@ -1,6 +1,6 @@
 import { qualifyPublicationAuthority } from "./broker-publication-driver.mts";
 import { publicationProofEndpoint } from "./broker-publication-proof-contract.ts";
-import { watchProofEndpoint,watchProofReadCount } from "./broker-watch-proof-contract.ts";
+import { watchProofEndpoint,watchProofCleanupCount } from "./broker-watch-proof-contract.ts";
 import { brokerSshReceiver } from "./broker-ssh-guest.mts";
 import { gitObjectId } from "../../src/service/job-git-objects.ts";
 import { qualifyPublicResolver } from "./broker-resolver-guest.mts";
@@ -63,7 +63,7 @@ export async function qualifyBrokerDispatch(workspaces: z.infer<typeof workspace
       child.stdout?.on("data",value=>{out+=value.toString();assert.ok(Buffer.byteLength(out)<32768);});
       child.stderr?.on("data",value=>{err+=value.toString();assert.ok(Buffer.byteLength(err)<65536);});
       await closed;assert.equal(child.exitCode,0,err);
-      return {watchAuthority:z.strictObject({actualRootWatch:z.literal("passed"),actualPrivateRemovals:z.literal(watchProofReadCount)}).parse(JSON.parse(out))};
+      return {watchAuthority:z.strictObject({actualRootWatch:z.literal("passed"),actualPrivateRemovals:z.literal(watchProofCleanupCount)}).parse(JSON.parse(out))};
     }
     async function initialize(value: unknown) {
       await writeFile(initializedConfig, JSON.stringify(value), { mode: 0o600 });

@@ -3,8 +3,11 @@ import { brokerWatchTarget } from "../../src/service/job-watch-broker-contract.t
 
 export const watchProofJobCount=5;
 export const watchProofReadCount=28;
+export const watchProofCleanupCount=watchProofReadCount+1;
+export const watchProofFault=z.strictObject({target:brokerWatchTarget,phase:z.enum(["reserved","launching_no_fork","launching_ready","gated_unclaimed"])});
 export const watchProofEndpoint=z.strictObject({endpoint:z.url(),token:z.string().min(1)});
 export const watchRootCommand=z.discriminatedUnion("kind",[
+  watchProofFault.extend({kind:z.literal("fault")}),
   z.strictObject({kind:z.literal("initialize"),databaseUrl:z.url(),installationId:z.uuid(),instanceId:z.uuid()}),
   z.strictObject({kind:z.enum(["dispatch","status","retire","overflow","cancel"]),target:brokerWatchTarget}),
   z.strictObject({kind:z.literal("inventory")}),
