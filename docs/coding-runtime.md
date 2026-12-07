@@ -1,5 +1,7 @@
 # Coding operation persistence
 
+The [coding worker service](coding-service.md) connects this journal and controller to the actual runtime, broker, candidate backend, and Temporal queues. Its protected configuration and shutdown behavior are separate from job intent.
+
 `src/service/job-operations.ts` owns the coding operation journal introduced by
 migration 048. It stores logical operation identity, input, one attempt, its
 outcome, and native delivery status. `job-tool-relay.ts` commits dispatch intent

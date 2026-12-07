@@ -1,7 +1,5 @@
 import { operationCompletion, completionContainerExit } from "../../../src/service/job-effect-contract.ts";
-import { JobEffects } from "../../../src/service/job-effects.ts";
-import { JobCandidateClient } from "../../../src/service/job-candidate-client.ts";
-import { JobBrokerClient } from "../../../src/service/job-broker-client.ts";
+import { openCodingBackends } from "../../../src/service/coding-backends.ts";
 import { brokerClientConfiguration } from "../../../src/service/job-broker-api-contract.ts";
 import { linkedPrompt, linkedContinuationPrompt, linkedCommand, linkedOperationJourney } from "./linked-journey.mts";
 import { driveOwnerWatchBatch } from "./watch-batches.mts";
@@ -26,7 +24,7 @@ import { MemberStore } from "../../../src/service/store.ts";
 import { DeviceAuth, sha256 } from "../../../src/service/device-auth.ts";
 import { JobStore } from "../../../src/service/job-store.ts";
 import { JobOperations } from "../../../src/service/job-operations.ts";
-import { JobRuntimeClient, runtimeClientConfiguration } from "../../../src/service/job-runtime-client.ts";
+import { runtimeClientConfiguration } from "../../../src/service/job-runtime-client.ts";
 import { JobToolRelay } from "../../../src/service/job-tool-relay.ts";
 import { deliverCodingResult } from "../../../src/service/job-coding-results.ts";
 import { parseCodingCheckpoint, codingAcknowledgement } from "../../../src/service/pi-coding-state.ts";
@@ -49,10 +47,8 @@ const commonConfiguration = z.strictObject({ database: z.string().url(), ownerId
   installationId: z.uuid(), directory: z.string().startsWith("/"), seedCommit: gitObjectId });
 const config = z.discriminatedUnion("scenario", [commonConfiguration.extend({ scenario: z.literal("baseline") }),
   commonConfiguration.extend({ scenario: z.literal("retained-stop"), secondaryJobId: z.uuid() })]).parse(JSON.parse(await readFile(process.argv[2], "utf8")));
-const pool = new Pool({ connectionString: config.database }), store = new MemberStore(pool), journal = new JobOperations(), client = new JobRuntimeClient(config.api);
-const allocatorIdentity = await client.provisionCandidates({}), broker = new JobBrokerClient(config.broker);
-const effects = new JobEffects({ installationId: config.installationId, runtimePolicyDigest: (await client.inventory()).registry.policyDigest,
-  broker: config.broker.identity, allocator: allocatorIdentity }, { runtime: client, broker, allocator: new JobCandidateClient(allocatorIdentity, client) });
+const pool = new Pool({ connectionString: config.database }), store = new MemberStore(pool), journal = new JobOperations();
+const {runtime:client,broker,effects,allocator:candidateBackend}=await openCodingBackends({installationId:config.installationId,runtime:config.api,broker:config.broker});
 const jobs = new JobStore(), executions = new JobExecutions(), commands = new JobCommands(), key = { ownerId: config.ownerId, jobId: config.jobId };
 const workerConfig = { installationId: config.installationId, directory: join(config.directory, config.jobId), helper: resolve(".proof/bin/job-worker-lock"), jobId: config.jobId };
 await mkdir(workerConfig.directory, { recursive: true, mode: 0o700 });
@@ -324,7 +320,7 @@ try {
       operations:operations.rows,segments:segments.rows,episodes:episodes.rows,cards:cards.rows,pending:pending.rows})+"\n");
     const generation=execution.rows.reduce((latest,row)=>Math.max(latest,z.coerce.number().int().positive().parse(row.generation)),1),scope={jobId:key.jobId,generation};
     const [runtimeInventory,candidateInventory]=await Promise.allSettled([client.inventory(),
-      new JobCandidateClient(allocatorIdentity,client).controlCandidates({action:"status",scope})]);
+      candidateBackend.controlCandidates({action:"status",scope})]);
     const code=(reason:unknown)=>{
       const value=reason instanceof Error && "code" in reason ? reason.code : "unclassified";
       return typeof value==="string" && /^[A-Za-z0-9_]{1,80}$/.test(value) ? value : "unclassified";

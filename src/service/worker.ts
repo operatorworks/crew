@@ -33,14 +33,16 @@ async function touch(path: string) {
 
 /** Coding jobs have their own queue and activities. Ordinary member workflows
  * retain their existing workers and their own native checkpoint contract. */
-export async function runCodingWorker({ store, temporal, activities, watch, heartbeat }: {
-  store: MemberStore; temporal: TemporalSettings; activities: CodingJobActivities; watch:Pick<JobWatchController,"tick">; heartbeat?: string;
+export async function runCodingWorker({ store, temporal, activities, watch, heartbeat, signal }: {
+  store: MemberStore; temporal: TemporalSettings; activities: CodingJobActivities; watch:Pick<JobWatchController,"tick">; heartbeat?: string; signal?:AbortSignal;
 }) {
+  if(signal?.aborted)return;
   const connection = await NativeConnection.connect(await temporalConnectionOptions(temporal));
   let clientConnection: Connection | undefined, worker: Worker | undefined,watchWorker:Worker|undefined;
   let reconciler: ReturnType<typeof startJobReconciliation> | undefined, beats: ReturnType<typeof setInterval> | undefined;
   let watchReconciler:ReturnType<typeof startJobReconciliation>|undefined;
   let running: Promise<void> | undefined;
+  let abort: (()=>void)|undefined;
   const runs:Promise<void>[]=[];
   try {
     clientConnection = await Connection.connect(await temporalConnectionOptions(temporal));
@@ -59,8 +61,12 @@ export async function runCodingWorker({ store, temporal, activities, watch, hear
         console.error(JSON.stringify({ event: "coding_worker_heartbeat_failed" }));
       });
     }, 5_000);
-    await running;
+    if(signal){
+      const stopped=new Promise<void>(resolve=>{abort=()=>resolve();signal.addEventListener("abort",abort,{once:true});if(signal.aborted)resolve();});
+      await Promise.race([running,stopped]);
+    }else await running;
   } finally {
+    if(signal && abort)signal.removeEventListener("abort",abort);
     clearInterval(beats);
     try {
       if (worker?.getState() === "RUNNING") worker.shutdown();
