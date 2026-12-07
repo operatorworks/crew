@@ -7132,6 +7132,208 @@ extension Components {
                 ])
             }
         }
+        /// - Remark: Generated from `#/components/schemas/JobNotification`.
+        public struct JobNotification: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/JobNotification/notificationId`.
+            public var notificationId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/JobNotification/jobId`.
+            public var jobId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/JobNotification/eventSequence`.
+            public var eventSequence: Swift.Int
+            /// - Remark: Generated from `#/components/schemas/JobNotification/sequence`.
+            public var sequence: Swift.Int
+            /// - Remark: Generated from `#/components/schemas/JobNotification/kind`.
+            @frozen public enum KindPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case question = "question"
+                case approval = "approval"
+                case blocked = "blocked"
+                case recoveryRequired = "recovery_required"
+                case repairBudget = "repair_budget"
+                case githubUnavailable = "github_unavailable"
+                case prOpened = "pr_opened"
+                case terminal = "terminal"
+            }
+            /// - Remark: Generated from `#/components/schemas/JobNotification/kind`.
+            public var kind: Components.Schemas.JobNotification.KindPayload
+            /// - Remark: Generated from `#/components/schemas/JobNotification/createdAt`.
+            public var createdAt: Foundation.Date
+            /// - Remark: Generated from `#/components/schemas/JobNotification/read`.
+            public var read: Swift.Bool
+            /// Creates a new `JobNotification`.
+            ///
+            /// - Parameters:
+            ///   - notificationId:
+            ///   - jobId:
+            ///   - eventSequence:
+            ///   - sequence:
+            ///   - kind:
+            ///   - createdAt:
+            ///   - read:
+            public init(
+                notificationId: Swift.String,
+                jobId: Swift.String,
+                eventSequence: Swift.Int,
+                sequence: Swift.Int,
+                kind: Components.Schemas.JobNotification.KindPayload,
+                createdAt: Foundation.Date,
+                read: Swift.Bool
+            ) {
+                self.notificationId = notificationId
+                self.jobId = jobId
+                self.eventSequence = eventSequence
+                self.sequence = sequence
+                self.kind = kind
+                self.createdAt = createdAt
+                self.read = read
+            }
+            public enum CodingKeys: String, CodingKey {
+                case notificationId
+                case jobId
+                case eventSequence
+                case sequence
+                case kind
+                case createdAt
+                case read
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.notificationId = try container.decode(
+                    Swift.String.self,
+                    forKey: .notificationId
+                )
+                self.jobId = try container.decode(
+                    Swift.String.self,
+                    forKey: .jobId
+                )
+                self.eventSequence = try container.decode(
+                    Swift.Int.self,
+                    forKey: .eventSequence
+                )
+                self.sequence = try container.decode(
+                    Swift.Int.self,
+                    forKey: .sequence
+                )
+                self.kind = try container.decode(
+                    Components.Schemas.JobNotification.KindPayload.self,
+                    forKey: .kind
+                )
+                self.createdAt = try container.decode(
+                    Foundation.Date.self,
+                    forKey: .createdAt
+                )
+                self.read = try container.decode(
+                    Swift.Bool.self,
+                    forKey: .read
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "notificationId",
+                    "jobId",
+                    "eventSequence",
+                    "sequence",
+                    "kind",
+                    "createdAt",
+                    "read"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/NotificationInbox`.
+        public struct NotificationInbox: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/NotificationInbox/serverId`.
+            public var serverId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/NotificationInbox/items`.
+            public var items: [Components.Schemas.JobNotification]
+            /// - Remark: Generated from `#/components/schemas/NotificationInbox/unreadCount`.
+            public var unreadCount: Swift.Int
+            /// - Remark: Generated from `#/components/schemas/NotificationInbox/next`.
+            public var next: Swift.Int?
+            /// Creates a new `NotificationInbox`.
+            ///
+            /// - Parameters:
+            ///   - serverId:
+            ///   - items:
+            ///   - unreadCount:
+            ///   - next:
+            public init(
+                serverId: Swift.String,
+                items: [Components.Schemas.JobNotification],
+                unreadCount: Swift.Int,
+                next: Swift.Int? = nil
+            ) {
+                self.serverId = serverId
+                self.items = items
+                self.unreadCount = unreadCount
+                self.next = next
+            }
+            public enum CodingKeys: String, CodingKey {
+                case serverId
+                case items
+                case unreadCount
+                case next
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.serverId = try container.decode(
+                    Swift.String.self,
+                    forKey: .serverId
+                )
+                self.items = try container.decode(
+                    [Components.Schemas.JobNotification].self,
+                    forKey: .items
+                )
+                self.unreadCount = try container.decode(
+                    Swift.Int.self,
+                    forKey: .unreadCount
+                )
+                self.next = try container.decodeIfPresent(
+                    Swift.Int.self,
+                    forKey: .next
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "serverId",
+                    "items",
+                    "unreadCount",
+                    "next"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/MarkNotificationsRead`.
+        public struct MarkNotificationsRead: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/MarkNotificationsRead/jobId`.
+            public var jobId: Swift.String
+            /// - Remark: Generated from `#/components/schemas/MarkNotificationsRead/through`.
+            public var through: Swift.Int
+            /// Creates a new `MarkNotificationsRead`.
+            ///
+            /// - Parameters:
+            ///   - jobId:
+            ///   - through:
+            public init(
+                jobId: Swift.String,
+                through: Swift.Int
+            ) {
+                self.jobId = jobId
+                self.through = through
+            }
+            public enum CodingKeys: String, CodingKey {
+                case jobId
+                case through
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.jobId = try container.decode(
+                    Swift.String.self,
+                    forKey: .jobId
+                )
+                self.through = try container.decode(
+                    Swift.Int.self,
+                    forKey: .through
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "jobId",
+                    "through"
+                ])
+            }
+        }
         /// - Remark: Generated from `#/components/schemas/Error`.
         public struct _Error: Codable, Hashable, Sendable {
             /// - Remark: Generated from `#/components/schemas/Error/error`.

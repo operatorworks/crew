@@ -18,6 +18,8 @@ filter:
     - revokeDevice
     - registerPush
     - unregisterPush
+    - notificationInbox
+    - markNotificationsRead
     - listModels
     - createMember
     - listMembers

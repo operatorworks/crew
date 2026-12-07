@@ -27,6 +27,7 @@
     "test:telemetry": "node --test tests/service/telemetry-otlp.test.ts tests/service/telemetry-agent.test.ts tests/service/telemetry-exporter-*.test.ts",
     "test:proxy:restart": "node tests/proof/proxy-restart.mts",
     "recovery": "node src/service/recovery-cli.ts",
+    "notifications": "node src/service/notification-worker.ts",
     "test:recovery": "node --test tests/service/recovery.test.ts",
     "test:recovery:native": "node tests/proof/recovery-native.mts",
     "test:rollover": "node tests/proof/rollover.mts",

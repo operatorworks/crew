@@ -55,6 +55,12 @@ public protocol APIProtocol: Sendable {
     /// - Remark: HTTP `GET /v1/models`.
     /// - Remark: Generated from `#/paths//v1/models/get(listModels)`.
     func listModels(_ input: Operations.ListModels.Input) async throws -> Operations.ListModels.Output
+    /// - Remark: HTTP `GET /v1/notifications`.
+    /// - Remark: Generated from `#/paths//v1/notifications/get(notificationInbox)`.
+    func notificationInbox(_ input: Operations.NotificationInbox.Input) async throws -> Operations.NotificationInbox.Output
+    /// - Remark: HTTP `PUT /v1/notifications/read`.
+    /// - Remark: Generated from `#/paths//v1/notifications/read/put(markNotificationsRead)`.
+    func markNotificationsRead(_ input: Operations.MarkNotificationsRead.Input) async throws -> Operations.MarkNotificationsRead.Output
     /// - Remark: HTTP `GET /v1/members`.
     /// - Remark: Generated from `#/paths//v1/members/get(listMembers)`.
     func listMembers(_ input: Operations.ListMembers.Input) async throws -> Operations.ListMembers.Output
@@ -215,6 +221,28 @@ extension APIProtocol {
     /// - Remark: Generated from `#/paths//v1/models/get(listModels)`.
     public func listModels(headers: Operations.ListModels.Input.Headers = .init()) async throws -> Operations.ListModels.Output {
         try await listModels(Operations.ListModels.Input(headers: headers))
+    }
+    /// - Remark: HTTP `GET /v1/notifications`.
+    /// - Remark: Generated from `#/paths//v1/notifications/get(notificationInbox)`.
+    public func notificationInbox(
+        query: Operations.NotificationInbox.Input.Query = .init(),
+        headers: Operations.NotificationInbox.Input.Headers = .init()
+    ) async throws -> Operations.NotificationInbox.Output {
+        try await notificationInbox(Operations.NotificationInbox.Input(
+            query: query,
+            headers: headers
+        ))
+    }
+    /// - Remark: HTTP `PUT /v1/notifications/read`.
+    /// - Remark: Generated from `#/paths//v1/notifications/read/put(markNotificationsRead)`.
+    public func markNotificationsRead(
+        headers: Operations.MarkNotificationsRead.Input.Headers = .init(),
+        body: Operations.MarkNotificationsRead.Input.Body
+    ) async throws -> Operations.MarkNotificationsRead.Output {
+        try await markNotificationsRead(Operations.MarkNotificationsRead.Input(
+            headers: headers,
+            body: body
+        ))
     }
     /// - Remark: HTTP `GET /v1/members`.
     /// - Remark: Generated from `#/paths//v1/members/get(listMembers)`.

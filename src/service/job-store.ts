@@ -6,6 +6,7 @@ import { canonicalDigest, hasProtoKey } from "./canonical-json.ts";
 import { NativeApiError, type DeviceActor } from "./device-auth.ts";
 import { memberFixedContext } from "./instructions.ts";
 import { jobWakeRevision } from "./job-workflow-protocol.ts";
+import { enqueueJobNotification } from "./job-notifications.ts";
 
 /** Core persistence only. Callers authenticate/lock their device in the same transaction.
  * No workflow, slot acquisition or effect dispatch is implemented here. */
@@ -121,7 +122,10 @@ export class JobStore {
     const next = jobSchema.parse({ ...job, pullRequest: row.url });
     if (next.pullRequest === job.pullRequest) return job;
     await db.query("UPDATE birbcrew_ts.coding_jobs SET state=$3 WHERE owner_id=$1 AND job_id=$2",[ownerId,jobId,JSON.stringify(next)]);
-    return this.transition(db,ownerId,jobId,{ desired: job.desired, execution: job.execution, work: job.work });
+    const published=await this.transition(db,ownerId,jobId,{ desired: job.desired, execution: job.execution, work: job.work });
+    const {rows:[saved]}=await db.query<{event:unknown}>("SELECT event FROM birbcrew_ts.job_events WHERE job_id=$1 AND sequence=$2",[jobId,published.latestEventSequence]);
+    await enqueueJobNotification(db,ownerId,jobEventSchema.parse(saved.event),"pr_opened");
+    return published;
   }
   async receipt(db: PoolClient, ownerId: string, jobId: string, commandId: string) {
     const {rows:[row]} = await db.query<{receipt:unknown}>(`SELECT receipt FROM birbcrew_ts.job_commands WHERE owner_id=$1 AND job_id=$2 AND command_id=$3`,
@@ -142,6 +146,7 @@ export class JobStore {
     await db.query(`INSERT INTO birbcrew_ts.job_events VALUES($1,$2,$3,$4)`,[ownerId,jobId,event.sequence,JSON.stringify(event)]);
     const next = jobSchema.parse({...state,latestEventSequence:event.sequence,revision:state.revision+1});
     await db.query(`UPDATE birbcrew_ts.coding_jobs SET state=$3 WHERE owner_id=$1 AND job_id=$2`,[ownerId,jobId,JSON.stringify(next)]);
+    if(payload.kind==="card" && (payload.card.kind==="question" || payload.card.kind==="approval"))await enqueueJobNotification(db,ownerId,event,payload.card.kind);
     return event;
   }
   async history(db: PoolClient, ownerId: string, jobId: string, query: unknown) {
@@ -158,6 +163,11 @@ export class JobStore {
     const event = jobEventSchema.parse({ jobId, sequence: next.latestEventSequence, at: new Date().toISOString(), provenance: "system", payload: { kind: "state", job: next } });
     await db.query("INSERT INTO birbcrew_ts.job_events VALUES($1,$2,$3,$4)", [ownerId, jobId, event.sequence, JSON.stringify(event)]);
     await db.query("UPDATE birbcrew_ts.coding_jobs SET state=$3 WHERE owner_id=$1 AND job_id=$2", [ownerId, jobId, JSON.stringify(next)]);
+    if(next.execution.kind==="recovery_required" && (current.execution.kind!=="recovery_required" || current.execution.operationId!==next.execution.operationId))
+      await enqueueJobNotification(db,ownerId,event,"recovery_required");
+    else if((next.work==="merged" || next.work==="closed_unmerged" || next.desired==="stopped") &&
+      current.work!=="merged" && current.work!=="closed_unmerged" && current.desired!=="stopped")await enqueueJobNotification(db,ownerId,event,"terminal");
+    else if(next.work==="blocked" && current.work!=="blocked")await enqueueJobNotification(db,ownerId,event,"blocked");
     return next;
   }
   /** Display-only progress advances the cursor without invalidating owner decisions. */

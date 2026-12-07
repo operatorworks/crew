@@ -6,6 +6,7 @@ import { githubRepositorySchema,jobCardSchema } from "@birbcrew/client/contract"
 import { canonicalDigest } from "./canonical-json.ts";
 import { codingJson } from "./coding-json.ts";
 import { JobStore } from "./job-store.ts";
+import { enqueueJobNotification } from "./job-notifications.ts";
 import { OperationRefused } from "./job-operations.ts";
 import { codingJobKey } from "./job-workflow-protocol.ts";
 import { githubPullBinding, githubRepositoryName } from "./job-github-contract.ts";
@@ -364,8 +365,11 @@ export class JobWatch {
     if(count===3 && watch.lifecycle==="open" && job.desired!=="stopped"){
       const notice=await db.query(`INSERT INTO birbcrew_ts.job_watch_notifications(watch_id,kind,episode) VALUES($1,'github_unavailable',$2) ON CONFLICT DO NOTHING`,
         [watch.watchId,watch.lastSuccessAt??watch.watchId]);
-      if(notice.rowCount)await this.jobs.append(db,key.ownerId,key.jobId,"system",{kind:"message",messageId:randomUUID(),commandId:null,
-        text:"GitHub checks are temporarily unavailable. PR observation will continue with a longer interval; no repair has been started from the failed reads."});
+      if(notice.rowCount){
+        const event=await this.jobs.append(db,key.ownerId,key.jobId,"system",{kind:"message",messageId:randomUUID(),commandId:null,
+          text:"GitHub checks are temporarily unavailable. PR observation will continue with a longer interval; no repair has been started from the failed reads."});
+        await enqueueJobNotification(db,key.ownerId,event,"github_unavailable");
+      }
     }
     await this.wake(db,watch);return this.get(db,key);
   }
@@ -414,7 +418,10 @@ export class JobWatch {
       if(!budget.reset)throw conflict();
       await db.query("UPDATE birbcrew_ts.job_watches SET mode='budget_wait',coalesce_due_at=NULL,retry_due_at=NULL,budget_reset_at=$2 WHERE watch_id=$1",[watch.watchId,budget.reset]);
       const notice=await db.query(`INSERT INTO birbcrew_ts.job_watch_notifications(watch_id,kind,episode) VALUES($1,'budget_wait',$2) ON CONFLICT DO NOTHING`,[watch.watchId,budget.reset.toISOString()]);
-      if(notice.rowCount)await this.jobs.append(db,key.ownerId,key.jobId,"system",{kind:"message",messageId:randomUUID(),commandId:null,text:"Waiting for repair budget. PR observation continues; automatic repair can resume after the rolling budget resets."});
+      if(notice.rowCount){
+        const event=await this.jobs.append(db,key.ownerId,key.jobId,"system",{kind:"message",messageId:randomUUID(),commandId:null,text:"Waiting for repair budget. PR observation continues; automatic repair can resume after the rolling budget resets."});
+        await enqueueJobNotification(db,key.ownerId,event,"repair_budget");
+      }
       await this.wake(db,watch);
       return {kind:"budget_wait",at:budget.reset.toISOString()} as const;
     }

@@ -5,6 +5,7 @@ import { JobPublication } from "../../src/service/job-publication.ts";
 import { DeviceAuth } from "../../src/service/device-auth.ts";
 import { enrolled } from "./native-fixtures.ts";
 import { JobStore } from "../../src/service/job-store.ts";
+import { JobNotificationDelivery } from "../../src/service/job-notification-delivery.ts";
 import { JobExecutions } from "../../src/service/job-executions.ts";
 import { JobModelSegments } from "../../src/service/job-model-segments.ts";
 import { JobOperations } from "../../src/service/job-operations.ts";
@@ -183,6 +184,14 @@ test('real PostgreSQL archive restores mappings, checkpoint, committed replay an
  const auth=new DeviceAuth(t.store);
  await auth.within(device.header,(db,actor)=>auth.registerPush(db,actor,{token:'ab'.repeat(32),topic:'com.birbcrew.CrewIOS',environment:'sandbox'}));
  const member=await t.store.spawn({ownerId:'owner',requestId:randomUUID(),engine:'pi',profile:'fixture'});
+ const notificationJob=randomUUID(),jobs=new JobStore();
+ await auth.within(device.header,(db,actor)=>jobs.create(db,actor,member.memberId,{jobId:notificationJob,commandId:randomUUID(),title:'Notification restore',text:'Synthetic archive job'}));
+ await t.store.transaction(async db=>{
+  await jobs.transition(db,'owner',notificationJob,{desired:'running',execution:{kind:'idle'},work:'implementing'});
+  await jobs.transition(db,'owner',notificationJob,{desired:'running',execution:{kind:'idle'},work:'blocked'});
+ });
+ const delivery=new JobNotificationDelivery(t.store,{send:async()=>{throw new Error('Archive fixture must not send');}});
+ await delivery.fanout();const pendingPush=await delivery.claim();assert.ok(pendingPush);
  const key={ownerId:'owner',conversationId:randomUUID()};await t.store.openConversation({...key,memberId:member.memberId});
  const request={...key,requestId:randomUUID(),text:'remember fixture'};
  const turn=await t.store.beginTurn(request);assert.equal(turn.kind,'start');
@@ -222,6 +231,9 @@ test('real PostgreSQL archive restores mappings, checkpoint, committed replay an
  assert.equal(await new DeviceAuth(store).validForStream(device.header),false,'restore never reactivates a captured bearer');
  const push=(await restored.query('SELECT active,token,generation::int FROM birbcrew_ts.device_push_registrations WHERE device_id=$1',[device.deviceId])).rows[0];
  assert.deepEqual(push,{active:false,token:null,generation:1},'restore erases captured APNs tokens and preserves their generation tombstones');
+ assert.deepEqual((await restored.query('SELECT status,token,lease_id FROM birbcrew_ts.job_notification_deliveries')).rows,[{status:'cancelled',token:null,lease_id:null}]);
+ assert.deepEqual((await restored.query('SELECT outcome FROM birbcrew_ts.job_notification_attempts')).rows,[{outcome:'cancelled'}]);
+ assert.equal((await restored.query('SELECT count(*)::int AS n FROM birbcrew_ts.job_notifications')).rows[0].n,1,'durable in-app unread evidence survives restore');
  assert.equal((await t.pool.query('SELECT active FROM birbcrew_ts.device_push_registrations WHERE device_id=$1',[device.deviceId])).rows[0].active,true,'restoring the copy does not alter the held source registration');
  assert.equal((await restored.query('SELECT count(*)::int AS n FROM birbcrew_ts.device_pairings')).rows[0].n,0);
  await store.spawn({ownerId:'owner',requestId:randomUUID(),engine:'pi',profile:'fixture'});

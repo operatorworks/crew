@@ -6,6 +6,7 @@ import { z } from "zod";
 import { DeviceAuth, NativeApiError } from "./device-auth.ts";
 import { hasProtoKey } from "./canonical-json.ts";
 import { readModelCatalog } from "./model-catalog.ts";
+import { JobNotifications } from "./job-notifications.ts";
 import type { MemberStore } from "./store.ts";
 
 const empty = z.strictObject({});
@@ -57,8 +58,10 @@ export function createDeviceGateway(store: MemberStore) {
     const authorized=request.method==="GET" ? auth.withinSnapshot.bind(auth) : auth.within.bind(auth);
     const result = await authorized(request.headers.authorization,async (db,actor) => {
       const job=await routeJob(db,actor,{method:request.method,url,input});if(job)return job;
+      if(path==="/v1/notifications" && request.method==="GET")return {status:200,body:await new JobNotifications().inbox(db,actor,nativeQuery(url,["before","limit"]))};
       if(path==="/v1/members" && request.method==="GET")return {status:200,body:await agents.list(db,actor,nativeQuery(url,["limit","after"]))};
       nativeQuery(url,[]);
+      if(path==="/v1/notifications/read" && request.method==="PUT")return {status:200,body:await new JobNotifications().markRead(db,actor,input)};
       if(path==="/v1/members" && request.method==="POST")return {status:201,body:await agents.create(db,actor,input)};
       if (path === "/v1/devices/pairings" && request.method === "POST") {
         empty.parse(input);
