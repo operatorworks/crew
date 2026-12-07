@@ -51,7 +51,7 @@ with tempfile.TemporaryDirectory(prefix='crew-backup-crypto-') as directory:
         (generation / name).write_bytes(content)
         artifacts.append({'kind': kind, 'file': name, 'bytes': len(content), 'sha256': hashlib.sha256(content).hexdigest()})
     manifest = generation / 'manifest.json'
-    manifest.write_text(json.dumps({'artifacts': artifacts}))
+    manifest.write_text(json.dumps({'artifacts': artifacts, 'createdAt': '2026-01-02T03:04:05Z'}))
     (generation / 'manifest.sha256').write_text(crypto.digest(manifest) + '\n')
     bundle = crypto.pack(generation, outbox, recipient, signing, str(age))
     assert sorted(path.name for path in outbox.iterdir()) == [bundle.name]
@@ -59,6 +59,7 @@ with tempfile.TemporaryDirectory(prefix='crew-backup-crypto-') as directory:
     assert all(marker not in path.read_bytes() for path in bundle.iterdir())
     payload = crypto.authenticate(bundle, verification)
     assert payload['backupId'] == bundle.name
+    assert payload['createdAt'] == '2026-01-02T03:04:05Z', 'Later encryption cannot refresh an old snapshot'
     cipher, envelope = bundle / 'archive.age', bundle / 'envelope.json'
     saved_cipher, saved_envelope = cipher.read_bytes(), envelope.read_bytes()
     cipher.write_bytes(saved_cipher + b'changed')

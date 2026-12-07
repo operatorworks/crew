@@ -1,9 +1,9 @@
 name: Reference VM deployment (fixture only)
 on:
   pull_request:
-    paths: ['deploy/vm/**', 'tests/proof/persistent-temporal*', 'tests/proof/vm-install.py', 'tests/proof/backup-crypto.py', '.github/workflows/vm-deployment.yml']
+    paths: ['deploy/vm/**', 'tests/proof/persistent-temporal*', 'tests/proof/vm-install.py', 'tests/proof/backup-crypto.py', 'src/service/backup-upload.ts', 'tests/service/backup-upload.test.ts', 'src/service/job-worker-lock.ts', 'native/job-worker-lock.c', 'package.json', 'package-lock.json', '.github/workflows/vm-deployment.yml']
   push:
-    paths: ['deploy/vm/**', 'tests/proof/persistent-temporal*', 'tests/proof/vm-install.py', 'tests/proof/backup-crypto.py', '.github/workflows/vm-deployment.yml']
+    paths: ['deploy/vm/**', 'tests/proof/persistent-temporal*', 'tests/proof/vm-install.py', 'tests/proof/backup-crypto.py', 'src/service/backup-upload.ts', 'tests/service/backup-upload.test.ts', 'src/service/job-worker-lock.ts', 'native/job-worker-lock.c', 'package.json', 'package-lock.json', '.github/workflows/vm-deployment.yml']
 permissions:
   contents: read
 jobs:
@@ -24,6 +24,7 @@ jobs:
           node-version: 24.22.3
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm run build:client
+      - run: scripts/build-native
       - name: Install reviewed public tools and exercise repeat/tamper behavior
         run: |
           python3 deploy/vm/install-tools.py --prefix "$RUNNER_TEMP/crew-tools" --cache "$RUNNER_TEMP/crew-downloads" > "$RUNNER_TEMP/crew-tools.txt"
@@ -32,6 +33,10 @@ jobs:
         run: |
           crew_age_directory="$(dirname "$(sed -n 's/^age=//p' "$RUNNER_TEMP/crew-tools.txt")")"
           python3 tests/proof/backup-crypto.py --age-directory "$crew_age_directory"
+      - name: Exercise authenticated multipart uploads, read-back failure and versioned retention
+        run: |
+          export BIRBCREW_TEST_AGE="$(sed -n 's/^age=//p' "$RUNNER_TEMP/crew-tools.txt")"
+          node --test tests/service/backup-upload.test.ts
       - name: Build and stage the actual release twice with private credential sentinels
         run: python3 tests/proof/vm-install.py --tools "$RUNNER_TEMP/crew-tools" --keep "$RUNNER_TEMP/crew-install-fixture"
       - name: Qualify a persistent timer across a server restart

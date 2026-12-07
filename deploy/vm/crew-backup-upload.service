@@ -1,0 +1,29 @@
+[Unit]
+Description=Crew authenticated encrypted backup upload
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/crew/backup-upload.json
+ConditionPathExists=/etc/crew/spaces.json
+
+[Service]
+Type=oneshot
+User=crew-backup
+Group=crew-backup
+WorkingDirectory=/opt/crew/current
+LoadCredential=backup-upload.json:/etc/crew/backup-upload.json
+LoadCredential=spaces.json:/etc/crew/spaces.json
+ExecStart=/opt/crew/runtime/bin/node src/service/backup-upload.ts ${CREDENTIALS_DIRECTORY}/backup-upload.json
+UMask=0077
+TimeoutStartSec=31min
+TimeoutStopSec=30s
+KillMode=control-group
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+ReadWritePaths=/var/lib/crew/backup
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=

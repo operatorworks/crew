@@ -3,7 +3,7 @@
 import argparse
 import base64
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime
 import hashlib
 import json
 import os
@@ -65,6 +65,9 @@ def generation(directory):
     if not re.fullmatch('[a-f0-9]{64}', expected) or digest(directory / 'manifest.json') != expected:
         raise ValueError('Recovery manifest checksum differs')
     manifest = json.loads((directory / 'manifest.json').read_bytes())
+    captured_at = manifest['createdAt']
+    if not isinstance(captured_at, str) or datetime.fromisoformat(captured_at).utcoffset() is None:
+        raise ValueError('The captured generation requires an authenticated snapshot time')
     artifacts = manifest['artifacts']
     if not isinstance(artifacts, list) or not 4 <= len(artifacts) <= 5:
         raise ValueError('Unexpected recovery artifact count')
@@ -82,7 +85,7 @@ def generation(directory):
         if regular(path, 1024 ** 4).st_size != entry['bytes'] or digest(path) != entry['sha256']:
             raise ValueError('Recovery artifact checksum differs')
         names.append(name)
-    return names
+    return names, captured_at
 
 
 def canonical(payload):
@@ -94,7 +97,7 @@ def pack(directory, outbox, recipient, signing_key, age):
     if (not stat.S_ISDIR(source_info.st_mode) or source_info.st_uid != os.geteuid()
             or source_info.st_mode & 0o077):
         raise ValueError('Recovery captures require a private owned directory')
-    names = generation(directory)
+    names, captured_at = generation(directory)
     identity = str(uuid.uuid4())
     destination = outbox / identity
     if (outbox.is_symlink() or not outbox.is_dir() or outbox.stat().st_uid != os.geteuid()
@@ -119,7 +122,7 @@ def pack(directory, outbox, recipient, signing_key, age):
             command([age, '--encrypt', '--recipients-file', source, '--output', str(ciphertext), str(plain)], (fd,))
         ciphertext.chmod(0o600)
         payload = {'version': 1, 'backupId': identity,
-            'createdAt': datetime.now(timezone.utc).isoformat(timespec='seconds'),
+            'createdAt': captured_at,
             'bytes': ciphertext.stat().st_size, 'sha256': digest(ciphertext),
             'keyId': public_key(signing_key, private=True)}
         payload_path = staging / 'payload.json'
@@ -206,7 +209,8 @@ def unpack(bundle, destination, verification_key, identity, age):
                 with stream, (restored / entry.name).open('xb') as output:
                     os.fchmod(output.fileno(), 0o600)
                     shutil.copyfileobj(stream, output)
-        if seen != set(generation(restored)):
+        names, captured_at = generation(restored)
+        if seen != set(names) or captured_at != payload['createdAt']:
             raise ValueError('Unexpected files in recovery generation')
         restored.rename(destination)
     return payload

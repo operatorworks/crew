@@ -158,9 +158,11 @@ python3 deploy/vm/backup-crypto.py pack \
 Each successful capture produces a fresh UUID directory containing
 `archive.age` and `envelope.json`. The encrypted archive contains the recovery
 manifest, PostgreSQL/Temporal artifacts, native/workspace archives and public
-configuration. The envelope contains the backup UUID, capture-envelope time,
+configuration. The envelope contains the backup UUID, original snapshot time,
 ciphertext length/hash and signing-key fingerprint, authenticated by Ed25519.
-It exposes no source filenames or credential values. Both final files and the
+Later encryption or upload cannot make an old snapshot appear fresh. Unpack
+also requires the signed time to match the inner manifest. The envelope exposes
+no source filenames or credential values. Both final files and the
 outbox directory are synchronized before success. Interrupted encryption leaves
 no published backup directory.
 
@@ -195,3 +197,79 @@ decryption identity, destination preservation, unsafe signing-key permissions,
 and authenticated malicious archives containing traversal or a symlink. This
 checks the encryption/staging boundary; it is not a complete installation
 backup/restore or off-host upload drill.
+
+## Upload the encrypted outbox
+
+`npm run backup:upload -- PRIVATE_CONFIGURATION` uses the pinned AWS S3 SDK and
+DigitalOcean's [documented Spaces endpoint and credentials](https://docs.digitalocean.com/products/spaces/reference/aws-sdks/).
+It accepts a region and bucket, constructs the HTTPS regional endpoint itself,
+and reads an explicit private Spaces credential file. It does not use ambient
+AWS credentials, custom endpoints, public URLs or a storage CDN. Give this
+account object read/write/delete permission for the private versioned backup
+bucket; it needs no DigitalOcean provisioning token or bucket administration.
+
+The separately installed root-only `/etc/crew/backup-upload.json` has this shape:
+
+```json
+{
+  "version": 1,
+  "installationId": "<installation UUID>",
+  "region": "nyc3",
+  "bucket": "<private versioned backup bucket>",
+  "credentialsFile": "/run/credentials/crew-backup-upload.service/spaces.json",
+  "verificationKeyFile": "/etc/crew/public/backup-signing.pem",
+  "cryptoHelper": "/opt/crew/releases/FULL_SHA/deploy/vm/backup-crypto.py",
+  "lockHelper": "/opt/crew/runtime/FULL_SHA/bin/job-worker-lock",
+  "outbox": "/var/lib/crew/backup-outbox",
+  "receipts": "/var/lib/crew/backup/receipts"
+}
+```
+
+`/etc/crew/spaces.json` contains only `accessKeyId` and `secretAccessKey`, installed
+privately outside Terraform and the application release. Systemd delivers it
+only to `crew-backup`. The capture process must publish encrypted directories as
+root:crew-backup mode 0750 and the two encrypted/signed files as mode 0640;
+plaintext capture directories and the signing key remain root-only. The upload
+account receives neither plaintext captures nor the decryption identity.
+
+Before any upload, the worker runs the actual envelope authenticator with the
+separately provisioned verification key. Objects use the installation UUID and
+backup UUID, with fixed `archive.age` and `envelope.json` names. Upload uses
+8 MiB multipart parts and at most two concurrent parts. After each write, the
+worker reads the exact object version back and checks its full length and SHA-256.
+This downloads each uploaded ciphertext once; account for that bandwidth and
+duration when qualifying backup size. A multipart ETag or object metadata is
+not accepted as proof of stored bytes.
+
+A repeat verifies existing remote versions before recording success. A changed
+remote object, missing version ID, failed upload or failed read-back leaves the
+local capture available and prevents retention from running. Verification
+receipts are synchronized in the private upload-account directory. The existing
+kernel worker-lock helper serializes uploaders and releases ownership when the
+process dies; there is no stale lock file to delete by age.
+
+After every pending upload verifies, retention keeps the newest verified
+generation from each of seven UTC days and four Monday-based UTC weeks.
+Overlapping daily/weekly generations share one stored bundle. Retiring a bundle
+inventories and deletes all of its object versions and delete markers, including
+versions left by ambiguous write replies. It never deletes keys outside those
+two fixed names under that backup UUID. A retirement intent is synchronized
+before deletion starts. Interrupted deletion resumes from that intent, and a
+later retry cannot upload the old local generation again. Local encrypted
+captures remain available; coordinated capture/local cleanup is a separate
+operator procedure. Failed or interrupted multipart requests are aborted by
+the SDK while the process remains alive; cleanup of multipart uploads left by a
+host crash must also be qualified before release.
+
+The `crew-backup-upload` service and hourly retry timer are staged without being
+enabled. This timer uploads captured generations; it does not create a nightly
+capture or establish the reference recovery-point objective. Upload has a
+30-minute deadline. Failures produce a bounded message without provider errors
+or credential values; the operator must connect service failures to alerting.
+
+`tests/service/backup-upload.test.ts` uses an owned HTTPS S3 fixture that verifies
+the SDK's real SigV4 signatures. It exercises multipart success and abort,
+remote-byte corruption, idempotent retries, concurrent uploader exclusion,
+versioned/paginated retention and interrupted retirement, using actual age/Ed25519
+envelopes for twelve captured generations. It makes no cloud requests. Run with
+`BIRBCREW_TEST_AGE` set to the verified age executable.
