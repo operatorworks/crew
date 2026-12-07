@@ -1,0 +1,45 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { exportOciRootfs } from '../../../node_modules/@earendil-works/gondolin/dist/src/alpine/oci.js';
+import { createRootfsImage } from '../../../node_modules/@earendil-works/gondolin/dist/src/alpine/utils.js';
+import { computeAssetBuildId } from '../../../node_modules/@earendil-works/gondolin/dist/src/assets.js';
+
+const [output, pinned, image] = process.argv.slice(2);
+assert.ok(output && pinned && /^sha256:[a-f0-9]{64}$/.test(image));
+const assets = output + '/assets', root = output + '/root';
+fs.mkdirSync(assets); fs.mkdirSync(root);
+let ownership = [], modes = [];
+const arch = process.arch === 'arm64' ? 'aarch64' : 'x86_64';
+const metadata = `import tarfile,json,sys
+with tarfile.open(sys.argv[1]) as bundle:
+ print(json.dumps([{'path':m.name.rstrip('/'),'mode':(0o100000 if m.isfile() else 0o40000)|m.mode} for m in bundle if m.isfile() or m.isdir()]))`;
+const ociSource = exportOciRootfs({ arch, image, runtime: 'docker', pullPolicy: 'never',
+  workDir: output, targetDir: root, log: console.log, ownershipSink: entries => {
+    ownership = entries;
+    modes = JSON.parse(execFileSync('/usr/bin/python3', ['-c', metadata, output + '/oci-rootfs.tar'], { encoding: 'utf8' }));
+  } });
+createRootfsImage('mke2fs', assets + '/rootfs.ext4', root, 'crew-ubuntu-proof', 8192, ownership);
+// Non-Root tar extraction strips setuid bits. Restore the exact package modes
+// in the owned disk image, never on files in the shared host filesystem.
+const commands = modes.map(entry => {
+  assert.ok(entry.path && !entry.path.startsWith('/') && !entry.path.split('/').includes('..') &&
+    !/[\x00-\x1f\x7f]/.test(entry.path));
+  return 'sif ' + JSON.stringify('/' + entry.path) + ' mode 0' + entry.mode.toString(8);
+}).join('\n') + '\n';
+fs.writeFileSync(output + '/modes.debugfs', commands);
+execFileSync('debugfs', ['-w', '-f', output + '/modes.debugfs', assets + '/rootfs.ext4'], { stdio: 'pipe' });
+const stock = JSON.parse(fs.readFileSync(pinned + '/manifest.json', 'utf8'));
+for (const key of ['kernel', 'initramfs']) fs.copyFileSync(pinned + '/' + stock.assets[key], assets + '/' + stock.assets[key]);
+const names = { kernel: stock.assets.kernel, initramfs: stock.assets.initramfs, rootfs: 'rootfs.ext4' }, checksums = {};
+for (const [key, name] of Object.entries(names)) {
+  const hash = createHash('sha256');
+  for await (const chunk of fs.createReadStream(assets + '/' + name)) hash.update(chunk);
+  checksums[key] = hash.digest('hex');
+}
+const manifest = { version: 1, buildId: computeAssetBuildId({ checksums, arch }),
+  config: { arch, distro: 'alpine', oci: { image, pullPolicy: 'never' }, rootfs: { sizeMb: 8192 } },
+  ociSource, buildTime: new Date().toISOString(), assets: names, checksums };
+fs.writeFileSync(assets + '/manifest.json', JSON.stringify(manifest, null, 2) + '\n', { flag: 'wx' });
+console.log(JSON.stringify({ buildId: manifest.buildId, ownershipEntries: ownership.length }));

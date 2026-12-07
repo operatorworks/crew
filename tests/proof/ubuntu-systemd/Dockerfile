@@ -1,0 +1,18 @@
+FROM ubuntu@sha256:68ee22004a9109b44973313b02ff7b1de250f1de0f5ecb628d73f579aaff33ac
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    systemd-sysv udev dbus-user-session uidmap iproute2 kmod apparmor apparmor-utils \
+    python3 gcc libc6-dev util-linux e2fsprogs ca-certificates curl xz-utils \
+    iptables slirp4netns && rm -rf /var/lib/apt/lists/*
+COPY modules/modules /lib/modules
+COPY kernel /boot/vmlinuz-virt
+COPY sandboxd /usr/bin/sandboxd
+COPY payload /
+COPY accounts.py rootless.py workspace-filesystem.py container.tar /opt/crew-owned-proof/
+RUN printf '#!/bin/sh\nexec /sbin/init\n' > /init && chmod 0755 /init /usr/bin/sandboxd \
+    && for directory in /lib/modules/*; do depmod -a "${directory##*/}"; done \
+    && printf '[Unit]\nDescription=Owned Gondolin control agent\nAfter=systemd-udev-trigger.service\n[Service]\nType=simple\nExecStart=/usr/bin/sandboxd\n[Install]\nWantedBy=multi-user.target\n' > /etc/systemd/system/sandboxd.service \
+    && systemctl enable sandboxd.service \
+    && ln -sf /dev/null /etc/systemd/system/serial-getty@ttyAMA0.service \
+    && rm -f /etc/machine-id && touch /etc/machine-id \
+    && dpkg-query -W > /opt/crew-owned-proof/packages.tsv
