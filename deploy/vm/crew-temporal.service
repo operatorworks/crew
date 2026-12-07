@@ -1,0 +1,33 @@
+[Unit]
+Description=Crew persistent Temporal server
+After=postgresql.service
+Requires=postgresql.service
+ConditionPathExists=/etc/crew/temporal-postgres.json
+
+[Service]
+User=crew-temporal
+Group=crew-temporal
+UMask=0077
+RuntimeDirectory=crew-temporal
+RuntimeDirectoryMode=0700
+LoadCredential=postgres.json:/etc/crew/temporal-postgres.json
+ExecStartPre=/usr/bin/python3 /opt/crew/current/deploy/vm/temporal.py configure --credentials ${CREDENTIALS_DIRECTORY}/postgres.json --output /run/crew-temporal/server.json
+ExecStart=/opt/crew/runtime/bin/temporal-server --config-file /run/crew-temporal/server.json --allow-no-auth start
+Restart=on-failure
+RestartSec=5s
+KillMode=control-group
+TimeoutStopSec=60s
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=localhost
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

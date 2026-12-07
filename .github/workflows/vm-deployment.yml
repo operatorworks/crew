@@ -1,0 +1,36 @@
+name: Reference VM deployment (fixture only)
+on:
+  pull_request:
+    paths: ['deploy/vm/**', 'tests/proof/persistent-temporal*', '.github/workflows/vm-deployment.yml']
+  push:
+    paths: ['deploy/vm/**', 'tests/proof/persistent-temporal*', '.github/workflows/vm-deployment.yml']
+permissions:
+  contents: read
+jobs:
+  persistent-temporal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres@sha256:ef257d85f76e48da1c64832459b59fcaba1a4dac97bf5d7450c77753542eee94
+        env:
+          POSTGRES_PASSWORD: fixture-only
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 2s --health-timeout 2s --health-retries 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24.22.3
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run build:client
+      - name: Install reviewed public tools and exercise repeat/tamper behavior
+        run: |
+          python3 deploy/vm/install-tools.py --prefix "$RUNNER_TEMP/crew-tools" --cache "$RUNNER_TEMP/crew-downloads" --tool temporal --tool caddy > "$RUNNER_TEMP/crew-tools.txt"
+          python3 deploy/vm/verify-tools.py --cache "$RUNNER_TEMP/crew-downloads"
+      - name: Qualify a persistent timer across a server restart
+        env:
+          BIRBCREW_TEST_DATABASE_URL: postgres://postgres:fixture-only@127.0.0.1:5432/postgres
+        run: |
+          export BIRBCREW_TEMPORAL_SERVER_TOOLS="$(dirname "$(sed -n 's/^temporal-server=//p' "$RUNNER_TEMP/crew-tools.txt")")"
+          node tests/proof/persistent-temporal.mts
