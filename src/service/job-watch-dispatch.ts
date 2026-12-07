@@ -85,7 +85,7 @@ export class BrokerWatchDispatch {
     const target=brokerWatchTarget.parse(input),{saved,attempt}=await this.find(target);
     if(attempt){
       if(attempt.phase.kind==="completed")return {kind:"settled",target,observation:attempt.phase.output.observation};
-      if(attempt.phase.kind==="interrupted" && attempt.phase.death!==null)return {kind:"settled",target,
+      if(attempt.phase.kind==="interrupted" && (attempt.phase.death!==null || !("handle" in attempt.phase.launch)))return {kind:"settled",target,
         observation:{kind:"deferred",reason:"github_unavailable",retryAfterMs:0}};
       return {kind:"pending",target};
     }
@@ -194,19 +194,31 @@ export class BrokerWatchDispatch {
         if(task.session){await task.session.close();task.session=null;}
         let certificate:z.infer<typeof brokerWatchRemovalCertificate>;
         if(attempt.physical===null){
-          const prepared=await BrokerRemovalSession.prepareWatch({cgroupRoot:this.options.configuration.cgroupRoot,processes:this.options.processes,attempt,
-            authority:{inspectionDigest:canonicalDigest(inspection),acknowledgmentDigest:inspection.observationDigest,claimDigest:inspection.claim===null?null:canonicalDigest(inspection.claim)}});
+          const authority={inspectionDigest:canonicalDigest(inspection),acknowledgmentDigest:inspection.observationDigest,
+            claimDigest:inspection.claim===null?null:canonicalDigest(inspection.claim)};
+          const partial=attempt.phase.kind==="interrupted" && !("handle" in attempt.phase.launch);
+          if(partial && inspection.claim!==null)throw hold();
+          const prepared=partial?await BrokerRemovalSession.prepareWatchUnclaimed({cgroupRoot:this.options.configuration.cgroupRoot,
+            processes:this.options.processes,attempt,authority:{...authority,claimDigest:null}}):
+            await BrokerRemovalSession.prepareWatch({cgroupRoot:this.options.configuration.cgroupRoot,processes:this.options.processes,attempt,authority});
           task.session=prepared.session;await journal.beginRemoval({target,inspection,plan:prepared.plan});
-          try{await task.session.remove({plan:prepared.plan,processes:this.options.processes});}finally{await task.session.close();task.session=null;}
-          const body={version:1,plan:prepared.plan,absent:{scope:true,home:true,tmp:true,output:true}};
+          try{
+            if(prepared.plan.version===2)await task.session.removeWatchUnclaimed({plan:prepared.plan,processes:this.options.processes});
+            else await task.session.remove({plan:prepared.plan,processes:this.options.processes});
+          }finally{await task.session.close();task.session=null;}
+          const body={version:prepared.plan.version,plan:prepared.plan,absent:{scope:true,home:true,tmp:true,output:true}};
           certificate=brokerWatchRemovalCertificate.parse({...body,evidenceDigest:canonicalDigest(body)});
           await journal.finishRemoval({target,certificate});
         }else{
           const plan=attempt.physical.kind==="removed"?attempt.physical.certificate.plan:attempt.physical.plan;
-          task.session=await BrokerRemovalSession.resume({cgroupRoot:this.options.configuration.cgroupRoot,plan});
-          try{if(attempt.physical.kind==="removing")await task.session.remove({plan,processes:this.options.processes});else await task.session.assertAbsent();}
-          finally{await task.session.close();task.session=null;}
-          const body={version:1,plan,absent:{scope:true,home:true,tmp:true,output:true}};
+          task.session=plan.version===2?await BrokerRemovalSession.resumeWatchUnclaimed({cgroupRoot:this.options.configuration.cgroupRoot,plan}):
+            await BrokerRemovalSession.resume({cgroupRoot:this.options.configuration.cgroupRoot,plan});
+          try{
+            if(attempt.physical.kind==="removed")await task.session.assertAbsent();
+            else if(plan.version===2)await task.session.removeWatchUnclaimed({plan,processes:this.options.processes});
+            else await task.session.remove({plan,processes:this.options.processes});
+          }finally{await task.session.close();task.session=null;}
+          const body={version:plan.version,plan,absent:{scope:true,home:true,tmp:true,output:true}};
           certificate=brokerWatchRemovalCertificate.parse({...body,evidenceDigest:canonicalDigest(body)});
           await journal.finishRemoval({target,certificate});
         }

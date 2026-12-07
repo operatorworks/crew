@@ -35,9 +35,17 @@ export const brokerWatchAttempt=z.strictObject({intent:brokerWatchIntent,phase:z
       if(phase.kind!=="completed" && phase.kind!=="interrupted")return false;
       const plan=physical.kind==="removing"?physical.plan:physical.certificate.plan;
       const launch=phase.kind==="interrupted"?phase.launch:phase;
-      if(!("handle" in launch) || canonicalDigest(plan.handle)!==canonicalDigest(launch.handle) ||
-        canonicalDigest(plan.target)!==canonicalDigest(intent.target) || canonicalDigest(plan.lease)!==canonicalDigest(intent.lease) ||
+      if(canonicalDigest(plan.target)!==canonicalDigest(intent.target) || canonicalDigest(plan.lease)!==canonicalDigest(intent.lease) ||
         plan.terminalDigest!==canonicalDigest({intent,phase,exit}))return false;
+      if(plan.version===1){
+        if(!("handle" in launch) || canonicalDigest(plan.handle)!==canonicalDigest(launch.handle))return false;
+      }else{
+        if(phase.kind!=="interrupted" || "handle" in launch)return false;
+        if(plan.execution.kind==="absent"){
+          if(phase.scope!==null || phase.death!==null || plan.execution.bootId!==intent.bootId)return false;
+        }else if(phase.scope===null || phase.death===null || canonicalDigest(plan.execution.scope)!==canonicalDigest(phase.scope) ||
+          canonicalDigest(plan.execution.death)!==canonicalDigest(phase.death))return false;
+      }
     }
     const launch=phase.kind==="interrupted"?phase.launch:phase;
     if("handle" in launch){

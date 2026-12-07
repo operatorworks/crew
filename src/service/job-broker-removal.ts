@@ -12,13 +12,18 @@ import { brokerGcTerminalAttempt, brokerTarget } from "./job-broker-contract.ts"
 import { brokerOriginalRemovalPlan } from "./job-broker-original-removal-contract.ts";
 import { brokerOriginalPlanMatchesAttempt, brokerNeverLaunchedAbsence } from "./job-broker-history-contract.ts";
 import { brokerWatchAttempt } from "./job-watch-journal-contract.ts";
-import { brokerWatchRemovalPlan } from "./job-watch-removal-contract.ts";
+import { brokerWatchStartedRemovalPlan as brokerWatchRemovalPlan } from "./job-watch-removal-contract.ts";
 
 const removalPlan = z.union([brokerReadRemovalPlan, brokerOriginalRemovalPlan,brokerWatchRemovalPlan]);
+import { brokerWatchUnclaimedExecution,brokerWatchUnclaimedRemovalPlan } from "./job-watch-unclaimed-removal-contract.ts";
+import { brokerWatchTarget } from "./job-watch-broker-contract.ts";
+
+type WatchUnclaimedPlan=z.infer<typeof brokerWatchUnclaimedRemovalPlan>;
 type Plan = z.infer<typeof removalPlan>;
 type Pin = z.infer<typeof brokerRemovalDirectory>;
 type Directory = { file: FileHandle; pin: Pin; mount: string };
-type Subject = { kind: "started"; handle: Plan["handle"] } | { kind: "never_launched"; target: z.infer<typeof pushReadTarget> };
+type Subject = { kind: "started"; handle: Plan["handle"] } | { kind: "never_launched"; target: z.infer<typeof pushReadTarget> } |
+  {kind:"watch_unclaimed";target:z.infer<typeof brokerWatchTarget>;execution:z.infer<typeof brokerWatchUnclaimedExecution>};
 type Path = string | Buffer;
 const slots = ["home", "tmp", "output"] as const;
 const hold = () => new BrokerStateRefused("broker_recovery_required");
@@ -54,7 +59,7 @@ export class BrokerRemovalSession {
   private readonly readers = new Set<Dir>();
   private closed = false;
   private used = false;
-  private savedPlan: Plan | null = null;
+  private savedPlan: Plan | WatchUnclaimedPlan | null = null;
   private root!: Directory;
   private work!: Directory;
   private cgroupRoot!: Directory;
@@ -63,7 +68,8 @@ export class BrokerRemovalSession {
   private readonly lease: z.infer<typeof brokerWorkspaceLease>;
   private readonly subject: Subject;
   private get handle() { if (this.subject.kind !== "started") throw hold(); return this.subject.handle; }
-  private get attemptId() { return this.subject.kind === "started" ? this.subject.handle.attemptId : this.subject.target.probeId; }
+  private get attemptId() { return this.subject.kind === "started" ? this.subject.handle.attemptId :
+    this.subject.kind==="never_launched"?this.subject.target.probeId:this.subject.target.readId; }
   private readonly cgroupPath: string;
   private constructor(input: { lease: z.infer<typeof brokerWorkspaceLease>; subject: Subject; cgroupRoot: string }) {
     if (process.getuid?.() !== 0 || process.geteuid?.() !== 0 || process.platform !== "linux") throw hold();
@@ -139,6 +145,88 @@ export class BrokerRemovalSession {
     }catch(error){
       try{await session.close();}catch(closeError){throw new BrokerRemovalFailure(session,new AggregateError([error,closeError]));}throw error;
     }
+  }
+  static async prepareWatchUnclaimed(input:{cgroupRoot:string;processes:BrokerProcesses;attempt:unknown;authority:WatchUnclaimedPlan["authority"]}){
+    const attempt=brokerWatchAttempt.parse(input.attempt),phase=attempt.phase;
+    if(phase.kind!=="interrupted" || "handle" in phase.launch || attempt.physical!==null)throw hold();
+    const execution=brokerWatchUnclaimedExecution.parse(phase.scope===null?
+      {kind:"absent",bootId:attempt.intent.bootId}:{kind:"dead",scope:phase.scope,death:phase.death});
+    if(execution.kind==="absent" && phase.death!==null)throw hold();
+    if(execution.kind==="dead")await input.processes.proveDiscoveredDeath(execution.scope);
+    const session=new BrokerRemovalSession({lease:attempt.intent.lease,cgroupRoot:input.cgroupRoot,
+      subject:{kind:"watch_unclaimed",target:attempt.intent.target,execution}});
+    try{
+      await session.loadUnclaimed();
+      const pin=async(name:typeof slots[number])=>{const child=session.slot(name).child;if(!child)return null;
+        const info=await child.file.stat({bigint:true});return {...child.pin,uid:Number(info.uid),gid:Number(info.gid)};};
+      const body={version:2,target:attempt.intent.target,terminalDigest:canonicalDigest({intent:attempt.intent,phase,exit:attempt.exit}),
+        authority:input.authority,lease:attempt.intent.lease,execution,pins:{root:session.root.pin,work:session.work.pin,
+          parents:{home:session.slot("home").parent.pin,tmp:session.slot("tmp").parent.pin,output:session.slot("output").parent.pin},
+          children:{home:await pin("home"),tmp:await pin("tmp"),output:await pin("output")},cgroupRoot:session.cgroupRoot.pin,cgroup:session.cgroup?.pin??null}};
+      const plan=brokerWatchUnclaimedRemovalPlan.parse({...body,evidenceDigest:canonicalDigest(body)});session.savedPlan=plan;
+      return {session,plan};
+    }catch(error){
+      try{await session.close();}catch(closeError){throw new BrokerRemovalFailure(session,new AggregateError([error,closeError]));}throw error;
+    }
+  }
+  private async loadUnclaimed(plan?:WatchUnclaimedPlan){
+    if(this.subject.kind!=="watch_unclaimed")throw hold();
+    const {lease}=this,execution=this.subject.execution,bootId=execution.kind==="absent"?execution.bootId:execution.scope.bootId;
+    await protectedPath(lease.root);await protectedPath(this.cgroupPath);
+    const root=await this.directory(lease.root,{uid:0,gid:0,expected:{device:lease.device,inode:lease.rootInode}});
+    const cgroupRoot=await this.directory(this.cgroupPath,{uid:0,gid:0});
+    if(!root || !cgroupRoot || (await statfs(fdPath(root.file),{bigint:true})).type!==0xef53n ||
+      (await statfs(fdPath(cgroupRoot.file),{bigint:true})).type!==0x63677270n)throw hold();
+    this.root=root;this.cgroupRoot=cgroupRoot;
+    const sameBoot=(await readFile("/proc/sys/kernel/random/boot_id","utf8")).trim()===bootId;
+    if(!sameBoot && !plan || plan && sameBoot && !same(cgroupRoot.pin,plan.pins.cgroupRoot))throw hold();
+    const scope=await this.directory(childPath(cgroupRoot.file,`crew-attempt-${this.attemptId}`),{uid:0,gid:0,mount:cgroupRoot.mount,
+      ...(execution.kind==="dead"?{expected:{device:cgroupRoot.pin.device,inode:execution.scope.cgroupInode}}:{}),absent:execution.kind==="absent" || !!plan});
+    if(scope && (execution.kind==="absent" || !sameBoot))throw hold();this.cgroup=scope;
+    const identity={uid:lease.credentialUid,gid:lease.credentialGid,mount:root.mount};
+    const work=await this.directory(childPath(root.file,"work"),{...identity,expected:plan?.pins.work});
+    if(!work)throw hold();this.work=work;
+    for(const name of slots){
+      const parent=await this.directory(childPath(root.file,name),{...identity,expected:plan?.pins.parents[name]});if(!parent)throw hold();
+      let child:Directory|null=null;
+      try{
+        const path=childPath(parent.file,this.attemptId),info=await lstat(path,{bigint:true}),expected=plan?.pins.children[name];
+        if(expected===null)throw hold();
+        const uid=Number(info.uid),gid=Number(info.gid);
+        if(!(uid===0 && gid===0 || uid===lease.credentialUid && gid===lease.credentialGid) ||
+          expected && (uid!==expected.uid || gid!==expected.gid))throw hold();
+        child=await this.directory(path,{uid,gid,mount:root.mount,expected:expected?{device:expected.device,inode:expected.inode}:pinOf(info)});
+      }catch(error){if(!missing(error))throw error;}
+      this.directories.set(name,{parent,child});
+    }
+    if(plan && (!same(root.pin,plan.pins.root) || scope && !same(scope.pin,plan.pins.cgroup)))throw hold();
+    await this.rootsUnchanged();
+  }
+  static async resumeWatchUnclaimed(input:{cgroupRoot:string;plan:unknown}){
+    const plan=brokerWatchUnclaimedRemovalPlan.parse(input.plan);
+    const session=new BrokerRemovalSession({lease:plan.lease,cgroupRoot:input.cgroupRoot,
+      subject:{kind:"watch_unclaimed",target:plan.target,execution:plan.execution}});
+    try{await session.loadUnclaimed(plan);session.savedPlan=plan;return session;}
+    catch(error){try{await session.close();}catch(closeError){throw new BrokerRemovalFailure(session,new AggregateError([error,closeError]));}throw error;}
+  }
+  async removeWatchUnclaimed(input:{plan:unknown;processes:BrokerProcesses}){
+    if(this.closed || this.used || this.subject.kind!=="watch_unclaimed")throw hold();this.used=true;
+    const plan=brokerWatchUnclaimedRemovalPlan.parse(input.plan);
+    if(!this.savedPlan || !same(plan,this.savedPlan))throw hold();await this.rootsUnchanged();
+    const budget={entries:0};
+    for(const name of slots){
+      const {parent,child}=this.slot(name);if(!child)continue;
+      const expected=plan.pins.children[name];
+      if(!expected || !same(parent.pin,plan.pins.parents[name]) || !same(child.pin,{device:expected.device,inode:expected.inode}))throw hold();
+      await this.contents(child,0,budget);await this.named(parent,this.attemptId,child.pin);
+      await rmdir(childPath(parent.file,this.attemptId));await parent.file.sync();
+    }
+    if(this.cgroup){
+      if(plan.execution.kind!=="dead")throw hold();await input.processes.proveDiscoveredDeath(plan.execution.scope);
+      await this.named(this.cgroupRoot,`crew-attempt-${this.attemptId}`,this.cgroup.pin);
+      await rmdir(childPath(this.cgroupRoot.file,`crew-attempt-${this.attemptId}`));
+    }
+    await this.assertAbsent();
   }
   static async prepareOriginal(input: { cgroupRoot: string; processes: BrokerProcesses; lease: unknown; attempt: unknown;
     authority: z.infer<typeof brokerOriginalRemovalPlan>["authority"] }) {
