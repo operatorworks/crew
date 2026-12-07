@@ -52,6 +52,7 @@ as_execution rm --force crew-owned-limits
 runuser --user crew-execution -- env -i PATH=/usr/bin:/bin XDG_RUNTIME_DIR=/run/user/2001 \
   DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/2001/bus systemctl --user disable --now crew-docker.service
 systemctl stop user@2001.service
+python3 /opt/crew-owned-proof/restore-storage.py
 python3 - <<'PY'
 import json
 from pathlib import Path

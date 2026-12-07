@@ -98,7 +98,28 @@ def write_record(path, value):
             temporary.unlink(missing_ok=True)
 
 
-def operate(plan, action):
+def restore_receipt(path, plan):
+    """Root-selected metadata from the authenticated, decrypted backup bundle.
+
+    This binds restored bytes, never permission to activate an installation.
+    Source fencing and backup authentication belong to the recovery operator.
+    """
+    if protected(path).st_size > 16384:
+        raise ValueError('Workspace restore receipt too large')
+    receipt = json.loads(path.read_text())
+    if set(receipt) != {'version', 'installationId', 'generation', 'imageSha256', 'bytes', 'filesystemUuid'}:
+        raise ValueError('Invalid workspace restore receipt')
+    if (type(receipt['version']) is not int or receipt['version'] != 1 or receipt['installationId'] != plan['installationId']
+            or str(uuid.UUID(receipt['generation'])) != receipt['generation']
+            or receipt['filesystemUuid'] != plan['backing']['uuid']
+            or type(receipt['bytes']) is not int or receipt['bytes'] != plan['backing']['bytes']
+            or not isinstance(receipt['imageSha256'], str) or not re.fullmatch('[a-f0-9]{64}', receipt['imageSha256'])):
+        raise ValueError('Workspace restore identity differs from the selected installation')
+    return {'generation': receipt['generation'], 'imageSha256': receipt['imageSha256'],
+            'receiptSha256': hashlib.sha256(json.dumps(receipt, sort_keys=True).encode()).hexdigest()}
+
+
+def operate(plan, action, restoration=None):
     volume, backing, pool = Path(plan['volume']['path']), Path(plan['backing']['path']), Path(plan['poolPath'])
     protected(volume, True)
     descriptor = os.open(volume, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -138,8 +159,32 @@ def operate(plan, action):
         plan_digest = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
         if marker.exists() or marker.is_symlink():
             protected(marker); saved = json.loads(marker.read_text())
-            if saved.get('planDigest') != plan_digest or saved.get('phase') not in ['preparing', 'ready']:
+            if saved.get('planDigest') != plan_digest or saved.get('phase') not in ['preparing', 'restoring', 'ready']:
                 raise ValueError('Retained workspace storage differs; preserve it for inspection')
+            if action == 'restore' and saved.get('restoredFrom') != restoration:
+                raise ValueError('Another workspace restoration or preparation owns this image')
+            if saved['phase'] == 'restoring' and action != 'restore':
+                raise ValueError('Interrupted workspace restoration requires its original receipt')
+        elif action == 'restore':
+            info = protected(backing)
+            if info.st_mode & 0o077 or info.st_size != plan['backing']['bytes'] or info.st_blocks * 512 < info.st_size:
+                raise ValueError('Restored workspace image must be private and fully reserved')
+            if mount_record(pool):
+                raise ValueError('A restored workspace must begin with an empty unmounted target')
+            attached = json.loads(command('/usr/sbin/losetup', '--json', '--list', '--output', 'NAME,BACK-FILE').stdout)['loopdevices']
+            if any(entry['back-file'] == str(backing) or entry['name'] == plan['backing']['loopDevice'] for entry in attached):
+                raise ValueError('Restored workspace image or loop is already in use')
+            with backing.open('rb') as image:
+                if hashlib.file_digest(image, 'sha256').hexdigest() != restoration['imageSha256']:
+                    raise ValueError('Restored workspace bytes differ from the selected backup')
+                os.fsync(image.fileno())
+            signature = command('/usr/sbin/blkid', '-p', '-o', 'export', str(backing))
+            values = dict(line.split('=', 1) for line in signature.stdout.splitlines() if '=' in line)
+            if values.get('TYPE') != 'ext4' or values.get('UUID') != plan['backing']['uuid']:
+                raise ValueError('Restored workspace filesystem differs; never format it')
+            saved = {'phase': 'restoring', 'planDigest': plan_digest, 'inode': info.st_ino,
+                     'device': info.st_dev, 'restoredFrom': restoration}
+            write_record(marker, saved)
         elif action == 'prepare':
             if backing.exists() or backing.is_symlink():
                 raise ValueError('Refusing an unrecorded workspace image')
@@ -156,6 +201,8 @@ def operate(plan, action):
         info = protected(backing)
         if info.st_mode & 0o077:
             raise ValueError('Workspace image must be private to Root')
+        if action == 'restore' and (info.st_ino != saved['inode'] or info.st_dev != saved['device']):
+            raise ValueError('Workspace restoration requires its original owned image')
         if saved['phase'] == 'preparing':
             if action != 'prepare' or info.st_ino != saved['inode'] or info.st_dev != saved['device']:
                 raise ValueError('Interrupted workspace preparation requires its original owned image')
@@ -206,7 +253,8 @@ def operate(plan, action):
         if free.f_bavail * free.f_frsize < plan['reserveBytes']:
             raise ValueError('Data volume no longer has its required service reserve')
         if saved['phase'] != 'ready':
-            write_record(marker, {'phase': 'ready', 'planDigest': plan_digest})
+            retained = {key: saved[key] for key in ['restoredFrom', 'inode', 'device']} if 'restoredFrom' in saved else {}
+            write_record(marker, {'phase': 'ready', 'planDigest': plan_digest, **retained})
         return {'workspaceFilesystem': 'qualified', 'installationId': plan['installationId'],
             'pool': {'path': str(pool), 'device': device, 'uuid': actual_uuid}, 'backing': plan['backing'],
             'observation': observation, 'allocation': allocation, 'jobAdmission': 'not_enabled'}
@@ -218,8 +266,9 @@ def operate(plan, action):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['prepare', 'mount', 'inspect'])
+    parser.add_argument('action', choices=['prepare', 'mount', 'inspect', 'restore'])
     parser.add_argument('--plan', required=True, type=Path)
+    parser.add_argument('--restore-receipt', type=Path, help='Root-selected metadata from an authenticated decrypted generation')
     parser.add_argument('--apply', action='store_true')
     args = parser.parse_args()
     if os.getuid() != 0 or os.geteuid() != 0 or (args.action != 'inspect' and not args.apply):
@@ -227,7 +276,11 @@ def main():
     release = platform.freedesktop_os_release()
     if release.get('VERSION_ID') != '24.04' or release.get('ID') != 'ubuntu':
         raise ValueError('The reference storage installer requires Ubuntu 24.04')
-    print(json.dumps(operate(read_plan(args.plan), args.action), sort_keys=True))
+    if (args.action == 'restore') != (args.restore_receipt is not None):
+        raise ValueError('Workspace restore requires exactly one protected receipt')
+    plan = read_plan(args.plan)
+    restoration = restore_receipt(args.restore_receipt, plan) if args.restore_receipt else None
+    print(json.dumps(operate(plan, args.action, restoration), sort_keys=True))
 
 
 if __name__ == '__main__':

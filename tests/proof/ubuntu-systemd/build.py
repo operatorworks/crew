@@ -65,6 +65,7 @@ with (output / 'build.log').open('wb') as log:
         content = gzip.decompress(module.read_bytes())
         assert content.startswith(b'\x7fELF')
         module.with_suffix('').write_bytes(content)
+        module.with_suffix('').chmod(0o644)
         module.unlink()
         count += 1
     assert count > 0

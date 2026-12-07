@@ -5,6 +5,10 @@ checks an actual container's process group, seccomp and resource limits, denies
 the worker access to the Docker socket, and preserves private workspace bytes
 through an unmount/reopen. Both quota pools must remain mounted concurrently on
 the same loop minor in the two independent kernels. Every guest is reaped.
+The storage journey also copies the closed raw pool onto a new outer filesystem
+UUID and backing inode. It verifies explicit restore adoption, retained private
+bytes/inodes, rejected mismatched receipts and sparse copies, and resumption of a
+durable restoration intent without allowing ordinary preparation to format it.
 
 First stage a reviewed release with `tests/proof/vm-install.py --tools TOOLS
 --keep INSTALLATION`. Then run as the ordinary host user:

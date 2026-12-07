@@ -318,6 +318,34 @@ instead of reallocating or reformatting existing work. `inspect --plan
 PUBLIC_PLAN` performs read-only native quota and backing-allocation checks and
 may run while services are active. These commands never enable job admission.
 
+For a replacement data volume, the recovery operator can explicitly adopt the
+raw workspace image from an authenticated, decrypted generation. Copy it as a
+private, fully reserved file to the planned backing path. Use the new outer
+volume UUID in the public plan, while preserving the captured inner filesystem
+UUID and loop minor. Run `workspace-filesystem.py restore --plan PUBLIC_PLAN
+--restore-receipt PRIVATE_RECEIPT --apply` with all writers and the execution
+user manager stopped. The Root-owned receipt has these exact fields:
+
+```json
+{
+  "version": 1,
+  "installationId": "<captured installation UUID>",
+  "generation": "<authenticated backup generation UUID>",
+  "imageSha256": "<SHA-256 of the closed raw image before restoring it>",
+  "bytes": 17179869184,
+  "filesystemUuid": "<captured inner filesystem UUID>"
+}
+```
+
+Restore verifies the selected bytes and filesystem before recording its intent;
+it never formats or fills holes in that image. Native backing checks still
+require fully reserved storage. An interrupted restore retains its original
+receipt and image identity; ordinary preparation and another generation cannot
+take it over. Repeating the same receipt finishes or verifies that restoration.
+Normal mounting can then reopen it. The receipt is an operator-selected binding,
+not backup authentication or source-fencing evidence; the recovery operator
+must establish those separately before enabling the restored installation.
+
 The installed `crew-workspace-filesystem.service` reopens the prepared image
 before the execution account and Crew writers. Reference installation drop-ins
 make allocator, runtime, broker and coding startup require that service. Failure

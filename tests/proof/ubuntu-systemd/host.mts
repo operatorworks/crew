@@ -12,7 +12,7 @@ assert.ok(directory && qemuPath); assert.equal(process.versions.node, '24.22.3')
 process.env.PATH = dirname(qemuPath) + ':' + (process.env.PATH ?? '');
 const runDirectory=await mkdtemp(join(directory,'qualification-'));
 const hashBytes=(bytes:Buffer)=>createHash('sha256').update(bytes).digest('hex');
-const names=['Dockerfile','build.py','assemble.mjs','host.mts','guest.sh','storage.py'];
+const names=['Dockerfile','build.py','assemble.mjs','host.mts','guest.sh','storage.py','restore-storage.py'];
 const inputs=new Map(await Promise.all(names.map(async name=>[name,await readFile(new URL(name,import.meta.url))] as const)));
 const provenance=z.object({installationCommit:z.string().regex(/^[a-f0-9]{40}$/),
   inputs:z.record(z.string().regex(/^(?:deploy\/vm|tests\/proof\/ubuntu-systemd)\/[a-zA-Z0-9.-]+$/),z.string().regex(/^[a-f0-9]{64}$/))})
@@ -34,7 +34,11 @@ const guests:Array<{vm:VM;pid:number|null;birth:string|null}>=[];
 const evidence=z.object({bootId:z.uuid(),workerSocketDenied:z.literal(true),runtime:z.object({
   actualRootlessContainer:z.literal(true),actualSystemdProcessScope:z.string(),actualResourceLimits:z.literal(true),actualSeccomp:z.literal(true)}),
   storage:z.object({productionPrepareTwice:z.literal(true),unmountReopenPreservedPrivateBytesAndInode:z.literal(true),
-    privateSha256:z.string().regex(/^[a-f0-9]{64}$/),poolDevice:z.int(),dataDevice:z.int(),rootDevice:z.int(),loopDevice:z.literal('/dev/loop0')})});
+    privateSha256:z.string().regex(/^[a-f0-9]{64}$/),poolDevice:z.int(),dataDevice:z.int(),rootDevice:z.int(),loopDevice:z.literal('/dev/loop0'),
+    rawRestoreOnDifferentVolumeUuid:z.literal(true),restoredBackingInodeChanged:z.literal(true),restoredPrivateBytesAndInodePreserved:z.literal(true),
+    invalidReceiptsPreservedUnclaimedBytes:z.literal(true),sparseRestoredImageRefusedWithoutRepair:z.literal(true),
+    interruptedRestorationResumed:z.literal(true),ordinaryPreparationRefusedDuringRestore:z.literal(true),
+    sameReceiptReplay:z.literal(true),changedGenerationRefused:z.literal(true)})});
 const observations:Array<z.infer<typeof evidence>>=[];
 try {
   for(let index=0;index<2;index++){
@@ -49,7 +53,7 @@ try {
     guest.pid=z.int().positive().parse(vm.getHostPid());guest.birth=await birth(guest.pid);assert.ok(guest.birth);
   }
   for(const {vm} of guests){
-    for(const name of ['guest.sh','storage.py']){const bytes=inputs.get(name);assert.ok(bytes);await vm.fs.writeFile('/opt/crew-owned-proof/'+name,bytes);}
+    for(const name of ['guest.sh','storage.py','restore-storage.py']){const bytes=inputs.get(name);assert.ok(bytes);await vm.fs.writeFile('/opt/crew-owned-proof/'+name,bytes);}
     const result=await vm.exec(['/bin/bash','/opt/crew-owned-proof/guest.sh'],{signal:AbortSignal.timeout(240000)});
     await writeFile(join(runDirectory,`guest-${observations.length}.log`),result.stdout+'\n'+result.stderr,{mode:0o600,flag:'wx'});
     assert.equal(result.exitCode,0,`Inspect owned guest log in ${runDirectory}`);
