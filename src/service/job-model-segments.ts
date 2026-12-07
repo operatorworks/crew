@@ -99,13 +99,17 @@ export class JobModelSegments {
       AND input_digest=$4 AND state->>'kind' IN ('rejected','input_rejected','watch_rejected') LIMIT 1`, [value.ownerId,value.jobId,value.episodeId,canonicalDigest(prepared)])).rowCount) throw new OperationRefused("operation_busy");
     const last = prepared.messages.findLast(message => message.role !== "system");
     const watchInput=last?.role==="custom" && last.customType==="crew.pr-feedback.v1";
-    if(watchInput){
+    const watchIndex=prepared.messages.findLastIndex(message=>message.role==="custom" && message.customType==="crew.pr-feedback.v1");
+    const watchReference=prepared.messages[watchIndex];
+    const watchBound=watchReference?.role==="custom" && watchReference.customType==="crew.pr-feedback.v1" &&
+      !prepared.messages.slice(watchIndex+1).some(message=>message.role==="user");
+    if(watchBound){
       const claim=await this.executions.get(db,{ownerId:value.ownerId,jobId:value.jobId});
-      if(claim?.workerId!==value.workerId || claim.origin.kind!=="watch_repair" || claim.origin.watchId!==last.details.report.watchId ||
-        claim.origin.cycleId!==last.details.report.cycleId)throw new OperationRefused("operation_conflict");
+      if(claim?.workerId!==value.workerId || claim.origin.kind!=="watch_repair" || claim.origin.watchId!==watchReference.details.report.watchId ||
+        claim.origin.cycleId!==watchReference.details.report.cycleId)throw new OperationRefused("operation_conflict");
     }
     if (last?.role === "custom" && last.customType === "crew.episode-summary.v1") throw new OperationRefused("operation_busy");
-    if (!prepared.messages.some(message => message.role === "user") || prepared.segmentIds.length >= 128) throw new OperationRefused("recovery_required");
+    if ((!prepared.messages.some(message => message.role === "user") && !watchBound) || prepared.segmentIds.length >= 128) throw new OperationRefused("recovery_required");
     if (last?.role !== "user" && last?.role !== "toolResult" && !(last?.role === "custom" && last.customType === "crew.linked-effect-result.v1") && !watchInput) throw new OperationRefused("operation_busy");
     await this.budgets.admitModel(db, { ownerId: value.ownerId, jobId: value.jobId });
     const saved = segment.parse({ ...value, segmentId: randomUUID(), sessionId: prepared.sessionId, inputDigest: canonicalDigest(prepared), modelDigest: canonicalDigest(prepared.model), purpose: { kind: "coding" }, state: { kind: "reserved" } });

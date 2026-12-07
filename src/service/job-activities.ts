@@ -163,7 +163,11 @@ export class JobController {
           const {rows:[episode]}=await db.query("SELECT checkpoint FROM birbcrew_ts.job_episodes WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3",[key.ownerId,key.jobId,job.activeEpisode]);
           const checkpoint=episode?.checkpoint===null?null:parseCodingCheckpoint(codingJson.read(episode?.checkpoint));
           const last=checkpoint?.messages.findLast(message=>message.role!=="system");
-          if(!checkpoint?.pending?.slots.some(slot=>slot.kind==="proposed") && last?.role==="assistant" && last.stopReason==="stop")work="watching_pr";
+          if(!checkpoint?.pending?.slots.some(slot=>slot.kind==="proposed") &&
+              ((last?.role==="assistant" && last.stopReason==="stop") || (last?.role==="custom" && last.customType==="crew.episode-summary.v1"))){
+            const prepared=await this.episodes.prepareWatch(db,{...key,publicationOperationId:watch.registration.publication.producer.operationId});
+            work=prepared.kind==="ready"?"watching_pr":"implementing";
+          }
         }
         if(job.execution.kind==="running" || work!==job.work)await this.jobs.transition(db,key.ownerId,key.jobId,{desired:job.desired,work,
           execution:job.execution.kind==="running"?{kind:"idle"}:job.execution});

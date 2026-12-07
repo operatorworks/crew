@@ -43,6 +43,27 @@ export class JobEpisodes {
     return { key, job, row, checkpoint, rollover: episodeRollover.parse(codingJson.read(row.rollover)) };
   }
   async state(db: PoolClient, input: unknown) { const saved = await this.read(db, episodeKey.parse(input)); return saved.rollover; }
+  async prepareWatch(db:PoolClient,input:unknown){
+    const value=episodeKey.extend({publicationOperationId:z.uuid()}).parse(input),saved=await this.read(db,value);
+    if(saved.rollover.kind!=="open")return {kind:"preparing" as const};
+    const manifest=z.union([episodeRootManifest,episodeOpenManifest]).parse(codingJson.read(saved.row.manifest));
+    const {rows:[row]}=await db.query(`SELECT event.sequence::float8 AS publication,
+      COALESCE((SELECT max(owner.sequence) FROM birbcrew_ts.job_events owner WHERE owner.owner_id=$1 AND owner.job_id=$2
+        AND owner.event->>'provenance'='owner' AND owner.event->'payload'->>'kind'='message'),0)::float8 AS owner
+      FROM birbcrew_ts.job_operations operation JOIN birbcrew_ts.job_events event ON event.owner_id=operation.owner_id AND event.job_id=operation.job_id
+        AND event.event->'payload'->>'operationId'=operation.operation_id::text AND event.event->'payload'->>'kind'='tool' AND event.event->'payload'->>'phase'='result'
+      WHERE operation.owner_id=$1 AND operation.job_id=$2 AND operation.operation_id=$3 AND operation.kind='create_draft_pr'
+        AND operation.state->>'kind'='completed' AND birbcrew_ts.job_metadata_acknowledged(operation)
+      ORDER BY event.sequence DESC LIMIT 1`,[value.ownerId,value.jobId,value.publicationOperationId]);
+    if(!row)throw conflict();
+    const through=z.strictObject({publication:z.int().positive(),owner:z.int().nonnegative()}).parse(row);
+    if(manifest.version===2 && manifest.sourceAfter>=Math.max(through.publication,through.owner))return {kind:"ready" as const};
+    const last=saved.checkpoint?.messages.findLast(message=>message.role!=="system");
+    if(last?.role!=="assistant" || last.stopReason!=="stop")throw busy();
+    if(saved.job.work==="watching_pr")await this.jobs.transition(db,value.ownerId,value.jobId,{desired:saved.job.desired,execution:saved.job.execution,work:"implementing"});
+    await this.request(db,{ownerId:value.ownerId,jobId:value.jobId,reason:"context"});
+    return {kind:"preparing" as const};
+  }
   async prepare(db: PoolClient, input: unknown) {
     const key = episodeKey.parse(input), saved = await this.read(db, key);
     if (saved.rollover.kind !== "open" || !saved.checkpoint || saved.checkpoint.pending?.slots.some(slot => slot.kind === "proposed") ||

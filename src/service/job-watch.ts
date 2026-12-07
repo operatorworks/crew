@@ -75,12 +75,17 @@ export class JobWatch {
     if(watch.lifecycle!=="open" || !["queued","running"].includes(cycle.state) || cycle.headSha!==watch.headSha ||
       !await this.currentBinding(db,watch) || !await this.eligible(db,watchKey,false) ||
       (await db.query("SELECT 1 FROM birbcrew_ts.job_executions WHERE job_id=$1 AND state->>'kind'<>'released' LIMIT 1",[key.jobId])).rowCount)return {kind:"held" as const};
-    const {rows:[fresh]}=await db.query<{fresh:boolean;expired:boolean}>(`SELECT $2::timestamptz<=clock_timestamp() AS expired,EXISTS(
+    const {rows:[fresh]}=await db.query<{fresh:boolean;expired:boolean;readDue:boolean}>(`SELECT $2::timestamptz<=clock_timestamp() AS expired,
+      ($4::int=0 OR $5::timestamptz<=clock_timestamp()) AS "readDue",EXISTS(
       SELECT 1 FROM birbcrew_ts.job_watch_reads r JOIN birbcrew_ts.job_watch_read_claims claim ON claim.read_id=r.read_id
       WHERE r.watch_id=$1 AND r.purpose='repair_dispatch' AND r.state='applied' AND r.head_sha=$3
-        AND r.completed_at>=clock_timestamp()-interval '60 seconds' AND claim.retired_at IS NOT NULL) AS fresh`,[watch.watchId,cycle.deadline,cycle.headSha]);
+        AND r.completed_at>=clock_timestamp()-interval '60 seconds' AND claim.retired_at IS NOT NULL) AS fresh`,
+      [watch.watchId,cycle.deadline,cycle.headSha,watch.errorCount,watch.nextPollAt]);
     if(fresh.expired)return {kind:"expired" as const};
-    if(!fresh.fresh){await this.wake(db,watch);return {kind:"fresh_read_required" as const};}
+    if(!fresh.fresh){
+      if(fresh.readDue){await this.reserveRead(db,{...watchKey,purpose:"repair_dispatch"});await this.wake(db,watch);}
+      return {kind:"fresh_read_required" as const};
+    }
     const job=await this.jobs.get(db,key.ownerId,key.jobId,true);
     const {rows:[episode]}=await db.query("SELECT checkpoint FROM birbcrew_ts.job_episodes WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3",[key.ownerId,key.jobId,job.activeEpisode]);
     const checkpoint=parseCodingCheckpoint(codingJson.read(episode?.checkpoint));

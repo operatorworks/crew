@@ -8,6 +8,16 @@ test("repair execution cannot bypass a fresh Root observation with an ordinary c
   const f=await watchFixture(t);await f.record();await f.due();const read=await f.record();
   const admitted=await f.store.transaction(db=>f.watch.admit(db,{...f.key,readId:read.readId}));assert.equal(admitted.kind,"cycle");if(admitted.kind!=="cycle")assert.fail();
   assert.equal((await f.store.transaction(db=>f.watch.beginCycle(db,{ownerId:f.key.ownerId,jobId:f.key.jobId}))).kind,"fresh_read_required");
+  const refreshing=await f.store.transaction(db=>f.watch.get(db,f.key));assert.ok(refreshing.activeReadId);
+  const refresh=await f.store.transaction(db=>f.watch.read(db,{...f.key,readId:refreshing.activeReadId}));
+  assert.equal(refresh.purpose,"repair_dispatch");assert.equal(refresh.state,"reserved");
+  assert.equal((await f.store.transaction(db=>f.watch.beginCycle(db,{ownerId:f.key.ownerId,jobId:f.key.jobId}))).kind,"fresh_read_required");
+  assert.equal((await f.store.transaction(db=>f.watch.get(db,f.key))).activeReadId,refresh.readId);
+  await f.store.transaction(db=>f.watch.recordReadFailure(db,{...f.key,readId:refresh.readId,reason:"rate_limited",retryAfterMs:60000}));
+  const backedOff=await f.store.transaction(db=>f.watch.get(db,f.key));
+  assert.equal((await f.store.transaction(db=>f.watch.beginCycle(db,{ownerId:f.key.ownerId,jobId:f.key.jobId}))).kind,"fresh_read_required");
+  const waiting=await f.store.transaction(db=>f.watch.get(db,f.key));
+  assert.equal(waiting.activeReadId,null);assert.equal(waiting.readSequence,backedOff.readSequence);
   await f.store.transaction(async db=>{const job=await f.jobs.get(db,f.key.ownerId,f.key.jobId,true);
     await f.jobs.transition(db,f.key.ownerId,f.key.jobId,{desired:job.desired,execution:job.execution,work:"implementing"});});
   const executions=new JobExecutions(),key={ownerId:f.key.ownerId,jobId:f.key.jobId};
