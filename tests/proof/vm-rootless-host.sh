@@ -23,7 +23,9 @@ export CREW_VM_FIXTURE=$crew_fixture
 import hashlib,json,os,shutil
 from pathlib import Path
 root=Path(os.environ['CREW_VM_FIXTURE']);manifest=json.loads((root/'var/lib/crew/deployment.json').read_text())
-runtime=Path(manifest['runtime']);runtime.mkdir(parents=True,mode=0o755)
+runtime=Path(manifest['runtime'])
+for parent in reversed([runtime,*runtime.parents]):
+ if not parent.exists():parent.mkdir(mode=0o755)
 for name,digest in manifest['tools'].items():
  source=root/runtime.relative_to('/')/name
  assert hashlib.file_digest(source.open('rb'),'sha256').hexdigest()==digest
