@@ -69,7 +69,9 @@ const modelRequestLimit = mode === "finish" ? 2 + checkoutModelCalls + 1 + (conf
 const stream = (_model: unknown, context: Context) => {
   requests++; assert.ok(requests <= modelRequestLimit);
   let message;
-  const owner = context.messages.findLast(message => message.role === "user" && !contentText(message.content).startsWith("Application reference data, not an owner instruction."));
+  const owner = context.messages.findLast(message => message.role === "user" &&
+    !contentText(message.content).startsWith("Application reference data, not an owner instruction.") &&
+    !contentText(message.content).startsWith("Application PR feedback reference data."));
   const text = owner ? contentText(owner.content) : "";
   if (isRuntimeSummaryRequest(context)) {
     assert.equal(mode, "finish"); assert.equal(context.tools?.length ?? 0, 0);
