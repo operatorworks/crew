@@ -122,8 +122,10 @@ export async function linkedOperationJourney(input:{store:MemberStore;auth:Devic
   await input.auth.within(`Bearer ${input.bearer}`,(db,actor)=>jobs.admit(db,actor,key.jobId,{commandId:continuationId,action:{kind:"message",text:linkedContinuationPrompt}}));
   const continuation=await input.prepareBatch(continuationId);assert.equal(continuation.watchId,watched.watchId);assert.notEqual(continuation.cycleId,watched.cycleId);
   await until(async()=>{
-    const claim=await input.store.transaction(db=>executions.get(db,key));
-    return claim?.generation===prior.generation+3 && claim.state.kind==="released" && input.requests()===before+2 || undefined;
+    const settled=await input.store.transaction(async db=>({claim:await executions.get(db,key),job:await jobs.get(db,key.ownerId,key.jobId),
+      cycle:(await db.query<{state:string}>("SELECT state FROM birbcrew_ts.job_watch_cycles WHERE cycle_id=$1",[continuation.cycleId])).rows[0]}));
+    return settled.claim?.generation===prior.generation+3 && settled.claim.state.kind==="released" && input.requests()===before+2 &&
+      settled.cycle?.state==="completed" && settled.job.work==="watching_pr" || undefined;
   },"A separate authenticated bounded batch reads the confirmed named outcome",90000);
   const continued=await input.store.transaction(db=>executions.get(db,key));assert.ok(continued);
   assert.deepEqual(continued.origin,{kind:"watch_repair",watchId:continuation.watchId,cycleId:continuation.cycleId});
