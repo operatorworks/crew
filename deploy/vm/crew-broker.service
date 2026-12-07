@@ -1,0 +1,27 @@
+[Unit]
+Description=Crew Root GitHub broker supervisor
+After=crew-workspace-allocator.service postgresql.service
+Requires=crew-workspace-allocator.service postgresql.service
+ConditionPathExists=/etc/crew/broker.json
+
+[Service]
+User=root
+Group=root
+WorkingDirectory=/opt/crew/current
+RuntimeDirectory=crew-broker
+RuntimeDirectoryMode=0750
+ExecStart=/opt/crew/runtime/bin/job-broker-service-launch /var/lib/crew/broker /opt/crew/runtime/bin/node /opt/crew/current/src/service/job-broker-service.ts /etc/crew/broker.json
+UMask=0077
+Restart=on-failure
+RestartSec=5s
+Delegate=cpu io memory pids
+KillMode=control-group
+TimeoutStopSec=180s
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ReadWritePaths=/var/lib/crew/broker /var/lib/crew/workspaces /sys/fs/cgroup/system.slice/crew-broker.service /run/crew-broker
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

@@ -8,7 +8,7 @@ separate operator deployment steps; downloading tools does not activate services
 Run `install-tools.py --prefix /opt/crew/tools --cache /var/cache/crew/tools` on the
 VM as the installation owner. The committed `pins.json` records exact HTTPS
 archives and SHA-256 checksums for Linux amd64 and ARM64. It prints command paths
-for the service installation to link into `/opt/crew/runtime/bin`. A repeat checks
+for the service installation to copy into its versioned runtime directory. A repeat checks
 the entire version directory, including file bytes, permissions and symlinks.
 Changed installed content or a corrupt cached archive stops installation without
 replacing the existing version. No credential files are read or rewritten.
@@ -82,3 +82,60 @@ It creates no model or GitHub requests. It drops its databases/role and stops
 owned processes on completion; failed fixture diagnostics remain in a private
 temporary directory. This restart proof does not establish a complete VM restore,
 two-job capacity, public TLS, or signed Apple push delivery.
+
+## Stage the application and service units
+
+`bash deploy/vm/install.sh --root ROOT --source CHECKOUT --commit FULL_SHA
+--tools VERIFIED_TOOL_PREFIX --installation-id UUID --hostname crew.example.com`
+archives exactly the reviewed Git commit, installs locked dependencies with
+package scripts disabled, builds the shared client and native launchers, and
+runs the repository's build/type checks. It writes an immutable release at
+`/opt/crew/releases/FULL_SHA`, separate regular runtime binaries under
+`/opt/crew/runtime/FULL_SHA/bin`, and service units that name those real paths.
+The Root launchers reject symlinked program paths. Existing version directories
+must match their recorded bytes and modes before reuse.
+
+The build uses a fresh home and a fixed environment without inherited provider
+credentials. Its log is private at
+`/var/lib/crew/install-logs/FULL_SHA.log`. The public deployment record binds the
+commit, lockfile, runtime binaries and generated units. It records that services
+have not been activated and the runtime has not been qualified. Changing the
+installation UUID or hostname through an update is rejected. Installation never
+runs account creation, formats disks, reloads systemd or starts services.
+
+The sysusers and tmpfiles definitions reserve distinct accounts for execution,
+the coding worker, gateway, Temporal, notification delivery, encrypted backup
+upload, bounded Git commands, the GitHub credential source and Caddy. Check the
+specified IDs for conflicts before applying those definitions on an authorized
+VM. The broker and workspace allocator use the existing Root supervisors; their
+credential-bearing command children use the separate Git command identity.
+The runtime, broker and workspace control groups are separate from each
+account's primary group. The runtime and coding worker share the control
+API groups required by the service contracts.
+
+Install private configuration separately. The gateway, coding worker and
+notification units read their distinct root-only `.env` files for database and
+Temporal settings. Systemd delivers their JSON configuration through credentials.
+The coding config's Go credential path must name an owner-only file owned by
+`crew-worker`, for example `/etc/crew/worker/go.json`; an absent Go key disables
+model readiness without preventing controls or reconciliation. The APNs config
+names `/run/credentials/crew-notifications.service/apns.p8`. Root broker and
+allocator configs remain root-only; the runtime config must be root-owned,
+group `crew-execution`, mode 0640, as required by its existing loader. Private
+credentials are not packaged in the release or generated deployment record.
+
+Caddy receives public hostname/proxy configuration. Its admin API is disabled;
+configuration changes use a planned service restart. Certificate issuance and
+renewal use its own data directory and normal public ACME. The proxy flushes
+responses immediately and has no short SSE response deadline. Caddy listens
+publicly; the gateway listens on loopback port 8080.
+
+`tests/proof/vm-install.py --tools VERIFIED_TOOL_PREFIX` builds and stages the
+actual committed application in an owned temporary root, runs installation
+twice, and checks eight synthetic credential files retain their bytes, modes
+and modification times. It executes the copied Node and Caddy binaries, checks
+rendered immutable program paths and the actual adapted SSE proxy settings,
+and checks generated public files contain none of the synthetic credentials.
+It does not create accounts or start these service units. Actual VM service
+activation, disk layout, rootless daemon setup, host qualification and recovery
+remain deployment gates.

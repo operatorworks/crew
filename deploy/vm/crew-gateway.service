@@ -1,0 +1,33 @@
+[Unit]
+Description=Crew authenticated device gateway
+After=postgresql.service
+Requires=postgresql.service
+ConditionPathExists=/etc/crew/gateway.json
+ConditionPathExists=/etc/crew/gateway.env
+
+[Service]
+User=crew-gateway
+Group=crew-gateway
+WorkingDirectory=/opt/crew/current
+EnvironmentFile=/etc/crew/gateway.env
+LoadCredential=gateway.json:/etc/crew/gateway.json
+ExecStart=/opt/crew/runtime/bin/node src/service/gateway.ts ${CREDENTIALS_DIRECTORY}/gateway.json
+UMask=0077
+Restart=on-failure
+RestartSec=5s
+KillMode=control-group
+TimeoutStopSec=30s
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=localhost
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

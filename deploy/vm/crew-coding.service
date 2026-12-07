@@ -1,0 +1,33 @@
+[Unit]
+Description=Crew coding and PR watch workers
+After=crew-temporal.service crew-broker.service crew-runtime.service
+Requires=crew-temporal.service crew-broker.service crew-runtime.service
+ConditionPathExists=/etc/crew/coding.json
+ConditionPathExists=/etc/crew/coding.env
+
+[Service]
+User=crew-worker
+Group=crew-worker
+SupplementaryGroups=crew-runtime-api crew-broker-api
+WorkingDirectory=/opt/crew/current
+EnvironmentFile=/etc/crew/coding.env
+LoadCredential=coding.json:/etc/crew/coding.json
+ExecStart=/opt/crew/runtime/bin/node src/service/coding-worker.ts ${CREDENTIALS_DIRECTORY}/coding.json
+UMask=0077
+Restart=on-failure
+RestartSec=5s
+KillMode=control-group
+TimeoutStopSec=180s
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadWritePaths=/var/lib/crew/worker
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,29 @@
+[Unit]
+Description=Crew private rootless runtime manager
+After=crew-workspace-allocator.service crew-broker.service
+Requires=crew-workspace-allocator.service crew-broker.service
+ConditionPathExists=/etc/crew/runtime.json
+
+[Service]
+User=crew-execution
+Group=crew-execution
+SupplementaryGroups=crew-runtime-api crew-broker-api crew-workspace-api
+WorkingDirectory=/opt/crew/current
+RuntimeDirectory=crew-runtime
+RuntimeDirectoryMode=0750
+ExecStart=/opt/crew/runtime/bin/job-runtime-launch /var/lib/crew/runtime-state /opt/crew/runtime/bin/node /opt/crew/current/src/service/job-runtime-service.ts /etc/crew/runtime.json
+UMask=0077
+Restart=on-failure
+RestartSec=5s
+KillMode=control-group
+TimeoutStopSec=60s
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+ReadWritePaths=/var/lib/crew/runtime-state /run/crew-runtime /run/user/2001
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

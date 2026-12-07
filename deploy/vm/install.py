@@ -1,0 +1,200 @@
+#!/usr/bin/env python3
+"""Stage an immutable Crew release and render services; never start services."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tarfile
+import tempfile
+import uuid
+
+
+def digest(path):
+    with path.open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def records(directory):
+    result = {}
+    for path in sorted(directory.rglob('*')):
+        name = path.relative_to(directory).as_posix()
+        if name == '.release.json':
+            continue
+        if path.is_symlink():
+            result[name] = {'link': os.readlink(path)}
+        elif path.is_file():
+            result[name] = {'sha256': digest(path), 'mode': path.stat().st_mode & 0o777}
+        elif path.is_dir():
+            result[name] = {'directoryMode': path.stat().st_mode & 0o777}
+        else:
+            raise ValueError('Unexpected release entry')
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--root', required=True, type=Path, help='VM / or an owned temporary staging root')
+    parser.add_argument('--source', required=True, type=Path, help='Checkout containing the reviewed commit')
+    parser.add_argument('--commit', required=True, help='Exact reviewed commit SHA')
+    parser.add_argument('--tools', required=True, type=Path, help='Verified install-tools.py prefix')
+    parser.add_argument('--installation-id', required=True, type=uuid.UUID)
+    parser.add_argument('--hostname', required=True)
+    args = parser.parse_args()
+    if not re.fullmatch(r'[a-f0-9]{40}', args.commit):
+        parser.error('--commit must be a full commit SHA')
+    if (not re.fullmatch(r'(?=.{1,253}$)[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?', args.hostname)
+            or '.' not in args.hostname or '..' in args.hostname):
+        parser.error('A public operator-controlled hostname is required')
+    root = args.root.absolute()
+    root.mkdir(parents=True, exist_ok=True)
+    if root.resolve() != root or (root == Path('/') and os.geteuid() != 0):
+        raise ValueError('Installation requires a real root directory and its owner')
+
+    def directory(relative):
+        current = root
+        for component in Path(relative).parts:
+            current = current / component
+            if current.is_symlink():
+                raise ValueError('Managed installation directories cannot be symbolic links')
+            current.mkdir(exist_ok=True, mode=0o755)
+            info = current.stat()
+            if not current.is_dir() or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+                raise ValueError('Managed installation directories require protected ownership')
+        return current
+
+    directory('var/lib/crew')
+    public = root / 'var/lib/crew/deployment.json'
+    if public.is_symlink():
+        raise ValueError('The deployment record cannot be a symbolic link')
+    if public.exists():
+        previous = json.loads(public.read_text())
+        if previous['installationId'] != str(args.installation_id) or previous['hostname'] != args.hostname:
+            raise ValueError('An installation identity or hostname cannot be replaced by an update')
+    # Verify every downloaded tool before using it or recording its path.
+    directory('var/cache/crew/tools')
+    installed = subprocess.run(['/usr/bin/python3', str(Path(__file__).with_name('install-tools.py')),
+        '--prefix', str(args.tools.resolve()), '--cache', str(root / 'var/cache/crew/tools')],
+        check=True, capture_output=True, text=True)
+    commands = dict(line.split('=', 1) for line in installed.stdout.splitlines())
+    node = Path(commands['node'])
+    release_path = Path('/opt/crew/releases') / args.commit
+    release = root / release_path.relative_to('/')
+    directory('opt/crew/releases')
+    if release.is_symlink():
+        raise ValueError('Immutable release directories cannot be symbolic links')
+    if release.exists():
+        marker = json.loads((release / '.release.json').read_text())
+        if marker['commit'] != args.commit or marker['tree'] != records(release):
+            raise ValueError('Existing immutable release differs; preserve it for inspection')
+    else:
+        with tempfile.TemporaryDirectory(dir=release.parent, prefix='.release-') as temporary:
+            staging = Path(temporary) / 'source'
+            staging.mkdir(mode=0o755)
+            archive = Path(temporary) / 'source.tar'
+            with archive.open('wb') as output:
+                subprocess.run(['git', '-C', str(args.source), 'archive', '--format=tar', args.commit],
+                    stdout=output, stderr=subprocess.DEVNULL, check=True)
+            with tarfile.open(archive) as bundle:
+                bundle.extractall(staging, filter='data')
+            build_home = Path(temporary) / 'home'
+            build_home.mkdir(mode=0o700)
+            environment = {'PATH': str(node.parent) + ':/usr/bin:/bin', 'HOME': str(build_home),
+                'LANG': 'C.UTF-8', 'npm_config_cache': str(root / 'var/cache/crew/npm')}
+            npm = node.parent.parent / 'lib/node_modules/npm/bin/npm-cli.js'
+            # Logs belong only to this private build directory. Shared output
+            # contains version receipts, never package/provider diagnostics.
+            logs = directory('var/lib/crew/install-logs')
+            log_path = logs / (args.commit + '.log')
+            if log_path.is_symlink():
+                raise ValueError('Installation logs cannot be symbolic links')
+            descriptor = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+            os.fchmod(descriptor, 0o600)
+            with os.fdopen(descriptor, 'wb') as log:
+                for command in [['ci', '--ignore-scripts', '--no-audit', '--no-fund'], ['run', 'build']]:
+                    subprocess.run([node, npm, *command], cwd=staging, env=environment,
+                        stdout=log, stderr=subprocess.STDOUT, check=True, timeout=900)
+            # Archive modes can inherit a group-writable checkout umask.
+            for path in staging.rglob('*'):
+                if not path.is_symlink():
+                    path.chmod(path.stat().st_mode & 0o755)
+            marker = {'version': 1, 'commit': args.commit, 'tree': records(staging)}
+            (staging / '.release.json').write_text(json.dumps(marker, sort_keys=True) + '\n')
+            (staging / '.release.json').chmod(0o644)
+            staging.rename(release)
+    runtime_path = Path('/opt/crew/runtime') / args.commit / 'bin'
+    runtime = root / runtime_path.relative_to('/')
+    directory(runtime.relative_to(root))
+    programs = {name: Path(path) for name, path in commands.items() if name != 'npm'}
+    for name in ('member-launch', 'job-workspace', 'job-runtime-launch', 'job-network-guard',
+                 'job-worker-lock', 'job-broker-launch', 'job-broker-service-launch',
+                 'job-git-push-guard', 'job-git-credential'):
+        programs[name] = release / '.proof/bin' / name
+    for name, source in programs.items():
+        destination = runtime / name
+        if destination.exists():
+            if destination.is_symlink() or digest(destination) != digest(source) or destination.stat().st_mode & 0o777 != 0o555:
+                raise ValueError('A versioned runtime program differs; preserve it for inspection')
+        else:
+            shutil.copyfile(source, destination)
+            destination.chmod(0o555)
+    templates = release / 'deploy/vm'
+    managed = {}
+
+    def write(relative, content, mode=0o644):
+        destination = root / relative
+        directory(destination.parent.relative_to(root))
+        if destination.is_symlink():
+            raise ValueError('A managed installation file cannot be a symbolic link')
+        if not destination.exists() or destination.read_bytes() != content:
+            with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as output:
+                temporary = Path(output.name)
+                try:
+                    output.write(content)
+                    output.flush()
+                    os.fsync(output.fileno())
+                    temporary.chmod(mode)
+                    temporary.replace(destination)
+                finally:
+                    temporary.unlink(missing_ok=True)
+        elif destination.stat().st_mode & 0o777 != mode:
+            raise ValueError('A managed installation file has unexpected permissions')
+        managed[relative] = hashlib.sha256(content).hexdigest()
+
+    for template in sorted(templates.glob('*.service')):
+        content = template.read_text().replace('/opt/crew/current', str(release_path)).replace('/opt/crew/runtime/bin', str(runtime_path))
+        write('etc/systemd/system/' + template.name, content.encode())
+    write('usr/lib/sysusers.d/crew.conf', (templates / 'crew-accounts.conf').read_bytes())
+    write('usr/lib/tmpfiles.d/crew.conf', (templates / 'crew-directories.conf').read_bytes())
+    # Public, non-secret Caddy configuration. Immediate flushing preserves SSE;
+    # no short response timeout terminates an otherwise healthy event stream.
+    caddy = f'''{{
+    admin off
+}}
+{args.hostname} {{
+    reverse_proxy 127.0.0.1:8080 {{
+        flush_interval -1
+        transport http {{
+            dial_timeout 5s
+        }}
+    }}
+}}
+'''
+    write('etc/crew/public/Caddyfile', caddy.encode())
+    manifest = {'version': 1, 'installationId': str(args.installation_id), 'hostname': args.hostname,
+        'applicationCommit': args.commit, 'lockfileSha256': digest(release / 'package-lock.json'),
+        'release': str(release_path), 'runtime': str(runtime_path),
+        'tools': {name: digest(runtime / name) for name in programs}, 'managedFiles': managed,
+        'servicesActivated': False, 'runtimeQualified': False}
+    write('var/lib/crew/deployment.json', (json.dumps(manifest, sort_keys=True, indent=2) + '\n').encode())
+    print(json.dumps({'applicationCommit': args.commit, 'servicesActivated': False, 'runtimeQualified': False}))
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except Exception:
+        raise SystemExit('Crew installation failed; existing credentials and retained state were preserved')

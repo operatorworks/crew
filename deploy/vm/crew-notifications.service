@@ -1,0 +1,33 @@
+[Unit]
+Description=Crew APNs delivery worker
+After=postgresql.service
+Requires=postgresql.service
+ConditionPathExists=/etc/crew/notifications.json
+ConditionPathExists=/etc/crew/notifications.env
+ConditionPathExists=/etc/crew/apns.p8
+
+[Service]
+User=crew-notifications
+Group=crew-notifications
+WorkingDirectory=/opt/crew/current
+EnvironmentFile=/etc/crew/notifications.env
+LoadCredential=notifications.json:/etc/crew/notifications.json
+LoadCredential=apns.p8:/etc/crew/apns.p8
+ExecStart=/opt/crew/runtime/bin/node src/service/notification-worker.ts ${CREDENTIALS_DIRECTORY}/notifications.json
+UMask=0077
+Restart=on-failure
+RestartSec=5s
+KillMode=control-group
+TimeoutStopSec=30s
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target
