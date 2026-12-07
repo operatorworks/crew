@@ -2,7 +2,7 @@ import { runtimeAdoption } from "../../src/service/job-runtime-state.ts";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { createAssistantMessageEventStream,fauxAssistantMessage } from "@earendil-works/pi-ai";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm,readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -12,6 +12,7 @@ import { brokerRegistryIdentity } from "../../src/service/job-broker-process-con
 import { brokerWatchClaim } from "../../src/service/job-watch-broker-contract.ts";
 import { JobWatch } from "../../src/service/job-watch.ts";
 import { JobWatchResolutions } from "../../src/service/job-watch-resolutions.ts";
+import { watchResolutionRequest } from "../../src/service/job-watch-resolution-contract.ts";
 import { closeOwnerInteractions } from "../../src/service/job-owner-interactions.ts";
 import { modelFixture } from "./job-model-fixtures.ts";
 import { fauxToolCall } from "@earendil-works/pi-ai";
@@ -31,7 +32,16 @@ import { JobEpisodes } from "../../src/service/job-episodes.ts";
 import { JobCommands } from "../../src/service/job-commands.ts";
 import { JobQuestions } from "../../src/service/job-questions.ts";
 import { JobPublication } from "../../src/service/job-publication.ts";
-import { publicationToolRequests } from "@birbcrew/client/contract";
+import { advanceNativeFixture } from "./job-native-proposal-fixture.ts";
+import { watchWorkspaceFixture } from "./job-watch-workspace-fixture.ts";
+import { qualifyWatchedCandidate } from "./job-watch-qualification-fixture.ts";
+import { qualifyNativeCommit } from "./job-publication-commit-fixture.ts";
+import { qualifyNativePush } from "./job-publication-push-fixture.ts";
+import { candidateManifest } from "../../src/service/job-candidate-contract.ts";
+import { qualifyNativeFreeze } from "./job-publication-freeze-fixture.ts";
+import { prepareCandidateSource } from "../../src/service/job-candidate-source.ts";
+import { deliverCodingResult } from "../../src/service/job-coding-results.ts";
+import { publicationToolRequests,workspaceToolRequests } from "@birbcrew/client/contract";
 import { localEpisodeCapture } from "./job-episode-fixtures.ts";
 
 test("finding evidence cannot create repair authority in an ordinary Native batch",async t=>{
@@ -66,9 +76,9 @@ test("a watch row without acknowledged publication history cannot authorize a ph
 // handles, nonces and removal certificates are controlled SQL inputs. Summary
 // and final model workers have actual confined process and termination receipts.
 test("watch launch authority commits once, preserves spent claims, and requires result acknowledgment before slot reuse",async t=>{
-  for(const interaction of ["question","approval","question_limit","summary_success","summary_spent","summary_limit","capture_block","resolution","summary_auto","summary_auto_stale"] as const)await t.test(interaction,async t=>{
+  for(const interaction of ["question","approval","question_limit","summary_success","summary_spent","summary_limit","capture_block","resolution","summary_auto","summary_auto_stale","repair"] as const)await t.test(interaction,async t=>{
   let exercised=false;
-  await qualifyNativeCheckout(t,checkoutScenarios[0],undefined,async ({f,watch,scope,selectPlainResponse,selectInteractionResponse,runWatched,continueWatched})=>{
+  await qualifyNativeCheckout(t,checkoutScenarios[0],undefined,async ({f,watch,scope,repair,selectPlainResponse,selectInteractionResponse,runWatched,continueWatched})=>{
     exercised=true;
     const starts=new JobPhysicalStarts(f.pool),watches=new JobWatch(),key={ownerId:watch.ownerId,jobId:watch.jobId,watchId:watch.watchId};
     const {rows:[epoch]}=await f.pool.query(`SELECT installation_id AS "installationId",instance_id AS "instanceId" FROM birbcrew_ts.recovery_control WHERE singleton`);
@@ -179,7 +189,7 @@ test("watch launch authority commits once, preserves spent claims, and requires 
         SELECT profile,$2::jsonb FROM birbcrew_ts.coding_jobs WHERE job_id=$1 ON CONFLICT(profile_id) DO UPDATE SET descriptor=excluded.descriptor,checked_at=clock_timestamp()`,
       [key.jobId,JSON.stringify({readiness:"ready",provider:f.profile.model.provider,modelId:f.profile.model.id})]);
     });
-    const binding=watch.registration.binding,registered=binding.registration,head="a".repeat(40),timestamp="2026-12-06T00:00:00Z";
+    const binding=watch.registration.binding,registered=binding.registration,head=interaction==="repair"?repair.manifest.commit.hex:"a".repeat(40),timestamp="2026-12-06T00:00:00Z";
     const name=`${binding.repository.owner}/${binding.repository.name}`,repo={id:registered.repositoryId,full_name:name};
     const collection=jobWatchCollection.parse({cache:{bindingDigest:canonicalDigest(binding),updatedThrough:null,pages:[]},pollIntervalMs:0,
       feeds:{pull:{id:registered.id,number:registered.number,node_id:registered.nodeId,state:"open",draft:true,title:"Registered PR",body:"Untrusted description",user:{id:1,login:"agent"},
@@ -187,7 +197,8 @@ test("watch launch authority commits once, preserves spent claims, and requires 
         created_at:timestamp,updated_at:timestamp,merged_at:null},reviews:[{id:10,user:{id:2,login:"reviewer"},body:"Please fix the failing test.",state:"CHANGES_REQUESTED",submitted_at:timestamp,
           commit_id:head,html_url:`https://github.com/${name}/pull/${registered.number}#pullrequestreview-10`,pull_request_url:`https://api.github.com/repos/${name}/pulls/${registered.number}`}],
         inline:[],conversation:[],checks:[],statuses:[]}});
-    if(interaction==="resolution")collection.feeds.reviews.push({...collection.feeds.reviews[0],id:11,body:"Please explain the separate design decision."});
+    if(interaction==="resolution" || interaction==="repair")collection.feeds.reviews.push({...collection.feeds.reviews[0],id:11,
+      html_url:`https://github.com/${name}/pull/${registered.number}#pullrequestreview-11`,body:"Please explain the separate design decision."});
     async function observe(slotEpoch:number){
       const value=await reserve(slotEpoch);assert.equal((await starts.claimWatchRead(value)).kind,"claimed");
       await f.store.transaction(db=>watches.recordRead(db,{...key,readId:value.target.readId,collection}));
@@ -269,14 +280,142 @@ test("watch launch authority commits once, preserves spent claims, and requires 
     assert.deepEqual(execution.origin,{kind:"watch_repair",watchId:watch.watchId,cycleId:admission.cycle.cycleId});
     await assert.rejects(f.pool.query("UPDATE birbcrew_ts.job_executions SET watch_cycle_id=NULL WHERE worker_id=$1",[execution.workerId]),/immutable watch execution origin/);
     let active={ownerId:key.ownerId,jobId:key.jobId,generation:execution.generation,workerId:execution.workerId};
-    async function nextWatchedExecution(){
+    async function releaseWatchedExecution(){
       const termination={...f.proof,workerId:execution.workerId};
       await f.store.transaction(db=>f.executions.prepareRelease(db,{...active,termination}));
       await f.store.transaction(db=>f.executions.release(db,{...active,termination,installationId:identity.installationId,
         effects:controlledCleanup({installationId:identity.installationId,jobId:key.jobId,generation:execution.generation,adoptionId:execution.adoptionId})}));
-      const next=await f.store.transaction(db=>f.executions.acquireWatch(db,{ownerId:key.ownerId,jobId:key.jobId,cycleId}));
+    }
+    async function nextWatchedExecution(nextCycleId=cycleId){
+      await releaseWatchedExecution();
+      const next=await f.store.transaction(db=>f.executions.acquireWatch(db,{ownerId:key.ownerId,jobId:key.jobId,cycleId:nextCycleId}));
       assert.equal(next.kind,"acquired");if(next.kind!=="acquired")assert.fail();execution=next.execution;
       active={ownerId:key.ownerId,jobId:key.jobId,generation:execution.generation,workerId:execution.workerId};
+    }
+    if(interaction==="repair"){
+      let repairCycleId=cycleId,readSequence=4,retainedRepairFacts="";
+      const command="set -eu; cat tracked.txt; printf 'Repaired selected source\\n' > tracked.txt; test \"$(cat tracked.txt)\" = 'Repaired selected source'; printf 'repair workspace check passed\\n'";
+      const workspace=watchWorkspaceFixture({f,installationId:identity.installationId,root:repair.root,command});
+      async function prepareRepairScope(){
+        await workspace.adopt(execution);
+        await f.store.transaction(db=>f.executions.recordBrokerWorkspace(db,{...active,installationId:identity.installationId,preparation:{
+          version:1,jobId:key.jobId,generation:execution.generation,adoptionId:execution.adoptionId,identity,
+          workspaceLeaseDigest:repair.workspaceLeaseDigest,preparedAt:new Date().toISOString()}}));
+      }
+      await workspace.adopt(execution);
+      const request=workspaceToolRequests.command.parse({kind:"command",cwd:".",command,purpose:"test",timeoutMs:5000});
+      repair.propose([{id:"repair-workspace-command",request}]);
+      const {next,episodeId}=await advanceNativeFixture({f,scope:active});assert.equal(next.kind,"proposed");
+      const call={...jobKey,generation:execution.generation,episodeId,nativeCallId:"repair-workspace-command",request};
+      const operation=await workspace.relay.advance(call);assert.equal(operation.state.kind,"completed");
+      await f.store.transaction(db=>deliverCodingResult(db,{...jobKey,generation:execution.generation,operationId:operation.operationId,attemptId:operation.attemptId}));
+      await workspace.relay.releaseResult({...jobKey,generation:execution.generation,operationId:operation.operationId});
+      assert.equal((await workspace.relay.advance(call)).operationId,operation.operationId);assert.equal(workspace.dispatches,1);
+      assert.equal(await readFile(join(repair.root,"workspace/tracked.txt"),"utf8"),"Repaired selected source\n");
+      await nextWatchedExecution();
+      await prepareRepairScope();
+      const source=await f.store.transaction(db=>prepareCandidateSource(db,{...jobKey,generation:execution.generation}));
+      repair.propose([{id:"repair-freeze",request:publicationToolRequests.freeze_candidate.parse({kind:"freeze_candidate",newPaths:[]})}]);
+      const candidate=await qualifyNativeFreeze({f,scope:active,source,manifest:repair.manifest,root:repair.root,
+        epoch:{installationId:identity.installationId,instanceId:identity.instanceId},preparationOverflow:false,mode:"repair"});
+      assert.ok(candidate);assert.notEqual(candidate.treeDigest,repair.manifest.treeDigest);
+      const candidateId=candidate.candidateId;
+      assert.equal(await readFile(join(repair.root,"workspace/tracked.txt"),"utf8"),"Repaired selected source\n");
+      await nextWatchedExecution(repairCycleId);await prepareRepairScope();
+      async function syncRepairScope(){
+        const current=await f.store.transaction(db=>f.executions.get(db,jobKey));assert.ok(current);
+        assert.equal(current.origin.kind,"watch_repair");if(current.origin.kind!=="watch_repair")assert.fail();
+        assert.equal(current.origin.cycleId,repairCycleId);execution=current;
+        active={...jobKey,generation:current.generation,workerId:current.workerId};
+      }
+      async function withinRepairAllowance<T>(action:()=>Promise<T>):Promise<T>{
+        for(let attempt=0;attempt<6;attempt++){
+          try{const result=await action();await syncRepairScope();return result;}
+          catch(error){
+            if(!(error instanceof WatchModelRefused) || error.refusal.reason!=="token_limit")throw error;
+            await syncRepairScope();
+            await releaseWatchedExecution();await controller.tick(jobKey,tickContext);
+            assert.equal((await f.store.transaction(db=>watches.cycle(db,{...key,cycleId:repairCycleId}))).state,"token_limit");
+            await f.pool.query("UPDATE birbcrew_ts.job_watches SET retry_due_at=clock_timestamp()-interval '1 second' WHERE watch_id=$1",[watch.watchId]);
+            let fresh=await observe(++readSequence),admitted=await f.store.transaction(db=>watches.admit(db,{...key,readId:fresh.target.readId}));
+            if(admitted.kind==="budget_wait"){
+              const beforeWait=f.requests();await controller.tick(jobKey,tickContext);assert.equal(f.requests(),beforeWait);
+              await f.pool.query("UPDATE birbcrew_ts.job_watch_cycles SET consumed_at=clock_timestamp()-interval '25 hours' WHERE finished_at IS NOT NULL");
+              await f.pool.query("UPDATE birbcrew_ts.job_watches SET budget_reset_at=clock_timestamp()-interval '1 second' WHERE watch_id=$1",[watch.watchId]);
+              fresh=await observe(++readSequence);admitted=await f.store.transaction(db=>watches.admit(db,{...key,readId:fresh.target.readId}));
+            }
+            assert.equal(admitted.kind,"cycle");if(admitted.kind!=="cycle")assert.fail();repairCycleId=admitted.cycle.cycleId;
+            const predecessor=(await f.store.transaction(db=>f.jobs.get(db,key.ownerId,key.jobId))).activeEpisode;
+            selectPlainResponse(`Retain the original acme/widget repair goal and pending review finding. The workspace edit and immutable candidate ${candidateId} are confirmed. ${retainedRepairFacts} Preserve these exact operation outcomes for qualification and publication.`);
+            await controller.tick(jobKey,tickContext);
+            assert.notEqual((await f.store.transaction(db=>f.jobs.get(db,key.ownerId,key.jobId))).activeEpisode,predecessor);
+            assert.equal(await readFile(join(repair.root,"workspace/tracked.txt"),"utf8"),"Repaired selected source\n");
+            assert.equal((await f.store.transaction(db=>watches.beginCycle(db,jobKey))).kind,"cycle");
+            const acquired=await f.store.transaction(db=>f.executions.acquireWatch(db,{...jobKey,cycleId:repairCycleId}));
+            assert.equal(acquired.kind,"acquired");if(acquired.kind!=="acquired")assert.fail();execution=acquired.execution;
+            active={...jobKey,generation:execution.generation,workerId:execution.workerId};await prepareRepairScope();
+          }
+        }
+        assert.fail("Owned repair did not progress within its bounded retries");
+      }
+      const qualificationCommand="set -eu; test \"$(cat tracked.txt)\" = 'Repaired selected source'; printf 'checked frozen repair\\n'";
+      const checked=await withinRepairAllowance(async()=>{
+        repair.propose([{id:"repair-qualify",request:publicationToolRequests.qualify_candidate.parse({kind:"qualify_candidate",candidateId:candidate.candidateId,
+          check:{kind:"run",name:"Repaired source check",command:qualificationCommand,cwd:".",timeoutMs:5000}})}]);
+        return qualifyWatchedCandidate({f,scope:active,root:repair.root,command:qualificationCommand,claim:value=>starts.claim(value)});
+      });
+      assert.deepEqual(checked.reports.map(report=>report.status),["passed"]);
+      const reportIds=checked.reports.map(report=>report.reportId);
+      retainedRepairFacts=`Passed candidate qualification reports: ${reportIds.join(", ")}.`;
+      const manifest=candidateManifest.parse(JSON.parse(await readFile(join(repair.root,"candidates",candidateId+".json"),"utf8")));
+      const committed=await withinRepairAllowance(async()=>{
+        repair.propose([{id:"repair-commit",request:publicationToolRequests.commit_candidate.parse({kind:"commit_candidate",candidateId,reportIds,message:"Fix the admitted PR review finding"})}]);
+        return qualifyNativeCommit({f,scope:active,epoch:{installationId:identity.installationId,instanceId:identity.instanceId},candidateId,reportIds,manifest,mode:"repair"});
+      });
+      assert.equal(committed.source.treeDigest,candidate.treeDigest);
+      retainedRepairFacts+=` Local qualified commit ID: ${committed.operationId}.`;
+      const {rows:findings}=await f.pool.query<{key_digest:string}>("SELECT key_digest FROM birbcrew_ts.job_watch_findings WHERE watch_id=$1 AND resolution='pending' ORDER BY external_id",[watch.watchId]);
+      assert.equal(findings.length,2);
+      const resolution=watchResolutionRequest.parse({kind:"record_feedback_resolution",publication:{kind:"commit",commitId:committed.operationId,findings:[
+        {keyDigest:findings[0].key_digest,explanation:"The selected qualified commit repairs this finding.",paths:["tracked.txt"]},
+        {keyDigest:findings[1].key_digest,explanation:"This unchanged path cannot prove the other finding was fixed.",paths:["new.txt"]},
+      ]}});
+      async function freshPublicationRead(operation:Awaited<ReturnType<JobOperations["get"]>>){
+        const state=await f.store.transaction(db=>watches.get(db,key));assert.ok(state.activeReadId);
+        const read=await f.store.transaction(db=>watches.read(db,{...key,readId:state.activeReadId}));assert.equal(read.purpose,"publication");
+        assert.equal((await f.pool.query("SELECT publication_operation_id FROM birbcrew_ts.job_watch_reads WHERE read_id=$1",[read.readId])).rows[0].publication_operation_id,operation.operationId);
+        const claim=brokerWatchClaim.parse({version:1,target:{...key,readId:read.readId,sequence:read.sequence,requestDigest:read.requestDigest,
+          registrationDigest:canonicalDigest(watch.registration)},identity,slot:0,epoch:++readSequence,nonce:randomBytes(32).toString("hex"),handleDigest:randomBytes(32).toString("hex")});
+        assert.equal((await starts.claimWatchRead(claim)).kind,"claimed");
+        await f.store.transaction(db=>watches.recordRead(db,{...key,readId:read.readId,collection}));
+        const inspected=await starts.inspectWatchRead({target:claim.target,identity}),certificateDigest="d".repeat(64);
+        await starts.retireWatchRead({claim,certificateDigest,acknowledgmentDigest:inspected.observationDigest});
+        await f.store.transaction(db=>watches.acknowledgeRetirement(db,{target:claim.target,certificateDigest}));
+      }
+      const pushed=await withinRepairAllowance(async()=>{
+        repair.propose([{id:"repair-push",request:publicationToolRequests.push_commit.parse({kind:"push_commit",commitId:committed.operationId})},
+          {id:"repair-resolve",request:resolution}]);
+        return qualifyNativePush({f,scope:active,epoch:{installationId:identity.installationId,instanceId:identity.instanceId},
+          baseManifest:repair.manifest,targetManifest:committed.source,approval:"none",test:t,prewriteRefusal:false,
+          repair:{freshRead:freshPublicationRead,resolutionCallId:"repair-resolve"}});
+      });
+      assert.equal(pushed.published,true);if(!pushed.published)assert.fail();
+      const currentEpisode=(await f.store.transaction(db=>f.jobs.get(db,key.ownerId,key.jobId))).activeEpisode;
+      const resolver=new JobWatchResolutions(),record={...jobKey,generation:execution.generation,episodeId:currentEpisode,nativeCallId:"repair-resolve",action:"record"};
+      await f.store.transaction(db=>resolver.record(db,record));
+      const {rows:resolved}=await f.pool.query("SELECT resolution,evidence FROM birbcrew_ts.job_watch_findings WHERE watch_id=$1 ORDER BY external_id",[watch.watchId]);
+      assert.deepEqual(resolved.map(finding=>finding.resolution),["addressed","pending"]);
+      assert.equal(resolved[0].evidence.publicationOperationId,pushed.operationId);
+      const {rows:[retained]}=await f.pool.query("SELECT source FROM birbcrew_ts.job_watch_resolution_sources WHERE operation_id=$1",[pushed.operationId]);
+      assert.deepEqual(retained.source.changedPaths,["tracked.txt"]);
+      const tools=(await f.store.transaction(db=>watches.cycle(db,{...key,cycleId:repairCycleId}))).reservedTools;
+      await f.store.transaction(db=>resolver.record(db,record));
+      assert.equal((await f.store.transaction(db=>watches.cycle(db,{...key,cycleId:repairCycleId}))).reservedTools,tools);
+      assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_operations WHERE watch_cycle_id IS NOT NULL AND kind='push_commit' AND state->>'kind'='completed'")).rows[0].n,1);
+      await releaseWatchedExecution();
+      const settled=await f.store.transaction(db=>watches.settleCycle(db,jobKey));
+      assert.equal(settled.kind,"finished");if(settled.kind!=="finished")assert.fail();assert.equal(settled.outcome,"completed");
+      return;
     }
     // Logical accounting probes use the unused cycle and roll back together.
     // They cannot consume the subsequent real Native repair's allowance.

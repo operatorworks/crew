@@ -30,12 +30,18 @@ import { githubPull, githubConversationComment } from "../../src/service/job-git
 import { metadataReconciledCompletion, metadataReconciledRetirement, pushReadTarget } from "../../src/service/job-publication-readback-contract.ts";
 import { exerciseMetadataReadbackJournal, recoverCommittedMetadata } from "./job-metadata-readback-sql-fixture.ts";
 import type { WatchResolutionPublication } from "../../src/service/job-watch-resolution-contract.ts";
+import type { gitSourceTree } from "../../src/service/job-git-source-tree.ts";
+import type { parseCodingProposal } from "../../src/service/job-tool-catalog.ts";
 
 type Fixture = Awaited<ReturnType<typeof modelFixture>>;
+export type NativeRepairCall={id:string;request:ReturnType<typeof parseCodingProposal>};
+export type NativeRepairProposal=readonly[NativeRepairCall,...NativeRepairCall[]];
+export type NativeRepairSeed={root:string;workspaceLeaseDigest:string;manifest:z.infer<typeof gitSourceTree>;propose(calls:NativeRepairProposal):void};
 export type WatchInteractionResponse={kind:"question";question:string}|{kind:"approval";request:z.infer<typeof publicationToolRequests.read_github_issue>}|
   {kind:"resolution";publication:WatchResolutionPublication};
 export type MetadataWatchProbe = (input: { f: Fixture; watch: Awaited<ReturnType<JobWatch["get"]>>; scope:Fixture["scope"];
-  selectPlainResponse():void;
+  repair:NativeRepairSeed;
+  selectPlainResponse(text?:string):void;
   selectInteractionResponse(response:WatchInteractionResponse):void;
   runWatched(request:MetadataRequest,execution:JobExecution):Promise<JobOperation>;
   continueWatched(operation:JobOperation):Promise<JobOperation> }) => Promise<void>;
@@ -45,7 +51,7 @@ export type MetadataRequest = z.infer<typeof publicationToolRequests.read_public
  * against owned TLS. Physical handles/death remain controlled SQL fixtures;
  * this is not qualification of an actual Native broker process scope. */
 export async function qualifyNativeMetadata(input: { f: Fixture; scope: Fixture["scope"]; epoch: { installationId: string; instanceId: string };
-  test: TestContext; recoverLostWrites?: boolean;physical?:import("./job-publication-push-fixture.ts").PhysicalPublicationFixture; watchProbe?: MetadataWatchProbe;pullNumber?:number;body?:string;minimalWatch?:boolean;proposePlainResponse():void;proposeInteractionResponse(response:WatchInteractionResponse):void; propose(request: MetadataRequest, nativeCallId: string): void }) {
+  test: TestContext; repair:NativeRepairSeed; recoverLostWrites?: boolean;physical?:import("./job-publication-push-fixture.ts").PhysicalPublicationFixture; watchProbe?: MetadataWatchProbe;pullNumber?:number;body?:string;minimalWatch?:boolean;proposePlainResponse(text?:string):void;proposeInteractionResponse(response:WatchInteractionResponse):void; propose(request: MetadataRequest, nativeCallId: string): void }) {
   const { f, epoch } = input, key = { ownerId: input.scope.ownerId, jobId: input.scope.jobId }, starts = new JobPhysicalStarts(f.pool);
   const pullNumber=z.int().positive().max(10000).parse(input.pullNumber??17);
   let scope = input.scope, ordinal = 0, dispatches = 0, failRead = false;
@@ -252,7 +258,7 @@ export async function qualifyNativeMetadata(input: { f: Fixture; scope: Fixture[
     return operation;
   }
   async function probe(watch:Awaited<ReturnType<JobWatch["get"]>>){
-    await input.watchProbe?.({f,watch,scope,selectPlainResponse:input.proposePlainResponse,selectInteractionResponse:input.proposeInteractionResponse,runWatched:run,async continueWatched(operation){
+    await input.watchProbe?.({f,watch,scope,repair:input.repair,selectPlainResponse:input.proposePlainResponse,selectInteractionResponse:input.proposeInteractionResponse,runWatched:run,async continueWatched(operation){
     assert.equal(operation.origin.kind,"native");if(operation.origin.kind!=="native" || operation.generation===null)assert.fail();
     const request=publicationToolRequests.reply_to_pr.parse(operation.input);
     const saved=await relay.advance({...key,generation:operation.generation,episodeId:operation.episodeId,nativeCallId:operation.origin.nativeCallId,request});

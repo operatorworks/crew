@@ -19,35 +19,31 @@ import { gitSourceTree, gitSourceTreeReceiptFor, gitSourceTreeRequest } from "..
 import { brokerResourcePolicy } from "../../src/service/job-broker-launch-contract.ts";
 import { brokerWorkerFacts, brokerWorkerResult } from "../../src/service/job-broker-facts.ts";
 import { physicalStartTarget } from "../../src/service/job-physical-start-contract.ts";
-import { parseCodingCheckpoint } from "../../src/service/pi-coding-state.ts";
-import { runCodingPiSegment } from "../../src/service/pi-coding.ts";
+import { advanceNativeFixture,type NativeFixtureScope } from "./job-native-proposal-fixture.ts";
 import { deliverCodingResult } from "../../src/service/job-coding-results.ts";
 
 type Fixture = Awaited<ReturnType<typeof modelFixture>>;
 /** Native proposals and SQL reservation, source selection, nonce, completion,
  * delivery and retirement are real. Broker process metadata is controlled;
  * actual Git import and process isolation have separate runtime proofs. */
-export async function qualifyNativeCommit(input: { f: Fixture; scope: Fixture["scope"]; epoch: { installationId: string; instanceId: string };
+export async function qualifyNativeCommit(input: { f: Fixture; scope: NativeFixtureScope; epoch: { installationId: string; instanceId: string };
   candidateId: string; reportIds: string[]; manifest: z.infer<typeof candidateManifest>;
-  readConfiguration?:Parameters<typeof collectGitConfiguration>[1] }) {
-  const { f, epoch } = input, key = { ownerId: input.scope.ownerId, jobId: input.scope.jobId }, before = f.requests();
+  readConfiguration?:Parameters<typeof collectGitConfiguration>[1];mode?:"boundaries"|"repair" }) {
+  const { f, epoch } = input, key = { ownerId: f.scope.ownerId, jobId: f.scope.jobId }, before = f.requests();
+  assert.equal(input.scope.ownerId,key.ownerId);assert.equal(input.scope.jobId,key.jobId);
   const old = await f.store.transaction(db => f.executions.get(db,key)); assert.ok(old);
   const workspace=await f.store.transaction(db=>f.executions.brokerWorkspace(db,input.scope));assert.ok(workspace);
   const termination = { ...f.proof, workerId: input.scope.workerId };
   await f.store.transaction(db => f.executions.prepareRelease(db,{ ...input.scope, termination }));
   await f.store.transaction(db => f.executions.release(db,{ ...input.scope, termination, installationId: epoch.installationId,
     effects: controlledCleanup({ installationId: epoch.installationId, jobId: key.jobId, generation: input.scope.generation, adoptionId: old.adoptionId }) }));
-  const acquired = await f.store.transaction(db => f.executions.acquire(db,key)); assert.ok(acquired.kind === "acquired");
+  const acquired = await f.store.transaction(db => old.origin.kind==="watch_repair"?
+    f.executions.acquireWatch(db,{...key,cycleId:old.origin.cycleId}):f.executions.acquire(db,key)); assert.ok(acquired.kind === "acquired");
   const execution = acquired.execution, scope = { ...key, generation: execution.generation, workerId: execution.workerId };
   await f.store.transaction(db => f.executions.recordBrokerWorkspace(db,{ ...scope, installationId: epoch.installationId,
     preparation: { version: 1, jobId: key.jobId, generation: scope.generation, adoptionId: execution.adoptionId,
       identity: { ...epoch, policyDigest: "e".repeat(64) }, workspaceLeaseDigest: workspace.workspaceLeaseDigest, preparedAt: new Date().toISOString() } }));
-  const segment = await f.store.transaction(db => f.models.reserve(db,{ ...scope, episodeId: f.input.episodeId })), modelTarget = { ...scope, segmentId: segment.segmentId };
-  assert.equal((await f.store.transaction(db => f.models.claimStart(db,modelTarget))).kind,"start");
-  const next = await runCodingPiSegment({ checkpoint: parseCodingCheckpoint(codingJson.read(await f.readCheckpoint())), segmentId: segment.segmentId,
-    signal: AbortSignal.timeout(10000) },f.profile); assert.ok(next.kind === "proposed");
-  await f.store.transaction(db => f.models.complete(db,{ ...modelTarget, checkpoint: next.checkpoint, text: next.text, usage: next.usage,
-    termination: { ...f.proof, workerId: scope.workerId } }));
+  const {next,episodeId}=await advanceNativeFixture({f,scope});assert.ok(next.kind === "proposed");
   assert.equal(f.requests(),before+1); assert.equal(next.proposals.length,1);
   const proposal = next.proposals[0]; assert.ok(proposal.request.kind === "commit_candidate");
   const selection = { ...key, generation: scope.generation, candidateId: input.candidateId, reportIds: input.reportIds };
@@ -55,7 +51,7 @@ export async function qualifyNativeCommit(input: { f: Fixture; scope: Fixture["s
   const operations = new JobOperations(), starts = new JobPhysicalStarts(f.pool);
   // Check the database boundary before inserting the real proposal, so another
   // holding operation cannot conceal a malformed preparation's refusal.
-  await f.store.transaction(async db => {
+  if(input.mode!=="repair")await f.store.transaction(async db => {
     const operationId = randomUUID(), prepared = await new JobPublication().prepare(db,{ ...scope, operationId, request: proposal.request });
     assert.ok(prepared.kind === "prepared" && prepared.prepared.version === 2);
     for (const mutation of ["legacy", "candidate", "report", "parent", "author", "message", "binding", "retirement"] as const) {
@@ -73,7 +69,7 @@ export async function qualifyNativeCommit(input: { f: Fixture; scope: Fixture["s
       await assert.rejects(db.query(`INSERT INTO birbcrew_ts.job_operations(owner_id,job_id,episode_id,native_call_id,kind,operation_id,attempt_id,generation,
         input,input_digest,state,backend,capability,prepared_json,physical_start_protocol)
         VALUES($1,$2,$3,'commit-boundary','commit_candidate',$4,$5,$6,$7,$8,'{"kind":"reserved"}','broker','local_commit',$9,'sql_nonce_v1')`,
-      [key.ownerId,key.jobId,f.input.episodeId,operationId,randomUUID(),scope.generation,codingJson.stringify(proposal.request),canonicalDigest(proposal.request),canonical(corrupt)]),/commit/,mutation);
+      [key.ownerId,key.jobId,episodeId,operationId,randomUUID(),scope.generation,codingJson.stringify(proposal.request),canonicalDigest(proposal.request),canonical(corrupt)]),/commit/,mutation);
       await db.query("ROLLBACK TO SAVEPOINT commit_preparation_boundary"); await db.query("RELEASE SAVEPOINT commit_preparation_boundary");
     }
   });
@@ -124,7 +120,7 @@ export async function qualifyNativeCommit(input: { f: Fixture; scope: Fixture["s
       return { backend: "broker", attempt: retained };
     },
   } });
-  const request = { ...key, generation: scope.generation, episodeId: f.input.episodeId, nativeCallId: proposal.nativeCallId, request: proposal.request };
+  const request = { ...key, generation: scope.generation, episodeId: episodeId, nativeCallId: proposal.nativeCallId, request: proposal.request };
   const first = await relay.advance(request); assert.equal(first.state.kind,"uncertain");
   if (!retained) throw failure;
   const observed = operationEffectCompletion(first,{backend:"broker",attempt:retained});
@@ -153,5 +149,5 @@ export async function qualifyNativeCommit(input: { f: Fixture; scope: Fixture["s
   await relay.releaseResult({ ...key, generation: scope.generation, operationId: completed.operationId }); await relay.releaseResult({ ...key, generation: scope.generation, operationId: completed.operationId });
   const selected = await f.store.transaction(db => prepareCommitSource(db,selection));
   assert.equal(selected.parent.kind,"commit"); assert.equal(selected.parent.producer.operationId,completed.operationId);
-  assert.equal(dispatches,1); assert.ok(committedSource); return { scope, source: committedSource };
+  assert.equal(dispatches,1); assert.ok(committedSource); return { scope, source: committedSource,operationId:completed.operationId };
 }

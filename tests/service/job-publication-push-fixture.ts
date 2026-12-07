@@ -7,7 +7,7 @@ import { controlledCleanup } from "./job-effects-fixture.ts";
 import { canonical, canonicalDigest } from "../../src/service/canonical-json.ts";
 import { codingJson } from "../../src/service/coding-json.ts";
 import { exercisePublicationRenewalMaterial } from "./job-publication-renewal-fixture.ts";
-import { JobOperations } from "../../src/service/job-operations.ts";
+import { JobOperations,type JobOperation } from "../../src/service/job-operations.ts";
 import { JobPhysicalStarts } from "../../src/service/job-physical-start.ts";
 import { JobToolRelay } from "../../src/service/job-tool-relay.ts";
 import { JobPublication } from "../../src/service/job-publication.ts";
@@ -22,8 +22,7 @@ import { preparePublicationSource, preparePublishedPublicationSource } from "../
 import { preparePublicationObservationSource } from "../../src/service/job-publication-observation-source.ts";
 import { publicationSourceSelection, publishedPublicationSourceSelection } from "../../src/service/job-publication-source-contract.ts";
 import { physicalStartTarget } from "../../src/service/job-physical-start-contract.ts";
-import { parseCodingCheckpoint } from "../../src/service/pi-coding-state.ts";
-import { runCodingPiSegment } from "../../src/service/pi-coding.ts";
+import { advanceNativeFixture,type NativeFixtureScope } from "./job-native-proposal-fixture.ts";
 import { deliverCodingResult } from "../../src/service/job-coding-results.ts";
 import { exercisePushReadbackJournal } from "./job-push-readback-sql-fixture.ts";
 import { exerciseCommittedPushReadClaim, exerciseCommittedPushAdoption } from "./job-push-read-claim-fixture.ts";
@@ -38,18 +37,21 @@ export type PhysicalPublicationFixture = {
 
 /** Real Native proposals, SQL source/nonce/completion/delivery/ACK. Broker
  * process metadata and the remote write are controlled, not a Git proof. */
-export async function qualifyNativePush(input:{f:Fixture;scope:Fixture["scope"];epoch:{installationId:string;instanceId:string};
+export async function qualifyNativePush(input:{f:Fixture;scope:NativeFixtureScope;epoch:{installationId:string;instanceId:string};
   baseManifest:z.infer<typeof gitSourceTree>;targetManifest:z.infer<typeof gitSourceTree>;
-  readConfiguration?:Parameters<typeof collectGitConfiguration>[1];approval:"none"|"approve"|"reject"|"expire"|"paused"|"stop";test:TestContext;prewriteRefusal:boolean;independentRead?:boolean|"adopt"|"pause"|"stop";physical?:PhysicalPublicationFixture}) {
-  const {f,epoch} = input, key = {ownerId:input.scope.ownerId,jobId:input.scope.jobId}, before = f.requests();
-  async function nextScope(previous:Fixture["scope"]) {
+  readConfiguration?:Parameters<typeof collectGitConfiguration>[1];approval:"none"|"approve"|"reject"|"expire"|"paused"|"stop";test:TestContext;prewriteRefusal:boolean;independentRead?:boolean|"adopt"|"pause"|"stop";physical?:PhysicalPublicationFixture;
+  repair?:{freshRead(operation:JobOperation):Promise<void>;resolutionCallId?:string}}) {
+  const {f,epoch} = input, key = {ownerId:f.scope.ownerId,jobId:f.scope.jobId}, before = f.requests();
+  assert.equal(input.scope.ownerId,key.ownerId);assert.equal(input.scope.jobId,key.jobId);
+  async function nextScope(previous:NativeFixtureScope) {
   const old = await f.store.transaction(db => f.executions.get(db,key)); assert.ok(old);
   const workspace=await f.store.transaction(db=>f.executions.brokerWorkspace(db,previous));assert.ok(workspace);
   const termination = {...f.proof,workerId:previous.workerId};
   await f.store.transaction(db => f.executions.prepareRelease(db,{...previous,termination}));
   await f.store.transaction(db => f.executions.release(db,{...previous,termination,installationId:epoch.installationId,
     effects:controlledCleanup({installationId:epoch.installationId,jobId:key.jobId,generation:previous.generation,adoptionId:old.adoptionId})}));
-  const acquired = await f.store.transaction(db => f.executions.acquire(db,key)); assert.ok(acquired.kind === "acquired");
+  const acquired = await f.store.transaction(db => old.origin.kind==="watch_repair"?
+    f.executions.acquireWatch(db,{...key,cycleId:old.origin.cycleId}):f.executions.acquire(db,key)); assert.ok(acquired.kind === "acquired");
   const execution = acquired.execution, scope = {...key,generation:execution.generation,workerId:execution.workerId};
   await f.store.transaction(db => f.executions.recordBrokerWorkspace(db,{...scope,installationId:epoch.installationId,
     preparation:{version:1,jobId:key.jobId,generation:scope.generation,adoptionId:execution.adoptionId,identity:{...epoch,policyDigest:"e".repeat(64)},
@@ -57,14 +59,13 @@ export async function qualifyNativePush(input:{f:Fixture;scope:Fixture["scope"];
   return scope;
   }
   let scope = await nextScope(input.scope);
+  let episodeId=(await f.store.transaction(db=>f.jobs.get(db,key.ownerId,key.jobId))).activeEpisode;
   async function propose() {
-  const segment = await f.store.transaction(db => f.models.reserve(db,{...scope,episodeId:f.input.episodeId})), modelTarget = {...scope,segmentId:segment.segmentId};
-  assert.equal((await f.store.transaction(db => f.models.claimStart(db,modelTarget))).kind,"start");
-  const next = await runCodingPiSegment({checkpoint:parseCodingCheckpoint(codingJson.read(await f.readCheckpoint())),segmentId:segment.segmentId,
-    signal:AbortSignal.timeout(10000)},f.profile); assert.ok(next.kind === "proposed");
-  await f.store.transaction(db => f.models.complete(db,{...modelTarget,checkpoint:next.checkpoint,text:next.text,usage:next.usage,
-    termination:{...f.proof,workerId:scope.workerId}}));
-  assert.equal(next.proposals.length,1);return next.proposals[0];
+  const advanced=await advanceNativeFixture({f,scope});episodeId=advanced.episodeId;
+  const next=advanced.next;assert.ok(next.kind === "proposed");
+  assert.equal(next.proposals.length,input.repair?.resolutionCallId?2:1);
+  if(input.repair?.resolutionCallId){assert.equal(next.proposals[1].nativeCallId,input.repair.resolutionCallId);assert.equal(next.proposals[1].request.kind,"record_feedback_resolution");}
+  return next.proposals[0];
   }
   let proposal = await propose();assert.equal(f.requests(),before+1);assert.ok(proposal.request.kind === "push_commit"); const request = proposal.request;
   let read = await f.store.transaction(db => preparePublicationSource(db,{...key,generation:scope.generation,commitId:request.commitId}));
@@ -79,7 +80,7 @@ export async function qualifyNativePush(input:{f:Fixture;scope:Fixture["scope"];
     baseConfiguration:await collectGitConfiguration(input.baseManifest,input.readConfiguration ?? noFiles),targetConfiguration:await collectGitConfiguration(input.targetManifest,input.readConfiguration ?? noFiles)});
   const operations = new JobOperations(), starts = new JobPhysicalStarts(f.pool);
   if (input.approval !== "none") {
-    const original = {...key,generation:scope.generation,episodeId:f.input.episodeId,nativeCallId:proposal.nativeCallId,kind:request.kind,input:request,firstStart:"sql_nonce_v1"};
+    const original = {...key,generation:scope.generation,episodeId:episodeId,nativeCallId:proposal.nativeCallId,kind:request.kind,input:request,firstStart:"sql_nonce_v1"};
     if (input.approval === "expire") input.test.mock.timers.enable({apis:["Date"],now:Date.now()-25*60*60*1000});
     const blocked = await (async () => {try {return await f.store.transaction(db => operations.reserve(db,original,data));}
       finally {if (input.approval === "expire") input.test.mock.timers.reset();}})();
@@ -97,12 +98,12 @@ export async function qualifyNativePush(input:{f:Fixture;scope:Fixture["scope"];
       assert.equal((await f.store.transaction(db=>new JobCommands().applyControl(db,{...key,commandId}))).outcome.kind,"applied");
       assert.equal((await f.pool.query("SELECT closed_at IS NOT NULL AS closed FROM birbcrew_ts.job_cards WHERE card_id=$1",[card.body.cardId])).rows[0].closed,true);
       assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_workflow_grants WHERE job_id=$1",[key.jobId])).rows[0].n,0);
-      assert.equal(f.requests(),before+1);return {scope,published:false};
+      assert.equal(f.requests(),before+1);return {scope,published:false as const};
     }
     if (input.approval === "expire") {
       await f.store.transaction(db => new JobPublication().expire(db,key));
       assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_workflow_grants WHERE job_id=$1",[key.jobId])).rows[0].n,0);
-      return {scope,published:false};
+      return {scope,published:false as const};
     }
     if (input.approval === "paused") await f.auth.within(f.actor.header,(db,actor) => f.jobs.admit(db,actor,key.jobId,{commandId:randomUUID(),action:{kind:"pause"}}));
     const commandId=randomUUID();
@@ -110,20 +111,20 @@ export async function qualifyNativePush(input:{f:Fixture;scope:Fixture["scope"];
     const receipt = await f.store.transaction(db => new JobPublication().decide(db,{...key,commandId}));assert.equal(receipt.outcome.kind,"applied");
     assert.deepEqual(await f.store.transaction(db => new JobPublication().decide(db,{...key,commandId})),receipt);
     const grants = (await f.pool.query("SELECT grant_id,consumed_by FROM birbcrew_ts.job_workflow_grants WHERE job_id=$1",[key.jobId])).rows;
-    if (input.approval === "reject") {assert.equal(grants.length,0);return {scope,published:false};}
+    if (input.approval === "reject") {assert.equal(grants.length,0);return {scope,published:false as const};}
     assert.equal(grants.length,1);assert.equal(grants[0].consumed_by,null);
     await assert.rejects(f.pool.query("UPDATE birbcrew_ts.job_workflow_grants SET scope_digest=$2 WHERE grant_id=$1",[grants[0].grant_id,"0".repeat(64)]),/immutable workflow grant/);
     await assert.rejects(f.pool.query("DELETE FROM birbcrew_ts.job_workflow_grants WHERE grant_id=$1",[grants[0].grant_id]),/immutable workflow grant/);
     if (input.approval === "paused") {
       await assert.rejects(f.store.transaction(db => preparePublicationSource(db,{...key,generation:scope.generation,commitId:request.commitId})));
-      assert.equal(f.requests(),before+1);return {scope,published:false};
+      assert.equal(f.requests(),before+1);return {scope,published:false as const};
     }
     scope=await nextScope(scope);
     read=await f.store.transaction(db=>preparePublicationSource(db,{...key,generation:scope.generation,commitId:request.commitId}));
     data=publicationPreparationInput.parse({...data,read});
     proposal=await propose();assert.equal(f.requests(),before+2);assert.ok(proposal.request.kind === "push_commit");assert.deepEqual(proposal.request,request);
   }
-  await f.store.transaction(async db => {
+  if(!input.repair)await f.store.transaction(async db => {
     await db.query("SAVEPOINT preparation_preview");
     if ((await f.jobs.get(db,key.ownerId,key.jobId)).branch === null) {
       await db.query("SAVEPOINT premature_branch");
@@ -150,7 +151,7 @@ export async function qualifyNativePush(input:{f:Fixture;scope:Fixture["scope"];
       await db.query("SAVEPOINT invalid_push");
       await assert.rejects(db.query(`INSERT INTO birbcrew_ts.job_operations(owner_id,job_id,episode_id,native_call_id,kind,operation_id,attempt_id,generation,input,input_digest,state,backend,capability,prepared_json,physical_start_protocol)
         VALUES($1,$2,$3,$4,'push_commit',$5,$6,$7,$8,$9,'{"kind":"reserved"}','broker','remote_write',$10,'sql_nonce_v1')`,
-      [key.ownerId,key.jobId,f.input.episodeId,proposal.nativeCallId,operationId,randomUUID(),scope.generation,codingJson.stringify(request),canonicalDigest(request),canonical(corrupt)]),
+      [key.ownerId,key.jobId,episodeId,proposal.nativeCallId,operationId,randomUUID(),scope.generation,codingJson.stringify(request),canonicalDigest(request),canonical(corrupt)]),
         error => error instanceof Error && "code" in error && error.code === "23514");
       await db.query("ROLLBACK TO SAVEPOINT invalid_push"); await db.query("RELEASE SAVEPOINT invalid_push");
     }
@@ -197,20 +198,22 @@ export async function qualifyNativePush(input:{f:Fixture;scope:Fixture["scope"];
       return {backend:"broker",attempt:retained};
     },
   }});
-  let call = {...key,generation:scope.generation,episodeId:f.input.episodeId,nativeCallId:proposal.nativeCallId,request};
-  const first = await relay.advance(call);assert.equal(first.state.kind,"uncertain");
+  let call = {...key,generation:scope.generation,episodeId:episodeId,nativeCallId:proposal.nativeCallId,request};
+  let first = await relay.advance(call);
+  if(first.state.kind==="reserved" && input.repair){await input.repair.freshRead(first);first=await relay.advance(call);}
+  assert.equal(first.state.kind,"uncertain");
   if(input.physical?.operation==="push_commit") {
     assert.ok(retained);assert.equal(dispatches,1);
     await input.physical.recover({f,scope,original:retained});
-    return {scope,published:false};
+    return {scope,published:false as const};
   }
   if (input.independentRead) {
     assert.ok(retained);
     if (typeof input.independentRead === "string") await exerciseCommittedPushAdoption({ f, scope, retained }, input.independentRead === "adopt" ? undefined : input.independentRead);
     else await exerciseCommittedPushReadClaim({ f, scope, retained });
-    return { scope, published: false };
+    return { scope, published:false as const };
   }
-  if (input.approval === "none" && !input.prewriteRefusal) {
+  if (!input.repair && input.approval === "none" && !input.prewriteRefusal) {
     const observed = retained; assert.ok(observed);
     await f.store.transaction(db => exercisePushReadbackJournal(db, { f, scope, retained: observed }));
   }
@@ -226,7 +229,7 @@ export async function qualifyNativePush(input:{f:Fixture;scope:Fixture["scope"];
     assert.equal(unchanged.selection.baseline.kind,"fetch");
     scope=await nextScope(scope);read=await f.store.transaction(db=>preparePublicationSource(db,{...key,generation:scope.generation,commitId:request.commitId}));
     data=publicationPreparationInput.parse({...data,read});proposal=await propose();assert.ok(proposal.request.kind === "push_commit");assert.deepEqual(proposal.request,request);
-    call={...key,generation:scope.generation,episodeId:f.input.episodeId,nativeCallId:proposal.nativeCallId,request};
+    call={...key,generation:scope.generation,episodeId:episodeId,nativeCallId:proposal.nativeCallId,request};
     assert.equal((await relay.advance(call)).state.kind,"uncertain");
     completed=await relay.advance(call);assert.ok(completed.state.kind === "completed");assert.equal(completed.state.result.isError,false);
   }
@@ -266,5 +269,5 @@ export async function qualifyNativePush(input:{f:Fixture;scope:Fixture["scope"];
     assert.equal(grant.consumed_by,completed.operationId);
     await assert.rejects(f.pool.query("UPDATE birbcrew_ts.job_workflow_grants SET consumed_by=NULL WHERE consumed_by=$1",[completed.operationId]),/immutable workflow grant/);
   }
-  assert.equal(dispatches,input.prewriteRefusal ? 2 : 1);assert.equal(reads,dispatches);return {scope,published:true};
+  assert.equal(dispatches,input.prewriteRefusal ? 2 : 1);assert.equal(reads,dispatches);return {scope,published:true as const,operationId:completed.operationId};
 }

@@ -108,7 +108,65 @@ jobs:
         with:
           name: job-history-${{ github.run_id }}
           path: ${{ runner.temp }}/crew-job-history/
+  native-journal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24.22.3
+      - name: Prepare the pinned native worker and SQL dependencies
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run build:client
+          scripts/build-native
+          npm run typecheck
+      - name: Install database and publication fixture tools on the owned runner
+        run: |
+          test "$GITHUB_ACTIONS" = true
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$ImageOS" = ubuntu24
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends postgresql-16 gh openssl openssh-server
+      - name: Start a separate owned fixture database
+        run: |
+          sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin \
+            CREW_EPHEMERAL_ROOTLESS_PROBE=1 GITHUB_ACTIONS=true \
+            RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" ImageOS="$ImageOS" \
+            /bin/bash "$GITHUB_WORKSPACE/tests/proof/job-runtime/postgres.sh" start
+      - name: Verify shared execution admission and tool delivery in PostgreSQL
+        env:
+          BIRBCREW_TEST_DATABASE_URL: postgres://postgres:fixture-only@127.0.0.1:54321/postgres
+          BIRBCREW_PG_BIN: /usr/lib/postgresql/16/bin
+        run: |
+          scripts/install-temporal-cli .proof/bin
+          /usr/bin/gh --version
+          node --test tests/service/job-effect-contract.test.ts tests/service/job-broker-history.test.ts tests/service/job-broker-original-removal.test.ts tests/service/job-push-readback.test.ts tests/service/job-checkout-import.test.ts tests/service/job-checkout-install.test.ts tests/service/job-effects.test.ts tests/service/job-candidate-client.test.ts tests/service/job-broker-api.test.ts tests/service/job-broker-dispatch.test.ts tests/service/job-broker-wire.test.ts tests/service/job-broker-state.test.ts tests/service/job-git-network.test.ts tests/service/job-physical-start.test.ts tests/service/job-github.test.ts tests/service/job-github-watch.test.ts tests/service/job-watch.test.ts tests/service/job-watch-controller.test.ts tests/service/job-watch-reconciliation.test.ts tests/service/job-watch-start.test.ts tests/service/job-watch-execution.test.ts tests/service/job-github-publication-sql.test.ts tests/service/job-publication-metadata.test.ts tests/service/job-broker-boundary.test.ts tests/service/job-broker-sources.test.ts tests/service/job-broker-objects.test.ts tests/service/job-git-tree-paths.test.ts tests/service/job-workflow-configuration.test.ts tests/service/job-candidate-lifecycle.test.ts tests/service/job-candidates.test.ts tests/service/job-candidate-tree.test.ts tests/service/job-candidate-materialization.test.ts tests/service/job-qualification-files.test.ts tests/service/job-runtime-qualification.test.ts tests/service/job-runtime-checkout.test.ts tests/service/job-git-objects.test.ts tests/service/job-publication.test.ts tests/service/job-publication-read.test.ts tests/service/job-publication-fetch.test.ts tests/service/job-publication-checkout.test.ts tests/service/job-repository-provenance.test.ts tests/service/job-owner-evidence.test.ts tests/service/job-tools.test.ts tests/service/coding-json.test.ts tests/service/job-api.test.ts tests/service/job-observer.test.ts tests/service/job-observation.test.ts tests/service/job-model-observation.test.ts tests/service/job-tool-observation.test.ts tests/service/job-native-results.test.ts tests/service/job-coding-capacity.test.ts tests/service/job-context-budget.test.ts tests/service/job-answer-context.test.ts tests/service/pi-coding-summary.test.ts tests/service/job-summary-worker.test.ts tests/service/job-episode-budget.test.ts tests/service/job-episodes.test.ts tests/service/job-episode-controller.test.ts tests/service/job-episode-automatic.test.ts tests/service/job-tool-progress-protocol.test.ts tests/service/job-tool-progress.test.ts tests/service/job-linked-operations.test.ts tests/service/job-recovery-scopes.test.ts tests/service/job-recovery-cleanups.test.ts tests/service/job-operation-origins.test.ts tests/service/job-recovery-results.test.ts tests/service/job-stop-proofs.test.ts tests/service/providers.test.ts tests/service/job-profiles.test.ts tests/service/model-catalog.test.ts tests/service/job-recovery.test.ts tests/service/job-reconciliation.test.ts tests/service/job-activities.test.ts tests/service/job-questions.test.ts tests/service/job-boundaries.test.ts tests/service/job-commands.test.ts tests/service/job-steering.test.ts tests/service/job-model-worker.test.ts tests/service/job-model-segments.test.ts tests/service/job-executions.test.ts tests/service/job-operations.test.ts tests/service/job-tool-relay.test.ts
+          node --test --test-name-pattern='real archive preserves occupied coding' tests/service/recovery.test.ts
+      - name: Verify durable coding workflows with the pinned Temporal server and confined Pi
+        env:
+          BIRBCREW_TEST_DATABASE_URL: postgres://postgres:fixture-only@127.0.0.1:54321/postgres
+        run: |
+          node --test tests/service/job-workflow.test.ts tests/service/job-watch-workflow.test.ts
+      - name: Stop the owned fixture database and preserve its diagnostics
+        if: always()
+        run: |
+          sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin \
+            CREW_EPHEMERAL_ROOTLESS_PROBE=1 GITHUB_ACTIONS=true \
+            RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" ImageOS="$ImageOS" \
+            RUNNER_TEMP="$RUNNER_TEMP" \
+            /bin/bash "$GITHUB_WORKSPACE/tests/proof/job-runtime/postgres.sh" stop
+      - name: Save SQL fixture diagnostics
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-journal-${{ github.run_id }}
+          path: ${{ runner.temp }}/crew-workspace-allocator/fixture-postgres/
   rootless-prerequisites:
+    needs: native-journal
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -127,6 +185,7 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund
           npm run build:client
           scripts/build-native
+          scripts/install-temporal-cli .proof/bin
           npm run typecheck
           node --test tests/service/job-git-credential.test.ts tests/service/job-broker-credentials.test.ts tests/service/job-git-push-guard.test.ts tests/service/job-broker-launch.test.ts tests/service/job-worker-lock.test.ts tests/service/job-runtime-state.test.ts tests/service/job-runtime-configuration.test.ts tests/service/job-runtime-api.test.ts tests/service/job-runtime-checkout.test.ts tests/service/job-tool-inspector.test.ts tests/service/job-workspace-snapshot.test.ts tests/service/job-workspace-allocation.test.ts
           node --test tests/service/pi-coding.test.ts tests/service/pi-coding-references.test.ts
@@ -173,20 +232,6 @@ jobs:
             CREW_EPHEMERAL_ROOTLESS_PROBE=1 GITHUB_ACTIONS=true \
             RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" ImageOS="$ImageOS" \
             /bin/bash "$GITHUB_WORKSPACE/tests/proof/job-runtime/postgres.sh" start
-      - name: Verify shared execution admission and tool delivery in PostgreSQL
-        env:
-          BIRBCREW_TEST_DATABASE_URL: postgres://postgres:fixture-only@127.0.0.1:54321/postgres
-          BIRBCREW_PG_BIN: /usr/lib/postgresql/16/bin
-        run: |
-          scripts/install-temporal-cli .proof/bin
-          /usr/bin/gh --version
-          node --test tests/service/job-effect-contract.test.ts tests/service/job-broker-history.test.ts tests/service/job-broker-original-removal.test.ts tests/service/job-push-readback.test.ts tests/service/job-checkout-import.test.ts tests/service/job-checkout-install.test.ts tests/service/job-effects.test.ts tests/service/job-candidate-client.test.ts tests/service/job-broker-api.test.ts tests/service/job-broker-dispatch.test.ts tests/service/job-broker-wire.test.ts tests/service/job-broker-state.test.ts tests/service/job-git-network.test.ts tests/service/job-physical-start.test.ts tests/service/job-github.test.ts tests/service/job-github-watch.test.ts tests/service/job-watch.test.ts tests/service/job-watch-controller.test.ts tests/service/job-watch-reconciliation.test.ts tests/service/job-watch-start.test.ts tests/service/job-watch-execution.test.ts tests/service/job-github-publication-sql.test.ts tests/service/job-publication-metadata.test.ts tests/service/job-broker-boundary.test.ts tests/service/job-broker-sources.test.ts tests/service/job-broker-objects.test.ts tests/service/job-git-tree-paths.test.ts tests/service/job-workflow-configuration.test.ts tests/service/job-candidate-lifecycle.test.ts tests/service/job-candidates.test.ts tests/service/job-candidate-tree.test.ts tests/service/job-candidate-materialization.test.ts tests/service/job-qualification-files.test.ts tests/service/job-runtime-qualification.test.ts tests/service/job-runtime-checkout.test.ts tests/service/job-git-objects.test.ts tests/service/job-publication.test.ts tests/service/job-publication-read.test.ts tests/service/job-publication-fetch.test.ts tests/service/job-publication-checkout.test.ts tests/service/job-repository-provenance.test.ts tests/service/job-owner-evidence.test.ts tests/service/job-tools.test.ts tests/service/coding-json.test.ts tests/service/job-api.test.ts tests/service/job-observer.test.ts tests/service/job-observation.test.ts tests/service/job-model-observation.test.ts tests/service/job-tool-observation.test.ts tests/service/job-native-results.test.ts tests/service/job-coding-capacity.test.ts tests/service/job-context-budget.test.ts tests/service/job-answer-context.test.ts tests/service/pi-coding-summary.test.ts tests/service/job-summary-worker.test.ts tests/service/job-episode-budget.test.ts tests/service/job-episodes.test.ts tests/service/job-episode-controller.test.ts tests/service/job-episode-automatic.test.ts tests/service/job-tool-progress-protocol.test.ts tests/service/job-tool-progress.test.ts tests/service/job-linked-operations.test.ts tests/service/job-recovery-scopes.test.ts tests/service/job-recovery-cleanups.test.ts tests/service/job-operation-origins.test.ts tests/service/job-recovery-results.test.ts tests/service/job-stop-proofs.test.ts tests/service/providers.test.ts tests/service/job-profiles.test.ts tests/service/model-catalog.test.ts tests/service/job-recovery.test.ts tests/service/job-reconciliation.test.ts tests/service/job-activities.test.ts tests/service/job-questions.test.ts tests/service/job-boundaries.test.ts tests/service/job-commands.test.ts tests/service/job-steering.test.ts tests/service/job-model-worker.test.ts tests/service/job-model-segments.test.ts tests/service/job-executions.test.ts tests/service/job-operations.test.ts tests/service/job-tool-relay.test.ts
-          node --test --test-name-pattern='real archive preserves occupied coding' tests/service/recovery.test.ts
-      - name: Verify durable coding workflows with the pinned Temporal server and confined Pi
-        env:
-          BIRBCREW_TEST_DATABASE_URL: postgres://postgres:fixture-only@127.0.0.1:54321/postgres
-        run: |
-          node --test tests/service/job-workflow.test.ts tests/service/job-watch-workflow.test.ts
       - name: Attempt persistent project quota enforcement
         env:
           CREW_RELAY_DATABASE_URL: postgres://postgres:fixture-only@127.0.0.1:54321/postgres
