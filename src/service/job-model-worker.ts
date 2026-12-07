@@ -239,7 +239,10 @@ export async function withJobModelWorker<T>(input: unknown, store: Pick<MemberSt
           const { rows: [urgent] } = await db.query(`SELECT payload->>'kind' AS kind FROM birbcrew_ts.job_commands
             WHERE job_id=$1 AND receipt->'outcome'->>'kind'='admitted' AND payload->>'kind' IN ('interrupt','stop')
             ORDER BY (payload->>'kind'='stop') DESC,admission_sequence LIMIT 1`, [value.jobId]);
-          const reason = urgent?.kind === "stop" || job.desired === "stopped" ? "stopped" : urgent?.kind === "interrupt" ? "interrupted" : "worker_lost";
+          const boundary=urgent?.kind==="stop" || urgent?.kind==="interrupt" || job.desired==="stopped"?null:
+            await watches.executionBoundary(db,{...scope,kind:"inspect"});
+          const reason = urgent?.kind === "stop" || job.desired === "stopped" ? "stopped" :
+            urgent?.kind === "interrupt" || boundary?.kind==="stopping" ? "interrupted" : "worker_lost";
           const abandoned = await models.abandon(db, { ...target, reason, termination });
           await jobs.transition(db, value.ownerId, value.jobId,
             { desired: reason === "stopped" ? "stopped" : job.desired, work: reason === "worker_lost" ? "blocked" : job.work,
@@ -302,6 +305,8 @@ export async function withJobModelWorker<T>(input: unknown, store: Pick<MemberSt
           else {
             const physical = reconcile(model);
             if (physical.phase.kind !== "settled") throw hold();
+            const boundary=reason==="stopped" || reason==="interrupted"?null:await watches.executionBoundary(db,{...value,kind:"inspect"});
+            if(boundary?.kind==="stopping")reason="interrupted";
             if (physical.phase.outcome.kind !== "failed" && reason !== "stopped" && reason !== "interrupted") throw new OperationRefused("operation_busy");
             proof = physical.phase.termination;
             if (reason !== "stopped" && reason !== "interrupted") reason = "worker_lost";

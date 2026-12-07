@@ -1,6 +1,7 @@
 import { runtimeAdoption } from "../../src/service/job-runtime-state.ts";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
+import { createAssistantMessageEventStream,fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -256,8 +257,20 @@ test("watch launch authority commits once, preserves spent claims, and requires 
       assert.equal(row.decision.kind,"claimed");throw rolledBack;
     }),error=>error===rolledBack);
     assert.equal((await starts.inspect(physicalStartTarget.strip().parse(request))).kind,"unclaimed");
+    await assert.rejects(f.auth.within(f.actor.header,async(db,actor)=>{
+      await operations.claimStart(db,{...target,firstStart:"sql_nonce_v1"});
+      const commandId=randomUUID();
+      await f.jobs.admit(db,actor,key.jobId,{commandId,action:{kind:"message",text:"Owner input must fence this stale repair."}});
+      // Fault injection: a consumer prematurely drained this authentic owner
+      // receipt. Root must still refuse the old repair's first physical start.
+      const state=await f.jobs.get(db,key.ownerId,key.jobId);
+      await db.query("UPDATE birbcrew_ts.job_commands SET receipt=jsonb_set(receipt,'{outcome}',$3::jsonb) WHERE owner_id=$1 AND command_id=$2",
+        [key.ownerId,commandId,JSON.stringify({kind:"applied",eventSequence:state.latestEventSequence})]);
+      await db.query("SELECT birbcrew_ts.claim_job_physical_start($1::jsonb,$2)",[JSON.stringify(request),physicalStartCatalogDigest]);
+    }),/repair cannot cross newer owner input/);
     await assert.rejects(f.store.transaction(async db=>{
       await db.query("UPDATE birbcrew_ts.job_watch_cycles SET deadline=clock_timestamp()-interval '1 second' WHERE cycle_id=$1",[admission.cycle.cycleId]);
+      assert.deepEqual(await watches.executionBoundary(db,{...active,kind:"inspect"}),{kind:"stopping",cycleId,reason:"timed_out"});
       const decision=await operations.claimStart(db,{...target,firstStart:"sql_nonce_v1"});
       assert.equal(decision.kind,"settled");assert.deepEqual(decision.operation.state,{kind:"cancelled",reason:"repair_limit"});
       assert.equal((await watches.cycle(db,{...key,cycleId:admission.cycle.cycleId})).stopReason,"timed_out");
@@ -295,9 +308,46 @@ test("watch launch authority commits once, preserves spent claims, and requires 
       assert.equal(released.state.kind,"released");
       assert.deepEqual(released.state.termination,model.state.termination);
     });
-    await f.store.transaction(db=>watches.finish(db,{...key,cycleId:admission.cycle.cycleId,completion:{outcome:"token_limit"}}));
+    await controller.tick(jobKey,tickContext);
+    assert.equal((await f.store.transaction(db=>watches.cycle(db,{...key,cycleId}))).state,"token_limit");
+    assert.equal((await f.store.transaction(db=>f.jobs.get(db,key.ownerId,key.jobId))).work,"watching_pr");
 
-    const held=await reserve(7);
+    await f.pool.query("UPDATE birbcrew_ts.job_watches SET retry_due_at=clock_timestamp()-interval '1 second' WHERE watch_id=$1",[watch.watchId]);
+    const retryRead=await observe(7),retry=await f.store.transaction(db=>watches.admit(db,{...key,readId:retryRead.target.readId}));
+    assert.equal(retry.kind,"cycle");if(retry.kind!=="cycle")assert.fail();
+    assert.equal((await f.store.transaction(db=>watches.beginCycle(db,jobKey))).kind,"cycle");
+    const retryClaim=await f.store.transaction(db=>f.executions.acquireWatch(db,{...jobKey,cycleId:retry.cycle.cycleId}));
+    assert.equal(retryClaim.kind,"acquired");if(retryClaim.kind!=="acquired")assert.fail();
+    const entered=Promise.withResolvers<void>(),invocation=new AbortController(),originalStream=f.profile.modelRuntime.streamSimple;
+    let dispatched=0;selectPlainResponse();
+    f.profile.modelRuntime.streamSimple=(model,context,options)=>{
+      dispatched++;assert.equal(dispatched,1);originalStream.call(f.profile.modelRuntime,model,context,options);
+      // Withhold the owned provider's response after dispatch. Cancellation
+      // must preserve unknown usage rather than fabricate a zero-request result.
+      const output=createAssistantMessageEventStream(),partial={...fauxAssistantMessage(""),api:model.api,provider:model.provider,model:model.id};
+      output.push({type:"start",partial});
+      const aborted=()=>output.push({type:"error",reason:"aborted",error:{...partial,stopReason:"aborted"}});
+      options?.signal?.addEventListener("abort",aborted,{once:true});if(options?.signal?.aborted)aborted();
+      entered.resolve();return output;
+    };
+    const running=controller.tick(jobKey,{signal:invocation.signal,heartbeat(){}});
+    void running.catch(()=>{});
+    try{
+      await Promise.race([entered.promise,running.then(()=>{throw new Error("Repair ended before its expected owned provider dispatch");})]);
+      await f.pool.query("UPDATE birbcrew_ts.job_watch_cycles SET deadline=clock_timestamp()-interval '1 second' WHERE cycle_id=$1",[retry.cycle.cycleId]);
+      assert.equal((await running).kind,"waiting");
+      assert.equal(dispatched,1);assert.equal(f.requests(),beforeRequests+5);
+      const {rows:[model]}=await f.pool.query("SELECT state FROM birbcrew_ts.job_model_segments WHERE worker_id=$1",[retryClaim.execution.workerId]);
+      assert.equal(model.state.kind,"abandoned");assert.equal(model.state.reason,"interrupted");assert.equal(model.state.wasStarted,true);assert.equal(model.state.usage.state,"unknown");
+      assert.equal((await f.store.transaction(db=>watches.cycle(db,{...key,cycleId:retry.cycle.cycleId}))).state,"timed_out");
+      const settled=await f.store.transaction(db=>f.jobs.get(db,key.ownerId,key.jobId));
+      assert.equal(settled.work,"watching_pr");assert.equal(settled.execution.kind,"idle");
+      const execution=await f.store.transaction(db=>f.executions.get(db,jobKey));assert.ok(execution);assert.equal(execution.state.kind,"released");
+      if(execution.state.kind!=="released")assert.fail();assert.deepEqual(execution.state.termination,model.state.termination);
+      const beforeIdle=f.requests();await controller.tick(jobKey,tickContext);assert.equal(f.requests(),beforeIdle);
+    }finally{invocation.abort();await Promise.allSettled([running]);f.profile.modelRuntime.streamSimple=originalStream;}
+
+    const held=await reserve(8);
     await f.pool.query("UPDATE birbcrew_ts.recovery_control SET phase='frozen',generation=$1 WHERE singleton",[randomUUID()]);
     assert.equal((await starts.inspectWatchRead({target:held.target,identity})).startEligible,false);
     await assert.rejects(starts.claimWatchRead(held),PhysicalStartRefused);
@@ -306,9 +356,9 @@ test("watch launch authority commits once, preserves spent claims, and requires 
     await f.auth.within(f.actor.header,(db,actor)=>f.jobs.admit(db,actor,key.jobId,{commandId:randomUUID(),action:{kind:"stop"}}));
     assert.equal((await starts.inspectWatchRead({target:held.target,identity})).startEligible,false);
     await assert.rejects(starts.claimWatchRead(held),PhysicalStartRefused);
-    assert.equal(f.requests(),beforeRequests+4);
-    assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_model_segments")).rows[0].n,beforeSegments+5);
-    assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_watch_read_claims")).rows[0].n,6);
+    assert.equal(f.requests(),beforeRequests+5);
+    assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_model_segments")).rows[0].n,beforeSegments+6);
+    assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_watch_read_claims")).rows[0].n,7);
   },{metadataBody:"Owned bounded publication fixture",minimalWatch:true});
   assert.equal(exercised,true);
 });

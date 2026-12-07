@@ -17,6 +17,7 @@ test("watch preflight refuses each disabled admission guard and a missing contro
   for (const [table, trigger] of [
     ["job_operations", "watch_operation_origin"], ["job_operations", "watch_operation_first_start"],
     ["job_watch_reads", "watch_publication_read_binding"], ["job_executions", "watch_execution_guard"],
+    ["job_watch_cycles", "watch_owner_admission"], ["job_operations", "watch_owner_first_start"],
   ]) {
     await pool.query(`ALTER TABLE birbcrew_ts.${table} DISABLE TRIGGER ${trigger}`);
     await assert.rejects(starts.assertWatchControls(), PhysicalStartRefused);

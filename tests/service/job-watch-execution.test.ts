@@ -4,6 +4,22 @@ import { randomUUID } from "node:crypto";
 import { JobExecutions } from "../../src/service/job-executions.ts";
 import { watchFixture } from "./job-watch-fixture.ts";
 
+test("an immutable owner admission boundary holds repairs after newer instructions leave the queue",async t=>{
+  const f=await watchFixture(t);await f.record();await f.due();const read=await f.record();
+  const admitted=await f.store.transaction(db=>f.watch.admit(db,{...f.key,readId:read.readId}));assert.equal(admitted.kind,"cycle");if(admitted.kind!=="cycle")assert.fail();
+  const cycleId=admitted.cycle.cycleId;
+  assert.deepEqual(await f.store.transaction(db=>f.watch.reserveBudget(db,{...f.key,cycleId,reservationId:randomUUID(),kind:"model",amount:1})),{kind:"reserved"});
+  await assert.rejects(f.pool.query("UPDATE birbcrew_ts.job_watch_cycles SET owner_admission_through=owner_admission_through+1 WHERE cycle_id=$1",[cycleId]),/immutable repair owner boundary/);
+  const commandId=randomUUID();
+  await f.auth.within(f.actor.header,(db,actor)=>f.jobs.admit(db,actor,f.key.jobId,{commandId,action:{kind:"message",text:"Prioritize this new owner instruction."}}));
+  assert.deepEqual(await f.store.transaction(db=>f.watch.reserveBudget(db,{...f.key,cycleId,reservationId:randomUUID(),kind:"model",amount:1})),{kind:"held"});
+  assert.equal((await f.store.transaction(db=>f.commands.applyMessage(db,{ownerId:f.key.ownerId,jobId:f.key.jobId,commandId}))).outcome.kind,"applied");
+  assert.deepEqual(await f.store.transaction(db=>f.watch.reserveBudget(db,{...f.key,cycleId,reservationId:randomUUID(),kind:"model",amount:1})),{kind:"held"});
+  assert.deepEqual(await f.store.transaction(db=>f.watch.settleCycle(db,{ownerId:f.key.ownerId,jobId:f.key.jobId})),{kind:"finished",outcome:"cancelled",ownerSteered:true});
+  assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_model_segments")).rows[0].n,0);
+  assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_execution_slots WHERE job_id IS NOT NULL")).rows[0].n,0);
+});
+
 test("repair execution cannot bypass a fresh Root observation with an ordinary claim or a running flag",async t=>{
   const f=await watchFixture(t);await f.record();await f.due();const read=await f.record();
   const admitted=await f.store.transaction(db=>f.watch.admit(db,{...f.key,readId:read.readId}));assert.equal(admitted.kind,"cycle");if(admitted.kind!=="cycle")assert.fail();

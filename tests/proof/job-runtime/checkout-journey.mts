@@ -202,8 +202,13 @@ export async function checkoutJourney(input: { store: MemberStore; auth: DeviceA
   }
   await until(async () => {
     const execution = await input.store.transaction(db => executions.get(db, key));
-    return execution?.generation === previous.generation + checkoutModelCalls && execution.state.kind === "released" && input.requests() === before + checkoutModelCalls || undefined;
-  }, "Actual Native checkout, recovered freeze, qualification, honest Not run and final reply", 120_000);
+    const job = await input.store.transaction(db => jobs.get(db, key.ownerId, key.jobId));
+    return execution?.generation === previous.generation + checkoutModelCalls + 1 && execution.state.kind === "released" &&
+      input.requests() === before + checkoutModelCalls + 1 && job.work === "watching_pr" || undefined;
+  }, "Actual Native checkout, recovered freeze, qualification, honest Not run, final reply and prepared watch context", 120_000);
+  const summary = await input.store.transaction(db => db.query(`SELECT state->>'kind' AS phase FROM birbcrew_ts.job_model_segments
+    WHERE owner_id=$1 AND job_id=$2 AND purpose->>'kind'='episode_summary'`, [key.ownerId,key.jobId]));
+  assert.deepEqual(summary.rows, [{ phase: "summary_completed" }]);
   const saved = await input.store.transaction(async db => {
     const { rows } = await db.query(`SELECT operation_id,physical_start_nonce,effect_result_receipt,
       birbcrew_ts.job_physical_start_receipt(operation) AS physical_receipt
@@ -356,7 +361,8 @@ export async function checkoutJourney(input: { store: MemberStore; auth: DeviceA
       (state->>'kind' IN ('cancelled','cancelled_unstarted') AND delivered_at IS NULL)) ORDER BY operation_id LIMIT 16`,[key.ownerId,key.jobId]));
   assert.deepEqual(unsettled.rows,[],"A completed checkout/freeze journey must leave every operation delivered and acknowledged before another model turn");
   return { kind: "passed", realRootFetch: true, realRuntimeCheckout: true, independentGitReadback: true,
-    actualSqlPhysicalReceipts: checkoutSqlPhysicalReceipts, nativeModelCalls: checkoutModelCalls, fullInstalledResultDeliveredAndAcknowledged: true,
+    actualSqlPhysicalReceipts: checkoutSqlPhysicalReceipts, nativeModelCalls: checkoutModelCalls, watchSummaryModelCalls: 1,
+    preparedWatchContext: true, fullInstalledResultDeliveredAndAcknowledged: true,
     actualReadonlyQualificationContainer:true,sourceWriteRefused:true,freshOutputsWritable:true,treeBoundReportDelivered:true,notRunWithoutContainer:true,
     actualBrokerCommit:true,actualBrokerPush:true,postMutationDeathRecoveredBySeparateReadonlyNativeWorker:true,verifiedPushAdoptedByOwner:true,fullPushAckRepeatedAfterNewGeneration:true,winningReaderPhysicallyRemovedAfterCommittedAcknowledgment:true,immutableReadReceiptRetainedAfterRemoval:true,repeatedRetirementVerifiedAbsence:true,publishedBranch:`codex/crew-${key.jobId}`,publishedTarget:saved.publishedTarget,committedSourceRetained:true,refreezeUsesCommittedTrackedSource:true,
     actualBrokerPublicationReads:true,actualBrokerDraftCreation:true,actualBrokerConversationReply:true,literalPublicationBodiesMatched:true,

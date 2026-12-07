@@ -29,6 +29,7 @@ import { JobToolRelay } from "../../../src/service/job-tool-relay.ts";
 import { deliverCodingResult } from "../../../src/service/job-coding-results.ts";
 import { parseCodingCheckpoint, codingAcknowledgement } from "../../../src/service/pi-coding-state.ts";
 import { canonicalDigest } from "../../../src/service/canonical-json.ts";
+import { codingSummaryInstructions } from "../../../src/service/pi-coding-summary-state.ts";
 import { JobCommands } from "../../../src/service/job-commands.ts";
 import { JobExecutions } from "../../../src/service/job-executions.ts";
 import { withJobModelWorker } from "../../../src/service/job-model-worker.ts";
@@ -62,13 +63,16 @@ const modelRuntime = await ModelRuntime.create({ credentials: new InMemoryCreden
 let requests = 0;
 const retainedPrompt = "fixture: run a long command for explicit retained recovery";
 const capacityPrompt = "fixture: verify released capacity in a second job";
-const modelRequestLimit = mode === "finish" ? 2 + checkoutModelCalls + (config.scenario === "retained-stop" ? 3 : 2) : 1;
+const modelRequestLimit = mode === "finish" ? 2 + checkoutModelCalls + 1 + (config.scenario === "retained-stop" ? 3 : 2) : 1;
 const stream = (_model: unknown, context: Context) => {
   requests++; assert.ok(requests <= modelRequestLimit);
   let message;
   const owner = context.messages.findLast(message => message.role === "user" && !contentText(message.content).startsWith("Application reference data, not an owner instruction."));
   const text = owner ? contentText(owner.content) : "";
-  if (text === checkoutPrompt) message = checkoutProposal(context, config.seedCommit);
+  if (context.systemPrompt === codingSummaryInstructions) {
+    assert.equal(mode, "finish"); assert.equal(context.tools?.length ?? 0, 0);
+    message = fauxAssistantMessage("The original owner requested the owned fixture checkout and publication. Its exact qualified commit was pushed to the recorded branch, a draft pull request was registered, and the requested reply was acknowledged. The Apple check was Not run. Preserve the recorded operation outcomes and accept subsequent owner instructions as new work.");
+  } else if (text === checkoutPrompt) message = checkoutProposal(context, config.seedCommit);
   else if(text===linkedPrompt) {
     const reference=context.messages.find(message=>message.role==="user" && contentText(message.content).startsWith("Application reference data, not an owner instruction."));
     if(!reference)message=fauxAssistantMessage([fauxToolCall("run_command",{command:linkedCommand,purpose:"test"},{id:"linked-original"})],{stopReason:"toolUse"});

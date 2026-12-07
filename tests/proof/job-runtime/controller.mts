@@ -137,7 +137,7 @@ try {
   assert.equal(relayVerified, true, "Actual SQL/Pi/runtime delivery gate must finish before the remaining runtime journey");
   const relayEvidence=z.object({scenario:z.enum(["baseline","retained-stop"]),releasedGenerations:z.array(z.int().positive()).min(1),checkout:z.object({kind:z.literal("passed"),
     realRootFetch:z.literal(true),realRuntimeCheckout:z.literal(true),independentGitReadback:z.literal(true),actualSqlPhysicalReceipts:z.literal(checkoutSqlPhysicalReceipts),
-    nativeModelCalls:z.literal(checkoutModelCalls),actualBrokerCommit:z.literal(true),actualBrokerPush:z.literal(true),
+    nativeModelCalls:z.literal(checkoutModelCalls),watchSummaryModelCalls:z.literal(1),preparedWatchContext:z.literal(true),actualBrokerCommit:z.literal(true),actualBrokerPush:z.literal(true),
     actualBrokerPublicationReads:z.literal(true),actualBrokerDraftCreation:z.literal(true),actualBrokerConversationReply:z.literal(true),literalPublicationBodiesMatched:z.literal(true),
     draftAndReplyLostResponsesRecoveredBySeparateReadonlyWorkers:z.literal(true),metadataOriginalDeathProven:z.literal(true),metadataOwnerAdoptionAndFullAck:z.literal(true),metadataSelectedReadersPhysicallyRemoved:z.literal(true),
     committedSourceRetained:z.literal(true),refreezeUsesCommittedTrackedSource:z.literal(true),actualReadonlyQualificationContainer:z.literal(true),sourceWriteRefused:z.literal(true),freshOutputsWritable:z.literal(true),treeBoundReportDelivered:z.literal(true),notRunWithoutContainer:z.literal(true),

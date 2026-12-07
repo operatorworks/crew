@@ -16,6 +16,8 @@ import { createCodingReference } from "../../src/service/pi-coding-references.ts
 import { operationIdSchema, recoveryCardSchema } from "@birbcrew/client/contract";
 import { JobOperations } from "../../src/service/job-operations.ts";
 import { JobRecovery } from "../../src/service/job-recovery.ts";
+import { JobToolRelay } from "../../src/service/job-tool-relay.ts";
+import { parseCodingProposal } from "../../src/service/job-tool-catalog.ts";
 
 test("the controller commits one actual model cycle, releases capacity, and only runs again for new owner input", async t => {
   const f = await fixture(t), controller = f.controller();
@@ -126,6 +128,34 @@ test("an owner adopts a verified result without repeating its command or changin
     assert.equal(acknowledged.phase.kind, "retired");
     await assert.rejects(f.pool.query("UPDATE birbcrew_ts.job_operations SET runtime_result_receipt=NULL,effect_result_receipt=NULL"), { code: "23514" });
   });
+});
+
+test("Stop cancels a reserved proposal while its dispatch gate is waiting", async t => {
+  const request = parseCodingProposal({ name: "read_file", arguments: { path: "waiting.txt" } });
+  assert.equal(request.kind, "read"); if (request.kind !== "read") assert.fail();
+  const f = await fixture(t, () => fauxAssistantMessage([
+    fauxToolCall("read_file", { path: request.path }, { id: "waiting-read" }),
+  ], { stopReason: "toolUse" }));
+  let advances = 0;
+  // Hold the dispatch gate using a real never-started SQL reservation.
+  // Root observation and publication are qualified by the watch fixture.
+  t.mock.method(JobToolRelay.prototype, "advance", async () => {
+    advances++;
+    assert.equal(advances, 1, "A queued Stop must win before another dispatch attempt");
+    const execution = await f.store.transaction(db => f.executions.get(db, f.key)); assert.ok(execution);
+    const job = await f.job();
+    const operation = await f.store.transaction(db => new JobOperations().reserve(db, { ...f.key, generation: execution.generation,
+      episodeId: job.activeEpisode, nativeCallId: "waiting-read", kind: request.kind, input: request }));
+    await f.admit("stop");
+    return operation;
+  });
+  assert.equal((await f.controller().tick(f.key, f.context)).kind, "terminal");
+  assert.equal(advances, 1);
+  const rows = (await f.pool.query("SELECT state,physical_start_nonce,delivered_at FROM birbcrew_ts.job_operations")).rows;
+  assert.equal(rows.length, 1); assert.equal(rows[0].physical_start_nonce, null);
+  assert.deepEqual(rows[0].state, { kind: "cancelled", reason: "owner_control" }); assert.ok(rows[0].delivered_at);
+  assert.equal((await f.job()).execution.kind, "stopped");
+  assert.equal((await f.store.transaction(db => f.executions.get(db, f.key)))?.state.kind, "released");
 });
 
 test("execution cancellation between tools retains the completed result and never dispatches the next proposal", async t => {
