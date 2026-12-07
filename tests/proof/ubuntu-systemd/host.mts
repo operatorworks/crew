@@ -6,13 +6,14 @@ import { dirname, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { VM, createHttpHooks } from '@earendil-works/gondolin';
 import { z } from 'zod';
+import { createProofPackageStager, stageServiceImports } from '../service-imports.mts';
 
 const [directory, qemuPath] = process.argv.slice(2).map(value => resolve(value));
 assert.ok(directory && qemuPath); assert.equal(process.versions.node, '24.22.3');
 process.env.PATH = dirname(qemuPath) + ':' + (process.env.PATH ?? '');
 const runDirectory=await mkdtemp(join(directory,'qualification-'));
 const hashBytes=(bytes:Buffer)=>createHash('sha256').update(bytes).digest('hex');
-const names=['Dockerfile','build.py','assemble.mjs','host.mts','guest.sh','storage.py','restore-storage.py'];
+const names=['Dockerfile','build.py','assemble.mjs','host.mts','guest.sh','storage.py','restore-storage.py','authority-import.py','authority-adopt.mts'];
 const inputs=new Map(await Promise.all(names.map(async name=>[name,await readFile(new URL(name,import.meta.url))] as const)));
 const provenance=z.object({installationCommit:z.string().regex(/^[a-f0-9]{40}$/),
   inputs:z.record(z.string().regex(/^(?:deploy\/vm|tests\/proof\/ubuntu-systemd)\/[a-zA-Z0-9.-]+$/),z.string().regex(/^[a-f0-9]{64}$/))})
@@ -31,7 +32,12 @@ async function birth(pid:number) {
   catch(error){if(error instanceof Error && 'code' in error && error.code==='ENOENT')return null;throw error;}
 }
 const guests:Array<{vm:VM;pid:number|null;birth:string|null}>=[];
-const evidence=z.object({bootId:z.uuid(),workerSocketDenied:z.literal(true),runtime:z.object({
+const authorityObservation=z.object({realLauncherUid:z.int(),closedFloorImported:z.literal(true),sameTaskReplayNoWrite:z.literal(true),
+  ordinarySuccessorAdopted:z.literal(true),staleImportPreservedNewerBytes:z.literal(true),lineageDigest:z.string().regex(/^[a-f0-9]{64}$/)});
+const evidence=z.object({bootId:z.uuid(),workerSocketDenied:z.literal(true),
+  authorities:z.object({metadataFixture:z.literal(true),sqlRestore:z.literal('not_exercised'),
+    backends:z.object({broker:authorityObservation.extend({realLauncherUid:z.literal(0)}),runtime:authorityObservation.extend({realLauncherUid:z.literal(2001)})})}),
+  runtime:z.object({
   actualRootlessContainer:z.literal(true),actualSystemdProcessScope:z.string(),actualResourceLimits:z.literal(true),actualSeccomp:z.literal(true)}),
   storage:z.object({productionPrepareTwice:z.literal(true),unmountReopenPreservedPrivateBytesAndInode:z.literal(true),
     privateSha256:z.string().regex(/^[a-f0-9]{64}$/),poolDevice:z.int(),dataDevice:z.int(),rootDevice:z.int(),loopDevice:z.literal('/dev/loop0'),
@@ -40,6 +46,9 @@ const evidence=z.object({bootId:z.uuid(),workerSocketDenied:z.literal(true),runt
     interruptedRestorationResumed:z.literal(true),ordinaryPreparationRefusedDuringRestore:z.literal(true),
     sameReceiptReplay:z.literal(true),changedGenerationRefused:z.literal(true)})});
 const observations:Array<z.infer<typeof evidence>>=[];
+const stagedInputs=new Map<string,string>(),repository=new URL('../../../',import.meta.url);
+const pipelineInputs=Object.fromEntries(await Promise.all(['tests/proof/service-imports.mts','package-lock.json']
+  .map(async path=>[path,hashBytes(await readFile(new URL(path,repository)))] as const)));
 try {
   for(let index=0;index<2;index++){
     const {httpHooks}=createHttpHooks({allowedHosts:[]});
@@ -53,7 +62,18 @@ try {
     guest.pid=z.int().positive().parse(vm.getHostPid());guest.birth=await birth(guest.pid);assert.ok(guest.birth);
   }
   for(const {vm} of guests){
-    for(const name of ['guest.sh','storage.py','restore-storage.py']){const bytes=inputs.get(name);assert.ok(bytes);await vm.fs.writeFile('/opt/crew-owned-proof/'+name,bytes);}
+    for(const name of ['guest.sh','storage.py','restore-storage.py','authority-import.py']){const bytes=inputs.get(name);assert.ok(bytes);await vm.fs.writeFile('/opt/crew-owned-proof/'+name,bytes);}
+    const prefix='/opt/crew-owned-proof/authority-programs';
+    const stage=async(path:string,bytes:Buffer)=>{
+      const digest=hashBytes(bytes),previous=stagedInputs.get(path);
+      if(previous)assert.equal(previous,digest,'Staged input changed between guests');stagedInputs.set(path,digest);
+      await vm.fs.mkdir(dirname(join(prefix,path)),{recursive:true});await vm.fs.writeFile(join(prefix,path),bytes);
+    };
+    await stage('package.json',await readFile(new URL('package.json',repository)));
+    const stagePackage=createProofPackageStager({repository,stage});
+    const paths=['src/service/job-authority-import.ts','tests/proof/ubuntu-systemd/authority-adopt.mts'];
+    for(const path of paths)await stage(path,await readFile(new URL(path,repository)));
+    await stageServiceImports({repository,paths,stage,stagePackage});
     const result=await vm.exec(['/bin/bash','/opt/crew-owned-proof/guest.sh'],{signal:AbortSignal.timeout(240000)});
     await writeFile(join(runDirectory,`guest-${observations.length}.log`),result.stdout+'\n'+result.stderr,{mode:0o600,flag:'wx'});
     assert.equal(result.exitCode,0,`Inspect owned guest log in ${runDirectory}`);
@@ -75,8 +95,12 @@ try {
   for(const result of cleanup)if(result.status==='rejected')throw new Error('Owned guest cleanup failed',{cause:result.reason});
 }
 for(const [name,bytes] of inputs)assert.equal(hashBytes(await readFile(new URL(name,import.meta.url))),hashBytes(bytes),'Proof source changed during execution');
+for(const [path,digest] of stagedInputs)assert.equal(hashBytes(await readFile(new URL(path,repository))),digest,'Staged source changed during execution');
+for(const [path,digest] of Object.entries(pipelineInputs))assert.equal(hashBytes(await readFile(new URL(path,repository))),digest,'Staging pipeline changed during execution');
 const result={evidenceDirectory:runDirectory,buildId:manifest.buildId,installationCommit:provenance.installationCommit,
   inputs:Object.fromEntries([...inputs].map(([name,bytes])=>[name,hashBytes(bytes)])),
+  stagedInputs:Object.fromEntries(stagedInputs),
+  pipelineInputs,
   guests:guests.map(({pid,birth})=>({pid,birth})),observations,twoIndependentKernels:true,bothPoolsMountedWhileBothGuestsAlive:true,
   ownedGuestsReaped:true,networkEnabled:false,coordinatedInstallationRestore:'not_exercised',jobAdmission:'not_enabled'};
 await writeFile(join(runDirectory,'qualification.json'),JSON.stringify(result,null,2)+'\n',{mode:0o600,flag:'wx'});

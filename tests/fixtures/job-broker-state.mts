@@ -44,12 +44,13 @@ process.stdout.write('{"ready":true}\n');
 for await (const line of createInterface({ input: process.stdin })) {
   const { action, value, extra } = z.strictObject({ action: z.enum(["environment", "snapshot", "private-snapshot", "adopt", "lookup", "lookup-read", "target", "reserve", "launch-check", "status", "handle", "spend", "running", "gate-writes", "gate-race", "exit", "complete", "ack", "seal", "uncertain", "discovered", "death", "quiesce", "supervised-inventory", "supervised-adopt", "supervised-terminate", "supervised-quiesce",
     "read-sync", "read-seal", "read-reserve", "read-status", "read-launching", "read-handle", "read-spend", "read-running", "read-exit", "read-complete", "read-unlaunched", "read-uncertain", "read-discovered", "read-death", "read-removing", "read-removed", "ack-reconciled",
-    "original-removing", "original-absent", "original-publish", "publication-grant", "publication-original",
+    "original-removing", "original-absent", "original-publish", "publication-grant", "publication-original", "import-quiesced",
     "watch-open","watch-reserve","watch-begin","watch-forged-begin","watch-snapshot","watch-handle","watch-spend","watch-removing","watch-removed","watch-release"]),
     value: z.unknown().optional(), extra: z.unknown().optional() }).parse(JSON.parse(line));
   try {
     let result: unknown;
     switch (action) {
+      case "import-quiesced": result = await state.importQuiesced(value); break;
       case "watch-open": watch=await state.openWatchJournal(value);result=await watch.snapshot();break;
       case "watch-snapshot":result=await watches().snapshot();break;
       case "watch-reserve":{

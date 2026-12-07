@@ -9,6 +9,11 @@ The storage journey also copies the closed raw pool onto a new outer filesystem
 UUID and backing inode. It verifies explicit restore adoption, retained private
 bytes/inodes, rejected mismatched receipts and sparse copies, and resumption of a
 durable restoration intent without allowing ordinary preparation to format it.
+The authority journey invokes the production import entrypoint through both
+native launchers, under Root and UID 2001. It seeds a closed generation, repeats
+the same task without a write, adopts its successor and refuses a stale task
+without changing the newer bytes. These inputs are synthetic metadata; no SQL
+authority or original execution result is inferred from this journey.
 
 First stage a reviewed release with `tests/proof/vm-install.py --tools TOOLS
 --keep INSTALLATION`. Then run as the ordinary host user:

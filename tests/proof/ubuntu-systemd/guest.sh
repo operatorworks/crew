@@ -53,13 +53,15 @@ runuser --user crew-execution -- env -i PATH=/usr/bin:/bin XDG_RUNTIME_DIR=/run/
   DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/2001/bus systemctl --user disable --now crew-docker.service
 systemctl stop user@2001.service
 python3 /opt/crew-owned-proof/restore-storage.py
+python3 /opt/crew-owned-proof/authority-import.py
 python3 - <<'PY'
 import json
 from pathlib import Path
 base=Path('/opt/crew-owned-proof')
 runtime=json.loads((base/'runtime-evidence.json').read_text())
 storage=json.loads((base/'storage-evidence.json').read_text())
+authorities=json.loads((base/'authority-evidence.json').read_text())
 assert storage['poolDevice']!=storage['dataDevice']!=storage['rootDevice']
-print(json.dumps({'runtime':runtime,'storage':storage,'workerSocketDenied':True,
+print(json.dumps({'runtime':runtime,'storage':storage,'authorities':authorities,'workerSocketDenied':True,
  'bootId':Path('/proc/sys/kernel/random/boot_id').read_text().strip()}))
 PY

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { restoredAuthorityImport, importedFloorsMatch } from "./job-authority-import-contract.ts";
 import { canonicalDigest } from "./canonical-json.ts";
 import { brokerIntent, brokerRetirement, brokerPublicationAncestor,brokerGcTerminalAttempt, brokerTarget, brokerRegistryIdentity, brokerRegistry, brokerRegistryMembersMatch, brokerOwnedPhysicalScopes, brokerAuthority } from "./job-broker-contract.ts";
 import { brokerOriginalRemovalPlan, brokerOriginalRemovalCertificate } from "./job-broker-original-removal-contract.ts";
@@ -150,8 +151,11 @@ export function brokerPublicRegistry(value: Pick<z.infer<typeof brokerRegistry>,
 
 export const brokerPrivateRegistry = z.strictObject({ ...brokerRegistry.shape, version: z.literal(2), revision: z.int().nonnegative().max(Number.MAX_SAFE_INTEGER),
   retiring: z.array(brokerOriginalGcSlot).max(brokerHistoryPolicy.gcSlots),
+  restoredFrom: restoredAuthorityImport.optional(),
 }).refine(value => {
-  if (!brokerRegistryMembersMatch(value) || Buffer.byteLength(JSON.stringify(value)) + brokerRegistryGrowthBytes(value) > brokerHistoryPolicy.activeBytes ||
+  if (!brokerRegistryMembersMatch(value) || !importedFloorsMatch(value) || value.restoredFrom &&
+      canonicalDigest(brokerRegistryIdentity.strip().parse(value))!==canonicalDigest(value.restoredFrom.targetBroker) ||
+      Buffer.byteLength(JSON.stringify(value)) + brokerRegistryGrowthBytes(value) > brokerHistoryPolicy.activeBytes ||
       new Set(value.retiring.map(slot => slot.target.attemptId)).size !== value.retiring.length) return false;
   return value.retiring.every(slot => {
     const attempt = brokerGcTerminalAttempt.safeParse(value.attempts.find(attempt => attempt.attemptId === slot.target.attemptId));

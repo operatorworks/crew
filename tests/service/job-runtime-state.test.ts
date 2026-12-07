@@ -9,6 +9,9 @@ import test from "node:test";
 import { z } from "zod";
 import { runtimeAttempt } from "../../src/service/job-runtime-state.ts";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
+import { syntheticAuthorityImport } from "./job-authority-import-fixture.ts";
+import { runtimeRegistry } from "../../src/service/job-runtime-contract.ts";
+import { readAuthorityImportTask } from "../../src/service/job-authority-import-task.ts";
 
 const executable = new URL("../../.proof/bin/job-runtime-launch", import.meta.url).pathname;
 const script = new URL("../fixtures/job-runtime-state.mts", import.meta.url).pathname;
@@ -49,6 +52,54 @@ async function fixture() {
 }
 const target = (jobId: string, generation = 1) => ({ jobId, generation, operationId: randomUUID(), attemptId: randomUUID() });
 const request = { kind: "command", purpose: "test", command: "printf exactly_once", cwd: ".", timeoutMs: 600000 };
+
+test("an execution account cannot issue its own authority import task",async()=>{
+  const directory=await fixture();
+  try{
+    const config=z.object({directory:z.string(),installationId:z.uuid(),policyDigest:z.string()}).parse(JSON.parse(await readFile(join(directory,"config.json"),"utf8")));
+    const restoration=syntheticAuthorityImport({...config,targetInstanceId:randomUUID(),targetBrokerPolicyDigest:"a".repeat(64),
+      targetRuntimePolicyDigest:config.policyDigest,floors:[]});
+    const path=join(directory,"caller-owned-import.json");
+    await writeFile(path,JSON.stringify({version:1,backend:"runtime",executionUid:process.getuid?.(),
+      state:{...config,protocolVersion:4},restoration}),{mode:0o600});
+    await assert.rejects(readAuthorityImportTask(path),/Invalid Root import task/);
+  }finally{await rm(directory,{recursive:true,force:true});}
+});
+
+test("a fresh runtime imports closed generation floors durably and never resets newer work",async()=>{
+  const directory=await fixture();let live:ReturnType<typeof ready>|undefined;
+  try{
+    const config=z.object({installationId:z.uuid(),policyDigest:z.string()}).parse(JSON.parse(await readFile(join(directory,"config.json"),"utf8")));
+    const floor={jobId:randomUUID(),generation:7,adoptionId:randomUUID()},next={jobId:floor.jobId,previousGeneration:7,adoptionId:randomUUID()};
+    const imported=syntheticAuthorityImport({...config,targetInstanceId:randomUUID(),targetBrokerPolicyDigest:"a".repeat(64),
+      targetRuntimePolicyDigest:config.policyDigest,floors:[floor]});
+    live=ready(await connect(directory));
+    assert.deepEqual(await live.call("adopt",next),{code:"stale_generation"});
+    assert.deepEqual(await live.call("import-quiesced",{...imported,targetRuntimePolicyDigest:"0".repeat(64)}),{code:"runtime_recovery_required"});
+    assert.deepEqual(await live.call("import-quiesced",imported),{result:canonicalDigest(imported)});
+    const saved=await readFile(join(directory,"state/runtime.json"));
+    const state=runtimeRegistry.parse(JSON.parse(saved.toString()));
+    assert.deepEqual(state.jobs,[{...floor,phase:"quiesced"}]);assert.deepEqual(state.attempts,[]);
+    assert.equal(state.restoredFrom?.sourceBroker.instanceId,imported.sourceBroker.instanceId);
+    assert.deepEqual(await live.call("adopt",{jobId:floor.jobId,previousGeneration:6,adoptionId:floor.adoptionId}),{result:7});
+    assert.deepEqual(await readFile(join(directory,"state/runtime.json")),saved);
+    assert.deepEqual(await live.call("import-quiesced",imported),{result:canonicalDigest(imported)});
+    assert.deepEqual(await readFile(join(directory,"state/runtime.json")),saved);
+    assert.deepEqual(await live.call("import-quiesced",{...imported,manifestSha256:"0".repeat(64)}),{code:"runtime_recovery_required"});
+    assert.deepEqual(await readFile(join(directory,"state/runtime.json")),saved);
+    assert.equal(runtimeRegistry.safeParse({...state,jobs:[{...floor,phase:"active"}]}).success,false);
+    assert.equal(runtimeRegistry.safeParse({...state,jobs:[]}).success,false);
+    assert.equal(runtimeRegistry.safeParse({...state,policyDigest:"0".repeat(64)}).success,false);
+    await stop(live.child,live.exit);live=ready(await connect(directory));
+    assert.deepEqual(await live.call("import-quiesced",imported),{result:canonicalDigest(imported)});
+    assert.deepEqual(await live.call("adopt",next),{result:8});
+    const advanced=await readFile(join(directory,"state/runtime.json"));
+    assert.deepEqual(await live.call("import-quiesced",imported),{code:"runtime_recovery_required"});
+    assert.deepEqual(await readFile(join(directory,"state/runtime.json")),advanced);
+    const snapshot=await live.call("snapshot");assert.ok("result" in snapshot);
+    assert.deepEqual(runtimeRegistry.parse(snapshot.result).jobs,[{jobId:floor.jobId,generation:8,adoptionId:next.adoptionId,phase:"active"}]);
+  }finally{if(live)await stop(live.child,live.exit);await rm(directory,{recursive:true,force:true});}
+});
 
 test("runtime refuses a group-writable program before starting its manager", async () => {
   const directory = await fixture();

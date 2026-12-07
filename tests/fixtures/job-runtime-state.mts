@@ -8,10 +8,11 @@ const config = z.strictObject({ directory: z.string(), installationId: z.uuid(),
 const state = await RuntimeState.open({ ...config, protocolVersion: 2 });
 process.stdout.write(JSON.stringify({ ready: true }) + "\n");
 for await (const line of createInterface({ input: process.stdin })) {
-  const input = z.strictObject({ action: z.enum(["adopt", "reserve", "replace", "quiesce", "terminate", "snapshot", "hold_lock", "authorize-linked-operation"]), value: z.unknown().optional() }).parse(JSON.parse(line));
+  const input = z.strictObject({ action: z.enum(["import-quiesced", "adopt", "reserve", "replace", "quiesce", "terminate", "snapshot", "hold_lock", "authorize-linked-operation"]), value: z.unknown().optional() }).parse(JSON.parse(line));
   try {
     const result = await state.serial(async () => {
       switch (input.action) {
+        case "import-quiesced": return state.importQuiesced(input.value);
         case "adopt": return state.adopt(input.value);
         case "authorize-linked-operation": return state.authorizeLinkedOperation(input.value);
         case "reserve": return state.reserve(input.value);

@@ -7,6 +7,7 @@ import { lstat, open, readdir, realpath, rename, statfs, unlink } from "node:fs/
 import { isAbsolute, join } from "node:path";
 import type { Writable } from "node:stream";
 import { z } from "zod";
+import { restoredAuthorityImport } from "./job-authority-import-contract.ts";
 import { canonicalDigest } from "./canonical-json.ts";
 import { effectScope } from "./job-operation-contract.ts";
 import { physicalStartDecision } from "./job-physical-start-contract.ts";
@@ -85,7 +86,17 @@ export class BrokerState {
     if (process.getuid?.() !== 0 || process.geteuid?.() !== 0) return hold();
     return this.acquire(input.configuration, input.mode === "initialize", true);
   }
-  private static async acquire(input: unknown, create: boolean, history = false) {
+  static async importRoot(input:{configuration:unknown;restoration:unknown}) {
+    if(process.getuid?.()!==0 || process.geteuid?.()!==0)return hold();
+    const config=configuration.parse(input.configuration),value=restoredAuthorityImport.parse(input.restoration);
+    if(canonicalDigest(identity.strip().parse(config))!==canonicalDigest(value.targetBroker))return hold();
+    let create=false;
+    try{await lstat(join(config.directory,"broker-instance.json"));}
+    catch(error){if(error instanceof Error && "code" in error && error.code==="ENOENT")create=true;else throw error;}
+    const state=await this.acquire(config,create,true,false);
+    return state.importQuiesced(value);
+  }
+  private static async acquire(input: unknown, create: boolean, history = false, restart = true) {
     const config = configuration.parse(input);
     const state = new BrokerState(config, brokerPrivateRegistry.parse({ ...identity.strip().parse(config), version: 2, revision: 0, jobs: [], attempts: [], retiring: [] }));
     await state.verify();
@@ -101,14 +112,16 @@ export class BrokerState {
         state.value = saved;
         if (!history) await state.noHistory();
         state.initialized = true;
-        await state.discardPendingRegistry();
-        // A new service cannot possess the old one's live pipe. Even a retained
-        // gated handle is read/termination evidence, never permission to reopen.
-        await state.persist({ ...saved, jobs: saved.jobs.map(job => {
-          const phase = job.phase === "active" ? "quiescing" : job.phase;
-          return { ...job, phase, ...(job.readAdmission ? { readAdmission: { ...job.readAdmission, pending: true } } : {}) };
-        }),
-          attempts: saved.attempts.map(attempt => lost(attempt, "service_restarted")) });
+        if(restart){
+          await state.discardPendingRegistry();
+          // A new service cannot possess the old one's live pipe. Even a retained
+          // gated handle is read/termination evidence, never permission to reopen.
+          await state.persist({ ...saved, jobs: saved.jobs.map(job => {
+            const phase = job.phase === "active" ? "quiescing" : job.phase;
+            return { ...job, phase, ...(job.readAdmission ? { readAdmission: { ...job.readAdmission, pending: true } } : {}) };
+          }),
+            attempts: saved.attempts.map(attempt => lost(attempt, "service_restarted")) });
+        }
       } catch { return hold(); }
     }
     if (history) state.archive = await BrokerArchive.open(config);
@@ -431,6 +444,23 @@ export class BrokerState {
         ...(marker ? {publicationOwner:marker} : {})};
       await this.persist({...this.value,jobs:[...this.value.jobs.filter(job=>job.jobId!==value.jobId),next]});
       return next.generation;
+    });
+  }
+  /** Offline operator import into a fresh target. Source history stays in its
+   * original namespace; importing never rewrites receipts or activates work. */
+  importQuiesced(input:unknown) {
+    const value=restoredAuthorityImport.parse(input);
+    return this.serial(async()=>{
+      if(canonicalDigest(identity.strip().parse(this.config))!==canonicalDigest(value.targetBroker))return hold();
+      const jobs=value.floors.map(floor=>({...floor,phase:"quiesced" as const}));
+      if(this.value.restoredFrom){
+        if(canonicalDigest(this.value.restoredFrom)!==canonicalDigest(value) ||
+          canonicalDigest(this.value.jobs)!==canonicalDigest(jobs) || this.value.attempts.length || this.value.retiring.length)return hold();
+        return canonicalDigest(value);
+      }
+      if(this.value.jobs.length || this.value.attempts.length || this.value.retiring.length)return hold();
+      await this.persist({...this.value,jobs,restoredFrom:value});
+      return canonicalDigest(value);
     });
   }
   adopt(input: unknown) {

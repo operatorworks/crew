@@ -17,6 +17,7 @@ import { brokerHistoryPolicy, brokerPrivateRegistry } from "../../src/service/jo
 import { syntheticAcknowledgedBrokerHistory } from "./job-broker-history-fixture.ts";
 import { brokerWatchJournal,brokerWatchReservation,brokerWatchAttempt,brokerWatchFrontier } from "../../src/service/job-watch-journal-contract.ts";
 import { jobWatchRegistration } from "../../src/service/job-watch-contract.ts";
+import { syntheticAuthorityImport } from "./job-authority-import-fixture.ts";
 
 const executable = new URL("../../.proof/bin/job-runtime-launch", import.meta.url).pathname;
 const driver = new URL("../fixtures/job-broker-state.mts", import.meta.url);
@@ -50,6 +51,38 @@ async function connect(f: Awaited<ReturnType<typeof fixture>>) {
   };
 }
 const result = (input: z.infer<typeof response>) => { assert.ok("result" in input, JSON.stringify(input)); return input.result; };
+
+test("a fresh broker imports closed authority without source grants and refuses reimport after adoption",async()=>{
+  const f=await fixture();let live:Awaited<ReturnType<typeof connect>>|undefined;
+  try{
+    const floor={jobId:randomUUID(),generation:7,adoptionId:randomUUID()},next={jobId:floor.jobId,previousGeneration:7,adoptionId:randomUUID()};
+    const imported=syntheticAuthorityImport({installationId:f.config.installationId,targetInstanceId:f.config.instanceId,
+      targetBrokerPolicyDigest:f.config.policyDigest,targetRuntimePolicyDigest:"f".repeat(64),floors:[floor]});
+    live=await connect(f);assert.equal(live.ready,true,live.stderr());
+    assert.deepEqual(await live.call("adopt",next),{code:"stale_generation"});
+    assert.deepEqual(await live.call("import-quiesced",{...imported,targetBroker:{...imported.targetBroker,instanceId:randomUUID()}}),{code:"broker_recovery_required"});
+    assert.equal(result(await live.call("import-quiesced",imported)),canonicalDigest(imported));
+    const saved=await readFile(join(f.directory,"state/broker.json"));
+    const state=brokerPrivateRegistry.parse(JSON.parse(saved.toString()));
+    assert.deepEqual(state.jobs,[{...floor,phase:"quiesced"}]);assert.deepEqual(state.attempts,[]);assert.deepEqual(state.retiring,[]);
+    assert.equal(state.restoredFrom?.sourceBroker.instanceId,imported.sourceBroker.instanceId);
+    assert.equal(result(await live.call("adopt",{jobId:floor.jobId,previousGeneration:6,adoptionId:floor.adoptionId})),7);
+    assert.deepEqual(await readFile(join(f.directory,"state/broker.json")),saved);
+    assert.equal(result(await live.call("import-quiesced",imported)),canonicalDigest(imported));
+    assert.deepEqual(await readFile(join(f.directory,"state/broker.json")),saved);
+    assert.deepEqual(await live.call("import-quiesced",{...imported,manifestSha256:"0".repeat(64)}),{code:"broker_recovery_required"});
+    assert.equal(brokerPrivateRegistry.safeParse({...state,jobs:[{...floor,phase:"active"}]}).success,false);
+    assert.equal(brokerPrivateRegistry.safeParse({...state,jobs:[]}).success,false);
+    assert.equal(brokerPrivateRegistry.safeParse({...state,instanceId:randomUUID()}).success,false);
+    await live.kill();await writeFile(join(f.directory,"config.json"),JSON.stringify({...f.config,create:false}),{mode:0o600});
+    live=await connect(f);assert.equal(live.ready,true,live.stderr());
+    assert.equal(result(await live.call("import-quiesced",imported)),canonicalDigest(imported));
+    assert.equal(result(await live.call("adopt",next)),8);
+    const advanced=await readFile(join(f.directory,"state/broker.json"));
+    assert.deepEqual(await live.call("import-quiesced",imported),{code:"broker_recovery_required"});
+    assert.deepEqual(await readFile(join(f.directory,"state/broker.json")),advanced);
+  }finally{if(live)await live.kill();await rm(f.directory,{recursive:true,force:true});}
+});
 function intent() {
   const jobId = randomUUID(), operationId = randomUUID();
   const prepared = brokerPrepared.parse({ version: 1, backend: "broker", kind: "fetch_repository", descriptorDigest: "d".repeat(64), bindingRevision: 1, workspaceLeaseDigest: "0".repeat(64), authorizationDigest: "c".repeat(64), recipe: {

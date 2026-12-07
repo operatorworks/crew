@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { restoredAuthorityImport, importedFloorsMatch } from "./job-authority-import-contract.ts";
 import { canonicalDigest } from "./canonical-json.ts";
 import { containerCompletion, containerExitEvidence, effectScope, operationResult } from "./job-operation-contract.ts";
 import { codingToolRequest, codingToolKind } from "./job-tools.ts";
@@ -65,11 +66,13 @@ export type RuntimeCheckoutAttempt = z.infer<typeof runtimeCheckoutAttempt>;
 export const runtimeAuthority = effectScope.extend({ adoptionId: uuid, phase: z.enum(["active", "quiescing", "quiesced"]) });
 const registry = z.strictObject({ version: z.literal(2), installationId: uuid, policyDigest: digest,
   jobs: z.array(runtimeAuthority).max(1024), attempts: z.array(runtimeWorkspaceAttempt).max(4096),
-  linkedOperations: z.array(runtimeLinkedOperation).max(4096).default([]), network: egressState.nullable() });
+  linkedOperations: z.array(runtimeLinkedOperation).max(4096).default([]), network: egressState.nullable(),
+  restoredFrom: restoredAuthorityImport.optional() });
 export const runtimeRegistry = z.discriminatedUnion("version", [registry,
   registry.extend({ version: z.literal(3), attempts: z.array(checkoutRuntimeAttempt).max(4096) }),
   registry.extend({ version: z.literal(4), attempts: z.array(runtimeAttempt).max(4096) }),
-]);
+]).refine(value=>importedFloorsMatch(value) && (!value.restoredFrom ||
+  value.restoredFrom.installationId===value.installationId && value.restoredFrom.targetRuntimePolicyDigest===value.policyDigest));
 export function runtimeAttemptSettled(attempt: RuntimeAttempt) {
   return ["completed", "retired", "cancelled"].includes(attempt.phase.kind) || (attempt.phase.kind === "uncertain" &&
     (attempt.phase.termination !== null || attempt.toolKind === "qualify_candidate" && attempt.version === 5 && attempt.phase.settlement !== null));

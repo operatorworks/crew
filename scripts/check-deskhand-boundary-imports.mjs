@@ -51,6 +51,8 @@ brokerProcessesConsumers.add(canonical(join(root, 'tests/proof/broker-read-remov
 const brokerStateModule = canonical(join(root, 'src/service/job-broker-state.ts'));
 const brokerWatchJournalModule = canonical(join(root, 'src/service/job-watch-journal.ts'));
 const brokerStateConsumers = new Set(['src/service/job-broker.ts', 'tests/fixtures/job-broker-state.mts', 'tests/proof/broker-worker-driver.mts', 'tests/proof/broker-worker-guest.mts'].map(path => canonical(join(root, path))));
+for(const path of ['src/service/job-authority-import.ts','tests/proof/ubuntu-systemd/authority-adopt.mts'])brokerStateConsumers.add(canonical(join(root,path)));
+const authorityImportEntrypoints=new Set(['src/service/job-authority-import.ts'].map(path=>canonical(join(root,path))));
 brokerStateConsumers.add(canonical(join(root, 'src/service/job-broker-calls.ts')));
 brokerStateConsumers.add(brokerWatchJournalModule);
 brokerStateConsumers.add(canonical(join(root, 'src/service/job-broker-removal.ts')));
@@ -150,6 +152,7 @@ for (const file of files) {
     if (target === brokerPublicationScopeModule && !brokerPublicationScopeConsumers.has(importer)) report(file, 'broker-publication-scope-only-edge');
     if (target === brokerRetirementModule && !brokerRetirementConsumers.has(importer)) report(file, 'broker-retirement-only-edge');
     if (target === brokerStateModule && !brokerStateConsumers.has(importer)) report(file, 'broker-state-only-edge');
+    if(authorityImportEntrypoints.has(target))report(file,'authority-import-entry-only-edge');
     if (target === brokerWatchJournalModule && importer !== brokerStateModule) report(file, 'broker-watch-journal-root-only-edge');
     if (target === brokerSupervisor && !brokerSupervisorConsumers.has(importer)) report(file, 'broker-supervisor-only-edge');
     if (target === brokerCredentials && !brokerCredentialConsumers.has(importer)) report(file, 'broker-credential-only-edge');

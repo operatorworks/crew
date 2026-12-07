@@ -4,6 +4,7 @@ import { open, lstat, readdir, rename, unlink, statfs } from "node:fs/promises";
 import { join } from "node:path";
 import { randomUUID, randomBytes } from "node:crypto";
 import { z } from "zod";
+import { restoredAuthorityImport } from "./job-authority-import-contract.ts";
 import { canonicalDigest } from "./canonical-json.ts";
 import { egressState } from "./job-egress-contract.ts";
 
@@ -20,6 +21,7 @@ export { runtimeTarget, runtimeDispatch, runtimeAdoption, runtimeAcknowledgment,
   runtimeAttemptSettled, type RuntimeAttempt, type RuntimeWorkspaceAttempt, type RuntimeCheckoutAttempt } from "./job-runtime-contract.ts";
 export { RuntimeRefused, runtimeRefusalCode } from "./job-runtime-refusal.ts";
 type Registry = z.infer<typeof runtimeRegistry>;
+type RuntimeStateLocation={directory:string;installationId:string;policyDigest:string;protocolVersion:2|3|4};
 const missing = (error: unknown) => error instanceof Error && "code" in error && error.code === "ENOENT";
 
 const hold = () => new RuntimeRefused("runtime_recovery_required");
@@ -41,7 +43,14 @@ export class RuntimeState {
     this.directory = directory; this.value = value; this.descriptor = descriptor; this.protocolVersion = protocolVersion;
   }
   get lockDescriptor() { if (this.broken) throw hold(); return this.descriptor; }
-  static async open(input: { directory: string; installationId: string; policyDigest: string; protocolVersion: 2 | 3 | 4 }) {
+  static open(input:RuntimeStateLocation) { return this.acquire(input,"runtime"); }
+  static async importLocked(input:RuntimeStateLocation,restoration:unknown) {
+    const value=restoredAuthorityImport.parse(restoration);
+    if(value.installationId!==input.installationId || value.targetRuntimePolicyDigest!==input.policyDigest)throw hold();
+    const state=await this.acquire(input,"import");
+    return state.serial(()=>state.importQuiesced(value));
+  }
+  private static async acquire(input:RuntimeStateLocation,mode:"runtime"|"import") {
     const uid = process.getuid?.(), descriptor = Number(process.env.CREW_RUNTIME_STATE_FD);
     if (uid === undefined || uid < 1000 || uid !== process.geteuid?.() || !Number.isInteger(descriptor) || descriptor < 3 || descriptor > 64) throw new RuntimeRefused("host_unqualified");
     const metadata = await lstat(input.directory), locked = fstatSync(descriptor);
@@ -49,7 +58,7 @@ export class RuntimeState {
     const lock = /^lock:\s+\d+:\s+FLOCK\s+ADVISORY\s+WRITE\s+(\d+)\s+\S+:(\d+)\s+0\s+EOF$/m.exec(info);
     if (!metadata.isDirectory() || metadata.uid !== uid || (metadata.mode & 0o7777) !== 0o700 || metadata.dev !== locked.dev || metadata.ino !== locked.ino ||
         !lock || Number(lock[1]) !== process.pid || Number(lock[2]) !== locked.ino) throw new RuntimeRefused("host_unqualified");
-    for (const name of await readdir(input.directory)) {
+    for (const name of mode==="runtime"?await readdir(input.directory):[]) {
       if (!/^\.runtime-[a-f0-9-]{36}$/.test(name)) continue;
       const path = join(input.directory, name), temporary = await lstat(path);
       if (!temporary.isFile() || temporary.uid !== uid || temporary.nlink !== 1 || (temporary.mode & 0o077)) throw hold();
@@ -86,7 +95,7 @@ export class RuntimeState {
             successor.inputDigest !== link.inputDigest || successor.generation <= link.generation))) throw hold();
     }
     const state = new RuntimeState(input.directory, saved, descriptor, input.protocolVersion);
-    await state.persist(saved);
+    if(mode==="runtime")await state.persist(saved);
     return state;
   }
   serial<T>(run: () => Promise<T>) {
@@ -120,6 +129,21 @@ export class RuntimeState {
     if (!saved) throw new RuntimeRefused("attempt_not_found");
     if (saved.jobId !== value.jobId || saved.operationId !== value.operationId) throw new RuntimeRefused("runtime_conflict");
     return structuredClone(saved);
+  }
+  /** The caller holds serial(), as for ordinary adoption. Only a fresh target
+   * accepts imported floors; no current work can be replaced or downgraded. */
+  async importQuiesced(input:unknown) {
+    const value=restoredAuthorityImport.parse(input);
+    if(value.installationId!==this.value.installationId || value.targetRuntimePolicyDigest!==this.value.policyDigest)throw hold();
+    const jobs=value.floors.map(floor=>({...floor,phase:"quiesced" as const}));
+    if(this.value.restoredFrom){
+      if(canonicalDigest(this.value.restoredFrom)!==canonicalDigest(value) ||
+        canonicalDigest(this.value.jobs)!==canonicalDigest(jobs) || this.value.attempts.length || this.value.linkedOperations.length || this.value.network!==null)throw hold();
+      return canonicalDigest(value);
+    }
+    if(this.value.jobs.length || this.value.attempts.length || this.value.linkedOperations.length || this.value.network!==null)throw hold();
+    await this.persist({...this.value,jobs,restoredFrom:value});
+    return canonicalDigest(value);
   }
   async adopt(input: unknown) {
     const value = runtimeAdoption.parse(input);
