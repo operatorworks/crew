@@ -44,6 +44,8 @@ test("a failed source capture releases capacity, blocks visibly without paid wor
   assert.equal((await f.store.transaction(db => f.episodes.state(db, f.key))).kind, "source_blocked");
   assert.equal((await f.pool.query("SELECT 1 FROM birbcrew_ts.job_events WHERE event->'payload'->>'messageId' LIKE 'episode-source-failed:%'")).rowCount, 1);
   await controller.tick(f.key, f.context); assert.equal(captures, 1); assert.equal(f.requests(), 1);
+  await f.store.transaction(db=>f.jobs.wake(db,f.key.ownerId,f.key.jobId));
+  await controller.tick(f.key,f.context);assert.equal(captures,1);assert.equal(f.requests(),1);
   await f.admit("resume"); await controller.tick(f.key, f.context);
   assert.equal(captures, 2); assert.equal(f.requests(), 2); assert.notEqual((await f.job()).activeEpisode, f.predecessorId);
 });

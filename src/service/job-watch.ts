@@ -88,9 +88,16 @@ export class JobWatch {
       return {kind:"fresh_read_required" as const};
     }
     const job=await this.jobs.get(db,key.ownerId,key.jobId,true);
-    const {rows:[episode]}=await db.query("SELECT checkpoint FROM birbcrew_ts.job_episodes WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3",[key.ownerId,key.jobId,job.activeEpisode]);
+    const {rows:[episode]}=await db.query("SELECT checkpoint,rollover->>'kind' AS phase FROM birbcrew_ts.job_episodes WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3",[key.ownerId,key.jobId,job.activeEpisode]);
     const checkpoint=parseCodingCheckpoint(codingJson.read(episode?.checkpoint));
     if(checkpoint.pending?.slots.some(slot=>slot.kind==="proposed"))return {kind:"held" as const};
+    if(episode.phase!=="open"){
+      // Summary sources seal this checkpoint. The current cycle's feedback is
+      // appended in the successor only after accepted summary activation.
+      await db.query("UPDATE birbcrew_ts.job_watch_cycles SET state='running' WHERE cycle_id=$1",[cycle.cycleId]);
+      if(job.work!=="implementing")await this.jobs.transition(db,key.ownerId,key.jobId,{desired:job.desired,execution:job.execution,work:"implementing"});
+      return {kind:"cycle" as const,watchId:watch.watchId,cycle:await this.cycle(db,{...watchKey,cycleId:cycle.cycleId})};
+    }
     const {rows:findings}=await db.query<{keyDigest:string;source:unknown}>(`SELECT f.key_digest AS "keyDigest",f.source FROM birbcrew_ts.job_watch_cycle_findings membership
       JOIN birbcrew_ts.job_watch_findings f ON f.watch_id=membership.watch_id AND f.key_digest=membership.key_digest
       WHERE membership.watch_id=$1 AND membership.cycle_id=$2 ORDER BY f.first_seen_at,f.key_digest LIMIT $3`,[watch.watchId,cycle.cycleId,jobWatchPolicy.findingsPerCycle]);
@@ -466,16 +473,18 @@ export class JobWatch {
       return {kind:"recovery_required" as const,operationId};
     }
     if(job.execution.kind==="recovery_required" || (await db.query("SELECT 1 WHERE birbcrew_ts.job_has_holding_operation($1)",[key.jobId])).rowCount)return {kind:"held" as const};
-    const {rows:[episode]}=await db.query("SELECT checkpoint FROM birbcrew_ts.job_episodes WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3",[key.ownerId,key.jobId,job.activeEpisode]);
+    const {rows:[episode]}=await db.query("SELECT checkpoint,rollover->>'kind' AS phase FROM birbcrew_ts.job_episodes WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3",[key.ownerId,key.jobId,job.activeEpisode]);
     let checkpoint=parseCodingCheckpoint(codingJson.read(episode?.checkpoint));
     const {rows:[owner]}=await db.query<{steered:boolean;pending:boolean}>("SELECT steered,pending FROM birbcrew_ts.job_watch_owner_boundary($1)",[cycle.cycleId]);
     if(boundary.kind==="active" && (owner.pending || job.desired!=="running" || ["paused","interrupted","stopped"].includes(job.execution.kind)))
       boundary=await this.cycleBoundary(db,{...watchKey,cycleId:cycle.cycleId,kind:"stop",reason:"cancelled"});
-    const {rows:[model]}=await db.query<{state:unknown;segmentId:string}>(`SELECT m.state,m.segment_id AS "segmentId" FROM birbcrew_ts.job_model_segments m JOIN birbcrew_ts.job_executions e
+    const {rows:[model]}=await db.query<{state:unknown;segmentId:string;summary:boolean}>(`SELECT m.state,m.segment_id AS "segmentId",m.purpose->>'kind'='episode_summary' AS summary FROM birbcrew_ts.job_model_segments m JOIN birbcrew_ts.job_executions e
       ON e.job_id=m.job_id AND e.generation=m.generation AND e.worker_id=m.worker_id WHERE e.watch_cycle_id=$1 ORDER BY e.generation DESC LIMIT 1`,[cycle.cycleId]);
     const rejection=model?watchModelRefusal.extend({kind:z.literal("watch_rejected")}).strip().safeParse(codingJson.read(model.state)):null;
     if(rejection?.success && rejection.data.cycleId!==cycle.cycleId)throw conflict();
     const refusal=rejection?.success?rejection.data.reason:null;
+    const summaryFailed=model?.summary===true && z.object({kind:z.enum(["watch_rejected","input_rejected","summary_rejected","abandoned"])}).safeParse(codingJson.read(model.state)).success;
+    const episodeBlocked=episode.phase==="source_blocked" || summaryFailed;
     const completed=model && checkpoint.segmentIds.at(-1)===model.segmentId && z.object({kind:z.literal("completed")}).safeParse(codingJson.read(model.state)).success;
     if(checkpoint.pending?.slots.some(slot=>slot.kind==="proposed")){
       // A released execution may retain questions and never-dispatched approval
@@ -508,11 +517,16 @@ export class JobWatch {
       AND kind='push_commit' AND state->>'kind'='completed' AND state->'result'->>'isError'='false'
       AND birbcrew_ts.job_result_acknowledged(runtime_result_receipt,effect_result_receipt)) AS pushed`,[cycle.cycleId]);
     const last=checkpoint.messages.findLast(message=>message.role!=="system");
-    const outcome=boundary.kind==="stopping"?boundary.reason:refusal??
+    const outcome=boundary.kind==="stopping"?boundary.reason:refusal??(episodeBlocked?"cancelled":
       (owner.steered || job.desired!=="running" || job.execution.kind==="interrupted"?"cancelled":
-        (completed && last?.role==="assistant" && last.stopReason==="stop") || publication.pushed?"completed":null);
+        (completed && last?.role==="assistant" && last.stopReason==="stop") || publication.pushed?"completed":null));
     if(outcome===null)return {kind:"active" as const};
     await this.finish(db,{...watchKey,cycleId:cycle.cycleId,completion:{outcome}});
+    if(episodeBlocked){
+      if(summaryFailed)await this.jobs.append(db,key.ownerId,key.jobId,"system",{kind:"message",commandId:null,messageId:`repair-summary:${cycle.cycleId}`,
+        text:"This repair stopped while preparing its conversation summary. The previous conversation and workspace snapshot remain available. Automatic repair is blocked."});
+      return {kind:"episode_blocked" as const,outcome,ownerSteered:owner.steered || owner.pending};
+    }
     return {kind:"finished" as const,outcome,ownerSteered:owner.steered || owner.pending};
   }
 

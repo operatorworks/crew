@@ -158,6 +158,35 @@ test("Stop cancels a reserved proposal while its dispatch gate is waiting", asyn
   assert.equal((await f.store.transaction(db => f.executions.get(db, f.key)))?.state.kind, "released");
 });
 
+test("Interrupt reconciles a started command before trying to release its pending Native slot",async t=>{
+  const f=await fixture(t,()=>fauxAssistantMessage([fauxToolCall("run_command",{command:"printf owned",purpose:"test"},{id:"interrupt-running-command"})],{stopReason:"toolUse"}));
+  let observation:RuntimeWorkspaceAttempt|undefined,dispatches=0,reads=0,terminations=0;
+  const interrupted=Promise.withResolvers<void>();
+  const controller=f.controller(f.profile,{...f.runtime,
+    async dispatch(input){
+      const {request,...target}=runtimeDispatch.parse(input);dispatches++;
+      // The repository process and termination receipt are controlled here;
+      // Native inference, the journal and controller reconciliation are real.
+      observation={...target,inputDigest:canonicalDigest(request),toolKind:workspaceToolKind.parse(request.kind),containerName:`crew-attempt-${target.attemptId}`,
+        phase:{kind:"running",containerId:"a".repeat(64),deadline:new Date(Date.now()+60_000).toISOString()}};
+      await f.admit("interrupt");return observation;
+    },
+    async terminate(input){
+      effectScope.parse(input);terminations++;assert.ok(observation);
+      observation={...observation,phase:{kind:"uncertain",containerId:"a".repeat(64),reason:"result_unproven",termination:{
+        containerId:"a".repeat(64),terminatedAt:new Date().toISOString(),noDescendants:true,evidenceDigest:"b".repeat(64)}}};
+      interrupted.resolve();return [observation];
+    },
+    async status(){reads++;await interrupted.promise;assert.ok(observation);return observation;},
+  });
+  assert.equal((await controller.tick(f.key,f.context)).kind,"waiting");
+  assert.equal(dispatches,1);assert.ok(reads>0);assert.ok(terminations>0);assert.equal(f.requests(),1);
+  const {rows:[operation]}=await f.pool.query("SELECT state,delivered_at FROM birbcrew_ts.job_operations WHERE native_call_id='interrupt-running-command'");
+  assert.equal(operation.state.kind,"uncertain");assert.equal(operation.delivered_at,null);
+  assert.equal((await f.job()).execution.kind,"recovery_required");
+  assert.equal((await f.store.transaction(db=>f.executions.get(db,f.key)))?.state.kind,"active");
+});
+
 test("execution cancellation between tools retains the completed result and never dispatches the next proposal", async t => {
   const f = await fixture(t, () => fauxAssistantMessage([
     fauxToolCall("read_file", { path: "first.txt" }, { id: "first-read" }),

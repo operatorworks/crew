@@ -160,9 +160,9 @@ export class JobController {
         if(job.execution.kind!=="recovery_required" || job.execution.operationId!==unknown)
           await this.jobs.transition(db,key.ownerId,key.jobId,{desired:job.desired,work:"blocked",execution:{kind:"recovery_required",operationId:operationIdSchema.parse(unknown)}});
       } else {
-        const closed=settled.kind==="finished" && job.desired!=="stopped" && !["merged","closed_unmerged"].includes(job.work);
-        let work=closed && !settled.ownerSteered?"watching_pr" as const:job.work;
-        if(watch?.lifecycle==="open" && watch.activeCycleId===null && job.desired==="running" && ["running","idle"].includes(job.execution.kind) &&
+        const closed=(settled.kind==="finished" || settled.kind==="episode_blocked") && job.desired!=="stopped" && !["merged","closed_unmerged"].includes(job.work);
+        let work=closed && settled.kind==="episode_blocked"?"blocked" as const:closed && settled.kind==="finished" && !settled.ownerSteered?"watching_pr" as const:job.work;
+        if(settled.kind!=="episode_blocked" && watch?.lifecycle==="open" && watch.activeCycleId===null && job.desired==="running" && ["running","idle"].includes(job.execution.kind) &&
             (await this.commands.pending(db,key)).length===0){
           const {rows:[episode]}=await db.query("SELECT checkpoint FROM birbcrew_ts.job_episodes WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3",[key.ownerId,key.jobId,job.activeEpisode]);
           const checkpoint=episode?.checkpoint===null?null:parseCodingCheckpoint(codingJson.read(episode?.checkpoint));
@@ -179,10 +179,27 @@ export class JobController {
     });
     return this.result(key);
   }
+  private acquireExecution(key:CodingJobKey){
+    return this.store.transaction(async db=>{
+      const current=await this.executions.get(db,key),cycle=await this.watches.currentCycle(db,key);
+      if(current && current.state.kind!=="released"){
+        if(current.origin.kind==="watch_repair")return this.executions.acquireWatch(db,{...key,cycleId:current.origin.cycleId});
+        if(cycle)throw new OperationRefused("operation_conflict");
+        return this.executions.acquire(db,key);
+      }
+      if(cycle){
+        const prepared=await this.watches.beginCycle(db,key);
+        if(prepared.kind!=="cycle")return {kind:"waiting_watch" as const};
+        return this.executions.acquireWatch(db,{...key,cycleId:prepared.cycle.cycleId});
+      }
+      return this.executions.acquire(db,key);
+    });
+  }
   private async runEpisode(key: CodingJobKey, worker: ModelWorker, context: ExecutionContext): Promise<JobTickResult> {
     await this.apply(key);
     let saved = await this.read(key), source = await this.store.transaction(db => this.episodes.retryCapture(db, key));
     const summary = await this.store.transaction(db => this.episodes.summary(db, key));
+    let profile:PiProfile|undefined;
     if (!saved.execution || saved.execution.state.kind === "released") {
       if (saved.job.desired !== "running" || ["paused","interrupted","stopped","recovery_required"].includes(saved.job.execution.kind) || source.kind === "source_blocked") return this.result(key);
       if (summary) {
@@ -192,17 +209,19 @@ export class JobController {
         }
         return this.result(key);
       }
+      if(!context.signal.aborted && !saved.pending.some(row=>row.payload.kind==="stop" || row.payload.kind==="interrupt"))
+        profile=await this.resolveProfile(key,saved.snapshot);
     }
-    const admission = await this.store.transaction(db => this.executions.acquire(db, key));
+    const admission = await this.acquireExecution(key);
+    if(admission.kind==="waiting_watch")return {kind:"waiting",revision:(await this.read(key)).revision,delayMs:1000};
     if (admission.kind === "parked") return this.result(key);
     if (admission.kind === "waiting_capacity") return { kind: "waiting", revision: saved.revision, delayMs: 1_000 };
     const claim = admission.execution, scope = { ...key, generation: claim.generation, workerId: claim.workerId };
     if (admission.kind === "releasing") { await worker.release(scope, this.effects); return this.finish(key); }
     const urgent = saved.job.desired === "stopped" || saved.pending.some(row => row.payload.kind === "stop" || row.payload.kind === "interrupt");
-    let profile: PiProfile | undefined;
     if (!urgent && source.kind !== "source_blocked" && (summary?.state.kind === "started" || !summary || summary.state.kind === "reserved")) {
       try {
-        profile = await this.resolveProfile(key, saved.snapshot);
+        profile ??= await this.resolveProfile(key, saved.snapshot);
       } catch (error) { if (summary?.state.kind !== "started") await worker.release(scope, this.effects); throw error; }
     }
     const adopted = await this.adoptExecution(claim, !urgent && !context.signal.aborted);
@@ -507,24 +526,17 @@ export class JobController {
         }
         await this.apply(key); saved = await this.read(key);
         const outcome = await this.result(key);
-        if (outcome.kind === "ready" || (saved.job.desired === "running" && saved.pending.some(row => row.payload.kind === "create" || row.payload.kind === "message"))) {
+        const cycle=await this.store.transaction(db=>this.watches.currentCycle(db,key));
+        const repair=cycle && ["queued","running"].includes(cycle.cycle.state) && saved.job.desired==="running" &&
+          ["watching_pr","implementing"].includes(saved.job.work) && !["paused","interrupted","stopping","stopped","recovery_required"].includes(saved.job.execution.kind) && !saved.pending.length;
+        if (outcome.kind === "ready" || repair || (saved.job.desired === "running" && saved.pending.some(row => row.payload.kind === "create" || row.payload.kind === "message"))) {
           profile ??= await this.resolveProfile(key, saved.snapshot);
         }
         if ((await this.store.transaction(db => this.episodes.prepare(db, key))).kind !== "open") return this.runEpisode(key, worker, context);
-        if (outcome.kind !== "ready") return outcome;
+        if (outcome.kind !== "ready" && !repair) return outcome;
         profile ??= await this.resolveProfile(key, saved.snapshot);
       }
-      const admission = await this.store.transaction(async db => {
-        const current=await this.executions.get(db,key),cycle=await this.watches.currentCycle(db,key);
-        if(current?.origin.kind==="watch_repair" && cycle?.cycle.cycleId===current.origin.cycleId){
-          if(current.state.kind==="released"){
-            const prepared=await this.watches.beginCycle(db,key);
-            if(prepared.kind!=="cycle")return {kind:"waiting_watch" as const};
-          }
-          return this.executions.acquireWatch(db,{...key,cycleId:current.origin.cycleId});
-        }
-        return this.executions.acquire(db,key);
-      });
+      const admission = await this.acquireExecution(key);
       if(admission.kind==="waiting_watch")return {kind:"waiting",revision:(await this.read(key)).revision,delayMs:1000};
       if (admission.kind === "parked") return this.result(key);
       if (admission.kind === "waiting_capacity") {
@@ -593,10 +605,6 @@ export class JobController {
             if (operation.state.kind === "reserved" && cancellation) {
               operation = await this.store.transaction(db => this.operations.cancelProposal(db, { ...key, generation: claim.generation,
                 episodeId: value.episodeId, nativeCallId: value.nativeCallId, kind: request.kind, input: request, reason: cancellation }));
-            } else if (signal.aborted || boundary?.kind === "stopping") {
-              // Release reconciles the same started attempt after physical
-              // termination. A stopped wait must never dispatch it afresh.
-              return;
             } else operation = await this.relay.advance(value);
           }
           if (operation.state.kind === "cancelled" && operation.state.reason === "owner_approval") continue;

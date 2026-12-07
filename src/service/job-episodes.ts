@@ -108,6 +108,9 @@ export class JobEpisodes {
     const saved = await this.read(db, episodeKey.parse(input)), current = saved.rollover;
     if (current.kind !== "source_blocked" || current.failure !== "source_unavailable" || saved.row.revision <= current.failureRevision ||
         saved.job.desired !== "running" || ["paused","interrupted","stopping","stopped","recovery_required"].includes(saved.job.execution.kind)) return current;
+    if(!(await db.query(`SELECT 1 FROM birbcrew_ts.job_commands WHERE owner_id=$1 AND job_id=$2 AND admission_sequence>$3
+      AND payload->>'kind' IN ('message','resume') AND receipt->'outcome'->>'kind' IN ('admitted','applied') LIMIT 1`,
+      [saved.key.ownerId,saved.key.jobId,current.failureRevision])).rowCount)return current;
     const { kind: _, failure: __, failureRevision: ___, ...identity } = current;
     const pending = episodeRollover.parse({ ...identity, kind: "source_pending", capture: { kind: "unassigned" } });
     await db.query("UPDATE birbcrew_ts.job_episodes SET rollover=$3 WHERE owner_id=$1 AND episode_id=$2", [saved.key.ownerId,saved.job.activeEpisode,codingJson.stringify(pending)]);
