@@ -204,6 +204,35 @@ export class JobWatch {
     await db.query("UPDATE birbcrew_ts.job_watches SET read_sequence=read_sequence+1,active_read_id=$2 WHERE watch_id=$1", [watch.watchId,readId]);
     return { kind: "reserved", read: await this.read(db, { ...key, readId }) } as const;
   }
+  async publicationBoundary(db:PoolClient,input:unknown){
+    const value=codingJobKey.extend({generation:z.int().positive(),operationId:z.uuid()}).parse(input);
+    await this.jobs.get(db,value.ownerId,value.jobId,true);
+    const {rows:[row]}=await db.query(`SELECT operation.watch_cycle_id AS "cycleId",operation.kind,operation.state->>'kind' AS state,
+      cycle.watch_id AS "watchId" FROM birbcrew_ts.job_operations operation LEFT JOIN birbcrew_ts.job_watch_cycles cycle
+        ON cycle.cycle_id=operation.watch_cycle_id
+      WHERE operation.owner_id=$1 AND operation.job_id=$2 AND operation.generation=$3 AND operation.operation_id=$4`,
+      [value.ownerId,value.jobId,value.generation,value.operationId]);
+    const operation=z.strictObject({cycleId:z.uuid().nullable(),watchId:z.uuid().nullable(),kind:z.string(),state:z.string()}).parse(row);
+    if(operation.cycleId===null || operation.state!=="reserved" || !["push_commit","reply_to_pr"].includes(operation.kind))return {kind:"ready" as const};
+    const key=jobWatchKey.parse({ownerId:value.ownerId,jobId:value.jobId,watchId:operation.watchId});
+    const {watch,now}=await this.lock(db,key),cycle=await this.cycle(db,{...key,cycleId:operation.cycleId});
+    // Ended authority is settled by claimStart's budget check. A read cannot
+    // extend the cycle or turn a cancelled reservation into launch permission.
+    if(cycle.state!=="running" || watch.lifecycle!=="open" || watch.activeCycleId!==cycle.cycleId || Date.parse(cycle.deadline)<=now.getTime())return {kind:"ready" as const};
+    const {rows:[observation]}=await db.query<{fresh:boolean}>(`SELECT EXISTS(
+      SELECT 1 FROM birbcrew_ts.job_watch_reads r JOIN birbcrew_ts.job_watch_read_claims claim ON claim.read_id=r.read_id
+      JOIN birbcrew_ts.job_operations operation ON operation.operation_id=r.publication_operation_id
+      WHERE r.watch_id=$1 AND r.publication_operation_id=$2 AND r.purpose='publication' AND r.state='applied'
+        AND r.remote_lifecycle='open' AND r.head_sha=$3 AND r.completed_at>=operation.created_at
+        AND r.completed_at>=clock_timestamp()-interval '60 seconds' AND claim.retired_at IS NOT NULL) AS fresh`,
+      [watch.watchId,value.operationId,cycle.headSha]);
+    if(observation.fresh)return {kind:"ready" as const};
+    if(watch.activeReadId===null && watch.errorCount>0 && Date.parse(watch.nextPollAt)>now.getTime())return {kind:"waiting_read" as const};
+    const reserved=await this.reserveRead(db,{...key,purpose:"publication",operationId:value.operationId});
+    if(reserved.kind!=="reserved")return {kind:"ready" as const};
+    await this.wake(db,watch);
+    return {kind:"waiting_read" as const};
+  }
   private async cancelCycles(db: PoolClient, watch: JobWatchRecord) {
     await db.query(`UPDATE birbcrew_ts.job_watch_cycles SET state=CASE WHEN state='queued' THEN 'cancelled' ELSE 'cancel_requested' END,
       finished_at=CASE WHEN state='queued' THEN clock_timestamp() ELSE NULL END

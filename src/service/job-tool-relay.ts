@@ -16,6 +16,7 @@ import { prepareCandidateSource } from "./job-candidate-source.ts";
 import { jobPreparationInput } from "./job-preparation-input.ts";
 import { preparePublicationSource } from "./job-publication-source.ts";
 import { pushReadPermissionTarget } from "./job-publication-readback-contract.ts";
+import { JobWatch } from "./job-watch.ts";
 
 const scope = effectScope.extend({ ownerId: z.string().min(1).max(256) });
 const proposal = scope.extend({ episodeId: z.uuid(), nativeCallId: z.string().min(1).max(256), request: codingToolRequest });
@@ -57,10 +58,14 @@ export class JobToolRelay {
       if("kind" in value)return this.journal.claimLinkedStart(db,{ownerId:value.ownerId,jobId:value.jobId,generation:value.generation,operationId:value.operationId});
       const saved = await this.journal.reserve(db, { ownerId: value.ownerId, jobId: value.jobId, generation: value.generation,
         episodeId: value.episodeId, nativeCallId: value.nativeCallId, kind: value.request.kind, input: value.request, firstStart: operationFirstStartProtocol(value.request.kind) }, preparation);
+      if((saved.kind==="push_commit" || saved.kind==="reply_to_pr") &&
+        (await new JobWatch().publicationBoundary(db,{ownerId:value.ownerId,jobId:value.jobId,generation:value.generation,operationId:saved.operationId})).kind==="waiting_read") {
+        return {kind:"waiting_read" as const,operation:saved};
+      }
       return this.journal.claimStart(db, { ownerId: value.ownerId, jobId: value.jobId, generation: value.generation,
         operationId: saved.operationId, attemptId: saved.attemptId, firstStart: operationFirstStartProtocol(value.request.kind) });
     });
-    if (claim.kind === "settled") return claim.operation;
+    if (claim.kind === "settled" || claim.kind === "waiting_read") return claim.operation;
     const saved = claim.operation;
     const attemptTarget = { jobId: value.jobId, generation: value.generation, operationId: saved.operationId, attemptId: saved.attemptId };
     const journalTarget = { ...attemptTarget, ownerId: value.ownerId };

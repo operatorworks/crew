@@ -8,6 +8,14 @@ import { jobWatchFeedbackSource } from "../../src/service/job-watch-feedback.ts"
 import { jobWatchCollection } from "../../src/service/job-github-watch-contract.ts";
 import { watchFixture } from "./job-watch-fixture.ts";
 
+test("publication reads require an explicitly named reserved repair write",async t=>{
+  const f=await watchFixture(t);
+  await assert.rejects(f.store.transaction(db=>f.watch.reserveRead(db,{...f.key,purpose:"publication"})));
+  await assert.rejects(f.store.transaction(db=>f.watch.reserveRead(db,{...f.key,purpose:"publication",operationId:randomUUID()})),
+    /publication observation has no matching repair operation/);
+  assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_watch_reads")).rows[0].n,0);
+});
+
 test("duplicate polls and concurrent admission coalesce feedback into one recoverable cycle and one wake",async t=>{
   const f=await watchFixture(t),read=await f.record();
   const before=await f.store.transaction(db=>f.watch.get(db,f.key));
