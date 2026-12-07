@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
-import { readFile, writeFile, access, stat } from 'node:fs/promises';
+import { readFile, writeFile, access, stat, mkdir, unlink, rmdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
@@ -12,6 +12,8 @@ const helper = '/opt/crew/runtime/bin/job-workspace', node = '/opt/crew/runtime/
 const ready = join(base,'public-freeze-fault-ready'), finished = join(base,'public-freeze-fault-finished');
 const observed = '/var/lib/crew/workspace-state/public-freeze-pause-observed';
 const pauseHelper = join(base,'public-freeze-pause-helper');
+const crashDirectory = '/run/systemd/system/crew-workspace-allocator.service.d';
+const crashOverride = join(crashDirectory,'crew-public-freeze-crash.conf');
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const command = (...args) => execFileSync('/usr/bin/systemctl',args,{ encoding:'utf8', timeout:30000, env:{} });
 async function exists(path) { try { await access(path); return true; } catch(error) { if(error.code==='ENOENT')return false;throw error; } }
@@ -52,7 +54,13 @@ if(process.argv[2]==='--watch') {
   assert.equal(config.pool.path,'/var/lib/crew/workspaces');assert.equal(config.helper,helper);
   assert.match(config.databaseUrl,/^postgres:\/\/postgres:fixture-only@127\.0\.0\.1:/);
   const abort=new AbortController();process.once('SIGTERM',()=>abort.abort());
-  let changed=false,sourcePath,sourceBytes;
+  let changed=false,sourcePath,sourceBytes,crashConfigured=false,crashDirectoryCreated=false;
+  async function clearCrashOverride() {
+    if(!crashConfigured)return;
+    await unlink(crashOverride);crashConfigured=false;
+    if(crashDirectoryCreated)await rmdir(crashDirectory);
+    command('daemon-reload');
+  }
   try {
     await writeFile(pauseHelper,`#!/bin/sh
 set -eu
@@ -84,7 +92,12 @@ exec ${helper} "$@"
     }
     sourcePath=join(root,'workspace/README.md');sourceBytes=await readFile(sourcePath);
     const readme=manifest.entries.find(entry=>entry.path==='README.md');assert.ok(readme);assert.equal(readme.digest,hash(sourceBytes));
-    command('stop',unit);assert.throws(()=>process.kill(attempt.actor.pid,0),error=>error.code==='ESRCH');
+    // A normal stop now drains and records the interrupted copy. This fault
+    // specifically requires death before that record can be settled.
+    crashDirectoryCreated=Boolean(await mkdir(crashDirectory,{recursive:true,mode:0o755}));
+    await writeFile(crashOverride,'[Service]\nKillSignal=SIGKILL\n',{mode:0o644,flag:'wx'});crashConfigured=true;
+    command('daemon-reload');command('stop',unit);await clearCrashOverride();
+    assert.throws(()=>process.kill(attempt.actor.pid,0),error=>error.code==='ESRCH');
     const killed=JSON.parse(await readFile(registryPath,'utf8')).jobs.flatMap(job=>job.attempts).find(item=>item.attemptId===attempt.attemptId);
     assert.equal(killed.phase.kind,'intent');assert.deepEqual(killed.phase.start,attempt.phase.start);
     await writeFile(sourcePath,'Mutable workspace changed after the Root copy\n');
@@ -105,6 +118,7 @@ exec ${helper} "$@"
       oldActor:attempt.actor,newObserver:recovered.phase.settlement.observedBy};
     await writeFile(join(output,'public-freeze-fault.json'),JSON.stringify(evidence));await writeFile(finished,JSON.stringify(evidence));
   } finally {
+    await clearCrashOverride();
     if(sourceBytes)await writeFile(sourcePath,sourceBytes);
     if(changed){await writeFile(configPath,original);command('restart',unit);}
   }
