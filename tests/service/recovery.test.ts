@@ -158,7 +158,7 @@ async function postgresTool(tool:string,args:string[],input?:Buffer) {
  const container=process.env.BIRBCREW_RECOVERY_POSTGRES_CONTAINER;
  const command=container?'docker':join(process.env.BIRBCREW_PG_BIN??'/usr/bin',tool);
  const containerArgs=args.map(arg=>{
-  if(!container||!process.env.BIRBCREW_RECOVERY_POSTGRES_PORT||!arg.startsWith('postgres://')) return arg;
+  if(!container||!process.env.BIRBCREW_RECOVERY_POSTGRES_PORT||!/^postgres(?:ql)?:\/\//.test(arg)) return arg;
   const connection=new URL(arg);connection.hostname='127.0.0.1';connection.port=process.env.BIRBCREW_RECOVERY_POSTGRES_PORT;return connection.toString();
  });
  const callArgs=container?['exec','-i',container,tool,...containerArgs]:args;
@@ -364,6 +364,10 @@ test('real archive preserves occupied coding slots and worker identities while r
   AND p.proname IN ('job_physical_start_receipt','inspect_job_physical_start','claim_job_physical_start') AND acl.grantee=0 AND acl.privilege_type='EXECUTE'`);
  assert.equal(publicStarts.rowCount,0);
  await assert.rejects(restored.query('INSERT INTO birbcrew_ts.job_repository_bindings SELECT * FROM birbcrew_ts.job_repository_bindings'),{code:'55000'});
+ for(const table of ['job_watch_resolution_requests','job_watch_resolution_sources']){
+  await assert.rejects(restored.query(`DELETE FROM birbcrew_ts.${table}`),{code:'55000'});
+  await assert.rejects(restored.query(`TRUNCATE birbcrew_ts.${table}`),{code:'55000'});
+ }
  const rows=(await restored.query('SELECT owner_id AS "ownerId",job_id AS "jobId",generation::float8 AS generation,worker_id AS "workerId" FROM birbcrew_ts.job_executions')).rows;
  assert.equal(rows.length,2);
  const model=(await restored.query('SELECT owner_id AS "ownerId",job_id AS "jobId",generation::float8 AS generation,worker_id AS "workerId",segment_id AS "segmentId" FROM birbcrew_ts.job_model_segments LIMIT 1')).rows[0];
