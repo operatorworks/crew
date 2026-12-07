@@ -1,5 +1,6 @@
 import { constants } from "node:fs";
-import { open } from "node:fs/promises";
+import { open, lstat, realpath } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { Pool } from "pg";
 import { z } from "zod";
@@ -14,6 +15,7 @@ import { ModelCatalog } from "./model-catalog.ts";
 import { MemberStore } from "./store.ts";
 import { temporalSettings } from "./temporal-config.ts";
 import { runCodingWorker } from "./worker.ts";
+import { drainMaintenanceStep } from "./installation-maintenance-drain.ts";
 
 const absolute=z.string().startsWith("/");
 export const codingServiceConfiguration=z.strictObject({version:z.literal(1),installationId:z.uuid(),directory:absolute,helper:absolute,
@@ -33,9 +35,18 @@ export async function readCodingServiceConfiguration(path:string){
 }
 
 async function main(){
-  const [path,...extra]=process.argv.slice(2);
-  if(!path || extra.length || !process.env.BIRBCREW_DATABASE_URL)throw new Error("Use coding-worker.ts CONFIG with BIRBCREW_DATABASE_URL");
-  const configuration=await readCodingServiceConfiguration(path),backends=await openCodingBackends(configuration);
+  const [path,flag,hold,...extra]=process.argv.slice(2);
+  if(!path || extra.length || !process.env.BIRBCREW_DATABASE_URL ||
+    flag!==undefined && flag!=="--maintenance-drain" || flag==="--maintenance-drain" && !hold || flag===undefined && hold!==undefined)
+    throw new Error("Use coding-worker.ts CONFIG [--maintenance-drain HOLD_ID] with BIRBCREW_DATABASE_URL");
+  const holdId=flag==="--maintenance-drain"?z.uuid().parse(hold):null;
+  const configuration=await readCodingServiceConfiguration(path);
+  if(holdId){
+    const uid=process.getuid?.(),base=await lstat(configuration.directory);
+    if(uid===undefined || uid<1000 || uid!==process.geteuid?.() || !base.isDirectory() || base.uid!==uid ||
+      (base.mode&0o7777)!==0o700 || await realpath(configuration.directory)!==configuration.directory)throw new Error("Wrong drain account or directory");
+  }
+  const backends=await openCodingBackends(configuration);
   const pool=new Pool({connectionString:process.env.BIRBCREW_DATABASE_URL,max:12,connectionTimeoutMillis:5000,statement_timeout:15000});
   pool.on("error",()=>{});
   const store=new MemberStore(pool),source=new GoCredentialFile(configuration.go.credentialFile);
@@ -52,9 +63,19 @@ async function main(){
     finally{refreshing=false;}
   };
   try{
-    await store.migrate();await refresh();timer=setInterval(()=>{if(!refreshing)pendingRefresh=refresh();},5*60_000);
+    if(!holdId){await store.migrate();await refresh();timer=setInterval(()=>{if(!refreshing)pendingRefresh=refresh();},5*60_000);}
+    const profile=codingGoProfiles({store,account:configuration.go.account,credentials,
+      ...(holdId?{transport:async()=>{throw new Error("Maintenance cannot issue Go HTTP requests");}}:{})});
     const controller=new JobController({installationId:configuration.installationId,directory:configuration.directory,helper:configuration.helper},
-      {store,runtime:backends.runtime,effects:backends.effects,profile:codingGoProfiles({store,account:configuration.go.account,credentials})});
+      {store,runtime:backends.runtime,effects:backends.effects,profile});
+    if(holdId){
+      while(true){
+        stop.signal.throwIfAborted();
+        const result=await drainMaintenanceStep({store,controller,broker:backends.broker,holdId,context:{signal:stop.signal,heartbeat(){}}});
+        if(result.sqlDrained){console.log(JSON.stringify({status:"sql_drained",...result.status}));return;}
+        await delay(250,undefined,{signal:stop.signal});
+      }
+    }
     await runCodingWorker({store,temporal:temporalSettings(process.env),activities:codingJobActivities(controller),
       watch:new JobWatchController(store,backends.broker),heartbeat:configuration.heartbeat,signal:stop.signal});
   }finally{clearInterval(timer);process.removeListener("SIGINT",shutdown);process.removeListener("SIGTERM",shutdown);await pendingRefresh;await pool.end();}

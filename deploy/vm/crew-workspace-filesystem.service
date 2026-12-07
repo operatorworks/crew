@@ -2,14 +2,15 @@
 Description=Crew reserved workspace filesystem
 RequiresMountsFor=/srv/crew-data
 After=local-fs.target
-Before=crew-workspace-allocator.service crew-runtime.service crew-broker.service crew-coding.service crew-temporal.service crew-gateway.service crew-notifications.service user@2001.service
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
 UMask=0077
 ExecStart=/usr/bin/python3 /opt/crew/current/deploy/vm/workspace-filesystem.py mount --plan /etc/crew/public/workspace-filesystem.json --apply
+ExecStop=/usr/bin/python3 /opt/crew/current/deploy/vm/workspace-filesystem.py unmount --plan /etc/crew/public/workspace-filesystem.json --apply
 TimeoutStartSec=3min
+TimeoutStopSec=3min
 NoNewPrivileges=true
 RestrictAddressFamilies=AF_UNIX
 

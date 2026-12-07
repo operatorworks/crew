@@ -85,11 +85,21 @@ try:
     invoke(plan=wrong_volume, success=False)
     changed_helper = {**configuration, 'helper': {**configuration['helper'], 'sha256': '0' * 64}}
     invoke(plan=changed_helper, success=False)
-    command('/bin/umount', str(pool)); command('/usr/sbin/losetup', '-d', inner_loop)
+    alias = base / 'mount-alias'; alias.mkdir()
+    command('/bin/mount', '--bind', str(pool), str(alias))
+    try:
+        invoke('unmount', success=False)
+        assert storage.mount_record(pool) and storage.mount_record(alias)
+    finally:
+        command('/bin/umount', str(alias)); alias.rmdir()
+    closed = invoke('unmount')
+    assert closed['workspaceFilesystem'] == 'unmounted'
+    assert not storage.mount_record(pool) and not image_attached(inner_loop, backing)
+    assert invoke('unmount') == closed
     occupied = base / 'occupied.img'; command('/usr/bin/fallocate', '-l', str(64 * 1024**2), str(occupied))
     command('/usr/sbin/losetup', inner_loop, str(occupied))
     try:
-        invoke('mount', success=False); assert image_attached(inner_loop, occupied)
+        invoke('mount', success=False); invoke('unmount', success=False); assert image_attached(inner_loop, occupied)
     finally:
         command('/usr/sbin/losetup', '-d', inner_loop)
     reopened = invoke('mount')
@@ -100,7 +110,7 @@ try:
     assert command('/usr/bin/systemctl', 'show', 'crew-coding.service', '--property=LoadState').stdout.strip() == 'LoadState=not-found'
     command('/usr/bin/systemd-run', '--unit=crew-coding.service', '--property=Type=exec', '/bin/sleep', '120')
     try:
-        invoke(success=False); invoke('inspect')
+        invoke(success=False); invoke('unmount', success=False); invoke('inspect')
     finally:
         command('/usr/bin/systemctl', 'stop', 'crew-coding.service')
     assert (private.read_bytes(), private.stat().st_ino, backing.stat().st_ino) == retained
@@ -108,9 +118,11 @@ try:
     # Reopening must detect a sparse backing rather than silently repairing it.
     command('/usr/bin/fallocate', '--punch-hole', '--keep-size', '--offset', str(128 * 1024**2), '--length', '4096', str(backing))
     sparse_blocks = backing.stat().st_blocks
-    invoke('inspect', success=False); invoke(success=False)
+    invoke('inspect', success=False); invoke(success=False); invoke('unmount', success=False)
+    assert storage.mount_record(pool) and image_attached(inner_loop, backing)
     assert backing.stat().st_blocks == sparse_blocks and private.read_bytes() == retained[0]
     evidence = {'actualWorkspacePreparationTwice': True, 'actualUnmountAndReopen': True,
+        'productionUnmountTwice': True, 'unexpectedMountAliasPreserved': True,
         'sameFilesystemDeviceAndPrivateBytes': True, 'kernelQuotaAndFullAllocationReadback': True,
         'insufficientCapacityCreatedNothing': True, 'unrecordedImagePreserved': True,
         'occupiedLoopPreserved': True, 'changedVolumeAndHelperRefused': True,

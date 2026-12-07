@@ -18,6 +18,7 @@ import { JobOperations } from "../../src/service/job-operations.ts";
 import { JobRecovery } from "../../src/service/job-recovery.ts";
 import { JobToolRelay } from "../../src/service/job-tool-relay.ts";
 import { parseCodingProposal } from "../../src/service/job-tool-catalog.ts";
+import { InstallationMaintenance } from "../../src/service/installation-maintenance.ts";
 
 test("the controller commits one actual model cycle, releases capacity, and only runs again for new owner input", async t => {
   const f = await fixture(t), controller = f.controller();
@@ -56,9 +57,9 @@ test("a stored application reference permits one confined continuation without a
 });
 
 test("an owner adopts a verified result without repeating its command or changing the desired state", async t => {
-  for (const control of ["running", "pause", "stop", "interrupt", "lost acknowledgment", "released cleanup", "released lost acknowledgment"] as const) await t.test(control, async t => {
+  for (const control of ["running", "pause", "stop", "interrupt", "lost acknowledgment", "released cleanup", "released lost acknowledgment", "released maintenance lost acknowledgment"] as const) await t.test(control, async t => {
     const f = await fixture(t, true);
-    let observation: RuntimeWorkspaceAttempt | undefined, readable = false, dispatches = 0, lose = control.endsWith("lost acknowledgment");
+    let observation: RuntimeWorkspaceAttempt | undefined, readable = false, dispatches = 0, lose = control.endsWith("lost acknowledgment"), maintenanceProbe = false;
     const runtime = { ...f.runtime,
       async dispatch(input: unknown) {
         const { request, ...value } = runtimeDispatch.parse(input); dispatches++;
@@ -70,6 +71,7 @@ test("an owner adopts a verified result without repeating its command or changin
       async status() { if (!readable || !observation) throw new Error("Readback unavailable"); return observation; },
       async acknowledge(input: unknown) {
         const value = runtimeAcknowledgment.parse(input); assert.ok(observation);
+        if (maintenanceProbe) await assert.rejects(f.pool.query("SELECT 1 FROM birbcrew_ts.installation_maintenance WHERE singleton FOR UPDATE NOWAIT"), { code: "55P03" });
         if (observation.phase.kind === "completed") {
           assert.equal(value.resultDigest, canonicalDigest(observation.phase.result));
           observation = { ...observation, phase: { kind: "retired", resultDigest: value.resultDigest, exit: observation.phase.exit } };
@@ -79,6 +81,7 @@ test("an owner adopts a verified result without repeating its command or changin
       },
     };
     const controller = controlledJobController(f.config, { store: f.store, runtime, profile: async () => f.profile });
+    let maintenanceOutcome: Awaited<ReturnType<typeof controller.tick>> | undefined;
     const diagnostics: unknown[] = []; t.mock.method(console, "error", (value: unknown) => diagnostics.push(value));
     assert.equal((await controller.tick(f.key, f.context)).kind, "waiting");
     const card = async () => recoveryCardSchema.parse((await f.pool.query("SELECT body FROM birbcrew_ts.job_cards WHERE closed_at IS NULL")).rows[0].body);
@@ -114,7 +117,24 @@ test("an owner adopts a verified result without repeating its command or changin
       await assert.rejects(controller.tick(f.key, f.context), /Lost recovery result acknowledgment/);
       if (control.startsWith("released")) await assert.rejects(f.store.transaction(db => f.executions.acquire(db, f.key)), { code: "recovery_required" });
     }
-    const outcome = await controller.tick(f.key, f.context);
+    if (control === "released maintenance lost acknowledgment") {
+      const maintenance = new InstallationMaintenance(f.pool), holdId = randomUUID();
+      await maintenance.begin({ holdId, purpose: "backup" });
+      const acknowledged = async () => (await f.pool.query(`SELECT birbcrew_ts.job_result_acknowledged(runtime_result_receipt,effect_result_receipt) AS acknowledged
+        FROM birbcrew_ts.job_operations WHERE operation_id=$1`, [verified.operationId])).rows[0].acknowledged;
+      assert.equal(await acknowledged(), false);
+      await assert.rejects(controller.drainMaintenance({ ...f.key, holdId: randomUUID() }, f.context), { code: "recovery_required" });
+      maintenanceProbe = true;
+      maintenanceOutcome = await controller.drainMaintenance({ ...f.key, holdId }, f.context);
+      assert.equal(maintenanceOutcome.kind, "ready");
+      maintenanceProbe = false;
+      assert.equal(await acknowledged(), true);
+      assert.equal(f.requests(), 1); assert.equal(dispatches, 1);
+      assert.equal((await maintenance.status()).holdId, holdId);
+      await maintenance.release(holdId);
+      await assert.rejects(controller.drainMaintenance({ ...f.key, holdId }, f.context), { code: "recovery_required" });
+    }
+    const outcome = maintenanceOutcome ?? await controller.tick(f.key, f.context);
     assert.equal(outcome.kind, control === "stop" ? "terminal" : control === "running" || control.endsWith("lost acknowledgment") || control === "released cleanup" ? "ready" : "waiting");
     assert.equal((await f.job()).desired, control === "stop" ? "stopped" : control === "pause" ? "paused" : "running");
     assert.equal((await f.job()).execution.kind, control === "stop" ? "stopped" : control === "pause" ? "paused" : control === "interrupt" ? "interrupted" : "idle");

@@ -14,11 +14,19 @@ let ownership = [], modes = [];
 const arch = process.arch === 'arm64' ? 'aarch64' : 'x86_64';
 const metadata = `import tarfile,json,sys
 with tarfile.open(sys.argv[1]) as bundle:
- print(json.dumps([{'path':m.name.rstrip('/'),'mode':(0o100000 if m.isfile() else 0o40000)|m.mode} for m in bundle if m.isfile() or m.isdir()]))`;
+ entries=[]
+ for m in bundle:
+  if m.isfile() or m.isdir():
+   if len(entries)>=100000: raise ValueError('Owned image entry limit')
+   entries.append({'path':m.name.rstrip('/'),'mode':(0o100000 if m.isfile() else 0o40000)|m.mode})
+ with open(sys.argv[2],'x') as output: json.dump(entries,output)`;
 const ociSource = exportOciRootfs({ arch, image, runtime: 'docker', pullPolicy: 'never',
   workDir: output, targetDir: root, log: console.log, ownershipSink: entries => {
     ownership = entries;
-    modes = JSON.parse(execFileSync('/usr/bin/python3', ['-c', metadata, output + '/oci-rootfs.tar'], { encoding: 'utf8' }));
+    const inventory = output + '/package-modes.json';
+    execFileSync('/usr/bin/python3', ['-c', metadata, output + '/oci-rootfs.tar', inventory], { stdio: 'pipe' });
+    assert.ok(fs.statSync(inventory).size <= 32 * 1024 ** 2, 'Owned image inventory exceeds its bound');
+    modes = JSON.parse(fs.readFileSync(inventory, 'utf8'));
   } });
 createRootfsImage('mke2fs', assets + '/rootfs.ext4', root, 'crew-ubuntu-proof', 8192, ownership);
 // Non-Root tar extraction strips setuid bits. Restore the exact package modes
@@ -29,7 +37,11 @@ const commands = modes.map(entry => {
   return 'sif ' + JSON.stringify('/' + entry.path) + ' mode 0' + entry.mode.toString(8);
 }).join('\n') + '\n';
 fs.writeFileSync(output + '/modes.debugfs', commands);
-execFileSync('debugfs', ['-w', '-f', output + '/modes.debugfs', assets + '/rootfs.ext4'], { stdio: 'pipe' });
+const modeLog = fs.openSync(output + '/modes.log', 'wx', 0o600);
+try {
+  execFileSync('debugfs', ['-w', '-f', output + '/modes.debugfs', assets + '/rootfs.ext4'],
+    { stdio: ['ignore', modeLog, modeLog] });
+} finally { fs.closeSync(modeLog); }
 const stock = JSON.parse(fs.readFileSync(pinned + '/manifest.json', 'utf8'));
 for (const key of ['kernel', 'initramfs']) fs.copyFileSync(pinned + '/' + stock.assets[key], assets + '/' + stock.assets[key]);
 const names = { kernel: stock.assets.kernel, initramfs: stock.assets.initramfs, rootfs: 'rootfs.ext4' }, checksums = {};

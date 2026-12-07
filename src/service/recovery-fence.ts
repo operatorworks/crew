@@ -30,10 +30,15 @@ export interface RecoveryFence {
   verifyActivation(installation: string, instance: string, generation: string): Promise<void>;
   activate(installation: string, instance: string, generation: string): Promise<void>;
 }
+/** Source automation needs an ownership observation before stopping services.
+ * This does not revoke an old host's independent process/network authority. */
+export interface SourceRecoveryFence extends RecoveryFence {
+  verifyOwner(installation: string, instance: string): Promise<Pick<FenceIdentity, 'phase' | 'generation'>>;
+}
 /** Private shared POSIX filesystem authority. Atomic mkdir/rename semantics required.
  * Lock debris after a crash fails closed; an operator must establish no owner is
  * running before removing it. NFS semantics and arbitrary clones are not claimed. */
-export class FileRecoveryFence implements RecoveryFence {
+export class FileRecoveryFence implements SourceRecoveryFence {
   readonly directory: string;
   constructor(directory: string) { this.directory=directory; if (!isAbsolute(directory)) throw new Error('Fence requires an absolute private shared directory'); }
   // The epoch lives in epoch.json, beside a state.json that earlier releases parse strictly, so
@@ -74,6 +79,14 @@ export class FileRecoveryFence implements RecoveryFence {
   }
   async initialize(installation:string,instance:string) {
     await this.change(old=>{if(old && (old.installation!==installation||old.instance!==instance)) throw new Error('Fence already belongs to another installation');return old??{installation,instance,generation:null,phase:'active'};});
+  }
+  async verifyOwner(installation:string,instance:string) {
+    let observed:Pick<FenceIdentity,'phase'|'generation'>|undefined;
+    await this.change(old=>{
+      if(!old || old.installation!==installation || old.instance!==instance)throw new Error('Source is fenced or authority is missing');
+      observed={phase:old.phase,generation:old.generation};return old;
+    });
+    return identity.pick({phase:true,generation:true}).parse(observed);
   }
   async hold(installation:string,instance:string,generation:string) {
     await this.change(old=>{if(!old||old.installation!==installation||old.instance!==instance||(old.phase!=='active'&&old.generation!==generation)) throw new Error('Source is fenced'); return old.phase==='held'?old:{...old,generation,phase:'preparing'};});

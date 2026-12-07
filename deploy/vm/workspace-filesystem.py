@@ -10,9 +10,14 @@ from pathlib import Path
 import re
 import stat
 import subprocess
+import sys
 import tempfile
 import traceback
 import uuid
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from service_inventory import installed_inventory, stopped_units
 
 
 def command(*args, allowed=(0,)):
@@ -134,9 +139,8 @@ def operate(plan, action, restoration=None):
         if action != 'inspect':
             command('/usr/sbin/modprobe', 'loop')
         if action != 'inspect':
-            units = ['crew-' + name + '.service' for name in
-                ['coding', 'broker', 'runtime', 'workspace-allocator', 'temporal', 'gateway', 'notifications']]
-            for unit in [*units, 'user@2001.service']:
+            inventory = installed_inventory(json.loads(Path('/var/lib/crew/deployment.json').read_bytes()))
+            for unit in stopped_units(inventory):
                 result = command('/usr/bin/systemctl', 'show', unit,
                     '--property=ActiveState,MainPID,ControlPID,ControlGroup', allowed=(0, 1))
                 values = dict(line.split('=', 1) for line in result.stdout.splitlines() if '=' in line)
@@ -224,6 +228,39 @@ def operate(plan, action, restoration=None):
         aliases = [entry for entry in entries if entry['back-file'] == str(backing)]
         if current and (len(current) != 1 or current[0]['back-file'] != str(backing)) or len(aliases) > 1 or aliases and aliases[0]['name'] != loop:
             raise ValueError('Workspace loop device or image is already used elsewhere')
+        if action == 'unmount':
+            signature = command('/usr/sbin/blkid', '-p', '-s', 'UUID', '-o', 'value', str(backing)).stdout.strip()
+            if signature != plan['backing']['uuid']:
+                raise ValueError('Workspace filesystem UUID changed')
+            mounted = mount_record(pool)
+            references = command('/usr/bin/findmnt', '--json', '--list', '--source', loop, '--output', 'TARGET', allowed=(0, 1))
+            targets = [entry['target'] for entry in json.loads(references.stdout)['filesystems']] if references.returncode == 0 else []
+            if targets != ([str(pool)] if mounted else []):
+                raise ValueError('Workspace loop has an unexpected mount reference')
+            if mounted:
+                if not current or mounted['source'] != loop or mounted['fstype'] != 'ext4' or mounted['uuid'] != signature:
+                    raise ValueError('Refusing to unmount an unexpected filesystem')
+                device = str(pool.stat().st_dev)
+                command(plan['helper']['path'], 'inspect', str(pool), device)
+                command(plan['helper']['path'], 'backing', str(pool), device, str(backing), loop, str(plan['backing']['bytes']))
+                command('/bin/sync', '-f', str(pool))
+                # Our own directory FD would keep the mount busy. The data
+                # volume lock continues to exclude other storage helpers.
+                if pool_descriptor is not None:
+                    os.close(pool_descriptor); pool_descriptor = None
+                command('/bin/umount', str(pool))
+            references = command('/usr/bin/findmnt', '--json', '--source', loop, '--output', 'TARGET', allowed=(0, 1))
+            if mount_record(pool) or references.returncode == 0:
+                raise ValueError('Workspace loop still has mounted references')
+            if current:
+                command('/usr/sbin/losetup', '--detach', loop)
+            remaining = json.loads(command('/usr/sbin/losetup', '--json', '--list', '--output', 'NAME,BACK-FILE').stdout)['loopdevices']
+            if any(entry['name'] == loop or entry['back-file'] == str(backing) for entry in remaining):
+                raise ValueError('Workspace loop remains attached; do not capture it')
+            with backing.open('rb') as image:
+                os.fsync(image.fileno())
+            return {'workspaceFilesystem': 'unmounted', 'installationId': plan['installationId'],
+                'backing': plan['backing'], 'uuid': signature, 'jobAdmission': 'not_enabled'}
         if not current:
             if action == 'inspect':
                 raise ValueError('Workspace image is not attached')
@@ -266,7 +303,7 @@ def operate(plan, action, restoration=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['prepare', 'mount', 'inspect', 'restore'])
+    parser.add_argument('action', choices=['prepare', 'mount', 'inspect', 'restore', 'unmount'])
     parser.add_argument('--plan', required=True, type=Path)
     parser.add_argument('--restore-receipt', type=Path, help='Root-selected metadata from an authenticated decrypted generation')
     parser.add_argument('--apply', action='store_true')

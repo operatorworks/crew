@@ -136,8 +136,13 @@ test('freeze waits for an already admitted writer before claiming a stable bound
 
 test('capture produces checksummed generation and rejects tampering or an unfenced new table',async context=>{
  const t=await setup(context);
+ const generation=await t.recovery.freeze();
+ const frozenAt=(await t.pool.query<{createdAt:Date}>('SELECT created_at AS "createdAt" FROM birbcrew_ts.recovery_runs WHERE generation=$1',[generation])).rows[0].createdAt;
+ // Make the boundary observably earlier than artifact completion.
+ await new Promise(resolve=>setTimeout(resolve,30));
  const receipt=await t.recovery.capture(t.bundle,pins,t.hooks);
  const manifest=await readRecoveryManifest(t.bundle);
+ assert.equal(manifest.createdAt,frozenAt.toISOString());
  assert.equal(manifest.generation,receipt.generation);assert.equal((await t.recovery.status()).latest?.sha256,receipt.sha256);
  assert.equal(JSON.stringify(manifest).includes('private fixture'),false);
  await writeFile(join(t.bundle,manifest.artifacts[0].file),'tampered');

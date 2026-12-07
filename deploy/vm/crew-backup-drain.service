@@ -1,0 +1,32 @@
+[Unit]
+Description=Crew held work and acknowledgment drain
+After=crew-broker.service crew-runtime.service
+Requires=crew-broker.service crew-runtime.service
+ConditionPathExists=/etc/crew/coding.json
+ConditionPathExists=/etc/crew/coding.env
+ConditionPathExists=/run/crew-backup-capture/hold.env
+
+[Service]
+Type=oneshot
+User=crew-worker
+Group=crew-worker
+SupplementaryGroups=crew-runtime-api crew-broker-api
+WorkingDirectory=/opt/crew/current
+EnvironmentFile=/etc/crew/coding.env
+EnvironmentFile=/run/crew-backup-capture/hold.env
+LoadCredential=coding.json:/etc/crew/coding.json
+ExecStart=/opt/crew/runtime/bin/node src/service/coding-worker.ts ${CREDENTIALS_DIRECTORY}/coding.json --maintenance-drain ${CREW_BACKUP_HOLD_ID}
+UMask=0077
+KillMode=control-group
+TimeoutStartSec=infinity
+TimeoutStopSec=infinity
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+ReadWritePaths=/var/lib/crew/worker
+CapabilityBoundingSet=

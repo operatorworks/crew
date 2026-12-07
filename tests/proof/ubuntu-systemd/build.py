@@ -84,7 +84,7 @@ with (output / 'build.log').open('wb') as log:
     for path in [payload, *payload.rglob('*')]:
         if not path.is_symlink():
             path.chmod(0o755 if path.is_dir() else path.stat().st_mode & 0o755)
-    for name in ['accounts.py', 'rootless.py', 'workspace-filesystem.py']:
+    for name in ['accounts.py', 'rootless.py', 'workspace-filesystem.py', 'service_inventory.py', 'capture-files.py', 'temporal.py']:
         shutil.copyfile(source / 'deploy/vm' / name, context / name)
     shutil.copyfile(Path(__file__).with_name('Dockerfile'), context / 'Dockerfile')
     base = 'ubuntu@sha256:68ee22004a9109b44973313b02ff7b1de250f1de0f5ecb628d73f579aaff33ac'
@@ -98,7 +98,7 @@ with (output / 'build.log').open('wb') as log:
                   'decompressedModules': count, 'containerArchiveSha256': digest(context / 'container.tar'),
                   'inputs': {str(p.relative_to(source)): digest(p) for p in
                              [Path(__file__), Path(__file__).with_name('Dockerfile'), Path(__file__).with_name('assemble.mjs'),
-                              *[source / 'deploy/vm' / n for n in ['accounts.py', 'rootless.py', 'workspace-filesystem.py']]]}}
+                              *[source / 'deploy/vm' / n for n in ['accounts.py', 'rootless.py', 'workspace-filesystem.py', 'service_inventory.py', 'capture-files.py', 'temporal.py']]]}}
     (output / 'provenance.json').write_text(json.dumps(provenance, indent=2) + '\n')
     run([args.node, Path(__file__).with_name('assemble.mjs'), output, args.pinned_assets, image])
 print(json.dumps({'assets': str(output / 'assets'), 'provenance': str(output / 'provenance.json')}))

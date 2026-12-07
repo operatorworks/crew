@@ -48,13 +48,25 @@ expected = (private.read_bytes(), private.stat().st_ino)
 second = prepare()
 for key in ['pool', 'backing', 'allocation']:
     assert first[key] == second[key]
-run('umount', configuration['poolPath'])
-run('losetup', '-d', '/dev/loop0')
+alias = base / 'mount-alias'
+alias.mkdir()
+run('mount', '--bind', configuration['poolPath'], str(alias))
+try:
+    refused = subprocess.run(['python3', str(base / 'workspace-filesystem.py'), 'unmount', '--plan', str(plan), '--apply'], capture_output=True)
+    assert refused.returncode != 0
+    assert run('findmnt', '-n', '--mountpoint', configuration['poolPath']).strip()
+    assert run('findmnt', '-n', '--mountpoint', str(alias)).strip()
+finally:
+    run('umount', str(alias)); alias.rmdir()
+closed = prepare('unmount')
+assert closed['workspaceFilesystem'] == 'unmounted'
+assert prepare('unmount') == closed
 prepare('mount')
 assert (private.read_bytes(), private.stat().st_ino) == expected
 prepare('inspect')
 Path('/opt/crew-owned-proof/storage-evidence.json').write_text(json.dumps({
-    'productionPrepareTwice': True, 'unmountReopenPreservedPrivateBytesAndInode': True,
+    'productionPrepareTwice': True, 'productionUnmountTwice': True, 'unexpectedMountAliasPreserved': True,
+    'unmountReopenPreservedPrivateBytesAndInode': True,
     'privateSha256': hashlib.sha256(expected[0]).hexdigest(),
     'poolDevice': private.stat().st_dev, 'loopDevice': '/dev/loop0',
     'rootDevice': Path('/').stat().st_dev, 'dataDevice': volume.stat().st_dev}))

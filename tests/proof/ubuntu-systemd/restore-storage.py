@@ -20,8 +20,8 @@ pool = Path(plan['poolPath'])
 private = pool / 'uncommitted-private'
 expected = (private.read_bytes(), private.stat().st_ino)
 source_backing_inode = backing.stat().st_ino
-run('umount', str(pool))
-run('losetup', '-d', plan['backing']['loopDevice'])
+closed = json.loads(run('python3', str(base / 'workspace-filesystem.py'), 'unmount', '--plan', str(plan_path), '--apply'))
+assert closed['workspaceFilesystem'] == 'unmounted'
 saved_image = base / 'saved-workspaces.img'
 run('cp', '--reflink=never', '--sparse=never', str(backing), str(saved_image))
 with saved_image.open('rb') as image:

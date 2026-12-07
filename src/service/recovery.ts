@@ -171,7 +171,10 @@ export class InstallationRecovery {
  private async captureImpl(directory:string,pins:RecoveryPins,hooks:RecoveryHooks) {
   const generation=await this.freezeImpl();
   const {control:c}=await this.status();
-  if((await this.pool.query("SELECT 1 FROM birbcrew_ts.recovery_runs WHERE generation=$1 AND completed_at IS NOT NULL",[generation])).rowCount) throw new Error("Generation already captured; resume then begin a new generation");
+  const run=(await this.pool.query<{createdAt:Date;completedAt:Date|null}>(`SELECT created_at AS "createdAt",completed_at AS "completedAt"
+    FROM birbcrew_ts.recovery_runs WHERE generation=$1`,[generation])).rows[0];
+  if(!run)throw new Error('Frozen recovery run is missing');
+  if(run.completedAt) throw new Error("Generation already captured; resume then begin a new generation");
   await this.quiesce(hooks);
   await this.fence.verify(c.installation,c.instance,generation);
   const inventory=await this.inventory();
@@ -185,7 +188,7 @@ export class InstallationRecovery {
    const file=await open(path,'r');try{await file.sync();}finally{await file.close();}
    artifacts.push({...asset,bytes:stat.size,sha256:await sha(path)});
   }
-  const manifest=recoveryManifest.parse({format:'birbcrew-recovery-v1',generation,installation:c.installation,sourceInstance:c.instance,createdAt:new Date().toISOString(),...pins,schemaVersions,artifacts,inventory,pendingPolicy:'hold-until-reconciled'});
+  const manifest=recoveryManifest.parse({format:'birbcrew-recovery-v1',generation,installation:c.installation,sourceInstance:c.instance,createdAt:run.createdAt.toISOString(),...pins,schemaVersions,artifacts,inventory,pendingPolicy:'hold-until-reconciled'});
   await this.fence.verify(c.installation,c.instance,generation);
   const {control:after}=await this.status();
   if(after.phase!=='frozen'||after.generation!==generation) throw new Error('Snapshot boundary changed');

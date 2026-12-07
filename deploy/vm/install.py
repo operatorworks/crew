@@ -9,9 +9,14 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import uuid
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from service_inventory import service_roles, rendered_inventory, stopped_units
 
 
 def digest(path):
@@ -168,18 +173,28 @@ def main():
             raise ValueError('A managed installation file has unexpected permissions')
         managed[relative] = hashlib.sha256(content).hexdigest()
 
+    roles, _ = service_roles(templates)
     for template in sorted([*templates.glob('*.service'), *templates.glob('*.timer')]):
         content = template.read_text().replace('/opt/crew/current', str(release_path)).replace('/opt/crew/runtime/bin', str(runtime_path))
         write('etc/systemd/system/' + template.name, content.encode())
-    for name in ('workspace-allocator', 'runtime', 'broker', 'coding'):
-        write('etc/systemd/system/crew-' + name + '.service.d/workspace-filesystem.conf',
-            b'[Unit]\nRequires=crew-workspace-filesystem.service\nAfter=crew-workspace-filesystem.service\n')
+    inventory = rendered_inventory(templates, str(args.installation_id), managed)
+    for name, role in roles['services'].items():
+        if role['workspace']:
+            write('etc/systemd/system/' + name + '.d/workspace-filesystem.conf',
+                b'[Unit]\nRequires=crew-workspace-filesystem.service\nAfter=crew-workspace-filesystem.service\n')
+        if role['role'] not in {'auxiliary', 'operator', 'maintenance'}:
+            write('etc/systemd/system/' + name + '.d/capture-inhibit.conf',
+                b'[Unit]\nConditionPathExists=!/var/lib/crew/backup-capture/inhibit\n')
+        if role['role'] == 'storage':
+            write('etc/systemd/system/' + name + '.d/consumer-order.conf',
+                ('[Unit]\nBefore=' + ' '.join(stopped_units(inventory)) + '\n').encode())
     write('usr/lib/sysusers.d/crew.conf', (templates / 'crew-accounts.conf').read_bytes())
     write('usr/lib/tmpfiles.d/crew.conf', (templates / 'crew-directories.conf').read_bytes())
     write('etc/systemd/user/crew-docker.service',
         (templates / 'crew-docker.user-unit').read_text().replace('/opt/crew/runtime/bin', str(runtime_path)).encode())
     write('etc/systemd/system/user@2001.service.d/crew-delegate.conf',
-        b'[Service]\nDelegate=cpu cpuset io memory pids\n')
+        b'[Unit]\nConditionPathExists=!/var/lib/crew/backup-capture/inhibit\n[Service]\nDelegate=cpu cpuset io memory pids\n')
+    write('etc/crew/public/service-inventory.json', (json.dumps(inventory, sort_keys=True, indent=2) + '\n').encode())
     write('etc/apparmor.d/crew-rootlesskit', f'''abi <abi/4.0>,
 include <tunables/global>
 "{runtime_path}/rootlesskit" flags=(unconfined) {{

@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { InstallationMaintenance, maintenanceAdmissionOpen } from "../../src/service/installation-maintenance.ts";
+import { maintenanceDrainStatus, drainMaintenanceStep } from "../../src/service/installation-maintenance-drain.ts";
 import { acquireRecoveryNativeLease, requireRecoveryActive } from "../../src/service/recovery-admission.ts";
 import { JobWatchController } from "../../src/service/job-watch-controller.ts";
 import { brokerWatchTarget } from "../../src/service/job-watch-broker-contract.ts";
@@ -103,16 +104,28 @@ test("a reserved model cannot cross its first-start boundary during maintenance"
 });
 
 test("a maintenance hold admits no new Native lease and lets an existing lifetime drain", async t => {
-  const { pool } = await nativeDatabase(t), maintenance = new InstallationMaintenance(pool);
+  const { pool, store } = await nativeDatabase(t), maintenance = new InstallationMaintenance(pool);
   const existing = await pool.connect(), next = await pool.connect(), holdId = randomUUID();
   try {
     await existing.query("BEGIN"); await acquireRecoveryNativeLease(existing);
     await maintenance.begin({ holdId, purpose: "backup" });
+    const pending = await maintenanceDrainStatus({ store, holdId });
+    assert.equal(pending.nativeBarrierAvailable, false);
+    assert.ok(Object.values(pending.pending).every(count => count === 0), "An empty job queue does not prove the existing Native lifetime has closed");
+    await assert.rejects(maintenanceDrainStatus({ store, holdId: randomUUID() }), { code: "recovery_required" });
     await requireRecoveryActive(existing); assert.equal((await existing.query("SELECT 1 AS alive")).rows[0].alive, 1);
     await next.query("BEGIN");
     await assert.rejects(acquireRecoveryNativeLease(next), /maintenance holds new native/);
     await next.query("ROLLBACK"); await existing.query("ROLLBACK");
+    assert.equal((await maintenanceDrainStatus({ store, holdId })).nativeBarrierAvailable, true);
+    const generation = randomUUID();
+    await pool.query("UPDATE birbcrew_ts.recovery_control SET phase='frozen',generation=$1", [generation]);
+    await assert.rejects(maintenanceDrainStatus({ store, holdId }), { code: "recovery_required" });
+    await assert.rejects(maintenanceDrainStatus({ store, holdId, timeline: { phase: "frozen", generation: randomUUID() } }), { code: "recovery_required" });
+    assert.equal((await maintenanceDrainStatus({ store, holdId, timeline: { phase: "frozen", generation } })).nativeBarrierAvailable, true);
+    await pool.query("UPDATE birbcrew_ts.recovery_control SET phase='active',generation=NULL");
     await maintenance.release(holdId);
+    await assert.rejects(maintenanceDrainStatus({ store, holdId }), { code: "recovery_required" });
     await next.query("BEGIN"); await acquireRecoveryNativeLease(next);
   } finally { await existing.query("ROLLBACK"); await next.query("ROLLBACK"); existing.release(); next.release(); }
 });
@@ -192,6 +205,9 @@ test("an existing Native response drains during maintenance and its proposed com
     arrived.resolve(); void response.promise.then(() => output.push({ type: "done", reason: "toolUse", message }));
   });
   const maintenance = new InstallationMaintenance(f.pool), holdId = randomUUID(), controller = f.controller();
+  const unusedWatch = async (): Promise<never> => { throw new Error("No watch read exists in this Native drain fixture"); };
+  const drain = () => drainMaintenanceStep({ store: f.store, controller, holdId, context: f.context,
+    broker: { watchStatus: unusedWatch, watchRetire: unusedWatch, watchCancel: unusedWatch } });
   const running = controller.tick(f.key, f.context); void running.catch(() => {});
   try {
     await Promise.race([arrived.promise, running.then(async result => {
@@ -199,7 +215,12 @@ test("an existing Native response drains during maintenance and its proposed com
         maintenance: await maintenance.status(), events: f.events,
         segments: (await f.pool.query("SELECT state->>'kind' AS kind,state->>'reason' AS reason FROM birbcrew_ts.job_model_segments")).rows }));
     })]);
-    await maintenance.begin({ holdId, purpose: "backup" }); response.resolve();
+    await maintenance.begin({ holdId, purpose: "backup" });
+    const busy = await drain();
+    assert.equal(busy.busy, 1); assert.equal(busy.sqlDrained, false);
+    assert.ok(busy.status.pending.models > 0);
+    assert.equal(busy.status.nativeBarrierAvailable, true, "Coding Native work has its own SQL/model-worker lifetime, separate from the member Native admission barrier");
+    response.resolve();
     await running;
     assert.equal(f.requests(), 1); assert.equal((await f.job()).desired, "running");
     assert.equal((await f.store.transaction(db => f.executions.get(db, f.key)))?.state.kind, "released");
@@ -216,6 +237,7 @@ test("an existing Native response drains during maintenance and its proposed com
     assert.equal(operation.hold_id, holdId); assert.equal(operation.physical_start_nonce, null);
     await assert.rejects(f.pool.query("DELETE FROM birbcrew_ts.maintenance_operation_interruptions"), { code: "55000" });
     await controller.tick(f.key, f.context); assert.equal(f.requests(), 1);
+    assert.equal((await drain()).sqlDrained, true);
     assert.equal((await maintenance.status()).phase, "held");
     await maintenance.release(holdId);
     // Historical cancellation remains observable after release.

@@ -450,6 +450,19 @@ export class JobController {
       operationId:operation.operationId,attemptId:operation.attemptId});
     await this.store.transaction(db=>scopes.record(db,{...key,installationId:this.config.installationId,observation}));
   }
+  /** The operator must explicitly drive held work: normal wake delivery parks.
+   * Keep the exact hold locked throughout so a concurrent release cannot turn
+   * this cleanup invocation into admission for another inference request. */
+  async drainMaintenance(input: unknown, context: ExecutionContext): Promise<JobTickResult> {
+    const { holdId, ...key } = codingJobKey.extend({ holdId: z.uuid() }).parse(input);
+    return this.store.transaction(async db => {
+      if (!(await db.query("SELECT 1 FROM birbcrew_ts.recovery_control WHERE singleton AND phase='active' FOR SHARE")).rowCount ||
+          !(await db.query("SELECT 1 FROM birbcrew_ts.installation_maintenance WHERE singleton AND phase='held' AND hold_id=$1 FOR SHARE", [holdId])).rowCount)
+        throw new OperationRefused("recovery_required");
+      context.signal.throwIfAborted();
+      return this.tick(key, context);
+    });
+  }
   async tick(input: unknown, context: ExecutionContext): Promise<JobTickResult> {
     const key = codingJobKey.parse(input), base = await lstat(this.config.directory);
     if (!base.isDirectory() || base.uid !== process.getuid?.() || (base.mode & 0o7777) !== 0o700 || await realpath(this.config.directory) !== this.config.directory) throw new OperationRefused("recovery_required");
@@ -457,10 +470,6 @@ export class JobController {
     return withJobModelWorker({ ...this.config, directory, jobId: key.jobId }, this.store, async worker => {
       let saved = await this.read(key);
       let profile: PiProfile | undefined;
-      if((!saved.execution || saved.execution.state.kind==="released") && !await this.store.transaction(maintenanceAdmissionOpen)){
-        await this.apply(key);
-        return {kind:"waiting",revision:(await this.read(key)).revision,delayMs:1000};
-      }
       if (saved.execution && (saved.execution.origin.kind === "model" || saved.execution.origin.kind==="watch_repair" || saved.execution.state.kind === "released")) {
         const generation = saved.execution.generation;
         const completed = await this.store.transaction(db => db.query<{ operation_id: string }>(`SELECT operation_id FROM birbcrew_ts.job_operations
@@ -468,6 +477,10 @@ export class JobController {
         [key.ownerId, key.jobId, generation]));
         for (const row of completed.rows) await this.relay.releaseResult({ ...key, generation, operationId: row.operation_id });
         if (completed.rows.length && saved.execution.state.kind === "released") return this.finish(key);
+      }
+      if((!saved.execution || saved.execution.state.kind==="released") && !await this.store.transaction(maintenanceAdmissionOpen)){
+        await this.apply(key);
+        return {kind:"waiting",revision:(await this.read(key)).revision,delayMs:1000};
       }
       if((!saved.execution || saved.execution.state.kind==="released") && await this.store.transaction(db=>this.watches.currentCycle(db,key))){
         await this.finish(key);saved=await this.read(key);

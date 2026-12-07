@@ -12,6 +12,7 @@ install -m 0644 "$crew_fixture/usr/lib/sysusers.d/crew.conf" /usr/lib/sysusers.d
 install -m 0644 "$crew_fixture/usr/lib/tmpfiles.d/crew.conf" /usr/lib/tmpfiles.d/crew.conf
 install -m 0644 "$crew_fixture/var/lib/crew/deployment.json" /var/lib/crew/deployment.json
 /usr/bin/python3 deploy/vm/accounts.py --root / --apply
+install -m 0644 "$crew_fixture/etc/crew/public/service-inventory.json" /etc/crew/public/service-inventory.json
 /usr/bin/python3 - <<'PY'
 import hashlib,json,os
 from pathlib import Path
