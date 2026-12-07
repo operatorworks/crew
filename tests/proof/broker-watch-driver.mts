@@ -94,5 +94,5 @@ try{
       await rpc({kind:"failed",id:next.id,message:error instanceof Error?error.message.slice(0,2048):"Root watch failed"});
     }
   }
-  assert.equal(restarts,1);process.stdout.write(JSON.stringify({actualRootWatch:"passed",actualPrivateRemovals:removals})+"\n");
+  assert.equal(restarts,2);process.stdout.write(JSON.stringify({actualRootWatch:"passed",actualPrivateRemovals:removals})+"\n");
 }finally{await stopManager();}

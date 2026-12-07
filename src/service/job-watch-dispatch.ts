@@ -12,7 +12,7 @@ import { brokerRegistryIdentity,brokerScope } from "./job-broker-process-contrac
 import { brokerWatchTarget,brokerWatchWorkerInput,brokerWatchWorkerOutput,brokerWatchWorkerOutputMatches,brokerWatchPolicy } from "./job-watch-broker-contract.ts";
 import { brokerWatchStatus,brokerWatchCoverageEntry } from "./job-watch-api-contract.ts";
 import { brokerWatchAttempt } from "./job-watch-journal-contract.ts";
-import { brokerWatchRemovalCertificate } from "./job-watch-removal-contract.ts";
+import { brokerWatchRemovalCertificate,brokerWatchUnclaimedCancellationReceipt } from "./job-watch-removal-contract.ts";
 import { launchBrokerNative,requireProtectedBrokerProgram } from "./job-broker-native-launch.ts";
 import { readBrokerNativeOutput } from "./job-broker-native-output.ts";
 import { watchWorkerFrame } from "./job-broker-wire.ts";
@@ -94,6 +94,12 @@ export class BrokerWatchDispatch {
       const slot=saved.slots[inspection.claim.slot];
       if(!slot || slot.epoch<inspection.claim.epoch || slot.epoch===inspection.claim.epoch && slot.attempt!==null)throw hold();
       return {kind:"removed",target,certificateDigest:inspection.retirement.certificateDigest};
+    }
+    if(inspection.state==="discarded" && inspection.claim===null && !this.tasks.has(target.readId)){
+      // No live local permit or attempt remains; SQL cancellation is permanent.
+      // Preserve a prior acknowledgment when the bounded local slot was reused.
+      const receipt=brokerWatchUnclaimedCancellationReceipt.parse({version:1,kind:"unclaimed_cancelled",target,identity:saved.identity,state:"discarded"});
+      return {kind:"removed",target,certificateDigest:inspection.acknowledgedRetirementDigest??canonicalDigest(receipt)};
     }
     return {kind:"pending",target};
   }

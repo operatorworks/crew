@@ -1,9 +1,12 @@
 import { z } from "zod";
 import { canonicalDigest } from "./canonical-json.ts";
 import { brokerWatchTarget } from "./job-watch-broker-contract.ts";
+import { brokerRegistryIdentity } from "./job-broker-process-contract.ts";
 import { brokerRemovalResources,brokerRemovalResourcesMatch,brokerReadRemovalPolicy } from "./job-broker-read-removal-contract.ts";
 
 const digest=z.string().regex(/^[a-f0-9]{64}$/);
+export const brokerWatchUnclaimedCancellationReceipt=z.strictObject({version:z.literal(1),kind:z.literal("unclaimed_cancelled"),
+  target:brokerWatchTarget,identity:brokerRegistryIdentity,state:z.literal("discarded")});
 export const brokerWatchRemovalAuthority=z.strictObject({inspectionDigest:digest,acknowledgmentDigest:digest.nullable(),claimDigest:digest.nullable()});
 export const brokerWatchRemovalPlan=z.strictObject({version:z.literal(1),target:brokerWatchTarget,terminalDigest:digest,
   authority:brokerWatchRemovalAuthority,...brokerRemovalResources.shape,evidenceDigest:digest}).refine(({evidenceDigest,...value})=>

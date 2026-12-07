@@ -8,6 +8,7 @@ import { qualifyNativeCheckout,checkoutScenarios } from "../service/job-publicat
 import type { MetadataWatchProbe } from "../service/job-publication-metadata-fixture.ts";
 import { controlledCleanup } from "../service/job-effects-fixture.ts";
 import { JobWatch } from "../../src/service/job-watch.ts";
+import { JobCommands } from "../../src/service/job-commands.ts";
 import { JobWatchController } from "../../src/service/job-watch-controller.ts";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { codingJson } from "../../src/service/coding-json.ts";
@@ -151,6 +152,31 @@ export async function watchBrokerBridge(options:{configure(binding:z.infer<typeo
             }
             await controller.tick(key);
             assert.equal((await f.store.transaction(db=>reads.get(db,key))).readSequence,beforePoll+1,"An unchanged parked watch starts no extra read");
+            // Stop after SQL reservation, before Root ever admits this read.
+            // Its cleanup must finish without consuming a slot or launching gh,
+            // and a late dispatch must remain refused after a manager restart.
+            const neverAdmitted=await reserve(contexts[0]),stopCommand=randomUUID();
+            await f.auth.within(f.actor.header,(db,actor)=>f.jobs.admit(db,actor,key.jobId,{commandId:stopCommand,action:{kind:"stop"}}));
+            await f.store.transaction(db=>new JobCommands().applyControl(db,{ownerId:key.ownerId,jobId:key.jobId,commandId:stopCommand}));
+            assert.equal((await controller.tick(key)).kind,"terminal");
+            const removed=brokerWatchStatus.parse(await call({kind:"retire",target:neverAdmitted}));assert.equal(removed.kind,"removed");
+            assert.deepEqual(await call({kind:"dispatch",target:neverAdmitted}),removed);
+            await call({kind:"restart"});
+            assert.deepEqual(await call({kind:"dispatch",target:neverAdmitted}),removed);
+            assert.equal((await f.pool.query("SELECT 1 FROM birbcrew_ts.job_watch_read_claims WHERE read_id=$1",[neverAdmitted.readId])).rowCount,0);
+            assert.ok((await f.pool.query("SELECT retirement_digest FROM birbcrew_ts.job_watch_reads WHERE read_id=$1",[neverAdmitted.readId])).rows[0].retirement_digest);
+            // Controlled historical acknowledgment: an older completed cleanup
+            // may have a different receipt format after its local slot is gone.
+            // This proves replay of the ledger, not an additional physical exit.
+            const historicalContext=contexts[1],historical=await reserve(historicalContext),historicalStop=randomUUID(),historicalDigest="7".repeat(64);
+            await historicalContext.f.auth.within(historicalContext.f.actor.header,(db,actor)=>historicalContext.f.jobs.admit(db,actor,historical.jobId,
+              {commandId:historicalStop,action:{kind:"stop"}}));
+            await f.store.transaction(db=>new JobCommands().applyControl(db,{ownerId:historical.ownerId,jobId:historical.jobId,commandId:historicalStop}));
+            await f.store.transaction(db=>reads.schedule(db,{ownerId:historical.ownerId,jobId:historical.jobId,watchId:historical.watchId}));
+            await f.store.transaction(db=>reads.acknowledgeRetirement(db,{target:historical,certificateDigest:historicalDigest}));
+            assert.deepEqual(await call({kind:"retire",target:historical}),{kind:"removed",target:historical,certificateDigest:historicalDigest});
+            assert.deepEqual(await call({kind:"dispatch",target:historical}),{kind:"removed",target:historical,certificateDigest:historicalDigest});
+            assert.equal((await f.pool.query("SELECT 1 FROM birbcrew_ts.job_watch_read_claims WHERE read_id=$1",[historical.readId])).rowCount,0);
             const saved=z.object({slots:z.array(z.object({slot:z.int(),epoch:z.int(),active:z.boolean()})).length(4),privateBytes:z.int().positive(),actualPrivateRemoval:z.literal(true)}).parse(await call({kind:"snapshot"}));
             assert.equal(saved.slots[0]?.epoch,22);assert.ok(saved.slots.slice(1).every(slot=>slot.epoch===2));assert.ok(saved.slots.every(slot=>!slot.active));assert.ok(saved.privateBytes<8192);
             assert.deepEqual(contexts.map(context=>context.f.requests()),requests);assert.equal(Number((await f.pool.query("SELECT count(*) AS n FROM birbcrew_ts.job_model_segments")).rows[0].n),modelCount);
@@ -197,6 +223,6 @@ export async function watchBrokerBridge(options:{configure(binding:z.infer<typeo
   return {configuration:{endpoint:"http://watch-proof.internal/commands",token},mapping:{"watch-proof.internal:80":`127.0.0.1:${address.port}`},
     async verify(){await qualification;assert.ok(finished && passed);assert.equal(pending.size,0);return {actualWatchReads:watchProofReadCount,actualSqlClaims:watchProofReadCount,actualRetirements:watchProofReadCount,
       concurrentReaders:4,validFifthRefusedWithoutSqlClaim:true,sameFifthTargetLaterCompleted:true,actualManagerSigkillReopen:true,interruptedReadersRetired:4,
-      actualProductionControllerRead:true,modelRequests:0,codingSlotAcquisitions:0,publicationProducerKernelFacts:"controlled"};},
+      actualProductionControllerRead:true,actualNeverAdmittedStop:true,historicalCancellationAck:"controlled",modelRequests:0,codingSlotAcquisitions:0,publicationProducerKernelFacts:"controlled"};},
     async close(){closing=true;for(const reply of pending.values())reply.reject(new Error("Owned watch bridge closed"));reader?.destroy();server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));await qualification;}};
 }

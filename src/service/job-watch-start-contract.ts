@@ -9,7 +9,7 @@ const digest=z.string().regex(/^[a-f0-9]{64}$/),timestamp=z.iso.datetime();
 export const brokerWatchInspectionRequest=z.strictObject({target:brokerWatchTarget,identity:brokerRegistryIdentity});
 export const brokerWatchInspection=brokerWatchInspectionRequest.extend({state:z.enum(["reserved","applied","discarded"]),
   request:githubWatchCollectionInput.nullable(),cacheDigest:digest,registration:jobWatchRegistration,startEligible:z.boolean(),
-  claim:brokerWatchClaim.nullable(),claimedAt:timestamp.nullable(),observationDigest:digest.nullable(),
+  claim:brokerWatchClaim.nullable(),claimedAt:timestamp.nullable(),observationDigest:digest.nullable(),acknowledgedRetirementDigest:digest.nullable(),
   retirement:z.strictObject({certificateDigest:digest,retiredAt:timestamp}).nullable()}).refine(value=>
   value.target.ownerId===value.registration.ownerId && value.target.jobId===value.registration.jobId &&
   canonicalDigest(value.registration)===value.target.registrationDigest &&
