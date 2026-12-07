@@ -271,6 +271,8 @@ not measured capacity. Select the image size and allocator limits together;
 two-job resource qualification and worst-case backup overlap require separate
 checks. This reserve only checks currently available space on the data volume.
 
+Select an existing free loop device after loading the loop module; the helper
+never substitutes another minor number when the selected device is occupied.
 With every Crew writer and the execution user manager stopped, run the
 versioned `workspace-filesystem.py prepare --plan PUBLIC_PLAN --apply` as Root
 on the selected VM. It creates only a new, private, fully reserved regular file,

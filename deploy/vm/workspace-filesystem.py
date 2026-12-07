@@ -5,6 +5,7 @@ import fcntl
 import hashlib
 import json
 import os
+import platform
 from pathlib import Path
 import re
 import stat
@@ -109,6 +110,8 @@ def operate(plan, action):
             raise ValueError('The selected writable ext4 data volume is not mounted')
         if os.stat(volume).st_dev == os.stat('/').st_dev:
             raise ValueError('Workspace backing must use the separate data volume')
+        if action != 'inspect':
+            command('/usr/sbin/modprobe', 'loop')
         if action != 'inspect':
             units = ['crew-' + name + '.service' for name in
                 ['coding', 'broker', 'runtime', 'workspace-allocator', 'temporal', 'gateway', 'notifications']]
@@ -221,7 +224,8 @@ def main():
     args = parser.parse_args()
     if os.getuid() != 0 or os.geteuid() != 0 or (args.action != 'inspect' and not args.apply):
         raise ValueError('Root and explicit --apply are required for storage changes')
-    if os.freedesktop_os_release().get('VERSION_ID') != '24.04' or os.freedesktop_os_release().get('ID') != 'ubuntu':
+    release = platform.freedesktop_os_release()
+    if release.get('VERSION_ID') != '24.04' or release.get('ID') != 'ubuntu':
         raise ValueError('The reference storage installer requires Ubuntu 24.04')
     print(json.dumps(operate(read_plan(args.plan), args.action), sort_keys=True))
 

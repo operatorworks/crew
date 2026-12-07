@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import platform
 from pathlib import Path
 import shutil
 import subprocess
@@ -12,7 +13,7 @@ import uuid
 assert os.getuid() == 0 and os.environ.get('CREW_EPHEMERAL_VM_INSTALL') == '1'
 assert os.environ.get('GITHUB_ACTIONS') == 'true' and os.environ.get('RUNNER_ENVIRONMENT') == 'github-hosted'
 assert os.environ.get('ImageOS') == 'ubuntu24'
-assert os.freedesktop_os_release()['ID'] == 'ubuntu' and os.freedesktop_os_release()['VERSION_ID'] == '24.04'
+assert platform.freedesktop_os_release()['ID'] == 'ubuntu' and platform.freedesktop_os_release()['VERSION_ID'] == '24.04'
 runner = Path(os.environ['RUNNER_TEMP'])
 fixture = runner / 'crew-install-fixture'
 assert runner.is_dir() and not runner.is_symlink() and fixture.is_dir()
