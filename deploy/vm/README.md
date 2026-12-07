@@ -17,6 +17,13 @@ The pins were obtained from the official [Node checksums](https://nodejs.org/dis
 and release asset digests for [Temporal 1.32.2](https://github.com/temporalio/temporal/releases/tag/v1.32.2),
 [Caddy 2.11.9](https://github.com/caddyserver/caddy/releases/tag/v2.11.9) and
 [age 1.4.0](https://github.com/FiloSottile/age/releases/tag/v1.4.0).
+Docker Engine and its matching rootless extras are pinned to **29.10.1** from
+the official [static binary archives](https://download.docker.com/linux/static/stable/).
+The rootless archive supplies RootlessKit **3.3.0**. Installing these files does
+not start a daemon, allocate subordinate IDs, enable a user service, or qualify
+container isolation. Static binaries require explicit security updates: review
+new releases, update both archive pins together, and rerun host qualification
+before admitting jobs with the replacement runtime.
 
 ## Persistent Temporal
 
@@ -109,6 +116,16 @@ upload, bounded Git commands, the GitHub credential source and Caddy. Check the
 specified IDs for conflicts before applying those definitions on an authorized
 VM. The broker and workspace allocator use the existing Root supervisors; their
 credential-bearing command children use the separate Git command identity.
+
+`accounts.py --root STAGING_ROOT` checks the declarations against existing
+account/group records without changing them. It refuses occupied UID/GID values,
+changed account homes/shells, unrelated supplementary privileges and unexpected
+members of service groups. On the explicitly authorized Ubuntu 24.04 VM,
+`accounts.py --root / --apply` runs the staged sysusers/tmpfiles definitions and
+verifies the resulting account IDs and complete group memberships. It starts no
+services and installs no credentials. Repeat application preserves existing
+private files. The owned CI account fixture exercises actual account creation
+twice and checks private bytes, permissions, owners and modification times.
 The runtime, broker and workspace control groups are separate from each
 account's primary group. The runtime and coding worker share the control
 API groups required by the service contracts.
