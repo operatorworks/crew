@@ -171,6 +171,9 @@ def main():
     for template in sorted([*templates.glob('*.service'), *templates.glob('*.timer')]):
         content = template.read_text().replace('/opt/crew/current', str(release_path)).replace('/opt/crew/runtime/bin', str(runtime_path))
         write('etc/systemd/system/' + template.name, content.encode())
+    for name in ('workspace-allocator', 'runtime', 'broker', 'coding'):
+        write('etc/systemd/system/crew-' + name + '.service.d/workspace-filesystem.conf',
+            b'[Unit]\nRequires=crew-workspace-filesystem.service\nAfter=crew-workspace-filesystem.service\n')
     write('usr/lib/sysusers.d/crew.conf', (templates / 'crew-accounts.conf').read_bytes())
     write('usr/lib/tmpfiles.d/crew.conf', (templates / 'crew-directories.conf').read_bytes())
     write('etc/systemd/user/crew-docker.service',

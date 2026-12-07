@@ -1,9 +1,9 @@
 name: Reference VM deployment (fixture only)
 on:
   pull_request:
-    paths: ['deploy/vm/**', 'tests/proof/persistent-temporal*', 'tests/proof/vm-install.py', 'tests/proof/vm-accounts*', 'tests/proof/vm-rootless*', 'tests/proof/backup-crypto.py', 'src/service/backup-upload.ts', 'tests/service/backup-upload.test.ts', 'src/service/job-worker-lock.ts', 'native/job-worker-lock.c', 'src/service/unix-peer.ts', 'native/job-peer-credentials.c', 'tests/service/unix-peer.test.ts', 'package.json', 'package-lock.json', '.github/workflows/vm-deployment.yml']
+    paths: ['deploy/vm/**', 'tests/proof/persistent-temporal*', 'tests/proof/vm-install.py', 'tests/proof/vm-accounts*', 'tests/proof/vm-rootless*', 'tests/proof/vm-workspace-filesystem.py', 'tests/proof/backup-crypto.py', 'src/service/backup-upload.ts', 'tests/service/backup-upload.test.ts', 'src/service/job-worker-lock.ts', 'native/job-worker-lock.c', 'src/service/unix-peer.ts', 'native/job-peer-credentials.c', 'tests/service/unix-peer.test.ts', 'package.json', 'package-lock.json', '.github/workflows/vm-deployment.yml']
   push:
-    paths: ['deploy/vm/**', 'tests/proof/persistent-temporal*', 'tests/proof/vm-install.py', 'tests/proof/vm-accounts*', 'tests/proof/vm-rootless*', 'tests/proof/backup-crypto.py', 'src/service/backup-upload.ts', 'tests/service/backup-upload.test.ts', 'src/service/job-worker-lock.ts', 'native/job-worker-lock.c', 'src/service/unix-peer.ts', 'native/job-peer-credentials.c', 'tests/service/unix-peer.test.ts', 'package.json', 'package-lock.json', '.github/workflows/vm-deployment.yml']
+    paths: ['deploy/vm/**', 'tests/proof/persistent-temporal*', 'tests/proof/vm-install.py', 'tests/proof/vm-accounts*', 'tests/proof/vm-rootless*', 'tests/proof/vm-workspace-filesystem.py', 'tests/proof/backup-crypto.py', 'src/service/backup-upload.ts', 'tests/service/backup-upload.test.ts', 'src/service/job-worker-lock.ts', 'native/job-worker-lock.c', 'src/service/unix-peer.ts', 'native/job-peer-credentials.c', 'tests/service/unix-peer.test.ts', 'package.json', 'package-lock.json', '.github/workflows/vm-deployment.yml']
 permissions:
   contents: read
 jobs:
@@ -51,6 +51,12 @@ jobs:
             CREW_EPHEMERAL_VM_INSTALL=1 GITHUB_ACTIONS=true \
             RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" ImageOS="$ImageOS" RUNNER_TEMP="$RUNNER_TEMP" \
             /bin/bash tests/proof/vm-accounts-host.sh
+      - name: Prepare and reopen reserved workspace storage only on this owned ephemeral CI host
+        run: |
+          sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin \
+            CREW_EPHEMERAL_VM_INSTALL=1 GITHUB_ACTIONS=true \
+            RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" ImageOS="$ImageOS" RUNNER_TEMP="$RUNNER_TEMP" \
+            /usr/bin/python3 tests/proof/vm-workspace-filesystem.py
       - name: Start the staged account-owned daemon twice and inspect actual container limits
         run: |
           sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin \

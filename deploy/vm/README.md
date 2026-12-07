@@ -238,6 +238,72 @@ writers and Temporal, and then establish the existing recovery freeze before
 capturing matching databases/files. Releasing maintenance is an explicit operator
 decision; the admission primitive does not yet orchestrate a nightly capture.
 
+## Prepare the workspace filesystem
+
+The reference storage helper uses an **already mounted, writable ext4 data
+volume**, separate from the root filesystem. Mount the selected protected volume
+at `/srv/crew-data` by its verified filesystem UUID through an operator-managed
+mount unit or fstab entry. The helper never formats an attached block volume.
+An absent mount, different UUID, writable parent, or substituted helper stops it.
+Mounting a volume over existing service files is not an installation step.
+
+Install a Root-owned public `/etc/crew/public/workspace-filesystem.json` with:
+
+```json
+{
+  "version": 1,
+  "installationId": "<staged installation UUID>",
+  "volume": {"path": "/srv/crew-data", "uuid": "<verified ext4 volume UUID>"},
+  "backing": {
+    "path": "/srv/crew-data/crew-workspaces.img",
+    "uuid": "<new workspace filesystem UUID>",
+    "bytes": 17179869184,
+    "loopDevice": "/dev/loop16"
+  },
+  "poolPath": "/var/lib/crew/workspaces",
+  "helper": {"path": "<versioned runtime>/job-workspace", "sha256": "<deployment tools.job-workspace digest>"},
+  "reserveBytes": 8589934592
+}
+```
+
+The 16 GiB image and 8 GiB remaining-volume reserve are example sizing inputs,
+not measured capacity. Select the image size and allocator limits together;
+two-job resource qualification and worst-case backup overlap require separate
+checks. This reserve only checks currently available space on the data volume.
+
+With every Crew writer and the execution user manager stopped, run the
+versioned `workspace-filesystem.py prepare --plan PUBLIC_PLAN --apply` as Root
+on the selected VM. It creates only a new, private, fully reserved regular file,
+formats it with project quotas and discard disabled, attaches the explicitly
+selected loop device, and mounts `/var/lib/crew/workspaces` with `nodev,nosuid`
+and project quotas. The deployment record binds the installation and native
+helper bytes. A private preparation record prevents adopting an unrecorded
+image or silently changing storage identity. A release may move the helper to a
+new immutable path after its bytes match the current deployment record, without
+invalidating the retained filesystem. Interrupted preparation retains its image;
+an ambiguous orphan requires operator inspection rather than deletion.
+
+Repeat preparation and `mount --plan PUBLIC_PLAN --apply` preserve existing
+filesystem UUIDs and file bytes. They reject a used loop device, another image
+attachment, an occupied mount directory, insufficient reserve, or sparse backing
+instead of reallocating or reformatting existing work. `inspect --plan
+PUBLIC_PLAN` performs read-only native quota and backing-allocation checks and
+may run while services are active. These commands never enable job admission.
+
+The installed `crew-workspace-filesystem.service` reopens the prepared image
+before the execution account and Crew writers. Reference installation drop-ins
+make allocator, runtime, broker and coding startup require that service. Failure
+leaves those services stopped; the gateway can still expose health and controls.
+Copy its reported pool device/UUID and backing fields into the separately
+installed allocator configuration. Do not reconstruct retained authority by
+editing a workspace registry or its pool identity.
+
+The owned hosted fixture actually prepares twice, unmounts/detaches and reopens,
+reads retained private bytes with unchanged filesystem identity, and rejects
+capacity, active-writer, occupied-device, changed-helper and sparse-image cases.
+It removes only its own mounts and loop attachments. The current-host cold proof
+below additionally tests a new kernel boot; neither is a coordinated VM restore.
+
 ## Verify retained workspace identity after a cold boot
 
 `npm run test:runtime:workspace-cold` uses the pinned Gondolin image and KVM on
