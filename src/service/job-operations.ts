@@ -40,7 +40,7 @@ const scope = z.strictObject({ ownerId, jobId: uuid, generation });
 const operationInputBytes = 512 * 1024;
 export const operationKind = codingToolKind;
 const uncertainReason = z.enum(["lost_reply", "handle_unproven", "termination_unproven", "result_unproven"]);
-const cancellationReason = z.enum(["owner_control", "owner_recovery", "owner_steering", "owner_question", "owner_approval", "execution_cancelled", "input_limit", "capacity_limit", "publication_state_changed", "repair_limit"]);
+const cancellationReason = z.enum(["owner_control", "owner_recovery", "owner_steering", "owner_question", "owner_approval", "execution_cancelled", "installation_maintenance", "input_limit", "capacity_limit", "publication_state_changed", "repair_limit"]);
 const dispatched = z.strictObject({ kind: z.literal("dispatched") });
 const uncertain = z.strictObject({ kind: z.literal("uncertain"), reason: uncertainReason });
 const completed = operationCompletion;
@@ -291,6 +291,7 @@ export class JobOperations {
     [value.ownerId, value.jobId, value.episodeId, value.nativeCallId, value.kind, id, attempt, value.generation, codingJson.stringify(oversized ? null : value.input), hash,
       JSON.stringify(cancellation ? { kind: "cancelled", reason: cancellation } : { kind: "reserved" }),
       descriptor.descriptor.backend,descriptor.descriptor.capability,preparation === null ? null : canonical(preparation),value.firstStart]);
+    if(cancellation==="installation_maintenance")await this.recordMaintenanceInterruption(db,id);
     const saved = nativeOperation.parse(await this.read(db, value.ownerId, id));
     if(preparation?.kind==="push_commit" && preparation.version===3 && data?.kind==="push_commit")
       await recordWatchResolutionSource(db,{operationId:id,prepared:preparation,preparation:data});
@@ -327,7 +328,17 @@ export class JobOperations {
     return qualificationOperationPreparation.parse({ version: 1, backend: "runtime", kind: "qualify_candidate", descriptorDigest: descriptor.descriptorDigest,
       reportId: randomUUID(), source });
   }
+  private async maintenanceHold(db: PoolClient) {
+    const {rows:[row]}=await db.query("SELECT hold_id FROM birbcrew_ts.installation_maintenance WHERE singleton AND phase='held' FOR SHARE");
+    if(!row)throw new OperationRefused("operation_conflict");
+    return uuid.parse(row.hold_id);
+  }
+  private async recordMaintenanceInterruption(db: PoolClient, operationId: string) {
+    const holdId=await this.maintenanceHold(db);
+    await db.query("INSERT INTO birbcrew_ts.maintenance_operation_interruptions(operation_id,hold_id) VALUES($1,$2)",[operationId,holdId]);
+  }
   private async validateCancellation(db: PoolClient, value: Omit<z.infer<typeof reserveInput>,"firstStart">, reason: z.infer<typeof cancellationReason>, hash: string) {
+    if(reason==="installation_maintenance")await this.maintenanceHold(db);
     if (reason === "repair_limit" && !(await db.query(`SELECT 1 FROM birbcrew_ts.job_executions e
       JOIN birbcrew_ts.job_watch_cycles c ON c.cycle_id=e.watch_cycle_id WHERE e.owner_id=$1 AND e.job_id=$2 AND e.generation=$3
       AND c.state NOT IN ('queued','running')`,[value.ownerId,value.jobId,value.generation])).rowCount) throw new OperationRefused("operation_conflict");
@@ -761,6 +772,9 @@ export class JobOperations {
     const value = target.extend({ reason: cancellationReason }).parse(input), saved = await this.forAttempt(db, value);
     if (saved.state.kind === "cancelled" && saved.state.reason === value.reason) return saved;
     if (saved.state.kind !== "reserved") throw new OperationRefused("recovery_required");
+    if(value.reason==="installation_maintenance"){
+      await this.recordMaintenanceInterruption(db,saved.operationId);
+    }
     return this.setState(db, saved, { kind: "cancelled", reason: value.reason });
   }
   async delivered(db: PoolClient, input: unknown) {

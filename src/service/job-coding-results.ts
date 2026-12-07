@@ -23,6 +23,7 @@ const cancellationText = {
   owner_approval: "Not dispatched: repository access requires an owner decision.",
   owner_question: "Not dispatched: the model yielded for an owner answer.",
   execution_cancelled: "Not dispatched: the execution was cancelled before this tool started.",
+  installation_maintenance: "Not dispatched: installation maintenance interrupted this proposal before it started. Reconcile its intent before proposing another command.",
   input_limit: "Not dispatched: the encoded request exceeds the execution input limit. Reduce or split the requested input.",
   capacity_limit: codingCapacityCancellation,
   repair_limit: "Not dispatched: this bounded repair has reached a limit or its authority has ended. Wait for the next eligible repair cycle.",

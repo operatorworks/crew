@@ -15,6 +15,15 @@ import { JobReconciler } from "../../src/service/job-reconciliation.ts";
 import { nativeDatabase } from "./native-fixtures.ts";
 import { modelFixture } from "./job-model-fixtures.ts";
 import { watchFixture } from "./job-watch-fixture.ts";
+import { controllerFixture } from "./job-controller-fixtures.ts";
+import { JobOperations } from "../../src/service/job-operations.ts";
+import { parseCodingProposal } from "../../src/service/job-tool-catalog.ts";
+import { runtimeDispatch, runtimeAcknowledgment, type RuntimeWorkspaceAttempt } from "../../src/service/job-runtime-state.ts";
+import { workspaceToolKind } from "@birbcrew/client/contract";
+import { canonicalDigest } from "../../src/service/canonical-json.ts";
+import { codingJson } from "../../src/service/coding-json.ts";
+import { readyCodingCheckpoint } from "../../src/service/pi-coding-state.ts";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 
 test("operator maintenance commands persist their identity and return a bounded wrong-release failure", async t => {
   const { pool } = await nativeDatabase(t), directory = await mkdtemp(join(tmpdir(), "crew-maintenance-cli-"));
@@ -174,4 +183,114 @@ test("maintenance never dispatches an existing reservation that has no Root atte
   assert.equal(statuses, 2);
   assert.equal((await f.store.transaction(db => f.watch.get(db, f.key))).activeReadId, reserved.read.readId);
   assert.equal(Number((await f.pool.query("SELECT count(*) FROM birbcrew_ts.job_watch_read_claims")).rows[0].count), 0);
+});
+
+test("an existing Native response drains during maintenance and its proposed command is never dispatched", async t => {
+  const arrived = Promise.withResolvers<void>(), response = Promise.withResolvers<void>();
+  const f = await controllerFixture(t, true, (output, message) => {
+    assert.equal(message.stopReason, "toolUse");
+    arrived.resolve(); void response.promise.then(() => output.push({ type: "done", reason: "toolUse", message }));
+  });
+  const maintenance = new InstallationMaintenance(f.pool), holdId = randomUUID(), controller = f.controller();
+  const running = controller.tick(f.key, f.context); void running.catch(() => {});
+  try {
+    await Promise.race([arrived.promise, running.then(async result => {
+      assert.fail(JSON.stringify({ returnedBeforeNative: true, result, requests: f.requests(),
+        maintenance: await maintenance.status(), events: f.events,
+        segments: (await f.pool.query("SELECT state->>'kind' AS kind,state->>'reason' AS reason FROM birbcrew_ts.job_model_segments")).rows }));
+    })]);
+    await maintenance.begin({ holdId, purpose: "backup" }); response.resolve();
+    await running;
+    assert.equal(f.requests(), 1); assert.equal((await f.job()).desired, "running");
+    assert.equal((await f.store.transaction(db => f.executions.get(db, f.key)))?.state.kind, "released");
+    assert.equal(Number((await f.pool.query("SELECT count(*) FROM birbcrew_ts.job_execution_slots WHERE job_id IS NOT NULL")).rows[0].count), 0);
+    const { rows } = await f.pool.query(`SELECT o.operation_id,o.attempt_id,o.state,o.physical_start_nonce,i.hold_id
+      FROM birbcrew_ts.job_operations o JOIN birbcrew_ts.maintenance_operation_interruptions i USING(operation_id)`);
+    assert.equal(rows.length, 1, JSON.stringify({
+      operations: (await f.pool.query("SELECT state FROM birbcrew_ts.job_operations")).rows,
+      models: (await f.pool.query("SELECT state->>'kind' AS kind,state->>'reason' AS reason FROM birbcrew_ts.job_model_segments")).rows,
+      pending: (await f.pool.query("SELECT checkpoint->'pending' AS pending FROM birbcrew_ts.job_episodes")).rows,
+    }));
+    const [operation] = rows;
+    assert.deepEqual(operation.state, { kind: "cancelled", reason: "installation_maintenance" });
+    assert.equal(operation.hold_id, holdId); assert.equal(operation.physical_start_nonce, null);
+    await assert.rejects(f.pool.query("DELETE FROM birbcrew_ts.maintenance_operation_interruptions"), { code: "55000" });
+    await controller.tick(f.key, f.context); assert.equal(f.requests(), 1);
+    assert.equal((await maintenance.status()).phase, "held");
+    await maintenance.release(holdId);
+    // Historical cancellation remains observable after release.
+    const replay = await f.store.transaction(db => new JobOperations().get(db,
+      { ownerId: f.scope.ownerId, operationId: operation.operation_id }));
+    assert.deepEqual(replay.state, operation.state);
+  } finally { response.resolve(); await running.catch(() => {}); }
+});
+
+test("maintenance interruption requires a held identity and both SQL cancellation paths retain it", async t => {
+  const f = await modelFixture(t, true), maintenance = new InstallationMaintenance(f.pool), operations = new JobOperations();
+  const started = await f.start(); await f.store.transaction(db => f.models.complete(db, started.completion));
+  const request = parseCodingProposal({ name: "read_file", arguments: { path: "source.txt" } });
+  const { ownerId, jobId, generation } = f.scope, operationScope = { ownerId, jobId, generation };
+  const input = { ...operationScope, episodeId: f.input.episodeId, nativeCallId: "native-read", kind: request.kind, input: request };
+  await assert.rejects(f.store.transaction(db => operations.cancelProposal(db, { ...input, reason: "installation_maintenance" })), { code: "operation_conflict" });
+  assert.equal(Number((await f.pool.query("SELECT count(*) FROM birbcrew_ts.job_operations")).rows[0].count), 0);
+  const reserved = await f.store.transaction(db => operations.reserve(db, input));
+  const holdId = randomUUID(); await maintenance.begin({ holdId, purpose: "backup" });
+  // This direct SQL mutation models a forgotten attribution write. The
+  // deferred constraint must reject the transaction at its commit boundary.
+  await assert.rejects(f.store.transaction(async db => {
+    await db.query("UPDATE birbcrew_ts.job_operations SET state=$2 WHERE operation_id=$1",
+      [reserved.operationId, JSON.stringify({ kind: "cancelled", reason: "installation_maintenance" })]);
+  }), { code: "55000" });
+  const cancelled = await f.store.transaction(db => operations.cancelBeforeDispatch(db,
+    { ...operationScope, operationId: reserved.operationId, attemptId: reserved.attemptId, reason: "installation_maintenance" }));
+  assert.deepEqual(cancelled.state, { kind: "cancelled", reason: "installation_maintenance" });
+  assert.deepEqual((await f.pool.query("SELECT operation_id,hold_id FROM birbcrew_ts.maintenance_operation_interruptions")).rows,
+    [{ operation_id: reserved.operationId, hold_id: holdId }]);
+  await maintenance.release(holdId);
+  await assert.rejects(f.pool.query("INSERT INTO birbcrew_ts.maintenance_operation_interruptions(operation_id,hold_id) VALUES($1,$2)",
+    [reserved.operationId, holdId]), { code: "55000" });
+});
+
+test("a Native batch retains an already-dispatched tool result and skips its next proposal during maintenance", async t => {
+  const f = await controllerFixture(t, () => fauxAssistantMessage([
+    fauxToolCall("read_file", { path: "first.txt" }, { id: "maintenance-first" }),
+    fauxToolCall("read_file", { path: "next.txt" }, { id: "maintenance-next" }),
+  ], { stopReason: "toolUse" }));
+  const arrived = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
+  const maintenance = new InstallationMaintenance(f.pool), holdId = randomUUID();
+  let dispatches = 0, observed: RuntimeWorkspaceAttempt | null = null;
+  const runtime = { ...f.runtime,
+    async dispatch(input: unknown) {
+      const { request, ...scope } = runtimeDispatch.parse(input); dispatches++; assert.equal(dispatches, 1);
+      arrived.resolve(); await finish.promise;
+      observed = { ...scope, inputDigest: canonicalDigest(request), toolKind: workspaceToolKind.parse(request.kind),
+        containerName: `crew-attempt-${scope.attemptId}`, phase: { kind: "completed", result: { text: "Existing result retained", isError: false },
+          exit: { containerId: "b".repeat(64), finishedAt: new Date().toISOString(), exitCode: 0, noDescendants: true, evidenceDigest: "a".repeat(64) } } };
+      return observed;
+    },
+    async status() { assert.ok(observed); return observed; },
+    async acknowledge(input: unknown) {
+      const value = runtimeAcknowledgment.parse(input); assert.ok(observed);
+      if (observed.phase.kind === "completed") observed = { ...observed,
+        phase: { kind: "retired", resultDigest: value.resultDigest, exit: observed.phase.exit } };
+      return observed;
+    },
+  };
+  const controller = f.controller(f.profile, runtime), running = controller.tick(f.key, f.context); void running.catch(() => {});
+  try {
+    await Promise.race([arrived.promise, running.then(() => { assert.fail("No existing tool reached dispatch"); })]);
+    await maintenance.begin({ holdId, purpose: "backup" }); assert.equal(f.events.includes("terminate"), false);
+    finish.resolve(); await running;
+    assert.equal(dispatches, 1); assert.equal(f.requests(), 1); assert.equal((await f.job()).desired, "running");
+    assert.equal((await f.store.transaction(db => f.executions.get(db, f.key)))?.state.kind, "released");
+    const checkpoint = readyCodingCheckpoint(codingJson.read(await f.readCheckpoint()));
+    const result = checkpoint.messages.find(message => message.role === "toolResult" && message.toolCallId === "maintenance-first");
+    assert.ok(result?.role === "toolResult"); assert.ok(result.content[0]?.type === "text");
+    assert.equal(result.content[0].text, "Existing result retained");
+    const { rows } = await f.pool.query(`SELECT o.native_call_id,o.state->>'kind' AS kind,o.state->>'reason' AS reason,i.hold_id
+      FROM birbcrew_ts.job_operations o LEFT JOIN birbcrew_ts.maintenance_operation_interruptions i USING(operation_id) ORDER BY native_call_id`);
+    assert.deepEqual(rows, [{ native_call_id: "maintenance-first", kind: "completed", reason: null, hold_id: null },
+      { native_call_id: "maintenance-next", kind: "cancelled", reason: "installation_maintenance", hold_id: holdId }]);
+    assert.equal((await maintenance.status()).phase, "held"); await maintenance.release(holdId);
+  } finally { finish.resolve(); await running.catch(() => {}); }
 });

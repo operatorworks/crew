@@ -9,8 +9,8 @@ import type { TestContext } from "node:test";
 import { runtimeAdoption, runtimeProgress } from "../../src/service/job-runtime-state.ts";
 import { modelFixture } from "./job-model-fixtures.ts";
 
-export async function controllerFixture(t: TestContext, tools?: Parameters<typeof modelFixture>[1]) {
-  const f = await modelFixture(t, tools), directory = await mkdtemp(join(tmpdir(), "crew-job-controller-"));
+export async function controllerFixture(t: TestContext, tools?: Parameters<typeof modelFixture>[1], publish?: Parameters<typeof modelFixture>[2]) {
+  const f = await modelFixture(t, tools, publish), directory = await mkdtemp(join(tmpdir(), "crew-job-controller-"));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const config = { directory, helper: resolve(".proof/bin/job-worker-lock"), installationId: randomUUID() }, events: string[] = [];
   // These local tests run actual SQL and confined Pi. External runtime replies

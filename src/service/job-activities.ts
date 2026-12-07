@@ -3,6 +3,7 @@ import { operationEffectCompletion } from "./job-operation-effects.ts";
 import { repositoryApprovalWaits } from "./job-approval-waits.ts";
 import { JobPublication } from "./job-publication.ts";
 import { JobWatch } from "./job-watch.ts";
+import { maintenanceAdmissionOpen } from "./installation-maintenance.ts";
 import { JobWatchResolutions } from "./job-watch-resolutions.ts";
 import { canonicalDigest } from "./canonical-json.ts";
 import { codingJson } from "./coding-json.ts";
@@ -228,8 +229,10 @@ export class JobController {
     await this.apply(key);
     let saved = await this.read(key), source = await this.store.transaction(db => this.episodes.retryCapture(db, key));
     const summary = await this.store.transaction(db => this.episodes.summary(db, key));
+    const held=!await this.store.transaction(maintenanceAdmissionOpen);
     let profile:PiProfile|undefined;
     if (!saved.execution || saved.execution.state.kind === "released") {
+      if(held)return {kind:"waiting",revision:saved.revision,delayMs:1000};
       if (saved.job.desired !== "running" || ["paused","interrupted","stopped","recovery_required"].includes(saved.job.execution.kind) || source.kind === "source_blocked") return this.result(key);
       if (summary) {
         if (summary.state.kind === "summary_completed") {
@@ -248,16 +251,17 @@ export class JobController {
     const claim = admission.execution, scope = { ...key, generation: claim.generation, workerId: claim.workerId };
     if (admission.kind === "releasing") { await worker.release(scope, this.effects); return this.finish(key); }
     const urgent = saved.job.desired === "stopped" || saved.pending.some(row => row.payload.kind === "stop" || row.payload.kind === "interrupt");
-    if (!urgent && source.kind !== "source_blocked" && (summary?.state.kind === "started" || !summary || summary.state.kind === "reserved")) {
+    if (!urgent && source.kind !== "source_blocked" && (summary?.state.kind === "started" || !held && (!summary || summary.state.kind === "reserved"))) {
       try {
         profile ??= await this.resolveProfile(key, saved.snapshot);
       } catch (error) { if (summary?.state.kind !== "started") await worker.release(scope, this.effects); throw error; }
     }
-    const adopted = await this.adoptExecution(claim, !urgent && !context.signal.aborted);
+    const adopted = await this.adoptExecution(claim, !urgent && !context.signal.aborted && !held);
     if (!effectsCoverageActive(adopted.coverage)) { await worker.release(scope, this.effects); return this.finish(key); }
     await this.inExecution(key, claim, context, async signal => {
       if (!profile || signal.aborted) return;
       if (source.kind === "source_pending") {
+        if(!await this.store.transaction(maintenanceAdmissionOpen))return;
         try {
           source = await this.store.transaction(db => this.episodes.assignCapture(db, scope));
           if (source.kind !== "source_pending" || source.capture.kind !== "scoped") throw new OperationRefused("operation_conflict");
@@ -271,6 +275,7 @@ export class JobController {
         }
       }
       if (source.kind === "source_captured") {
+        if(summary?.state.kind!=="started" && !await this.store.transaction(maintenanceAdmissionOpen))return;
         try { await worker.summarize({ ...scope, episodeId: saved.job.activeEpisode, sourceId: source.sourceId }, { profile, signal }); }
         catch (error) { if (!(error instanceof OperationRefused) || error.code !== "operation_busy") throw error; }
       }
@@ -452,6 +457,10 @@ export class JobController {
     return withJobModelWorker({ ...this.config, directory, jobId: key.jobId }, this.store, async worker => {
       let saved = await this.read(key);
       let profile: PiProfile | undefined;
+      if((!saved.execution || saved.execution.state.kind==="released") && !await this.store.transaction(maintenanceAdmissionOpen)){
+        await this.apply(key);
+        return {kind:"waiting",revision:(await this.read(key)).revision,delayMs:1000};
+      }
       if (saved.execution && (saved.execution.origin.kind === "model" || saved.execution.origin.kind==="watch_repair" || saved.execution.state.kind === "released")) {
         const generation = saved.execution.generation;
         const completed = await this.store.transaction(db => db.query<{ operation_id: string }>(`SELECT operation_id FROM birbcrew_ts.job_operations
@@ -598,11 +607,12 @@ export class JobController {
           throw error;
         }
       }
-      const adopted = await this.adoptExecution(claim, !urgent && !context.signal.aborted);
+      const adopted = await this.adoptExecution(claim, !urgent && !context.signal.aborted && await this.store.transaction(maintenanceAdmissionOpen));
       if (!effectsCoverageActive(adopted.coverage)) { await worker.release(scope, this.effects); return this.finish(key); }
       const pending = await this.inExecution(key, claim, context, async signal => {
         saved = await this.read(key);
-        if (profile && !signal.aborted && (model?.unsettled || (!model && !saved.pending.length && saved.job.desired === "running"))) {
+        const advanceAllowed=await this.store.transaction(maintenanceAdmissionOpen) || Boolean(model?.unsettled && !model.notStarted);
+        if (profile && !signal.aborted && advanceAllowed && (model?.unsettled || (!model && !saved.pending.length && saved.job.desired === "running"))) {
           try { await worker.advance({ ...scope, episodeId: saved.job.activeEpisode }, { profile, signal }); }
           catch (error) { if (!(error instanceof CodingCapacityError) && (!(error instanceof OperationRefused) || error.code !== "operation_busy")) throw error; }
         }
@@ -617,7 +627,7 @@ export class JobController {
           if (request.kind === "ask_owner") throw new OperationRefused("operation_conflict");
           const value = { ...key, generation: claim.generation, episodeId: saved.job.activeEpisode, nativeCallId: call.id, request };
           const calls = codingCalls(proposal), yielded = calls.slice(0, calls.findIndex(proposal => proposal.id === call.id)).some(proposal => proposal.name === "ask_owner" || approvals.some(card => card.nativeCallId === proposal.id));
-          const reason = yielded ? "owner_question" : saved.pending.some(row => ["pause", "resume", "interrupt", "stop"].includes(row.payload.kind)) || saved.job.desired !== "running" ? "owner_control" : saved.pending.length ? "owner_steering" : signal.aborted ? "execution_cancelled" : null;
+          const reason = yielded ? "owner_question" : saved.pending.some(row => ["pause", "resume", "interrupt", "stop"].includes(row.payload.kind)) || saved.job.desired !== "running" ? "owner_control" : saved.pending.length ? "owner_steering" : !await this.store.transaction(maintenanceAdmissionOpen) ? "installation_maintenance" : signal.aborted ? "execution_cancelled" : null;
           if(request.kind==="record_feedback_resolution"){
             await this.store.transaction(db=>new JobWatchResolutions().record(db,{...key,generation:claim.generation,
               episodeId:saved.job.activeEpisode,nativeCallId:call.id,action:reason?"cancel":"record"}));
@@ -641,7 +651,7 @@ export class JobController {
             const boundary = claim.origin.kind === "watch_repair"
               ? await this.store.transaction(db => this.watches.executionBoundary(db, { ...scope, kind: "inspect" })) : null;
             const cancellation = saved.pending.some(row => ["pause", "resume", "interrupt", "stop"].includes(row.payload.kind)) || saved.job.desired !== "running" ? "owner_control"
-              : saved.pending.length ? "owner_steering" : boundary?.kind === "stopping" ? "repair_limit" : signal.aborted ? "execution_cancelled" : null;
+              : saved.pending.length ? "owner_steering" : boundary?.kind === "stopping" ? "repair_limit" : !await this.store.transaction(maintenanceAdmissionOpen) ? "installation_maintenance" : signal.aborted ? "execution_cancelled" : null;
             if (operation.state.kind === "reserved" && cancellation) {
               operation = await this.store.transaction(db => this.operations.cancelProposal(db, { ...key, generation: claim.generation,
                 episodeId: value.episodeId, nativeCallId: value.nativeCallId, kind: request.kind, input: request, reason: cancellation }));

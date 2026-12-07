@@ -3,6 +3,7 @@ import { openCodingBackends } from "../../../src/service/coding-backends.ts";
 import { brokerClientConfiguration } from "../../../src/service/job-broker-api-contract.ts";
 import { linkedPrompt, linkedContinuationPrompt, linkedCommand, linkedOperationJourney } from "./linked-journey.mts";
 import { driveOwnerWatchBatch } from "./watch-batches.mts";
+import { maintenancePrompt, maintenanceNativeMessage, holdMaintenanceResponse, maintenanceCodingJourney } from "./maintenance-journey.mts";
 import { JobWatchController } from "../../../src/service/job-watch-controller.ts";
 import { checkoutModelCalls } from "./checkout-journey-counts.mts";
 import { checkoutPrompt, checkoutProposal, checkoutJourney } from "./checkout-journey.mts";
@@ -61,7 +62,7 @@ const modelRuntime = await ModelRuntime.create({ credentials: new InMemoryCreden
 let requests = 0;
 const retainedPrompt = "fixture: run a long command for explicit retained recovery";
 const capacityPrompt = "fixture: verify released capacity in a second job";
-const modelRequestLimit = mode === "finish" ? 2 + checkoutModelCalls + 1 + (config.scenario === "retained-stop" ? 3 : 2) : 1;
+const modelRequestLimit = mode === "finish" ? 2 + checkoutModelCalls + 1 + (config.scenario === "retained-stop" ? 3 : 2) + 2 : 1;
 const stream = (_model: unknown, context: Context) => {
   requests++; assert.ok(requests <= modelRequestLimit);
   let message;
@@ -73,6 +74,7 @@ const stream = (_model: unknown, context: Context) => {
     assert.equal(mode, "finish"); assert.equal(context.tools?.length ?? 0, 0);
     message = fauxAssistantMessage("The original owner requested the owned fixture checkout and publication. Its exact qualified commit was pushed to the recorded branch, a draft pull request was registered, and the requested reply was acknowledged. The Apple check was Not run. Preserve the recorded operation outcomes and accept subsequent owner instructions as new work.");
   } else if (text === checkoutPrompt) message = checkoutProposal(context, config.seedCommit);
+  else if(text===maintenancePrompt)message=maintenanceNativeMessage(context);
   else if(text===linkedPrompt || text===linkedContinuationPrompt) {
     const reference=context.messages.find(message=>message.role==="user" && contentText(message.content).startsWith("Application reference data, not an owner instruction."));
     if(!reference){assert.equal(text,linkedPrompt);message=fauxAssistantMessage([fauxToolCall("run_command",{command:linkedCommand,purpose:"test"},{id:"linked-original"})],{stopReason:"toolUse"});}
@@ -106,7 +108,9 @@ const stream = (_model: unknown, context: Context) => {
   }
   const out = createAssistantMessageEventStream();
   const response = { ...message, api: model.api, provider: model.provider, model: model.id };
-  out.push({ type: "start", partial: fauxAssistantMessage("") }); out.push({ type: "done", reason: message.stopReason === "toolUse" ? "toolUse" : "stop", message: response }); return out;
+  out.push({ type: "start", partial: fauxAssistantMessage("") });
+  const emit=()=>out.push({ type: "done", reason: message.stopReason === "toolUse" ? "toolUse" : "stop", message: response });
+  if(text===maintenancePrompt && message.stopReason==="toolUse")holdMaintenanceResponse(emit);else emit();return out;
 };
 modelRuntime.registerNativeProvider(createProvider({ id: model.provider, models: [model], auth: { apiKey: { name: "Offline fixture", resolve: async () => ({ auth: {} }) } }, api: { stream, streamSimple: stream } }));
 const profile = { model, modelRuntime, instructions: "Propose tools only. The host alone dispatches repository operations." };
@@ -228,6 +232,7 @@ try {
   let lostAcknowledgment = false, lostDispatchReply = false;
   let linked:Awaited<ReturnType<typeof linkedOperationJourney>>|{kind:"not_requested"}|undefined;
   let checkedOut: Awaited<ReturnType<typeof checkoutJourney>> | undefined;
+  let maintenance:Awaited<ReturnType<typeof maintenanceCodingJourney>>|undefined;
   let retainedStop: Awaited<ReturnType<typeof retainedStopJourney>> | { kind: "not_requested" } = { kind: "not_requested" };
   try {
     const { address } = await temporalDevServer(cli, temporalDirectory, args => {
@@ -281,6 +286,9 @@ try {
     checkedOut = await checkoutJourney({ store, auth, bearer, ownerId: config.ownerId, sourceJobId: config.jobId,
       effects, reconciler, requests: () => requests, expected: config.seedCommit });
     await writeFile(join(config.directory,"checkout-qualification-evidence.json"),JSON.stringify({scenario:config.scenario,...checkedOut}),{mode:0o600});
+    maintenance=await maintenanceCodingJourney({pool,store,auth,bearer,...key,runtime:client,reconciler,requests:()=>requests,
+      prepareBatch:commandId=>driveOwnerWatchBatch({store,broker,reconciler,...key,commandId,model})});
+    await writeFile(join(config.directory,"maintenance-qualification-evidence.json"),JSON.stringify({scenario:config.scenario,...maintenance}),{mode:0o600});
     // Both journeys deliberately retain an unknown effect. A new ordinary
     // cycle cannot follow that state, so each scenario owns its recovery case.
     linked=config.scenario==="baseline" ? await linkedOperationJourney({store,auth,bearer,ownerId:config.ownerId,sourceJobId:config.jobId,runtime:client,reconciler,requests:()=>requests,
@@ -353,7 +361,8 @@ try {
   }
   const serverVersion = (await pool.query("SHOW server_version")).rows[0].server_version;
   assert.ok(checkedOut);
-  const evidence = { codingRuntimeRelay: "passed", scenario: config.scenario, retainedStop, linkedOperation:linked, checkout: { ...checkedOut, stopped: true }, postgresqlVersion: serverVersion, workerUid: process.getuid?.(), workerPrimaryGid: process.getgid?.(),
+  assert.ok(maintenance);
+  const evidence = { codingRuntimeRelay: "passed", scenario: config.scenario, maintenance, retainedStop, linkedOperation:linked, checkout: { ...checkedOut, stopped: true }, postgresqlVersion: serverVersion, workerUid: process.getuid?.(), workerPrimaryGid: process.getgid?.(),
     actualConfinedPiWorker: true, committedSqlBeforeRuntime: true, workerDeathAfterDispatchRecovered: true, oneLogicalAttempt: true,
     actualWorkspaceEffectCount: 1, completionSurvivedNativeDeliveryLoss: true, deliveryRollbackAtomic: true, storedResultReachedFreshPiWorker: true,
     modelRequestsInFinishProcess: requests, operationId: saved.operationId, attemptId: saved.attemptId,

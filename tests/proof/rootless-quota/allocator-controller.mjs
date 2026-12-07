@@ -389,6 +389,8 @@ exec /opt/crew/runtime/bin/job-workspace "$@"
   if (existsSync(runtimeOutput) && !existsSync(join(output, 'coding-runtime'))) command('/usr/bin/cp', ['-a', runtimeOutput, join(output, 'coding-runtime')]);
   const qualificationEvidence = '/run/crew-job-runtime-proof/worker/models/checkout-qualification-evidence.json';
   if (existsSync(qualificationEvidence)) command('/usr/bin/cp', ['--', qualificationEvidence, join(output, 'checkout-qualification-evidence.json')]);
+  const maintenanceEvidence = '/run/crew-job-runtime-proof/worker/models/maintenance-qualification-evidence.json';
+  if (existsSync(maintenanceEvidence)) command('/usr/bin/cp', ['--', maintenanceEvidence, join(output, 'maintenance-qualification-evidence.json')]);
   for (const id of containers) docker('rm', '--force', id);
   writeFileSync(configPath, original, { mode: 0o600 });
   if (brokerCleanupFailure) throw brokerCleanupFailure;

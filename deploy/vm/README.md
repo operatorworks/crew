@@ -243,6 +243,16 @@ retirement. It creates no additional read or repair cycle. A reservation with
 no Root attempt stays pending for explicit maintenance interruption; the status
 check does not turn it into a launch.
 
+The coding controller parks between inference requests during maintenance.
+An existing Native response and already dispatched tools can finish; remaining
+unstarted Native proposals receive an explicit maintenance cancellation and an
+honest tool result. The owner desired state is preserved. Each cancellation is
+bound to the active hold in immutable SQL history; deferred constraints prevent
+committing either half without the matching record. Releasing the hold permits
+a model to reconcile those results before proposing more work. Existing uncertain
+effects still require their normal recovery decision. This behavior does not
+provide the full operator drain, nightly capture, or forced-interruption adapter.
+
 ## Prepare the workspace filesystem
 
 The reference storage helper uses an **already mounted, writable ext4 data
