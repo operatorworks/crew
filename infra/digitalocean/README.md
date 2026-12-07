@@ -2,7 +2,7 @@
 
 This module defines one IPv6-enabled Droplet, one protected ext4 data volume, a stable IPv4 address, operator-only SSH ingress, public HTTP/HTTPS ingress, and a private versioned Spaces bucket. Optional DNS management touches only the selected hostname's A and AAAA records in an existing zone. HTTP port 80 supports Caddy certificate renewal and HTTPS redirects; application traffic uses 443.
 
-Terraform is pinned to 1.17.3 and the DigitalOcean provider to 2.109.0. The committed dependency lock verifies the provider. Supply an exact numeric Ubuntu LTS image ID selected in the target region. There is no rolling image slug or claimed verified image default. Record that ID in the reviewed private variable file before planning. The installation's host checks must qualify the actual image and confinement features before coding admission is enabled.
+Terraform is pinned to 1.17.3 and the DigitalOcean provider to 2.109.0. The committed dependency lock includes verified provider hashes for x64 and ARM64 on Linux and macOS. Supply an exact numeric Ubuntu LTS image ID selected in the target region. There is no rolling image slug or claimed verified image default. Record that ID in the reviewed private variable file before planning. The installation's host checks must qualify the actual image and confinement features before coding admission is enabled.
 
 The initial `s-4vcpu-8gb` size and 100-GiB volume are unbenchmarked defaults. This module does not establish nested virtualization, kernel isolation support, two-job capacity, or deployment readiness. A mock-provider plan is not an account-backed plan. Cloud apply and real host qualification require separate operator execution.
 
