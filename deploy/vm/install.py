@@ -73,7 +73,8 @@ def main():
         return current
 
     directory('var/lib/crew')
-    for relative in ('etc/systemd/system', 'etc/crew/public', 'usr/lib/sysusers.d', 'usr/lib/tmpfiles.d'):
+    for relative in ('etc/systemd/system', 'etc/systemd/user', 'etc/apparmor.d',
+                     'etc/crew/public', 'usr/lib/sysusers.d', 'usr/lib/tmpfiles.d'):
         directory(relative)
     public = root / 'var/lib/crew/deployment.json'
     if public.is_symlink():
@@ -172,6 +173,23 @@ def main():
         write('etc/systemd/system/' + template.name, content.encode())
     write('usr/lib/sysusers.d/crew.conf', (templates / 'crew-accounts.conf').read_bytes())
     write('usr/lib/tmpfiles.d/crew.conf', (templates / 'crew-directories.conf').read_bytes())
+    write('etc/systemd/user/crew-docker.service',
+        (templates / 'crew-docker.user-unit').read_text().replace('/opt/crew/runtime/bin', str(runtime_path)).encode())
+    write('etc/systemd/system/user@2001.service.d/crew-delegate.conf',
+        b'[Service]\nDelegate=cpu cpuset io memory pids\n')
+    write('etc/apparmor.d/crew-rootlesskit', f'''abi <abi/4.0>,
+include <tunables/global>
+"{runtime_path}/rootlesskit" flags=(unconfined) {{
+  userns,
+}}
+'''.encode())
+    write('etc/crew/public/docker.json', (json.dumps({
+        'hosts': ['unix:///run/user/2001/docker.sock'],
+        'data-root': '/var/lib/crew/execution/docker',
+        'exec-root': '/run/user/2001/docker-exec',
+        'exec-opts': ['native.cgroupdriver=systemd'],
+        'log-driver': 'local', 'log-opts': {'max-size': '10m', 'max-file': '3'},
+        'live-restore': False}, sort_keys=True) + '\n').encode())
     # Public, non-secret Caddy configuration. Immediate flushing preserves SSE;
     # no short response timeout terminates an otherwise healthy event stream.
     caddy = f'''{{

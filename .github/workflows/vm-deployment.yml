@@ -1,9 +1,9 @@
 name: Reference VM deployment (fixture only)
 on:
   pull_request:
-    paths: ['deploy/vm/**', 'tests/proof/persistent-temporal*', 'tests/proof/vm-install.py', 'tests/proof/vm-accounts*', 'tests/proof/backup-crypto.py', 'src/service/backup-upload.ts', 'tests/service/backup-upload.test.ts', 'src/service/job-worker-lock.ts', 'native/job-worker-lock.c', 'src/service/unix-peer.ts', 'native/job-peer-credentials.c', 'tests/service/unix-peer.test.ts', 'package.json', 'package-lock.json', '.github/workflows/vm-deployment.yml']
+    paths: ['deploy/vm/**', 'tests/proof/persistent-temporal*', 'tests/proof/vm-install.py', 'tests/proof/vm-accounts*', 'tests/proof/vm-rootless*', 'tests/proof/backup-crypto.py', 'src/service/backup-upload.ts', 'tests/service/backup-upload.test.ts', 'src/service/job-worker-lock.ts', 'native/job-worker-lock.c', 'src/service/unix-peer.ts', 'native/job-peer-credentials.c', 'tests/service/unix-peer.test.ts', 'package.json', 'package-lock.json', '.github/workflows/vm-deployment.yml']
   push:
-    paths: ['deploy/vm/**', 'tests/proof/persistent-temporal*', 'tests/proof/vm-install.py', 'tests/proof/vm-accounts*', 'tests/proof/backup-crypto.py', 'src/service/backup-upload.ts', 'tests/service/backup-upload.test.ts', 'src/service/job-worker-lock.ts', 'native/job-worker-lock.c', 'src/service/unix-peer.ts', 'native/job-peer-credentials.c', 'tests/service/unix-peer.test.ts', 'package.json', 'package-lock.json', '.github/workflows/vm-deployment.yml']
+    paths: ['deploy/vm/**', 'tests/proof/persistent-temporal*', 'tests/proof/vm-install.py', 'tests/proof/vm-accounts*', 'tests/proof/vm-rootless*', 'tests/proof/backup-crypto.py', 'src/service/backup-upload.ts', 'tests/service/backup-upload.test.ts', 'src/service/job-worker-lock.ts', 'native/job-worker-lock.c', 'src/service/unix-peer.ts', 'native/job-peer-credentials.c', 'tests/service/unix-peer.test.ts', 'package.json', 'package-lock.json', '.github/workflows/vm-deployment.yml']
 permissions:
   contents: read
 jobs:
@@ -26,7 +26,9 @@ jobs:
       - run: npm run build:client
       - run: scripts/build-native
       - name: Refuse reserved account collisions and privilege drift
-        run: python3 tests/proof/vm-accounts.py
+        run: |
+          python3 tests/proof/vm-accounts.py
+          python3 tests/proof/vm-rootless.py
       - name: Install reviewed public tools and exercise repeat/tamper behavior
         run: |
           python3 deploy/vm/install-tools.py --prefix "$RUNNER_TEMP/crew-tools" --cache "$RUNNER_TEMP/crew-downloads" > "$RUNNER_TEMP/crew-tools.txt"
@@ -49,9 +51,21 @@ jobs:
             CREW_EPHEMERAL_VM_INSTALL=1 GITHUB_ACTIONS=true \
             RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" ImageOS="$ImageOS" RUNNER_TEMP="$RUNNER_TEMP" \
             /bin/bash tests/proof/vm-accounts-host.sh
+      - name: Start the staged account-owned daemon twice and inspect actual container limits
+        run: |
+          sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin \
+            CREW_EPHEMERAL_VM_INSTALL=1 GITHUB_ACTIONS=true \
+            RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" ImageOS="$ImageOS" RUNNER_TEMP="$RUNNER_TEMP" \
+            /bin/bash tests/proof/vm-rootless-host.sh
       - name: Qualify a persistent timer across a server restart
         env:
           BIRBCREW_TEST_DATABASE_URL: postgres://postgres:fixture-only@127.0.0.1:5432/postgres
         run: |
           export BIRBCREW_TEMPORAL_SERVER_TOOLS="$(dirname "$(sed -n 's/^temporal-server=//p' "$RUNNER_TEMP/crew-tools.txt")")"
           node tests/proof/persistent-temporal.mts
+      - name: Preserve owned daemon fixture diagnostics
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: vm-daemon-${{ github.run_id }}
+          path: ${{ runner.temp }}/crew-docker-*.log

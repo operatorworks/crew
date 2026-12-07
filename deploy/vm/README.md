@@ -166,6 +166,43 @@ It does not create accounts or start these service units. Actual VM service
 activation, disk layout, rootless daemon setup, host qualification and recovery
 remain deployment gates.
 
+## Prepare the execution daemon
+
+The installer stages `crew-docker.service` as a **user** service. It names the
+immutable rootless scripts, disables host-loopback access through RootlessKit,
+binds Docker only to `/run/user/2001/docker.sock`, and keeps Docker data under the
+execution account's private home. Only that account's user manager receives
+CPU, memory, PID, cpuset and I/O delegation. The AppArmor exception names the
+exact Root-owned RootlessKit executable. No global user-namespace or AppArmor
+setting is disabled. This follows Docker's
+[rootless service and cgroup guidance](https://docs.docker.com/engine/security/rootless/tips/).
+
+On the explicitly selected Ubuntu 24.04 VM, install `uidmap`,
+`dbus-user-session`, `iptables`, `slirp4netns` and `apparmor` through the reviewed
+OS package procedure. Apply the declared accounts first. Reserve one unused
+interval of 65,536 UIDs and one of 65,536 GIDs, then run:
+
+```sh
+python3 deploy/vm/rootless.py --subuid-start UNUSED_UID_START --subgid-start UNUSED_GID_START
+python3 deploy/vm/rootless.py --subuid-start UNUSED_UID_START --subgid-start UNUSED_GID_START --apply
+```
+
+The first command checks without changing files or starting services. The apply
+command requires stopped coding/runtime services. It preserves unrelated
+subordinate-ID records, refuses overlaps or changed existing Crew mappings,
+checks the installed public configuration and runtime hashes, loads the scoped
+AppArmor profile, enables the dedicated account's user manager at boot, and
+starts only its Docker service. Repeating it preserves the same mapping and
+daemon. It checks the actual rootless/cgroup driver, socket owner and service
+process owner. It refuses execution-account access to a rootful Docker socket.
+A setup failure does not enable jobs; these commands never enable job admission.
+
+`tests/proof/vm-rootless-host.sh` exercises this procedure twice on an owned
+ephemeral CI VM. A real container reads back configured memory/PID/CPU limits,
+and the worker is denied access to the daemon socket. This check does not replace
+the adversarial memory, process, network and termination qualification or the
+combined two-job capacity gate.
+
 ## Encrypt and authenticate a captured generation
 
 `backup-crypto.py` packages an already captured, quiesced generation from

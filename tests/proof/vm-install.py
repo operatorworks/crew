@@ -67,6 +67,12 @@ try:
     for name, digest in manifest['tools'].items():
         assert hashlib.file_digest((runtime / name).open('rb'), 'sha256').hexdigest() == digest
         assert not (runtime / name).is_symlink()
+    user_unit = (root / 'etc/systemd/user/crew-docker.service').read_text()
+    assert manifest['runtime'] + '/dockerd-rootless.sh' in user_unit
+    assert 'ConditionUser=crew-execution' in user_unit and 'Delegate=yes' in user_unit
+    daemon = json.loads((root / 'etc/crew/public/docker.json').read_text())
+    assert daemon['hosts'] == ['unix:///run/user/2001/docker.sock']
+    assert daemon['exec-opts'] == ['native.cgroupdriver=systemd']
     for unit in (root / 'etc/systemd/system').glob('*.service'):
         text = unit.read_text()
         assert '/opt/crew/current' not in text and '/opt/crew/runtime/bin' not in text

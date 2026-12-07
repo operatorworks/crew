@@ -1,7 +1,7 @@
 [Unit]
 Description=Crew private rootless runtime manager
-After=crew-workspace-allocator.service crew-broker.service
-Requires=crew-workspace-allocator.service crew-broker.service
+After=crew-workspace-allocator.service crew-broker.service user@2001.service
+Requires=crew-workspace-allocator.service crew-broker.service user@2001.service
 ConditionPathExists=/etc/crew/runtime.json
 
 [Service]
