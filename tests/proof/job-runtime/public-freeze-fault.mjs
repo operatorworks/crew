@@ -27,6 +27,20 @@ function ownedHost() {
   assert.equal(process.env.GITHUB_ACTIONS,'true');assert.equal(process.env.RUNNER_ENVIRONMENT,'github-hosted');
 }
 
+export async function stopAllocatorAbruptly() {
+  ownedHost();
+  let configured=false,directoryCreated=false;
+  try {
+    directoryCreated=Boolean(await mkdir(crashDirectory,{recursive:true,mode:0o755}));
+    await writeFile(crashOverride,'[Service]\nKillSignal=SIGKILL\n',{mode:0o644,flag:'wx'});configured=true;
+    command('daemon-reload');command('stop',unit);
+  } finally {
+    if(configured)await unlink(crashOverride);
+    if(directoryCreated)await rmdir(crashDirectory);
+    if(configured)command('daemon-reload');
+  }
+}
+
 export async function startPublicFreezeFault(output) {
   ownedHost();assert.ok(output.endsWith('/crew-workspace-allocator'));
   assert.equal(await exists(ready),false);assert.equal(await exists(finished),false);
@@ -54,13 +68,7 @@ if(process.argv[2]==='--watch') {
   assert.equal(config.pool.path,'/var/lib/crew/workspaces');assert.equal(config.helper,helper);
   assert.match(config.databaseUrl,/^postgres:\/\/postgres:fixture-only@127\.0\.0\.1:/);
   const abort=new AbortController();process.once('SIGTERM',()=>abort.abort());
-  let changed=false,sourcePath,sourceBytes,crashConfigured=false,crashDirectoryCreated=false;
-  async function clearCrashOverride() {
-    if(!crashConfigured)return;
-    await unlink(crashOverride);crashConfigured=false;
-    if(crashDirectoryCreated)await rmdir(crashDirectory);
-    command('daemon-reload');
-  }
+  let changed=false,sourcePath,sourceBytes;
   try {
     await writeFile(pauseHelper,`#!/bin/sh
 set -eu
@@ -94,9 +102,7 @@ exec ${helper} "$@"
     const readme=manifest.entries.find(entry=>entry.path==='README.md');assert.ok(readme);assert.equal(readme.digest,hash(sourceBytes));
     // A normal stop now drains and records the interrupted copy. This fault
     // specifically requires death before that record can be settled.
-    crashDirectoryCreated=Boolean(await mkdir(crashDirectory,{recursive:true,mode:0o755}));
-    await writeFile(crashOverride,'[Service]\nKillSignal=SIGKILL\n',{mode:0o644,flag:'wx'});crashConfigured=true;
-    command('daemon-reload');command('stop',unit);await clearCrashOverride();
+    await stopAllocatorAbruptly();
     assert.throws(()=>process.kill(attempt.actor.pid,0),error=>error.code==='ESRCH');
     const killed=JSON.parse(await readFile(registryPath,'utf8')).jobs.flatMap(job=>job.attempts).find(item=>item.attemptId===attempt.attemptId);
     assert.equal(killed.phase.kind,'intent');assert.deepEqual(killed.phase.start,attempt.phase.start);
@@ -118,7 +124,6 @@ exec ${helper} "$@"
       oldActor:attempt.actor,newObserver:recovered.phase.settlement.observedBy};
     await writeFile(join(output,'public-freeze-fault.json'),JSON.stringify(evidence));await writeFile(finished,JSON.stringify(evidence));
   } finally {
-    await clearCrashOverride();
     if(sourceBytes)await writeFile(sourcePath,sourceBytes);
     if(changed){await writeFile(configPath,original);command('restart',unit);}
   }

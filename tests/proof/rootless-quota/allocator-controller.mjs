@@ -7,7 +7,7 @@ import { randomUUID, createHash } from 'node:crypto';
 import { request } from 'node:http';
 import { startDnsCapture } from './dns-capture.mjs';
 import { startOwnedBroker } from './broker-service.mjs';
-import { startPublicFreezeFault } from './public-freeze-fault.mjs';
+import { startPublicFreezeFault, stopAllocatorAbruptly } from './public-freeze-fault.mjs';
 
 assert.equal(process.getuid(), 0); assert.equal(process.env.CREW_EPHEMERAL_ROOTLESS_PROBE, '1');
 const base = process.env.CREW_ALLOCATOR_PROOF_ROOT, output = process.env.CREW_ALLOCATOR_PROOF_OUTPUT;
@@ -354,7 +354,7 @@ exec /opt/crew/runtime/bin/job-workspace "$@"
   await until(() => existsSync('/run/crew-workspace/allocator.sock'));
   const lostReply = captureCandidate(interrupted).then(() => ({ lost: false }),() => ({ lost: true }));
   await until(() => existsSync(candidateObserved),8000);
-  command('/usr/bin/systemctl',['stop','crew-workspace-allocator.service']); assert.equal((await lostReply).lost,true);
+  await stopAllocatorAbruptly(); assert.equal((await lostReply).lost,true);
   const beforeRecovery = JSON.parse(readFileSync(join(config.stateDirectory,'candidates.json'))).jobs.find(job => job.authority.jobId === jobA);
   assert.equal(beforeRecovery.attempts.find(attempt => attempt.attemptId === interrupted.attemptId).phase.kind,'intent');
   writeFileSync(candidatePath,'Changes after the daemon died');
