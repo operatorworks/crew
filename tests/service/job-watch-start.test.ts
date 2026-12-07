@@ -413,8 +413,44 @@ test("watch launch authority commits once, preserves spent claims, and requires 
       assert.equal((await f.store.transaction(db=>watches.cycle(db,{...key,cycleId:repairCycleId}))).reservedTools,tools);
       assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_operations WHERE watch_cycle_id IS NOT NULL AND kind='push_commit' AND state->>'kind'='completed'")).rows[0].n,1);
       await releaseWatchedExecution();
-      const settled=await f.store.transaction(db=>watches.settleCycle(db,jobKey));
-      assert.equal(settled.kind,"finished");if(settled.kind!=="finished")assert.fail();assert.equal(settled.outcome,"completed");
+      const beforePark=f.requests();await controller.tick(jobKey,tickContext);assert.equal(f.requests(),beforePark);
+      assert.equal((await f.store.transaction(db=>watches.cycle(db,{...key,cycleId:repairCycleId}))).state,"completed");
+      assert.equal((await f.store.transaction(db=>f.jobs.get(db,key.ownerId,key.jobId))).work,"watching_pr");
+      // A poll can observe our confirmed push before a later explicit claim.
+      // The identical review survives that head change; new or edited feedback must
+      // not inherit evidence from a commit prepared before it was observed.
+      collection.feeds.pull.head.sha=committed.source.commit.hex;
+      collection.feeds.reviews[0].body="An edited request after the repair was published.";
+      collection.feeds.reviews.push({...collection.feeds.reviews[0],id:12,body:"A new request after the repair was published.",
+        html_url:`https://github.com/${name}/pull/${registered.number}#pullrequestreview-12`});
+      await observe(++readSequence);
+      await f.pool.query("UPDATE birbcrew_ts.job_watches SET coalesce_due_at=clock_timestamp()-interval '1 second' WHERE watch_id=$1",[watch.watchId]);
+      let fresh=await observe(++readSequence),readmitted=await f.store.transaction(db=>watches.admit(db,{...key,readId:fresh.target.readId}));
+      if(readmitted.kind==="budget_wait"){
+        await f.pool.query("UPDATE birbcrew_ts.job_watch_cycles SET consumed_at=clock_timestamp()-interval '25 hours' WHERE finished_at IS NOT NULL");
+        await f.pool.query("UPDATE birbcrew_ts.job_watches SET budget_reset_at=clock_timestamp()-interval '1 second' WHERE watch_id=$1",[watch.watchId]);
+        fresh=await observe(++readSequence);readmitted=await f.store.transaction(db=>watches.admit(db,{...key,readId:fresh.target.readId}));
+      }
+      assert.equal(readmitted.kind,"cycle");if(readmitted.kind!=="cycle")assert.fail();repairCycleId=readmitted.cycle.cycleId;
+      assert.equal((await f.store.transaction(db=>watches.beginCycle(db,jobKey))).kind,"cycle");
+      const followup=await f.store.transaction(db=>f.executions.acquireWatch(db,{...jobKey,cycleId:repairCycleId}));
+      assert.equal(followup.kind,"acquired");if(followup.kind!=="acquired")assert.fail();execution=followup.execution;
+      active={...jobKey,generation:execution.generation,workerId:execution.workerId};await prepareRepairScope();
+      const {rows:currentFindings}=await f.pool.query<{key_digest:string}>(`SELECT key_digest FROM birbcrew_ts.job_watch_findings
+        WHERE watch_id=$1 AND head_sha=$2 AND resolution='pending' ORDER BY external_id`,[watch.watchId,committed.source.commit.hex]);
+      assert.equal(currentFindings.length,3);
+      const currentClaim=watchResolutionRequest.parse({kind:"record_feedback_resolution",publication:{kind:"commit",commitId:committed.operationId,
+        findings:currentFindings.map(finding=>({keyDigest:finding.key_digest,paths:["tracked.txt"],explanation:"Explicitly compare this finding with the retained qualified repair."}))}});
+      await withinRepairAllowance(async()=>{
+        repair.propose([{id:"repair-resolve-current-head",request:currentClaim}]);
+        const proposed=await advanceNativeFixture({f,scope:active});assert.equal(proposed.next.kind,"proposed");
+        return f.store.transaction(db=>resolver.record(db,{...jobKey,generation:execution.generation,episodeId:proposed.episodeId,nativeCallId:"repair-resolve-current-head",action:"record"}));
+      });
+      const {rows:afterHead}=await f.pool.query(`SELECT resolution,evidence FROM birbcrew_ts.job_watch_findings
+        WHERE watch_id=$1 AND head_sha=$2 ORDER BY external_id`,[watch.watchId,committed.source.commit.hex]);
+      assert.deepEqual(afterHead.map(finding=>finding.resolution),["pending","addressed","pending"]);
+      assert.equal(afterHead[1].evidence.publicationOperationId,pushed.operationId);
+      await releaseWatchedExecution();
       return;
     }
     // Logical accounting probes use the unused cycle and roll back together.

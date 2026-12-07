@@ -154,7 +154,13 @@ export class JobWatchResolutions{
       AND f.active_cycle_id=$3 AND f.resolution='pending' AND f.classification='feedback' AND EXISTS(
         SELECT 1 FROM birbcrew_ts.job_operations publication JOIN birbcrew_ts.job_watch_cycles published ON published.cycle_id=publication.watch_cycle_id
           JOIN birbcrew_ts.job_watch_cycles current ON current.cycle_id=$3 WHERE publication.operation_id=$5 AND published.watch_id=f.watch_id
-          AND publication.created_at>=f.first_seen_at AND publication.delivered_at<=published.deadline
+          AND (publication.created_at>=f.first_seen_at OR EXISTS(
+            SELECT 1 FROM birbcrew_ts.job_watch_cycle_findings admitted
+              JOIN birbcrew_ts.job_watch_findings original USING(watch_id,key_digest)
+            WHERE admitted.watch_id=f.watch_id AND admitted.cycle_id=published.cycle_id
+              AND original.feed=f.feed AND original.external_id=f.external_id AND original.content_digest=f.content_digest
+              AND original.classification='feedback' AND original.first_seen_at<=publication.created_at))
+          AND publication.delivered_at<=published.deadline
           AND (publication.watch_cycle_id=$3 OR $6='reply' OR publication.prepared_json::jsonb#>>'{source,commit,facts,commit,hex}'=current.head_sha))`,
       [key.watchId,finding.keyDigest,key.cycleId,codingJson.stringify(evidence),operation.operationId,publication.kind]);
   }
