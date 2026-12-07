@@ -7,6 +7,7 @@ import { maintenanceAdmissionOpen } from "./installation-maintenance.ts";
 import { jobWatchKey } from "./job-watch-contract.ts";
 import type { JobWatchTickResult } from "./job-watch-workflow-protocol.ts";
 import type { z } from "zod";
+import { completeWatchRead } from "./job-watch-completion.ts";
 
 type Store=Pick<MemberStore,"transaction">;
 type Broker=Pick<JobBrokerClient,"watchDispatch"|"watchStatus"|"watchRetire"|"watchCancel">;
@@ -55,12 +56,7 @@ export class JobWatchController {
         result=await this.broker.watchDispatch(target);
       }
       if(result.kind==="pending")return waiting(1000);
-      if(result.kind!=="settled")throw new Error("A reserved watch read has no acknowledged observation");
-      await this.store.transaction(db=>result.observation.kind==="complete"?
-        this.watches.recordRead(db,{...key,readId:target.readId,collection:result.observation.collection}):
-        this.watches.recordReadFailure(db,{...key,readId:target.readId,reason:result.observation.reason,retryAfterMs:result.observation.retryAfterMs}));
-      const retired=await this.broker.watchRetire(target);
-      if(retired.kind==="removed")await this.store.transaction(db=>this.watches.acknowledgeRetirement(db,{target,certificateDigest:retired.certificateDigest}));
+      await completeWatchRead({store:this.store,broker:this.broker,target,result});
       return waiting(250);
     }catch(error){
       if(error instanceof BrokerClientRefused && error.code==="broker_busy")return waiting(1000);

@@ -253,6 +253,17 @@ a model to reconcile those results before proposing more work. Existing uncertai
 effects still require their normal recovery decision. This behavior does not
 provide the full operator drain, nightly capture, or forced-interruption adapter.
 
+The private `drainMaintenanceWatches` step handles reservations with no spent
+claim. It binds the exact saved target to the current hold, discards that read,
+cancels any unclaimed preparation, and retains the Root cleanup acknowledgment.
+The watch remains open and owner desired state is preserved. Claimed readers
+continue through their existing deadline and observation/retirement path.
+The drain API has no dispatch capability. If the hold is released during cleanup,
+it can finish only its saved targets and refuses to report a completed held
+drain; it never reserves another read. The hold attribution is immutable, and a
+released identity cannot cancel a later reservation. Scheduled capture and its
+all-writer quiescence checks still require the operator adapter.
+
 ## Prepare the workspace filesystem
 
 The reference storage helper uses an **already mounted, writable ext4 data

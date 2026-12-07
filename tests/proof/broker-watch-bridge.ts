@@ -11,6 +11,7 @@ import { JobWatch } from "../../src/service/job-watch.ts";
 import { JobCommands } from "../../src/service/job-commands.ts";
 import { JobWatchController } from "../../src/service/job-watch-controller.ts";
 import { InstallationMaintenance } from "../../src/service/installation-maintenance.ts";
+import { drainMaintenanceWatches } from "../../src/service/installation-maintenance-watches.ts";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { codingJson } from "../../src/service/coding-json.ts";
 import { brokerWatchClaim,brokerWatchTarget } from "../../src/service/job-watch-broker-contract.ts";
@@ -99,6 +100,13 @@ export async function watchBrokerBridge(options:{configure(binding:z.infer<typeo
               assert.ok(inventory.scopes.every(scope=>scope.populated && scope.pids.length>0));assert.deepEqual(inventory.orphanedScopes,[]);assert.deepEqual(inventory.changedScopes,[]);
               assert.deepEqual(new Set(inventory.watchReads?.map(read=>read.target.readId)),new Set(running.map(target=>target.readId)));
               assert.equal(Number((await f.pool.query("SELECT count(*) AS n FROM birbcrew_ts.job_watch_read_claims WHERE retired_at IS NULL")).rows[0].n),4);
+              const maintenance=new InstallationMaintenance(f.pool),holdId=randomUUID();
+              await maintenance.begin({holdId,purpose:"backup"});
+              try{
+                for(const target of running)assert.equal((await f.store.transaction(db=>reads.interruptUnclaimedForMaintenance(db,{target,holdId}))).kind,"claimed");
+                await assert.rejects(f.pool.query("UPDATE birbcrew_ts.job_watch_reads SET state='discarded',maintenance_hold_id=$2 WHERE read_id=$1",[running[0].readId,holdId]),{code:"55000"});
+                assert.equal(brokerCoverage.parse(await call({kind:"inventory"})).scopes.length,4);
+              }finally{await maintenance.release(holdId);}
               assert.deepEqual(await call({kind:"overflow",target:overflow}),{overflowRefused:true});
               assert.equal((await f.pool.query("SELECT 1 FROM birbcrew_ts.job_watch_read_claims WHERE read_id=$1",[overflow.readId])).rowCount,0);
               assert.equal(brokerCoverage.parse(await call({kind:"inventory"})).scopes.length,4);
@@ -138,12 +146,13 @@ export async function watchBrokerBridge(options:{configure(binding:z.infer<typeo
             const key={ownerId:watch.ownerId,jobId:watch.jobId,watchId:watch.watchId};
             const beforePoll=(await f.store.transaction(db=>reads.get(db,key))).readSequence;
             await f.pool.query("UPDATE birbcrew_ts.job_watches SET next_poll_at=clock_timestamp()-interval '1 second' WHERE watch_id=$1",[watch.watchId]);
-            const controller=new JobWatchController(f.store,{
-              watchStatus:async input=>brokerWatchStatus.parse(await call({kind:"status",target:brokerWatchTarget.parse(input)})),
-              watchDispatch:async input=>brokerWatchStatus.parse(await call({kind:"dispatch",target:brokerWatchTarget.parse(input)})),
-              watchRetire:async input=>brokerWatchStatus.parse(await call({kind:"retire",target:brokerWatchTarget.parse(input)})),
-              watchCancel:async input=>brokerWatchStatus.parse(await call({kind:"cancel",target:brokerWatchTarget.parse(input)})),
-            });
+            const watchBroker={
+              watchStatus:async(input:unknown)=>brokerWatchStatus.parse(await call({kind:"status",target:brokerWatchTarget.parse(input)})),
+              watchDispatch:async(input:unknown)=>brokerWatchStatus.parse(await call({kind:"dispatch",target:brokerWatchTarget.parse(input)})),
+              watchRetire:async(input:unknown)=>brokerWatchStatus.parse(await call({kind:"retire",target:brokerWatchTarget.parse(input)})),
+              watchCancel:async(input:unknown)=>brokerWatchStatus.parse(await call({kind:"cancel",target:brokerWatchTarget.parse(input)})),
+            };
+            const controller=new JobWatchController(f.store,watchBroker);
             const pollDeadline=Date.now()+30000,maintenance=new InstallationMaintenance(f.pool),holdId=randomUUID(),drainBarrier=options.hold(1);
             let held=false;
             try{
@@ -165,6 +174,20 @@ export async function watchBrokerBridge(options:{configure(binding:z.infer<typeo
             }finally{drainBarrier.release();if(held)await maintenance.release(holdId);}
             await controller.tick(key);
             assert.equal((await f.store.transaction(db=>reads.get(db,key))).readSequence,beforePoll+1,"An unchanged parked watch starts no extra read");
+            const unclaimedMaintenance=await reserve(contexts[0]),maintenanceHold=randomUUID();
+            await maintenance.begin({holdId:maintenanceHold,purpose:"backup"});
+            try{
+              assert.deepEqual(await drainMaintenanceWatches({store:f.store,broker:watchBroker,holdId:maintenanceHold}),
+                {examined:1,interrupted:1,remaining:0});
+              const {rows:[row]}=await f.pool.query("SELECT state,maintenance_hold_id,retirement_digest FROM birbcrew_ts.job_watch_reads WHERE read_id=$1",[unclaimedMaintenance.readId]);
+              assert.equal(row.state,"discarded");assert.equal(row.maintenance_hold_id,maintenanceHold);assert.match(row.retirement_digest,/^[a-f0-9]{64}$/);
+              assert.equal((await f.store.transaction(db=>reads.get(db,key))).lifecycle,"open");
+              assert.equal((await f.store.transaction(db=>f.jobs.get(db,key.ownerId,key.jobId))).desired,"running");
+              const removed=brokerWatchStatus.parse(await call({kind:"status",target:unclaimedMaintenance}));assert.equal(removed.kind,"removed");
+              assert.deepEqual(await call({kind:"dispatch",target:unclaimedMaintenance}),removed);
+              assert.equal((await f.pool.query("SELECT 1 FROM birbcrew_ts.job_watch_read_claims WHERE read_id=$1",[unclaimedMaintenance.readId])).rowCount,0);
+              process.stderr.write(JSON.stringify({event:"owned_unclaimed_watch_maintenance_drained",ownerDesiredPreserved:true})+"\n");
+            }finally{await maintenance.release(maintenanceHold);}
             // Stop after SQL reservation, before Root ever admits this read.
             // Its cleanup must finish without consuming a slot or launching gh,
             // and a late dispatch must remain refused after a manager restart.
@@ -247,6 +270,7 @@ export async function watchBrokerBridge(options:{configure(binding:z.infer<typeo
   return {configuration:{endpoint:"http://watch-proof.internal/commands",token},mapping:{"watch-proof.internal:80":`127.0.0.1:${address.port}`},
     async verify(){await qualification;assert.ok(finished && passed);assert.equal(pending.size,0);return {actualWatchReads:watchProofReadCount,actualSqlClaims:watchProofReadCount,actualRetirements:watchProofReadCount,
       concurrentReaders:4,validFifthRefusedWithoutSqlClaim:true,sameFifthTargetLaterCompleted:true,actualManagerSigkillReopen:true,interruptedReadersRetired:4,
-      actualProductionControllerRead:true,actualMaintenanceReadDrain:true,actualNeverAdmittedStop:true,actualUnclaimedGatedStop:true,actualPreclaimFaultPhases:[...watchProofFaultPhases],actualPartialRemovalRestart:true,historicalCancellationAck:"actual",modelRequests:0,codingSlotAcquisitions:0,publicationProducerKernelFacts:"controlled"};},
+      actualProductionControllerRead:true,actualMaintenanceReadDrain:true,actualUnclaimedMaintenanceDrain:true,actualClaimedReadersPreserved:true,
+      actualNeverAdmittedStop:true,actualUnclaimedGatedStop:true,actualPreclaimFaultPhases:[...watchProofFaultPhases],actualPartialRemovalRestart:true,historicalCancellationAck:"actual",modelRequests:0,codingSlotAcquisitions:0,publicationProducerKernelFacts:"controlled"};},
     async close(){closing=true;for(const reply of pending.values())reply.reject(new Error("Owned watch bridge closed"));reader?.destroy();server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));await qualification;}};
 }

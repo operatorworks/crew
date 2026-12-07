@@ -156,6 +156,24 @@ export class JobWatch {
       FROM birbcrew_ts.job_watch_reads WHERE watch_id=$1 AND state<>'reserved' AND retirement_digest IS NULL ORDER BY sequence LIMIT 4`,[watch.watchId]);
     return rows.map(row=>this.target(watch,row));
   }
+  /** Private maintenance control. A claimed read retains its existing timeout;
+   * an unclaimed reservation cannot gain launch authority after this commit. */
+  async interruptUnclaimedForMaintenance(db:PoolClient,input:unknown){
+    const {target,holdId}=z.strictObject({target:brokerWatchTarget,holdId:z.uuid()}).parse(input);
+    const key={ownerId:target.ownerId,jobId:target.jobId,watchId:target.watchId},{watch}=await this.lock(db,key);
+    if(!(await db.query("SELECT 1 FROM birbcrew_ts.installation_maintenance WHERE singleton AND phase='held' AND hold_id=$1 FOR SHARE",[holdId])).rowCount)throw conflict();
+    const read=await this.read(db,{...key,readId:target.readId});
+    if(canonicalDigest(this.target(watch,read))!==canonicalDigest(target))throw conflict();
+    if(read.state==="discarded")return {kind:"discarded" as const,target};
+    if(read.state!=="reserved")return {kind:"settled" as const,target};
+    if((await db.query("SELECT 1 FROM birbcrew_ts.job_watch_read_claims WHERE read_id=$1",[read.readId])).rowCount)
+      return {kind:"claimed" as const,target};
+    if(watch.activeReadId!==read.readId)throw conflict();
+    await db.query("UPDATE birbcrew_ts.job_watch_reads SET state='discarded',completed_at=clock_timestamp(),maintenance_hold_id=$2 WHERE read_id=$1",[read.readId,holdId]);
+    await db.query("UPDATE birbcrew_ts.job_watches SET active_read_id=NULL WHERE watch_id=$1",[watch.watchId]);
+    await this.wake(db,watch);
+    return {kind:"interrupted" as const,target};
+  }
   async acknowledgeRetirement(db:PoolClient,input:unknown){
     const {target,certificateDigest}=z.strictObject({target:brokerWatchTarget,certificateDigest:z.string().regex(/^[a-f0-9]{64}$/)}).parse(input);
     const key={ownerId:target.ownerId,jobId:target.jobId,watchId:target.watchId}, {watch}=await this.lock(db,key);
