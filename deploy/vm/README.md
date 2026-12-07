@@ -139,3 +139,59 @@ and checks generated public files contain none of the synthetic credentials.
 It does not create accounts or start these service units. Actual VM service
 activation, disk layout, rootless daemon setup, host qualification and recovery
 remain deployment gates.
+
+## Encrypt and authenticate a captured generation
+
+`backup-crypto.py` packages an already captured, quiesced generation from
+`InstallationRecovery`. It checks the manifest checksum, every declared artifact
+size/hash, the four required artifact kinds and the private source directory.
+It includes the manifest and declared artifacts; it does not recursively copy
+credentials or unrelated files from the capture directory.
+
+```sh
+python3 deploy/vm/backup-crypto.py pack \
+  --generation PRIVATE_CAPTURE_DIRECTORY --outbox PRIVATE_OUTBOX \
+  --recipient PUBLIC_AGE_RECIPIENT_FILE --signing-key PRIVATE_ED25519_PEM \
+  --age VERIFIED_AGE_BINARY
+```
+
+Each successful capture produces a fresh UUID directory containing
+`archive.age` and `envelope.json`. The encrypted archive contains the recovery
+manifest, PostgreSQL/Temporal artifacts, native/workspace archives and public
+configuration. The envelope contains the backup UUID, capture-envelope time,
+ciphertext length/hash and signing-key fingerprint, authenticated by Ed25519.
+It exposes no source filenames or credential values. Both final files and the
+outbox directory are synchronized before success. Interrupted encryption leaves
+no published backup directory.
+
+Keep the age decryption identity with the operator, outside the VM. The VM needs
+only the public recipient and its private backup signing key. Provision the
+trusted Ed25519 verification public key separately on a restore host; a key
+found inside a downloaded bundle cannot establish its provenance. Public age
+recipients let anyone encrypt, which is why age encryption alone does not
+authenticate the producing installation.
+
+```sh
+python3 deploy/vm/backup-crypto.py authenticate \
+  --bundle DOWNLOADED_BUNDLE --verification-key TRUSTED_PUBLIC_ED25519_PEM
+python3 deploy/vm/backup-crypto.py unpack \
+  --bundle DOWNLOADED_BUNDLE --verification-key TRUSTED_PUBLIC_ED25519_PEM \
+  --identity PRIVATE_OPERATOR_AGE_IDENTITY --destination NEW_PRIVATE_STAGING \
+  --age VERIFIED_AGE_BINARY
+```
+
+Unpack authenticates the envelope and ciphertext before invoking decryption.
+It stages only a bounded set of ordinary, flat artifact files, rejects links,
+duplicate members and path traversal, and verifies the inner manifest and
+artifact hashes before publishing the new private staging directory. It never
+overwrites an existing destination or applies databases, files, credentials or
+recovery authority. The recovery core must still validate the full manifest and
+compatibility pins before an operator accepts a restore.
+
+`tests/proof/backup-crypto.py --age-directory VERIFIED_AGE_DIRECTORY` exercises
+the actual age and OpenSSL tools with generated keys. It verifies round-trip
+artifact bytes and private modes, ciphertext and metadata tampering, a wrong
+decryption identity, destination preservation, unsafe signing-key permissions,
+and authenticated malicious archives containing traversal or a symlink. This
+checks the encryption/staging boundary; it is not a complete installation
+backup/restore or off-host upload drill.

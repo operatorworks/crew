@@ -17,7 +17,7 @@ args = parser.parse_args()
 source = Path(__file__).resolve().parents[2]
 commit = subprocess.check_output(['git', '-C', str(source), 'rev-parse', 'HEAD'], text=True).strip()
 root = args.keep or Path(tempfile.mkdtemp(prefix='crew-vm-install-'))
-root.mkdir(exist_ok=True)
+root.mkdir(exist_ok=True, mode=0o700)
 assert not list(root.iterdir()), 'Use an empty owned staging root'
 private = root / 'etc/crew'
 private.parent.mkdir(mode=0o755)

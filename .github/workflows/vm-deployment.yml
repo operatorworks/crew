@@ -1,9 +1,9 @@
 name: Reference VM deployment (fixture only)
 on:
   pull_request:
-    paths: ['deploy/vm/**', 'tests/proof/persistent-temporal*', 'tests/proof/vm-install.py', '.github/workflows/vm-deployment.yml']
+    paths: ['deploy/vm/**', 'tests/proof/persistent-temporal*', 'tests/proof/vm-install.py', 'tests/proof/backup-crypto.py', '.github/workflows/vm-deployment.yml']
   push:
-    paths: ['deploy/vm/**', 'tests/proof/persistent-temporal*', 'tests/proof/vm-install.py', '.github/workflows/vm-deployment.yml']
+    paths: ['deploy/vm/**', 'tests/proof/persistent-temporal*', 'tests/proof/vm-install.py', 'tests/proof/backup-crypto.py', '.github/workflows/vm-deployment.yml']
 permissions:
   contents: read
 jobs:
@@ -28,6 +28,10 @@ jobs:
         run: |
           python3 deploy/vm/install-tools.py --prefix "$RUNNER_TEMP/crew-tools" --cache "$RUNNER_TEMP/crew-downloads" > "$RUNNER_TEMP/crew-tools.txt"
           python3 deploy/vm/verify-tools.py --cache "$RUNNER_TEMP/crew-downloads"
+      - name: Authenticate encrypted captures before safe restore staging
+        run: |
+          crew_age_directory="$(dirname "$(sed -n 's/^age=//p' "$RUNNER_TEMP/crew-tools.txt")")"
+          python3 tests/proof/backup-crypto.py --age-directory "$crew_age_directory"
       - name: Build and stage the actual release twice with private credential sentinels
         run: python3 tests/proof/vm-install.py --tools "$RUNNER_TEMP/crew-tools" --keep "$RUNNER_TEMP/crew-install-fixture"
       - name: Qualify a persistent timer across a server restart

@@ -51,8 +51,9 @@ def main():
             or '.' not in args.hostname or '..' in args.hostname):
         parser.error('A public operator-controlled hostname is required')
     root = args.root.absolute()
-    root.mkdir(parents=True, exist_ok=True)
-    if root.resolve() != root or (root == Path('/') and os.geteuid() != 0):
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if (root.resolve() != root or root.stat().st_uid != os.geteuid() or root.stat().st_mode & 0o022
+            or (root == Path('/') and os.geteuid() != 0)):
         raise ValueError('Installation requires a real root directory and its owner')
     # The descriptor stays open for this installer process. Builds inherit no
     # lock; after an interrupted install a retry uses a separate staging tree.
