@@ -118,3 +118,83 @@ a distinct cluster inside each independent guest. It exercises interruption,
 replay, corruption, foreign targets, decoded-output bounds and transaction rollback.
 This qualifies the database-import primitive. Complete installation restoration,
 physical source fencing and activation require their own integration drill.
+
+## Prepare a stopped target
+
+Run `python3 deploy/vm/restore-target.py --request REQUEST` as Root on the selected
+fresh reference target. This coordinator authenticates and decrypts a signed
+bundle, checks the installed application/lockfile pins and fresh PostgreSQL
+identity, stages and materializes its files, imports the three databases,
+publishes logical state, and restores the raw workspace on a new outer volume.
+It never starts services or transfers external deployment ownership.
+
+Its Root-owned mode-0600 request has these fields:
+
+```json
+{
+  "version": 1,
+  "operationId": "11111111-1111-4111-8111-111111111111",
+  "bundleDirectory": "/var/lib/crew/downloaded-backup",
+  "verificationKey": "/etc/crew/backup-verification.pem",
+  "identity": "/etc/crew/restore-age-identity",
+  "manifestSha256": "<manifest digest from the independent backup catalog>",
+  "postgres": {
+    "socketDirectory": "/run/postgresql",
+    "port": 5432,
+    "binaryDirectory": "/usr/lib/postgresql/16/bin",
+    "systemIdentifier": "<fresh target cluster identifier>"
+  },
+  "owners": {"application": "crew_app", "temporal": "crew_temporal"},
+  "workspacePlan": "/etc/crew/public/workspace-filesystem.json",
+  "historyRoots": ["broker", "runtime"],
+  "limits": {
+    "applicationBytes": 1073741824,
+    "temporalBytes": 1073741824,
+    "nativeBytes": 4294967296,
+    "workspaceBytes": 2147483648,
+    "stateBytes": 1073741824,
+    "stateFiles": 100000,
+    "configurationBytes": 67108864,
+    "sqlBytes": 2147483648,
+    "reserveBytes": 1073741824
+  }
+}
+```
+
+Choose bounds from the actual layout; these example values are not measured
+deployment sizes. Keep the request, downloaded bundle and key files outside the
+operation directory `/var/lib/crew/restore/<operationId>`. The coordinator uses
+the installed, hash-verified `age` binary and retains private immutable operation
+records. Reusing an operation ID requires the identical request, target machine,
+deployment record and workspace plan. A target reboot may resume the same run.
+
+Provision the same installation identity and matching application release, service
+accounts, SQL roles and separate credentials first. Stop all registered consumers
+and execution before invoking the coordinator. The target workspace plan retains
+the captured backing path, inner filesystem UUID, size and stable loop minor,
+and selects an already mounted ext4 data volume with a different outer UUID.
+The captured workspace plan must be present in the public configuration archive.
+No existing workspace image is replaced or formatted.
+
+State-root IDs listed in `historyRoots` move to the private operation's `history`
+directory. Other roots return to their captured paths below `/var/lib/crew`.
+Current destinations must be absent or contain only empty installation directories
+with the expected ownership and mode 0700. Files, links, mounts or changed
+directory identities are refused. Publication records bind each new directory
+inode before its move, allowing a lost reply to be recovered without replacing
+unrelated data. The raw image has an independent copy receipt before its storage
+claim. Database replay retains the previously imported database OIDs.
+
+A successful result is `status: held, prepared: true`. The exact restore inhibit
+remains installed, and the operation retains `prepared.json`, the authenticated
+raw generation, state receipts and private diagnostics. Preserved broker/runtime
+history still needs its lookup integration and fresh authority import; preparation
+does not make historical receipts permission to dispatch.
+
+The `tests/proof/ubuntu-systemd/host.mts IMAGE QEMU --restore-target` drill adds a
+fresh third guest after two independent capture guests. It transfers an owned
+synthetic age identity and a newly authenticated encrypted capture, verifies
+actual SQL/state/workspace restoration, exercises lost publication replies and
+an interrupted image claim, and checks that all three guests are reaped. This
+qualifies closed-target preparation. Source fencing, external ownership transfer,
+complete job-history reconciliation and activation remain separate checks.

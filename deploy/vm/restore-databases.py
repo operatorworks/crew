@@ -202,7 +202,7 @@ class TargetPostgres:
             require(actual == expected, 'Restored Temporal schema differs')
 
 
-def restore(request_path):
+def restore(request_path, lock_descriptor=None):
     require(os.getuid() == 0 and os.geteuid() == 0)
     os.umask(0o077)
     request = root_json(request_path)
@@ -224,8 +224,11 @@ def restore(request_path):
     inhibit_path = Path('/var/lib/crew/backup-capture/inhibit')
     files.protected(inhibit_path.parent, directory=True, private=True)
     # Every restore operation and its tool children contend on one target lock.
-    descriptor = os.open(inhibit_path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    descriptor = (os.open(inhibit_path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                  if lock_descriptor is None else lock_descriptor)
     try:
+        named, pinned = inhibit_path.parent.stat(), os.fstat(descriptor)
+        require(stat.S_ISDIR(pinned.st_mode) and (named.st_dev, named.st_ino) == (pinned.st_dev, pinned.st_ino))
         fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         pg = TargetPostgres(request['postgres'], descriptor, root)
         require(pg.identity != source['systemIdentifier'], 'Original source cluster cannot be restored in place')
@@ -291,7 +294,7 @@ def restore(request_path):
         pg.query('postgres', statement)
         return {'generation': generation, 'restored': True, 'replayed': False, 'targetSystemIdentifier': pg.identity}
     finally:
-        os.close(descriptor)
+        if lock_descriptor is None: os.close(descriptor)
 
 
 if __name__ == '__main__':

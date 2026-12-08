@@ -79,7 +79,7 @@ def write_member(archive, member, destination):
     return digest.hexdigest()
 
 
-def publish_directory(source, destination):
+def publish_new(source, destination):
     rename = ctypes.CDLL(None, use_errno=True).renameat2
     rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
     rename.restype = ctypes.c_int
@@ -195,7 +195,7 @@ def materialize_state(request_path, destination):
             handle = os.open(output, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             try: os.fsync(handle)
             finally: os.close(handle)
-            publish_directory(output, destination)
+            publish_new(output, destination)
         return {'version': 1, 'installationId': manifest['installation'], 'generation': manifest['generation'],
                 'manifestSha256': request['manifestSha256'], 'materialized': True}
     finally:
@@ -385,7 +385,7 @@ def stage(request_path, destination):
                 handle = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
                 try: os.fsync(handle)
                 finally: os.close(handle)
-            publish_directory(output, destination)
+            publish_new(output, destination)
         return {'version': 1, 'installationId': manifest['installation'], 'generation': manifest['generation'],
                 'manifestSha256': request['manifestSha256'], 'staged': True}
     finally:

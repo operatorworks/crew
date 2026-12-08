@@ -10,15 +10,18 @@ import { z } from 'zod';
 import { createProofPackageStager, stageServiceImports } from '../service-imports.mts';
 
 const arguments_=process.argv.slice(2);
-const [directory, qemuPath, fixtureDirectory] = arguments_.slice(0,3).map(value => resolve(value));
-const extra=arguments_.slice(3),reboot=extra.includes('--reboot'),active=extra.includes('--active'),encryptionFailure=extra.includes('--encryption-failure');
-assert.ok(new Set(extra).size===extra.length && extra.every(flag=>['--reboot','--active','--encryption-failure'].includes(flag)));
+assert.ok(arguments_.length>=2);
+const [directory, qemuPath] = arguments_.slice(0,2).map(value => resolve(value));
+const fixtureDirectory=arguments_[2] && !arguments_[2].startsWith('--') ? resolve(arguments_[2]) : undefined;
+const extra=arguments_.slice(fixtureDirectory?3:2),reboot=extra.includes('--reboot'),active=extra.includes('--active'),encryptionFailure=extra.includes('--encryption-failure'),restoreTarget=extra.includes('--restore-target');
+assert.ok(new Set(extra).size===extra.length && extra.every(flag=>['--reboot','--active','--encryption-failure','--restore-target'].includes(flag)));
 assert.ok(!(reboot || active || encryptionFailure) || fixtureDirectory);
+assert.ok(!restoreTarget || !fixtureDirectory);
 assert.ok(directory && qemuPath); assert.equal(process.versions.node, '24.22.3');
 process.env.PATH = dirname(qemuPath) + ':' + (process.env.PATH ?? '');
 const runDirectory=await mkdtemp(join(directory,'qualification-'));
 const hashBytes=(bytes:Buffer)=>createHash('sha256').update(bytes).digest('hex');
-const names=['Dockerfile','build.py','assemble.mjs','host.mts','guest.sh','storage.py','restore-storage.py','restore-stage.py','restore-state.py','restore-databases.py','authority-import.py','authority-adopt.mts','capture.py','capture.mts','capture-host.mts','capture-artifacts.mts','capture-operator.mts','capture-live.mjs','source-workload.mjs','source-encryption.mjs','capture-interruption.py','broker-diagnostic.mjs','runtime-diagnostic.mjs','temporal-credentials.py'];
+const names=['Dockerfile','build.py','assemble.mjs','host.mts','guest.sh','storage.py','restore-storage.py','restore-stage.py','restore-state.py','restore-databases.py','restore-target.py','authority-import.py','authority-adopt.mts','capture.py','capture.mts','capture-host.mts','capture-artifacts.mts','capture-operator.mts','capture-live.mjs','source-workload.mjs','source-encryption.mjs','capture-interruption.py','broker-diagnostic.mjs','runtime-diagnostic.mjs','temporal-credentials.py'];
 const inputs=new Map(await Promise.all(names.map(async name=>[name,await readFile(new URL(name,import.meta.url))] as const)));
 const provenance=z.object({installationCommit:z.string().regex(/^[a-f0-9]{40}$/),
   fullRelease:z.boolean().default(false),
@@ -133,6 +136,13 @@ const evidence=z.object({bootId:z.uuid(),machineId:z.string().regex(/^[a-f0-9]{3
     interruptedRestorationResumed:z.literal(true),ordinaryPreparationRefusedDuringRestore:z.literal(true),
     sameReceiptReplay:z.literal(true),changedGenerationRefused:z.literal(true)})});
 const observations:Array<z.infer<typeof evidence>>=[];
+const targetEvidence=z.object({newTargetKernelAndMachine:z.literal(true),freshPostgresIdentityAndOuterVolume:z.literal(true),
+  actualAuthenticatedDecryptionAndMatchingDatabases:z.literal(true),actualCapturedStatePublishedAndWalOpenedByServiceUid:z.literal(true),
+  actualWorkspacePrivateBytesAndInnerInodePreserved:z.literal(true),wrongManifestAndForeignStatePreserved:z.literal(true),
+  lostStateMoveReplyAndInterruptedImageClaimRecovered:z.literal(true),completedRetryPreservedDirectoriesImageAndDatabaseOids:z.literal(true),
+  startupInhibitRetainedAndConsumersClosed:z.literal(true),sourceInstance:z.uuid(),scope:z.literal('closed_target_preparation'),
+  sourceFencingOwnershipTransferHistoryIntegrationAndActivation:z.literal('not_exercised')});
+let closedTarget:z.infer<typeof targetEvidence>|undefined;
 const stagedInputs=new Map<string,string>(),repository=new URL('../../../',import.meta.url);
 const pipelineInputs=Object.fromEntries(await Promise.all(['tests/proof/service-imports.mts','package-lock.json']
   .map(async path=>[path,hashBytes(await readFile(new URL(path,repository)))] as const)));
@@ -183,7 +193,7 @@ try {
     const paths=['src/service/job-authority-import.ts','tests/proof/ubuntu-systemd/authority-adopt.mts','tests/proof/ubuntu-systemd/capture.mts','tests/proof/ubuntu-systemd/capture-host.mts','tests/proof/ubuntu-systemd/capture-artifacts.mts','tests/proof/ubuntu-systemd/capture-operator.mts'];
     for(const path of paths)await stage(path,await readFile(new URL(path,repository)));
     await stageServiceImports({repository,paths,stage,stagePackage});
-    for(const name of ['capture-host.py','capture-files.py','restore-files.py','restore-databases.py','backup-crypto.py','workspace-filesystem.py','service_inventory.py','accounts.py']){
+    for(const name of ['capture-host.py','capture-files.py','restore-files.py','restore-databases.py','restore-target.py','backup-crypto.py','workspace-filesystem.py','service_inventory.py','accounts.py']){
       const path='deploy/vm/'+name;await stage(path,await readFile(new URL(path,repository)));
     }
     for(const name of await readdir(new URL('src/service/sql/',repository))){
@@ -269,6 +279,65 @@ with open('/opt/crew-owned-proof/host-diagnostics.private.log','wb') as f:
   assert.notEqual(observations[0].storage.privateSha256,observations[1].storage.privateSha256);
   assert.notEqual(observations[0].capture.postgresSystemIdentifier,observations[1].capture.postgresSystemIdentifier);
   assert.equal(observations[0].storage.poolDevice,observations[1].storage.poolDevice);
+  if(restoreTarget){
+    const source=guests[0];assert.ok(source);
+    const transfer=await source.vm.exec(['/usr/bin/python3','-c',`import hashlib,importlib.util,json,os
+from pathlib import Path
+base=Path('/opt/crew-owned-proof')
+spec=importlib.util.spec_from_file_location('owned_transfer_crypto',base/'authority-programs/deploy/vm/backup-crypto.py')
+crypto=importlib.util.module_from_spec(spec);spec.loader.exec_module(crypto)
+source=json.loads((base/'capture-request.json').read_text())
+deployment=json.loads(Path('/var/lib/crew/deployment.json').read_text())
+outbox=Path('/var/lib/crew/owned-restore-transfer');outbox.mkdir(mode=0o700)
+bundle=crypto.pack(Path('/var/lib/crew/backup-capture/owned/generation'),outbox,base/'recipient',base/'signing.pem',Path(deployment['runtime'])/'age')
+private=Path('/var/lib/crew/workspaces/uncommitted-private')
+source.update(bundle=str(bundle),machineId=Path('/etc/machine-id').read_text().strip(),
+ bootId=Path('/proc/sys/kernel/random/boot_id').read_text().strip(),
+ manifestSha256=hashlib.sha256(Path('/var/lib/crew/backup-capture/owned/generation/manifest.json').read_bytes()).hexdigest(),
+ memberId=json.loads((base/'capture-sql.json').read_text())['memberId'],
+ workspacePrivate={'inode':private.stat().st_ino,'sha256':hashlib.sha256(private.read_bytes()).hexdigest()})
+path=base/'restore-transfer.json';path.write_text(json.dumps(source));path.chmod(0o600)
+`],{signal:AbortSignal.timeout(120000)});
+    await writeFile(join(runDirectory,'restore-transfer.log'),transfer.stdout+'\n'+transfer.stderr,{mode:0o600});
+    assert.equal(transfer.exitCode,0);
+    const transferBytes=await source.vm.fs.readFile('/opt/crew-owned-proof/restore-transfer.json');
+    const selected=z.object({bundle:z.string().startsWith('/'),sourceInstance:z.uuid()}).parse(JSON.parse(transferBytes.toString('utf8')));
+    const {httpHooks}=createHttpHooks({allowedHosts:[]});
+    const options:GuestOptions={...source.options,httpHooks};
+    const vm=await VM.create(options),guest:Guest={vm,pid:null,birth:null,options,disk:null,history:[]};guests.push(guest);
+    await vm.start();await recordGuest(guest);
+    const prefix='/opt/crew-owned-proof/authority-programs';
+    for(const name of ['capture-host.py','capture-files.py','restore-files.py','restore-databases.py','restore-target.py','backup-crypto.py','workspace-filesystem.py','service_inventory.py','accounts.py']){
+      const path='deploy/vm/'+name,bytes=await readFile(new URL(path,repository));
+      assert.equal(stagedInputs.get(path),hashBytes(bytes));
+      await vm.fs.mkdir(dirname(join(prefix,path)),{recursive:true});await vm.fs.writeFile(join(prefix,path),bytes);
+    }
+    await vm.fs.writeFile('/opt/crew-owned-proof/restore-transfer.json',transferBytes);
+    const proof=inputs.get('restore-target.py');assert.ok(proof);await vm.fs.writeFile('/opt/crew-owned-proof/restore-target.py',proof);
+    await vm.fs.mkdir('/opt/crew-owned-proof/restore-bundle',{recursive:true});
+    for(const name of ['archive.age','envelope.json']){
+      const bytes=await source.vm.fs.readFile(join(selected.bundle,name));assert.ok(bytes.length<=512*1024**2);
+      await vm.fs.writeFile('/opt/crew-owned-proof/restore-bundle/'+name,bytes);
+    }
+    for(const name of ['identity','verification.pem'])await vm.fs.writeFile('/opt/crew-owned-proof/'+name,await source.vm.fs.readFile('/opt/crew-owned-proof/'+name));
+    await vm.fs.writeFile('/opt/crew-owned-proof/source-workspace-plan.json',await source.vm.fs.readFile('/var/lib/crew/owned-restore-stage/good/configuration/public/roots/0/workspace-filesystem.json'));
+    const result=await vm.exec(['/usr/bin/python3','/opt/crew-owned-proof/restore-target.py'],{signal:AbortSignal.timeout(240000)});
+    await writeFile(join(runDirectory,'restore-target.log'),result.stdout+'\n'+result.stderr,{mode:0o600});
+    if(result.exitCode!==0){
+      const diagnostics=await vm.exec(['/usr/bin/python3','-c',`from pathlib import Path
+paths=[Path('/opt/crew-owned-proof/restore-target.private.log'),Path('/var/log/postgresql/postgresql-16-main.log')]
+paths+=list(Path('/var/lib/crew/restore').glob('*/database-*.failed'))[-8:]
+Path('/opt/crew-owned-proof/restore-target-diagnostics.private.log').write_bytes(b'\\n'.join(path.read_bytes()[-65536:] for path in paths if path.is_file()))
+`],{signal:AbortSignal.timeout(15000)});
+      assert.equal(diagnostics.exitCode,0);
+      await writeFile(join(runDirectory,'restore-target.private.log'),await vm.fs.readFile('/opt/crew-owned-proof/restore-target-diagnostics.private.log'),{mode:0o600});
+    }
+    assert.equal(result.exitCode,0,'Inspect restore-target.log');
+    closedTarget=targetEvidence.parse(JSON.parse((await vm.fs.readFile('/opt/crew-owned-proof/restore-target-evidence.json')).toString('utf8')));
+    assert.equal(closedTarget.sourceInstance,selected.sourceInstance);
+    const alive=await source.vm.exec(['/usr/lib/postgresql/16/bin/psql','-X','-At','--dbname=crew_source','--command=SELECT phase FROM birbcrew_ts.recovery_control']);
+    assert.equal(alive.exitCode,0);assert.equal(alive.stdout.trim(),'frozen');
+  }
   for(const {vm} of guests){const result=await vm.exec(['findmnt','-n','/var/lib/crew/workspaces']);assert.equal(result.exitCode,0);}
 } finally {
   const cleanup=await Promise.allSettled(guests.map(async guest=>{
@@ -292,7 +361,7 @@ const result={evidenceDirectory:runDirectory,buildId:manifest.buildId,installati
   fullRelease:provenance.fullRelease,liveFixtureImages:liveImages,
   inputs:Object.fromEntries([...inputs].map(([name,bytes])=>[name,hashBytes(bytes)])),
   stagedInputs:Object.fromEntries(stagedInputs),
-  pipelineInputs,
+  pipelineInputs,closedTarget,
   guests:guests.map(({pid,birth,history,disk})=>({pid,birth,history,disk})),reboots,observations,twoIndependentKernels:true,bothPoolsMountedWhileBothGuestsAlive:true,
   ownedGuestsReaped:true,networkEnabled:false,coordinatedInstallationRestore:'not_exercised',jobAdmission:'not_enabled'};
 await writeFile(join(runDirectory,'qualification.json'),JSON.stringify(result,null,2)+'\n',{mode:0o600,flag:'wx'});
