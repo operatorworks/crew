@@ -58,6 +58,7 @@ python3 /opt/crew-owned-proof/restore-storage.py
 python3 /opt/crew-owned-proof/authority-import.py
 "$runtime/node" /opt/crew-owned-proof/authority-programs/tests/proof/ubuntu-systemd/capture-host.mts
 python3 /opt/crew-owned-proof/capture.py
+python3 /opt/crew-owned-proof/restore-stage.py
 "$runtime/node" /opt/crew-owned-proof/authority-programs/tests/proof/ubuntu-systemd/capture-artifacts.mts
 "$runtime/node" /opt/crew-owned-proof/authority-programs/tests/proof/ubuntu-systemd/capture-operator.mts
 if [[ ${1:-} == live || ${1:-} == live-reboot ]]; then
@@ -121,5 +122,6 @@ workload=base/'source-workload-evidence.json'
 if workload.exists(): result['sourceWorkload']=json.loads(workload.read_text())
 encryption=base/'source-encryption-evidence.json'
 if encryption.exists(): result['sourceEncryption']=json.loads(encryption.read_text())
+result['restoreStage']=json.loads((base/'restore-stage-evidence.json').read_text())
 print(json.dumps(result))
 PY
