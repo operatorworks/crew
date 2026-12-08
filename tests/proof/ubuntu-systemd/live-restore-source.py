@@ -91,7 +91,7 @@ if mode == 'export':
         'bootId': Path('/proc/sys/kernel/random/boot_id').read_text().strip(), 'postgres': configuration['postgres'],
         'limits': configuration['limits'], 'workspace': consumers['host']['workspace'], 'jobs': jobs, 'host': consumers['host'],
         'expectedInventory': manifest['inventory'], 'originalPostRpoJobCount': len(current),
-        'allocatorPolicy': policy, 'workspaceSeeds': owned['workspaceSeeds']}
+        'allocatorPolicy': policy, 'workspaceSeeds': owned['workspaceSeeds'], 'sourceCommands': owned['sourceCommands']}
     save(base / 'restore-transfer.json', value)
     save(base / 'source-workspace-plan.json', json.loads(Path(configuration['workspacePlan']).read_text()))
     print(json.dumps({'liveCaptureAuthenticated': True, 'originalApisResponsive': True}))

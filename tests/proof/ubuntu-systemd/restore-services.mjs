@@ -20,6 +20,9 @@ const {JobRuntimeClient}=await load('src/service/job-runtime-client.ts');
 const {InstallationMaintenance}=await load('src/service/installation-maintenance.ts');
 const {InstallationRecovery}=await load('src/service/recovery.ts');
 const {FileRecoveryFence}=await load('src/service/recovery-fence.ts');
+const {JobOperations}=await load('src/service/job-operations.ts');
+const {MemberStore}=await load('src/service/store.ts');
+const {canonicalDigest}=await load('src/service/canonical-json.ts');
 const transfer=JSON.parse(await readFile(base+'/restore-transfer.json','utf8'));
 const prepared=JSON.parse(await readFile(base+'/live-target-prepared.json','utf8'));
 const operation='/var/lib/crew/restore/'+prepared.operationId;
@@ -40,6 +43,21 @@ async function seeds(){
   assert.equal(Number(info.uid),seed.uid);assert.equal(Number(info.gid),seed.gid);
   assert.equal(createHash('sha256').update(await readFile(seed.path)).digest('hex'),seed.sha256);
   await assert.rejects(lstat(join(transfer.allocatorPolicy.pool.path,seed.jobId,'workspace/source-maintenance-should-not-exist')),{code:'ENOENT'});
+ }
+}
+async function sourceResults(broker){
+ const store=new MemberStore(pool),operations=new JobOperations();assert.equal(transfer.sourceCommands.length,2);
+ for(const saved of transfer.sourceCommands){
+  const operation=await store.transaction(db=>operations.get(db,{ownerId:saved.ownerId,operationId:saved.operationId}));
+  assert.equal(operation.jobId,saved.jobId);assert.equal(operation.generation,saved.generation);
+  assert.equal(operation.delivered,true);assert.equal(canonicalDigest(operation.state),saved.stateDigest);
+  const finalized=await store.transaction(db=>operations.finalizedResult(db,{ownerId:saved.ownerId,jobId:saved.jobId,
+   generation:saved.generation,operationId:saved.operationId}));
+  assert.equal(finalized.kind,'physically_retired');assert.equal(canonicalDigest(finalized),saved.finalizedDigest);
+  const original=await broker.history.operation(saved.target);assert.equal(original.kind,'restored');
+  assert.equal(original.source.generation,transfer.generation);assert.equal(original.source.sourceBroker.instanceId,transfer.sourceInstance);
+  assert.equal(canonicalDigest(original.observation),canonicalDigest(finalized.observation));
+  assert.deepEqual(await broker.history.operation(saved.target),original);
  }
 }
 try{
@@ -116,6 +134,7 @@ try{
   await command('/usr/bin/systemctl',['start','crew-workspace-allocator.service','crew-broker.service','crew-runtime.service','crew-temporal.service']);
   const brokerClient=new JobBrokerClient(coding.broker),runtimeClient=new JobRuntimeClient(coding.runtime);
   await until(async()=>{await brokerClient.inventory();await runtimeClient.inventory();return true;},'Restored private backends ready');
+  await sourceResults(brokerClient);
   assert.equal((await runtimeClient.inventory()).registry.policyDigest,jobRuntimePolicyDigest(runtimeConfig));
   const configured=JSON.parse(await readFile(base+'/restored-services-configured.json','utf8'));
   const registry=JSON.parse(await readFile('/var/lib/crew/workspace-state/registry.json','utf8'));
@@ -133,11 +152,13 @@ try{
   await maintenance.release(held.holdId);
   await until(async()=>{
    const progress=JSON.parse(await readFile(progressFile,'utf8'));
-   return transfer.jobs.every(job=>progress[job.jobId].requests===(job.kind==='running'?2:1));
+   return transfer.jobs.every(job=>progress[job.jobId].requests===(job.kind==='running'?3:2));
   },'Only the reconciled running Native job resumes');
   await seeds();
   assert.equal((await pool.query('SELECT count(*)::int AS n FROM birbcrew_ts.coding_jobs')).rows[0].n,2);
   assert.equal((await pool.query('SELECT count(*)::int AS n FROM birbcrew_ts.job_operations WHERE physical_start_nonce IS NOT NULL')).rows[0].n,0);
+  assert.equal((await pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_operations WHERE native_call_id LIKE 'source-acked-%' AND state->>'kind'='completed'")).rows[0].n,2);
+  await sourceResults(brokerClient);
   assert.equal((await runtimeClient.inventory()).registry.attempts.length,0);
   assert.equal((await brokerClient.inventory()).registry.attempts.length,0);
   for(const job of transfer.jobs){
@@ -150,7 +171,7 @@ try{
   await json(base+'/restored-services-evidence.json',{actualAllocatorBrokerRuntimeTemporalGatewayAndWorker:true,
    originalAllocatorRegistryAndPolicyPreserved:true,realImagesAndNewCredentials:true,heldAdmissionStartedNoInference:true,
    reconciledRunningJobResumedOnce:true,ownerPausePreserved:true,unknownCommandNotReplayed:true,
-   actualUncommittedWorkspaceBytesAndInode:true,actualGatewayRejectsOldBearerAndAcceptsRepairedOwner:true,
+   actualUncommittedWorkspaceBytesAndInode:true,actualAcknowledgedSourceResultsAndSelectedHistory:true,actualGatewayRejectsOldBearerAndAcceptsRepairedOwner:true,
    publicEdgeAndPushDeliveryClosed:true,scope:'owned_no_remote_restored_services',postRpoRemoteReconciliation:'not_exercised'});
   console.log(JSON.stringify({actualRestoredServices:true,reconciledNativeResumed:true,publicEdgeClosed:true}));
  }else throw new Error('Use configure or start');

@@ -89,7 +89,7 @@ const evidence=z.object({bootId:z.uuid(),machineId:z.string().regex(/^[a-f0-9]{3
     activeNativeAndWatchWorkload:z.enum(['not_exercised','native_running_pause_and_stop']),generation:z.uuid()}).optional(),
   sourceWorkload:z.object({actualProductionNativeUnderWorkerUnit:z.literal(true),
     actualSourceMaintenanceCancelledUnstartedCommand:z.literal(true),ownerPausePreserved:z.literal(true),
-    runningJobReconciledOnce:z.literal(true),newCommandStarts:z.literal(0),activeStop:z.literal('passed'),
+    runningJobReconciledOnce:z.literal(true),actualAcknowledgedSourceCommands:z.literal(2),newCommandStarts:z.literal(0),activeStop:z.literal('passed'),
     ownerStopPreserved:z.literal(true),actualNativeStopThroughInstalledCaptureUnit:z.literal(true),stopNativeChildReaped:z.literal(true),
     activeWatch:z.literal('not_exercised')}).optional(),
   sourceEncryption:z.object({actualKeyRemovedAfterQuiescence:z.literal(true),sourceResumedBeforeEncryptionSucceeded:z.literal(true),
@@ -272,6 +272,12 @@ broker=Path('/var/lib/crew/install-logs/broker-startup.private.log')
 if broker.exists(): data+=broker.read_bytes()[-65536:]+b'\\n'
 runtime=Path('/var/lib/crew/runtime-state/runtime-startup.private.log')
 if runtime.exists(): data+=runtime.read_bytes()[-65536:]+b'\\n'
+for name in ['broker/broker.json','runtime-state/runtime.json','worker/jobs/source-workload-progress.json']:
+ path=Path('/var/lib/crew')/name
+ if path.is_file(): data+=b'\\nOWNED STATE '+name.encode()+b'\\n'+path.read_bytes()[-131072:]+b'\\n'
+query="SELECT json_build_object('jobs',(SELECT json_agg(state) FROM birbcrew_ts.coding_jobs),'operations',(SELECT json_agg(json_build_object('jobId',job_id,'operationId',operation_id,'generation',generation,'nativeCallId',native_call_id,'state',state,'physicalStartNonce',physical_start_nonce,'delivered',delivered_at IS NOT NULL,'runtimeReceipt',runtime_result_receipt,'effectReceipt',effect_result_receipt)) FROM birbcrew_ts.job_operations),'executions',(SELECT json_agg(json_build_object('jobId',job_id,'generation',generation,'state',state)) FROM birbcrew_ts.job_executions))"
+diagnostic=subprocess.run(['/usr/lib/postgresql/16/bin/psql','-X','-At','--dbname=crew_capture_live','--command='+query],capture_output=True,timeout=15)
+data+=b'\\nOWNED SQL STATE\\n'+diagnostic.stdout[-262144:]+diagnostic.stderr[-4096:]+b'\\n'
 interruption=Path('/opt/crew-owned-proof/source-interruption-observation.json')
 if interruption.exists(): data+=interruption.read_bytes()[-65536:]+b'\\n'
 restore=Path('/var/lib/crew/owned-database-restore')
@@ -462,7 +468,7 @@ d=json.loads(Path('/var/lib/crew/deployment.json').read_text());s=importlib.util
         const services=z.object({actualAllocatorBrokerRuntimeTemporalGatewayAndWorker:z.literal(true),originalAllocatorRegistryAndPolicyPreserved:z.literal(true),
           realImagesAndNewCredentials:z.literal(true),heldAdmissionStartedNoInference:z.literal(true),reconciledRunningJobResumedOnce:z.literal(true),
           ownerPausePreserved:z.literal(true),unknownCommandNotReplayed:z.literal(true),actualUncommittedWorkspaceBytesAndInode:z.literal(true),
-          actualGatewayRejectsOldBearerAndAcceptsRepairedOwner:z.literal(true),publicEdgeAndPushDeliveryClosed:z.literal(true),
+          actualAcknowledgedSourceResultsAndSelectedHistory:z.literal(true),actualGatewayRejectsOldBearerAndAcceptsRepairedOwner:z.literal(true),publicEdgeAndPushDeliveryClosed:z.literal(true),
           scope:z.literal('owned_no_remote_restored_services'),postRpoRemoteReconciliation:z.literal('not_exercised')});
         restoredServices=services.parse(JSON.parse((await vm.fs.readFile('/opt/crew-owned-proof/restored-services-evidence.json')).toString('utf8')));
       }

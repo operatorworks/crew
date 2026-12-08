@@ -58,7 +58,10 @@ while keeping target consumers inhibited. It then provisions fresh credentials
 and real images, opens the preserved allocator registry, starts the actual
 backends, Temporal, gateway and owned worker, and resumes one reconciled Native
 job while retaining owner Pause. An unpublished workspace edit keeps its bytes
-and inode. The original kernel remains reachable with its old SQL active.
+and inode. Two commands complete and receive physical result acknowledgments
+before capture. The target reads their matching results through SQL and selected
+Source history before and after resume, while their one-time workspace writes
+retain their bytes and inodes. The original kernel remains reachable with its old SQL active.
 See [restore procedures](../deploy/vm/reference-restore.md) for the scope limits.
 
 Pinned Mac/iPhone/iPad build and UI checks have passed in the
@@ -130,7 +133,7 @@ The original refs/PR records survived, and all three guests were reaped. See the
 [remote quarantine variant](../tests/proof/ubuntu-systemd/README.md#post-backup-remote-quarantine-variant).
 This qualifies a held target with a controlled API, not complete remote-aware
 recovery or live GitHub publication. Complete operator reconciliation and rollback. Finish
-Source history/watch retirement and the complete automatic PR-repair journey.
+lost-acknowledgment recovery, semantic and watch-reader retirement, and the complete automatic PR-repair journey.
 The credential-invalidation VM extension passed: captured credentials were
 invalidated, unfinished push notifications were cancelled, and a new owner
 device paired through the real loopback gateway while all consumers stayed inhibited. This
