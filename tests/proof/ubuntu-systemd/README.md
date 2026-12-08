@@ -1,3 +1,13 @@
+# Owned Ubuntu installation and recovery drill
+
+Run these proofs from a clean, committed Linux checkout with Node 24.22.3,
+Docker for image assembly, QEMU with KVM access, and enough storage for retained
+images. The driver boots separate kernels; account creation, service changes,
+loop devices and rootless job Docker are confined to those guests. It never
+requires installing a rootless daemon on the host.
+
+## Foundation coverage
+
 This harness builds and runs two owned Ubuntu 24.04 systemd guests on the current
 Linux/KVM host. Each guest uses its own writable disk and kernel. It exercises
 the committed account, rootless Docker and workspace-filesystem preparers twice,
@@ -15,22 +25,116 @@ the same task without a write, adopts its successor and refuses a stale task
 without changing the newer bytes. These inputs are synthetic metadata; no SQL
 authority or original execution result is inferred from this journey.
 
-First stage a reviewed release with `tests/proof/vm-install.py --tools TOOLS
---keep INSTALLATION`. Then run as the ordinary host user:
+For a smaller foundation-only image, omit `--full-release` from the build and
+run the driver without fixture images or restore flags. That two-VM mode keeps
+job admission disabled; it does not qualify application restoration, reference
+workload capacity or DigitalOcean volume behavior.
+
+## Prepare inputs
+
+Select a new private working directory. Download the checksum-pinned tools with
+`deploy/vm/install-tools.py`, or use a previously verified tool prefix as described
+in the [installer guide](../../../deploy/vm/README.md). Set `CREW_VM_TOOLS` to its
+absolute path, `CREW_QEMU` to the absolute QEMU binary, and `CREW_GONDOLIN_ASSETS`
+to the pinned Gondolin asset directory. The supported stock build IDs are
+`54dcf475-f250-58af-9aec-79b62dab0ad1` for ARM64 and
+`4f070f59-d228-53fd-bdcc-0ad0c8c9e7f9` for amd64. The builder verifies all three
+asset checksums and their build ID.
 
 ```sh
-/usr/bin/python3 tests/proof/ubuntu-systemd/build.py \
-  --installation INSTALLATION --pinned-assets PINNED_GONDOLIN_ASSETS \
-  --node NODE_24_22_3 --output NEW_OWNED_DIRECTORY
-NODE_24_22_3 tests/proof/ubuntu-systemd/host.mts NEW_OWNED_DIRECTORY QEMU_WRAPPER
+crew_proof_root=$(mktemp -d /tmp/crew-ubuntu-proof-XXXXXXXX)
+python3 tests/proof/vm-install.py \
+  --tools "$CREW_VM_TOOLS" --keep "$crew_proof_root/installation"
+python3 tests/proof/ubuntu-systemd/build.py --full-release \
+  --installation "$crew_proof_root/installation" \
+  --pinned-assets "$CREW_GONDOLIN_ASSETS" \
+  --node "$PWD/.proof/bin/node" --output "$crew_proof_root/ubuntu"
 ```
 
-Use the existing allocator proof's pinned image for the host architecture. The
-builder verifies its kernel, initramfs and root disk hashes. Docker packages the
-trusted Ubuntu filesystem; the guest's dedicated rootless daemon runs the test
-container. No host accounts, service configuration or host runtime isolation
-requirements are changed. The guest needs explicit securityfs mounting because
-the pinned Gondolin initramfs does not provide Ubuntu's normal boot setup.
+The installation fixture archives HEAD and installs it twice. Its synthetic
+credential sentinels must retain their bytes, mode and modification time. The
+image includes that immutable release, not arbitrary uncommitted service files.
+Do not rebuild generated clients while staging/running a proof; the driver also
+checks its input hashes after execution.
+
+## Run a closed metadata target
+
+```sh
+.proof/bin/node tests/proof/ubuntu-systemd/host.mts \
+  "$crew_proof_root/ubuntu" "$CREW_QEMU" --restore-target
+```
+
+Two independent Source guests exercise private capture, raw workspace identity,
+SQL import, filesystem state and lease ownership. A fresh third guest restores
+an authenticated synthetic generation and binds imported authority history.
+This mode uses a controlled local fence. It does not qualify physical Source
+closure, external ownership transfer or activation.
+
+## Run the live Source and restored-credential drill
+
+Build the fixture tools and egress images from the current checkout:
+
+```sh
+python3 tests/proof/ubuntu-systemd/prepare-live-images.py \
+  --node "$PWD/.proof/bin/node" --output "$crew_proof_root/live-images"
+.proof/bin/node tests/proof/ubuntu-systemd/host.mts \
+  "$crew_proof_root/ubuntu" "$CREW_QEMU" "$crew_proof_root/live-images" \
+  --active --external-fence --restore-target
+```
+
+Image preparation creates only uniquely tagged images and archives in its new
+output directory. It retains contexts, build logs, archive digests and source
+input records, and verifies the proxy's schema package against the lockfile's
+integrity. It does not load production credentials or execute jobs on the host.
+The driver verifies those archives and their source hashes before using them.
+
+The Source guests run actual installed allocator, broker, runtime and persistent
+Temporal services. An offline Pi provider exercises Native inference, Pause,
+Stop, maintenance capture/resume and interrupted-capture recovery. The driver
+selects the original sealed live generation; it does not repack later state.
+A fresh target restores the captured databases, workspace, Native journals and
+owner intent. A later third Source job must be absent from the restored copy.
+
+The target must refuse authority transfer while Source is active. The host then
+persistently disables Source service/account execution, checks both previously
+responsive APIs are unavailable and dedicated-account processes are gone, and
+keeps the Source kernel reachable with its old SQL active. Only afterward does
+it select the captured generation in the shared external fence and transfer
+ownership. Target Root and execution-account journals import the exact captured
+floors and bind to the retained authenticated history.
+
+The credential extension exercises SQL activation with consumers still
+inhibited: reject captured authentication while held, retain the hold after an
+interrupted reconciliation callback, invalidate captured devices/invitations and
+push registrations, cancel pending/in-flight notification delivery, then re-pair
+through a real owned loopback gateway. Unread in-app history remains available.
+It also checks access under the restored application database role and verifies
+that all target consumers remain closed. This fixture has no GitHub destination.
+It does not qualify remote inventory/quarantine, starting restored execution,
+public access, complete application recovery, cloud deployment or live APNs.
+
+Omit `--restore-target` for the live Source-only drill. `--reboot` is a separate
+Source proof and cannot be combined with `--external-fence`.
+
+## Evidence and cleanup
+
+Each driver invocation creates a new `qualification-*` directory under the
+selected Ubuntu output. Read its `qualification.json`, per-stage logs and
+`resources.json`; the final result records executed source hashes, installation
+commit, scope and reaped QEMU identities. Retained private diagnostics must not
+be published without inspection. A failed invocation has no passing final
+qualification record; preserve its logs and diagnose the failed stage.
+
+The driver closes and checks every owned guest on success and failure. Image
+archives, filesystem images, build directories and uniquely tagged Docker images
+remain for inspection. Remove only artifacts belonging to the selected run when
+finished. Complete application restoration and production operator procedures
+are described in the [restore guide](../../../deploy/vm/reference-restore.md).
+
+## Image details
+
+The guest explicitly mounts securityfs because the pinned Gondolin initramfs
+does not provide Ubuntu’s normal boot setup.
 
 Ubuntu's module loader needs decompressed copies of the pinned Alpine kernel's
 gzip modules. The builder checks their ELF headers and indexes them inside the
@@ -40,8 +144,3 @@ The resulting assets have a new content-derived build ID, an OCI image identity,
 an installed-package inventory and source hashes. Keep the output directory and
 its private logs for qualification evidence. The builder records its owned Docker
 tag in `provenance.json`; it can be removed after the assets are no longer needed.
-
-This qualifies the local two-VM foundation. It does not qualify coordinated SQL
-or Temporal restore, broker generation import, independent source fencing,
-DigitalOcean volume behavior or the reference workload's capacity. Job admission
-remains disabled. The small offline container is a resource-control check.

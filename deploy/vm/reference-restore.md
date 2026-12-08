@@ -237,3 +237,30 @@ Success binds history and retains the inhibit. It does not establish physical
 Source fencing, authorize public access, revoke restored credentials, reconcile
 remote GitHub work, or activate execution. Complete those restore steps before
 opening the target.
+
+## Owned live-source qualification
+
+The [Ubuntu drill](../../tests/proof/ubuntu-systemd/README.md) accepts the
+`LIVE_IMAGES --active --external-fence --restore-target` combination. It uses
+an actual retained live Source capture, a fresh target kernel and a shared
+external authority outside both guest images and the backup. Transfer must
+fail while Source is active. Persistent Source service conditions, stopped
+units, unavailable broker/runtime APIs and reaped dedicated-account processes
+establish independent closure before transfer; the original kernel stays
+reachable with its old SQL active. The target imports and binds the captured
+authority floors and Native history without starting its consumers.
+
+The restored-credential extension then exercises transactional SQL activation
+while the restore inhibit remains installed and consumers stay stopped. A
+device revoked on Source after the recovery point must be active in the old
+capture yet unusable after target activation. Unused invitations and APNs
+registrations are invalidated, pending and sending notifications are cancelled,
+and a new owner device pairs through a real owned loopback gateway. In-app
+unread history survives. An interrupted reconciliation callback must retain
+the held state, and the restored application role must be able to read its
+tables. The driver checks consumer closure again after the extension.
+
+This fixture has no remote GitHub destination. SQL activation under the inhibit
+does not qualify remote inventory/quarantine, restored execution, public
+ingress or complete application recovery. Keep those gates separate from this
+result; never remove the inhibit on its authority alone.

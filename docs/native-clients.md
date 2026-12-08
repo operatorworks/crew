@@ -1,79 +1,141 @@
-# Native client implementation status
+# Native Apple clients
 
-This branch implements the independent service and portable native-package foundations of the native Apple client plan. Mac, iPhone and iPad simulator builds and four initial UI journeys passed at `d08fbfa7b3bb1bc8f47760dd29987b75a763a65a` in the [Apple verification run](https://github.com/operatorworks/crew/actions/runs/46862305534). Autonomous coding jobs remain incomplete.
+The native-client plan is being implemented on `codex/native-apple-clients`.
+The service, coding runtime and Apple applications are present; complete
+application recovery and release qualification remain unfinished. Passing a
+bounded fixture does not establish a production deployment.
 
-## Completed foundations
+## Implemented surface
 
-- Shared Zod contracts, semantic identities, exact UTF-8 message limits, command/recovery unions, portable client methods, and OpenAPI definitions for the planned native surface.
-- Separate device-authenticated gateway mode: one-use ten-minute enrollment, 24-hour exact redemption recovery, per-device opaque bearer digests, bounded pairing rates/caps, inactivity expiry, device management and revocation. Authentication and admission share a transaction/row lock. The observation authorization primitive checks every two seconds with a one-second total database deadline.
-- Owner-scoped agent metadata and exact creation receipts, instruction/memory snapshots for coding jobs, durable ordered job commands/events, episodes, wakeups and unclaimed global slot rows. This is core persistence, with no workflow or effect dispatch.
-- Two pinned Pi Go model descriptors, authenticated bounded catalog refresh, operator allowance and stale/unavailable readiness, private credential-file loading and a host-fixed session-header option in the existing model relay. Tests exercise the actual confined Pi SDK against synthetic model streams for each model. Live availability/entitlement is unverified.
-- Committed generated Swift REST types/client with exact upstream pins, generation manifest and drift checks. Portable CrewCore validates snapshots/recovery, preserves exact canonical command bytes, journals drafts/unknown outcomes atomically, and keeps paged history separate from replaceable live projections. Forty-three portable Swift tests pass against shared synthetic TypeScript/AG-UI fixtures and injected transports. This WP11 subset now includes generated authenticated REST handling, persisted enrollment recovery, bounded errors, and agent/job command coordination. Dedicated Apple Keychain storage and live-network behavior checks remain outstanding. Shared SwiftUI scenes, a pinned official AG-UI observation adapter, per-job presentation and four initial UI journeys are present. Full text/tool delta handling, remaining parity journeys and physical-device qualification remain incomplete. See [Apple package](../apps/apple/README.md).
-- Pi channel frame limits now count complete and fragmented UTF-8 byte sequences before parsing. Installation recovery refuses native authentication while held and revokes restored devices/invitations atomically before activation.
+The device gateway implements enrollment and revocation, model discovery, agent
+creation/listing, job commands and history, AG-UI observation, recovery decisions,
+artifacts, diffs, notification inbox/read markers, and APNs registration. See the
+[OpenAPI contract](../packages/client/openapi.json),
+[device gateway](../src/service/device-api.ts), and
+[job routes](../src/service/job-api.ts). The public device surface uses device
+bearers; the existing static-token administrative gateway remains separate.
 
-The production-facing device gateway currently serves only these routes:
+PostgreSQL owns durable commands, receipts, episodes, authority, operation
+results, publication decisions, watch findings and notification delivery state.
+Temporal schedules coding and read-only PR watches. Interrupt, Pause, Resume
+and Stop use distinct controls. Unknown effects require reconciliation rather
+than automatic replay. See [coding service](coding-service.md).
 
-| Method | Path |
-| --- | --- |
-| POST | `/v1/devices/pair` (unauthenticated invitation redemption) |
-| POST | `/v1/devices/pairings` |
-| GET | `/v1/devices` |
-| POST | `/v1/devices/{deviceId}/revoke` |
-| GET | `/v1/models` |
+The runtime uses dedicated service accounts, a workspace allocator, confined Pi
+processes, rootless job containers, a credentialed GitHub broker, and restricted
+egress. Publication qualifies an immutable candidate tree and uses fixed Git
+and GitHub operations. PR watches read six feedback feeds without idle model
+requests and retain bounded repair work. See [runtime](coding-runtime.md) and
+[broker](coding-broker.md).
 
-Other native routes in OpenAPI are contracts for subsequent packages, **not available endpoints**. Public device mode rejects static tokens and never dispatches legacy member/routine APIs. No coding admission, execution, push registration or job stream is exposed yet. The old static-token gateway remains loopback-only for existing fixtures/admin use. The portable client requires HTTPS for native operations and device bearers; local fixtures must explicitly set `allowInsecureLoopback: true` and use a loopback address. Pairing redemption omits Authorization and sends only the bearer digest. Invitation creation is intentionally not replayable: a lost reply cannot recover the random secret; do not retry automatically, and an explicit new invitation uses another slot until expiry.
+The shared Swift packages provide generated REST transport, command recovery,
+AG-UI observation, Keychain enrollment storage, and SwiftUI scenes for macOS,
+iPhone and iPad. Native actions include publication recovery and notification
+navigation. See [Apple setup and verification](../apps/apple/README.md) and
+[notification delivery](notifications.md).
 
-## Runtime gate and remaining work
+## Validation environments
 
-The implementation host has only rootful Docker; `rootlesskit`, `newuidmap`, `newgidmap`, the rootless daemon/socket are absent, and `unshare -Ur true` fails with `Operation not permitted`. WP4 explicitly requires this gate to stop dependent implementation. `scripts/probe-coding-runtime` reproduces the prerequisite failure; it never installs host packages or falls back to rootful execution. Rootful Docker is used for disposable PostgreSQL tests and the pinned local Swift build/generation environment, never for coding-job execution.
+This Linux host runs disposable Gondolin/QEMU guests for confinement and
+reference-installation checks. Rootless Docker runs inside those guests; a
+rootless daemon or working unprivileged user namespaces on the host are not
+implementation prerequisites. Image assembly and disposable database tests
+also use the host's Docker installation. Do not run VM account/service
+provisioning scripts directly against the host.
 
-The fixture-only rootless CI workflow provisions a dedicated execution account on a fresh GitHub-hosted Ubuntu 24.04 VM using checksum-pinned Docker tools. It refuses local execution and records actual daemon/controller/limit-file evidence. Its actual [prerequisite run](https://github.com/operatorworks/crew/actions/runs/46855825707) passed at `d5630d0f612abcf1e74609de81ec1aa90ea41eb5`. Its [adverse run](https://github.com/operatorworks/crew/actions/runs/46856538408) also passed at `d7ad32ce9f2a14a7895884131875ab5e11dcd487`: actual memory OOM, kernel CPU throttling, PID refusal, Landlock ABI 8, separate writable workspaces and confirmed termination of a TERM-ignoring orphan. Public-only dependency networking, workspace quotas, broker integration and the production host remain unqualified. The new egress experiment adds per-job internal networks, a public-only proxy, numeric DNS pins, IPv4/IPv6 gateway rules, live before/after canaries, rebind/redirect checks and a checksum-verified public download. Its [hosted run](https://github.com/operatorworks/crew/actions/runs/46865636192) passed at `c10c3510fa6185fa7abb19653d2ab61ef7bf46a1`, including actual IPv4/IPv6 rule counters, before/after canaries, zero forbidden receiver hits and a checksum-matched public download. Workspace quotas, the broker and production host still need qualification before coding dispatch can be adopted.
+The owned runtime proofs exercise actual kernel/process boundaries, private
+backend sockets, persistent journals, container resource controls, workspace
+identity, publication and restart behavior. Controlled GitHub/model endpoints
+remain fixtures, and do not establish live account entitlement or publication.
+Use the exact source and result recorded by each proof when assessing coverage.
 
-The pinned Pi 1.5.2 offline probe also established that `finishTurn` executes after an entire tool batch; `terminate:true` does not skip later tools in that batch. Sequential `beforeToolCall` gates can stop a later tool after the preceding result is checkpointed. A blocked call becomes an error result, so pending proposals/cards still require an explicit durable coding-checkpoint design. Neither probe establishes production controls.
+The reference-VM drill now authenticates a retained live capture, restores its
+three databases, workspace and Native state onto a fresh kernel, refuses
+ownership transfer while Source remains active, then independently disables
+Source services/accounts before transferring the shared external authority.
+It imports and binds the actual captured authority floors and original history
+while keeping target consumers inhibited. The original kernel remains reachable
+and its old SQL remains active, so a new database generation alone is not the
+fencing evidence. See [restore procedures](../deploy/vm/reference-restore.md).
 
-WP4, WP5, WP6b–WP15 remain incomplete: isolated tools/broker and operation journal; coding workflows/controls/episodes and AG-UI observation; GitHub publication/watch; live Go proof; complete shared Swift client and Mac/iPhone/iPad UI; APNs; Terraform/VM installation; encrypted backup and second-VM recovery. No cloud account, DNS, signing/APNs or source-repository publication was configured. Existing general recovery tests do not establish the future coding-workspace/remote-effect recovery requirements.
+Pinned Mac/iPhone/iPad build and UI checks have passed in the
+[Apple verification run](https://github.com/operatorworks/crew/actions/runs/47802343761).
+Apple source is unchanged since that qualification. Real URLSession redirect,
+cancellation and SSE cleanup checks, plus temporary-namespace Keychain checks,
+remain in the Mac handoff `crew-h-vl4m`; simulator UI success does not establish
+those boundaries or physical-device APNs delivery.
 
-## Local use and verification
+## Local checks
 
-Use Node 24.22.3 (`scripts/setup --mode fixture` installs the repository-pinned binary). No real provider credential is needed for default verification:
+Use the repository-pinned Node version and fixture setup:
 
 ```sh
+scripts/setup --mode fixture
 export PATH="$PWD/.proof/bin:$PATH"
-npm run build:client
-npm run openapi
-npm run check:openapi
-npm run typecheck
+npm run build
 npm test
+npm run check:openapi
 npm run test:client
 scripts/test-native-foundations
-node --test tests/service/pi-channel.test.ts
-node tests/proof/pi-coding-batch.mjs
-node tests/proof/pi-coding-boundary.mjs
-node tests/fixtures/jobs-record.mts --check
 scripts/generate-apple-client --check
 scripts/test-apple-core
 ```
 
-`scripts/test-native-foundations` starts its own pinned disposable PostgreSQL container on an ephemeral loopback port, creates isolated databases, runs tests and removes only that container. Extra test-file arguments replace the default selection. The larger migration/API/recovery regression selection is:
+`npm test` is only one selection. Run the relevant service, recovery, runtime,
+publication, watch and native suites for the changed boundary. Runtime proof
+commands are declared in `package.json`; the reference Ubuntu build/drill
+commands are documented in the [owned Ubuntu drill guide](../tests/proof/ubuntu-systemd/README.md).
+A proof that never starts, skips, or fails does not pass.
 
-```sh
-scripts/test-native-foundations tests/service/integration-api.test.ts tests/service/recovery.test.ts tests/service/store.test.ts tests/service/member-instructions.test.ts tests/service/instruction-packs.test.ts tests/service/capabilities.test.ts tests/service/providers.test.ts
-```
+On a Mac, follow the Apple guide and run `scripts/verify-apple macos` and
+`scripts/verify-apple ios --destination <owned-simulator-uuid>`. Do not run the
+Linux root package's `npm ci` on macOS. Use operator-local signing settings for
+physical-device checks.
 
-Operator-only enrollment prints a sensitive invitation to the terminal:
+## Enrollment and deployment
+
+Install credentials through private operator configuration, outside source,
+images, Terraform state and cloud-init. The gateway does not load Go, GitHub or
+APNs credentials. See [VM installation](../deploy/vm/README.md) for service
+accounts, pinned tools, ingress, credential placement and encrypted backups.
+
+Operator-only enrollment creates a sensitive invitation:
 
 ```sh
 node src/service/device-cli.ts invite OWNER
 ```
 
-Set `BIRBCREW_DATABASE_URL` through private operator configuration. Launch `node src/service/gateway.ts CONFIG.json` with nonsecret configuration `{"mode":"devices","port":8080}` to use the public **device-only** mode bound to loopback. A production HTTPS edge must allow only the implemented routes above; the full VM deployment is pending. Native clients must generate/save their bearer before pairing and send only its SHA-256 digest. Bearers are canonical `crewd.<lowercase-uuid>.<base64url-32-byte-secret>` strings. Never log or put credentials in configuration files committed to Git.
+Supply `BIRBCREW_DATABASE_URL` privately. Native clients generate and save their
+bearer before pairing, and send only its digest in the dedicated redemption
+request. Bearers are `crewd.<lowercase-uuid>.<base64url-32-byte-secret>` strings.
+The client requires HTTPS; owned loopback fixtures must explicitly enable
+insecure loopback transport. A lost invitation-creation reply cannot recover
+the secret; do not retry that creation automatically.
 
-`node src/service/model-catalog-cli.ts` performs one catalog refresh using `CREW_GO_ACCOUNT`, comma-separated `CREW_GO_MODELS` and `OPENCODE_GO_API_KEY_FILE`. The credential must be an owner-only regular file (no symlink, at most 4096 bytes). Gateway processes do not load that credential. There is no automatic periodic worker refresh yet; readiness becomes unavailable after fifteen minutes. Catalog success does not prove inference entitlement or qualify coding execution.
+The coding worker refreshes its allowed model catalog at startup and every five
+minutes. For a one-off operator refresh, `node src/service/model-catalog-cli.ts`
+uses `CREW_GO_ACCOUNT`, comma-separated `CREW_GO_MODELS`, and the private
+`OPENCODE_GO_API_KEY_FILE`. A successful catalog read does not prove inference
+entitlement. See the coding-service guide for normal worker configuration.
 
-Authentication/authority changes require human review before merge, as required by the repository README.
+## Remaining acceptance work
 
-## Review status
+Complete restored-service configuration and startup, post-recovery-point remote
+GitHub inventory/quarantine, safe execution resumption, and rollback. Finish
+Source history/watch retirement and the complete automatic PR-repair journey.
+The credential-invalidation VM extension passed: captured credentials were
+invalidated, unfinished push notifications were cancelled, and a new owner
+device paired through the real loopback gateway while all consumers stayed inhibited. This
+qualifies SQL activation under that inhibit, not full application recovery.
 
-The requested review gauntlet remains incomplete. Its planner selected Opus, Sol and Grok for correctness, then Opus and Sol for maintainability. Opus/Sol transport reports produced demonstrated fixes, committed separately. Grok subscription authentication and small diagnostic requests worked, but substantive packet reviews repeatedly timed out, including a retry with the unchanged packet. There was no explicit usage exhaustion authorizing a substitute. The skill's repeated-failure rule stops that pass. Zero review iterations have completed; there is no correctness approval or maintainability pass. The later portable Swift subset also awaits a complete review panel.
+The live Go run, designated disposable GitHub publication, real cloud deployment,
+phone HTTPS access, signed physical-device notifications and second-Droplet
+release drill require their operator environment and concrete authorization.
+They remain unqualified. No production readiness claim follows from local VM
+or simulator fixtures.
 
-Hosted Mac/Xcode and disposable rootless Linux workflows now provide candidate verification environments. Their actual results, full runtime qualification and a substantive Grok review are still required. Release remains gated on the full implementation and the plan's live runtime/provider/GitHub, native-device, APNs, VM and restore evidence.
+The requested review gauntlet has zero completed invocations and no correctness
+approval. Earlier partial review reports are not a completed panel. After the
+implementation is ready, run the requested panel until its first phase approves
+or ten invocations complete. Authentication and permission changes also require
+human review before merge, as required by the repository README.

@@ -76,6 +76,11 @@ into an isolated installation when compatibility has not been established.
 
 ## Local evidence
 
+For reproducible image assembly and the current-host capture/restore journeys,
+see the [owned Ubuntu drill guide](../../tests/proof/ubuntu-systemd/README.md).
+Its rootless execution and account/service changes run inside disposable VMs.
+
+
 `verify-tools.py --cache DIRECTORY` runs the actual Caddy binary, installs it
 twice and rejects altered executable bytes and a corrupt archive. The persistent
 proof uses fresh PostgreSQL databases and role, prepares both schemas twice,
