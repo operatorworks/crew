@@ -59,6 +59,12 @@ request = {'version': 1, 'operationId': str(uuid.uuid4()), 'bundleDirectory': st
     'manifestSha256': source['manifestSha256'], 'postgres': {**{key: source['postgres'][key] for key in ('socketDirectory', 'port', 'binaryDirectory')}, 'systemIdentifier': identity},
     'owners': {'application': 'root', 'temporal': 'crew_temporal'}, 'workspacePlan': str(plan_path), 'historyRoots': ['broker', 'runtime'], 'limits': limits}
 request_path = base / 'restore-request.json'
+# Provision the captured additional service separately from the backup. Its
+# startup condition must be installed by the authenticated restore coordinator.
+captured_unit = 'crew-owned-member.service'
+captured_unit_path = Path('/etc/systemd/system') / captured_unit
+captured_unit_path.write_text('[Service]\nUser=crew-worker\nExecStart=/bin/sleep 600\nKillMode=control-group\n'); captured_unit_path.chmod(0o644)
+run('/usr/bin/systemctl', 'daemon-reload')
 
 
 def save(value):
@@ -132,6 +138,15 @@ assert result == {'status': 'held', 'operationId': request['operationId'], 'gene
 operation = Path('/var/lib/crew/restore') / request['operationId']
 prepared = json.loads((operation / 'prepared.json').read_text())
 assert prepared['targetSystemIdentifier'] == identity and Path(prepared['rawDirectory']).is_dir()
+manifest = json.loads((operation / 'raw/manifest.json').read_text())
+consumer_artifacts = [entry for entry in manifest['artifacts'] if entry['kind'] == 'consumer-state']
+assert len(consumer_artifacts) == 1
+consumers = json.loads((operation / 'raw' / consumer_artifacts[0]['file']).read_text())
+assert consumers['configuration']['additionalConsumers'] == [{'unit': captured_unit, 'account': 'crew-worker'}]
+captured_condition = Path('/etc/systemd/system') / (captured_unit + '.d') / 'crew-restore-inhibit.conf'
+assert captured_condition.read_bytes() == b'[Unit]\nConditionPathExists=!/var/lib/crew/backup-capture/inhibit\n'
+run('/usr/bin/systemctl', 'start', captured_unit)
+assert not restore.databases.host.assert_unit_closed(captured_unit)['active']
 assert sql(source['postgres']['application'], 'SELECT member_id FROM birbcrew_ts.members') == source['memberId']
 assert sql(source['postgres']['application'], 'SELECT phase FROM birbcrew_ts.installation_maintenance') == 'held'
 private = Path(plan['poolPath']) / 'uncommitted-private'
@@ -194,5 +209,5 @@ assert json.loads(inhibit.read_text())['operationId'] == request['operationId']
     'wrongManifestAndForeignStatePreserved': True, 'lostStateMoveReplyAndInterruptedImageClaimRecovered': True,
     'completedRetryPreservedDirectoriesImageAndDatabaseOids': True, 'startupInhibitRetainedAndConsumersClosed': True,
     'sourceInstance': source['sourceInstance'], 'scope': 'closed_target_preparation', 'historyBinding': history,
-    'additionalConsumerGuard': 'owned_unit_primitive', 'physicalSourceFencingAndActivation': 'not_exercised'}))
+    'authenticatedAdditionalConsumerState': True, 'additionalConsumerGuard': 'owned_unit_primitive', 'physicalSourceFencingAndActivation': 'not_exercised'}))
 print(json.dumps({'prepared': True, 'scope': 'closed_target_preparation'}))

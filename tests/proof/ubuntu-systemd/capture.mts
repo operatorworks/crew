@@ -15,6 +15,7 @@ import {JobStore} from '../../../src/service/job-store.ts';
 import {JobOperations} from '../../../src/service/job-operations.ts';
 import {DeviceAuth,sha256} from '../../../src/service/device-auth.ts';
 import {jobBrokerConfiguration} from '../../../src/service/job-broker-configuration.ts';
+import {referenceHostDescription} from '../../../src/service/reference-capture-host.ts';
 const execute=promisify(execFile),base='/opt/crew-owned-proof';
 const deployment=z.object({installationId:z.uuid(),applicationCommit:z.string(),lockfileSha256:z.string()})
  .parse(JSON.parse(await readFile('/var/lib/crew/deployment.json','utf8')));
@@ -47,7 +48,17 @@ try{
      assert(result,'Fixture must detach the workspace before copying');
     },snapshot:async directory=>{
      const result=await execute('/usr/bin/python3',[base+'/capture-files.py','--request',base+'/capture-request.json','--destination',directory],{maxBuffer:8192,timeout:180000});
-     return z.array(z.strictObject({kind:z.enum(['application-postgres','temporal-persistence','native-volumes','configuration']),file:z.string()})).parse(JSON.parse(result.stdout));
+     const artifacts=z.array(z.strictObject({kind:z.enum(['application-postgres','temporal-persistence','native-volumes','configuration']),file:z.string()})).parse(JSON.parse(result.stdout));
+    // This primitive producer authenticates the actual earlier PID1 lifecycle
+    // observation and declared consumer. It does not claim a live Source run.
+    const {host}=z.object({host:referenceHostDescription}).parse(JSON.parse(await readFile(base+'/authority-programs/request.json','utf8')));
+    const configuration=z.object({additionalConsumers:z.array(z.strictObject({unit:z.string(),account:z.string()}))})
+     .parse(JSON.parse(await readFile(base+'/authority-programs/config.json','utf8')));
+    const {generation}=z.object({generation:z.uuid()}).parse(JSON.parse(await readFile(base+'/capture-sql.json','utf8')));
+    const broker=jobBrokerConfiguration.parse(JSON.parse(await readFile('/etc/crew/broker.json','utf8')));
+    const file='consumers.json';
+    await writeFile(directory+'/'+file,JSON.stringify({version:1,generation,sourceInstance:broker.instanceId,host,configuration}),{mode:0o600,flag:'wx',flush:true});
+    return [...artifacts,{kind:'consumer-state',file}];
     },reconcile:async()=>{throw new Error('This qualification does not activate a source or target');},
    });
   await writeFile(base+'/capture-receipt.json',JSON.stringify(receipt),{mode:0o600,flag:'wx'});

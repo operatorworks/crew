@@ -146,7 +146,7 @@ const targetEvidence=z.object({newTargetKernelAndMachine:z.literal(true),freshPo
     incompleteImportsAndWrongSelectorRefused:z.literal(true),actualSingletonLockConflictRefused:z.literal(true),
     committedReplyLostAndReplayPreserved:z.literal(true),sourceHistoryAndCurrentJournalsUnchanged:z.literal(true),historyBoundWhileTargetHeld:z.literal(true),
     scope:z.literal('closed_target_history_binding'),fence:z.literal('controlled_local_fixture_only'),physicalSourceFencingAndActivation:z.literal('not_exercised')}),
-  additionalConsumerGuard:z.literal('owned_unit_primitive'),physicalSourceFencingAndActivation:z.literal('not_exercised')});
+  authenticatedAdditionalConsumerState:z.literal(true),additionalConsumerGuard:z.literal('owned_unit_primitive'),physicalSourceFencingAndActivation:z.literal('not_exercised')});
 let closedTarget:z.infer<typeof targetEvidence>|undefined;
 const stagedInputs=new Map<string,string>(),repository=new URL('../../../',import.meta.url);
 const pipelineInputs=Object.fromEntries(await Promise.all(['tests/proof/service-imports.mts','package-lock.json']
