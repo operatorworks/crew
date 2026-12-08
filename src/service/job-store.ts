@@ -21,6 +21,8 @@ export class JobStore {
     const previous = await this.replay(db,actor.ownerId,value.jobId,value.commandId,payload);
     if (previous) return previous;
     if (!await maintenanceAdmissionOpen(db)) throw new NativeApiError(503,"installation_maintenance");
+    if((await db.query("SELECT 1 FROM birbcrew_ts.recovery_reserved_jobs WHERE job_id=$1",[value.jobId])).rowCount)
+      throw new NativeApiError(409,"command_conflict");
     const {rows:[agent]} = await db.query<{profile:string}>(`SELECT profile FROM birbcrew_ts.members
       WHERE owner_id=$1 AND member_id=$2 AND engine='pi' FOR SHARE`,[actor.ownerId,member]);
     if (!agent) throw new NativeApiError(404,"not_found");

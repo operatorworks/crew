@@ -1,3 +1,4 @@
+import { reviewNoRemoteFixture } from "./recovery-remote-fixture.ts";
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { randomUUID } from "node:crypto";
@@ -50,6 +51,7 @@ async function fixture(t: TestContext, bare: boolean) {
     "A binding must inspect the exact fresh import, including the absence of preexisting read or publication state");
   await restore.recovery.bindRestoredHistory(installed, async () => installed.observations);
   source = restoredHistorySource.strip().parse(installed.binding.imported);
+  await reviewNoRemoteFixture(restore.recovery);
   await restore.recovery.resume(restore.hooks, restore.manifest);
   const actor = await enrolled(f.auth, f.key.ownerId);
   await controller().tick(f.key, f.context);
@@ -103,6 +105,7 @@ for (const bare of [false, true]) test(`owner-adopted Source results finalize wi
   const later = await controlledRestore(t, f.pool, f.restore.fence); await later.accept();
   const installed = await later.historyBinding();
   await later.recovery.bindRestoredHistory(installed, async () => installed.observations);
+  await reviewNoRemoteFixture(later.recovery);
   await later.recovery.resume(later.hooks, later.manifest);
   assert.notEqual(installed.key, f.installed.key);
   assert.equal((await f.store.transaction(db => operations.finalizedResult(db, scope))).kind, "source_finalized");
@@ -113,6 +116,7 @@ test("an unfinalized Source binding from an earlier target is held at both offer
   const later = await controlledRestore(t, f.pool, f.restore.fence); await later.accept();
   const installed = await later.historyBinding();
   await later.recovery.bindRestoredHistory(installed, async () => installed.observations);
+  await reviewNoRemoteFixture(later.recovery);
   await later.recovery.resume(later.hooks, later.manifest);
   const card = recoveryCardSchema.parse(await f.store.transaction(db => new JobRecovery().open(db, f.key)));
   assert.notEqual(card.evidenceDigest, f.card.evidenceDigest);
@@ -158,6 +162,7 @@ test("bare evidence from a capture stays held until a fresh original-history obs
   assert.equal(unbound.captured, true); assert.equal(unbound.above_floor, false); assert.equal(unbound.outside_floor, false);
   const installed = await restore.historyBinding();
   await restore.recovery.bindRestoredHistory(installed, async () => installed.observations);
+  await reviewNoRemoteFixture(restore.recovery);
   await restore.recovery.resume(restore.hooks, restore.manifest);
   // No source-history operation has been read. A verified import/floor alone
   // cannot turn the captured bare result into current-runtime evidence.

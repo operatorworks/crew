@@ -15,7 +15,8 @@ import { fenceObservation } from './recovery-fence.ts';
 import { brokerPrivateRegistry } from './job-broker-history-contract.ts';
 import { runtimeRegistry } from './job-runtime-contract.ts';
 import { restoredHistorySelector } from './job-restored-history-contract.ts';
-import { recordRecoveryGitHubInventory, requireRecoveryGitHubInventory } from './recovery-github-store.ts';
+import { recordRecoveryGitHubInventory } from './recovery-github-store.ts';
+import { resolveRecoveryGitHub, requireResolvedRecoveryGitHub, settleRecoveryGitHubResolution, stopRecoveryGitHubJobs } from './recovery-github-resolution.ts';
 import type { recoveryGitHubPlan } from './recovery-github-contract.ts';
 export { RecoveryRefusedError } from './recovery-fence.ts';
 
@@ -136,6 +137,14 @@ export class InstallationRecovery {
    return recordRecoveryGitHubInventory(this.pool,current.key,input,inspect);
   });
  }
+ async resolveRestoredGitHub(input:unknown,inspect:(repository:z.infer<typeof recoveryGitHubPlan>[number]['repository'])=>Promise<unknown>) {
+  return this.operation(async()=>{
+   await this.requireAcceptanceOperator();
+   const current=await this.currentAcceptance();
+   if(!current||(await this.status()).control.phase!=='restored')throw new RecoveryRefusedError('Resolve remote work only on the accepted held target.');
+   return resolveRecoveryGitHub(this.pool,current.key,input,inspect);
+  });
+ }
  async bindRestoredHistory(input:{key:string;binding:z.infer<typeof acceptedRestoreHistory>},
   inspect:()=>Promise<{broker:unknown;runtime:unknown;selector:unknown}>) {
   return this.operation(async()=>{
@@ -167,7 +176,7 @@ export class InstallationRecovery {
    return bound;
   });
  }
- async resume(hooks:Pick<RecoveryHooks,'reconcile'>,manifest:RecoveryManifest|null=null) {return this.operation(()=>this.resumeImpl(hooks,manifest));}
+ async resume(hooks:Pick<RecoveryHooks,'reconcile'>,manifest:RecoveryManifest|null=null,inspect?:Parameters<typeof requireResolvedRecoveryGitHub>[2]) {return this.operation(()=>this.resumeImpl(hooks,manifest,inspect));}
  private async quiesce(hooks:Pick<RecoveryHooks,'quiesce'>) {
   await hooks.quiesce();
   // Independently await all instrumented native admissions, even if an operator
@@ -347,23 +356,26 @@ export class InstallationRecovery {
   // such as a direct nextval or setval, gets here. A retry recomputes the minimum past it.
   if(identity.moved===null) throw new RecoveryRefusedError(`The restored audit identity drew an ID in or past epoch ${epoch}'s range after acceptance checked it, while the installation was held, so acceptance left it unchanged. Authority has moved to target ${target}, whose database stays held, so the source cannot resume. Stop whatever is drawing from the audit identity outside Crew, then retry accept-restore with the same target instance, ${target}.`);
  }
- private async resumeImpl(hooks:Pick<RecoveryHooks,'reconcile'>,manifest:RecoveryManifest|null=null) {
+ private async resumeImpl(hooks:Pick<RecoveryHooks,'reconcile'>,manifest:RecoveryManifest|null=null,inspect?:Parameters<typeof requireResolvedRecoveryGitHub>[2]) {
   const {control:c}=await this.status();
   if(c.phase==='active'||!c.generation) throw new Error('Not held');
   if(c.phase==='restored'&&(!manifest||manifest.generation!==c.generation||manifest.installation!==c.installation)) throw new Error('Restored instance requires its manifest');
   await this.fence.verifyActivation(c.installation,c.instance,c.generation);
   await hooks.reconcile(manifest);
-  if(c.phase==='restored'){
-   const current=await this.currentAcceptance();
-   if(!current)throw new RecoveryRefusedError('Keep the restore held; accepted restore is missing.');
-   await requireRecoveryGitHubInventory(this.pool,current.key);
-  }
+  const accepted=c.phase==='restored'?await this.currentAcceptance():null;
+  if(c.phase==='restored'&&!accepted)throw new RecoveryRefusedError('Keep the restore held; accepted restore is missing.');
+  const remoteResolution=accepted?await requireResolvedRecoveryGitHub(this.pool,accepted.key,inspect):null;
   await this.fence.activate(c.installation,c.instance,c.generation);
   const db=await this.pool.connect();
   try {
    await db.query('BEGIN');
    await db.query("SET LOCAL lock_timeout='10s'");
-   const activate=async()=>Boolean((await db.query(`UPDATE birbcrew_ts.recovery_control SET phase='active',generation=NULL WHERE singleton AND instance_id=$1 AND generation=$2`,[c.instance,c.generation])).rowCount);
+   const activate=async()=>{
+    if(accepted)await settleRecoveryGitHubResolution(db,accepted.key,remoteResolution);
+    const changed=Boolean((await db.query(`UPDATE birbcrew_ts.recovery_control SET phase='active',generation=NULL WHERE singleton AND instance_id=$1 AND generation=$2`,[c.instance,c.generation])).rowCount);
+    if(changed&&remoteResolution)await stopRecoveryGitHubJobs(db,remoteResolution.stoppedJobIds);
+    return changed;
+   };
    if(c.phase==='restored') await settleRestoredState(db,activate); else await activate();
    await db.query('COMMIT');
   } catch(e) {await db.query('ROLLBACK');throw e;} finally {db.release();}

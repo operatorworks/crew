@@ -126,21 +126,29 @@ entitlement. See the coding-service guide for normal worker configuration.
 
 ## Remaining acceptance work
 
-The owned post-recovery-point quarantine drill passed: real local pushes and
-controlled CLI draft-PR writes occurred after capture; the restored target found
-four unknown remote observations and refused activation without a remote write.
-The original refs/PR records survived, and all three guests were reaped. See the
-[remote quarantine variant](../tests/proof/ubuntu-systemd/README.md#post-backup-remote-quarantine-variant).
-This qualifies a held target with a controlled API, not complete remote-aware
-recovery or live GitHub publication. Complete operator reconciliation and rollback. Finish
-lost-acknowledgment recovery, semantic and watch-reader retirement, and the complete automatic PR-repair journey.
-The credential-invalidation VM extension passed: captured credentials were
-invalidated, unfinished push notifications were cancelled, and a new owner
-device paired through the real loopback gateway while all consumers stayed inhibited. This
-qualifies SQL activation under that inhibit. The subsequent owned service run
-releases maintenance only for the no-remote fixture and confirms one reconciled
-Native continuation without replaying its command. Complete application
-recovery, including remote effects, remains unqualified.
+The owned three-VM [remote retention drill](evidence/native-recovery-2026-12-08.json)
+passed. Real local pushes and controlled CLI draft-PR writes occurred after
+capture. The target found four unknown observations and refused activation.
+An explicit operator decision then retained remote work, stopped the affected
+captured job and permanently reserved the missing job's ID. Fresh remote reads
+must match the reviewed inventory before activation. The real gateway rejected
+ID reuse, while the unrelated running job resumed once. Original remote refs,
+PR records, acknowledged results, selected Source history and unpublished
+workspace bytes/inodes survived. All three guests were reaped.
+
+The affected job was owner-paused at capture; the explicit operator decision
+changed it to stopped. Captured device and push credentials were invalidated,
+and a fresh owner paired through the actual loopback gateway. Public ingress
+and notification delivery stayed closed. See the
+[resolution variant](../tests/proof/ubuntu-systemd/README.md#explicit-remote-retention-and-resumption)
+for the reproducible command and scope.
+
+This qualifies the retain-and-stop disposition with a controlled GitHub API.
+Compatible physical rollback, lost-acknowledgment recovery, semantic and
+watch-reader retirement, and the complete automatic PR-repair journey still
+require qualification. The previous application API passed a separate check
+against the new SQL schema, including refused ID reuse; that check does not
+qualify a physical rollback.
 
 The opt-in [Go coding proof](live-go-coding.md) uses the production SDK and relay
 with actual confined tools in an owned VM. Its default skip, literal profile

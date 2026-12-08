@@ -11,7 +11,7 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { z } from "zod";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
-import { brokerAttempt, brokerIntent, brokerTarget, brokerHandle, brokerPrepared } from "../../src/service/job-broker-contract.ts";
+import { brokerAttempt, brokerIntent, brokerRegistry, brokerTarget, brokerHandle, brokerPrepared } from "../../src/service/job-broker-contract.ts";
 import { effectCompletion, effectRetirement, retirementMatchesCompletion } from "../../src/service/job-effect-contract.ts";
 import { brokerHistoryPolicy, brokerPrivateRegistry } from "../../src/service/job-broker-history-contract.ts";
 import { syntheticAcknowledgedBrokerHistory } from "./job-broker-history-fixture.ts";
@@ -83,6 +83,22 @@ test("a fresh broker imports closed authority without source grants and refuses 
     assert.deepEqual(await readFile(join(f.directory,"state/broker.json")),advanced);
   }finally{if(live)await live.kill();await rm(f.directory,{recursive:true,force:true});}
 });
+test("physical inventory remains coherent while another job's control changes the shared registry",async()=>{
+  const f=await fixture();let live:Awaited<ReturnType<typeof connect>>|undefined;
+  try{
+    live=await connect(f);assert.equal(live.ready,true,live.stderr());
+    const first=randomUUID(),other=randomUUID();
+    for(const jobId of [first,other])result(await live.call("adopt",{jobId,previousGeneration:0,adoptionId:randomUUID()}));
+    const observation=z.object({captured:z.object({registry:brokerRegistry,scopes:z.array(z.unknown())}),latest:brokerRegistry})
+      .parse(result(await live.call("inventory-overlap",{jobId:other,generation:1})));
+    assert.deepEqual(observation.captured.scopes,[]);
+    assert.equal(observation.captured.registry.jobs.find(job=>job.jobId===other)?.phase,"active");
+    assert.equal(observation.latest.jobs.find(job=>job.jobId===other)?.phase,"quiesced");
+    assert.equal(observation.latest.jobs.find(job=>job.jobId===first)?.phase,"active");
+    result(await live.call("seal",{jobId:first,generation:1}));result(await live.call("quiesce",{jobId:first,generation:1}));
+  }finally{if(live)await live.kill();await rm(f.directory,{recursive:true,force:true});}
+});
+
 function intent() {
   const jobId = randomUUID(), operationId = randomUUID();
   const prepared = brokerPrepared.parse({ version: 1, backend: "broker", kind: "fetch_repository", descriptorDigest: "d".repeat(64), bindingRevision: 1, workspaceLeaseDigest: "0".repeat(64), authorizationDigest: "c".repeat(64), recipe: {

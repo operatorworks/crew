@@ -1,3 +1,4 @@
+import { reviewNoRemoteFixture } from "./recovery-remote-fixture.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
@@ -76,6 +77,7 @@ test("historical observations cannot request current runtime status or progress 
     const installed = await restore.historyBinding();
     await restore.recovery.bindRestoredHistory(installed, async () => installed.observations);
     provenance = installed.binding.imported;
+    await reviewNoRemoteFixture(restore.recovery);
     await restore.recovery.resume(restore.hooks, restore.manifest);
   }
   await controller.tick(f.key, f.context);

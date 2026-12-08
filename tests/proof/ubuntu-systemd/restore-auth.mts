@@ -1,12 +1,14 @@
 /** Transactional SQL activation on an owned target whose consumers remain
- * inhibited. This fixture has no GitHub destination; it does not qualify remote
- * reconciliation or starting restored execution/public ingress. */
+ * inhibited. A supplied activation callback qualifies the owned remote
+ * resolution variant; neither variant opens public ingress. */
 import assert from 'node:assert/strict';
 import {randomBytes,randomUUID} from 'node:crypto';
 import {once} from 'node:events';
 import {readFile,writeFile} from 'node:fs/promises';
 import {Pool} from 'pg';
 import {z} from 'zod';
+import {pathToFileURL} from 'node:url';
+import {resolve} from 'node:path';
 import {DeviceAuth,sha256} from '../../../src/service/device-auth.ts';
 import {createDeviceGateway} from '../../../src/service/device-api.ts';
 import {JobNotificationDelivery} from '../../../src/service/job-notification-delivery.ts';
@@ -15,8 +17,10 @@ import {InstallationRecovery,readRecoveryManifest} from '../../../src/service/re
 import {FileRecoveryFence} from '../../../src/service/recovery-fence.ts';
 import {MemberStore} from '../../../src/service/store.ts';
 
+export async function qualifyRestoredAuth(inputOperationId:string,
+ activate?:(recovery:InstallationRecovery,manifest:Awaited<ReturnType<typeof readRecoveryManifest>>)=>Promise<void>){
 assert.equal(process.getuid?.(),0);
-const base='/opt/crew-owned-proof',operationId=z.uuid().parse(process.argv[2]);
+const base='/opt/crew-owned-proof',operationId=z.uuid().parse(inputOperationId);
 const fixture=z.object({ownerId:z.string(),deviceId:z.uuid(),header:z.string(),unusedInvitation:z.string()})
  .parse(JSON.parse(await readFile(base+'/restored-auth-fixture.json','utf8')));
 const sourceRevocation=z.object({deviceId:z.uuid(),revoked:z.literal(true)})
@@ -47,6 +51,8 @@ try{
  assert.equal((await recovery.status()).control.phase,'restored');
  assert.equal((await fence.observeOwnership(manifest.installation)).phase,'restored');
  assert.equal((await pool.query('SELECT revoked_at FROM birbcrew_ts.devices WHERE device_id=$1',[fixture.deviceId])).rows[0].revoked_at,null);
+ if(activate)await activate(recovery,manifest);
+ else{
  // This controlled fixture has no remote destination, including after capture.
  // Record that explicit catalog review; never infer it from restored SQL alone.
  await recovery.inventoryRestoredGitHub([],async()=>{throw new Error('No remote destination in this owned fixture');});
@@ -57,6 +63,7 @@ try{
   assert.equal((await pool.query('SELECT count(*)::int AS n FROM birbcrew_ts.job_repository_bindings')).rows[0].n,0);
   assert.equal((await recovery.acceptedRestore())?.key,accepted.key);
  }},manifest);
+ }
  assert.equal((await recovery.status()).control.phase,'active');
  assert.equal((await fence.observeOwnership(manifest.installation)).phase,'active');
  assert.equal((await pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.devices WHERE revoked_at IS NULL")).rows[0].n,0);
@@ -84,7 +91,7 @@ try{
  await writeFile(base+'/restored-owner.json',JSON.stringify({ownerId:fixture.ownerId,deviceId,header:'Bearer '+bearer}),{mode:0o600,flag:'wx',flush:true});
  assert.equal((await fetch(url+'/v1/devices',{headers:{Authorization:'Bearer '+bearer}})).status,200);
  const inbox=await auth.within('Bearer '+bearer,(db,actor)=>new JobNotifications().inbox(db,actor,{}));
- assert.equal(inbox.items.length,2);assert.equal(inbox.unreadCount,2);
+ assert.equal(inbox.items.length,activate?3:2);assert.equal(inbox.unreadCount,activate?3:2);
  // Verify restored object access under the actual separately provisioned app
  // role, not only the Root restore connection.
  await store.transaction(async db=>{
@@ -100,9 +107,12 @@ try{
   unusedInvitationInvalidated:true,pushTokensErased:true,pendingAndSendingNotificationsCancelled:true,
   inFlightPushAttemptCancelled:true,actualLoopbackGatewayRejectsOldBearer:true,ownerRepairedThroughGateway:true,
   inAppUnreadHistoryPreserved:true,restoredApplicationRoleCanRead:true,apnsCalls:0,restoreInhibitRetained:true,
-  scope:'sql_activation_with_consumers_inhibited',remoteReconciliationAndExecution:'not_exercised'}),{mode:0o600,flag:'wx'});
+  scope:'sql_activation_with_consumers_inhibited',remoteReconciliationAndExecution:activate?'operator_resolution_before_execution':'not_exercised'}),{mode:0o600,flag:'wx'});
  console.log(JSON.stringify({restoredCredentialsInvalidated:true,ownerRepaired:true,consumersInhibited:true}));
 }finally{
  if(listening){server.closeAllConnections();await new Promise<void>((resolve,reject)=>server.close(error=>error?reject(error):resolve()));}
  await pool.end();
 }
+
+}
+if(process.argv[1]&&import.meta.url===pathToFileURL(resolve(process.argv[1])).href)await qualifyRestoredAuth(process.argv[2]);

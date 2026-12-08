@@ -19,7 +19,7 @@ test("an empty restored SQL binding set does not replace explicit external catal
   assert.equal((await f.fence.observeOwnership(f.manifest.installation)).phase,"restored");
   let inspections=0;
   const receipt=await f.recovery.inventoryRestoredGitHub([],async()=>{inspections++;throw new Error("No remote is configured in this owned fixture");});
-  assert.deepEqual(receipt,{status:"recorded",repositories:0});assert.equal(inspections,0);
+  assert.equal(receipt.status,"recorded");assert.equal(receipt.repositories,0);assert.match(receipt.inventoryDigest,/^[a-f0-9]{64}$/);assert.equal(inspections,0);
   await f.recovery.resume(f.hooks,f.manifest);assert.equal((await f.recovery.status()).control.phase,"active");
 });
 

@@ -94,7 +94,7 @@ if(mode==='client'){
    assert.equal(selection,transfer.generation);
    const {rows}=await pool.query('SELECT job_id FROM birbcrew_ts.coding_jobs ORDER BY job_id');
    const lost=rows.filter(value=>!transfer.jobs.some(job=>job.jobId===value.job_id));assert.equal(lost.length,1);
-   const jobs=[transfer.jobs.find(job=>job.kind==='running').jobId,lost[0].job_id];
+   const jobs=[transfer.jobs.find(job=>job.kind==='paused').jobId,lost[0].job_id];
    const source=base+'/post-rpo-source.git';
    for(const path of [source,receiver,record])await assert.rejects(lstat(path),error=>error.code==='ENOENT');
    git(source,['init','--bare','--template=','--initial-branch=main',source]);git(receiver,['init','--bare','--template=','--initial-branch=main',receiver]);
@@ -120,7 +120,7 @@ if(mode==='client'){
    const state=JSON.parse(await readFile(record,'utf8'));assert.equal(state.generation,selection);
    for(const ref of state.refs)assert.equal(git(receiver,['rev-parse','--verify',ref.ref]),ref.object.sha);
    assert.equal(state.pulls.length,2);console.log(JSON.stringify({originalRemoteRefsAndPullsPreserved:true,recordDigest:canonicalDigest(state)}));
-  }else if(mode==='target'){
+  }else if(mode==='target'||mode==='target-resolve'){
    const state=JSON.parse(await readFile(record,'utf8')),before=canonicalDigest(state);
    const {InstallationRecovery,readRecoveryManifest}=await load('src/service/recovery.ts');
    const {FileRecoveryFence}=await load('src/service/recovery-fence.ts');
@@ -132,7 +132,8 @@ if(mode==='client'){
    for(const id of state.operationIds)assert.equal((await pool.query('SELECT count(*)::int AS n FROM birbcrew_ts.job_operations WHERE operation_id=$1',[id])).rows[0].n,0);
    const api=await server(state,true);
    try{
-    const receipt=await recovery.inventoryRestoredGitHub([{repository,repositoryId:2,principalId:1,jobs:[]}],()=>api.client('inventory'));
+    const plan=[{repository,repositoryId:2,principalId:1,jobs:[]}],inspect=()=>api.client('inventory');
+    const receipt=await recovery.inventoryRestoredGitHub(plan,inspect);
     assert.equal(receipt.status,'quarantined');
     await assert.rejects(recovery.resume({reconcile:async()=>{}},manifest),/missing or quarantined/);
     assert.equal((await recovery.status()).control.phase,'restored');
@@ -141,11 +142,27 @@ if(mode==='client'){
     assert.equal(persisted.repositories[0].issues.length,4);assert.equal(canonicalDigest(state),before);
     assert.deepEqual(api.failures,[]);assert(api.seen.length>0&&api.seen.every(value=>value.method==='GET'));
     const inhibit=JSON.parse(await readFile('/var/lib/crew/backup-capture/inhibit','utf8'));assert.equal(inhibit.operationId,selection);
-    await writeFile(base+'/restore-remote-evidence.json',JSON.stringify({scope:'owned_controlled_remote_quarantine',
+    let resolution='not_exercised';
+    if(mode==='target-resolve'){
+     const {qualifyRestoredAuth}=await load('tests/proof/ubuntu-systemd/restore-auth.mts');
+     await qualifyRestoredAuth(selection,async(controller,captured)=>{
+      const decision=await controller.resolveRestoredGitHub({disposition:'retain_remote_stop_jobs',inventoryDigest:receipt.inventoryDigest,plan},inspect);
+      assert.deepEqual(decision.stoppedJobIds,[state.retainedJob,state.lostJob].sort());
+      await controller.resume({reconcile:async()=>{}},captured,inspect);
+     });
+     const reserved=(await pool.query('SELECT job_id FROM birbcrew_ts.recovery_reserved_jobs ORDER BY job_id')).rows.map(row=>row.job_id);
+     assert.deepEqual(reserved,[state.retainedJob,state.lostJob].sort());
+     const job=(await pool.query('SELECT state FROM birbcrew_ts.coding_jobs WHERE job_id=$1',[state.retainedJob])).rows[0].state;
+     assert.equal(job.desired,'stopped');
+     assert.equal((await pool.query('SELECT state FROM birbcrew_ts.coding_jobs WHERE job_id=$1',[transfer.jobs.find(job=>job.kind==='running').jobId])).rows[0].state.desired,'running');
+     assert.equal(canonicalDigest(state),before);assert(api.seen.every(value=>value.method==='GET'));
+     resolution='retained_remote_stopped_jobs_reserved_lost_ids';
+    }
+    await writeFile(base+'/restore-remote-evidence.json',JSON.stringify({scope:'owned_controlled_remote_quarantine',resolution,
      retainedJobPresent:true,postRpoThirdJobAbsent:true,postRpoOperationIdsAbsent:true,sourceActualLocalPush:true,sourceActualCliDraftPosts:2,
      actualTargetCredentialUidCliReads:true,durableQuarantineIssues:4,coreAndFenceActivationRefused:true,restoreInhibitRetained:true,
      targetRemoteWrites:0,remoteObservationUnchanged:true,remoteRecordDigest:before}),{mode:0o600,flag:'wx',flush:true});
-    console.log(JSON.stringify({remoteQuarantine:true,targetHeld:true,targetRemoteWrites:0}));
+    console.log(JSON.stringify({remoteQuarantine:true,targetHeld:mode!=='target-resolve',targetRemoteWrites:0}));
    }finally{await api.close();}
   }else throw new Error('Unknown owned remote proof mode');
  }finally{await pool.end();}

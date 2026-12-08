@@ -15,7 +15,7 @@ export interface RecoveryOperator {
 const [command,modulePath,...args]=process.argv.slice(2);
 let operator:RecoveryOperator|undefined;
 try {
- if(!modulePath||!['initialize-fence','hold-for-restore','capture','verify','accept-restore','bind-restored-history','inventory-github','resume','status','maintenance-begin','maintenance-release','maintenance-status'].includes(command)) throw new Error('usage');
+ if(!modulePath||!['initialize-fence','hold-for-restore','capture','verify','accept-restore','bind-restored-history','inventory-github','resolve-github','resume','status','maintenance-begin','maintenance-release','maintenance-status'].includes(command)) throw new Error('usage');
  operator=(await import(pathToFileURL(resolve(modulePath)).href)).operator;
  if(!operator||!(operator.recovery instanceof InstallationRecovery)) throw new Error('operator');
  let receipt:unknown;
@@ -32,7 +32,9 @@ try {
  case 'inventory-github': if(args.length!==1)throw new Error('usage');
   receipt=await operator.recovery.inventoryRestoredGitHub(await readReferencePrivateJson(resolve(args[0])),operator.inspectGitHub??
    (async()=>{throw new RecoveryRefusedError('Keep the restore held; no credential process is configured for GitHub inspection.');}));break;
- case 'resume': if(args.length>1) throw new Error('usage');await operator.recovery.resume(operator.hooks,args[0]?await readRecoveryManifest(resolve(args[0])):null);receipt={status:'active'};break;
+ case 'resolve-github': if(args.length!==1||!operator.inspectGitHub)throw new Error('usage');
+  receipt=await operator.recovery.resolveRestoredGitHub(await readReferencePrivateJson(resolve(args[0])),operator.inspectGitHub);break;
+ case 'resume': if(args.length>1) throw new Error('usage');await operator.recovery.resume(operator.hooks,args[0]?await readRecoveryManifest(resolve(args[0])):null,operator.inspectGitHub);receipt={status:'active'};break;
  case 'status': {
   const status=await operator.recovery.status();const maxAgeHours=Number(args[0]);
   if(args.length!==1||!Number.isFinite(maxAgeHours)||maxAgeHours<=0) throw new Error('usage');
