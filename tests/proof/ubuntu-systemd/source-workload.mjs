@@ -17,6 +17,7 @@ const {enqueueJobNotification}=await load('src/service/job-notifications.ts');
 const {JobNotificationDelivery}=await load('src/service/job-notification-delivery.ts');
 const {enrolled}=await load('tests/service/native-fixtures.ts');
 const {JobController}=await load('src/service/job-activities.ts');
+const {EffectsRefused}=await load('src/service/job-effects.ts');
 const {openCodingBackends}=await load('src/service/coding-backends.ts');
 const codingPath=process.getuid()===0?'/etc/crew/coding.json':join(process.env.CREDENTIALS_DIRECTORY,'coding.json');
 const coding=JSON.parse(await readFile(codingPath,'utf8'));
@@ -221,7 +222,13 @@ console.log(JSON.stringify(await new JobWorkspaces(${JSON.stringify(client)}).al
     const {selected}=JSON.parse(await readFile(configuration,'utf8'));
     await Promise.all(selected.map(async key=>{
      try{await controller.tick({ownerId:key.ownerId,jobId:key.jobId},{signal:stop.signal,heartbeat(){}});}
-     catch(error){if(!stop.signal.aborted)throw error;}
+     catch(error){
+      if(stop.signal.aborted)return;
+      // Production Temporal retries this same durable claim after a backend
+      // refusal. This owned loop must also reconcile it on the next tick.
+      if(!(error instanceof EffectsRefused))throw error;
+      await delay(1000,undefined,{signal:stop.signal}).catch(error=>{if(!stop.signal.aborted)throw error;});
+     }
     }));
     if(!stop.signal.aborted)await delay(100,undefined,{signal:stop.signal}).catch(error=>{if(!stop.signal.aborted)throw error;});
    }

@@ -12,7 +12,7 @@ const issue = z.strictObject({kind:z.enum(["branch","pull"]),identity:z.string()
 const receipt = z.strictObject({acceptanceKey:z.string().min(1).max(100),planDigest:z.string().regex(/^[a-f0-9]{64}$/),
   bindingDigest:z.string().regex(/^[a-f0-9]{64}$/),repositories:z.array(z.strictObject({repository:githubRepositorySchema,
     kind:z.enum(["matched","quarantined"]),scope:z.literal("observation_only"),expectedDigest:z.string().regex(/^[a-f0-9]{64}$/),
-    observationDigest:z.string().regex(/^[a-f0-9]{64}$/),issues:z.array(issue).max(12800)})).min(1).max(32)});
+    observationDigest:z.string().regex(/^[a-f0-9]{64}$/),issues:z.array(issue).max(12800)})).max(32)});
 const refuse = (): never => {throw new RecoveryRefusedError("Keep the restore held; remote GitHub inventory is missing or quarantined.");};
 
 async function bindings(pool:Pool) {
@@ -33,6 +33,18 @@ export async function recordRecoveryGitHubInventory(pool:Pool,acceptanceKey:stri
     if(canonicalDigest(ids)!==canonicalDigest(expected.jobs.map(value=>value.jobId).sort()))return refuse();
   }
   if(before.some(value=>!plan.some(expected=>githubRepositoryName(value.repository)===githubRepositoryName(expected.repository))))return refuse();
+  const {rows:[stored]}=await pool.query(`SELECT r.github_inventories AS inventories FROM birbcrew_ts.recovery_runs r
+    JOIN birbcrew_ts.recovery_control c ON c.generation=r.generation
+    WHERE c.singleton AND c.phase='restored' AND c.accepted_restore_key=$1`,[acceptanceKey]);
+  if(!stored)return refuse();
+  const expectedDigests=new Map<string,string>();
+  for(const expected of plan)expectedDigests.set(githubRepositoryName(expected.repository),canonicalDigest(expected));
+  for(const prior of z.array(receipt).parse(stored.inventories)){
+    if(prior.acceptanceKey!==acceptanceKey)continue;
+    // Retrying cannot forget a previously reviewed repository or rewrite the
+    // authenticated captured evidence to make newer effects appear matched.
+    if(prior.repositories.some(value=>expectedDigests.get(githubRepositoryName(value.repository))!==value.expectedDigest))return refuse();
+  }
   const repositories=[];
   for(const expected of plan)repositories.push(reconcileRecoveryGitHub(expected,recoveryGitHubObservation.parse(await inspect(expected.repository))));
   if(canonicalDigest(await bindings(pool))!==canonicalDigest(before))return refuse();
@@ -49,7 +61,9 @@ export async function requireRecoveryGitHubInventory(pool:Pool,acceptanceKey:str
   const current=await bindings(pool);
   const {rows:[row]}=await pool.query(`SELECT r.github_inventories->-1 AS receipt FROM birbcrew_ts.recovery_runs r
     JOIN birbcrew_ts.recovery_control c ON c.generation=r.generation WHERE c.singleton AND c.accepted_restore_key=$1`,[acceptanceKey]);
-  if(!row?.receipt){if(current.length)return refuse();return;}
+  // New jobs and remote effects may be entirely absent after the RPO. Even an
+  // empty restored binding set needs an explicit operator catalog receipt.
+  if(!row?.receipt)return refuse();
   const value=receipt.parse(row.receipt);
   if(value.acceptanceKey!==acceptanceKey||value.bindingDigest!==canonicalDigest(current)||value.repositories.some(repository=>repository.kind!=="matched"||repository.issues.length))return refuse();
 }

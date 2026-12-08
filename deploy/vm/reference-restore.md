@@ -326,6 +326,20 @@ compact-content digests. Preserve the authenticated capture evidence used to
 construct these records. Never populate the expected state from newer remote
 observations merely to obtain a match.
 
+Every restored activation requires a recorded catalog review, even when restored
+SQL has no repository bindings. Jobs and approvals may have been lost after the
+recovery point. An explicit `[]` is valid only when the operator independently
+establishes that no coding-publication destination exists. It records an empty
+catalog without loading a GitHub credential or making a request; an inspector
+callback is not needed for that CLI case. Retained native authority floors still
+require bound history before inventory. A restore with no native authority can
+record its catalog without fabricating broker/runtime history.
+
+Retries may add reviewed repositories but cannot omit a previously reviewed
+repository or change its authenticated captured-evidence digest for the same
+accepted target. Reuse the original expected records when refreshing observations.
+Dropping a quarantined repository or rewriting expected facts is not resolution.
+
 Receipts append to private operator recovery metadata and bind the accepted
 target, complete current SQL binding set, expected evidence and observation
 digests. An ordinary application SQL session cannot append a receipt. A lost

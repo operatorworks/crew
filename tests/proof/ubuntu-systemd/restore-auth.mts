@@ -47,6 +47,9 @@ try{
  assert.equal((await recovery.status()).control.phase,'restored');
  assert.equal((await fence.observeOwnership(manifest.installation)).phase,'restored');
  assert.equal((await pool.query('SELECT revoked_at FROM birbcrew_ts.devices WHERE device_id=$1',[fixture.deviceId])).rows[0].revoked_at,null);
+ // This controlled fixture has no remote destination, including after capture.
+ // Record that explicit catalog review; never infer it from restored SQL alone.
+ await recovery.inventoryRestoredGitHub([],async()=>{throw new Error('No remote destination in this owned fixture');});
  await recovery.resume({reconcile:async observed=>{
   assert.equal(observed?.generation,manifest.generation);
   // This closed fixture owns all effects and has never configured a remote

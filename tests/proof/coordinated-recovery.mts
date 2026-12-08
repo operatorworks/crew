@@ -1,3 +1,4 @@
+import { reviewNoRemoteFixture } from "../service/recovery-remote-fixture.ts";
 /** Full development-persistence recovery proof. No real credentials or inference.
  * Two isolated PostgreSQL servers and physically different native host roots;
  * actual stopped Temporal SQLite persistence is restored with the same generation.
@@ -112,6 +113,7 @@ try {
  await assert.rejects(new MemberStore(targetPool).spawn({ownerId:'held-fixture',requestId:randomUUID(),engine:'pi',profile:'fixture.v1'}),{code:'55000'});
  // This fixture owns its effect destination (work_items) and never authorized any
  // pending call. Reconciliation proves zero effects, not a production assumption.
+ await reviewNoRemoteFixture(restored);
  await restored.resume({reconcile:async restoredManifest=>{
   assert.equal(restoredManifest?.generation,manifest.generation);
   assert.equal((await targetPool!.query('SELECT count(*)::int AS n FROM birbcrew_ts.work_items')).rows[0].n,0);

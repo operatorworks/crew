@@ -1,3 +1,4 @@
+import { reviewNoRemoteFixture } from "./recovery-remote-fixture.ts";
 import { releaseInputFixture } from "./job-execution-fixtures.ts";
 import { controlledCleanup } from "./job-effects-fixture.ts";
 import { JobCommands } from "../../src/service/job-commands.ts";
@@ -174,6 +175,7 @@ test('restore rejects version mismatch and leaves matching restore held until ex
  const manifest=await readRecoveryManifest(t.bundle);
  await assert.rejects(t.recovery.resume({reconcile:async()=>{throw new Error('possible post-RPO effect');}},manifest),/post-RPO/);
  assert.equal((await t.recovery.status()).control.phase,'restored');
+ await reviewNoRemoteFixture(t.recovery);
  await t.recovery.resume(t.hooks,manifest);
  assert.equal((await t.recovery.status()).control.phase,'active');
 });
@@ -250,6 +252,7 @@ test('real PostgreSQL archive restores mappings, checkpoint, committed replay an
  await assert.rejects(t.recovery.resume(t.hooks),/fenced/);
  const manifest=await readRecoveryManifest(relocated);
  assert.equal(manifest.inventory.audit_events,audit.length);
+ await reviewNoRemoteFixture(recovery);
  await recovery.resume(t.hooks,manifest);
  assert.equal(await new DeviceAuth(store).validForStream(device.header),false,'restore never reactivates a captured bearer');
  const push=(await restored.query('SELECT active,token,generation::int FROM birbcrew_ts.device_push_registrations WHERE device_id=$1',[device.deviceId])).rows[0];
@@ -474,6 +477,7 @@ test('capture accepts the routine tables, and a firing claimed at capture is re-
  assert.deepEqual([manifest.inventory.routines,manifest.inventory.routine_firings],[1,1]);
  const restored=await restoreBundle(t);const recovery=new InstallationRecovery(restored,t.fence);const store=new MemberStore(restored);
  await recovery.acceptRestore(t.bundle,pins,randomUUID());
+ await reviewNoRemoteFixture(recovery);
  await recovery.resume(t.hooks,manifest);
  now=new Date('2031-01-06T10:20:00Z');
  await dispatcher(store,true).tick();
@@ -492,6 +496,7 @@ test('SIGKILL after external activation before database activation is safely ret
  await assert.rejects(exec(process.execPath,[new URL('./recovery-crash-child.ts',import.meta.url).pathname,u.toString(),join(t.directory,'external-fence'),t.bundle]),e=>{assert.equal((e as {signal?:string}).signal,'SIGKILL');return true;});
  assert.equal((await t.recovery.status()).control.phase,'restored');
  const fresh=new InstallationRecovery(t.pool,new FileRecoveryFence(join(t.directory,'external-fence')));
+ await reviewNoRemoteFixture(fresh);
  await fresh.resume(t.hooks,await readRecoveryManifest(t.bundle));
  assert.equal((await fresh.status()).control.phase,'active');
 });
@@ -533,6 +538,7 @@ test('retained A backup restores to C after A→B, but only after current owner 
  await dumpToBundle(t);
  const manifest=await readRecoveryManifest(t.bundle);const instanceB=randomUUID();const instanceC=randomUUID();
  await t.recovery.acceptRestore(t.bundle,pins,instanceB);
+ await reviewNoRemoteFixture(t.recovery);
  await t.recovery.resume(t.hooks,manifest);
  // Restore the retained A bytes, not a new B backup, into a third isolated DB.
  const poolC=await restoreBundle(t);const c=new InstallationRecovery(poolC,t.fence);
@@ -543,6 +549,7 @@ test('retained A backup restores to C after A→B, but only after current owner 
  await c.acceptRestore(t.bundle,pins,instanceC,instanceB); // transfer/update acknowledgement retry
  await assert.rejects(t.recovery.resume(t.hooks),/fenced/);
  await assert.rejects(t.fence.transfer(manifest.installation,instanceB,randomUUID(),manifest.generation),/overlap/);
+ await reviewNoRemoteFixture(c);
  await c.resume(t.hooks,manifest);assert.equal((await c.status()).control.phase,'active');
 });
 
@@ -570,6 +577,7 @@ test('a restored audit trail never reissues an event ID, even when one generatio
   await recovery.acceptRestore(t.bundle,pins,instance,currentSourceInstance);
   await recovery.acceptRestore(t.bundle,pins,instance,currentSourceInstance); // acknowledgement retry
   assert.equal(await lastId(pool),recoveryPoint,'events after the recovery point are gone');
+  await reviewNoRemoteFixture(recovery);
   await recovery.resume(t.hooks,manifest);
   return {pool,recovery,store:new MemberStore(pool),instance};
  }
@@ -627,6 +635,7 @@ test('a restored installation revokes every standing grant as it resumes; a held
  const restored=await restoreBundle(t);const recovery=new InstallationRecovery(restored,t.fence);
  await recovery.acceptRestore(t.bundle,pins,randomUUID());
  assert.deepEqual(await grants(restored),[{...scoped,revocation_reason:null},{...always,revocation_reason:null}]);
+ await reviewNoRemoteFixture(recovery);
  await recovery.resume(t.hooks,manifest);
  assert.deepEqual(await grants(restored),[{...scoped,revocation_reason:'recovery_restore'},{...always,revocation_reason:'recovery_restore'}]);
  const {rows:audit}=await restored.query(`SELECT actor_kind,actor_id,conversation_id,payload FROM birbcrew_ts.audit_events
@@ -654,6 +663,7 @@ test('a card keeps its absolute deadline across a restore, and past it only the 
  const manifest=await readRecoveryManifest(t.bundle);
  const restored=await restoreBundle(t);const recovery=new InstallationRecovery(restored,t.fence);
  await recovery.acceptRestore(t.bundle,pins,randomUUID());
+ await reviewNoRemoteFixture(recovery);
  await recovery.resume(t.hooks,manifest);
  const {rows:[row]}=await restored.query('SELECT expires_at,expired_at FROM birbcrew_ts.deferred_calls WHERE approval_id=$1',[card.approvalId]);
  assert.deepEqual([row.expires_at.toISOString(),row.expired_at],[card.expiresAt,null],'the deadline is a time, not a duration restarted by the restore');
@@ -741,6 +751,7 @@ test('a restored installation suspends every active memory as it resumes; a held
  const deleter=await restored.connect();t.defer(async()=>deleter.release());
  await deleter.query('BEGIN');
  await deleter.query('SELECT 1 FROM birbcrew_ts.member_memories WHERE memory_id=$1 FOR NO KEY UPDATE',[alpha.memoryId]);
+ await reviewNoRemoteFixture(recovery);
  const resuming=recovery.resume(t.hooks,manifest);
  let waited=false;
  for(let i=0;i<300&&!waited;i++) {
@@ -816,6 +827,7 @@ test('a real archive restores member capabilities and the tool-call ledger; the 
  assert.deepEqual(await phases(restored),atCapture);
  const [before]=(await restored.query("SELECT * FROM birbcrew_ts.tool_calls WHERE native_call_id='finished'")).rows;
  assert.deepEqual(before,(await t.pool.query("SELECT * FROM birbcrew_ts.tool_calls WHERE native_call_id='finished'")).rows[0]);
+ await reviewNoRemoteFixture(recovery);
  await recovery.resume(t.hooks,manifest);
  // The restored ledger does not know the write completed, so it must not run it: both effects are uncertain.
  assert.deepEqual(await phases(restored),{read:'admitted',ready:'uncertain:recovery_restore',admitted:'uncertain:recovery_restore',finished:'completed'});
@@ -869,6 +881,7 @@ test('capture accepts the usage tables; a restore rewinds the ledger and budgets
  await t.recovery.holdForRestore(manifest.generation,t.hooks);
  const restored=await restoreBundle(t);const recovery=new InstallationRecovery(restored,t.fence);
  await recovery.acceptRestore(t.bundle,pins,randomUUID());
+ await reviewNoRemoteFixture(recovery);
  await recovery.resume(t.hooks,manifest);
  // The restore brought back the earlier limit and forgot the later 500 tokens; resume changed neither.
  const view=await new UsageApi(new MemberStore(restored)).budget('owner',memberId);
@@ -901,6 +914,7 @@ test('capture counts member instructions, a held installation refuses them, and 
  await t.recovery.holdForRestore(manifest.generation,t.hooks);
  const restored=await restoreBundle(t);const recovery=new InstallationRecovery(restored,t.fence);
  await recovery.acceptRestore(t.bundle,pins,randomUUID());
+ await reviewNoRemoteFixture(recovery);
  await recovery.resume(t.hooks,manifest);
  const rows=async(pool:Pool)=>(await pool.query('SELECT member_id,body FROM birbcrew_ts.member_instructions ORDER BY created_at')).rows;
  assert.deepEqual(await rows(restored),[{member_id:member.memberId,body:role}],'the restore neither suspends nor removes them');
@@ -941,6 +955,7 @@ test('capture counts instruction packs, a held installation refuses every pack w
  await t.recovery.holdForRestore(manifest.generation,t.hooks);
  const restored=await restoreBundle(t);const recovery=new InstallationRecovery(restored,t.fence);
  await recovery.acceptRestore(t.bundle,pins,randomUUID());
+ await reviewNoRemoteFixture(recovery);
  await recovery.resume(t.hooks,manifest);
  // Nothing is suspended or removed: the member launches with the pack it had, and the deleted pack is back, unattached.
  const restoredPacks=new PackApi(new MemberStore(restored));
@@ -973,6 +988,7 @@ test('a restore past the fence epoch, its epoch file missing or behind, starts a
   await recovery.acceptRestore(t.bundle,pins,instance);
   await recovery.acceptRestore(t.bundle,pins,instance); // acknowledgement retry
   assert.equal(await epochIn(fence),epoch,'the lowest epoch above every ID the restored identity drew');
+  await reviewNoRemoteFixture(recovery);
   await recovery.resume(t.hooks,await readRecoveryManifest(t.bundle));
   await spawn(new MemberStore(pool));
   assert.equal(await lastId(pool),(BigInt(epoch)<<44n).toString(),'new IDs start above every ID the restored identity drew');
@@ -1021,6 +1037,7 @@ test('a fence that returns no epoch is refused, and a retry with an upgraded fen
  await assert.rejects(t.recovery.resume(t.hooks),/fenced/,'authority has moved, so the source cannot resume');
  await t.recovery.acceptRestore(t.bundle,pins,target);
  assert.equal(await epochIn(t.fence.directory),1,'the retry raises the stored epoch to the minimum');
+ await reviewNoRemoteFixture(t.recovery);
  await t.recovery.resume(t.hooks,await readRecoveryManifest(t.bundle));
  await spawn(t.store);
  assert.equal(await lastId(t.pool),(1n<<44n).toString());
@@ -1089,6 +1106,7 @@ test('a fence epoch below the minimum, or an identity drawn during the transfer,
   await assert.rejects(t.recovery.resume(t.hooks),/fenced/,'authority has moved, so the source cannot resume');
   await t.recovery.acceptRestore(t.bundle,pins,target);
   assert.equal(await epochIn(t.fence.directory),expected,'the retry raises the stored epoch to the recomputed minimum');
+  await reviewNoRemoteFixture(t.recovery);
   await t.recovery.resume(t.hooks,await readRecoveryManifest(t.bundle));
   await spawn(t.store);
   assert.equal(await lastId(t.pool),(BigInt(expected)<<44n).toString());
@@ -1204,6 +1222,7 @@ test('restoring an older snapshot atomically retires named roles and delegation 
  assert.equal((await recovery.status()).control.phase,'restored');
  assert.equal((await restored.query('SELECT global_enabled FROM birbcrew_ts.delegation_control')).rows[0].global_enabled,true);
  assert.equal((await restored.query('SELECT 1 FROM birbcrew_ts.delegation_control_children WHERE child_id=$1',[child.childId])).rowCount,0);
+ await reviewNoRemoteFixture(recovery);
  await recovery.resume(t.hooks,manifest);
  assert.deepEqual(await active(),[]);
  const control=(await restored.query('SELECT revision::text,global_enabled FROM birbcrew_ts.delegation_control')).rows[0];

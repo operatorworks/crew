@@ -446,8 +446,9 @@ d=json.loads(Path('/var/lib/crew/deployment.json').read_text());s=importlib.util
         await writeFile(join(runDirectory,'restore-auth.log'),auth.stdout+'\n'+auth.stderr,{mode:0o600});assert.equal(auth.exitCode,0,'Inspect restore-auth.log');
         restoredCredentials=restoredAuthEvidence.parse(JSON.parse((await vm.fs.readFile('/opt/crew-owned-proof/restore-auth-evidence.json')).toString('utf8')));
         const closed=await vm.exec(['/usr/bin/python3','-c',`import importlib.util,json
-  from pathlib import Path
-  d=json.loads(Path('/var/lib/crew/deployment.json').read_text());s=importlib.util.spec_from_file_location('owned_closed',Path(d['release'])/'deploy/vm/restore-databases.py');m=importlib.util.module_from_spec(s);s.loader.exec_module(m);m.closed_target(d['installationId'])`]);
+from pathlib import Path
+d=json.loads(Path('/var/lib/crew/deployment.json').read_text());s=importlib.util.spec_from_file_location('owned_closed',Path(d['release'])/'deploy/vm/restore-databases.py');m=importlib.util.module_from_spec(s);s.loader.exec_module(m);m.closed_target(d['installationId'])`]);
+        await writeFile(join(runDirectory,'restore-consumer-closure.log'),closed.stdout+'\n'+closed.stderr,{mode:0o600});
         assert.equal(closed.exitCode,0,'Consumers must remain closed after SQL activation');
         const started=await vm.exec([deployment.runtime+'/node',deployment.release+'/tests/proof/ubuntu-systemd/restore-services.mjs','start'],
           {signal:AbortSignal.timeout(360000)});
