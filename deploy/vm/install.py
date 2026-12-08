@@ -178,22 +178,26 @@ def main():
         content = template.read_text().replace('/opt/crew/current', str(release_path)).replace('/opt/crew/runtime/bin', str(runtime_path))
         write('etc/systemd/system/' + template.name, content.encode())
     inventory = rendered_inventory(templates, str(args.installation_id), managed)
+    capture_backend_conditions = (b'[Unit]\nConditionPathExists=|!/var/lib/crew/backup-capture/inhibit\n'
+                                  b'ConditionPathExists=|/run/crew-backup-capture/hold.env\n')
     for name, role in roles['services'].items():
         if role['workspace']:
             write('etc/systemd/system/' + name + '.d/workspace-filesystem.conf',
                 b'[Unit]\nRequires=crew-workspace-filesystem.service\nAfter=crew-workspace-filesystem.service\n')
         if role['role'] not in {'auxiliary', 'operator', 'maintenance'}:
             write('etc/systemd/system/' + name + '.d/capture-inhibit.conf',
-                b'[Unit]\nConditionPathExists=!/var/lib/crew/backup-capture/inhibit\n')
+                capture_backend_conditions if role['role'] in {'backend', 'temporal', 'execution', 'storage'}
+                else b'[Unit]\nConditionPathExists=!/var/lib/crew/backup-capture/inhibit\n')
         if role['role'] == 'storage':
             write('etc/systemd/system/' + name + '.d/consumer-order.conf',
                 ('[Unit]\nBefore=' + ' '.join(stopped_units(inventory)) + '\n').encode())
     write('usr/lib/sysusers.d/crew.conf', (templates / 'crew-accounts.conf').read_bytes())
     write('usr/lib/tmpfiles.d/crew.conf', (templates / 'crew-directories.conf').read_bytes())
+    write('usr/lib/tmpfiles.d/crew-broker-scopes.conf', (templates / 'crew-broker-scopes.conf').read_bytes())
     write('etc/systemd/user/crew-docker.service',
         (templates / 'crew-docker.user-unit').read_text().replace('/opt/crew/runtime/bin', str(runtime_path)).encode())
     write('etc/systemd/system/user@2001.service.d/crew-delegate.conf',
-        b'[Unit]\nConditionPathExists=!/var/lib/crew/backup-capture/inhibit\n[Service]\nDelegate=cpu cpuset io memory pids\n')
+        capture_backend_conditions + b'[Service]\nDelegate=cpu cpuset io memory pids\n')
     write('etc/crew/public/service-inventory.json', (json.dumps(inventory, sort_keys=True, indent=2) + '\n').encode())
     write('etc/apparmor.d/crew-rootlesskit', f'''abi <abi/4.0>,
 include <tunables/global>
@@ -206,6 +210,7 @@ include <tunables/global>
         'data-root': '/var/lib/crew/execution/docker',
         'exec-root': '/run/user/2001/docker-exec',
         'exec-opts': ['native.cgroupdriver=systemd'],
+        'features': {'containerd-snapshotter': False},
         'log-driver': 'local', 'log-opts': {'max-size': '10m', 'max-file': '3'},
         'live-restore': False}, sort_keys=True) + '\n').encode())
     # Public, non-secret Caddy configuration. Immediate flushing preserves SSE;

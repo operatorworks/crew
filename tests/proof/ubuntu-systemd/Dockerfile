@@ -9,10 +9,10 @@ COPY kernel /boot/vmlinuz-virt
 COPY sandboxd /usr/bin/sandboxd
 COPY payload /
 COPY accounts.py rootless.py workspace-filesystem.py service_inventory.py capture-files.py temporal.py container.tar /opt/crew-owned-proof/
-RUN printf '#!/bin/sh\nexec /sbin/init\n' > /init && chmod 0755 /init /usr/bin/sandboxd \
+RUN printf '#!/bin/sh\nset -eu\nmount --make-rshared /\nexec /sbin/init\n' > /init && chmod 0755 /init /usr/bin/sandboxd \
     && for directory in /lib/modules/*; do depmod -a "${directory##*/}"; done \
     && printf '[Unit]\nDescription=Owned Gondolin control agent\nAfter=systemd-udev-trigger.service\n[Service]\nType=simple\nExecStart=/usr/bin/sandboxd\n[Install]\nWantedBy=multi-user.target\n' > /etc/systemd/system/sandboxd.service \
     && systemctl enable sandboxd.service \
     && ln -sf /dev/null /etc/systemd/system/serial-getty@ttyAMA0.service \
-    && rm -f /etc/machine-id && touch /etc/machine-id \
+    && rm -f /etc/machine-id /var/lib/dbus/machine-id && touch /etc/machine-id \
     && dpkg-query -W > /opt/crew-owned-proof/packages.tsv

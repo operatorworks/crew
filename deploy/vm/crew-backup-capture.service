@@ -1,0 +1,19 @@
+[Unit]
+Description=Crew reference backup capture
+After=local-fs.target postgresql.service network-online.target
+Wants=postgresql.service network-online.target
+RequiresMountsFor=/srv/crew-data
+ConditionPathExists=/etc/crew/backup-operator.mjs
+OnFailure=crew-backup-alert.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/crew/current
+LoadCredential=backup-operator.mjs:/etc/crew/backup-operator.mjs
+ExecStart=/opt/crew/runtime/bin/node src/service/reference-capture-cli.ts scheduled ${CREDENTIALS_DIRECTORY}/backup-operator.mjs
+UMask=0077
+TimeoutStartSec=infinity
+TimeoutStopSec=infinity
+KillMode=control-group
+NoNewPrivileges=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

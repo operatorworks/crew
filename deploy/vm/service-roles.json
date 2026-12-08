@@ -1,17 +1,66 @@
 {
   "version": 1,
   "services": {
-    "crew-backup-drain.service": { "role": "maintenance", "workspace": true },
-    "crew-backup-upload.service": { "role": "auxiliary", "workspace": false },
-    "crew-broker.service": { "role": "backend", "workspace": true },
-    "crew-caddy.service": { "role": "auxiliary", "workspace": false },
-    "crew-coding.service": { "role": "application", "workspace": true },
-    "crew-gateway.service": { "role": "application", "workspace": false },
-    "crew-notifications.service": { "role": "application", "workspace": false },
-    "crew-runtime.service": { "role": "backend", "workspace": true },
-    "crew-temporal.service": { "role": "temporal", "workspace": false },
-    "crew-workspace-allocator.service": { "role": "backend", "workspace": true },
-    "crew-workspace-filesystem.service": { "role": "storage", "workspace": false }
+    "crew-backup-alert.service": {
+      "role": "auxiliary",
+      "workspace": false
+    },
+    "crew-backup-capture.service": {
+      "role": "operator",
+      "workspace": false
+    },
+    "crew-backup-drain.service": {
+      "role": "maintenance",
+      "workspace": true
+    },
+    "crew-backup-recover.service": {
+      "role": "operator",
+      "workspace": false
+    },
+    "crew-backup-status.service": {
+      "role": "operator",
+      "workspace": false
+    },
+    "crew-backup-upload.service": {
+      "role": "auxiliary",
+      "workspace": false
+    },
+    "crew-broker.service": {
+      "role": "backend",
+      "workspace": true
+    },
+    "crew-caddy.service": {
+      "role": "auxiliary",
+      "workspace": false
+    },
+    "crew-coding.service": {
+      "role": "application",
+      "workspace": true
+    },
+    "crew-gateway.service": {
+      "role": "application",
+      "workspace": false
+    },
+    "crew-notifications.service": {
+      "role": "application",
+      "workspace": false
+    },
+    "crew-runtime.service": {
+      "role": "backend",
+      "workspace": true
+    },
+    "crew-temporal.service": {
+      "role": "temporal",
+      "workspace": false
+    },
+    "crew-workspace-allocator.service": {
+      "role": "backend",
+      "workspace": true
+    },
+    "crew-workspace-filesystem.service": {
+      "role": "storage",
+      "workspace": false
+    }
   },
   "execution": {
     "account": "crew-execution",

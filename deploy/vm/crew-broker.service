@@ -20,7 +20,7 @@ TimeoutStopSec=180s
 ProtectSystem=strict
 ProtectHome=true
 ProtectKernelTunables=true
-ReadWritePaths=/var/lib/crew/broker /var/lib/crew/workspaces /sys/fs/cgroup/system.slice/crew-broker.service /run/crew-broker
+ReadWritePaths=/var/lib/crew/broker /var/lib/crew/workspaces /sys/fs/cgroup/crew-broker /sys/fs/cgroup/system.slice/crew-broker.service /run/crew-broker
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 
 [Install]

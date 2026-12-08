@@ -6,17 +6,50 @@ import os
 from pathlib import Path
 import re
 import stat
+import struct
 import subprocess
 import tempfile
+
+
+def service_credential(path, info):
+    """Ubuntu systemd uses Root-owned 0440 files with a named-user ACL.
+    Accept that sealed copy only; ordinary input files remain owner-only.
+    """
+    directory = os.environ.get('CREDENTIALS_DIRECTORY')
+    if not directory:
+        return False
+    directory = Path(directory)
+    if directory.parent != Path('/run/credentials') or path.parent != directory or directory.resolve() != directory:
+        return False
+    try:
+        parent = directory.lstat()
+        if (not stat.S_ISDIR(parent.st_mode) or (parent.st_uid, parent.st_gid) != (0, 0)
+                or stat.S_IMODE(parent.st_mode) != 0o550 or (info.st_uid, info.st_gid) != (0, 0)
+                or stat.S_IMODE(info.st_mode) != 0o440 or info.st_nlink != 1 or info.st_dev != parent.st_dev
+                or not os.statvfs(directory).f_flag & os.ST_RDONLY):
+            return False
+        for target, permission in ((directory, 5), (path, 4)):
+            data = os.getxattr(target, 'system.posix_acl_access', follow_symlinks=False)
+            if len(data) != 44 or struct.unpack_from('<I', data)[0] != 2:
+                return False
+            entries = [struct.unpack_from('<HHI', data, offset) for offset in range(4, len(data), 8)]
+            expected = {(1, permission, 0xffffffff), (2, permission, os.geteuid()), (4, 0, 0xffffffff),
+                        (16, permission, 0xffffffff), (32, 0, 0xffffffff)}
+            if len(set(entries)) != 5 or set(entries) != expected:
+                return False
+        named = path.lstat()
+        return named.st_dev == info.st_dev and named.st_ino == info.st_ino and not stat.S_ISLNK(named.st_mode)
+    except OSError:
+        return False
 
 
 def credentials(path):
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd) as stream:
         info = os.fstat(stream.fileno())
-        if (not stat.S_ISREG(info.st_mode) or info.st_size > 16384
-                or info.st_uid not in (0, os.geteuid()) or info.st_mode & 0o077):
-            raise ValueError('Temporal credentials require an owner-only regular file')
+        private = info.st_uid in (0, os.geteuid()) and not info.st_mode & 0o077
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 16384 or not (private or service_credential(path, info)):
+            raise ValueError('Temporal credentials require a private file or sealed service credential')
         value = json.load(stream)
     if set(value) != {'version', 'port', 'user', 'password', 'persistenceDatabase', 'visibilityDatabase'}:
         raise ValueError('Unexpected Temporal credential fields')

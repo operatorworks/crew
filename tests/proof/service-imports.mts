@@ -12,7 +12,9 @@ export function createProofPackageStager(input:{repository:URL;stage(path:string
   const metadataSchema=z.object({name:z.string(),dependencies:z.record(z.string(),z.string()).optional()});
   async function copy(directory:string,destination:string){
     for(const entry of await readdir(directory,{withFileTypes:true})){
-      if(entry.name==='node_modules'||entry.name.startsWith('.'))continue;
+      // Published runtime data can be hidden (pi-ai imports .manifest.json).
+      // Preserve package bytes; only dependencies and VCS data are separate.
+      if(entry.name==='node_modules'||entry.name==='.git')continue;
       const path=join(directory,entry.name),target=destination+'/'+entry.name;
       if(entry.isDirectory())await copy(path,target);
       else {assert(entry.isFile(),'Proof packages cannot contain symbolic links or special entries');await input.stage(target,await readFile(path));}

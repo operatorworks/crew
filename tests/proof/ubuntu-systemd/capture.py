@@ -65,7 +65,7 @@ private = Path(plan['poolPath']) / 'uncommitted-private'
 private_before = (private.read_bytes(), private.stat().st_ino)
 run('/usr/bin/python3', str(base / 'workspace-filesystem.py'), 'unmount', '--plan', str(plan_path), '--apply')
 # Real committed WAL with no live connection, in an explicit SDK subtree.
-sdk = Path('/var/lib/crew/worker/jobs'); sdk.mkdir(mode=0o700)
+sdk = Path('/var/lib/crew/worker/jobs'); sdk.mkdir(mode=0o700, exist_ok=True)
 os.chown(sdk, 2002, 2002)
 run('runuser', '--user', 'crew-worker', '--', '/usr/bin/python3', '-c',
     'import os,sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute("PRAGMA journal_mode=WAL"); '

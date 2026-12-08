@@ -6,8 +6,10 @@ import { exportOciRootfs } from '../../../node_modules/@earendil-works/gondolin/
 import { createRootfsImage } from '../../../node_modules/@earendil-works/gondolin/dist/src/alpine/utils.js';
 import { computeAssetBuildId } from '../../../node_modules/@earendil-works/gondolin/dist/src/assets.js';
 
-const [output, pinned, image] = process.argv.slice(2);
+const [output, pinned, image, size = '8192'] = process.argv.slice(2);
 assert.ok(output && pinned && /^sha256:[a-f0-9]{64}$/.test(image));
+assert.ok(['8192', '16384'].includes(size));
+const sizeMb = Number(size);
 const assets = output + '/assets', root = output + '/root';
 fs.mkdirSync(assets); fs.mkdirSync(root);
 let ownership = [], modes = [];
@@ -28,7 +30,7 @@ const ociSource = exportOciRootfs({ arch, image, runtime: 'docker', pullPolicy: 
     assert.ok(fs.statSync(inventory).size <= 32 * 1024 ** 2, 'Owned image inventory exceeds its bound');
     modes = JSON.parse(fs.readFileSync(inventory, 'utf8'));
   } });
-createRootfsImage('mke2fs', assets + '/rootfs.ext4', root, 'crew-ubuntu-proof', 8192, ownership);
+createRootfsImage('mke2fs', assets + '/rootfs.ext4', root, 'crew-ubuntu-proof', sizeMb, ownership);
 // Non-Root tar extraction strips setuid bits. Restore the exact package modes
 // in the owned disk image, never on files in the shared host filesystem.
 const commands = modes.map(entry => {
@@ -42,6 +44,10 @@ try {
   execFileSync('debugfs', ['-w', '-f', output + '/modes.debugfs', assets + '/rootfs.ext4'],
     { stdio: ['ignore', modeLog, modeLog] });
 } finally { fs.closeSync(modeLog); }
+// Gondolin's scratch-image helper disables the journal. These Ubuntu guests
+// keep service state across kernel restarts, so use normal ext4 recovery.
+execFileSync('tune2fs', ['-j', assets + '/rootfs.ext4'], { stdio: 'pipe' });
+execFileSync('e2fsck', ['-fn', assets + '/rootfs.ext4'], { stdio: 'pipe' });
 const stock = JSON.parse(fs.readFileSync(pinned + '/manifest.json', 'utf8'));
 for (const key of ['kernel', 'initramfs']) fs.copyFileSync(pinned + '/' + stock.assets[key], assets + '/' + stock.assets[key]);
 const names = { kernel: stock.assets.kernel, initramfs: stock.assets.initramfs, rootfs: 'rootfs.ext4' }, checksums = {};
@@ -51,7 +57,7 @@ for (const [key, name] of Object.entries(names)) {
   checksums[key] = hash.digest('hex');
 }
 const manifest = { version: 1, buildId: computeAssetBuildId({ checksums, arch }),
-  config: { arch, distro: 'alpine', oci: { image, pullPolicy: 'never' }, rootfs: { sizeMb: 8192 } },
+  config: { arch, distro: 'alpine', oci: { image, pullPolicy: 'never' }, rootfs: { sizeMb } },
   ociSource, buildTime: new Date().toISOString(), assets: names, checksums };
 fs.writeFileSync(assets + '/manifest.json', JSON.stringify(manifest, null, 2) + '\n', { flag: 'wx' });
 console.log(JSON.stringify({ buildId: manifest.buildId, ownershipEntries: ownership.length }));

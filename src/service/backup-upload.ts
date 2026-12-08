@@ -9,20 +9,11 @@ import { DeleteObjectCommand,GetObjectCommand,HeadObjectCommand,ListObjectVersio
 import { Upload } from "@aws-sdk/lib-storage";
 import { z } from "zod";
 import { withJobWorkerLock } from "./job-worker-lock.ts";
+import { backupPayload, backupUploadConfiguration, backupUploadReceipt as uploadReceipt, backupStoredObject as storedObject, backupVersionId as versionId } from "./backup-contract.ts";
 
-const execute=promisify(execFile),absolute=z.string().startsWith("/"),digest=z.string().regex(/^[a-f0-9]{64}$/);
-export const backupPayload=z.strictObject({version:z.literal(1),backupId:z.uuid(),createdAt:z.iso.datetime({offset:true}),
-  bytes:z.int().positive().max(1024**4),sha256:digest,keyId:digest});
-export const backupUploadConfiguration=z.strictObject({version:z.literal(1),installationId:z.uuid(),
-  region:z.string().regex(/^[a-z]{3}[1-9]$/),bucket:z.string().regex(/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/),
-  credentialsFile:absolute,verificationKeyFile:absolute,cryptoHelper:absolute,lockHelper:absolute,outbox:absolute,receipts:absolute});
+const execute=promisify(execFile);
 const spacesCredentials=z.strictObject({accessKeyId:z.string().regex(/^[A-Za-z0-9_-]{8,128}$/),
   secretAccessKey:z.string().regex(/^[A-Za-z0-9+/=_-]{16,256}$/)});
-const versionId=z.string().min(1).max(1024).refine(value=>value!=="null");
-const storedObject=z.strictObject({key:z.string(),versionId,bytes:z.int().nonnegative(),sha256:digest});
-const uploadReceipt=z.strictObject({version:z.literal(1),installationId:z.uuid(),backup:backupPayload,
-  objects:z.tuple([storedObject,storedObject]),verifiedAt:z.iso.datetime(),
-  retirement:z.strictObject({requestedAt:z.iso.datetime(),completedAt:z.iso.datetime().nullable()}).optional()});
 type Backup=z.infer<typeof backupPayload>;
 type Configuration=z.infer<typeof backupUploadConfiguration>;
 

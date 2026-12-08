@@ -10,8 +10,10 @@ assert library.syscall(444,0,0,1)>=4
 PY
 mountpoint -q /sys/kernel/security || mount -t securityfs securityfs /sys/kernel/security
 grep -q apparmor /sys/kernel/security/lsm
+if [[ ${1:-} != finish-reboot ]]; then
 python3 /opt/crew-owned-proof/accounts.py --root / --apply
 python3 /opt/crew-owned-proof/accounts.py --root / --apply
+python3 /opt/crew-owned-proof/temporal-credentials.py
 python3 /opt/crew-owned-proof/storage.py
 python3 /opt/crew-owned-proof/rootless.py --subuid-start 1048576 --subgid-start 1048576 --apply
 python3 /opt/crew-owned-proof/rootless.py --subuid-start 1048576 --subgid-start 1048576 --apply
@@ -54,7 +56,39 @@ runuser --user crew-execution -- env -i PATH=/usr/bin:/bin XDG_RUNTIME_DIR=/run/
 systemctl stop user@2001.service
 python3 /opt/crew-owned-proof/restore-storage.py
 python3 /opt/crew-owned-proof/authority-import.py
+"$runtime/node" /opt/crew-owned-proof/authority-programs/tests/proof/ubuntu-systemd/capture-host.mts
 python3 /opt/crew-owned-proof/capture.py
+"$runtime/node" /opt/crew-owned-proof/authority-programs/tests/proof/ubuntu-systemd/capture-artifacts.mts
+"$runtime/node" /opt/crew-owned-proof/authority-programs/tests/proof/ubuntu-systemd/capture-operator.mts
+if [[ ${1:-} == live || ${1:-} == live-reboot ]]; then
+  "$runtime/node" /opt/crew-owned-proof/capture-live.mjs
+  systemctl start crew-backup-status.service crew-backup-recover.service
+  systemctl start crew-backup-capture.service
+  systemctl start crew-backup-status.service crew-backup-recover.service
+  python3 - <<'PY'
+import json,os,subprocess
+from pathlib import Path
+base=Path('/opt/crew-owned-proof')
+evidence=json.loads((base/'live-source-evidence.json').read_text())
+records=[json.loads((path/'sealed.json').read_text()) for path in Path('/var/lib/crew/backup-capture/runs').iterdir()]
+assert len(records)==2 and len({record['generation'] for record in records})==2
+assert evidence['generation'] in {record['generation'] for record in records}
+for name in ['capture','recover','status']:
+ result=subprocess.run(['systemctl','show','crew-backup-'+name+'.service','--property=Result,ExecMainStatus'],capture_output=True,text=True,check=True)
+ assert 'Result=success' in result.stdout and 'ExecMainStatus=0' in result.stdout
+evidence.update(actualCaptureRecoverStatusUnits=True,secondGenerationSealedByInstalledCli=True)
+with (base/'live-source-evidence.json').open('w') as f:
+ os.fchmod(f.fileno(),0o600);json.dump(evidence,f)
+PY
+  python3 /opt/crew-owned-proof/capture-interruption.py
+  if [[ ${1:-} == live-reboot ]]; then
+    python3 /opt/crew-owned-proof/capture-interruption.py prepare-reboot
+    exit 0
+  fi
+fi
+else
+  python3 /opt/crew-owned-proof/capture-interruption.py finish-reboot
+fi
 python3 - <<'PY'
 import json
 from pathlib import Path
@@ -63,7 +97,15 @@ runtime=json.loads((base/'runtime-evidence.json').read_text())
 storage=json.loads((base/'storage-evidence.json').read_text())
 authorities=json.loads((base/'authority-evidence.json').read_text())
 capture=json.loads((base/'capture-evidence.json').read_text())
+host_lifecycle=json.loads((base/'host-lifecycle-evidence.json').read_text())
+host_artifacts=json.loads((base/'host-artifact-evidence.json').read_text())
+operator_guards=json.loads((base/'operator-guard-evidence.json').read_text())
+temporal_credentials=json.loads((base/'temporal-credential-evidence.json').read_text())
 assert storage['poolDevice']!=storage['dataDevice']!=storage['rootDevice']
-print(json.dumps({'runtime':runtime,'storage':storage,'authorities':authorities,'capture':capture,'workerSocketDenied':True,
- 'bootId':Path('/proc/sys/kernel/random/boot_id').read_text().strip()}))
+result={'runtime':runtime,'storage':storage,'authorities':authorities,'capture':capture,'hostLifecycle':host_lifecycle,'hostArtifacts':host_artifacts,'operatorGuards':operator_guards,'temporalCredentials':temporal_credentials,'workerSocketDenied':True,
+ 'bootId':Path('/proc/sys/kernel/random/boot_id').read_text().strip(),
+ 'machineId':Path('/etc/machine-id').read_text().strip()}
+live=base/'live-source-evidence.json'
+if live.exists(): result['liveSource']=json.loads(live.read_text())
+print(json.dumps(result))
 PY

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { createReadStream } from 'node:fs';
 import { mkdtemp, readFile, readdir, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
@@ -8,14 +9,19 @@ import { VM, createHttpHooks } from '@earendil-works/gondolin';
 import { z } from 'zod';
 import { createProofPackageStager, stageServiceImports } from '../service-imports.mts';
 
-const [directory, qemuPath] = process.argv.slice(2).map(value => resolve(value));
+const arguments_=process.argv.slice(2);
+const [directory, qemuPath, fixtureDirectory] = arguments_.slice(0,3).map(value => resolve(value));
+const extra=arguments_.slice(3),reboot=extra[0]==='--reboot';
+assert.ok(extra.length===0 || extra.length===1 && reboot);
+assert.ok(!reboot || fixtureDirectory);
 assert.ok(directory && qemuPath); assert.equal(process.versions.node, '24.22.3');
 process.env.PATH = dirname(qemuPath) + ':' + (process.env.PATH ?? '');
 const runDirectory=await mkdtemp(join(directory,'qualification-'));
 const hashBytes=(bytes:Buffer)=>createHash('sha256').update(bytes).digest('hex');
-const names=['Dockerfile','build.py','assemble.mjs','host.mts','guest.sh','storage.py','restore-storage.py','authority-import.py','authority-adopt.mts','capture.py','capture.mts'];
+const names=['Dockerfile','build.py','assemble.mjs','host.mts','guest.sh','storage.py','restore-storage.py','authority-import.py','authority-adopt.mts','capture.py','capture.mts','capture-host.mts','capture-artifacts.mts','capture-operator.mts','capture-live.mjs','capture-interruption.py','broker-diagnostic.mjs','runtime-diagnostic.mjs','temporal-credentials.py'];
 const inputs=new Map(await Promise.all(names.map(async name=>[name,await readFile(new URL(name,import.meta.url))] as const)));
 const provenance=z.object({installationCommit:z.string().regex(/^[a-f0-9]{40}$/),
+  fullRelease:z.boolean().default(false),
   inputs:z.record(z.string().regex(/^(?:deploy\/vm|tests\/proof\/ubuntu-systemd)\/[a-zA-Z0-9._-]+$/),z.string().regex(/^[a-f0-9]{64}$/))})
   .parse(JSON.parse(await readFile(join(directory,'provenance.json'),'utf8')));
 for(const [path,digest] of Object.entries(provenance.inputs))
@@ -27,14 +33,66 @@ for (const key of ['kernel','initramfs','rootfs']) {
   for await(const chunk of createReadStream(join(directory,'assets',manifest.assets[key])))hash.update(chunk);
   assert.equal(hash.digest('hex'),manifest.checksums[key]);
 }
+const imageFixture=z.object({imageId:z.string().regex(/^sha256:[a-f0-9]{64}$/),archive:z.string().startsWith('/'),
+  archiveSha256:z.string().regex(/^[a-f0-9]{64}$/),inputs:z.record(z.string(),z.string().regex(/^[a-f0-9]{64}$/)),
+  checkoutInputs:z.object({inputs:z.array(z.object({path:z.string(),digest:z.string().regex(/^[a-f0-9]{64}$/)}))}).optional()});
+const liveImages:Record<string,z.infer<typeof imageFixture>>={};
+if(fixtureDirectory){
+  assert.equal(provenance.fullRelease,true,'Live services require an actual complete immutable installation');
+  for(const name of ['tools','proxy']){
+    const fixture=imageFixture.parse(JSON.parse(await readFile(join(fixtureDirectory,name+'-image.json'),'utf8')));
+    const hash=createHash('sha256');for await(const chunk of createReadStream(fixture.archive))hash.update(chunk);
+    assert.equal(hash.digest('hex'),fixture.archiveSha256);
+    for(const [path,digest] of [...Object.entries(fixture.inputs),...(fixture.checkoutInputs?.inputs.map(x=>[x.path,x.digest] as const)??[])])
+      assert.equal(hashBytes(await readFile(new URL('../../../'+path,import.meta.url))),digest,'Owned image source changed: '+path);
+    liveImages[name]=fixture;
+  }
+}
 async function birth(pid:number) {
   try {const text=await readFile(`/proc/${pid}/stat`,'utf8');return text.slice(text.lastIndexOf(')')+2).split(' ')[19];}
   catch(error){if(error instanceof Error && 'code' in error && error.code==='ENOENT')return null;throw error;}
 }
-const guests:Array<{vm:VM;pid:number|null;birth:string|null}>=[];
+type ProcessBirth={pid:number;birth:string};
+type GuestOptions=NonNullable<Parameters<typeof VM.create>[0]>;
+type Guest={vm:VM;pid:number|null;birth:string|null;options:GuestOptions;disk:string|null;history:ProcessBirth[]};
+const guests:Guest[]=[],reboots:Array<{before:ProcessBirth;after:ProcessBirth;oldBootId:string;newBootId:string;machineId:string;disk:string}>=[];
+async function recordGuest(guest:Guest){
+  guest.pid=z.int().positive().parse(guest.vm.getHostPid());guest.birth=await birth(guest.pid);assert.ok(guest.birth);
+  if(guest.disk){
+    const args=(await readFile(`/proc/${guest.pid}/cmdline`,'utf8')).split('\0');
+    assert.ok(args.some(value=>value.startsWith('file='+guest.disk+',format=qcow2,')),'Selected owned disk must be attached');
+  }
+  guest.history.push({pid:guest.pid,birth:guest.birth});
+}
 const authorityObservation=z.object({realLauncherUid:z.int(),closedFloorImported:z.literal(true),sameTaskReplayNoWrite:z.literal(true),
   ordinarySuccessorAdopted:z.literal(true),staleImportPreservedNewerBytes:z.literal(true),lineageDigest:z.string().regex(/^[a-f0-9]{64}$/)});
-const evidence=z.object({bootId:z.uuid(),workerSocketDenied:z.literal(true),
+const evidence=z.object({bootId:z.uuid(),machineId:z.string().regex(/^[a-f0-9]{32}$/),workerSocketDenied:z.literal(true),
+  temporalCredentials:z.object({actualSystemdServiceCredentialAccepted:z.literal(true),ordinaryPrivateFileAccepted:z.literal(true),
+    ordinaryGroupAndWorldReadableRejected:z.literal(true),sealedReadonlyAclAccepted:z.literal(true),
+    missingServiceContextRejected:z.literal(true),writableCredentialMountRejected:z.literal(true),aclGrantingAnotherServiceRejected:z.literal(true)}),
+  liveSource:z.object({installedSourceFactory:z.literal(true),installationCommit:z.string().regex(/^[a-f0-9]{40}$/),
+    actualBrokerRuntimeAllocatorAndTemporal:z.literal(true),actualRuntimeDirectoryBoundary:z.literal(true),privateExportRefusedBeforeMaintenance:z.literal(true),actualWorkerUidSqlDrainer:z.literal(true),matchingCaptureSealed:z.literal(true),
+    sourceAutomaticallyResumed:z.literal(true),recoveryReplayIdle:z.literal(true),missedAndPendingClear:z.literal(true),
+    actualCaptureRecoverStatusUnits:z.literal(true),secondGenerationSealedByInstalledCli:z.literal(true),
+    coldServicesAfterInterruptedCaptureRecovered:z.literal(true),
+    actualVmRebootRecovery:z.literal(true).optional(),
+    workload:z.literal('empty_coding_workload'),activeNativeAndWatchWorkload:z.literal('not_exercised'),generation:z.uuid()}).optional(),
+  operatorGuards:z.object({actualSqlAndFence:z.literal(true),directFreezeCaptureResumeRefusedBeforeMutation:z.literal(true),
+    sourceOperatorCannotAcceptRestore:z.literal(true),foreignHoldPreserved:z.literal(true),statusReportsHeldAndMissed:z.literal(true),
+    unknownDatabaseClientRefused:z.literal(true),controllerRequiresItsActualKernelDatabaseLock:z.literal(true),liveSourceCoordinator:z.literal('not_exercised')}),
+  hostArtifacts:z.object({actualAgeAndEd25519:z.literal(true),artifactBoundaryOnly:z.literal(true),
+    sourceSqlCoordinator:z.literal('not_exercised'),remoteReceipts:z.literal('owned_fixture_inputs'),
+    originalSnapshotTimePreserved:z.literal(true),missingSigningKeyPreservesRaw:z.literal(true),authenticationNeedsOnlyPublicKey:z.literal(true),
+    actualUploaderDirectoryLockHonored:z.literal(true),corruptCipherAndForeignReceiptPreventDeletion:z.literal(true),
+    twoVerifiedLocalBundlesRetained:z.literal(true),unuploadedAndUnreleasedPreserved:z.literal(true),pruneReplaySafe:z.literal(true),
+    sameDeviceDifferentMountRefusedBeforeCapture:z.literal(true),actualPartialDeletionRecoveredByNewHelperProcess:z.literal(true),
+    partialCleanupRequiresTwoOtherVerifiedBundles:z.literal(true)}),
+  hostLifecycle:z.object({physicalHostPrimitive:z.literal(true),sqlHoldOrchestrator:z.literal('not_exercised'),
+    ownInhibitReplay:z.literal(true),foreignInhibitPreserved:z.literal(true),actualPid1WorkspaceStopAndStart:z.literal(true),
+    uncommittedBytesAndInodePreserved:z.literal(true),additionalDedicatedServiceStoppedAndResumed:z.literal(true),
+    unregisteredWorkerAccountRefused:z.literal(true),unregisteredRootRuntimeRefused:z.literal(true),unrelatedOpaqueMappingAllowed:z.literal(true),sourceLockHeldThroughout:z.literal(true),helperRetainsLockAfterParentScopeCloses:z.literal(true),
+    cleanupControlJobJoined:z.literal(true),foreignActiveCleanupEnvironmentRefused:z.literal(true),
+    foreignActiveBackendPermissionRefused:z.literal(true),backendPermissionRemovedBeforeClosure:z.literal(true),applicationStopLeavesStorageAvailable:z.literal(true)}),
   capture:z.object({actualThreeDatabaseRestore:z.literal(true),officialTemporalSchemas:z.literal(true),
     rawImageBytesAndInnerInodePreserved:z.literal(true),closedSdkWalRestored:z.literal(true),
     frozenTimestampPreserved:z.literal(true),sourceRemainsFrozen:z.literal(true),generation:z.uuid(),
@@ -57,17 +115,33 @@ const pipelineInputs=Object.fromEntries(await Promise.all(['tests/proof/service-
 try {
   for(let index=0;index<2;index++){
     const {httpHooks}=createHttpHooks({allowedHosts:[]});
-    const vm=await VM.create({sandbox:{vmm:'qemu',qemuPath,accel:'kvm',cpu:'host',imagePath:join(directory,'assets'),
+    const disk=reboot?join(runDirectory,`guest-${index}.qcow2`):null;
+    if(disk)execFileSync(join(dirname(qemuPath),'qemu-img'),['create','-f','qcow2','-F','raw','-b',join(directory,'assets',manifest.assets.rootfs),disk],{stdio:'pipe'});
+    const options:GuestOptions={sandbox:{vmm:'qemu',qemuPath,accel:'kvm',cpu:'host',imagePath:join(directory,'assets'),
+      ...(disk?{rootDiskPath:disk,rootDiskFormat:'qcow2',rootDiskReadOnly:false,rootDiskDeleteOnClose:false}:{}),
       netEnabled:false,autoRestart:false,debug:true,
       append:`console=${process.arch==='arm64'?'ttyAMA0':'ttyS0'} initramfs_async=1 lsm=lockdown,capability,landlock,yama,apparmor apparmor=1`},
       httpHooks,vfs:null,rootfs:{mode:'cow'},tmpfs:{},env:{},cpus:2,memory:'3G',startTimeoutMs:60000,
-      debugLog:(component,message)=>{if(component==='error')process.stderr.write(message+'\n');}});
-    const guest:{vm:VM;pid:number|null;birth:string|null}={vm,pid:null,birth:null};guests.push(guest);
+      debugLog:(component,message)=>{if(component==='error')process.stderr.write(message+'\n');}};
+    const vm=await VM.create(options);
+    const guest:Guest={vm,pid:null,birth:null,options,disk,history:[]};guests.push(guest);
     await vm.start();
-    guest.pid=z.int().positive().parse(vm.getHostPid());guest.birth=await birth(guest.pid);assert.ok(guest.birth);
+    await recordGuest(guest);
   }
-  for(const {vm} of guests){
-    for(const name of ['guest.sh','storage.py','restore-storage.py','authority-import.py','capture.py']){const bytes=inputs.get(name);assert.ok(bytes);await vm.fs.writeFile('/opt/crew-owned-proof/'+name,bytes);}
+  for(const guest of guests){
+    let vm=guest.vm;
+    for(const name of ['guest.sh','storage.py','restore-storage.py','authority-import.py','capture.py','temporal-credentials.py','capture-interruption.py']){const bytes=inputs.get(name);assert.ok(bytes);await vm.fs.writeFile('/opt/crew-owned-proof/'+name,bytes);}
+    if(fixtureDirectory){
+      const liveProgram=inputs.get('capture-live.mjs');assert.ok(liveProgram);
+      await vm.fs.writeFile('/opt/crew-owned-proof/capture-live.mjs',liveProgram);
+      const brokerDiagnostic=inputs.get('broker-diagnostic.mjs');assert.ok(brokerDiagnostic);
+      await vm.fs.writeFile('/opt/crew-owned-proof/broker-diagnostic.mjs',brokerDiagnostic);
+      const runtimeDiagnostic=inputs.get('runtime-diagnostic.mjs');assert.ok(runtimeDiagnostic);
+      await vm.fs.writeFile('/opt/crew-owned-proof/runtime-diagnostic.mjs',runtimeDiagnostic);
+      await vm.fs.writeFile('/opt/crew-owned-proof/live-images.json',JSON.stringify(Object.fromEntries(Object.entries(liveImages).map(([name,x])=>[name,x.imageId]))));
+      for(const [name,fixture] of Object.entries(liveImages))
+        await vm.fs.writeFile('/opt/crew-owned-proof/'+name+'.tar',createReadStream(fixture.archive));
+    }
     const prefix='/opt/crew-owned-proof/authority-programs';
     const stage=async(path:string,bytes:Buffer)=>{
       const digest=hashBytes(bytes),previous=stagedInputs.get(path);
@@ -76,17 +150,67 @@ try {
     };
     await stage('package.json',await readFile(new URL('package.json',repository)));
     const stagePackage=createProofPackageStager({repository,stage});
-    const paths=['src/service/job-authority-import.ts','tests/proof/ubuntu-systemd/authority-adopt.mts','tests/proof/ubuntu-systemd/capture.mts'];
+    const paths=['src/service/job-authority-import.ts','tests/proof/ubuntu-systemd/authority-adopt.mts','tests/proof/ubuntu-systemd/capture.mts','tests/proof/ubuntu-systemd/capture-host.mts','tests/proof/ubuntu-systemd/capture-artifacts.mts','tests/proof/ubuntu-systemd/capture-operator.mts'];
     for(const path of paths)await stage(path,await readFile(new URL(path,repository)));
     await stageServiceImports({repository,paths,stage,stagePackage});
+    for(const name of ['capture-host.py','capture-files.py','backup-crypto.py','workspace-filesystem.py','service_inventory.py','accounts.py']){
+      const path='deploy/vm/'+name;await stage(path,await readFile(new URL(path,repository)));
+    }
     for(const name of await readdir(new URL('src/service/sql/',repository))){
       assert.match(name,/^[0-9]{3}-[a-z0-9-]+\.sql$/);
       const path='src/service/sql/'+name;await stage(path,await readFile(new URL(path,repository)));
     }
-    const result=await vm.exec(['/bin/bash','/opt/crew-owned-proof/guest.sh'],{signal:AbortSignal.timeout(420000)});
+    let result=await vm.exec(['/bin/bash','/opt/crew-owned-proof/guest.sh',...(fixtureDirectory?[reboot?'live-reboot':'live']:[])],
+      {signal:AbortSignal.timeout(fixtureDirectory?1200000:420000)});
+    if(reboot && result.exitCode===0){
+      await writeFile(join(runDirectory,`guest-${observations.length}-before-reboot.log`),result.stdout+'\n'+result.stderr,{mode:0o600,flag:'wx'});
+      const before=guest.history.at(-1);assert.ok(before && guest.disk);
+      const saved=z.object({bootId:z.uuid(),machineId:z.string().regex(/^[a-f0-9]{32}$/)})
+        .parse(JSON.parse((await vm.fs.readFile('/opt/crew-owned-proof/source-reboot.json')).toString('utf8')));
+      try{const requested=await vm.exec(['/usr/bin/systemctl','reboot','--no-block'],{signal:AbortSignal.timeout(15000)});assert.equal(requested.exitCode,0);}
+      catch(error){
+        await writeFile(join(runDirectory,`guest-${observations.length}-reboot-reply.log`),String(error)+'\n',{mode:0o600,flag:'wx'});
+      }
+      const deadline=Date.now()+60000;
+      while(vm.getHostPid()!==null || await birth(before.pid)===before.birth){
+        assert.ok(Date.now()<deadline,'Original kernel must stop and its QEMU must be reaped');await delay(100);
+      }
+      await vm.close();
+      vm=await VM.create(guest.options);guest.vm=vm;
+      await vm.start();await recordGuest(guest);
+      const after=guest.history.at(-1);assert.ok(after);assert.notEqual(after.birth,before.birth);
+      result=await vm.exec(['/bin/bash','/opt/crew-owned-proof/guest.sh','finish-reboot'],{signal:AbortSignal.timeout(600000)});
+      if(result.exitCode===0){
+        const final=evidence.parse(JSON.parse(result.stdout.trim().split('\n').at(-1)??''));
+        assert.notEqual(final.bootId,saved.bootId);assert.equal(final.machineId,saved.machineId);
+        assert.equal(final.liveSource?.actualVmRebootRecovery,true);
+        reboots.push({before,after,oldBootId:saved.bootId,newBootId:final.bootId,machineId:final.machineId,disk:guest.disk});
+      }
+    }
     await writeFile(join(runDirectory,`guest-${observations.length}.log`),result.stdout+'\n'+result.stderr,{mode:0o600,flag:'wx'});
     if(result.exitCode!==0){
+      const hostDiagnostics=await vm.exec(['/usr/bin/python3','-c',`from pathlib import Path
+import os,subprocess
+directory=Path('/var/lib/crew/backup-capture/diagnostics')
+logs=sorted(directory.glob('host-*.log'),key=lambda p:p.stat().st_mtime_ns)[-8:]
+data=b''.join(p.read_bytes()[-65536:]+b'\\n' for p in logs)
+storage=sorted(Path('/var/lib/crew/install-logs').glob('workspace-storage-*.log'),key=lambda p:p.stat().st_mtime_ns)[-8:]
+data+=b''.join(p.read_bytes()[-16384:]+b'\\n' for p in storage)
+allocator=Path('/var/lib/crew/install-logs/allocator-startup.private.log')
+if allocator.exists(): data+=allocator.read_bytes()[-32768:]+b'\\n'
+broker=Path('/var/lib/crew/install-logs/broker-startup.private.log')
+if broker.exists(): data+=broker.read_bytes()[-65536:]+b'\\n'
+runtime=Path('/var/lib/crew/runtime-state/runtime-startup.private.log')
+if runtime.exists(): data+=runtime.read_bytes()[-65536:]+b'\\n'
+interruption=Path('/opt/crew-owned-proof/source-interruption-observation.json')
+if interruption.exists(): data+=interruption.read_bytes()[-65536:]+b'\\n'
+result=subprocess.run(['journalctl','--no-pager','-n','120','-u','crew-backup-drain.service','-u','crew-broker.service','-u','crew-runtime.service','-u','crew-workspace-allocator.service','-u','crew-workspace-filesystem.service','-u','crew-temporal.service','-u','crew-backup-capture.service','-u','crew-backup-recover.service'],capture_output=True)
+with open('/opt/crew-owned-proof/host-diagnostics.private.log','wb') as f:
+ os.fchmod(f.fileno(),0o600);f.write(data+result.stdout[-65536:])
+`],{signal:AbortSignal.timeout(15000)});
+      assert.equal(hostDiagnostics.exitCode,0,'Private host diagnostic collection failed');
       for(const [label,path] of [['capture','/opt/crew-owned-proof/capture-private.log'],
+        ['host','/opt/crew-owned-proof/host-diagnostics.private.log'],
         ['postgres','/var/log/postgresql/postgresql-16-main.log']]){
         try{
           const bytes=await vm.fs.readFile(path);
@@ -100,33 +224,39 @@ try {
     }
     assert.equal(result.exitCode,0,`Inspect owned guest log in ${runDirectory}`);
     observations.push(evidence.parse(JSON.parse(result.stdout.trim().split('\n').at(-1) ?? '')));
+    if(fixtureDirectory)assert.equal(observations.at(-1)?.liveSource?.installationCommit,provenance.installationCommit);
   }
   assert.notEqual(observations[0].bootId,observations[1].bootId);
+  assert.notEqual(observations[0].machineId,observations[1].machineId);
+  assert.equal(reboots.length,reboot?2:0);
   assert.notEqual(observations[0].storage.privateSha256,observations[1].storage.privateSha256);
   assert.notEqual(observations[0].capture.postgresSystemIdentifier,observations[1].capture.postgresSystemIdentifier);
   assert.equal(observations[0].storage.poolDevice,observations[1].storage.poolDevice);
   for(const {vm} of guests){const result=await vm.exec(['findmnt','-n','/var/lib/crew/workspaces']);assert.equal(result.exitCode,0);}
 } finally {
   const cleanup=await Promise.allSettled(guests.map(async guest=>{
-    const {vm}=guest,pid=guest.pid??vm.getHostPid(),original=guest.birth??(pid?await birth(pid):null);
+    const {vm}=guest,pid=vm.getHostPid(),original=pid?await birth(pid):null;
+    const history=[...guest.history];
+    if(pid && original && !history.some(value=>value.pid===pid && value.birth===original))history.push({pid,birth:original});
     await vm.close();
-    if(pid && original){
-      for(let attempt=0;attempt<100 && await birth(pid)===original;attempt++)await delay(10);
-      assert.notEqual(await birth(pid),original,'Owned QEMU process must be reaped');
+    for(const value of history){
+      for(let attempt=0;attempt<100 && await birth(value.pid)===value.birth;attempt++)await delay(10);
+      assert.notEqual(await birth(value.pid),value.birth,'Every owned QEMU process must be reaped');
     }
   }));
   for(const result of cleanup)if(result.status==='rejected')throw new Error('Owned guest cleanup failed',{cause:result.reason});
   await writeFile(join(runDirectory,'resources.json'),JSON.stringify({
-    guests:guests.map(({pid,birth})=>({pid,birth})),ownedGuestsReaped:true})+'\n',{mode:0o600,flag:'wx'});
+    guests:guests.map(({pid,birth,history,disk})=>({pid,birth,history,disk})),ownedGuestsReaped:true})+'\n',{mode:0o600,flag:'wx'});
 }
 for(const [name,bytes] of inputs)assert.equal(hashBytes(await readFile(new URL(name,import.meta.url))),hashBytes(bytes),'Proof source changed during execution');
 for(const [path,digest] of stagedInputs)assert.equal(hashBytes(await readFile(new URL(path,repository))),digest,'Staged source changed during execution');
 for(const [path,digest] of Object.entries(pipelineInputs))assert.equal(hashBytes(await readFile(new URL(path,repository))),digest,'Staging pipeline changed during execution');
 const result={evidenceDirectory:runDirectory,buildId:manifest.buildId,installationCommit:provenance.installationCommit,
+  fullRelease:provenance.fullRelease,liveFixtureImages:liveImages,
   inputs:Object.fromEntries([...inputs].map(([name,bytes])=>[name,hashBytes(bytes)])),
   stagedInputs:Object.fromEntries(stagedInputs),
   pipelineInputs,
-  guests:guests.map(({pid,birth})=>({pid,birth})),observations,twoIndependentKernels:true,bothPoolsMountedWhileBothGuestsAlive:true,
+  guests:guests.map(({pid,birth,history,disk})=>({pid,birth,history,disk})),reboots,observations,twoIndependentKernels:true,bothPoolsMountedWhileBothGuestsAlive:true,
   ownedGuestsReaped:true,networkEnabled:false,coordinatedInstallationRestore:'not_exercised',jobAdmission:'not_enabled'};
 await writeFile(join(runDirectory,'qualification.json'),JSON.stringify(result,null,2)+'\n',{mode:0o600,flag:'wx'});
 console.log(JSON.stringify(result));

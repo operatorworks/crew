@@ -73,10 +73,11 @@ try:
     daemon = json.loads((root / 'etc/crew/public/docker.json').read_text())
     assert daemon['hosts'] == ['unix:///run/user/2001/docker.sock']
     assert daemon['exec-opts'] == ['native.cgroupdriver=systemd']
+    assert daemon['features'] == {'containerd-snapshotter': False}
     for unit in (root / 'etc/systemd/system').glob('*.service'):
         text = unit.read_text()
         assert '/opt/crew/current' not in text and '/opt/crew/runtime/bin' not in text
-        assert manifest['release'] in text or unit.name == 'crew-caddy.service'
+        assert manifest['release'] in text or unit.name in {'crew-caddy.service', 'crew-backup-alert.service'}
     caddy = subprocess.check_output([runtime / 'caddy', 'adapt', '--config', private / 'public/Caddyfile', '--adapter', 'caddyfile'], stderr=subprocess.DEVNULL)
     adapted = json.loads(caddy)
     assert adapted['admin']['disabled'] is True

@@ -2,6 +2,7 @@
 Description=Crew workspace quota allocator
 RequiresMountsFor=/var/lib/crew/workspaces
 After=local-fs.target
+ConditionPathExists=/etc/crew/workspaces.json
 
 [Service]
 Type=simple

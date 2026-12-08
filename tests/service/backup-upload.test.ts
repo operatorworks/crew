@@ -11,7 +11,8 @@ import { promisify } from "node:util";
 import test,{type TestContext } from "node:test";
 import { S3Client } from "@aws-sdk/client-s3";
 import { z } from "zod";
-import { backupPayload,backupUploadConfiguration,openSpacesClient,retainedBackups,uploadBackupOutbox,uploadSealedBackup } from "../../src/service/backup-upload.ts";
+import { backupPayload,backupUploadConfiguration } from "../../src/service/backup-contract.ts";
+import { openSpacesClient,retainedBackups,uploadBackupOutbox,uploadSealedBackup } from "../../src/service/backup-upload.ts";
 
 const access="CREW_FIXTURE_SPACES_ID",secret="CREW_FIXTURE_SPACES_SECRET_123456789";
 const sha=(value:Buffer|string)=>createHash("sha256").update(value).digest("hex");

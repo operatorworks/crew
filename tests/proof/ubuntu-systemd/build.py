@@ -9,6 +9,7 @@ from pathlib import Path
 import platform
 import shutil
 import subprocess
+import sys
 import uuid
 
 source = Path(__file__).resolve().parents[3]
@@ -18,6 +19,7 @@ parser.add_argument('--installation', required=True, type=Path,
 parser.add_argument('--pinned-assets', required=True, type=Path)
 parser.add_argument('--node', required=True, type=Path)
 parser.add_argument('--output', required=True, type=Path, help='New owned directory')
+parser.add_argument('--full-release', action='store_true', help='Include the verified immutable release for live service journeys')
 args = parser.parse_args()
 assert platform.system() == 'Linux' and os.geteuid() != 0
 assert subprocess.check_output([args.node, '--version'], text=True).strip() == 'v24.22.3'
@@ -81,9 +83,23 @@ with (output / 'build.log').open('wb') as log:
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(installation / relative, target)
     shutil.copytree(installation / runtime, payload / runtime)
+    release_marker = None
+    if args.full_release:
+        sys.dont_write_bytecode = True
+        sys.path.insert(0, str(source / 'deploy/vm'))
+        from install import records
+        release = Path(deployment['release']).relative_to('/')
+        marker = json.loads((installation / release / '.release.json').read_text())
+        assert marker['commit'] == deployment['applicationCommit'] and marker['tree'] == records(installation / release)
+        shutil.copytree(installation / release, payload / release, symlinks=True)
+        release_marker = digest(payload / release / '.release.json')
     for path in [payload, *payload.rglob('*')]:
+        if args.full_release and (path == payload / release or payload / release in path.parents):
+            continue  # Preserve the installer's immutable file/directory modes.
         if not path.is_symlink():
             path.chmod(0o755 if path.is_dir() else path.stat().st_mode & 0o755)
+    if args.full_release:
+        assert marker['tree'] == records(payload / release)
     for name in ['accounts.py', 'rootless.py', 'workspace-filesystem.py', 'service_inventory.py', 'capture-files.py', 'temporal.py']:
         shutil.copyfile(source / 'deploy/vm' / name, context / name)
     shutil.copyfile(Path(__file__).with_name('Dockerfile'), context / 'Dockerfile')
@@ -96,9 +112,11 @@ with (output / 'build.log').open('wb') as log:
     provenance = {'installationCommit': deployment['applicationCommit'], 'installationId': deployment['installationId'],
                   'pinnedImage': stock['buildId'], 'ociImage': image, 'ownedTag': tag,
                   'decompressedModules': count, 'containerArchiveSha256': digest(context / 'container.tar'),
+                  'fullRelease': args.full_release, 'releaseMarkerSha256': release_marker,
                   'inputs': {str(p.relative_to(source)): digest(p) for p in
                              [Path(__file__), Path(__file__).with_name('Dockerfile'), Path(__file__).with_name('assemble.mjs'),
                               *[source / 'deploy/vm' / n for n in ['accounts.py', 'rootless.py', 'workspace-filesystem.py', 'service_inventory.py', 'capture-files.py', 'temporal.py']]]}}
     (output / 'provenance.json').write_text(json.dumps(provenance, indent=2) + '\n')
-    run([args.node, Path(__file__).with_name('assemble.mjs'), output, args.pinned_assets, image])
+    run([args.node, Path(__file__).with_name('assemble.mjs'), output, args.pinned_assets, image,
+         '16384' if args.full_release else '8192'])
 print(json.dumps({'assets': str(output / 'assets'), 'provenance': str(output / 'provenance.json')}))

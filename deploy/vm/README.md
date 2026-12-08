@@ -61,6 +61,10 @@ arguments and shared install output contain no password or raw database errors.
 credentials and writes a mode-0600 runtime config. Only the dedicated Temporal
 account receives those credentials. The explicit `--allow-no-auth` applies to the
 loopback-only frontend; public access is through the authenticated Crew gateway.
+The reader accepts ordinary owner-only input files and systemd's sealed
+Root-owned credential copy. For that copy it verifies the read-only mount and
+exact named-user ACL on both the credential directory and file. Writable copies,
+extra ACL principals and ordinary group/world-readable files are refused.
 Do not expose Temporal ports or add a public Temporal port proxy. Prepare the
 `crew` namespace with seven-day retention before starting application workers.
 
@@ -129,9 +133,25 @@ twice and checks private bytes, permissions, owners and modification times.
 The runtime, broker and workspace control groups are separate from each
 account's primary group. The runtime and coding worker share the control
 API groups required by the service contracts.
+The installed `crew-broker-scopes.conf` tmpfiles policy recreates the private
+`/sys/fs/cgroup/crew-broker` command root and its CPU, memory and process-limit
+controllers at boot. Set the broker's `dispatch.cgroupRoot` to that path. After
+installing on a running VM, apply this nonsecret kernel configuration before
+initializing the broker:
+
+```sh
+systemd-tmpfiles --create /usr/lib/tmpfiles.d/crew-broker-scopes.conf
+```
+
+The broker unit grants write access to this command root; its command scopes
+remain separate from the supervisor's own service cgroup.
 The Root allocator journals live in `/var/lib/crew/workspace-state`; execution
 runtime journals live in `/var/lib/crew/runtime-state`. The allocator's writable
 service paths never grant it a shared journal directory owned by execution.
+The reference daemon explicitly selects the classic image store with
+`containerd-snapshotter: false`. The runtime pins the image configuration ID and
+requires the same ID in container observations. The owned Docker 29 guest probe
+confirmed that the default containerd store exposes manifest IDs instead.
 
 The private servers additionally check the connecting UID with Linux
 `SO_PEERCRED`. Set `clientUids: [2002]` in the runtime and broker configurations
@@ -236,7 +256,8 @@ fence. It proves neither process death nor backup consistency. The capture
 procedure must still drain active work, reconcile interrupted commands, stop all
 writers and Temporal, and then establish the existing recovery freeze before
 capturing matching databases/files. Releasing maintenance is an explicit operator
-decision; the admission primitive does not yet orchestrate a nightly capture.
+decision for this admission primitive. The [reference Source operator](reference-capture.md)
+constructs the coordinated capture and resume workflow around it.
 While held, the watch controller uses only the status endpoint for an existing
 reserved read, commits a completed observation, and retries its physical
 retirement. It creates no additional read or repair cycle. A reservation with
@@ -251,7 +272,8 @@ bound to the active hold in immutable SQL history; deferred constraints prevent
 committing either half without the matching record. Releasing the hold permits
 a model to reconcile those results before proposing more work. Existing uncertain
 effects still require their normal recovery decision. This behavior does not
-provide the full operator drain, nightly capture, or forced-interruption adapter.
+by itself provide a complete capture. The reference operator adds the private
+drainer and physical capture lifecycle.
 
 The private `drainMaintenanceWatches` step handles reservations with no spent
 claim. It binds the exact saved target to the current hold, discards that read,
@@ -261,8 +283,8 @@ continue through their existing deadline and observation/retirement path.
 The drain API has no dispatch capability. If the hold is released during cleanup,
 it can finish only its saved targets and refuses to report a completed held
 drain; it never reserves another read. The hold attribution is immutable, and a
-released identity cannot cancel a later reservation. Scheduled capture and its
-all-writer quiescence checks still require the operator adapter.
+released identity cannot cancel a later reservation. The reference operator
+combines this step with SQL drain and live all-writer closure checks.
 
 ## Prepare the workspace filesystem
 

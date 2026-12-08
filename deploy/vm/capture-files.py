@@ -110,6 +110,18 @@ def json_read(data):
                       parse_constant=lambda _: require(False))
 
 
+def public_configuration(value):
+    for key in ('publicRoots', 'publicFiles'):
+        require(type(value[key]) is list and len(value[key]) <= 1024)
+        for name in value[key]:
+            path = path_value(name)
+            public = path == Path('/etc/crew/public') or Path('/etc/crew/public') in path.parents
+            known = name in ('/var/lib/crew/deployment.json', '/usr/lib/sysusers.d/crew.conf',
+                             '/usr/lib/tmpfiles.d/crew.conf', '/usr/lib/tmpfiles.d/crew-broker-scopes.conf') or bool(re.fullmatch(
+                                 r'/opt/crew/releases/[a-f0-9]{40}/(?:\.release\.json|package(?:-lock)?\.json|deploy/vm/pins\.json)', name))
+            require(public or key == 'publicFiles' and known, 'Private configuration is not exportable')
+
+
 def schema(value):
     fields(value, 'version installationId sourceInstance generation bootId deploymentFile '
            'imageReference postgres workspace stateRoots publicRoots publicFiles diagnosticsDirectory limits')
@@ -150,15 +162,7 @@ def schema(value):
         require(not overlap(path, Path('/etc')) and path not in (Path('/root'), Path('/home'))
                 and not any(path == home or path in home.parents for home in homes),
                 'Private configuration and whole account homes are not state roots')
-    for key in ('publicRoots', 'publicFiles'):
-        require(type(value[key]) is list and len(value[key]) <= 1024)
-        for name in value[key]:
-            path = path_value(name)
-            public = path == Path('/etc/crew/public') or Path('/etc/crew/public') in path.parents
-            known = name in ('/var/lib/crew/deployment.json', '/usr/lib/sysusers.d/crew.conf',
-                             '/usr/lib/tmpfiles.d/crew.conf') or bool(re.fullmatch(
-                                 r'/opt/crew/releases/[a-f0-9]{40}/(?:\.release\.json|package(?:-lock)?\.json|deploy/vm/pins\.json)', name))
-            require(public or key == 'publicFiles' and known, 'Private configuration is not exportable')
+    public_configuration(value)
     path_value(value['diagnosticsDirectory'])
     limits = value['limits']
     fields(limits, 'applicationBytes temporalBytes nativeBytes configurationBytes stateBytes stateFiles')
