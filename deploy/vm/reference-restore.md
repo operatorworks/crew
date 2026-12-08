@@ -274,3 +274,35 @@ This fixture has no remote GitHub destination. It does not qualify remote
 inventory/quarantine, public ingress or complete application recovery. Keep
 those gates separate from this result; never remove a production inhibit on
 this fixture's authority alone.
+
+## Read remote recovery evidence
+
+The trusted credential process can call `JobGitHub.recoveryInventory(repository)`
+to read the complete `codex/crew-` branch prefix and every page of open and closed
+PRs in that repository. It uses the existing fixed GitHub CLI/HTTPS transport,
+refuses redirects, foreign pagination, duplicates and incomplete bounded scans,
+and retains content digests instead of PR titles or bodies. The read recipes
+follow GitHub's [matching-reference API](https://docs.github.com/en/rest/git/refs#list-matching-references)
+and [all-state PR listing](https://docs.github.com/en/rest/pulls/pulls#list-pull-requests).
+The method is absent from model tools and broker IPC. Keep its results in the
+private operator recovery area; they contain repository and job identities.
+
+`reconcileRecoveryGitHub(captured, observed)` compares those observations with
+authenticated captured job/commit/PR evidence. Unknown or changed branches and
+PRs, including jobs entirely absent from restored SQL, produce a quarantined
+review result. Missing previously captured objects also require review. A
+matching result is observation only: it does not establish physical fencing,
+reader retirement, command reconciliation or permission to activate a target.
+Neither function writes, merges, deletes or replays remote work.
+
+The owned HTTPS/real-CLI tests exercise later local Git refs and later PRs,
+multi-page reads, a lost job, closed/merged PRs, private-content compaction and
+refusal cases:
+
+```sh
+node --test tests/service/recovery-github.test.ts tests/service/job-github.test.ts
+```
+
+This read/compare primitive still needs the full restore coordinator's durable
+quarantine and owner-resolution integration. It does not upgrade the no-remote
+VM drill into a complete remote-aware restore qualification.

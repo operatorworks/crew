@@ -12,6 +12,7 @@ import { githubWatchValidator, type GitHubWatchResponse } from "./job-github-wat
 import { githubPublicationReadPlan, githubPublicationObservation, githubPublicationObservationMatches,
   githubPublicationDraftPlan, githubPublicationReplyPlan, githubPublicationWriteObservationMatches } from "./job-github-publication-contract.ts";
 import { githubRepositorySchema, githubBranchSchema as githubBranch } from "@birbcrew/client/contract";
+import { recoveryGitHubObservation, recoveryGitHubReference, recoveryGitHubMarker } from "./recovery-github-contract.ts";
 import { draftPullPlan, conversationCommentPlan, githubPrincipal, githubIssue, githubPull, githubConversationComment,
   githubNetworkFailure, githubRepositoryName, githubPullBinding, githubRepositoryFacts, githubPublicationBody, githubCompactPullFor, githubCompactCommentFor, reconcileDraftPull, reconcileConversationComment } from "./job-github-contract.ts";
 
@@ -227,6 +228,27 @@ export class JobGitHub {
   async comments(input: unknown) {
     const plan = repositoryNumber.parse(input);
     return this.pages(`/repos/${githubRepositoryName(plan.repository)}/issues/${plan.number}/comments?per_page=100&page=1`, githubConversationComment);
+  }
+  /** Trusted recovery operator read only. Absent from model tools and broker
+   * IPC. Include every PR state and jobs that were lost after the RPO. */
+  async recoveryInventory(input: unknown) {
+    const selected = githubRepositorySchema.parse(input), name = githubRepositoryName(selected);
+    const principal = await this.principal(), repository = await this.repository(selected);
+    const branchResult = await this.invoke("GET",`/repos/${name}/git/matching-refs/heads/codex/crew-`);
+    // Matching refs has no documented pagination. Never treat a partial result
+    // as a complete inventory if the upstream supplies unexpected pagination.
+    if (branchResult.link !== null) throw conflict();
+    const branches = z.array(recoveryGitHubReference).max(6400).parse(branchResult.body);
+    if (new Set(branches.map(branch => branch.ref)).size !== branches.length) throw conflict();
+    const all = await this.pages(`/repos/${name}/pulls?state=all&sort=created&direction=asc&per_page=100&page=1`,githubPull);
+    if (new Set(all.map(pull => pull.id)).size !== all.length || new Set(all.map(pull => pull.number)).size !== all.length ||
+        all.some(pull => !githubPullBinding(pull,selected) || pull.base.repo?.id !== repository.id)) throw conflict();
+    const pulls = all.filter(pull => pull.head.ref.startsWith("codex/crew-") || pull.body?.includes("crew-job:")).map(pull => {
+      const matches = [...(pull.body ?? "").matchAll(/<!-- crew-job:([a-f0-9-]+) crew-operation:([a-f0-9-]+) -->/g)];
+      const candidate = matches.length === 1 ? recoveryGitHubMarker.safeParse({jobId:matches[0][1],operationId:matches[0][2]}) : null;
+      return {pull:githubCompactPullFor(pull),marker:candidate?.success ? candidate.data : null,mentionsOwnership:Boolean(pull.body?.includes("crew-job:"))};
+    });
+    return recoveryGitHubObservation.parse({repository,principal,branches,pulls});
   }
   async readPublication(input: unknown) {
     const plan = githubPublicationReadPlan.parse(input), principal = await this.principal(), repository = await this.repository(plan.repository);
