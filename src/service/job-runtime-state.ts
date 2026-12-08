@@ -76,24 +76,7 @@ export class RuntimeState {
       if (!missing(error) || (await readdir(input.directory)).length) throw hold();
       saved = runtimeRegistry.parse({ version: input.protocolVersion, installationId: input.installationId, policyDigest: input.policyDigest, jobs: [], attempts: [], network: null });
     }
-    if (saved.version > input.protocolVersion || saved.installationId !== input.installationId || saved.policyDigest !== input.policyDigest ||
-        new Set(saved.jobs.map(job => job.jobId)).size !== saved.jobs.length ||
-        new Set(saved.attempts.map(attempt => attempt.attemptId)).size !== saved.attempts.length ||
-        new Set(saved.attempts.map(attempt => attempt.operationId)).size !== saved.attempts.length ||
-        saved.attempts.some(attempt => attempt.containerName !== `crew-attempt-${attempt.attemptId}` || !saved.jobs.some(job => job.jobId === attempt.jobId && job.generation >= attempt.generation))) throw hold();
-    if (new Set(saved.linkedOperations.map(link => link.operationId)).size !== saved.linkedOperations.length ||
-        new Set(saved.linkedOperations.map(link => link.commandId)).size !== saved.linkedOperations.length ||
-        new Set(saved.linkedOperations.map(link => link.newOperationId)).size !== saved.linkedOperations.length ||
-        new Set(saved.linkedOperations.map(link => link.newAttemptId)).size !== saved.linkedOperations.length) throw hold();
-    for (const link of saved.linkedOperations) {
-      const original = saved.attempts.find(attempt => attempt.operationId === link.operationId);
-      const successor = saved.attempts.find(attempt => attempt.operationId === link.newOperationId || attempt.attemptId === link.newAttemptId);
-      if (!original || original.jobId !== link.jobId || original.generation !== link.generation || original.attemptId !== link.attemptId ||
-          original.inputDigest !== link.inputDigest || original.phase.kind !== "uncertain" || !original.phase.termination ||
-          canonicalDigest(original.phase.termination) !== link.terminationDigest || link.operationId === link.newOperationId || link.attemptId === link.newAttemptId ||
-          (successor && (successor.jobId !== link.jobId || successor.operationId !== link.newOperationId || successor.attemptId !== link.newAttemptId ||
-            successor.inputDigest !== link.inputDigest || successor.generation <= link.generation))) throw hold();
-    }
+    if (saved.version > input.protocolVersion || saved.installationId !== input.installationId || saved.policyDigest !== input.policyDigest) throw hold();
     const state = new RuntimeState(input.directory, saved, descriptor, input.protocolVersion);
     if(mode==="runtime")await state.persist(saved);
     return state;

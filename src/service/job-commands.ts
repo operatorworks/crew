@@ -43,7 +43,7 @@ export class JobCommands {
       EXISTS(SELECT 1 FROM birbcrew_ts.job_operations op WHERE op.job_id=$1 AND op.state->>'kind' IN ('reserved','dispatched','uncertain')
         AND NOT(op.state->>'kind'='uncertain' AND op.delivered_at IS NOT NULL AND birbcrew_ts.repository_retained_for_owner(op.job_id,op.generation)))
       OR EXISTS(SELECT 1 FROM birbcrew_ts.job_operations op WHERE op.job_id=$1 AND op.origin_kind='owner_linked'
-        AND ((op.state->>'kind'='completed' AND (op.delivered_at IS NULL OR NOT birbcrew_ts.job_result_acknowledged(op.runtime_result_receipt,op.effect_result_receipt))) OR (op.state->>'kind'='cancelled_unstarted' AND op.delivered_at IS NULL)))
+        AND ((op.state->>'kind'='completed' AND NOT birbcrew_ts.job_result_settled(op)) OR (op.state->>'kind'='cancelled_unstarted' AND op.delivered_at IS NULL)))
       ))
       UNION ALL SELECT 1 FROM birbcrew_ts.job_model_segments WHERE job_id=$1 AND state->>'kind' IN ('reserved','started') LIMIT 1`, [jobId,control]);
     if (rowCount) throw busy();

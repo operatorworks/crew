@@ -180,7 +180,7 @@ try{
    auth:{apiKey:{name:'Offline Source fixture',resolve:async()=>({auth:{}})}},api:{stream,streamSimple:stream}}));
   const backends=await openCodingBackends(coding);
   const controller=new JobController({installationId:coding.installationId,directory:coding.directory,helper:coding.helper},
-   {store,runtime:backends.runtime,effects:backends.effects,profile:async()=>({model,modelRuntime,instructions:'Propose tools only; the host owns dispatch.'})});
+   { history: backends.broker.history,store,runtime:backends.runtime,effects:backends.effects,profile:async()=>({model,modelRuntime,instructions:'Propose tools only; the host owns dispatch.'})});
   const stop=new AbortController();const shutdown=()=>stop.abort();process.on('SIGTERM',shutdown);process.on('SIGINT',shutdown);
   try{
    while(!stop.signal.aborted){

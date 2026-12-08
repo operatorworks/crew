@@ -1,3 +1,5 @@
+import type { JobHistory } from "./job-restored-history-contract.ts";
+import { sourceOperationTarget } from "./job-operation-observation-contract.ts";
 import { brokerPublicationGrantRequest } from "./job-publication-grant-contract.ts";
 import { z } from "zod";
 import { BrokerPublicationScopes } from "./job-broker-publication-scopes.ts";
@@ -221,6 +223,7 @@ export class BrokerSupervision {
 /** The production backend always supplies SQL admission, selected credentials,
  * immutable candidate storage and the allocator alongside physical supervision. */
 export class JobBroker extends BrokerSupervision {
+  private readonly history: JobHistory;
   private readonly watch:BrokerWatchDispatch;
   private readonly execution: BrokerDispatch;
   private readonly remote: BrokerReadDispatch;
@@ -234,10 +237,10 @@ export class JobBroker extends BrokerSupervision {
   private readonly artifactReads = new Map<string, { scope: z.infer<typeof brokerWorkspaceScope>; cancellation: AbortController; work: Promise<void>; cleanupFailed: boolean }>();
   private readonly artifactSeals = new Map<string, number>();
   private closing: Promise<void> | null = null;
-  constructor(options: BrokerDispatchOptions) {
+  constructor(options: BrokerDispatchOptions & { history: JobHistory }) {
     if (process.getuid?.() !== 0 || process.geteuid?.() !== 0) throw hold();
     super(options); this.execution = new BrokerDispatch(options, this.sources, this.calls); this.remote = new BrokerReadDispatch(options, this.calls); this.workspaces = options.workspaces; this.candidates = options.candidates;
-    this.starts = options.starts;
+    this.starts = options.starts; this.history = options.history;
     this.publicationScopes = new BrokerPublicationScopes({ ...options, sources: this.sources, coverage: () => this.captureCoverage(),
       verifyOriginal: async target => (await this.settlement.verify({target,purpose:"control"})).attempt,
       verifyPublicationOriginal:async target=>(await this.settlement.verify({target,purpose:"publication"})).attempt });
@@ -256,6 +259,10 @@ export class JobBroker extends BrokerSupervision {
   startMaintenance() { this.retirement.startMaintenance(); }
   dispatch(input: unknown) { return this.execution.dispatch(input); }
   watchDispatch(input:unknown){const target=brokerWatchTarget.parse(input);return this.calls.run(brokerWatchCallScope.strip().parse({...target,kind:"watch"}),()=>this.watch.dispatch(target));}
+  historyOperation(input: unknown) {
+    const target = sourceOperationTarget.parse(input);
+    return this.calls.run(effectScope.strip().parse(target.input), () => this.history.operation(target));
+  }
   watchStatus(input:unknown){const target=brokerWatchTarget.parse(input);return this.calls.run(brokerWatchCallScope.strip().parse({...target,kind:"watch"}),()=>this.watch.status(target));}
   watchRetire(input:unknown){const target=brokerWatchTarget.parse(input);return this.calls.run(brokerWatchCallScope.strip().parse({...target,kind:"watch"}),()=>this.watch.retire(target));}
   watchCancel(input:unknown){return this.watch.cancel(brokerWatchTarget.parse(input));}

@@ -24,7 +24,7 @@ import { brokerPrivateRegistry, brokerPublicRegistry, brokerRegistryGrowthBytes,
 import { brokerOriginalRemovalPlan, brokerOriginalRemovalCertificate } from "./job-broker-original-removal-contract.ts";
 import { brokerRetirementInspection } from "./job-broker-retirement-inspection.ts";
 import type { BrokerLaunchFence } from "./job-broker-launch-fence.ts";
-import { brokerHistoryKeyIdentity, brokerHistoryReceiptKeys, collectBrokerHistoryFacts, validateBrokerHistoryFacts, type BrokerHistoryQuery, type BrokerHistoryFact } from "./job-broker-history-lookup.ts";
+import { brokerHistoryKeyIdentity, brokerHistoryReceiptKeys, collectBrokerHistoryFacts, validateBrokerHistoryFacts, findBrokerHistoryOriginal, type BrokerHistoryQuery, type BrokerHistoryFact } from "./job-broker-history-lookup.ts";
 import { BrokerArchive, BrokerArchiveRefused } from "./job-broker-archive.ts";
 import { BrokerWatchJournal } from "./job-watch-journal.ts";
 
@@ -174,11 +174,7 @@ export class BrokerState {
     }
   }
   private originalFor(target: z.infer<typeof brokerTarget>, receipts: Receipt[]) {
-    const matches = (attempt: BrokerAttempt) => attempt.operationId === target.operationId || brokerAttemptIds({ attempts: [attempt] }).includes(target.attemptId);
-    const hot = this.value.attempts.find(matches), cold = receipts.find(receipt => matches(receipt.attempt));
-    const attempt = hot ?? cold?.attempt;
-    if (!attempt || canonicalDigest(brokerTarget.strip().parse(attempt)) !== canonicalDigest(target)) return refuse("broker_conflict");
-    return attempt;
+    return findBrokerHistoryOriginal(target, this.value, receipts) ?? refuse("broker_conflict");
   }
   private historicalAttempt(target:z.infer<typeof brokerTarget>,receipts:Receipt[]) {
     const attempt=this.originalFor(target,receipts);

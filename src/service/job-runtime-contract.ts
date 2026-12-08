@@ -71,9 +71,30 @@ const registry = z.strictObject({ version: z.literal(2), installationId: uuid, p
 export const runtimeRegistry = z.discriminatedUnion("version", [registry,
   registry.extend({ version: z.literal(3), attempts: z.array(checkoutRuntimeAttempt).max(4096) }),
   registry.extend({ version: z.literal(4), attempts: z.array(runtimeAttempt).max(4096) }),
-]).refine(value=>importedFloorsMatch(value) && (!value.restoredFrom ||
+]).refine(runtimeRegistryMembersMatch).refine(value=>importedFloorsMatch(value) && (!value.restoredFrom ||
   value.restoredFrom.installationId===value.installationId && value.restoredFrom.targetRuntimePolicyDigest===value.policyDigest));
 export function runtimeAttemptSettled(attempt: RuntimeAttempt) {
   return ["completed", "retired", "cancelled"].includes(attempt.phase.kind) || (attempt.phase.kind === "uncertain" &&
     (attempt.phase.termination !== null || attempt.toolKind === "qualify_candidate" && attempt.version === 5 && attempt.phase.settlement !== null));
+}
+
+export function runtimeRegistryMembersMatch(saved: { jobs: z.infer<typeof runtimeAuthority>[]; attempts: RuntimeAttempt[]; linkedOperations: z.infer<typeof runtimeLinkedOperation>[] }) {
+  if (new Set(saved.jobs.map(job => job.jobId)).size !== saved.jobs.length ||
+      new Set(saved.attempts.map(attempt => attempt.attemptId)).size !== saved.attempts.length ||
+      new Set(saved.attempts.map(attempt => attempt.operationId)).size !== saved.attempts.length ||
+      saved.attempts.some(attempt => attempt.containerName !== `crew-attempt-${attempt.attemptId}` || !saved.jobs.some(job => job.jobId === attempt.jobId && job.generation >= attempt.generation))) return false;
+  if (new Set(saved.linkedOperations.map(link => link.operationId)).size !== saved.linkedOperations.length ||
+      new Set(saved.linkedOperations.map(link => link.commandId)).size !== saved.linkedOperations.length ||
+      new Set(saved.linkedOperations.map(link => link.newOperationId)).size !== saved.linkedOperations.length ||
+      new Set(saved.linkedOperations.map(link => link.newAttemptId)).size !== saved.linkedOperations.length) return false;
+  for (const link of saved.linkedOperations) {
+    const original = saved.attempts.find(attempt => attempt.operationId === link.operationId);
+    const successor = saved.attempts.find(attempt => attempt.operationId === link.newOperationId || attempt.attemptId === link.newAttemptId);
+    if (!original || original.jobId !== link.jobId || original.generation !== link.generation || original.attemptId !== link.attemptId ||
+        original.inputDigest !== link.inputDigest || original.phase.kind !== "uncertain" || !original.phase.termination ||
+        canonicalDigest(original.phase.termination) !== link.terminationDigest || link.operationId === link.newOperationId || link.attemptId === link.newAttemptId ||
+        (successor && (successor.jobId !== link.jobId || successor.operationId !== link.newOperationId || successor.attemptId !== link.newAttemptId ||
+          successor.inputDigest !== link.inputDigest || successor.generation <= link.generation))) return false;
+  }
+  return true;
 }

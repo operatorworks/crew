@@ -1,3 +1,4 @@
+import { currentHistoryFixture } from "./job-current-history-fixture.ts";
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -64,7 +65,7 @@ export async function exerciseCommittedPushAdoption(input: Parameters<typeof pre
   try {
     const unavailable = async () => { throw new Error("A released recovery reader cannot start a model or coding effect"); };
     const entered = Promise.withResolvers<void>(), joined = Promise.withResolvers<void>(); let controls = 0;
-    const controller = new JobController({ directory, helper: resolve(".proof/bin/job-worker-lock"), installationId: permission.installationId }, {
+    const controller = new JobController({ directory, helper: resolve(".proof/bin/job-worker-lock"), installationId: permission.installationId }, { history: currentHistoryFixture,
       store: f.store, runtime: { progress: unavailable, inspectLinkedScope: unavailable, authorizeLinkedOperation: unavailable }, profile: unavailable,
       effects: { ...controlledEffects(permission.installationId, {}), ...callbacks,
         async quiesce(input) {

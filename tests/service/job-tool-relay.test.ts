@@ -1,3 +1,4 @@
+import { currentHistoryFixture } from "./job-current-history-fixture.ts";
 import { controlledToolRelay } from "./job-effects-fixture.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -74,7 +75,8 @@ test("lost dispatch and acknowledgment replies recover one saved result without 
   } } });
   const target = { ownerId: f.input.ownerId, jobId: f.input.jobId, generation: f.input.generation, operationId: saved.operationId };
   await assert.rejects(loss.releaseResult(target), /reply lost/);
-  assert.equal((await replacement.releaseResult(target)).attempt.phase.kind, "retired");
+  const retired = await replacement.releaseResult(target); assert.ok("backend" in retired);
+  assert.equal(retired.attempt.phase.kind, "retired");
   assert.deepEqual((await replacement.advance(f.input)).state, saved.state);
   assert.deepEqual(f.counts(), { dispatches: 1, acknowledgments: 2 });
 });
@@ -92,7 +94,7 @@ test("a committed start with a lost request holds its original identity and bloc
 function unavailableBackends(store: Awaited<ReturnType<typeof fixture>>["store"]) {
   let calls = 0;
   const unavailable = async () => { calls++; throw new Error("Old physical backend is unavailable"); };
-  const relay = new JobToolRelay({ store, runtime: { progress: unavailable }, effects: {
+  const relay = new JobToolRelay({ history: currentHistoryFixture, store, runtime: { progress: unavailable }, effects: {
     dispatch: unavailable, status: unavailable, acknowledge: unavailable,
     readCandidateSource: unavailable, readPublicationSource: unavailable, readRetire: unavailable,
   } });

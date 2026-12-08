@@ -1,3 +1,4 @@
+import { currentHistoryFixture } from "./job-current-history-fixture.ts";
 import { brokerWorkerFacts, brokerWorkerResult } from "../../src/service/job-broker-facts.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -69,7 +70,7 @@ test("authorized issue reads retain one SQL attempt through lost replies, Native
         return {backend:"broker" as const,attempt:brokerAttempt.parse({...intent,phase:{kind:"retired",handle:phase.handle,start:phase.start,death:phase.death,resultDigest:canonicalDigest(phase.result),evidenceDigest:canonicalDigest(phase)}})};
       },
     };
-    const relay=new JobToolRelay({store:f.store,effects,runtime:{async progress(){return {kind:"unavailable"};}}});
+    const relay=new JobToolRelay({ history: currentHistoryFixture,store:f.store,effects,runtime:{async progress(){return {kind:"unavailable"};}}});
     const proposal={...key,generation:f.scope.generation,episodeId:f.input.episodeId,nativeCallId:"read-authorized-issue",request:{kind:"read_github_issue",repository,number:17}};
     let operation=await relay.advance(proposal);
     assert.equal(operation.backend,"broker");assert.equal(operation.prepared?.backend,"broker");

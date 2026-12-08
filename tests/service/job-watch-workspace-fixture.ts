@@ -1,3 +1,4 @@
+import { currentHistoryFixture } from "./job-current-history-fixture.ts";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
@@ -51,7 +52,7 @@ export function watchWorkspaceFixture(input:{f:Awaited<ReturnType<typeof modelFi
     const result=await retainedEffects.dispatch(value);
     if(input.loseReply)throw new Error("Owned lost command dispatch reply");return result;
   }};
-  return {runtime,exposeCompletion(){readable=true;},relay:new JobToolRelay({store:input.f.store,runtime,effects}),
+  return {runtime,exposeCompletion(){readable=true;},relay:new JobToolRelay({ history: currentHistoryFixture,store:input.f.store,runtime,effects}),
     async adopt(execution:JobExecution){await effects.adopt(jobExecutionAdoption(execution));},
     get dispatches(){return dispatches;}};
 }

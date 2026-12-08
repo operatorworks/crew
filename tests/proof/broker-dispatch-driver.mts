@@ -1,3 +1,4 @@
+import { sourceOperationTarget } from "../../src/service/job-operation-observation-contract.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { chmod, chown, lstat, mkdir, readFile, readdir, readlink, rm, writeFile } from "node:fs/promises";
@@ -60,7 +61,7 @@ if (config.shutdownOnly) {
   assert.ok((await opened.state.snapshot()).jobs.every(job => cleanupJobs.includes(job.jobId) && job.phase === "quiescing"));
   process.stdout.write('{"gracefulMultiJobShutdown":true}\n'); process.exit(0);
 }
-const server = await jobBrokerServer(opened.broker, opened.api), broker = new JobBrokerClient(opened.api);
+const server = await jobBrokerServer(opened.broker, opened.api, [4000]), broker = new JobBrokerClient(opened.api);
 const pool = new Pool({ connectionString: config.sql.connectionString, application_name: "crew-broker-start-fixture", max: 4, connectionTimeoutMillis: 5000, query_timeout: 10000 });
 const allocator = new JobWorkspaces(config.workspaces);
 async function until(check: () => Promise<boolean>) {
@@ -95,6 +96,10 @@ let orphan: ReturnType<typeof spawn> | null = null, orphanClosed: Promise<unknow
 try {
   await assert.rejects(jobBrokerServer(opened.broker, opened.api), /broker_busy/);
   const original = await opened.state.snapshot(), alien = new JobBrokerClient({ ...opened.api, identity: { ...opened.api.identity, instanceId: randomUUID() } });
+  const historyTarget = sourceOperationTarget.parse({ backend: "runtime", input: { version: "legacy_runtime", ownerId: "owned-fixture",
+    jobId: config.sql.jobId, generation: 1, operationId: randomUUID(), attemptId: randomUUID(), inputDigest: "a".repeat(64) } });
+  assert.deepEqual(await broker.history.operation(historyTarget), { kind: "current" });
+  await assert.rejects(alien.history.operation(historyTarget), error => error instanceof BrokerClientRefused && error.code === "broker_conflict");
   await assert.rejects(alien.adopt({ jobId: randomUUID(), previousGeneration: 0, adoptionId: randomUUID() }), error => error instanceof BrokerClientRefused && error.code === "broker_conflict");
   assert.deepEqual(await opened.state.snapshot(), original, "A wrong service epoch must be rejected before changing authority");
   const adoptionId = config.sql.adoptionId, adopted = await broker.adopt({ jobId: config.sql.jobId, previousGeneration: 0, adoptionId }); assert.equal(adopted.generation, 1);
@@ -495,6 +500,7 @@ try {
     deniedRequestsMadeNoWorkerResult: true, duplicateDidNotLaunch: true, stopWaitedForActualSqlAndCandidateDescriptors: true,
     sourceDescriptorsClosed: true, allThreeScopesPhysicallyDead: true, originalCloseReceiptsRetained: true, newBrokerCatalogTools: "read_github_issue,fetch_repository,read_publication_state",
     candidateStream: { actualRootRetainedBytes: true, unprivilegedClientUid: candidateStream.uid, missingCandidateRefused: true, cancelledReadJoined: true, sealedReadRefused: true, malformedResponsesRejectedWithoutRetry: true },
+    historyCurrentRoutingThroughAuthenticatedSocket: true,
     actualPrivateUnixApi: true, configurationPrivacyEnforced: true, wrongEpochRejectedBeforeMutation: true, ordinaryControlGroupClientWorked: true, credentialUidSocketAccessDenied: true,
     activeSocketNeverReplaced: true, lostReplyDidNotRetry: true, journalOutsideWorkspaceQuota: true, shutdownHeldWithoutKillingOrphan: true,
     actualFacadeBrokerAndAllocator: true, facadeGatedNativeScopes: 1, facadeRuntimeCoverage: "controlled", gracefulMultiJobShutdown: true,

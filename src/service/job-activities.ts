@@ -1,5 +1,5 @@
+import type { JobHistory } from "./job-restored-history-contract.ts";
 import { JobPublicationConsent } from "./job-publication-consent.ts";
-import { operationEffectCompletion } from "./job-operation-effects.ts";
 import { repositoryApprovalWaits } from "./job-approval-waits.ts";
 import { JobPublication } from "./job-publication.ts";
 import { JobWatch } from "./job-watch.ts";
@@ -68,10 +68,10 @@ export class JobController {
   private readonly watches=new JobWatch();
   private readonly publicationReads: JobPublicationReconciliation;
   private readonly publicationRecovery: JobPublicationRecovery;
-  constructor(input: unknown, dependencies: { store: Pick<MemberStore, "transaction">; runtime: Runtime; effects: Effects; profile: CodingJobProfile }) {
+  constructor(input: unknown, dependencies: { history: JobHistory; store: Pick<MemberStore, "transaction">; runtime: Runtime; effects: Effects; profile: CodingJobProfile }) {
     this.publicationRecovery = new JobPublicationRecovery(dependencies);
     this.config = configuration.parse(input); this.store = dependencies.store; this.runtime = dependencies.runtime; this.effects = dependencies.effects; this.profile = dependencies.profile;
-    this.relay = new JobToolRelay({ store: this.store, runtime: this.runtime, effects: this.effects });
+    this.relay = new JobToolRelay({ history: dependencies.history, store: this.store, runtime: this.runtime, effects: this.effects });
     this.publicationReads = new JobPublicationReconciliation({ store: this.store, effects: this.effects });
   }
   private async resolveProfile(key: CodingJobKey, saved: z.infer<typeof snapshot>) {
@@ -344,7 +344,7 @@ export class JobController {
       const {rows}=await db.query<{operation_id:string}>(`SELECT operation_id FROM birbcrew_ts.job_operations WHERE owner_id=$1 AND job_id=$2
         AND origin_kind='owner_linked' AND (state->>'kind' IN ('authorized','dispatched') OR
           (state->>'kind' IN ('uncertain','cancelled_unstarted') AND delivered_at IS NULL) OR
-          (state->>'kind'='completed' AND (delivered_at IS NULL OR NOT birbcrew_ts.job_result_acknowledged(runtime_result_receipt,effect_result_receipt)))) LIMIT 2`,[key.ownerId,key.jobId]);
+          (state->>'kind'='completed' AND NOT birbcrew_ts.job_result_settled(job_operations))) LIMIT 2`,[key.ownerId,key.jobId]);
       if(rows.length>1)throw new OperationRefused("operation_conflict");
       const execution=await this.executions.get(db,key);
       const id=rows[0]?.operation_id ?? (execution && execution.state.kind!=="released" && (execution.origin.kind==="owner_linked" || execution.origin.kind==="publication_owner") ? execution.origin.operationId : null);
@@ -473,7 +473,7 @@ export class JobController {
       if (saved.execution && (saved.execution.origin.kind === "model" || saved.execution.origin.kind==="watch_repair" || saved.execution.state.kind === "released")) {
         const generation = saved.execution.generation;
         const completed = await this.store.transaction(db => db.query<{ operation_id: string }>(`SELECT operation_id FROM birbcrew_ts.job_operations
-          WHERE owner_id=$1 AND job_id=$2 AND generation=$3 AND state->>'kind'='completed' AND delivered_at IS NOT NULL AND NOT birbcrew_ts.job_result_acknowledged(runtime_result_receipt,effect_result_receipt)`,
+          WHERE owner_id=$1 AND job_id=$2 AND generation=$3 AND state->>'kind'='completed' AND delivered_at IS NOT NULL AND NOT birbcrew_ts.job_result_settled(job_operations)`,
         [key.ownerId, key.jobId, generation]));
         for (const row of completed.rows) await this.relay.releaseResult({ ...key, generation, operationId: row.operation_id });
         if (completed.rows.length && saved.execution.state.kind === "released") return this.finish(key);
@@ -493,23 +493,14 @@ export class JobController {
         });
         if (operation) {
           try {
-            const observed = await this.relay.inspect(operation);
-            if (observed.backend !== "runtime" || observed.attempt.toolKind === "checkout_repository") {
-              const completion = operationEffectCompletion(operation,observed);
-              if (completion && "version" in completion) {
-                await this.store.transaction(db => new JobRecoveryResults().record(db,{...key,observation:completion}));
-                await this.store.transaction(db => this.recovery.open(db,key));
-              }
-            } else {
-              const observation = observed.attempt;
-              if (observation.phase.kind === "running" || observation.phase.kind === "starting") await captureToolProgress({ store: this.store, runtime: this.runtime, operation });
-              if (observation.phase.kind === "completed") {
-                await this.store.transaction(db => new JobRecoveryResults().record(db, { ...key, observation }));
-                await this.store.transaction(db => this.recovery.open(db, key));
-              }
-            }
+            const inspection = await this.relay.inspect(operation), observed = inspection.observation;
+            if (inspection.kind === "current" && observed.backend === "runtime" &&
+              (observed.attempt.phase.kind === "running" || observed.attempt.phase.kind === "starting"))
+              await captureToolProgress({ store: this.store, runtime: this.runtime, operation });
+            await this.store.transaction(db => new JobRecoveryResults().record(db, { ...key, operationId, inspection }));
           } catch { console.error(JSON.stringify({ event: "coding_job_recovery_readback_pending", jobId: key.jobId })); }
         }
+        await this.store.transaction(db => this.recovery.open(db, key));
         await this.apply(key); saved = await this.read(key);
         if (saved.job.execution.kind !== "recovery_required") {
           if (!saved.execution || !operation) throw new OperationRefused("recovery_required");
@@ -678,7 +669,7 @@ export class JobController {
         // native slots, before preparing the generation's release.
         const completed = await this.store.transaction(async db => (await db.query(`SELECT operation_id FROM birbcrew_ts.job_operations
           WHERE owner_id=$1 AND job_id=$2 AND generation=$3 AND state->>'kind'='completed' AND delivered_at IS NOT NULL
-            AND NOT birbcrew_ts.job_result_acknowledged(runtime_result_receipt,effect_result_receipt)
+            AND NOT birbcrew_ts.job_result_settled(job_operations)
           ORDER BY operation_id LIMIT 25`, [key.ownerId, key.jobId, claim.generation])).rows);
         if (completed.length > 24) throw new OperationRefused("operation_conflict");
         for (const row of completed) await this.relay.releaseResult({ ...key, generation: claim.generation, operationId: row.operation_id });

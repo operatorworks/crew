@@ -1,3 +1,4 @@
+import { qualifyRestoredHistory } from "./restored-history-guest.mts";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { copyFile, chmod, chown, mkdir, open, readFile, readdir, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
@@ -102,6 +103,7 @@ try {
     privateV2RevisionPersisted: true, publicRegistryV1Unchanged: true, legacyRegistryRefusedWithoutOverwrite: true,
     boundedPendingWriteRecovery: true, uncommittedRegistryNeverPromoted: true, unsafePendingWritePreserved: true,
     mutableProgramAndStateAncestorsRefused: true, inheritedEnvironmentAndDescriptorCleared: true,
+    restoredHistory: await qualifyRestoredHistory(node),
     archive: await qualifyBrokerArchive({ root, node, binary, driver: prefix + "/tests/fixtures/job-broker-archive.mts", stateDriver: driver }),
     credentials: await qualifyBrokerCredentials(), sqlStartAndCredentialedWorker: "not_exercised", processReceipts: "archive_metadata_controlled_no_sql_or_resource_removal" };
 } finally {

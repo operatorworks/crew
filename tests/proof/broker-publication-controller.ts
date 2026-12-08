@@ -1,3 +1,4 @@
+import { currentHistoryFixture } from "../service/job-current-history-fixture.ts";
 import assert from "node:assert/strict";
 import { mkdtemp,rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -88,7 +89,7 @@ export async function runPublicationOwnerController(input:{f:Awaited<ReturnType<
   };
   const effects=new JobEffects(seed.identity,backends),directory=await mkdtemp(join(tmpdir(),"crew-publication-controller-")),before=f.requests();
   try {
-    const controller=new JobController({directory,helper:resolve(".proof/bin/job-worker-lock"),installationId:root.registry.installationId},{
+    const controller=new JobController({directory,helper:resolve(".proof/bin/job-worker-lock"),installationId:root.registry.installationId},{ history: currentHistoryFixture,
       store:f.store,effects,runtime:{async progress(){return {kind:"unavailable"};},inspectLinkedScope:unused,authorizeLinkedOperation:unused},profile:unused,
     });
     await controller.tick(key,{signal:new AbortController().signal,heartbeat(){}});

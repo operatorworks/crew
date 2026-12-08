@@ -1,3 +1,4 @@
+import { currentHistoryFixture } from "./job-current-history-fixture.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { lstat, readFile, writeFile, access } from "node:fs/promises";
@@ -48,7 +49,7 @@ export async function qualifyNativeFreeze(input: { f: Awaited<ReturnType<typeof 
   let registry = candidateRegistry.parse({ version: 1, authority: { jobId: key.jobId, generation: scope.generation,
     adoptionId: source.source.read.scope.adoptionId, phase: "active" }, attempts: [] });
   let reads = 0, dispatches = 0, dispatchFailure: unknown;
-  const relay = new JobToolRelay({ store: f.store, runtime: { async progress() { return { kind: "unavailable" }; } }, effects: {
+  const relay = new JobToolRelay({ history: currentHistoryFixture, store: f.store, runtime: { async progress() { return { kind: "unavailable" }; } }, effects: {
     async readRetire() { throw new Error("Unexpected physical read retirement in this controlled fixture"); },
     async readCandidateSource(value) { reads++; assert.deepEqual(value,source); return manifest; },
     async readPublicationSource() { throw new Error("Unexpected publication read in this fixture"); },

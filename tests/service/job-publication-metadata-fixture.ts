@@ -1,3 +1,4 @@
+import { currentHistoryFixture } from "./job-current-history-fixture.ts";
 import assert from "node:assert/strict";
 import type { TestContext } from "node:test";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -93,7 +94,7 @@ export async function qualifyNativeMetadata(input: { f: Fixture; scope: Fixture[
   let retained: z.infer<typeof brokerAttempt> | undefined, previewFailure: unknown;
   let failReadRetirement = input.recoverLostWrites ?? false, readRetirements = 0;
   const unexpected = async () => { throw new Error("Metadata preparation must not read a source through a physical backend"); };
-  const relay = new JobToolRelay({ store: f.store, runtime: { async progress() { return { kind: "unavailable" }; } }, effects: {
+  const relay = new JobToolRelay({ history: currentHistoryFixture, store: f.store, runtime: { async progress() { return { kind: "unavailable" }; } }, effects: {
     readCandidateSource: unexpected, readPublicationSource: unexpected,
     async readRetire(value) {
       assert.ok(input.recoverLostWrites);
@@ -226,6 +227,10 @@ export async function qualifyNativeMetadata(input: { f: Fixture; scope: Fixture[
     assert.ok(next.kind === "proposed"); assert.equal(next.proposals.length,1); assert.deepEqual(next.proposals[0].request,request);
     const call = { ...key, generation: scope.generation, episodeId, nativeCallId, request };
     let operation = await relay.advance(call);
+    if (operation.prepared?.version === 4 && (operation.kind === "create_draft_pr" || operation.kind === "reply_to_pr"))
+      assert.equal((await f.pool.query(`SELECT birbcrew_ts.job_source_adoption_supported(o,'{"kind":"completed","version":2}'::jsonb) AS supported
+        FROM birbcrew_ts.job_operations o WHERE operation_id=$1`, [operation.operationId])).rows[0].supported, false,
+        "Generic version2 normalization cannot bypass the original publication reader and retirement requirements");
     if(previewFailure)throw previewFailure;
     const sends=dispatches,replayed=await relay.advance(call);assert.equal(dispatches,sends);
     if(input.physical?.operation===operation.kind && operation.state.kind==="uncertain") {

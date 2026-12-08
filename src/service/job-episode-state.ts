@@ -40,7 +40,10 @@ export const episodeOperationFact = z.strictObject({ operationId: z.uuid(), atte
 export const episodeEffectOperationFact = episodeOperationFact.omit({ state: true }).extend({ version: z.literal(2), backend: physicalBackend,
   preparedDigest: digest.nullable(), state: z.discriminatedUnion("kind", [
     z.strictObject({ kind: z.literal("completed"), isError: z.boolean(), resultDigest: digest, resultArtifactId: z.uuid().nullable(),
-      acknowledgmentDigest: digest, evidenceDigest: digest, evidenceVersion: z.union([z.literal(1), z.literal(2)]) }),
+      acknowledgmentDigest: digest.nullable(), sourceFinalization: z.strictObject({ kind: z.literal("owner_adopted_source"),
+        commandId: z.uuid(), evidenceDigest: digest, completionDigest: digest }).optional(),
+      evidenceDigest: digest, evidenceVersion: z.union([z.literal(1), z.literal(2)]) }).refine(value =>
+        value.acknowledgmentDigest === null ? value.sourceFinalization !== undefined : value.sourceFinalization === undefined),
     cancelledOperationFact, uncertainOperationFact,
   ]) });
 export const episodeOwnerFact = ownerTextFact;

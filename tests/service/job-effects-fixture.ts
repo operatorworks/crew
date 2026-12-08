@@ -1,3 +1,4 @@
+import { currentHistoryFixture } from "./job-current-history-fixture.ts";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
@@ -106,13 +107,14 @@ export function controlledEffects(installationId: string, raw: Callbacks): Pick<
   };
 }
 export function controlledJobController(config: ConstructorParameters<typeof JobController>[0], dependencies: {
+  history?: ConstructorParameters<typeof JobController>[1]["history"];
   store: ConstructorParameters<typeof JobController>[1]["store"]; runtime: Runtime; profile: ConstructorParameters<typeof JobController>[1]["profile"];
 }) {
   const { installationId } = z.object({ installationId: z.uuid() }).parse(config);
-  return new JobController(config, { ...dependencies, effects: controlledEffects(installationId, dependencies.runtime) });
+  return new JobController(config, { ...dependencies, history: dependencies.history ?? currentHistoryFixture, effects: controlledEffects(installationId, dependencies.runtime) });
 }
 export function controlledToolRelay(input: { store: ConstructorParameters<typeof JobToolRelay>[0]["store"]; runtime: Pick<Runtime, "dispatch" | "status" | "acknowledge" | "progress"> }) {
-  return new JobToolRelay({ ...input, effects: controlledEffects(randomUUID(), input.runtime) });
+  return new JobToolRelay({ history: currentHistoryFixture, ...input, effects: controlledEffects(randomUUID(), input.runtime) });
 }
 type Worker = Parameters<Parameters<typeof withJobModelWorker>[2]>[0];
 type ControlledWorker = Omit<Worker, "release" | "releaseRecovery"> & {

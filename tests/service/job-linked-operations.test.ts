@@ -462,7 +462,8 @@ test("fresh linked consent atomically retains the real Native outcome, cancels s
     assert.equal((await f.pool.query("SELECT birbcrew_ts.job_has_holding_operation($1) AS holding",[f.key.jobId])).rows[0].holding,true);
     await assert.rejects(relay.releaseResult({...f.key,generation,operationId:child.operationId}),/Lost named acknowledgment reply/);
     assert.equal((await f.pool.query("SELECT birbcrew_ts.job_has_holding_operation($1) AS holding",[f.key.jobId])).rows[0].holding,true);
-    assert.equal((await relay.releaseResult({...f.key,generation,operationId:child.operationId})).attempt.phase.kind,"retired");
+    const retired=await relay.releaseResult({...f.key,generation,operationId:child.operationId});assert.ok("backend" in retired);
+    assert.equal(retired.attempt.phase.kind,"retired");
     assert.equal(acknowledgments,2);assert.equal(dispatches,1);assert.equal(f.requests(),1);
     assert.deepEqual(codingJson.read(await f.readCheckpoint()),delivery.checkpoint);
     assert.equal((await f.pool.query("SELECT birbcrew_ts.job_has_holding_operation($1) AS holding",[f.key.jobId])).rows[0].holding,false);

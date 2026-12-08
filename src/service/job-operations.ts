@@ -33,6 +33,7 @@ import { recordWatchResolutionSource } from "./job-watch-resolution-sources.ts";
 import { publicationReadbackJournal, publicationReadTerminal, metadataReadRecipeMatchesPermission } from "./job-publication-readback-contract.ts";
 import { effectsObservation, effectsObservationMatches } from "./job-effects-contract.ts";
 import { operationEffectAcknowledgment } from "./job-operation-effects.ts";
+import { jobSourceFinalization } from "./job-source-result-contract.ts";
 
 const uuid = z.uuid();
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
@@ -179,7 +180,7 @@ export class JobOperations {
   private async requireSettled(db: PoolClient, jobId: string,linkedOperationId:string|null) {
     const { rowCount } = await db.query(`SELECT 1 WHERE birbcrew_ts.job_has_other_holding_operation($1,$2)
       UNION ALL SELECT 1 FROM birbcrew_ts.job_operations op JOIN birbcrew_ts.job_recovery_cleanups c ON c.job_id=op.job_id AND c.generation=op.generation
-        WHERE op.job_id=$1 AND op.state->>'kind'='completed' AND op.delivered_at IS NOT NULL AND NOT birbcrew_ts.job_result_acknowledged(op.runtime_result_receipt,op.effect_result_receipt)
+        WHERE op.job_id=$1 AND op.state->>'kind'='completed' AND op.delivered_at IS NOT NULL AND NOT birbcrew_ts.job_result_settled(op)
       UNION ALL SELECT 1 FROM birbcrew_ts.job_model_segments WHERE job_id=$1 AND state->>'kind' IN ('reserved','started') LIMIT 1`, [jobId,linkedOperationId]);
     if (rowCount) throw new OperationRefused("recovery_required");
   }
@@ -444,6 +445,7 @@ export class JobOperations {
         receipt.outcome.kind !== "admitted" || saved.delivered || !["uncertain", "dispatched"].includes(saved.state.kind)) throw new OperationRefused("operation_conflict");
     const { rows: [row] } = await db.query("SELECT observation FROM birbcrew_ts.job_recovery_results WHERE owner_id=$1 AND job_id=$2 AND operation_id=$3", [value.ownerId, value.jobId, value.operationId]);
     const raw = codingJson.read(row?.observation), effect = effectCompletion.safeParse(raw);
+    await db.query("SELECT birbcrew_ts.prepare_job_source_finalization($1,$2)", [saved.operationId, commandId]);
     if (effect.success) {
       if (canonicalDigest(effect.data.target) !== canonicalDigest(physicalStartTarget.strip().parse(saved))) throw new OperationRefused("operation_conflict");
       // Older saved readback can lack full worker facts. Adopting preserves
@@ -553,7 +555,21 @@ export class JobOperations {
   }
   /** An immutable, fully acknowledged result remains readable after adoption.
    * Semantic readbacks still require their separate physical reader cleanup. */
-  async acknowledgedResult(db: PoolClient, input: unknown) {
+  async finalizedResult(db: PoolClient, input: unknown) {
+    const value = scope.extend({ operationId: uuid }).parse(input), saved = await this.read(db, value.ownerId, value.operationId);
+    if (saved.jobId !== value.jobId || saved.generation !== value.generation) throw new OperationRefused("operation_conflict");
+    const { rows: [row] } = await db.query(`SELECT r.source_evidence,r.source_finalization,birbcrew_ts.job_source_finalized(o) AS finalized,
+      birbcrew_ts.job_result_requires_source(o) AS source_required
+      FROM birbcrew_ts.job_operations o LEFT JOIN birbcrew_ts.job_recovery_results r USING(operation_id) WHERE o.operation_id=$1`, [saved.operationId]);
+    if (row?.source_evidence !== null && row?.source_evidence !== undefined) {
+      if (!row.finalized) return { kind: "source_held" as const };
+      return { kind: "source_finalized" as const, finalization: jobSourceFinalization.parse(row.source_finalization) };
+    }
+    const observation = await this.acknowledgedResult(db, value);
+    if (observation) return { kind: "physically_retired" as const, observation };
+    return row.source_required === true ? { kind: "source_held" as const } : { kind: "physical_pending" as const };
+  }
+  private async acknowledgedResult(db: PoolClient, input: unknown) {
     const value = scope.extend({ operationId: uuid }).parse(input);
     const saved = await this.read(db, value.ownerId, value.operationId);
     const refuse = () => new OperationRefused("operation_conflict");

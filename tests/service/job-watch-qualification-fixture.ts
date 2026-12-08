@@ -1,3 +1,4 @@
+import { currentHistoryFixture } from "./job-current-history-fixture.ts";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { execFile } from "node:child_process";
@@ -32,7 +33,7 @@ export async function qualifyWatchedCandidate(input:{f:Awaited<ReturnType<typeof
   assert.equal(proposal.request.check.kind,"run");
   let retained:z.infer<typeof runtimeQualificationRunAttempt>|undefined,failure:unknown,dispatches=0;
   const unexpected=async():Promise<never>=>{throw new Error("Unexpected source or remote read in watched candidate qualification");};
-  const relay=new JobToolRelay({store:f.store,runtime:{async progress(){return {kind:"unavailable"};}},effects:{
+  const relay=new JobToolRelay({ history: currentHistoryFixture,store:f.store,runtime:{async progress(){return {kind:"unavailable"};}},effects:{
     readRetire:unexpected,readCandidateSource:unexpected,readPublicationSource:unexpected,
     async dispatch(value){
       try{

@@ -1,12 +1,14 @@
+import { effectsTarget, effectsObservation, sourceOperationObservationMatches } from "./job-operation-observation-contract.ts";
+export { effectsTarget, effectsObservation } from "./job-operation-observation-contract.ts";
 import { z } from "zod";
 import { canonicalDigest } from "./canonical-json.ts";
 import { effectScope } from "./job-operation-contract.ts";
-import { runtimeTarget, runtimeAttempt } from "./job-runtime-state.ts";
+import { runtimeTarget } from "./job-runtime-contract.ts";
 import { runtimeCoverage, runtimeCoverageSettledFor, runtimeCoverageHasNoJobWriters, runtimeUnrecognizedJobEndpoints } from "./job-runtime-api-contract.ts";
-import { brokerIntent, brokerTarget, brokerAttempt, brokerRegistryIdentity } from "./job-broker-contract.ts";
+import { brokerIntent, brokerRegistryIdentity } from "./job-broker-contract.ts";
 import { brokerAcknowledgment, brokerCoverage, brokerCoverageSettledFor, brokerCoverageHasNoWriters } from "./job-broker-api-contract.ts";
-import { candidateCaptureRequest, candidateInspection, candidateTarget, authorizedCandidateCapture } from "./job-candidate-contract.ts";
-import { candidateServiceIdentity, candidateServiceCoverage, candidateAttempt, candidateCaptureReplyMatches } from "./job-candidate-lifecycle.ts";
+import { candidateCaptureRequest, candidateTarget, authorizedCandidateCapture } from "./job-candidate-contract.ts";
+import { candidateServiceIdentity, candidateServiceCoverage, candidateCaptureReplyMatches } from "./job-candidate-lifecycle.ts";
 import { physicalStartTarget } from "./job-physical-start-contract.ts";
 import { codingToolRequest } from "./job-tools.ts";
 import { runtimeCheckoutDispatch } from "./job-runtime-checkout-contract.ts";
@@ -61,10 +63,6 @@ export function cleanupObservations(cleanup: z.infer<typeof effectsCleanup>) {
     ...coverage.allocator.registry.attempts.map(attempt => effectsObservation.parse({ backend: "allocator", attempt })),
   ];
 }
-const runtimeEffectTarget = z.union([
-  physicalStartTarget.extend({ backend: z.literal("runtime") }),
-  runtimeTarget.extend({ version: z.literal("legacy_runtime"), ownerId: physicalStartTarget.shape.ownerId, inputDigest: digest }),
-]);
 const runtimeEffectDispatch = physicalStartTarget.extend({ backend: z.literal("runtime"), request: codingToolRequest, prepared: workspaceOperationPreparation })
   .refine(value => value.inputDigest === canonicalDigest(value.request) && value.preparedDigest === canonicalDigest(value.prepared) &&
     value.prepared.kind === value.request.kind && value.preparedDigest === prepareWorkspaceOperation(value.request.kind).preparedDigest);
@@ -72,11 +70,6 @@ export const effectsDispatch = z.discriminatedUnion("backend", [
   z.strictObject({ backend: z.literal("runtime"), input: z.union([runtimeEffectDispatch, runtimeCheckoutDispatch, runtimeQualificationDispatch]) }),
   z.strictObject({ backend: z.literal("broker"), input: brokerIntent }),
   z.strictObject({ backend: z.literal("allocator"), input: z.union([candidateCaptureRequest, authorizedCandidateCapture]) }),
-]);
-export const effectsTarget = z.discriminatedUnion("backend", [
-  z.strictObject({ backend: z.literal("runtime"), input: runtimeEffectTarget }),
-  z.strictObject({ backend: z.literal("broker"), input: brokerTarget }),
-  z.strictObject({ backend: z.literal("allocator"), input: candidateInspection }),
 ]);
 export const effectsAcknowledgment = z.discriminatedUnion("backend", [
   z.strictObject({ backend: z.literal("runtime"), input: z.union([
@@ -86,24 +79,14 @@ export const effectsAcknowledgment = z.discriminatedUnion("backend", [
   z.strictObject({ backend: z.literal("broker"), input: brokerAcknowledgment }),
   z.strictObject({ backend: z.literal("allocator"), input: candidateTarget.extend({ receiptDigest: digest }) }),
 ]);
-export const effectsObservation = z.discriminatedUnion("backend", [
-  z.strictObject({ backend: z.literal("runtime"), attempt: runtimeAttempt }),
-  z.strictObject({ backend: z.literal("broker"), attempt: brokerAttempt }),
-  z.strictObject({ backend: z.literal("allocator"), attempt: candidateAttempt }),
-]);
 export function effectsObservationMatches(request: z.infer<typeof effectsDispatch> | z.infer<typeof effectsTarget> | z.infer<typeof effectsAcknowledgment>, reply: z.infer<typeof effectsObservation>) {
   if (request.backend === "runtime" && reply.backend === "runtime") {
-    if (canonicalDigest(runtimeTarget.strip().parse(request.input)) !== canonicalDigest(runtimeTarget.strip().parse(reply.attempt))) return false;
-    const preparedDigest = reply.attempt.toolKind === "checkout_repository" || reply.attempt.toolKind === "qualify_candidate" ? reply.attempt.preparedDigest : prepareWorkspaceOperation(reply.attempt.toolKind).preparedDigest;
-    if ((reply.attempt.toolKind === "checkout_repository" || reply.attempt.toolKind === "qualify_candidate") && (!("preparedDigest" in request.input) ||
-        canonicalDigest(physicalStartTarget.strip().parse(request.input)) !== canonicalDigest(physicalStartTarget.strip().parse(reply.attempt)))) return false;
-    if (reply.attempt.inputDigest !== request.input.inputDigest ||
-      ("preparedDigest" in request.input && request.input.preparedDigest !== preparedDigest)) return false;
+    if (!sourceOperationObservationMatches(request, reply)) return false;
     if ("request" in request.input && (reply.attempt.inputDigest !== canonicalDigest(request.input.request) || reply.attempt.toolKind !== request.input.request.kind)) return false;
     return !("resultDigest" in request.input) || (reply.attempt.phase.kind === "retired" && reply.attempt.phase.resultDigest === request.input.resultDigest);
   }
   if (request.backend === "broker" && reply.backend === "broker") {
-    if (canonicalDigest(brokerTarget.strip().parse(request.input)) !== canonicalDigest(brokerTarget.strip().parse(reply.attempt))) return false;
+    if (!sourceOperationObservationMatches(request, reply)) return false;
     if ("prepared" in request.input && canonicalDigest(brokerIntent.strip().parse(reply.attempt)) !== canonicalDigest(request.input)) return false;
     if ("completion" in request.input) return reply.attempt.phase.kind === "retired" && !!reply.attempt.phase.reconciliation &&
       canonicalDigest(reply.attempt.phase.reconciliation.retired.receipt.completion) === canonicalDigest(request.input.completion);

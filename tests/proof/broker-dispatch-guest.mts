@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { qualifyPublicationAuthority } from "./broker-publication-driver.mts";
 import { publicationProofEndpoint } from "./broker-publication-proof-contract.ts";
 import { watchProofEndpoint,watchProofResult } from "./broker-watch-proof-contract.ts";
@@ -73,6 +74,9 @@ export async function qualifyBrokerDispatch(workspaces: z.infer<typeof workspace
     }
     const refused = await initialize({ ...serviceConfig, workspaces: { ...workspaces, device: String((await lstat(state)).dev) } });
     assert.equal(refused.code, 1); assert.match(refused.err, /initialization_refused/); assert.deepEqual(await readdir(state), []);
+    const prematureHistory = await initialize({ ...serviceConfig, history: { restoreOperationId: randomUUID(), brokerRootId: "broker", runtimeRootId: "runtime" } });
+    assert.equal(prematureHistory.code, 1); assert.match(prematureHistory.err, /initialization_refused/);
+    assert.deepEqual(await readdir(state), [], "A history selector cannot partially initialize an unimported target");
     const provisioned = await initialize(serviceConfig); assert.equal(provisioned.code, 0, provisioned.err);
     z.object({ event: z.literal("crew.broker.initialized") }).parse(JSON.parse(provisioned.out));
     assert.deepEqual((await readdir(state)).sort(), ["broker-instance.json", "broker.json","watch-instance.json","watch.json"]);
@@ -104,6 +108,7 @@ export async function qualifyBrokerDispatch(workspaces: z.infer<typeof workspace
       candidateStream: z.strictObject({ actualRootRetainedBytes: z.literal(true), unprivilegedClientUid: z.literal(4000), missingCandidateRefused: z.literal(true), cancelledReadJoined: z.literal(true), sealedReadRefused: z.literal(true), malformedResponsesRejectedWithoutRetry: z.literal(true) }),
       deniedRequestsMadeNoWorkerResult: z.literal(true), duplicateDidNotLaunch: z.literal(true), stopWaitedForActualSqlAndCandidateDescriptors: z.literal(true),
       sourceDescriptorsClosed: z.literal(true), allThreeScopesPhysicallyDead: z.literal(true), originalCloseReceiptsRetained: z.literal(true), newBrokerCatalogTools: z.literal("read_github_issue,fetch_repository,read_publication_state"),
+      historyCurrentRoutingThroughAuthenticatedSocket: z.literal(true),
       actualPrivateUnixApi: z.literal(true), configurationPrivacyEnforced: z.literal(true), wrongEpochRejectedBeforeMutation: z.literal(true),
       ordinaryControlGroupClientWorked: z.literal(true), credentialUidSocketAccessDenied: z.literal(true), activeSocketNeverReplaced: z.literal(true), lostReplyDidNotRetry: z.literal(true),
       journalOutsideWorkspaceQuota: z.literal(true), shutdownHeldWithoutKillingOrphan: z.literal(true),

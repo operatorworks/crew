@@ -1,3 +1,4 @@
+import { currentHistoryFixture } from "./job-current-history-fixture.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { randomUUID } from "node:crypto";
@@ -28,7 +29,7 @@ test("ineligible publication requests settle their Native calls as not dispatche
     const cycle = await f.start(); await f.store.transaction(db => f.models.complete(db,cycle.completion));
     let dispatches = 0;
     const unexpected = async () => { throw new Error("Ineligible publication must not reach a physical backend"); };
-    const relay = new JobToolRelay({ store: f.store, runtime: { async progress() { return { kind: "unavailable" }; } }, effects: {
+    const relay = new JobToolRelay({ history: currentHistoryFixture, store: f.store, runtime: { async progress() { return { kind: "unavailable" }; } }, effects: {
       dispatch: async () => { dispatches++; return unexpected(); }, status: unexpected, acknowledge: unexpected,
       readCandidateSource: unexpected, readPublicationSource: unexpected, readRetire: unexpected,
     } });

@@ -30,7 +30,7 @@ export async function maintenanceDrainStatus(input: { store: Store; holdId: stri
       'slots',(SELECT count(*) FROM birbcrew_ts.job_execution_slots WHERE job_id IS NOT NULL),
       'models',(SELECT count(*) FROM birbcrew_ts.job_model_segments WHERE state->>'kind' IN ('reserved','started')),
       'results',(SELECT count(*) FROM birbcrew_ts.job_operations WHERE state->>'kind'='completed' AND
-        (delivered_at IS NULL OR NOT birbcrew_ts.job_result_acknowledged(runtime_result_receipt,effect_result_receipt))),
+        NOT birbcrew_ts.job_result_settled(job_operations)),
       'watches',(SELECT count(*) FROM birbcrew_ts.job_watch_reads WHERE retirement_digest IS NULL)) AS pending,
       pg_try_advisory_xact_lock(hashtextextended('birbcrew.recovery.native',0)) AS "nativeBarrierAvailable",
       (SELECT count(*)::float8 FROM birbcrew_ts.job_operations WHERE state->>'kind'='uncertain') AS "retainedUnknown"`);
@@ -51,7 +51,7 @@ export async function drainMaintenanceStep(input: { store: Store; controller: Jo
       SELECT owner_id,job_id FROM birbcrew_ts.job_executions WHERE state->>'kind'<>'released'
       UNION SELECT owner_id,job_id FROM birbcrew_ts.job_model_segments WHERE state->>'kind' IN ('reserved','started')
       UNION SELECT owner_id,job_id FROM birbcrew_ts.job_operations WHERE state->>'kind'='completed' AND
-        (delivered_at IS NULL OR NOT birbcrew_ts.job_result_acknowledged(runtime_result_receipt,effect_result_receipt))
+        NOT birbcrew_ts.job_result_settled(job_operations)
       ) pending ORDER BY "jobId" LIMIT 4`);
     return rows.map(row => codingJobKey.parse(row));
   });

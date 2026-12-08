@@ -6,9 +6,9 @@ import { z } from "zod";
 const identity = z.strictObject({ installation: z.uuid(), instance: z.uuid(), generation: z.uuid().nullable(), phase: z.enum(['active','preparing','held','restored']) });
 export type FenceIdentity = z.infer<typeof identity>;
 const storedEpoch = z.strictObject({ epoch: z.number().int().nonnegative() });
-const observation = identity.extend({ epoch: storedEpoch.shape.epoch });
-const restoreSelection = z.strictObject({ expected: observation, generation: z.uuid() });
-export type FenceObservation = z.infer<typeof observation>;
+export const fenceObservation = identity.extend({ epoch: storedEpoch.shape.epoch });
+const restoreSelection = z.strictObject({ expected: fenceObservation, generation: z.uuid() });
+export type FenceObservation = z.infer<typeof fenceObservation>;
 export type RestoreFenceSelection = z.infer<typeof restoreSelection>;
 const missing = (e: unknown) => e instanceof Error && 'code' in e && e.code === 'ENOENT';
 /** Restored timeline e draws audit IDs from [e<<44, (e+1)<<44); below this the last range ends within 2^63-1. */
@@ -20,6 +20,7 @@ export class RecoveryRefusedError extends Error {
 /** Implement this interface using a linearizable authority shared by both hosts.
  * Never put its state in a recovery bundle or restore it from a snapshot. */
 export interface RecoveryFence {
+  observeOwnership(installation: string): Promise<FenceObservation>;
   initialize(installation: string, instance: string): Promise<void>;
   hold(installation: string, instance: string, generation: string): Promise<void>;
   seal(installation: string, instance: string, generation: string): Promise<void>;
@@ -105,7 +106,7 @@ export class FileRecoveryFence implements RestoreRecoveryFence {
       if(!old || old.installation!==requested)throw new RecoveryRefusedError('Recovery authority is missing or belongs to another installation.');
       observed={...old,epoch};return old;
     });
-    return observation.parse(observed);
+    return fenceObservation.parse(observed);
   }
   async selectRestoreGeneration(input:unknown) {
     const {expected,generation}=restoreSelection.parse(input);

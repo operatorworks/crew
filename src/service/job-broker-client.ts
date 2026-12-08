@@ -1,3 +1,4 @@
+import type { JobHistory } from "./job-restored-history-contract.ts";
 import { brokerPublicationGrantRequest } from "./job-publication-grant-contract.ts";
 import { request } from "node:http";
 import { lstat, realpath } from "node:fs/promises";
@@ -26,6 +27,7 @@ const refused = z.strictObject({ code: brokerRefusalCode });
  * to the original target, both digests and the configured Root service epoch. */
 export class JobBrokerClient {
   readonly config: z.infer<typeof brokerClientConfiguration>;
+  readonly history: JobHistory = { operation: target => this.call({ action: "history_operation", input: target }, brokerApiReplies.history_operation).then(reply => reply.result) };
   constructor(input: unknown) { this.config = brokerClientConfiguration.parse(input); }
   watchDispatch(input:unknown){return this.call({action:"watch_dispatch",input},brokerApiReplies.watch_dispatch).then(value=>value.result);}
   watchStatus(input:unknown){return this.call({action:"watch_status",input},brokerApiReplies.watch_status).then(value=>value.result);}

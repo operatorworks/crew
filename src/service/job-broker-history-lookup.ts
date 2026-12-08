@@ -74,3 +74,11 @@ export function validateBrokerHistoryFacts(facts: BrokerHistoryFact[], registry:
   }
   return [...receipts.values()];
 }
+
+export function findBrokerHistoryOriginal(target: z.infer<typeof brokerTarget>, registry: Pick<z.infer<typeof brokerPrivateRegistry>, "attempts">,
+  receipts: z.infer<typeof brokerColdReceipt>[]) {
+  const matches = (attempt: z.infer<typeof brokerPrivateRegistry>["attempts"][number]) => attempt.operationId === target.operationId ||
+    brokerAttemptIds({ attempts: [attempt] }).includes(target.attemptId);
+  const attempt = registry.attempts.find(matches) ?? receipts.find(receipt => matches(receipt.attempt))?.attempt;
+  return attempt && same(brokerTarget.strip().parse(attempt), target) ? attempt : null;
+}

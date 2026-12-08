@@ -1,3 +1,4 @@
+import { operationInspection, historyOperationReplyMatches, type JobHistory } from "./job-restored-history-contract.ts";
 import { operationFirstStartProtocol } from "./job-tool-catalog.ts";
 import { completionContainerExit } from "./job-effect-contract.ts";
 import { effectScope } from "./job-operation-contract.ts";
@@ -30,9 +31,10 @@ export class JobToolRelay {
   private readonly journal = new JobOperations();
   private readonly store: Pick<MemberStore, "transaction">;
   private readonly effects: Pick<JobEffects, "dispatch" | "status" | "acknowledge" | "readCandidateSource" | "readPublicationSource" | "readRetire">;
+  private readonly history: JobHistory;
   private readonly runtime: Pick<JobRuntimeClient, "progress">;
-  constructor(input: { store: Pick<MemberStore, "transaction">; effects: Pick<JobEffects, "dispatch" | "status" | "acknowledge" | "readCandidateSource" | "readPublicationSource" | "readRetire">; runtime: Pick<JobRuntimeClient, "progress"> }) {
-    this.store = input.store; this.runtime = input.runtime; this.effects = input.effects;
+  constructor(input: { history: JobHistory; store: Pick<MemberStore, "transaction">; effects: Pick<JobEffects, "dispatch" | "status" | "acknowledge" | "readCandidateSource" | "readPublicationSource" | "readRetire">; runtime: Pick<JobRuntimeClient, "progress"> }) {
+    this.history = input.history; this.store = input.store; this.runtime = input.runtime; this.effects = input.effects;
   }
   async advance(input: unknown): Promise<JobOperation> {
     const value = advanceInput.parse(input);
@@ -114,13 +116,27 @@ export class JobToolRelay {
       }
     }
   }
-  inspect(operation: JobOperation) { return this.effects.status(operationEffectTarget(operation)); }
+  async inspect(operation: JobOperation): Promise<z.infer<typeof operationInspection>> {
+    const target = operationEffectTarget(operation);
+    if (target.backend !== "allocator") {
+      const result = await this.history.operation(target);
+      if (!historyOperationReplyMatches(target, result)) throw new OperationRefused("recovery_required");
+      if (result.kind === "restored") return operationInspection.parse(result);
+    }
+    return { kind: "current", observation: await this.effects.status(target) };
+  }
   /** Call only after SQL completion has committed. A failed reply is retried by
    * digest against the same operation; the journal remains authoritative. */
   async releaseResult(input: unknown) {
     const value = target.parse(input);
-    const cached = await this.store.transaction(db => this.journal.acknowledgedResult(db, value));
-    if (cached) return cached;
+    const cached = await this.store.transaction(db => this.journal.finalizedResult(db, value));
+    switch (cached.kind) {
+      case "source_finalized": return cached;
+      case "physically_retired": return cached.observation;
+      case "source_held": throw new OperationRefused("recovery_required");
+      case "physical_pending": break;
+      default: { const exhaustive: never = cached; return exhaustive; }
+    }
     const saved = await this.store.transaction(async db => {
       const saved = await this.journal.get(db, { ownerId: value.ownerId, operationId: value.operationId });
       if (saved.jobId !== value.jobId) throw new OperationRefused("operation_conflict");

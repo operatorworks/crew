@@ -1,3 +1,4 @@
+import { currentHistoryFixture } from "./job-current-history-fixture.ts";
 import assert from "node:assert/strict";
 import type {TestContext} from "node:test";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -158,7 +159,7 @@ export async function qualifyNativePush(input:{f:Fixture;scope:NativeFixtureScop
     await db.query("ROLLBACK TO SAVEPOINT preparation_preview");await db.query("RELEASE SAVEPOINT preparation_preview");
   });
   let retained:z.infer<typeof brokerAttempt>|undefined, dispatches = 0, reads = 0;
-  const relay = new JobToolRelay({store:f.store,runtime:{async progress(){return {kind:"unavailable"};}},effects:{
+  const relay = new JobToolRelay({ history: currentHistoryFixture,store:f.store,runtime:{async progress(){return {kind:"unavailable"};}},effects:{
     async readRetire() { throw new Error("Unexpected physical read retirement in this controlled fixture"); },
     async readCandidateSource(){throw new Error("Push cannot read a mutable checkout");},
     async readPublicationSource(value){reads++;assert.deepEqual(value,read);return data;},
@@ -200,6 +201,9 @@ export async function qualifyNativePush(input:{f:Fixture;scope:NativeFixtureScop
   }});
   let call = {...key,generation:scope.generation,episodeId:episodeId,nativeCallId:proposal.nativeCallId,request};
   let first = await relay.advance(call);
+  assert.equal((await f.pool.query(`SELECT birbcrew_ts.job_source_adoption_supported(o,'{"kind":"completed","version":2}'::jsonb) AS supported
+    FROM birbcrew_ts.job_operations o WHERE operation_id=$1`, [first.operationId])).rows[0].supported, false,
+    "Generic version2 normalization cannot bypass the original push reader and retirement requirements");
   if(first.state.kind==="reserved" && input.repair){await input.repair.freshRead(first);first=await relay.advance(call);}
   assert.equal(first.state.kind,"uncertain");
   if(input.physical?.operation==="push_commit") {

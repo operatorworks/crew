@@ -86,9 +86,10 @@ export class JobRecovery {
       const saved = await new JobOperations().get(db, { ownerId: key.ownerId, operationId });
       if (saved.state.kind !== "uncertain" && saved.state.kind !== "dispatched") throw new OperationRefused("operation_conflict");
       const evidence = await new JobRecoveryResults().evidence(db, saved);
-      evidenceDigest = evidence.digest; verifiedResult = evidence.result !== null; linkedScope=job.desired==="stopped" ? null : evidence.scope; attemptHandles = [saved.backend === "runtime" ? "crew-attempt-" + saved.attemptId : `${saved.backend}:${saved.attemptId}`];
+      evidenceDigest = evidence.digest; verifiedResult = evidence.adoptable; linkedScope=job.desired==="stopped" ? null : evidence.scope; attemptHandles = [saved.backend === "runtime" ? "crew-attempt-" + saved.attemptId : `${saved.backend}:${saved.attemptId}`];
       partialEffect = "The operation outcome is unknown. It may have changed files or affected external services. No retry is authorized.";
-      if (evidence.result) partialEffect = "The execution backend verified this exact operation's result and that its work has stopped. Adopting records the result without repeating the operation. Escaped result preview:\n" + JSON.stringify(Array.from(recoveryResultFacts(evidence.result).result.text).slice(0, 800).join(""));
+      if (evidence.result) partialEffect = (evidence.adoptable ? "The execution backend verified this exact operation's result and that its work has stopped. Adopting records the result without repeating the operation." :
+        "The retained result needs further recovery reconciliation before it can be adopted.") + " Escaped result preview:\n" + JSON.stringify(Array.from(recoveryResultFacts(evidence.result).result.text).slice(0, 800).join(""));
     } else {
       const saved = await new JobModelSegments().get(db, { ownerId: key.ownerId, segmentId: operationId });
       if (saved.jobId !== key.jobId || !["reserved", "started", "abandoned"].includes(saved.state.kind)) throw new OperationRefused("operation_conflict");
@@ -186,7 +187,7 @@ export class JobRecovery {
       await this.jobs.transition(db,key.ownerId,key.jobId,{desired:job.desired,work:"implementing",execution:{kind:job.desired==="paused" ? "paused" : "idle"}});
       return next;
     }
-    if (action.disposition === "adopt_verified_result" && card.dispositions.some(disposition => disposition === action.disposition) && evidence?.result) {
+    if (action.disposition === "adopt_verified_result" && card.dispositions.some(disposition => disposition === action.disposition) && evidence?.adoptable && evidence.result) {
       const observed = recoveryResultFacts(evidence.result), scope = { ...key, generation: observed.generation, operationId: observed.operationId, attemptId: observed.attemptId };
       const nextExecution = job.desired === "stopped" ? { kind: "stopping", operationId: action.operationId, generation: observed.generation } as const :
         { kind: job.desired === "paused" ? "paused" : "idle" } as const;

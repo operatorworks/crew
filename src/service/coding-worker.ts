@@ -67,7 +67,7 @@ async function main(){
     const profile=codingGoProfiles({store,account:configuration.go.account,credentials,
       ...(holdId?{transport:async()=>{throw new Error("Maintenance cannot issue Go HTTP requests");}}:{})});
     const controller=new JobController({installationId:configuration.installationId,directory:configuration.directory,helper:configuration.helper},
-      {store,runtime:backends.runtime,effects:backends.effects,profile});
+      { history: backends.broker.history,store,runtime:backends.runtime,effects:backends.effects,profile});
     if(holdId){
       while(true){
         stop.signal.throwIfAborted();

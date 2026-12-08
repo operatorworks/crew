@@ -1,3 +1,4 @@
+import { currentHistoryFixture } from "./job-current-history-fixture.ts";
 import assert from "node:assert/strict";
 import { publicationRenewalClosedReads } from "../../src/service/job-publication-renewal-contract.ts";
 import { exercisePublicationRenewalOffer, exercisePublicationRenewalReview, exercisePublicationRenewalScopeRead } from "./job-publication-renewal-fixture.ts";
@@ -272,7 +273,7 @@ export async function recoverCommittedMetadata(input: {
   const directory = await mkdtemp(join(tmpdir(), "crew-metadata-recovery-controller-"));
   try {
     const unavailable = async () => { throw new Error("Recovery reads cannot start inference, inspect runtime scopes or authorize replacement writes"); };
-    const controller = new JobController({ directory, helper: resolve(".proof/bin/job-worker-lock"), installationId: launch.start.installationId }, {
+    const controller = new JobController({ directory, helper: resolve(".proof/bin/job-worker-lock"), installationId: launch.start.installationId }, { history: currentHistoryFixture,
       store: f.store, runtime: { progress: unavailable, inspectLinkedScope: unavailable, authorizeLinkedOperation: unavailable }, profile: unavailable,
       effects: { ...controlledEffects(launch.start.installationId, {}), ...callbacks,
         async status() { return { backend: "broker", attempt: retained }; } },

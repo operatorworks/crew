@@ -50,6 +50,8 @@ const config = z.discriminatedUnion("scenario", [commonConfiguration.extend({ sc
   commonConfiguration.extend({ scenario: z.literal("retained-stop"), secondaryJobId: z.uuid() })]).parse(JSON.parse(await readFile(process.argv[2], "utf8")));
 const pool = new Pool({ connectionString: config.database }), store = new MemberStore(pool), journal = new JobOperations();
 const {runtime:client,broker,effects,allocator:candidateBackend}=await openCodingBackends({installationId:config.installationId,runtime:config.api,broker:config.broker});
+assert.deepEqual(await broker.history.operation({ backend: "runtime", input: { version: "legacy_runtime", ownerId: config.ownerId,
+  jobId: config.jobId, generation: 1, operationId: randomUUID(), attemptId: randomUUID(), inputDigest: "a".repeat(64) } }), { kind: "current" });
 const jobs = new JobStore(), executions = new JobExecutions(), commands = new JobCommands(), key = { ownerId: config.ownerId, jobId: config.jobId };
 const workerConfig = { installationId: config.installationId, directory: join(config.directory, config.jobId), helper: resolve(".proof/bin/job-worker-lock"), jobId: config.jobId };
 await mkdir(workerConfig.directory, { recursive: true, mode: 0o700 });
@@ -192,7 +194,7 @@ try {
     if (admission.kind !== "acquired") throw new Error("No execution claim");
     const execution = admission.execution;
     assert.equal((await effects.adopt({ jobId: config.jobId, previousGeneration: 0, adoptionId: execution.adoptionId })).generation, 1);
-    const relay = new JobToolRelay({ store, runtime: client, effects: { dispatch: async value => {
+    const relay = new JobToolRelay({ history: broker.history, store, runtime: client, effects: { dispatch: async value => {
       await effects.dispatch(value);
       // Simulate the worker dying after the runtime accepted the start but before
       // the relay can retain its reply or deliver anything to the native session.
@@ -206,7 +208,7 @@ try {
     });
     throw new Error("Lost-reply process must exit inside dispatch");
   }
-  const prior = await checkpoint(), relay = new JobToolRelay({ store, runtime: client, effects });
+  const prior = await checkpoint(), relay = new JobToolRelay({ history: broker.history, store, runtime: client, effects });
   const request = { ...scope, episodeId: prior.episodeId, nativeCallId: "relay-native-command",
     request: { kind: "command", command: "printf relay_once >> relay-effects; sleep 2; printf native_completion", purpose: "test" } };
   let saved = await relay.advance(request);
@@ -240,7 +242,7 @@ try {
     });
     connection = await Connection.connect({ address }); native = await NativeConnection.connect({ address });
     const temporal = new Client({ connection }), reconciler = new JobReconciler(store, temporalJobWake(temporal));
-    const controller = new JobController({ directory: config.directory, helper: workerConfig.helper, installationId: config.installationId }, { store, profile: async () => profile,
+    const controller = new JobController({ directory: config.directory, helper: workerConfig.helper, installationId: config.installationId }, { history: broker.history, store, profile: async () => profile,
       runtime: client, effects: { prepareBrokerWorkspace: value => effects.prepareBrokerWorkspace(value), readCandidateSource: value => effects.readCandidateSource(value), readPublicationSource: value => effects.readPublicationSource(value), readDispatch: value => effects.readDispatch(value), readStatus: value => effects.readStatus(value), readRetire: value => effects.readRetire(value), inspectPublicationScope: value => effects.inspectPublicationScope(value), authorizePublication: value => effects.authorizePublication(value), captureWorkspace: value => effects.captureWorkspace(value), adopt: value => effects.adopt(value), quiesce: value => effects.quiesce(value), terminate: value => effects.terminate(value),
         async dispatch(value) {
           const result = await effects.dispatch(value);

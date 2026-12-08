@@ -1,3 +1,4 @@
+import { currentHistoryFixture } from "./job-current-history-fixture.ts";
 import { collectGitConfiguration, gitConfigurationReceiptFor } from "../../src/service/job-git-configuration.ts";
 import { preparePublicationSource } from "../../src/service/job-publication-source.ts";
 import { preparePublicationObservationSource } from "../../src/service/job-publication-observation-source.ts";
@@ -211,7 +212,7 @@ export async function qualifyNativeCheckout(t:TestContext, [outcomeKind, recover
   });
   let dispatchFailure: unknown, replyLost = false;
   let dispatches = 0, retained: ReturnType<typeof runtimeCheckoutAttempt.parse> | undefined;
-  const relay = new JobToolRelay({ store: f.store, runtime: { async progress() { return { kind: "unavailable" }; } }, effects: {
+  const relay = new JobToolRelay({ history: currentHistoryFixture, store: f.store, runtime: { async progress() { return { kind: "unavailable" }; } }, effects: {
     async readRetire() { throw new Error("Unexpected physical read retirement in this controlled fixture"); },
     async readCandidateSource() { throw new Error("Unexpected candidate source read in checkout-only test"); },
     async readPublicationSource() { throw new Error("Unexpected publication read in this fixture"); },

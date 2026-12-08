@@ -1,3 +1,4 @@
+import { RestoredJobHistory } from "./job-restored-history.ts";
 import { createConnection } from "node:net";
 import { constants } from "node:fs";
 import { chmod, chown, lstat, open, realpath, unlink } from "node:fs/promises";
@@ -48,15 +49,18 @@ export async function readJobBrokerConfiguration(path: string) {
  * startup always opens the retained marker and registry. */
 export async function openJobBroker(input: unknown, mode: "open" | "initialize" = "open") {
   rootRequired(); const config = jobBrokerConfiguration.parse(input), policyDigest = jobBrokerPolicyDigest(config);
+  if (mode === "initialize" && config.history) throw hold();
   if ((await lstat(config.directory, { bigint: true })).dev.toString() === config.workspaces.device) throw hold();
   const state = await BrokerState.openRoot({ mode, configuration: { directory: config.directory, installationId: config.installationId,
     instanceId: config.instanceId, policyDigest, lockDescriptor: Number(process.env.CREW_BROKER_STATE_FD) } });
+  const history = new RestoredJobHistory({ currentBroker: { installationId: config.installationId, instanceId: config.instanceId, policyDigest },
+    restoration: (await state.privateSnapshot()).restoredFrom ?? null, selector: config.history ?? null });
   const processes = await BrokerProcesses.open({ cgroupRoot: config.dispatch.cgroupRoot, credentialUid: config.dispatch.credentialUid });
   const pool = new Pool({ connectionString: config.databaseUrl, max: 5, connectionTimeoutMillis: 10000, idleTimeoutMillis: 1000,
     statement_timeout: 15000, lock_timeout: 10000, query_timeout: 20000, application_name: "crew-job-broker" });
   pool.on("error", () => process.stderr.write('{"event":"crew.broker.database_unavailable"}\n'));
   const workspaces = new JobWorkspaces(config.workspaces);
-  const broker = new JobBroker({ state, processes, starts: new JobPhysicalStarts(pool), workspaces, credentials: new JobBrokerCredentials(config.credentials),
+  const broker = new JobBroker({ state, processes, history, starts: new JobPhysicalStarts(pool), workspaces, credentials: new JobBrokerCredentials(config.credentials),
     candidates: new JobBrokerCandidates({ workspaces, configuration: { installationId: config.installationId, executionUid: config.executionUid } }), configuration: config.dispatch });
   const api = brokerClientConfiguration.parse({ ...config.api, identity: { installationId: config.installationId, instanceId: config.instanceId, policyDigest } });
   let closing: Promise<void> | null = null;
@@ -137,6 +141,7 @@ export async function jobBrokerServer(broker: JobBroker, input: unknown,clientUi
       if (!classify(call.action === "terminate" || call.action === "quiesce" || call.action==="watch_cancel" ? "control" : "ordinary")) throw new BrokerStateRefused("broker_busy");
       let body: object;
       switch (call.action) {
+        case "history_operation": body = { action: call.action, target: call.input, result: await broker.historyOperation(call.input) }; break;
         case "inventory": body = { action: call.action, coverage: await broker.inventory() }; break;
         case "adopt": body = { action: call.action, generation: await broker.adopt(call.input), coverage: await broker.inventory() }; break;
         case "prepare_workspace": body = { action: call.action, preparation: await broker.prepareWorkspace(call.input) }; break;

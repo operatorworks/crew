@@ -23,6 +23,28 @@ import { materializeCandidate, verifyMaterializedCandidate } from "../../src/ser
 import { prepareCommitSource } from "../../src/service/job-commit-source.ts";
 import { encodeQualificationCommand, qualificationOutputText } from "../../src/service/job-qualification-result-contract.ts";
 import { JobPublication } from "../../src/service/job-publication.ts";
+import { JobRecoveryResults } from "../../src/service/job-recovery-results.ts";
+import { JobStore } from "../../src/service/job-store.ts";
+import { operationIdSchema } from "@birbcrew/client/contract";
+import { operationInspection } from "../../src/service/job-restored-history-contract.ts";
+
+async function retainRecoveryReport(db: PoolClient, operation: Awaited<ReturnType<JobOperations["get"]>>,
+  attempt: z.infer<typeof runtimeQualificationStorageAttempt> | z.infer<typeof runtimeQualificationRunAttempt>, completion: unknown) {
+  await db.query("SAVEPOINT qualification_recovery_conversion");
+  try {
+    const jobs = new JobStore(), job = await jobs.get(db, operation.ownerId, operation.jobId, true);
+    await db.query("UPDATE birbcrew_ts.job_operations SET state='{\"kind\":\"uncertain\",\"reason\":\"lost_reply\"}' WHERE operation_id=$1", [operation.operationId]);
+    await jobs.transition(db, operation.ownerId, operation.jobId, { desired: job.desired, work: "blocked",
+      execution: { kind: "recovery_required", operationId: operationIdSchema.parse(operation.operationId) } });
+    const inspection = operationInspection.parse({ kind: "current", observation: { backend: "runtime", attempt } });
+    const result = await new JobRecoveryResults().record(db, { ownerId: operation.ownerId, jobId: operation.jobId, operationId: operation.operationId, inspection });
+    assert.deepEqual(result, completion, "Recovery preserves the exact qualification report, start and settlement without a container-exit surrogate");
+    const row = (await db.query("SELECT state,effect_result_receipt FROM birbcrew_ts.job_operations WHERE operation_id=$1", [operation.operationId])).rows[0];
+    assert.equal(row.state.kind, "uncertain"); assert.equal(row.effect_result_receipt, null);
+  } finally {
+    await db.query("ROLLBACK TO SAVEPOINT qualification_recovery_conversion"); await db.query("RELEASE SAVEPOINT qualification_recovery_conversion");
+  }
+}
 
 /** This is a raw SQL boundary exercise inside a rolled-back savepoint. It
  * qualifies report storage and tamper checks, never container execution. */
@@ -52,6 +74,7 @@ export async function exerciseNotRunReport(db: PoolClient, input: { ownerId: str
   assert.equal(JSON.parse(completion.result.text).status, "not_run");
   assert.equal(completion.result.isError, false);
   assert.equal(effectsObservationMatches(operationEffectDispatch(operation), { backend: "runtime", attempt }), true);
+  await retainRecoveryReport(db, operation, attempt, completion);
   for (const corruption of ["candidate", "check", "start", "passed", "container", "settlement"] as const) {
     const value = structuredClone(completion); assert.ok(value.evidence.backend === "runtime" && "kind" in value.evidence && value.evidence.kind === "qualification_not_run");
     if (corruption === "candidate") value.evidence.report.candidate.candidateId = randomUUID();
@@ -122,6 +145,9 @@ export async function exerciseRunReports(db: PoolClient, input: { ownerId: strin
         command:version === 2 ? encodeQualificationCommand(command) : command } });
     assert.ok(report.execution.kind === "completed");assert.equal(qualificationOutputText(report.execution.command.stdout),stdout);
     const completion = { kind: "completed", version: 2, target, result: qualificationNativeResult(report), evidence: { backend: "runtime", kind: "qualification_run", start: start.receipt, report } };
+    const observed = runtimeQualificationRunAttempt.parse({ ...target, version: 4, request, prepared, toolKind: "qualify_candidate", nonce: start.receipt.nonce,
+      containerName: "crew-attempt-" + attemptId, phase: { kind: "completed", start: start.receipt, report, result: completion.result } });
+    await retainRecoveryReport(db, operation, observed, completion);
     assert.equal(JSON.parse(completion.result.text).status, status);
     for (const corruption of ["source", "check", "start", "mount", "status", "output", "encoding"] as const) {
       if (version === 1 && (corruption === "output" || corruption === "encoding")) continue;

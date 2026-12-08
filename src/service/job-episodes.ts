@@ -146,7 +146,7 @@ export class JobEpisodes {
       UNION ALL SELECT 1 FROM birbcrew_ts.job_model_segments WHERE job_id=$1 AND state->>'kind' IN ('reserved','started')
       UNION ALL SELECT 1 FROM birbcrew_ts.job_cards WHERE job_id=$1 AND closed_at IS NULL
       UNION ALL SELECT 1 FROM birbcrew_ts.job_operations WHERE job_id=$1 AND (
-        (state->>'kind'='completed' AND (delivered_at IS NULL OR NOT birbcrew_ts.job_result_acknowledged(runtime_result_receipt,effect_result_receipt))) OR
+        (state->>'kind'='completed' AND NOT birbcrew_ts.job_result_settled(job_operations)) OR
         (state->>'kind' IN ('cancelled','cancelled_unstarted') AND delivered_at IS NULL))
       UNION ALL SELECT 1 FROM birbcrew_ts.job_commands WHERE job_id=$1 AND receipt->'outcome'->>'kind'='admitted'
         AND payload->>'kind' IN ('stop','interrupt','pause','resume') LIMIT 1`, [saved.key.jobId])).rowCount) throw busy();
@@ -201,8 +201,9 @@ export class JobEpisodes {
   private async operations(db: PoolClient, saved: Awaited<ReturnType<JobEpisodes["read"]>>) {
     const { rows } = await db.query(`SELECT o.operation_id,o.attempt_id,o.episode_id,o.generation::float8 AS generation,o.kind,o.origin_kind,o.native_call_id,
       o.parent_operation_id,o.owner_command_id,o.scope_artifact_id,o.scope_digest,o.cleanup_digest,o.input_digest,o.state,o.runtime_result_receipt,o.effect_result_receipt,o.backend,o.prepared_digest,
-      o.linked_successor_id,COALESCE(n.artifact_id,o.linked_outcome_artifact_id) AS artifact_id
+      o.linked_successor_id,r.source_finalization,COALESCE(n.artifact_id,o.linked_outcome_artifact_id) AS artifact_id
       FROM birbcrew_ts.job_operations o LEFT JOIN birbcrew_ts.job_native_results n USING(operation_id)
+      LEFT JOIN birbcrew_ts.job_recovery_results r USING(operation_id)
       WHERE o.owner_id=$1 AND o.job_id=$2 AND (o.episode_id=$3 OR o.state->>'kind'='uncertain') ORDER BY o.operation_id LIMIT 4097`,
     [saved.key.ownerId,saved.key.jobId,saved.job.activeEpisode]);
     return rows.map(row => {
@@ -210,6 +211,8 @@ export class JobEpisodes {
       const outcome = state.kind === "completed" ? { kind: state.kind, isError: state.result.isError, resultDigest: canonicalDigest(state.result), resultArtifactId: row.artifact_id,
         acknowledgmentDigest: row.effect_result_receipt !== null ? canonicalDigest(codingJson.read(row.effect_result_receipt)) :
           row.runtime_result_receipt === null ? null : canonicalDigest(codingJson.read(row.runtime_result_receipt)),
+        ...(row.source_finalization ? { sourceFinalization: { kind: row.source_finalization.kind, commandId: row.source_finalization.commandId,
+          evidenceDigest: row.source_finalization.evidenceDigest, completionDigest: row.source_finalization.completionDigest } } : {}),
         evidenceDigest: canonicalDigest("exit" in state ? state.exit : state.evidence), evidenceVersion: "exit" in state ? 1 : 2 } :
         state.kind === "uncertain" ? { kind: state.kind, reason: state.reason, linkedSuccessorId: row.linked_successor_id } : { kind: state.kind, reason: state.reason };
       return episodeEffectOperationFact.parse({ version: 2, backend: row.backend, preparedDigest: row.prepared_digest,
