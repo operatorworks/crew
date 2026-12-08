@@ -256,7 +256,7 @@ try {
     await command('/usr/bin/systemctl', ['start', 'crew-coding.service']);
     await until(async () => {
       const progress = JSON.parse(await readFile(join(coding.directory, 'source-workload-progress.json'), 'utf8'));
-      return Object.values(progress).length === 2 && Object.values(progress).every(value => value.held && value.requests === 1);
+      return Object.values(progress).length === 2 && Object.values(progress).every(value => value.held && value.requests === 2);
     }, 'Two actual Native responses held under the installed worker unit');
   }
   const goodConfiguration = JSON.parse(await readFile(configurationFile, 'utf8'));
@@ -288,7 +288,7 @@ try {
     await until(async () => {
       const progress = JSON.parse(await readFile(join(coding.directory, 'source-workload-progress.json'), 'utf8'));
       const counts = Object.values(progress).map(value => value.requests).sort();
-      return JSON.stringify(counts) === '[1,2]' && !(await pool.query(
+      return JSON.stringify(counts) === '[2,3]' && !(await pool.query(
         "SELECT 1 FROM birbcrew_ts.job_executions WHERE state->>'kind'<>'released' LIMIT 1")).rowCount;
     }, 'One actual model reconciliation after Source resume; paused job stays paused');
     await command(runtime + '/node', [base + '/source-workload.mjs', 'check', record.holdId]);

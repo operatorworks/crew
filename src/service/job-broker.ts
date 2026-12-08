@@ -32,6 +32,18 @@ export class BrokerCleanupRefused extends BrokerStateRefused {
   constructor(failures: readonly unknown[]) {
     super("broker_recovery_required"); this.name = "BrokerCleanupRefused"; this.failures = failures;
   }
+  diagnostic(): Array<{ origins: string[] }> {
+    const describe = (value: unknown, depth: number): Array<{ origins: string[] }> => {
+      if (value instanceof BrokerCleanupRefused && depth < 3)
+        return value.failures.slice(0, 16).flatMap(failure => describe(failure, depth + 1)).slice(0, 16);
+      const origins = value instanceof Error && typeof value.stack === "string" ? value.stack.split("\n").slice(1).flatMap(frame => {
+        const match = /\b(src\/service\/[A-Za-z0-9._-]+\.ts):(\d+):\d+/.exec(frame);
+        return match ? [`${match[1]}:${match[2]}`] : [];
+      }).slice(0, 3) : [];
+      return [{ origins }];
+    };
+    return describe(this, 0);
+  }
 }
 const hold = () => new BrokerStateRefused("broker_recovery_required");
 type SupervisedPhysical = { kind: "original"; value: BrokerAttempt } | { kind: "read"; value: BrokerPushReadProbe };
@@ -469,7 +481,11 @@ export class JobBroker extends BrokerSupervision {
       await this.retirement.resumeExisting(scope); await this.retirement.settle(scope);
       await this.retirement.control(scope.jobId, () => super.terminate(scope));
     } catch (error) { failures.push(error); }
-    if (failures.length) throw new BrokerCleanupRefused(failures);
+    if (failures.length) {
+      const error = new BrokerCleanupRefused(failures);
+      console.error(JSON.stringify({ event: "crew.broker.cleanup_refused", ...scope, failures: error.diagnostic() }));
+      throw error;
+    }
     this.execution.releaseSeal(scope);
     this.remote.releaseSeal(scope);
     return (await this.options.state.snapshot()).attempts.filter(attempt => attempt.jobId === scope.jobId);

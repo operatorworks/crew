@@ -94,6 +94,10 @@ Stop, maintenance capture/resume and interrupted-capture recovery. The driver
 selects the original sealed live generation; it does not repack later state.
 A fresh target restores the captured databases, workspace, Native journals and
 owner intent. A later third Source job must be absent from the restored copy.
+Before capture, each retained job executes a real rootless command and receives
+its physical result acknowledgment. The command appends one marker to its own
+workspace. The owned worker runs each job independently, so one deliberately
+held model response cannot prevent another job from advancing.
 
 The target must refuse authority transfer while Source is active. The host then
 persistently disables Source service/account execution, checks both previously
@@ -117,9 +121,15 @@ history binding, it retains the original inhibit as a private receipt and starts
 the actual allocator, broker, runtime, persistent Temporal, gateway and owned
 worker with global maintenance still held. Held admission must start no model
 requests. Releasing maintenance resumes only the reconciled running job; owner
-Pause remains in effect, and its unknown command is never replayed. A private
+Pause remains in effect, and its unstarted proposed command is never replayed. A private
 unpublished workspace edit must retain both its bytes and inode. The actual
 gateway rejects the old bearer and accepts the newly paired owner.
+Before and after resume, the target reads both acknowledged command results
+through SQL and the selected Source-history API. Repeated reads must return the
+same original receipts. Their workspace markers retain one append and their
+original inodes, and the fresh current runtime contains no replayed attempts.
+This covers completed, acknowledged commands. Lost acknowledgments and semantic
+or watch-reader retirement require separate qualification.
 
 Without `--remote-quarantine`, this fixture has no GitHub destination. The public edge and push delivery remain
 closed. It does not qualify remote inventory/quarantine, complete application
