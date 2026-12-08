@@ -131,7 +131,7 @@ export class InstallationRecovery {
   return this.operation(async()=>{
    await this.requireAcceptanceOperator();
    const current=await this.currentAcceptance();
-   if(!current||current.record.history.kind!=='bound'||(await this.status()).control.phase!=='restored')
+   if(!current||(current.record.history.kind!=='bound'&&current.record.transfer.sqlFloors.length>0)||(await this.status()).control.phase!=='restored')
     throw new RecoveryRefusedError('Keep the restore held; bind captured history before remote inventory.');
    return recordRecoveryGitHubInventory(this.pool,current.key,input,inspect);
   });

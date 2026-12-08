@@ -1,3 +1,4 @@
+import { reviewNoRemoteFixture } from "./recovery-remote-fixture.ts";
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import { randomUUID } from "node:crypto";
@@ -101,6 +102,7 @@ test("a lost acceptance COMMIT reply retries the committed transfer without draw
   const receipt = await restarted.acceptRestore(f.bundle, f.pins, f.target);
   assert.equal(receipt.acceptanceKey, committed.key); assert.equal(receipt.epoch, committed.record.transfer.epoch);
   assert.equal(receipt.phase, "restored"); assert.equal(transfer.mock.callCount(), 1);
+  await reviewNoRemoteFixture(restarted);
   await restarted.resume(f.hooks, f.manifest);
   const activeIdentity = await pool.query("SELECT last_value,is_called FROM birbcrew_ts.audit_events_event_id_seq");
   assert.equal((await restarted.acceptRestore(f.bundle, f.pins, f.target)).phase, "active");
@@ -127,6 +129,7 @@ test("Core binds only the exact closed import and protected history selector whi
   assert.equal((await f.recovery.acceptedRestore())?.record.history.kind, "unbound");
   const bound = await bind(observations);
   assert.equal(bound.history.kind, "bound");
+  await reviewNoRemoteFixture(f.recovery);
   await f.recovery.resume(f.hooks, f.manifest);
   // Durable exact replay does not reopen journals which may have advanced.
   assert.deepEqual(await new InstallationRecovery(pool, f.fence).bindRestoredHistory({ key, binding }, async () => {

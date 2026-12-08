@@ -11,5 +11,7 @@ class CrashFence extends FileRecoveryFence {
  }
 }
 const pool=new Pool({connectionString:url});
-await new InstallationRecovery(pool,new CrashFence(directory)).resume({reconcile:async()=>{}},await readRecoveryManifest(bundle));
+const recovery=new InstallationRecovery(pool,new CrashFence(directory));
+await recovery.inventoryRestoredGitHub([],async()=>{throw new Error('No coding-publication destination in this owned crash fixture');});
+await recovery.resume({reconcile:async()=>{}},await readRecoveryManifest(bundle));
 throw new Error('Crash injection did not execute');

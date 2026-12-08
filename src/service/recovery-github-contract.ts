@@ -21,5 +21,5 @@ export const recoveryGitHubExpected = z.strictObject({ repository: githubReposit
     .max(1024).refine(jobs => new Set(jobs.map(job => job.jobId)).size === jobs.length)
     .refine(jobs => jobs.every(job => job.branch === `codex/crew-${job.jobId}`)) });
 
-export const recoveryGitHubPlan = z.array(recoveryGitHubExpected).min(1).max(32)
+export const recoveryGitHubPlan = z.array(recoveryGitHubExpected).max(32)
   .refine(repositories => new Set(repositories.map(value => `${value.repository.owner}/${value.repository.name}`)).size === repositories.length);
