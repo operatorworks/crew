@@ -44,6 +44,7 @@ async function until(check, label, milliseconds = 120000) {
     assert.ok(Date.now() < deadline, label); await delay(250);
   }
 }
+await command('/usr/bin/python3', [base + '/retire-metadata.py']);
 const database = 'crew_capture_live', appUser = 'crew_live_app', password = randomUUID().replaceAll('-', '');
 const admin = new pg.Pool({ host: '/run/postgresql', user: 'root', database: 'postgres' });
 try {
