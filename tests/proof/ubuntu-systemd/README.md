@@ -121,7 +121,7 @@ Pause remains in effect, and its unknown command is never replayed. A private
 unpublished workspace edit must retain both its bytes and inode. The actual
 gateway rejects the old bearer and accepts the newly paired owner.
 
-This fixture has no GitHub destination. The public edge and push delivery remain
+Without `--remote-quarantine`, this fixture has no GitHub destination. The public edge and push delivery remain
 closed. It does not qualify remote inventory/quarantine, complete application
 recovery, cloud deployment or live APNs.
 
@@ -142,6 +142,41 @@ archives, filesystem images, build directories and uniquely tagged Docker images
 remain for inspection. Remove only artifacts belonging to the selected run when
 finished. Complete application restoration and production operator procedures
 are described in the [restore guide](../../../deploy/vm/reference-restore.md).
+
+## Post-backup remote quarantine variant
+
+Add `--remote-quarantine` to the live three-VM command:
+
+```sh
+.proof/bin/node tests/proof/ubuntu-systemd/host.mts \
+  "$crew_proof_root/ubuntu" "$CREW_QEMU" "$crew_proof_root/live-images" \
+  --active --external-fence --restore-target --remote-quarantine
+```
+
+After the sealed recovery point, the original Source creates real local Git
+commits and pushes deterministic Crew branches into an owned bare receiver.
+Its non-root credential process uses the packaged GitHub CLI and production
+transport to create two draft PRs against an owned loopback HTTPS receiver.
+One belongs to a captured job; the other belongs to the later third job.
+The remote producer is controlled fixture code, with a synthetic credential.
+It does not establish broker SQL admission or a live GitHub publication.
+
+The host retains the Source-produced refs and PR records outside the encrypted
+backup and transfers those records separately to the fresh target's owned
+read-only HTTPS fixture. Restored SQL has neither publication operation ID and
+has no third job. The target inventories this approved repository through the
+actual non-root CLI transport, persists four quarantine findings, and must refuse
+Core and external-fence activation. Target publication attempts are forbidden.
+The host verifies that Source's actual Git refs and original PR record remain
+unchanged after target inspection.
+
+This variant deliberately ends with the target held and its restore inhibit
+installed. It covers unknown post-backup remote observations with a controlled
+API; the positive credential-invalidation and Native-resumption path is covered
+by the separate no-remote command. Neither variant establishes complete remote
+reconciliation, operator resolution, rollback, public TLS or a release restore
+against an actual GitHub account. Use each run's exact source hashes, scope and
+passing final record when reporting qualification.
 
 ## Image details
 

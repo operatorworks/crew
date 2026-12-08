@@ -123,7 +123,13 @@ entitlement. See the coding-service guide for normal worker configuration.
 
 ## Remaining acceptance work
 
-Complete post-recovery-point remote GitHub inventory/quarantine and rollback. Finish
+The owned post-recovery-point quarantine drill passed: real local pushes and
+controlled CLI draft-PR writes occurred after capture; the restored target found
+four unknown remote observations and refused activation without a remote write.
+The original refs/PR records survived, and all three guests were reaped. See the
+[remote quarantine variant](../tests/proof/ubuntu-systemd/README.md#post-backup-remote-quarantine-variant).
+This qualifies a held target with a controlled API, not complete remote-aware
+recovery or live GitHub publication. Complete operator reconciliation and rollback. Finish
 Source history/watch retirement and the complete automatic PR-repair journey.
 The credential-invalidation VM extension passed: captured credentials were
 invalidated, unfinished push notifications were cancelled, and a new owner
