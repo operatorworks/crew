@@ -133,9 +133,10 @@ releases maintenance only for the no-remote fixture and confirms one reconciled
 Native continuation without replaying its command. Complete application
 recovery, including remote effects, remains unqualified.
 
-Implement the plan's missing opt-in `tests/proof/live-go-coding.mts` harness and
-`test:live:go` command, including default skip, literal profile parsing, request
-budgets, redaction and a synthetic run of the same path.
+The opt-in [Go coding proof](live-go-coding.md) uses the production SDK and relay
+with actual confined tools in an owned VM. Its default skip, literal profile
+parser, request budgets and redaction have local coverage. Synthetic runs
+qualify this harness; they do not establish live subscription entitlement.
 
 The live Go run, designated disposable GitHub publication, real cloud deployment,
 phone HTTPS access, signed physical-device notifications and second-Droplet
