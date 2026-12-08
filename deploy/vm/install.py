@@ -82,6 +82,7 @@ def main():
                      'etc/crew/public', 'usr/lib/sysusers.d', 'usr/lib/tmpfiles.d'):
         directory(relative)
     public = root / 'var/lib/crew/deployment.json'
+    previous = {}
     if public.is_symlink():
         raise ValueError('The deployment record cannot be a symbolic link')
     if public.exists():
@@ -172,6 +173,18 @@ def main():
         elif destination.stat().st_mode & 0o777 != mode:
             raise ValueError('A managed installation file has unexpected permissions')
         managed[relative] = hashlib.sha256(content).hexdigest()
+
+    # JobGitHub uses a fixed executable path inside the credential process.
+    # Own that path explicitly, without replacing an unrelated system CLI.
+    github = root / 'usr/bin/gh'
+    if github.is_symlink() or github.exists() and (
+            not github.is_file() or previous.get('managedFiles', {}).get('usr/bin/gh') != digest(github)):
+        raise ValueError('The GitHub executable path is not owned by this installation')
+    write('usr/bin/gh', (runtime / 'gh').read_bytes(), 0o555)
+    broker_pins = json.loads((templates / 'pins.json').read_text())
+    write('etc/crew/public/broker-tools.json', (json.dumps({
+        'systemPackages': broker_pins['systemPackages'],
+        'githubCliVersion': broker_pins['tools']['github']['version']}, sort_keys=True) + '\n').encode())
 
     roles, _ = service_roles(templates)
     for template in sorted([*templates.glob('*.service'), *templates.glob('*.timer')]):

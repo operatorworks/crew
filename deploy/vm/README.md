@@ -25,6 +25,20 @@ container isolation. Static binaries require explicit security updates: review
 new releases, update both archive pins together, and rerun host qualification
 before admitting jobs with the replacement runtime.
 
+GitHub CLI **2.106.0** uses the same checksum-pinned release archives as the
+broker proofs. The installer copies it into the versioned runtime and owns the
+broker's fixed `/usr/bin/gh` path. Repeated installs verify its bytes; an unrelated
+existing CLI or symlink at that path is refused without replacement. Install it
+on the selected reference VM, not a shared workstation.
+
+The reference Ubuntu 24.04 image and cloud-init use the exact Git and OpenSSH
+client package versions in `pins.json` under `systemPackages`. These are separate
+from the job tool image: the credential process needs Git/SSH for fixed broker
+recipes, and the GitHub CLI for API recipes. The owned VM gate checks installed
+package versions, executable behavior and the GitHub CLI's recorded hash before
+qualifying services. Refresh these public package pins explicitly for security
+updates, and rerun the broker and VM proofs.
+
 ## Persistent Temporal
 
 The reference uses Temporal Server **1.32.2**, its matching official embedded

@@ -1,9 +1,10 @@
 locals {
-  volume_name = "${var.name}-data"
-  dns_name    = var.dns_zone == null ? null : var.hostname == var.dns_zone ? "@" : trimsuffix(var.hostname, ".${var.dns_zone}")
+  volume_name     = "${var.name}-data"
+  dns_name        = var.dns_zone == null ? null : var.hostname == var.dns_zone ? "@" : trimsuffix(var.hostname, ".${var.dns_zone}")
+  system_packages = jsondecode(file("${path.module}/../../deploy/vm/pins.json")).systemPackages
   bootstrap = {
     package_update = true
-    packages       = ["ca-certificates", "curl", "gnupg", "unzip", "jq"]
+    packages       = concat(["ca-certificates", "curl", "gnupg", "unzip", "jq"], [for name, version in local.system_packages : [name, version]])
     users = [{
       name                = "crew-admin"
       groups              = ["sudo"]

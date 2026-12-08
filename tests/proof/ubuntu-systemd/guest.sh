@@ -4,9 +4,22 @@ trap 'journalctl --no-pager -n 40 _UID=2001 >&2; dmesg | tail -n 30 >&2' ERR
 [[ $(cat /proc/1/comm) == systemd ]]
 [[ $(stat -fc %T /sys/fs/cgroup) == cgroup2fs ]]
 python3 - <<'PY'
-import ctypes
+import ctypes,hashlib,json,subprocess
+from pathlib import Path
 library=ctypes.CDLL(None,use_errno=True)
 assert library.syscall(444,0,0,1)>=4
+deployment=json.loads(Path('/var/lib/crew/deployment.json').read_text())
+broker_pins=Path('/etc/crew/public/broker-tools.json').read_bytes()
+assert hashlib.sha256(broker_pins).hexdigest()==deployment['managedFiles']['etc/crew/public/broker-tools.json']
+broker_pins=json.loads(broker_pins)
+for name,version in broker_pins['systemPackages'].items():
+    assert subprocess.check_output(['dpkg-query','-W','-f=${Version}',name],text=True)==version
+github=Path('/usr/bin/gh')
+assert github.is_file() and not github.is_symlink() and github.stat().st_uid==0 and github.stat().st_mode&0o777==0o555
+assert hashlib.sha256(github.read_bytes()).hexdigest()==deployment['tools']['gh']==deployment['managedFiles']['usr/bin/gh']
+assert subprocess.check_output([str(github),'--version'],text=True).startswith('gh version '+broker_pins['githubCliVersion']+' ')
+assert subprocess.check_output(['/usr/bin/git','--version'],text=True).strip()=='git version '+broker_pins['systemPackages']['git'].split(':',1)[-1].split('-',1)[0]
+subprocess.run(['/usr/bin/ssh','-V'],check=True,capture_output=True)
 PY
 mountpoint -q /sys/kernel/security || mount -t securityfs securityfs /sys/kernel/security
 grep -q apparmor /sys/kernel/security/lsm

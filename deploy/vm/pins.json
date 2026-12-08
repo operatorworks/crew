@@ -138,6 +138,31 @@
           }
         }
       }
+    },
+    "github": {
+      "version": "2.106.0",
+      "archives": {
+        "amd64": {
+          "url": "https://github.com/cli/cli/releases/download/v2.106.0/gh_2.106.0_linux_amd64.tar.gz",
+          "sha256": "a476449fa9625413c54a3734eded62e9e480e49f421ff08e7f3b3879c059a033",
+          "commands": {
+            "gh": "gh_2.106.0_linux_amd64/bin/gh"
+          },
+          "bytes": 15101741
+        },
+        "arm64": {
+          "url": "https://github.com/cli/cli/releases/download/v2.106.0/gh_2.106.0_linux_arm64.tar.gz",
+          "sha256": "5e8a0c51e1a8345f36bd0b8bb88604b6a5388df16f3ab3e3b9b6d794fa223a67",
+          "commands": {
+            "gh": "gh_2.106.0_linux_arm64/bin/gh"
+          },
+          "bytes": 13734973
+        }
+      }
     }
+  },
+  "systemPackages": {
+    "git": "1:2.43.0-1ubuntu7.5",
+    "openssh-client": "1:9.6p1-3ubuntu13.20"
   }
 }

@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import signal
@@ -12,10 +13,13 @@ import uuid
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--tools', type=Path, required=True)
+parser.add_argument('--commit', help='Exact owned qualification commit; defaults to HEAD')
 parser.add_argument('--keep', type=Path, help='Owned empty staging root, retained for diagnostics')
 args = parser.parse_args()
 source = Path(__file__).resolve().parents[2]
-commit = subprocess.check_output(['git', '-C', str(source), 'rev-parse', 'HEAD'], text=True).strip()
+commit = args.commit or subprocess.check_output(['git', '-C', str(source), 'rev-parse', 'HEAD'], text=True).strip()
+assert re.fullmatch(r'[a-f0-9]{40}', commit)
+assert subprocess.check_output(['git', '-C', str(source), 'cat-file', '-t', commit], text=True).strip() == 'commit'
 root = args.keep or Path(tempfile.mkdtemp(prefix='crew-vm-install-'))
 root.mkdir(exist_ok=True, mode=0o700)
 assert not list(root.iterdir()), 'Use an empty owned staging root'
@@ -85,6 +89,24 @@ try:
     for relative in manifest['managedFiles']:
         value = (root / relative).read_bytes()
         assert not any(original[0] in value for original in credentials.values())
+    github = root / 'usr/bin/gh'
+    broker_pins = json.loads((root / 'etc/crew/public/broker-tools.json').read_text())
+    assert github.read_bytes() == (runtime / 'gh').read_bytes()
+    assert github.stat().st_mode & 0o777 == 0o555
+    assert subprocess.check_output([github, '--version'], env={'PATH': '/usr/bin:/bin', 'HOME': str(root),
+        'XDG_STATE_HOME': str(root / 'gh-state'), 'GH_TELEMETRY': 'disabled', 'DO_NOT_TRACK': '1', 'GH_NO_UPDATE_NOTIFIER': '1'},
+        text=True).startswith('gh version ' + broker_pins['githubCliVersion'] + ' ')
+    original, metadata, deployment_bytes = github.read_bytes(), github.stat(), (root / 'var/lib/crew/deployment.json').read_bytes()
+    try:
+        github.chmod(0o755); github.write_bytes(original + b'owned-unmanaged-program-change')
+        refused = run_install(timeout=120, check=False)
+        assert refused.returncode != 0 and github.read_bytes() == original + b'owned-unmanaged-program-change'
+        assert (root / 'var/lib/crew/deployment.json').read_bytes() == deployment_bytes
+        for name, saved in credentials.items():
+            path = private / name; assert (path.read_bytes(), path.stat().st_mode, path.stat().st_mtime_ns) == saved
+    finally:
+        github.write_bytes(original); github.chmod(metadata.st_mode & 0o777)
+        os.utime(github, ns=(metadata.st_atime_ns, metadata.st_mtime_ns))
     print('Actual committed release built; repeat install preserved every private credential; immutable paths and Caddy SSE configuration verified')
 finally:
     # Keep a failed build's private logs available. The caller owns removal.

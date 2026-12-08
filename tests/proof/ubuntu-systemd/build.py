@@ -83,6 +83,7 @@ with (output / 'build.log').open('wb') as log:
         target = payload / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(installation / relative, target)
+        target.chmod((installation / relative).stat().st_mode & 0o777)
     shutil.copytree(installation / runtime, payload / runtime)
     release_marker = None
     if args.full_release:
@@ -110,7 +111,10 @@ with (output / 'build.log').open('wb') as log:
     run(['docker', 'pull', '--platform', 'linux/' + arch, base])
     run(['docker', 'save', base, '-o', str(context / 'container.tar')])
     tag = 'crew-proof-ubuntu:' + uuid.uuid4().hex
-    run(['docker', 'build', '--platform', 'linux/' + arch, '--tag', tag, str(context)])
+    packages = json.loads((source / 'deploy/vm/pins.json').read_text())['systemPackages']
+    assert json.loads((installation / 'etc/crew/public/broker-tools.json').read_text())['systemPackages'] == packages
+    run(['docker', 'build', '--platform', 'linux/' + arch, '--tag', tag,
+         '--build-arg', 'GIT_VERSION=' + packages['git'], '--build-arg', 'SSH_VERSION=' + packages['openssh-client'], str(context)])
     image = subprocess.check_output(['docker', 'image', 'inspect', tag, '--format', '{{.Id}}'], text=True).strip()
     provenance = {'installationCommit': deployment['applicationCommit'], 'installationId': deployment['installationId'],
                   'pinnedImage': stock['buildId'], 'ociImage': image, 'ownedTag': tag,
@@ -118,7 +122,7 @@ with (output / 'build.log').open('wb') as log:
                   'fullRelease': args.full_release, 'releaseMarkerSha256': release_marker,
                   'inputs': {str(p.relative_to(source)): digest(p) for p in
                              [Path(__file__), Path(__file__).with_name('Dockerfile'), Path(__file__).with_name('assemble.mjs'), Path(__file__).with_name('shared-authority.service'), Path(__file__).with_name('shared-authority.py'),
-                              *[source / 'deploy/vm' / n for n in ['accounts.py', 'rootless.py', 'workspace-filesystem.py', 'service_inventory.py', 'capture-files.py', 'temporal.py']]]}}
+                              *[source / 'deploy/vm' / n for n in ['accounts.py', 'rootless.py', 'workspace-filesystem.py', 'service_inventory.py', 'capture-files.py', 'temporal.py', 'pins.json']]]}}
     (output / 'provenance.json').write_text(json.dumps(provenance, indent=2) + '\n')
     run([args.node, Path(__file__).with_name('assemble.mjs'), output, args.pinned_assets, image,
          '16384' if args.full_release else '8192'])
