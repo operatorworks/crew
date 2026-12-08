@@ -81,11 +81,17 @@ if mode == 'export':
     assert len(jobs) == 2 and manifest['inventory']['coding_jobs'] == 2
     current = json.loads(sql('SELECT json_agg(job_id ORDER BY job_id) FROM birbcrew_ts.coding_jobs'))
     assert len(current) == 3, 'The original Source must retain its post-RPO third job'
+    allocator = json.loads(Path('/etc/crew/workspaces.json').read_text())
+    # Transfer only declared nonsecret policy. Target credentials are generated
+    # separately, retaining the database identity used by the allocator policy.
+    policy = {key: allocator[key] for key in ('version', 'installationId', 'pool', 'backing', 'stateDirectory',
+        'helper', 'serviceDataPath', 'execution', 'broker', 'limits')}
     value = {'kind': 'live', 'installationId': manifest['installation'], 'bundle': str(bundle), 'sourceInstance': manifest['sourceInstance'], 'generation': generation,
         'manifestSha256': sealed['manifestSha256'], 'machineId': Path('/etc/machine-id').read_text().strip(),
         'bootId': Path('/proc/sys/kernel/random/boot_id').read_text().strip(), 'postgres': configuration['postgres'],
         'limits': configuration['limits'], 'workspace': consumers['host']['workspace'], 'jobs': jobs, 'host': consumers['host'],
-        'expectedInventory': manifest['inventory'], 'originalPostRpoJobCount': len(current)}
+        'expectedInventory': manifest['inventory'], 'originalPostRpoJobCount': len(current),
+        'allocatorPolicy': policy, 'workspaceSeeds': owned['workspaceSeeds']}
     save(base / 'restore-transfer.json', value)
     save(base / 'source-workspace-plan.json', json.loads(Path(configuration['workspacePlan']).read_text()))
     print(json.dumps({'liveCaptureAuthenticated': True, 'originalApisResponsive': True}))

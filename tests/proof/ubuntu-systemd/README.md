@@ -109,9 +109,21 @@ interrupted reconciliation callback, invalidate captured devices/invitations and
 push registrations, cancel pending/in-flight notification delivery, then re-pair
 through a real owned loopback gateway. Unread in-app history remains available.
 It also checks access under the restored application database role and verifies
-that all target consumers remain closed. This fixture has no GitHub destination.
-It does not qualify remote inventory/quarantine, starting restored execution,
-public access, complete application recovery, cloud deployment or live APNs.
+that all target consumers remain closed at that boundary.
+
+The next stage installs fresh database credentials and real job images, using
+the preserved allocator policy and registry. After credential invalidation and
+history binding, it retains the original inhibit as a private receipt and starts
+the actual allocator, broker, runtime, persistent Temporal, gateway and owned
+worker with global maintenance still held. Held admission must start no model
+requests. Releasing maintenance resumes only the reconciled running job; owner
+Pause remains in effect, and its unknown command is never replayed. A private
+unpublished workspace edit must retain both its bytes and inode. The actual
+gateway rejects the old bearer and accepts the newly paired owner.
+
+This fixture has no GitHub destination. The public edge and push delivery remain
+closed. It does not qualify remote inventory/quarantine, complete application
+recovery, cloud deployment or live APNs.
 
 Omit `--restore-target` for the live Source-only drill. `--reboot` is a separate
 Source proof and cannot be combined with `--external-fence`.

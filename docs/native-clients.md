@@ -54,9 +54,12 @@ three databases, workspace and Native state onto a fresh kernel, refuses
 ownership transfer while Source remains active, then independently disables
 Source services/accounts before transferring the shared external authority.
 It imports and binds the actual captured authority floors and original history
-while keeping target consumers inhibited. The original kernel remains reachable
-and its old SQL remains active, so a new database generation alone is not the
-fencing evidence. See [restore procedures](../deploy/vm/reference-restore.md).
+while keeping target consumers inhibited. It then provisions fresh credentials
+and real images, opens the preserved allocator registry, starts the actual
+backends, Temporal, gateway and owned worker, and resumes one reconciled Native
+job while retaining owner Pause. An unpublished workspace edit keeps its bytes
+and inode. The original kernel remains reachable with its old SQL active.
+See [restore procedures](../deploy/vm/reference-restore.md) for the scope limits.
 
 Pinned Mac/iPhone/iPad build and UI checks have passed in the
 [Apple verification run](https://github.com/operatorworks/crew/actions/runs/47802343761).
@@ -120,13 +123,19 @@ entitlement. See the coding-service guide for normal worker configuration.
 
 ## Remaining acceptance work
 
-Complete restored-service configuration and startup, post-recovery-point remote
-GitHub inventory/quarantine, safe execution resumption, and rollback. Finish
+Complete post-recovery-point remote GitHub inventory/quarantine and rollback. Finish
 Source history/watch retirement and the complete automatic PR-repair journey.
 The credential-invalidation VM extension passed: captured credentials were
 invalidated, unfinished push notifications were cancelled, and a new owner
 device paired through the real loopback gateway while all consumers stayed inhibited. This
-qualifies SQL activation under that inhibit, not full application recovery.
+qualifies SQL activation under that inhibit. The subsequent owned service run
+releases maintenance only for the no-remote fixture and confirms one reconciled
+Native continuation without replaying its command. Complete application
+recovery, including remote effects, remains unqualified.
+
+Implement the plan's missing opt-in `tests/proof/live-go-coding.mts` harness and
+`test:live:go` command, including default skip, literal profile parsing, request
+budgets, redaction and a synthetic run of the same path.
 
 The live Go run, designated disposable GitHub publication, real cloud deployment,
 phone HTTPS access, signed physical-device notifications and second-Droplet

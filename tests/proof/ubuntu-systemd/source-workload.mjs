@@ -1,8 +1,9 @@
 /** Owned integration workload. Uses production Native, controller, SQL and
  * private backends under the installed worker account; its provider is offline. */
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
-import { readFile, writeFile, rename, lstat, chmod } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { readFile, writeFile, rename, lstat, chmod, chown } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -88,7 +89,19 @@ try{
   const {actor,selected}=owned,native=[];
   for(const key of selected)native.push(await observeNative(key.jobId));
   assert.equal(new Set(native.map(value=>value.pid)).size,2);
-  await publish(ownerFile,{...owned,native});
+  const client=JSON.parse(await readFile('/etc/crew/broker.json','utf8')).workspaces;
+  const running=selected.find(value=>value.kind==='running');assert.ok(running);
+  // Allocate through the actual execution-account API, then retain an unpublished
+  // private edit in that quota workspace before the recovery point.
+  const script=`import {JobWorkspaces} from ${JSON.stringify(deployment.release+'/src/service/job-workspace-client.ts')};
+console.log(JSON.stringify(await new JobWorkspaces(${JSON.stringify(client)}).allocate(${JSON.stringify(running.jobId)})));`;
+  const lease=JSON.parse(execFileSync('runuser',['--user','crew-execution','--',deployment.runtime+'/node','--input-type=module','-e',script],
+   {encoding:'utf8',timeout:60000}));
+  const path=join(lease.root,'workspace/owned-uncommitted.txt'),bytes='Owned unpublished edit '+randomUUID()+'\n';
+  await writeFile(path,bytes,{flag:'wx',mode:0o600,flush:true});await chown(path,client.writableUid,client.writableGid);
+  const workspaceSeeds=[{jobId:running.jobId,path,inode:String((await lstat(path,{bigint:true})).ino),
+   sha256:createHash('sha256').update(bytes).digest('hex'),uid:client.writableUid,gid:client.writableGid}];
+  await publish(ownerFile,{...owned,native,workspaceSeeds});
   const paused=selected.find(value=>value.kind==='paused');assert.ok(paused);
   await auth.within(actor.header,(db,device)=>jobs.admit(db,device,paused.jobId,
    {commandId:randomUUID(),action:{kind:'pause'}}));

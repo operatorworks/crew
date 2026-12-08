@@ -59,7 +59,9 @@ async function executeBind(success:boolean){
  assert.equal((await recovery.acceptedRestore())?.record.history.kind,'unbound');
 }
 async function run(){try{
- if(!live||phase==='before-fence')await configureAuthorityFixture();
+ if(!live)await configureAuthorityFixture();
+ else if(phase==='before-fence')execFileSync(deployment.runtime+'/node',
+  [deployment.release+'/tests/proof/ubuntu-systemd/restore-services.mjs','configure'],{timeout:120000});
  const originals=await originalFiles(sourceDirectory);
  const sourceBroker=brokerRegistryIdentity.parse(JSON.parse(await readFile(sourceDirectory+'/broker/broker-instance.json','utf8')));
  const sourceRuntime=runtimeRegistry.parse(JSON.parse(await readFile(sourceDirectory+'/runtime/runtime.json','utf8')));

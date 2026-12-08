@@ -78,6 +78,7 @@ try{
  const pairing=await fetch(url+'/v1/devices/pair',{method:'POST',headers:{'Content-Type':'application/json'},
   body:JSON.stringify({invitation:invitation.invitation,deviceId,bearerDigest:sha256(bearer).toString('hex'),name:'Owned restored owner',platform:'ios'})});
  assert.equal(pairing.status,201);await pairing.arrayBuffer();
+ await writeFile(base+'/restored-owner.json',JSON.stringify({ownerId:fixture.ownerId,deviceId,header:'Bearer '+bearer}),{mode:0o600,flag:'wx',flush:true});
  assert.equal((await fetch(url+'/v1/devices',{headers:{Authorization:'Bearer '+bearer}})).status,200);
  const inbox=await auth.within('Bearer '+bearer,(db,actor)=>new JobNotifications().inbox(db,actor,{}));
  assert.equal(inbox.items.length,2);assert.equal(inbox.unreadCount,2);

@@ -32,7 +32,7 @@ def sql(database, statement):
 command('/usr/bin/python3', deployment['release'] + '/deploy/vm/accounts.py', '--root', '/', '--apply')
 command('pg_dropcluster', '--stop', '16', 'main'); command('pg_createcluster', '16', 'main')
 with Path('/etc/postgresql/16/main/postgresql.conf').open('a') as output:
-    output.write("\nlisten_addresses = ''\n"); output.flush(); os.fsync(output.fileno())
+    output.write("\nlisten_addresses = '127.0.0.1'\n"); output.flush(); os.fsync(output.fileno())
 command('pg_ctlcluster', '16', 'main', 'start')
 command('runuser', '--user', 'postgres', '--', '/usr/lib/postgresql/16/bin/psql', '-X', '--set=ON_ERROR_STOP=1',
     '--command=CREATE ROLE root SUPERUSER LOGIN; CREATE ROLE crew_live_app LOGIN; CREATE ROLE crew_temporal LOGIN;')
@@ -46,6 +46,30 @@ command('modprobe', 'loop'); command('losetup', '/dev/loop7', str(outer)); comma
 plan = json.loads((base / 'source-workspace-plan.json').read_text()); assert plan['volume']['uuid'] != volume_uuid
 plan['volume']['uuid'] = volume_uuid
 plan_path = Path('/etc/crew/public/workspace-filesystem.json'); plan_path.write_text(json.dumps(plan)); plan_path.chmod(0o644)
+# Provision this target's own daemon/images before the restore inhibit exists,
+# then close it again before importing any captured state. No Source credential
+# or execution-account Docker state is copied.
+if subprocess.run(['mountpoint', '-q', '/sys/kernel/security']).returncode:
+    command('mount', '-t', 'securityfs', 'securityfs', '/sys/kernel/security')
+command('/usr/bin/python3', deployment['release'] + '/deploy/vm/rootless.py',
+        '--subuid-start', '1048576', '--subgid-start', '1048576', '--apply')
+execution = ['runuser', '--user', 'crew-execution', '--', '/usr/bin/env', '-i',
+    'PATH=/usr/sbin:/usr/bin:/sbin:/bin', 'HOME=/var/lib/crew/execution', 'XDG_RUNTIME_DIR=/run/user/2001',
+    'DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/2001/bus', 'DOCKER_HOST=unix:///run/user/2001/docker.sock']
+images = json.loads((base / 'live-images.json').read_text())
+for name in ('tools', 'proxy'):
+    command(*execution, deployment['runtime'] + '/docker', 'load', '--input', str(base / (name + '.tar')))
+    actual = subprocess.check_output([*execution, deployment['runtime'] + '/docker', 'image', 'inspect', images[name], '--format', '{{.Id}}']).decode().strip()
+    assert actual == images[name]
+    (base / (name + '.tar')).unlink()
+for kind in ('uid', 'gid'):
+    text = subprocess.check_output([*execution, str(Path(deployment['runtime']).parent / 'bin/dockerd-rootless-setuptool.sh'),
+        '--', 'nsenter', '/bin/cat', '/proc/self/' + kind + '_map']).decode()
+    ranges = [list(map(int, line.split())) for line in text.splitlines()]
+    selected = next(row for row in ranges if row[0] <= 65534 < row[0] + row[2])
+    assert selected[1] + 65534 - selected[0] == source['allocatorPolicy']['execution']['writable' + kind.title()]
+command(*execution, 'systemctl', '--user', 'disable', '--now', 'crew-docker.service')
+command('systemctl', 'stop', 'user@2001.service')
 request = {'version': 1, 'operationId': str(uuid.uuid4()), 'bundleDirectory': str(base / 'restore-bundle'),
     'verificationKey': str(base / 'verification.pem'), 'identity': str(base / 'identity'), 'manifestSha256': source['manifestSha256'],
     'postgres': {**{key: source['postgres'][key] for key in ('socketDirectory', 'port', 'binaryDirectory')}, 'systemIdentifier': identity},
@@ -67,9 +91,15 @@ for item in source['jobs']:
     directory = Path(manifest['logicalNativeRoot']) / item['jobId']
     assert directory.is_dir() and list(directory.glob('*.json')), 'Actual captured Native journal missing'
     assert directory.stat().st_uid == 2002
+for seed in source['workspaceSeeds']:
+    import hashlib
+    path = Path(seed['path']); assert path.parent == Path(plan['poolPath']) / seed['jobId'] / 'workspace'
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == seed['sha256'] and str(path.stat().st_ino) == seed['inode']
+    assert (path.stat().st_uid, path.stat().st_gid) == (seed['uid'], seed['gid'])
 restore.databases.closed_target(deployment['installationId'])
 assert json.loads(Path('/var/lib/crew/backup-capture/inhibit').read_text())['operationId'] == request['operationId']
 (base / 'live-target-prepared.json').write_text(json.dumps({'operationId': request['operationId'], 'generation': source['generation'],
     'actualLiveSourceCapture': True, 'actualCapturedNativeJournals': True, 'capturedOwnerStatePreserved': True,
-    'postRpoSourceJobAbsent': True, 'authorityFloors': floors, 'held': True}))
+    'postRpoSourceJobAbsent': True, 'authorityFloors': floors, 'held': True,
+    'actualUncommittedWorkspaceBytesAndInode': True}))
 print(json.dumps({'liveTargetPrepared': True, 'operationId': request['operationId'], 'held': True}))

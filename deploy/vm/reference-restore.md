@@ -260,7 +260,17 @@ unread history survives. An interrupted reconciliation callback must retain
 the held state, and the restored application role must be able to read its
 tables. The driver checks consumer closure again after the extension.
 
-This fixture has no remote GitHub destination. SQL activation under the inhibit
-does not qualify remote inventory/quarantine, restored execution, public
-ingress or complete application recovery. Keep those gates separate from this
-result; never remove the inhibit on its authority alone.
+The subsequent owned stage uses fresh credentials and real images, then opens
+the preserved allocator registry without rewriting its policy or identity. It
+retains/releases the inhibit after the separate no-remote fixture reconciliation
+and credential invalidation, then starts actual backend, Temporal, gateway and
+worker units with maintenance held. Releasing that hold resumes the running
+Native continuation once while preserving owner Pause and the unpublished
+workspace bytes/inode. The
+real gateway rejects the old bearer and accepts the newly paired owner. Public
+edge and push-delivery services remain closed.
+
+This fixture has no remote GitHub destination. It does not qualify remote
+inventory/quarantine, public ingress or complete application recovery. Keep
+those gates separate from this result; never remove a production inhibit on
+this fixture's authority alone.
