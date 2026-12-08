@@ -42,7 +42,7 @@ function gate() {
 }
 process.stdout.write('{"ready":true}\n');
 for await (const line of createInterface({ input: process.stdin })) {
-  const { action, value, extra } = z.strictObject({ action: z.enum(["environment", "snapshot", "private-snapshot", "adopt", "lookup", "lookup-read", "target", "reserve", "launch-check", "status", "handle", "spend", "running", "gate-writes", "gate-race", "exit", "complete", "ack", "seal", "uncertain", "discovered", "death", "quiesce", "supervised-inventory", "supervised-adopt", "supervised-terminate", "supervised-quiesce",
+  const { action, value, extra } = z.strictObject({ action: z.enum(["environment", "snapshot", "inventory-overlap", "private-snapshot", "adopt", "lookup", "lookup-read", "target", "reserve", "launch-check", "status", "handle", "spend", "running", "gate-writes", "gate-race", "exit", "complete", "ack", "seal", "uncertain", "discovered", "death", "quiesce", "supervised-inventory", "supervised-adopt", "supervised-terminate", "supervised-quiesce",
     "read-sync", "read-seal", "read-reserve", "read-status", "read-launching", "read-handle", "read-spend", "read-running", "read-exit", "read-complete", "read-unlaunched", "read-uncertain", "read-discovered", "read-death", "read-removing", "read-removed", "ack-reconciled",
     "original-removing", "original-absent", "original-publish", "publication-grant", "publication-original", "import-quiesced",
     "watch-open","watch-reserve","watch-begin","watch-forged-begin","watch-snapshot","watch-handle","watch-spend","watch-removing","watch-removed","watch-release"]),
@@ -73,6 +73,17 @@ for await (const line of createInterface({ input: process.stdin })) {
       case "environment": result = { uid: process.getuid?.(), gid: process.getgid?.(), groups: process.getgroups?.(), kernelGroups: /^Groups:[^\n]*$/m.exec(await readFile("/proc/self/status", "utf8"))?.[0].trim() ?? null,
         canary: process.env.CREW_BROKER_TEST_CANARY ?? null, inheritedCanaryFd: (await Promise.allSettled((await readdir("/proc/self/fd")).map(fd => readlink(`/proc/self/fd/${fd}`))))
           .some(link => link.status === "fulfilled" && link.value.endsWith("/inherited-canary")) }; break;
+      case "inventory-overlap": {
+        const scope=z.strictObject({jobId:z.uuid(),generation:z.int().positive()}).parse(value);
+        const writes:Array<Promise<unknown>>=[];
+        const captured=await state.observePhysicalInventory(async()=>{
+          writes.push(state.beginTermination(scope).then(()=>state.quiesce(scope)));
+          await new Promise<void>(resolve=>setImmediate(resolve));
+          return [];
+        });
+        await Promise.all(writes);
+        result={captured,latest:await state.snapshot()};break;
+      }
       case "snapshot": result = await state.snapshot(); break;
       case "private-snapshot": result = await state.privateSnapshot(); break;
       case "adopt": result = await state.adopt(value); break;

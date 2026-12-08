@@ -346,7 +346,7 @@ digests. An ordinary application SQL session cannot append a receipt. A lost
 reply may repeat the read and append another receipt; it cannot erase earlier
 quarantine. Resume refuses missing coverage or the latest quarantined receipt
 before activating the external fence or SQL timeline. The target remains held
-for operator/owner resolution; this command never resolves unknown work or
+for operator/owner resolution; inventory alone never resolves unknown work or
 changes owner Pause/Stop intent.
 
 Real SQL/CLI tests cover retained quarantine, retry, session permissions and
@@ -354,3 +354,50 @@ Core/fence activation refusal. Full VM integration, explicit owner resolution
 and safe resumption alongside quarantined jobs remain acceptance work. This
 does not upgrade the no-remote VM drill into a complete remote-aware restore
 qualification.
+
+### Retain remote work and stop affected jobs
+
+The supported operator disposition is `retain_remote_stop_jobs`. It preserves
+remote refs and pull requests, SQL operation receipts, uncertainty, checkpoints
+and Source history. It authorizes no remote write, replay, merge or deletion.
+Every captured job in a quarantined repository is stopped. Job IDs found in its
+current owned branch names, PR markers or deterministic PR head names are also
+stopped or permanently reserved if absent from restored SQL. Jobs in unaffected
+repositories retain their desired state. An affected owner-paused job becomes
+stopped only through this explicit decision.
+
+Review the private `github_inventories` receipt in the accepted generation's
+`recovery_runs` row and retain its `inventoryDigest` from `inventory-github`.
+Prepare a Root-owned mode-0600 resolution file containing:
+
+```json
+{
+  "disposition": "retain_remote_stop_jobs",
+  "inventoryDigest": "EXACT_64_CHARACTER_INVENTORY_DIGEST",
+  "plan": ["ORIGINAL_AUTHENTICATED_EXPECTED_RECORDS"]
+}
+```
+
+Replace the example placeholders with the digest and original plan records;
+never change expected facts to describe post-backup remote work. Then run:
+
+```sh
+node /opt/crew/releases/COMMIT/src/service/recovery-cli.ts \
+  resolve-github /etc/crew/restore-operator.mjs /etc/crew/remote-resolution.json
+node /opt/crew/releases/COMMIT/src/service/recovery-cli.ts \
+  resume /etc/crew/restore-operator.mjs /var/lib/crew/restore/OPERATION/raw
+```
+
+Both commands require the trusted operator connection. The operator module must
+provide `inspectGitHub` for fresh reads at resolution and activation. Changes to
+remote observations, captured evidence, repository coverage or SQL bindings
+refuse activation. Refresh inventory and review a new decision when observations
+change. Decisions append to protected metadata; a later inventory cannot silently
+reuse an older decision.
+
+Job stops, permanent ID reservations and SQL activation commit together. An
+interrupted transaction retains the SQL hold and can be retried. The database
+also rejects ID reuse and attempts to change a reserved retained job back to
+running. Device credentials cannot append decisions or remove reservations.
+Keep the maintenance hold and consumer inhibit until the remaining history,
+credential and service-start checks succeed.

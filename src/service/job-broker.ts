@@ -60,9 +60,8 @@ export class BrokerSupervision {
   inventory() { return this.calls.run(null, () => this.captureCoverage()); }
   protected async watchCoverage():Promise<Array<z.infer<typeof brokerWatchCoverageEntry>>>{return [];}
   protected async captureCoverage() {
-    const { state, processes } = this.options, registry = await state.snapshot(), scopes = await processes.inventory();
-    const watchReads=await this.watchCoverage();
-    if (canonicalDigest(registry) !== canonicalDigest(await state.snapshot())) throw hold();
+    const { state, processes } = this.options, watchReads = await this.watchCoverage();
+    const { registry, scopes } = await state.observePhysicalInventory(() => processes.inventory());
     if(canonicalDigest(watchReads)!==canonicalDigest(await this.watchCoverage()))throw hold();
     const owned = brokerOwnedPhysicalScopes(registry);
     const orphanedScopes = scopes.filter(scope => !owned.some(record => record.attemptId === scope.attemptId) && !watchReads.some(read=>read.target.readId===scope.attemptId));

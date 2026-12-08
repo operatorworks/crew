@@ -23,3 +23,7 @@ export const recoveryGitHubExpected = z.strictObject({ repository: githubReposit
 
 export const recoveryGitHubPlan = z.array(recoveryGitHubExpected).max(32)
   .refine(repositories => new Set(repositories.map(value => `${value.repository.owner}/${value.repository.name}`)).size === repositories.length);
+
+export const recoveryGitHubResolutionRequest = z.strictObject({
+  disposition:z.literal("retain_remote_stop_jobs"), inventoryDigest:digest, plan:recoveryGitHubPlan,
+});

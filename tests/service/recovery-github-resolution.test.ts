@@ -1,0 +1,100 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import test from "node:test";
+import { controllerFixture } from "./job-controller-fixtures.ts";
+import { controlledRestore } from "./recovery-acceptance-fixture.ts";
+import { enrolled } from "./native-fixtures.ts";
+import { JobPublication } from "../../src/service/job-publication.ts";
+import { JobCommands } from "../../src/service/job-commands.ts";
+
+const repository={host:"github.com",owner:"owned-fixture",name:"repository"};
+async function fixture(t:Parameters<typeof controllerFixture>[0]) {
+  const db=await controllerFixture(t);await db.controller().tick(db.key,db.context);
+  const commandId=randomUUID();
+  await db.auth.within(db.actor.header,(connection,actor)=>db.jobs.admit(connection,actor,db.key.jobId,
+    {commandId,action:{kind:"message",text:"Inspect https://github.com/owned-fixture/repository/issues/1"}}));
+  await db.store.transaction(connection=>new JobCommands().applyMessage(connection,{...db.key,commandId}));
+  assert.equal((await db.store.transaction(connection=>new JobPublication().prepareRepository(connection,{...db.key,repository,transport:"ssh"}))).kind,"bound");
+  const untouched=randomUUID(),member=(await db.job()).memberId;
+  await db.auth.within(db.actor.header,(connection,actor)=>db.jobs.create(connection,actor,member,
+    {commandId:randomUUID(),jobId:untouched,title:"Unaffected",text:"Stay local"}));
+  const lost=randomUUID(),plan=[{repository,repositoryId:2,principalId:1,jobs:[{jobId:db.key.jobId,branch:`codex/crew-${db.key.jobId}`,commit:null,pulls:[]}]}];
+  const observed={repository:{id:2,full_name:"owned-fixture/repository",html_url:"https://github.com/owned-fixture/repository",default_branch:"main"},
+    principal:{id:1,login:"owned-fixture"},branches:[{ref:`refs/heads/codex/crew-${lost}`,object:{type:"commit",sha:"a".repeat(40)}}],pulls:[]};
+  let reads=0;
+  const inspect=async()=>{reads++;return observed;};
+  const f=await controlledRestore(t,db.pool);await f.accept();const history=await f.historyBinding();
+  await f.recovery.bindRestoredHistory(history,async()=>history.observations);
+  const inventory=await f.recovery.inventoryRestoredGitHub(plan,inspect);
+  const request={disposition:"retain_remote_stop_jobs",inventoryDigest:inventory.inventoryDigest,plan};
+  return {...db,...f,untouched,lost,member,observed,inspect,request,reads:()=>reads};
+}
+
+test("explicit retention stops affected jobs, reserves lost IDs and preserves checkpoints and unrelated intent",async t=>{
+  const f=await fixture(t),before=await f.readCheckpoint();
+  const local=await f.store.transaction(db=>f.jobs.get(db,f.key.ownerId,f.untouched));
+  const receipt=await f.recovery.resolveRestoredGitHub(f.request,f.inspect);
+  assert.deepEqual(receipt.stoppedJobIds,[f.key.jobId,f.lost].sort());
+  assert.equal((await f.job()).desired,"running");
+  await assert.rejects(f.recovery.resume(f.hooks,f.manifest),/remote resolution/);
+  assert.equal((await f.fence.observeOwnership(f.manifest.installation)).phase,"restored");
+  await f.recovery.resume(f.hooks,f.manifest,f.inspect);
+  assert.equal((await f.job()).desired,"stopped");assert.deepEqual(await f.readCheckpoint(),before);
+  assert.deepEqual(await f.store.transaction(db=>f.jobs.get(db,f.key.ownerId,f.untouched)),local);
+  assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.recovery_reserved_jobs")).rows[0].n,2);
+  const actor=await enrolled(f.auth,f.key.ownerId);
+  await assert.rejects(f.auth.within(actor.header,(db,device)=>f.jobs.create(db,device,f.member,
+    {commandId:randomUUID(),jobId:f.lost,title:"Reuse lost ID",text:"Must refuse"})),error=>error instanceof Error&&"code" in error&&error.code==="command_conflict");
+  await assert.rejects(f.pool.query("INSERT INTO birbcrew_ts.coding_jobs(owner_id,job_id,member_id,state,memory_snapshot,profile) SELECT owner_id,$1,member_id,state,memory_snapshot,profile FROM birbcrew_ts.coding_jobs LIMIT 1",[f.lost]),{code:"23514"});
+  await assert.rejects(f.pool.query("UPDATE birbcrew_ts.coding_jobs SET state=jsonb_set(state,'{desired}','\"running\"') WHERE job_id=$1",[f.key.jobId]),{code:"23514"});
+  await assert.rejects(f.pool.query("DELETE FROM birbcrew_ts.recovery_reserved_jobs"),{code:"42501"});
+  assert.equal(f.reads(),3);
+});
+
+test("a changed observation or inventory invalidates the operator decision before fence activation",async t=>{
+  const f=await fixture(t);
+  await assert.rejects(f.recovery.resolveRestoredGitHub({...f.request,inventoryDigest:"0".repeat(64)},f.inspect),/remote resolution/);
+  await f.recovery.resolveRestoredGitHub(f.request,f.inspect);
+  f.observed.branches[0].object.sha="b".repeat(40);
+  await assert.rejects(f.recovery.resume(f.hooks,f.manifest,f.inspect),/remote resolution/);
+  assert.equal((await f.recovery.status()).control.phase,"restored");
+  assert.equal((await f.fence.observeOwnership(f.manifest.installation)).phase,"restored");
+  assert.equal((await f.job()).desired,"running");
+  const updated=await f.recovery.inventoryRestoredGitHub(f.request.plan,f.inspect);
+  await assert.rejects(f.recovery.resume(f.hooks,f.manifest,f.inspect),/remote resolution/);
+  await f.recovery.resolveRestoredGitHub({...f.request,inventoryDigest:updated.inventoryDigest},f.inspect);
+  await f.recovery.resume(f.hooks,f.manifest,f.inspect);
+  assert.equal((await f.job()).desired,"stopped");
+});
+
+test("activation failure rolls back stopped intent and lost-ID reservations together",async t=>{
+  const f=await fixture(t);await f.recovery.resolveRestoredGitHub(f.request,f.inspect);
+  await f.pool.query(`CREATE FUNCTION birbcrew_ts.owned_activation_failure() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN RAISE EXCEPTION 'Owned activation failure' USING ERRCODE='23514'; END $$;
+    CREATE TRIGGER owned_activation_failure BEFORE UPDATE ON birbcrew_ts.coding_jobs FOR EACH ROW EXECUTE FUNCTION birbcrew_ts.owned_activation_failure()`);
+  await assert.rejects(f.recovery.resume(f.hooks,f.manifest,f.inspect),{code:"23514"});
+  assert.equal((await f.recovery.status()).control.phase,"restored");assert.equal((await f.job()).desired,"running");
+  assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.recovery_reserved_jobs")).rows[0].n,0);
+  await f.pool.query("DROP TRIGGER owned_activation_failure ON birbcrew_ts.coding_jobs");
+  await f.recovery.resume(f.hooks,f.manifest,f.inspect);assert.equal((await f.job()).desired,"stopped");
+});
+
+test("application SQL cannot append a resolution or reserve identities while held",async t=>{
+  const f=await fixture(t),role="resolution_"+randomUUID().replaceAll("-",""),db=await f.pool.connect();
+  try{
+    await db.query(`CREATE ROLE ${role}`);
+    await db.query(`GRANT USAGE ON SCHEMA birbcrew_ts TO ${role}`);
+    await db.query(`GRANT SELECT,UPDATE ON birbcrew_ts.recovery_runs TO ${role}`);
+    await db.query(`GRANT SELECT,INSERT,UPDATE,DELETE,TRUNCATE ON birbcrew_ts.recovery_reserved_jobs TO ${role}`);
+    await db.query(`SET SESSION AUTHORIZATION ${role}`);
+    await assert.rejects(db.query("UPDATE birbcrew_ts.recovery_runs SET github_resolutions=github_resolutions||jsonb_build_array($1::jsonb)",
+      [JSON.stringify({...f.request,acceptanceKey:(await f.recovery.acceptedRestore())?.key,stoppedJobIds:[f.lost]})]),{code:"42501"});
+    await assert.rejects(db.query("INSERT INTO birbcrew_ts.recovery_reserved_jobs VALUES($1,$2,$3,$4)",
+      [f.lost,f.manifest.generation,"untrusted",f.request.inventoryDigest]),{code:"42501"});
+    await assert.rejects(db.query("TRUNCATE birbcrew_ts.recovery_reserved_jobs"),{code:"42501"});
+  }finally{
+    await db.query("RESET SESSION AUTHORIZATION");
+    await db.query(`REVOKE ALL ON birbcrew_ts.recovery_reserved_jobs,birbcrew_ts.recovery_runs FROM ${role}`);
+    await db.query(`REVOKE USAGE ON SCHEMA birbcrew_ts FROM ${role}`);await db.query(`DROP ROLE ${role}`);db.release();
+  }
+});

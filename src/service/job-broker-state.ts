@@ -11,7 +11,7 @@ import { restoredAuthorityImport } from "./job-authority-import-contract.ts";
 import { canonicalDigest } from "./canonical-json.ts";
 import { effectScope } from "./job-operation-contract.ts";
 import { physicalStartDecision } from "./job-physical-start-contract.ts";
-import { brokerAdoption, brokerOrdinaryAdoption, brokerPublicationOwnerMarker, brokerAttempt, brokerAttemptIds, brokerDeath, brokerExit, brokerHandle, brokerIntent, brokerOwnedPhysicalScopes, brokerRegistry, brokerRegistryIdentity, brokerRetirement,brokerGcTerminalAttempt,brokerPublicationAncestor, brokerScope, brokerTarget, brokerRefusalCode, type BrokerAttempt } from "./job-broker-contract.ts";
+import { brokerAdoption, brokerOrdinaryAdoption, brokerPublicationOwnerMarker, brokerAttempt, brokerAttemptIds, brokerDeath, brokerExit, brokerHandle, brokerIntent, brokerOwnedPhysicalScopes, brokerRegistry, brokerRegistryIdentity, brokerRetirement,brokerGcTerminalAttempt,brokerPublicationAncestor, brokerScope, brokerScopeInventoryEntry, brokerTarget, brokerRefusalCode, type BrokerAttempt } from "./job-broker-contract.ts";
 import { operationResult } from "./job-operation-contract.ts";
 import { brokerReadSeal } from "./job-broker-read-contract.ts";
 import { brokerReadRemovalPolicy, brokerReadRemovalPlan, brokerReadRemovalCertificate } from "./job-broker-read-removal-contract.ts";
@@ -182,6 +182,16 @@ export class BrokerState {
     return attempt;
   }
   async snapshot() { return this.serial(async () => structuredClone(brokerPublicRegistry(this.value))); }
+  /** Kernel scope observation and its owning registry share one writer epoch.
+   * The callback only inventories local processes; it must not enter this writer. */
+  observePhysicalInventory(inspect: () => Promise<Array<z.infer<typeof brokerScopeInventoryEntry>>>) {
+    return this.serial(async () => {
+      const registry = structuredClone(brokerPublicRegistry(this.value));
+      const scopes = await inspect();
+      await this.verify();
+      return { registry, scopes };
+    });
+  }
   async openWatchJournal(frontier:unknown) {
     return this.serial(async()=>{
       if(!this.watch)this.watch=await BrokerWatchJournal.open({root:this.root,identity:identity.strip().parse(this.config),frontier,

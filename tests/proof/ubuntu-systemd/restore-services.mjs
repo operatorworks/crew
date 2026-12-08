@@ -9,6 +9,7 @@ import {pathToFileURL} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
 
 assert.equal(process.getuid(),0);
+const resolvedRemote=process.argv[2]==='start-resolved';
 const base='/opt/crew-owned-proof',deployment=JSON.parse(await readFile('/var/lib/crew/deployment.json','utf8'));
 const {release,runtime}=deployment,load=path=>import(pathToFileURL(join(release,path)).href);
 const {default:pg}=await load('node_modules/pg/lib/index.js');
@@ -111,7 +112,7 @@ try{
   await json(base+'/restored-services-configured.json',{registryId:registry.stateId,allocatorPolicyDigest:registry.policyDigest,
    targetInstance:broker.instanceId,actualImages:images,independentCredentials:true});
   await seeds();console.log(JSON.stringify({realRestoredServiceConfiguration:true,consumersHeld:true}));
- }else if(process.argv[2]==='start'){
+ }else if(process.argv[2]==='start'||resolvedRemote){
   const recovery=new InstallationRecovery(pool,new FileRecoveryFence('/recovery-authority/fence'));
   const accepted=await recovery.acceptedRestore();assert(accepted);assert.equal(accepted.record.history.kind,'bound');
   assert.equal((await recovery.status()).control.phase,'active');
@@ -150,6 +151,14 @@ try{
   const before=JSON.parse(await readFile(progressFile,'utf8'));await delay(1000);
   assert.deepEqual(JSON.parse(await readFile(progressFile,'utf8')),before,'Held admission must not start inference');
   await maintenance.release(held.holdId);
+  if(resolvedRemote){
+   const remote=JSON.parse(await readFile(base+'/post-rpo-remote.json','utf8'));
+   const member=(await pool.query('SELECT member_id FROM birbcrew_ts.coding_jobs WHERE job_id=$1',[remote.retainedJob])).rows[0].member_id;
+   const refused=await fetch('http://127.0.0.1:8080/v1/members/'+member+'/jobs',{method:'POST',
+    headers:{Authorization:owner.header,'Content-Type':'application/json'},
+    body:JSON.stringify({jobId:remote.lostJob,commandId:randomUUID(),title:'Reserved lost identity',text:'Must not reuse remote work'})});
+   assert.equal(refused.status,409);assert.equal((await refused.json()).error,'command_conflict');
+  }
   await until(async()=>{
    const progress=JSON.parse(await readFile(progressFile,'utf8'));
    return transfer.jobs.every(job=>progress[job.jobId].requests===(job.kind==='running'?3:2));
@@ -163,16 +172,16 @@ try{
   assert.equal((await brokerClient.inventory()).registry.attempts.length,0);
   for(const job of transfer.jobs){
    const current=(await pool.query('SELECT state FROM birbcrew_ts.coding_jobs WHERE job_id=$1',[job.jobId])).rows[0].state;
-   assert.equal(current.desired,job.kind);assert.notEqual(current.execution.kind,'recovery_required');
+   assert.equal(current.desired,resolvedRemote&&job.kind==='paused'?'stopped':job.kind);assert.notEqual(current.execution.kind,'recovery_required');
   }
   for(const unit of ['crew-caddy.service','crew-notifications.service']){
    assert.equal(await command('/usr/bin/systemctl',['show',unit,'--property=ActiveState','--value']),'inactive');
   }
   await json(base+'/restored-services-evidence.json',{actualAllocatorBrokerRuntimeTemporalGatewayAndWorker:true,
    originalAllocatorRegistryAndPolicyPreserved:true,realImagesAndNewCredentials:true,heldAdmissionStartedNoInference:true,
-   reconciledRunningJobResumedOnce:true,ownerPausePreserved:true,unknownCommandNotReplayed:true,
+   reconciledRunningJobResumedOnce:true,ownerPausePreserved:!resolvedRemote,operatorStoppedAffectedJob:resolvedRemote,lostJobIdAdmissionRefused:resolvedRemote,unknownCommandNotReplayed:true,
    actualUncommittedWorkspaceBytesAndInode:true,actualAcknowledgedSourceResultsAndSelectedHistory:true,actualGatewayRejectsOldBearerAndAcceptsRepairedOwner:true,
-   publicEdgeAndPushDeliveryClosed:true,scope:'owned_no_remote_restored_services',postRpoRemoteReconciliation:'not_exercised'});
+   publicEdgeAndPushDeliveryClosed:true,scope:resolvedRemote?'owned_remote_resolved_services':'owned_no_remote_restored_services',postRpoRemoteReconciliation:resolvedRemote?'retained_remote_stopped_jobs':'not_exercised'});
   console.log(JSON.stringify({actualRestoredServices:true,reconciledNativeResumed:true,publicEdgeClosed:true}));
  }else throw new Error('Use configure or start');
 }finally{await pool.end();}

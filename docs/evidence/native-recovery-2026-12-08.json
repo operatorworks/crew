@@ -1,0 +1,65 @@
+{
+  "format": "owned-native-recovery-v1",
+  "date": "2026-12-08",
+  "scope": "owned_remote_resolved_services",
+  "sourceSnapshot": "3e8a93955e8feb751497ef6c22dd9ae570808c20",
+  "qualifiedTree": "8356ffda829e1242ef6d54f757cba3731c2f77f6",
+  "imageBuildId": "ce2025a2-a946-5547-bdcc-fad78d91663f",
+  "audit": {
+    "firstPartySourceFilesMatched": 677,
+    "protectedPlanFilesUnchanged": 89,
+    "allThreeGuestsReaped": true,
+    "workingDriverAndPipelineInputsMatched": true,
+    "repeatInstallationPreservedPrivateCredentials": true
+  },
+  "source": {
+    "independentSourceMachines": 2,
+    "acknowledgedCommandsPerSource": 2,
+    "actualRootlessCommands": true,
+    "oneTimeWorkspaceWritesPreserved": true,
+    "unpublishedEditBytesAndInodePreserved": true,
+    "runningPauseAndStopThroughInstalledServices": true,
+    "actualInterruptedCaptureRecovery": true
+  },
+  "target": {
+    "originalSourcePhysicallyFencedWithOldSqlStillActive": true,
+    "sqlFloorsAndSelectedHistoryBound": true,
+    "capturedDeviceAndPushCredentialsInvalidated": true,
+    "ownerPairedThroughActualGateway": true,
+    "acknowledgedResultsAndSelectedSourceHistoryPreserved": true,
+    "affectedPausedJobExplicitlyStopped": true,
+    "lostJobIdRejectedThroughGateway": true,
+    "unrelatedRunningJobResumedOnce": true,
+    "unstartedCommandNotReplayed": true,
+    "publicEdgeAndPushDeliveryClosed": true
+  },
+  "remote": {
+    "sourceActualLocalPush": true,
+    "sourceActualCliDraftPosts": 2,
+    "unknownPostBackupObservations": 4,
+    "activationRefusedBeforeDecision": true,
+    "disposition": "retain_remote_stop_jobs",
+    "freshMatchingReadsRequiredAtResolutionAndActivation": true,
+    "originalRefsAndPrRecordsPreserved": true,
+    "targetRemoteWrites": 0,
+    "remoteRecordDigest": "3f2c1d2396d5d4ed5d7d7ffb4a11cf557defceb30f85a9e96a837d94cf398658"
+  },
+  "checks": {
+    "broadTestsPassed": 821,
+    "separateOccupiedSlotArchiveCheckPassed": 1,
+    "focusedTestsPassed": 53,
+    "recoveryRegressionTestsPassed": 31,
+    "fullTypecheckPassed": true,
+    "controlledRootInventoryRaceBefore": "broker_recovery_required",
+    "controlledRootInventoryRaceAfter": "quiesced"
+  },
+  "notQualified": [
+    "compatible physical rollback",
+    "Source lost-acknowledgment and semantic/watch-reader retirement journey",
+    "complete automatic PR-repair journey",
+    "live GitHub publication",
+    "public TLS phone access",
+    "signed physical APNs",
+    "second Droplet release restore"
+  ]
+}

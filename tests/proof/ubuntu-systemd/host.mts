@@ -14,11 +14,11 @@ const arguments_=process.argv.slice(2);
 assert.ok(arguments_.length>=2);
 const [directory, qemuPath] = arguments_.slice(0,2).map(value => resolve(value));
 const fixtureDirectory=arguments_[2] && !arguments_[2].startsWith('--') ? resolve(arguments_[2]) : undefined;
-const extra=arguments_.slice(fixtureDirectory?3:2),reboot=extra.includes('--reboot'),active=extra.includes('--active'),encryptionFailure=extra.includes('--encryption-failure'),restoreTarget=extra.includes('--restore-target'),externalFence=extra.includes('--external-fence'),remoteQuarantine=extra.includes('--remote-quarantine');
-assert.ok(new Set(extra).size===extra.length && extra.every(flag=>['--reboot','--active','--encryption-failure','--restore-target','--external-fence','--remote-quarantine'].includes(flag)));
+const extra=arguments_.slice(fixtureDirectory?3:2),reboot=extra.includes('--reboot'),active=extra.includes('--active'),encryptionFailure=extra.includes('--encryption-failure'),restoreTarget=extra.includes('--restore-target'),externalFence=extra.includes('--external-fence'),remoteQuarantine=extra.includes('--remote-quarantine'),remoteResolution=extra.includes('--remote-resolution');
+assert.ok(new Set(extra).size===extra.length && extra.every(flag=>['--reboot','--active','--encryption-failure','--restore-target','--external-fence','--remote-quarantine','--remote-resolution'].includes(flag)));
 assert.ok(!(reboot || active || encryptionFailure) || fixtureDirectory);
 const liveRestore=Boolean(restoreTarget&&fixtureDirectory);
-assert.ok(!remoteQuarantine || liveRestore);
+assert.ok(!remoteQuarantine || liveRestore);assert.ok(!remoteResolution||remoteQuarantine);
 assert.ok(!liveRestore || active&&externalFence&&!encryptionFailure);
 assert.ok(!externalFence || fixtureDirectory);
 assert.ok(!externalFence || !reboot);
@@ -166,7 +166,7 @@ const restoredAuthEvidence=z.object({capturedDeviceWasRevokedAfterRpo:z.literal(
  pushTokensErased:z.literal(true),pendingAndSendingNotificationsCancelled:z.literal(true),inFlightPushAttemptCancelled:z.literal(true),
  actualLoopbackGatewayRejectsOldBearer:z.literal(true),ownerRepairedThroughGateway:z.literal(true),inAppUnreadHistoryPreserved:z.literal(true),
  restoredApplicationRoleCanRead:z.literal(true),apnsCalls:z.literal(0),restoreInhibitRetained:z.literal(true),
- scope:z.literal('sql_activation_with_consumers_inhibited'),remoteReconciliationAndExecution:z.literal('not_exercised')});
+ scope:z.literal('sql_activation_with_consumers_inhibited'),remoteReconciliationAndExecution:z.enum(['not_exercised','operator_resolution_before_execution'])});
 let restoredCredentials:z.infer<typeof restoredAuthEvidence>|undefined;
 const stagedInputs=new Map<string,string>(),repository=new URL('../../../',import.meta.url);
 const pipelineInputs=Object.fromEntries(await Promise.all(['tests/proof/service-imports.mts','tests/proof/shared-recovery-authority.mts','package-lock.json']
@@ -422,14 +422,16 @@ await assert.rejects(f.verifyOwner(${JSON.stringify(selected.installationId)},${
       const reachable=await source.vm.exec(['/usr/bin/cat','/proc/sys/kernel/random/boot_id']);assert.equal(reachable.exitCode,0);
       const held=await vm.exec(['/usr/lib/postgresql/16/bin/psql','-X','-At','--dbname=crew_capture_live','--command=SELECT phase FROM birbcrew_ts.recovery_control']);
       assert.equal(held.exitCode,0);assert.equal(held.stdout.trim(),'restored');
+      for(const name of ['restored-auth-fixture.json','post-rpo-device-revocation.json'])
+        await vm.fs.writeFile('/opt/crew-owned-proof/'+name,await source.vm.fs.readFile('/opt/crew-owned-proof/'+name));
       if(remoteQuarantine){
         assert.ok(remoteRecord);
         const helper=inputs.get('restore-remote.mjs');assert.ok(helper);
         await vm.fs.writeFile('/opt/crew-owned-proof/restore-remote.mjs',helper);
         await vm.fs.writeFile('/opt/crew-owned-proof/post-rpo-remote.json',remoteRecord);
-        const inspected=await vm.exec([deployment.runtime+'/node','/opt/crew-owned-proof/restore-remote.mjs','target',liveTarget.operationId],{signal:AbortSignal.timeout(120000)});
+        const inspected=await vm.exec([deployment.runtime+'/node','/opt/crew-owned-proof/restore-remote.mjs',remoteResolution?'target-resolve':'target',liveTarget.operationId],{signal:AbortSignal.timeout(120000)});
         await writeFile(join(runDirectory,'restore-remote.log'),inspected.stdout+'\n'+inspected.stderr,{mode:0o600});assert.equal(inspected.exitCode,0,'Inspect restore-remote.log');
-        const schema=z.object({scope:z.literal('owned_controlled_remote_quarantine'),retainedJobPresent:z.literal(true),postRpoThirdJobAbsent:z.literal(true),
+        const schema=z.object({scope:z.literal('owned_controlled_remote_quarantine'),resolution:z.literal(remoteResolution?'retained_remote_stopped_jobs_reserved_lost_ids':'not_exercised'),retainedJobPresent:z.literal(true),postRpoThirdJobAbsent:z.literal(true),
           postRpoOperationIdsAbsent:z.literal(true),sourceActualLocalPush:z.literal(true),sourceActualCliDraftPosts:z.literal(2),actualTargetCredentialUidCliReads:z.literal(true),
           durableQuarantineIssues:z.literal(4),coreAndFenceActivationRefused:z.literal(true),restoreInhibitRetained:z.literal(true),targetRemoteWrites:z.literal(0),
           remoteObservationUnchanged:z.literal(true),remoteRecordDigest:z.string().regex(/^[a-f0-9]{64}$/)});
@@ -444,19 +446,20 @@ from pathlib import Path
 d=json.loads(Path('/var/lib/crew/deployment.json').read_text());s=importlib.util.spec_from_file_location('owned_remote_closed',Path(d['release'])/'deploy/vm/restore-databases.py');m=importlib.util.module_from_spec(s);s.loader.exec_module(m);m.closed_target(d['installationId'])`]);
         assert.equal(closed.exitCode,0,'Remote quarantine must retain consumer closure');
         remoteQuarantineResult={...observed,originalSourceRemoteObjectsPreserved:true};
-      }else{
-        for(const name of ['restored-auth-fixture.json','post-rpo-device-revocation.json'])
-          await vm.fs.writeFile('/opt/crew-owned-proof/'+name,await source.vm.fs.readFile('/opt/crew-owned-proof/'+name));
+      }
+      if(!remoteQuarantine||remoteResolution){
+        if(!remoteResolution){
         const auth=await vm.exec([deployment.runtime+'/node',deployment.release+'/tests/proof/ubuntu-systemd/restore-auth.mts',liveTarget.operationId],
           {signal:AbortSignal.timeout(120000)});
         await writeFile(join(runDirectory,'restore-auth.log'),auth.stdout+'\n'+auth.stderr,{mode:0o600});assert.equal(auth.exitCode,0,'Inspect restore-auth.log');
+        }
         restoredCredentials=restoredAuthEvidence.parse(JSON.parse((await vm.fs.readFile('/opt/crew-owned-proof/restore-auth-evidence.json')).toString('utf8')));
         const closed=await vm.exec(['/usr/bin/python3','-c',`import importlib.util,json
 from pathlib import Path
 d=json.loads(Path('/var/lib/crew/deployment.json').read_text());s=importlib.util.spec_from_file_location('owned_closed',Path(d['release'])/'deploy/vm/restore-databases.py');m=importlib.util.module_from_spec(s);s.loader.exec_module(m);m.closed_target(d['installationId'])`]);
         await writeFile(join(runDirectory,'restore-consumer-closure.log'),closed.stdout+'\n'+closed.stderr,{mode:0o600});
         assert.equal(closed.exitCode,0,'Consumers must remain closed after SQL activation');
-        const started=await vm.exec([deployment.runtime+'/node',deployment.release+'/tests/proof/ubuntu-systemd/restore-services.mjs','start'],
+        const started=await vm.exec([deployment.runtime+'/node',deployment.release+'/tests/proof/ubuntu-systemd/restore-services.mjs',remoteResolution?'start-resolved':'start'],
           {signal:AbortSignal.timeout(360000)});
         await writeFile(join(runDirectory,'restore-services-start.log'),started.stdout+'\n'+started.stderr,{mode:0o600});
         if(started.exitCode!==0){
@@ -467,9 +470,9 @@ d=json.loads(Path('/var/lib/crew/deployment.json').read_text());s=importlib.util
         assert.equal(started.exitCode,0,'Inspect restore-services-start.log and private unit diagnostics');
         const services=z.object({actualAllocatorBrokerRuntimeTemporalGatewayAndWorker:z.literal(true),originalAllocatorRegistryAndPolicyPreserved:z.literal(true),
           realImagesAndNewCredentials:z.literal(true),heldAdmissionStartedNoInference:z.literal(true),reconciledRunningJobResumedOnce:z.literal(true),
-          ownerPausePreserved:z.literal(true),unknownCommandNotReplayed:z.literal(true),actualUncommittedWorkspaceBytesAndInode:z.literal(true),
+          ownerPausePreserved:z.literal(!remoteResolution),operatorStoppedAffectedJob:z.literal(remoteResolution),lostJobIdAdmissionRefused:z.literal(remoteResolution),unknownCommandNotReplayed:z.literal(true),actualUncommittedWorkspaceBytesAndInode:z.literal(true),
           actualAcknowledgedSourceResultsAndSelectedHistory:z.literal(true),actualGatewayRejectsOldBearerAndAcceptsRepairedOwner:z.literal(true),publicEdgeAndPushDeliveryClosed:z.literal(true),
-          scope:z.literal('owned_no_remote_restored_services'),postRpoRemoteReconciliation:z.literal('not_exercised')});
+          scope:z.literal(remoteResolution?'owned_remote_resolved_services':'owned_no_remote_restored_services'),postRpoRemoteReconciliation:z.literal(remoteResolution?'retained_remote_stopped_jobs':'not_exercised')});
         restoredServices=services.parse(JSON.parse((await vm.fs.readFile('/opt/crew-owned-proof/restored-services-evidence.json')).toString('utf8')));
       }
     }else{

@@ -183,10 +183,28 @@ unchanged after target inspection.
 This variant deliberately ends with the target held and its restore inhibit
 installed. It covers unknown post-backup remote observations with a controlled
 API; the positive credential-invalidation and Native-resumption path is covered
-by the separate no-remote command. Neither variant establishes complete remote
-reconciliation, operator resolution, rollback, public TLS or a release restore
-against an actual GitHub account. Use each run's exact source hashes, scope and
+by the separate no-remote command. These commands do not exercise operator resolution, rollback, public TLS or a
+release restore against an actual GitHub account. Use each run's exact source hashes, scope and
 passing final record when reporting qualification.
+
+### Explicit remote retention and resumption
+
+Add `--remote-resolution` to the command with `--remote-quarantine` to continue
+beyond the required activation refusal. The target records the explicit
+`retain_remote_stop_jobs` decision against the reviewed inventory and repeats
+fresh remote reads before activation. It stops the affected captured job and
+reserves the missing third job's ID in the activation transaction. The original
+remote refs and PR records must remain unchanged, with no target remote writes.
+
+The affected captured job was owner-paused; this explicit operator decision
+changes it to stopped. The unrelated running job must resume once after the
+maintenance release. The real gateway must reject reuse of the lost job ID.
+The drill also requires the ordinary credential invalidation, owner re-pairing,
+original acknowledged-result/history reads and one-time workspace-write checks.
+Evidence distinguishes the owner Pause preserved by capture from the later
+explicit operator Stop. Public ingress and notification delivery stay closed.
+This controlled fixture does not qualify compatible rollback or live GitHub,
+public TLS or signed-device behavior.
 
 ## Image details
 
