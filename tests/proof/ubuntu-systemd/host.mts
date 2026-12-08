@@ -8,15 +8,18 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { VM, createHttpHooks } from '@earendil-works/gondolin';
 import { z } from 'zod';
 import { createProofPackageStager, stageServiceImports } from '../service-imports.mts';
+import {sharedRecoveryAuthority} from '../shared-recovery-authority.mts';
 
 const arguments_=process.argv.slice(2);
 assert.ok(arguments_.length>=2);
 const [directory, qemuPath] = arguments_.slice(0,2).map(value => resolve(value));
 const fixtureDirectory=arguments_[2] && !arguments_[2].startsWith('--') ? resolve(arguments_[2]) : undefined;
-const extra=arguments_.slice(fixtureDirectory?3:2),reboot=extra.includes('--reboot'),active=extra.includes('--active'),encryptionFailure=extra.includes('--encryption-failure'),restoreTarget=extra.includes('--restore-target');
-assert.ok(new Set(extra).size===extra.length && extra.every(flag=>['--reboot','--active','--encryption-failure','--restore-target'].includes(flag)));
+const extra=arguments_.slice(fixtureDirectory?3:2),reboot=extra.includes('--reboot'),active=extra.includes('--active'),encryptionFailure=extra.includes('--encryption-failure'),restoreTarget=extra.includes('--restore-target'),externalFence=extra.includes('--external-fence');
+assert.ok(new Set(extra).size===extra.length && extra.every(flag=>['--reboot','--active','--encryption-failure','--restore-target','--external-fence'].includes(flag)));
 assert.ok(!(reboot || active || encryptionFailure) || fixtureDirectory);
 assert.ok(!restoreTarget || !fixtureDirectory);
+assert.ok(!externalFence || fixtureDirectory);
+assert.ok(!externalFence || !reboot);
 assert.ok(directory && qemuPath); assert.equal(process.versions.node, '24.22.3');
 process.env.PATH = dirname(qemuPath) + ':' + (process.env.PATH ?? '');
 const runDirectory=await mkdtemp(join(directory,'qualification-'));
@@ -58,6 +61,7 @@ async function birth(pid:number) {
 type ProcessBirth={pid:number;birth:string};
 type GuestOptions=NonNullable<Parameters<typeof VM.create>[0]>;
 type Guest={vm:VM;pid:number|null;birth:string|null;options:GuestOptions;disk:string|null;history:ProcessBirth[]};
+const externalAuthorities:Array<{storage:string;authority:Awaited<ReturnType<typeof sharedRecoveryAuthority>>}>=[];
 const guests:Guest[]=[],reboots:Array<{before:ProcessBirth;after:ProcessBirth;oldBootId:string;newBootId:string;machineId:string;disk:string}>=[];
 async function recordGuest(guest:Guest){
   guest.pid=z.int().positive().parse(guest.vm.getHostPid());guest.birth=await birth(guest.pid);assert.ok(guest.birth);
@@ -149,18 +153,22 @@ const targetEvidence=z.object({newTargetKernelAndMachine:z.literal(true),freshPo
   authenticatedAdditionalConsumerState:z.literal(true),additionalConsumerGuard:z.literal('owned_unit_primitive'),physicalSourceFencingAndActivation:z.literal('not_exercised')});
 let closedTarget:z.infer<typeof targetEvidence>|undefined;
 const stagedInputs=new Map<string,string>(),repository=new URL('../../../',import.meta.url);
-const pipelineInputs=Object.fromEntries(await Promise.all(['tests/proof/service-imports.mts','package-lock.json']
+const pipelineInputs=Object.fromEntries(await Promise.all(['tests/proof/service-imports.mts','tests/proof/shared-recovery-authority.mts','package-lock.json']
   .map(async path=>[path,hashBytes(await readFile(new URL(path,repository)))] as const)));
 try {
   for(let index=0;index<2;index++){
     const {httpHooks}=createHttpHooks({allowedHosts:[]});
+    const authority=externalFence?await(async()=>{
+      const storage=join(runDirectory,'authority-'+index);const {mkdir}=await import('node:fs/promises');await mkdir(storage,{mode:0o700});
+      const authority=await sharedRecoveryAuthority(storage);externalAuthorities.push({storage,authority});return authority;
+    })():null;
     const disk=reboot?join(runDirectory,`guest-${index}.qcow2`):null;
     if(disk)execFileSync(join(dirname(qemuPath),'qemu-img'),['create','-f','qcow2','-F','raw','-b',join(directory,'assets',manifest.assets.rootfs),disk],{stdio:'pipe'});
     const options:GuestOptions={sandbox:{vmm:'qemu',qemuPath,accel:'kvm',cpu:'host',imagePath:join(directory,'assets'),
       ...(disk?{rootDiskPath:disk,rootDiskFormat:'qcow2',rootDiskReadOnly:false,rootDiskDeleteOnClose:false}:{}),
       netEnabled:false,autoRestart:false,debug:true,
       append:`console=${process.arch==='arm64'?'ttyAMA0':'ttyS0'} initramfs_async=1 lsm=lockdown,capability,landlock,yama,apparmor apparmor=1`},
-      httpHooks,vfs:null,rootfs:{mode:'cow'},tmpfs:{},env:{},cpus:2,memory:'3G',startTimeoutMs:60000,
+      httpHooks,vfs:authority?{mounts:{'/':authority.provider},fuseMount:'/recovery-authority'}:null,rootfs:{mode:'cow'},tmpfs:{},env:{},cpus:2,memory:'3G',startTimeoutMs:60000,
       debugLog:(component,message)=>{if(component==='error')process.stderr.write(message+'\n');}};
     const vm=await VM.create(options);
     const guest:Guest={vm,pid:null,birth:null,options,disk,history:[]};guests.push(guest);
@@ -170,6 +178,7 @@ try {
   for(const guest of guests){
     let vm=guest.vm;
     for(const name of ['guest.sh','storage.py','storage-lock.py','restore-storage.py','restore-stage.py','restore-state.py','restore-databases.py','retire-metadata.py','authority-import.py','capture.py','temporal-credentials.py','capture-interruption.py']){const bytes=inputs.get(name);assert.ok(bytes);await vm.fs.writeFile('/opt/crew-owned-proof/'+name,bytes);}
+    if(externalFence)await vm.fs.writeFile('/opt/crew-owned-proof/shared-fence.json','{"directory":"/recovery-authority/fence"}\n');
     if(fixtureDirectory){
       const liveProgram=inputs.get('capture-live.mjs');assert.ok(liveProgram);
       await vm.fs.writeFile('/opt/crew-owned-proof/capture-live.mjs',liveProgram);
@@ -364,6 +373,7 @@ for(const [path,digest] of stagedInputs)assert.equal(hashBytes(await readFile(ne
 for(const [path,digest] of Object.entries(pipelineInputs))assert.equal(hashBytes(await readFile(new URL(path,repository))),digest,'Staging pipeline changed during execution');
 const result={evidenceDirectory:runDirectory,buildId:manifest.buildId,installationCommit:provenance.installationCommit,
   fullRelease:provenance.fullRelease,liveFixtureImages:liveImages,
+  externalAuthorities:externalAuthorities.map(({storage,authority})=>({storage,mutations:authority.mutations})),
   inputs:Object.fromEntries([...inputs].map(([name,bytes])=>[name,hashBytes(bytes)])),
   stagedInputs:Object.fromEntries(stagedInputs),
   pipelineInputs,closedTarget,

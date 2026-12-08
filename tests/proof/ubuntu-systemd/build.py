@@ -56,7 +56,8 @@ with (output / 'build.log').open('wb') as log:
         subprocess.run(command, check=True, stdout=log, stderr=log)
 
     for request in ['rdump /lib/modules ' + str(context / 'modules'),
-                    'dump /usr/bin/sandboxd ' + str(context / 'sandboxd')]:
+                    'dump /usr/bin/sandboxd ' + str(context / 'sandboxd'),
+                    'dump /usr/bin/sandboxfs ' + str(context / 'sandboxfs')]:
         # rdump cannot chown host files to guest IDs; Docker COPY restores Root
         # ownership. File contents are checked below before building the image.
         run(['debugfs', '-R', request, str(args.pinned_assets / stock['assets']['rootfs'])])
@@ -103,6 +104,8 @@ with (output / 'build.log').open('wb') as log:
     for name in ['accounts.py', 'rootless.py', 'workspace-filesystem.py', 'service_inventory.py', 'capture-files.py', 'temporal.py']:
         shutil.copyfile(source / 'deploy/vm' / name, context / name)
     shutil.copyfile(Path(__file__).with_name('Dockerfile'), context / 'Dockerfile')
+    shutil.copyfile(Path(__file__).with_name('shared-authority.service'), context / 'shared-authority.service')
+    shutil.copyfile(Path(__file__).with_name('shared-authority.py'), context / 'shared-authority.py')
     base = 'ubuntu@sha256:68ee22004a9109b44973313b02ff7b1de250f1de0f5ecb628d73f579aaff33ac'
     run(['docker', 'pull', '--platform', 'linux/' + arch, base])
     run(['docker', 'save', base, '-o', str(context / 'container.tar')])
@@ -114,7 +117,7 @@ with (output / 'build.log').open('wb') as log:
                   'decompressedModules': count, 'containerArchiveSha256': digest(context / 'container.tar'),
                   'fullRelease': args.full_release, 'releaseMarkerSha256': release_marker,
                   'inputs': {str(p.relative_to(source)): digest(p) for p in
-                             [Path(__file__), Path(__file__).with_name('Dockerfile'), Path(__file__).with_name('assemble.mjs'),
+                             [Path(__file__), Path(__file__).with_name('Dockerfile'), Path(__file__).with_name('assemble.mjs'), Path(__file__).with_name('shared-authority.service'), Path(__file__).with_name('shared-authority.py'),
                               *[source / 'deploy/vm' / n for n in ['accounts.py', 'rootless.py', 'workspace-filesystem.py', 'service_inventory.py', 'capture-files.py', 'temporal.py']]]}}
     (output / 'provenance.json').write_text(json.dumps(provenance, indent=2) + '\n')
     run([args.node, Path(__file__).with_name('assemble.mjs'), output, args.pinned_assets, image,

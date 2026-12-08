@@ -30,6 +30,12 @@ const ociSource = exportOciRootfs({ arch, image, runtime: 'docker', pullPolicy: 
     assert.ok(fs.statSync(inventory).size <= 32 * 1024 ** 2, 'Owned image inventory exceeds its bound');
     modes = JSON.parse(fs.readFileSync(inventory, 'utf8'));
   } });
+// Docker export includes runtime markers. They make systemd treat the
+// assembled QEMU guest as a container, changing kernel-condition evaluation.
+const containerMarkers = new Set(['.dockerenv', 'run/.containerenv']);
+for (const marker of containerMarkers) fs.rmSync(root + '/' + marker, { force: true });
+ownership = ownership.filter(entry => !containerMarkers.has(entry.path));
+modes = modes.filter(entry => !containerMarkers.has(entry.path));
 createRootfsImage('mke2fs', assets + '/rootfs.ext4', root, 'crew-ubuntu-proof', sizeMb, ownership);
 // Non-Root tar extraction strips setuid bits. Restore the exact package modes
 // in the owned disk image, never on files in the shared host filesystem.

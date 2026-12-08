@@ -21,6 +21,7 @@ const module = path => import(pathToFileURL(join(release, path)).href);
 const { default: pg } = await module('node_modules/pg/lib/index.js');
 const { MemberStore } = await module('src/service/store.ts');
 const { InstallationRecovery } = await module('src/service/recovery.ts');
+const { z } = await module('node_modules/zod/index.js');
 const { InstallationMaintenance } = await module('src/service/installation-maintenance.ts');
 const { FileRecoveryFence } = await module('src/service/recovery-fence.ts');
 const { openReferenceCapture } = await module('src/service/reference-capture.ts');
@@ -44,6 +45,9 @@ async function until(check, label, milliseconds = 120000) {
     assert.ok(Date.now() < deadline, label); await delay(250);
   }
 }
+const fenceDirectory=await readFile(base+'/shared-fence.json','utf8').then(
+  bytes=>z.strictObject({directory:z.literal('/recovery-authority/fence')}).parse(JSON.parse(bytes)).directory,
+  error=>{if(error.code==='ENOENT')return '/var/lib/crew/owned-live-source-fence';throw error;});
 await command('/usr/bin/python3', [base + '/retire-metadata.py']);
 const database = 'crew_capture_live', appUser = 'crew_live_app', password = randomUUID().replaceAll('-', '');
 const admin = new pg.Pool({ host: '/run/postgresql', user: 'root', database: 'postgres' });
@@ -233,7 +237,7 @@ try {
       '/usr/lib/tmpfiles.d/crew-broker-scopes.conf'],
     limits: captured.limits, reserveBytes: 64 * 1024 ** 2,
     encryption: { recipient: base + '/recipient', signingKey: base + '/signing.pem', verificationKey } });
-  const fence = new FileRecoveryFence('/var/lib/crew/owned-live-source-fence');
+  const fence = new FileRecoveryFence(fenceDirectory);
   const core = new InstallationRecovery(pool, fence); await core.initializeFence();
   const pins = { applicationCommit: deployment.applicationCommit,
     lockfileSha256: deployment.lockfileSha256, temporal: { mode: 'persistent', serverVersion: '1.32.2', persistenceFormat: 'postgresql/v12' },
@@ -296,7 +300,7 @@ try {
     `import {openReferenceCapture} from ${JSON.stringify(release + '/src/service/reference-capture.ts')};\n` +
     `import {FileRecoveryFence} from ${JSON.stringify(release + '/src/service/recovery-fence.ts')};\n` +
     `const pool=new pg.Pool({host:'/run/postgresql',user:'root',database:${JSON.stringify(database)},application_name:'crew-reference-capture:'+process.pid,max:12,statement_timeout:15000});\n` +
-    `export const {operator,run,status}=await openReferenceCapture({pool,fence:new FileRecoveryFence('/var/lib/crew/owned-live-source-fence'),configurationFile:${JSON.stringify(configurationFile)},pins:${JSON.stringify(pins)}});\n`,
+    `export const {operator,run,status}=await openReferenceCapture({pool,fence:new FileRecoveryFence(${JSON.stringify(fenceDirectory)}),configurationFile:${JSON.stringify(configurationFile)},pins:${JSON.stringify(pins)}});\n`,
     { mode: 0o600 });
   const encryptionFailure = await readFile(base + '/encryption-failure.json', 'utf8')
     .then(value => { assert.deepEqual(JSON.parse(value), { version: 1 }); return true; },
