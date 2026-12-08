@@ -1,5 +1,5 @@
-/** Closed-target history binding using actual restored SQL and native import
- * entrypoints. The local fixture fence does not prove physical Source fencing. */
+/** Closed-target history binding using restored SQL and native imports. The
+ * live path uses the external authority after the host closes the Source. */
 import assert from 'node:assert/strict';
 import {configureAuthorityFixture} from './authority-configuration.mts';
 import {execFileSync,spawnSync} from 'node:child_process';
@@ -25,8 +25,12 @@ const deployment=z.object({release:z.string(),runtime:z.string()}).parse(JSON.pa
 assert.equal(fileURLToPath(new URL('../../../',import.meta.url)).replace(/\/$/,''),deployment.release);
 const manifest=await readRecoveryManifest(root+'/raw');
 const request=z.object({postgres:z.object({port:z.number()}),manifestSha256:z.string()}).parse(JSON.parse(await readFile(base+'/restore-request.json','utf8')));
-const pool=new Pool({host:'/run/postgresql',user:'root',database:'crew_source'});
-const fenceDirectory='/var/lib/crew/owned-history-binding-fence';
+const transfer=z.object({kind:z.literal('live').optional(),postgres:z.object({application:z.string().regex(/^[a-z][a-z0-9_]{0,62}$/)}),
+ bootId:z.uuid(),jobs:z.array(z.object({jobId:z.uuid()})).optional()}).parse(JSON.parse(await readFile(base+'/restore-transfer.json','utf8')));
+const live=transfer.kind==='live',phase=z.enum(['before-fence','bind']).parse(process.argv[3]??'bind');
+assert(live||phase==='bind');
+const pool=new Pool({host:'/run/postgresql',user:'root',database:transfer.postgres.application});
+const fenceDirectory=live?'/recovery-authority/fence':'/var/lib/crew/owned-history-binding-fence';
 const fence=new FileRecoveryFence(fenceDirectory),recovery=new InstallationRecovery(pool,fence);
 const pins={applicationCommit:manifest.applicationCommit,lockfileSha256:manifest.lockfileSha256,
  temporal:manifest.temporal,logicalNativeRoot:manifest.logicalNativeRoot};
@@ -54,15 +58,15 @@ async function executeBind(success:boolean){
  if(success)return z.object({status:z.literal('bound'),historyBound:z.literal(true),generation:z.uuid(),acceptanceKey:z.string()}).parse(JSON.parse(result.stdout));
  assert.equal((await recovery.acceptedRestore())?.record.history.kind,'unbound');
 }
-try{
- await configureAuthorityFixture();
+async function run(){try{
+ if(!live||phase==='before-fence')await configureAuthorityFixture();
  const originals=await originalFiles(sourceDirectory);
  const sourceBroker=brokerRegistryIdentity.parse(JSON.parse(await readFile(sourceDirectory+'/broker/broker-instance.json','utf8')));
  const sourceRuntime=runtimeRegistry.parse(JSON.parse(await readFile(sourceDirectory+'/runtime/runtime.json','utf8')));
  const configurationPath='/etc/crew/broker.json';
  const previous=jobBrokerConfiguration.parse(JSON.parse(await readFile(configurationPath,'utf8')));
- const sqlUrl=new URL(previous.databaseUrl);sqlUrl.hostname='127.0.0.1';sqlUrl.port=String(request.postgres.port);sqlUrl.pathname='/crew_source';
- const broker=jobBrokerConfiguration.parse({...previous,instanceId:randomUUID(),databaseUrl:sqlUrl.href,
+ const sqlUrl=new URL(previous.databaseUrl);sqlUrl.hostname='127.0.0.1';sqlUrl.port=String(request.postgres.port);sqlUrl.pathname='/'+transfer.postgres.application;
+ const broker=jobBrokerConfiguration.parse({...previous,instanceId:live?previous.instanceId:randomUUID(),databaseUrl:sqlUrl.href,
   history:{restoreOperationId:operationId,brokerRootId:'broker',runtimeRootId:'runtime'}});
  const target={installationId:broker.installationId,instanceId:broker.instanceId,policyDigest:jobBrokerPolicyDigest(broker)};
  const oldRuntime=jobRuntimeConfiguration.parse(JSON.parse(await readFile('/etc/crew/runtime.json','utf8')));assert.equal(oldRuntime.version,3);
@@ -71,12 +75,32 @@ try{
  await writeFile(configurationPath,JSON.stringify(broker));await chmod(configurationPath,0o600);
  await writeFile('/etc/crew/runtime.json',JSON.stringify(runtime));await chmod('/etc/crew/runtime.json',0o640);
  await chown('/etc/crew/runtime.json',0,runtime.api.executionGid);
- await fence.initialize(manifest.installation,manifest.sourceInstance);
- await fence.hold(manifest.installation,manifest.sourceInstance,manifest.generation);
- await fence.seal(manifest.installation,manifest.sourceInstance,manifest.generation);
+ if(live){
+  const observed=await fence.observeOwnership(manifest.installation);
+  assert.equal(observed.instance,manifest.sourceInstance);
+  if(phase==='before-fence'){
+   assert.equal(observed.phase,'active');
+   await assert.rejects(recovery.acceptRestore(root+'/raw',pins,target.instanceId),/Restore overlap or source not held/);
+   assert.equal(await recovery.acceptedRestore(),null);
+   assert.equal((await recovery.status()).control.phase,'frozen');
+   assert.deepEqual(await fence.observeOwnership(manifest.installation),observed);
+   await writeFile(base+'/live-before-fence.json',JSON.stringify({targetAcceptanceRefused:true,sourceStillOwnsAuthority:true,targetHeld:true}));
+   return;
+  }
+  const physical=z.object({sourceInstance:z.uuid(),generation:z.uuid(),bootId:z.uuid(),noDedicatedAccountProcesses:z.literal(true),
+   apisPreviouslyResponsiveNowUnavailable:z.literal(true),oldSqlStillActive:z.literal(true),kernelStillReachable:z.literal(true)})
+   .parse(JSON.parse(await readFile(base+'/source-physical-fence.json','utf8')));
+  assert.equal(physical.sourceInstance,manifest.sourceInstance);assert.equal(physical.generation,manifest.generation);assert.equal(physical.bootId,transfer.bootId);
+  await fence.selectRestoreGeneration({expected:observed,generation:manifest.generation});
+ }else{
+  await fence.initialize(manifest.installation,manifest.sourceInstance);
+  await fence.hold(manifest.installation,manifest.sourceInstance,manifest.generation);
+  await fence.seal(manifest.installation,manifest.sourceInstance,manifest.generation);
+ }
  await recovery.acceptRestore(root+'/raw',pins,target.instanceId);
  const accepted=await recovery.acceptedRestore();assert(accepted);assert.equal(accepted.record.history.kind,'unbound');
- assert.equal(accepted.record.transfer.sqlFloors.length,1);
+ assert.equal(accepted.record.transfer.sqlFloors.length,live?transfer.jobs?.length:1);
+ if(live)assert.deepEqual(accepted.record.transfer.sqlFloors.map(value=>value.jobId).sort(),transfer.jobs?.map(value=>value.jobId).sort());
  const restoration=restoredAuthorityImport.parse({version:1,installationId:manifest.installation,generation:manifest.generation,
   manifestSha256:request.manifestSha256,epoch:accepted.record.transfer.epoch,sourceBroker,targetBroker:target,
   sourceRuntimePolicyDigest:sourceRuntime.policyDigest,targetRuntimePolicyDigest:jobRuntimePolicyDigest(runtime),floors:accepted.record.transfer.sqlFloors});
@@ -85,7 +109,7 @@ try{
 import {InstallationRecovery} from ${JSON.stringify(new URL('recovery.ts',releaseUrl).href)};
 import {FileRecoveryFence} from ${JSON.stringify(new URL('recovery-fence.ts',releaseUrl).href)};
 const {Pool}=createRequire(${JSON.stringify(deployment.release+'/package.json')})('pg');
-const pool=new Pool({host:'/run/postgresql',user:'root',database:'crew_source'});
+const pool=new Pool({host:'/run/postgresql',user:'root',database:${JSON.stringify(transfer.postgres.application)}});
 const refuse=async()=>{throw new Error('No activation in this qualification');};
 export const operator={recovery:new InstallationRecovery(pool,new FileRecoveryFence(${JSON.stringify(fenceDirectory)})),
 pins:${JSON.stringify(pins)},hooks:{quiesce:refuse,snapshot:refuse,reconcile:refuse},close:()=>pool.end()};\n`;
@@ -125,6 +149,8 @@ pins:${JSON.stringify(pins)},hooks:{quiesce:refuse,snapshot:refuse,reconcile:ref
  await writeFile(base+'/restore-history-evidence.json',JSON.stringify({actualRestoredSqlFloors:true,actualRootAndRuntimeUidImports:true,
   incompleteImportsAndWrongSelectorRefused:true,actualSingletonLockConflictRefused:true,committedReplyLostAndReplayPreserved:true,
   sourceHistoryAndCurrentJournalsUnchanged:true,historyBoundWhileTargetHeld:true,
-  scope:'closed_target_history_binding',fence:'controlled_local_fixture_only',physicalSourceFencingAndActivation:'not_exercised'}));
+  scope:'closed_target_history_binding',fence:live?'shared_external_posix':'controlled_local_fixture_only',
+  physicalSourceFencingAndActivation:live?'source_closed_by_host_target_activation_not_exercised':'not_exercised'}));
  console.log(JSON.stringify({historyBound:true,scope:'closed_target_history_binding'}));
-}finally{await pool.end();}
+}finally{await pool.end();}}
+await run();

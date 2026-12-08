@@ -17,14 +17,15 @@ const fixtureDirectory=arguments_[2] && !arguments_[2].startsWith('--') ? resolv
 const extra=arguments_.slice(fixtureDirectory?3:2),reboot=extra.includes('--reboot'),active=extra.includes('--active'),encryptionFailure=extra.includes('--encryption-failure'),restoreTarget=extra.includes('--restore-target'),externalFence=extra.includes('--external-fence');
 assert.ok(new Set(extra).size===extra.length && extra.every(flag=>['--reboot','--active','--encryption-failure','--restore-target','--external-fence'].includes(flag)));
 assert.ok(!(reboot || active || encryptionFailure) || fixtureDirectory);
-assert.ok(!restoreTarget || !fixtureDirectory);
+const liveRestore=Boolean(restoreTarget&&fixtureDirectory);
+assert.ok(!liveRestore || active&&externalFence&&!encryptionFailure);
 assert.ok(!externalFence || fixtureDirectory);
 assert.ok(!externalFence || !reboot);
 assert.ok(directory && qemuPath); assert.equal(process.versions.node, '24.22.3');
 process.env.PATH = dirname(qemuPath) + ':' + (process.env.PATH ?? '');
 const runDirectory=await mkdtemp(join(directory,'qualification-'));
 const hashBytes=(bytes:Buffer)=>createHash('sha256').update(bytes).digest('hex');
-const names=['Dockerfile','build.py','assemble.mjs','host.mts','guest.sh','storage.py','storage-lock.py','restore-storage.py','restore-stage.py','restore-state.py','restore-databases.py','restore-target.py','retire-metadata.py','authority-import.py','authority-adopt.mts','authority-initialize.mts','authority-configuration.mts','restore-history.mts','capture.py','capture.mts','capture-host.mts','capture-artifacts.mts','capture-operator.mts','capture-live.mjs','source-workload.mjs','source-encryption.mjs','capture-interruption.py','broker-diagnostic.mjs','runtime-diagnostic.mjs','temporal-credentials.py'];
+const names=['Dockerfile','build.py','assemble.mjs','host.mts','guest.sh','storage.py','storage-lock.py','restore-storage.py','restore-stage.py','restore-state.py','restore-databases.py','restore-target.py','live-restore-source.py','live-restore-target.py','retire-metadata.py','authority-import.py','authority-adopt.mts','authority-initialize.mts','authority-configuration.mts','restore-history.mts','capture.py','capture.mts','capture-host.mts','capture-artifacts.mts','capture-operator.mts','capture-live.mjs','source-workload.mjs','source-encryption.mjs','capture-interruption.py','broker-diagnostic.mjs','runtime-diagnostic.mjs','temporal-credentials.py'];
 const inputs=new Map(await Promise.all(names.map(async name=>[name,await readFile(new URL(name,import.meta.url))] as const)));
 const provenance=z.object({installationCommit:z.string().regex(/^[a-f0-9]{40}$/),
   fullRelease:z.boolean().default(false),
@@ -152,6 +153,11 @@ const targetEvidence=z.object({newTargetKernelAndMachine:z.literal(true),freshPo
     scope:z.literal('closed_target_history_binding'),fence:z.literal('controlled_local_fixture_only'),physicalSourceFencingAndActivation:z.literal('not_exercised')}),
   authenticatedAdditionalConsumerState:z.literal(true),additionalConsumerGuard:z.literal('owned_unit_primitive'),physicalSourceFencingAndActivation:z.literal('not_exercised')});
 let closedTarget:z.infer<typeof targetEvidence>|undefined;
+const liveTargetEvidence=z.object({actualLiveSourceCapture:z.literal(true),actualCapturedNativeJournals:z.literal(true),
+ capturedOwnerStatePreserved:z.literal(true),postRpoSourceJobAbsent:z.literal(true),held:z.literal(true),operationId:z.uuid(),generation:z.uuid(),
+ authorityFloors:z.array(z.object({jobId:z.uuid(),generation:z.int().positive(),adoptionId:z.uuid()}))});
+let liveTarget:z.infer<typeof liveTargetEvidence>|undefined;
+let physicalSourceClosure:unknown;
 const stagedInputs=new Map<string,string>(),repository=new URL('../../../',import.meta.url);
 const pipelineInputs=Object.fromEntries(await Promise.all(['tests/proof/service-imports.mts','tests/proof/shared-recovery-authority.mts','package-lock.json']
   .map(async path=>[path,hashBytes(await readFile(new URL(path,repository)))] as const)));
@@ -177,7 +183,7 @@ try {
   }
   for(const guest of guests){
     let vm=guest.vm;
-    for(const name of ['guest.sh','storage.py','storage-lock.py','restore-storage.py','restore-stage.py','restore-state.py','restore-databases.py','retire-metadata.py','authority-import.py','capture.py','temporal-credentials.py','capture-interruption.py']){const bytes=inputs.get(name);assert.ok(bytes);await vm.fs.writeFile('/opt/crew-owned-proof/'+name,bytes);}
+    for(const name of ['guest.sh','storage.py','storage-lock.py','restore-storage.py','restore-stage.py','restore-state.py','restore-databases.py','live-restore-source.py','retire-metadata.py','authority-import.py','capture.py','temporal-credentials.py','capture-interruption.py']){const bytes=inputs.get(name);assert.ok(bytes);await vm.fs.writeFile('/opt/crew-owned-proof/'+name,bytes);}
     if(externalFence)await vm.fs.writeFile('/opt/crew-owned-proof/shared-fence.json','{"directory":"/recovery-authority/fence"}\n');
     if(fixtureDirectory){
       const liveProgram=inputs.get('capture-live.mjs');assert.ok(liveProgram);
@@ -295,7 +301,9 @@ with open('/opt/crew-owned-proof/host-diagnostics.private.log','wb') as f:
   assert.equal(observations[0].storage.poolDevice,observations[1].storage.poolDevice);
   if(restoreTarget){
     const source=guests[0];assert.ok(source);
-    const transfer=await source.vm.exec(['/usr/bin/python3','-c',`import hashlib,importlib.util,json,os
+    const liveGeneration=liveRestore?observations[0].liveSource?.generation:undefined;
+    if(liveRestore)assert.ok(liveGeneration);
+    const transfer=await source.vm.exec(liveRestore?['/usr/bin/python3','/opt/crew-owned-proof/live-restore-source.py','export',liveGeneration??'']:['/usr/bin/python3','-c',`import hashlib,importlib.util,json,os
 from pathlib import Path
 base=Path('/opt/crew-owned-proof')
 spec=importlib.util.spec_from_file_location('owned_transfer_crypto',base/'authority-programs/deploy/vm/backup-crypto.py')
@@ -315,7 +323,8 @@ path=base/'restore-transfer.json';path.write_text(json.dumps(source));path.chmod
     await writeFile(join(runDirectory,'restore-transfer.log'),transfer.stdout+'\n'+transfer.stderr,{mode:0o600});
     assert.equal(transfer.exitCode,0);
     const transferBytes=await source.vm.fs.readFile('/opt/crew-owned-proof/restore-transfer.json');
-    const selected=z.object({bundle:z.string().startsWith('/'),sourceInstance:z.uuid()}).parse(JSON.parse(transferBytes.toString('utf8')));
+    const selected=z.object({bundle:z.string().startsWith('/'),sourceInstance:z.uuid(),installationId:z.uuid()}).parse(JSON.parse(transferBytes.toString('utf8')));
+    if(liveRestore)await guests[1].vm.close();
     const {httpHooks}=createHttpHooks({allowedHosts:[]});
     const options:GuestOptions={...source.options,httpHooks};
     const vm=await VM.create(options),guest:Guest={vm,pid:null,birth:null,options,disk:null,history:[]};guests.push(guest);
@@ -327,19 +336,20 @@ path=base/'restore-transfer.json';path.write_text(json.dumps(source));path.chmod
       await vm.fs.mkdir(dirname(join(prefix,path)),{recursive:true});await vm.fs.writeFile(join(prefix,path),bytes);
     }
     await vm.fs.writeFile('/opt/crew-owned-proof/restore-transfer.json',transferBytes);
-    const proof=inputs.get('restore-target.py');assert.ok(proof);await vm.fs.writeFile('/opt/crew-owned-proof/restore-target.py',proof);
+    const proofName=liveRestore?'live-restore-target.py':'restore-target.py';
+    const proof=inputs.get(proofName);assert.ok(proof);await vm.fs.writeFile('/opt/crew-owned-proof/'+proofName,proof);
     await vm.fs.mkdir('/opt/crew-owned-proof/restore-bundle',{recursive:true});
     for(const name of ['archive.age','envelope.json']){
       const bytes=await source.vm.fs.readFile(join(selected.bundle,name));assert.ok(bytes.length<=512*1024**2);
       await vm.fs.writeFile('/opt/crew-owned-proof/restore-bundle/'+name,bytes);
     }
     for(const name of ['identity','verification.pem'])await vm.fs.writeFile('/opt/crew-owned-proof/'+name,await source.vm.fs.readFile('/opt/crew-owned-proof/'+name));
-    await vm.fs.writeFile('/opt/crew-owned-proof/source-workspace-plan.json',await source.vm.fs.readFile('/var/lib/crew/owned-restore-stage/good/configuration/public/roots/0/workspace-filesystem.json'));
-    const result=await vm.exec(['/usr/bin/python3','/opt/crew-owned-proof/restore-target.py'],{signal:AbortSignal.timeout(240000)});
+    await vm.fs.writeFile('/opt/crew-owned-proof/source-workspace-plan.json',await source.vm.fs.readFile(liveRestore?'/opt/crew-owned-proof/source-workspace-plan.json':'/var/lib/crew/owned-restore-stage/good/configuration/public/roots/0/workspace-filesystem.json'));
+    const result=await vm.exec(['/usr/bin/python3','/opt/crew-owned-proof/'+proofName],{signal:AbortSignal.timeout(240000)});
     await writeFile(join(runDirectory,'restore-target.log'),result.stdout+'\n'+result.stderr,{mode:0o600});
     if(result.exitCode!==0){
       const diagnostics=await vm.exec(['/usr/bin/python3','-c',`from pathlib import Path
-paths=[Path('/opt/crew-owned-proof/restore-target.private.log'),Path('/var/log/postgresql/postgresql-16-main.log')]
+paths=[Path('/opt/crew-owned-proof/restore-target.private.log'),Path('/opt/crew-owned-proof/live-restore-target.private.log'),Path('/var/log/postgresql/postgresql-16-main.log')]
 paths+=list(Path('/var/lib/crew/restore').glob('*/database-*.failed'))[-8:]
 Path('/opt/crew-owned-proof/restore-target-diagnostics.private.log').write_bytes(b'\\n'.join(path.read_bytes()[-65536:] for path in paths if path.is_file()))
 `],{signal:AbortSignal.timeout(15000)});
@@ -347,12 +357,46 @@ Path('/opt/crew-owned-proof/restore-target-diagnostics.private.log').write_bytes
       await writeFile(join(runDirectory,'restore-target.private.log'),await vm.fs.readFile('/opt/crew-owned-proof/restore-target-diagnostics.private.log'),{mode:0o600});
     }
     assert.equal(result.exitCode,0,'Inspect restore-target.log');
-    closedTarget=targetEvidence.parse(JSON.parse((await vm.fs.readFile('/opt/crew-owned-proof/restore-target-evidence.json')).toString('utf8')));
-    assert.equal(closedTarget.sourceInstance,selected.sourceInstance);
-    const alive=await source.vm.exec(['/usr/lib/postgresql/16/bin/psql','-X','-At','--dbname=crew_source','--command=SELECT phase FROM birbcrew_ts.recovery_control']);
-    assert.equal(alive.exitCode,0);assert.equal(alive.stdout.trim(),'frozen');
+    if(liveRestore){
+      liveTarget=liveTargetEvidence.parse(JSON.parse((await vm.fs.readFile('/opt/crew-owned-proof/live-target-prepared.json')).toString('utf8')));
+      const deployment=z.object({release:z.string(),runtime:z.string()}).parse(JSON.parse((await vm.fs.readFile('/var/lib/crew/deployment.json')).toString('utf8')));
+      const history=deployment.release+'/tests/proof/ubuntu-systemd/restore-history.mts';
+      async function targetHistory(phase:string){
+        assert.ok(liveTarget);
+        const result=await vm.exec([deployment.runtime+'/node',history,liveTarget.operationId,phase],{signal:AbortSignal.timeout(120000)});
+        await writeFile(join(runDirectory,'live-target-'+phase+'.log'),result.stdout+'\n'+result.stderr,{mode:0o600});
+        assert.equal(result.exitCode,0,'Inspect live target '+phase+' log');
+      }
+      await targetHistory('before-fence');
+      const refusal=z.object({targetAcceptanceRefused:z.literal(true),sourceStillOwnsAuthority:z.literal(true),targetHeld:z.literal(true)})
+        .parse(JSON.parse((await vm.fs.readFile('/opt/crew-owned-proof/live-before-fence.json')).toString('utf8')));
+      assert.equal(refusal.targetAcceptanceRefused,true);
+      const fenced=await source.vm.exec(['/usr/bin/python3','/opt/crew-owned-proof/live-restore-source.py','fence',liveGeneration??''],{signal:AbortSignal.timeout(240000)});
+      await writeFile(join(runDirectory,'source-physical-fence.log'),fenced.stdout+'\n'+fenced.stderr,{mode:0o600});assert.equal(fenced.exitCode,0);
+      const closure=await source.vm.fs.readFile('/opt/crew-owned-proof/source-physical-fence.json');
+      await writeFile(join(runDirectory,'source-physical-fence.private.json'),closure,{mode:0o600});
+      physicalSourceClosure=z.object({sourceInstance:z.uuid(),generation:z.uuid(),noDedicatedAccountProcesses:z.literal(true),
+        apisPreviouslyResponsiveNowUnavailable:z.literal(true),oldSqlStillActive:z.literal(true),kernelStillReachable:z.literal(true)})
+        .parse(JSON.parse(closure.toString('utf8')));
+      await vm.fs.writeFile('/opt/crew-owned-proof/source-physical-fence.json',closure);
+      await targetHistory('bind');
+      const bound=z.object({historyBoundWhileTargetHeld:z.literal(true),actualRootAndRuntimeUidImports:z.literal(true),fence:z.literal('shared_external_posix')})
+        .parse(JSON.parse((await vm.fs.readFile('/opt/crew-owned-proof/restore-history-evidence.json')).toString('utf8')));
+      assert.equal(bound.historyBoundWhileTargetHeld,true);
+      const stale=`import {FileRecoveryFence} from ${JSON.stringify(deployment.release+'/src/service/recovery-fence.ts')};
+let refused=false;try{await new FileRecoveryFence('/recovery-authority/fence').verifyOwner(${JSON.stringify(selected.installationId)},${JSON.stringify(selected.sourceInstance)});}catch{refused=true;}if(!refused)throw new Error('Old Source retained authority');`;
+      const staleResult=await source.vm.exec([deployment.runtime+'/node','--input-type=module','-e',stale]);assert.equal(staleResult.exitCode,0);
+      const reachable=await source.vm.exec(['/usr/bin/cat','/proc/sys/kernel/random/boot_id']);assert.equal(reachable.exitCode,0);
+      const held=await vm.exec(['/usr/lib/postgresql/16/bin/psql','-X','-At','--dbname=crew_capture_live','--command=SELECT phase FROM birbcrew_ts.recovery_control']);
+      assert.equal(held.exitCode,0);assert.equal(held.stdout.trim(),'restored');
+    }else{
+      closedTarget=targetEvidence.parse(JSON.parse((await vm.fs.readFile('/opt/crew-owned-proof/restore-target-evidence.json')).toString('utf8')));
+      assert.equal(closedTarget.sourceInstance,selected.sourceInstance);
+      const alive=await source.vm.exec(['/usr/lib/postgresql/16/bin/psql','-X','-At','--dbname=crew_source','--command=SELECT phase FROM birbcrew_ts.recovery_control']);
+      assert.equal(alive.exitCode,0);assert.equal(alive.stdout.trim(),'frozen');
+    }
   }
-  for(const {vm} of guests){const result=await vm.exec(['findmnt','-n','/var/lib/crew/workspaces']);assert.equal(result.exitCode,0);}
+  for(const {vm} of liveRestore?guests.slice(-1):guests){const result=await vm.exec(['findmnt','-n','/var/lib/crew/workspaces']);assert.equal(result.exitCode,0);}
 } finally {
   const cleanup=await Promise.allSettled(guests.map(async guest=>{
     const {vm}=guest,pid=vm.getHostPid(),original=pid?await birth(pid):null;
@@ -376,7 +420,7 @@ const result={evidenceDirectory:runDirectory,buildId:manifest.buildId,installati
   externalAuthorities:externalAuthorities.map(({storage,authority})=>({storage,mutations:authority.mutations})),
   inputs:Object.fromEntries([...inputs].map(([name,bytes])=>[name,hashBytes(bytes)])),
   stagedInputs:Object.fromEntries(stagedInputs),
-  pipelineInputs,closedTarget,
+  pipelineInputs,closedTarget,liveTarget,physicalSourceClosure,
   guests:guests.map(({pid,birth,history,disk})=>({pid,birth,history,disk})),reboots,observations,twoIndependentKernels:true,bothPoolsMountedWhileBothGuestsAlive:true,
   ownedGuestsReaped:true,networkEnabled:false,coordinatedInstallationRestore:'not_exercised',jobAdmission:'not_enabled'};
 await writeFile(join(runDirectory,'qualification.json'),JSON.stringify(result,null,2)+'\n',{mode:0o600,flag:'wx'});
