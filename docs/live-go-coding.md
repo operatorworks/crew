@@ -58,3 +58,8 @@ The deadline case advances an injected clock after the first model request.
 The skip test uses an unreadable temporary profile and network traps.
 Synthetic success does not qualify an actual Go account. An enabled live run
 must separately report `outcome: passed` with a confirmed coding result.
+
+The explicitly authorized [2026-12-08 live run](evidence/live-go-coding-2026-12-08.json)
+passed with `glm-5.3-flash`: five model requests, six catalog reads, 306 reported
+output tokens, and a confirmed edit/test/diff result. It used the real provider
+and the owned VM runtime. This qualifies that bounded local journey only.

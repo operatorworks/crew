@@ -38,7 +38,8 @@ const brokerConsumers = new Set([
 ].map(path => canonical(join(root, path))));
 const brokerGitHubFixture = canonical(join(root, 'tests/service/job-github-fixture.ts'));
 const brokerGitHubFixtureConsumers = new Set(['tests/service/job-github.test.ts', 'tests/service/job-publication-metadata-fixture.ts',
-  'tests/service/job-metadata-readback-sql-fixture.ts', 'tests/service/job-github-watch.test.ts'].map(path => canonical(join(root, path))));
+  'tests/service/job-metadata-readback-sql-fixture.ts', 'tests/service/job-github-watch.test.ts',
+  'tests/service/recovery-github.test.ts', 'tests/service/recovery-github-store.test.ts'].map(path => canonical(join(root, path))));
 const brokerProcessesModule = canonical(join(root, 'src/service/job-broker-processes.ts'));
 const brokerProcessesConsumers = new Set(['src/service/job-broker.ts', 'tests/fixtures/job-broker-state.mts', 'tests/proof/broker-scope-guest.mts', 'tests/proof/broker-worker-guest.mts', 'tests/proof/broker-parent-child.mjs', 'tests/service/job-broker-launch.test.ts'].map(path => canonical(join(root, path))));
 brokerProcessesConsumers.add(canonical(join(root, 'tests/proof/broker-push-read-worker-guest.mts')));

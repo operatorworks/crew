@@ -1,0 +1,25 @@
+{
+  "date": "2026-12-08",
+  "authorization": "explicit user opt-in",
+  "sourceTree": "3a2b18dd2558a3eca3564946bc55b60f41d5967a",
+  "harnessCommit": "035a2eacfd319a25542960528a5ca43e301e5fa4",
+  "scope": "local edit/test/diff through production SDK and relay with actual confined tools in an owned VM",
+  "result": {
+    "outcome": "passed",
+    "revision": "f28b05aa54ef57c87f5f0dfe582d72a2a8cd1395",
+    "runtimeRevision": "6de41282890d5bf1702f6416099cc458ba41360a",
+    "model": "glm-5.3-flash",
+    "modelRequests": 5,
+    "catalogRequests": 6,
+    "inputTokens": 24831,
+    "outputTokens": 306,
+    "routeValidated": true,
+    "headersValidated": true,
+    "modelResponses": 5,
+    "catalogResponses": 6,
+    "responseValidated": true,
+    "testPassed": true,
+    "sourceChanged": true,
+    "childOutputRedacted": true
+  }
+}

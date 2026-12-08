@@ -137,8 +137,11 @@ The opt-in [Go coding proof](live-go-coding.md) uses the production SDK and rela
 with actual confined tools in an owned VM. Its default skip, literal profile
 parser, request budgets and redaction have local coverage. Synthetic runs
 qualify this harness; they do not establish live subscription entitlement.
+The explicitly authorized 2026-12-08 live run also passed with five model
+requests and a confirmed local edit/test/diff result; its redacted receipt is
+linked from the proof guide.
 
-The live Go run, designated disposable GitHub publication, real cloud deployment,
+Designated disposable GitHub publication, real cloud deployment,
 phone HTTPS access, signed physical-device notifications and second-Droplet
 release drill require their operator environment and concrete authorization.
 They remain unqualified. No production readiness claim follows from local VM
