@@ -303,6 +303,40 @@ refusal cases:
 node --test tests/service/recovery-github.test.ts tests/service/job-github.test.ts
 ```
 
-This read/compare primitive still needs the full restore coordinator's durable
-quarantine and owner-resolution integration. It does not upgrade the no-remote
-VM drill into a complete remote-aware restore qualification.
+After history binding, use `InstallationRecovery.inventoryRestoredGitHub(plan,
+inspect)` before calling `resume`. The plan contains authenticated captured
+evidence for every retained repository binding; the inspection callback delegates
+to the trusted credential process. Include separately configured approved
+repositories with an empty jobs list to find jobs entirely lost after the RPO.
+Do not derive that external repository catalog solely from restored SQL.
+
+The private operator module may expose this callback as `inspectGitHub`. The
+installed CLI then reads a Root-owned mode-0600 plan below protected Root-owned
+directories and records only a summary on standard output:
+
+```sh
+node /opt/crew/releases/COMMIT/src/service/recovery-cli.ts \
+  inventory-github /etc/crew/restore-operator.mjs /etc/crew/remote-inventory-plan.json
+```
+
+The plan is an array of `recoveryGitHubExpected` records: repository,
+repositoryId, principalId, and jobs. Each job names its jobId, deterministic
+branch, captured commit or null, and captured PR IDs/numbers, operation IDs and
+compact-content digests. Preserve the authenticated capture evidence used to
+construct these records. Never populate the expected state from newer remote
+observations merely to obtain a match.
+
+Receipts append to private operator recovery metadata and bind the accepted
+target, complete current SQL binding set, expected evidence and observation
+digests. An ordinary application SQL session cannot append a receipt. A lost
+reply may repeat the read and append another receipt; it cannot erase earlier
+quarantine. Resume refuses missing coverage or the latest quarantined receipt
+before activating the external fence or SQL timeline. The target remains held
+for operator/owner resolution; this command never resolves unknown work or
+changes owner Pause/Stop intent.
+
+Real SQL/CLI tests cover retained quarantine, retry, session permissions and
+Core/fence activation refusal. Full VM integration, explicit owner resolution
+and safe resumption alongside quarantined jobs remain acceptance work. This
+does not upgrade the no-remote VM drill into a complete remote-aware restore
+qualification.

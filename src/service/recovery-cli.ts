@@ -5,13 +5,17 @@ import {resolve} from 'node:path';
 import {InstallationRecovery,readRecoveryManifest,RecoveryRefusedError,type RecoveryHooks,type RecoveryPins} from './recovery.ts';
 import {InstallationMaintenance} from './installation-maintenance.ts';
 import {bindReferenceRestoredHistory} from './reference-restore-history.ts';
+import {readReferencePrivateJson} from './reference-capture-host.ts';
+import type {recoveryGitHubPlan} from './recovery-github-contract.ts';
+import type {z} from 'zod';
 export interface RecoveryOperator {
  recovery:InstallationRecovery; pins:RecoveryPins; hooks:RecoveryHooks; close():Promise<void>;
+ inspectGitHub?:(repository:z.infer<typeof recoveryGitHubPlan>[number]['repository'])=>Promise<unknown>;
 }
 const [command,modulePath,...args]=process.argv.slice(2);
 let operator:RecoveryOperator|undefined;
 try {
- if(!modulePath||!['initialize-fence','hold-for-restore','capture','verify','accept-restore','bind-restored-history','resume','status','maintenance-begin','maintenance-release','maintenance-status'].includes(command)) throw new Error('usage');
+ if(!modulePath||!['initialize-fence','hold-for-restore','capture','verify','accept-restore','bind-restored-history','inventory-github','resume','status','maintenance-begin','maintenance-release','maintenance-status'].includes(command)) throw new Error('usage');
  operator=(await import(pathToFileURL(resolve(modulePath)).href)).operator;
  if(!operator||!(operator.recovery instanceof InstallationRecovery)) throw new Error('operator');
  let receipt:unknown;
@@ -25,6 +29,8 @@ try {
  case 'verify': if(args.length!==1) throw new Error('usage');{const manifest=await readRecoveryManifest(resolve(args[0]));receipt={status:'verified',generation:manifest.generation};}break;
  case 'accept-restore': if(args.length<2||args.length>3) throw new Error('usage');receipt=await operator.recovery.acceptRestore(resolve(args[0]),operator.pins,args[1],args[2]);break;
  case 'bind-restored-history': if(args.length!==1) throw new Error('usage');receipt=await bindReferenceRestoredHistory(operator.recovery,args[0]);break;
+ case 'inventory-github': if(args.length!==1||!operator.inspectGitHub)throw new Error('usage');
+  receipt=await operator.recovery.inventoryRestoredGitHub(await readReferencePrivateJson(resolve(args[0])),operator.inspectGitHub);break;
  case 'resume': if(args.length>1) throw new Error('usage');await operator.recovery.resume(operator.hooks,args[0]?await readRecoveryManifest(resolve(args[0])):null);receipt={status:'active'};break;
  case 'status': {
   const status=await operator.recovery.status();const maxAgeHours=Number(args[0]);

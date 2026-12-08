@@ -15,6 +15,8 @@ import { fenceObservation } from './recovery-fence.ts';
 import { brokerPrivateRegistry } from './job-broker-history-contract.ts';
 import { runtimeRegistry } from './job-runtime-contract.ts';
 import { restoredHistorySelector } from './job-restored-history-contract.ts';
+import { recordRecoveryGitHubInventory, requireRecoveryGitHubInventory } from './recovery-github-store.ts';
+import type { recoveryGitHubPlan } from './recovery-github-contract.ts';
 export { RecoveryRefusedError } from './recovery-fence.ts';
 
 const id=z.uuid();
@@ -125,6 +127,15 @@ export class InstallationRecovery {
  async capture(directory:string,pins:RecoveryPins,hooks:RecoveryHooks) {return this.operation(()=>this.captureImpl(directory,pins,hooks));}
  async acceptRestore(directory:string,pins:RecoveryPins,targetInstance:string,currentSourceInstance?:string) {return this.operation(()=>this.acceptRestoreImpl(directory,pins,targetInstance,currentSourceInstance));}
  async acceptedRestore() {return this.currentAcceptance();}
+ async inventoryRestoredGitHub(input:unknown,inspect:(repository:z.infer<typeof recoveryGitHubPlan>[number]['repository'])=>Promise<unknown>) {
+  return this.operation(async()=>{
+   await this.requireAcceptanceOperator();
+   const current=await this.currentAcceptance();
+   if(!current||current.record.history.kind!=='bound'||(await this.status()).control.phase!=='restored')
+    throw new RecoveryRefusedError('Keep the restore held; bind captured history before remote inventory.');
+   return recordRecoveryGitHubInventory(this.pool,current.key,input,inspect);
+  });
+ }
  async bindRestoredHistory(input:{key:string;binding:z.infer<typeof acceptedRestoreHistory>},
   inspect:()=>Promise<{broker:unknown;runtime:unknown;selector:unknown}>) {
   return this.operation(async()=>{
@@ -342,6 +353,11 @@ export class InstallationRecovery {
   if(c.phase==='restored'&&(!manifest||manifest.generation!==c.generation||manifest.installation!==c.installation)) throw new Error('Restored instance requires its manifest');
   await this.fence.verifyActivation(c.installation,c.instance,c.generation);
   await hooks.reconcile(manifest);
+  if(c.phase==='restored'){
+   const current=await this.currentAcceptance();
+   if(!current)throw new RecoveryRefusedError('Keep the restore held; accepted restore is missing.');
+   await requireRecoveryGitHubInventory(this.pool,current.key);
+  }
   await this.fence.activate(c.installation,c.instance,c.generation);
   const db=await this.pool.connect();
   try {

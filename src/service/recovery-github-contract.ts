@@ -20,3 +20,6 @@ export const recoveryGitHubExpected = z.strictObject({ repository: githubReposit
     pulls: z.array(z.strictObject({ id: z.int().positive(), number: z.int().positive(), operationId: z.uuid(), contentDigest: digest })).max(100) }))
     .max(1024).refine(jobs => new Set(jobs.map(job => job.jobId)).size === jobs.length)
     .refine(jobs => jobs.every(job => job.branch === `codex/crew-${job.jobId}`)) });
+
+export const recoveryGitHubPlan = z.array(recoveryGitHubExpected).min(1).max(32)
+  .refine(repositories => new Set(repositories.map(value => `${value.repository.owner}/${value.repository.name}`)).size === repositories.length);
