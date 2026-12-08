@@ -30,7 +30,7 @@
     "notifications": "node src/service/notification-worker.ts",
     "backup:upload": "node src/service/backup-upload.ts",
     "jobs": "node src/service/coding-worker.ts",
-    "test:recovery": "node --test tests/service/recovery.test.ts",
+    "test:recovery": "node --test tests/service/recovery.test.ts tests/service/recovery-fence.test.ts",
     "test:recovery:native": "node tests/proof/recovery-native.mts",
     "test:rollover": "node tests/proof/rollover.mts",
     "test:jobs:history": "node --test tests/proof/job-history.mts",
