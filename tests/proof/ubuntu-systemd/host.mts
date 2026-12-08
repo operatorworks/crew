@@ -18,7 +18,7 @@ assert.ok(directory && qemuPath); assert.equal(process.versions.node, '24.22.3')
 process.env.PATH = dirname(qemuPath) + ':' + (process.env.PATH ?? '');
 const runDirectory=await mkdtemp(join(directory,'qualification-'));
 const hashBytes=(bytes:Buffer)=>createHash('sha256').update(bytes).digest('hex');
-const names=['Dockerfile','build.py','assemble.mjs','host.mts','guest.sh','storage.py','restore-storage.py','restore-stage.py','authority-import.py','authority-adopt.mts','capture.py','capture.mts','capture-host.mts','capture-artifacts.mts','capture-operator.mts','capture-live.mjs','source-workload.mjs','source-encryption.mjs','capture-interruption.py','broker-diagnostic.mjs','runtime-diagnostic.mjs','temporal-credentials.py'];
+const names=['Dockerfile','build.py','assemble.mjs','host.mts','guest.sh','storage.py','restore-storage.py','restore-stage.py','restore-databases.py','authority-import.py','authority-adopt.mts','capture.py','capture.mts','capture-host.mts','capture-artifacts.mts','capture-operator.mts','capture-live.mjs','source-workload.mjs','source-encryption.mjs','capture-interruption.py','broker-diagnostic.mjs','runtime-diagnostic.mjs','temporal-credentials.py'];
 const inputs=new Map(await Promise.all(names.map(async name=>[name,await readFile(new URL(name,import.meta.url))] as const)));
 const provenance=z.object({installationCommit:z.string().regex(/^[a-f0-9]{40}$/),
   fullRelease:z.boolean().default(false),
@@ -90,6 +90,12 @@ const evidence=z.object({bootId:z.uuid(),machineId:z.string().regex(/^[a-f0-9]{3
     fullImageAllocationPreserved:z.literal(true),sourceOwnershipRecordedWithoutPublishing:z.literal(true),existingDestinationPreserved:z.literal(true),
     unsafePathsLinksDuplicatesAndExpansionRefused:z.literal(true),failedStagesNotPublished:z.literal(true),scope:z.literal('private_staging_only'),
     ciphertextAuthentication:z.literal('caller_prerequisite'),servicePublicationSqlRestoreAndActivation:z.literal('not_exercised')}),
+  restoreDatabases:z.object({distinctTargetCluster:z.literal(true),actualThreeCapturedDatabasesRestored:z.literal(true),
+    actualCrewAndTemporalReadback:z.literal(true),dispatchAndPublicServicesStayedClosed:z.literal(true),
+    sourceClusterForeignInhibitForeignDatabaseAndCorruptionRefused:z.literal(true),boundedDecoderFailureLeftEmptyDatabase:z.literal(true),
+    failedRenameTransactionRolledBack:z.literal(true),interruptedCoordinatorResumedWithoutReimport:z.literal(true),
+    completedReplayPreservedDatabaseOids:z.literal(true),lostDatabaseCreationReplyRecovered:z.literal(true),
+    scope:z.literal('database_import_primitive'),sourceFencingAndActivation:z.literal('not_exercised')}),
   operatorGuards:z.object({actualSqlAndFence:z.literal(true),directFreezeCaptureResumeRefusedBeforeMutation:z.literal(true),
     sourceOperatorCannotAcceptRestore:z.literal(true),foreignHoldPreserved:z.literal(true),statusReportsHeldAndMissed:z.literal(true),
     unknownDatabaseClientRefused:z.literal(true),controllerRequiresItsActualKernelDatabaseLock:z.literal(true),liveSourceCoordinator:z.literal('not_exercised')}),
@@ -143,7 +149,7 @@ try {
   }
   for(const guest of guests){
     let vm=guest.vm;
-    for(const name of ['guest.sh','storage.py','restore-storage.py','restore-stage.py','authority-import.py','capture.py','temporal-credentials.py','capture-interruption.py']){const bytes=inputs.get(name);assert.ok(bytes);await vm.fs.writeFile('/opt/crew-owned-proof/'+name,bytes);}
+    for(const name of ['guest.sh','storage.py','restore-storage.py','restore-stage.py','restore-databases.py','authority-import.py','capture.py','temporal-credentials.py','capture-interruption.py']){const bytes=inputs.get(name);assert.ok(bytes);await vm.fs.writeFile('/opt/crew-owned-proof/'+name,bytes);}
     if(fixtureDirectory){
       const liveProgram=inputs.get('capture-live.mjs');assert.ok(liveProgram);
       await vm.fs.writeFile('/opt/crew-owned-proof/capture-live.mjs',liveProgram);
@@ -172,7 +178,7 @@ try {
     const paths=['src/service/job-authority-import.ts','tests/proof/ubuntu-systemd/authority-adopt.mts','tests/proof/ubuntu-systemd/capture.mts','tests/proof/ubuntu-systemd/capture-host.mts','tests/proof/ubuntu-systemd/capture-artifacts.mts','tests/proof/ubuntu-systemd/capture-operator.mts'];
     for(const path of paths)await stage(path,await readFile(new URL(path,repository)));
     await stageServiceImports({repository,paths,stage,stagePackage});
-    for(const name of ['capture-host.py','capture-files.py','restore-files.py','backup-crypto.py','workspace-filesystem.py','service_inventory.py','accounts.py']){
+    for(const name of ['capture-host.py','capture-files.py','restore-files.py','restore-databases.py','backup-crypto.py','workspace-filesystem.py','service_inventory.py','accounts.py']){
       const path='deploy/vm/'+name;await stage(path,await readFile(new URL(path,repository)));
     }
     for(const name of await readdir(new URL('src/service/sql/',repository))){
@@ -223,6 +229,9 @@ runtime=Path('/var/lib/crew/runtime-state/runtime-startup.private.log')
 if runtime.exists(): data+=runtime.read_bytes()[-65536:]+b'\\n'
 interruption=Path('/opt/crew-owned-proof/source-interruption-observation.json')
 if interruption.exists(): data+=interruption.read_bytes()[-65536:]+b'\\n'
+restore=Path('/var/lib/crew/owned-database-restore')
+for path in [restore/'proof.log',Path('/var/log/postgresql/postgresql-16-owned_restore.log'),*sorted(restore.glob('database-*.failed'))[-8:]]:
+ if path.exists(): data+=path.read_bytes()[-32768:]+b'\\n'
 result=subprocess.run(['journalctl','--no-pager','-n','120','-u','crew-backup-drain.service','-u','crew-broker.service','-u','crew-runtime.service','-u','crew-workspace-allocator.service','-u','crew-workspace-filesystem.service','-u','crew-temporal.service','-u','crew-coding.service','-u','crew-backup-capture.service','-u','crew-backup-recover.service'],capture_output=True)
 with open('/opt/crew-owned-proof/host-diagnostics.private.log','wb') as f:
  os.fchmod(f.fileno(),0o600);f.write(data+result.stdout[-65536:])
