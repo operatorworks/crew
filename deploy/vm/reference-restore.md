@@ -10,6 +10,37 @@ The caller must authenticate the encrypted backup and manifest before staging.
 Pass the authenticated manifest digest to both helpers. Keep target dispatch,
 background consumers and public access disabled throughout restoration.
 
+## Private logical state
+
+After staging, `restore-files.py --materialize-state --request REQUEST
+--destination NEW_DIRECTORY` reconstructs logical state in another new,
+Root-owned mode-0700 container. Its Root-owned mode-0600 request has these fields:
+
+```json
+{
+  "version": 1,
+  "stageDirectory": "/var/lib/crew/restore/11111111-1111-4111-8111-111111111111/staged",
+  "manifestSha256": "<authenticated SHA-256>",
+  "stateBytes": 1073741824,
+  "stateFiles": 100000
+}
+```
+
+Each captured state root appears under its ID, alongside a private `state.json`
+receipt containing the original root mappings and entries. Files and empty
+directories retain their numeric ownership, modes and nanosecond modification
+times. Hardlink relationships, including links between state roots, and safe
+relative symlinks are recreated. All files have new logical inodes; this operation
+does not copy the raw workspace image. Use the workspace restore helper for that
+image's physical identity requirements.
+
+The enclosing private directory prevents service accounts from accessing the
+trees before the coordinator publishes them. Existing destinations are refused.
+Limits, corrupt staged files, traversal and escaping link graphs fail without
+publishing a destination. The coordinator must still distinguish preserved
+source history from fresh authority, validate target paths and publish each tree
+with consumers stopped. Materialization does not write any service path.
+
 ## Database import request
 
 The database helper accepts `--request /absolute/private/request.json`. The

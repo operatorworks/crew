@@ -79,6 +79,129 @@ def write_member(archive, member, destination):
     return digest.hexdigest()
 
 
+def publish_directory(source, destination):
+    rename = ctypes.CDLL(None, use_errno=True).renameat2
+    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+    if rename(-100, os.fsencode(source), -100, os.fsencode(destination), 1) != 0:
+        raise OSError(ctypes.get_errno(), 'Restore directory publication failed')
+    parent = os.open(destination.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try: os.fsync(parent)
+    finally: os.close(parent)
+
+
+def materialize_state(request_path, destination):
+    """Recreate logical state beneath a new Root-private container, never a service path."""
+    require(os.getuid() == 0 and os.geteuid() == 0)
+    os.umask(0o077)
+    require(stat.S_IMODE(files.protected(request_path, private=True).st_mode) == 0o600)
+    request = files.json_read(files.small_file(request_path, MIB))
+    files.fields(request, 'version stageDirectory manifestSha256 stateBytes stateFiles')
+    require(type(request['version']) is int and request['version'] == 1)
+    require(type(request['manifestSha256']) is str and re.fullmatch('[a-f0-9]{64}', request['manifestSha256']))
+    files.integer(request['stateBytes'], 1, files.TIB); files.integer(request['stateFiles'], 1, 1000000)
+    source = files.path_value(request['stageDirectory']); files.protected(source, directory=True, private=True)
+    destination = files.path_value(str(destination)); files.protected(destination.parent, directory=True, private=True)
+    require(not destination.exists() and not destination.is_symlink())
+    require(not files.overlap(source, destination) and not files.overlap(request_path, destination))
+    require(stat.S_IMODE(files.protected(source / 'layout.json', private=True).st_mode) == 0o600)
+    layout = files.json_read(files.small_file(source / 'layout.json', 64 * MIB))
+    files.protected(source / 'manifest.json', private=True)
+    raw = files.small_file(source / 'manifest.json', 4 * MIB)
+    require(hashlib.sha256(raw).hexdigest() == layout['manifestSha256'] == request['manifestSha256'])
+    manifest = files.json_read(raw); native = layout['archives']['native']
+    require(layout['version'] == 1 and native['metadata']['generation'] == manifest['generation'])
+    roots, entries, regular, aliases = {}, {}, {}, {}
+    for root in native['metadata']['stateRoots']:
+        files.fields(root, 'id path uid gid archive')
+        require(type(root['id']) is str and re.fullmatch('[a-z][a-z0-9_-]{0,63}', root['id']) and root['id'] not in roots)
+        require(root['archive'] == 'state/' + root['id']); files.path_value(root['path'])
+        roots[root['id']] = root
+    require(len(roots) <= 1024)
+    used = 0
+    for entry in native['entries']:
+        name = entry['path']
+        if name == 'workspace/image.ext4': continue
+        parts = member_name(name).parts
+        require(len(parts) >= 2 and parts[0] == 'state' and parts[1] in roots and name not in entries)
+        require(len(entries) < request['stateFiles'])
+        for key in ('uid', 'gid'): files.integer(entry[key], 0, 2 ** 32 - 2)
+        files.integer(entry['mode'], 0, 0o7777)
+        require(type(entry['mtimeNs']) is str and re.fullmatch('-?[0-9]{1,30}', entry['mtimeNs']))
+        require(entry['kind'] in ('file', 'directory', 'symlink', 'hardlink'))
+        if entry['kind'] == 'file':
+            files.integer(entry['bytes'], 0, request['stateBytes']); used += entry['bytes']
+            require(type(entry['sha256']) is str and re.fullmatch('[a-f0-9]{64}', entry['sha256']))
+            regular[name] = entry
+        entries[name] = entry
+    for name, entry in entries.items():
+        parent = str(member_name(name).parent)
+        if parent != 'state': require(parent in entries and entries[parent]['kind'] == 'directory')
+        if entry['kind'] == 'hardlink':
+            original = regular.get(entry['target']); require(original is not None)
+            require(all(entry[key] == original[key] for key in ('uid', 'gid', 'mode', 'mtimeNs')))
+            used += original['bytes']; aliases[entry['target']] = aliases.get(entry['target'], 1) + 1
+        elif entry['kind'] == 'symlink':
+            target = entry['target']
+            require(type(target) is str and 0 < len(target) <= 4096 and '\x00' not in target and not PurePosixPath(target).is_absolute())
+            require(entry['mode'] == 0o777)
+    require(used <= request['stateBytes'])
+    for root in roots.values():
+        header = entries.get(root['archive'])
+        require(header is not None and header['kind'] == 'directory' and all(header[key] == root[key] for key in ('uid', 'gid')))
+    descriptor = os.open(source, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with tempfile.TemporaryDirectory(prefix='.restore-state-', dir=destination.parent) as temporary:
+            output = Path(temporary)
+            def target(name): return output / member_name(name).relative_to('state')
+            directories = sorted((name for name, entry in entries.items() if entry['kind'] == 'directory'), key=lambda name: len(member_name(name).parts))
+            for name in directories: target(name).mkdir(mode=0o700)
+            for name, entry in regular.items():
+                path = source / 'native' / name
+                info = files.protected(path, private=True); require(info.st_size == entry['bytes'])
+                digest = hashlib.sha256()
+                with files.read_file(path) as stream, target(name).open('xb') as sink:
+                    remaining = entry['bytes']
+                    while remaining:
+                        data = stream.read(min(MIB, remaining)); require(data)
+                        sink.write(data); digest.update(data); remaining -= len(data)
+                    require(stream.read(1) == b'' and digest.hexdigest() == entry['sha256'])
+                    sink.flush(); os.fsync(sink.fileno())
+            for name, entry in entries.items():
+                if entry['kind'] == 'hardlink': os.link(target(entry['target']), target(name), follow_symlinks=False)
+                elif entry['kind'] == 'symlink': os.symlink(entry['target'], target(name))
+            # Check the constructed graph, including chained links and .. through
+            # another link, before applying service ownership or publishing it.
+            for name, entry in entries.items():
+                if entry['kind'] == 'symlink':
+                    root = output / member_name(name).parts[1]
+                    resolved = target(name).resolve()
+                    require(resolved == root or root in resolved.parents, 'Escaping materialized state link')
+                elif entry['kind'] == 'file': require(target(name).lstat().st_nlink == aliases.get(name, 1))
+            ordered = [name for name, entry in entries.items() if entry['kind'] != 'directory'] + list(reversed(directories))
+            for name in ordered:
+                entry, path = entries[name], target(name)
+                os.chown(path, entry['uid'], entry['gid'], follow_symlinks=False)
+                if entry['kind'] != 'symlink': os.chmod(path, entry['mode'], follow_symlinks=False)
+                os.utime(path, ns=(int(entry['mtimeNs']), int(entry['mtimeNs'])), follow_symlinks=False)
+                if entry['kind'] in ('file', 'directory'):
+                    handle = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | (os.O_DIRECTORY if entry['kind'] == 'directory' else 0))
+                    try: os.fsync(handle)
+                    finally: os.close(handle)
+            receipt = {'version': 1, 'manifestSha256': request['manifestSha256'], 'roots': list(roots.values()), 'entries': list(entries.values())}
+            with (output / 'state.json').open('xb') as stream:
+                stream.write(files.canonical(receipt)); stream.flush(); os.fsync(stream.fileno())
+            handle = os.open(output, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try: os.fsync(handle)
+            finally: os.close(handle)
+            publish_directory(output, destination)
+        return {'version': 1, 'installationId': manifest['installation'], 'generation': manifest['generation'],
+                'manifestSha256': request['manifestSha256'], 'materialized': True}
+    finally:
+        os.close(descriptor)
+
+
 def read_archive(path, output, *, kind, limits):
     entries, seen, directory_names, regular = [], set(), set(), {}
     description = None
@@ -262,14 +385,7 @@ def stage(request_path, destination):
                 handle = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
                 try: os.fsync(handle)
                 finally: os.close(handle)
-            rename = ctypes.CDLL(None, use_errno=True).renameat2
-            rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
-            rename.restype = ctypes.c_int
-            if rename(-100, os.fsencode(output), -100, os.fsencode(destination), 1) != 0:
-                raise OSError(ctypes.get_errno(), 'Restore staging publication failed')
-            parent = os.open(destination.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-            try: os.fsync(parent)
-            finally: os.close(parent)
+            publish_directory(output, destination)
         return {'version': 1, 'installationId': manifest['installation'], 'generation': manifest['generation'],
                 'manifestSha256': request['manifestSha256'], 'staged': True}
     finally:
@@ -281,8 +397,10 @@ if __name__ == '__main__':
         parser = argparse.ArgumentParser(description=__doc__)
         parser.add_argument('--request', required=True, type=Path)
         parser.add_argument('--destination', required=True, type=Path)
+        parser.add_argument('--materialize-state', action='store_true')
         arguments = parser.parse_args()
-        print(files.canonical(stage(arguments.request, arguments.destination)).decode(), end='')
+        operation = materialize_state if arguments.materialize_state else stage
+        print(files.canonical(operation(arguments.request, arguments.destination)).decode(), end='')
     except Exception:
         sys.stderr.write('{"status":"held","code":"restore_staging_refused"}\n')
         sys.exit(1)

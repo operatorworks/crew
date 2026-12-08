@@ -75,6 +75,11 @@ assert (sdk / 'session.sqlite-wal').is_file()
 receipt = sdk / 'receipt.json'
 receipt.write_text('{"inode":12345,"birthNs":"998877","opaque":"keep"}\n'); receipt.chmod(0o600)
 os.chown(receipt, 2002, 2002)
+empty = sdk / 'empty'; empty.mkdir(mode=0o750); os.chown(empty, 2002, 2002)
+os.link(receipt, sdk / 'receipt.json.alias')
+os.symlink('session.sqlite', sdk / 'current-session'); os.lchown(sdk / 'current-session', 2002, 2002)
+for path in (receipt, empty, sdk / 'current-session'):
+    os.utime(path, ns=(1700000000123456789, 1700000000123456789), follow_symlinks=False)
 owner_root = Path('/var/lib/crew/backup-capture/owned'); owner_root.mkdir(mode=0o700)
 generation = owner_root / 'generation'; generation.mkdir(mode=0o700)
 diagnostics = owner_root / 'diagnostics'; diagnostics.mkdir(mode=0o700)
