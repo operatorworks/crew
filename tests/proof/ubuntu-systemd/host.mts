@@ -11,14 +11,14 @@ import { createProofPackageStager, stageServiceImports } from '../service-import
 
 const arguments_=process.argv.slice(2);
 const [directory, qemuPath, fixtureDirectory] = arguments_.slice(0,3).map(value => resolve(value));
-const extra=arguments_.slice(3),reboot=extra.includes('--reboot'),active=extra.includes('--active');
-assert.ok(new Set(extra).size===extra.length && extra.every(flag=>['--reboot','--active'].includes(flag)));
-assert.ok(!(reboot || active) || fixtureDirectory);
+const extra=arguments_.slice(3),reboot=extra.includes('--reboot'),active=extra.includes('--active'),encryptionFailure=extra.includes('--encryption-failure');
+assert.ok(new Set(extra).size===extra.length && extra.every(flag=>['--reboot','--active','--encryption-failure'].includes(flag)));
+assert.ok(!(reboot || active || encryptionFailure) || fixtureDirectory);
 assert.ok(directory && qemuPath); assert.equal(process.versions.node, '24.22.3');
 process.env.PATH = dirname(qemuPath) + ':' + (process.env.PATH ?? '');
 const runDirectory=await mkdtemp(join(directory,'qualification-'));
 const hashBytes=(bytes:Buffer)=>createHash('sha256').update(bytes).digest('hex');
-const names=['Dockerfile','build.py','assemble.mjs','host.mts','guest.sh','storage.py','restore-storage.py','authority-import.py','authority-adopt.mts','capture.py','capture.mts','capture-host.mts','capture-artifacts.mts','capture-operator.mts','capture-live.mjs','source-workload.mjs','capture-interruption.py','broker-diagnostic.mjs','runtime-diagnostic.mjs','temporal-credentials.py'];
+const names=['Dockerfile','build.py','assemble.mjs','host.mts','guest.sh','storage.py','restore-storage.py','authority-import.py','authority-adopt.mts','capture.py','capture.mts','capture-host.mts','capture-artifacts.mts','capture-operator.mts','capture-live.mjs','source-workload.mjs','source-encryption.mjs','capture-interruption.py','broker-diagnostic.mjs','runtime-diagnostic.mjs','temporal-credentials.py'];
 const inputs=new Map(await Promise.all(names.map(async name=>[name,await readFile(new URL(name,import.meta.url))] as const)));
 const provenance=z.object({installationCommit:z.string().regex(/^[a-f0-9]{40}$/),
   fullRelease:z.boolean().default(false),
@@ -73,7 +73,7 @@ const evidence=z.object({bootId:z.uuid(),machineId:z.string().regex(/^[a-f0-9]{3
   liveSource:z.object({installedSourceFactory:z.literal(true),installationCommit:z.string().regex(/^[a-f0-9]{40}$/),
     actualBrokerRuntimeAllocatorAndTemporal:z.literal(true),actualRuntimeDirectoryBoundary:z.literal(true),privateExportRefusedBeforeMaintenance:z.literal(true),actualWorkerUidSqlDrainer:z.literal(true),matchingCaptureSealed:z.literal(true),
     sourceAutomaticallyResumed:z.literal(true),recoveryReplayIdle:z.literal(true),missedAndPendingClear:z.literal(true),
-    actualCaptureRecoverStatusUnits:z.literal(true),secondGenerationSealedByInstalledCli:z.literal(true),
+    actualCaptureRecoverStatusUnits:z.literal(true),installedCliSealedAnotherGeneration:z.literal(true),
     coldServicesAfterInterruptedCaptureRecovered:z.literal(true),
     actualVmRebootRecovery:z.literal(true).optional(),
     workload:z.enum(['empty_coding_workload','active_native_jobs']),
@@ -83,6 +83,9 @@ const evidence=z.object({bootId:z.uuid(),machineId:z.string().regex(/^[a-f0-9]{3
     runningJobReconciledOnce:z.literal(true),newCommandStarts:z.literal(0),activeStop:z.literal('passed'),
     ownerStopPreserved:z.literal(true),actualNativeStopThroughInstalledCaptureUnit:z.literal(true),stopNativeChildReaped:z.literal(true),
     activeWatch:z.literal('not_exercised')}).optional(),
+  sourceEncryption:z.object({actualKeyRemovedAfterQuiescence:z.literal(true),sourceResumedBeforeEncryptionSucceeded:z.literal(true),
+    pendingRawPreserved:z.literal(true),priorGoodCipherPreserved:z.literal(true),actualInstalledStatusReportedPending:z.literal(true),
+    sameRawGenerationEncryptedOnRecovery:z.literal(true)}).optional(),
   operatorGuards:z.object({actualSqlAndFence:z.literal(true),directFreezeCaptureResumeRefusedBeforeMutation:z.literal(true),
     sourceOperatorCannotAcceptRestore:z.literal(true),foreignHoldPreserved:z.literal(true),statusReportsHeldAndMissed:z.literal(true),
     unknownDatabaseClientRefused:z.literal(true),controllerRequiresItsActualKernelDatabaseLock:z.literal(true),liveSourceCoordinator:z.literal('not_exercised')}),
@@ -143,6 +146,9 @@ try {
       const workload=inputs.get('source-workload.mjs');assert.ok(workload);
       await vm.fs.writeFile('/opt/crew-owned-proof/source-workload.mjs',workload);
       if(active)await vm.fs.writeFile('/opt/crew-owned-proof/active-source-workload.json','{"version":1}\n');
+      const encryption=inputs.get('source-encryption.mjs');assert.ok(encryption);
+      await vm.fs.writeFile('/opt/crew-owned-proof/source-encryption.mjs',encryption);
+      if(encryptionFailure)await vm.fs.writeFile('/opt/crew-owned-proof/encryption-failure.json','{"version":1}\n');
       const brokerDiagnostic=inputs.get('broker-diagnostic.mjs');assert.ok(brokerDiagnostic);
       await vm.fs.writeFile('/opt/crew-owned-proof/broker-diagnostic.mjs',brokerDiagnostic);
       const runtimeDiagnostic=inputs.get('runtime-diagnostic.mjs');assert.ok(runtimeDiagnostic);
@@ -235,6 +241,7 @@ with open('/opt/crew-owned-proof/host-diagnostics.private.log','wb') as f:
     observations.push(evidence.parse(JSON.parse(result.stdout.trim().split('\n').at(-1) ?? '')));
     if(fixtureDirectory)assert.equal(observations.at(-1)?.liveSource?.installationCommit,provenance.installationCommit);
     assert.equal(observations.at(-1)?.sourceWorkload!==undefined,active);
+    assert.equal(observations.at(-1)?.sourceEncryption!==undefined,encryptionFailure);
     if(active){assert.equal(observations.at(-1)?.liveSource?.workload,'active_native_jobs');
       assert.equal(observations.at(-1)?.liveSource?.activeNativeAndWatchWorkload,'native_running_pause_and_stop');}
   }

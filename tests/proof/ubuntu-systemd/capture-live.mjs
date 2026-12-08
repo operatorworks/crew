@@ -297,6 +297,15 @@ try {
     `const pool=new pg.Pool({host:'/run/postgresql',user:'root',database:${JSON.stringify(database)},application_name:'crew-reference-capture:'+process.pid,max:12,statement_timeout:15000});\n` +
     `export const {operator,run,status}=await openReferenceCapture({pool,fence:new FileRecoveryFence('/var/lib/crew/owned-live-source-fence'),configurationFile:${JSON.stringify(configurationFile)},pins:${JSON.stringify(pins)}});\n`,
     { mode: 0o600 });
+  const encryptionFailure = await readFile(base + '/encryption-failure.json', 'utf8')
+    .then(value => { assert.deepEqual(JSON.parse(value), { version: 1 }); return true; },
+      error => { if (error.code === 'ENOENT') return false; throw error; });
+  if (encryptionFailure) {
+    const { exercisePendingEncryption } = await import(pathToFileURL(base + '/source-encryption.mjs').href);
+    const evidence = await exercisePendingEncryption({ service, base, signingKey: base + '/signing.pem',
+      previousBundle: join('/var/lib/crew/backup-outbox', result.backupId), runtimeClient, brokerClient });
+    await json(base + '/source-encryption-evidence.json', evidence);
+  }
   await json(base + '/live-source-evidence.json', { installedSourceFactory: true, installationCommit: deployment.applicationCommit,
     actualBrokerRuntimeAllocatorAndTemporal: true, actualRuntimeDirectoryBoundary: true, privateExportRefusedBeforeMaintenance: true,
     actualWorkerUidSqlDrainer: true, matchingCaptureSealed: true,

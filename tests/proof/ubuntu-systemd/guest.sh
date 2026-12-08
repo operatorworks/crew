@@ -77,12 +77,13 @@ from pathlib import Path
 base=Path('/opt/crew-owned-proof')
 evidence=json.loads((base/'live-source-evidence.json').read_text())
 records=[json.loads((path/'sealed.json').read_text()) for path in Path('/var/lib/crew/backup-capture/runs').iterdir()]
-assert len(records)==2 and len({record['generation'] for record in records})==2
+expected=3 if (base/'encryption-failure.json').exists() else 2
+assert len(records)==expected and len({record['generation'] for record in records})==expected
 assert evidence['generation'] in {record['generation'] for record in records}
 for name in ['capture','recover','status']:
  result=subprocess.run(['systemctl','show','crew-backup-'+name+'.service','--property=Result,ExecMainStatus'],capture_output=True,text=True,check=True)
  assert 'Result=success' in result.stdout and 'ExecMainStatus=0' in result.stdout
-evidence.update(actualCaptureRecoverStatusUnits=True,secondGenerationSealedByInstalledCli=True)
+evidence.update(actualCaptureRecoverStatusUnits=True,installedCliSealedAnotherGeneration=True)
 if (base/'active-source-workload.json').exists():
  assert json.loads((base/'source-workload-evidence.json').read_text())['activeStop']=='passed'
  evidence['activeNativeAndWatchWorkload']='native_running_pause_and_stop'
@@ -118,5 +119,7 @@ live=base/'live-source-evidence.json'
 if live.exists(): result['liveSource']=json.loads(live.read_text())
 workload=base/'source-workload-evidence.json'
 if workload.exists(): result['sourceWorkload']=json.loads(workload.read_text())
+encryption=base/'source-encryption-evidence.json'
+if encryption.exists(): result['sourceEncryption']=json.loads(encryption.read_text())
 print(json.dumps(result))
 PY
