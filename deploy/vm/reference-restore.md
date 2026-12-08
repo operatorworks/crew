@@ -198,3 +198,42 @@ actual SQL/state/workspace restoration, exercises lost publication replies and
 an interrupted image claim, and checks that all three guests are reaped. This
 qualifies closed-target preparation. Source fencing, external ownership transfer,
 complete job-history reconciliation and activation remain separate checks.
+
+## Bind imported authority history while stopped
+
+After authenticating and preparing the target, retain broker and runtime source
+roots as history with `historyRoots: ["broker", "runtime"]`. Install separate
+fresh current journals using the Root broker and execution-account authority
+import entrypoints. Their import must match the accepted restore's SQL floors,
+manifest, ownership epoch and new target policies. Set the protected broker
+configuration's `history` selector to this restore operation and its two root IDs.
+Point the broker database URL at the restored local application database.
+
+Use a separately installed, Root-owned mode-0600 recovery operator module with
+the trusted local database connection and the deployment's recovery fence. Never
+load executable operator code from a backup. Invoke the installed helper:
+
+```sh
+python3 /opt/crew/releases/COMMIT/deploy/vm/restore-target.py \
+  --request /absolute/private/restore-request.json \
+  --bind-history --operator /etc/crew/restore-operator.mjs
+```
+
+The helper requires the original preparation request and restore inhibit. It
+checks that consumers are stopped, acquires the capture, broker and runtime
+singleton locks, and retains them through the SQL binding commit. The installed
+CLI verifies the actual source files, current import journals, target policies,
+local database identity and protected selector. The initial binding requires
+exact closed authority floors without attempts or live resources. A successful
+retry reads the persisted binding; it does not reimport or rewrite journals.
+
+Additional consumers recorded in a reference capture must have their declared
+accounts and stopped units provisioned separately on the target. Preparation
+refuses missing or changed identities and any remaining processes. It installs
+a persistent restore-inhibit condition for those units without replacing
+foreign drop-ins.
+
+Success binds history and retains the inhibit. It does not establish physical
+Source fencing, authorize public access, revoke restored credentials, reconcile
+remote GitHub work, or activate execution. Complete those restore steps before
+opening the target.

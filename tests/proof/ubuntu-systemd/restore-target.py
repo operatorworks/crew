@@ -57,7 +57,7 @@ limits = {**source['limits'], 'workspaceBytes': source['workspace']['bytes'], 's
 request = {'version': 1, 'operationId': str(uuid.uuid4()), 'bundleDirectory': str(base / 'restore-bundle'),
     'verificationKey': str(base / 'verification.pem'), 'identity': str(base / 'identity'),
     'manifestSha256': source['manifestSha256'], 'postgres': {**{key: source['postgres'][key] for key in ('socketDirectory', 'port', 'binaryDirectory')}, 'systemIdentifier': identity},
-    'owners': {'application': 'root', 'temporal': 'crew_temporal'}, 'workspacePlan': str(plan_path), 'historyRoots': [], 'limits': limits}
+    'owners': {'application': 'root', 'temporal': 'crew_temporal'}, 'workspacePlan': str(plan_path), 'historyRoots': ['broker', 'runtime'], 'limits': limits}
 request_path = base / 'restore-request.json'
 
 
@@ -151,6 +151,41 @@ finally:
 # replay comparisons; SQLite may create its own new shared-memory file.
 run('runuser', '--user', 'crew-worker', '--', '/usr/bin/python3', '-c',
     'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); assert c.execute("SELECT value FROM sessions").fetchone()[0]==b"private\\x00session"; c.close()', str(sdk / 'session.sqlite'))
+# Independently exercise the additional-consumer closure primitive against a
+# real owned PID1 unit. These local records make no backup-authentication claim.
+unit = 'crew-owned-target-consumer.service'
+unit_path = Path('/etc/systemd/system') / unit
+unit_path.write_text('[Service]\nUser=crew-worker\nExecStart=/bin/sleep 600\nKillMode=control-group\n'); unit_path.chmod(0o644)
+run('/usr/bin/systemctl', 'daemon-reload')
+guard_root = Path('/var/lib/crew/owned-consumer-guard'); guard_root.mkdir(mode=0o700)
+manifest = json.loads((operation / 'raw/manifest.json').read_text())
+record = {'version': 1, 'generation': manifest['generation'], 'sourceInstance': manifest['sourceInstance'],
+    'configuration': {'additionalConsumers': [{'unit': unit, 'account': 'crew-worker'}]},
+    'host': {'baseline': [{**restore.databases.host.unit_observation(unit), 'role': 'additional'}]}}
+record_path = guard_root / 'consumers.json'; record_path.write_text(json.dumps(record)); record_path.chmod(0o600)
+guard_manifest = {**manifest, 'artifacts': [{'kind': 'consumer-state', 'file': record_path.name}]}
+
+def guard_refused():
+    try: restore.source_consumers_closed(guard_root, guard_manifest, True)
+    except ValueError: return
+    raise AssertionError('Additional consumer guard accepted a live or foreign target')
+
+run('/usr/bin/systemctl', 'start', unit)
+try: guard_refused()
+finally: run('/usr/bin/systemctl', 'stop', unit)
+dropin = Path('/etc/systemd/system') / (unit + '.d'); dropin.mkdir(mode=0o755)
+condition = dropin / 'crew-restore-inhibit.conf'
+condition.write_bytes(b'[Unit]\nDescription=Preserve owned foreign sentinel\n'); condition.chmod(0o644)
+guard_refused(); assert condition.read_bytes() == b'[Unit]\nDescription=Preserve owned foreign sentinel\n'
+condition.unlink()  # Only this fixture's exact sentinel.
+restore.source_consumers_closed(guard_root, guard_manifest, True)
+condition_before = (condition.read_bytes(), condition.stat().st_ino)
+restore.source_consumers_closed(guard_root, guard_manifest, True)
+assert (condition.read_bytes(), condition.stat().st_ino) == condition_before
+run('/usr/bin/systemctl', 'start', unit)
+assert not restore.databases.host.assert_unit_closed(unit)['active']
+run(deployment['runtime'] + '/node', deployment['release'] + '/tests/proof/ubuntu-systemd/restore-history.mts', request['operationId'])
+history = json.loads((base / 'restore-history-evidence.json').read_text())
 restore.databases.closed_target(deployment['installationId'])
 assert json.loads(inhibit.read_text())['operationId'] == request['operationId']
 (base / 'restore-target-evidence.json').write_text(json.dumps({'newTargetKernelAndMachine': True,
@@ -158,6 +193,6 @@ assert json.loads(inhibit.read_text())['operationId'] == request['operationId']
     'actualCapturedStatePublishedAndWalOpenedByServiceUid': True, 'actualWorkspacePrivateBytesAndInnerInodePreserved': True,
     'wrongManifestAndForeignStatePreserved': True, 'lostStateMoveReplyAndInterruptedImageClaimRecovered': True,
     'completedRetryPreservedDirectoriesImageAndDatabaseOids': True, 'startupInhibitRetainedAndConsumersClosed': True,
-    'sourceInstance': source['sourceInstance'], 'scope': 'closed_target_preparation',
-    'sourceFencingOwnershipTransferHistoryIntegrationAndActivation': 'not_exercised'}))
+    'sourceInstance': source['sourceInstance'], 'scope': 'closed_target_preparation', 'historyBinding': history,
+    'additionalConsumerGuard': 'owned_unit_primitive', 'physicalSourceFencingAndActivation': 'not_exercised'}))
 print(json.dumps({'prepared': True, 'scope': 'closed_target_preparation'}))

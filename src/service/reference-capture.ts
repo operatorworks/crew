@@ -96,6 +96,9 @@ class ReferenceRecovery extends InstallationRecovery {
   override async acceptRestore(..._args: Parameters<InstallationRecovery["acceptRestore"]>): Promise<never> {
     throw new RecoveryRefusedError("Use the independently fenced restore operator to accept a restored installation.");
   }
+  override async bindRestoredHistory(..._args: Parameters<InstallationRecovery["bindRestoredHistory"]>): Promise<never> {
+    throw new RecoveryRefusedError("Use the independently fenced restore operator to bind installed history.");
+  }
 }
 
 async function syncDirectory(path: string) {

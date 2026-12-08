@@ -51,7 +51,7 @@ brokerProcessesConsumers.add(canonical(join(root, 'tests/proof/broker-read-remov
 const brokerStateModule = canonical(join(root, 'src/service/job-broker-state.ts'));
 const brokerWatchJournalModule = canonical(join(root, 'src/service/job-watch-journal.ts'));
 const brokerStateConsumers = new Set(['src/service/job-broker.ts', 'tests/fixtures/job-broker-state.mts', 'tests/proof/broker-worker-driver.mts', 'tests/proof/broker-worker-guest.mts'].map(path => canonical(join(root, path))));
-for(const path of ['src/service/job-authority-import.ts','tests/proof/ubuntu-systemd/authority-adopt.mts'])brokerStateConsumers.add(canonical(join(root,path)));
+for(const path of ['src/service/job-authority-import.ts','tests/proof/ubuntu-systemd/authority-adopt.mts','tests/proof/ubuntu-systemd/authority-initialize.mts'])brokerStateConsumers.add(canonical(join(root,path)));
 const authorityImportEntrypoints=new Set(['src/service/job-authority-import.ts'].map(path=>canonical(join(root,path))));
 brokerStateConsumers.add(canonical(join(root, 'src/service/job-broker-calls.ts')));
 brokerStateConsumers.add(brokerWatchJournalModule);

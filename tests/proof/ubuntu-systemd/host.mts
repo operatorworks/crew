@@ -21,7 +21,7 @@ assert.ok(directory && qemuPath); assert.equal(process.versions.node, '24.22.3')
 process.env.PATH = dirname(qemuPath) + ':' + (process.env.PATH ?? '');
 const runDirectory=await mkdtemp(join(directory,'qualification-'));
 const hashBytes=(bytes:Buffer)=>createHash('sha256').update(bytes).digest('hex');
-const names=['Dockerfile','build.py','assemble.mjs','host.mts','guest.sh','storage.py','storage-lock.py','restore-storage.py','restore-stage.py','restore-state.py','restore-databases.py','restore-target.py','authority-import.py','authority-adopt.mts','capture.py','capture.mts','capture-host.mts','capture-artifacts.mts','capture-operator.mts','capture-live.mjs','source-workload.mjs','source-encryption.mjs','capture-interruption.py','broker-diagnostic.mjs','runtime-diagnostic.mjs','temporal-credentials.py'];
+const names=['Dockerfile','build.py','assemble.mjs','host.mts','guest.sh','storage.py','storage-lock.py','restore-storage.py','restore-stage.py','restore-state.py','restore-databases.py','restore-target.py','authority-import.py','authority-adopt.mts','authority-initialize.mts','authority-configuration.mts','restore-history.mts','capture.py','capture.mts','capture-host.mts','capture-artifacts.mts','capture-operator.mts','capture-live.mjs','source-workload.mjs','source-encryption.mjs','capture-interruption.py','broker-diagnostic.mjs','runtime-diagnostic.mjs','temporal-credentials.py'];
 const inputs=new Map(await Promise.all(names.map(async name=>[name,await readFile(new URL(name,import.meta.url))] as const)));
 const provenance=z.object({installationCommit:z.string().regex(/^[a-f0-9]{40}$/),
   fullRelease:z.boolean().default(false),
@@ -142,7 +142,11 @@ const targetEvidence=z.object({newTargetKernelAndMachine:z.literal(true),freshPo
   actualWorkspacePrivateBytesAndInnerInodePreserved:z.literal(true),wrongManifestAndForeignStatePreserved:z.literal(true),
   lostStateMoveReplyAndInterruptedImageClaimRecovered:z.literal(true),completedRetryPreservedDirectoriesImageAndDatabaseOids:z.literal(true),
   startupInhibitRetainedAndConsumersClosed:z.literal(true),sourceInstance:z.uuid(),scope:z.literal('closed_target_preparation'),
-  sourceFencingOwnershipTransferHistoryIntegrationAndActivation:z.literal('not_exercised')});
+  historyBinding:z.object({actualRestoredSqlFloors:z.literal(true),actualRootAndRuntimeUidImports:z.literal(true),
+    incompleteImportsAndWrongSelectorRefused:z.literal(true),actualSingletonLockConflictRefused:z.literal(true),
+    committedReplyLostAndReplayPreserved:z.literal(true),sourceHistoryAndCurrentJournalsUnchanged:z.literal(true),historyBoundWhileTargetHeld:z.literal(true),
+    scope:z.literal('closed_target_history_binding'),fence:z.literal('controlled_local_fixture_only'),physicalSourceFencingAndActivation:z.literal('not_exercised')}),
+  additionalConsumerGuard:z.literal('owned_unit_primitive'),physicalSourceFencingAndActivation:z.literal('not_exercised')});
 let closedTarget:z.infer<typeof targetEvidence>|undefined;
 const stagedInputs=new Map<string,string>(),repository=new URL('../../../',import.meta.url);
 const pipelineInputs=Object.fromEntries(await Promise.all(['tests/proof/service-imports.mts','package-lock.json']
@@ -191,7 +195,7 @@ try {
     };
     await stage('package.json',await readFile(new URL('package.json',repository)));
     const stagePackage=createProofPackageStager({repository,stage});
-    const paths=['src/service/job-authority-import.ts','tests/proof/ubuntu-systemd/authority-adopt.mts','tests/proof/ubuntu-systemd/capture.mts','tests/proof/ubuntu-systemd/capture-host.mts','tests/proof/ubuntu-systemd/capture-artifacts.mts','tests/proof/ubuntu-systemd/capture-operator.mts'];
+    const paths=['src/service/job-authority-import.ts','tests/proof/ubuntu-systemd/authority-adopt.mts','tests/proof/ubuntu-systemd/authority-initialize.mts','tests/proof/ubuntu-systemd/capture.mts','tests/proof/ubuntu-systemd/capture-host.mts','tests/proof/ubuntu-systemd/capture-artifacts.mts','tests/proof/ubuntu-systemd/capture-operator.mts'];
     for(const path of paths)await stage(path,await readFile(new URL(path,repository)));
     await stageServiceImports({repository,paths,stage,stagePackage});
     for(const name of ['capture-host.py','capture-files.py','restore-files.py','restore-databases.py','restore-target.py','backup-crypto.py','workspace-filesystem.py','service_inventory.py','accounts.py']){

@@ -57,6 +57,101 @@ def digest(path):
     with files.read_file(path) as stream: return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
+def source_consumers_closed(raw, manifest, install_guard=False):
+    artifacts = [entry for entry in manifest['artifacts'] if entry['kind'] == 'consumer-state']
+    if not artifacts:
+        return
+    require(len(artifacts) == 1)
+    source = root_json(raw / artifacts[0]['file'], 16 * MIB)
+    require(source['version'] == 1 and source['generation'] == manifest['generation']
+            and source['sourceInstance'] == manifest['sourceInstance'])
+    extras = source['configuration']['additionalConsumers']
+    require(type(extras) is list and len(extras) <= 128)
+    seen = set()
+    for extra in extras:
+        files.fields(extra, 'unit account')
+        unit, account = extra['unit'], extra['account']
+        require(type(unit) is str and re.fullmatch(r'[A-Za-z0-9@_.-]{1,200}\.service', unit) and unit not in seen)
+        require(type(account) is str and re.fullmatch('[a-z_][a-z0-9_-]{0,63}', account))
+        seen.add(unit)
+        baseline = [entry for entry in source['host']['baseline'] if entry['unit'] == unit and entry['role'] == 'additional']
+        require(len(baseline) == 1 and baseline[0]['account'] == account and baseline[0]['uid'] >= 1000)
+        uid = pwd.getpwnam(account).pw_uid
+        observed = databases.host.assert_unit_closed(unit)
+        require(uid == baseline[0]['uid'] and observed['account'] == account and observed['uid'] == uid)
+        for process in Path('/proc').iterdir():
+            if not process.name.isdigit(): continue
+            try: status = (process / 'status').read_text()
+            except FileNotFoundError: continue
+            uids = next((set(map(int, line.split()[1:])) for line in status.splitlines() if line.startswith('Uid:')), set())
+            require(uid not in uids, 'An additional target consumer still has a process')
+        if install_guard:
+            parent = Path('/etc/systemd/system') / (unit + '.d')
+            files.protected(parent.parent, directory=True)
+            parent.mkdir(mode=0o755, exist_ok=True); files.protected(parent, directory=True)
+            destination = parent / 'crew-restore-inhibit.conf'
+            content = b'[Unit]\nConditionPathExists=!/var/lib/crew/backup-capture/inhibit\n'
+            if destination.exists() or destination.is_symlink():
+                require(files.small_file(destination, 4096) == content, 'Foreign restore unit condition')
+            else:
+                with tempfile.NamedTemporaryFile(dir=parent, prefix='.restore-condition-', delete=False) as output:
+                    temporary = Path(output.name)
+                    try:
+                        os.fchmod(output.fileno(), 0o644)
+                        output.write(content); output.flush(); os.fsync(output.fileno())
+                        staging.publish_new(temporary, destination)
+                    finally:
+                        temporary.unlink(missing_ok=True)
+            sync(parent)
+    if install_guard and extras:
+        databases.host.command('/usr/bin/systemctl', 'daemon-reload')
+        for extra in extras: databases.host.assert_unit_closed(extra['unit'])
+
+
+def bind_history(request_path, operator_path):
+    require(os.getuid() == 0 and os.geteuid() == 0); os.umask(0o077)
+    request = root_json(request_path); files.identifier(request['operationId'])
+    root = Path('/var/lib/crew/restore') / request['operationId']; files.protected(root, directory=True, private=True)
+    require(root_json(root / 'request.json') == request, 'Restore request changed')
+    prepared = root_json(root / 'prepared.json', 64 * MIB)
+    raw = root / 'raw'; crypto.generation(raw)
+    manifest = root_json(raw / 'manifest.json', 4 * MIB)
+    require(prepared['operationId'] == request['operationId'] and prepared['rawDirectory'] == str(raw)
+            and prepared['generation'] == manifest['generation'] and prepared['installationId'] == manifest['installation']
+            and prepared['manifestSha256'] == request['manifestSha256'] == digest(raw / 'manifest.json'))
+    operator_path = files.path_value(str(operator_path)); files.protected(operator_path, private=True)
+    require(not files.overlap(operator_path, root), 'Never execute an operator module from the backup')
+    deployment = files.deployment_record({'installationId': manifest['installation'], 'deploymentFile': '/var/lib/crew/deployment.json'})
+    paths = [Path('/var/lib/crew/backup-capture'), Path('/var/lib/crew/broker'), Path('/var/lib/crew/runtime-state')]
+    execution = pwd.getpwnam('crew-execution')
+    descriptors = []
+    try:
+        for path, uid, gid in zip(paths, [0, 0, execution.pw_uid], [0, 0, execution.pw_gid]):
+            info = path.lstat()
+            require(path.resolve() == path and stat.S_ISDIR(info.st_mode) and info.st_uid == uid and info.st_gid == gid
+                    and stat.S_IMODE(info.st_mode) == 0o700)
+            descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NOATIME)
+            descriptors.append(descriptor)
+            pinned = os.fstat(descriptor)
+            require((pinned.st_dev, pinned.st_ino) == (info.st_dev, info.st_ino))
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        require(root_json(paths[0] / 'inhibit') == {'version': 1, 'kind': 'restore', 'operationId': request['operationId'],
+            'installationId': manifest['installation'], 'generation': manifest['generation'], 'manifestSha256': request['manifestSha256'],
+            'targetSystemIdentifier': prepared['targetSystemIdentifier']})
+        databases.closed_target(manifest['installation']); source_consumers_closed(raw, manifest, True)
+        node = Path(deployment['runtime']) / 'node'; files.protected(node)
+        require(digest(node) == deployment['tools']['node'])
+        program = Path(deployment['release']) / 'src/service/recovery-cli.ts'; files.protected(program)
+        environment = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LANG': 'C.UTF-8'}
+        for name, descriptor in zip(['CREW_RESTORE_DIRECTORY_FD', 'CREW_RESTORE_BROKER_FD', 'CREW_RESTORE_RUNTIME_FD'], descriptors):
+            require(3 <= descriptor <= 64); os.set_inheritable(descriptor, True); environment[name] = str(descriptor)
+        # exec retains this PID, so each Node-side kernel lock check names the
+        # process that actually took the locks. No service journal is opened as a writer.
+        os.execve(node, [str(node), str(program), 'bind-restored-history', str(operator_path), request['operationId']], environment)
+    finally:
+        for descriptor in reversed(descriptors): os.close(descriptor)
+
+
 def empty_tree(path, uid, gid):
     """Only directory-only fresh installation scaffolding may be removed."""
     if not path.exists() and not path.is_symlink(): return None
@@ -282,6 +377,7 @@ def prepare(request_path):
         inhibit = {'version': 1, 'kind': 'restore', 'operationId': request['operationId'], 'installationId': manifest['installation'],
             'generation': manifest['generation'], 'manifestSha256': request['manifestSha256'], 'targetSystemIdentifier': pg.identity}
         immutable(lock_path / 'inhibit', inhibit)
+        source_consumers_closed(raw, manifest, True)
         state_request = root / 'state-request.json'
         immutable(state_request, {'version': 1, 'stageDirectory': str(stage), 'manifestSha256': request['manifestSha256'],
             'stateBytes': limits['stateBytes'], 'stateFiles': limits['stateFiles']})
@@ -309,6 +405,11 @@ def prepare(request_path):
 if __name__ == '__main__':
     try:
         parser = argparse.ArgumentParser(description=__doc__); parser.add_argument('--request', required=True, type=Path)
-        arguments = parser.parse_args(); print(files.canonical(prepare(arguments.request)).decode(), end='')
+        parser.add_argument('--bind-history', action='store_true'); parser.add_argument('--operator', type=Path)
+        arguments = parser.parse_args()
+        if arguments.bind_history:
+            require(arguments.operator is not None); bind_history(arguments.request, arguments.operator)
+        else:
+            require(arguments.operator is None); print(files.canonical(prepare(arguments.request)).decode(), end='')
     except Exception:
         sys.stderr.write('{"status":"held","code":"target_restore_refused"}\n'); sys.exit(1)

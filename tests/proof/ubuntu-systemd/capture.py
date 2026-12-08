@@ -59,6 +59,15 @@ credentials.chmod(0o600)
 run('/usr/bin/python3', str(base / 'temporal.py'), 'schema', '--credentials', str(credentials), '--tools', str(runtime))
 run(str(runtime / 'node'), str(program), 'prepare')
 frozen = json.loads((base / 'capture-sql.json').read_text())
+for backend in ['broker', 'runtime']:
+    task = base / ('source-' + backend + '-initialize.json')
+    task.write_text(json.dumps({'backend': backend, 'floor': frozen['floor']})); os.chown(task, 0, 2101); task.chmod(0o640)
+    directory = Path('/var/lib/crew') / ('broker' if backend == 'broker' else 'runtime-state')
+    launcher = runtime / ('job-broker-service-launch' if backend == 'broker' else 'job-runtime-launch')
+    command = [str(launcher), str(directory), str(runtime / 'node'),
+               str(base / 'authority-programs/tests/proof/ubuntu-systemd/authority-initialize.mts'), str(task)]
+    if backend == 'runtime': command = ['runuser', '--user', 'crew-execution', '--', *command]
+    initialized = json.loads(run(*command)); assert initialized == {'initialized': True, 'backend': backend, 'generation': 1}
 plan_path = Path('/etc/crew/public/workspace-filesystem.json')
 plan = json.loads(plan_path.read_text())
 private = Path(plan['poolPath']) / 'uncommitted-private'
@@ -91,7 +100,9 @@ request = {'version': 1, 'installationId': deployment['installationId'], 'source
         'systemIdentifier': sql('postgres', 'SELECT system_identifier FROM pg_control_system()'),
         'application': 'crew_source', 'persistence': 'temporal_source', 'visibility': 'visibility_source'},
     'workspace': {'path': plan['backing']['path'], 'uuid': plan['backing']['uuid'], 'bytes': plan['backing']['bytes']},
-    'stateRoots': [{'id': 'sdk', 'path': str(sdk), 'uid': 2002, 'gid': 2002}],
+    'stateRoots': [{'id': 'sdk', 'path': str(sdk), 'uid': 2002, 'gid': 2002},
+                   {'id': 'broker', 'path': '/var/lib/crew/broker', 'uid': 0, 'gid': 0},
+                   {'id': 'runtime', 'path': '/var/lib/crew/runtime-state', 'uid': 2001, 'gid': 2001}],
     'publicRoots': ['/etc/crew/public'], 'publicFiles': ['/usr/lib/sysusers.d/crew.conf', '/usr/lib/tmpfiles.d/crew.conf'],
     'diagnosticsDirectory': str(diagnostics),
     'limits': {'applicationBytes': 64 * 1024**2, 'temporalBytes': 128 * 1024**2, 'nativeBytes': 384 * 1024**2,
@@ -124,7 +135,7 @@ for target, source in [('crew_restored', generation / 'application.pgdump'),
 assert sql('crew_restored', 'SELECT member_id FROM birbcrew_ts.members') == frozen['memberId']
 assert sql('crew_restored', 'SELECT phase FROM birbcrew_ts.recovery_control') == 'frozen'
 assert sql('crew_restored', 'SELECT phase FROM birbcrew_ts.installation_maintenance') == 'held'
-assert sql('crew_restored', 'SELECT max(version) FROM birbcrew_ts.schema_versions') == '147'
+assert json.loads(sql('crew_restored', 'SELECT json_agg(version ORDER BY version) FROM birbcrew_ts.schema_versions')) == manifest['schemaVersions']
 for original, copy in [('temporal_source', 'temporal_restored'), ('visibility_source', 'visibility_restored')]:
     assert sql(original, 'SELECT row_to_json(s) FROM public.schema_version s') == sql(copy, 'SELECT row_to_json(s) FROM public.schema_version s')
     assert sql(original, "SELECT count(*) FROM pg_tables WHERE schemaname='public'") == sql(copy, "SELECT count(*) FROM pg_tables WHERE schemaname='public'")

@@ -1,5 +1,7 @@
 /** Real frozen SQL capture inside the owned Ubuntu guest; no source-fencing claim. */
 import assert from 'node:assert/strict';
+import {configureAuthorityFixture} from './authority-configuration.mts';
+import {randomBytes} from 'node:crypto';
 import {execFile} from 'node:child_process';
 import {readFile,writeFile} from 'node:fs/promises';
 import {promisify} from 'node:util';
@@ -9,6 +11,10 @@ import {MemberStore} from '../../../src/service/store.ts';
 import {InstallationRecovery} from '../../../src/service/recovery.ts';
 import {FileRecoveryFence} from '../../../src/service/recovery-fence.ts';
 import {InstallationMaintenance} from '../../../src/service/installation-maintenance.ts';
+import {JobStore} from '../../../src/service/job-store.ts';
+import {JobOperations} from '../../../src/service/job-operations.ts';
+import {DeviceAuth,sha256} from '../../../src/service/device-auth.ts';
+import {jobBrokerConfiguration} from '../../../src/service/job-broker-configuration.ts';
 const execute=promisify(execFile),base='/opt/crew-owned-proof';
 const deployment=z.object({installationId:z.uuid(),applicationCommit:z.string(),lockfileSha256:z.string()})
  .parse(JSON.parse(await readFile('/var/lib/crew/deployment.json','utf8')));
@@ -16,12 +22,20 @@ const pool=new Pool({host:'/run/postgresql',user:'root',database:'crew_source'})
 try{
  const recovery=new InstallationRecovery(pool,new FileRecoveryFence('/var/lib/crew/owned-capture-fence'));
  if(process.argv[2]==='prepare'){
+  await configureAuthorityFixture();
   const store=new MemberStore(pool);await store.migrate();
-  await pool.query('UPDATE birbcrew_ts.recovery_control SET installation_id=$1',[deployment.installationId]);
+  const broker=jobBrokerConfiguration.parse(JSON.parse(await readFile('/etc/crew/broker.json','utf8')));
+  await pool.query('UPDATE birbcrew_ts.recovery_control SET installation_id=$1,instance_id=$2',[deployment.installationId,broker.instanceId]);
   const member=await store.spawn({ownerId:'owned-private-owner',requestId:crypto.randomUUID(),engine:'pi',profile:'fixture'});
+  const auth=new DeviceAuth(store),deviceId=crypto.randomUUID(),bearer=`crewd.${deviceId}.${randomBytes(32).toString("base64url")}`,jobId=crypto.randomUUID(),adoptionId=crypto.randomUUID();
+  const {invitation}=await store.transaction(db=>auth.invitation(db,'owned-private-owner'));
+  await auth.redeem({invitation,deviceId,bearerDigest:sha256(bearer).toString('hex'),name:'Owned capture fixture',platform:'ios'},crypto.randomUUID());
+  await auth.within('Bearer '+bearer,(db,actor)=>new JobStore().create(db,actor,member.memberId,{jobId,commandId:crypto.randomUUID(),title:'Preserved authority',text:'No execution is dispatched by this fixture.'}));
+  const authority=await store.transaction(db=>new JobOperations().adopt(db,{ownerId:'owned-private-owner',jobId,previousGeneration:0,adoptionId}));
+  assert.equal(authority,1);
   await new InstallationMaintenance(pool).begin({holdId:crypto.randomUUID(),purpose:'backup'});
   await recovery.initializeFence();const generation=await recovery.freeze();
-  await writeFile(base+'/capture-sql.json',JSON.stringify({generation,memberId:member.memberId}),{mode:0o600,flag:'wx'});
+  await writeFile(base+'/capture-sql.json',JSON.stringify({generation,memberId:member.memberId,floor:{jobId,generation:authority,adoptionId}}),{mode:0o600,flag:'wx'});
  }else{
   assert.equal(process.argv[2],'capture');
   const receipt=await recovery.capture('/var/lib/crew/backup-capture/owned/generation',{
