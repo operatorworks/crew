@@ -25,7 +25,7 @@ assert.ok(directory && qemuPath); assert.equal(process.versions.node, '24.22.3')
 process.env.PATH = dirname(qemuPath) + ':' + (process.env.PATH ?? '');
 const runDirectory=await mkdtemp(join(directory,'qualification-'));
 const hashBytes=(bytes:Buffer)=>createHash('sha256').update(bytes).digest('hex');
-const names=['Dockerfile','build.py','assemble.mjs','host.mts','guest.sh','storage.py','storage-lock.py','restore-storage.py','restore-stage.py','restore-state.py','restore-databases.py','restore-target.py','live-restore-source.py','live-restore-target.py','retire-metadata.py','authority-import.py','authority-adopt.mts','authority-initialize.mts','authority-configuration.mts','restore-history.mts','capture.py','capture.mts','capture-host.mts','capture-artifacts.mts','capture-operator.mts','capture-live.mjs','source-workload.mjs','source-encryption.mjs','capture-interruption.py','broker-diagnostic.mjs','runtime-diagnostic.mjs','temporal-credentials.py'];
+const names=['Dockerfile','build.py','assemble.mjs','host.mts','guest.sh','storage.py','storage-lock.py','restore-storage.py','restore-stage.py','restore-state.py','restore-databases.py','restore-target.py','live-restore-source.py','live-restore-target.py','retire-metadata.py','authority-import.py','authority-adopt.mts','authority-initialize.mts','authority-configuration.mts','restore-history.mts','restore-auth.mts','capture.py','capture.mts','capture-host.mts','capture-artifacts.mts','capture-operator.mts','capture-live.mjs','source-workload.mjs','source-encryption.mjs','capture-interruption.py','broker-diagnostic.mjs','runtime-diagnostic.mjs','temporal-credentials.py'];
 const inputs=new Map(await Promise.all(names.map(async name=>[name,await readFile(new URL(name,import.meta.url))] as const)));
 const provenance=z.object({installationCommit:z.string().regex(/^[a-f0-9]{40}$/),
   fullRelease:z.boolean().default(false),
@@ -158,6 +158,13 @@ const liveTargetEvidence=z.object({actualLiveSourceCapture:z.literal(true),actua
  authorityFloors:z.array(z.object({jobId:z.uuid(),generation:z.int().positive(),adoptionId:z.uuid()}))});
 let liveTarget:z.infer<typeof liveTargetEvidence>|undefined;
 let physicalSourceClosure:unknown;
+const restoredAuthEvidence=z.object({capturedDeviceWasRevokedAfterRpo:z.literal(true),heldAuthenticationRefused:z.literal(true),
+ interruptedReconciliationRetainedHold:z.literal(true),allCapturedDevicesRevoked:z.literal(true),unusedInvitationInvalidated:z.literal(true),
+ pushTokensErased:z.literal(true),pendingAndSendingNotificationsCancelled:z.literal(true),inFlightPushAttemptCancelled:z.literal(true),
+ actualLoopbackGatewayRejectsOldBearer:z.literal(true),ownerRepairedThroughGateway:z.literal(true),inAppUnreadHistoryPreserved:z.literal(true),
+ restoredApplicationRoleCanRead:z.literal(true),apnsCalls:z.literal(0),restoreInhibitRetained:z.literal(true),
+ scope:z.literal('sql_activation_with_consumers_inhibited'),remoteReconciliationAndExecution:z.literal('not_exercised')});
+let restoredCredentials:z.infer<typeof restoredAuthEvidence>|undefined;
 const stagedInputs=new Map<string,string>(),repository=new URL('../../../',import.meta.url);
 const pipelineInputs=Object.fromEntries(await Promise.all(['tests/proof/service-imports.mts','tests/proof/shared-recovery-authority.mts','package-lock.json']
   .map(async path=>[path,hashBytes(await readFile(new URL(path,repository)))] as const)));
@@ -383,12 +390,25 @@ Path('/opt/crew-owned-proof/restore-target-diagnostics.private.log').write_bytes
       const bound=z.object({historyBoundWhileTargetHeld:z.literal(true),actualRootAndRuntimeUidImports:z.literal(true),fence:z.literal('shared_external_posix')})
         .parse(JSON.parse((await vm.fs.readFile('/opt/crew-owned-proof/restore-history-evidence.json')).toString('utf8')));
       assert.equal(bound.historyBoundWhileTargetHeld,true);
-      const stale=`import {FileRecoveryFence} from ${JSON.stringify(deployment.release+'/src/service/recovery-fence.ts')};
-let refused=false;try{await new FileRecoveryFence('/recovery-authority/fence').verifyOwner(${JSON.stringify(selected.installationId)},${JSON.stringify(selected.sourceInstance)});}catch{refused=true;}if(!refused)throw new Error('Old Source retained authority');`;
+      const stale=`import assert from 'node:assert/strict';
+import {FileRecoveryFence} from ${JSON.stringify(deployment.release+'/src/service/recovery-fence.ts')};
+const f=new FileRecoveryFence('/recovery-authority/fence'),seen=await f.observeOwnership(${JSON.stringify(selected.installationId)});
+assert.notEqual(seen.instance,${JSON.stringify(selected.sourceInstance)});assert.equal(seen.phase,'restored');assert.equal(seen.generation,${JSON.stringify(liveGeneration)});
+await assert.rejects(f.verifyOwner(${JSON.stringify(selected.installationId)},${JSON.stringify(selected.sourceInstance)}),/fenced|mismatch/i);`;
       const staleResult=await source.vm.exec([deployment.runtime+'/node','--input-type=module','-e',stale]);assert.equal(staleResult.exitCode,0);
       const reachable=await source.vm.exec(['/usr/bin/cat','/proc/sys/kernel/random/boot_id']);assert.equal(reachable.exitCode,0);
       const held=await vm.exec(['/usr/lib/postgresql/16/bin/psql','-X','-At','--dbname=crew_capture_live','--command=SELECT phase FROM birbcrew_ts.recovery_control']);
       assert.equal(held.exitCode,0);assert.equal(held.stdout.trim(),'restored');
+      for(const name of ['restored-auth-fixture.json','post-rpo-device-revocation.json'])
+        await vm.fs.writeFile('/opt/crew-owned-proof/'+name,await source.vm.fs.readFile('/opt/crew-owned-proof/'+name));
+      const auth=await vm.exec([deployment.runtime+'/node',deployment.release+'/tests/proof/ubuntu-systemd/restore-auth.mts',liveTarget.operationId],
+        {signal:AbortSignal.timeout(120000)});
+      await writeFile(join(runDirectory,'restore-auth.log'),auth.stdout+'\n'+auth.stderr,{mode:0o600});assert.equal(auth.exitCode,0,'Inspect restore-auth.log');
+      restoredCredentials=restoredAuthEvidence.parse(JSON.parse((await vm.fs.readFile('/opt/crew-owned-proof/restore-auth-evidence.json')).toString('utf8')));
+      const closed=await vm.exec(['/usr/bin/python3','-c',`import importlib.util,json
+from pathlib import Path
+d=json.loads(Path('/var/lib/crew/deployment.json').read_text());s=importlib.util.spec_from_file_location('owned_closed',Path(d['release'])/'deploy/vm/restore-databases.py');m=importlib.util.module_from_spec(s);s.loader.exec_module(m);m.closed_target(d['installationId'])`]);
+      assert.equal(closed.exitCode,0,'Consumers must remain closed after SQL activation');
     }else{
       closedTarget=targetEvidence.parse(JSON.parse((await vm.fs.readFile('/opt/crew-owned-proof/restore-target-evidence.json')).toString('utf8')));
       assert.equal(closedTarget.sourceInstance,selected.sourceInstance);
@@ -420,7 +440,7 @@ const result={evidenceDirectory:runDirectory,buildId:manifest.buildId,installati
   externalAuthorities:externalAuthorities.map(({storage,authority})=>({storage,mutations:authority.mutations})),
   inputs:Object.fromEntries([...inputs].map(([name,bytes])=>[name,hashBytes(bytes)])),
   stagedInputs:Object.fromEntries(stagedInputs),
-  pipelineInputs,closedTarget,liveTarget,physicalSourceClosure,
+  pipelineInputs,closedTarget,liveTarget,physicalSourceClosure,restoredCredentials,
   guests:guests.map(({pid,birth,history,disk})=>({pid,birth,history,disk})),reboots,observations,twoIndependentKernels:true,bothPoolsMountedWhileBothGuestsAlive:true,
   ownedGuestsReaped:true,networkEnabled:false,coordinatedInstallationRestore:'not_exercised',jobAdmission:'not_enabled'};
 await writeFile(join(runDirectory,'qualification.json'),JSON.stringify(result,null,2)+'\n',{mode:0o600,flag:'wx'});

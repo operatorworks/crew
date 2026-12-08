@@ -12,6 +12,8 @@ const {default:pg}=await load('node_modules/pg/lib/index.js');
 const {MemberStore}=await load('src/service/store.ts');
 const {JobStore}=await load('src/service/job-store.ts');
 const {DeviceAuth}=await load('src/service/device-auth.ts');
+const {enqueueJobNotification}=await load('src/service/job-notifications.ts');
+const {JobNotificationDelivery}=await load('src/service/job-notification-delivery.ts');
 const {enrolled}=await load('tests/service/native-fixtures.ts');
 const {JobController}=await load('src/service/job-activities.ts');
 const {openCodingBackends}=await load('src/service/coding-backends.ts');
@@ -61,6 +63,21 @@ try{
    selected.push({ownerId:actor.ownerId,jobId,prompt,kind});
   }
   await publish(ownerFile,{actor,memberId:member.memberId,selected});
+  // Capture an active device, unused invitation and unfinished push deliveries.
+  // Revoke this second device only after the first recovery point is sealed.
+  const retired=await enrolled(auth,actor.ownerId);
+  const unused=await store.transaction(db=>auth.invitation(db,actor.ownerId));
+  await auth.within(retired.header,(db,device)=>auth.registerPush(db,device,
+   {token:'ab'.repeat(32),topic:'com.birbcrew.CrewIOS',environment:'sandbox'}));
+  for(let index=0;index<2;index++)await store.transaction(async db=>{
+   const event=await jobs.append(db,actor.ownerId,selected[0].jobId,'system',
+    {kind:'message',messageId:randomUUID(),commandId:null,text:'Owned recovery notification '+index});
+   await enqueueJobNotification(db,actor.ownerId,event,'blocked');
+  });
+  const delivery=new JobNotificationDelivery(store,{send:async()=>{throw new Error('Owned recovery fixture must never send APNs');}});
+  assert.equal(await delivery.fanout(),2);assert.ok(await delivery.claim());
+  await publish('/opt/crew-owned-proof/restored-auth-fixture.json',
+   {ownerId:retired.ownerId,deviceId:retired.deviceId,header:retired.header,unusedInvitation:unused.invitation});
   await publish(configuration,{selected});
   // The worker reads this nonsecret owned configuration through its regular
   // systemd namespace. No bearer or database credential enters the SDK root.
@@ -77,6 +94,10 @@ try{
    {commandId:randomUUID(),action:{kind:'pause'}}));
  }else if(mode==='check'){
   assert.equal(process.getuid(),0);const holdId=process.argv[3];assert.match(holdId,/^[a-f0-9-]{36}$/);
+  const retired=JSON.parse(await readFile('/opt/crew-owned-proof/restored-auth-fixture.json','utf8'));
+  await store.transaction(db=>auth.revoke(db,retired.ownerId,retired.deviceId));
+  assert.equal(await auth.validForStream(retired.header),false);
+  await publish('/opt/crew-owned-proof/post-rpo-device-revocation.json',{deviceId:retired.deviceId,revoked:true});
   const {selected,native}=JSON.parse(await readFile(ownerFile,'utf8'));
   assert.equal(native.length,2);
   const progress=JSON.parse(await readFile(progressFile,'utf8'));
