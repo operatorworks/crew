@@ -11,14 +11,14 @@ import { createProofPackageStager, stageServiceImports } from '../service-import
 
 const arguments_=process.argv.slice(2);
 const [directory, qemuPath, fixtureDirectory] = arguments_.slice(0,3).map(value => resolve(value));
-const extra=arguments_.slice(3),reboot=extra[0]==='--reboot';
-assert.ok(extra.length===0 || extra.length===1 && reboot);
-assert.ok(!reboot || fixtureDirectory);
+const extra=arguments_.slice(3),reboot=extra.includes('--reboot'),active=extra.includes('--active');
+assert.ok(new Set(extra).size===extra.length && extra.every(flag=>['--reboot','--active'].includes(flag)));
+assert.ok(!(reboot || active) || fixtureDirectory);
 assert.ok(directory && qemuPath); assert.equal(process.versions.node, '24.22.3');
 process.env.PATH = dirname(qemuPath) + ':' + (process.env.PATH ?? '');
 const runDirectory=await mkdtemp(join(directory,'qualification-'));
 const hashBytes=(bytes:Buffer)=>createHash('sha256').update(bytes).digest('hex');
-const names=['Dockerfile','build.py','assemble.mjs','host.mts','guest.sh','storage.py','restore-storage.py','authority-import.py','authority-adopt.mts','capture.py','capture.mts','capture-host.mts','capture-artifacts.mts','capture-operator.mts','capture-live.mjs','capture-interruption.py','broker-diagnostic.mjs','runtime-diagnostic.mjs','temporal-credentials.py'];
+const names=['Dockerfile','build.py','assemble.mjs','host.mts','guest.sh','storage.py','restore-storage.py','authority-import.py','authority-adopt.mts','capture.py','capture.mts','capture-host.mts','capture-artifacts.mts','capture-operator.mts','capture-live.mjs','source-workload.mjs','capture-interruption.py','broker-diagnostic.mjs','runtime-diagnostic.mjs','temporal-credentials.py'];
 const inputs=new Map(await Promise.all(names.map(async name=>[name,await readFile(new URL(name,import.meta.url))] as const)));
 const provenance=z.object({installationCommit:z.string().regex(/^[a-f0-9]{40}$/),
   fullRelease:z.boolean().default(false),
@@ -76,7 +76,13 @@ const evidence=z.object({bootId:z.uuid(),machineId:z.string().regex(/^[a-f0-9]{3
     actualCaptureRecoverStatusUnits:z.literal(true),secondGenerationSealedByInstalledCli:z.literal(true),
     coldServicesAfterInterruptedCaptureRecovered:z.literal(true),
     actualVmRebootRecovery:z.literal(true).optional(),
-    workload:z.literal('empty_coding_workload'),activeNativeAndWatchWorkload:z.literal('not_exercised'),generation:z.uuid()}).optional(),
+    workload:z.enum(['empty_coding_workload','active_native_jobs']),
+    activeNativeAndWatchWorkload:z.enum(['not_exercised','native_running_pause_and_stop']),generation:z.uuid()}).optional(),
+  sourceWorkload:z.object({actualProductionNativeUnderWorkerUnit:z.literal(true),
+    actualSourceMaintenanceCancelledUnstartedCommand:z.literal(true),ownerPausePreserved:z.literal(true),
+    runningJobReconciledOnce:z.literal(true),newCommandStarts:z.literal(0),activeStop:z.literal('passed'),
+    ownerStopPreserved:z.literal(true),actualNativeStopThroughInstalledCaptureUnit:z.literal(true),stopNativeChildReaped:z.literal(true),
+    activeWatch:z.literal('not_exercised')}).optional(),
   operatorGuards:z.object({actualSqlAndFence:z.literal(true),directFreezeCaptureResumeRefusedBeforeMutation:z.literal(true),
     sourceOperatorCannotAcceptRestore:z.literal(true),foreignHoldPreserved:z.literal(true),statusReportsHeldAndMissed:z.literal(true),
     unknownDatabaseClientRefused:z.literal(true),controllerRequiresItsActualKernelDatabaseLock:z.literal(true),liveSourceCoordinator:z.literal('not_exercised')}),
@@ -134,6 +140,9 @@ try {
     if(fixtureDirectory){
       const liveProgram=inputs.get('capture-live.mjs');assert.ok(liveProgram);
       await vm.fs.writeFile('/opt/crew-owned-proof/capture-live.mjs',liveProgram);
+      const workload=inputs.get('source-workload.mjs');assert.ok(workload);
+      await vm.fs.writeFile('/opt/crew-owned-proof/source-workload.mjs',workload);
+      if(active)await vm.fs.writeFile('/opt/crew-owned-proof/active-source-workload.json','{"version":1}\n');
       const brokerDiagnostic=inputs.get('broker-diagnostic.mjs');assert.ok(brokerDiagnostic);
       await vm.fs.writeFile('/opt/crew-owned-proof/broker-diagnostic.mjs',brokerDiagnostic);
       const runtimeDiagnostic=inputs.get('runtime-diagnostic.mjs');assert.ok(runtimeDiagnostic);
@@ -204,7 +213,7 @@ runtime=Path('/var/lib/crew/runtime-state/runtime-startup.private.log')
 if runtime.exists(): data+=runtime.read_bytes()[-65536:]+b'\\n'
 interruption=Path('/opt/crew-owned-proof/source-interruption-observation.json')
 if interruption.exists(): data+=interruption.read_bytes()[-65536:]+b'\\n'
-result=subprocess.run(['journalctl','--no-pager','-n','120','-u','crew-backup-drain.service','-u','crew-broker.service','-u','crew-runtime.service','-u','crew-workspace-allocator.service','-u','crew-workspace-filesystem.service','-u','crew-temporal.service','-u','crew-backup-capture.service','-u','crew-backup-recover.service'],capture_output=True)
+result=subprocess.run(['journalctl','--no-pager','-n','120','-u','crew-backup-drain.service','-u','crew-broker.service','-u','crew-runtime.service','-u','crew-workspace-allocator.service','-u','crew-workspace-filesystem.service','-u','crew-temporal.service','-u','crew-coding.service','-u','crew-backup-capture.service','-u','crew-backup-recover.service'],capture_output=True)
 with open('/opt/crew-owned-proof/host-diagnostics.private.log','wb') as f:
  os.fchmod(f.fileno(),0o600);f.write(data+result.stdout[-65536:])
 `],{signal:AbortSignal.timeout(15000)});
@@ -225,6 +234,9 @@ with open('/opt/crew-owned-proof/host-diagnostics.private.log','wb') as f:
     assert.equal(result.exitCode,0,`Inspect owned guest log in ${runDirectory}`);
     observations.push(evidence.parse(JSON.parse(result.stdout.trim().split('\n').at(-1) ?? '')));
     if(fixtureDirectory)assert.equal(observations.at(-1)?.liveSource?.installationCommit,provenance.installationCommit);
+    assert.equal(observations.at(-1)?.sourceWorkload!==undefined,active);
+    if(active){assert.equal(observations.at(-1)?.liveSource?.workload,'active_native_jobs');
+      assert.equal(observations.at(-1)?.liveSource?.activeNativeAndWatchWorkload,'native_running_pause_and_stop');}
   }
   assert.notEqual(observations[0].bootId,observations[1].bootId);
   assert.notEqual(observations[0].machineId,observations[1].machineId);

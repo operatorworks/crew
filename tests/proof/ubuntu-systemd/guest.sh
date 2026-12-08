@@ -63,8 +63,14 @@ python3 /opt/crew-owned-proof/capture.py
 if [[ ${1:-} == live || ${1:-} == live-reboot ]]; then
   "$runtime/node" /opt/crew-owned-proof/capture-live.mjs
   systemctl start crew-backup-status.service crew-backup-recover.service
+  if [[ -f /opt/crew-owned-proof/active-source-workload.json ]]; then
+    "$runtime/node" /opt/crew-owned-proof/source-workload.mjs stop-before
+  fi
   systemctl start crew-backup-capture.service
   systemctl start crew-backup-status.service crew-backup-recover.service
+  if [[ -f /opt/crew-owned-proof/active-source-workload.json ]]; then
+    "$runtime/node" /opt/crew-owned-proof/source-workload.mjs stop-check
+  fi
   python3 - <<'PY'
 import json,os,subprocess
 from pathlib import Path
@@ -77,6 +83,9 @@ for name in ['capture','recover','status']:
  result=subprocess.run(['systemctl','show','crew-backup-'+name+'.service','--property=Result,ExecMainStatus'],capture_output=True,text=True,check=True)
  assert 'Result=success' in result.stdout and 'ExecMainStatus=0' in result.stdout
 evidence.update(actualCaptureRecoverStatusUnits=True,secondGenerationSealedByInstalledCli=True)
+if (base/'active-source-workload.json').exists():
+ assert json.loads((base/'source-workload-evidence.json').read_text())['activeStop']=='passed'
+ evidence['activeNativeAndWatchWorkload']='native_running_pause_and_stop'
 with (base/'live-source-evidence.json').open('w') as f:
  os.fchmod(f.fileno(),0o600);json.dump(evidence,f)
 PY
@@ -107,5 +116,7 @@ result={'runtime':runtime,'storage':storage,'authorities':authorities,'capture':
  'machineId':Path('/etc/machine-id').read_text().strip()}
 live=base/'live-source-evidence.json'
 if live.exists(): result['liveSource']=json.loads(live.read_text())
+workload=base/'source-workload-evidence.json'
+if workload.exists(): result['sourceWorkload']=json.loads(workload.read_text())
 print(json.dumps(result))
 PY

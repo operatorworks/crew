@@ -1,5 +1,5 @@
-/** Complete installed services with an empty coding workload. Later journeys
- * add active Native/watch jobs; this evidence does not claim those cases. */
+/** Complete installed services. Optional owned offline-provider jobs exercise
+ * real Native inference and owner Pause through Source maintenance. */
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
@@ -47,18 +47,17 @@ async function until(check, label, milliseconds = 120000) {
 const database = 'crew_capture_live', appUser = 'crew_live_app', password = randomUUID().replaceAll('-', '');
 const admin = new pg.Pool({ host: '/run/postgresql', user: 'root', database: 'postgres' });
 try {
-  await admin.query('CREATE DATABASE crew_capture_live OWNER root');
   await admin.query(`CREATE ROLE crew_live_app LOGIN PASSWORD '${password}'`);
+  await admin.query('CREATE DATABASE crew_capture_live OWNER crew_live_app');
 } finally { await admin.end(); }
 const pool = new pg.Pool({ host: '/run/postgresql', user: 'root', database,
   application_name: `crew-reference-capture:${process.pid}`, max: 12, statement_timeout: 15000 });
 try {
-  await new MemberStore(pool).migrate();
+  // Normal service startup migrates as the application role. Keep the same
+  // ownership here; granting tables alone leaves its private helpers unusable.
+  const application = new pg.Pool({ host: '127.0.0.1', user: appUser, password, database });
+  try { await new MemberStore(application).migrate(); } finally { await application.end(); }
   const { rows: [identity] } = await pool.query('UPDATE birbcrew_ts.recovery_control SET installation_id=$1 RETURNING instance_id AS "instanceId"', [deployment.installationId]);
-  await pool.query('GRANT USAGE ON SCHEMA birbcrew_ts TO crew_live_app');
-  await pool.query('GRANT ALL ON ALL TABLES IN SCHEMA birbcrew_ts TO crew_live_app');
-  await pool.query('GRANT ALL ON ALL SEQUENCES IN SCHEMA birbcrew_ts TO crew_live_app');
-  await pool.query('GRANT EXECUTE ON FUNCTION birbcrew_ts.inspect_job_watch_controls(),birbcrew_ts.inspect_job_watch_frontier(jsonb) TO crew_live_app');
   const databaseUrl = `postgres://${appUser}:${password}@127.0.0.1:5432/${database}`;
   const plan = JSON.parse(await readFile('/etc/crew/public/workspace-filesystem.json', 'utf8'));
   // The restore-storage journey selected this owned outer volume. Mount it
@@ -107,7 +106,7 @@ try {
     stateDirectory: '/var/lib/crew/workspace-state', serviceDataPath: '/srv/crew-data', helper: runtime + '/job-workspace',
     execution: executionIdentity, broker: { uid: 2007, gid: 2007 }, databaseUrl,
     limits: { bytes: 32 * 1024 ** 2, inodes: 10000, reserveBytes: 64 * 1024 ** 2,
-      reserveInodes: 1024, maxJobs: 2, serviceReserveBytes: 64 * 1024 ** 2 } };
+      reserveInodes: 1024, maxJobs: 3, serviceReserveBytes: 64 * 1024 ** 2 } };
   await json('/etc/crew/workspaces.json', allocator);
   // Explicitly provision the configured private child directory. New installs
   // also declare it in tmpfiles; custom state directories need the same shape.
@@ -238,6 +237,23 @@ try {
   const pins = { applicationCommit: deployment.applicationCommit,
     lockfileSha256: deployment.lockfileSha256, temporal: { mode: 'persistent', serverVersion: '1.32.2', persistenceFormat: 'postgresql/v12' },
     logicalNativeRoot: coding.directory };
+  const active = await readFile(base + '/active-source-workload.json', 'utf8')
+    .then(value => { assert.deepEqual(JSON.parse(value), { version: 1 }); return true; },
+      error => { if (error.code === 'ENOENT') return false; throw error; });
+  if (active) {
+    await chmod(base + '/source-workload.mjs', 0o644);
+    await command(runtime + '/node', [base + '/source-workload.mjs', 'prepare']);
+    const dropin = '[Service]\nRestart=no\nExecStart=\nExecStart=' + runtime + '/node ' + base + '/source-workload.mjs worker\n';
+    await mkdir('/etc/systemd/system/crew-coding.service.d', { recursive: true, mode: 0o755 });
+    await writeFile('/etc/systemd/system/crew-coding.service.d/owned-source-workload.conf', dropin, { mode: 0o644 });
+    await writeFile('/etc/crew/public/source-workload-dropin.conf', dropin, { mode: 0o644 });
+    await command('/usr/bin/systemctl', ['daemon-reload']);
+    await command('/usr/bin/systemctl', ['start', 'crew-coding.service']);
+    await until(async () => {
+      const progress = JSON.parse(await readFile(join(coding.directory, 'source-workload-progress.json'), 'utf8'));
+      return Object.values(progress).length === 2 && Object.values(progress).every(value => value.held && value.requests === 1);
+    }, 'Two actual Native responses held under the installed worker unit');
+  }
   const goodConfiguration = JSON.parse(await readFile(configurationFile, 'utf8'));
   const maintenance = new InstallationMaintenance(pool);
   const beforeInvalid = await core.status(), admissionBeforeInvalid = await maintenance.status();
@@ -251,6 +267,7 @@ try {
   assert.deepEqual(await readdir('/var/lib/crew/backup-capture/runs'), []);
   await assert.rejects(lstat('/var/lib/crew/backup-capture/inhibit'), error => error.code === 'ENOENT');
   await json(configurationFile, goodConfiguration);
+  if (active) await command(runtime + '/node', [base + '/source-workload.mjs', 'pause']);
   const service = await openReferenceCapture({ pool, fence, configurationFile, pins });
   const result = await service.run('scheduled'); assert.equal(result.kind, 'sealed'); assert.equal(result.availability, 'active');
   const status = await service.status(); assert.equal(status.phase, 'active'); assert.equal(status.maintenance, 'open');
@@ -262,6 +279,15 @@ try {
   const runs = await readdir('/var/lib/crew/backup-capture/runs'); assert.equal(runs.length, 1);
   const record = JSON.parse(await readFile(join('/var/lib/crew/backup-capture/runs', runs[0], 'request.json'), 'utf8'));
   assert.equal(record.generation, result.generation);
+  if (active) {
+    await until(async () => {
+      const progress = JSON.parse(await readFile(join(coding.directory, 'source-workload-progress.json'), 'utf8'));
+      const counts = Object.values(progress).map(value => value.requests).sort();
+      return JSON.stringify(counts) === '[1,2]' && !(await pool.query(
+        "SELECT 1 FROM birbcrew_ts.job_executions WHERE state->>'kind'<>'released' LIMIT 1")).rowCount;
+    }, 'One actual model reconciliation after Source resume; paused job stays paused');
+    await command(runtime + '/node', [base + '/source-workload.mjs', 'check', record.holdId]);
+  }
   // The shell runs the actual units only after this Node coordinator exits.
   // A second live Root runtime outside their ancestry must prevent closure.
   await writeFile('/etc/crew/backup-operator.mjs',
@@ -275,5 +301,6 @@ try {
     actualBrokerRuntimeAllocatorAndTemporal: true, actualRuntimeDirectoryBoundary: true, privateExportRefusedBeforeMaintenance: true,
     actualWorkerUidSqlDrainer: true, matchingCaptureSealed: true,
     sourceAutomaticallyResumed: true, recoveryReplayIdle: true, missedAndPendingClear: true,
-    workload: 'empty_coding_workload', activeNativeAndWatchWorkload: 'not_exercised', generation: result.generation });
+    workload: active ? 'active_native_jobs' : 'empty_coding_workload',
+    activeNativeAndWatchWorkload: active ? 'native_running_and_pause_only' : 'not_exercised', generation: result.generation });
 } finally { await pool.end(); }
