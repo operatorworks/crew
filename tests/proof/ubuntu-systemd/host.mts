@@ -21,7 +21,7 @@ assert.ok(directory && qemuPath); assert.equal(process.versions.node, '24.22.3')
 process.env.PATH = dirname(qemuPath) + ':' + (process.env.PATH ?? '');
 const runDirectory=await mkdtemp(join(directory,'qualification-'));
 const hashBytes=(bytes:Buffer)=>createHash('sha256').update(bytes).digest('hex');
-const names=['Dockerfile','build.py','assemble.mjs','host.mts','guest.sh','storage.py','restore-storage.py','restore-stage.py','restore-state.py','restore-databases.py','restore-target.py','authority-import.py','authority-adopt.mts','capture.py','capture.mts','capture-host.mts','capture-artifacts.mts','capture-operator.mts','capture-live.mjs','source-workload.mjs','source-encryption.mjs','capture-interruption.py','broker-diagnostic.mjs','runtime-diagnostic.mjs','temporal-credentials.py'];
+const names=['Dockerfile','build.py','assemble.mjs','host.mts','guest.sh','storage.py','storage-lock.py','restore-storage.py','restore-stage.py','restore-state.py','restore-databases.py','restore-target.py','authority-import.py','authority-adopt.mts','capture.py','capture.mts','capture-host.mts','capture-artifacts.mts','capture-operator.mts','capture-live.mjs','source-workload.mjs','source-encryption.mjs','capture-interruption.py','broker-diagnostic.mjs','runtime-diagnostic.mjs','temporal-credentials.py'];
 const inputs=new Map(await Promise.all(names.map(async name=>[name,await readFile(new URL(name,import.meta.url))] as const)));
 const provenance=z.object({installationCommit:z.string().regex(/^[a-f0-9]{40}$/),
   fullRelease:z.boolean().default(false),
@@ -130,7 +130,8 @@ const evidence=z.object({bootId:z.uuid(),machineId:z.string().regex(/^[a-f0-9]{3
   actualRootlessContainer:z.literal(true),actualSystemdProcessScope:z.string(),actualResourceLimits:z.literal(true),actualSeccomp:z.literal(true)}),
   storage:z.object({productionPrepareTwice:z.literal(true),productionUnmountTwice:z.literal(true),unexpectedMountAliasPreserved:z.literal(true),
     unmountReopenPreservedPrivateBytesAndInode:z.literal(true),
-    privateSha256:z.string().regex(/^[a-f0-9]{64}$/),poolDevice:z.int(),dataDevice:z.int(),rootDevice:z.int(),loopDevice:z.literal('/dev/loop0'),
+    commandChildRetainsVolumeLockAfterParentDeath:z.literal(true),competingStorageOperationRefusedUntilChildExit:z.literal(true),
+    ownedStorageParentAndChildReaped:z.literal(true),privateSha256:z.string().regex(/^[a-f0-9]{64}$/),poolDevice:z.int(),dataDevice:z.int(),rootDevice:z.int(),loopDevice:z.literal('/dev/loop0'),
     rawRestoreOnDifferentVolumeUuid:z.literal(true),restoredBackingInodeChanged:z.literal(true),restoredPrivateBytesAndInodePreserved:z.literal(true),
     invalidReceiptsPreservedUnclaimedBytes:z.literal(true),sparseRestoredImageRefusedWithoutRepair:z.literal(true),
     interruptedRestorationResumed:z.literal(true),ordinaryPreparationRefusedDuringRestore:z.literal(true),
@@ -164,7 +165,7 @@ try {
   }
   for(const guest of guests){
     let vm=guest.vm;
-    for(const name of ['guest.sh','storage.py','restore-storage.py','restore-stage.py','restore-state.py','restore-databases.py','authority-import.py','capture.py','temporal-credentials.py','capture-interruption.py']){const bytes=inputs.get(name);assert.ok(bytes);await vm.fs.writeFile('/opt/crew-owned-proof/'+name,bytes);}
+    for(const name of ['guest.sh','storage.py','storage-lock.py','restore-storage.py','restore-stage.py','restore-state.py','restore-databases.py','authority-import.py','capture.py','temporal-credentials.py','capture-interruption.py']){const bytes=inputs.get(name);assert.ok(bytes);await vm.fs.writeFile('/opt/crew-owned-proof/'+name,bytes);}
     if(fixtureDirectory){
       const liveProgram=inputs.get('capture-live.mjs');assert.ok(liveProgram);
       await vm.fs.writeFile('/opt/crew-owned-proof/capture-live.mjs',liveProgram);

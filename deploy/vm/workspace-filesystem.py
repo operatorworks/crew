@@ -2,6 +2,7 @@
 """Prepare or reopen a reserved workspace image on an existing data volume."""
 import argparse
 import fcntl
+from functools import partial
 import hashlib
 import json
 import os
@@ -20,8 +21,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from service_inventory import installed_inventory, stopped_units
 
 
-def command(*args, allowed=(0,)):
-    result = subprocess.run(args, capture_output=True, text=True, timeout=120,
+def command(*args, allowed=(0,), pass_fds=()):
+    result = subprocess.run(args, capture_output=True, text=True, timeout=120, pass_fds=pass_fds,
         env={'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LANG': 'C.UTF-8'})
     if result.returncode not in allowed:
         raise ValueError('Workspace filesystem command failed; retain private diagnostics')
@@ -128,6 +129,8 @@ def operate(plan, action, restoration=None):
     volume, backing, pool = Path(plan['volume']['path']), Path(plan['backing']['path']), Path(plan['poolPath'])
     protected(volume, True)
     descriptor = os.open(volume, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    # Mutation children retain the volume lock if this operator dies.
+    run = partial(command, pass_fds=(descriptor,))
     pool_descriptor = None
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -137,11 +140,11 @@ def operate(plan, action, restoration=None):
         if os.stat(volume).st_dev == os.stat('/').st_dev:
             raise ValueError('Workspace backing must use the separate data volume')
         if action != 'inspect':
-            command('/usr/sbin/modprobe', 'loop')
+            run('/usr/sbin/modprobe', 'loop')
         if action != 'inspect':
             inventory = installed_inventory(json.loads(Path('/var/lib/crew/deployment.json').read_bytes()))
             for unit in stopped_units(inventory):
-                result = command('/usr/bin/systemctl', 'show', unit,
+                result = run('/usr/bin/systemctl', 'show', unit,
                     '--property=ActiveState,MainPID,ControlPID,ControlGroup', allowed=(0, 1))
                 values = dict(line.split('=', 1) for line in result.stdout.splitlines() if '=' in line)
                 if values.get('ActiveState') not in ['inactive', 'failed'] or values.get('MainPID') != '0' or values.get('ControlPID') != '0':
@@ -175,14 +178,14 @@ def operate(plan, action, restoration=None):
                 raise ValueError('Restored workspace image must be private and fully reserved')
             if mount_record(pool):
                 raise ValueError('A restored workspace must begin with an empty unmounted target')
-            attached = json.loads(command('/usr/sbin/losetup', '--json', '--list', '--output', 'NAME,BACK-FILE').stdout)['loopdevices']
+            attached = json.loads(run('/usr/sbin/losetup', '--json', '--list', '--output', 'NAME,BACK-FILE').stdout)['loopdevices']
             if any(entry['back-file'] == str(backing) or entry['name'] == plan['backing']['loopDevice'] for entry in attached):
                 raise ValueError('Restored workspace image or loop is already in use')
             with backing.open('rb') as image:
                 if hashlib.file_digest(image, 'sha256').hexdigest() != restoration['imageSha256']:
                     raise ValueError('Restored workspace bytes differ from the selected backup')
                 os.fsync(image.fileno())
-            signature = command('/usr/sbin/blkid', '-p', '-o', 'export', str(backing))
+            signature = run('/usr/sbin/blkid', '-p', '-o', 'export', str(backing))
             values = dict(line.split('=', 1) for line in signature.stdout.splitlines() if '=' in line)
             if values.get('TYPE') != 'ext4' or values.get('UUID') != plan['backing']['uuid']:
                 raise ValueError('Restored workspace filesystem differs; never format it')
@@ -210,10 +213,10 @@ def operate(plan, action, restoration=None):
         if saved['phase'] == 'preparing':
             if action != 'prepare' or info.st_ino != saved['inode'] or info.st_dev != saved['device']:
                 raise ValueError('Interrupted workspace preparation requires its original owned image')
-            command('/usr/bin/fallocate', '-l', str(plan['backing']['bytes']), str(backing))
-            signature = command('/usr/sbin/blkid', '-p', '-o', 'export', str(backing), allowed=(0, 2))
+            run('/usr/bin/fallocate', '-l', str(plan['backing']['bytes']), str(backing))
+            signature = run('/usr/sbin/blkid', '-p', '-o', 'export', str(backing), allowed=(0, 2))
             if signature.returncode == 2:
-                command('/usr/sbin/mkfs.ext4', '-q', '-U', plan['backing']['uuid'], '-O', 'project,quota',
+                run('/usr/sbin/mkfs.ext4', '-q', '-U', plan['backing']['uuid'], '-O', 'project,quota',
                     '-E', 'quotatype=prjquota,nodiscard', str(backing))
             else:
                 values = dict(line.split('=', 1) for line in signature.stdout.splitlines() if '=' in line)
@@ -222,18 +225,18 @@ def operate(plan, action, restoration=None):
         if backing.stat().st_size != plan['backing']['bytes']:
             raise ValueError('Workspace backing size changed')
         loop = plan['backing']['loopDevice']
-        attached = command('/usr/sbin/losetup', '--json', '--list', '--output', 'NAME,BACK-FILE').stdout
+        attached = run('/usr/sbin/losetup', '--json', '--list', '--output', 'NAME,BACK-FILE').stdout
         entries = json.loads(attached)['loopdevices']
         current = [entry for entry in entries if entry['name'] == loop]
         aliases = [entry for entry in entries if entry['back-file'] == str(backing)]
         if current and (len(current) != 1 or current[0]['back-file'] != str(backing)) or len(aliases) > 1 or aliases and aliases[0]['name'] != loop:
             raise ValueError('Workspace loop device or image is already used elsewhere')
         if action == 'unmount':
-            signature = command('/usr/sbin/blkid', '-p', '-s', 'UUID', '-o', 'value', str(backing)).stdout.strip()
+            signature = run('/usr/sbin/blkid', '-p', '-s', 'UUID', '-o', 'value', str(backing)).stdout.strip()
             if signature != plan['backing']['uuid']:
                 raise ValueError('Workspace filesystem UUID changed')
             mounted = mount_record(pool)
-            references = command('/usr/bin/findmnt', '--json', '--list', '--source', loop, '--output', 'TARGET', allowed=(0, 1))
+            references = run('/usr/bin/findmnt', '--json', '--list', '--source', loop, '--output', 'TARGET', allowed=(0, 1))
             targets = [entry['target'] for entry in json.loads(references.stdout)['filesystems']] if references.returncode == 0 else []
             if targets != ([str(pool)] if mounted else []):
                 raise ValueError('Workspace loop has an unexpected mount reference')
@@ -241,20 +244,20 @@ def operate(plan, action, restoration=None):
                 if not current or mounted['source'] != loop or mounted['fstype'] != 'ext4' or mounted['uuid'] != signature:
                     raise ValueError('Refusing to unmount an unexpected filesystem')
                 device = str(pool.stat().st_dev)
-                command(plan['helper']['path'], 'inspect', str(pool), device)
-                command(plan['helper']['path'], 'backing', str(pool), device, str(backing), loop, str(plan['backing']['bytes']))
-                command('/bin/sync', '-f', str(pool))
+                run(plan['helper']['path'], 'inspect', str(pool), device)
+                run(plan['helper']['path'], 'backing', str(pool), device, str(backing), loop, str(plan['backing']['bytes']))
+                run('/bin/sync', '-f', str(pool))
                 # Our own directory FD would keep the mount busy. The data
                 # volume lock continues to exclude other storage helpers.
                 if pool_descriptor is not None:
                     os.close(pool_descriptor); pool_descriptor = None
-                command('/bin/umount', str(pool))
-            references = command('/usr/bin/findmnt', '--json', '--source', loop, '--output', 'TARGET', allowed=(0, 1))
+                run('/bin/umount', str(pool))
+            references = run('/usr/bin/findmnt', '--json', '--source', loop, '--output', 'TARGET', allowed=(0, 1))
             if mount_record(pool) or references.returncode == 0:
                 raise ValueError('Workspace loop still has mounted references')
             if current:
-                command('/usr/sbin/losetup', '--detach', loop)
-            remaining = json.loads(command('/usr/sbin/losetup', '--json', '--list', '--output', 'NAME,BACK-FILE').stdout)['loopdevices']
+                run('/usr/sbin/losetup', '--detach', loop)
+            remaining = json.loads(run('/usr/sbin/losetup', '--json', '--list', '--output', 'NAME,BACK-FILE').stdout)['loopdevices']
             if any(entry['name'] == loop or entry['back-file'] == str(backing) for entry in remaining):
                 raise ValueError('Workspace loop remains attached; do not capture it')
             with backing.open('rb') as image:
@@ -264,12 +267,12 @@ def operate(plan, action, restoration=None):
         if not current:
             if action == 'inspect':
                 raise ValueError('Workspace image is not attached')
-            command('/usr/sbin/losetup', loop, str(backing))
+            run('/usr/sbin/losetup', loop, str(backing))
         queue = Path('/sys/block') / Path(loop).name / 'queue/discard_max_bytes'
         if action != 'inspect': queue.write_text('0\n')
         if queue.read_text().strip() != '0':
             raise ValueError('Workspace discard must be disabled')
-        actual_uuid = command('/usr/sbin/blkid', '-p', '-s', 'UUID', '-o', 'value', loop).stdout.strip()
+        actual_uuid = run('/usr/sbin/blkid', '-p', '-s', 'UUID', '-o', 'value', loop).stdout.strip()
         if actual_uuid != plan['backing']['uuid']:
             raise ValueError('Workspace filesystem UUID changed')
         mounted = mount_record(pool)
@@ -280,12 +283,12 @@ def operate(plan, action, restoration=None):
             pool.mkdir(mode=0o711, exist_ok=True); protected(pool, True)
             if any(pool.iterdir()):
                 raise ValueError('Refusing to cover an occupied workspace mount directory')
-            command('/bin/mount', '-t', 'ext4', '-o', 'nodev,nosuid,prjquota', loop, str(pool))
+            run('/bin/mount', '-t', 'ext4', '-o', 'nodev,nosuid,prjquota', loop, str(pool))
             pool.chmod(0o711)
         device = str(pool.stat().st_dev)
         helper = plan['helper']['path']
-        observation = json.loads(command(helper, 'inspect', str(pool), device).stdout)
-        allocation = json.loads(command(helper, 'backing', str(pool), device, str(backing), loop, str(plan['backing']['bytes'])).stdout)
+        observation = json.loads(run(helper, 'inspect', str(pool), device).stdout)
+        allocation = json.loads(run(helper, 'backing', str(pool), device, str(backing), loop, str(plan['backing']['bytes'])).stdout)
         free = os.statvfs(volume)
         if free.f_bavail * free.f_frsize < plan['reserveBytes']:
             raise ValueError('Data volume no longer has its required service reserve')

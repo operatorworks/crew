@@ -1,10 +1,11 @@
+import { lookupBrokerArchive } from "./job-broker-history-lookup.ts";
 import { constants, fstatSync, readFileSync } from "node:fs";
 import { lstat, mkdir, open, readlink, realpath, rename, statfs, unlink, type FileHandle } from "node:fs/promises";
 import { isAbsolute } from "node:path";
 import { z } from "zod";
 import { canonicalDigest } from "./canonical-json.ts";
 import { brokerIntent, brokerRegistryIdentity, brokerTarget } from "./job-broker-contract.ts";
-import { brokerArchiveAlias, brokerArchiveAliasMatchesReceipt, brokerColdReceipt, brokerHistoryPolicy, brokerPrivateRegistry } from "./job-broker-history-contract.ts";
+import { brokerArchiveAlias, brokerColdReceipt, brokerHistoryPolicy, brokerPrivateRegistry } from "./job-broker-history-contract.ts";
 import { pushReadPermissionTarget, pushReadbackPolicy } from "./job-publication-readback-contract.ts";
 
 const configuration = brokerRegistryIdentity.extend({ directory: z.string().refine(value => isAbsolute(value) && value !== "/"),
@@ -135,16 +136,9 @@ export class BrokerArchive {
       directory => this.readJson({ kind: "immutable", parent: directory.fd, name: `${id}.json`, maximum, mode: 0o400 })) }; }
     catch (error) { if (absent(error)) return { kind: "absent" }; throw error; }
   }
-  private async lookup(namespace: "operations" | "physical", id: string) {
-    const found = await this.read(namespace, id, brokerHistoryPolicy.aliasBytes); if (found.kind === "absent") return null;
-    const alias = brokerArchiveAlias.parse(found.value), key = alias.member.kind === "original" ?
-      (namespace === "operations" ? alias.original.operationId : alias.original.attemptId) : alias.member.target.probeId;
-    if (uuid.parse(key) !== id || namespace === "operations" && alias.member.kind !== "original" ||
-        !same(alias.identity, brokerRegistryIdentity.strip().parse(this.config))) return hold();
-    const value = await this.read("receipts", uuid.parse(alias.original.operationId), brokerHistoryPolicy.coldReceiptBytes);
-    if (value.kind === "absent") return hold();
-    const receipt = brokerColdReceipt.parse(value.value); if (!brokerArchiveAliasMatchesReceipt(alias, receipt)) return hold();
-    return { alias, receipt };
+  private lookup(namespace: "operations" | "physical", id: string) {
+    return lookupBrokerArchive({ identity: brokerRegistryIdentity.strip().parse(this.config), namespace, id,
+      read: (namespace, id, maximum) => this.read(namespace, id, maximum) });
   }
   lookupOperation(input: unknown) { const id = uuid.parse(input); return this.serial(() => this.lookup("operations", id)); }
   lookupPhysical(input: unknown) { const id = uuid.parse(input); return this.serial(() => this.lookup("physical", id)); }

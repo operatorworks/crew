@@ -24,6 +24,7 @@ import { brokerPrivateRegistry, brokerPublicRegistry, brokerRegistryGrowthBytes,
 import { brokerOriginalRemovalPlan, brokerOriginalRemovalCertificate } from "./job-broker-original-removal-contract.ts";
 import { brokerRetirementInspection } from "./job-broker-retirement-inspection.ts";
 import type { BrokerLaunchFence } from "./job-broker-launch-fence.ts";
+import { brokerHistoryKeyIdentity, brokerHistoryReceiptKeys, collectBrokerHistoryFacts, validateBrokerHistoryFacts, type BrokerHistoryQuery, type BrokerHistoryFact } from "./job-broker-history-lookup.ts";
 import { BrokerArchive, BrokerArchiveRefused } from "./job-broker-archive.ts";
 import { BrokerWatchJournal } from "./job-watch-journal.ts";
 
@@ -40,12 +41,6 @@ export type BrokerOriginalObservation = { kind: "retained"; attempt: BrokerAttem
   { kind: "absent"; attempt: Receipt["attempt"]; certificate: Extract<GcPhase, { kind: "absent" }>["certificate"] } |
   { kind: "publishing"; attempt: Receipt["attempt"]; publication: Extract<GcPhase, { kind: "publishing" }> } |
   { kind: "archived"; attempt: Receipt["attempt"]; receipt: Receipt };
-type HistoryQuery = { kind: "original"; target: z.infer<typeof brokerTarget> } | { kind: "read"; target: z.infer<typeof pushReadTarget> };
-type HistoryKey = { kind: "operation" | "physical"; id: string };
-type HistoryFact = { key: HistoryKey; value: Awaited<ReturnType<BrokerArchive["lookupPhysical"]>> };
-const keyIdentity = (key: HistoryKey) => `${key.kind}:${key.id}`;
-const receiptKeys = (receipt: Receipt): HistoryKey[] => [{ kind: "operation", id: receipt.attempt.operationId },
-  ...brokerAttemptIds({ attempts: [receipt.attempt] }).map(id => ({ kind: "physical", id } satisfies HistoryKey))];
 export class BrokerStateRefused extends Error {
   readonly code: z.infer<typeof brokerRefusalCode>;
   constructor(code: BrokerStateRefused["code"]) { super(code); this.name = "BrokerStateRefused"; this.code = code; }
@@ -154,54 +149,18 @@ export class BrokerState {
     const next = this.tail.then(async () => { await this.verify(); return run(); });
     this.tail = next.then(() => {}, () => {}); return next;
   }
-  private async coldFacts(query: HistoryQuery) {
+  private async coldFacts(query: BrokerHistoryQuery) {
     if (!this.archive) { await this.noHistory(); return []; }
-    const archive = this.archive, target = query.kind === "original" ? query.target : query.target.original;
-    const keys: HistoryKey[] = [{ kind: "operation", id: target.operationId }, { kind: "physical", id: target.attemptId },
-      ...query.kind === "read" ? [{ kind: "physical", id: query.target.probeId } satisfies HistoryKey] : []];
-    const facts = new Map<string, HistoryFact>();
-    const read = async (key: HistoryKey) => {
-      const name = keyIdentity(key), prior = facts.get(name); if (prior) return prior;
-      const value = key.kind === "operation" ? await archive.lookupOperation(key.id) : await archive.lookupPhysical(key.id);
-      const fact = { key, value }; facts.set(name, fact); return fact;
-    };
-    try {
-      const roots: Receipt[] = [];
-      for (const key of keys) { const found = await read(key); if (found.value) roots.push(found.value.receipt); }
-      // Only the bounded query roots are followed. A conflicting closure cannot
-      // make us traverse a graph of unrelated history.
-      for (const receipt of roots) for (const key of receiptKeys(receipt)) {
-        const fact = await read(key);
-        if (fact.value && canonicalDigest(fact.value.receipt) !== canonicalDigest(receipt)) return hold();
-      }
-      return [...facts.values()];
-    } catch (error) {
-      if (error instanceof BrokerArchiveRefused) return refuse(error.code);
-      return hold();
-    }
+    try { return await collectBrokerHistoryFacts(query, this.archive); }
+    catch (error) { if (error instanceof BrokerArchiveRefused) return refuse(error.code); return hold(); }
   }
-  private validateCold(facts: HistoryFact[]) {
-    const receipts = new Map<string, Receipt>();
-    for (const fact of facts) if (fact.value) receipts.set(canonicalDigest(fact.value.receipt), fact.value.receipt);
-    for (const [digest, receipt] of receipts) {
-      const physical = brokerAttemptIds({ attempts: [receipt.attempt] });
-      if (new Set(physical).size !== physical.length) return hold();
-      const overlapping = this.value.attempts.filter(attempt => attempt.operationId === receipt.attempt.operationId ||
-        brokerAttemptIds({ attempts: [attempt] }).some(id => physical.includes(id)));
-      const hot = overlapping[0], slot = hot && this.value.retiring.find(slot => slot.target.attemptId === hot.attemptId);
-      const publishing = overlapping.length === 1 && canonicalDigest(hot) === canonicalDigest(receipt.attempt) &&
-        slot?.phase.kind === "publishing" && slot.phase.archiveDigest === digest;
-      if (overlapping.length && !publishing) return hold();
-      for (const key of receiptKeys(receipt)) {
-        const fact = facts.find(fact => keyIdentity(fact.key) === keyIdentity(key));
-        if (!fact || !fact.value && !publishing || fact.value && canonicalDigest(fact.value.receipt) !== digest) return hold();
-      }
-    }
-    return [...receipts.values()];
+  private validateCold(facts: BrokerHistoryFact[]) {
+    try { return validateBrokerHistoryFacts(facts, this.value); }
+    catch { return hold(); }
   }
   /** Capture and commit are short State turns. No history I/O or retry holds
    * this queue or either dispatcher's native-launch admission. */
-  private async historical<T>(query: HistoryQuery, decide: (receipts: Receipt[]) => Promise<T>): Promise<T> {
+  private async historical<T>(query: BrokerHistoryQuery, decide: (receipts: Receipt[]) => Promise<T>): Promise<T> {
     for (;;) {
       const revision = await this.serial(async () => this.value.revision);
       const facts = await this.coldFacts(query);
@@ -335,8 +294,8 @@ export class BrokerState {
         if (!slot || !attempt || canonicalDigest(slot) !== canonicalDigest(frozen.publication) ||
             canonicalDigest(attempt) !== canonicalDigest(frozen.receipt.attempt)) return hold();
         this.validateCold(facts);
-        for (const key of receiptKeys(frozen.receipt)) {
-          const fact = facts.find(fact => keyIdentity(fact.key) === keyIdentity(key));
+        for (const key of brokerHistoryReceiptKeys(frozen.receipt)) {
+          const fact = facts.find(fact => brokerHistoryKeyIdentity(fact.key) === brokerHistoryKeyIdentity(key));
           if (!fact?.value || canonicalDigest(fact.value.receipt) !== canonicalDigest(frozen.receipt)) return hold();
         }
         await this.persist({ ...this.value, attempts: this.value.attempts.filter(value => value !== attempt), retiring: this.value.retiring.filter(value => value !== slot) });

@@ -15,6 +15,7 @@ python3 /opt/crew-owned-proof/accounts.py --root / --apply
 python3 /opt/crew-owned-proof/accounts.py --root / --apply
 python3 /opt/crew-owned-proof/temporal-credentials.py
 python3 /opt/crew-owned-proof/storage.py
+python3 /opt/crew-owned-proof/storage-lock.py
 python3 /opt/crew-owned-proof/rootless.py --subuid-start 1048576 --subgid-start 1048576 --apply
 python3 /opt/crew-owned-proof/rootless.py --subuid-start 1048576 --subgid-start 1048576 --apply
 runtime=$(python3 -c 'import json;print(json.load(open("/var/lib/crew/deployment.json"))["runtime"])')
