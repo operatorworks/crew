@@ -36,10 +36,13 @@ export class BrokerCleanupRefused extends BrokerStateRefused {
     const describe = (value: unknown, depth: number): Array<{ origins: string[] }> => {
       if (value instanceof BrokerCleanupRefused && depth < 3)
         return value.failures.slice(0, 16).flatMap(failure => describe(failure, depth + 1)).slice(0, 16);
-      const origins = value instanceof Error && typeof value.stack === "string" ? value.stack.split("\n").slice(1).flatMap(frame => {
-        const match = /\b(src\/service\/[A-Za-z0-9._-]+\.ts):(\d+):\d+/.exec(frame);
+      if (!(value instanceof Error) || typeof value.stack !== "string") return [{ origins: [] }];
+      const header = Error.prototype.toString.call(value) + "\n";
+      if (!value.stack.startsWith(header)) return [{ origins: [] }];
+      const origins = value.stack.slice(header.length).split("\n").flatMap(frame => {
+        const match = /^\s+at .*(?:[/(])?(src\/service\/[A-Za-z0-9._-]+\.ts):(\d+):\d+\)?$/.exec(frame);
         return match ? [`${match[1]}:${match[2]}`] : [];
-      }).slice(0, 3) : [];
+      }).slice(0, 3);
       return [{ origins }];
     };
     return describe(this, 0);

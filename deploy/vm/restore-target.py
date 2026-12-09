@@ -264,6 +264,50 @@ def captured_plan(stage, configuration, path):
     raise ValueError('Captured workspace plan is missing')
 
 
+def copy_workspace_image(root, volume, source, image, reserve_bytes, copy_record):
+    temporary = volume / ('.restore-image-' + root.name)
+    intent_path = root / 'workspace-copy-intent.json'
+    intent = {'temporary': str(temporary), 'imageSha256': image['sha256']}
+    if not intent_path.exists():
+        require(not temporary.exists() and not temporary.is_symlink())
+    immutable(intent_path, intent)
+    if temporary.exists() or temporary.is_symlink():
+        info = files.protected(temporary, private=True)
+        require(info.st_nlink == 1)
+        complete = info.st_size == image['bytes'] and info.st_blocks * 512 >= info.st_size and digest(temporary) == image['sha256']
+        if not complete:
+            temporary.unlink()
+            sync(volume)
+    else:
+        complete = False
+    if complete:
+        with files.read_file(temporary) as retained:
+            os.fsync(retained.fileno())
+    else:
+        free = os.statvfs(volume)
+        require(free.f_bavail * free.f_frsize >= image['bytes'] + reserve_bytes)
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, 'wb') as stream, files.read_file(source) as original:
+            os.posix_fallocate(stream.fileno(), 0, image['bytes'])
+            remaining = image['bytes']
+            hashed = hashlib.sha256()
+            while remaining:
+                data = original.read(min(MIB, remaining))
+                require(data)
+                stream.write(data)
+                hashed.update(data)
+                remaining -= len(data)
+            require(original.read(1) == b'' and hashed.hexdigest() == image['sha256'])
+            stream.flush()
+            os.fsync(stream.fileno())
+            info = os.fstat(stream.fileno())
+            require(info.st_size == image['bytes'] and info.st_blocks * 512 >= info.st_size)
+    # Publish the inode receipt only after the verified copy and its directory
+    # entry are durable. The intent makes a persisted copy reusable on retry.
+    sync(volume)
+    immutable(copy_record, {'temporary': str(temporary), 'device': info.st_dev, 'inode': info.st_ino})
+
+
 def restore_workspace(root, stage, layout, plan_path):
     plan = workspace.read_plan(plan_path)
     original = captured_plan(stage, layout['archives']['configuration']['metadata'], plan_path)
@@ -283,25 +327,8 @@ def restore_workspace(root, stage, layout, plan_path):
         if not copy_record.exists():
             require(not backing.exists() and not backing.is_symlink() and not (volume / '.crew-workspace-storage.json').exists())
             require(workspace.mount_record(Path(plan['poolPath'])) is None)
-            free = os.statvfs(volume); require(free.f_bavail * free.f_frsize >= image['bytes'] + plan['reserveBytes'])
-            with tempfile.NamedTemporaryFile(dir=volume, prefix='.restore-image-', delete=False) as stream:
-                temporary = Path(stream.name)
-                try:
-                    os.posix_fallocate(stream.fileno(), 0, image['bytes'])
-                    with files.read_file(stage / 'native/workspace/image.ext4') as source:
-                        remaining = image['bytes']; hashed = hashlib.sha256()
-                        while remaining:
-                            data = source.read(min(MIB, remaining)); require(data)
-                            stream.write(data); hashed.update(data); remaining -= len(data)
-                        require(source.read(1) == b'' and hashed.hexdigest() == image['sha256'])
-                    stream.flush(); os.fsync(stream.fileno()); info = os.fstat(stream.fileno())
-                    require(info.st_size == image['bytes'] and info.st_blocks * 512 >= info.st_size)
-                    # The receipt can survive loss of the temporary filename
-                    # unless the directory entry is durable first.
-                    sync(volume)
-                    immutable(copy_record, {'temporary': str(temporary), 'device': info.st_dev, 'inode': info.st_ino})
-                finally:
-                    if not copy_record.exists(): temporary.unlink(missing_ok=True)
+            image_input = stage / 'native/workspace/image.ext4'
+            copy_workspace_image(root, volume, image_input, image, plan['reserveBytes'], copy_record)
         copy = root_json(copy_record); temporary = Path(copy['temporary'])
         if backing.exists():
             require(not temporary.exists() and not temporary.is_symlink())

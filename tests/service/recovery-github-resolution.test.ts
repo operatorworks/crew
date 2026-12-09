@@ -11,7 +11,7 @@ import type { z } from "zod";
 import { JobCommands } from "../../src/service/job-commands.ts";
 
 const repository={host:"github.com",owner:"owned-fixture",name:"repository"};
-async function fixture(t:Parameters<typeof controllerFixture>[0], options: {forged?: boolean} = {}) {
+async function fixture(t:Parameters<typeof controllerFixture>[0], options: {forged?: boolean; withoutInventory?: boolean} = {}) {
   const db=await controllerFixture(t);await db.controller().tick(db.key,db.context);
   const commandId=randomUUID();
   await db.auth.within(db.actor.header,(connection,actor)=>db.jobs.admit(connection,actor,db.key.jobId,
@@ -41,8 +41,8 @@ async function fixture(t:Parameters<typeof controllerFixture>[0], options: {forg
   const inspect=async()=>{reads++;return observed;};
   const f=await controlledRestore(t,db.pool);await f.accept();const history=await f.historyBinding();
   await f.recovery.bindRestoredHistory(history,async()=>history.observations);
-  const inventory=await f.recovery.inventoryRestoredGitHub(plan,inspect);
-  const request={disposition:"retain_remote_stop_jobs",inventoryDigest:inventory.inventoryDigest,plan};
+  const inventory=options.withoutInventory?null:await f.recovery.inventoryRestoredGitHub(plan,inspect);
+  const request={disposition:"retain_remote_stop_jobs",inventoryDigest:inventory?.inventoryDigest,plan};
   return {...db,...f,untouched,lost,forgedLost,member,observed,inspect,request,reads:()=>reads};
 }
 
@@ -103,17 +103,18 @@ test("application SQL cannot append a resolution or reserve identities while hel
   try{
     await db.query(`CREATE ROLE ${role}`);
     await db.query(`GRANT USAGE ON SCHEMA birbcrew_ts TO ${role}`);
-    await db.query(`GRANT SELECT,UPDATE ON birbcrew_ts.recovery_runs TO ${role}`);
+    await db.query(`GRANT SELECT,INSERT ON birbcrew_ts.recovery_github_reviews TO ${role}`);
     await db.query(`GRANT SELECT,INSERT,UPDATE,DELETE,TRUNCATE ON birbcrew_ts.recovery_reserved_jobs TO ${role}`);
+    const accepted=await f.recovery.acceptedRestore();assert(accepted);
     await db.query(`SET SESSION AUTHORIZATION ${role}`);
-    await assert.rejects(db.query("UPDATE birbcrew_ts.recovery_runs SET github_resolutions=github_resolutions||jsonb_build_array($1::jsonb)",
-      [JSON.stringify({...f.request,acceptanceKey:(await f.recovery.acceptedRestore())?.key,stoppedJobIds:[f.lost]})]),{code:"42501"});
+    await assert.rejects(db.query("INSERT INTO birbcrew_ts.recovery_github_reviews(generation,acceptance_key,kind,receipt) VALUES($1,$2,'resolution',$3)",
+      [f.manifest.generation,accepted.key,JSON.stringify({...f.request,acceptanceKey:accepted.key,stoppedJobIds:[f.lost]})]),{code:"42501"});
     await assert.rejects(db.query("INSERT INTO birbcrew_ts.recovery_reserved_jobs VALUES($1,$2,$3,$4)",
       [f.lost,f.manifest.generation,"untrusted",f.request.inventoryDigest]),{code:"42501"});
     await assert.rejects(db.query("TRUNCATE birbcrew_ts.recovery_reserved_jobs"),{code:"42501"});
   }finally{
     await db.query("RESET SESSION AUTHORIZATION");
-    await db.query(`REVOKE ALL ON birbcrew_ts.recovery_reserved_jobs,birbcrew_ts.recovery_runs FROM ${role}`);
+    await db.query(`REVOKE ALL ON birbcrew_ts.recovery_reserved_jobs,birbcrew_ts.recovery_github_reviews FROM ${role}`);
     await db.query(`REVOKE USAGE ON SCHEMA birbcrew_ts FROM ${role}`);await db.query(`DROP ROLE ${role}`);db.release();
   }
 });
@@ -126,4 +127,27 @@ test("repository inventory cannot stop an unbound job or reserve a fork's claime
   assert.equal((await f.store.transaction(db=>f.jobs.get(db,f.key.ownerId,f.untouched))).desired,"running");
   assert.equal((await f.pool.query("SELECT 1 FROM birbcrew_ts.recovery_reserved_jobs WHERE job_id=ANY($1::uuid[])",
     [[f.forgedLost,f.untouched]])).rowCount,0);
+});
+
+test("multiple large valid resolutions retain history without blocking the latest review",async t=>{
+  const f=await fixture(t,{withoutInventory:true});
+  // The same authenticated plan can outlive several matching decisions as
+  // current remote observations change while the target is held.
+  const expected=f.request.plan[0],job=expected.jobs[0];
+  const operationId=randomUUID(),contentDigest="a".repeat(64);
+  const replies=Array.from({length:4700},(_,index)=>({id:index+1,operationId,contentDigest}));
+  const pulls=Array.from({length:5},(_,index)=>({id:index+1,number:index+1,operationId,contentDigest,replies}));
+  const plan=[{...expected,jobs:[{...job,pulls}]}];
+  const acceptance=await f.recovery.acceptedRestore();assert(acceptance);
+  assert.ok(Buffer.byteLength(JSON.stringify(plan))>3*1024**2);
+  for(const sha of ["a","b","c"]){
+    f.observed.branches[0].object.sha=sha.repeat(40);
+    const latest=await f.recovery.inventoryRestoredGitHub(plan,f.inspect);
+    await f.recovery.resolveRestoredGitHub({...f.request,inventoryDigest:latest.inventoryDigest,plan},f.inspect);
+  }
+  const {rows:[row]}=await f.pool.query(`SELECT count(*)::int AS count FROM birbcrew_ts.recovery_github_reviews
+    WHERE acceptance_key=$1 AND kind='resolution'`,[acceptance.key]);
+  assert.equal(row.count,3);
+  await f.recovery.resume(f.hooks,f.manifest,f.inspect);
+  assert.equal((await f.job()).execution.kind,"stopped");
 });

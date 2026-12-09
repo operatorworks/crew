@@ -14,14 +14,10 @@ args = parser.parse_args()
 binary = shutil.which(args.terraform)
 if not binary:
     parser.error('Terraform 1.17.3 is required')
-version = json.loads(subprocess.check_output([binary, 'version', '-json']))
-if version['terraform_version'] != '1.17.3':
-    parser.error('Use the pinned Terraform 1.17.3')
-
 repository = Path(__file__).resolve().parents[2]
 module = Path('infra/digitalocean')
 env = {key: value for key, value in os.environ.items()
-       if not key.startswith(('TF_VAR_', 'TF_CLI_ARGS')) and key not in ('TF_DATA_DIR', 'TF_WORKSPACE')}
+       if not key.startswith('TF_')}
 sentinels = {
     'DIGITALOCEAN_TOKEN': 'CREW_FIXTURE_SECRET_SENTINEL_DO',
     'SPACES_ACCESS_KEY_ID': 'CREW_FIXTURE_SECRET_SENTINEL_SPACES_ID',
@@ -31,6 +27,12 @@ env.update(sentinels)
 with tempfile.TemporaryDirectory(prefix='crew-infra-fixture-') as directory:
     fixture = Path(directory)
     root = fixture / module
+    cli_config = fixture / 'mock.tfrc'
+    cli_config.write_text('disable_checkpoint = true\n')
+    env['TF_CLI_CONFIG_FILE'] = str(cli_config)
+    version = json.loads(subprocess.check_output([binary, 'version', '-json'], env=env))
+    if version['terraform_version'] != '1.17.3':
+        parser.error('Use the pinned Terraform 1.17.3')
     # Preserve the module's relative path to its package pins. Copy only
     # checked-in inputs; the fixture has no local operator config or state.
     inputs = [module / name for name in ('versions.tf', 'variables.tf', 'main.tf', 'outputs.tf',

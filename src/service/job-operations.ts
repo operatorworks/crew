@@ -64,11 +64,19 @@ const linkedOrigin = z.strictObject({ kind: z.literal("owner_linked"), commandId
   scopeArtifactId: uuid, scopeDigest: digest, cleanupDigest: digest });
 const linkedOperation = identity.extend({ origin: linkedOrigin });
 const assignedOperation = z.union([nativeOperation,linkedOperation.extend({ generation, state: z.union([dispatched, uncertain, completed]) })]);
+const ownerStop = z.strictObject({ reason: z.literal("owner_stop"), commandId: uuid });
+const restoreStop = z.strictObject({ reason: z.literal("installation_restore"), inventoryDigest: digest });
+const cancelledAt = z.iso.datetime();
+export const linkedCancellationOutcome = z.discriminatedUnion("reason", [
+  ownerStop.extend({ kind: z.literal("not_dispatched"), cancelledAt }),
+  restoreStop.extend({ kind: z.literal("not_dispatched"), cancelledAt }),
+]);
+const linkedCancellation = z.discriminatedUnion("reason", [
+  ownerStop.extend({ kind: z.literal("cancelled_unstarted"), cancelledAt }),
+  restoreStop.extend({ kind: z.literal("cancelled_unstarted"), cancelledAt }),
+]);
 const operation = z.union([assignedOperation,
-  linkedOperation.extend({ generation: z.null(), state: z.discriminatedUnion("kind", [
-    z.strictObject({ kind: z.literal("authorized") }),
-    z.strictObject({ kind: z.literal("cancelled_unstarted"), reason: z.literal("owner_stop"), commandId:uuid, cancelledAt:z.iso.datetime() }),
-  ]) }),
+  linkedOperation.extend({ generation: z.null(), state: z.union([z.strictObject({ kind: z.literal("authorized") }), linkedCancellation]) }),
 ]).refine(value => {
   const { descriptor } = jobOperationDescriptor(value.kind);
   return value.backend === descriptor.backend && value.capability === descriptor.capability;
@@ -528,18 +536,29 @@ export class JobOperations {
     return receipt;
   }
   async cancelLinked(db:PoolClient,input:unknown) {
-    const value=z.strictObject({ownerId,jobId:uuid,operationId:uuid,commandId:uuid}).parse(input);await this.lockJob(db,value);
+    const key = z.strictObject({ ownerId, jobId: uuid, operationId: uuid });
+    const value = z.union([key.extend({ commandId: uuid }), key.extend({ inventoryDigest: digest })]).parse(input);
+    await this.lockJob(db,value);
     const saved=await this.read(db,value.ownerId,value.operationId);
     if(saved.jobId!==value.jobId || saved.origin.kind!=="owner_linked" || saved.generation!==null)throw new OperationRefused("operation_conflict");
+    const authority = "commandId" in value
+      ? ownerStop.parse({ reason: "owner_stop", commandId: value.commandId })
+      : restoreStop.parse({ reason: "installation_restore", inventoryDigest: value.inventoryDigest });
     if(saved.state.kind==="cancelled_unstarted") {
-      if(saved.state.commandId!==value.commandId)throw new OperationRefused("operation_conflict");return saved;
+      const {kind: _, cancelledAt: __, ...prior}=saved.state;
+      if(canonicalDigest(prior)!==canonicalDigest(authority))throw new OperationRefused("operation_conflict");
+      return saved;
     }
-    const {rows:[command]}=await db.query("SELECT payload,receipt FROM birbcrew_ts.job_commands WHERE owner_id=$1 AND job_id=$2 AND command_id=$3",[value.ownerId,value.jobId,value.commandId]);
-    const action=jobActionSchema.parse(command?.payload),receipt=commandReceiptSchema.parse(command?.receipt);
-    const {rows:[row]}=await db.query("SELECT state FROM birbcrew_ts.coding_jobs WHERE owner_id=$1 AND job_id=$2",[value.ownerId,value.jobId]);
-    if(saved.state.kind!=="authorized" || action.kind!=="stop" || !["admitted","applied"].includes(receipt.outcome.kind) ||
-      receipt.payloadDigest!==canonicalDigest(action) || jobSchema.parse(row.state).desired!=="stopped")throw new OperationRefused("operation_conflict");
-    await db.query("UPDATE birbcrew_ts.job_operations SET state=$2 WHERE operation_id=$1",[saved.operationId,JSON.stringify({kind:"cancelled_unstarted",reason:"owner_stop",commandId:value.commandId,cancelledAt:new Date().toISOString()})]);
+    if ("commandId" in value) {
+      const {rows:[command]}=await db.query("SELECT payload,receipt FROM birbcrew_ts.job_commands WHERE owner_id=$1 AND job_id=$2 AND command_id=$3",[value.ownerId,value.jobId,value.commandId]);
+      const action=jobActionSchema.parse(command?.payload),receipt=commandReceiptSchema.parse(command?.receipt);
+      if(action.kind!=="stop" || !["admitted","applied"].includes(receipt.outcome.kind) ||
+        receipt.payloadDigest!==canonicalDigest(action))throw new OperationRefused("operation_conflict");
+    }
+    // The operation trigger verifies stopped intent and the exact device
+    // command or accepted operator reservation before admitting cancellation.
+    const cancelledState=linkedCancellation.parse({...authority,kind:"cancelled_unstarted",cancelledAt:new Date().toISOString()});
+    await db.query("UPDATE birbcrew_ts.job_operations SET state=$2 WHERE operation_id=$1",[saved.operationId,JSON.stringify(cancelledState)]);
     const cancelled=await this.read(db,value.ownerId,value.operationId);
     await appendToolObservation(db,cancelled);
     return cancelled;

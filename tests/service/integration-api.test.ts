@@ -4,7 +4,7 @@ import { ajv, gatewayFixture, openApi, responseValidator, validateResponse } fro
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { routes, jobRoutes, deviceRoutes, modelRoutes, capabilitiesSchema } from "@birbcrew/client/contract";
+import { routes, capabilitiesSchema } from "@birbcrew/client/contract";
 import { once } from "node:events";
 import { connect as connectTcp, createServer as createTcpServer, type Socket } from "node:net";
 import { setTimeout as delay } from "node:timers/promises";
@@ -785,7 +785,7 @@ test("published OpenAPI accepts real core gateway responses and keeps request bo
   await check("closeConversation",`/v1/conversations/${erasureKey.conversationId}/close`,{});
   const erased=await fetch(f.endpoint+`/v1/conversations/${erasureKey.conversationId}/content`,{method:"DELETE",headers:{Authorization:"Bearer "+f.token}});
   assert.equal(erased.status,200);await validateResponse("eraseConversationContent",erased);checked.add("eraseConversationContent");
-  assert.deepEqual([...checked].sort(), Object.keys(routes).filter(name => !(name in {...jobRoutes,...deviceRoutes,...modelRoutes})).sort());
+  assert.deepEqual([...checked].sort(), Object.entries(routes).filter(([, route]) => !("native" in route)).map(([name]) => name).sort());
 
   const validateMember = responseValidator("createMember", 201);
   assert.equal(validateMember({ ...member, futureField: { value: true } }), true);

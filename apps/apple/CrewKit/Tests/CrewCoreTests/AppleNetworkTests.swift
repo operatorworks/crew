@@ -16,13 +16,13 @@ private struct FixtureVault: CrewCredentialVault {
     func remove(endpoint: CrewEndpoint) async throws { throw CrewFailure.conflict }
 }
 
-private func waitFor(_ condition: () async throws -> Bool) async throws {
+private func waitFor(_ label: String, _ condition: () async throws -> Bool) async throws {
     let deadline = ContinuousClock.now + .seconds(10)
     repeat {
         if try await condition() { return }
         try await Task.sleep(for: .milliseconds(20))
     } while ContinuousClock.now < deadline
-    Issue.record("Timed out waiting for owned loopback evidence")
+    Issue.record("Timed out waiting for \(label)")
     throw CrewFailure.unavailable
 }
 
@@ -51,7 +51,7 @@ private final class LoopbackFixture {
             process.arguments = ["python3", script.path, directory.path, mode]
             try process.run()
             let portsFile = directory.appending(path: "ports.json")
-            try await waitFor { FileManager.default.fileExists(atPath: portsFile.path) || !process.isRunning }
+            try await waitFor("owned server startup") { FileManager.default.fileExists(atPath: portsFile.path) || !process.isRunning }
             let ports = try JSONDecoder().decode([Int].self, from: Data(contentsOf: portsFile))
             let port = try #require(ports.first)
             let receiverPort = try #require(ports.last)
@@ -80,7 +80,7 @@ private final class LoopbackFixture {
     }
 
     func awaitEvent(_ kind: String) async throws {
-        try await waitFor {
+        try await waitFor("loopback event \(kind)") {
             let records = try events()
             if records.contains(where: { $0.kind == "close_timeout" || $0.kind == "unexpected_bytes" }) {
                 Issue.record("The client did not close its owned stream")
@@ -139,7 +139,8 @@ private actor StreamProgress {
         while try await iterator.next() != nil {}
     }
     defer { reading.cancel() }
-    try await waitFor { await progress.received }
+    try await body.awaitEvent("request")
+    try await waitFor("production REST body bytes") { await progress.received }
     reading.cancel()
     await #expect(throws: CancellationError.self) { try await reading.value }
     try await body.awaitEvent("rest_closed")
@@ -156,7 +157,7 @@ private actor StreamProgress {
         }
     }
     defer { watching.cancel() }
-    try await waitFor { await progress.received }
+    try await waitFor("first AG-UI snapshot") { await progress.received }
     watching.cancel()
     await #expect(throws: CancellationError.self) { try await watching.value }
     try await fixture.awaitEvent("observer_closed")

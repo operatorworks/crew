@@ -243,11 +243,13 @@ try {
     lockfileSha256: deployment.lockfileSha256, temporal: { mode: 'persistent', serverVersion: '1.32.2', persistenceFormat: 'postgresql/v12' },
     logicalNativeRoot: coding.directory };
   const active = await readFile(base + '/active-source-workload.json', 'utf8')
-    .then(value => { assert.deepEqual(JSON.parse(value), { version: 1 }); return true; },
+    .then(value => {
+      const selected=JSON.parse(value);assert.deepEqual(selected,{version:1,remoteQuarantine:Boolean(selected.remoteQuarantine)});return selected;
+    },
       error => { if (error.code === 'ENOENT') return false; throw error; });
   if (active) {
     await chmod(base + '/source-workload.mjs', 0o644);
-    await command(runtime + '/node', [base + '/source-workload.mjs', 'prepare']);
+    await command(runtime + '/node', [base + '/source-workload.mjs', 'prepare', active.remoteQuarantine ? 'remote' : 'local']);
     const dropin = '[Service]\nRestart=no\nExecStart=\nExecStart=' + runtime + '/node ' + base + '/source-workload.mjs worker\n';
     await mkdir('/etc/systemd/system/crew-coding.service.d', { recursive: true, mode: 0o755 });
     await writeFile('/etc/systemd/system/crew-coding.service.d/owned-source-workload.conf', dropin, { mode: 0o644 });
@@ -272,7 +274,7 @@ try {
   assert.deepEqual(await readdir('/var/lib/crew/backup-capture/runs'), []);
   await assert.rejects(lstat('/var/lib/crew/backup-capture/inhibit'), error => error.code === 'ENOENT');
   await json(configurationFile, goodConfiguration);
-  if (active) await command(runtime + '/node', [base + '/source-workload.mjs', 'pause']);
+  if (active) await command(runtime + '/node', [base + '/source-workload.mjs', 'pause', active.remoteQuarantine ? 'remote' : 'local']);
   const service = await openReferenceCapture({ pool, fence, configurationFile, pins });
   const result = await service.run('scheduled'); assert.equal(result.kind, 'sealed'); assert.equal(result.availability, 'active');
   const status = await service.status(); assert.equal(status.phase, 'active'); assert.equal(status.maintenance, 'open');
@@ -303,7 +305,9 @@ try {
     `export const {operator,run,status}=await openReferenceCapture({pool,fence:new FileRecoveryFence(${JSON.stringify(fenceDirectory)}),configurationFile:${JSON.stringify(configurationFile)},pins:${JSON.stringify(pins)}});\n`,
     { mode: 0o600 });
   const encryptionFailure = await readFile(base + '/encryption-failure.json', 'utf8')
-    .then(value => { assert.deepEqual(JSON.parse(value), { version: 1 }); return true; },
+    .then(value => {
+      const selected=JSON.parse(value);assert.deepEqual(selected,{version:1,remoteQuarantine:Boolean(selected.remoteQuarantine)});return selected;
+    },
       error => { if (error.code === 'ENOENT') return false; throw error; });
   if (encryptionFailure) {
     const { exercisePendingEncryption } = await import(pathToFileURL(base + '/source-encryption.mjs').href);

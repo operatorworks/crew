@@ -200,7 +200,7 @@ try {
       await vm.fs.writeFile('/opt/crew-owned-proof/capture-live.mjs',liveProgram);
       const workload=inputs.get('source-workload.mjs');assert.ok(workload);
       await vm.fs.writeFile('/opt/crew-owned-proof/source-workload.mjs',workload);
-      if(active)await vm.fs.writeFile('/opt/crew-owned-proof/active-source-workload.json','{"version":1}\n');
+      if(active)await vm.fs.writeFile('/opt/crew-owned-proof/active-source-workload.json',JSON.stringify({version:1,remoteQuarantine}));
       const encryption=inputs.get('source-encryption.mjs');assert.ok(encryption);
       await vm.fs.writeFile('/opt/crew-owned-proof/source-encryption.mjs',encryption);
       if(encryptionFailure)await vm.fs.writeFile('/opt/crew-owned-proof/encryption-failure.json','{"version":1}\n');

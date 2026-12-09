@@ -161,7 +161,12 @@ try{
   }
   await until(async()=>{
    const progress=JSON.parse(await readFile(progressFile,'utf8'));
-   return transfer.jobs.every(job=>progress[job.jobId].requests===(job.kind==='running'?3:2));
+   if(!transfer.jobs.every(job=>progress[job.jobId].requests===(job.kind==='running'?3:2)))return false;
+   const running=transfer.jobs.find(job=>job.kind==='running');assert(running);
+   const {rows}=await pool.query(`SELECT event FROM birbcrew_ts.job_events WHERE job_id=$1 AND event->'payload'->>'kind'='message'
+      AND event->'payload'->>'text'=$2 AND event->>'provenance'='model'`,
+      [running.jobId,'Retain the workspace unchanged after the maintenance interruption.']);
+   assert.ok(rows.length<=1);return rows.length===1;
   },'Only the reconciled running Native job resumes');
   await seeds();
   assert.equal((await pool.query('SELECT count(*)::int AS n FROM birbcrew_ts.coding_jobs')).rows[0].n,2);
@@ -172,7 +177,11 @@ try{
   assert.equal((await brokerClient.inventory()).registry.attempts.length,0);
   for(const job of transfer.jobs){
    const current=(await pool.query('SELECT state FROM birbcrew_ts.coding_jobs WHERE job_id=$1',[job.jobId])).rows[0].state;
-   assert.equal(current.desired,resolvedRemote&&job.kind==='paused'?'stopped':job.kind);assert.notEqual(current.execution.kind,'recovery_required');
+   if(resolvedRemote&&job.kind==='paused'){
+    assert.equal(current.desired,'stopped');assert.equal(current.execution.kind,'stopped');
+   }else{
+    assert.equal(current.desired,job.kind);assert.notEqual(current.execution.kind,'recovery_required');
+   }
   }
   for(const unit of ['crew-caddy.service','crew-notifications.service']){
    assert.equal(await command('/usr/bin/systemctl',['show',unit,'--property=ActiveState','--value']),'inactive');

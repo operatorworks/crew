@@ -1,3 +1,5 @@
+import { controlledRestore } from "./recovery-acceptance-fixture.ts";
+import { JobPublication } from "../../src/service/job-publication.ts";
 import { workspaceToolKind } from "@birbcrew/client/contract";
 import { controlledJobController, controlledToolRelay, withControlledJobModelWorker } from "./job-effects-fixture.ts";
 import assert from "node:assert/strict";
@@ -23,7 +25,7 @@ import { deliverCodingResult } from "../../src/service/job-coding-results.ts";
 import { controllerFixture as fixture } from "./job-controller-fixtures.ts";
 
 test("fresh linked consent atomically retains the real Native outcome, cancels siblings and queues a generation-free operation",async t=>{
-  for(const mode of ["running","paused","queued message","queued message rejected","interrupted","stop before permission","stop after permission","stop after unstarted generations","second unknown completed","second unknown stopped","owner result adopted","owner unknown retained","owner released unknown retained","controller completed","controller lost dispatch","controller lost acknowledgment","controller paused grant","controller stopped grant","controller interrupted adoption","controller lost permission reply","controller consent","controller changed scope","controller Stop during dispatch","controller Pause during dispatch","controller queued message","controller automatic cleanup","controller automatic lost cleanup reply","controller automatic incomplete enumeration","controller automatic live enumeration","controller automatic changed scope","controller automatic paused","controller automatic interrupted","controller Temporal"] as const)await t.test(mode,async t=>{
+  for(const mode of ["running","paused","queued message","queued message rejected","interrupted","stop before permission","restore before permission","stop after permission","stop after unstarted generations","second unknown completed","second unknown stopped","owner result adopted","owner unknown retained","owner released unknown retained","controller completed","controller lost dispatch","controller lost acknowledgment","controller paused grant","controller stopped grant","controller interrupted adoption","controller lost permission reply","controller consent","controller changed scope","controller Stop during dispatch","controller Pause during dispatch","controller queued message","controller automatic cleanup","controller automatic lost cleanup reply","controller automatic incomplete enumeration","controller automatic live enumeration","controller automatic changed scope","controller automatic paused","controller automatic interrupted","controller Temporal"] as const)await t.test(mode,async t=>{
     const paused=mode==="paused", initiallyPaused=paused || mode==="controller automatic paused";
     const secondUnknown=mode.startsWith("second unknown") || mode==="owner unknown retained" || mode==="owner released unknown retained";
     let expectedReference:string|undefined;
@@ -173,6 +175,33 @@ test("fresh linked consent atomically retains the real Native outcome, cancels s
       assert.deepEqual(originalNow.state,original.state);assert.equal(originalNow.delivered,true);
       await assert.rejects(f.store.transaction(db=>operations.linkedPermissionRequest(db,{...f.key,operationId:queued.operationId,installationId:f.config.installationId})),{code:"operation_conflict"});
     };
+    if(mode==="restore before permission"){
+      const commands=new JobCommands(),messageId=randomUUID();
+      const repository={host:"github.com",owner:"owned-fixture",name:"repository"};
+      await admit(messageId,{kind:"message",text:"Inspect https://github.com/owned-fixture/repository/issues/1"});
+      assert.equal((await f.store.transaction(db=>commands.applyMessage(db,{...f.key,commandId:messageId}))).outcome.kind,"applied");
+      assert.equal((await f.store.transaction(db=>new JobPublication().prepareRepository(db,{...f.key,repository,transport:"ssh"}))).kind,"bound");
+      const restore=await controlledRestore(t,f.pool);await restore.accept();const history=await restore.historyBinding();
+      await restore.recovery.bindRestoredHistory(history,async()=>history.observations);
+      const branch=`codex/crew-${f.key.jobId}`;
+      const inspect=async()=>({repository:{id:2,full_name:"owned-fixture/repository",html_url:"https://github.com/owned-fixture/repository",default_branch:"main"},
+        principal:{id:1,login:"owned-fixture"},branches:[{ref:"refs/heads/"+branch,object:{type:"commit",sha:"a".repeat(40)}}],pulls:[]});
+      const plan=[{repository,repositoryId:2,principalId:1,jobs:[{jobId:f.key.jobId,branch,commit:null,pulls:[]}]}];
+      const evidence=await restore.recovery.inventoryRestoredGitHub(plan,inspect);
+      await restore.recovery.resolveRestoredGitHub({disposition:"retain_remote_stop_jobs",inventoryDigest:evidence.inventoryDigest,plan},inspect);
+      const before=(await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_commands")).rows[0].n;
+      await restore.recovery.resume(restore.hooks,restore.manifest,inspect);
+      const cancelled=await f.store.transaction(db=>operations.get(db,{ownerId:f.key.ownerId,operationId:child.operationId}));
+      assert.equal(cancelled.generation,null);assert.equal(cancelled.delivered,true);
+      assert.equal(cancelled.state.kind,"cancelled_unstarted");
+      if(cancelled.state.kind!=="cancelled_unstarted")assert.fail();
+      assert.equal(cancelled.state.reason,"installation_restore");
+      assert.equal((await f.job()).execution.kind,"stopped");
+      assert.equal((await f.controller().tick(f.key,f.context)).kind,"terminal");
+      assert.equal(f.requests(),1);
+      assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_commands")).rows[0].n,before,"No device command is fabricated");
+      return;
+    }
     if(mode==="stop before permission"){await stopQueued();return;}
     const permissionKey={...f.key,operationId:child.operationId,installationId:f.config.installationId};
     const expected=await f.store.transaction(db=>operations.linkedPermissionRequest(db,permissionKey));

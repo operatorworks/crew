@@ -9,6 +9,7 @@ import Testing
 func liveKeychainUsesDeviceOnlyEnrollmentAndRemovesOnlyItsOwnRecord() async throws {
     let service = "com.birbcrew.Crew.test.\(UUID().uuidString.lowercased())"
     let endpoint = try CrewEndpoint("https://keychain-fixture.invalid")
+    let otherEndpoint = try CrewEndpoint("https://other-keychain-fixture.invalid")
     let vault = KeychainCredentialVault(service: service)
     let deviceID = UUID().uuidString.lowercased()
     let query: [String: Any] = [
@@ -19,7 +20,15 @@ func liveKeychainUsesDeviceOnlyEnrollmentAndRemovesOnlyItsOwnRecord() async thro
     ]
     var cleanup = query
     cleanup[kSecAttrSynchronizable as String] = kSecAttrSynchronizableAny
-    defer { SecItemDelete(cleanup as CFDictionary) }
+    var otherCleanup = cleanup
+    otherCleanup[kSecAttrAccount as String] = otherEndpoint.identity
+    defer {
+        SecItemDelete(cleanup as CFDictionary)
+        SecItemDelete(otherCleanup as CFDictionary)
+    }
+    let otherID = UUID().uuidString.lowercased()
+    try await vault.write(.active(.init(bearer: "crewd.\(otherID)." + String(repeating: "A", count: 43),
+                                        deviceID: otherID)), endpoint: otherEndpoint)
 
     #expect(try await vault.read(endpoint: endpoint) == nil)
     for suffix in ["A", "E"] {
@@ -47,5 +56,7 @@ func liveKeychainUsesDeviceOnlyEnrollmentAndRemovesOnlyItsOwnRecord() async thro
     try await vault.remove(endpoint: endpoint)
     #expect(try await vault.read(endpoint: endpoint) == nil)
     #expect(SecItemCopyMatching(cleanup as CFDictionary, nil) == errSecItemNotFound)
+    #expect(try await vault.read(endpoint: otherEndpoint)?.deviceID == otherID)
+    try await vault.remove(endpoint: otherEndpoint)
 }
 #endif

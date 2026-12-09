@@ -57,8 +57,8 @@ class Handler(BaseHTTPRequestHandler):
             self.response(307, 0, Location=f"http://127.0.0.1:{receiver.server_port}/redirect-target")
             return
         if mode == "body":
-            self.response(200, 1048576)
-            self.wfile.write(b" " * 65536)
+            self.response(200, 1048576, "application/octet-stream")
+            self.wfile.write(b"x" * 8192)
         self.wait_for_client("rest_closed")
 
     def do_POST(self):

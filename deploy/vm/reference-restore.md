@@ -368,8 +368,8 @@ when found in the repository's own Crew refs or in a matching PR from Crew's
 publication principal. Jobs outside the reviewed bindings keep their desired
 state.
 
-Review the private `github_inventories` receipt in the accepted generation's
-`recovery_runs` row and retain its `inventoryDigest` from `inventory-github`.
+Review the latest private inventory receipt in `recovery_github_reviews` for the
+accepted generation and retain its `inventoryDigest` from `inventory-github`.
 Prepare a Root-owned mode-0600 resolution file containing:
 
 ```json

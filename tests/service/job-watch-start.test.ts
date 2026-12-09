@@ -1,3 +1,9 @@
+import { controlledRestore } from "./recovery-acceptance-fixture.ts";
+import { enrolled } from "./native-fixtures.ts";
+import { currentHistoryFixture } from "./job-current-history-fixture.ts";
+import { restoredHistorySource, restoredOperationObservation, type JobHistory } from "../../src/service/job-restored-history-contract.ts";
+import { githubCompactPullFor } from "../../src/service/job-github-contract.ts";
+import { runtimeTarget } from "../../src/service/job-runtime-contract.ts";
 import { recoveryCardSchema } from "@birbcrew/client/contract";
 import { runtimeAdoption } from "../../src/service/job-runtime-state.ts";
 import assert from "node:assert/strict";
@@ -77,7 +83,7 @@ test("a watch row without acknowledged publication history cannot authorize a ph
 // handles, nonces and removal certificates are controlled SQL inputs. Summary
 // and final model workers have actual confined process and termination receipts.
 test("watch launch authority commits once, preserves spent claims, and requires result acknowledgment before slot reuse",async t=>{
-  for(const interaction of ["question","approval","question_limit","summary_success","summary_spent","summary_limit","capture_block","resolution","summary_auto","summary_auto_stale","repair","recovery","owner_batch","recovery_empty"] as const)await t.test(interaction,async t=>{
+  for(const interaction of ["question","approval","question_limit","summary_success","summary_spent","summary_limit","capture_block","resolution","summary_auto","summary_auto_stale","repair","recovery","recovery_source","owner_batch","recovery_empty"] as const)await t.test(interaction,async t=>{
   let exercised=false;
   await qualifyNativeCheckout(t,checkoutScenarios[0],undefined,async ({f,watch,scope,repair,selectPlainResponse,selectInteractionResponse,runWatched,continueWatched})=>{
     exercised=true;
@@ -144,6 +150,7 @@ test("watch launch authority commits once, preserves spent claims, and requires 
     assert.equal(frontier.slots[0]?.epoch,2);assert.deepEqual(frontier.slots[0]?.claim,next);
     assert.equal(frontier.slots[0]?.retirement?.certificateDigest,"c".repeat(64));
     await f.pool.query("ALTER TABLE birbcrew_ts.job_watch_read_claims DROP CONSTRAINT fixture_watch_commit");
+    await f.pool.query("DROP TABLE birbcrew_ts.fixture_watch_commits");
 
     // Read claims, intermediate termination certificates, readiness and input
     // envelopes are controlled SQL inputs. Publication provenance remains the
@@ -162,8 +169,9 @@ test("watch launch authority commits once, preserves spent claims, and requires 
     let captureUnavailable=false,captureAttempts=0;
     let watchedWorkspace:ReturnType<typeof watchWorkspaceFixture>|null=null;
     const unexpected=async():Promise<never>=>{throw new Error("No repository effect belongs to initial watch context preparation");};
+    let selectedHistory:JobHistory=currentHistoryFixture;
     const controller=controlledJobController({directory:controllerDirectory,helper:resolve(".proof/bin/job-worker-lock"),installationId:identity.installationId},{
-      store:f.store,profile:async()=>f.profile,runtime:{
+      store:f.store,profile:async()=>f.profile,history:{operation:target=>selectedHistory.operation(target)},runtime:{
         async adopt(input){return runtimeAdoption.parse(input).previousGeneration+1;},async quiesce(){},async terminate(){return watchedWorkspace?watchedWorkspace.runtime.terminate():[];},
         async progress(){return {kind:"unavailable"};},async captureWorkspace(input){captureAttempts++;if(captureUnavailable)throw new Error("Owned unavailable repair snapshot");return captureRuntime(input);},
         dispatch:input=>watchedWorkspace?watchedWorkspace.runtime.dispatch(input):unexpected(),
@@ -361,7 +369,7 @@ test("watch launch authority commits once, preserves spent claims, and requires 
       assert.equal(next.kind,"acquired");if(next.kind!=="acquired")assert.fail();execution=next.execution;
       active={ownerId:key.ownerId,jobId:key.jobId,generation:execution.generation,workerId:execution.workerId};
     }
-    if(interaction==="recovery" || interaction==="recovery_empty"){
+    if(interaction==="recovery" || interaction==="recovery_source" || interaction==="recovery_empty"){
       const command="set -eu; printf 'Recovered owned edit\\n' > tracked.txt; printf 'owned command completed\\n'";
       const workspace=watchWorkspaceFixture({f,installationId:identity.installationId,root:repair.root,command,loseReply:true});watchedWorkspace=workspace;
       await workspace.adopt(execution);
@@ -384,11 +392,33 @@ test("watch launch authority commits once, preserves spent claims, and requires 
       const unknownRead=await observe(5);
       assert.equal((await f.store.transaction(db=>watches.admit(db,{...key,readId:unknownRead.target.readId}))).kind,"held");
       assert.equal(f.requests(),beforeRecovery);assert.equal(workspace.dispatches,1);
-      workspace.exposeCompletion();await controller.tick(jobKey,tickContext);
+      let owner=f.actor;
+      workspace.exposeCompletion();
+      if(interaction==="recovery_source"){
+        const attempt=await workspace.runtime.status(runtimeTarget.strip().parse(operation));
+        const restore=await controlledRestore(t,f.pool);await restore.accept();const installed=await restore.historyBinding();
+        await restore.recovery.bindRestoredHistory(installed,async()=>installed.observations);
+        const source=restoredHistorySource.strip().parse(installed.binding.imported);
+        selectedHistory={async operation(target){
+          if(target.input.operationId!==operation.operationId)return {kind:"current"};
+          return restoredOperationObservation.parse({kind:"restored",source,observation:{backend:"runtime",attempt}});
+        }};
+        const draft=githubCompactPullFor(collection.feeds.pull),repoFacts={...repo,html_url:`https://github.com/${name}`,default_branch:binding.base};
+        const marker={jobId:key.jobId,operationId:watch.registration.publication.producer.operationId};
+        const inspect=async()=>({repository:repoFacts,principal:{id:1,login:"agent"},
+          branches:[{ref:`refs/heads/${binding.head}`,object:{type:"commit",sha:head}}],
+          pulls:[{pull:draft,marker,mentionsOwnership:true,replies:[]}]});
+        const plan=[{repository:binding.repository,repositoryId:repo.id,principalId:1,jobs:[{jobId:key.jobId,branch:binding.head,commit:head,
+          pulls:[{id:draft.id,number:draft.number,operationId:marker.operationId,contentDigest:canonicalDigest(draft)}]}]}];
+        assert.equal((await restore.recovery.inventoryRestoredGitHub(plan,inspect)).status,"recorded");
+        await restore.recovery.resume(restore.hooks,restore.manifest,inspect);
+        owner=await enrolled(f.auth,key.ownerId);
+      }
+      await controller.tick(jobKey,tickContext);
       const {rows:[row]}=await f.pool.query("SELECT body FROM birbcrew_ts.job_cards WHERE job_id=$1 AND closed_at IS NULL",[key.jobId]);
       const card=recoveryCardSchema.parse(codingJson.read(row?.body));assert.ok(card.terminationProven);assert.ok(card.dispositions.includes("adopt_verified_result"));
       const commandId=randomUUID();
-      await f.auth.within(f.actor.header,(db,actor)=>f.jobs.admit(db,actor,key.jobId,{commandId,action:{kind:"resolveRecovery",disposition:"adopt_verified_result",
+      await f.auth.within(owner.header,(db,actor)=>f.jobs.admit(db,actor,key.jobId,{commandId,action:{kind:"resolveRecovery",disposition:"adopt_verified_result",
         cardId:card.cardId,version:card.version,operationId:card.operationId,evidenceDigest:card.evidenceDigest,jobRevision:card.jobRevision,acknowledgePossibleDuplication:false}}));
       await controller.tick(jobKey,tickContext);
       assert.equal((await f.store.transaction(db=>f.jobs.receipt(db,key.ownerId,key.jobId,commandId))).outcome.kind,"applied");
@@ -411,6 +441,14 @@ test("watch launch authority commits once, preserves spent claims, and requires 
       assert.ok(after.retryDueAt);
       assert.ok((await f.pool.query("SELECT resolution,active_cycle_id FROM birbcrew_ts.job_watch_findings WHERE watch_id=$1",[watch.watchId])).rows
         .every(finding=>finding.resolution==="pending" && finding.active_cycle_id===null));
+      if(interaction==="recovery_source"){
+        const {rows:[settled]}=await f.pool.query(`SELECT birbcrew_ts.job_result_settled(op) AS settled,
+          birbcrew_ts.job_result_acknowledged(op.runtime_result_receipt,op.effect_result_receipt) AS physically_acknowledged,
+          cycle.recovered_result_operation_id FROM birbcrew_ts.job_operations op JOIN birbcrew_ts.job_watch_cycles cycle
+            ON cycle.cycle_id=op.watch_cycle_id WHERE op.operation_id=$1`,[operation.operationId]);
+        assert.deepEqual(settled,{settled:true,physically_acknowledged:false,recovered_result_operation_id:operation.operationId});
+        return;
+      }
       await controller.tick(jobKey,tickContext);assert.equal(f.requests(),beforeRecovery);
       assert.equal((await f.store.transaction(db=>watches.get(db,key))).retryDueAt,after.retryDueAt);
       async function control(kind:"pause"|"resume"){

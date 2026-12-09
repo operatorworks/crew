@@ -12,6 +12,7 @@ const load=path=>import(pathToFileURL(join(deployment.release,path)).href);
 const {default:pg}=await load('node_modules/pg/lib/index.js');
 const {MemberStore}=await load('src/service/store.ts');
 const {JobStore}=await load('src/service/job-store.ts');
+const {JobPublication}=await load('src/service/job-publication.ts');
 const {JobOperations}=await load('src/service/job-operations.ts');
 const {operationEffectTarget}=await load('src/service/job-operation-effects.ts');
 const {canonicalDigest}=await load('src/service/canonical-json.ts');
@@ -55,14 +56,15 @@ async function nativeReaped(process){
  const stat=await readFile('/proc/'+process.pid+'/stat','utf8').catch(error=>{if(error.code==='ENOENT')return null;throw error;});
  if(stat!==null)assert.notEqual(stat.slice(stat.lastIndexOf(')')+2).split(' ')[19],process.ticks);
 }
-const mode=process.argv[2];
+const mode=process.argv[2],remote=process.argv[3]==='remote';
 try{
  if(mode==='prepare'){
   assert.equal(process.getuid(),0);
   const actor=await enrolled(auth), member=await store.spawn({ownerId:actor.ownerId,requestId:randomUUID(),engine:'pi',profile:'fixture.v1'});
   const selected=[];
   for(const kind of ['running','paused']){
-   const jobId=randomUUID(),prompt='Owned Source maintenance '+kind+' '+jobId;
+   const jobId=randomUUID(),prompt='Owned Source maintenance '+kind+' '+jobId+
+    (remote&&kind==='paused'?' Inspect https://github.com/fixture/repository/issues/1':'');
    await auth.within(actor.header,(db,device)=>jobs.create(db,device,member.memberId,
     {jobId,commandId:randomUUID(),title:'Source maintenance '+kind,text:prompt}));
    selected.push({ownerId:actor.ownerId,jobId,prompt,kind});
@@ -123,6 +125,11 @@ console.log(JSON.stringify(await new JobWorkspaces(${JSON.stringify(client)}).al
   }
   await publish(ownerFile,{...owned,native,workspaceSeeds,sourceCommands});
   const paused=selected.find(value=>value.kind==='paused');assert.ok(paused);
+  if(remote){
+   const repository={host:'github.com',owner:'fixture',name:'repository'};
+   const binding=await store.transaction(db=>new JobPublication().prepareRepository(db,{ownerId:paused.ownerId,jobId:paused.jobId,repository,transport:'ssh'}));
+   assert.equal(binding.kind,'bound');
+  }
   await auth.within(actor.header,(db,device)=>jobs.admit(db,device,paused.jobId,
    {commandId:randomUUID(),action:{kind:'pause'}}));
  }else if(mode==='check'){
@@ -216,7 +223,8 @@ console.log(JSON.stringify(await new JobWorkspaces(${JSON.stringify(client)}).al
   const stream=(_model,context)=>{
    const out=createAssistantMessageEventStream();
    const owner=context.messages.findLast(message=>message.role==='user' && contentText(message.content).startsWith('Owned Source maintenance '));
-   assert.ok(owner);const prompt=contentText(owner.content),jobId=prompt.split(' ').at(-1);
+   assert.ok(owner);const prompt=contentText(owner.content),jobId=prompt.split(' ')[4];
+   assert.match(jobId,/^[a-f0-9-]{36}$/);
    const current=progress[jobId]??={requests:0,held:false,emitted:false};current.requests++;assert.ok(current.requests<=3);
    const prelude=!prompt.includes(' stopped '),acked=context.messages.find(message=>message.role==='toolResult' && message.toolCallId==='source-acked-'+jobId);
    if(acked){assert.equal(acked.isError,false);assert.equal(JSON.parse(contentText(acked.content)).stdout.text,'source_acked');}

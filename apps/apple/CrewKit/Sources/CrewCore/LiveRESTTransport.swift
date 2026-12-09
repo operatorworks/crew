@@ -33,9 +33,11 @@ public struct LiveRESTTransport: ClientTransport {
             let official = URLSessionTransport(configuration: .init(
                 session: session, httpBodyProcessingMode: .platformDefault
             ))
-            let (response, responseBody) = try await official.send(
-                request, body: body, baseURL: baseURL, operationID: operationID
-            )
+            let (response, responseBody) = try await withTaskCancellationHandler {
+                try await official.send(request, body: body, baseURL: baseURL, operationID: operationID)
+            } onCancel: {
+                lifetime.close()
+            }
             try Task.checkCancellation()
             guard let responseBody else {
                 lifetime.close()
@@ -48,6 +50,7 @@ public struct LiveRESTTransport: ClientTransport {
             ))
         } catch {
             lifetime.close()
+            if Task.isCancelled { throw CancellationError() }
             throw error
         }
         #else
@@ -102,6 +105,7 @@ private struct SessionClosingBody: AsyncSequence, Sendable {
                 }
             } catch {
                 lifetime.close()
+                if Task.isCancelled { throw CancellationError() }
                 throw error
             }
         }

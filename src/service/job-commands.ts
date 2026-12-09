@@ -133,12 +133,25 @@ export class JobCommands {
     const key = scope.parse(input);
     const job = await this.jobs.get(db, key.ownerId, key.jobId, true);
     if (job.desired !== "stopped" || job.execution.kind === "recovery_required" || job.execution.kind === "stopped") return false;
-    const { rowCount } = await db.query(`SELECT 1 FROM birbcrew_ts.recovery_reserved_jobs reserved WHERE reserved.job_id=$1
-      AND NOT birbcrew_ts.job_has_holding_operation($1)
+    const { rows: [reservation] } = await db.query<{inventory_digest: string}>(`SELECT inventory_digest
+      FROM birbcrew_ts.recovery_reserved_jobs reserved WHERE reserved.job_id=$1
       AND NOT EXISTS(SELECT 1 FROM birbcrew_ts.job_executions WHERE job_id=$1 AND state->>'kind'<>'released')
       AND NOT EXISTS(SELECT 1 FROM birbcrew_ts.job_model_segments WHERE job_id=$1 AND state->>'kind' IN ('reserved','started'))
       AND NOT EXISTS(SELECT 1 FROM birbcrew_ts.job_commands WHERE job_id=$1 AND payload->>'kind'='stop' AND receipt->'outcome'->>'kind'='admitted')`, [key.jobId]);
-    if (!rowCount) return false;
+    if (!reservation) return false;
+    const { rows: queued } = await db.query<{operation_id: string}>(`SELECT operation_id FROM birbcrew_ts.job_operations
+      WHERE owner_id=$1 AND job_id=$2 AND origin_kind='owner_linked' AND generation IS NULL AND state->>'kind'='authorized'
+      ORDER BY created_at,operation_id`, [key.ownerId, key.jobId]);
+    for (const row of queued) {
+      const target = { ...key, operationId: row.operation_id };
+      await new JobOperations().cancelLinked(db, { ...target, inventoryDigest: reservation.inventory_digest });
+      await new JobLinkedResults().deliver(db, target);
+    }
+    try { await this.settled(db, key.jobId, "retained_control"); }
+    catch (error) {
+      if (error instanceof OperationRefused && error.code === "operation_busy") return false;
+      throw error;
+    }
     const original = await this.checkpoint(db, key, job.activeEpisode);
     const closed = await closeOwnerInteractions(db, key, original, "stop");
     if (closed && closed !== original) await this.saveCheckpoint(db, key, closed);

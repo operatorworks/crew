@@ -111,6 +111,27 @@ finally:
     restore.staging.publish_new = original_publish
 sdk_inode = sdk.stat().st_ino
 assert (sdk / 'receipt.json').read_text() == '{"inode":12345,"birthNs":"998877","opaque":"keep"}\n'
+original_record = restore.immutable
+interrupted_inode = None
+
+
+def lose_copy_receipt(path, value):
+    global interrupted_inode
+    if path.name == 'workspace-copy.json':
+        temporary = Path(value['temporary'])
+        interrupted_inode = temporary.stat().st_ino
+        raise ConnectionError('Owned interruption before durable copy receipt')
+    original_record(path, value)
+
+
+restore.immutable = lose_copy_receipt
+try:
+    try: restore.prepare(request_path)
+    except ConnectionError: assert interrupted_inode is not None
+    else: raise AssertionError('Workspace copy receipt was not interrupted')
+finally:
+    restore.immutable = original_record
+
 original_operate = restore.workspace.operate
 copied = False
 
@@ -130,6 +151,7 @@ try:
 finally:
     restore.workspace.operate = original_operate
 backing = Path(plan['backing']['path']); backing_inode = backing.stat().st_ino
+assert backing_inode == interrupted_inode, 'The retry must adopt the verified copy without allocating another image'
 assert backing.stat().st_blocks * 512 >= backing.stat().st_size
 assert not (volume / '.crew-workspace-storage.json').exists()
 assert sdk.stat().st_ino == sdk_inode

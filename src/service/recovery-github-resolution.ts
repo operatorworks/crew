@@ -3,7 +3,7 @@ import type { Pool, PoolClient } from "pg";
 import { canonicalDigest } from "./canonical-json.ts";
 import { githubRepositoryName } from "./job-github-contract.ts";
 import { recoveryGitHubObservation, recoveryGitHubResolutionRequest } from "./recovery-github-contract.ts";
-import { currentRecoveryGitHubInventory } from "./recovery-github-store.ts";
+import { appendRecoveryGitHubReview, currentRecoveryGitHubInventory, latestRecoveryGitHubReview } from "./recovery-github-store.ts";
 import { reconcileRecoveryGitHub } from "./recovery-github.ts";
 import { RecoveryRefusedError } from "./recovery-fence.ts";
 import { JobStore } from "./job-store.ts";
@@ -30,8 +30,11 @@ async function reviewedJobs(pool:Pool|PoolClient,acceptanceKey:string,input:z.in
     for(const branch of observed.branches)add(branch.ref.slice("refs/heads/codex/crew-".length));
     for(const value of observed.pulls){
       const {pull,marker}=value;
-      if(marker && pull.user.id===expected.principalId && pull.base.repo?.id===expected.repositoryId &&
-        pull.head.repo?.id===expected.repositoryId && pull.head.ref===`codex/crew-${marker.jobId}`)add(marker.jobId);
+      if(pull.user.id!==expected.principalId || pull.base.repo?.id!==expected.repositoryId || pull.head.repo?.id!==expected.repositoryId)continue;
+      if(marker && pull.head.ref===`codex/crew-${marker.jobId}`)add(marker.jobId);
+      for(const reply of value.replies){
+        if(reply.marker && pull.head.ref===`codex/crew-${reply.marker.jobId}`)add(reply.marker.jobId);
+      }
     }
   }
   // Remote observations may identify lost IDs, but cannot extend the set of
@@ -47,12 +50,8 @@ export async function resolveRecoveryGitHub(pool:Pool,acceptanceKey:string,input
   const request=recoveryGitHubResolutionRequest.parse(input);
   const stoppedJobIds=await reviewedJobs(pool,acceptanceKey,request,inspect);
   const value=resolution.parse({...request,acceptanceKey,stoppedJobIds});
-  if(Buffer.byteLength(JSON.stringify(value))>4*1024**2)return refuse();
-  const result=await pool.query(`UPDATE birbcrew_ts.recovery_runs r SET github_resolutions=CASE
-    WHEN github_resolutions->-1=$2::jsonb THEN github_resolutions ELSE github_resolutions||jsonb_build_array($2::jsonb) END
-    FROM birbcrew_ts.recovery_control c WHERE c.singleton AND c.phase='restored' AND c.generation=r.generation AND c.accepted_restore_key=$1
-    RETURNING r.generation`,[acceptanceKey,JSON.stringify(value)]);
-  if(result.rowCount!==1)return refuse();
+  const prior=await latestRecoveryGitHubReview(pool,acceptanceKey,"resolution");
+  if(!prior||canonicalDigest(prior)!==canonicalDigest(value))await appendRecoveryGitHubReview(pool,acceptanceKey,"resolution",value);
   return {status:"resolved",disposition:value.disposition,stoppedJobIds,inventoryDigest:value.inventoryDigest};
 }
 
@@ -68,10 +67,9 @@ export async function requireResolvedRecoveryGitHub(pool:Pool,acceptanceKey:stri
     }
     return {kind:"matched" as const,inventoryDigest:canonicalDigest(inventory)};
   }
-  const {rows:[row]}=await pool.query(`SELECT r.github_resolutions->-1 AS resolution FROM birbcrew_ts.recovery_runs r
-    JOIN birbcrew_ts.recovery_control c ON c.generation=r.generation WHERE c.singleton AND c.accepted_restore_key=$1`,[acceptanceKey]);
-  if(!row?.resolution || !inspect)return refuse();
-  const value=resolution.parse(row.resolution);
+  const saved=await latestRecoveryGitHubReview(pool,acceptanceKey,"resolution");
+  if(!saved||!inspect)return refuse();
+  const value=resolution.parse(saved);
   if(value.acceptanceKey!==acceptanceKey || canonicalDigest(await reviewedJobs(pool,acceptanceKey,value,inspect))!==canonicalDigest(value.stoppedJobIds))return refuse();
   return {kind:"resolved" as const,inventoryDigest:value.inventoryDigest,resolution:value};
 }
@@ -80,8 +78,8 @@ export async function settleRecoveryGitHubResolution(db:PoolClient,acceptanceKey
   const inventory=await currentRecoveryGitHubInventory(db,acceptanceKey);
   if(canonicalDigest(inventory)!==value.inventoryDigest)return refuse();
   if(value.kind==="matched")return;
-  const {rows:[row]}=await db.query("SELECT github_resolutions->-1 AS resolution FROM birbcrew_ts.recovery_runs WHERE generation=(SELECT generation FROM birbcrew_ts.recovery_control WHERE singleton)");
-  if(!row?.resolution || canonicalDigest(row.resolution)!==canonicalDigest(value.resolution))return refuse();
+  const saved=await latestRecoveryGitHubReview(db,acceptanceKey,"resolution");
+  if(!saved||canonicalDigest(saved)!==canonicalDigest(value.resolution))return refuse();
   // Called before clearing the SQL hold. Reservation writes require the operator
   // and become visible atomically with the activation and job state events.
   await db.query(`INSERT INTO birbcrew_ts.recovery_reserved_jobs(job_id,generation,acceptance_key,inventory_digest)

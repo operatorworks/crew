@@ -5,7 +5,7 @@ import { z } from "zod";
 import { jobArtifactSchema, artifactIdSchema } from "@birbcrew/client/contract";
 import { canonical, canonicalDigest } from "./canonical-json.ts";
 import { codingJson } from "./coding-json.ts";
-import { JobOperations, OperationRefused } from "./job-operations.ts";
+import { JobOperations, OperationRefused, linkedCancellationOutcome } from "./job-operations.ts";
 import { JobStore } from "./job-store.ts";
 import { codingJobKey } from "./job-workflow-protocol.ts";
 
@@ -18,7 +18,7 @@ const bodyFields=target.extend({kind:z.literal("linked_operation_outcome"),episo
   consentCommandId:z.uuid(),scopeDigest:z.string().regex(/^[a-f0-9]{64}$/)});
 const completedBody=bodyFields.extend({resultDigest:z.string().regex(/^[a-f0-9]{64}$/),outcome:operationCompletion})
   .refine(value=>canonicalDigest(value.outcome.result)===value.resultDigest);
-const cancelledBody=bodyFields.extend({outcome:z.strictObject({kind:z.literal("not_dispatched"),reason:z.literal("owner_stop"),commandId:z.uuid(),cancelledAt:z.iso.datetime()})});
+const cancelledBody=bodyFields.extend({outcome:linkedCancellationOutcome});
 const retention=z.strictObject({kind:z.literal("retained_unknown"),retentionCommandId:z.uuid(),successorOperationId:z.uuid(),
   scopeArtifactId:z.uuid(),scopeDigest:z.string().regex(/^[a-f0-9]{64}$/),cleanupDigest:z.string().regex(/^[a-f0-9]{64}$/),retainedAt:z.iso.datetime()});
 const retainedBody=bodyFields.extend({outcome:retention.extend({evidenceDigest:z.string().regex(/^[a-f0-9]{64}$/)})})
@@ -46,7 +46,10 @@ export class JobLinkedResults {
         content=text.includes("\u0000") ? "Output shown as a JSON string to preserve null characters:\n"+JSON.stringify(text) : text;
         break;
       }
-      case "not_dispatched":content="The owner stopped this operation before dispatch. It did not run.";break;
+      case "not_dispatched":
+        content=body.outcome.reason==="owner_stop" ? "The owner stopped this operation before dispatch. It did not run."
+          : "Installation recovery stopped this operation before dispatch. It did not run.";
+        break;
       case "retained_unknown":content="This operation's outcome remains unknown. No result was recovered. "+
         ("stopProof" in body.outcome ? "The owner chose to stop automatic work." : "The owner authorized a separate operation that may duplicate an earlier effect.");break;
       default:{const exhaustive:never=body.outcome;return exhaustive;}
@@ -63,7 +66,7 @@ export class JobLinkedResults {
       predecessorOperationId:saved.origin.predecessorOperationId,consentCommandId:saved.origin.commandId,scopeDigest:saved.origin.scopeDigest};
     const state=saved.state;
     let body:z.infer<typeof bodySchema>|null=state.kind==="completed" ? completedBody.parse({...identity,resultDigest:canonicalDigest(state.result),outcome:state}) :
-      state.kind==="cancelled_unstarted" ? cancelledBody.parse({...identity,outcome:{kind:"not_dispatched",reason:"owner_stop",commandId:state.commandId,cancelledAt:state.cancelledAt}}) : null;
+      state.kind==="cancelled_unstarted" ? cancelledBody.parse({...identity,outcome:{...state,kind:"not_dispatched"}}) : null;
     if(state.kind==="uncertain") {
       const {rows:[successor]}=await db.query(`SELECT operation_id,created_at FROM birbcrew_ts.job_operations WHERE owner_id=$1 AND job_id=$2
         AND parent_operation_id=$3 AND origin_kind='owner_linked'`,[value.ownerId,value.jobId,value.operationId]);
@@ -96,7 +99,7 @@ export class JobLinkedResults {
       predecessorOperationId:saved.origin.predecessorOperationId,consentCommandId:saved.origin.commandId,scopeDigest:saved.origin.scopeDigest,
       timestamp:Date.parse(body.outcome.kind==="completed" ? completionFinishedAt(body.outcome) : body.outcome.kind==="not_dispatched" ? body.outcome.cancelledAt : body.outcome.retainedAt),
       outcome:body.outcome.kind==="completed" ? {kind:"completed",result:body.outcome.result,resultArtifactId:artifactId} :
-        body.outcome.kind==="not_dispatched" ? {kind:"not_dispatched",reason:"owner_stop"} : {kind:"retained_unknown",evidenceDigest:body.outcome.evidenceDigest}});
+        body.outcome.kind==="not_dispatched" ? {kind:"not_dispatched",reason:body.outcome.reason} : {kind:"retained_unknown",evidenceDigest:body.outcome.evidenceDigest}});
     const {rows:[episode]}=await db.query("SELECT checkpoint FROM birbcrew_ts.job_episodes WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3",[value.ownerId,value.jobId,saved.episodeId]);
     const checkpoint=parseCodingCheckpoint(codingJson.read(episode?.checkpoint)),next=appendCodingReference(checkpoint,reference);
     if(saved.delivered) {

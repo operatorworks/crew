@@ -133,13 +133,16 @@ if(mode==='client'){
    for(const id of state.operationIds)assert.equal((await pool.query('SELECT count(*)::int AS n FROM birbcrew_ts.job_operations WHERE operation_id=$1',[id])).rows[0].n,0);
    const api=await server(state,true);
    try{
-    const plan=[{repository,repositoryId:2,principalId:1,jobs:[]}],inspect=()=>api.client('inventory');
+    const plan=[{repository,repositoryId:2,principalId:1,jobs:[{jobId:state.retainedJob,branch:'codex/crew-'+state.retainedJob,commit:null,pulls:[]}]}];
+    let inspections=0;
+    const inspect=()=>{inspections++;return api.client('inventory');};
     const receipt=await recovery.inventoryRestoredGitHub(plan,inspect);
     assert.equal(receipt.status,'quarantined');
-    await assert.rejects(recovery.resume({reconcile:async()=>{}},manifest),/missing or quarantined/);
+    await assert.rejects(recovery.resume({reconcile:async()=>{}},manifest,inspect),/missing or quarantined/);
+    assert.equal(inspections,1);
     assert.equal((await recovery.status()).control.phase,'restored');
     assert.equal((await new FileRecoveryFence('/recovery-authority/fence').observeOwnership(manifest.installation)).phase,'restored');
-    const persisted=(await pool.query('SELECT github_inventories->-1 AS receipt FROM birbcrew_ts.recovery_runs WHERE generation=$1',[manifest.generation])).rows[0].receipt;
+    const persisted=(await pool.query("SELECT receipt FROM birbcrew_ts.recovery_github_reviews WHERE generation=$1 AND kind='inventory' ORDER BY revision DESC LIMIT 1",[manifest.generation])).rows[0].receipt;
     assert.equal(persisted.repositories[0].issues.length,4);assert.equal(canonicalDigest(state),before);
     assert.deepEqual(api.failures,[]);assert(api.seen.length>0&&api.seen.every(value=>value.method==='GET'));
     const inhibit=JSON.parse(await readFile('/var/lib/crew/backup-capture/inhibit','utf8'));assert.equal(inhibit.operationId,selection);
@@ -149,12 +152,14 @@ if(mode==='client'){
      await qualifyRestoredAuth(selection,async(controller,captured)=>{
       const decision=await controller.resolveRestoredGitHub({disposition:'retain_remote_stop_jobs',inventoryDigest:receipt.inventoryDigest,plan},inspect);
       assert.deepEqual(decision.stoppedJobIds,[state.retainedJob,state.lostJob].sort());
+      assert.equal(inspections,2);
       await controller.resume({reconcile:async()=>{}},captured,inspect);
+      assert.equal(inspections,3);
      });
      const reserved=(await pool.query('SELECT job_id FROM birbcrew_ts.recovery_reserved_jobs ORDER BY job_id')).rows.map(row=>row.job_id);
      assert.deepEqual(reserved,[state.retainedJob,state.lostJob].sort());
      const job=(await pool.query('SELECT state FROM birbcrew_ts.coding_jobs WHERE job_id=$1',[state.retainedJob])).rows[0].state;
-     assert.equal(job.desired,'stopped');
+     assert.equal(job.desired,'stopped');assert.equal(job.execution.kind,'stopped');
      assert.equal((await pool.query('SELECT state FROM birbcrew_ts.coding_jobs WHERE job_id=$1',[transfer.jobs.find(job=>job.kind==='running').jobId])).rows[0].state.desired,'running');
      assert.equal(canonicalDigest(state),before);assert(api.seen.every(value=>value.method==='GET'));
      resolution='retained_remote_stopped_jobs_reserved_lost_ids';

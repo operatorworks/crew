@@ -65,9 +65,9 @@ See [restore procedures](../deploy/vm/reference-restore.md) for the scope limits
 Pinned Mac/iPhone/iPad build and UI checks have passed in the
 [Apple verification run](https://github.com/operatorworks/crew/actions/runs/47802343761).
 The Apple package has loopback checks for URLSession redirect refusal,
-cancellation and SSE reconnect. It also has an opt-in device-only Keychain
-check. See the [Apple verification guide](../apps/apple/README.md#verification)
-for the required test environments.
+cancellation and SSE reconnect. The device-only Keychain check requires a
+separate opt-in run on an entitled test host. See the
+[Apple verification guide](../apps/apple/README.md#verification) for the commands.
 
 ## Local checks
 
@@ -124,8 +124,8 @@ entitlement. See the coding-service guide for normal worker configuration.
 
 ## Remaining acceptance work
 
-The owned three-VM [remote retention drill](evidence/native-recovery-2026-12-08.json)
-passed. Real local pushes and controlled CLI draft-PR writes occurred after
+The historical three-VM [remote retention receipt](evidence/native-recovery-2026-12-08.json)
+records its own application snapshot and the exact tree it exercised. Real local pushes and controlled CLI draft-PR writes occurred after
 capture. The target found four unknown observations and refused activation.
 An explicit operator decision then retained remote work, stopped the affected
 captured job and permanently reserved the missing job's ID. Fresh remote reads

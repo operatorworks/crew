@@ -8,7 +8,7 @@ const boundedText = z.string().refine(value => value.isWellFormed() && Buffer.by
 const identity = { jobId: uuid, episodeId: uuid, operationId: uuid, attemptId: uuid, predecessorOperationId: uuid,
   consentCommandId: uuid, scopeDigest: digest, timestamp: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER) };
 const retained = z.strictObject({ kind: z.literal("retained_unknown"), evidenceDigest: digest });
-const cancelled = z.strictObject({ kind: z.literal("not_dispatched"), reason: z.literal("owner_stop") });
+const cancelled = z.strictObject({ kind: z.literal("not_dispatched"), reason: z.enum(["owner_stop", "installation_restore"]) });
 const report = z.strictObject({ ...identity, outcome: z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("completed"), preview: boundedText, isError: z.boolean(), resultDigest: digest,
     originalBytes: z.int().nonnegative().max(codingReferenceBytes), truncated: z.boolean(), resultArtifactId: uuid }), retained, cancelled,

@@ -35,31 +35,32 @@ test("durable post-RPO quarantine survives retry and prevents actual Core/fence 
   });
   const plan=[{repository,repositoryId:2,principalId:1,jobs:[]}];
   assert.equal((await f.recovery.inventoryRestoredGitHub(plan,value=>fixture.api.recoveryInventory(value))).status,"quarantined");
-  const before=(await db.pool.query("SELECT github_inventories FROM birbcrew_ts.recovery_runs WHERE generation=$1",[f.manifest.generation])).rows[0].github_inventories;
+  const receipts=async()=>(await db.pool.query("SELECT receipt FROM birbcrew_ts.recovery_github_reviews WHERE generation=$1 AND kind='inventory' ORDER BY revision",[f.manifest.generation])).rows.map(row=>row.receipt);
+  const before=await receipts();
   assert.equal(before.length,1);assert.equal(before[0].repositories[0].issues[0].identity,`refs/heads/codex/crew-${lostJob}`);
   await assert.rejects(f.recovery.resume(f.hooks,f.manifest),/missing or quarantined/);
   assert.equal((await f.recovery.status()).control.phase,"restored");
   assert.equal((await f.fence.observeOwnership(f.manifest.installation)).phase,"restored");
-  await assert.rejects(db.pool.query("UPDATE birbcrew_ts.recovery_runs SET github_inventories='[]'"),{code:"23514"});
-  assert.deepEqual((await db.pool.query("SELECT github_inventories FROM birbcrew_ts.recovery_runs WHERE generation=$1",[f.manifest.generation])).rows[0].github_inventories,before);
+  await assert.rejects(db.pool.query("DELETE FROM birbcrew_ts.recovery_github_reviews"),{code:"23514"});
+  assert.deepEqual(await receipts(),before);
   await f.recovery.inventoryRestoredGitHub(plan,value=>fixture.api.recoveryInventory(value));
-  assert.equal((await db.pool.query("SELECT jsonb_array_length(github_inventories) AS n FROM birbcrew_ts.recovery_runs WHERE generation=$1",[f.manifest.generation])).rows[0].n,1);
+  assert.equal((await receipts()).length,1);
   await assert.rejects(f.recovery.resume(f.hooks,f.manifest),/missing or quarantined/);
   const neverInspect=async()=>{throw new Error("Changed scope must fail before another inspection");};
   await assert.rejects(f.recovery.inventoryRestoredGitHub([],neverInspect),/missing or quarantined/);
   await assert.rejects(f.recovery.inventoryRestoredGitHub([{...plan[0],repositoryId:999}],neverInspect),/missing or quarantined/);
-  assert.equal((await db.pool.query("SELECT jsonb_array_length(github_inventories) AS n FROM birbcrew_ts.recovery_runs WHERE generation=$1",[f.manifest.generation])).rows[0].n,1);
+  assert.equal((await receipts()).length,1);
   const role="remote_inventory_"+randomUUID().replaceAll("-",""),connection=await db.pool.connect();
   try{
     await connection.query(`CREATE ROLE ${role}`);
     await connection.query(`GRANT USAGE ON SCHEMA birbcrew_ts TO ${role}`);
-    await connection.query(`GRANT SELECT,UPDATE ON birbcrew_ts.recovery_runs TO ${role}`);
+    await connection.query(`GRANT SELECT,INSERT ON birbcrew_ts.recovery_github_reviews TO ${role}`);
     await connection.query(`SET SESSION AUTHORIZATION ${role}`);
-    await assert.rejects(connection.query("UPDATE birbcrew_ts.recovery_runs SET github_inventories=github_inventories||jsonb_build_array($1::jsonb)",
-      [JSON.stringify(before[0])]),{code:"42501"});
+    await assert.rejects(connection.query("INSERT INTO birbcrew_ts.recovery_github_reviews(generation,acceptance_key,kind,receipt) VALUES($1,$2,'inventory',$3)",
+      [f.manifest.generation,before[0].acceptanceKey,JSON.stringify(before[0])]),{code:"42501"});
   }finally{
     await connection.query("RESET SESSION AUTHORIZATION");
-    await connection.query(`REVOKE ALL ON birbcrew_ts.recovery_runs FROM ${role}`);
+    await connection.query(`REVOKE ALL ON birbcrew_ts.recovery_github_reviews FROM ${role}`);
     await connection.query(`REVOKE USAGE ON SCHEMA birbcrew_ts FROM ${role}`);
     await connection.query(`DROP ROLE ${role}`);connection.release();
   }
