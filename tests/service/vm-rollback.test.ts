@@ -278,7 +278,7 @@ export const operator = {
   const stagedGh = join(root, "usr/bin/gh");
   await chmod(stagedGh, 0o644);
   assert.equal(JSON.parse(spawnSync("/bin/bash", [checkHostSh, "--staged"], { env: { ...process.env, CREW_CHECK_ROOT: root }, encoding: "utf8" }).stdout).checks.pinned_gh_binary.ok, false);
-  await chmod(stagedGh, 0o755);
+  await chmod(stagedGh, 0o555);
 
   // Removing a runtime binary or mutating package-lock.json MUST fail deployment_manifest in check-host.sh --staged!
   const targetLock = join(root, "opt/crew/releases", compatiblePrior, "package-lock.json");

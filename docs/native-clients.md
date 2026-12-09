@@ -143,8 +143,8 @@ Automated verification entrypoints:
   [deploy/vm/reference-restore.md](../deploy/vm/reference-restore.md#explicit-quarantine-review-and-owner-resolution)
   and [deploy/vm/README.md](../deploy/vm/README.md#host-verification-rollback-and-operator-wrappers).
   The [Ubuntu remote-quarantine variant](../tests/proof/ubuntu-systemd/README.md#post-backup-remote-quarantine-variant)
-  review/activation extension is implemented and syntax-checked (`node --check`),
-  pending a full three-VM QEMU qualification run on a KVM host.
+  section is the authoritative record of the three-VM QEMU qualification status
+  for the review/activation extension.
 
 The opt-in [Go coding proof](live-go-coding.md) uses the production SDK and relay
 with actual confined tools in an owned VM. Its default skip, literal profile

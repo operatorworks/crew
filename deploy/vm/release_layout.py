@@ -27,6 +27,8 @@ NATIVE_HELPER_BINARIES = (
 )
 DELEGATED_CONTROLLERS = ('cpu', 'cpuset', 'io', 'memory', 'pids')
 ROLLBACK_INHIBIT_REL = 'var/lib/crew/rollback/inhibit'
+ROLLBACK_ACTIVE_REL = 'var/lib/crew/rollback/active'
+CADDY_SERVICE_UNIT = 'crew-caddy.service'
 
 
 def release_paths(commit: str) -> tuple[Path, Path]:
@@ -132,20 +134,75 @@ def ensure_protected_directory(root: Path, relative: str | Path, *, create: bool
     return current
 
 
-def write_managed_file(root: Path, relative: str, content: bytes, mode: int = 0o644) -> Path:
-    """Shared managed-file write policy for install.py and rollback.py."""
+def validate_managed_destination(root: Path, relative: str, content: bytes, mode: int = 0o644, *, create_parents: bool = False) -> tuple[Path, bool]:
+    """Validate parent directories, non-symlink destination, and identical-content permission invariant.
+
+    Returns (destination_path, needs_write).
+    """
     rel = validate_managed_relative_path(relative)
     destination = root / rel
     parent = Path(rel).parent
     if parent != Path('.'):
-        ensure_protected_directory(root, parent, create=True)
+        ensure_protected_directory(root, parent, create=create_parents)
     if destination.is_symlink():
         raise ValueError('A managed installation file cannot be a symbolic link')
-    if not destination.exists() or destination.read_bytes() != content:
-        write_atomic(destination, content, mode)
-    elif destination.stat().st_mode & 0o777 != mode:
+    if not destination.exists():
+        return destination, True
+    if not destination.is_file():
+        raise ValueError('A managed installation file is not a regular file')
+    if destination.read_bytes() != content:
+        return destination, True
+    if destination.stat().st_mode & 0o777 != mode:
         raise ValueError('A managed installation file has unexpected permissions')
+    return destination, False
+
+
+def write_managed_file(root: Path, relative: str, content: bytes, mode: int = 0o644) -> Path:
+    """Shared managed-file write policy for install.py and rollback.py."""
+    destination, needs_write = validate_managed_destination(root, relative, content, mode, create_parents=True)
+    if needs_write:
+        write_atomic(destination, content, mode)
     return destination.parent
+
+
+def assert_gh_owned(root: Path, allowed_digests: set[str | None]) -> None:
+    """Ensure /usr/bin/gh under root is either absent or a regular file owned by this installation."""
+    ensure_protected_directory(root, 'usr/bin', create=False)
+    github = root / 'usr/bin/gh'
+    if github.is_symlink() or (github.exists() and (not github.is_file() or file_digest(github) not in allowed_digests)):
+        raise ValueError('The GitHub executable path is not owned by this installation')
+
+
+def verify_runtime_binaries(release: Path, runtime: Path, commit: str, expected_tools: dict[str, str] | None = None) -> None:
+    """Single runtime binary verifier shared by rollback.py and check_host.py."""
+    if runtime.is_symlink() or not runtime.is_dir():
+        raise ValueError('Target immutable runtime directory does not exist')
+    expected_bins = expected_runtime_binaries(release)
+    runtime_marker_path = runtime / '.runtime.json'
+    if runtime_marker_path.is_symlink() or not runtime_marker_path.is_file():
+        raise ValueError('Target runtime integrity marker (.runtime.json) is missing; verify/re-stage the runtime first')
+    runtime_marker = json.loads(runtime_marker_path.read_text())
+    recorded_bins = runtime_marker.get('binaries')
+    if (runtime_marker.get('version') != 1
+            or runtime_marker.get('commit') != commit
+            or not isinstance(recorded_bins, dict)
+            or sorted(recorded_bins.keys()) != expected_bins):
+        raise ValueError('Target runtime integrity marker does not match expected runtime inventory')
+    if expected_tools is not None and sorted(expected_tools.keys()) != expected_bins:
+        raise ValueError('Deployment manifest tools inventory does not match target runtime')
+    for required_bin in expected_bins:
+        candidate = runtime / required_bin
+        if candidate.is_symlink() or not candidate.is_file() or (candidate.stat().st_mode & 0o777) != 0o555:
+            raise ValueError(f'Target runtime binary {required_bin} is missing or has invalid permissions')
+        actual_sha = file_digest(candidate)
+        if actual_sha != recorded_bins[required_bin]:
+            raise ValueError(f'Target runtime binary {required_bin} failed integrity verification')
+        if expected_tools is not None and actual_sha != expected_tools[required_bin]:
+            raise ValueError(f'Target runtime binary {required_bin} differs from published deployment manifest')
+        if required_bin in NATIVE_HELPER_BINARIES:
+            release_helper = release / '.proof/bin' / required_bin
+            if release_helper.is_symlink() or not release_helper.is_file() or file_digest(release_helper) != actual_sha:
+                raise ValueError(f'Target native helper {required_bin} is missing or differs from immutable release tree')
 
 
 def release_records(directory: Path) -> dict:
@@ -234,7 +291,7 @@ def render_managed_files(templates: Path, release_path: Path, runtime_path: Path
     exec_unit = inventory['execution']['systemUnit']
     capture_backend_conditions = (b'[Unit]\nConditionPathExists=|!/var/lib/crew/backup-capture/inhibit\n'
                                   b'ConditionPathExists=|/run/crew-backup-capture/hold.env\n')
-    rollback_inhibit = b'[Unit]\nConditionPathExists=!/var/lib/crew/rollback/inhibit\n'
+    rollback_inhibit = f'[Unit]\nConditionPathExists=!/{ROLLBACK_INHIBIT_REL}\n'.encode()
     for name, role in roles['services'].items():
         if role['workspace']:
             put('etc/systemd/system/' + name + '.d/workspace-filesystem.conf',

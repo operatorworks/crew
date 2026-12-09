@@ -34,89 +34,68 @@ def declaration(path):
     return users, groups, memberships
 
 
-def inspect(root, users, groups, memberships):
+def read_account_databases(root, *, required=False):
+    """Load one consistent user/group snapshot from the live host or staged root."""
     if root == Path('/'):
         existing_users = {entry.pw_name: {'uid': entry.pw_uid, 'gid': entry.pw_gid,
             'home': entry.pw_dir, 'shell': entry.pw_shell} for entry in pwd.getpwall()}
-        existing_groups = {entry.gr_name: {'gid': entry.gr_gid, 'members': entry.gr_mem}
+        existing_groups = {entry.gr_name: {'gid': entry.gr_gid, 'members': set(entry.gr_mem)}
             for entry in grp.getgrall()}
-    else:
-        existing_users, existing_groups = {}, {}
-        passwd, group_file = root / 'etc/passwd', root / 'etc/group'
-        if passwd.exists():
-            for line in passwd.read_text().splitlines():
-                name, _, uid, gid, _, home, shell = line.split(':')
-                existing_users[name] = {'uid': int(uid), 'gid': int(gid), 'home': home, 'shell': shell}
-        if group_file.exists():
-            for line in group_file.read_text().splitlines():
-                name, _, gid, members = line.split(':')
-                existing_groups[name] = {'gid': int(gid), 'members': members.split(',') if members else []}
+        return existing_users, existing_groups
+    existing_users, existing_groups = {}, {}
+    passwd, group_file = root / 'etc/passwd', root / 'etc/group'
+    if required and (not passwd.is_file() or not group_file.is_file()):
+        raise ValueError('Staged account databases are missing')
+    if passwd.exists():
+        for line in passwd.read_text().splitlines():
+            name, _, uid, gid, _, home, shell = line.split(':')
+            existing_users[name] = {'uid': int(uid), 'gid': int(gid), 'home': home, 'shell': shell}
+    if group_file.exists():
+        for line in group_file.read_text().splitlines():
+            name, _, gid, members = line.split(':')
+            existing_groups[name] = {'gid': int(gid), 'members': set(members.split(',')) if members else set()}
+    return existing_users, existing_groups
+
+
+def inspect(root, users, groups, memberships, *, require_present=False):
+    existing_users, existing_groups = read_account_databases(root, required=require_present)
     for name, desired in users.items():
-        if name in existing_users and existing_users[name] != desired:
+        if name not in existing_users:
+            if require_present:
+                raise ValueError('A required service identity is missing')
+        elif existing_users[name] != desired:
             raise ValueError('An existing service identity differs from its declaration')
         if any(other != name and value['uid'] == desired['uid'] for other, value in existing_users.items()):
             raise ValueError('A reserved service UID belongs to another account')
         permitted = {desired['gid']} | {groups[group] for user, group in memberships if user == name}
-        if root == Path('/') and name in existing_users:
-            actual = set(os.getgrouplist(name, desired['gid']))
+        if name in existing_users:
+            if root == Path('/'):
+                actual = set(os.getgrouplist(name, desired['gid']))
+            else:
+                actual = {desired['gid']} | {value['gid'] for value in existing_groups.values() if name in value['members']}
+            if actual - permitted:
+                raise ValueError('A service identity has unrelated supplementary privileges')
+            if require_present and actual != permitted:
+                raise ValueError('The installed service identity differs from its required privileges')
         else:
             actual = {value['gid'] for value in existing_groups.values() if name in value['members']}
-        if actual - permitted:
-            raise ValueError('A service identity has unrelated supplementary privileges')
+            if actual - permitted:
+                raise ValueError('A service identity has unrelated supplementary privileges')
     for name, identifier in groups.items():
-        if name in existing_groups and existing_groups[name]['gid'] != identifier:
+        if name not in existing_groups:
+            if require_present:
+                raise ValueError('A required service group is missing')
+        elif existing_groups[name]['gid'] != identifier:
             raise ValueError('An existing service group has another GID')
         if any(other != name and value['gid'] == identifier for other, value in existing_groups.items()):
             raise ValueError('A reserved service GID belongs to another group')
         expected = {user for user, group in memberships if group == name}
-        if name in existing_groups and set(existing_groups[name]['members']) - expected:
+        if name in existing_groups and existing_groups[name]['members'] - expected:
             raise ValueError('A service group grants access to unrelated accounts')
         primary_members = {user for user, value in existing_users.items() if value['gid'] == identifier}
         expected_primary = {user for user, value in users.items() if value['gid'] == identifier}
         if primary_members - expected_primary:
             raise ValueError('A service group is the primary group of an unrelated account')
-
-
-def verify_installed(root, users, groups, memberships):
-    """Verify every declared user, group, and supplementary membership is present and exact."""
-    inspect(root, users, groups, memberships)
-    if root == Path('/'):
-        for name, desired in users.items():
-            try:
-                actual = pwd.getpwnam(name)
-            except KeyError as exc:
-                raise ValueError('A required service identity is missing') from exc
-            required = {desired['gid']} | {groups[group] for user, group in memberships if user == name}
-            if actual.pw_uid != desired['uid'] or actual.pw_gid != desired['gid'] or set(os.getgrouplist(name, desired['gid'])) != required:
-                raise ValueError('The installed service identity differs from its required privileges')
-        for name, identifier in groups.items():
-            try:
-                actual_group = grp.getgrnam(name)
-            except KeyError as exc:
-                raise ValueError('A required service group is missing') from exc
-            if actual_group.gr_gid != identifier:
-                raise ValueError('The installed service group differs from its declaration')
-    else:
-        passwd, group_file = root / 'etc/passwd', root / 'etc/group'
-        if not passwd.is_file() or not group_file.is_file():
-            raise ValueError('Staged account databases are missing')
-        existing_users, existing_groups = {}, {}
-        for line in passwd.read_text().splitlines():
-            name, _, uid, gid, _, home, shell = line.split(':')
-            existing_users[name] = {'uid': int(uid), 'gid': int(gid), 'home': home, 'shell': shell}
-        for line in group_file.read_text().splitlines():
-            name, _, gid, members = line.split(':')
-            existing_groups[name] = {'gid': int(gid), 'members': set(members.split(',')) if members else set()}
-        for name, desired in users.items():
-            if existing_users.get(name) != desired:
-                raise ValueError('A required service identity is missing or differs')
-            required_gids = {desired['gid']} | {groups[group] for user, group in memberships if user == name}
-            actual_gids = {desired['gid']} | {value['gid'] for value in existing_groups.values() if name in value['members']}
-            if actual_gids != required_gids:
-                raise ValueError('The installed service identity differs from its required privileges')
-        for name, identifier in groups.items():
-            if name not in existing_groups or existing_groups[name]['gid'] != identifier:
-                raise ValueError('A required service group is missing or differs')
 
 
 def main():
@@ -133,11 +112,11 @@ def main():
     source = root / 'usr/lib/sysusers.d/crew.conf'
     users, groups, memberships = declaration(source)
     if args.verify_installed:
-        verify_installed(root, users, groups, memberships)
+        inspect(root, users, groups, memberships, require_present=True)
         print(json.dumps({'users': {name: value['uid'] for name, value in users.items()},
             'groups': groups, 'identitiesVerified': True, 'servicesStarted': False}))
         return
-    inspect(root, users, groups, memberships)
+    inspect(root, users, groups, memberships, require_present=False)
     if args.apply:
         if root != Path('/') or os.geteuid() != 0:
             raise ValueError('Account activation requires the authorized VM root')
@@ -150,7 +129,7 @@ def main():
         for command in [['/usr/bin/systemd-sysusers', str(source)],
                         ['/usr/bin/systemd-tmpfiles', '--create', '/usr/lib/tmpfiles.d/crew.conf']]:
             subprocess.run(command, check=True, capture_output=True, timeout=30)
-        verify_installed(root, users, groups, memberships)
+        inspect(root, users, groups, memberships, require_present=True)
     print(json.dumps({'users': {name: value['uid'] for name, value in users.items()},
         'groups': groups, 'identitiesApplied': args.apply, 'servicesStarted': False}))
 

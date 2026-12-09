@@ -80,7 +80,7 @@ async function settleRestoredState(db:PoolClient,activate:()=>Promise<boolean>,r
   WHERE state IN ('applied','discarded') AND retirement_digest IS NULL ORDER BY read_id FOR UPDATE`);
  for(const read of unretiredReads){
   const digest=createHash('sha256').update(`restore-fenced-watch-read:${restoration.acceptanceKey}:${read.read_id}`).digest('hex');
-  await db.query("UPDATE birbcrew_ts.job_watch_reads SET retirement_digest=$2 WHERE read_id=$1",[read.read_id,digest]);
+  await db.query("UPDATE birbcrew_ts.job_watch_reads SET retirement_digest=$2,restore_retired=true WHERE read_id=$1",[read.read_id,digest]);
  }
  // Apply reviewed post-RPO remote GitHub quarantines atomically before any
  // consumer starts. Unrelated jobs remain untouched and eligible to resume.

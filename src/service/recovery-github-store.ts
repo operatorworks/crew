@@ -51,6 +51,7 @@ const reviewReceipt = z.strictObject({
 const invalidationReceipt = z.strictObject({
   acceptanceKey: z.string().min(1).max(100),
   inventoryCountBefore: z.int().nonnegative(),
+  repositories: z.array(githubRepositorySchema).max(32).optional(),
 });
 const refuse = (): never => { throw new RecoveryRefusedError("Keep the restore held; remote GitHub inventory is missing or quarantined."); };
 const refuseReview = (): never => { throw new RecoveryRefusedError("Keep the restore held; explicit remote GitHub review does not match the latest inventory."); };
@@ -234,28 +235,38 @@ export async function recordRecoveryGitHubInventory(pool: Pool, acceptanceKey: s
   }
   if (before.some(value => !plan.some(expected => githubRepositoryName(value.repository) === githubRepositoryName(expected.repository)))) return refuse();
   // Also require any replacement inventory for this acceptance to cover every
-  // repository previously inventoried so an operator cannot drop an unbound
-  // repository where an earlier inventory observed post-backup work.
+  // repository previously inventoried OR started in a prior failed attempt so an
+  // operator cannot drop an unbound repository where earlier work was observed.
   const { rows: [priorReposRow] } = await pool.query<{ repos: unknown }>(
-    `SELECT COALESCE(jsonb_agg(DISTINCT repo->'repository'), '[]'::jsonb) AS repos
-     FROM birbcrew_ts.recovery_runs r
-     JOIN birbcrew_ts.recovery_control c ON c.generation=r.generation
-     CROSS JOIN LATERAL jsonb_array_elements(r.github_inventories) AS inv
-     CROSS JOIN LATERAL jsonb_array_elements(inv->'repositories') AS repo
-     WHERE c.singleton AND c.phase='restored' AND c.accepted_restore_key=$1
-       AND inv->>'acceptanceKey'=$1`, [acceptanceKey]);
+    `SELECT COALESCE(jsonb_agg(DISTINCT repo_obj), '[]'::jsonb) AS repos FROM (
+       SELECT repo->'repository' AS repo_obj
+       FROM birbcrew_ts.recovery_runs r
+       JOIN birbcrew_ts.recovery_control c ON c.generation=r.generation
+       CROSS JOIN LATERAL jsonb_array_elements(r.github_inventories) AS inv
+       CROSS JOIN LATERAL jsonb_array_elements(inv->'repositories') AS repo
+       WHERE c.singleton AND c.phase='restored' AND c.accepted_restore_key=$1
+         AND inv->>'acceptanceKey'=$1
+       UNION
+       SELECT repo_el AS repo_obj
+       FROM birbcrew_ts.recovery_github_reviews rev
+       JOIN birbcrew_ts.recovery_control c ON c.generation=rev.generation
+       CROSS JOIN LATERAL jsonb_array_elements(COALESCE(rev.receipt->'repositories', '[]'::jsonb)) AS repo_el
+       WHERE c.singleton AND c.phase='restored' AND c.accepted_restore_key=$1
+         AND rev.acceptance_key=$1 AND rev.status='invalidated'
+     ) seen`, [acceptanceKey]);
   const priorRepos = z.array(githubRepositorySchema).parse(priorReposRow?.repos ?? []).map(githubRepositoryName);
   const planRepos = new Set(plan.map(expected => githubRepositoryName(expected.repository)));
   if (priorRepos.some(repoName => !planRepos.has(repoName))) return refuse();
-  // Fail-closed: durably record that an inventory attempt started BEFORE
-  // inspecting GitHub (including the first attempt on a 0-bound-repo restore)
-  // so an interrupted, refused, or oversized inventory blocks activation until
-  // a fresh complete inventory succeeds.
+  // Fail-closed: durably record that an inventory attempt started (along with
+  // its repository scope) BEFORE inspecting GitHub so an interrupted, refused,
+  // or oversized inventory blocks activation and preserves repository coverage
+  // until a fresh complete inventory succeeds.
   await pool.query(`INSERT INTO birbcrew_ts.recovery_github_reviews(generation,acceptance_key,status,inventory_digest,review_digest,receipt)
     SELECT c.generation,$1,'invalidated',NULL,NULL,
-      jsonb_build_object('acceptanceKey',$1::text,'inventoryCountBefore',jsonb_array_length(r.github_inventories))
+      jsonb_build_object('acceptanceKey',$1::text,'inventoryCountBefore',jsonb_array_length(r.github_inventories),'repositories',$2::jsonb)
     FROM birbcrew_ts.recovery_control c JOIN birbcrew_ts.recovery_runs r ON r.generation=c.generation
-    WHERE c.singleton AND c.phase='restored' AND c.accepted_restore_key=$1`, [acceptanceKey]);
+    WHERE c.singleton AND c.phase='restored' AND c.accepted_restore_key=$1`,
+    [acceptanceKey, JSON.stringify(plan.map(expected => expected.repository))]);
   const repositories = [];
   for (const expected of plan) repositories.push(reconcileRecoveryGitHub(expected, recoveryGitHubObservation.parse(await inspect(expected.repository))));
   if (canonicalDigest(await bindings(pool)) !== canonicalDigest(before)) return refuse();

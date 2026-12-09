@@ -18,11 +18,12 @@ sys.dont_write_bytecode = True
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
 from release_layout import (
+    CADDY_SERVICE_UNIT,
     DELEGATED_CONTROLLERS,
-    expected_runtime_binaries,
     file_digest,
     render_caddyfile,
     validate_deployment_manifest,
+    verify_runtime_binaries,
 )
 from service_inventory import installed_inventory
 
@@ -68,15 +69,8 @@ def probe_live_caddy(hostname: str) -> dict:
     return {'nonV1Caddy404': non_v1_caddy_404, 'v1GatewayReached401': v1_gateway_401}
 
 
-def is_executable_immutable(path: Path) -> bool:
-    if path.is_symlink() or not path.is_file():
-        return False
-    mode = path.stat().st_mode & 0o777
-    return (mode & 0o111) == 0o111 and (mode & 0o022) == 0
-
-
 def verify_manifest_on_disk(root: Path, deployment: dict) -> tuple[bool, str | dict]:
-    """Verify lockfileSha256 and complete expected runtime binary hashes and executable modes match on-disk files."""
+    """Verify lockfileSha256 and complete runtime binary/helper integrity via release_layout.verify_runtime_binaries."""
     rel_dir = root / deployment['release'].lstrip('/')
     rt_dir = root / deployment['runtime'].lstrip('/')
     lockfile = rel_dir / 'package-lock.json'
@@ -84,14 +78,10 @@ def verify_manifest_on_disk(root: Path, deployment: dict) -> tuple[bool, str | d
         return False, 'release_or_runtime_missing'
     if lockfile.is_symlink() or not lockfile.is_file() or file_digest(lockfile) != deployment['lockfileSha256']:
         return False, 'lockfile_digest_mismatch'
-    expected_bins = expected_runtime_binaries(rel_dir)
-    tools = deployment['tools']
-    if sorted(tools.keys()) != expected_bins:
-        return False, 'tools_inventory_mismatch'
-    for name in expected_bins:
-        bin_path = rt_dir / name
-        if not is_executable_immutable(bin_path) or file_digest(bin_path) != tools[name]:
-            return False, f'runtime_binary_mismatch:{name}'
+    try:
+        verify_runtime_binaries(rel_dir, rt_dir, deployment['applicationCommit'], expected_tools=deployment['tools'])
+    except Exception as exc:
+        return False, str(exc)
     return True, {'commit': deployment['applicationCommit'], 'installationId': deployment['installationId']}
 
 
@@ -144,11 +134,13 @@ def main() -> None:
     else:
         record('caddy_config_allowlist_and_sse', False, 'missing_or_unrecorded')
 
-    # 3. Managed /usr/bin/gh digest + executable mode verification against runtime/gh
+    # 3. Managed /usr/bin/gh digest + immutable executable mode (0o555) verification against runtime/gh
     gh_path = root / 'usr/bin/gh'
     expected_gh = deployment.get('managedFiles', {}).get('usr/bin/gh') if deployment else None
     runtime_gh_digest = deployment.get('tools', {}).get('gh') if deployment else None
-    if is_executable_immutable(gh_path) and expected_gh and runtime_gh_digest:
+    if (gh_path.is_file() and not gh_path.is_symlink()
+            and (gh_path.stat().st_mode & 0o777) == 0o555
+            and expected_gh and runtime_gh_digest):
         actual_gh = file_digest(gh_path)
         record('pinned_gh_binary', actual_gh == expected_gh and actual_gh == runtime_gh_digest)
     else:
@@ -159,21 +151,23 @@ def main() -> None:
         def live_caddy_probe():
             if not deployment:
                 return False, 'deployment_missing'
-            active = subprocess.run(['/usr/bin/systemctl', 'is-active', '--quiet', 'crew-caddy.service'], timeout=15).returncode == 0
+            active = subprocess.run(['/usr/bin/systemctl', 'is-active', '--quiet', CADDY_SERVICE_UNIT], timeout=15).returncode == 0
             if not active:
                 return False, {'serviceActive': False}
             ts_proc = subprocess.run(
-                ['/usr/bin/systemctl', 'show', 'crew-caddy.service', '--property=StateChangeTimestampUSec', '--value'],
+                ['/usr/bin/systemctl', 'show', '--timestamp=unix', CADDY_SERVICE_UNIT, '--property=StateChangeTimestamp', '--value'],
                 capture_output=True, text=True, timeout=15,
             )
             config_loaded = False
             if ts_proc.returncode == 0 and caddyfile.is_file() and not caddyfile.is_symlink():
-                try:
-                    service_usec = int(ts_proc.stdout.strip())
-                    caddy_mtime_usec = int(caddyfile.stat().st_mtime * 1_000_000)
-                    config_loaded = service_usec >= caddy_mtime_usec
-                except ValueError:
-                    config_loaded = False
+                raw_ts = ts_proc.stdout.strip()
+                if raw_ts.startswith('@'):
+                    try:
+                        service_sec = int(raw_ts[1:])
+                        caddy_mtime_sec = int(caddyfile.stat().st_mtime)
+                        config_loaded = service_sec >= caddy_mtime_sec
+                    except ValueError:
+                        config_loaded = False
             if not config_loaded:
                 return False, {'serviceActive': True, 'configLoadedSinceEdit': False}
             probed = probe_live_caddy(deployment['hostname'])

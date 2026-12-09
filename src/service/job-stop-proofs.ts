@@ -38,9 +38,10 @@ export class JobStopProofs {
     } else {
       return null;
     }
-    const { rows: [row] } = await db.query(`SELECT payload,command_id FROM birbcrew_ts.job_commands WHERE owner_id=$1 AND job_id=$2
-      AND payload->>'kind'='resolveRecovery' AND payload->>'disposition'='retain_uncertainty_and_stop'
-      AND payload->>'operationId'=$3 AND receipt->'outcome'->>'kind'='applied' ORDER BY admission_sequence DESC LIMIT 1`, [key.ownerId, key.jobId, targetOperationId]);
+    const { rows: [row] } = await db.query<{ payload: unknown; command_id: string }>(
+      `SELECT payload,command_id FROM birbcrew_ts.job_commands
+       WHERE owner_id=$1 AND command_id=birbcrew_ts.job_retained_stop_command($1,$2,$3)`,
+      [key.ownerId, key.jobId, targetOperationId]);
     if (!row) return null;
     const action = jobActionSchema.parse(row.payload);
     if (action.kind !== "resolveRecovery" || action.disposition !== "retain_uncertainty_and_stop" || action.operationId !== targetOperationId) throw new OperationRefused("operation_conflict");
@@ -48,16 +49,16 @@ export class JobStopProofs {
   }
   /** Accept a previously recorded Stop proof for this exact job/generation/worker
    * when current Stop consent exists and either matches the proof directly or the
-   * proof was recorded under an earlier resolved/superseded quarantine Stop for the same job. */
+   * proof was recorded under any applied local-recovery or quarantine Stop for the same job. */
   async proofMatchesConsent(db: PoolClient, key: { ownerId: string; jobId: string }, saved: JobStopProof, currentCommandId: string | null) {
     if (!currentCommandId) return false;
     if (saved.commandId === currentCommandId) return true;
     const { rowCount } = await db.query(
-      `SELECT 1 FROM birbcrew_ts.job_restore_quarantines q
-       JOIN birbcrew_ts.job_commands cmd ON cmd.owner_id=q.owner_id AND cmd.job_id=q.job_id AND cmd.command_id=q.resolution_command_id
-       WHERE q.owner_id=$1 AND q.job_id=$2 AND q.resolution_command_id=$3
-         AND cmd.payload->>'kind'='resolveRecovery' AND cmd.payload->>'disposition'='retain_uncertainty_and_stop'
-         AND cmd.payload->>'operationId'=q.quarantine_id::text AND cmd.receipt->'outcome'->>'kind'='applied'
+      `SELECT 1 FROM birbcrew_ts.job_commands cmd
+       WHERE cmd.owner_id=$1 AND cmd.job_id=$2 AND cmd.command_id=$3
+         AND cmd.payload->>'kind'='resolveRecovery'
+         AND cmd.payload->>'disposition'='retain_uncertainty_and_stop'
+         AND cmd.receipt->'outcome'->>'kind'='applied'
        LIMIT 1`, [key.ownerId, key.jobId, saved.commandId]);
     return (rowCount ?? 0) > 0;
   }

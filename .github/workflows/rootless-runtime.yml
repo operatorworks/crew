@@ -32,6 +32,8 @@ on:
       - 'tests/proof/job-history.mts'
       - 'tests/proof/job-followup.mts'
       - 'tests/proof/backup-restore.mts'
+      - 'tests/proof/delegation-control-fixture.mts'
+      - 'tests/service/recovery-acceptance-fixture.ts'
       - 'tests/service/vm-rollback.test.ts'
       - 'tests/service/vm-release-fixture.ts'
       - 'deploy/vm/**'

@@ -75,14 +75,7 @@ async function recoverableLocalOperationId(db: PoolClient, key: { ownerId: strin
         FROM birbcrew_ts.job_model_segments
         WHERE owner_id=$1 AND job_id=$2 AND state->>'kind' IN ('reserved','started','abandoned')
     ) targets
-    WHERE NOT EXISTS (
-      SELECT 1 FROM birbcrew_ts.job_commands cmd
-      WHERE cmd.owner_id=$1 AND cmd.job_id=$2
-        AND cmd.payload->>'kind'='resolveRecovery'
-        AND cmd.payload->>'disposition'='retain_uncertainty_and_stop'
-        AND cmd.payload->>'operationId'=targets.id::text
-        AND cmd.receipt->'outcome'->>'kind'='applied'
-    )
+    WHERE birbcrew_ts.job_retained_stop_command($1,$2,targets.id) IS NULL
     ORDER BY prio, created_at, id LIMIT 1`, [key.ownerId, key.jobId, preferredId]);
   return row?.id ?? null;
 }
@@ -264,10 +257,9 @@ export class JobRecovery {
     const key = codingJobKey.parse(input), job = await this.jobs.get(db, key.ownerId, key.jobId, true);
     if (job.execution.kind !== "recovery_required") return null;
     const operationId = job.execution.operationId;
-    const { rowCount: retained } = await db.query(`SELECT 1 FROM birbcrew_ts.job_commands WHERE owner_id=$1 AND job_id=$2
-      AND payload->>'kind'='resolveRecovery' AND payload->>'operationId'=$3 AND payload->>'disposition'='retain_uncertainty_and_stop'
-      AND receipt->'outcome'->>'kind'='applied' LIMIT 1`, [key.ownerId, key.jobId, operationId]);
-    if (retained && job.desired === "stopped") return null;
+    const { rows: [retained] } = await db.query<{ cmd: string | null }>(
+      "SELECT birbcrew_ts.job_retained_stop_command($1,$2,$3) AS cmd", [key.ownerId, key.jobId, operationId]);
+    if (retained?.cmd && job.desired === "stopped") return null;
     const target = await loadRecoveryTarget(db, key, operationId, true);
     if (!target.open) return null;
     const evidenceDigest = target.evidenceDigest;

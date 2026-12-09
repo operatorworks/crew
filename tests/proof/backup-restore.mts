@@ -91,25 +91,44 @@ test("local restore drill covers revoked devices, post-RPO GitHub quarantine, un
   const history = await restore.historyBinding();
   await restore.recovery.bindRestoredHistory(history, async () => history.observations);
 
-  // 4. Simulate post-backup GitHub push + draft PR for job 1 and a lost post-RPO job.
-  const lostJobId = randomUUID(), sha = "a".repeat(40), stamp = "2026-12-08T12:00:00Z";
+  // 4. Simulate post-backup GitHub push + extra draft PR for job 1 (alongside
+  // its already-captured PR 17 from the pre-capture watch) and a lost post-RPO job.
+  const lostJobId = randomUUID(), priorSha = "a".repeat(40), postRpoSha = "d".repeat(40), stamp = "2026-12-08T12:00:00Z";
   const principal = { id: 1, login: "owned-fixture" };
   const facts = { id: 2, full_name: "owned-fixture/repository", html_url: "https://github.com/owned-fixture/repository", default_branch: "main" };
-  const plan = [{ repository, repositoryId: 2, principalId: 1, jobs: [{ jobId: f.key.jobId, branch: `codex/crew-${f.key.jobId}`, commit: null, pulls: [] }] }];
+  const capturedPull = githubCompactPullFor({
+    id: 4321, number: 17, node_id: "PR_prior", state: "open", draft: true, title: "Captured pre-backup draft", body: "", user: principal,
+    head: { ref: `codex/crew-${f.key.jobId}`, sha: priorSha, repo: facts }, base: { ref: "main", sha: "b".repeat(40), repo: facts },
+    html_url: `${facts.html_url}/pull/17`, created_at: stamp, updated_at: stamp, merged_at: null,
+  });
+  const plan = [{
+    repository, repositoryId: 2, principalId: 1,
+    jobs: [{
+      jobId: f.key.jobId, branch: `codex/crew-${f.key.jobId}`, commit: priorSha,
+      pulls: [{
+        id: capturedPull.id, number: capturedPull.number,
+        operationId: registration.publication.producer.operationId,
+        contentDigest: canonicalDigest(capturedPull),
+      }],
+    }],
+  }];
   const inv = await restore.recovery.inventoryRestoredGitHub(plan, async () => ({
     repository: facts, principal,
     branches: [
-      { ref: `refs/heads/codex/crew-${f.key.jobId}`, object: { type: "commit", sha } },
-      { ref: `refs/heads/codex/crew-${lostJobId}`, object: { type: "commit", sha } },
+      { ref: `refs/heads/codex/crew-${f.key.jobId}`, object: { type: "commit", sha: postRpoSha } },
+      { ref: `refs/heads/codex/crew-${lostJobId}`, object: { type: "commit", sha: postRpoSha } },
     ],
-    pulls: [{
-      pull: githubCompactPullFor({
-        id: 201, number: 1, node_id: "PR_post_rpo", state: "open", draft: true, title: "Post-RPO draft", body: "", user: principal,
-        head: { ref: `codex/crew-${f.key.jobId}`, sha, repo: facts }, base: { ref: "main", sha: "b".repeat(40), repo: facts },
-        html_url: `${facts.html_url}/pull/1`, created_at: stamp, updated_at: stamp, merged_at: null,
-      }),
-      marker: { jobId: f.key.jobId, operationId: randomUUID() }, mentionsOwnership: true,
-    }],
+    pulls: [
+      { pull: capturedPull, marker: { jobId: f.key.jobId, operationId: registration.publication.producer.operationId }, mentionsOwnership: true },
+      {
+        pull: githubCompactPullFor({
+          id: 201, number: 1, node_id: "PR_post_rpo", state: "open", draft: true, title: "Post-RPO draft", body: "", user: principal,
+          head: { ref: `codex/crew-${f.key.jobId}`, sha: postRpoSha, repo: facts }, base: { ref: "main", sha: "b".repeat(40), repo: facts },
+          html_url: `${facts.html_url}/pull/1`, created_at: stamp, updated_at: stamp, merged_at: null,
+        }),
+        marker: { jobId: f.key.jobId, operationId: randomUUID() }, mentionsOwnership: true,
+      },
+    ],
   }));
   assert.equal(inv.status, "quarantined");
   await assert.rejects(restore.recovery.resume(restore.hooks, restore.manifest), /missing or quarantined/);

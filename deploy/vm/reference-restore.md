@@ -349,12 +349,23 @@ node /opt/crew/releases/COMMIT/src/service/recovery-cli.ts \
   /etc/crew/remote-inventory-plan.json /etc/crew/remote-review.json
 ```
 
-Inspect the remote objects and `/etc/crew/remote-review.json` (which contains
-the exact `inventoryDigest`, `quarantinedJobs`, and `acknowledgedUnmatchedIssues`
-computed by the service; whenever an observed issue has `jobIds: []`, the
-service quarantines every captured job bound to that repository and includes all
-of them in `quarantinedJobs` alongside acknowledging the unattributed issue in
-`acknowledgedUnmatchedIssues`):
+Inspect the latest persisted inventory receipt (which lists every repository's
+observed branch/PR identities, reasons, and matched `jobIds` for the current
+acceptance) directly as the operator role via a private read-only SQL query:
+
+```sh
+psql "$BIRBCREW_OPERATOR_DATABASE_URL" -Atc \
+  "SELECT r.github_inventories->-1 FROM birbcrew_ts.recovery_runs r
+   JOIN birbcrew_ts.recovery_control c ON c.generation=r.generation
+   WHERE c.singleton AND c.phase='restored'"
+```
+
+Compare those observed repository issues against `/etc/crew/remote-review.json`
+(which contains the exact `inventoryDigest`, `quarantinedJobs`, and
+`acknowledgedUnmatchedIssues` computed by the service; whenever an observed
+issue has `jobIds: []`, the service quarantines every captured job bound to that
+repository and includes all of them in `quarantinedJobs` alongside acknowledging
+the unattributed issue in `acknowledgedUnmatchedIssues`):
 
 ```json
 {

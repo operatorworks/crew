@@ -22,18 +22,21 @@ import uuid
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from release_layout import (
-    NATIVE_HELPER_BINARIES,
+    CADDY_SERVICE_UNIT,
+    ROLLBACK_ACTIVE_REL as ACTIVE_REL,
     ROLLBACK_INHIBIT_REL as INHIBIT_REL,
+    assert_gh_owned,
     build_deployment_manifest,
     ensure_protected_directory,
-    expected_runtime_binaries,
-    file_digest as digest,
+    file_digest,
     release_paths,
     release_records,
     render_managed_files,
     sync_dir,
     validate_deployment_manifest,
+    validate_managed_destination,
     validate_managed_relative_path,
+    verify_runtime_binaries,
     write_atomic,
     write_deployment_manifest,
     write_managed_file,
@@ -61,6 +64,14 @@ class RollbackExecutionError(RuntimeError):
         self.rollback_id = rollback_id
         self.hold_id = hold_id
         self.manifest = manifest
+
+
+class RollbackRefused(Exception):
+    """Structured refusal printed on stdout with exit code 2."""
+
+    def __init__(self, payload: dict) -> None:
+        super().__init__(str(payload.get('reason') or payload.get('status') or 'refused'))
+        self.payload = payload
 
 
 def release_schemas(release: Path) -> list[int]:
@@ -94,37 +105,6 @@ def verify_release_tree(release: Path, commit: str) -> dict:
     if marker.get('tree') != release_records(release):
         raise ValueError('Target immutable release failed integrity verification')
     return marker
-
-
-def verify_runtime_binaries(release: Path, runtime: Path, commit: str, expected_tools: dict[str, str] | None = None) -> None:
-    if runtime.is_symlink() or not runtime.is_dir():
-        raise ValueError('Target immutable runtime directory does not exist')
-    expected_bins = expected_runtime_binaries(release)
-    runtime_marker_path = runtime / '.runtime.json'
-    if runtime_marker_path.is_symlink() or not runtime_marker_path.is_file():
-        raise ValueError('Target runtime integrity marker (.runtime.json) is missing; verify/re-stage the runtime before rollback')
-    runtime_marker = json.loads(runtime_marker_path.read_text())
-    recorded_bins = runtime_marker.get('binaries')
-    if (runtime_marker.get('version') != 1
-            or runtime_marker.get('commit') != commit
-            or not isinstance(recorded_bins, dict)
-            or sorted(recorded_bins.keys()) != expected_bins):
-        raise ValueError('Target runtime integrity marker does not match expected runtime inventory')
-    if expected_tools is not None and sorted(expected_tools.keys()) != expected_bins:
-        raise ValueError('Deployment manifest tools inventory does not match target runtime')
-    for required_bin in expected_bins:
-        candidate = runtime / required_bin
-        if candidate.is_symlink() or not candidate.is_file() or (candidate.stat().st_mode & 0o777) != 0o555:
-            raise ValueError(f'Target runtime binary {required_bin} is missing or has invalid permissions')
-        actual_sha = digest(candidate)
-        if actual_sha != recorded_bins[required_bin]:
-            raise ValueError(f'Target runtime binary {required_bin} failed integrity verification')
-        if expected_tools is not None and actual_sha != expected_tools[required_bin]:
-            raise ValueError(f'Target runtime binary {required_bin} differs from published deployment manifest')
-        if required_bin in NATIVE_HELPER_BINARIES:
-            release_helper = release / '.proof/bin' / required_bin
-            if release_helper.is_symlink() or not release_helper.is_file() or digest(release_helper) != actual_sha:
-                raise ValueError(f'Target native helper {required_bin} is missing or differs from immutable release tree')
 
 
 def query_applied_schemas_psql(psql: Path, database_url: str) -> list[int]:
@@ -206,7 +186,7 @@ def inventory_services_and_timers(inventory: dict, managed_files: dict[str, str]
     timer_set = set(timers)
     services: list[str] = []
     non_restartable: set[str] = set()
-    for unit in ['crew-caddy.service', *stopped_units(inventory)]:
+    for unit in [CADDY_SERVICE_UNIT, *stopped_units(inventory)]:
         if unit not in services:
             services.append(unit)
     for item in inventory.get('services', []):
@@ -228,15 +208,7 @@ def render_target_plan(root: Path, deployment: dict, target_commit: str, target_
     release_path, runtime_path = release_paths(target_commit)
     gh_bytes = (target_runtime / 'gh').read_bytes()
     gh_target_digest = hashlib.sha256(gh_bytes).hexdigest()
-    ensure_protected_directory(root, 'usr/bin', create=False)
-    gh_dst = root / 'usr/bin/gh'
-    if gh_dst.exists():
-        if gh_dst.is_symlink() or not gh_dst.is_file():
-            raise ValueError('Existing /usr/bin/gh is not an owned regular file')
-        existing_gh = digest(gh_dst)
-        allowed_gh = {previous_managed.get('usr/bin/gh'), deployment.get('managedFiles', {}).get('usr/bin/gh'), gh_target_digest}
-        if existing_gh not in allowed_gh:
-            raise ValueError('Existing /usr/bin/gh is not owned by this installation')
+    assert_gh_owned(root, {previous_managed.get('usr/bin/gh'), deployment.get('managedFiles', {}).get('usr/bin/gh'), gh_target_digest})
 
     planned, managed_digests, target_inventory = render_managed_files(
         target_release / 'deploy/vm', release_path, runtime_path,
@@ -250,15 +222,9 @@ def render_target_plan(root: Path, deployment: dict, target_commit: str, target_
 
 
 def preflight_cutover_paths(root: Path, planned: dict, next_manifest: dict, source_managed: dict[str, str]) -> list[tuple[str, str]]:
-    """Read-only preflight of every target parent directory and source-only orphan BEFORE stopping writers or mutating disk."""
-    for relative in planned:
-        rel = validate_managed_relative_path(relative)
-        parent = Path(rel).parent
-        if parent != Path('.'):
-            ensure_protected_directory(root, parent, create=False)
-        dest = root / rel
-        if dest.is_symlink():
-            raise ValueError('Managed installation file cannot be a symbolic link')
+    """Read-only preflight of every target destination and source-only orphan BEFORE stopping writers or mutating disk."""
+    for relative, (content, mode) in planned.items():
+        validate_managed_destination(root, relative, content, mode, create_parents=False)
     orphan_candidates: list[tuple[str, str]] = []
     for relative, recorded_digest in sorted(source_managed.items()):
         rel = validate_managed_relative_path(relative)
@@ -270,25 +236,15 @@ def preflight_cutover_paths(root: Path, planned: dict, next_manifest: dict, sour
         orphan = root / rel
         if orphan.is_symlink():
             raise ValueError(f'Source-only managed file cannot be a symbolic link: {rel}')
-        if orphan.exists() and orphan.is_file() and digest(orphan) != recorded_digest:
+        if orphan.exists() and orphan.is_file() and file_digest(orphan) != recorded_digest:
             if rel.startswith('etc/systemd/'):
                 raise ValueError(f'Source-only managed unit has local drift and cannot be retired safely: {rel}')
         orphan_candidates.append((rel, recorded_digest))
     return orphan_candidates
 
 
-def switch_staged_units(root: Path, deployment: dict, target_commit: str, target_release: Path, target_runtime: Path,
-                        previous_managed: dict[str, str] | None = None,
-                        rendered: tuple[dict, dict, dict] | None = None) -> tuple[dict, dict, list[str]]:
-    source_managed = previous_managed if previous_managed is not None else deployment.get('managedFiles', {})
-    if rendered is not None:
-        planned, next_manifest, target_inventory = rendered
-    else:
-        planned, next_manifest, target_inventory = render_target_plan(
-            root, deployment, target_commit, target_release, target_runtime, source_managed,
-        )
-    orphan_candidates = preflight_cutover_paths(root, planned, next_manifest, source_managed)
-
+def switch_staged_units(root: Path, planned: dict[str, tuple[bytes, int]], next_manifest: dict,
+                        orphan_candidates: list[tuple[str, str]]) -> list[str]:
     dirs_to_sync: set[Path] = set()
     for relative, (content, mode) in planned.items():
         parent = Path(relative).parent
@@ -305,7 +261,7 @@ def switch_staged_units(root: Path, deployment: dict, target_commit: str, target
     for rel, recorded_digest in orphan_candidates:
         orphan = root / rel
         if orphan.exists() and not orphan.is_symlink() and orphan.is_file():
-            if digest(orphan) == recorded_digest:
+            if file_digest(orphan) == recorded_digest:
                 orphan.unlink()
                 dirs_to_sync.add(orphan.parent)
                 removed_orphans.append(rel)
@@ -315,7 +271,7 @@ def switch_staged_units(root: Path, deployment: dict, target_commit: str, target
             sync_dir(directory)
 
     write_deployment_manifest(root, next_manifest)
-    return next_manifest, target_inventory, removed_orphans
+    return removed_orphans
 
 
 def operator_paths(root: Path, commit: str) -> tuple[Path, Path]:
@@ -333,37 +289,52 @@ def _rollback_base(root: Path) -> Path:
     return rollback_base
 
 
-def read_rollback_inhibit(root: Path) -> str | None:
-    inhibit = root / INHIBIT_REL
-    if inhibit.is_symlink():
-        raise ValueError('Rollback inhibit marker cannot be a symbolic link')
-    if not inhibit.exists():
+def _read_owner_marker(root: Path, rel: str, label: str) -> str | None:
+    marker = root / rel
+    if marker.is_symlink():
+        raise ValueError(f'{label} cannot be a symbolic link')
+    if not marker.exists():
         return None
-    if not inhibit.is_file():
-        raise ValueError('Rollback inhibit marker is not a regular file')
-    return inhibit.read_text().strip()
+    if not marker.is_file():
+        raise ValueError(f'{label} is not a regular file')
+    return marker.read_text().strip()
 
 
-def set_rollback_inhibit(root: Path, rollback_id: str) -> None:
-    """Persist durable reboot-safe startup inhibit guard owned by rollback_id."""
-    existing_owner = read_rollback_inhibit(root)
+def _set_owner_marker(root: Path, rel: str, rollback_id: str, label: str) -> None:
+    existing_owner = _read_owner_marker(root, rel, label)
     if existing_owner is not None and existing_owner != rollback_id:
-        raise ValueError(f'Rollback inhibit is already owned by another rollback ({existing_owner})')
+        raise ValueError(f'{label} is already owned by another rollback ({existing_owner})')
     rollback_base = _rollback_base(root)
-    write_atomic(root / INHIBIT_REL, (rollback_id + '\n').encode(), 0o600)
+    write_atomic(root / rel, (rollback_id + '\n').encode(), 0o600)
     sync_dir(rollback_base)
     sync_dir(root / 'var/lib/crew')
 
 
-def clear_rollback_inhibit(root: Path, rollback_id: str) -> None:
-    existing_owner = read_rollback_inhibit(root)
+def _clear_owner_marker(root: Path, rel: str, rollback_id: str, label: str) -> None:
+    existing_owner = _read_owner_marker(root, rel, label)
     if existing_owner is None:
         return
     if existing_owner != rollback_id:
-        raise ValueError(f'Rollback inhibit is owned by another rollback ({existing_owner})')
-    inhibit = root / INHIBIT_REL
-    inhibit.unlink()
-    sync_dir(inhibit.parent)
+        raise ValueError(f'{label} is owned by another rollback ({existing_owner})')
+    marker = root / rel
+    marker.unlink()
+    sync_dir(marker.parent)
+
+
+def set_rollback_inhibit(root: Path, rollback_id: str) -> None:
+    """Persist durable rollback ownership and reboot-safe startup inhibit guards."""
+    _set_owner_marker(root, ACTIVE_REL, rollback_id, 'Rollback ownership marker')
+    _set_owner_marker(root, INHIBIT_REL, rollback_id, 'Rollback inhibit marker')
+
+
+def clear_rollback_inhibit(root: Path, rollback_id: str) -> None:
+    """Clear startup inhibit right before starting target/source units (ownership marker stays until terminal)."""
+    _clear_owner_marker(root, INHIBIT_REL, rollback_id, 'Rollback inhibit marker')
+
+
+def clear_rollback_active(root: Path, rollback_id: str) -> None:
+    """Release installer-blocking rollback ownership marker only after hold release reaches terminal state."""
+    _clear_owner_marker(root, ACTIVE_REL, rollback_id, 'Rollback ownership marker')
 
 
 def run_recovery_cli(node: Path, release: Path, command: str, operator_module: Path, *cli_args: str) -> dict:
@@ -514,7 +485,7 @@ def stop_and_verify_writers(root: Path, systemctl: Path, operator_node: Path, op
     post_stop_applied = query_applied_schemas_operator(operator_node, operator_release, operator_module)
     post_stop_compat = check_compatibility(operator_release, target_release, post_stop_applied)
     if not post_stop_compat['compatible']:
-        print(json.dumps({
+        raise RollbackRefused({
             'status': 'held_refused_after_stop',
             'rollbackId': rollback_id,
             'maintenanceHoldId': hold_id,
@@ -522,8 +493,7 @@ def stop_and_verify_writers(root: Path, systemctl: Path, operator_node: Path, op
             'fromCommit': record['fromCommit'],
             'toCommit': record['toCommit'],
             **post_stop_compat,
-        }))
-        sys.exit(2)
+        })
 
 
 def start_and_verify_units(systemctl: Path, start_units: list[str]) -> None:
@@ -580,14 +550,12 @@ def main() -> None:
     if root.resolve() != root or root.stat().st_uid != os.geteuid() or (root.stat().st_mode & 0o022):
         raise SystemExit(json.dumps({'status': 'refused', 'reason': 'unprotected_root'}))
     if args.command == 'stage' and root == Path('/'):
-        print(json.dumps({'status': 'refused', 'reason': 'stage_requires_offline_root'}))
-        sys.exit(2)
+        raise RollbackRefused({'status': 'refused', 'reason': 'stage_requires_offline_root'})
     if args.command in ('execute', 'abort') and root != Path('/'):
         systemctl_dir = args.systemctl.resolve().parent
         apparmor_dir = args.apparmor_parser.resolve().parent
         if not args.test_root_override or systemctl_dir in SYSTEM_BIN_DIRS or apparmor_dir in SYSTEM_BIN_DIRS:
-            print(json.dumps({'status': 'refused', 'reason': 'execute_requires_host_root'}))
-            sys.exit(2)
+            raise RollbackRefused({'status': 'refused', 'reason': 'execute_requires_host_root'})
 
     lock_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
@@ -618,6 +586,7 @@ def main() -> None:
             start_units = [*reversed(record.get('activeServicesBeforeStop', [])), *record.get('activeTimersBeforeStop', [])]
             start_and_verify_units(args.systemctl, start_units)
             reconcile_hold_release(operator_node, operator_release, args.operator_module, record['maintenanceHoldId'])
+            clear_rollback_active(root, rollback_id)
             record['phase'] = 'aborted'
             write_rollback_record(manifest_path, record)
             print(json.dumps({
@@ -647,24 +616,22 @@ def main() -> None:
             else:
                 raise ValueError('Live check/stage requires --database-url-file, BIRBCREW_DATABASE_URL, or --applied-schemas')
             compat = check_compatibility(current_release, target_release, applied)
+            if not compat['compatible']:
+                raise RollbackRefused({'status': 'refused', 'fromCommit': from_commit, 'toCommit': args.target_commit, **compat})
+            verify_runtime_binaries(target_release, target_runtime, args.target_commit)
             if args.command == 'check':
-                if not compat['compatible']:
-                    print(json.dumps({'status': 'refused', 'fromCommit': from_commit, 'toCommit': args.target_commit, **compat}))
-                    sys.exit(2)
-                verify_runtime_binaries(target_release, target_runtime, args.target_commit)
                 print(json.dumps({'status': 'compatible', 'fromCommit': from_commit, 'toCommit': args.target_commit, **compat}))
                 return
-            if not compat['compatible']:
-                print(json.dumps({'status': 'refused', 'fromCommit': from_commit, 'toCommit': args.target_commit, **compat}))
-                sys.exit(2)
-            verify_runtime_binaries(target_release, target_runtime, args.target_commit)
             rollback_id = str(args.rollback_id or uuid.uuid4())
             existing = load_existing_rollback_record(root, rollback_id, deployment, args.target_commit, 'stage')
             if existing is None:
                 manifest_path, _ = create_stage_record(root, rollback_id, deployment, args.target_commit, compat)
             else:
                 manifest_path, _ = existing
-            next_deployment, _, removed = switch_staged_units(root, deployment, args.target_commit, target_release, target_runtime)
+            source_managed = deployment.get('managedFiles', {})
+            planned, next_deployment, _ = render_target_plan(root, deployment, args.target_commit, target_release, target_runtime, source_managed)
+            orphan_candidates = preflight_cutover_paths(root, planned, next_deployment, source_managed)
+            removed = switch_staged_units(root, planned, next_deployment, orphan_candidates)
             print(json.dumps({'status': 'staged', 'rollbackId': rollback_id, 'manifest': str(manifest_path),
                 'fromCommit': from_commit, 'toCommit': next_deployment['applicationCommit'],
                 'removedOrphans': removed, 'servicesActivated': False}))
@@ -682,8 +649,7 @@ def main() -> None:
             applied = query_applied_schemas_operator(operator_node, operator_release, args.operator_module)
             compat = check_compatibility(operator_release, target_release, applied)
             if not compat['compatible']:
-                print(json.dumps({'status': 'refused', 'fromCommit': original_from_commit, 'toCommit': args.target_commit, **compat}))
-                sys.exit(2)
+                raise RollbackRefused({'status': 'refused', 'fromCommit': original_from_commit, 'toCommit': args.target_commit, **compat})
             verify_runtime_binaries(target_release, target_runtime, args.target_commit)
             source_inventory = installed_inventory(deployment, root=root)
             required_services, source_timers, non_restartable = inventory_services_and_timers(source_inventory, deployment['managedFiles'])
@@ -738,16 +704,15 @@ def main() -> None:
             if record['phase'] in {'prepared', 'cutover_started'}:
                 verify_runtime_binaries(target_release, target_runtime, args.target_commit)
                 source_managed = record.get('sourceManagedFiles') or deployment['managedFiles']
-                target_rendered = render_target_plan(
+                planned, next_deployment, target_inventory = render_target_plan(
                     root, deployment, args.target_commit, target_release, target_runtime, source_managed,
                 )
-                # Run read-only path and orphan-drift preflight BEFORE stopping
+                # Run read-only path and orphan-drift preflight ONCE BEFORE stopping
                 # writers or advancing phase out of `prepared`.
-                preflight_cutover_paths(root, target_rendered[0], target_rendered[1], source_managed)
+                orphan_candidates = preflight_cutover_paths(root, planned, next_deployment, source_managed)
                 extra_target_units: list[str] = []
                 if record['phase'] == 'cutover_started':
-                    _, target_preview_manifest, target_preview_inv = target_rendered
-                    t_svcs, t_timers, _ = inventory_services_and_timers(target_preview_inv, target_preview_manifest['managedFiles'])
+                    t_svcs, t_timers, _ = inventory_services_and_timers(target_inventory, next_deployment['managedFiles'])
                     extra_target_units = [*t_timers, *t_svcs]
                 stop_and_verify_writers(
                     root, args.systemctl, operator_node, operator_release, args.operator_module,
@@ -758,10 +723,7 @@ def main() -> None:
                     record['phase'] = 'cutover_started'
                     write_rollback_record(manifest_path, record)
 
-                next_deployment, target_inventory, removed = switch_staged_units(
-                    root, deployment, args.target_commit, target_release, target_runtime,
-                    previous_managed=source_managed, rendered=target_rendered,
-                )
+                removed = switch_staged_units(root, planned, next_deployment, orphan_candidates)
                 record['phase'] = 'cutover_published'
                 write_rollback_record(manifest_path, record)
             elif record['phase'] == 'cutover_published':
@@ -811,6 +773,7 @@ def main() -> None:
             # Reconcile hold release idempotently (safe even if a crash occurred
             # after maintenance-release committed and a backup hold later opened).
             reconcile_hold_release(operator_node, operator_release, args.operator_module, hold_id)
+            clear_rollback_active(root, rollback_id)
             record['phase'] = 'completed'
             write_rollback_record(manifest_path, record)
             print(json.dumps({
@@ -826,7 +789,7 @@ def main() -> None:
                 'servicesActivated': bool(record.get('servicesActivated', False)),
                 'runtimeQualified': bool(next_deployment.get('runtimeQualified', False)),
             }))
-        except SystemExit:
+        except RollbackRefused:
             raise
         except Exception as exc:
             raise RollbackExecutionError(str(exc), rollback_id=rollback_id, hold_id=hold_id, manifest=str(manifest_path)) from exc
@@ -837,8 +800,9 @@ def main() -> None:
 if __name__ == '__main__':
     try:
         main()
-    except SystemExit:
-        raise
+    except RollbackRefused as refused:
+        print(json.dumps(refused.payload))
+        sys.exit(2)
     except RollbackExecutionError as error:
         print(json.dumps({
             'status': 'failed',

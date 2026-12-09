@@ -26,6 +26,7 @@ import { runtimeAdoption, runtimeProgress } from "../../src/service/job-runtime-
 import { controlledCleanup, controlledJobController } from "../service/job-effects-fixture.ts";
 import { localEpisodeCapture } from "../service/job-episode-fixtures.ts";
 import { checkoutScenarios, qualifyNativeCheckout } from "../service/job-publication-checkout-fixture.ts";
+import { markWatchDue, type WatchDueKind } from "../service/job-watch-fixture.ts";
 import { ownedProcess, temporalDevServer } from "./delegation-control-fixture.mts";
 
 /** End-to-end PR watch and automatic follow-up repair lifecycle proof using real
@@ -128,10 +129,7 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
         [jobKey.jobId, JSON.stringify({ readiness: "ready", provider: f.profile.model.provider, modelId: f.profile.model.id })]);
     });
 
-    const due = async (kind: "coalesce" | "retry" | "budget_reset" | "poll") => {
-      const columns = { coalesce: "coalesce_due_at", retry: "retry_due_at", budget_reset: "budget_reset_at", poll: "next_poll_at" };
-      await f.pool.query(`UPDATE birbcrew_ts.job_watches SET ${columns[kind]}=clock_timestamp()-interval '1 second' WHERE watch_id=$1`, [watch.watchId]);
-    };
+    const due = (kind: WatchDueKind) => markWatchDue(f.pool, watch.watchId, kind);
     const control = async (kind: "pause" | "resume") => {
       const commandId = randomUUID();
       await f.auth.within(f.actor.header, (db, device) => f.jobs.admit(db, device, jobKey.jobId, { commandId, action: { kind } }));
@@ -199,6 +197,16 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
     let dispatches = 0;
     let retirements = 0;
     let onDispatch: ((collection: typeof currentCollection) => typeof currentCollection) | null = null;
+    async function removeClaim(input: unknown) {
+      const target = brokerWatchTarget.parse(input);
+      const claim = claimsByReadId.get(target.readId);
+      if (claim) {
+        const inspected = await starts.inspectWatchRead({ target, identity });
+        await starts.retireWatchRead({ claim, certificateDigest: digest, acknowledgmentDigest: inspected.observationDigest });
+        claimsByReadId.delete(target.readId);
+      }
+      return { kind: "removed" as const, target, certificateDigest: digest };
+    }
     const broker = {
       async watchStatus(input: unknown) {
         return { kind: "settled" as const, target: brokerWatchTarget.parse(input), observation: { kind: "complete" as const, collection: currentCollection } };
@@ -217,25 +225,9 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
       },
       async watchRetire(input: unknown) {
         retirements++;
-        const target = brokerWatchTarget.parse(input);
-        const claim = claimsByReadId.get(target.readId);
-        if (claim) {
-          const inspected = await starts.inspectWatchRead({ target, identity });
-          await starts.retireWatchRead({ claim, certificateDigest: digest, acknowledgmentDigest: inspected.observationDigest });
-          claimsByReadId.delete(target.readId);
-        }
-        return { kind: "removed" as const, target, certificateDigest: digest };
+        return removeClaim(input);
       },
-      async watchCancel(input: unknown) {
-        const target = brokerWatchTarget.parse(input);
-        const claim = claimsByReadId.get(target.readId);
-        if (claim) {
-          const inspected = await starts.inspectWatchRead({ target, identity });
-          await starts.retireWatchRead({ claim, certificateDigest: digest, acknowledgmentDigest: inspected.observationDigest });
-          claimsByReadId.delete(target.readId);
-        }
-        return { kind: "removed" as const, target, certificateDigest: digest };
-      },
+      watchCancel: removeClaim,
     };
     const watchController = new JobWatchController(f.store, broker);
 
@@ -346,9 +338,16 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
 
     // 3. Drive cycle 1 through the normal durable job_wakeups -> JobReconciler ->
     // Temporal codingJob workflow -> runJobTick -> JobController path (zero manual
-    // coding wake and zero direct repairController.tick call) with a controlled model.
+    // coding wake and zero direct repairController.tick call) with a controlled model,
+    // capturing the exact model request context to verify the edited feedback arrives.
     const requestsBeforeRepair = f.requests();
     selectPlainResponse();
+    const capturedContexts: string[] = [];
+    const originalStreamSimple = f.profile.modelRuntime.streamSimple;
+    f.profile.modelRuntime.streamSimple = (modelArg, ctxArg, optsArg) => {
+      capturedContexts.push(JSON.stringify(ctxArg));
+      return originalStreamSimple.call(f.profile.modelRuntime, modelArg, ctxArg, optsArg);
+    };
     const cycle1Settled = Promise.withResolvers<void>();
     const jobWorker = await Worker.create({
       connection: native, namespace: "default", taskQueue: codingJobQueue,
@@ -363,17 +362,35 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
         },
       },
     });
-    const runningJobWorker = jobWorker.run(); void runningJobWorker.catch(() => {});
+    const runningJobWorker = jobWorker.run();
+    const shutdownJobWorker = async () => {
+      if (jobWorker.getState() === "RUNNING") jobWorker.shutdown();
+      await runningJobWorker;
+    };
+    cleanup.push(shutdownJobWorker);
+    const workerFailed = runningJobWorker.then(
+      () => { throw new Error("codingJob worker exited before cycle 1 settled"); },
+      error => { throw error; },
+    );
+    void workerFailed.catch(() => {});
+    const aborted = new Promise<never>((_, reject) => {
+      if (t.signal.aborted) reject(new Error("Test aborted before cycle 1 settled"));
+      else t.signal.addEventListener("abort", () => reject(new Error("Test aborted before cycle 1 settled")), { once: true });
+    });
+    void aborted.catch(() => {});
     try {
       const jobReconciler = new JobReconciler(f.store, temporalJobWake(client));
       assert.equal((await jobReconciler.flush()).acknowledged, 1,
         "Admitting firstCycleId must enqueue one coding job wakeup flushed by JobReconciler");
-      await cycle1Settled.promise;
+      await Promise.race([cycle1Settled.promise, workerFailed, aborted]);
     } finally {
-      if (jobWorker.getState() === "RUNNING") jobWorker.shutdown();
-      await runningJobWorker;
+      f.profile.modelRuntime.streamSimple = originalStreamSimple;
+      await shutdownJobWorker();
     }
     assert.equal(f.requests(), requestsBeforeRepair + 1, "Queued repair cycle must execute through the real repair worker model");
+    assert.equal(capturedContexts.length, 1, "Expected exactly one model request during cycle 1");
+    assert.ok(capturedContexts[0].includes("edited with detail"),
+      "Repair model request context must include the coalesced edited PR feedback");
     const executedCycle = await f.store.transaction(db => watches.cycle(db, { ...watchKey, cycleId: firstCycleId }));
     assert.equal(executedCycle.state, "completed", "Cycle 1 must settle to completed via the repair worker");
     assert.ok(executedCycle.reservedTokens > 0, "Cycle 1 must record model token budget reservation");
@@ -443,6 +460,9 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
     };
 
     let waitingTicks = 0;
+    const deferPoll = () => f.pool.query(
+      "UPDATE birbcrew_ts.job_watches SET next_poll_at=clock_timestamp()+($2::int * interval '1 millisecond') WHERE watch_id=$1",
+      [watch.watchId, proofPollIntervalMs]);
     const watchWorker = await Worker.create({
       connection: native, namespace: "default", taskQueue: jobWatchQueue,
       workflowsPath: fileURLToPath(new URL("../../src/service/job-watch-workflow.ts", import.meta.url)),
@@ -451,9 +471,7 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
         runWatchTick: async (input: unknown) => {
           if (!firstActivityInitialized) {
             firstActivityInitialized = true;
-            await f.pool.query(
-              "UPDATE birbcrew_ts.job_watches SET next_poll_at=clock_timestamp()+($2::int * interval '1 millisecond') WHERE watch_id=$1",
-              [watch.watchId, proofPollIntervalMs]);
+            await deferPoll();
           }
           const result = await watchController.tick(input);
           if (result.kind === "waiting") {
@@ -462,9 +480,7 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
             // policy backoff to proofPollIntervalMs (1200ms) so real Temporal timers
             // fire reliably with generous scheduling headroom inside the test timeout.
             if (result.delayMs > proofPollIntervalMs) {
-              await f.pool.query(
-                "UPDATE birbcrew_ts.job_watches SET next_poll_at=clock_timestamp()+($2::int * interval '1 millisecond') WHERE watch_id=$1",
-                [watch.watchId, proofPollIntervalMs]);
+              await deferPoll();
               return { ...result, delayMs: proofPollIntervalMs };
             }
           }

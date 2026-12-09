@@ -430,6 +430,41 @@ export class JobController {
     if(pending)return pending;
     await worker.release(scope,this.effects);return this.finish(key);
   }
+  private async stopRecoveredExecution(
+    key: CodingJobKey,
+    claim: JobExecution,
+    worker: ModelWorker,
+    opts?: { operation?: boolean; desiredStopped?: boolean; readCleanup?: Awaited<ReturnType<Effects["quiesce"]>> },
+  ) {
+    // Urgent termination is attempted even while its outcome is unknown. Neither
+    // a transport failure nor this request can release the retained slot.
+    const scope = { ...key, generation: claim.generation, workerId: claim.workerId };
+    try {
+      const proofs = new JobStopProofs(), commandId = await this.store.transaction(db => proofs.consent(db, key));
+      const existingProof = await this.store.transaction(db => proofs.get(db, scope));
+      if (claim.state.kind === "active") {
+        const effects = await this.terminateExecution(claim);
+        if (!commandId) {
+          if (opts?.operation && !opts?.desiredStopped) await worker.releaseRecovery({ ...scope, effects }, this.effects);
+          return "released_without_consent" as const;
+        }
+        if (!existingProof) await this.store.transaction(db => proofs.record(db, { ...scope, commandId, installationId: this.config.installationId, noDescendants: true, effects }));
+        await this.store.transaction(db => this.recovery.settleStoppedGeneration(db, scope));
+      }
+      if (commandId) {
+        if (claim.state.kind === "released" && "cleanup" in claim.state) {
+          // The finalized certificate already binds complete effect and model
+          // death. The new applied Stop supplies terminal consent.
+          const effects = opts?.readCleanup ?? ("effects" in claim.state ? claim.state.effects : await this.effects.quiesce({ jobId: key.jobId, generation: claim.generation }));
+          if (!existingProof) await this.store.transaction(db => proofs.record(db, { ...scope, commandId, installationId: this.config.installationId, noDescendants: true, effects }));
+          await this.store.transaction(db => this.recovery.settleStoppedGeneration(db, scope));
+        }
+        if (claim.state.kind !== "released") await worker.release(scope, this.effects);
+        await this.store.transaction(db => this.recovery.confirmStop(db, scope));
+      }
+    } catch { console.error(JSON.stringify({ event: "coding_job_recovery_termination_pending", jobId: key.jobId })); }
+    return "handled" as const;
+  }
   private async prepareRecovery(key:CodingJobKey,operation:JobOperation,claim:JobExecution,worker:ModelWorker) {
     if(claim.state.kind!=="released") {
       const scope={...key,generation:claim.generation,workerId:claim.workerId};
@@ -506,22 +541,7 @@ export class JobController {
           if (!operation) {
             if (saved.job.execution.kind === "stopped") return this.finish(key);
             if (saved.job.execution.kind === "stopping" && saved.execution) {
-              const claim = saved.execution, scope = { ...key, generation: claim.generation, workerId: claim.workerId };
-              try {
-                const proofs = new JobStopProofs(), commandId = await this.store.transaction(db => proofs.consent(db, key));
-                const existingProof = await this.store.transaction(db => proofs.get(db, scope));
-                if (claim.state.kind === "active") {
-                  const effects = await this.terminateExecution(claim);
-                  if (commandId) {
-                    if (!existingProof) await this.store.transaction(db => proofs.record(db, { ...scope, commandId, installationId: this.config.installationId, noDescendants: true, effects }));
-                    await this.store.transaction(db => this.recovery.settleStoppedGeneration(db, scope));
-                  }
-                }
-                if (commandId) {
-                  if (claim.state.kind !== "released") await worker.release(scope, this.effects);
-                  await this.store.transaction(db => this.recovery.confirmStop(db, scope));
-                }
-              } catch { console.error(JSON.stringify({ event: "coding_job_recovery_termination_pending", jobId: key.jobId })); }
+              await this.stopRecoveredExecution(key, saved.execution, worker, { desiredStopped: true });
               return this.finish(key);
             }
           }
@@ -539,33 +559,10 @@ export class JobController {
           catch { console.error(JSON.stringify({ event: "coding_job_read_termination_pending", jobId: key.jobId })); return this.result(key); }
         }
         if ((saved.job.desired === "stopped" || saved.pending.some(row => row.payload.kind === "interrupt")) && saved.execution) {
-          // Urgent termination is attempted even while its outcome is unknown. Neither
-          // a transport failure nor this request can release the retained slot.
-          const claim = saved.execution, scope = { ...key, generation: claim.generation, workerId: claim.workerId };
-          try {
-            const proofs = new JobStopProofs(), commandId = await this.store.transaction(db => proofs.consent(db, key));
-            if (claim.state.kind === "active") {
-              const effects = await this.terminateExecution(claim);
-              if (!commandId) {
-                if(operation && saved.job.desired!=="stopped")await worker.releaseRecovery({...scope,effects},this.effects);
-                return this.result(key);
-              }
-              await this.store.transaction(db => proofs.record(db, { ...scope, commandId, installationId: this.config.installationId, noDescendants: true, effects }));
-              await this.store.transaction(db => this.recovery.settleStoppedGeneration(db, scope));
-            }
-            if (commandId) {
-              if (claim.state.kind === "released" && "cleanup" in claim.state) {
-                // The finalized certificate already binds complete effect and
-                // model death. The new applied Stop supplies terminal consent.
-                const effects = readCleanup ?? ("effects" in claim.state ? claim.state.effects : await this.effects.quiesce({ jobId: key.jobId, generation: claim.generation }));
-                await this.store.transaction(db => proofs.record(db, { ...scope, commandId, installationId: this.config.installationId, noDescendants: true, effects }));
-                await this.store.transaction(db => this.recovery.settleStoppedGeneration(db, scope));
-              }
-              if (claim.state.kind !== "released") await worker.release(scope, this.effects);
-              await this.store.transaction(db => this.recovery.confirmStop(db, scope));
-            }
-          }
-          catch { console.error(JSON.stringify({ event: "coding_job_recovery_termination_pending", jobId: key.jobId })); }
+          const stopped = await this.stopRecoveredExecution(key, saved.execution, worker, {
+            operation: operation !== null, desiredStopped: saved.job.desired === "stopped", readCleanup,
+          });
+          if (stopped === "released_without_consent") return this.result(key);
         }
         let publicationScopeReady=false;
         if(operation && saved.execution && saved.job.desired!=="stopped" &&
@@ -578,6 +575,13 @@ export class JobController {
           catch { console.error(JSON.stringify({ event: "coding_job_publication_read_pending", jobId: key.jobId })); }
         }
         return this.result(key);
+      }
+      if (saved.job.desired === "stopped" && saved.job.execution.kind === "stopping" && saved.execution) {
+        const consent = await this.store.transaction(db => new JobStopProofs().consent(db, key));
+        if (consent) {
+          await this.stopRecoveredExecution(key, saved.execution, worker, { desiredStopped: true });
+          return this.finish(key);
+        }
       }
       const owner=await this.ownerOperation(key);
       if(owner)return this.runOwner(key,owner,worker,context);

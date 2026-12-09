@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import type { TestContext } from "node:test";
+import type { Pool } from "pg";
 import { qualifiedModelSchema } from "@birbcrew/client/contract";
 import { nativeDatabase, enrolled } from "./native-fixtures.ts";
 import { JobStore } from "../../src/service/job-store.ts";
@@ -12,6 +13,12 @@ import { jobWatchCollection } from "../../src/service/job-github-watch-contract.
 import { goProfileIdentity, qualifiedGoDescriptor } from "../../src/service/go-models.ts";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { codingJson } from "../../src/service/coding-json.ts";
+
+const watchDueColumns = { coalesce: "coalesce_due_at", retry: "retry_due_at", budget_reset: "budget_reset_at", poll: "next_poll_at" } as const;
+export type WatchDueKind = keyof typeof watchDueColumns;
+export async function markWatchDue(pool: Pick<Pool, "query">, watchId: string, kind: WatchDueKind = "coalesce") {
+  await pool.query(`UPDATE birbcrew_ts.job_watches SET ${watchDueColumns[kind]}=clock_timestamp()-interval '1 second' WHERE watch_id=$1`, [watchId]);
+}
 
 /** Real SQL/control transitions, controlled acknowledged-publication reference
  * and read results. This fixture does not prove physical read authority. The
@@ -51,9 +58,8 @@ export async function watchFixture(t:TestContext) {
     const result=await f.store.transaction(db=>watch.reserveRead(db,{...watchKey,purpose}));assert.equal(result.kind,"reserved");if(result.kind!=="reserved")assert.fail();
     await f.store.transaction(db=>watch.recordRead(db,{...watchKey,readId:result.read.readId,collection:value}));return result.read;
   }
-  async function due(kind:"coalesce"|"retry"|"budget_reset"|"poll"="coalesce") {
-    const columns={coalesce:"coalesce_due_at",retry:"retry_due_at",budget_reset:"budget_reset_at",poll:"next_poll_at"};
-    await f.pool.query(`UPDATE birbcrew_ts.job_watches SET ${columns[kind]}=clock_timestamp()-interval '1 second' WHERE watch_id=$1`,[watchId]);
+  async function due(kind: WatchDueKind = "coalesce") {
+    await markWatchDue(f.pool, watchId, kind);
   }
   async function control(kind:"pause"|"resume"|"stop") {
     const commandId=randomUUID();await f.auth.within(actor.header,(db,device)=>jobs.admit(db,device,key.jobId,{commandId,action:{kind}}));

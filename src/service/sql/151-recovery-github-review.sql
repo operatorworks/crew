@@ -140,3 +140,37 @@ CREATE TRIGGER job_restore_quarantine_no_truncate BEFORE TRUNCATE ON birbcrew_ts
   FOR EACH STATEMENT EXECUTE FUNCTION birbcrew_ts.refuse_job_restore_quarantine_truncate();
 CREATE TRIGGER recovery_write_barrier BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON birbcrew_ts.job_restore_quarantines
   FOR EACH STATEMENT EXECUTE FUNCTION birbcrew_ts.require_active_installation();
+
+-- Explicit restore-retirement provenance for pre-restore watch reads so repair
+-- admission never reconstructs retirement digests in SQL.
+ALTER TABLE birbcrew_ts.job_watch_reads
+  ADD COLUMN restore_retired boolean NOT NULL DEFAULT false;
+
+CREATE FUNCTION birbcrew_ts.job_watch_read_current_instance(target_read_id uuid) RETURNS boolean
+LANGUAGE sql STABLE SET search_path=pg_catalog,birbcrew_ts,pg_temp AS $$
+  SELECT EXISTS(
+    SELECT 1 FROM birbcrew_ts.job_watch_reads r
+    WHERE r.read_id=target_read_id
+      AND NOT r.restore_retired
+      AND NOT EXISTS(
+        SELECT 1 FROM birbcrew_ts.job_watch_read_claims claim
+        WHERE claim.read_id=r.read_id
+          AND claim.instance_id<>(SELECT instance_id FROM birbcrew_ts.recovery_control WHERE singleton)
+      )
+  );
+$$;
+
+-- Shared lookup for an applied retain_uncertainty_and_stop command targeting
+-- one recovery operation, model segment, or restore quarantine.
+CREATE FUNCTION birbcrew_ts.job_retained_stop_command(
+  target_owner_id text, target_job_id uuid, target_operation_id uuid
+) RETURNS uuid
+LANGUAGE sql STABLE SET search_path=pg_catalog,birbcrew_ts,pg_temp AS $$
+  SELECT command_id FROM birbcrew_ts.job_commands
+  WHERE owner_id=target_owner_id AND job_id=target_job_id
+    AND payload->>'kind'='resolveRecovery'
+    AND payload->>'disposition'='retain_uncertainty_and_stop'
+    AND payload->>'operationId'=target_operation_id::text
+    AND receipt->'outcome'->>'kind'='applied'
+  ORDER BY admission_sequence DESC LIMIT 1;
+$$;

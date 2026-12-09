@@ -206,10 +206,7 @@ export class JobWatch {
     const {key}=await this.lock(db,input);
     const {rows:[row]}=await db.query<{readId:string}>(`SELECT r.read_id AS "readId" FROM birbcrew_ts.job_watch_reads r
       WHERE r.watch_id=$1 AND r.purpose='repair_dispatch' AND r.state='applied' AND r.retirement_digest IS NOT NULL
-        AND NOT EXISTS(SELECT 1 FROM birbcrew_ts.job_watch_read_claims claim WHERE claim.read_id=r.read_id
-          AND claim.instance_id<>(SELECT instance_id FROM birbcrew_ts.recovery_control WHERE singleton))
-        AND NOT EXISTS(SELECT 1 FROM birbcrew_ts.recovery_runs rr, jsonb_object_keys(rr.accepted_restores) AS k
-          WHERE r.retirement_digest = encode(sha256(convert_to('restore-fenced-watch-read:' || k || ':' || r.read_id::text, 'UTF8')), 'hex'))
+        AND birbcrew_ts.job_watch_read_current_instance(r.read_id)
         AND NOT EXISTS(SELECT 1 FROM birbcrew_ts.job_watch_cycles c WHERE c.watch_id=r.watch_id AND c.read_id=r.read_id)
       ORDER BY r.sequence DESC LIMIT 1`,[key.watchId]);
     return row?this.admit(db,{...key,readId:row.readId}):{kind:"fresh_read_required" as const};
@@ -445,14 +442,9 @@ export class JobWatch {
     const read = await this.read(db,{...key,readId});
     if(read.state!=="applied" || read.purpose!=="repair_dispatch" || read.completedAt===null || Date.parse(read.completedAt)<Date.parse(cause.at) ||
       read.headSha!==watch.headSha || read.remoteLifecycle!=="open" || read.sequence!==watch.readSequence || watch.activeReadId!==null)return {kind:"fresh_read_required"} as const;
-    const { rowCount: preRestoreRead } = await db.query(
-      `SELECT 1 FROM birbcrew_ts.job_watch_read_claims claim
-       WHERE claim.read_id=$1 AND claim.instance_id<>(SELECT instance_id FROM birbcrew_ts.recovery_control WHERE singleton)
-       UNION ALL
-       SELECT 1 FROM birbcrew_ts.job_watch_reads r, birbcrew_ts.recovery_runs rr, jsonb_object_keys(rr.accepted_restores) AS k
-       WHERE r.read_id=$1 AND r.retirement_digest = encode(sha256(convert_to('restore-fenced-watch-read:' || k || ':' || r.read_id::text, 'UTF8')), 'hex')
-       LIMIT 1`, [readId]);
-    if (preRestoreRead) return { kind: "fresh_read_required" } as const;
+    const { rows: [currentRead] } = await db.query<{ ok: boolean }>(
+      "SELECT birbcrew_ts.job_watch_read_current_instance($1) AS ok", [readId]);
+    if (!currentRead?.ok) return { kind: "fresh_read_required" } as const;
     const {rows:findings} = await db.query<{key_digest:string}>(`SELECT key_digest FROM birbcrew_ts.job_watch_findings
       WHERE watch_id=$1 AND resolution='pending' AND active_cycle_id IS NULL AND classification IN ('feedback','failed_ci') LIMIT 1`,[watch.watchId]);
     if(!findings.length && !owner){

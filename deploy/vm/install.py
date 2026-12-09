@@ -17,15 +17,16 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from release_layout import (
     NATIVE_HELPER_BINARIES,
+    ROLLBACK_ACTIVE_REL,
     ROLLBACK_INHIBIT_REL,
+    assert_gh_owned,
     build_deployment_manifest,
     ensure_protected_directory,
     expected_runtime_binaries,
-    file_digest as digest,
+    file_digest,
     release_paths,
-    release_records as records,
+    release_records,
     render_managed_files,
-    sync_dir,
     validate_hostname,
     write_deployment_manifest,
     write_managed_file,
@@ -58,9 +59,10 @@ def main():
     # lock; after an interrupted install a retry uses a separate staging tree.
     lock_descriptor = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     fcntl.flock(lock_descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    inhibit = root / ROLLBACK_INHIBIT_REL
-    if inhibit.exists() or inhibit.is_symlink():
-        raise ValueError('Installation is held by an active rollback inhibit; finish or abort the rollback first')
+    for guard_rel in (ROLLBACK_ACTIVE_REL, ROLLBACK_INHIBIT_REL):
+        guard = root / guard_rel
+        if guard.exists() or guard.is_symlink():
+            raise ValueError('Installation is held by an active rollback; finish or abort the rollback first')
 
     def directory(relative):
         return ensure_protected_directory(root, relative, create=True)
@@ -91,7 +93,7 @@ def main():
         raise ValueError('Immutable release directories cannot be symbolic links')
     if release.exists():
         marker = json.loads((release / '.release.json').read_text())
-        if marker['commit'] != args.commit or marker['tree'] != records(release):
+        if marker['commit'] != args.commit or marker['tree'] != release_records(release):
             raise ValueError('Existing immutable release differs; preserve it for inspection')
     else:
         with tempfile.TemporaryDirectory(dir=release.parent, prefix='.release-') as temporary:
@@ -131,7 +133,7 @@ def main():
     for name, source in programs.items():
         destination = runtime / name
         if destination.exists():
-            if destination.is_symlink() or digest(destination) != digest(source) or destination.stat().st_mode & 0o777 != 0o555:
+            if destination.is_symlink() or file_digest(destination) != file_digest(source) or destination.stat().st_mode & 0o777 != 0o555:
                 raise ValueError('A versioned runtime program differs; preserve it for inspection')
         else:
             shutil.copyfile(source, destination)
@@ -142,11 +144,7 @@ def main():
     # JobGitHub uses a fixed executable path inside the credential process.
     # Own that path explicitly, allowing retry after an interrupted upgrade
     # that already wrote this release's verified gh binary.
-    github = root / 'usr/bin/gh'
-    target_gh_digest = digest(runtime / 'gh')
-    allowed_gh = {previous.get('managedFiles', {}).get('usr/bin/gh'), target_gh_digest}
-    if github.is_symlink() or github.exists() and (not github.is_file() or digest(github) not in allowed_gh):
-        raise ValueError('The GitHub executable path is not owned by this installation')
+    assert_gh_owned(root, {previous.get('managedFiles', {}).get('usr/bin/gh'), file_digest(runtime / 'gh')})
     planned, managed_digests, _ = render_managed_files(
         templates, release_path, runtime_path, str(args.installation_id), args.hostname, (runtime / 'gh').read_bytes()
     )
