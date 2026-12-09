@@ -350,10 +350,11 @@ mode `0600` (no draft file is written when `status` is `"recorded"`):
 ```
 
 Inspect the current non-stale inventory receipt for this acceptance (using the
-exact same `latestInventoryAndReview` staleness, invalidation-marker, and
-`bindingDigest` checks enforced by `review-github` and `resume`) via the
-operator CLI, writing the full receipt to a Root-owned mode-0600 private path
-while printing only a non-sensitive summary to standard output:
+same staleness rules as `review-github` and `resume`: a receipt is stale after
+a later invalidation marker or when current repository bindings differ from the
+receipt's `bindingDigest`) via the operator CLI, writing the full receipt to a
+Root-owned mode-0600 private path while printing only a non-sensitive summary
+to standard output:
 
 ```sh
 /opt/crew/runtime/COMMIT/bin/node /opt/crew/releases/COMMIT/src/service/recovery-cli.ts \

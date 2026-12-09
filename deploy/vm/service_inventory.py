@@ -62,10 +62,15 @@ def stopped_units(inventory):
         if entry['role'] in {'application', 'backend', 'temporal', 'maintenance'}] + [inventory['execution']['systemUnit']]
 
 
+def expected_owner_uid(root: Path) -> int:
+    """Expected owner UID for managed installation files under root (root for '/', effective UID for staged roots)."""
+    return 0 if Path(root).resolve() == Path('/') else os.geteuid()
+
+
 def installed_inventory(deployment, root=Path('/')):
     root = Path(root).resolve()
     path = root / 'etc/crew/public/service-inventory.json'
-    expected_uid = 0 if root == Path('/') else os.geteuid()
+    expected_uid = expected_owner_uid(root)
     current = root
     for part in ('etc', 'crew', 'public', 'service-inventory.json'):
         current = current / part

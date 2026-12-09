@@ -204,6 +204,7 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
     });
 
     const claimsByReadId = new Map<string, ReturnType<typeof brokerWatchClaim.parse>>();
+    const settledByReadId = new Map<string, typeof currentCollection>();
     let claimEpoch = 0;
     let dispatches = 0;
     let retirements = 0;
@@ -216,15 +217,23 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
         await starts.retireWatchRead({ claim, certificateDigest: digest, acknowledgmentDigest: inspected.observationDigest });
         claimsByReadId.delete(target.readId);
       }
+      settledByReadId.delete(target.readId);
       return { kind: "removed" as const, target, certificateDigest: digest };
     }
     const broker = {
       async watchStatus(input: unknown) {
-        return { kind: "settled" as const, target: brokerWatchTarget.parse(input), observation: { kind: "complete" as const, collection: currentCollection } };
+        const target = brokerWatchTarget.parse(input);
+        const snapshot = settledByReadId.get(target.readId);
+        if (!snapshot) return { kind: "pending" as const, target };
+        return { kind: "settled" as const, target, observation: { kind: "complete" as const, collection: snapshot } };
       },
       async watchDispatch(input: unknown) {
-        dispatches++;
         const target = brokerWatchTarget.parse(input);
+        const existing = settledByReadId.get(target.readId);
+        if (existing) {
+          return { kind: "settled" as const, target, observation: { kind: "complete" as const, collection: existing } };
+        }
+        dispatches++;
         const claim = brokerWatchClaim.parse({
           version: 1, target, identity, slot: 0, epoch: ++claimEpoch,
           nonce: randomBytes(32).toString("hex"), handleDigest: randomBytes(32).toString("hex"),
@@ -232,6 +241,7 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
         assert.equal((await starts.claimWatchRead(claim)).kind, "claimed");
         claimsByReadId.set(target.readId, claim);
         const returned = onDispatch ? onDispatch(currentCollection) : currentCollection;
+        settledByReadId.set(target.readId, returned);
         return { kind: "settled" as const, target, observation: { kind: "complete" as const, collection: returned } };
       },
       async watchRetire(input: unknown) {
@@ -241,6 +251,29 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
       watchCancel: removeClaim,
     };
     const watchController = new JobWatchController(f.store, broker);
+
+    const startOwnedWorker = (worker: Worker, label: string) => {
+      const running = worker.run();
+      const shutdown = async () => {
+        if (worker.getState() === "RUNNING") worker.shutdown();
+        await running;
+      };
+      cleanup.push(shutdown);
+      const failed = running.then(
+        () => { throw new Error(`${label} exited before phase completed`); },
+        error => { throw error; },
+      );
+      void failed.catch(() => {});
+      return { running, failed, shutdown };
+    };
+    const onTestAbort = (label: string) => {
+      const promise = new Promise<never>((_, reject) => {
+        if (t.signal.aborted) reject(new Error(`Test aborted before ${label}`));
+        else t.signal.addEventListener("abort", () => reject(new Error(`Test aborted before ${label}`)), { once: true });
+      });
+      void promise.catch(() => {});
+      return promise;
+    };
 
     // 1. Unchanged polls + expired coalesce cause zero actionable findings, cycles,
     // coding wakeups, model requests, or slots.
@@ -383,30 +416,15 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
         },
       },
     });
-    const runningJobWorker = jobWorker.run();
-    const shutdownJobWorker = async () => {
-      if (jobWorker.getState() === "RUNNING") jobWorker.shutdown();
-      await runningJobWorker;
-    };
-    cleanup.push(shutdownJobWorker);
-    const workerFailed = runningJobWorker.then(
-      () => { throw new Error("codingJob worker exited before cycle 1 settled"); },
-      error => { throw error; },
-    );
-    void workerFailed.catch(() => {});
-    const aborted = new Promise<never>((_, reject) => {
-      if (t.signal.aborted) reject(new Error("Test aborted before cycle 1 settled"));
-      else t.signal.addEventListener("abort", () => reject(new Error("Test aborted before cycle 1 settled")), { once: true });
-    });
-    void aborted.catch(() => {});
+    const ownedJobWorker = startOwnedWorker(jobWorker, "codingJob worker");
     try {
       const jobReconciler = new JobReconciler(f.store, temporalJobWake(client));
       assert.equal((await jobReconciler.flush()).acknowledged, 1,
         "Admitting firstCycleId must enqueue one coding job wakeup flushed by JobReconciler");
-      await Promise.race([cycle1Settled.promise, workerFailed, aborted]);
+      await Promise.race([cycle1Settled.promise, ownedJobWorker.failed, onTestAbort("cycle 1 settled")]);
     } finally {
       f.profile.modelRuntime.streamSimple = originalStreamSimple;
-      await shutdownJobWorker();
+      await ownedJobWorker.shutdown();
     }
     assert.equal(capturedContexts.length, 2, "Expected tool-proposal request followed by completion request in cycle 1");
     assert.equal(f.requests(), requestsBeforeRepair + 2, "Both repair turns must execute through the controlled provider");
@@ -514,17 +532,13 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
         },
       },
     });
-    const runningWorker = watchWorker.run(); void runningWorker.catch(() => {});
-    cleanup.push(async () => {
-      if (watchWorker.getState() === "RUNNING") watchWorker.shutdown();
-      await runningWorker;
-    });
+    const ownedWatchWorker = startOwnedWorker(watchWorker, "codingWatch worker");
 
     await f.store.transaction(db => f.jobs.wake(db, jobKey.ownerId, jobKey.jobId));
     const reconciler = new JobWatchReconciler(f.store, temporalJobWatchWake(client));
     assert.equal((await reconciler.flush()).acknowledged, 1);
     const handle = client.workflow.getHandle(jobWatchWorkflowId(watch.watchId));
-    await handle.result();
+    await Promise.race([handle.result(), ownedWatchWorker.failed, onTestAbort("codingWatch workflow completed")]);
     const history = await handle.fetchHistory();
     const events = history.events ?? [];
     const timerFiredIndexes = events.map((event, idx) => event.timerFiredEventAttributes ? idx : -1).filter(idx => idx >= 0);

@@ -290,15 +290,10 @@ test("conflicting cross-repo ref stays unmatched without quarantining clean job,
 
   const repoB = { host: "github.com" as const, owner: "owned-fixture", name: "other-repo" };
   const factsB = { id: 3, full_name: "owned-fixture/other-repo", html_url: "https://github.com/owned-fixture/other-repo", default_branch: "main" };
-  const jobB = randomUUID(), cmdB = randomUUID();
-  const { rows: [member] } = await db.pool.query<{ member_id: string }>("SELECT member_id FROM birbcrew_ts.coding_jobs WHERE job_id=$1", [jobA]);
-  await db.auth.within(db.actor.header, (c, actor) => db.jobs.create(c, actor, member.member_id, {
-    jobId: jobB, commandId: cmdB, title: "Clean repo B job",
+  const jobB = await createCleanRunnableJob(db, {
+    title: "Clean repo B job",
     text: "Check https://github.com/owned-fixture/other-repo/issues/22",
-  }));
-  await db.store.transaction(async c => {
-    await new JobCommands().initialize(c, { ownerId: db.key.ownerId, jobId: jobB }, { api: "fixture", provider: "fixture", id: "fixture" });
-    await new JobCommands().applyMessage(c, { ownerId: db.key.ownerId, jobId: jobB, commandId: cmdB });
+    runnable: false,
   });
   assert.equal((await db.store.transaction(c => new JobPublication().prepareRepository(c, { ownerId: db.key.ownerId, jobId: jobB, repository: repoB, transport: "ssh" }))).kind, "bound");
 

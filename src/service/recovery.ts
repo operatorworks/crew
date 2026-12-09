@@ -91,6 +91,7 @@ async function settleRestoredState(db:PoolClient,activate:()=>Promise<boolean>,r
     ownerId:item.ownerId,jobId:item.jobId,acceptanceKey:restoration.acceptanceKey,
     inventoryDigest:restoration.github.inventoryDigest,reviewDigest:restoration.github.reviewDigest,
     issues:item.issues,sharedRepositories:item.sharedRepositories,
+    sharedPreviewByRepo:restoration.github.sharedPreviewByRepo,
    });
   }
  }

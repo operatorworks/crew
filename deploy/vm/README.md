@@ -224,22 +224,23 @@ deadline. Caddy listens publicly; the gateway listens on loopback port 8080.
   migration has been applied. Run `execute` with an explicit pre-recorded
   `--rollback-id <uuid>` (for example,
   `deploy/vm/rollback.sh execute --root / --target-commit <sha> --rollback-id <uuid> --operator-module /etc/crew/restore-operator.mjs`).
-  `execute` acquires a `rollback` maintenance hold, records active non-maintenance
-  services and timers in `/var/lib/crew/rollback/<rollback-id>/manifest.json`,
-  stops the authoritative writer set from `service-inventory.json` (including
-  `user@2001.service`, `crew-caddy.service`, and timers), re-verifies live
-  schemas on the same operator database (exiting `2` with
-  `held_refused_after_stop`, `rollbackId`, and `maintenanceHoldId` if a late
-  migration landed — recover a `prepared` record from that refusal by running
+  `execute` records active non-maintenance services and timers in
+  `/var/lib/crew/rollback/<rollback-id>/manifest.json`, renders managed units to
+  memory and preflights managed paths before stopping any writer, then acquires
+  a `rollback` maintenance hold, stops the authoritative writer set from
+  `service-inventory.json` (including `user@2001.service`, `crew-caddy.service`,
+  and timers), and re-verifies live schemas on the same operator database
+  (exiting `2` with `held_refused_after_stop`, `rollbackId`, and
+  `maintenanceHoldId` if a late migration landed — recover a `prepared` record
+  from that refusal by running
   `deploy/vm/rollback.sh abort --root / --rollback-id <uuid> --operator-module /etc/crew/restore-operator.mjs`
-  to clear the inhibit, restart the source units, and release the hold),
-  preflights managed paths, renders managed units to memory
-  before writing and removing verified orphans, reloads AppArmor, restarts
-  previously active non-maintenance target services and timers — plus any
-  restartable target-only service absent from the source release when source
+  to clear the inhibit, restart the source units, and release the hold). It then
+  writes the staged units and removes verified orphans, reloads AppArmor,
+  restarts previously active non-maintenance target services and timers — plus
+  any restartable target-only service absent from the source release when source
   services were active, and any previously active explicit `--units` extra units
-  not retired during cutover — and waits for
-  active readiness, then releases the hold. If `execute` is interrupted mid-cutover
+  not retired during cutover — and waits for active readiness, then releases the
+  hold. If `execute` is interrupted mid-cutover
   or during post-cutover activation, inspect `rollbackId` from the failure JSON
   stderr or `/var/lib/crew/rollback/<id>/manifest.json` and re-run `execute` with
   that exact `--rollback-id` to resume safely and release the original hold.

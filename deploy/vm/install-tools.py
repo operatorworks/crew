@@ -4,7 +4,6 @@ import argparse
 import json
 import os
 from pathlib import Path
-import platform
 import shutil
 import sys
 import tarfile
@@ -14,7 +13,7 @@ from urllib.request import urlopen
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from release_layout import file_digest, release_records
+from release_layout import file_digest, host_arch, pinned_tool_dir, verify_pin_marker, write_pin_marker
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--prefix', type=Path, required=True)
@@ -25,27 +24,25 @@ args = parser.parse_args()
 pins = json.loads(args.pins.read_text())
 if args.tool and any(name not in pins['tools'] for name in args.tool):
     parser.error('Unknown tool requested against pins.json')
-machine = {'x86_64': 'amd64', 'aarch64': 'arm64'}.get(platform.machine())
-if platform.system() != 'Linux' or machine is None:
-    parser.error('The VM tool bundle supports Linux x64 and ARM64')
+try:
+    machine = host_arch()
+except ValueError as exc:
+    parser.error(str(exc))
 args.prefix.mkdir(parents=True, exist_ok=True)
 args.cache.mkdir(parents=True, exist_ok=True)
-
-
-def tree(root):
-    return release_records(root, exclude=('.pin.json',))
 
 
 for name in args.tool or pins['tools']:
     tool = pins['tools'][name]
     artifact = tool['archives'][machine]
-    target = args.prefix / f'{name}-{tool["version"]}-{machine}'
+    target = pinned_tool_dir(args.prefix, name, tool, machine)
     if target.exists() or target.is_symlink():
         if target.is_symlink():
             raise SystemExit('A versioned tool directory cannot be a symbolic link')
-        marker = json.loads((target / '.pin.json').read_text())
-        if marker['archiveSha256'] != artifact['sha256'] or marker['tree'] != tree(target):
-            raise SystemExit('An installed tool differs from its pin; preserve it and inspect the installation')
+        try:
+            verify_pin_marker(target, artifact, require_owner_uid=os.geteuid(), label=f'Pinned tool {name}')
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            raise SystemExit('An installed tool differs from its pin; preserve it and inspect the installation') from exc
     else:
         archive = args.cache / urlsplit(artifact['url']).path.rsplit('/', 1)[1]
         if not archive.exists():
@@ -73,9 +70,7 @@ for name in args.tool or pins['tools']:
             for path in staging.rglob('*'):
                 if not path.is_symlink():
                     path.chmod(path.stat().st_mode & 0o755)
-            marker = {'archiveSha256': artifact['sha256'], 'tree': tree(staging)}
-            (staging / '.pin.json').write_text(json.dumps(marker, sort_keys=True) + '\n')
-            (staging / '.pin.json').chmod(0o644)
+            write_pin_marker(staging, artifact['sha256'])
             staging.rename(target)
     for command, relative in artifact['commands'].items():
         executable = target / relative

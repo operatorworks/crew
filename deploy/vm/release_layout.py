@@ -12,7 +12,7 @@ import uuid
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from service_inventory import service_roles, rendered_inventory, stopped_units
+from service_inventory import expected_owner_uid, rendered_inventory, service_roles, stopped_units
 
 NATIVE_HELPER_BINARIES = (
     'member-launch',
@@ -263,6 +263,47 @@ def verify_runtime_binaries(release: Path, runtime: Path, commit: str, expected_
                 raise ValueError(f'Target native helper {required_bin} is missing or differs from immutable release tree')
 
 
+def host_arch() -> str:
+    """Map supported Linux host architectures to pins.json archive keys."""
+    machine = {'x86_64': 'amd64', 'aarch64': 'arm64'}.get(platform.machine())
+    if platform.system() != 'Linux' or machine is None:
+        raise ValueError('The VM tool bundle supports Linux x64 and ARM64')
+    return machine
+
+
+def pinned_tool_dir(prefix: Path, tool_name: str, tool: dict, machine: str) -> Path:
+    """Canonical versioned directory for an extracted pinned tool archive."""
+    return prefix / f'{tool_name}-{tool["version"]}-{machine}'
+
+
+def write_pin_marker(directory: Path, archive_sha256: str) -> dict:
+    """Write `.pin.json` for a newly extracted tool tree."""
+    marker = {'archiveSha256': archive_sha256, 'tree': release_records(directory, exclude=('.pin.json',))}
+    write_atomic(directory / '.pin.json', (json.dumps(marker, sort_keys=True) + '\n').encode(), 0o644)
+    return marker
+
+
+def verify_pin_marker(tool_dir: Path, artifact: dict, *, require_owner_uid: int | None = None, label: str = 'Pinned tool') -> dict:
+    """Verify a cached versioned tool directory, its `.pin.json` marker, ownership, permissions, and full file tree."""
+    owner_uid = os.geteuid() if require_owner_uid is None else require_owner_uid
+    _assert_protected_entry(tool_dir, owner_uid, f'{label} directory', expect_dir=True)
+    pin_marker_path = tool_dir / '.pin.json'
+    _assert_protected_entry(pin_marker_path, owner_uid, f'{label} marker', expect_dir=False)
+    pin_marker = json.loads(pin_marker_path.read_text())
+    if (pin_marker.get('archiveSha256') != artifact['sha256']
+            or pin_marker.get('tree') != release_records(tool_dir, exclude=('.pin.json',), require_owner_uid=owner_uid)):
+        raise ValueError(f'{label} directory failed integrity verification')
+    return pin_marker
+
+
+def assert_no_active_rollback(root: Path, message: str = 'Installation is held by an active rollback; finish or abort the rollback first') -> None:
+    """Refuse release installation or offline staging while rollback ownership or inhibit markers exist."""
+    for guard_rel in (ROLLBACK_ACTIVE_REL, ROLLBACK_INHIBIT_REL):
+        guard = root / guard_rel
+        if guard.exists() or guard.is_symlink():
+            raise ValueError(message)
+
+
 def attest_legacy_runtime(release: Path, runtime: Path, commit: str, tools_prefix: Path) -> dict:
     """Verify a markerless pre-branch runtime against the verified release helpers and `.pin.json`-verified tools, then write `.runtime.json`."""
     expected_uid = os.geteuid()
@@ -275,23 +316,15 @@ def attest_legacy_runtime(release: Path, runtime: Path, commit: str, tools_prefi
     if marker_path.exists():
         verify_runtime_binaries(release, runtime, commit)
         return json.loads(marker_path.read_text())
-    machine = {'x86_64': 'amd64', 'aarch64': 'arm64'}.get(platform.machine())
-    if platform.system() != 'Linux' or machine is None:
-        raise ValueError('Runtime attestation supports Linux x64 and ARM64')
+    machine = host_arch()
     pins = json.loads((release / 'deploy/vm/pins.json').read_text())
     sources: dict[str, Path] = {}
     for helper in NATIVE_HELPER_BINARIES:
         sources[helper] = release / '.proof/bin' / helper
     for tool_name, tool in pins.get('tools', {}).items():
         artifact = tool['archives'][machine]
-        tool_dir = tools_prefix / f'{tool_name}-{tool["version"]}-{machine}'
-        _assert_protected_entry(tool_dir, expected_uid, f'Pinned tool directory {tool_name}', expect_dir=True)
-        pin_marker_path = tool_dir / '.pin.json'
-        _assert_protected_entry(pin_marker_path, expected_uid, f'Pinned tool marker {tool_name}', expect_dir=False)
-        pin_marker = json.loads(pin_marker_path.read_text())
-        if (pin_marker.get('archiveSha256') != artifact['sha256']
-                or pin_marker.get('tree') != release_records(tool_dir, exclude=('.pin.json',), require_owner_uid=expected_uid)):
-            raise ValueError(f'Pinned tool directory {tool_name} failed integrity verification')
+        tool_dir = pinned_tool_dir(tools_prefix, tool_name, tool, machine)
+        verify_pin_marker(tool_dir, artifact, require_owner_uid=expected_uid, label=f'Pinned tool {tool_name}')
         for cmd, rel in artifact.get('commands', {}).items():
             if cmd != 'npm':
                 sources[cmd] = tool_dir / rel

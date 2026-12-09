@@ -541,12 +541,24 @@ export class JobController {
       };
       const stoppedEarly = await continueQuarantineStop(saved);
       if (stoppedEarly) return stoppedEarly;
-      if (saved.job.execution.kind !== "recovery_required" && saved.execution && (saved.execution.origin.kind === "model" || saved.execution.origin.kind==="watch_repair" || saved.execution.state.kind === "released")) {
+      const activelyQuarantined = saved.job.execution.kind === "recovery_required" && await this.store.transaction(db => jobRestoreQuarantined(db, key.jobId));
+      if (!activelyQuarantined && saved.execution && (saved.execution.origin.kind === "model" || saved.execution.origin.kind==="watch_repair" || saved.execution.state.kind === "released")) {
         const generation = saved.execution.generation;
         const completed = await this.store.transaction(db => db.query<{ operation_id: string }>(`SELECT operation_id FROM birbcrew_ts.job_operations
           WHERE owner_id=$1 AND job_id=$2 AND generation=$3 AND state->>'kind'='completed' AND delivered_at IS NOT NULL AND NOT birbcrew_ts.job_result_settled(job_operations)`,
         [key.ownerId, key.jobId, generation]));
-        for (const row of completed.rows) await this.relay.releaseResult({ ...key, generation, operationId: row.operation_id });
+        for (const row of completed.rows) {
+          try {
+            await this.relay.releaseResult({ ...key, generation, operationId: row.operation_id });
+          } catch (error) {
+            if (saved.job.execution.kind === "recovery_required" && error instanceof OperationRefused && error.code === "recovery_required") {
+              // Keep source_held pre-restore completions pending without blocking
+              // owner recovery resolution on a reopened local card.
+              continue;
+            }
+            throw error;
+          }
+        }
         if (completed.rows.length && saved.execution.state.kind === "released") return this.finish(key);
       }
       if((!saved.execution || saved.execution.state.kind==="released") && !await this.store.transaction(maintenanceAdmissionOpen)){

@@ -77,7 +77,7 @@ if(mode==='client'){
    state.pulls.push(pull);send(pull,201);
   })().catch(()=>{failures.push('invalid_request');if(!response.headersSent)response.writeHead(500);response.end();});});
   await new Promise(resolve=>listener.listen(0,'127.0.0.1',resolve));const address=listener.address();assert(address&&typeof address!=='string');
-  return {seen,failures,async client(action,plan){
+  return {port:address.port,certificate:pem,seen,failures,async client(action,plan){
    const owned=base+'/remote-client-'+randomUUID();await mkdir(owned,{mode:0o700});await chown(owned,2007,2007);
    const request=join(owned,'request.json');await writeFile(request,JSON.stringify({directory:owned,port:address.port,certificate:pem,action,plan}),{mode:0o600});await chown(request,2007,2007);
    try{
@@ -125,39 +125,95 @@ if(mode==='client'){
    const {InstallationRecovery,readRecoveryManifest}=await load('src/service/recovery.ts');
    const {FileRecoveryFence}=await load('src/service/recovery-fence.ts');
    const recovery=new InstallationRecovery(pool,new FileRecoveryFence('/recovery-authority/fence'));
-   const manifest=await readRecoveryManifest('/var/lib/crew/restore/'+selection+'/raw');assert.equal(state.generation,manifest.generation);
+   const rawDir='/var/lib/crew/restore/'+selection+'/raw';
+   const manifest=await readRecoveryManifest(rawDir);assert.equal(state.generation,manifest.generation);
    assert.equal((await recovery.acceptedRestore()).record.history.kind,'bound');
    assert.equal((await pool.query('SELECT count(*)::int AS n FROM birbcrew_ts.coding_jobs WHERE job_id=$1',[state.lostJob])).rows[0].n,0);
    assert.equal((await pool.query('SELECT count(*)::int AS n FROM birbcrew_ts.coding_jobs WHERE job_id=$1',[state.retainedJob])).rows[0].n,1);
    for(const id of state.operationIds)assert.equal((await pool.query('SELECT count(*)::int AS n FROM birbcrew_ts.job_operations WHERE operation_id=$1',[id])).rows[0].n,0);
    const api=await server(state,true);
+   const cliDir=base+'/remote-cli-'+randomUUID();
+   await mkdir(cliDir,{mode:0o700});
    try{
-    const receipt=await recovery.inventoryRestoredGitHub([{repository,repositoryId:2,principalId:1,jobs:[]}],()=>api.client('inventory'));
-    assert.equal(receipt.status,'quarantined');
-    await assert.rejects(recovery.resume({reconcile:async()=>{}},manifest),/missing or quarantined/);
+    const planFile=join(cliDir,'plan.json');
+    const reviewDraftFile=join(cliDir,'review-draft.json');
+    const statusFile=join(cliDir,'inventory-status.json');
+    const operatorFile=join(cliDir,'operator.mjs');
+    const cliPath=join(deployment.release,'src/service/recovery-cli.ts');
+    await writeFile(planFile,JSON.stringify([{repository,repositoryId:2,principalId:1,jobs:[]}]),{mode:0o600});
+    await writeFile(operatorFile,`import {execFile} from 'node:child_process';
+import {randomUUID} from 'node:crypto';
+import {chmod,chown,mkdir,rm,writeFile} from 'node:fs/promises';
+import {join} from 'node:path';
+import {pathToFileURL} from 'node:url';
+import {promisify} from 'node:util';
+const run=promisify(execFile);
+const release=${JSON.stringify(deployment.release)},runtime=${JSON.stringify(deployment.runtime)};
+const load=p=>import(pathToFileURL(join(release,p)).href);
+const {default:pg}=await load('node_modules/pg/lib/index.js');
+const {InstallationRecovery}=await load('src/service/recovery.ts');
+const {FileRecoveryFence}=await load('src/service/recovery-fence.ts');
+const pool=new pg.Pool({host:'/run/postgresql',user:'root',database:${JSON.stringify(transfer.postgres.application)}});
+export const operator={
+ recovery:new InstallationRecovery(pool,new FileRecoveryFence('/recovery-authority/fence')),
+ hooks:{reconcile:async()=>{}},
+ async inspectGitHub(){
+  const owned=${JSON.stringify(base)}+'/remote-client-'+randomUUID();
+  await mkdir(owned,{mode:0o700});await chown(owned,2007,2007);
+  const req=join(owned,'request.json');
+  await writeFile(req,JSON.stringify({directory:owned,port:${api.port},certificate:${JSON.stringify(api.certificate)},action:'inventory'}),{mode:0o600});
+  await chown(req,2007,2007);await chmod(req,0o600);
+  try{
+   const result=await run('/usr/sbin/runuser',['--user','crew-git-command','--',runtime+'/node',${JSON.stringify(self)},'client',req],
+    {env:{PATH:'/usr/bin:/bin',HOME:owned,LANG:'C.UTF-8'},encoding:'utf8',timeout:60000,maxBuffer:1024*1024});
+   return JSON.parse(result.stdout);
+  }finally{await rm(owned,{recursive:true,force:true});}
+ },
+ close:()=>pool.end(),
+};
+`,{mode:0o600});
+    const runCli=async(...cliArgs)=>{
+     const result=await run(deployment.runtime+'/node',[cliPath,...cliArgs],
+      {env:{PATH:'/usr/bin:/bin',HOME:cliDir,LANG:'C.UTF-8'},encoding:'utf8',timeout:60000,maxBuffer:1024*1024});
+     return JSON.parse(result.stdout);
+    };
+    const invSummary=await runCli('inventory-github',operatorFile,planFile,reviewDraftFile);
+    assert.equal(invSummary.status,'quarantined');
+    assert.equal(invSummary.reviewDraftWritten,true);
+    const statusSummary=await runCli('inventory-github-status',operatorFile,statusFile);
+    assert.equal(statusSummary.status,'current');
+    assert.equal(statusSummary.reviewed,false);
+    assert.equal(statusSummary.receiptWritten,true);
+    assert.equal(statusSummary.inventoryDigest,invSummary.inventoryDigest);
+    await assert.rejects(
+     runCli('resume',operatorFile,rawDir),
+     err=>err&&typeof err.stderr==='string'&&/missing or quarantined/.test(err.stderr),
+    );
     assert.equal((await recovery.status()).control.phase,'restored');
     assert.equal((await new FileRecoveryFence('/recovery-authority/fence').observeOwnership(manifest.installation)).phase,'restored');
     const persisted=(await pool.query('SELECT github_inventories->-1 AS receipt FROM birbcrew_ts.recovery_runs WHERE generation=$1',[manifest.generation])).rows[0].receipt;
     assert.equal(persisted.repositories[0].issues.length,4);assert.equal(canonicalDigest(state),before);
     assert.deepEqual(api.failures,[]);assert(api.seen.length>0&&api.seen.every(value=>value.method==='GET'));
-    // Exercise explicit operator GitHub review and activation using the exact
-    // requiredReview computed by inventoryRestoredGitHub: quarantine only the
-    // affected captured job while preserving the unrelated paused job and
-    // leaving all remote refs/PRs untouched.
-    assert.ok(receipt.requiredReview);
-    assert.deepEqual(receipt.requiredReview.quarantinedJobs,[state.retainedJob]);
+    // Exercise explicit operator GitHub review and activation via the installed
+    // CLI using the exact private review draft emitted by inventory-github:
+    // quarantine only the affected captured job while preserving the unrelated
+    // paused job and leaving all remote refs/PRs untouched.
+    const requiredReview=JSON.parse(await readFile(reviewDraftFile,'utf8'));
+    assert.equal(requiredReview.inventoryDigest,invSummary.inventoryDigest);
+    assert.deepEqual(requiredReview.quarantinedJobs,[state.retainedJob]);
     const lostBranch=state.refs.find(r=>r.ref===`refs/heads/codex/crew-${state.lostJob}`);
     const lostPull=state.pulls.find(p=>p.head.ref===`codex/crew-${state.lostJob}`);
     assert.ok(lostBranch&&lostPull);
-    assert.deepEqual(receipt.requiredReview.acknowledgedUnmatchedIssues,[
+    assert.deepEqual(requiredReview.acknowledgedUnmatchedIssues,[
       {repository,kind:'branch',identity:lostBranch.ref,reason:'unknown_or_changed',jobIds:[state.lostJob]},
       {repository,kind:'pull',identity:String(lostPull.number),reason:'unknown_or_changed',jobIds:[state.lostJob]},
     ]);
     const unrelatedJob=transfer.jobs.find(job=>job.jobId!==state.retainedJob);assert(unrelatedJob);
     const unrelatedBefore=(await pool.query('SELECT state FROM birbcrew_ts.coding_jobs WHERE job_id=$1',[unrelatedJob.jobId])).rows[0].state;
-    const review=await recovery.reviewRestoredGitHub(receipt.requiredReview);
+    const review=await runCli('review-github',operatorFile,reviewDraftFile);
     assert.equal(review.status,'reviewed');
-    await recovery.resume({reconcile:async()=>{}},manifest);
+    const resumeSummary=await runCli('resume',operatorFile,rawDir);
+    assert.equal(resumeSummary.status,'active');
     assert.equal((await recovery.status()).control.phase,'active');
     assert.equal((await new FileRecoveryFence('/recovery-authority/fence').observeOwnership(manifest.installation)).phase,'active');
     const affectedState=(await pool.query('SELECT state FROM birbcrew_ts.coding_jobs WHERE job_id=$1',[state.retainedJob])).rows[0].state;
@@ -165,7 +221,7 @@ if(mode==='client'){
     const {rows:affectedQuarantines}=await pool.query('SELECT quarantine_id,inventory_digest,review_digest,resolved_at,superseded_at FROM birbcrew_ts.job_restore_quarantines WHERE job_id=$1',[state.retainedJob]);
     assert.equal(affectedQuarantines.length,1);
     assert.equal(affectedQuarantines[0].quarantine_id,affectedState.execution.operationId);
-    assert.equal(affectedQuarantines[0].inventory_digest,receipt.inventoryDigest);
+    assert.equal(affectedQuarantines[0].inventory_digest,invSummary.inventoryDigest);
     assert.equal(affectedQuarantines[0].review_digest,review.reviewDigest);
     assert.equal(affectedQuarantines[0].resolved_at,null);assert.equal(affectedQuarantines[0].superseded_at,null);
     const unrelatedState=(await pool.query('SELECT state FROM birbcrew_ts.coding_jobs WHERE job_id=$1',[unrelatedJob.jobId])).rows[0].state;
@@ -181,7 +237,7 @@ if(mode==='client'){
      explicitOperatorReviewActivated:true,affectedJobQuarantined:true,unrelatedJobPreserved:true,
      restoreInhibitRetained:true,targetRemoteWrites:0,remoteObservationUnchanged:true,remoteRecordDigest:before}),{mode:0o600,flag:'wx',flush:true});
     console.log(JSON.stringify({remoteQuarantine:true,explicitReviewActivated:true,targetRemoteWrites:0}));
-   }finally{await api.close();}
+   }finally{await rm(cliDir,{recursive:true,force:true});await api.close();}
   }else throw new Error('Unknown owned remote proof mode');
  }finally{await pool.end();}
 }

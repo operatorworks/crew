@@ -101,12 +101,14 @@ export async function watchFixture(t:TestContext) {
     const job=await jobs.get(db,key.ownerId,key.jobId);await jobs.transition(db,key.ownerId,key.jobId,{desired:job.desired,execution:job.execution,work:"watching_pr"});
     return seeded;
   });
-  const watchKey={...key,watchId},head="a".repeat(40),timestamp="2026-12-03T00:00:00Z",name="crew-fixture/repository",repo={id:99,full_name:name};
-  const collection=jobWatchCollection.parse({cache:{bindingDigest:canonicalDigest(registration.binding),updatedThrough:null,pages:[]},pollIntervalMs:0,
-    feeds:{pull:{id:4321,number:17,node_id:"PR_sql_watch",state:"open",draft:true,title:"Exact title",body:"Untrusted PR description",user:{id:1,login:"agent"},
-      head:{ref:registration.binding.head,sha:head,repo},base:{ref:"main",sha:"b".repeat(40),repo},html_url:`https://github.com/${name}/pull/17`,created_at:timestamp,updated_at:timestamp,merged_at:null},
+  const watchKey={...key,watchId},head="a".repeat(40),timestamp="2026-12-03T00:00:00Z";
+  const {binding}=registration,pullIdentity=binding.registration;
+  const name=`${binding.repository.owner}/${binding.repository.name}`,repo={id:pullIdentity.repositoryId,full_name:name};
+  const collection=jobWatchCollection.parse({cache:{bindingDigest:canonicalDigest(binding),updatedThrough:null,pages:[]},pollIntervalMs:0,
+    feeds:{pull:{id:pullIdentity.id,number:pullIdentity.number,node_id:pullIdentity.nodeId,state:"open",draft:true,title:"Exact title",body:"Untrusted PR description",user:{id:1,login:"agent"},
+      head:{ref:binding.head,sha:head,repo},base:{ref:binding.base,sha:"b".repeat(40),repo},html_url:`https://github.com/${name}/pull/${pullIdentity.number}`,created_at:timestamp,updated_at:timestamp,merged_at:null},
     reviews:[{id:10,user:{id:2,login:"owner"},body:"Untrusted owner-authored review\u0001",state:"CHANGES_REQUESTED",submitted_at:timestamp,commit_id:head,
-      html_url:`https://github.com/${name}/pull/17#pullrequestreview-10`,pull_request_url:`https://api.github.com/repos/${name}/pulls/17`}],inline:[],conversation:[],
+      html_url:`https://github.com/${name}/pull/${pullIdentity.number}#pullrequestreview-10`,pull_request_url:`https://api.github.com/repos/${name}/pulls/${pullIdentity.number}`}],inline:[],conversation:[],
     checks:[{id:20,name:"CI",head_sha:head,url:`https://api.github.com/repos/${name}/check-runs/20`,html_url:`https://github.com/${name}/actions/runs/20`,app:{id:3},status:"completed",conclusion:"failure",
       started_at:timestamp,completed_at:timestamp,output:{title:"Failed",summary:"Untrusted CI reference",text:null}}],statuses:[]}});
   async function record(value=collection,purpose:"poll"|"repair_dispatch"="repair_dispatch") {

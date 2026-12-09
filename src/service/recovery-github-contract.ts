@@ -22,7 +22,8 @@ export const recoveryGitHubExpected = z.strictObject({ repository: githubReposit
     .max(1024).refine(jobs => new Set(jobs.map(job => job.jobId)).size === jobs.length)
     .refine(jobs => jobs.every(job => job.branch === `codex/crew-${job.jobId}`)) });
 
-export const recoveryGitHubPlan = z.array(recoveryGitHubExpected).min(1).max(32)
+export const recoveryGitHubMaxRepositories = 32;
+export const recoveryGitHubPlan = z.array(recoveryGitHubExpected).min(1).max(recoveryGitHubMaxRepositories)
   .refine(repositories => new Set(repositories.map(value => `${value.repository.owner}/${value.repository.name}`)).size === repositories.length);
 
 export const recoveryGitHubIssue = z.strictObject({
@@ -35,12 +36,44 @@ export const recoveryGitHubIssue = z.strictObject({
 export const recoveryGitHubQuarantinedIssue = recoveryGitHubIssue.extend({
   repository: githubRepositorySchema,
 });
+export type RecoveryGitHubQuarantinedIssue = z.infer<typeof recoveryGitHubQuarantinedIssue>;
 
 export const recoveryGitHubMaxQuarantinedJobs = 1024;
 export const recoveryGitHubMaxAcknowledgedIssues = 12800;
-export const recoveryGitHubPrivateFileBytes = 6 * 1024 ** 2;
+// Conservative compact-JSON limit leaving headroom under the 8 MiB SQL CHECKs
+// in 151-recovery-github-review.sql and matching private review/plan file reads.
+export const recoveryGitHubStoredJsonBytes = 6 * 1024 ** 2;
+export const recoveryGitHubPrivateFileBytes = recoveryGitHubStoredJsonBytes;
+export const recoveryGitHubQuarantinedIssues = z.array(recoveryGitHubQuarantinedIssue).max(recoveryGitHubMaxAcknowledgedIssues);
+export const recoveryGitHubSharedRepositories = z.array(githubRepositorySchema).max(recoveryGitHubMaxRepositories);
 export const recoveryGitHubReviewInput = z.strictObject({
   inventoryDigest: recoveryDigest,
   quarantinedJobs: z.array(recoveryUuid).max(recoveryGitHubMaxQuarantinedJobs).refine(ids => new Set(ids).size === ids.length),
-  acknowledgedUnmatchedIssues: z.array(recoveryGitHubQuarantinedIssue).max(recoveryGitHubMaxAcknowledgedIssues),
+  acknowledgedUnmatchedIssues: recoveryGitHubQuarantinedIssues,
 });
+
+function compareCodeUnits(left: string, right: string) {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
+/** Locale-independent exact string ordering for quarantined GitHub issues so
+ * canonical digest verification never depends on Unicode collation equivalence. */
+export function compareRecoveryGitHubIssue(left: RecoveryGitHubQuarantinedIssue, right: RecoveryGitHubQuarantinedIssue) {
+  const leftRepo = `${left.repository.owner}/${left.repository.name}`.toLowerCase();
+  const rightRepo = `${right.repository.owner}/${right.repository.name}`.toLowerCase();
+  return compareCodeUnits(leftRepo, rightRepo) ||
+    compareCodeUnits(left.kind, right.kind) ||
+    compareCodeUnits(left.identity, right.identity) ||
+    compareCodeUnits(left.reason, right.reason) ||
+    compareCodeUnits(left.jobIds.join(","), right.jobIds.join(","));
+}
+
+/** Single attribution rule for unattributed repo-wide issues (jobIds: []) that
+ * quarantine every captured job bound to any of the given repositories. */
+export function sharedRepositoryIssues(
+  unmatched: readonly RecoveryGitHubQuarantinedIssue[],
+  repositories: readonly z.infer<typeof githubRepositorySchema>[],
+) {
+  const names = new Set(repositories.map(repo => `${repo.owner}/${repo.name}`.toLowerCase()));
+  return unmatched.filter(issue => issue.jobIds.length === 0 && names.has(`${issue.repository.owner}/${issue.repository.name}`.toLowerCase()));
+}

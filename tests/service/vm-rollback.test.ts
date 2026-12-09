@@ -113,12 +113,19 @@ test("rollback enforces schema/runtime/root/path gates, mid-cutover resume, acti
   assert.equal(spawnSync("/usr/bin/python3", [rollbackPy, "execute", "--root", root, "--target-commit", compatiblePrior, "--operator-module", "/tmp/unused.mjs", "--systemctl", "/bin/systemctl"], { encoding: "utf8" }).status, 2);
 
   // 4. Stage succeeds cleanly on offline root, cleans orphan unit, updates managed Caddy/Docker, omits maintenanceHoldId, and preserves secrets.
-  const staged = JSON.parse(execFileSync("/usr/bin/python3", [rollbackPy, "stage", "--root", root, "--target-commit", compatiblePrior, "--applied-schemas", liveSchemas.join(",")], { encoding: "utf8" }));
+  const stageId = randomUUID();
+  const staged = JSON.parse(execFileSync("/usr/bin/python3", [rollbackPy, "stage", "--root", root, "--target-commit", compatiblePrior, "--rollback-id", stageId, "--applied-schemas", liveSchemas.join(",")], { encoding: "utf8" }));
   assert.equal(staged.status, "staged");
+  assert.equal(staged.fromCommit, currentCommit);
+  assert.equal(staged.toCommit, compatiblePrior);
   assert.deepEqual(staged.removedOrphans, [orphanRel]);
   await assert.rejects(stat(join(root, orphanRel)));
   const stageManifest = JSON.parse(await readFile(staged.manifest, "utf8"));
   assert.equal("maintenanceHoldId" in stageManifest, false);
+  // Replaying stage with the same rollbackId preserves the immutable manifest's fromCommit/toCommit.
+  const stagedReplay = JSON.parse(execFileSync("/usr/bin/python3", [rollbackPy, "stage", "--root", root, "--target-commit", compatiblePrior, "--rollback-id", stageId, "--applied-schemas", liveSchemas.join(",")], { encoding: "utf8" }));
+  assert.equal(stagedReplay.fromCommit, stageManifest.fromCommit);
+  assert.equal(stagedReplay.toCommit, stageManifest.toCommit);
   const targetInventoryBytes = await readFile(join(root, "etc/crew/public/service-inventory.json"));
 
   // 5. Full execute lifecycle using SHIPPED src/service/recovery-cli.ts (including schema-versions!) + real InstallationRecovery!
@@ -137,7 +144,7 @@ test("rollback enforces schema/runtime/root/path gates, mid-cutover resume, acti
   const systemctlStub = join(stubDir, "systemctl");
   // Report crew-backup-drain.service (maintenance oneshot) ACTIVE to prove rollback
   // stops it AND still excludes it from restart; report crew-notifications.service inactive.
-  await writeFile(systemctlStub, `#!/usr/bin/env python3
+  await writeFile(systemctlStub, `#!/usr/bin/python3
 import os, sys
 log = ${JSON.stringify(eventsLog)}
 args = sys.argv[1:]
@@ -255,6 +262,38 @@ export const operator = {
   const replayed = JSON.parse(execFileSync("/usr/bin/python3", execArgs, { encoding: "utf8" }));
   assert.equal(replayed.status, "already_rolled_back");
   assert.equal(await readFile(eventsLog, "utf8"), eventsBeforeReplay, "Completed rollback retry must not restart services or touch systemd");
+
+  // 5e0. Unowned `prepared` abort (e.g. preflight failed before host ownership/stop)
+  // marks aborted WITHOUT running `systemctl start`!
+  const unownedAbortId = randomUUID();
+  const unownedOrphanRel = "etc/systemd/system/crew-drifted-orphan.service";
+  await writeFile(join(root, unownedOrphanRel), Buffer.from("[Unit]\nDescription=Drifted\n"), { mode: 0o644 });
+  const depForDrift = JSON.parse(await readFile(join(root, "var/lib/crew/deployment.json"), "utf8"));
+  depForDrift.managedFiles[unownedOrphanRel] = "0".repeat(64);
+  await writeFile(join(root, "var/lib/crew/deployment.json"), JSON.stringify(depForDrift, null, 2) + "\n", { mode: 0o644 });
+  const failPreflight = spawnSync("/usr/bin/python3", [rollbackPy, "execute", "--root", root, "--target-commit", currentCommit,
+    "--rollback-id", unownedAbortId, "--operator-module", operatorMod,
+    "--systemctl", systemctlStub, "--apparmor-parser", apparmorStub, "--test-root-override"], { encoding: "utf8" });
+  assert.equal(failPreflight.status, 1);
+  await assert.rejects(stat(join(root, "var/lib/crew/rollback/active")), "Preflight failure must not set rollback active marker");
+  const eventsBeforeUnownedAbort = await readFile(eventsLog, "utf8");
+  const unownedAbortOut = JSON.parse(execFileSync("/usr/bin/python3", [rollbackPy, "abort", "--root", root,
+    "--rollback-id", unownedAbortId, "--operator-module", operatorMod,
+    "--systemctl", systemctlStub, "--apparmor-parser", apparmorStub, "--test-root-override"], { encoding: "utf8" }));
+  assert.equal(unownedAbortOut.status, "aborted");
+  assert.deepEqual(unownedAbortOut.restartedUnits, []);
+  assert.equal(await readFile(eventsLog, "utf8"), eventsBeforeUnownedAbort, "Unowned prepared abort must not run systemctl start");
+  await rm(join(root, unownedOrphanRel), { force: true });
+  delete depForDrift.managedFiles[unownedOrphanRel];
+  await writeFile(join(root, "var/lib/crew/deployment.json"), JSON.stringify(depForDrift, null, 2) + "\n", { mode: 0o644 });
+
+  // restore.sh rejects invalid actions with exit 2 even when deployment manifest is absent.
+  const badRestoreAction = spawnSync("/bin/bash", [join(repoRoot, "deploy/vm/restore.sh"), "invalid-action"], {
+    env: { ...process.env, CREW_DEPLOYMENT_FILE: join(root, "nonexistent-deployment.json") },
+    encoding: "utf8",
+  });
+  assert.equal(badRestoreAction.status, 2);
+  assert.match(badRestoreAction.stderr, /Usage: restore\.sh/);
 
   // 5e1. Operator abort directly from `prepared` (after FAIL_STOP failure):
   // refuses when a foreign hold owns maintenance, then with its own hold clears

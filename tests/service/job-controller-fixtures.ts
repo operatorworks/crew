@@ -10,11 +10,11 @@ import { runtimeAdoption, runtimeProgress } from "../../src/service/job-runtime-
 import { JobCommands } from "../../src/service/job-commands.ts";
 import { modelFixture } from "./job-model-fixtures.ts";
 
-/** Create a second clean runnable job for the same owner/agent as an existing
+/** Create a second clean job for the same owner/agent as an existing
  * controllerFixture so restore/quarantine tests share one admission precondition. */
 export async function createCleanRunnableJob(
   f: Awaited<ReturnType<typeof controllerFixture>>,
-  opts: { title?: string; text?: string } = {},
+  opts: { title?: string; text?: string; runnable?: boolean } = {},
 ) {
   const jobId = randomUUID(), commandId = randomUUID();
   const { rows: [member] } = await f.pool.query<{ member_id: string }>(
@@ -25,8 +25,10 @@ export async function createCleanRunnableJob(
   await f.store.transaction(async db => {
     await new JobCommands().initialize(db, { ownerId: f.key.ownerId, jobId }, { api: "fixture", provider: "fixture", id: "fixture" });
     await new JobCommands().applyMessage(db, { ownerId: f.key.ownerId, jobId, commandId });
-    const clean = await f.jobs.get(db, f.key.ownerId, jobId, true);
-    await f.jobs.transition(db, f.key.ownerId, jobId, { desired: "running", work: "implementing", execution: clean.execution });
+    if (opts.runnable ?? true) {
+      const clean = await f.jobs.get(db, f.key.ownerId, jobId, true);
+      await f.jobs.transition(db, f.key.ownerId, jobId, { desired: "running", work: "implementing", execution: clean.execution });
+    }
   });
   return jobId;
 }

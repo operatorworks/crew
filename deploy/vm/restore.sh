@@ -17,8 +17,12 @@ case "$ACTION" in
     # resolve its release path from the same canonical manifest.
     DEPLOYMENT="/var/lib/crew/deployment.json"
     ;;
-  *)
+  inventory-github|inventory-github-status|review-github|resume|status|accept-restore)
     DEPLOYMENT="${CREW_DEPLOYMENT_FILE:-/var/lib/crew/deployment.json}"
+    ;;
+  *)
+    echo '{"status":"failed","message":"Usage: restore.sh {prepare|bind-history|accept-restore|inventory-github|inventory-github-status|review-github|resume|status} ..."}' >&2
+    exit 2
     ;;
 esac
 read -r RELEASE RUNTIME < <(/usr/bin/python3 -I "$SCRIPT_DIR/release_layout.py" --print-paths "$DEPLOYMENT")
@@ -31,9 +35,5 @@ case "$ACTION" in
     ;;
   inventory-github|inventory-github-status|review-github|resume|status|accept-restore)
     exec "$RUNTIME/node" "$RELEASE/src/service/recovery-cli.ts" "$ACTION" "$@"
-    ;;
-  *)
-    echo '{"status":"failed","message":"Usage: restore.sh {prepare|bind-history|accept-restore|inventory-github|inventory-github-status|review-github|resume|status} ..."}' >&2
-    exit 2
     ;;
 esac

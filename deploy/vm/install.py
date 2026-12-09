@@ -16,9 +16,8 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from release_layout import (
     NATIVE_HELPER_BINARIES,
-    ROLLBACK_ACTIVE_REL,
-    ROLLBACK_INHIBIT_REL,
     assert_gh_owned,
+    assert_no_active_rollback,
     build_deployment_manifest,
     copy_file_atomic,
     ensure_protected_directory,
@@ -59,10 +58,7 @@ def main():
     # lock; after an interrupted install a retry uses a separate staging tree.
     lock_descriptor = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     fcntl.flock(lock_descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    for guard_rel in (ROLLBACK_ACTIVE_REL, ROLLBACK_INHIBIT_REL):
-        guard = root / guard_rel
-        if guard.exists() or guard.is_symlink():
-            raise ValueError('Installation is held by an active rollback; finish or abort the rollback first')
+    assert_no_active_rollback(root)
 
     def directory(relative):
         return ensure_protected_directory(root, relative, create=True)

@@ -4,27 +4,26 @@ import { githubRepositorySchema } from "@birbcrew/client/contract";
 import { canonicalDigest } from "./canonical-json.ts";
 import { githubRepositoryName } from "./job-github-contract.ts";
 import {
+  compareRecoveryGitHubIssue,
   recoveryDigest,
   recoveryGitHubPlan,
   recoveryGitHubObservation,
   recoveryGitHubIssue,
   recoveryGitHubMaxAcknowledgedIssues,
   recoveryGitHubMaxQuarantinedJobs,
+  recoveryGitHubMaxRepositories,
   recoveryGitHubPrivateFileBytes,
-  recoveryGitHubQuarantinedIssue,
+  recoveryGitHubQuarantinedIssues,
   recoveryGitHubReviewInput,
+  recoveryGitHubSharedRepositories,
+  recoveryGitHubStoredJsonBytes,
   recoveryUuid,
+  sharedRepositoryIssues,
+  type RecoveryGitHubQuarantinedIssue,
 } from "./recovery-github-contract.ts";
 import { reconcileRecoveryGitHub } from "./recovery-github.ts";
 import { RecoveryRefusedError } from "./recovery-fence.ts";
 
-// Conservative compact-JSON limits mirrored against SQL CHECK bounds in
-// 151-recovery-github-review.sql (8 MiB / 12800 issues on job_restore_quarantines,
-// 8 MiB per inventory element, and 8 MiB on recovery_github_reviews.receipt) and
-// recoveryGitHubPrivateFileBytes (6 MiB) for private review/plan JSON files.
-const perJobIssueByteLimit = 6 * 1024 ** 2;
-const inventoryReceiptByteLimit = 6 * 1024 ** 2;
-const reviewReceiptByteLimit = 6 * 1024 ** 2;
 const binding = z.object({ jobId: recoveryUuid, repository: githubRepositorySchema });
 const receipt = z.strictObject({
   acceptanceKey: z.string().min(1).max(100),
@@ -37,26 +36,27 @@ const receipt = z.strictObject({
     expectedDigest: recoveryDigest,
     observationDigest: recoveryDigest,
     issues: z.array(recoveryGitHubIssue).max(recoveryGitHubMaxAcknowledgedIssues),
-  }).refine(repo => (repo.kind === "matched") === (repo.issues.length === 0))).min(1).max(32),
+  }).refine(repo => (repo.kind === "matched") === (repo.issues.length === 0))).min(1).max(recoveryGitHubMaxRepositories),
 });
 const reviewReceipt = z.strictObject({
   acceptanceKey: z.string().min(1).max(100),
   bindingDigest: recoveryDigest,
   inventoryDigest: recoveryDigest,
   quarantinedJobs: z.array(recoveryUuid).max(recoveryGitHubMaxQuarantinedJobs),
-  acknowledgedUnmatchedIssues: z.array(recoveryGitHubQuarantinedIssue).max(recoveryGitHubMaxAcknowledgedIssues),
+  acknowledgedUnmatchedIssues: recoveryGitHubQuarantinedIssues,
   scope: z.literal("quarantine_affected_jobs_only"),
 });
 const invalidationReceipt = z.strictObject({
   acceptanceKey: z.string().min(1).max(100),
   inventoryCountBefore: z.int().nonnegative(),
-  repositories: z.array(githubRepositorySchema).max(32).optional(),
+  repositories: recoveryGitHubSharedRepositories.optional(),
 });
 const refuse = (): never => { throw new RecoveryRefusedError("Keep the restore held; remote GitHub inventory is missing or quarantined."); };
 const refuseReview = (): never => { throw new RecoveryRefusedError("Keep the restore held; explicit remote GitHub review does not match the latest inventory."); };
 
 type Queryable = Pick<Pool, "query"> | Pick<PoolClient, "query">;
-type QuarantinedIssue = z.infer<typeof recoveryGitHubQuarantinedIssue>;
+type QuarantinedIssue = RecoveryGitHubQuarantinedIssue;
+export type SharedRepoIssuePreview = { count: number; sample: QuarantinedIssue[] };
 export type RestoredGitHubQuarantine = {
   jobId: string;
   ownerId: string;
@@ -65,15 +65,13 @@ export type RestoredGitHubQuarantine = {
 };
 export type RestoredGitHubActivation =
   | { kind: "clean" }
-  | { kind: "quarantined"; inventoryDigest: string; reviewDigest: string; quarantined: RestoredGitHubQuarantine[] };
-
-function compareIssue(left: QuarantinedIssue, right: QuarantinedIssue) {
-  return githubRepositoryName(left.repository).localeCompare(githubRepositoryName(right.repository)) ||
-    left.kind.localeCompare(right.kind) ||
-    left.identity.localeCompare(right.identity) ||
-    left.reason.localeCompare(right.reason) ||
-    canonicalDigest(left.jobIds).localeCompare(canonicalDigest(right.jobIds));
-}
+  | {
+    kind: "quarantined";
+    inventoryDigest: string;
+    reviewDigest: string;
+    quarantined: RestoredGitHubQuarantine[];
+    sharedPreviewByRepo: Map<string, SharedRepoIssuePreview>;
+  };
 
 async function bindings(db: Queryable) {
   const { rows } = await db.query(`SELECT job_id AS "jobId",record->'repository' AS repository FROM birbcrew_ts.job_repository_bindings b
@@ -111,7 +109,7 @@ function analyzeInventory(value: z.infer<typeof receipt>, currentBindings: z.inf
           list.push(qualified);
           byJob.set(jobId, list);
         }
-      } else if (issue.jobIds.length === 0 && repoBoundJobs.length > 0) {
+      } else if (sharedRepositoryIssues([qualified], [repo.repository]).length > 0 && repoBoundJobs.length > 0) {
         // An unattributed remote PR/ref in a repository with bound jobs must
         // quarantine every bound job in that repository. Store the issue list
         // once in recovery_github_reviews.receipt.acknowledgedUnmatchedIssues
@@ -129,16 +127,27 @@ function analyzeInventory(value: z.infer<typeof receipt>, currentBindings: z.inf
       }
     }
   }
+  const sortedUnmatched = unmatched.toSorted(compareRecoveryGitHubIssue);
+  const sharedPreviewByRepo = new Map<string, SharedRepoIssuePreview>();
+  for (const repo of value.repositories) {
+    const matching = sharedRepositoryIssues(sortedUnmatched, [repo.repository]);
+    if (matching.length > 0) {
+      sharedPreviewByRepo.set(githubRepositoryName(repo.repository), {
+        count: matching.length,
+        sample: matching.slice(0, 24),
+      });
+    }
+  }
   const quarantinedJobs = [...new Set([...byJob.keys(), ...sharedReposByJob.keys()])].sort();
   const quarantined: RestoredGitHubQuarantine[] = quarantinedJobs.map(jobId => ({
     jobId,
     ownerId: captured.get(jobId)!,
-    issues: (byJob.get(jobId) ?? []).toSorted(compareIssue),
+    issues: (byJob.get(jobId) ?? []).toSorted(compareRecoveryGitHubIssue),
     sharedRepositories: [...(sharedReposByJob.get(jobId)?.entries() ?? [])]
-      .sort(([a], [b]) => a.localeCompare(b))
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
       .map(([, repo]) => repo),
   }));
-  return { quarantinedJobs, quarantined, unmatched: unmatched.toSorted(compareIssue) };
+  return { quarantinedJobs, quarantined, unmatched: sortedUnmatched, sharedPreviewByRepo };
 }
 
 function inventoryRequiresReview(value: z.infer<typeof receipt>) {
@@ -196,7 +205,7 @@ function buildReviewArtifacts(latest: z.infer<typeof receipt>, analysis: ReturnT
   if (analysis.quarantinedJobs.length > recoveryGitHubMaxQuarantinedJobs || analysis.unmatched.length > recoveryGitHubMaxAcknowledgedIssues) return null;
   if (!analysis.quarantined.every(item =>
     item.issues.length <= recoveryGitHubMaxAcknowledgedIssues &&
-    Buffer.byteLength(JSON.stringify(item.issues)) <= perJobIssueByteLimit
+    Buffer.byteLength(JSON.stringify(item.issues)) <= recoveryGitHubStoredJsonBytes
   )) return null;
   const inventoryDigest = canonicalDigest(latest);
   const draft = {
@@ -211,10 +220,9 @@ function buildReviewArtifacts(latest: z.infer<typeof receipt>, analysis: ReturnT
     scope: "quarantine_affected_jobs_only",
   });
   // Apply each storage boundary to the exact representation it receives:
-  // draft+newline for readReferencePrivateJson (recoveryGitHubPrivateFileBytes)
-  // and stored JSON for recovery_github_reviews.receipt (8 MiB SQL CHECK with headroom).
+  // draft+newline for readReferencePrivateJson and stored JSON for the 8 MiB SQL CHECK.
   if (Buffer.byteLength(JSON.stringify(draft) + "\n") > recoveryGitHubPrivateFileBytes) return null;
-  if (Buffer.byteLength(JSON.stringify(stored)) > reviewReceiptByteLimit) return null;
+  if (Buffer.byteLength(JSON.stringify(stored)) > recoveryGitHubStoredJsonBytes) return null;
   return { draft, stored };
 }
 
@@ -224,7 +232,7 @@ function matchReview(latest: z.infer<typeof receipt>, currentBindings: z.infer<t
   const artifacts = buildReviewArtifacts(latest, analysis);
   if (!artifacts) return null;
   const suppliedJobs = [...supplied.quarantinedJobs].sort();
-  const suppliedUnmatched = [...supplied.acknowledgedUnmatchedIssues].toSorted(compareIssue);
+  const suppliedUnmatched = [...supplied.acknowledgedUnmatchedIssues].toSorted(compareRecoveryGitHubIssue);
   if (canonicalDigest(suppliedJobs) !== canonicalDigest(analysis.quarantinedJobs) ||
       canonicalDigest(suppliedUnmatched) !== canonicalDigest(analysis.unmatched)) {
     return null;
@@ -308,7 +316,7 @@ export async function recordRecoveryGitHubInventory(pool: Pool, acceptanceKey: s
   }
   if (canonicalDigest(await bindings(pool)) !== canonicalDigest(before)) return refuse();
   const value = receipt.parse({ acceptanceKey, planDigest: canonicalDigest(plan), bindingDigest: canonicalDigest(before), repositories });
-  if (Buffer.byteLength(JSON.stringify(value)) > inventoryReceiptByteLimit) return refuse();
+  if (Buffer.byteLength(JSON.stringify(value)) > recoveryGitHubStoredJsonBytes) return refuse();
   // Verify computed quarantine/acknowledgment bounds BEFORE persisting so a
   // recorded inventory can always be explicitly reviewed and activated.
   const analysis = analyzeInventory(value, before, await capturedJobs(pool));
@@ -389,5 +397,6 @@ export async function requireRecoveryGitHubInventory(pool: Pool, acceptanceKey: 
     inventoryDigest: latestDigest,
     reviewDigest: canonicalDigest(review),
     quarantined: matched.analysis.quarantined,
+    sharedPreviewByRepo: matched.analysis.sharedPreviewByRepo,
   };
 }

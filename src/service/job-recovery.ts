@@ -20,7 +20,15 @@ import { closeOwnerInteractions } from "./job-owner-interactions.ts";
 import { recoveryResultFacts, JobRecoveryResults } from "./job-recovery-results.ts";
 import { JobLinkedResults } from "./job-linked-results.ts";
 import { JobPublicationConsent } from "./job-publication-consent.ts";
-import { recoveryDigest, recoveryGitHubMaxAcknowledgedIssues, recoveryGitHubQuarantinedIssue } from "./recovery-github-contract.ts";
+import {
+  compareRecoveryGitHubIssue,
+  recoveryDigest,
+  recoveryGitHubQuarantinedIssues,
+  recoveryGitHubSharedRepositories,
+  sharedRepositoryIssues,
+  type RecoveryGitHubQuarantinedIssue,
+} from "./recovery-github-contract.ts";
+import type { SharedRepoIssuePreview } from "./recovery-github-store.ts";
 
 const restoreQuarantineRow = z.strictObject({
   quarantineId: z.uuid(),
@@ -29,8 +37,9 @@ const restoreQuarantineRow = z.strictObject({
   acceptanceKey: z.string().min(1).max(100),
   inventoryDigest: recoveryDigest,
   reviewDigest: recoveryDigest,
-  issues: z.array(recoveryGitHubQuarantinedIssue).min(1).max(recoveryGitHubMaxAcknowledgedIssues),
-});
+  issues: recoveryGitHubQuarantinedIssues,
+  sharedRepositories: recoveryGitHubSharedRepositories,
+}).refine(value => value.issues.length > 0 || value.sharedRepositories.length > 0);
 const jobExecutionSchema = jobSchema.shape.execution;
 const jobWorkSchema = jobSchema.shape.work;
 async function restoreQuarantine(db: PoolClient, key: { ownerId: string; jobId: string }, quarantineId: string) {
@@ -40,34 +49,54 @@ async function restoreQuarantine(db: PoolClient, key: { ownerId: string; jobId: 
     resolved_at AS "resolvedAt",superseded_at AS "supersededAt"
     FROM birbcrew_ts.job_restore_quarantines WHERE owner_id=$1 AND job_id=$2 AND quarantine_id=$3`, [key.ownerId, key.jobId, quarantineId]);
   if (!row) return null;
-  const { resolvedAt, supersededAt, priorWork, priorExecution, sharedRepositories: rawShared, ...fields } = row;
-  const directIssues = z.array(recoveryGitHubQuarantinedIssue).max(recoveryGitHubMaxAcknowledgedIssues).parse(codingJson.read(fields.issues));
-  const sharedRepos = z.array(githubRepositorySchema).max(32).parse(codingJson.read(rawShared ?? []));
-  let allIssues = directIssues;
-  if (sharedRepos.length > 0) {
-    const repoNames = new Set(sharedRepos.map(githubRepositoryName));
-    const { rows: [reviewRow] } = await db.query<{ unmatched: unknown }>(
-      `SELECT receipt->'acknowledgedUnmatchedIssues' AS unmatched FROM birbcrew_ts.recovery_github_reviews
-       WHERE acceptance_key=$1 AND inventory_digest=$2 AND review_digest=$3 AND status='reviewed'
-       ORDER BY review_id DESC LIMIT 1`,
-      [fields.acceptanceKey, fields.inventoryDigest, fields.reviewDigest]);
-    const sharedIssues = z.array(recoveryGitHubQuarantinedIssue).max(recoveryGitHubMaxAcknowledgedIssues)
-      .parse(codingJson.read(reviewRow?.unmatched ?? []))
-      .filter(issue => issue.jobIds.length === 0 && repoNames.has(githubRepositoryName(issue.repository)));
-    allIssues = [...directIssues, ...sharedIssues].toSorted((left, right) =>
-      githubRepositoryName(left.repository).localeCompare(githubRepositoryName(right.repository)) ||
-      left.kind.localeCompare(right.kind) ||
-      left.identity.localeCompare(right.identity) ||
-      left.reason.localeCompare(right.reason) ||
-      canonicalDigest(left.jobIds).localeCompare(canonicalDigest(right.jobIds)));
-  }
+  const { resolvedAt, supersededAt, priorWork, priorExecution, ...fields } = row;
   return {
-    record: restoreQuarantineRow.parse({ ...fields, issues: allIssues }),
+    record: restoreQuarantineRow.parse({
+      ...fields,
+      issues: codingJson.read(fields.issues),
+      sharedRepositories: codingJson.read(fields.sharedRepositories ?? []),
+    }),
     priorWork: jobWorkSchema.parse(priorWork),
     priorExecution: jobExecutionSchema.parse(codingJson.read(priorExecution)),
     resolvedAt: resolvedAt as Date | null,
     supersededAt: supersededAt as Date | null,
   };
+}
+
+async function resolveQuarantineCardSummary(
+  db: PoolClient,
+  record: z.infer<typeof restoreQuarantineRow>,
+  precomputed?: ReadonlyMap<string, SharedRepoIssuePreview>,
+) {
+  let sharedCount = 0;
+  const sampleIssues: RecoveryGitHubQuarantinedIssue[] = [...record.issues];
+  if (record.sharedRepositories.length > 0) {
+    if (precomputed) {
+      for (const repo of record.sharedRepositories) {
+        const entry = precomputed.get(githubRepositoryName(repo));
+        if (entry) {
+          sharedCount += entry.count;
+          sampleIssues.push(...entry.sample);
+        }
+      }
+    } else {
+      const { rows: [reviewRow] } = await db.query<{ unmatched: unknown }>(
+        `SELECT receipt->'acknowledgedUnmatchedIssues' AS unmatched FROM birbcrew_ts.recovery_github_reviews
+         WHERE acceptance_key=$1 AND inventory_digest=$2 AND review_digest=$3 AND status='reviewed'
+         ORDER BY review_id DESC LIMIT 1`,
+        [record.acceptanceKey, record.inventoryDigest, record.reviewDigest]);
+      const shared = sharedRepositoryIssues(
+        recoveryGitHubQuarantinedIssues.parse(codingJson.read(reviewRow?.unmatched ?? [])),
+        record.sharedRepositories,
+      );
+      sharedCount = shared.length;
+      sampleIssues.push(...shared.slice(0, 24));
+    }
+  }
+  const totalCount = record.issues.length + sharedCount;
+  const attemptHandles = sampleIssues.toSorted(compareRecoveryGitHubIssue).slice(0, 24).map(item =>
+    truncateUtf8(`${item.repository.owner}/${item.repository.name}:${item.kind}:${item.identity}:${item.reason}`, 256));
+  return { totalCount, attemptHandles };
 }
 
 /** Truncate text to at most maxBytes UTF-8 bytes without ever splitting a Unicode
@@ -230,8 +259,9 @@ export class JobRecovery {
    * activation, preserving prior work/execution metadata across supersession. */
   async quarantineForRestore(db: PoolClient, input: {
     ownerId: string; jobId: string; acceptanceKey: string; inventoryDigest: string; reviewDigest: string;
-    issues: z.infer<typeof recoveryGitHubQuarantinedIssue>[];
+    issues: RecoveryGitHubQuarantinedIssue[];
     sharedRepositories?: z.infer<typeof githubRepositorySchema>[];
+    sharedPreviewByRepo?: ReadonlyMap<string, SharedRepoIssuePreview>;
   }) {
     const quarantineId = operationIdSchema.parse(randomUUID());
     const job = await this.jobs.get(db, input.ownerId, input.jobId, true);
@@ -241,8 +271,8 @@ export class JobRecovery {
       RETURNING prior_work,prior_execution`, [input.ownerId, input.acceptanceKey, input.jobId]);
     const priorWork = jobWorkSchema.parse(existing ? existing.prior_work : job.work);
     const priorExecution = jobExecutionSchema.parse(existing ? codingJson.read(existing.prior_execution) : job.execution);
-    const directIssues = z.array(recoveryGitHubQuarantinedIssue).max(recoveryGitHubMaxAcknowledgedIssues).parse(input.issues);
-    const sharedRepos = z.array(githubRepositorySchema).max(32).parse(input.sharedRepositories ?? []);
+    const directIssues = recoveryGitHubQuarantinedIssues.parse(input.issues);
+    const sharedRepos = recoveryGitHubSharedRepositories.parse(input.sharedRepositories ?? []);
     if (directIssues.length === 0 && sharedRepos.length === 0) throw new OperationRefused("operation_conflict");
     await db.query(`INSERT INTO birbcrew_ts.job_restore_quarantines(quarantine_id,owner_id,job_id,acceptance_key,inventory_digest,review_digest,issues,shared_repositories,prior_work,prior_execution)
       VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,$9,$10::jsonb)`,
@@ -255,7 +285,7 @@ export class JobRecovery {
       await this.jobs.append(db, input.ownerId, input.jobId, "system", { kind: "card_closed", cardId: cardIdSchema.parse(card.card_id), version: card.version, resolution: "expired" });
     }
     await this.jobs.transition(db, input.ownerId, input.jobId, { desired: job.desired, work: "blocked", execution: { kind: "recovery_required", operationId: quarantineId } });
-    await this.open(db, { ownerId: input.ownerId, jobId: input.jobId });
+    await this.open(db, { ownerId: input.ownerId, jobId: input.jobId }, input.sharedPreviewByRepo);
   }
   async confirmStop(db: PoolClient, input: unknown) {
     const scope = executionScope.parse(input), key = { ownerId: scope.ownerId, jobId: scope.jobId };
@@ -283,7 +313,7 @@ export class JobRecovery {
     await settleStoppedCheckpoint(db, key, job.activeEpisode);
     return this.jobs.transition(db, key.ownerId, key.jobId, { desired: "stopped", work: job.work, execution: { kind: "stopped" } });
   }
-  async open(db: PoolClient, input: unknown) {
+  async open(db: PoolClient, input: unknown, sharedPreviewByRepo?: ReadonlyMap<string, SharedRepoIssuePreview>) {
     const key = codingJobKey.parse(input), job = await this.jobs.get(db, key.ownerId, key.jobId, true);
     if (job.execution.kind !== "recovery_required") return null;
     const operationId = job.execution.operationId;
@@ -293,6 +323,11 @@ export class JobRecovery {
     const target = await loadRecoveryTarget(db, key, operationId, true);
     if (!target.open) return null;
     const evidenceDigest = target.evidenceDigest;
+    const { rows } = await db.query(`SELECT card_id,version,body FROM birbcrew_ts.job_cards WHERE owner_id=$1 AND job_id=$2 AND closed_at IS NULL AND body->>'kind'='recovery' ORDER BY card_id FOR UPDATE`, [key.ownerId, key.jobId]);
+    if (rows.length > 1) throw new OperationRefused("operation_conflict");
+    const prior = rows[0] && recoveryCardSchema.parse(rows[0].body);
+    if (prior && (prior.cardId !== rows[0].card_id || prior.version !== rows[0].version || prior.operationId !== operationId)) throw new OperationRefused("operation_conflict");
+    if (prior?.evidenceDigest === evidenceDigest && prior.jobRevision === job.revision) return prior;
     let attemptHandles: string[], partialEffect: string, verifiedResult = false;
     let linkedScope: Awaited<ReturnType<JobRecoveryResults["evidence"]>>["scope"] = null;
     if (target.kind === "operation") {
@@ -303,19 +338,14 @@ export class JobRecovery {
         "The retained result needs further recovery reconciliation before it can be adopted.") + " Escaped result preview:\n" + JSON.stringify(Array.from(recoveryResultFacts(evidence.result).result.text).slice(0, 800).join(""));
     } else if (target.kind === "quarantine") {
       const { quarantine } = target;
-      attemptHandles = quarantine.record.issues.slice(0, 24).map(item =>
-        truncateUtf8(`${item.repository.owner}/${item.repository.name}:${item.kind}:${item.identity}:${item.reason}`, 256));
-      partialEffect = `Post-backup remote GitHub work (${quarantine.record.issues.length} observation${quarantine.record.issues.length === 1 ? "" : "s"}) was detected during installation restore. Remote branches and pull requests were preserved unchanged. Stop this job to retain uncertainty without modifying remote work.`;
+      const summary = await resolveQuarantineCardSummary(db, quarantine.record, sharedPreviewByRepo);
+      attemptHandles = summary.attemptHandles;
+      partialEffect = `Post-backup remote GitHub work (${summary.totalCount} observation${summary.totalCount === 1 ? "" : "s"}) was detected during installation restore. Remote branches and pull requests were preserved unchanged. Stop this job to retain uncertainty without modifying remote work.`;
     } else {
       const { saved } = target;
       attemptHandles = ["model:" + saved.workerId + ":" + saved.segmentId];
       partialEffect = "A model response was not committed. Partial text and usage may be unknown. No replacement request is authorized.";
     }
-    const { rows } = await db.query(`SELECT card_id,version,body FROM birbcrew_ts.job_cards WHERE owner_id=$1 AND job_id=$2 AND closed_at IS NULL AND body->>'kind'='recovery' ORDER BY card_id FOR UPDATE`, [key.ownerId, key.jobId]);
-    if (rows.length > 1) throw new OperationRefused("operation_conflict");
-    const prior = rows[0] && recoveryCardSchema.parse(rows[0].body);
-    if (prior && (prior.cardId !== rows[0].card_id || prior.version !== rows[0].version || prior.operationId !== operationId)) throw new OperationRefused("operation_conflict");
-    if (prior?.evidenceDigest === evidenceDigest && prior.jobRevision === job.revision) return prior;
     const card = recoveryCardSchema.parse({ kind: "recovery", cardId: prior?.cardId ?? randomUUID(), version: (prior?.version ?? 0) + 1,
       jobRevision: job.revision + 1, operationId, evidenceDigest, attemptHandles, partialEffect,
       linkedScope: linkedScope?.offer ?? {kind:"unavailable",reason:target.kind === "segment" ? "unsupported_model_recovery" : "runtime_ineligible"},

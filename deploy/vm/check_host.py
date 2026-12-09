@@ -20,6 +20,7 @@ sys.path.insert(0, str(SCRIPT_DIR))
 from release_layout import (
     CADDY_SERVICE_UNIT,
     DELEGATED_CONTROLLERS,
+    expected_owner_uid,
     file_digest,
     render_caddyfile,
     validate_deployment_manifest,
@@ -133,15 +134,15 @@ def main() -> None:
     # 2. On-disk managed Caddyfile check (bytes, digest, exact mode 0o644, protected parent/owner)
     caddyfile = root / 'etc/crew/public/Caddyfile'
     expected_caddy_digest = deployment.get('managedFiles', {}).get('etc/crew/public/Caddyfile') if deployment else None
-    expected_owner_uid = 0 if root == Path('/') else os.geteuid()
+    owner_uid = expected_owner_uid(root)
     if caddyfile.is_file() and not caddyfile.is_symlink() and deployment and isinstance(expected_caddy_digest, str):
         caddy_st = caddyfile.stat()
         parent_st = caddyfile.parent.lstat()
         perms_ok = (
             not caddyfile.parent.is_symlink()
-            and parent_st.st_uid == expected_owner_uid
+            and parent_st.st_uid == owner_uid
             and (parent_st.st_mode & 0o022) == 0
-            and caddy_st.st_uid == expected_owner_uid
+            and caddy_st.st_uid == owner_uid
             and (caddy_st.st_mode & 0o7777) == 0o644
         )
         actual_bytes = caddyfile.read_bytes()
@@ -158,10 +159,9 @@ def main() -> None:
     gh_path = root / 'usr/bin/gh'
     expected_gh = deployment.get('managedFiles', {}).get('usr/bin/gh') if deployment else None
     runtime_gh_digest = deployment.get('tools', {}).get('gh') if deployment else None
-    expected_gh_uid = 0 if root == Path('/') else os.geteuid()
     if gh_path.is_file() and not gh_path.is_symlink() and expected_gh and runtime_gh_digest:
         gh_st = gh_path.stat()
-        mode_and_owner_ok = ((gh_st.st_mode & 0o7777) == 0o555 and gh_st.st_uid == expected_gh_uid)
+        mode_and_owner_ok = ((gh_st.st_mode & 0o7777) == 0o555 and gh_st.st_uid == owner_uid)
         actual_gh = file_digest(gh_path)
         record('pinned_gh_binary', mode_and_owner_ok and actual_gh == expected_gh and actual_gh == runtime_gh_digest)
     else:
