@@ -554,6 +554,9 @@ export class JobOperations {
       const action=jobActionSchema.parse(command?.payload),receipt=commandReceiptSchema.parse(command?.receipt);
       if(action.kind!=="stop" || !["admitted","applied"].includes(receipt.outcome.kind) ||
         receipt.payloadDigest!==canonicalDigest(action))throw new OperationRefused("operation_conflict");
+    }else if(!(await db.query("SELECT 1 FROM birbcrew_ts.recovery_reserved_jobs WHERE job_id=$1 AND inventory_digest=$2",
+      [value.jobId,value.inventoryDigest])).rowCount){
+      throw new OperationRefused("operation_conflict");
     }
     // The operation trigger verifies stopped intent and the exact device
     // command or accepted operator reservation before admitting cancellation.

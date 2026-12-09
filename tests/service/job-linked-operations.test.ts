@@ -25,7 +25,7 @@ import { deliverCodingResult } from "../../src/service/job-coding-results.ts";
 import { controllerFixture as fixture } from "./job-controller-fixtures.ts";
 
 test("fresh linked consent atomically retains the real Native outcome, cancels siblings and queues a generation-free operation",async t=>{
-  for(const mode of ["running","paused","queued message","queued message rejected","interrupted","stop before permission","restore before permission","stop after permission","stop after unstarted generations","second unknown completed","second unknown stopped","owner result adopted","owner unknown retained","owner released unknown retained","controller completed","controller lost dispatch","controller lost acknowledgment","controller paused grant","controller stopped grant","controller interrupted adoption","controller lost permission reply","controller consent","controller changed scope","controller Stop during dispatch","controller Pause during dispatch","controller queued message","controller automatic cleanup","controller automatic lost cleanup reply","controller automatic incomplete enumeration","controller automatic live enumeration","controller automatic changed scope","controller automatic paused","controller automatic interrupted","controller Temporal"] as const)await t.test(mode,async t=>{
+  for(const mode of ["running","paused","queued message","queued message rejected","interrupted","stop before permission","restore before permission","restore after queued owner cancellation","stop after permission","stop after unstarted generations","second unknown completed","second unknown stopped","owner result adopted","owner unknown retained","owner released unknown retained","controller completed","controller lost dispatch","controller lost acknowledgment","controller paused grant","controller stopped grant","controller interrupted adoption","controller lost permission reply","controller consent","controller changed scope","controller Stop during dispatch","controller Pause during dispatch","controller queued message","controller automatic cleanup","controller automatic lost cleanup reply","controller automatic incomplete enumeration","controller automatic live enumeration","controller automatic changed scope","controller automatic paused","controller automatic interrupted","controller Temporal"] as const)await t.test(mode,async t=>{
     const paused=mode==="paused", initiallyPaused=paused || mode==="controller automatic paused";
     const secondUnknown=mode.startsWith("second unknown") || mode==="owner unknown retained" || mode==="owner released unknown retained";
     let expectedReference:string|undefined;
@@ -175,12 +175,17 @@ test("fresh linked consent atomically retains the real Native outcome, cancels s
       assert.deepEqual(originalNow.state,original.state);assert.equal(originalNow.delivered,true);
       await assert.rejects(f.store.transaction(db=>operations.linkedPermissionRequest(db,{...f.key,operationId:queued.operationId,installationId:f.config.installationId})),{code:"operation_conflict"});
     };
-    if(mode==="restore before permission"){
+    if(mode==="restore before permission" || mode==="restore after queued owner cancellation"){
       const commands=new JobCommands(),messageId=randomUUID();
       const repository={host:"github.com",owner:"owned-fixture",name:"repository"};
       await admit(messageId,{kind:"message",text:"Inspect https://github.com/owned-fixture/repository/issues/1"});
       assert.equal((await f.store.transaction(db=>commands.applyMessage(db,{...f.key,commandId:messageId}))).outcome.kind,"applied");
       assert.equal((await f.store.transaction(db=>new JobPublication().prepareRepository(db,{...f.key,repository,transport:"ssh"}))).kind,"bound");
+      const ownerStop=mode==="restore after queued owner cancellation"?await f.admit("stop"):null;
+      if(ownerStop){
+        await f.store.transaction(db=>operations.cancelLinked(db,{...f.key,operationId:child.operationId,commandId:ownerStop.commandId}));
+        assert.equal((await f.store.transaction(db=>operations.get(db,{ownerId:f.key.ownerId,operationId:child.operationId}))).delivered,false);
+      }
       const restore=await controlledRestore(t,f.pool);await restore.accept();const history=await restore.historyBinding();
       await restore.recovery.bindRestoredHistory(history,async()=>history.observations);
       const branch=`codex/crew-${f.key.jobId}`;
@@ -195,7 +200,8 @@ test("fresh linked consent atomically retains the real Native outcome, cancels s
       assert.equal(cancelled.generation,null);assert.equal(cancelled.delivered,true);
       assert.equal(cancelled.state.kind,"cancelled_unstarted");
       if(cancelled.state.kind!=="cancelled_unstarted")assert.fail();
-      assert.equal(cancelled.state.reason,"installation_restore");
+      assert.equal(cancelled.state.reason,ownerStop?"owner_stop":"installation_restore");
+      if(ownerStop)assert.equal((await f.store.transaction(db=>f.jobs.receipt(db,f.key.ownerId,f.key.jobId,ownerStop.commandId))).outcome.kind,"applied");
       assert.equal((await f.job()).execution.kind,"stopped");
       assert.equal((await f.controller().tick(f.key,f.context)).kind,"terminal");
       assert.equal(f.requests(),1);

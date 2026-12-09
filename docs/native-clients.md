@@ -109,7 +109,8 @@ Operator-only enrollment creates a sensitive invitation:
 node src/service/device-cli.ts invite OWNER
 ```
 
-Supply `BIRBCREW_DATABASE_URL` privately. Native clients generate and save their
+Supply the operator database connection in `BIRBCREW_DATABASE_URL` privately.
+Native clients generate and save their
 bearer before pairing, and send only its digest in the dedicated redemption
 request. Bearers are `crewd.<lowercase-uuid>.<base64url-32-byte-secret>` strings.
 The client requires HTTPS; owned loopback fixtures must explicitly enable

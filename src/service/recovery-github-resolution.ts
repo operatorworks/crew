@@ -73,6 +73,13 @@ export async function resolveRecoveryGitHub(pool:Pool,acceptanceKey:string,input
 export async function requireResolvedRecoveryGitHub(pool:Pool,acceptanceKey:string,inspect?:Inspector) {
   const {value:inventory,inventoryDigest}=await currentRecoveryGitHubInventory(pool,acceptanceKey);
   if(inventory.invalidated)return refuse();
+  let approved:z.infer<typeof resolution>|null=null;
+  if(inventory.repositories.some(value=>value.kind!=="matched"||value.issues.length)){
+    const saved=await latestRecoveryGitHubReview(pool,acceptanceKey,"resolution");
+    if(!saved||!inspect)return refuse();
+    approved=resolution.parse(saved.receipt);
+    if(approved.acceptanceKey!==acceptanceKey||approved.inventoryDigest!==inventoryDigest)return refuse();
+  }
   for(const saved of inventory.repositories){
     if(!inspect)return refuse();
     const observed=recoveryGitHubObservation.parse(await inspect(saved.repository));
@@ -81,14 +88,7 @@ export async function requireResolvedRecoveryGitHub(pool:Pool,acceptanceKey:stri
       return refuse();
     }
   }
-  if(inventory.repositories.every(value=>value.kind==="matched"&&!value.issues.length)){
-    return {kind:"matched" as const,inventoryDigest};
-  }
-  const saved=await latestRecoveryGitHubReview(pool,acceptanceKey,"resolution");
-  if(!saved||!inspect)return refuse();
-  const value=resolution.parse(saved.receipt);
-  if(value.acceptanceKey!==acceptanceKey || value.inventoryDigest!==inventoryDigest)return refuse();
-  return {kind:"resolved" as const,inventoryDigest:value.inventoryDigest,resolution:value};
+  return approved?{kind:"resolved" as const,inventoryDigest,resolution:approved}:{kind:"matched" as const,inventoryDigest};
 }
 
 export async function settleRecoveryGitHubResolution(db:PoolClient,acceptanceKey:string,value:Awaited<ReturnType<typeof requireResolvedRecoveryGitHub>>,

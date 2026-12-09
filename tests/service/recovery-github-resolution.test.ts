@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { Pool } from "pg";
 import { controllerFixture } from "./job-controller-fixtures.ts";
+import { controlledCleanup } from "./job-effects-fixture.ts";
 import { controlledRestore } from "./recovery-acceptance-fixture.ts";
 import { enrolled } from "./native-fixtures.ts";
 import { JobPublication } from "../../src/service/job-publication.ts";
@@ -17,9 +18,16 @@ import { provisionApplicationDatabase } from "../../deploy/vm/application-databa
 
 const repository={host:"github.com",owner:"owned-fixture",name:"repository"};
 async function fixture(t:Parameters<typeof controllerFixture>[0], options: {
-  forged?: boolean; withoutInventory?: boolean; sameRepository?:boolean; withProposal?:boolean;
+  forged?: boolean; withoutInventory?: boolean; sameRepository?:boolean; withProposal?:boolean; withStop?:boolean;
 } = {}) {
-  const db=await controllerFixture(t);await db.controller().tick(db.key,db.context);
+  const db=await controllerFixture(t),installationId=db.config.installationId;
+  await db.store.transaction(async connection=>{
+    const execution=await db.executions.get(connection,db.key);
+    assert(execution);
+    await db.executions.prepareRelease(connection,{...db.scope,termination:db.proof});
+    const effects=controlledCleanup({...db.scope,installationId,adoptionId:execution.adoptionId});
+    await db.executions.release(connection,{...db.scope,termination:db.proof,installationId,effects});
+  });
   const commandId=randomUUID();
   await db.auth.within(db.actor.header,(connection,actor)=>db.jobs.admit(connection,actor,db.key.jobId,
     {commandId,action:{kind:"message",text:"Inspect https://github.com/owned-fixture/repository/issues/1"}}));
@@ -69,11 +77,12 @@ async function fixture(t:Parameters<typeof controllerFixture>[0], options: {
     const pending=parseCodingCheckpoint({...checkpoint,pending:{proposal,slots:[{kind:"proposed",toolName:"run_command",nativeCallId:"captured-unstarted"}]}});
     await db.pool.query("UPDATE birbcrew_ts.job_episodes SET checkpoint=$2 WHERE episode_id=$1",[checkpoint.episodeId,JSON.stringify(pending)]);
   }
+  const stop=options.withStop?await db.admit("stop"):null;
   const f=await controlledRestore(t,db.pool);await f.accept();const history=await f.historyBinding();
   await f.recovery.bindRestoredHistory(history,async()=>history.observations);
   const inventory=options.withoutInventory?null:await f.recovery.inventoryRestoredGitHub(plan,inspect);
   const request={disposition:"retain_remote_stop_jobs",inventoryDigest:inventory?.inventoryDigest,plan};
-  return {...db,...f,untouched,lost,forgedLost,member,observed,inspect,request,reads:()=>reads};
+  return {...db,...f,untouched,lost,forgedLost,member,observed,inspect,request,stop,reads:()=>reads};
 }
 
 test("explicit retention stops affected jobs, reserves lost IDs and preserves checkpoints and unrelated intent",async t=>{
@@ -137,10 +146,14 @@ test("activation failure rolls back stopped intent and lost-ID reservations toge
 });
 
 test("a retained stop settles a captured proposal that had no operation",async t=>{
-  const f=await fixture(t,{withProposal:true});
+  const f=await fixture(t,{withProposal:true,withStop:true});
   await f.recovery.resolveRestoredGitHub(f.request,f.inspect);
   await f.recovery.resume(f.hooks,f.manifest,f.inspect);
   assert.equal((await f.job()).execution.kind,"stopped");
+  const stop=f.stop;
+  assert(stop);
+  const receipt=await f.store.transaction(db=>f.jobs.receipt(db,f.key.ownerId,f.key.jobId,stop.commandId));
+  assert.equal(receipt.outcome.kind,"applied");
   const checkpoint=parseCodingCheckpoint(await f.readCheckpoint()),last=checkpoint.messages.at(-1);
   assert.equal(checkpoint.pending,null);
   assert.equal(last?.role,"toolResult");
@@ -180,6 +193,9 @@ test("the provisioned reference login can enroll devices and cannot remove the S
   const app=new Pool({connectionString:url.toString()});
   const prior=process.env.BIRBCREW_PROVISIONED_DATABASE;
   try{
+    await f.pool.query(`GRANT CREATE ON SCHEMA birbcrew_ts TO ${role}`);
+    await assert.rejects(provisionApplicationDatabase(f.pool,role),/operator-owned database/);
+    await f.pool.query(`REVOKE CREATE ON SCHEMA birbcrew_ts FROM ${role}`);
     await provisionApplicationDatabase(f.pool,role);
     process.env.BIRBCREW_PROVISIONED_DATABASE="1";
     const store=new MemberStore(app), auth=new DeviceAuth(store);

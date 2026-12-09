@@ -526,10 +526,19 @@ export class JobController {
           const claim = saved.execution, scope = { ...key, generation: claim.generation, workerId: claim.workerId };
           try {
             const proofs = new JobStopProofs(), commandId = await this.store.transaction(db => proofs.consent(db, key));
+            const reservedModelStop=!commandId&&saved.job.desired==="stopped"&&!operation&&
+              Boolean((await this.store.transaction(db=>db.query(`SELECT 1 FROM birbcrew_ts.job_model_segments model
+                JOIN birbcrew_ts.recovery_reserved_jobs reserved ON reserved.job_id=model.job_id
+                WHERE model.owner_id=$1 AND model.job_id=$2 AND model.segment_id=$3 AND model.generation=$4
+                  AND model.state->>'kind'='abandoned'`,[key.ownerId,key.jobId,operationId,claim.generation]))).rowCount);
+            if(reservedModelStop && claim.state.kind==="releasing"){
+              await worker.release(scope,this.effects);
+              return this.result(key);
+            }
             if (claim.state.kind === "active") {
               const effects = await this.terminateExecution(claim);
               if (!commandId) {
-                if(operation && saved.job.desired!=="stopped")await worker.releaseRecovery({...scope,effects},this.effects);
+                if(reservedModelStop || operation && saved.job.desired!=="stopped")await worker.releaseRecovery({...scope,effects},this.effects);
                 return this.result(key);
               }
               await this.store.transaction(db => proofs.record(db, { ...scope, commandId, installationId: this.config.installationId, noDescendants: true, effects }));

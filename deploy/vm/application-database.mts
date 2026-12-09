@@ -10,6 +10,8 @@ export async function provisionApplicationDatabase(pool: Pool, applicationRole: 
     AND EXISTS(SELECT 1 FROM pg_roles WHERE rolname=$1 AND rolcanlogin
       AND NOT(rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls))
     AND NOT pg_has_role($1,(SELECT datdba FROM pg_database WHERE datname=current_database()),'MEMBER')
+    AND NOT EXISTS(SELECT 1 FROM pg_namespace WHERE nspname='birbcrew_ts'
+      AND (pg_has_role($1,nspowner,'MEMBER') OR has_schema_privilege($1,oid,'CREATE')))
     AND NOT EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
       WHERE n.nspname='birbcrew_ts' AND pg_has_role($1,c.relowner,'MEMBER'))
     AND NOT EXISTS(SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace

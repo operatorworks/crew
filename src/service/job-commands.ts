@@ -38,12 +38,13 @@ export class JobCommands {
     if (!row) throw new OperationRefused("not_found");
     const saved = command.parse(row); return { job, ...saved };
   }
-  private async settled(db: PoolClient, jobId: string,control:"ordinary"|"retained_control"="ordinary") {
-    const { rowCount } = await db.query(`SELECT 1 WHERE ($2='ordinary' AND birbcrew_ts.job_has_holding_operation($1)) OR ($2='retained_control' AND (
+  private async settled(db: PoolClient, jobId: string,control:"ordinary"|"retained_control"|"restore_stop"="ordinary") {
+    const { rowCount } = await db.query(`SELECT 1 WHERE ($2='ordinary' AND birbcrew_ts.job_has_holding_operation($1)) OR ($2<>'ordinary' AND (
       EXISTS(SELECT 1 FROM birbcrew_ts.job_operations op WHERE op.job_id=$1 AND op.state->>'kind' IN ('reserved','dispatched','uncertain')
         AND NOT(op.state->>'kind'='uncertain' AND op.delivered_at IS NOT NULL AND birbcrew_ts.repository_retained_for_owner(op.job_id,op.generation)))
       OR EXISTS(SELECT 1 FROM birbcrew_ts.job_operations op WHERE op.job_id=$1 AND op.origin_kind='owner_linked'
-        AND ((op.state->>'kind'='completed' AND NOT birbcrew_ts.job_result_settled(op)) OR (op.state->>'kind'='cancelled_unstarted' AND op.delivered_at IS NULL)))
+        AND ((op.state->>'kind'='completed' AND NOT birbcrew_ts.job_result_settled(op))
+          OR (op.state->>'kind'='cancelled_unstarted' AND op.delivered_at IS NULL AND ($2<>'restore_stop' OR op.generation IS NOT NULL))))
       ))
       UNION ALL SELECT 1 FROM birbcrew_ts.job_model_segments WHERE job_id=$1 AND state->>'kind' IN ('reserved','started') LIMIT 1`, [jobId,control]);
     if (rowCount) throw busy();
@@ -136,13 +137,12 @@ export class JobCommands {
     const { rows: [reservation] } = await db.query<{inventory_digest: string}>(`SELECT inventory_digest
       FROM birbcrew_ts.recovery_reserved_jobs reserved WHERE reserved.job_id=$1
       AND NOT EXISTS(SELECT 1 FROM birbcrew_ts.job_executions WHERE job_id=$1 AND state->>'kind'<>'released')
-      AND NOT EXISTS(SELECT 1 FROM birbcrew_ts.job_model_segments WHERE job_id=$1 AND state->>'kind' IN ('reserved','started'))
-      AND NOT EXISTS(SELECT 1 FROM birbcrew_ts.job_commands WHERE job_id=$1 AND payload->>'kind'='stop' AND receipt->'outcome'->>'kind'='admitted')`, [key.jobId]);
+      AND NOT EXISTS(SELECT 1 FROM birbcrew_ts.job_model_segments WHERE job_id=$1 AND state->>'kind' IN ('reserved','started'))`, [key.jobId]);
     if (!reservation) return false;
     if (job.execution.kind === "recovery_required" && !(await db.query(`SELECT 1 FROM birbcrew_ts.job_model_segments
       WHERE owner_id=$1 AND job_id=$2 AND segment_id=$3 AND state->>'kind'='abandoned'`,
     [key.ownerId,key.jobId,job.execution.operationId])).rowCount) return false;
-    try { await this.settled(db, key.jobId, "retained_control"); }
+    try { await this.settled(db, key.jobId, "restore_stop"); }
     catch (error) {
       if (!(error instanceof OperationRefused) || error.code !== "operation_busy") throw error;
       const {rows:[unsettled]} = await db.query<{operation_id:string}>(`SELECT op.operation_id FROM birbcrew_ts.job_operations op
@@ -166,18 +166,21 @@ export class JobCommands {
         toolName:slot.toolName,timestamp:Date.now(),content:[{type:"text",text:"Installation recovery stopped the job before this request ran."}],isError:true});
       if(closed!==original)await this.saveCheckpoint(db,key,readyCodingCheckpoint(closed));
     }
-    const { rows: queued } = await db.query<{operation_id: string}>(`SELECT operation_id FROM birbcrew_ts.job_operations
-      WHERE owner_id=$1 AND job_id=$2 AND origin_kind='owner_linked' AND generation IS NULL AND state->>'kind'='authorized'
+    const { rows: queued } = await db.query<{operation_id: string;kind:string}>(`SELECT operation_id,state->>'kind' AS kind FROM birbcrew_ts.job_operations
+      WHERE owner_id=$1 AND job_id=$2 AND origin_kind='owner_linked' AND generation IS NULL AND delivered_at IS NULL
+      AND state->>'kind' IN ('authorized','cancelled_unstarted')
       ORDER BY created_at,operation_id`, [key.ownerId, key.jobId]);
     for (const row of queued) {
       const target = { ...key, operationId: row.operation_id };
-      await new JobOperations().cancelLinked(db, { ...target, inventoryDigest: reservation.inventory_digest });
+      if(row.kind==="authorized")await new JobOperations().cancelLinked(db, { ...target, inventoryDigest: reservation.inventory_digest });
       await new JobLinkedResults().deliver(db, target);
     }
-    await this.jobs.transition(db, key.ownerId, key.jobId, { desired: "stopped", work: job.work, execution: { kind: "stopped" } });
-    await db.query(`UPDATE birbcrew_ts.job_commands SET receipt=jsonb_set(receipt,'{outcome}',$3::jsonb)
+    const stopped=await this.jobs.transition(db, key.ownerId, key.jobId, { desired: "stopped", work: job.work, execution: { kind: "stopped" } });
+    await db.query(`UPDATE birbcrew_ts.job_commands SET receipt=jsonb_set(receipt,'{outcome}',
+      CASE WHEN payload->>'kind'='stop' THEN $4::jsonb ELSE $3::jsonb END)
       WHERE owner_id=$1 AND job_id=$2 AND receipt->'outcome'->>'kind'='admitted'`,
-    [key.ownerId, key.jobId, codingJson.stringify({ kind: "rejected", reason: "Job stopped during installation recovery" })]);
+    [key.ownerId, key.jobId, codingJson.stringify({ kind: "rejected", reason: "Job stopped during installation recovery" }),
+      codingJson.stringify({kind:"applied",eventSequence:stopped.latestEventSequence})]);
     return true;
   }
 
