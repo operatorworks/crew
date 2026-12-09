@@ -132,8 +132,9 @@ def validate_managed_relative_path(relative: object) -> str:
     return normalized
 
 
-def ensure_protected_directory(root: Path, relative: str | Path, *, create: bool = True) -> Path:
+def ensure_protected_directory(root: Path, relative: str | Path, *, create: bool = True, owner_uid: int | None = None) -> Path:
     """Walk every path component beneath root without following symlinks and verify owner/mode."""
+    expected_uid = os.geteuid() if owner_uid is None else owner_uid
     current = root
     rel_path = Path(relative)
     if rel_path.is_absolute():
@@ -149,7 +150,7 @@ def ensure_protected_directory(root: Path, relative: str | Path, *, create: bool
         if not current.exists():
             return current
         info = current.lstat()
-        if not current.is_dir() or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+        if not current.is_dir() or info.st_uid != expected_uid or info.st_mode & 0o022:
             raise ValueError('Managed installation directories require protected ownership')
     return current
 
@@ -554,14 +555,36 @@ def verify_release_node(root: Path, commit: str, expected_node_sha: str | None) 
     return node_bin
 
 
+def read_deployment_manifest(root: Path, deployment_path: Path | None = None) -> dict:
+    """Verify protected parent directories, ownership, non-writable permissions, and schema of deployment.json."""
+    resolved_root = Path(root).resolve()
+    owner_uid = expected_owner_uid(resolved_root)
+    if deployment_path is None:
+        ensure_protected_directory(resolved_root, 'var/lib/crew', create=False, owner_uid=owner_uid)
+        path = resolved_root / 'var/lib/crew/deployment.json'
+    else:
+        path = Path(deployment_path)
+        if path.is_symlink():
+            raise ValueError('Crew deployment manifest cannot be a symbolic link')
+        if path.is_absolute():
+            parent_rel = path.parent.relative_to('/')
+            if parent_rel != Path('.'):
+                ensure_protected_directory(Path('/'), parent_rel, create=False, owner_uid=expected_owner_uid(Path('/')))
+        else:
+            ensure_protected_directory(resolved_root, path.parent, create=False, owner_uid=owner_uid)
+            path = resolved_root / path
+    _assert_protected_entry(path, owner_uid, 'Crew deployment manifest', expect_dir=False)
+    return validate_deployment_manifest(json.loads(path.read_text()))
+
+
 def load_deployment_paths(deployment_path: Path, root: Path = Path('/')) -> tuple[str, str]:
-    if deployment_path.is_symlink() or not deployment_path.is_file():
-        raise ValueError('Crew deployment manifest is missing')
-    manifest = validate_deployment_manifest(json.loads(deployment_path.read_text()))
+    manifest = read_deployment_manifest(root, deployment_path)
+    owner_uid = expected_owner_uid(root)
     rel_dir = root / manifest['release'].lstrip('/')
     rt_dir = root / manifest['runtime'].lstrip('/')
     if rel_dir.is_symlink() or not rel_dir.is_dir() or rt_dir.is_symlink() or not rt_dir.is_dir():
         raise ValueError('Crew release or runtime directory is missing')
+    verify_release_tree(rel_dir, manifest['applicationCommit'], owner_uid=owner_uid)
     verify_release_node(root, manifest['applicationCommit'], manifest['tools'].get('node'))
     return manifest['release'], manifest['runtime']
 

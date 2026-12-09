@@ -22,8 +22,8 @@ from release_layout import (
     DELEGATED_CONTROLLERS,
     expected_owner_uid,
     file_digest,
+    read_deployment_manifest,
     render_caddyfile,
-    validate_deployment_manifest,
     verify_release_tree,
     verify_runtime_binaries,
 )
@@ -117,18 +117,18 @@ def main() -> None:
         except Exception as exc:
             record(name, False, type(exc).__name__)
 
-    # 1. Deployment manifest schema + on-disk lockfile/runtime binary verification
+    # 1. Deployment manifest ownership/permissions, schema, and on-disk lockfile/runtime binary verification
     deployment_path = root / 'var/lib/crew/deployment.json'
     deployment = None
     manifest_verified = False
-    if deployment_path.is_file() and not deployment_path.is_symlink():
+    if deployment_path.exists() or deployment_path.is_symlink():
         try:
-            deployment = validate_deployment_manifest(json.loads(deployment_path.read_text()))
+            deployment = read_deployment_manifest(root)
             ok_disk, detail = verify_manifest_on_disk(root, deployment)
             manifest_verified = bool(ok_disk)
             record('deployment_manifest', ok_disk, detail)
         except Exception:
-            record('deployment_manifest', False, 'invalid_schema')
+            record('deployment_manifest', False, 'invalid_schema_or_permissions')
     else:
         record('deployment_manifest', False, 'missing')
 
@@ -207,7 +207,7 @@ def main() -> None:
             if actual_exe != expected_exe or not config_arg_ok:
                 return False, {'serviceActive': True, 'processVerified': False}
             ts_proc = subprocess.run(
-                ['/usr/bin/systemctl', 'show', '--timestamp=unix', CADDY_SERVICE_UNIT, '--property=StateChangeTimestamp', '--value'],
+                ['/usr/bin/systemctl', 'show', '--timestamp=unix', CADDY_SERVICE_UNIT, '--property=ExecMainStartTimestamp', '--value'],
                 capture_output=True, text=True, timeout=15,
             )
             config_loaded = False
@@ -215,9 +215,15 @@ def main() -> None:
                 raw_ts = ts_proc.stdout.strip()
                 if raw_ts.startswith('@'):
                     try:
-                        service_sec = int(raw_ts[1:])
-                        caddy_mtime_sec = int(caddyfile.stat().st_mtime)
-                        config_loaded = service_sec >= caddy_mtime_sec
+                        ts_body = raw_ts[1:]
+                        if '.' in ts_body:
+                            sec_s, frac_s = ts_body.split('.', 1)
+                            service_us = int(sec_s) * 1_000_000 + int((frac_s + '000000')[:6])
+                        else:
+                            service_us = int(ts_body) * 1_000_000
+                        caddy_mtime_us = caddyfile.stat().st_mtime_ns // 1000
+                        # Strict comparison prevents same-second post-start edits from passing.
+                        config_loaded = service_us > caddy_mtime_us
                     except ValueError:
                         config_loaded = False
             if not config_loaded:

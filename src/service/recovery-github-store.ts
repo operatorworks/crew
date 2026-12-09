@@ -274,8 +274,10 @@ async function recordInvalidationMarker(
 /** Called under InstallationRecovery's controller lock. The operator supplies
  * authenticated capture evidence and delegates reads to its credential process.
  * No application service receives that credential or may write this receipt. */
+export type RecoveryGitHubIdentityCallback = (observed: unknown) => Promise<void>;
+
 export async function recordRecoveryGitHubInventory(pool: Pool, acceptanceKey: string, input: unknown,
-  inspect: (repository: z.infer<typeof recoveryGitHubPlan>[number]["repository"]) => Promise<unknown>) {
+  inspect: (repository: z.infer<typeof recoveryGitHubPlan>[number]["repository"], onIdentityVerified?: RecoveryGitHubIdentityCallback) => Promise<unknown>) {
   const plan = recoveryGitHubPlan.parse(input), before = await bindings(pool);
   for (const expected of plan) {
     const ids = before.filter(value => githubRepositoryName(value.repository) === githubRepositoryName(expected.repository)).map(value => value.jobId).sort();
@@ -313,13 +315,10 @@ export async function recordRecoveryGitHubInventory(pool: Pool, acceptanceKey: s
   const boundRepoSet = new Set(before.map(item => githubRepositoryName(item.repository)));
   const repositories = [];
   for (const expected of plan) {
-    const rawObservation = await inspect(expected.repository);
-    // Validate and persist an unbound repository's repository + principal
-    // identity BEFORE parsing refs/pulls so a malformed ref or pull cannot let
-    // a retry omit an already-verified repository where post-RPO work may exist.
     const repoName = githubRepositoryName(expected.repository);
-    const identityCheck = recoveryGitHubObservationIdentity.safeParse(rawObservation);
-    if (identityCheck.success) {
+    const persistVerifiedUnboundRepo: RecoveryGitHubIdentityCallback = async candidate => {
+      const identityCheck = recoveryGitHubObservationIdentity.safeParse(candidate);
+      if (!identityCheck.success) return;
       const identityVerified = identityCheck.data.repository.id === expected.repositoryId
         && identityCheck.data.repository.full_name.toLowerCase() === repoName
         && identityCheck.data.principal.id === expected.principalId;
@@ -327,7 +326,11 @@ export async function recordRecoveryGitHubInventory(pool: Pool, acceptanceKey: s
         await recordInvalidationMarker(pool, acceptanceKey, [expected.repository]);
         priorRepoSet.add(repoName);
       }
-    }
+    };
+    const rawObservation = await inspect(expected.repository, persistVerifiedUnboundRepo);
+    // Also persist right after inspect returns for 1-arg callers that don't invoke
+    // onIdentityVerified before ref/pull pagination.
+    await persistVerifiedUnboundRepo(rawObservation);
     const observation = recoveryGitHubObservation.parse(rawObservation);
     const reconciled = reconcileRecoveryGitHub(expected, observation);
     repositories.push(reconciled);

@@ -231,9 +231,13 @@ export class JobGitHub {
   }
   /** Trusted recovery operator read only. Absent from model tools and broker
    * IPC. Include every PR state and jobs that were lost after the RPO. */
-  async recoveryInventory(input: unknown) {
+  async recoveryInventory(
+    input: unknown,
+    onIdentityVerified?: (identity: { repository: z.infer<typeof githubRepositoryFacts>; principal: z.infer<typeof githubPrincipal> }) => Promise<void>,
+  ) {
     const selected = githubRepositorySchema.parse(input), name = githubRepositoryName(selected);
     const principal = await this.principal(), repository = await this.repository(selected);
+    if (onIdentityVerified) await onIdentityVerified({ repository, principal });
     const branchResult = await this.invoke("GET",`/repos/${name}/git/matching-refs/heads/codex/crew-`);
     // Matching refs has no documented pagination. Never treat a partial result
     // as a complete inventory if the upstream supplies unexpected pagination.

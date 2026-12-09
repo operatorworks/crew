@@ -507,8 +507,9 @@ export class JobController {
     const consent = await this.store.transaction(db => new JobStopProofs().consent(db, key));
     if (!consent) return null;
     // If this `stopping` execution was entered by adopting a verified local
-    // completion after a quarantine Stop, settle that adopted completion first
-    // while still skipping unrelated unacknowledged Source completions.
+    // completion AFTER the quarantine Stop resolved, settle that adopted
+    // completion first while still skipping pre-restore unacknowledged Source
+    // completions so scoped Stop can never be stranded.
     const stoppingOpId = current.job.execution.operationId;
     const adoptedUnsettled = await this.store.transaction(async db => {
       const { rowCount } = await db.query(
@@ -523,12 +524,23 @@ export class JobController {
                AND cmd.payload->>'disposition'='adopt_verified_result'
                AND cmd.payload->>'operationId'=$4::text
                AND cmd.receipt->'outcome'->>'kind'='applied'
+               AND cmd.admission_sequence > COALESCE((
+                 SELECT MAX(q_cmd.admission_sequence)
+                 FROM birbcrew_ts.job_restore_quarantines q
+                 JOIN birbcrew_ts.job_commands q_cmd
+                   ON q_cmd.owner_id=q.owner_id AND q_cmd.command_id=q.resolution_command_id
+                 WHERE q.owner_id=$1 AND q.job_id=$2 AND q.resolved_at IS NOT NULL AND q.superseded_at IS NULL
+               ), 0)
            )`,
         [key.ownerId, key.jobId, current.execution!.generation, stoppingOpId]);
       return (rowCount ?? 0) > 0;
     });
     if (adoptedUnsettled) {
-      await this.relay.releaseResult({ ...key, generation: current.execution.generation, operationId: stoppingOpId });
+      try {
+        await this.relay.releaseResult({ ...key, generation: current.execution.generation, operationId: stoppingOpId });
+      } catch (error) {
+        if (!(error instanceof OperationRefused && error.code === "recovery_required")) throw error;
+      }
     }
     await this.stopRecoveredExecution(key, current.execution, worker, { desiredStopped: true });
     return this.finish(key);

@@ -10,10 +10,11 @@ import {InstallationMaintenance} from './installation-maintenance.ts';
 import {bindReferenceRestoredHistory} from './reference-restore-history.ts';
 import {protectedRootPath,readReferencePrivateJson} from './reference-capture-host.ts';
 import {recoveryGitHubPrivateFileBytes,type recoveryGitHubPlan} from './recovery-github-contract.ts';
+import type {RecoveryGitHubIdentityCallback} from './recovery-github-store.ts';
 import type {z} from 'zod';
 export interface RecoveryOperator {
  recovery:InstallationRecovery; pins:RecoveryPins; hooks:RecoveryHooks; close():Promise<void>;
- inspectGitHub?:(repository:z.infer<typeof recoveryGitHubPlan>[number]['repository'])=>Promise<unknown>;
+ inspectGitHub?:(repository:z.infer<typeof recoveryGitHubPlan>[number]['repository'],onIdentityVerified?:RecoveryGitHubIdentityCallback)=>Promise<unknown>;
 }
 async function writePrivateJson(outPath:string,payload:unknown,prefix:string) {
  const resolved=resolve(outPath);

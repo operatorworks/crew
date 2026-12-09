@@ -25,7 +25,7 @@ export const recoveryGitHubExpected = z.strictObject({ repository: githubReposit
 
 export const recoveryGitHubMaxRepositories = 32;
 export const recoveryGitHubPlan = z.array(recoveryGitHubExpected).min(1).max(recoveryGitHubMaxRepositories)
-  .refine(repositories => new Set(repositories.map(value => `${value.repository.owner}/${value.repository.name}`)).size === repositories.length);
+  .refine(repositories => new Set(repositories.map(value => `${value.repository.owner}/${value.repository.name}`.toLowerCase())).size === repositories.length);
 
 export const recoveryGitHubIssue = z.strictObject({
   kind: z.enum(["branch", "pull"]),

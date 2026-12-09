@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import re
+import socket
 import stat
 import subprocess
 import sys
@@ -31,11 +32,12 @@ from release_layout import (
     attest_legacy_runtime,
     build_deployment_manifest,
     ensure_protected_directory,
+    expected_owner_uid,
     file_digest,
+    read_deployment_manifest,
     release_paths,
     render_managed_files,
     sync_dir,
-    validate_deployment_manifest,
     validate_managed_destination,
     validate_managed_relative_path,
     verify_release_node,
@@ -786,6 +788,50 @@ def stop_and_verify_writers(root: Path, systemctl: Path, operator_node: Path, op
         })
 
 
+def verify_published_managed_files(root: Path, deployment: dict) -> None:
+    """Verify every managed file recorded in deployment.json matches on disk before resuming activation."""
+    owner_uid = expected_owner_uid(root)
+    for relative, expected_digest in sorted(deployment.get('managedFiles', {}).items()):
+        rel = validate_managed_relative_path(relative)
+        parent = Path(rel).parent
+        if parent != Path('.'):
+            ensure_protected_directory(root, parent, create=False, owner_uid=owner_uid)
+        target = root / rel
+        if target.is_symlink() or not target.is_file():
+            raise ValueError(f'Published managed file is missing or invalid: {rel}')
+        info = target.stat()
+        if info.st_uid != owner_uid or (info.st_mode & 0o022):
+            raise ValueError(f'Published managed file has unprotected ownership or permissions: {rel}')
+        if file_digest(target) != expected_digest:
+            raise ValueError(f'Published managed file drifted from target deployment manifest: {rel}')
+
+
+def verify_ingress_readiness(root: Path, systemctl: Path, start_units: list[str]) -> None:
+    """On a live host, confirm restarted gateway/ingress listeners accept TCP connections before releasing maintenance."""
+    if root != Path('/'):
+        return
+    checks = [(unit, port) for unit, port in (('crew-gateway.service', 8080), (CADDY_SERVICE_UNIT, 443)) if unit in start_units]
+    if not checks:
+        return
+    deadline = time.monotonic() + 15.0
+    while True:
+        unready: list[str] = []
+        for unit, port in checks:
+            if subprocess.run([str(systemctl), 'is-active', '--quiet', unit], timeout=15).returncode != 0:
+                unready.append(f'{unit}:inactive')
+                continue
+            try:
+                with socket.create_connection(('127.0.0.1', port), timeout=1.0):
+                    pass
+            except OSError:
+                unready.append(f'{unit}:127.0.0.1:{port}')
+        if not unready:
+            return
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f'Restarted ingress/gateway listeners did not become ready: {", ".join(unready)}')
+        time.sleep(0.5)
+
+
 def start_and_verify_units(systemctl: Path, start_units: list[str]) -> None:
     if not start_units:
         return
@@ -835,11 +881,13 @@ def activate_target(
         Path(rel).name for rel in (record.get('sourceManagedFiles') or {})
         if rel.startswith('etc/systemd/system/') and rel not in next_deployment['managedFiles']
     }
+    source_non_restartable = set(record.get('sourceNonRestartable', []))
     extra_active_services = [
         u for u in record.get('activeServicesBeforeStop', [])
         if u in explicit_extra_set
         and u not in target_service_set
         and u not in target_non_restartable
+        and u not in source_non_restartable
         and u not in retired_source_units
     ]
     # Restart target services that were active before stop, plus any
@@ -862,6 +910,7 @@ def activate_target(
     ]
     start_units = [*start_services, *timers_to_restart]
     start_and_verify_units(systemctl, start_units)
+    verify_ingress_readiness(root, systemctl, start_units)
 
     activated = bool(start_units)
     next_deployment['servicesActivated'] = activated
@@ -980,10 +1029,7 @@ def main() -> None:
     lock_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        deployment_path = root / 'var/lib/crew/deployment.json'
-        if deployment_path.is_symlink() or not deployment_path.is_file():
-            raise ValueError('Deployment manifest is missing')
-        deployment = validate_deployment_manifest(json.loads(deployment_path.read_text()))
+        deployment = read_deployment_manifest(root)
         from_commit = deployment['applicationCommit']
         current_release = root / deployment['release'].lstrip('/')
 
@@ -1027,6 +1073,7 @@ def main() -> None:
                     expected_instance_id=expected_instance_id,
                     expected_system_identifier=expected_system_identifier,
                 )
+            verify_release_tree(current_release, from_commit)
             compat = check_compatibility(current_release, target_release, applied)
             if not compat['compatible']:
                 raise RollbackRefused({'status': 'refused', 'fromCommit': from_commit, 'toCommit': args.target_commit, **compat})
@@ -1101,16 +1148,21 @@ def main() -> None:
             all_tracked_timers = [*source_timers, *extra_companion_timers]
             # Resolve every loaded tracked timer (including inferred companion
             # timers) to its triggered service so a timer targeting a differently
-            # named service cannot leave an active writer running during cutover.
+            # named service cannot leave an active writer running during cutover,
+            # and mark timer-triggered extra services non-restartable so oneshots
+            # are never spuriously started synchronously during cutover/abort.
             for timer in all_tracked_timers:
                 timer_props = show_unit_properties(args.systemctl, timer, 'LoadState', 'Unit')
                 if timer_props.get('LoadState') == 'not-found':
                     continue
                 triggered = timer_props.get('Unit', '') or f'{timer[:-6]}.service'
-                if re.fullmatch(r'[A-Za-z0-9@._-]+\.service', triggered) and triggered not in stop_services:
-                    stop_services.append(triggered)
-                    if triggered not in required_services and triggered not in explicit_extra_units:
-                        explicit_extra_units.append(triggered)
+                if re.fullmatch(r'[A-Za-z0-9@._-]+\.service', triggered):
+                    if triggered not in stop_services:
+                        stop_services.append(triggered)
+                    if triggered not in required_services:
+                        if triggered not in explicit_extra_units:
+                            explicit_extra_units.append(triggered)
+                        non_restartable.add(triggered)
             active_services_now, active_timers_now = snapshot_active_units(
                 args.systemctl, stop_services, non_restartable, all_tracked_timers,
             )
@@ -1193,6 +1245,7 @@ def main() -> None:
             elif step == 'activate':
                 next_deployment = deployment
                 verify_runtime_binaries(target_release, target_runtime, args.target_commit, expected_tools=next_deployment['tools'])
+                verify_published_managed_files(root, next_deployment)
                 target_inventory = installed_inventory(next_deployment, root=root)
                 start_services, timers_to_restart = activate_target(
                     root, args.systemctl, args.apparmor_parser, operator_node, operator_release,

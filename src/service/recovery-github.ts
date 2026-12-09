@@ -47,8 +47,12 @@ export function reconcileRecoveryGitHub(expectedInput: unknown, observedInput: u
     const captured = job?.pulls.find(known => known.id === pull.id && known.number === pull.number);
     if (!job || !captured || !marker || captured.operationId !== marker.operationId || pull.head.ref !== job.branch ||
         pull.head.repo?.id !== expected.repositoryId || pull.base.repo?.id !== expected.repositoryId || pull.user.id !== expected.principalId ||
-        pull.head.sha !== job.commit || canonicalDigest(pull) !== captured.contentDigest)
-      issues.push({ kind: "pull", identity: String(pull.number), reason: "unknown_or_changed", jobIds: sortedIds([markerJobId, headJobId, ...expectedPullOwners]) });
+        pull.head.sha !== job.commit || canonicalDigest(pull) !== captured.contentDigest) {
+      // A known captured PR's attribution is its repository-qualified captured
+      // owner(s), never an untrusted/edited marker pointing at another clean job.
+      const attribution = expectedPullOwners.length > 0 ? sortedIds(expectedPullOwners) : sortedIds([markerJobId, headJobId]);
+      issues.push({ kind: "pull", identity: String(pull.number), reason: "unknown_or_changed", jobIds: attribution });
+    }
   }
   for (const job of expected.jobs) {
     const id = job.jobId;

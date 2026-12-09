@@ -15,7 +15,7 @@ import { fenceObservation } from './recovery-fence.ts';
 import { brokerPrivateRegistry } from './job-broker-history-contract.ts';
 import { runtimeRegistry } from './job-runtime-contract.ts';
 import { restoredHistorySelector } from './job-restored-history-contract.ts';
-import { inspectRecoveryGitHubInventory, recordRecoveryGitHubInventory, recordRecoveryGitHubReview, requireRecoveryGitHubInventory, type RestoredGitHubActivation } from './recovery-github-store.ts';
+import { inspectRecoveryGitHubInventory, recordRecoveryGitHubInventory, recordRecoveryGitHubReview, requireRecoveryGitHubInventory, type RecoveryGitHubIdentityCallback, type RestoredGitHubActivation } from './recovery-github-store.ts';
 import type { recoveryGitHubPlan } from './recovery-github-contract.ts';
 import { JobRecovery } from './job-recovery.ts';
 export { RecoveryRefusedError } from './recovery-fence.ts';
@@ -167,7 +167,7 @@ export class InstallationRecovery {
  async capture(directory:string,pins:RecoveryPins,hooks:RecoveryHooks) {return this.operation(()=>this.captureImpl(directory,pins,hooks));}
  async acceptRestore(directory:string,pins:RecoveryPins,targetInstance:string,currentSourceInstance?:string) {return this.operation(()=>this.acceptRestoreImpl(directory,pins,targetInstance,currentSourceInstance));}
  async acceptedRestore() {return this.currentAcceptance();}
- async inventoryRestoredGitHub(input:unknown,inspect:(repository:z.infer<typeof recoveryGitHubPlan>[number]['repository'])=>Promise<unknown>) {
+ async inventoryRestoredGitHub(input:unknown,inspect:(repository:z.infer<typeof recoveryGitHubPlan>[number]['repository'],onIdentityVerified?:RecoveryGitHubIdentityCallback)=>Promise<unknown>) {
   return this.operation(async()=>{
    await this.requireAcceptanceOperator();
    const current=await this.currentAcceptance();

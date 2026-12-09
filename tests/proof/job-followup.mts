@@ -362,6 +362,8 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
     assert.equal(preCoalesceWatch.activeCycleId, null);
     assert.ok(preCoalesceWatch.coalesceDueAt && Date.parse(preCoalesceWatch.coalesceDueAt) > Date.now(),
       "Coalesce deadline must remain in the future before markWatchDue");
+    assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_wakeups WHERE job_id=$1", [jobKey.jobId])).rows[0].n, 0,
+      "Actionable polls before coalesce expiry must not emit an early coding job wakeup");
     await due("coalesce");
     await watchController.tick(watchKey);
     await watchController.tick(watchKey);
@@ -447,16 +449,23 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
     assert.equal((await f.store.transaction(db => f.jobs.get(db, jobKey.ownerId, jobKey.jobId))).work, "watching_pr");
     assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_execution_slots WHERE job_id IS NOT NULL")).rows[0].n, 0);
 
-    // Exhaust the remaining 2 of the 3/24h rolling repair budget with forced timeouts.
+    // Exhaust the remaining 2 of the 3/24h rolling repair budget with forced timeouts,
+    // then stagger the 3 consumption timestamps (-10h, -5h, -1h) to prove the rolling
+    // budget reset deadline is computed from the OLDEST cycle (+24h => ~+14h from now).
+    const extraBudgetCycles: string[] = [];
     for (let i = 0; i < 2; i++) {
       await due("retry");
       await watchController.tick(watchKey);
       await watchController.tick(watchKey);
       const cycleId = (await f.store.transaction(db => watches.get(db, watchKey))).activeCycleId!;
       assert.ok(cycleId);
+      extraBudgetCycles.push(cycleId);
       await f.store.transaction(db => watches.finish(db, { ...watchKey, cycleId, completion: { outcome: "timed_out" } }));
     }
     assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_watch_cycles")).rows[0].n, 3);
+    await f.pool.query("UPDATE birbcrew_ts.job_watch_cycles SET consumed_at=clock_timestamp()-interval '10 hours' WHERE cycle_id=$1", [firstCycleId]);
+    await f.pool.query("UPDATE birbcrew_ts.job_watch_cycles SET consumed_at=clock_timestamp()-interval '5 hours' WHERE cycle_id=$1", [extraBudgetCycles[0]]);
+    await f.pool.query("UPDATE birbcrew_ts.job_watch_cycles SET consumed_at=clock_timestamp()-interval '1 hour' WHERE cycle_id=$1", [extraBudgetCycles[1]]);
 
     // Fourth attempt hits 3/24h rolling budget -> budget_wait + single repair_budget notification.
     await due("retry");
@@ -467,12 +476,13 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
     assert.equal(budgeted.activeCycleId, null);
     assert.ok(budgeted.budgetResetAt, "Budget wait must record a computed budgetResetAt deadline");
     const resetDeltaMs = Date.parse(budgeted.budgetResetAt) - Date.now();
-    assert.ok(resetDeltaMs > 23.5 * 3600_000 && resetDeltaMs <= 24.5 * 3600_000,
-      `Expected ~24h rolling budgetResetAt, got ${(resetDeltaMs / 3600_000).toFixed(2)}h`);
+    assert.ok(resetDeltaMs > 13.5 * 3600_000 && resetDeltaMs <= 14.5 * 3600_000,
+      `Expected ~14h rolling budgetResetAt from oldest (-10h) cycle, got ${(resetDeltaMs / 3600_000).toFixed(2)}h`);
     assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_watch_notifications WHERE kind='budget_wait'")).rows[0].n, 1);
 
-    // 4. Advance rolling window > 24h; Pause prevents automatic dispatch while Resume restores eligibility.
-    await f.pool.query("UPDATE birbcrew_ts.job_watch_cycles SET consumed_at=clock_timestamp()-interval '25 hours'");
+    // 4. Expire ONLY the oldest cycle past 24h (leaving the 2 newer cycles within
+    // the 24h window); Pause prevents automatic dispatch while Resume restores eligibility.
+    await f.pool.query("UPDATE birbcrew_ts.job_watch_cycles SET consumed_at=clock_timestamp()-interval '25 hours' WHERE cycle_id=$1", [firstCycleId]);
     await due("budget_reset");
     await control("pause");
     await watchController.tick(watchKey);
