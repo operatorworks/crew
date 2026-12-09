@@ -43,12 +43,13 @@ export function reconcileRecoveryGitHub(expectedInput: unknown, observedInput: u
     seenPulls.add(pull.id);
     const markerJobId = marker ? marker.jobId.toLowerCase() : null;
     const headJobId = branchJobId(pull.head.ref);
+    const expectedPullOwners = expected.jobs.filter(knownJob => knownJob.pulls.some(known => known.id === pull.id || known.number === pull.number)).map(knownJob => knownJob.jobId.toLowerCase());
     const job = markerJobId ? jobs.get(markerJobId) : undefined;
     const captured = job?.pulls.find(known => known.id === pull.id && known.number === pull.number);
     if (!job || !captured || !marker || captured.operationId !== marker.operationId || pull.head.ref !== job.branch ||
         pull.head.repo?.id !== expected.repositoryId || pull.base.repo?.id !== expected.repositoryId || pull.user.id !== expected.principalId ||
         pull.head.sha !== job.commit || canonicalDigest(pull) !== captured.contentDigest)
-      issues.push({ kind: "pull", identity: String(pull.number), reason: "unknown_or_changed", jobIds: sortedIds([markerJobId, headJobId]) });
+      issues.push({ kind: "pull", identity: String(pull.number), reason: "unknown_or_changed", jobIds: sortedIds([markerJobId, headJobId, ...expectedPullOwners]) });
   }
   for (const job of expected.jobs) {
     const id = job.jobId.toLowerCase();

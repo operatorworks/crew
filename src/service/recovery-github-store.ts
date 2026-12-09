@@ -181,7 +181,7 @@ export async function recordRecoveryGitHubReview(pool: Pool, acceptanceKey: stri
 export async function requireRecoveryGitHubInventory(pool: Pool, acceptanceKey: string): Promise<RestoredGitHubActivation> {
   const current = await bindings(pool);
   const { rows: [row] } = await pool.query(`SELECT r.github_inventories->-1 AS receipt,r.github_reviews->-1 AS review FROM birbcrew_ts.recovery_runs r
-    JOIN birbcrew_ts.recovery_control c ON c.generation=r.generation WHERE c.singleton AND c.accepted_restore_key=$1`, [acceptanceKey]);
+    JOIN birbcrew_ts.recovery_control c ON c.generation=r.generation WHERE c.singleton AND c.phase='restored' AND c.accepted_restore_key=$1`, [acceptanceKey]);
   if (!row?.receipt) {
     if (current.length) return refuse();
     return { inventoryDigest: null, reviewDigest: null, quarantined: [] };

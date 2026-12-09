@@ -330,13 +330,55 @@ Receipts append to private operator recovery metadata and bind the accepted
 target, complete current SQL binding set, expected evidence and observation
 digests. An ordinary application SQL session cannot append a receipt. A lost
 reply may repeat the read and append another receipt; it cannot erase earlier
-quarantine. Resume refuses missing coverage or the latest quarantined receipt
-before activating the external fence or SQL timeline. The target remains held
-for operator/owner resolution; this command never resolves unknown work or
-changes owner Pause/Stop intent.
+quarantine. Resume refuses missing coverage or an unreviewed quarantined receipt
+before activating the external fence or SQL timeline.
 
-Real SQL/CLI tests cover retained quarantine, retry, session permissions and
-Core/fence activation refusal. Full VM integration, explicit owner resolution
-and safe resumption alongside quarantined jobs remain acceptance work. This
-does not upgrade the no-remote VM drill into a complete remote-aware restore
-qualification.
+## Explicit quarantine review and owner resolution
+
+When `inventory-github` reports post-recovery-point unknown branches/PRs or
+missing expected remote objects, the operator may explicitly acknowledge and
+quarantine those findings instead of keeping the entire installation held
+indefinitely:
+
+```sh
+node /opt/crew/releases/COMMIT/src/service/recovery-cli.ts \
+  review-github /etc/crew/restore-operator.mjs /etc/crew/remote-review.json
+```
+
+The review JSON binds the exact latest `inventoryDigest`, every implicated
+captured job (`quarantinedJobs`), and every unmatched remote issue
+(`acknowledgedUnmatchedIssues`, such as jobs created after the recovery point
+whose records never existed in restored SQL). If an issue cannot be attributed
+to specific job UUIDs, every captured job bound to that repository is
+quarantined. Only `rolsuper` may append a review entry to `github_reviews`, and
+any newer `github_inventories` receipt invalidates prior reviews.
+
+When `resume` activates a reviewed quarantined restore:
+- Each implicated captured job receives an immutable `job_restore_quarantines`
+  record, active watches and watch cycles for that job stop, prior open recovery
+  cards expire, the job moves to `work: "blocked"` with
+  `execution: { kind: "recovery_required", operationId: quarantineId }`, and a
+  versioned owner recovery card opens (`terminationProven: false`,
+  `dispositions: ["retain_uncertainty_and_stop"]`).
+- Execution slot acquisition (`JobExecutions`) and watch registration/eligibility
+  (`JobWatch`) refuse quarantined jobs until the owner resolves the card with
+  `retain_uncertainty_and_stop`, which transitions the job directly to
+  `execution: { kind: "stopped" }` when no other unresolved execution or
+  uncertain local operation remains.
+- Unrelated captured jobs that were not implicated by the quarantine findings
+  remain unaffected and may acquire execution slots normally after activation.
+
+During `settleRestoredState`, pre-restore `reserved` watch reads are discarded,
+unretired prior-instance watch read claims (`instance_id <> targetInstance`) are
+fenced with deterministic `certificate_digest` and `retirement_digest` values so
+the target can start fresh watch reads on its new instance, and already
+acknowledged Source semantic readbacks (`effect_result_receipt` v2/v3/v4)
+finalize directly from SQL without calling the target broker to retire Source's
+old physical probe.
+
+Real SQL, CLI, and end-to-end tests (`tests/service/recovery-github-store.test.ts`,
+`tests/service/job-watch-controller.test.ts`, `tests/service/job-source-results.test.ts`,
+`tests/proof/backup-restore.mts`) exercise explicit review, stale review
+invalidation, `rolsuper` enforcement, quarantine immutability, owner Stop
+resolution, unrelated job continuation, fenced watch retirement, and Source
+readback replay.

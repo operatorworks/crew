@@ -12,9 +12,11 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import tempfile
+from urllib.parse import parse_qs, unquote, urlparse
 import uuid
 
 sys.dont_write_bytecode = True
@@ -76,11 +78,40 @@ def verify_immutable_release(release: Path, runtime: Path, commit: str) -> dict:
 
 
 def query_applied_schemas(psql: Path, database_url: str) -> list[int]:
+    parsed = urlparse(database_url)
+    if parsed.scheme not in {'postgres', 'postgresql'}:
+        raise ValueError('Database URL must use postgres:// or postgresql://')
+    env = {k: v for k, v in os.environ.items() if not k.startswith('PG')}
+    if parsed.hostname:
+        env['PGHOST'] = parsed.hostname
+    if parsed.port:
+        env['PGPORT'] = str(parsed.port)
+    if parsed.username:
+        env['PGUSER'] = unquote(parsed.username)
+    if parsed.password is not None:
+        env['PGPASSWORD'] = unquote(parsed.password)
+    if parsed.path and parsed.path != '/':
+        env['PGDATABASE'] = unquote(parsed.path.lstrip('/'))
+    sslmode = parse_qs(parsed.query).get('sslmode')
+    if sslmode:
+        env['PGSSLMODE'] = sslmode[0]
     result = subprocess.run(
-        [str(psql), database_url, '-X', '-At', '-c', 'SELECT version FROM birbcrew_ts.schema_versions ORDER BY version'],
-        check=True, capture_output=True, text=True, timeout=30,
+        [str(psql), '-X', '-At', '-c', 'SELECT version FROM birbcrew_ts.schema_versions ORDER BY version'],
+        env=env, check=True, capture_output=True, text=True, timeout=30,
     )
     return [int(line.strip()) for line in result.stdout.splitlines() if line.strip()]
+
+
+def read_private_database_url(path: Path) -> str:
+    if path.is_symlink():
+        raise ValueError('Database URL file cannot be a symbolic link')
+    info = path.stat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid not in (0, os.geteuid()) or (info.st_mode & 0o077):
+        raise ValueError('Database URL file must be an owner-only regular file')
+    url = path.read_text().strip()
+    if not url:
+        raise ValueError('Database URL file is empty')
+    return url
 
 
 def check_compatibility(current_release: Path, target_release: Path, applied_schemas: list[int]) -> dict:
@@ -186,6 +217,32 @@ include <tunables/global>
   userns,
 }}
 '''.encode())
+    put('etc/crew/public/docker.json', (json.dumps({
+        'hosts': ['unix:///run/user/2001/docker.sock'],
+        'data-root': '/var/lib/crew/execution/docker',
+        'exec-root': '/run/user/2001/docker-exec',
+        'exec-opts': ['native.cgroupdriver=systemd'],
+        'features': {'containerd-snapshotter': False},
+        'log-driver': 'local', 'log-opts': {'max-size': '10m', 'max-file': '3'},
+        'live-restore': False}, sort_keys=True) + '\n').encode())
+    caddy = f'''{{
+    admin off
+}}
+{deployment['hostname']} {{
+    handle /v1/* {{
+        reverse_proxy 127.0.0.1:8080 {{
+            flush_interval -1
+            transport http {{
+                dial_timeout 5s
+            }}
+        }}
+    }}
+    handle {{
+        respond 404
+    }}
+}}
+'''
+    put('etc/crew/public/Caddyfile', caddy.encode())
     tools = {}
     for entry in sorted(runtime.iterdir()):
         if entry.is_file() and not entry.is_symlink():
@@ -224,13 +281,13 @@ def main() -> None:
         cmd.add_argument('--root', required=True, type=Path)
         cmd.add_argument('--target-commit', required=True)
         cmd.add_argument('--applied-schemas', help='Comma-separated applied SQL schema versions (for offline/staged checks)')
-        cmd.add_argument('--database-url', help='Private PostgreSQL connection string for live schema inspection')
+        cmd.add_argument('--database-url-file', type=Path, help='Owner-only file containing the PostgreSQL connection string for live schema inspection')
         cmd.add_argument('--psql', type=Path, default=Path('/usr/bin/psql'))
         if name in ('stage', 'execute'):
             cmd.add_argument('--rollback-id', type=uuid.UUID, default=None)
         if name == 'execute':
             cmd.add_argument('--operator-module', required=True, type=Path)
-            cmd.add_argument('--units', default='crew-coding.service,crew-gateway.service,crew-notifications.service,crew-broker.service,crew-runtime.service,crew-workspace-allocator.service,crew-temporal.service')
+            cmd.add_argument('--units', default='crew-caddy.service,crew-coding.service,crew-gateway.service,crew-notifications.service,crew-broker.service,crew-runtime.service,crew-workspace-allocator.service,crew-temporal.service')
     args = parser.parse_args()
     if not re.fullmatch(r'[a-f0-9]{40}', args.target_commit):
         parser.error('--target-commit must be a full 40-hex commit SHA')
@@ -251,10 +308,12 @@ def main() -> None:
         verify_immutable_release(target_release, target_runtime, args.target_commit)
         if args.applied_schemas is not None:
             applied = [int(item.strip()) for item in args.applied_schemas.split(',') if item.strip()]
-        elif args.database_url is not None:
-            applied = query_applied_schemas(args.psql, args.database_url)
+        elif args.database_url_file is not None:
+            applied = query_applied_schemas(args.psql, read_private_database_url(args.database_url_file))
+        elif os.environ.get('BIRBCREW_DATABASE_URL'):
+            applied = query_applied_schemas(args.psql, os.environ['BIRBCREW_DATABASE_URL'])
         else:
-            raise ValueError('Provide --applied-schemas or --database-url')
+            raise ValueError('Provide --applied-schemas, --database-url-file, or BIRBCREW_DATABASE_URL')
         compat = check_compatibility(current_release, target_release, applied)
         if args.command == 'check':
             print(json.dumps({'status': 'compatible' if compat['compatible'] else 'refused', 'fromCommit': from_commit, 'toCommit': args.target_commit, **compat}))

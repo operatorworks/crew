@@ -138,8 +138,16 @@ test("rollback proves schema compatibility check, refuses incompatible prior rel
   assert.equal(manifest.fromCommit, currentCommit);
   assert.equal(manifest.toCommit, compatiblePrior);
   assert.equal(manifest.operatorAccessPreserved, true);
-  assert.equal(JSON.parse(await readFile(join(root, "var/lib/crew/deployment.json"), "utf8")).applicationCommit, compatiblePrior);
+  const nextDeployment = JSON.parse(await readFile(join(root, "var/lib/crew/deployment.json"), "utf8"));
+  assert.equal(nextDeployment.applicationCommit, compatiblePrior);
+  assert.ok(nextDeployment.managedFiles["etc/crew/public/Caddyfile"]);
+  assert.ok(nextDeployment.managedFiles["etc/crew/public/docker.json"]);
   assert.match(await readFile(join(root, "etc/systemd/system/crew-coding.service"), "utf8"), new RegExp(compatiblePrior));
+  // Refuses world-readable --database-url-file to protect DB credentials.
+  const badUrlFile = join(root, "etc/crew/bad-db.url");
+  await writeFile(badUrlFile, "postgres://user:pass@127.0.0.1:5432/crew\n", { mode: 0o644 });
+  const refusedPerms = spawnSync("/usr/bin/python3", [rollbackPy, "check", "--root", root, "--target-commit", compatiblePrior, "--database-url-file", badUrlFile], { encoding: "utf8" });
+  assert.equal(refusedPerms.status, 1);
   // Private credential untouched and absent from manifest/deployment.
   const secretAfter = await stat(secretPath);
   assert.equal(await readFile(secretPath, "utf8"), secretValue);

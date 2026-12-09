@@ -1,9 +1,10 @@
 # Native Apple clients
 
-The native-client plan is being implemented on `codex/native-apple-clients`.
-The service, coding runtime and Apple applications are present; complete
-application recovery and release qualification remain unfinished. Passing a
-bounded fixture does not establish a production deployment.
+The native-client plan is being completed on `feat/native-apple-clients-finish`.
+The service, coding runtime, Apple applications, remote-restore quarantine
+reconciliation, rollback coordinator, and host verification are implemented.
+Passing a bounded fixture does not establish every production boundary; see
+exact validation receipts and remaining hardware-bound scope below.
 
 ## Implemented surface
 
@@ -121,23 +122,33 @@ uses `CREW_GO_ACCOUNT`, comma-separated `CREW_GO_MODELS`, and the private
 `OPENCODE_GO_API_KEY_FILE`. A successful catalog read does not prove inference
 entitlement. See the coding-service guide for normal worker configuration.
 
-## Remaining acceptance work
+## Validation and remaining hardware-bound work
 
-The owned post-recovery-point quarantine drill passed: real local pushes and
-controlled CLI draft-PR writes occurred after capture; the restored target found
-four unknown remote observations and refused activation without a remote write.
-The original refs/PR records survived, and all three guests were reaped. See the
-[remote quarantine variant](../tests/proof/ubuntu-systemd/README.md#post-backup-remote-quarantine-variant).
-This qualifies a held target with a controlled API, not complete remote-aware
-recovery or live GitHub publication. Complete operator reconciliation and rollback. Finish
-Source history/watch retirement and the complete automatic PR-repair journey.
-The credential-invalidation VM extension passed: captured credentials were
-invalidated, unfinished push notifications were cancelled, and a new owner
-device paired through the real loopback gateway while all consumers stayed inhibited. This
-qualifies SQL activation under that inhibit. The subsequent owned service run
-releases maintenance only for the no-remote fixture and confirms one reconciled
-Native continuation without replaying its command. Complete application
-recovery, including remote effects, remains unqualified.
+Explicit remote-restore GitHub reconciliation (`reviewRestoredGitHub` /
+`recovery-cli.ts review-github`), durable `job_restore_quarantines`, owner
+`retain_uncertainty_and_stop` resolution, unrelated-job resumption, fenced
+Source watch claim/read retirement, acknowledged Source v2/v3/v4 readback
+replay, schema-gated rollback (`deploy/vm/rollback.py` / `rollback.sh`), Caddy
+`/v1/*` route allowlisting, and host verification (`deploy/vm/check-host.sh`)
+are implemented and covered by SQL, Temporal, and end-to-end proofs:
+
+- `npm run test:jobs:followup` (`tests/proof/job-followup.mts`) verifies the
+  end-to-end PR watch and automatic follow-up repair lifecycle with real
+  PostgreSQL, real Temporal `codingWatch` workflow timers, unchanged
+  zero-inference polls, all five feedback feeds plus comment edits,
+  self-comment/stale-head exclusion, coalescing, idempotency, 3/24h budget wait
+  and reset, Pause/Resume, and owner merge cancellation + notifications.
+- `npm run test:backup:restore` (`tests/proof/backup-restore.mts`) verifies
+  unpublished file preservation, device/invitation invalidation, post-RPO
+  GitHub quarantine review and owner Stop resolution, unrelated job execution
+  slot acquisition, and rollback refusal on incompatible applied schemas.
+- `tests/service/vm-rollback.test.ts` verifies schema/Temporal compatibility
+  checks, secret preservation, managed Caddy/Docker config updates, and staged
+  host checks.
+- The `--remote-quarantine` Ubuntu drill variant (`tests/proof/ubuntu-systemd/README.md#post-backup-remote-quarantine-variant`)
+  now also exercises explicit `reviewRestoredGitHub`, activation with the
+  implicated captured job quarantined and the unrelated paused job preserved,
+  zero target remote writes, and unchanged Source refs/PRs.
 
 The opt-in [Go coding proof](live-go-coding.md) uses the production SDK and relay
 with actual confined tools in an owned VM. Its default skip, literal profile
@@ -147,14 +158,21 @@ The explicitly authorized 2026-12-08 live run also passed with five model
 requests and a confirmed local edit/test/diff result; its redacted receipt is
 linked from the proof guide.
 
-Designated disposable GitHub publication, real cloud deployment,
-phone HTTPS access, signed physical-device notifications and second-Droplet
-release drill require their operator environment and concrete authorization.
-They remain unqualified. No production readiness claim follows from local VM
-or simulator fixtures.
+Authorized real-infrastructure validation receipts recorded on 2026-12-09:
+- Real GitHub publication, six-feed watch collection, matched and post-RPO
+  quarantined recovery inventory, and owner merge observation against a
+  disposable private repository (archived after run):
+  [live-github-publication-2026-12-09.json](evidence/live-github-publication-2026-12-09.json).
+- Real DigitalOcean two-Droplet deployment, repeat idempotent install,
+  accounts/rootless Docker, public ACME HTTPS + Caddy `/v1/*` allowlist +
+  device pairing, `check-host.sh --live`, encrypted `age`+Ed25519 backup, and
+  second-Droplet restore with old-token rejection and fresh owner re-pairing
+  (all ephemeral cloud resources destroyed after run):
+  [live-digitalocean-deployment-2026-12-09.json](evidence/live-digitalocean-deployment-2026-12-09.json).
 
-The requested review gauntlet has zero completed invocations and no correctness
-approval. Earlier partial review reports are not a completed panel. After the
-implementation is ready, run the requested panel until its first phase approves
-or ten invocations complete. Authentication and permission changes also require
-human review before merge, as required by the repository README.
+Physical Apple hardware checks — macOS `scripts/verify-apple macos`, iOS
+simulator/device `scripts/verify-apple ios`, signed physical-device APNs
+delivery, and phone HTTPS access — require physical Apple hardware and operator
+signing credentials and remain outside Linux-host execution. Authentication and
+permission changes also require human review before merge, as required by the
+repository README.

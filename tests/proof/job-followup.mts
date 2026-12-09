@@ -14,7 +14,7 @@ import { JobWatchReconciler, temporalJobWatchWake } from "../../src/service/job-
 import { jobWatchQueue, jobWatchWorkflowId } from "../../src/service/job-watch-workflow-protocol.ts";
 import { JobNotifications } from "../../src/service/job-notifications.ts";
 import { watchFixture } from "../service/job-watch-fixture.ts";
-import { ownedProcess, temporalDevServer, until } from "./delegation-control-fixture.mts";
+import { ownedProcess, temporalDevServer } from "./delegation-control-fixture.mts";
 
 /** End-to-end PR watch and automatic follow-up repair lifecycle proof using real
  * PostgreSQL, real Temporal codingWatch workflow timers, and JobWatchController.
@@ -271,5 +271,4 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
   const inbox = await f.auth.within(f.actor.header, (db, actor) => new JobNotifications().inbox(db, actor, {}));
   assert.ok(inbox.items.some(item => item.kind === "repair_budget" || item.kind === "blocked"));
   assert.ok(inbox.items.some(item => item.kind === "terminal"));
-  await until(() => Promise.resolve(true), "clean finish", 1000);
 });

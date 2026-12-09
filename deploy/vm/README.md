@@ -194,9 +194,33 @@ credentials are not packaged in the release or generated deployment record.
 
 Caddy receives public hostname/proxy configuration. Its admin API is disabled;
 configuration changes use a planned service restart. Certificate issuance and
-renewal use its own data directory and normal public ACME. The proxy flushes
-responses immediately and has no short SSE response deadline. Caddy listens
-publicly; the gateway listens on loopback port 8080.
+renewal use its own data directory and normal public ACME. Only `/v1/*` routes
+proxy to `127.0.0.1:8080`; all other paths return `404`. The proxy flushes
+responses immediately (`flush_interval -1`) and has no short SSE response
+deadline. Caddy listens publicly; the gateway listens on loopback port 8080.
+
+## Host verification, rollback, and operator wrappers
+
+- `deploy/vm/check-host.sh [--live|--staged]` performs non-destructive
+  verification of `/var/lib/crew/deployment.json`, kernel Landlock/cgroup v2/AppArmor
+  support, Caddy `/v1/*` allowlist and SSE flushing, pinned `/usr/bin/gh` hash,
+  dedicated accounts (`accounts.py`), rootless Docker under UID 2001 with worker
+  socket denial under UID 2002, loopback-only internal ports (`5432`, `7233`,
+  `8080`), private `/etc/crew` file modes, and `user@2001.service` cgroup
+  delegation.
+- `deploy/vm/rollback.sh` (wrapper around `deploy/vm/rollback.py`) supports
+  `check`, `stage`, and `execute` for rolling back to an existing immutable
+  release under `/opt/crew/releases/<commit>`. It verifies `.release.json`,
+  checks live applied `birbcrew_ts.schema_versions` against the target release's
+  `src/service/sql/*.sql` migrations and Temporal pin compatibility, and refuses
+  rollback with exit code `2` (`incompatible_schema_versions`, directing an
+  isolated matched backup restore instead) whenever a newer irreversible schema
+  migration has been applied. `execute` acquires a `rollback` maintenance hold,
+  stops all writers before switching units, restarts services, and releases the
+  hold. Covered by `tests/service/vm-rollback.test.ts` and
+  `tests/proof/backup-restore.mts`.
+- `deploy/vm/backup.sh` and `deploy/vm/restore.sh` provide operator wrappers
+  around `reference-capture-cli.ts`, `restore-target.py`, and `recovery-cli.ts`.
 
 `tests/proof/vm-install.py --tools VERIFIED_TOOL_PREFIX` builds and stages the
 actual committed application in an owned temporary root, runs installation

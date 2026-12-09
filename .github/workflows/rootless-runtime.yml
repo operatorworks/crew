@@ -30,6 +30,13 @@ on:
       - 'tests/service/job-*.ts'
       - 'tests/service/installation-maintenance.test.ts'
       - 'tests/proof/job-history.mts'
+      - 'tests/proof/job-followup.mts'
+      - 'tests/proof/backup-restore.mts'
+      - 'tests/service/vm-rollback.test.ts'
+      - 'deploy/vm/rollback.py'
+      - 'deploy/vm/rollback.sh'
+      - 'deploy/vm/check-host.sh'
+      - 'deploy/vm/install.py'
       - 'scripts/test-apple-core'
       - 'apps/apple/CrewKit/Tests/CrewCoreTests/LongJobHistoryTests.swift'
       - 'package.json'
@@ -160,7 +167,7 @@ jobs:
         env:
           BIRBCREW_TEST_DATABASE_URL: postgres://postgres:fixture-only@127.0.0.1:54321/postgres
         run: |
-          node --test tests/service/job-workflow.test.ts tests/service/job-watch-workflow.test.ts
+          node --test tests/service/job-workflow.test.ts tests/service/job-watch-workflow.test.ts tests/service/vm-rollback.test.ts tests/proof/job-followup.mts tests/proof/backup-restore.mts
       - name: Stop the owned fixture database and preserve its diagnostics
         if: always()
         run: |

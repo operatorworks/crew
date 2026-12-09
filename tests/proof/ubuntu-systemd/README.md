@@ -164,19 +164,20 @@ It does not establish broker SQL admission or a live GitHub publication.
 The host retains the Source-produced refs and PR records outside the encrypted
 backup and transfers those records separately to the fresh target's owned
 read-only HTTPS fixture. Restored SQL has neither publication operation ID and
-has no third job. The target inventories this approved repository through the
-actual non-root CLI transport, persists four quarantine findings, and must refuse
-Core and external-fence activation. Target publication attempts are forbidden.
-The host verifies that Source's actual Git refs and original PR record remain
-unchanged after target inspection.
+has no third job. The target inventories this approved repository through the actual non-root CLI
+transport, persists four quarantine findings, and refuses Core and
+external-fence activation before operator review. It then exercises explicit
+operator `reviewRestoredGitHub`, activates the target with the implicated
+captured job placed in `recovery_required` quarantine while preserving the
+unrelated paused job, and confirms zero target remote writes. The host verifies
+that Source's actual Git refs and original PR records remain unchanged after
+target inspection and activation.
 
-This variant deliberately ends with the target held and its restore inhibit
-installed. It covers unknown post-backup remote observations with a controlled
-API; the positive credential-invalidation and Native-resumption path is covered
-by the separate no-remote command. Neither variant establishes complete remote
-reconciliation, operator resolution, rollback, public TLS or a release restore
-against an actual GitHub account. Use each run's exact source hashes, scope and
-passing final record when reporting qualification.
+This variant exercises unknown post-backup remote observations and explicit
+operator quarantine review against a controlled loopback HTTPS fixture; live
+GitHub publication and reconciliation against a real disposable repository are
+validated separately (see `docs/native-clients.md`). Use each run's exact source
+hashes, scope and passing final record when reporting qualification.
 
 ## Image details
 
