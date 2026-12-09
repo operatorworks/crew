@@ -96,17 +96,24 @@ try:
     assert subprocess.check_output([github, '--version'], env={'PATH': '/usr/bin:/bin', 'HOME': str(root),
         'XDG_STATE_HOME': str(root / 'gh-state'), 'GH_TELEMETRY': 'disabled', 'DO_NOT_TRACK': '1', 'GH_NO_UPDATE_NOTIFIER': '1'},
         text=True).startswith('gh version ' + broker_pins['githubCliVersion'] + ' ')
-    original, metadata, deployment_bytes = github.read_bytes(), github.stat(), (root / 'var/lib/crew/deployment.json').read_bytes()
-    try:
-        github.chmod(0o755); github.write_bytes(original + b'owned-unmanaged-program-change')
-        refused = run_install(timeout=120, check=False)
-        assert refused.returncode != 0 and github.read_bytes() == original + b'owned-unmanaged-program-change'
-        assert (root / 'var/lib/crew/deployment.json').read_bytes() == deployment_bytes
-        for name, saved in credentials.items():
-            path = private / name; assert (path.read_bytes(), path.stat().st_mode, path.stat().st_mtime_ns) == saved
-    finally:
-        github.write_bytes(original); github.chmod(metadata.st_mode & 0o777)
-        os.utime(github, ns=(metadata.st_atime_ns, metadata.st_mtime_ns))
+    modified = github.read_bytes() + b'owned-unmanaged-program-change'
+    deployment_bytes = (root / 'var/lib/crew/deployment.json').read_bytes()
+    with tempfile.TemporaryDirectory(prefix='owned-gh-replacement-', dir=github.parent) as directory:
+        original, replacement = Path(directory) / 'original', Path(directory) / 'replacement'
+        replacement.write_bytes(modified)
+        replacement.chmod(0o555)
+        # Replacing the path preserves the installed inode even if a CLI helper still has it open.
+        os.replace(github, original)
+        try:
+            os.replace(replacement, github)
+            refused = run_install(timeout=120, check=False)
+            assert refused.returncode != 0 and github.read_bytes() == modified
+            assert (root / 'var/lib/crew/deployment.json').read_bytes() == deployment_bytes
+            for name, saved in credentials.items():
+                path = private / name
+                assert (path.read_bytes(), path.stat().st_mode, path.stat().st_mtime_ns) == saved
+        finally:
+            os.replace(original, github)
     print('Actual committed release built; repeat install preserved every private credential; immutable paths and Caddy SSE configuration verified')
 finally:
     # Keep a failed build's private logs available. The caller owns removal.
