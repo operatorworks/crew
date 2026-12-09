@@ -411,6 +411,10 @@ Job stops, permanent ID reservations and SQL activation commit together. An
 interrupted transaction retains the SQL hold and can be retried. The database
 also rejects ID reuse and attempts to change a reserved retained job back to
 running. Device credentials cannot append decisions or remove reservations.
+Preserve the independent fence's `transfer.json` during an ownership handoff.
+An acceptance retry uses it to verify the source that actually transferred
+authority, even when the selected backup was captured on an earlier source.
+
 Before activation, the external recovery fence durably records the stopped IDs
 in `stopped-jobs.json`. Preserve that file with the rest of the external fence
 when switching hosts. An older restore imports the retained IDs even when the

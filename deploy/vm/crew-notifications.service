@@ -11,10 +11,9 @@ User=crew-notifications
 Group=crew-notifications
 WorkingDirectory=/opt/crew/current
 EnvironmentFile=/etc/crew/notifications.env
-Environment=BIRBCREW_PROVISIONED_DATABASE=1
 LoadCredential=notifications.json:/etc/crew/notifications.json
 LoadCredential=apns.p8:/etc/crew/apns.p8
-ExecStart=/opt/crew/runtime/bin/node src/service/notification-worker.ts ${CREDENTIALS_DIRECTORY}/notifications.json
+ExecStart=/usr/bin/env BIRBCREW_PROVISIONED_DATABASE=1 /opt/crew/runtime/bin/node src/service/notification-worker.ts ${CREDENTIALS_DIRECTORY}/notifications.json
 UMask=0077
 Restart=on-failure
 RestartSec=5s

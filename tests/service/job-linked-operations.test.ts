@@ -185,6 +185,9 @@ test("fresh linked consent atomically retains the real Native outcome, cancels s
       if(ownerStop){
         await f.store.transaction(db=>operations.cancelLinked(db,{...f.key,operationId:child.operationId,commandId:ownerStop.commandId}));
         assert.equal((await f.store.transaction(db=>operations.get(db,{ownerId:f.key.ownerId,operationId:child.operationId}))).delivered,false);
+        const prior=await f.job();
+        await f.store.transaction(db=>f.jobs.transition(db,f.key.ownerId,f.key.jobId,{desired:prior.desired,work:prior.work,
+          execution:{kind:"recovery_required",operationId:operationIdSchema.parse(child.operationId)}}));
       }
       const restore=await controlledRestore(t,f.pool);await restore.accept();const history=await restore.historyBinding();
       await restore.recovery.bindRestoredHistory(history,async()=>history.observations);

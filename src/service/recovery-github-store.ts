@@ -44,8 +44,8 @@ export async function appendRecoveryGitHubReview(db:Pool,acceptanceKey:string,ki
 async function bindings(pool:Pool|PoolClient) {
   const {rows}=await pool.query(`SELECT job_id AS "jobId",record->'repository' AS repository FROM birbcrew_ts.job_repository_bindings b
     WHERE NOT EXISTS(SELECT 1 FROM birbcrew_ts.job_repository_bindings newer WHERE newer.job_id=b.job_id AND newer.revision>b.revision)
-    ORDER BY job_id`);
-  return z.array(binding).max(1024).parse(rows);
+    ORDER BY job_id LIMIT 32769`);
+  return z.array(binding).max(32*1024).parse(rows);
 }
 
 /** Called under InstallationRecovery's controller lock. The operator supplies

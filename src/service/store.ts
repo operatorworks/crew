@@ -10,7 +10,7 @@ import { matchesNativeReply, type ItemReceipt } from "./codex-items.ts";
 import { interruptLiveLocked } from "./codex-calls.ts";
 import { captureProjectNotes } from "./project-notes.ts";
 import { requestNativeStop } from "./native-admission.ts";
-import { referenceApplicationRoleIsSafe } from "./reference-database-role.ts";
+import { referenceApplicationRoleIsSafe, referenceOperatorTablesAreProtected } from "./reference-database-role.ts";
 import { textProjection } from "./text-stream.ts";
 import { publishObservation } from "./observation.ts";
 import type { ChildOutcome } from "@birbcrew/pi-subagents";
@@ -229,7 +229,8 @@ export class MemberStore {
       // Number a new migration above every one already released.
       if(process.env.BIRBCREW_PROVISIONED_DATABASE==="1"){
         const {rows}=await db.query<{version:number}>("SELECT version FROM birbcrew_ts.schema_versions ORDER BY version");
-        if(!await referenceApplicationRoleIsSafe(db)||rows.length!==migrations.length||migrations.some(([version],index)=>rows[index].version!==version))
+        if(!await referenceApplicationRoleIsSafe(db)||!await referenceOperatorTablesAreProtected(db)||
+          rows.length!==migrations.length||migrations.some(([version],index)=>rows[index].version!==version))
           throw new Error("The reference application role or schema requires operator provisioning");
         return;
       }

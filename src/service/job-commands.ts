@@ -140,7 +140,13 @@ export class JobCommands {
       AND NOT EXISTS(SELECT 1 FROM birbcrew_ts.job_model_segments WHERE job_id=$1 AND state->>'kind' IN ('reserved','started'))`, [key.jobId]);
     if (!reservation) return false;
     if (job.execution.kind === "recovery_required" && !(await db.query(`SELECT 1 FROM birbcrew_ts.job_model_segments
-      WHERE owner_id=$1 AND job_id=$2 AND segment_id=$3 AND state->>'kind'='abandoned'`,
+      WHERE owner_id=$1 AND job_id=$2 AND segment_id=$3 AND state->>'kind'='abandoned'
+      UNION ALL SELECT 1 FROM birbcrew_ts.job_operations op
+      WHERE op.owner_id=$1 AND op.job_id=$2 AND op.operation_id=$3 AND
+        (op.state->>'kind'='completed' AND birbcrew_ts.job_result_settled(op)
+          OR op.state->>'kind'='cancelled' AND op.delivered_at IS NOT NULL
+          OR op.state->>'kind'='cancelled_unstarted' AND (op.generation IS NULL OR op.delivered_at IS NOT NULL)
+          OR op.state->>'kind'='uncertain' AND op.delivered_at IS NOT NULL AND birbcrew_ts.repository_retained_for_owner(op.job_id,op.generation))`,
     [key.ownerId,key.jobId,job.execution.operationId])).rowCount) return false;
     try { await this.settled(db, key.jobId, "restore_stop"); }
     catch (error) {
@@ -149,7 +155,7 @@ export class JobCommands {
         WHERE op.job_id=$1 AND op.state->>'kind' IN ('reserved','dispatched','uncertain')
         AND NOT(op.state->>'kind'='uncertain' AND op.delivered_at IS NOT NULL AND birbcrew_ts.repository_retained_for_owner(op.job_id,op.generation))
         ORDER BY op.created_at,op.operation_id LIMIT 1`,[key.jobId]);
-      if(unsettled)await this.jobs.transition(db,key.ownerId,key.jobId,{desired:"stopped",work:"blocked",
+      if(unsettled)await this.jobs.transition(db,key.ownerId,key.jobId,{desired:"stopped",work:job.work,
         execution:{kind:"recovery_required",operationId:operationIdSchema.parse(unsettled.operation_id)}});
       return false;
     }

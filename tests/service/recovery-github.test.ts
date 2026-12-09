@@ -35,6 +35,7 @@ test("recovery inventories post-RPO pushes and PRs, including lost jobs, without
     assert.equal(url.searchParams.get("state"),"all");assert.equal(url.searchParams.has("head"),false);assert.equal(url.searchParams.has("base"),false);
     if(!advanced)return {status:200,body:[]};
     if(url.searchParams.get("page")==="1"){
+      url.pathname="/repositories/2/pulls";
       url.searchParams.set("page","2");return {status:200,body:[pulls[0]],headers:{link:`<${url}>; rel="next"`}};
     }
     assert.equal(url.searchParams.get("page"),"2");return {status:200,body:[pulls[1]]};
@@ -61,6 +62,8 @@ test("recovery inventories post-RPO pushes and PRs, including lost jobs, without
     branch:`codex/crew-${value.marker.jobId}`,commit:target,pulls:[{id:value.pull.id,number:value.pull.number,
       operationId:value.marker.operationId,contentDigest:canonicalDigest(value.pull)}]};})};
   assert.equal(reconcileRecoveryGitHub(complete,observation).kind,"matched");
+  const duplicate={...complete,jobs:complete.jobs.map(job=>({...job,pulls:[...job.pulls,...job.pulls]}))};
+  assert.throws(()=>reconcileRecoveryGitHub(duplicate,observation));
   const missing=reconcileRecoveryGitHub(complete,{...observation,branches:[],pulls:[]});
   assert.equal(missing.kind,"quarantined");assert.equal(missing.issues.length,4);
   assert.ok(missing.issues.every(issue=>issue.reason==="missing"));

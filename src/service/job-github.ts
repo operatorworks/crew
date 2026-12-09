@@ -241,7 +241,8 @@ export class JobGitHub {
     if (branchResult.link !== null) throw conflict();
     const branches = z.array(recoveryGitHubReference).max(6400).parse(branchResult.body);
     if (new Set(branches.map(branch => branch.ref)).size !== branches.length) throw conflict();
-    const all = await this.pages(`/repos/${name}/pulls?state=all&sort=created&direction=asc&per_page=100&page=1`,githubPull);
+    const all = await this.pages(`/repos/${name}/pulls?state=all&sort=created&direction=asc&per_page=100&page=1`,
+      githubPull,`/repositories/${repository.id}/pulls`);
     if (new Set(all.map(pull => pull.id)).size !== all.length || new Set(all.map(pull => pull.number)).size !== all.length ||
         all.some(pull => !githubPullBinding(pull,selected) || pull.base.repo?.id !== repository.id)) throw conflict();
     const candidates=all.filter(pull => pull.head.ref.startsWith("codex/crew-") || pull.body?.includes("crew-job:"));

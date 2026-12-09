@@ -75,6 +75,19 @@ test('a stale selection cannot replace another hold or an ownership cycle',async
  assert.deepEqual(await f.bytes(),cycled);
 });
 
+test('an interrupted older restore can retry only the source that actually transferred ownership',async t=>{
+ const f=await fixture(t),selected=randomUUID(),firstTarget=randomUUID(),secondTarget=randomUUID();
+ await f.fence.hold(f.installation,f.source,selected);
+ await f.fence.seal(f.installation,f.source,selected);
+ await f.fence.transfer(f.installation,f.source,firstTarget,selected,1);
+ await f.fence.activate(f.installation,firstTarget,selected);
+ await f.fence.selectRestoreGeneration({expected:await f.fence.observeOwnership(f.installation),generation:selected});
+ assert.equal(await f.fence.transfer(f.installation,firstTarget,secondTarget,selected,2),2);
+ const reopened=new FileRecoveryFence(f.directory);
+ await assert.rejects(reopened.transfer(f.installation,f.source,secondTarget,selected,2),/source differs/);
+ assert.equal(await reopened.transfer(f.installation,firstTarget,secondTarget,selected,2),2);
+});
+
 test('selection refuses missing authority and exhausted epochs without choosing a generation',async t=>{
  const f=await fixture(t),missing=new FileRecoveryFence(join(f.directory,'absent'));
  await assert.rejects(missing.observeOwnership(f.installation),/authority is missing/);

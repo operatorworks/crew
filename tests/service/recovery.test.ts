@@ -1050,14 +1050,17 @@ test('a transfer interrupted between its epoch and state writes leaves the epoch
  const {generation}=await t.recovery.capture(t.bundle,pins,t.hooks);const {control:c}=await t.recovery.status();
  await writeFile(join(t.fence.directory,'epoch.json'),JSON.stringify({epoch:3}));
  const before=await fenceState(t);
- const originalRename=fs.rename;let renames=0;
+ const originalRename=fs.rename;
  const restore=()=>{fs.rename=originalRename;syncBuiltinESMExports();};t.defer(async()=>restore());
- fs.rename=async(...args:Parameters<typeof originalRename>)=>{if(++renames===2) throw new Error('injected crash');return originalRename(...args);};
+ fs.rename=async(...args:Parameters<typeof originalRename>)=>{
+  if(args[1]===join(t.fence.directory,'state.json'))throw new Error('injected crash');
+  return originalRename(...args);
+ };
  syncBuiltinESMExports();
  const target=randomUUID();
  await assert.rejects(t.fence.transfer(c.installation,c.instance,target,generation,1),/injected crash/);
  restore();
- // The second rename is state.json's: the raised epoch landed, and authority did not move.
+ // The raised epoch landed, and authority did not move.
  assert.deepEqual(await fenceState(t),{state:before.state,epoch:JSON.stringify({epoch:4})});
  // The retry, still a move from the held source, skips epoch 4 and never hands out 3 again.
  assert.equal(await t.fence.transfer(c.installation,c.instance,target,generation,1),5);

@@ -220,16 +220,29 @@ test("the provisioned reference login can enroll devices and cannot remove the S
     await f.pool.query(`GRANT ${parent} TO ${role}`);
     await assert.rejects(store.migrate(),/requires operator provisioning/);
     await f.pool.query(`REVOKE ${parent} FROM ${role}`);
+    await f.pool.query(`ALTER ROLE ${parent} NOBYPASSRLS; GRANT CREATE ON SCHEMA birbcrew_ts TO ${parent};
+      GRANT ${parent} TO ${role}`);
+    await assert.rejects(store.migrate(),/requires operator provisioning/);
+    await f.pool.query(`REVOKE ${parent} FROM ${role}`);
+    await f.pool.query(`GRANT pg_write_all_data TO ${role}`);
+    await assert.rejects(store.migrate(),/requires operator provisioning/);
+    await f.pool.query(`REVOKE pg_write_all_data FROM ${role}`);
+    await f.pool.query("GRANT UPDATE(phase) ON birbcrew_ts.installation_maintenance TO PUBLIC");
+    await assert.rejects(store.migrate(),/requires operator provisioning/);
+    await f.pool.query("REVOKE UPDATE(phase) ON birbcrew_ts.installation_maintenance FROM PUBLIC");
+    await store.transaction(db=>db.query("SELECT 1 FROM birbcrew_ts.installation_maintenance WHERE singleton FOR SHARE"));
     for(const statement of [
       "ALTER TABLE birbcrew_ts.recovery_github_reviews DISABLE TRIGGER recovery_write_barrier",
       "ALTER TABLE birbcrew_ts.recovery_reserved_jobs DISABLE TRIGGER recovery_reserved_jobs_protection",
       "ALTER TABLE birbcrew_ts.coding_jobs DISABLE TRIGGER recovery_reserved_job",
       "UPDATE birbcrew_ts.recovery_control SET phase='active'",
+      "UPDATE birbcrew_ts.installation_maintenance SET phase='open'",
+      "DELETE FROM birbcrew_ts.installation_maintenance_identities",
     ])await assert.rejects(app.query(statement),{code:"42501"});
   }finally{
     if(prior===undefined)delete process.env.BIRBCREW_PROVISIONED_DATABASE;else process.env.BIRBCREW_PROVISIONED_DATABASE=prior;
     await app.end();
-    await f.pool.query(`DROP OWNED BY ${role}; DROP ROLE ${role},${parent}`);
+    await f.pool.query(`DROP OWNED BY ${role},${parent}; DROP ROLE ${role},${parent}`);
   }
 });
 

@@ -22,7 +22,11 @@ export const recoveryGitHubExpected = z.strictObject({ repository: githubReposit
       replies: z.array(z.strictObject({ id: z.int().positive(), operationId: z.uuid(), contentDigest: digest }))
         .max(6400).refine(replies => new Set(replies.map(reply => reply.id)).size === replies.length).optional() })).max(100) }))
     .max(1024).refine(jobs => new Set(jobs.map(job => job.jobId)).size === jobs.length)
-    .refine(jobs => jobs.every(job => job.branch === `codex/crew-${job.jobId}`)) });
+    .refine(jobs => jobs.every(job => job.branch === `codex/crew-${job.jobId}`))
+    .refine(jobs=>{
+      const pulls=jobs.flatMap(job=>job.pulls);
+      return new Set(pulls.map(pull=>pull.id)).size===pulls.length&&new Set(pulls.map(pull=>pull.number)).size===pulls.length;
+    }) });
 
 export const recoveryGitHubPlan = z.array(recoveryGitHubExpected).max(32)
   .refine(repositories => new Set(repositories.map(value => `${value.repository.owner}/${value.repository.name}`)).size === repositories.length);

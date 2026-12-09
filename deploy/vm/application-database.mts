@@ -1,7 +1,7 @@
 import { Pool } from "pg";
 import { z } from "zod";
 import { MemberStore } from "../../src/service/store.ts";
-import { referenceApplicationRoleIsSafe } from "../../src/service/reference-database-role.ts";
+import { operatorTables, referenceApplicationRoleIsSafe, referenceOperatorTablesAreProtected } from "../../src/service/reference-database-role.ts";
 
 /** Provision a dedicated service login against a database owned by its operator. */
 export async function provisionApplicationDatabase(pool: Pool, applicationRole: string) {
@@ -18,10 +18,10 @@ export async function provisionApplicationDatabase(pool: Pool, applicationRole: 
       GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA birbcrew_ts TO "${role}";
       GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA birbcrew_ts TO "${role}";
       GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA birbcrew_ts TO "${role}";
-      REVOKE INSERT,UPDATE,DELETE ON
-        birbcrew_ts.schema_versions,birbcrew_ts.recovery_control,birbcrew_ts.recovery_runs,
-        birbcrew_ts.recovery_github_reviews,birbcrew_ts.recovery_reserved_jobs FROM "${role}";
-      GRANT UPDATE(singleton) ON birbcrew_ts.recovery_control TO "${role}"`);
+      REVOKE INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER ON ${operatorTables.map(table=>`birbcrew_ts.${table}`).join(",")} FROM "${role}";
+      GRANT UPDATE(singleton) ON birbcrew_ts.recovery_control,birbcrew_ts.installation_maintenance TO "${role}"`);
+    if(!await referenceOperatorTablesAreProtected(db,role))
+      throw new Error("Remove inherited or public write privileges from operator tables");
   });
 }
 

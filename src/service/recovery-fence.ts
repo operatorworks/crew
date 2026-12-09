@@ -8,6 +8,7 @@ export type FenceIdentity = z.infer<typeof identity>;
 const storedEpoch = z.strictObject({ epoch: z.number().int().nonnegative() });
 export const fenceObservation = identity.extend({ epoch: storedEpoch.shape.epoch });
 const restoreSelection = z.strictObject({ expected: fenceObservation, generation: z.uuid() });
+const restoreTransfer = z.strictObject({ installation:z.uuid(), source:z.uuid(), target:z.uuid(), generation:z.uuid() });
 const stoppedJobs = z.array(z.uuid()).max(500000);
 export type FenceObservation = z.infer<typeof fenceObservation>;
 export type RestoreFenceSelection = z.infer<typeof restoreSelection>;
@@ -135,12 +136,29 @@ export class FileRecoveryFence implements RestoreRecoveryFence {
     await this.change(old=>{if(!old||old.installation!==installation||old.instance!==instance||old.generation!==generation||old.phase==='active') throw new Error('Recovery fence mismatch');return old;});
   }
   async transfer(installation:string,source:string,target:string,generation:string,minimumEpoch=0) {
+    const transfer=restoreTransfer.parse({installation,source,target,generation});
     let epoch=0;
-    await this.change((old,stored)=>{
+    await this.change(async(old,stored,syncDirectory)=>{
       if(!old||old.installation!==installation||old.generation!==generation||!(old.instance===source&&old.phase==='held'||old.instance===target&&old.phase==='restored')) throw new Error('Restore overlap or source not held');
       // A retry's minimum is normally met already: the held target database refuses every audit insert before it draws an ID.
       epoch=Math.max(old.phase==='held'?stored+1:stored,minimumEpoch);
       if(!Number.isSafeInteger(epoch)||epoch>=fenceEpochLimit) throw new RecoveryRefusedError(`The transfer needs recovery fence epoch ${epoch}, past the last audit identity epoch, ${fenceEpochLimit-1}, so the fence refused it and is unchanged.${old.phase==='held'?' Authority stays with the held source, which can resume.':''}`);
+      // A retained capture may originate on a host other than the current source.
+      // Persist the actual transfer source before moving authority to the target.
+      const path=join(this.directory,'transfer.json');
+      if(old.phase==='restored'){
+        let receipt:z.infer<typeof restoreTransfer>;
+        try{receipt=restoreTransfer.parse(JSON.parse(await readFile(path,'utf8')));}
+        catch(error){if(missing(error))throw new RecoveryRefusedError('The independent restore transfer receipt is missing.');throw error;}
+        if(receipt.installation!==installation||receipt.source!==source||receipt.target!==target||receipt.generation!==generation)
+          throw new RecoveryRefusedError('The restore source differs from the independent transfer receipt.');
+      }else{
+        const temporary=join(this.directory,`.transfer-${randomUUID()}`);
+        try{
+          await writeFile(temporary,JSON.stringify(transfer),{mode:0o600,flag:'wx',flush:true});
+          await rename(temporary,path);await syncDirectory();
+        }finally{await rm(temporary,{force:true});}
+      }
       return {...old,instance:target,phase:'restored',epoch};
     });
     return epoch;

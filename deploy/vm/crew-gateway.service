@@ -10,9 +10,8 @@ User=crew-gateway
 Group=crew-gateway
 WorkingDirectory=/opt/crew/current
 EnvironmentFile=/etc/crew/gateway.env
-Environment=BIRBCREW_PROVISIONED_DATABASE=1
 LoadCredential=gateway.json:/etc/crew/gateway.json
-ExecStart=/opt/crew/runtime/bin/node src/service/gateway.ts ${CREDENTIALS_DIRECTORY}/gateway.json
+ExecStart=/usr/bin/env BIRBCREW_PROVISIONED_DATABASE=1 /opt/crew/runtime/bin/node src/service/gateway.ts ${CREDENTIALS_DIRECTORY}/gateway.json
 UMask=0077
 Restart=on-failure
 RestartSec=5s
