@@ -132,7 +132,8 @@ export class InstallationRecovery {
   return this.operation(async()=>{
    await this.requireAcceptanceOperator();
    const current=await this.currentAcceptance();
-   if(!current||(current.record.history.kind!=='bound'&&current.record.transfer.sqlFloors.length>0)||(await this.status()).control.phase!=='restored')
+   const hasRepository=(await this.pool.query("SELECT 1 FROM birbcrew_ts.job_repository_bindings LIMIT 1")).rowCount!==0;
+   if(!current||(current.record.history.kind!=='bound'&&(current.record.transfer.sqlFloors.length>0||hasRepository))||(await this.status()).control.phase!=='restored')
     throw new RecoveryRefusedError('Keep the restore held; bind captured history before remote inventory.');
    return recordRecoveryGitHubInventory(this.pool,current.key,input,inspect);
   });
@@ -365,15 +366,21 @@ export class InstallationRecovery {
   const accepted=c.phase==='restored'?await this.currentAcceptance():null;
   if(c.phase==='restored'&&!accepted)throw new RecoveryRefusedError('Keep the restore held; accepted restore is missing.');
   const remoteResolution=accepted?await requireResolvedRecoveryGitHub(this.pool,accepted.key,inspect):null;
+  let stoppedJobIds:string[]=[];
+  if(remoteResolution){
+   const {rows}=await this.pool.query<{job_id:string}>("SELECT job_id FROM birbcrew_ts.recovery_reserved_jobs");
+   stoppedJobIds=await this.fence.retainStoppedJobs(c.installation,c.instance,c.generation,
+    [...new Set([...rows.map(row=>row.job_id),...(remoteResolution.kind==='resolved'?remoteResolution.resolution.stoppedJobIds:[])])]);
+  }
   await this.fence.activate(c.installation,c.instance,c.generation);
   const db=await this.pool.connect();
   try {
    await db.query('BEGIN');
    await db.query("SET LOCAL lock_timeout='10s'");
    const activate=async()=>{
-    if(accepted&&remoteResolution)await settleRecoveryGitHubResolution(db,accepted.key,remoteResolution);
+    if(accepted&&remoteResolution)await settleRecoveryGitHubResolution(db,accepted.key,remoteResolution,stoppedJobIds);
     const changed=Boolean((await db.query(`UPDATE birbcrew_ts.recovery_control SET phase='active',generation=NULL WHERE singleton AND instance_id=$1 AND generation=$2`,[c.instance,c.generation])).rowCount);
-    if(changed&&remoteResolution?.kind==="resolved")await stopRecoveryGitHubJobs(db,remoteResolution.resolution.stoppedJobIds);
+    if(changed&&stoppedJobIds.length)await stopRecoveryGitHubJobs(db,stoppedJobIds);
     return changed;
    };
    if(c.phase==='restored') await settleRestoredState(db,activate); else await activate();

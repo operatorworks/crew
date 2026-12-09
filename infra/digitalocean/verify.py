@@ -28,7 +28,7 @@ with tempfile.TemporaryDirectory(prefix='crew-infra-fixture-') as directory:
     fixture = Path(directory)
     root = fixture / module
     cli_config = fixture / 'mock.tfrc'
-    cli_config.write_text('disable_checkpoint = true\n')
+    cli_config.write_text('disable_checkpoint = true\nprovider_installation {\n  direct {}\n}\n')
     env['TF_CLI_CONFIG_FILE'] = str(cli_config)
     version = json.loads(subprocess.check_output([binary, 'version', '-json'], env=env))
     if version['terraform_version'] != '1.17.3':

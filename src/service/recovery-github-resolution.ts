@@ -3,37 +3,49 @@ import type { Pool, PoolClient } from "pg";
 import { canonicalDigest } from "./canonical-json.ts";
 import { githubRepositoryName } from "./job-github-contract.ts";
 import { recoveryGitHubObservation, recoveryGitHubResolutionRequest } from "./recovery-github-contract.ts";
-import { appendRecoveryGitHubReview, currentRecoveryGitHubInventory, latestRecoveryGitHubReview } from "./recovery-github-store.ts";
+import { appendRecoveryGitHubReview, currentRecoveryGitHubInventory, latestRecoveryGitHubReview, summarizeRecoveryGitHubIssues } from "./recovery-github-store.ts";
 import { reconcileRecoveryGitHub } from "./recovery-github.ts";
 import { RecoveryRefusedError } from "./recovery-fence.ts";
 import { JobStore } from "./job-store.ts";
 import { JobCommands } from "./job-commands.ts";
 
 type Inspector = (repository:z.infer<typeof recoveryGitHubResolutionRequest>["plan"][number]["repository"])=>Promise<unknown>;
-const resolution = recoveryGitHubResolutionRequest.extend({acceptanceKey:z.string().min(1).max(100),
-  stoppedJobIds:z.array(z.uuid()).max(500000)});
+const resolution = recoveryGitHubResolutionRequest.omit({plan:true}).extend({acceptanceKey:z.string().min(1).max(100),
+  stoppedJobIds:z.array(z.uuid()).max(500000)}).strip();
 const refuse = ():never=>{throw new RecoveryRefusedError("Keep the restore held; remote resolution is missing or quarantined, stale or changed.");};
 
 async function reviewedJobs(pool:Pool|PoolClient,acceptanceKey:string,input:z.infer<typeof recoveryGitHubResolutionRequest>,inspect:Inspector) {
-  const inventory=await currentRecoveryGitHubInventory(pool,acceptanceKey);
-  if(canonicalDigest(inventory)!==input.inventoryDigest || canonicalDigest(input.plan)!==inventory.planDigest)return refuse();
+  const {value:inventory,inventoryDigest}=await currentRecoveryGitHubInventory(pool,acceptanceKey);
+  if(inventoryDigest!==input.inventoryDigest || canonicalDigest(input.plan)!==inventory.planDigest)return refuse();
   const jobs=new Set<string>();
   const candidates=new Set<string>();
   for(const expected of input.plan){
     const original=inventory.repositories.find(value=>githubRepositoryName(value.repository)===githubRepositoryName(expected.repository));
     const observed=recoveryGitHubObservation.parse(await inspect(expected.repository));
     const fresh=reconcileRecoveryGitHub(expected,observed);
-    if(!original || canonicalDigest(original)!==canonicalDigest(fresh))return refuse();
+    if(!original || canonicalDigest(original)!==canonicalDigest(summarizeRecoveryGitHubIssues(fresh)))return refuse();
     if(fresh.kind!=="quarantined")continue;
-    for(const job of expected.jobs)jobs.add(job.jobId);
-    const add=(candidate:string)=>{const id=z.uuid().safeParse(candidate);if(id.success)candidates.add(id.data.toLowerCase());};
-    for(const branch of observed.branches)add(branch.ref.slice("refs/heads/codex/crew-".length));
+    const branchJobs=new Map(expected.jobs.map(job=>[job.branch,job.jobId]));
+    const pullJobs=new Map(expected.jobs.flatMap(job=>job.pulls.map(pull=>[pull.number,job.jobId] as const)));
     for(const value of observed.pulls){
-      const {pull,marker}=value;
+      const {pull}=value;
       if(pull.user.id!==expected.principalId || pull.base.repo?.id!==expected.repositoryId || pull.head.repo?.id!==expected.repositoryId)continue;
-      if(marker && pull.head.ref===`codex/crew-${marker.jobId}`)add(marker.jobId);
-      for(const reply of value.replies){
-        if(reply.marker && pull.head.ref===`codex/crew-${reply.marker.jobId}`)add(reply.marker.jobId);
+      const jobId=branchJobs.get(pull.head.ref);
+      if(jobId && !pullJobs.has(pull.number))pullJobs.set(pull.number,jobId);
+      const lost=/^codex\/crew-(.+)$/.exec(pull.head.ref);
+      const id=z.uuid().safeParse(lost?.[1]);
+      if(id.success)candidates.add(id.data.toLowerCase());
+    }
+    for(const issue of fresh.issues){
+      if(issue.kind==="branch"){
+        const branch=issue.identity.slice("refs/heads/".length);
+        const existing=branchJobs.get(branch);
+        if(existing)jobs.add(existing);
+        const id=z.uuid().safeParse(branch.slice("codex/crew-".length));
+        if(id.success)candidates.add(id.data.toLowerCase());
+      }else{
+        const jobId=pullJobs.get(Number(issue.identity.split("/",1)[0]));
+        if(jobId)jobs.add(jobId);
       }
     }
   }
@@ -51,40 +63,42 @@ export async function resolveRecoveryGitHub(pool:Pool,acceptanceKey:string,input
   const stoppedJobIds=await reviewedJobs(pool,acceptanceKey,request,inspect);
   const value=resolution.parse({...request,acceptanceKey,stoppedJobIds});
   const prior=await latestRecoveryGitHubReview(pool,acceptanceKey,"resolution");
-  if(!prior||canonicalDigest(prior)!==canonicalDigest(value))await appendRecoveryGitHubReview(pool,acceptanceKey,"resolution",value);
+  if(!prior||canonicalDigest(prior.receipt)!==canonicalDigest(value))await appendRecoveryGitHubReview(pool,acceptanceKey,"resolution",value);
   return {status:"resolved",disposition:value.disposition,stoppedJobIds,inventoryDigest:value.inventoryDigest};
 }
 
 /** Fresh reads precede external activation. The controller lock excludes another
  * operator decision; the SQL transaction rechecks the exact receipt on activation. */
 export async function requireResolvedRecoveryGitHub(pool:Pool,acceptanceKey:string,inspect?:Inspector) {
-  const inventory=await currentRecoveryGitHubInventory(pool,acceptanceKey);
+  const {value:inventory,inventoryDigest}=await currentRecoveryGitHubInventory(pool,acceptanceKey);
+  for(const saved of inventory.repositories){
+    if(!inspect)return refuse();
+    const observed=recoveryGitHubObservation.parse(await inspect(saved.repository));
+    if(canonicalDigest(observed)!==saved.observationDigest)return refuse();
+  }
   if(inventory.repositories.every(value=>value.kind==="matched"&&!value.issues.length)){
-    for(const saved of inventory.repositories){
-      if(!inspect)return refuse();
-      const observed=recoveryGitHubObservation.parse(await inspect(saved.repository));
-      if(canonicalDigest(observed)!==saved.observationDigest)return refuse();
-    }
-    return {kind:"matched" as const,inventoryDigest:canonicalDigest(inventory)};
+    return {kind:"matched" as const,inventoryDigest};
   }
   const saved=await latestRecoveryGitHubReview(pool,acceptanceKey,"resolution");
   if(!saved||!inspect)return refuse();
-  const value=resolution.parse(saved);
-  if(value.acceptanceKey!==acceptanceKey || canonicalDigest(await reviewedJobs(pool,acceptanceKey,value,inspect))!==canonicalDigest(value.stoppedJobIds))return refuse();
+  const value=resolution.parse(saved.receipt);
+  if(value.acceptanceKey!==acceptanceKey || value.inventoryDigest!==inventoryDigest)return refuse();
   return {kind:"resolved" as const,inventoryDigest:value.inventoryDigest,resolution:value};
 }
 
-export async function settleRecoveryGitHubResolution(db:PoolClient,acceptanceKey:string,value:Awaited<ReturnType<typeof requireResolvedRecoveryGitHub>>) {
-  const inventory=await currentRecoveryGitHubInventory(db,acceptanceKey);
-  if(canonicalDigest(inventory)!==value.inventoryDigest)return refuse();
-  if(value.kind==="matched")return;
-  const saved=await latestRecoveryGitHubReview(db,acceptanceKey,"resolution");
-  if(!saved||canonicalDigest(saved)!==canonicalDigest(value.resolution))return refuse();
+export async function settleRecoveryGitHubResolution(db:PoolClient,acceptanceKey:string,value:Awaited<ReturnType<typeof requireResolvedRecoveryGitHub>>,
+  stoppedJobIds:readonly string[]) {
+  const {inventoryDigest}=await currentRecoveryGitHubInventory(db,acceptanceKey);
+  if(inventoryDigest!==value.inventoryDigest)return refuse();
+  if(value.kind==="resolved"){
+    const saved=await latestRecoveryGitHubReview(db,acceptanceKey,"resolution");
+    if(!saved||canonicalDigest(saved.receipt)!==canonicalDigest(value.resolution))return refuse();
+  }
   // Called before clearing the SQL hold. Reservation writes require the operator
   // and become visible atomically with the activation and job state events.
   await db.query(`INSERT INTO birbcrew_ts.recovery_reserved_jobs(job_id,generation,acceptance_key,inventory_digest)
     SELECT unnest($1::uuid[]),generation,$2,$3 FROM birbcrew_ts.recovery_control WHERE singleton
-    ON CONFLICT(job_id) DO NOTHING`,[value.resolution.stoppedJobIds,acceptanceKey,value.inventoryDigest]);
+    ON CONFLICT(job_id) DO NOTHING`,[stoppedJobIds,acceptanceKey,value.inventoryDigest]);
 }
 
 export async function stopRecoveryGitHubJobs(db:PoolClient,jobIds:readonly string[]) {

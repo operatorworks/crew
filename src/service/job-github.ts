@@ -164,7 +164,7 @@ export class JobGitHub {
   async collectWatch(input: unknown) {
     return collectGitHubWatch(input, (path, validator) => this.invoke("GET",path,null,"refuse",{validator}));
   }
-  private nextPage(link: string | null,path: string,page: number) {
+  private nextPage(link: string | null,path: string,page: number,alias?: string) {
     if (!link) return false;
     const links = link.split(",").map(part => /^\s*<([^<>]+)>;\s*rel="(next|prev|first|last)"\s*$/.exec(part));
     if (links.some(value => !value)) throw conflict();
@@ -174,6 +174,7 @@ export class JobGitHub {
     const target = new URL(next[0]?.[1] ?? ""), expected = new URL(`https://api.github.com${path}`);
     expected.searchParams.set("page",String(page + 1));
     target.searchParams.sort(); expected.searchParams.sort();
+    if(alias!==undefined && target.pathname===alias)target.pathname=expected.pathname;
     if (target.href !== expected.href) throw conflict();
     if (page >= maximumPages) throw new GitHubBrokerRefused("github_read_limit");
     return true;
@@ -208,7 +209,7 @@ export class JobGitHub {
     const value = repositoryNumber.parse(input), pull = githubPull.parse((await this.invoke("GET",`/repos/${githubRepositoryName(value.repository)}/pulls/${value.number}`)).body);
     if (pull.number !== value.number || !githubPullBinding(pull,value.repository)) throw conflict(); return pull;
   }
-  private async pages<Schema extends z.ZodType>(path: string, item: Schema) {
+  private async pages<Schema extends z.ZodType>(path: string, item: Schema,alias?: string) {
     const observations: z.output<Schema>[] = []; let bytes = 0;
     for (let page = 1;;page++) {
       const target = new URL(`https://api.github.com${path}`); target.searchParams.set("page", String(page));
@@ -216,7 +217,7 @@ export class JobGitHub {
       bytes += Buffer.byteLength(JSON.stringify(values));
       if (bytes > 3 * 1024 ** 2) throw new GitHubBrokerRefused("github_read_limit");
       observations.push(...values);
-      if (!this.nextPage(result.link, path, page)) return observations;
+      if (!this.nextPage(result.link, path, page,alias)) return observations;
     }
   }
   async pulls(input: unknown) {
@@ -254,11 +255,13 @@ export class JobGitHub {
     for(const pull of candidates){
       const replies=[];
       if(pull.user.id===principal.id && pull.head.repo?.id===repository.id && pull.head.ref.startsWith("codex/crew-")){
-        const comments=await this.comments({repository:selected,number:pull.number});
+        const path=`/issues/${pull.number}/comments`;
+        const comments=await this.pages(`/repos/${name}${path}?per_page=100&page=1`,githubConversationComment,
+          `/repositories/${repository.id}${path}`);
         if(new Set(comments.map(value=>value.id)).size!==comments.length ||
           comments.some(value=>!githubCommentBinding(value,selected,pull.number)))throw conflict();
         for(const comment of comments){
-          if(comment.user.id!==principal.id || !comment.body.includes("crew-job:"))continue;
+          if(comment.user.id!==principal.id)continue;
           if(++replyCount>6400)throw new GitHubBrokerRefused("github_read_limit");
           replies.push({id:comment.id,marker:markerFor(comment.body),contentDigest:canonicalDigest(githubCompactCommentFor(comment))});
         }

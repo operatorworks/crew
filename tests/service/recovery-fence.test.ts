@@ -44,6 +44,19 @@ test('lost selection replies replay without another ownership move',async t=>{
  assert.equal((await f.fence.observeOwnership(f.installation)).epoch,0);
 });
 
+test('an older restore cannot forget externally retained stopped job IDs',async t=>{
+ const f=await fixture(t),generation=randomUUID(),target=randomUUID(),later=randomUUID(),older=randomUUID(),lost=randomUUID();
+ await f.fence.hold(f.installation,f.source,generation);await f.fence.seal(f.installation,f.source,generation);
+ await f.fence.transfer(f.installation,f.source,target,generation,1);
+ assert.deepEqual(await f.fence.retainStoppedJobs(f.installation,target,generation,[lost]),[lost]);
+ await f.fence.activate(f.installation,target,generation);
+ const fence=new FileRecoveryFence(f.directory);
+ await fence.selectRestoreGeneration({expected:await fence.observeOwnership(f.installation),generation:older});
+ await fence.transfer(f.installation,target,later,older,2);
+ await assert.rejects(fence.retainStoppedJobs(f.installation,target,generation,[randomUUID()]),/fenced/);
+ assert.deepEqual(await fence.retainStoppedJobs(f.installation,later,older,[]),[lost]);
+});
+
 test('a stale selection cannot replace another hold or an ownership cycle',async t=>{
  const f=await fixture(t),generation=randomUUID();
  const beforeHold=await f.fence.observeOwnership(f.installation);

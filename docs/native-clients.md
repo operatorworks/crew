@@ -160,11 +160,17 @@ The explicitly authorized 2026-12-08 live run also passed with five model
 requests and a confirmed local edit/test/diff result; its redacted receipt is
 linked from the proof guide.
 
-Designated disposable GitHub publication, real cloud deployment,
-phone HTTPS access, signed physical-device notifications and second-Droplet
-release drill require their operator environment and concrete authorization.
-They remain unqualified. No production readiness claim follows from local VM
-or simulator fixtures.
+The designated private GitHub fixture passed live issue read, exact-head draft
+publication and readback, and refusal to publish the same draft twice. The
+workspace edit, test and branch push for that check ran from the disposable
+checkout. The controlled repair journey exercises the automated controller.
+
+The DigitalOcean sandbox used two Ubuntu 24.04 Droplets with independent
+volumes and public DNS names. Release `09936673` installed twice on each host.
+An external HTTPS client validated both certificates, saw the HTTP-to-HTTPS
+redirect, and received a 401 for an unauthenticated job request. Both gateways
+listened only on loopback. Physical-device HTTPS, signed-device APNs and the
+coordinated second-Droplet restore remain release checks.
 
 Authentication and permission changes require human review before merge, as
 documented in the repository README.

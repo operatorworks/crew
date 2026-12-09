@@ -9,21 +9,37 @@ import { githubCompactPullFor } from "../../src/service/job-github-contract.ts";
 import type { recoveryGitHubObservation } from "../../src/service/recovery-github-contract.ts";
 import type { z } from "zod";
 import { JobCommands } from "../../src/service/job-commands.ts";
+import { parseCodingCheckpoint } from "../../src/service/pi-coding-state.ts";
 
 const repository={host:"github.com",owner:"owned-fixture",name:"repository"};
-async function fixture(t:Parameters<typeof controllerFixture>[0], options: {forged?: boolean; withoutInventory?: boolean} = {}) {
+async function fixture(t:Parameters<typeof controllerFixture>[0], options: {
+  forged?: boolean; withoutInventory?: boolean; sameRepository?:boolean; withProposal?:boolean;
+} = {}) {
   const db=await controllerFixture(t);await db.controller().tick(db.key,db.context);
   const commandId=randomUUID();
   await db.auth.within(db.actor.header,(connection,actor)=>db.jobs.admit(connection,actor,db.key.jobId,
     {commandId,action:{kind:"message",text:"Inspect https://github.com/owned-fixture/repository/issues/1"}}));
   await db.store.transaction(connection=>new JobCommands().applyMessage(connection,{...db.key,commandId}));
   assert.equal((await db.store.transaction(connection=>new JobPublication().prepareRepository(connection,{...db.key,repository,transport:"ssh"}))).kind,"bound");
-  const untouched=randomUUID(),member=(await db.job()).memberId;
+  const untouched=randomUUID(),createCommand=randomUUID(),member=(await db.job()).memberId;
   await db.auth.within(db.actor.header,(connection,actor)=>db.jobs.create(connection,actor,member,
-    {commandId:randomUUID(),jobId:untouched,title:"Unaffected",text:"Stay local"}));
-  const lost=randomUUID(),plan=[{repository,repositoryId:2,principalId:1,jobs:[{jobId:db.key.jobId,branch:`codex/crew-${db.key.jobId}`,commit:null,pulls:[]}]}];
+    {commandId:createCommand,jobId:untouched,title:"Unaffected",text:options.sameRepository
+      ?"Inspect https://github.com/owned-fixture/repository/issues/2":"Stay local"}));
+  const jobs=[{jobId:db.key.jobId,branch:`codex/crew-${db.key.jobId}`,commit:null,pulls:[]}];
+  if(options.sameRepository){
+    const key={ownerId:db.key.ownerId,jobId:untouched}, commands=new JobCommands();
+    const {model}=parseCodingCheckpoint(await db.readCheckpoint());
+    await db.store.transaction(async connection=>{
+      await commands.initialize(connection,key,model);
+      await commands.applyMessage(connection,{...key,commandId:createCommand});
+    });
+    assert.equal((await db.store.transaction(connection=>new JobPublication().prepareRepository(connection,{...key,repository,transport:"ssh"}))).kind,"bound");
+    jobs.push({jobId:untouched,branch:`codex/crew-${untouched}`,commit:null,pulls:[]});
+  }
+  const lost=randomUUID(),plan=[{repository,repositoryId:2,principalId:1,jobs}];
   const observed:z.infer<typeof recoveryGitHubObservation>={repository:{id:2,full_name:"owned-fixture/repository",html_url:"https://github.com/owned-fixture/repository",default_branch:"main"},
-    principal:{id:1,login:"owned-fixture"},branches:[{ref:`refs/heads/codex/crew-${lost}`,object:{type:"commit",sha:"a".repeat(40)}}],pulls:[]};
+    principal:{id:1,login:"owned-fixture"},branches:[lost,db.key.jobId].map(id=>({
+      ref:`refs/heads/codex/crew-${id}`,object:{type:"commit",sha:"a".repeat(40)}})),pulls:[]};
   const forgedLost=randomUUID();
   if(options.forged){
     // The same-repository ref must never stop an existing job without a matching binding.
@@ -39,6 +55,16 @@ async function fixture(t:Parameters<typeof controllerFixture>[0], options: {forg
   }
   let reads=0;
   const inspect=async()=>{reads++;return observed;};
+  if(options.withProposal){
+    const checkpoint=parseCodingCheckpoint(await db.readCheckpoint());
+    assert.equal(checkpoint.pending,null);
+    const proposal={role:"assistant",timestamp:Date.now(),api:checkpoint.model.api,provider:checkpoint.model.provider,model:checkpoint.model.id,
+      content:[{type:"toolCall",id:"captured-unstarted",name:"run_command",arguments:{command:"false",purpose:"test",cwd:"."}}],
+      usage:{input:0,output:0,cacheRead:0,cacheWrite:0,totalTokens:0,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}},
+      stopReason:"toolUse",thinkingLevel:"off"};
+    const pending=parseCodingCheckpoint({...checkpoint,pending:{proposal,slots:[{kind:"proposed",toolName:"run_command",nativeCallId:"captured-unstarted"}]}});
+    await db.pool.query("UPDATE birbcrew_ts.job_episodes SET checkpoint=$2 WHERE episode_id=$1",[checkpoint.episodeId,JSON.stringify(pending)]);
+  }
   const f=await controlledRestore(t,db.pool);await f.accept();const history=await f.historyBinding();
   await f.recovery.bindRestoredHistory(history,async()=>history.observations);
   const inventory=options.withoutInventory?null:await f.recovery.inventoryRestoredGitHub(plan,inspect);
@@ -47,7 +73,7 @@ async function fixture(t:Parameters<typeof controllerFixture>[0], options: {forg
 }
 
 test("explicit retention stops affected jobs, reserves lost IDs and preserves checkpoints and unrelated intent",async t=>{
-  const f=await fixture(t),before=await f.readCheckpoint();
+  const f=await fixture(t,{sameRepository:true}),before=await f.readCheckpoint();
   const local=await f.store.transaction(db=>f.jobs.get(db,f.key.ownerId,f.untouched));
   const receipt=await f.recovery.resolveRestoredGitHub(f.request,f.inspect);
   assert.deepEqual(receipt.stoppedJobIds,[f.key.jobId,f.lost].sort());
@@ -81,7 +107,12 @@ test("a changed observation or inventory invalidates the operator decision befor
   assert.equal((await f.job()).desired,"running");
   const updated=await f.recovery.inventoryRestoredGitHub(f.request.plan,f.inspect);
   await assert.rejects(f.recovery.resume(f.hooks,f.manifest,f.inspect),/remote resolution/);
-  await f.recovery.resolveRestoredGitHub({...f.request,inventoryDigest:updated.inventoryDigest},f.inspect);
+  f.observed.branches[0].object.sha="a".repeat(40);
+  const returned=await f.recovery.inventoryRestoredGitHub(f.request.plan,f.inspect);
+  assert.notEqual(returned.inventoryDigest,f.request.inventoryDigest);
+  assert.notEqual(returned.inventoryDigest,updated.inventoryDigest);
+  await assert.rejects(f.recovery.resume(f.hooks,f.manifest,f.inspect),/remote resolution/);
+  await f.recovery.resolveRestoredGitHub({...f.request,inventoryDigest:returned.inventoryDigest},f.inspect);
   await f.recovery.resume(f.hooks,f.manifest,f.inspect);
   assert.equal((await f.job()).desired,"stopped");
 });
@@ -96,6 +127,20 @@ test("activation failure rolls back stopped intent and lost-ID reservations toge
   assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.recovery_reserved_jobs")).rows[0].n,0);
   await f.pool.query("DROP TRIGGER owned_activation_failure ON birbcrew_ts.coding_jobs");
   await f.recovery.resume(f.hooks,f.manifest,f.inspect);assert.equal((await f.job()).desired,"stopped");
+});
+
+test("a retained stop settles a captured proposal that had no operation",async t=>{
+  const f=await fixture(t,{withProposal:true});
+  await f.recovery.resolveRestoredGitHub(f.request,f.inspect);
+  await f.recovery.resume(f.hooks,f.manifest,f.inspect);
+  assert.equal((await f.job()).execution.kind,"stopped");
+  const checkpoint=parseCodingCheckpoint(await f.readCheckpoint()),last=checkpoint.messages.at(-1);
+  assert.equal(checkpoint.pending,null);
+  assert.equal(last?.role,"toolResult");
+  assert.equal(last.toolCallId,"captured-unstarted");
+  assert.equal(last.isError,true);
+  assert.match(last.content[0].text,/before this request ran/);
+  assert.equal((await f.pool.query("SELECT 1 FROM birbcrew_ts.job_operations WHERE native_call_id='captured-unstarted'")).rowCount,0);
 });
 
 test("application SQL cannot append a resolution or reserve identities while held",async t=>{
@@ -136,10 +181,10 @@ test("multiple large valid resolutions retain history without blocking the lates
   const expected=f.request.plan[0],job=expected.jobs[0];
   const operationId=randomUUID(),contentDigest="a".repeat(64);
   const replies=Array.from({length:4700},(_,index)=>({id:index+1,operationId,contentDigest}));
-  const pulls=Array.from({length:5},(_,index)=>({id:index+1,number:index+1,operationId,contentDigest,replies}));
+  const pulls=Array.from({length:7},(_,index)=>({id:index+1,number:index+1,operationId,contentDigest,replies}));
   const plan=[{...expected,jobs:[{...job,pulls}]}];
   const acceptance=await f.recovery.acceptedRestore();assert(acceptance);
-  assert.ok(Buffer.byteLength(JSON.stringify(plan))>3*1024**2);
+  assert.ok(Buffer.byteLength(JSON.stringify(plan))>4*1024**2);
   for(const sha of ["a","b","c"]){
     f.observed.branches[0].object.sha=sha.repeat(40);
     const latest=await f.recovery.inventoryRestoredGitHub(plan,f.inspect);
@@ -150,4 +195,16 @@ test("multiple large valid resolutions retain history without blocking the lates
   assert.equal(row.count,3);
   await f.recovery.resume(f.hooks,f.manifest,f.inspect);
   assert.equal((await f.job()).execution.kind,"stopped");
+});
+
+test("a matched inventory still installs retained IDs from the independent fence",async t=>{
+  const f=await fixture(t,{withoutInventory:true});
+  const owned=await f.fence.observeOwnership(f.manifest.installation);
+  await f.fence.retainStoppedJobs(owned.installation,owned.instance,f.manifest.generation,[f.lost,f.key.jobId]);
+  f.observed.branches=[];
+  assert.equal((await f.recovery.inventoryRestoredGitHub(f.request.plan,f.inspect)).status,"recorded");
+  await f.recovery.resume(f.hooks,f.manifest,f.inspect);
+  assert.equal((await f.job()).execution.kind,"stopped");
+  const {rows}=await f.pool.query<{job_id:string}>("SELECT job_id FROM birbcrew_ts.recovery_reserved_jobs ORDER BY job_id");
+  assert.deepEqual(rows.map(row=>row.job_id),[f.key.jobId,f.lost].sort());
 });

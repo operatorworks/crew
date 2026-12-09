@@ -94,16 +94,20 @@ test("an owned post-capture reply quarantines even if the branch and pull are un
   const comment={id:11,node_id:"IC_11",body:`PRIVATE_REPLY\n\n<!-- crew-job:${jobId} crew-operation:${commentOperation} -->`,
     user:principal,issue_url:"https://api.github.com/repos/owned-fixture/repository/issues/1",html_url:saved.html_url+"#issuecomment-11",
     created_at:stamp,updated_at:stamp};
-  let advanced=false;
+  let advanced=false, edited=false;
   const f=await ownedGitHubFixture(t,(request):Reply=>{
-    const path=new URL(request.path,"https://api.github.com").pathname;
+    const url=new URL(request.path,"https://api.github.com"),path=url.pathname;
     if(path==="/user")return {status:200,body:principal};
     if(path==="/repos/owned-fixture/repository")return {status:200,body:facts};
     if(path.includes("/matching-refs/"))return {status:200,body:[{ref:`refs/heads/codex/crew-${jobId}`,object:{type:"commit",sha}}]};
     if(path.endsWith("/pulls"))return {status:200,body:[saved]};
     assert.equal(path,"/repos/owned-fixture/repository/issues/1/comments");
     const copied={...comment,id:12,node_id:"IC_12",html_url:saved.html_url+"#issuecomment-12",user:{id:4,login:"another-user"}};
-    return {status:200,body:advanced?[comment,copied]:[copied]};
+    if(!advanced)return {status:200,body:[copied]};
+    if(url.searchParams.get("page")==="1")return {status:200,body:[copied],headers:{
+      link:'<https://api.github.com/repositories/2/issues/1/comments?per_page=100&page=2>; rel="next"'}};
+    assert.equal(url.searchParams.get("page"),"2");
+    return {status:200,body:[edited?{...comment,body:"Edited private reply"}:comment]};
   });
   const initial=await f.api.recoveryInventory(repository);
   const plan={repository,repositoryId:2,principalId:1,jobs:[{jobId,branch:`codex/crew-${jobId}`,commit:sha,
@@ -118,5 +122,9 @@ test("an owned post-capture reply quarantines even if the branch and pull are un
   const reviewed={...plan,jobs:[{...plan.jobs[0],pulls:[{...plan.jobs[0].pulls[0],replies:[known]}]}]};
   assert.equal(reconcileRecoveryGitHub(reviewed,next).kind,"matched");
   assert.deepEqual(reconcileRecoveryGitHub(reviewed,initial).issues,[{kind:"reply",identity:"1/11",reason:"missing"}]);
+  edited=true;
+  const withoutMarker=await f.api.recoveryInventory(repository);
+  assert.equal(withoutMarker.pulls[0].replies[0].marker,null);
+  assert.deepEqual(reconcileRecoveryGitHub(plan,withoutMarker).issues,[{kind:"reply",identity:"1/11",reason:"unknown_or_changed"}]);
   assert.ok(f.received.every(request=>request.method==="GET"));await f.assertClean();
 });

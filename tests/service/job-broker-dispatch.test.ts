@@ -7,8 +7,8 @@ import { BrokerWatchDispatch } from "../../src/service/job-watch-dispatch.ts";
 import { brokerDispatchConfiguration } from "../../src/service/job-broker-program-contract.ts";
 
 test("cleanup diagnostics retain bounded code locations without exception messages or private paths", () => {
-  const error = new Error("private-credential-sentinel");
-  error.stack = "private-credential-sentinel\n at hold (/private/operator/src/service/job-broker.ts:40:20)\n at cleanup (/private/operator/src/service/job-broker.ts:211:10)\n at tool (/workspace/private-repository/file.ts:9:1)";
+  const error = new Error("private-credential-sentinel\n at forged (/private/src/service/forged.ts:42:10)");
+  error.stack = `${String(error)}\n at hold (/private/operator/src/service/job-broker.ts:40:20)\n at cleanup (/private/operator/src/service/job-broker.ts:211:10)\n at tool (/workspace/private-repository/file.ts:9:1)`;
   const expected = [{ origins: ["src/service/job-broker.ts:40", "src/service/job-broker.ts:211"] }];
   assert.deepEqual(new BrokerCleanupRefused([new BrokerCleanupRefused([error])]).diagnostic(), expected);
   const many = new BrokerCleanupRefused(Array.from({ length: 100 }, () => error)).diagnostic();

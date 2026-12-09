@@ -306,7 +306,7 @@ try {
     { mode: 0o600 });
   const encryptionFailure = await readFile(base + '/encryption-failure.json', 'utf8')
     .then(value => {
-      const selected=JSON.parse(value);assert.deepEqual(selected,{version:1,remoteQuarantine:Boolean(selected.remoteQuarantine)});return selected;
+      assert.deepEqual(JSON.parse(value), {version:1});return true;
     },
       error => { if (error.code === 'ENOENT') return false; throw error; });
   if (encryptionFailure) {

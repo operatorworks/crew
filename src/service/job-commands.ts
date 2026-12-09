@@ -2,12 +2,12 @@ import { repositoryApprovalWaits } from "./job-approval-waits.ts";
 import { codingJson } from "./coding-json.ts";
 import type { PoolClient } from "pg";
 import { z } from "zod";
-import { commandReceiptSchema, createJobSchema, jobActionSchema } from "@birbcrew/client/contract";
+import { commandReceiptSchema, createJobSchema, jobActionSchema, operationIdSchema } from "@birbcrew/client/contract";
 import { JobStore } from "./job-store.ts";
 import { OperationRefused, JobOperations } from "./job-operations.ts";
 import { JobLinkedResults } from "./job-linked-results.ts";
 import { appendCodingOwnerMessage, createCodingCheckpoint, parseCodingCheckpoint, readyCodingCheckpoint,
-  requireCodingReferenceCapacity, CodingCapacityError, type CodingCheckpoint } from "./pi-coding-state.ts";
+  requireCodingReferenceCapacity, settleCodingTool, CodingCapacityError, type CodingCheckpoint } from "./pi-coding-state.ts";
 import { canonicalDigest } from "./canonical-json.ts";
 import { closeOwnerInteractions } from "./job-owner-interactions.ts";
 import { JobEpisodeBudget } from "./job-episode-budget.ts";
@@ -132,13 +132,34 @@ export class JobCommands {
   async settleRestoreStop(db: PoolClient, input: unknown) {
     const key = scope.parse(input);
     const job = await this.jobs.get(db, key.ownerId, key.jobId, true);
-    if (job.desired !== "stopped" || job.execution.kind === "recovery_required" || job.execution.kind === "stopped") return false;
+    if (job.desired !== "stopped" || job.execution.kind === "stopped") return false;
     const { rows: [reservation] } = await db.query<{inventory_digest: string}>(`SELECT inventory_digest
       FROM birbcrew_ts.recovery_reserved_jobs reserved WHERE reserved.job_id=$1
       AND NOT EXISTS(SELECT 1 FROM birbcrew_ts.job_executions WHERE job_id=$1 AND state->>'kind'<>'released')
       AND NOT EXISTS(SELECT 1 FROM birbcrew_ts.job_model_segments WHERE job_id=$1 AND state->>'kind' IN ('reserved','started'))
       AND NOT EXISTS(SELECT 1 FROM birbcrew_ts.job_commands WHERE job_id=$1 AND payload->>'kind'='stop' AND receipt->'outcome'->>'kind'='admitted')`, [key.jobId]);
     if (!reservation) return false;
+    if (job.execution.kind === "recovery_required" && !(await db.query(`SELECT 1 FROM birbcrew_ts.job_model_segments
+      WHERE owner_id=$1 AND job_id=$2 AND segment_id=$3 AND state->>'kind'='abandoned'`,
+    [key.ownerId,key.jobId,job.execution.operationId])).rowCount) return false;
+    try { await this.settled(db, key.jobId, "retained_control"); }
+    catch (error) {
+      if (!(error instanceof OperationRefused) || error.code !== "operation_busy") throw error;
+      const {rows:[unsettled]} = await db.query<{operation_id:string}>(`SELECT op.operation_id FROM birbcrew_ts.job_operations op
+        WHERE op.job_id=$1 AND op.state->>'kind' IN ('reserved','dispatched','uncertain')
+        AND NOT(op.state->>'kind'='uncertain' AND op.delivered_at IS NOT NULL AND birbcrew_ts.repository_retained_for_owner(op.job_id,op.generation))
+        ORDER BY op.created_at,op.operation_id LIMIT 1`,[key.jobId]);
+      if(unsettled)await this.jobs.transition(db,key.ownerId,key.jobId,{desired:"stopped",work:"blocked",
+        execution:{kind:"recovery_required",operationId:operationIdSchema.parse(unsettled.operation_id)}});
+      return false;
+    }
+    const original = await this.checkpoint(db, key, job.activeEpisode);
+    const approvals = await repositoryApprovalWaits(db,key,original);
+    const proposals = original?.pending?.slots.filter(slot => slot.kind==="proposed" && slot.toolName!=="ask_owner" &&
+      slot.toolName!=="record_feedback_resolution" && !approvals.some(card=>card.nativeCallId===slot.nativeCallId)) ?? [];
+    if(proposals.length && (await db.query(`SELECT 1 FROM birbcrew_ts.job_operations
+      WHERE job_id=$1 AND episode_id=$2 AND native_call_id=ANY($3::text[]) LIMIT 1`,
+    [key.jobId,job.activeEpisode,proposals.map(slot=>slot.nativeCallId)])).rowCount) return false;
     const { rows: queued } = await db.query<{operation_id: string}>(`SELECT operation_id FROM birbcrew_ts.job_operations
       WHERE owner_id=$1 AND job_id=$2 AND origin_kind='owner_linked' AND generation IS NULL AND state->>'kind'='authorized'
       ORDER BY created_at,operation_id`, [key.ownerId, key.jobId]);
@@ -147,14 +168,14 @@ export class JobCommands {
       await new JobOperations().cancelLinked(db, { ...target, inventoryDigest: reservation.inventory_digest });
       await new JobLinkedResults().deliver(db, target);
     }
-    try { await this.settled(db, key.jobId, "retained_control"); }
-    catch (error) {
-      if (error instanceof OperationRefused && error.code === "operation_busy") return false;
-      throw error;
+    // Linked result delivery can advance the checkpoint in this transaction.
+    const current = queued.length ? await this.checkpoint(db,key,job.activeEpisode) : original;
+    let closed = await closeOwnerInteractions(db, key, current, "stop");
+    if(closed){
+      for(const slot of proposals)closed=settleCodingTool(closed,{role:"toolResult",toolCallId:slot.nativeCallId,
+        toolName:slot.toolName,timestamp:Date.now(),content:[{type:"text",text:"Installation recovery stopped the job before this request ran."}],isError:true});
+      if(closed!==current)await this.saveCheckpoint(db,key,readyCodingCheckpoint(closed));
     }
-    const original = await this.checkpoint(db, key, job.activeEpisode);
-    const closed = await closeOwnerInteractions(db, key, original, "stop");
-    if (closed && closed !== original) await this.saveCheckpoint(db, key, closed);
     await this.jobs.transition(db, key.ownerId, key.jobId, { desired: "stopped", work: job.work, execution: { kind: "stopped" } });
     await db.query(`UPDATE birbcrew_ts.job_commands SET receipt=jsonb_set(receipt,'{outcome}',$3::jsonb)
       WHERE owner_id=$1 AND job_id=$2 AND receipt->'outcome'->>'kind'='admitted'`,

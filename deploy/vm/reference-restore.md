@@ -397,9 +397,18 @@ refuse activation. Refresh inventory and review a new decision when observations
 change. Decisions append to protected metadata; a later inventory cannot silently
 reuse an older decision.
 
+The inventory receipt keeps the first 64 discrepancies for each repository and
+records the total. Resolution uses the complete fresh observation. Treat all
+comments on a Crew pull request authored by the publication account as remote
+evidence, including comments whose ownership marker was edited away.
+
 Job stops, permanent ID reservations and SQL activation commit together. An
 interrupted transaction retains the SQL hold and can be retried. The database
 also rejects ID reuse and attempts to change a reserved retained job back to
 running. Device credentials cannot append decisions or remove reservations.
+Before activation, the external recovery fence durably records the stopped IDs
+in `stopped-jobs.json`. Preserve that file with the rest of the external fence
+when switching hosts. An older restore imports the retained IDs even when the
+corresponding branch or pull request is gone and the current inventory matches.
 Keep the maintenance hold and consumer inhibit until the remaining history,
 credential and service-start checks succeed.

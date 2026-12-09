@@ -8,6 +8,7 @@ export type FenceIdentity = z.infer<typeof identity>;
 const storedEpoch = z.strictObject({ epoch: z.number().int().nonnegative() });
 export const fenceObservation = identity.extend({ epoch: storedEpoch.shape.epoch });
 const restoreSelection = z.strictObject({ expected: fenceObservation, generation: z.uuid() });
+const stoppedJobs = z.array(z.uuid()).max(500000);
 export type FenceObservation = z.infer<typeof fenceObservation>;
 export type RestoreFenceSelection = z.infer<typeof restoreSelection>;
 const missing = (e: unknown) => e instanceof Error && 'code' in e && e.code === 'ENOENT';
@@ -33,6 +34,7 @@ export interface RecoveryFence {
    * and the CLI shows the operator why (it hides any other error's message). */
   transfer(installation: string, source: string, target: string, generation: string, minimumEpoch: number): Promise<number>;
   verifyActivation(installation: string, instance: string, generation: string): Promise<void>;
+  retainStoppedJobs(installation: string, instance: string, generation: string, jobs: readonly string[]): Promise<string[]>;
   activate(installation: string, instance: string, generation: string): Promise<void>;
 }
 /** Source automation needs an ownership observation before stopping services.
@@ -60,7 +62,8 @@ export class FileRecoveryFence implements RestoreRecoveryFence {
   // release never retries a transfer an earlier one made: that retry would return the stale
   // epoch, which belongs to an earlier timeline. A move from a held source takes the stored
   // epoch plus one, and acceptance raises it past every ID in the restored database.
-  private async change(run: (old: FenceIdentity | null, epoch: number) => FenceIdentity & { epoch?: number }) {
+  private async change(run: (old: FenceIdentity | null, epoch: number, syncDirectory: () => Promise<void>) =>
+    (FenceIdentity & { epoch?: number }) | Promise<FenceIdentity & { epoch?: number }>) {
     await mkdir(this.directory, {recursive:true,mode:0o700});
     const lock=join(this.directory,'lock');
     const syncDirectory=async()=>{const handle=await open(this.directory,'r');try{await handle.sync();}finally{await handle.close();}};
@@ -75,7 +78,7 @@ export class FileRecoveryFence implements RestoreRecoveryFence {
       let epoch=0;
       try { epoch=storedEpoch.parse(JSON.parse(await readFile(join(this.directory,'epoch.json'),'utf8'))).epoch; }
       catch(e) { if (!missing(e)) throw e; }
-      const {epoch:raised=epoch,...state}=run(old,epoch);
+      const {epoch:raised=epoch,...state}=await run(old,epoch,syncDirectory);
       const next=identity.parse(state);
       if (raised!==epoch) {
         if (!Number.isSafeInteger(raised)||raised<epoch) throw new Error('Fence epoch cannot fall');
@@ -144,6 +147,29 @@ export class FileRecoveryFence implements RestoreRecoveryFence {
   }
   async verifyActivation(installation:string,instance:string,generation:string) {
     await this.change(old=>{if(!old||old.installation!==installation||old.instance!==instance||old.generation!==generation) throw new Error('Instance is fenced');return old;});
+  }
+  async retainStoppedJobs(installation:string,instance:string,generation:string,jobs:readonly string[]) {
+    const pending=stoppedJobs.parse(jobs);
+    let retained:string[]=[];
+    await this.change(async(old,_epoch,syncDirectory)=>{
+      if(!old||old.installation!==installation||old.instance!==instance||old.generation!==generation||
+        !['restored','active'].includes(old.phase)) throw new RecoveryRefusedError('Instance is fenced.');
+      const path=join(this.directory,'stopped-jobs.json');
+      let previous:string[]=[];
+      try {previous=stoppedJobs.parse(JSON.parse(await readFile(path,'utf8')));}
+      catch(error){if(!missing(error))throw error;}
+      retained=stoppedJobs.parse([...new Set([...previous,...pending])].sort());
+      if(retained.length!==previous.length){
+        const temporary=join(this.directory,`.stopped-jobs-${randomUUID()}`);
+        try {
+          await writeFile(temporary,JSON.stringify(retained),{mode:0o600,flag:'wx',flush:true});
+          await rename(temporary,path);
+          await syncDirectory();
+        }finally{await rm(temporary,{force:true});}
+      }
+      return old;
+    });
+    return retained;
   }
   async activate(installation:string,instance:string,generation:string) {
     await this.change(old=>{if(!old||old.installation!==installation||old.instance!==instance||old.generation!==generation) throw new Error('Instance is fenced');return {...old,phase:'active'}; // retain generation until the next hold, allowing crash-safe retry
