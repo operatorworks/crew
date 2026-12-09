@@ -56,10 +56,12 @@ class Handler(BaseHTTPRequestHandler):
         if mode == "redirect":
             self.response(307, 0, Location=f"http://127.0.0.1:{receiver.server_port}/redirect-target")
             return
-        if mode == "body":
+        if mode == "rest" and self.path == "/body":
             self.response(200, 1048576, "application/octet-stream")
             self.wfile.write(b"x" * 8192)
-        self.wait_for_client("rest_closed")
+            self.wait_for_client("rest_body_closed")
+            return
+        self.wait_for_client("rest_headers_closed")
 
     def do_POST(self):
         cursor = self.headers.get("Last-Event-ID")

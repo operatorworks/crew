@@ -100,84 +100,87 @@ private actor StreamProgress {
     func markReceived() { received = true }
 }
 
-@Test(.timeLimit(.minutes(1))) func liveRESTRefusesRedirectWithoutContactingSecondReceiver() async throws {
-    let fixture = try await LoopbackFixture("redirect")
-    let session = CredentialSession(endpoint: fixture.endpoint, vault: FixtureVault())
-    let rest = NativeREST(session: session)
-    await #expect(throws: CrewFailure.unavailable) { _ = try await rest.snapshot(jobID: fixtureJobID) }
-    let (_, check) = try await URLSession.shared.data(from: fixture.receiver)
-    #expect((check as? HTTPURLResponse)?.statusCode == 204)
-    let records = try fixture.events()
-    #expect(records.filter { $0.kind == "request" }.map(\.authorization) == [true])
-    let receiverRequests = records.filter { $0.kind == "receiver" }
-    #expect(receiverRequests.map(\.path) == ["/check"])
-    #expect(receiverRequests.map(\.authorization) == [false])
-}
-
-@Test(.timeLimit(.minutes(1))) func liveRESTCancelsBeforeHeadersAndDuringBodyRead() async throws {
-    let headers = try await LoopbackFixture("headers")
-    let rest = NativeREST(session: CredentialSession(endpoint: headers.endpoint, vault: FixtureVault()))
-    let pending = Task { try await rest.snapshot(jobID: fixtureJobID) }
-    defer { pending.cancel() }
-    try await headers.awaitEvent("request")
-    pending.cancel()
-    await #expect(throws: CancellationError.self) { _ = try await pending.value }
-    try await headers.awaitEvent("rest_closed")
-    #expect(try headers.events().filter { $0.kind == "request" }.map(\.authorization) == [true])
-
-    let body = try await LoopbackFixture("body")
-    let url = body.endpoint.url
-    let progress = StreamProgress()
-    let reading = Task {
-        let request = HTTPRequest(method: .get, scheme: nil, authority: nil, path: "/body")
-        let (response, stream) = try await LiveRESTTransport().send(request, body: nil, baseURL: url, operationID: "job")
-        #expect(response.status.code == 200)
-        var iterator = try #require(stream).makeAsyncIterator()
-        let firstChunk = try await iterator.next()
-        #expect(firstChunk?.isEmpty == false)
-        await progress.markReceived()
-        while try await iterator.next() != nil {}
+@Suite(.serialized)
+struct AppleNetworkTests {
+    @Test(.timeLimit(.minutes(1))) func liveRESTRefusesRedirectWithoutContactingSecondReceiver() async throws {
+        let fixture = try await LoopbackFixture("redirect")
+        let session = CredentialSession(endpoint: fixture.endpoint, vault: FixtureVault())
+        let rest = NativeREST(session: session)
+        await #expect(throws: CrewFailure.unavailable) { _ = try await rest.snapshot(jobID: fixtureJobID) }
+        let (_, check) = try await URLSession.shared.data(from: fixture.receiver)
+        #expect((check as? HTTPURLResponse)?.statusCode == 204)
+        let records = try fixture.events()
+        #expect(records.filter { $0.kind == "request" }.map(\.authorization) == [true])
+        let receiverRequests = records.filter { $0.kind == "receiver" }
+        #expect(receiverRequests.map(\.path) == ["/check"])
+        #expect(receiverRequests.map(\.authorization) == [false])
     }
-    defer { reading.cancel() }
-    try await body.awaitEvent("request")
-    try await waitFor("production REST body bytes") { await progress.received }
-    reading.cancel()
-    await #expect(throws: CancellationError.self) { try await reading.value }
-    try await body.awaitEvent("rest_closed")
-}
 
-@Test(.timeLimit(.minutes(1))) func liveObservationClosesSocketsAndReplaysFromAnExpiredCursor() async throws {
-    let fixture = try await LoopbackFixture("observation")
-    let session = CredentialSession(endpoint: fixture.endpoint, vault: FixtureVault())
-    let progress = StreamProgress()
-    let watching = Task {
-        try await JobObservationConnection.watch(session: session, deviceID: fixtureDeviceID, jobID: fixtureJobID, after: nil) { _, cursor in
-            #expect(cursor == "40")
+    @Test(.timeLimit(.minutes(1))) func liveRESTCancelsBeforeHeadersAndDuringBodyRead() async throws {
+        let fixture = try await LoopbackFixture("rest")
+        let rest = NativeREST(session: CredentialSession(endpoint: fixture.endpoint, vault: FixtureVault()))
+        let pending = Task { try await rest.snapshot(jobID: fixtureJobID) }
+        defer { pending.cancel() }
+        try await fixture.awaitEvent("request")
+        pending.cancel()
+        await #expect(throws: CancellationError.self) { _ = try await pending.value }
+        try await fixture.awaitEvent("rest_headers_closed")
+        #expect(try fixture.events().filter { $0.kind == "request" }.map(\.authorization) == [true])
+
+        let url = fixture.endpoint.url
+        let progress = StreamProgress()
+        let reading = Task {
+            let request = HTTPRequest(method: .get, scheme: nil, authority: nil, path: "/body")
+            let (response, stream) = try await LiveRESTTransport().send(request, body: nil, baseURL: url, operationID: "job")
+            #expect(response.status.code == 200)
+            var iterator = try #require(stream).makeAsyncIterator()
+            let firstChunk = try await iterator.next()
+            #expect(firstChunk?.isEmpty == false)
             await progress.markReceived()
+            while try await iterator.next() != nil {}
         }
+        defer { reading.cancel() }
+        try await waitFor("production REST body bytes") { await progress.received }
+        reading.cancel()
+        await #expect(throws: CancellationError.self) { try await reading.value }
+        try await fixture.awaitEvent("rest_body_closed")
+        #expect(try fixture.events().filter { $0.kind == "request" }.map(\.path) ==
+                ["/v1/jobs/\(fixtureJobID)", "/body"])
     }
-    defer { watching.cancel() }
-    try await waitFor("first AG-UI snapshot") { await progress.received }
-    watching.cancel()
-    await #expect(throws: CancellationError.self) { try await watching.value }
-    try await fixture.awaitEvent("observer_closed")
 
-    await #expect(throws: CrewFailure.cursorExpired) {
-        try await JobObservationConnection.watch(session: session, deviceID: fixtureDeviceID, jobID: fixtureJobID, after: 40) { _, _ in
-            Issue.record("An expired cursor delivered a frame")
+    @Test(.timeLimit(.minutes(1))) func liveObservationClosesSocketsAndReplaysFromAnExpiredCursor() async throws {
+        let fixture = try await LoopbackFixture("observation")
+        let session = CredentialSession(endpoint: fixture.endpoint, vault: FixtureVault())
+        let progress = StreamProgress()
+        let watching = Task {
+            try await JobObservationConnection.watch(session: session, deviceID: fixtureDeviceID, jobID: fixtureJobID, after: nil) { _, cursor in
+                #expect(cursor == "40")
+                await progress.markReceived()
+            }
         }
+        defer { watching.cancel() }
+        try await waitFor("first AG-UI snapshot") { await progress.received }
+        watching.cancel()
+        await #expect(throws: CancellationError.self) { try await watching.value }
+        try await fixture.awaitEvent("observer_closed")
+
+        await #expect(throws: CrewFailure.cursorExpired) {
+            try await JobObservationConnection.watch(session: session, deviceID: fixtureDeviceID, jobID: fixtureJobID, after: 40) { _, _ in
+                Issue.record("An expired cursor delivered a frame")
+            }
+        }
+        try fixture.finishNextObservation()
+        let resumed = StreamProgress()
+        try await JobObservationConnection.watch(session: session, deviceID: fixtureDeviceID, jobID: fixtureJobID, after: nil) { _, cursor in
+            if cursor == "40" { await resumed.markReceived() }
+        }
+        #expect(await resumed.received)
+        try await fixture.awaitEvent("terminal_closed")
+        let requests = try fixture.events().filter { $0.kind == "request" }
+        #expect(requests.map(\.method) == ["POST", "POST", "POST"])
+        #expect(requests.map(\.path) == Array(repeating: "/v1/jobs/\(fixtureJobID)/events", count: 3))
+        #expect(requests.map(\.cursor) == [nil, "40", nil])
+        #expect(requests.map(\.authorization) == [true, true, true])
     }
-    try fixture.finishNextObservation()
-    let resumed = StreamProgress()
-    try await JobObservationConnection.watch(session: session, deviceID: fixtureDeviceID, jobID: fixtureJobID, after: nil) { _, cursor in
-        if cursor == "40" { await resumed.markReceived() }
-    }
-    #expect(await resumed.received)
-    try await fixture.awaitEvent("terminal_closed")
-    let requests = try fixture.events().filter { $0.kind == "request" }
-    #expect(requests.map(\.method) == ["POST", "POST", "POST"])
-    #expect(requests.map(\.path) == Array(repeating: "/v1/jobs/\(fixtureJobID)/events", count: 3))
-    #expect(requests.map(\.cursor) == [nil, "40", nil])
-    #expect(requests.map(\.authorization) == [true, true, true])
 }
 #endif
