@@ -200,7 +200,7 @@ export class JobRecovery {
       const operation=await operations.get(db,{ownerId:key.ownerId,operationId:job.execution.operationId});
       if(operation.origin.kind==="owner_linked")checkpoint=(await new JobLinkedResults().deliver(db,{...key,operationId:operation.operationId})).checkpoint;
     }
-    await settleStoppedCheckpoint(db, key, job.activeEpisode, checkpoint);
+    await settleStoppedCheckpoint(db, key, job.activeEpisode, checkpoint, job.execution.kind === "stopping");
   }
   /** Atomically apply one reviewed post-RPO GitHub quarantine during restore
    * activation, preserving prior work/execution metadata across supersession. */
@@ -246,9 +246,20 @@ export class JobRecovery {
     if (!saved) {
       // A model-only failure may already have completed scoped cleanup before
       // the owner chooses Stop. A released claim proves both prior boundaries;
-      // it cannot stand in for a missing proof while any effect stays unknown.
-      const { rowCount } = await db.query(`SELECT 1 FROM birbcrew_ts.job_operations WHERE job_id=$1 AND state->>'kind' IN ('reserved','dispatched','uncertain')
-        UNION ALL SELECT 1 FROM birbcrew_ts.job_model_segments WHERE job_id=$1 AND state->>'kind' IN ('reserved','started') LIMIT 1`, [key.jobId]);
+      // it cannot stand in for a missing proof while any unsettled effect stays
+      // unknown (matching recoverableLocalOperationId's settledness criteria).
+      const { rowCount } = await db.query(
+        `SELECT 1 FROM birbcrew_ts.job_operations
+           WHERE owner_id=$1 AND job_id=$2
+             AND (state->>'kind' IN ('reserved','dispatched')
+                  OR (state->>'kind'='uncertain' AND linked_successor_id IS NULL
+                      AND birbcrew_ts.job_retained_stop_command($1,$2,operation_id) IS NULL))
+         UNION ALL
+         SELECT 1 FROM birbcrew_ts.job_model_segments
+           WHERE owner_id=$1 AND job_id=$2 AND state->>'kind' IN ('reserved','started')
+             AND birbcrew_ts.job_retained_stop_command($1,$2,segment_id) IS NULL
+         LIMIT 1`,
+        [key.ownerId, key.jobId]);
       if (rowCount) throw new OperationRefused("recovery_required");
     }
     return this.jobs.transition(db, key.ownerId, key.jobId, { desired: "stopped", work: job.work, execution: { kind: "stopped" } });

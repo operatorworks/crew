@@ -118,10 +118,12 @@ def main() -> None:
     # 1. Deployment manifest schema + on-disk lockfile/runtime binary verification
     deployment_path = root / 'var/lib/crew/deployment.json'
     deployment = None
+    manifest_verified = False
     if deployment_path.is_file() and not deployment_path.is_symlink():
         try:
             deployment = validate_deployment_manifest(json.loads(deployment_path.read_text()))
             ok_disk, detail = verify_manifest_on_disk(root, deployment)
+            manifest_verified = bool(ok_disk)
             record('deployment_manifest', ok_disk, detail)
         except Exception:
             record('deployment_manifest', False, 'invalid_schema')
@@ -142,26 +144,49 @@ def main() -> None:
     else:
         record('caddy_config_allowlist_and_sse', False, 'missing_or_unrecorded')
 
-    # 3. Managed /usr/bin/gh digest + immutable executable mode (0o555) verification against runtime/gh
+    # 3. Managed /usr/bin/gh digest + exact immutable mode (0o555, no special bits) + expected owner
     gh_path = root / 'usr/bin/gh'
     expected_gh = deployment.get('managedFiles', {}).get('usr/bin/gh') if deployment else None
     runtime_gh_digest = deployment.get('tools', {}).get('gh') if deployment else None
-    if (gh_path.is_file() and not gh_path.is_symlink()
-            and (gh_path.stat().st_mode & 0o777) == 0o555
-            and expected_gh and runtime_gh_digest):
+    expected_gh_uid = 0 if root == Path('/') else os.geteuid()
+    if gh_path.is_file() and not gh_path.is_symlink() and expected_gh and runtime_gh_digest:
+        gh_st = gh_path.stat()
+        mode_and_owner_ok = ((gh_st.st_mode & 0o7777) == 0o555 and gh_st.st_uid == expected_gh_uid)
         actual_gh = file_digest(gh_path)
-        record('pinned_gh_binary', actual_gh == expected_gh and actual_gh == runtime_gh_digest)
+        record('pinned_gh_binary', mode_and_owner_ok and actual_gh == expected_gh and actual_gh == runtime_gh_digest)
     else:
         record('pinned_gh_binary', False)
 
     # 4. Live host checks (skipped in --staged mode so offline root checks are kernel-independent)
     if mode == '--live':
         def live_caddy_probe():
-            if not deployment:
-                return False, 'deployment_missing'
+            if not deployment or not manifest_verified:
+                return False, 'runtime_unverified'
             active = subprocess.run(['/usr/bin/systemctl', 'is-active', '--quiet', CADDY_SERVICE_UNIT], timeout=15).returncode == 0
             if not active:
                 return False, {'serviceActive': False}
+            pid_proc = subprocess.run(
+                ['/usr/bin/systemctl', 'show', CADDY_SERVICE_UNIT, '--property=MainPID', '--value'],
+                capture_output=True, text=True, timeout=15,
+            )
+            try:
+                main_pid = int(pid_proc.stdout.strip()) if pid_proc.returncode == 0 else 0
+            except ValueError:
+                main_pid = 0
+            if main_pid <= 0:
+                return False, {'serviceActive': True, 'processVerified': False}
+            expected_exe = (Path(deployment['runtime']) / 'caddy').resolve()
+            try:
+                actual_exe = Path(f'/proc/{main_pid}/exe').resolve()
+                argv = [arg for arg in Path(f'/proc/{main_pid}/cmdline').read_bytes().split(b'\x00') if arg]
+            except OSError:
+                return False, {'serviceActive': True, 'processVerified': False}
+            config_arg_ok = any(
+                argv[i] == b'--config' and i + 1 < len(argv) and argv[i + 1] == b'/etc/crew/public/Caddyfile'
+                for i in range(len(argv))
+            )
+            if actual_exe != expected_exe or not config_arg_ok:
+                return False, {'serviceActive': True, 'processVerified': False}
             ts_proc = subprocess.run(
                 ['/usr/bin/systemctl', 'show', '--timestamp=unix', CADDY_SERVICE_UNIT, '--property=StateChangeTimestamp', '--value'],
                 capture_output=True, text=True, timeout=15,
@@ -177,10 +202,10 @@ def main() -> None:
                     except ValueError:
                         config_loaded = False
             if not config_loaded:
-                return False, {'serviceActive': True, 'configLoadedSinceEdit': False}
+                return False, {'serviceActive': True, 'processVerified': True, 'configLoadedSinceEdit': False}
             probed = probe_live_caddy(deployment['hostname'])
             return probed['nonV1Caddy404'] and probed['v1GatewayReached401'], {
-                'serviceActive': True, 'configLoadedSinceEdit': True, **probed,
+                'serviceActive': True, 'processVerified': True, 'configLoadedSinceEdit': True, **probed,
             }
 
         safe_probe('caddy_live_allowlist_and_gateway', live_caddy_probe)
@@ -253,8 +278,8 @@ def main() -> None:
                 ))
 
                 def docker_info_probe():
-                    if not deployment:
-                        return False, 'deployment_missing'
+                    if not deployment or not manifest_verified:
+                        return False, 'runtime_unverified'
                     info = subprocess.run(
                         ['/usr/sbin/runuser', '--user', exec_account, '--', deployment['runtime'] + '/docker',
                          '-H', f'unix://{sock_path}', 'info', '--format', '{{json .}}'],

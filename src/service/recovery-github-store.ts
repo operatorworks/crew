@@ -18,12 +18,13 @@ import { reconcileRecoveryGitHub } from "./recovery-github.ts";
 import { RecoveryRefusedError } from "./recovery-fence.ts";
 
 // Conservative compact-JSON limits mirrored against SQL CHECK bounds in
-// 151-recovery-github-review.sql (8 MiB / 12800 issues on job_restore_quarantines;
-// 2 MiB on recovery_github_reviews.receipt) and readReferencePrivateJson (1 MiB).
+// 151-recovery-github-review.sql (8 MiB / 12800 issues on job_restore_quarantines,
+// 8 MiB per inventory element, and 8 MiB on recovery_github_reviews.receipt) and
+// the 6 MiB private review/plan file limit passed to readReferencePrivateJson.
 const perJobIssueByteLimit = 6 * 1024 ** 2;
-const inventoryReceiptByteLimit = 4 * 1024 ** 2;
-const reviewDraftByteLimit = 1024 ** 2;
-const reviewReceiptByteLimit = 1536 * 1024;
+const inventoryReceiptByteLimit = 6 * 1024 ** 2;
+const reviewDraftByteLimit = 6 * 1024 ** 2;
+const reviewReceiptByteLimit = 6 * 1024 ** 2;
 const binding = z.object({ jobId: recoveryUuid, repository: githubRepositorySchema });
 const receipt = z.strictObject({
   acceptanceKey: z.string().min(1).max(100),
@@ -200,8 +201,8 @@ function buildReviewArtifacts(latest: z.infer<typeof receipt>, analysis: ReturnT
     scope: "quarantine_affected_jobs_only",
   });
   // Apply each storage boundary to the exact representation it receives:
-  // draft+newline for readReferencePrivateJson (1 MiB) and stored JSON for
-  // recovery_github_reviews.receipt (2 MiB SQL CHECK with headroom).
+  // draft+newline for readReferencePrivateJson (6 MiB) and stored JSON for
+  // recovery_github_reviews.receipt (8 MiB SQL CHECK with headroom).
   if (Buffer.byteLength(JSON.stringify(draft) + "\n") > reviewDraftByteLimit) return null;
   if (Buffer.byteLength(JSON.stringify(stored)) > reviewReceiptByteLimit) return null;
   return { draft, stored };
@@ -279,16 +280,21 @@ export async function recordRecoveryGitHubInventory(pool: Pool, acceptanceKey: s
   const boundRepoSet = new Set(before.map(item => githubRepositoryName(item.repository)));
   const repositories = [];
   for (const expected of plan) {
-    const reconciled = reconcileRecoveryGitHub(expected, recoveryGitHubObservation.parse(await inspect(expected.repository)));
-    repositories.push(reconciled);
-    // Once an unbound repository's identity is confirmed by GitHub inspection,
-    // durably record it in an invalidated marker so a partial failure later in
-    // the loop cannot let a retry omit this already-verified repository.
+    const observation = recoveryGitHubObservation.parse(await inspect(expected.repository));
+    // Once an unbound repository's repository + principal identity is verified
+    // by GitHub observation, durably record it in an invalidated marker BEFORE
+    // validating refs/pulls so a duplicate-ref failure or later failure cannot
+    // let a retry omit this already-verified repository.
     const repoName = githubRepositoryName(expected.repository);
-    if (!boundRepoSet.has(repoName) && !priorRepoSet.has(repoName)) {
+    const identityVerified = observation.repository.id === expected.repositoryId
+      && observation.repository.full_name.toLowerCase() === repoName
+      && observation.principal.id === expected.principalId;
+    if (identityVerified && !boundRepoSet.has(repoName) && !priorRepoSet.has(repoName)) {
       await recordInvalidationMarker(pool, acceptanceKey, [expected.repository]);
       priorRepoSet.add(repoName);
     }
+    const reconciled = reconcileRecoveryGitHub(expected, observation);
+    repositories.push(reconciled);
   }
   if (canonicalDigest(await bindings(pool)) !== canonicalDigest(before)) return refuse();
   const value = receipt.parse({ acceptanceKey, planDigest: canonicalDigest(plan), bindingDigest: canonicalDigest(before), repositories });

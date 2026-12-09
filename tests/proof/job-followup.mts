@@ -241,7 +241,9 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
     };
     const watchController = new JobWatchController(f.store, broker);
 
-    // 1. Unchanged polls + expired coalesce cause zero actionable findings, cycles, model requests, or slots.
+    // 1. Unchanged polls + expired coalesce cause zero actionable findings, cycles,
+    // coding wakeups, model requests, or slots.
+    await f.pool.query("DELETE FROM birbcrew_ts.job_wakeups");
     const requestsBeforePolls = f.requests();
     const segmentsBeforePolls = (await f.pool.query<{ n: number }>("SELECT count(*)::int AS n FROM birbcrew_ts.job_model_segments")).rows[0].n;
     await due("poll");
@@ -255,13 +257,14 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
     assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_watch_findings WHERE classification IN ('feedback','failed_ci')")).rows[0].n, 0,
       "Self-comment (901), stale-head check (902), and pending check (903) must never become actionable findings");
     assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_watch_cycles")).rows[0].n, 0);
+    // Flush the real JobReconciler after idle polling to prove unchanged/non-actionable
+    // polls never enqueue coding work or trigger inference.
+    const idleReconciler = new JobReconciler(f.store, temporalJobWake(client));
+    assert.equal((await idleReconciler.flush()).acknowledged, 0,
+      "Idle/non-actionable PR polls must not enqueue any coding job wakeup");
     assert.equal(f.requests(), requestsBeforePolls);
     assert.equal((await f.pool.query<{ n: number }>("SELECT count(*)::int AS n FROM birbcrew_ts.job_model_segments")).rows[0].n, segmentsBeforePolls);
     assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_execution_slots WHERE job_id IS NOT NULL")).rows[0].n, 0);
-
-    // Clear any setup wakeups before step 2 so step 3 proves that admitting
-    // firstCycleId itself generates the durable job_wakeups row that drives repair.
-    await f.pool.query("DELETE FROM birbcrew_ts.job_wakeups");
 
     // 2. Inject all five actionable feeds (review body, inline comment, issue comment, failed check run, failed commit status).
     currentCollection = jobWatchCollection.parse({
@@ -491,6 +494,9 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
           if (!firstActivityInitialized) {
             firstActivityInitialized = true;
             await deferPoll();
+            const currentWatch = await f.store.transaction(db => watches.get(db, watchKey));
+            waitingTicks++;
+            return { kind: "waiting" as const, revision: currentWatch.readSequence, delayMs: proofPollIntervalMs };
           }
           const result = await watchController.tick(input);
           if (result.kind === "waiting") {

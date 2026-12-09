@@ -435,7 +435,13 @@ When `resume` activates a reviewed quarantined restore:
   (`JobWatch`) refuse quarantined jobs until the owner resolves the card with
   `retain_uncertainty_and_stop`, which transitions the job directly to
   `execution: { kind: "stopped" }` when no other unresolved execution or
-  uncertain local operation remains.
+  uncertain local operation remains. If the quarantine displaced an earlier
+  local recovery card (or another unsettled local operation/model segment
+  exists), resolving the quarantine reopens that local recovery card with its
+  original `operationId` for a separate owner decision. If a captured execution
+  row is still unreleased, the job moves to `execution: { kind: "stopping" }`
+  until the controller releases that execution and `confirmStop` settles it to
+  `stopped`.
 - Unrelated captured jobs that were not implicated by the quarantine findings
   remain unaffected and may acquire execution slots normally after activation.
 

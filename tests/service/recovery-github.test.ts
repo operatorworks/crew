@@ -65,6 +65,23 @@ test("recovery inventories post-RPO pushes and PRs, including lost jobs, without
   assert.ok(missing.issues.every(issue=>issue.reason==="missing"));
   const copied={...observation,pulls:observation.pulls.map(value=>({...value,marker:{jobId:randomUUID(),operationId:randomUUID()}}))};
   assert.equal(reconcileRecoveryGitHub(complete,copied).issues.filter(issue=>issue.kind==="pull").length,2);
+  // Fork PR whose head branch happens to share unrelated jobA's branch name MUST NOT attribute jobA.
+  const forkUnrelatedJobId = randomUUID();
+  const forkMarkerJobId = complete.jobs[0].jobId;
+  const forkPull = {
+    ...observation.pulls[0],
+    pull: {
+      ...observation.pulls[0].pull,
+      id: 99999, number: 99,
+      head: { ref: `codex/crew-${forkUnrelatedJobId}`, sha: target, repo: { id: 777777, full_name: "fork-owner/repository" } },
+    },
+    marker: { jobId: forkMarkerJobId, operationId: randomUUID() },
+  };
+  const forkReconciled = reconcileRecoveryGitHub(complete, { ...observation, pulls: [...observation.pulls, forkPull] });
+  const forkIssue = forkReconciled.issues.find(issue => issue.kind === "pull" && issue.identity === "99");
+  assert.ok(forkIssue);
+  assert.equal(forkIssue.jobIds.includes(forkUnrelatedJobId), false, "Fork PR head branch name must not quarantine an unrelated job");
+  assert.ok(forkIssue.jobIds.includes(forkMarkerJobId));
   assert.throws(()=>reconcileRecoveryGitHub({...complete,principalId:999},observation),/identity changed/);
   assert.ok(fixture.received.every(request=>request.method==="GET"));await fixture.assertClean();
 });

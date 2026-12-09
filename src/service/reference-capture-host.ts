@@ -62,15 +62,15 @@ export async function protectedRootPath(path: string, directory = false) {
   }
 }
 
-export async function readReferencePrivateJson(path: string): Promise<unknown> {
+export async function readReferencePrivateJson(path: string, maxBytes = 1024 * 1024): Promise<unknown> {
   await protectedRootPath(path);
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const metadata = await file.stat();
-    if (!metadata.isFile() || metadata.uid !== 0 || metadata.nlink !== 1 || (metadata.mode & 0o7777) !== 0o600 || metadata.size > 1024 * 1024)
+    if (!metadata.isFile() || metadata.uid !== 0 || metadata.nlink !== 1 || (metadata.mode & 0o7777) !== 0o600 || metadata.size > maxBytes)
       throw new Error("Private reference record is invalid");
-    const buffer = Buffer.alloc(1024 * 1024 + 1), { bytesRead } = await file.read(buffer, 0, buffer.length, 0);
-    if (bytesRead > 1024 * 1024) throw new Error("Private reference record exceeds its limit");
+    const buffer = Buffer.alloc(maxBytes + 1), { bytesRead } = await file.read(buffer, 0, buffer.length, 0);
+    if (bytesRead > maxBytes) throw new Error("Private reference record exceeds its limit");
     return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(buffer.subarray(0, bytesRead)));
   } finally { await file.close(); }
 }

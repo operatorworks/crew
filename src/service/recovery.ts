@@ -226,8 +226,17 @@ export class InstallationRecovery {
  }
  async schemaVersions() {
   const {control}=await this.status();
-  const {rows}=await this.pool.query<{version:number}>('SELECT version FROM birbcrew_ts.schema_versions ORDER BY version');
-  return {installationId:control.installation,versions:rows.map(row=>Number(row.version))};
+  const [{rows},{rows:[sys]}]=await Promise.all([
+   this.pool.query<{version:number}>('SELECT version FROM birbcrew_ts.schema_versions ORDER BY version'),
+   this.pool.query<{system_identifier:string}>('SELECT system_identifier::text AS system_identifier FROM pg_control_system()'),
+  ]);
+  return {
+   installationId:control.installation,
+   instanceId:control.instance,
+   recoveryPhase:control.phase,
+   systemIdentifier:sys?.system_identifier??null,
+   versions:rows.map(row=>Number(row.version)),
+  };
  }
  private async initializeFenceImpl() {const {control:c}=await this.status();if(c.phase!=='active') throw new Error('Initialize only an active installation');await this.fence.initialize(c.installation,c.instance);}
  /** Durable write barrier is established BEFORE teardown. Running requests cannot

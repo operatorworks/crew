@@ -41,7 +41,7 @@ export function reconcileRecoveryGitHub(expectedInput: unknown, observedInput: u
     if (seenPulls.has(pull.id)) throw new RecoveryRefusedError("Keep the restore held; duplicate GitHub pull request.");
     seenPulls.add(pull.id);
     const markerJobId = marker ? marker.jobId : null;
-    const headJobId = branchJobId(pull.head.ref);
+    const headJobId = pull.head.repo?.id === expected.repositoryId ? branchJobId(pull.head.ref) : null;
     const expectedPullOwners = expected.jobs.filter(knownJob => knownJob.pulls.some(known => known.id === pull.id || known.number === pull.number)).map(knownJob => knownJob.jobId);
     const job = markerJobId ? jobs.get(markerJobId) : undefined;
     const captured = job?.pulls.find(known => known.id === pull.id && known.number === pull.number);

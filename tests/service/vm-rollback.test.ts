@@ -253,6 +253,35 @@ export const operator = {
   assert.equal(replayed.status, "already_rolled_back");
   assert.equal(await readFile(eventsLog, "utf8"), eventsBeforeReplay, "Completed rollback retry must not restart services or touch systemd");
 
+  // 5e1. Operator abort directly from `prepared` (after FAIL_STOP failure):
+  // refuses when a foreign hold owns maintenance, then with its own hold clears
+  // inhibit, restarts previously active source units, releases its hold, clears active, and marks aborted!
+  const prepAbortId = randomUUID();
+  const prepAbortExec = [rollbackPy, "execute", "--root", root, "--target-commit", currentCommit,
+    "--rollback-id", prepAbortId, "--operator-module", operatorMod,
+    "--systemctl", systemctlStub, "--apparmor-parser", apparmorStub, "--test-root-override"];
+  assert.equal(spawnSync("/usr/bin/python3", prepAbortExec, { env: { ...process.env, FAIL_STOP: "1" }, encoding: "utf8" }).status, 1);
+  const prepManifestPath = join(root, "var/lib/crew/rollback", prepAbortId, "manifest.json");
+  const prepRec = JSON.parse(await readFile(prepManifestPath, "utf8"));
+  assert.equal(prepRec.phase, "prepared");
+  await maintenance.release(prepRec.maintenanceHoldId);
+  const foreignHold = randomUUID();
+  await maintenance.begin({ holdId: foreignHold, purpose: "backup" });
+  const abortForeignRefused = spawnSync("/usr/bin/python3", [rollbackPy, "abort", "--root", root,
+    "--rollback-id", prepAbortId, "--operator-module", operatorMod,
+    "--systemctl", systemctlStub, "--apparmor-parser", apparmorStub, "--test-root-override"], { encoding: "utf8" });
+  assert.equal(abortForeignRefused.status, 1, "Abort from prepared must refuse when another maintenance hold owns the installation");
+  await maintenance.release(foreignHold);
+  const prepAbortOut = JSON.parse(execFileSync("/usr/bin/python3", [rollbackPy, "abort", "--root", root,
+    "--rollback-id", prepAbortId, "--operator-module", operatorMod,
+    "--systemctl", systemctlStub, "--apparmor-parser", apparmorStub, "--test-root-override"], { encoding: "utf8" }));
+  assert.equal(prepAbortOut.status, "aborted");
+  assert.ok(prepAbortOut.restartedUnits.includes("crew-caddy.service"), "Abort from prepared must restart previously active source services");
+  assert.ok(prepAbortOut.restartedUnits.includes("crew-backup-upload.timer"), "Abort from prepared must restart previously active source timers");
+  await assert.rejects(stat(join(root, "var/lib/crew/rollback/inhibit")), "Abort from prepared must clear inhibit");
+  await assert.rejects(stat(join(root, "var/lib/crew/rollback/active")), "Abort from prepared must clear active");
+  assert.equal((await maintenance.status()).phase, "open");
+
   // 5e2. Abort recovery after abort_restarted crash with a newer backup hold active
   // completes cleanly without disturbing the newer backup hold and clears the rollback active marker!
   const abortRollbackId = randomUUID();
@@ -328,9 +357,11 @@ export const operator = {
   assert.equal(liveWithStagedRoot.status, 2);
   assert.match(liveWithStagedRoot.stderr, /--live requires root/);
 
-  // Stripping execute bits from /usr/bin/gh MUST fail pinned_gh_binary even when bytes match!
+  // Stripping execute bits OR setting setuid bit (0o4555) on /usr/bin/gh MUST fail pinned_gh_binary!
   const stagedGh = join(root, "usr/bin/gh");
   await chmod(stagedGh, 0o644);
+  assert.equal(JSON.parse(spawnSync("/bin/bash", [checkHostSh, "--staged"], { env: { ...process.env, CREW_CHECK_ROOT: root }, encoding: "utf8" }).stdout).checks.pinned_gh_binary.ok, false);
+  await chmod(stagedGh, 0o4555);
   assert.equal(JSON.parse(spawnSync("/bin/bash", [checkHostSh, "--staged"], { env: { ...process.env, CREW_CHECK_ROOT: root }, encoding: "utf8" }).stdout).checks.pinned_gh_binary.ok, false);
   await chmod(stagedGh, 0o555);
 

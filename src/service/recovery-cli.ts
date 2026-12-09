@@ -25,7 +25,7 @@ try {
  switch(command) {
  case 'maintenance-begin': if(args.length!==2) throw new Error('usage');receipt=await new InstallationMaintenance(operator.recovery.pool).begin({holdId:args[0],purpose:args[1]});break;
  case 'maintenance-release': if(args.length!==1) throw new Error('usage');receipt=await new InstallationMaintenance(operator.recovery.pool).release(args[0]);break;
- case 'maintenance-status': if(args.length) throw new Error('usage');{const [{control},st]=await Promise.all([operator.recovery.status(),new InstallationMaintenance(operator.recovery.pool).status()]);receipt={...st,installationId:control.installation};break;}
+ case 'maintenance-status': if(args.length) throw new Error('usage');{const [{control},st,{rows:[sys]}]=await Promise.all([operator.recovery.status(),new InstallationMaintenance(operator.recovery.pool).status(),operator.recovery.pool.query<{system_identifier:string}>('SELECT system_identifier::text AS system_identifier FROM pg_control_system()')]);receipt={...st,installationId:control.installation,instanceId:control.instance,recoveryPhase:control.phase,systemIdentifier:sys?.system_identifier??null};break;}
  case 'schema-versions': if(args.length) throw new Error('usage');receipt=await operator.recovery.schemaVersions();break;
  case 'initialize-fence': await operator.recovery.initializeFence();receipt={status:'initialized'};break;
  case 'hold-for-restore': if(args.length!==1) throw new Error('usage');receipt=await operator.recovery.holdForRestore(args[0],operator.hooks);break;
@@ -34,7 +34,7 @@ try {
  case 'accept-restore': if(args.length<2||args.length>3) throw new Error('usage');receipt=await operator.recovery.acceptRestore(resolve(args[0]),operator.pins,args[1],args[2]);break;
  case 'bind-restored-history': if(args.length!==1) throw new Error('usage');receipt=await bindReferenceRestoredHistory(operator.recovery,args[0]);break;
  case 'inventory-github': if(args.length<1||args.length>2||!operator.inspectGitHub)throw new Error('usage');{
-  const inv=await operator.recovery.inventoryRestoredGitHub(await readReferencePrivateJson(resolve(args[0])),operator.inspectGitHub);
+  const inv=await operator.recovery.inventoryRestoredGitHub(await readReferencePrivateJson(resolve(args[0]),6*1024*1024),operator.inspectGitHub);
   let reviewDraftWritten=false;
   if(args[1]&&inv.requiredReview){
    const outPath=resolve(args[1]);
@@ -48,7 +48,7 @@ try {
   receipt={status:inv.status,repositories:inv.repositories,inventoryDigest:inv.inventoryDigest,...(reviewDraftWritten?{reviewDraftWritten:true}:{})};
   break;}
  case 'review-github': if(args.length!==1)throw new Error('usage');
-  receipt=await operator.recovery.reviewRestoredGitHub(await readReferencePrivateJson(resolve(args[0])));break;
+  receipt=await operator.recovery.reviewRestoredGitHub(await readReferencePrivateJson(resolve(args[0]),6*1024*1024));break;
  case 'resume': if(args.length>1) throw new Error('usage');await operator.recovery.resume(operator.hooks,args[0]?await readRecoveryManifest(resolve(args[0])):null);receipt={status:'active'};break;
  case 'status': {
   const status=await operator.recovery.status();const maxAgeHours=Number(args[0]);

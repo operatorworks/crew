@@ -170,8 +170,9 @@ def validate_managed_destination(root: Path, relative: str, content: bytes, mode
         raise ValueError('A managed installation file is not a regular file')
     if destination.read_bytes() != content:
         return destination, True
-    if destination.stat().st_mode & 0o777 != mode:
-        raise ValueError('A managed installation file has unexpected permissions')
+    info = destination.stat()
+    if (info.st_mode & 0o7777) != mode or info.st_uid != os.geteuid():
+        raise ValueError('A managed installation file has unexpected permissions or ownership')
     return destination, False
 
 
@@ -184,11 +185,15 @@ def write_managed_file(root: Path, relative: str, content: bytes, mode: int = 0o
 
 
 def assert_gh_owned(root: Path, allowed_digests: set[str | None]) -> None:
-    """Ensure /usr/bin/gh under root is either absent or a regular file owned by this installation."""
+    """Ensure /usr/bin/gh under root is either absent or an owner-owned regular file matching this installation."""
     ensure_protected_directory(root, 'usr/bin', create=False)
     github = root / 'usr/bin/gh'
-    if github.is_symlink() or (github.exists() and (not github.is_file() or file_digest(github) not in allowed_digests)):
+    if github.is_symlink():
         raise ValueError('The GitHub executable path is not owned by this installation')
+    if github.exists():
+        info = github.stat()
+        if not github.is_file() or info.st_uid != os.geteuid() or file_digest(github) not in allowed_digests:
+            raise ValueError('The GitHub executable path is not owned by this installation')
 
 
 def verify_release_tree(release: Path, commit: str) -> dict:
@@ -225,8 +230,11 @@ def verify_runtime_binaries(release: Path, runtime: Path, commit: str, expected_
         raise ValueError('Deployment manifest tools inventory does not match target runtime')
     for required_bin in expected_bins:
         candidate = runtime / required_bin
-        if candidate.is_symlink() or not candidate.is_file() or (candidate.stat().st_mode & 0o777) != 0o555:
-            raise ValueError(f'Target runtime binary {required_bin} is missing or has invalid permissions')
+        if candidate.is_symlink() or not candidate.is_file():
+            raise ValueError(f'Target runtime binary {required_bin} is missing or invalid')
+        info = candidate.stat()
+        if (info.st_mode & 0o7777) != 0o555 or info.st_uid != os.geteuid():
+            raise ValueError(f'Target runtime binary {required_bin} has invalid permissions or ownership')
         actual_sha = file_digest(candidate)
         if actual_sha != recorded_bins[required_bin]:
             raise ValueError(f'Target runtime binary {required_bin} failed integrity verification')

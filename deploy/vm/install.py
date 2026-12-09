@@ -145,7 +145,8 @@ def main():
     for name, source in programs.items():
         destination = runtime / name
         if destination.exists():
-            if destination.is_symlink() or file_digest(destination) != file_digest(source) or destination.stat().st_mode & 0o777 != 0o555:
+            info = destination.stat()
+            if destination.is_symlink() or file_digest(destination) != file_digest(source) or (info.st_mode & 0o7777) != 0o555 or info.st_uid != os.geteuid():
                 raise ValueError('A versioned runtime program differs; preserve it for inspection')
         else:
             copy_file_atomic(source, destination, 0o555)

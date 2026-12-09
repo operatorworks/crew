@@ -47,7 +47,7 @@ CREATE TABLE birbcrew_ts.recovery_github_reviews (
   status text NOT NULL DEFAULT 'reviewed' CHECK(status IN ('reviewed','invalidated')),
   inventory_digest text CHECK((status='invalidated' AND inventory_digest IS NULL) OR (status='reviewed' AND inventory_digest ~ '^[a-f0-9]{64}$')),
   review_digest text CHECK((status='invalidated' AND review_digest IS NULL) OR (status='reviewed' AND review_digest ~ '^[a-f0-9]{64}$')),
-  receipt jsonb NOT NULL CHECK(jsonb_typeof(receipt)='object' AND octet_length(receipt::text)<=2097152),
+  receipt jsonb NOT NULL CHECK(jsonb_typeof(receipt)='object' AND octet_length(receipt::text)<=8388608),
   created_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
 CREATE INDEX recovery_github_reviews_latest ON birbcrew_ts.recovery_github_reviews(generation,acceptance_key,review_id DESC);
