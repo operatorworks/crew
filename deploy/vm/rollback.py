@@ -27,12 +27,14 @@ from release_layout import (
     ensure_protected_directory,
     expected_runtime_binaries,
     file_digest as digest,
+    release_paths,
     release_records,
     render_managed_files,
     sync_dir,
     validate_deployment_manifest,
     validate_managed_relative_path,
     write_atomic,
+    write_managed_file,
 )
 from service_inventory import installed_inventory, stopped_units
 
@@ -104,8 +106,8 @@ def verify_immutable_release(release: Path, runtime: Path, commit: str) -> dict:
             raise ValueError(f'Target runtime binary {required_bin} failed integrity verification')
         if required_bin in NATIVE_HELPER_BINARIES:
             release_helper = release / '.proof/bin' / required_bin
-            if release_helper.is_file() and not release_helper.is_symlink() and digest(release_helper) != actual_sha:
-                raise ValueError(f'Target native helper {required_bin} differs from immutable release tree')
+            if release_helper.is_symlink() or not release_helper.is_file() or digest(release_helper) != actual_sha:
+                raise ValueError(f'Target native helper {required_bin} is missing or differs from immutable release tree')
     return marker
 
 
@@ -207,8 +209,7 @@ def inventory_services_and_timers(inventory: dict, managed_files: dict[str, str]
 def render_target_plan(root: Path, deployment: dict, target_commit: str, target_release: Path, target_runtime: Path,
                        previous_managed: dict[str, str]) -> tuple[dict[str, tuple[bytes, int]], dict, dict]:
     """Render every managed file in memory via release_layout before mutating disk."""
-    release_path = Path('/opt/crew/releases') / target_commit
-    runtime_path = Path('/opt/crew/runtime') / target_commit / 'bin'
+    release_path, runtime_path = release_paths(target_commit)
     gh_bytes = (target_runtime / 'gh').read_bytes()
     gh_target_digest = hashlib.sha256(gh_bytes).hexdigest()
     ensure_protected_directory(root, 'usr/bin', create=False)
@@ -262,18 +263,13 @@ def switch_staged_units(root: Path, deployment: dict, target_commit: str, target
     for relative, (content, mode) in planned.items():
         parent = Path(relative).parent
         if parent != Path('.'):
-            # Track any newly created directories and their parents for fsync.
             cur = root
             for component in parent.parts:
                 nxt = cur / component
                 if not nxt.exists():
                     dirs_to_sync.add(cur)
                 cur = nxt
-            target_dir = ensure_protected_directory(root, parent, create=True)
-            dirs_to_sync.add(target_dir)
-        else:
-            dirs_to_sync.add(root)
-        write_atomic(root / relative, content, mode)
+        dirs_to_sync.add(write_managed_file(root, relative, content, mode))
 
     removed_orphans: list[str] = []
     for rel, recorded_digest in orphan_candidates:
@@ -340,6 +336,9 @@ def load_existing_rollback_record(root: Path, rollback_id: str, deployment: dict
         return manifest_path, existing
     # Strict phase-to-commit binding prevents replaying an old completed or
     # published rollback ID after another release has been staged/reinstalled.
+    stop_services = existing.get('sourceStopServices')
+    if not isinstance(stop_services, list) or not stop_services:
+        raise ValueError('Existing execute rollback record is missing sourceStopServices')
     if phase == 'prepared':
         commit_ok = (current_commit == from_commit)
     elif phase == 'cutover_started':
@@ -353,9 +352,7 @@ def load_existing_rollback_record(root: Path, rollback_id: str, deployment: dict
     return manifest_path, existing
 
 
-def create_rollback_record(root: Path, rollback_id: str, deployment: dict, target_commit: str, compat: dict, mode: str,
-                           *, stop_services: list[str] | None = None, source_timers: list[str] | None = None,
-                           active_services: list[str] | None = None, active_timers: list[str] | None = None) -> tuple[Path, dict]:
+def _init_rollback_dir(root: Path, rollback_id: str) -> Path:
     ensure_protected_directory(root, 'var/lib/crew', create=True)
     rollback_base = root / 'var/lib/crew/rollback'
     if rollback_base.is_symlink():
@@ -365,8 +362,11 @@ def create_rollback_record(root: Path, rollback_id: str, deployment: dict, targe
     if manifest_dir.is_symlink():
         raise ValueError('Rollback manifest directory cannot be a symbolic link')
     manifest_dir.mkdir(exist_ok=True, mode=0o700)
-    manifest_path = manifest_dir / 'manifest.json'
-    record: dict = {
+    return manifest_dir / 'manifest.json'
+
+
+def _base_rollback_record(rollback_id: str, deployment: dict, target_commit: str, compat: dict, mode: str) -> dict:
+    return {
         'version': 1,
         'rollbackId': rollback_id,
         'installationId': deployment['installationId'],
@@ -378,15 +378,37 @@ def create_rollback_record(root: Path, rollback_id: str, deployment: dict, targe
         'operatorAccessPreserved': True,
         'mode': mode,
     }
-    if mode == 'execute':
-        record['phase'] = 'prepared'
-        record['maintenanceHoldId'] = str(uuid.uuid4())
-        record['sourceStopServices'] = list(stop_services or [])
-        record['sourceTimers'] = list(source_timers or [])
-        record['activeServicesBeforeStop'] = list(active_services or [])
-        record['activeTimersBeforeStop'] = list(active_timers or [])
-        record['sourceManagedFiles'] = dict(deployment['managedFiles'])
+
+
+def create_stage_record(root: Path, rollback_id: str, deployment: dict, target_commit: str, compat: dict) -> tuple[Path, dict]:
+    manifest_path = _init_rollback_dir(root, rollback_id)
+    record = _base_rollback_record(rollback_id, deployment, target_commit, compat, 'stage')
     write_rollback_record(manifest_path, record)
+    sync_dir(root / 'var/lib/crew/rollback')
+    sync_dir(root / 'var/lib/crew')
+    return manifest_path, record
+
+
+def create_execute_record(root: Path, rollback_id: str, deployment: dict, target_commit: str, compat: dict,
+                          *, stop_services: list[str], source_timers: list[str],
+                          active_services: list[str], active_timers: list[str]) -> tuple[Path, dict]:
+    if not stop_services:
+        raise ValueError('Rollback execute record requires a non-empty sourceStopServices list')
+    manifest_path = _init_rollback_dir(root, rollback_id)
+    record = {
+        **_base_rollback_record(rollback_id, deployment, target_commit, compat, 'execute'),
+        'phase': 'prepared',
+        'maintenanceHoldId': str(uuid.uuid4()),
+        'sourceStopServices': list(stop_services),
+        'sourceTimers': list(source_timers),
+        'activeServicesBeforeStop': list(active_services),
+        'activeTimersBeforeStop': list(active_timers),
+        'sourceManagedFiles': dict(deployment['managedFiles']),
+    }
+    write_rollback_record(manifest_path, record)
+    # Persist both parent directory entries before acquiring the database hold.
+    sync_dir(root / 'var/lib/crew/rollback')
+    sync_dir(root / 'var/lib/crew')
     return manifest_path, record
 
 
@@ -396,8 +418,21 @@ def stop_and_verify_writers(systemctl: Path, operator_node: Path, operator_relea
     """Acquire/confirm maintenance hold, stop all recorded timers/writers, and re-verify live schemas."""
     stop_all = [*record['sourceTimers'], *record['sourceStopServices']]
     run_recovery_cli(operator_node, operator_release, 'maintenance-begin', operator_module, hold_id, 'rollback')
-    subprocess.run([str(systemctl), 'stop', *stop_all], check=True, timeout=180)
+    # Skip stopping a source-only unit whose file was already removed before a
+    # reboot during cutover_started once systemd confirms it is not-found & inactive.
+    to_stop: list[str] = []
     for unit in stop_all:
+        props = subprocess.check_output(
+            [str(systemctl), 'show', unit, '--property=LoadState', '--property=ActiveState', '--value'], text=True,
+        ).splitlines()
+        load_state = props[0].strip() if len(props) >= 1 else ''
+        active_state = props[1].strip() if len(props) >= 2 else load_state
+        if load_state == 'not-found' and active_state == 'inactive':
+            continue
+        to_stop.append(unit)
+    if to_stop:
+        subprocess.run([str(systemctl), 'stop', *to_stop], check=True, timeout=180)
+    for unit in to_stop:
         active = subprocess.check_output(
             [str(systemctl), 'show', unit, '--property=ActiveState', '--value'], text=True,
         ).strip()
@@ -463,8 +498,9 @@ def main() -> None:
         deployment = validate_deployment_manifest(json.loads(deployment_path.read_text()))
         from_commit = deployment['applicationCommit']
         current_release = root / deployment['release'].lstrip('/')
-        target_release = root / 'opt/crew/releases' / args.target_commit
-        target_runtime = root / 'opt/crew/runtime' / args.target_commit / 'bin'
+        target_release_abs, target_runtime_abs = release_paths(args.target_commit)
+        target_release = root / target_release_abs.relative_to('/')
+        target_runtime = root / target_runtime_abs.relative_to('/')
         verify_immutable_release(target_release, target_runtime, args.target_commit)
 
         if args.command in ('check', 'stage'):
@@ -489,7 +525,7 @@ def main() -> None:
             rollback_id = str(args.rollback_id or uuid.uuid4())
             existing = load_existing_rollback_record(root, rollback_id, deployment, args.target_commit, 'stage')
             if existing is None:
-                manifest_path, _ = create_rollback_record(root, rollback_id, deployment, args.target_commit, compat, 'stage')
+                manifest_path, _ = create_stage_record(root, rollback_id, deployment, args.target_commit, compat)
             else:
                 manifest_path, _ = existing
             next_deployment, _, removed = switch_staged_units(root, deployment, args.target_commit, target_release, target_runtime)
@@ -506,8 +542,9 @@ def main() -> None:
         if existing is not None:
             manifest_path, record = existing
             original_from_commit = record['fromCommit']
-            operator_release = root / 'opt/crew/releases' / original_from_commit
-            operator_node = root / 'opt/crew/runtime' / original_from_commit / 'bin/node'
+            orig_release_abs, orig_runtime_abs = release_paths(original_from_commit)
+            operator_release = root / orig_release_abs.relative_to('/')
+            operator_node = root / orig_runtime_abs.relative_to('/') / 'node'
         else:
             original_from_commit = from_commit
             operator_release = current_release
@@ -536,8 +573,8 @@ def main() -> None:
                 timer for timer in source_timers
                 if subprocess.run([str(args.systemctl), 'is-active', '--quiet', timer], timeout=15).returncode == 0
             ]
-            manifest_path, record = create_rollback_record(
-                root, rollback_id, deployment, args.target_commit, compat, 'execute',
+            manifest_path, record = create_execute_record(
+                root, rollback_id, deployment, args.target_commit, compat,
                 stop_services=stop_services, source_timers=source_timers,
                 active_services=active_services_now, active_timers=active_timers_now,
             )

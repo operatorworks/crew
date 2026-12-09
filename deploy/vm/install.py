@@ -2,7 +2,6 @@
 """Stage an immutable Crew release and render services; never start services."""
 import argparse
 import fcntl
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -20,12 +19,15 @@ from release_layout import (
     NATIVE_HELPER_BINARIES,
     build_deployment_manifest,
     ensure_protected_directory,
+    expected_runtime_binaries,
     file_digest as digest,
+    release_paths,
     release_records as records,
     render_managed_files,
     sync_dir,
     validate_hostname,
-    write_atomic,
+    write_managed_file,
+    write_release_marker,
     write_runtime_marker,
 )
 
@@ -77,7 +79,7 @@ def main():
         check=True, capture_output=True, text=True)
     commands = dict(line.split('=', 1) for line in installed.stdout.splitlines())
     node = Path(commands['node'])
-    release_path = Path('/opt/crew/releases') / args.commit
+    release_path, runtime_path = release_paths(args.commit)
     release = root / release_path.relative_to('/')
     directory('opt/crew/releases')
     if release.is_symlink():
@@ -112,16 +114,15 @@ def main():
             for path in staging.rglob('*'):
                 if not path.is_symlink():
                     path.chmod(path.stat().st_mode & 0o755)
-            marker = {'version': 1, 'commit': args.commit, 'tree': records(staging)}
-            (staging / '.release.json').write_text(json.dumps(marker, sort_keys=True) + '\n')
-            (staging / '.release.json').chmod(0o644)
+            write_release_marker(staging, args.commit)
             staging.rename(release)
-    runtime_path = Path('/opt/crew/runtime') / args.commit / 'bin'
     runtime = root / runtime_path.relative_to('/')
     directory(runtime.relative_to(root))
     programs = {name: Path(path) for name, path in commands.items() if name != 'npm'}
     for name in NATIVE_HELPER_BINARIES:
         programs[name] = release / '.proof/bin' / name
+    if sorted(programs.keys()) != expected_runtime_binaries(release):
+        raise ValueError('Installed runtime binary set does not match release pins')
     for name, source in programs.items():
         destination = runtime / name
         if destination.exists():
@@ -133,16 +134,6 @@ def main():
     write_runtime_marker(runtime, release, args.commit)
     templates = release / 'deploy/vm'
 
-    def write(relative, content, mode=0o644):
-        destination = root / relative
-        directory(destination.parent.relative_to(root))
-        if destination.is_symlink():
-            raise ValueError('A managed installation file cannot be a symbolic link')
-        if not destination.exists() or destination.read_bytes() != content:
-            write_atomic(destination, content, mode)
-        elif destination.stat().st_mode & 0o777 != mode:
-            raise ValueError('A managed installation file has unexpected permissions')
-
     # JobGitHub uses a fixed executable path inside the credential process.
     # Own that path explicitly, without replacing an unrelated system CLI.
     github = root / 'usr/bin/gh'
@@ -153,11 +144,11 @@ def main():
         templates, release_path, runtime_path, str(args.installation_id), args.hostname, (runtime / 'gh').read_bytes()
     )
     for relative, (content, mode) in planned.items():
-        write(relative, content, mode)
+        write_managed_file(root, relative, content, mode)
     manifest = build_deployment_manifest(
         str(args.installation_id), args.hostname, args.commit, release, runtime, managed_digests,
     )
-    write('var/lib/crew/deployment.json', (json.dumps(manifest, sort_keys=True, indent=2) + '\n').encode())
+    write_managed_file(root, 'var/lib/crew/deployment.json', (json.dumps(manifest, sort_keys=True, indent=2) + '\n').encode())
     sync_dir(root / 'var/lib/crew')
     print(json.dumps({'applicationCommit': args.commit, 'servicesActivated': False, 'runtimeQualified': False}))
 

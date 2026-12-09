@@ -27,6 +27,13 @@ NATIVE_HELPER_BINARIES = (
 )
 
 
+def release_paths(commit: str) -> tuple[Path, Path]:
+    """Canonical immutable release and runtime paths for a 40-hex commit SHA."""
+    if not isinstance(commit, str) or not re.fullmatch(r'[a-f0-9]{40}', commit):
+        raise ValueError('Commit must be a 40-hex SHA')
+    return Path('/opt/crew/releases') / commit, Path('/opt/crew/runtime') / commit / 'bin'
+
+
 def file_digest(path: Path) -> str:
     with path.open('rb') as stream:
         return hashlib.file_digest(stream, 'sha256').hexdigest()
@@ -66,17 +73,25 @@ def sync_dir(path: Path) -> None:
 
 
 def expected_runtime_binaries(release: Path) -> list[str]:
-    """Exact full set of pinned tool and native helper binaries expected in /opt/crew/runtime/<commit>/bin."""
+    """Exact full set of pinned tool and native helper binaries expected in /opt/crew/runtime/<commit>/bin.
+
+    Verifies that every architecture declared for a tool in pins.json exposes
+    the same command set so per-arch command drift cannot pass silently.
+    """
     pins = json.loads((release / 'deploy/vm/pins.json').read_text())
     names: set[str] = set(NATIVE_HELPER_BINARIES)
-    for tool in pins.get('tools', {}).values():
+    for tool_name, tool in pins.get('tools', {}).items():
         archives = tool.get('archives', {})
         if not archives:
             continue
-        first_arch = next(iter(archives.values()))
-        for cmd_name in first_arch.get('commands', {}):
-            if cmd_name != 'npm':
-                names.add(cmd_name)
+        arch_sets = [
+            {cmd for cmd in arch_spec.get('commands', {}) if cmd != 'npm'}
+            for arch_spec in archives.values()
+        ]
+        first = arch_sets[0]
+        if any(other != first for other in arch_sets[1:]):
+            raise ValueError(f'Tool {tool_name} in pins.json has mismatched commands across architectures')
+        names.update(first)
     return sorted(names)
 
 
@@ -115,6 +130,22 @@ def ensure_protected_directory(root: Path, relative: str | Path, *, create: bool
     return current
 
 
+def write_managed_file(root: Path, relative: str, content: bytes, mode: int = 0o644) -> Path:
+    """Shared managed-file write policy for install.py and rollback.py."""
+    rel = validate_managed_relative_path(relative)
+    destination = root / rel
+    parent = Path(rel).parent
+    if parent != Path('.'):
+        ensure_protected_directory(root, parent, create=True)
+    if destination.is_symlink():
+        raise ValueError('A managed installation file cannot be a symbolic link')
+    if not destination.exists() or destination.read_bytes() != content:
+        write_atomic(destination, content, mode)
+    elif destination.stat().st_mode & 0o777 != mode:
+        raise ValueError('A managed installation file has unexpected permissions')
+    return destination.parent
+
+
 def release_records(directory: Path) -> dict:
     """Canonical tree inventory recorded in `.release.json` by install.py and verified by rollback.py."""
     result = {}
@@ -131,6 +162,23 @@ def release_records(directory: Path) -> dict:
         else:
             raise ValueError('Unexpected release entry')
     return result
+
+
+def write_release_marker(release_dir: Path, commit: str) -> dict:
+    """Single `.release.json` writer shared by install.py and fixtures."""
+    marker = {'version': 1, 'commit': commit, 'tree': release_records(release_dir)}
+    write_atomic(release_dir / '.release.json', (json.dumps(marker, sort_keys=True, indent=2) + '\n').encode())
+    sync_dir(release_dir)
+    return marker
+
+
+def write_runtime_marker(runtime: Path, release: Path, commit: str) -> dict:
+    """Record SHA-256 digests of every expected runtime binary in `.runtime.json`."""
+    binaries = {name: file_digest(runtime / name) for name in expected_runtime_binaries(release)}
+    marker = {'version': 1, 'commit': commit, 'binaries': binaries}
+    write_atomic(runtime / '.runtime.json', (json.dumps(marker, sort_keys=True, indent=2) + '\n').encode())
+    sync_dir(runtime)
+    return marker
 
 
 def render_caddyfile(hostname: str) -> bytes:
@@ -180,6 +228,8 @@ def render_managed_files(templates: Path, release_path: Path, runtime_path: Path
         put('etc/systemd/system/' + template.name, content.encode())
 
     inventory = rendered_inventory(templates, installation_id, managed)
+    exec_uid = inventory['execution']['uid']
+    exec_unit = inventory['execution']['systemUnit']
     capture_backend_conditions = (b'[Unit]\nConditionPathExists=|!/var/lib/crew/backup-capture/inhibit\n'
                                   b'ConditionPathExists=|/run/crew-backup-capture/hold.env\n')
     for name, role in roles['services'].items():
@@ -199,7 +249,7 @@ def render_managed_files(templates: Path, release_path: Path, runtime_path: Path
     put('usr/lib/tmpfiles.d/crew-broker-scopes.conf', (templates / 'crew-broker-scopes.conf').read_bytes())
     put('etc/systemd/user/crew-docker.service',
         (templates / 'crew-docker.user-unit').read_text().replace('/opt/crew/runtime/bin', str(runtime_path)).encode())
-    put('etc/systemd/system/user@2001.service.d/crew-delegate.conf',
+    put(f'etc/systemd/system/{exec_unit}.d/crew-delegate.conf',
         capture_backend_conditions + b'[Service]\nDelegate=cpu cpuset io memory pids\n')
     put('etc/crew/public/service-inventory.json', (json.dumps(inventory, sort_keys=True, indent=2) + '\n').encode())
     put('etc/apparmor.d/crew-rootlesskit', f'''abi <abi/4.0>,
@@ -209,9 +259,9 @@ include <tunables/global>
 }}
 '''.encode())
     put('etc/crew/public/docker.json', (json.dumps({
-        'hosts': ['unix:///run/user/2001/docker.sock'],
+        'hosts': [f'unix:///run/user/{exec_uid}/docker.sock'],
         'data-root': '/var/lib/crew/execution/docker',
-        'exec-root': '/run/user/2001/docker-exec',
+        'exec-root': f'/run/user/{exec_uid}/docker-exec',
         'exec-opts': ['native.cgroupdriver=systemd'],
         'features': {'containerd-snapshotter': False},
         'log-driver': 'local', 'log-opts': {'max-size': '10m', 'max-file': '3'},
@@ -224,6 +274,7 @@ def build_deployment_manifest(installation_id: str, hostname: str, commit: str, 
                               managed_digests: dict[str, str], *, services_activated: bool = False,
                               runtime_qualified: bool = False) -> dict:
     """Single deployment.json builder shared by install.py and rollback.py."""
+    release_path, runtime_path = release_paths(commit)
     tools = {name: file_digest(runtime / name) for name in expected_runtime_binaries(release)}
     return {
         'version': 1,
@@ -231,8 +282,8 @@ def build_deployment_manifest(installation_id: str, hostname: str, commit: str, 
         'hostname': validate_hostname(hostname),
         'applicationCommit': commit,
         'lockfileSha256': file_digest(release / 'package-lock.json'),
-        'release': f'/opt/crew/releases/{commit}',
-        'runtime': f'/opt/crew/runtime/{commit}/bin',
+        'release': str(release_path),
+        'runtime': str(runtime_path),
         'tools': tools,
         'managedFiles': dict(managed_digests),
         'servicesActivated': services_activated,
@@ -240,22 +291,12 @@ def build_deployment_manifest(installation_id: str, hostname: str, commit: str, 
     }
 
 
-def write_runtime_marker(runtime: Path, release: Path, commit: str) -> dict:
-    """Record SHA-256 digests of every expected runtime binary in `.runtime.json`."""
-    binaries = {name: file_digest(runtime / name) for name in expected_runtime_binaries(release)}
-    marker = {'version': 1, 'commit': commit, 'binaries': binaries}
-    write_atomic(runtime / '.runtime.json', (json.dumps(marker, sort_keys=True, indent=2) + '\n').encode())
-    sync_dir(runtime)
-    return marker
-
-
 def validate_deployment_manifest(data: object) -> dict:
     """Validate deployment.json structure, managed-file path containment, tool/lockfile digests, and commit/release/runtime agreement."""
     if not isinstance(data, dict) or data.get('version') != 1:
         raise ValueError('Invalid deployment manifest version')
     commit = data.get('applicationCommit')
-    if not isinstance(commit, str) or not re.fullmatch(r'[a-f0-9]{40}', commit):
-        raise ValueError('Invalid applicationCommit in deployment manifest')
+    expected_release, expected_runtime = release_paths(commit)
     install_id = data.get('installationId')
     if not isinstance(install_id, str):
         raise ValueError('Invalid installationId in deployment manifest')
@@ -273,9 +314,7 @@ def validate_deployment_manifest(data: object) -> dict:
     for tool_name, tool_digest in tools.items():
         if not isinstance(tool_name, str) or not tool_name or '/' in tool_name or not isinstance(tool_digest, str) or not re.fullmatch(r'[a-f0-9]{64}', tool_digest):
             raise ValueError('Deployment manifest contains invalid tools entry')
-    expected_release = f'/opt/crew/releases/{commit}'
-    expected_runtime = f'/opt/crew/runtime/{commit}/bin'
-    if data.get('release') != expected_release or data.get('runtime') != expected_runtime:
+    if data.get('release') != str(expected_release) or data.get('runtime') != str(expected_runtime):
         raise ValueError('Deployment release/runtime paths do not match applicationCommit')
     managed = data.get('managedFiles')
     if not isinstance(managed, dict) or not managed:
@@ -308,10 +347,7 @@ if __name__ == '__main__':
     elif len(sys.argv) == 3 and sys.argv[1] == '--runtime-binaries':
         print(json.dumps(expected_runtime_binaries(Path(sys.argv[2]))))
     elif len(sys.argv) == 4 and sys.argv[1] == '--write-release-marker':
-        release_dir = Path(sys.argv[2])
-        commit = sys.argv[3]
-        marker = {'version': 1, 'commit': commit, 'tree': release_records(release_dir)}
-        write_atomic(release_dir / '.release.json', (json.dumps(marker, sort_keys=True, indent=2) + '\n').encode())
+        write_release_marker(Path(sys.argv[2]), sys.argv[3])
     elif len(sys.argv) == 5 and sys.argv[1] == '--write-runtime-marker':
         write_runtime_marker(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4])
     else:

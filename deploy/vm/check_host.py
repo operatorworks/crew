@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import pwd
+import socket
 import ssl
 import stat
 import subprocess
@@ -15,7 +16,45 @@ import sys
 sys.dont_write_bytecode = True
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
-from release_layout import render_caddyfile, validate_deployment_manifest
+from release_layout import file_digest, render_caddyfile, validate_deployment_manifest
+from service_inventory import installed_inventory
+
+
+class LoopbackSNIHTTPSConnection(http.client.HTTPSConnection):
+    """Connect to loopback Caddy (127.0.0.1:443) using the public hostname for SNI and Host."""
+
+    def connect(self) -> None:
+        raw = socket.create_connection(('127.0.0.1', self.port), self.timeout)
+        self.sock = self._context.wrap_socket(raw, server_hostname=self.host)
+
+
+def probe_live_caddy(hostname: str) -> tuple[bool, bool]:
+    """Read-only loopback HTTPS probes proving Caddy serves 404 outside /v1/* and reaches gateway on /v1/devices."""
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    non_v1_404 = False
+    v1_gateway_401 = False
+    try:
+        conn = LoopbackSNIHTTPSConnection(hostname, 443, timeout=5, context=ctx)
+        try:
+            conn.request('GET', '/', headers={'Host': hostname})
+            resp = conn.getresponse()
+            resp.read(64)
+            non_v1_404 = (resp.status == 404)
+        finally:
+            conn.close()
+        conn2 = LoopbackSNIHTTPSConnection(hostname, 443, timeout=5, context=ctx)
+        try:
+            conn2.request('GET', '/v1/devices', headers={'Host': hostname})
+            resp2 = conn2.getresponse()
+            resp2.read(256)
+            v1_gateway_401 = (resp2.status == 401)
+        finally:
+            conn2.close()
+    except Exception:
+        pass
+    return non_v1_404, v1_gateway_401
 
 
 def main() -> None:
@@ -33,7 +72,7 @@ def main() -> None:
         if not ok:
             failures.append(name)
 
-    # 1. Deployment manifest schema + commit/release/runtime agreement via shared validator
+    # 1. Deployment manifest schema + commit/release/runtime/lockfile/tools agreement
     deployment_path = root / 'var/lib/crew/deployment.json'
     deployment = None
     if deployment_path.is_file() and not deployment_path.is_symlink():
@@ -45,8 +84,7 @@ def main() -> None:
     else:
         record('deployment_manifest', False, 'missing')
 
-    # 2. Managed Caddyfile check: require exact recorded manifest digest, exact match to render_caddyfile(hostname),
-    #    and in --live mode confirm crew-caddy.service is active and rejects non-/v1/* routes with 404.
+    # 2. Managed Caddyfile check + live routing/gateway reachability probes
     caddyfile = root / 'etc/crew/public/Caddyfile'
     expected_caddy_digest = deployment.get('managedFiles', {}).get('etc/crew/public/Caddyfile') if deployment else None
     if caddyfile.is_file() and not caddyfile.is_symlink() and deployment and isinstance(expected_caddy_digest, str):
@@ -56,45 +94,39 @@ def main() -> None:
         digest_ok = (actual_digest == expected_caddy_digest)
         rendered_ok = (actual_bytes == expected_bytes)
         service_active = True
-        live_404_ok = True
+        non_v1_404 = True
+        v1_gateway_401 = True
         if mode == '--live':
             service_active = subprocess.run(['/usr/bin/systemctl', 'is-active', '--quiet', 'crew-caddy.service'], timeout=15).returncode == 0
-            live_404_ok = False
-            if service_active:
-                try:
-                    ctx = ssl.create_default_context()
-                    ctx.check_hostname = False
-                    ctx.verify_mode = ssl.CERT_NONE
-                    conn = http.client.HTTPSConnection('127.0.0.1', 443, timeout=5, context=ctx)
-                    # Override SNI via server_hostname so Caddy selects the hostname vhost on loopback.
-                    import socket
-                    raw_sock = socket.create_connection(('127.0.0.1', 443), timeout=5)
-                    conn.sock = ctx.wrap_socket(raw_sock, server_hostname=deployment['hostname'])
-                    conn.request('GET', '/', headers={'Host': deployment['hostname']})
-                    resp = conn.getresponse()
-                    resp.read(64)
-                    live_404_ok = (resp.status == 404)
-                    conn.close()
-                except Exception:
-                    live_404_ok = False
-        record('caddy_config_allowlist_and_sse', digest_ok and rendered_ok and service_active and live_404_ok,
+            non_v1_404, v1_gateway_401 = probe_live_caddy(deployment['hostname']) if service_active else (False, False)
+        record('caddy_config_allowlist_and_sse', digest_ok and rendered_ok and service_active and non_v1_404 and v1_gateway_401,
                {'renderedMatched': rendered_ok, 'digestMatched': digest_ok,
-                **({'serviceActive': service_active, 'nonV1Route404': live_404_ok} if mode == '--live' else {})})
+                **({'serviceActive': service_active, 'nonV1Route404': non_v1_404, 'v1GatewayReached401': v1_gateway_401} if mode == '--live' else {})})
     else:
         record('caddy_config_allowlist_and_sse', False, 'missing_or_unrecorded')
 
-    # 3. Managed /usr/bin/gh digest verification (always recorded even if deployment is invalid)
+    # 3. Managed /usr/bin/gh digest verification
     gh_path = root / 'usr/bin/gh'
     expected_gh = deployment.get('managedFiles', {}).get('usr/bin/gh') if deployment else None
     if gh_path.is_file() and not gh_path.is_symlink() and expected_gh:
-        with gh_path.open('rb') as stream:
-            actual_gh = hashlib.file_digest(stream, 'sha256').hexdigest()
-        record('pinned_gh_binary', actual_gh == expected_gh)
+        record('pinned_gh_binary', file_digest(gh_path) == expected_gh)
     else:
         record('pinned_gh_binary', False)
 
     # 4. Live host checks (skipped in --staged mode so offline root checks are kernel-independent)
     if mode == '--live':
+        exec_uid = 2001
+        exec_account = 'crew-execution'
+        exec_unit = 'user@2001.service'
+        if deployment:
+            try:
+                inv = installed_inventory(deployment, root=root)
+                exec_uid = int(inv['execution']['uid'])
+                exec_account = str(inv['execution']['account'])
+                exec_unit = str(inv['execution']['systemUnit'])
+            except Exception:
+                pass
+
         lsm_path = Path('/sys/kernel/security/lsm')
         lsm = lsm_path.read_text().strip() if lsm_path.is_file() else ''
         record('kernel_landlock', 'landlock' in lsm.split(','), {'lsm': lsm})
@@ -102,23 +134,25 @@ def main() -> None:
         record('kernel_cgroup_v2', cgroup_controllers.is_file())
         apparmor_enabled = Path('/sys/module/apparmor/parameters/enabled')
         record('kernel_apparmor', apparmor_enabled.is_file() and apparmor_enabled.read_text().strip() == 'Y')
+
         acct = subprocess.run(['/usr/bin/python3', '-I', str(SCRIPT_DIR / 'accounts.py'), '--root', str(root)], capture_output=True, text=True)
         record('dedicated_accounts', acct.returncode == 0)
 
-        # Check rootless Docker under UID 2001 and worker socket denial under UID 2002
-        sock = Path('/run/user/2001/docker.sock')
+        # Check rootless Docker under execution UID and worker socket denial
+        sock_path = f'/run/user/{exec_uid}/docker.sock'
+        sock = Path(sock_path)
         if sock.exists():
             st = sock.stat()
-            record('rootless_docker_socket', stat.S_ISSOCK(st.st_mode) and st.st_uid == 2001 and (st.st_mode & 0o007) == 0)
+            record('rootless_docker_socket', stat.S_ISSOCK(st.st_mode) and st.st_uid == exec_uid and (st.st_mode & 0o007) == 0)
             worker_denied = subprocess.run(
                 ['/usr/sbin/runuser', '--user', 'crew-worker', '--', '/usr/bin/python3', '-I', '-c',
-                 'import socket,sys\ns=socket.socket(socket.AF_UNIX)\ntry:\n s.connect("/run/user/2001/docker.sock");sys.exit(2)\nexcept PermissionError:\n sys.exit(0)'],
+                 f'import socket,sys\ns=socket.socket(socket.AF_UNIX)\ntry:\n s.connect({sock_path!r});sys.exit(2)\nexcept PermissionError:\n sys.exit(0)'],
                 capture_output=True, text=True, timeout=15,
             )
             record('worker_denied_docker_socket', worker_denied.returncode == 0)
             info = subprocess.run(
-                ['/usr/sbin/runuser', '--user', 'crew-execution', '--', deployment['runtime'] + '/docker',
-                 '-H', 'unix:///run/user/2001/docker.sock', 'info', '--format', '{{json .}}'],
+                ['/usr/sbin/runuser', '--user', exec_account, '--', deployment['runtime'] + '/docker',
+                 '-H', f'unix://{sock_path}', 'info', '--format', '{{json .}}'],
                 capture_output=True, text=True, timeout=30,
             ) if deployment else None
             if info and info.returncode == 0:
@@ -160,7 +194,7 @@ def main() -> None:
         except KeyError:
             worker_uid = None
         try:
-            exec_gid = grp.getgrnam('crew-execution').gr_gid
+            exec_gid = grp.getgrnam(exec_account).gr_gid
         except KeyError:
             exec_gid = None
         if etc_crew.is_symlink():
@@ -200,8 +234,8 @@ def main() -> None:
             bad_files.append('.:missing')
         record('private_config_permissions', len(bad_files) == 0, {'violations': bad_files})
 
-        # Verify systemd cgroup delegation on user@2001.service
-        deleg = subprocess.run(['/usr/bin/systemctl', 'show', 'user@2001.service', '--property=DelegateControllers', '--value'],
+        # Verify systemd cgroup delegation on execution user manager unit
+        deleg = subprocess.run(['/usr/bin/systemctl', 'show', exec_unit, '--property=DelegateControllers', '--value'],
                                capture_output=True, text=True, timeout=15)
         controllers = set(deleg.stdout.split()) if deleg.returncode == 0 else set()
         record('execution_cgroup_delegation', {'cpu', 'memory', 'pids'}.issubset(controllers), {'controllers': sorted(controllers)})

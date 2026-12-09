@@ -56,13 +56,18 @@ export async function buildFakeRelease(
     }
   }
 
+  await mkdir(join(release, ".proof/bin"), { recursive: true, mode: 0o755 });
   const runtimeBins: string[] = JSON.parse(execFileSync("/usr/bin/python3", ["-I", releaseLayoutPy, "--runtime-binaries", release], { encoding: "utf8" }));
   for (const bin of runtimeBins) {
     if (bin === opts?.dropBinary) continue;
-    if (bin === "node" && opts?.wireRealRecoveryCli) {
-      await writeFile(join(runtime, bin), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} "$@"\n`, { mode: 0o555 });
-    } else {
-      await writeFile(join(runtime, bin), `#!/bin/sh\necho ${bin}-${commit}\n`, { mode: 0o555 });
+    const content = bin === "node" && opts?.wireRealRecoveryCli
+      ? `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} "$@"\n`
+      : `#!/bin/sh\necho ${bin}-${commit}\n`;
+    await writeFile(join(runtime, bin), content, { mode: 0o555 });
+    // Mirror native helper binaries into release/.proof/bin so verify_immutable_release
+    // exercises exact release-to-runtime helper digest agreement.
+    if (bin.startsWith("job-") || bin === "member-launch") {
+      await writeFile(join(release, ".proof/bin", bin), content, { mode: 0o555 });
     }
   }
 

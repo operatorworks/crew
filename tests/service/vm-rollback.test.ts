@@ -129,7 +129,12 @@ args = sys.argv[1:]
 with open(log, "a") as f:
     f.write("systemctl:" + " ".join(args) + "\\n")
 if args and args[0] == "show":
-    print("active" if os.environ.get("FAIL_STOP") == "1" else "inactive")
+    active = "active" if os.environ.get("FAIL_STOP") == "1" else "inactive"
+    if "--property=LoadState" in args:
+        print("loaded")
+        print(active)
+    else:
+        print(active)
 elif args and args[0] == "is-active":
     unit = args[-1]
     if unit == "crew-notifications.service":

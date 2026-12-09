@@ -146,7 +146,13 @@ if(mode==='client'){
     // leaving all remote refs/PRs untouched.
     assert.ok(receipt.requiredReview);
     assert.deepEqual(receipt.requiredReview.quarantinedJobs,[state.retainedJob]);
-    assert.equal(receipt.requiredReview.acknowledgedUnmatchedIssues.length,2);
+    const lostBranch=state.branches.find(b=>b.ref.endsWith(state.lostJob));
+    const lostPull=state.pulls.find(p=>p.marker?.jobId===state.lostJob);
+    assert.ok(lostBranch&&lostPull);
+    assert.deepEqual(receipt.requiredReview.acknowledgedUnmatchedIssues,[
+      {repository,kind:'branch',identity:lostBranch.ref,reason:'unknown_or_changed',jobIds:[state.lostJob]},
+      {repository,kind:'pull',identity:String(lostPull.pull.number),reason:'unknown_or_changed',jobIds:[state.lostJob]},
+    ]);
     const unrelatedJob=transfer.jobs.find(job=>job.jobId!==state.retainedJob);assert(unrelatedJob);
     const unrelatedBefore=(await pool.query('SELECT state FROM birbcrew_ts.coding_jobs WHERE job_id=$1',[unrelatedJob.jobId])).rows[0].state;
     const review=await recovery.reviewRestoredGitHub(receipt.requiredReview);

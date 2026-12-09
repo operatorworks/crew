@@ -41,7 +41,7 @@ try {
    await protectedRootPath(dirname(outPath),true);
    const tmpPath=resolve(dirname(outPath),`.review-draft-${randomUUID()}.tmp`);
    const fd=await open(tmpPath,constants.O_WRONLY|constants.O_CREAT|constants.O_EXCL|constants.O_NOFOLLOW,0o600);
-   try{await fd.writeFile(JSON.stringify(inv.requiredReview,null,2)+'\n','utf8');await fd.sync();}
+   try{await fd.writeFile(JSON.stringify(inv.requiredReview)+'\n','utf8');await fd.sync();}
    catch(err){await fd.close().catch(()=>{});await unlink(tmpPath).catch(()=>{});throw err;}
    await fd.close();await rename(tmpPath,outPath);reviewDraftWritten=true;
   }

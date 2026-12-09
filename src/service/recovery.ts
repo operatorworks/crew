@@ -17,10 +17,7 @@ import { runtimeRegistry } from './job-runtime-contract.ts';
 import { restoredHistorySelector } from './job-restored-history-contract.ts';
 import { recordRecoveryGitHubInventory, recordRecoveryGitHubReview, requireRecoveryGitHubInventory, type RestoredGitHubActivation } from './recovery-github-store.ts';
 import type { recoveryGitHubPlan } from './recovery-github-contract.ts';
-import { cardIdSchema, operationIdSchema } from '@birbcrew/client/contract';
-import { JobStore } from './job-store.ts';
 import { JobRecovery } from './job-recovery.ts';
-import { JobWatch } from './job-watch.ts';
 export { RecoveryRefusedError } from './recovery-fence.ts';
 
 const id=z.uuid();
@@ -88,25 +85,13 @@ async function settleRestoredState(db:PoolClient,activate:()=>Promise<boolean>,r
  // Apply reviewed post-RPO remote GitHub quarantines atomically before any
  // consumer starts. Unrelated jobs remain untouched and eligible to resume.
  if(restoration.github.kind==='quarantined'&&restoration.github.quarantined.length){
-  const jobs=new JobStore(),jobRecovery=new JobRecovery(),jobWatch=new JobWatch();
+  const jobRecovery=new JobRecovery();
   for(const item of restoration.github.quarantined){
-   const quarantineId=operationIdSchema.parse(randomUUID());
-   const job=await jobs.get(db,item.ownerId,item.jobId,true);
-   const {rows:[existing]}=await db.query<{quarantine_id:string;prior_work:string;prior_execution:unknown}>(`UPDATE birbcrew_ts.job_restore_quarantines
-    SET superseded_at=clock_timestamp(),superseded_by_acceptance_key=$2
-    WHERE owner_id=$1 AND job_id=$3 AND resolved_at IS NULL AND superseded_at IS NULL
-    RETURNING quarantine_id,prior_work,prior_execution`,[item.ownerId,restoration.acceptanceKey,item.jobId]);
-   const priorWork=existing?existing.prior_work:job.work;
-   const priorExecution=existing?existing.prior_execution:job.execution;
-   await db.query(`INSERT INTO birbcrew_ts.job_restore_quarantines(quarantine_id,owner_id,job_id,acceptance_key,inventory_digest,review_digest,issues,prior_work,prior_execution)
-    VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9::jsonb)`,
-    [quarantineId,item.ownerId,item.jobId,restoration.acceptanceKey,restoration.github.inventoryDigest,restoration.github.reviewDigest,JSON.stringify(item.issues),priorWork,JSON.stringify(priorExecution)]);
-   await jobWatch.stopFencedForRestore(db,{ownerId:item.ownerId,jobId:item.jobId});
-   const {rows:openCards}=await db.query<{card_id:string;version:number}>(`UPDATE birbcrew_ts.job_cards SET closed_at=clock_timestamp()
-    WHERE owner_id=$1 AND job_id=$2 AND closed_at IS NULL AND body->>'kind'='recovery' RETURNING card_id,version`,[item.ownerId,item.jobId]);
-   for(const card of openCards)await jobs.append(db,item.ownerId,item.jobId,'system',{kind:'card_closed',cardId:cardIdSchema.parse(card.card_id),version:card.version,resolution:'expired'});
-   await jobs.transition(db,item.ownerId,item.jobId,{desired:job.desired,work:'blocked',execution:{kind:'recovery_required',operationId:quarantineId}});
-   await jobRecovery.open(db,{ownerId:item.ownerId,jobId:item.jobId});
+   await jobRecovery.quarantineForRestore(db,{
+    ownerId:item.ownerId,jobId:item.jobId,acceptanceKey:restoration.acceptanceKey,
+    inventoryDigest:restoration.github.inventoryDigest,reviewDigest:restoration.github.reviewDigest,
+    issues:item.issues,
+   });
   }
  }
  await changeDelegationControl(db,{commandId:randomUUID(),expectedRevision:(await controlState(db)).revision,scope:{kind:'global'},

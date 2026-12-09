@@ -12,6 +12,7 @@ import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { JobRecoveryResults } from "../../src/service/job-recovery-results.ts";
 import { JobOperations } from "../../src/service/job-operations.ts";
 import { JobRecovery } from "../../src/service/job-recovery.ts";
+import { JobToolRelay } from "../../src/service/job-tool-relay.ts";
 import { codingJson } from "../../src/service/coding-json.ts";
 import { recoveryFixture } from "./job-recovery-fixtures.ts";
 import { qualifyNativeCheckout, checkoutScenarios } from "./job-publication-checkout-fixture.ts";
@@ -210,7 +211,12 @@ test("acknowledged Source publication results including semantic readbacks final
     await restore.recovery.resume(restore.hooks, restore.manifest);
     let backendCalls = 0;
     const forbidden = async (): Promise<never> => { backendCalls++; throw new Error("Restored acknowledged results must not call target backends"); };
-    const relay = controlledToolRelay({ store: f.store, runtime: { dispatch: forbidden, status: forbidden, acknowledge: forbidden, progress: forbidden } });
+    const relay = new JobToolRelay({
+      history: { current: async () => ({ version: 1, installationId: randomUUID(), instanceId: randomUUID(), floor: 0, observations: [] }) } as never,
+      store: f.store,
+      runtime: { progress: forbidden },
+      effects: { dispatch: forbidden, status: forbidden, acknowledge: forbidden, readCandidateSource: forbidden, readPublicationSource: forbidden, readRetire: forbidden },
+    });
     for (const op of acked) {
       const target = { ownerId: watch.ownerId, jobId: watch.jobId, generation: Number(op.generation), operationId: op.operation_id };
       const finalized = await f.store.transaction(db => new JobOperations().finalizedResult(db, target));

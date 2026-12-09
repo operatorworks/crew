@@ -350,7 +350,10 @@ node /opt/crew/releases/COMMIT/src/service/recovery-cli.ts \
 
 Inspect the remote objects and `/etc/crew/remote-review.json` (which contains
 the exact `inventoryDigest`, `quarantinedJobs`, and `acknowledgedUnmatchedIssues`
-computed by the service):
+computed by the service; whenever an observed issue has `jobIds: []`, the
+service quarantines every captured job bound to that repository and includes all
+of them in `quarantinedJobs` alongside acknowledging the unattributed issue in
+`acknowledgedUnmatchedIssues`):
 
 ```json
 {

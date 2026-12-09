@@ -1,6 +1,7 @@
 # Native Apple clients
 
-The native-client plan is being completed on `feat/native-apple-clients-finish`.
+The native-client stack covers the service, coding runtime, Apple applications,
+shared contract/OpenAPI generation, and reference VM operations described below.
 The service, coding runtime, Apple applications, remote-restore quarantine
 reconciliation, rollback coordinator, and host verification are implemented.
 Passing a bounded fixture does not establish every production boundary; see

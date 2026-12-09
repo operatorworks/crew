@@ -122,6 +122,7 @@ test("explicit operator review quarantines affected jobs, preserves unrelated jo
 
   // Non-operator role cannot write github_reviews directly.
   const role="remote_review_"+randomUUID().replaceAll("-",""),conn=await db.pool.connect();
+  const {rows:[ctrl]}=await conn.query<{generation:string;accepted_restore_key:string}>("SELECT generation,accepted_restore_key FROM birbcrew_ts.recovery_control WHERE singleton");
   try{
     await conn.query(`CREATE ROLE ${role}`);
     await conn.query(`GRANT USAGE ON SCHEMA birbcrew_ts TO ${role}`);
@@ -129,7 +130,8 @@ test("explicit operator review quarantines affected jobs, preserves unrelated jo
     await conn.query(`GRANT USAGE,SELECT ON SEQUENCE birbcrew_ts.recovery_github_reviews_review_id_seq TO ${role}`);
     await conn.query(`SET SESSION AUTHORIZATION ${role}`);
     await assert.rejects(conn.query(`INSERT INTO birbcrew_ts.recovery_github_reviews(generation,acceptance_key,inventory_digest,review_digest,receipt)
-      SELECT generation,accepted_restore_key,repeat('a',64),repeat('b',64),'{}'::jsonb FROM birbcrew_ts.recovery_control WHERE singleton`),{code:"42501"});
+      VALUES($1,$2,$3,$4,$5::jsonb)`,[ctrl.generation,ctrl.accepted_restore_key,inv.inventoryDigest,"b".repeat(64),JSON.stringify({acceptanceKey:ctrl.accepted_restore_key,inventoryDigest:inv.inventoryDigest})]),
+      {code:"42501",message:/Remote recovery review requires the operator session/});
   }finally{
     await conn.query("RESET SESSION AUTHORIZATION");
     await conn.query(`REVOKE ALL ON SEQUENCE birbcrew_ts.recovery_github_reviews_review_id_seq FROM ${role}`);

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { Context as ActivityContext } from "@temporalio/activity";
 import { Client, Connection } from "@temporalio/client";
 import { NativeConnection, Worker } from "@temporalio/worker";
 import { brokerWatchTarget } from "../../src/service/job-watch-broker-contract.ts";
@@ -97,29 +98,14 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
 
   let dispatches = 0;
   let retirements = 0;
-  let timerDrivenOpenPolls = 0;
-  let waitingTicks = 0;
-  let lastDispatchedWaitingTick = 0;
-  let openPollsBeforeMerge: number | null = null;
+  let onDispatch: ((collection: typeof currentCollection) => typeof currentCollection) | null = null;
   const broker = {
     async watchStatus(input: unknown) {
       return { kind: "settled" as const, target: brokerWatchTarget.parse(input), observation: { kind: "complete" as const, collection: currentCollection } };
     },
     async watchDispatch(input: unknown) {
       dispatches++;
-      if (openPollsBeforeMerge === 0 && currentCollection.feeds.pull.state === "open") {
-        currentCollection = jobWatchCollection.parse({
-          ...currentCollection,
-          feeds: { ...currentCollection.feeds, pull: { ...currentCollection.feeds.pull, state: "closed", merged_at: ts2 } },
-        });
-      }
-      const returned = currentCollection;
-      if (openPollsBeforeMerge !== null && openPollsBeforeMerge > 0 && returned.feeds.pull.state === "open") {
-        assert.ok(waitingTicks > lastDispatchedWaitingTick, "Each counted open-PR poll must follow a waiting timer tick");
-        lastDispatchedWaitingTick = waitingTicks;
-        timerDrivenOpenPolls++;
-        openPollsBeforeMerge--;
-      }
+      const returned = onDispatch ? onDispatch(currentCollection) : currentCollection;
       return { kind: "settled" as const, target: brokerWatchTarget.parse(input), observation: { kind: "complete" as const, collection: returned } };
     },
     async watchRetire(input: unknown) {
@@ -266,22 +252,43 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
   assert.ok(resetCycleId);
 
   // 5. Start real Temporal codingWatch workflow on OPEN PR with nonzero pollIntervalMs,
-  // verify real Temporal TIMER_FIRED events drive EVERY counted open-PR poll before
-  // owner merge terminates the watch and cancels the queued repair cycle!
+  // verify directly from Temporal workflow history that EVERY counted open-PR poll
+  // activity was scheduled after a real TIMER_FIRED event from a prior waiting activity!
   currentCollection = jobWatchCollection.parse({ ...currentCollection, pollIntervalMs: 500 });
-  openPollsBeforeMerge = 2;
+  let openPollsRemaining = 2;
+  let firstActivityInitialized = false;
+  const countedOpenPollActivityIds: string[] = [];
+  onDispatch = (collection) => {
+    if (openPollsRemaining === 0 && collection.feeds.pull.state === "open") {
+      currentCollection = jobWatchCollection.parse({
+        ...collection,
+        feeds: { ...collection.feeds, pull: { ...collection.feeds.pull, state: "closed", merged_at: ts2 } },
+      });
+      return currentCollection;
+    }
+    if (openPollsRemaining > 0 && collection.feeds.pull.state === "open") {
+      countedOpenPollActivityIds.push(ActivityContext.current().info.activityId);
+      openPollsRemaining--;
+    }
+    return collection;
+  };
 
+  let waitingTicks = 0;
   const watchWorker = await Worker.create({
     connection: native, namespace: "default", taskQueue: jobWatchQueue,
     workflowsPath: fileURLToPath(new URL("../../src/service/job-watch-workflow.ts", import.meta.url)),
     maxConcurrentActivityTaskExecutions: 2,
     activities: {
       runWatchTick: async (input: unknown) => {
+        if (!firstActivityInitialized) {
+          firstActivityInitialized = true;
+          // Set the short waiting window inside the first activity right before
+          // controller.tick so workflow cold-start latency can never consume it.
+          await f.pool.query("UPDATE birbcrew_ts.job_watches SET next_poll_at=clock_timestamp()+interval '250 milliseconds' WHERE watch_id=$1", [f.key.watchId]);
+        }
         const result = await controller.tick(input);
         if (result.kind === "waiting") {
           waitingTicks++;
-          // Only shorten the stored deadline when >250ms away so the SQL deadline
-          // never moves past the returned wake timer.
           if (result.delayMs > 250) {
             await f.pool.query("UPDATE birbcrew_ts.job_watches SET next_poll_at=clock_timestamp()+interval '250 milliseconds' WHERE watch_id=$1", [f.key.watchId]);
             return { ...result, delayMs: 250 };
@@ -297,21 +304,27 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
     await runningWorker;
   });
 
-  // Set next_poll_at AFTER Worker.create/run with ample headroom so cold workflow
-  // startup ALWAYS hits a `waiting` tick first (shortened to 250ms by runWatchTick)
-  // and schedules a real Temporal timer before the very first open-PR poll!
-  await f.pool.query("UPDATE birbcrew_ts.job_watches SET next_poll_at=clock_timestamp()+interval '5 seconds' WHERE watch_id=$1", [f.key.watchId]);
   await f.store.transaction(db => f.jobs.wake(db, f.key.ownerId, f.key.jobId));
   const reconciler = new JobWatchReconciler(f.store, temporalJobWatchWake(client));
   assert.equal((await reconciler.flush()).acknowledged, 1);
   const handle = client.workflow.getHandle(jobWatchWorkflowId(f.key.watchId));
   await handle.result();
   const history = await handle.fetchHistory();
-  const timerFiredCount = (history.events ?? []).filter(event => Boolean(event.timerFiredEventAttributes)).length;
+  const events = history.events ?? [];
+  const timerFiredIndexes = events.map((event, idx) => event.timerFiredEventAttributes ? idx : -1).filter(idx => idx >= 0);
 
   assert.ok(waitingTicks >= 2, `Expected >=2 waiting activity results returning timer delays, saw ${waitingTicks}`);
-  assert.ok(timerFiredCount >= 2, `Expected >=2 Temporal TIMER_FIRED history events, saw ${timerFiredCount}`);
-  assert.equal(timerDrivenOpenPolls, 2, `Expected exactly 2 open-PR polls before merge poll, saw ${timerDrivenOpenPolls}`);
+  assert.equal(countedOpenPollActivityIds.length, 2, `Expected exactly 2 open-PR polls before merge poll, saw ${countedOpenPollActivityIds.length}`);
+  // Verify directly from Temporal history that each counted open-PR poll activity
+  // was scheduled AFTER a distinct preceding TIMER_FIRED event!
+  let prevScheduledIdx = -1;
+  for (const actId of countedOpenPollActivityIds) {
+    const schedIdx = events.findIndex(event => event.activityTaskScheduledEventAttributes?.activityId === actId);
+    assert.ok(schedIdx > prevScheduledIdx, `Expected ActivityTaskScheduled for open-PR poll activity ${actId}`);
+    assert.ok(timerFiredIndexes.some(tIdx => tIdx > prevScheduledIdx && tIdx < schedIdx),
+      `Open-PR poll activity ${actId} must be preceded by a real Temporal TIMER_FIRED event after previous poll`);
+    prevScheduledIdx = schedIdx;
+  }
   const finalJob = await f.store.transaction(db => f.jobs.get(db, f.key.ownerId, f.key.jobId));
   assert.equal(finalJob.work, "merged");
   const finalWatch = await f.store.transaction(db => f.watch.get(db, f.key));
