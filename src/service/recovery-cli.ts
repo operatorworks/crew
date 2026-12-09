@@ -15,7 +15,7 @@ export interface RecoveryOperator {
 const [command,modulePath,...args]=process.argv.slice(2);
 let operator:RecoveryOperator|undefined;
 try {
- if(!modulePath||!['initialize-fence','hold-for-restore','capture','verify','accept-restore','bind-restored-history','inventory-github','review-github','resume','status','maintenance-begin','maintenance-release','maintenance-status'].includes(command)) throw new Error('usage');
+ if(!modulePath||!['initialize-fence','hold-for-restore','capture','verify','accept-restore','bind-restored-history','inventory-github','review-github','resume','status','maintenance-begin','maintenance-release','maintenance-status','schema-versions'].includes(command)) throw new Error('usage');
  operator=(await import(pathToFileURL(resolve(modulePath)).href)).operator;
  if(!operator||!(operator.recovery instanceof InstallationRecovery)) throw new Error('operator');
  let receipt:unknown;
@@ -23,6 +23,7 @@ try {
  case 'maintenance-begin': if(args.length!==2) throw new Error('usage');receipt=await new InstallationMaintenance(operator.recovery.pool).begin({holdId:args[0],purpose:args[1]});break;
  case 'maintenance-release': if(args.length!==1) throw new Error('usage');receipt=await new InstallationMaintenance(operator.recovery.pool).release(args[0]);break;
  case 'maintenance-status': if(args.length) throw new Error('usage');receipt=await new InstallationMaintenance(operator.recovery.pool).status();break;
+ case 'schema-versions': if(args.length) throw new Error('usage');{const {rows}=await operator.recovery.pool.query<{version:number}>('SELECT version FROM birbcrew_ts.schema_versions ORDER BY version');receipt={versions:rows.map(row=>Number(row.version))};break;}
  case 'initialize-fence': await operator.recovery.initializeFence();receipt={status:'initialized'};break;
  case 'hold-for-restore': if(args.length!==1) throw new Error('usage');receipt=await operator.recovery.holdForRestore(args[0],operator.hooks);break;
  case 'capture': if(args.length!==1) throw new Error('usage');receipt=await operator.recovery.capture(resolve(args[0]),operator.pins,operator.hooks);break;

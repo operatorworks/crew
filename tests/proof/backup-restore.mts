@@ -124,6 +124,13 @@ test("local restore drill covers revoked devices, post-RPO GitHub quarantine, un
   }));
   assert.equal((await f.store.transaction(db => new JobRecovery().resolve(db, { ownerId: f.key.ownerId, jobId: f.key.jobId, commandId: resolveCmd }))).outcome.kind, "applied");
   assert.equal((await f.store.transaction(db => f.jobs.get(db, f.key.ownerId, f.key.jobId))).execution.kind, "stopped");
+  const { rows: [resolvedQ] } = await f.pool.query<{ resolved_at: Date | null; superseded_at: Date | null; resolution_command_id: string | null }>(
+    "SELECT resolved_at,superseded_at,resolution_command_id FROM birbcrew_ts.job_restore_quarantines WHERE quarantine_id=$1", [card.operationId]);
+  assert.ok(resolvedQ?.resolved_at, "Owner Stop must resolve the durable job_restore_quarantines row");
+  assert.equal(resolvedQ.superseded_at, null);
+  assert.equal(resolvedQ.resolution_command_id, resolveCmd);
+  assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_cards WHERE job_id=$1 AND closed_at IS NULL AND body->>'kind'='recovery'", [f.key.jobId])).rows[0].n, 0,
+    "Recovery card must be closed after owner Stop");
 
   // 9. Verify rollback compatibility check refuses an older release missing the latest applied schema.
   const { rows: appliedRows } = await f.pool.query<{ version: number }>("SELECT version FROM birbcrew_ts.schema_versions ORDER BY version");

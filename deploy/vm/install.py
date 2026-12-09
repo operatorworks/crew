@@ -16,7 +16,13 @@ import uuid
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from release_layout import file_digest as digest, release_records as records, render_managed_files
+from release_layout import (
+    NATIVE_HELPER_BINARIES,
+    ensure_protected_directory,
+    file_digest as digest,
+    release_records as records,
+    render_managed_files,
+)
 
 
 def main():
@@ -44,16 +50,7 @@ def main():
     fcntl.flock(lock_descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
     def directory(relative):
-        current = root
-        for component in Path(relative).parts:
-            current = current / component
-            if current.is_symlink():
-                raise ValueError('Managed installation directories cannot be symbolic links')
-            current.mkdir(exist_ok=True, mode=0o755)
-            info = current.stat()
-            if not current.is_dir() or info.st_uid != os.geteuid() or info.st_mode & 0o022:
-                raise ValueError('Managed installation directories require protected ownership')
-        return current
+        return ensure_protected_directory(root, relative, create=True)
 
     directory('var/lib/crew')
     for relative in ('etc/systemd/system', 'etc/systemd/user', 'etc/apparmor.d',
@@ -117,9 +114,7 @@ def main():
     runtime = root / runtime_path.relative_to('/')
     directory(runtime.relative_to(root))
     programs = {name: Path(path) for name, path in commands.items() if name != 'npm'}
-    for name in ('member-launch', 'job-workspace', 'job-runtime-launch', 'job-network-guard',
-                 'job-worker-lock', 'job-peer-credentials', 'job-broker-launch', 'job-broker-service-launch',
-                 'job-git-push-guard', 'job-git-credential'):
+    for name in NATIVE_HELPER_BINARIES:
         programs[name] = release / '.proof/bin' / name
     for name, source in programs.items():
         destination = runtime / name

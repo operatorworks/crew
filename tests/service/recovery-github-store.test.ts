@@ -248,6 +248,13 @@ test("second restore supersedes unresolved quarantine and resolving quarantine r
   assert.ok(qAll[0].superseded_at, "First unresolved quarantine must be marked superseded");
   assert.equal(qAll[1].superseded_at, null);
 
+  // While quarantined with a captured active execution, JobExecutions.acquire MUST return parked (never existing)!
+  assert.deepEqual(
+    await db.store.transaction(c => new JobExecutions().acquire(c, { ownerId: db.key.ownerId, jobId })),
+    { kind: "parked" },
+    "Quarantined job with captured active execution must still return parked from acquire",
+  );
+
   // Owner resolves the active second quarantine -> displaced local recovery card is restored!
   const owner = await enrolled(db.auth, db.key.ownerId);
   const { rows: [qCardRow] } = await db.pool.query("SELECT body FROM birbcrew_ts.job_cards WHERE job_id=$1 AND closed_at IS NULL AND body->>'kind'='recovery'", [jobId]);
@@ -267,4 +274,96 @@ test("second restore supersedes unresolved quarantine and resolving quarantine r
   const { rows: [localCardRow] } = await db.pool.query("SELECT body FROM birbcrew_ts.job_cards WHERE job_id=$1 AND closed_at IS NULL AND body->>'kind'='recovery'", [jobId]);
   assert.ok(localCardRow, "Displaced local recovery card must be re-opened");
   assert.equal(recoveryCardSchema.parse(localCardRow.body).operationId, localSegId);
+});
+
+test("conflicting cross-repo ref stays unmatched without quarantining clean job, review retry is idempotent, and unresolved execution never synthesizes stopped", async t => {
+  const db = await controllerFixture(t);
+  await db.controller().tick(db.key, db.context);
+  const jobA = db.key.jobId;
+  const cmdA = randomUUID();
+  await db.auth.within(db.actor.header, (c, actor) => db.jobs.admit(c, actor, jobA,
+    { commandId: cmdA, action: { kind: "message", text: "Check https://github.com/owned-fixture/repository/issues/21" } }));
+  await db.store.transaction(c => new JobCommands().applyMessage(c, { ownerId: db.key.ownerId, jobId: jobA, commandId: cmdA }));
+  assert.equal((await db.store.transaction(c => new JobPublication().prepareRepository(c, { ownerId: db.key.ownerId, jobId: jobA, repository, transport: "ssh" }))).kind, "bound");
+
+  const repoB = { host: "github.com" as const, owner: "owned-fixture", name: "other-repo" };
+  const factsB = { id: 3, full_name: "owned-fixture/other-repo", html_url: "https://github.com/owned-fixture/other-repo", default_branch: "main" };
+  const jobB = randomUUID(), cmdB = randomUUID();
+  const { rows: [member] } = await db.pool.query<{ member_id: string }>("SELECT member_id FROM birbcrew_ts.coding_jobs WHERE job_id=$1", [jobA]);
+  await db.auth.within(db.actor.header, (c, actor) => db.jobs.create(c, actor, member.member_id, {
+    jobId: jobB, commandId: cmdB, title: "Clean repo B job",
+    text: "Check https://github.com/owned-fixture/other-repo/issues/22",
+  }));
+  await db.store.transaction(async c => {
+    await new JobCommands().initialize(c, { ownerId: db.key.ownerId, jobId: jobB }, { api: "fixture", provider: "fixture", id: "fixture" });
+    await new JobCommands().applyMessage(c, { ownerId: db.key.ownerId, jobId: jobB, commandId: cmdB });
+  });
+  assert.equal((await db.store.transaction(c => new JobPublication().prepareRepository(c, { ownerId: db.key.ownerId, jobId: jobB, repository: repoB, transport: "ssh" }))).kind, "bound");
+
+  // Seed an active execution + completed prior recovery_required state on jobA so
+  // resolving quarantine while execution is unreleased must NOT synthesize stopped.
+  assert.equal((await db.store.transaction(c => new JobExecutions().acquire(c, { ownerId: db.key.ownerId, jobId: jobA }))).kind, "acquired");
+  const priorSettledOpId = randomUUID();
+  await db.store.transaction(async c => {
+    const j = await db.jobs.get(c, db.key.ownerId, jobA, true);
+    await db.jobs.transition(c, db.key.ownerId, jobA, { desired: j.desired, work: "blocked", execution: { kind: "recovery_required", operationId: operationIdSchema.parse(priorSettledOpId) } });
+  });
+
+  const restore = await controlledRestore(t, db.pool);
+  await restore.accept();
+  const h = await restore.historyBinding();
+  await restore.recovery.bindRestoredHistory(h, async () => h.observations);
+
+  const plan = [
+    { repository, repositoryId: 2, principalId: 1, jobs: [{ jobId: jobA, branch: `codex/crew-${jobA}`, commit: null, pulls: [] }] },
+    { repository: repoB, repositoryId: 3, principalId: 1, jobs: [{ jobId: jobB, branch: `codex/crew-${jobB}`, commit: null, pulls: [] }] },
+  ];
+  // Put a branch named codex/crew-<jobB> in repo A while repo B itself is completely clean!
+  const inv = await restore.recovery.inventoryRestoredGitHub(plan, async targetRepo => targetRepo.name === repository.name
+    ? {
+        repository: facts, principal,
+        branches: [
+          { ref: `refs/heads/codex/crew-${jobA}`, object: { type: "commit" as const, sha: "c".repeat(40) } },
+          { ref: `refs/heads/codex/crew-${jobB}`, object: { type: "commit" as const, sha: "d".repeat(40) } },
+        ],
+        pulls: [],
+      }
+    : { repository: factsB, principal, branches: [], pulls: [] });
+  assert.equal(inv.status, "quarantined");
+
+  // Review MUST quarantine ONLY jobA (NOT clean jobB) and acknowledge the cross-repo ref in repo A as unmatched!
+  const reviewInput = {
+    inventoryDigest: inv.inventoryDigest,
+    quarantinedJobs: [jobA],
+    acknowledgedUnmatchedIssues: [{
+      repository, kind: "branch" as const, identity: `refs/heads/codex/crew-${jobB}`,
+      reason: "unknown_or_changed" as const, jobIds: [jobB],
+    }],
+  };
+  const rev1 = await restore.recovery.reviewRestoredGitHub(reviewInput);
+  const rev2 = await restore.recovery.reviewRestoredGitHub(reviewInput);
+  assert.equal(rev1.reviewDigest, rev2.reviewDigest);
+  const { rows: [runRow] } = await db.pool.query<{ n: number }>(
+    `SELECT jsonb_array_length(r.github_reviews)::int AS n FROM birbcrew_ts.recovery_runs r
+     JOIN birbcrew_ts.recovery_control c ON c.generation=r.generation WHERE c.singleton`);
+  assert.equal(runRow.n, 1, "Exact review retry must be idempotent and not append duplicate github_reviews entries");
+
+  await restore.recovery.resume(restore.hooks, restore.manifest);
+  // Clean jobB stays unquarantined and eligible!
+  assert.equal((await db.store.transaction(c => db.jobs.get(c, db.key.ownerId, jobB))).execution.kind, "idle");
+
+  // Resolve jobA quarantine while its execution is still active -> must transition to stopping (NOT stopped)!
+  const owner = await enrolled(db.auth, db.key.ownerId);
+  const { rows: [cardRow] } = await db.pool.query("SELECT body FROM birbcrew_ts.job_cards WHERE job_id=$1 AND closed_at IS NULL AND body->>'kind'='recovery'", [jobA]);
+  const card = recoveryCardSchema.parse(cardRow.body);
+  const stopCmd = randomUUID();
+  await db.auth.within(owner.header, (c, actor) => db.jobs.admit(c, actor, jobA, {
+    commandId: stopCmd,
+    action: { kind: "resolveRecovery", disposition: "retain_uncertainty_and_stop", acknowledgePossibleDuplication: false,
+      cardId: card.cardId, version: card.version, operationId: card.operationId, evidenceDigest: card.evidenceDigest, jobRevision: card.jobRevision },
+  }));
+  assert.equal((await db.store.transaction(c => new JobRecovery().resolve(c, { ownerId: db.key.ownerId, jobId: jobA, commandId: stopCmd }))).outcome.kind, "applied");
+  const afterA = await db.store.transaction(c => db.jobs.get(c, db.key.ownerId, jobA));
+  assert.equal(afterA.desired, "stopped");
+  assert.equal(afterA.execution.kind, "stopping", "Must keep non-terminal stopping state while an execution row remains unreleased");
 });

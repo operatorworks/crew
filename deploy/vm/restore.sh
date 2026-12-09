@@ -11,13 +11,13 @@ ACTION="${1:-}"
 shift || true
 DEPLOYMENT="${CREW_DEPLOYMENT_FILE:-/var/lib/crew/deployment.json}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-read -r RELEASE RUNTIME < <(/usr/bin/python3 "$SCRIPT_DIR/release_layout.py" --print-paths "$DEPLOYMENT")
+read -r RELEASE RUNTIME < <(/usr/bin/python3 -I "$SCRIPT_DIR/release_layout.py" --print-paths "$DEPLOYMENT")
 case "$ACTION" in
   prepare)
-    exec /usr/bin/python3 "$RELEASE/deploy/vm/restore-target.py" "$@"
+    exec /usr/bin/python3 -I "$RELEASE/deploy/vm/restore-target.py" "$@"
     ;;
   bind-history)
-    exec /usr/bin/python3 "$RELEASE/deploy/vm/restore-target.py" --bind-history "$@"
+    exec /usr/bin/python3 -I "$RELEASE/deploy/vm/restore-target.py" --bind-history "$@"
     ;;
   inventory-github|review-github|resume|status|accept-restore)
     exec "$RUNTIME/node" "$RELEASE/src/service/recovery-cli.ts" "$ACTION" "$@"

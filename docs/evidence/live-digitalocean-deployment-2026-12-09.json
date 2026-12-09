@@ -7,7 +7,6 @@
   "size": "s-4vcpu-8gb",
   "image": "ubuntu-24-04-x64",
   "hostname": "crew-val-4774ea58.<redacted-domain>",
-  "hostnameSha256": "f570d74a23ef264998b9d5015f7c235c932a101902646bc2db64c69a2c44c772",
   "ephemeralResourcesDestroyedAfterRun": true,
   "checks": {
     "sourceRepeatInstallPreservedSentinels": true,

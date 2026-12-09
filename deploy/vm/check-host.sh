@@ -12,7 +12,7 @@ if [[ "$#" -gt 1 || ( "$MODE" != "--live" && "$MODE" != "--staged" ) ]]; then
 fi
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-exec /usr/bin/python3 - "$ROOT" "$MODE" "$SCRIPT_DIR" <<'PY'
+exec /usr/bin/python3 -I - "$ROOT" "$MODE" "$SCRIPT_DIR" <<'PY'
 import grp
 import hashlib
 import json
@@ -59,7 +59,8 @@ record('kernel_cgroup_v2', cgroup_controllers.is_file())
 apparmor_enabled = Path('/sys/module/apparmor/parameters/enabled')
 record('kernel_apparmor', apparmor_enabled.is_file() and apparmor_enabled.read_text().strip() == 'Y')
 
-# 3. Managed Caddyfile check: require exact recorded manifest digest AND exact match to render_caddyfile(hostname)
+# 3. Managed Caddyfile check: require exact recorded manifest digest, exact match to render_caddyfile(hostname),
+#    and in --live mode confirm crew-caddy.service is active.
 caddyfile = root / 'etc/crew/public/Caddyfile'
 expected_caddy_digest = deployment.get('managedFiles', {}).get('etc/crew/public/Caddyfile') if deployment else None
 if caddyfile.is_file() and not caddyfile.is_symlink() and deployment and isinstance(expected_caddy_digest, str):
@@ -68,8 +69,11 @@ if caddyfile.is_file() and not caddyfile.is_symlink() and deployment and isinsta
     expected_bytes = render_caddyfile(deployment['hostname'])
     digest_ok = (actual_digest == expected_caddy_digest)
     rendered_ok = (actual_bytes == expected_bytes)
-    record('caddy_config_allowlist_and_sse', digest_ok and rendered_ok,
-           {'renderedMatched': rendered_ok, 'digestMatched': digest_ok})
+    service_active = True
+    if mode == '--live':
+        service_active = subprocess.run(['/usr/bin/systemctl', 'is-active', '--quiet', 'crew-caddy.service'], timeout=15).returncode == 0
+    record('caddy_config_allowlist_and_sse', digest_ok and rendered_ok and service_active,
+           {'renderedMatched': rendered_ok, 'digestMatched': digest_ok, **({'serviceActive': service_active} if mode == '--live' else {})})
 else:
     record('caddy_config_allowlist_and_sse', False, 'missing_or_unrecorded')
 
@@ -84,7 +88,7 @@ else:
 
 # 5. Live host checks (skipped in --staged mode)
 if mode == '--live':
-    acct = subprocess.run(['/usr/bin/python3', str(script_dir / 'accounts.py'), '--root', str(root)], capture_output=True, text=True)
+    acct = subprocess.run(['/usr/bin/python3', '-I', str(script_dir / 'accounts.py'), '--root', str(root)], capture_output=True, text=True)
     record('dedicated_accounts', acct.returncode == 0)
 
     # Check rootless Docker under UID 2001 and worker socket denial under UID 2002
@@ -93,7 +97,7 @@ if mode == '--live':
         st = sock.stat()
         record('rootless_docker_socket', stat.S_ISSOCK(st.st_mode) and st.st_uid == 2001 and (st.st_mode & 0o007) == 0)
         worker_denied = subprocess.run(
-            ['/usr/sbin/runuser', '--user', 'crew-worker', '--', '/usr/bin/python3', '-c',
+            ['/usr/sbin/runuser', '--user', 'crew-worker', '--', '/usr/bin/python3', '-I', '-c',
              'import socket,sys\ns=socket.socket(socket.AF_UNIX)\ntry:\n s.connect("/run/user/2001/docker.sock");sys.exit(2)\nexcept PermissionError:\n sys.exit(0)'],
             capture_output=True, text=True, timeout=15,
         )
@@ -145,7 +149,14 @@ if mode == '--live':
         exec_gid = grp.getgrnam('crew-execution').gr_gid
     except KeyError:
         exec_gid = None
-    if etc_crew.is_dir():
+    if etc_crew.is_symlink():
+        bad_files.append('.:symlink')
+    elif etc_crew.is_dir():
+        root_st = etc_crew.lstat()
+        if root_st.st_uid != 0:
+            bad_files.append('.:owner')
+        if root_st.st_mode & 0o022:
+            bad_files.append('.:writable')
         for dirpath, dirnames, filenames in os.walk(etc_crew, followlinks=False):
             current_dir = Path(dirpath)
             if current_dir == etc_crew:
@@ -165,9 +176,14 @@ if mode == '--live':
                 if not allowed_uid:
                     bad_files.append(f'{rel}:owner')
                     continue
+                if stat.S_ISDIR(st.st_mode) and (st.st_mode & 0o022):
+                    bad_files.append(f'{rel}:dir_writable')
+                    continue
                 if stat.S_ISREG(st.st_mode) and (st.st_mode & 0o070):
                     if not (st.st_uid == 0 and exec_gid is not None and st.st_gid == exec_gid and (st.st_mode & 0o777) == 0o640 and rel == 'runtime.json'):
                         bad_files.append(f'{rel}:group')
+    else:
+        bad_files.append('.:missing')
     record('private_config_permissions', len(bad_files) == 0, {'violations': bad_files})
 
     # Verify systemd cgroup delegation on user@2001.service

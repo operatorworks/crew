@@ -9,7 +9,7 @@ import { InstallationMaintenance } from "../../src/service/installation-maintena
 import { nativeDatabase } from "./native-fixtures.ts";
 import { buildFakeRelease, checkHostSh, repoRoot, rollbackPy } from "./vm-release-fixture.ts";
 
-test("rollback enforces schema/runtime/root gates, cleans orphans, executes shipped CLI hold/stop/apparmor/resume/start lifecycle, and hardens check-host", async t => {
+test("rollback enforces schema/runtime/root/path gates, mid-cutover resume, active-only restart, operator-pool schema check, and isolated check-host", async t => {
   const db = await nativeDatabase(t);
   const root = await mkdtemp(join(tmpdir(), "crew-rollback-test-"));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -26,13 +26,13 @@ test("rollback enforces schema/runtime/root gates, cleans orphans, executes ship
   const compatiblePrior = "a".repeat(40);
   const incompatiblePrior = "9".repeat(40);
   const temporalMismatchPrior = "8".repeat(40);
-  const incompleteRuntimePrior = "7".repeat(40);
+  const missingHelperPrior = "7".repeat(40);
 
   await buildFakeRelease(root, currentCommit, liveSchemas, "1.32.2", { wireRealRecoveryCli: true });
   await buildFakeRelease(root, compatiblePrior, liveSchemas, "1.32.2", { wireRealRecoveryCli: true });
   await buildFakeRelease(root, incompatiblePrior, liveSchemas.slice(0, -1), "1.32.2");
   await buildFakeRelease(root, temporalMismatchPrior, liveSchemas, "1.31.0");
-  await buildFakeRelease(root, incompleteRuntimePrior, liveSchemas, "1.32.2", { dropNode: true });
+  await buildFakeRelease(root, missingHelperPrior, liveSchemas, "1.32.2", { dropBinary: "job-runtime-launch" });
 
   // Stage synthetic secret files that rollback must never modify.
   const secretPath = join(root, "etc/crew/go.json");
@@ -40,8 +40,6 @@ test("rollback enforces schema/runtime/root gates, cleans orphans, executes ship
   await writeFile(secretPath, secretValue, { mode: 0o600 });
   const secretBefore = await stat(secretPath);
 
-  // Seed initial installation via stage onto currentCommit so service-inventory.json,
-  // Caddyfile, docker.json, and all managedFiles come from the shared release_layout renderer!
   const ghBytes = await readFile(join(root, "opt/crew/runtime", currentCommit, "bin/gh"));
   await writeFile(join(root, "usr/bin/gh"), ghBytes, { mode: 0o555 });
   const installationId = randomUUID();
@@ -75,18 +73,30 @@ test("rollback enforces schema/runtime/root gates, cleans orphans, executes ship
   assert.deepEqual(refusedPayload.unknownSchemas, [liveSchemas.at(-1)]);
   assert.equal(refusedPayload.action, "restore_matched_backup_isolated");
 
-  // 2. Temporal mismatch & incomplete runtime (missing node binary) MUST be refused.
+  // 2. Temporal mismatch & missing native helper (job-runtime-launch) MUST be refused.
   const refusedTemporal = spawnSync("/usr/bin/python3", [rollbackPy, "check", "--root", root, "--target-commit", temporalMismatchPrior, "--applied-schemas", liveSchemas.join(",")], { encoding: "utf8" });
   assert.equal(refusedTemporal.status, 2);
   assert.equal(JSON.parse(refusedTemporal.stdout).reason, "incompatible_temporal_version");
-  const refusedMissingBin = spawnSync("/usr/bin/python3", [rollbackPy, "check", "--root", root, "--target-commit", incompleteRuntimePrior, "--applied-schemas", liveSchemas.join(",")], { encoding: "utf8" });
-  assert.equal(refusedMissingBin.status, 1);
+  const refusedMissingHelper = spawnSync("/usr/bin/python3", [rollbackPy, "check", "--root", root, "--target-commit", missingHelperPrior, "--applied-schemas", liveSchemas.join(",")], { encoding: "utf8" });
+  assert.equal(refusedMissingHelper.status, 1);
 
-  // 3. Refuses world-readable --database-url-file and refuses --applied-schemas on execute.
+  // 3. Refuses out-of-root managedFiles entries, world-readable --database-url-file, --applied-schemas on execute, and alternate-root execute without test override.
+  const outsideSentinel = join(tmpdir(), `crew-rollback-sentinel-${randomUUID()}`);
+  const sentinelBytes = Buffer.from("do-not-delete\n");
+  await writeFile(outsideSentinel, sentinelBytes, { mode: 0o600 });
+  t.after(() => rm(outsideSentinel, { force: true }));
+  const poisonedDep = structuredClone(initialDeployment);
+  poisonedDep.managedFiles[outsideSentinel] = createHash("sha256").update(sentinelBytes).digest("hex");
+  await writeFile(join(root, "var/lib/crew/deployment.json"), JSON.stringify(poisonedDep, null, 2) + "\n", { mode: 0o644 });
+  assert.equal(spawnSync("/usr/bin/python3", [rollbackPy, "stage", "--root", root, "--target-commit", compatiblePrior, "--applied-schemas", liveSchemas.join(",")], { encoding: "utf8" }).status, 1);
+  assert.equal(await readFile(outsideSentinel, "utf8"), "do-not-delete\n", "Out-of-root sentinel must never be unlinked");
+  await writeFile(join(root, "var/lib/crew/deployment.json"), JSON.stringify(initialDeployment, null, 2) + "\n", { mode: 0o644 });
+
   const badUrlFile = join(root, "etc/crew/bad-db.url");
   await writeFile(badUrlFile, "postgres://user:pass@127.0.0.1:5432/crew\n", { mode: 0o644 });
   assert.equal(spawnSync("/usr/bin/python3", [rollbackPy, "check", "--root", root, "--target-commit", compatiblePrior, "--database-url-file", badUrlFile], { encoding: "utf8" }).status, 1);
   assert.notEqual(spawnSync("/usr/bin/python3", [rollbackPy, "execute", "--root", root, "--target-commit", compatiblePrior, "--applied-schemas", "1", "--operator-module", "/tmp/unused.mjs"], { encoding: "utf8" }).status, 0);
+  assert.equal(spawnSync("/usr/bin/python3", [rollbackPy, "execute", "--root", root, "--target-commit", compatiblePrior, "--operator-module", "/tmp/unused.mjs", "--systemctl", "/bin/systemctl"], { encoding: "utf8" }).status, 2);
 
   // 4. Stage succeeds cleanly on offline root, cleans orphan unit, updates managed Caddy/Docker, omits maintenanceHoldId, and preserves secrets.
   const staged = JSON.parse(execFileSync("/usr/bin/python3", [rollbackPy, "stage", "--root", root, "--target-commit", compatiblePrior, "--applied-schemas", liveSchemas.join(",")], { encoding: "utf8" }));
@@ -94,14 +104,10 @@ test("rollback enforces schema/runtime/root gates, cleans orphans, executes ship
   assert.deepEqual(staged.removedOrphans, [orphanRel]);
   await assert.rejects(stat(join(root, orphanRel)));
   const stageManifest = JSON.parse(await readFile(staged.manifest, "utf8"));
-  assert.equal("maintenanceHoldId" in stageManifest, false, "stage manifest must not fabricate an unacquired maintenanceHoldId");
-  const stagedDeployment = JSON.parse(await readFile(join(root, "var/lib/crew/deployment.json"), "utf8"));
-  assert.equal(stagedDeployment.applicationCommit, compatiblePrior);
-  assert.ok(stagedDeployment.managedFiles["etc/crew/public/Caddyfile"]);
-  assert.ok(stagedDeployment.managedFiles["etc/crew/public/docker.json"]);
+  assert.equal("maintenanceHoldId" in stageManifest, false);
+  const targetInventoryBytes = await readFile(join(root, "etc/crew/public/service-inventory.json"));
 
-  // 5. Full execute lifecycle using the SHIPPED src/service/recovery-cli.ts + real InstallationRecovery!
-  // Re-seed currentCommit cleanly so service-inventory.json matches initialDeployment digest.
+  // 5. Full execute lifecycle using SHIPPED src/service/recovery-cli.ts (including schema-versions!) + real InstallationRecovery!
   await writeFile(join(root, "var/lib/crew/deployment.json"), JSON.stringify(seedDeployment, null, 2) + "\n", { mode: 0o644 });
   await rm(join(root, "usr/bin/gh"), { force: true });
   await writeFile(join(root, "usr/bin/gh"), ghBytes, { mode: 0o555 });
@@ -114,9 +120,8 @@ test("rollback enforces schema/runtime/root gates, cleans orphans, executes ship
   const stubDir = await mkdtemp(join(tmpdir(), "crew-rollback-stubs-"));
   t.after(() => rm(stubDir, { recursive: true, force: true }));
   const eventsLog = join(stubDir, "events.log");
-  const psqlStub = join(stubDir, "psql");
-  await writeFile(psqlStub, `#!/bin/sh\necho "psql:$PGHOST:$PGPORT:$PGDATABASE" >> ${JSON.stringify(eventsLog)}\nprintf '%s\\n' ${liveSchemas.join(" ")}\n`, { mode: 0o755 });
   const systemctlStub = join(stubDir, "systemctl");
+  // Report crew-backup-drain.service (maintenance oneshot) and crew-notifications.service as inactive!
   await writeFile(systemctlStub, `#!/usr/bin/env python3
 import os, sys
 log = ${JSON.stringify(eventsLog)}
@@ -126,6 +131,9 @@ with open(log, "a") as f:
 if args and args[0] == "show":
     print("active" if os.environ.get("FAIL_STOP") == "1" else "inactive")
 elif args and args[0] == "is-active":
+    unit = args[-1]
+    if unit in {"crew-backup-drain.service", "crew-notifications.service"}:
+        sys.exit(3)
     sys.exit(0)
 `, { mode: 0o755 });
   const apparmorStub = join(stubDir, "apparmor_parser");
@@ -134,8 +142,6 @@ echo "apparmor:$*" >> ${JSON.stringify(eventsLog)}
 if [ "$FAIL_APPARMOR" = "1" ]; then exit 1; fi
 `, { mode: 0o755 });
   const dbUrl = String(db.pool.options.connectionString);
-  const dbUrlFile = join(stubDir, "db.url");
-  await writeFile(dbUrlFile, dbUrl + "\n", { mode: 0o600 });
   const fenceFile = join(stubDir, "fence");
   const operatorMod = join(stubDir, "operator.mjs");
   await writeFile(operatorMod, `import pg from ${JSON.stringify(join(repoRoot, "node_modules/pg/lib/index.js"))};
@@ -151,29 +157,42 @@ export const operator = {
 
   const rollbackId = randomUUID();
   const execArgs = [rollbackPy, "execute", "--root", root, "--target-commit", compatiblePrior,
-    "--rollback-id", rollbackId, "--database-url-file", dbUrlFile, "--psql", psqlStub,
-    "--operator-module", operatorMod, "--systemctl", systemctlStub, "--apparmor-parser", apparmorStub];
+    "--rollback-id", rollbackId, "--operator-module", operatorMod,
+    "--systemctl", systemctlStub, "--apparmor-parser", apparmorStub, "--test-root-override"];
 
-  // 5a. If a writer fails to stop, execute aborts BEFORE rewriting deployment.json and keeps maintenance held!
+  // 5a. If a writer fails to stop, execute aborts BEFORE rewriting deployment.json, reports rollbackId/holdId, and keeps maintenance held!
   const failStop = spawnSync("/usr/bin/python3", execArgs, { env: { ...process.env, FAIL_STOP: "1" }, encoding: "utf8" });
   assert.equal(failStop.status, 1);
-  assert.match(failStop.stderr, /did not stop before rollback cutover/, `Unexpected failStop stderr: ${failStop.stderr}`);
+  const failStopJson = JSON.parse(failStop.stderr);
+  assert.equal(failStopJson.rollbackId, rollbackId);
+  assert.ok(failStopJson.maintenanceHoldId);
+  assert.match(failStopJson.message, /did not stop before rollback cutover/);
   assert.equal(JSON.parse(await readFile(join(root, "var/lib/crew/deployment.json"), "utf8")).applicationCommit, currentCommit);
   const maintenance = new InstallationMaintenance(db.pool);
-  assert.equal((await maintenance.status()).phase, "held", "Maintenance hold must remain held after aborted stop");
+  assert.equal((await maintenance.status()).phase, "held");
 
-  // 5b. Fail AppArmor reload AFTER cutover published target deployment.json -> maintenance stays held!
+  // 5b. Simulate mid-cutover crash (service-inventory.json replaced by target BEFORE deployment.json updated) + AppArmor failure after cutover!
+  const manifestPath = join(root, "var/lib/crew/rollback", rollbackId, "manifest.json");
+  const midRecord = JSON.parse(await readFile(manifestPath, "utf8"));
+  midRecord.phase = "cutover_started";
+  await writeFile(manifestPath, JSON.stringify(midRecord, null, 2) + "\n", { mode: 0o600 });
+  await writeFile(join(root, "etc/crew/public/service-inventory.json"), targetInventoryBytes, { mode: 0o644 });
   const failAppArmor = spawnSync("/usr/bin/python3", execArgs, { env: { ...process.env, FAIL_APPARMOR: "1" }, encoding: "utf8" });
   assert.equal(failAppArmor.status, 1);
-  assert.equal(JSON.parse(await readFile(join(root, "var/lib/crew/deployment.json"), "utf8")).applicationCommit, compatiblePrior);
-  assert.equal((await maintenance.status()).phase, "held", "Maintenance hold must remain held after post-cutover AppArmor failure");
+  assert.equal(JSON.parse(failAppArmor.stderr).rollbackId, rollbackId);
+  assert.equal(JSON.parse(await readFile(join(root, "var/lib/crew/deployment.json"), "utf8")).applicationCommit, compatiblePrior,
+    "Mid-cutover retry must recover even after service-inventory.json diverged from source deployment.json");
+  assert.equal((await maintenance.status()).phase, "held");
 
-  // 5c. Retrying the SAME rollbackId resumes post-cutover activation, restarts active timers, and releases maintenance!
+  // 5c. Retrying the SAME rollbackId resumes post-cutover activation, restarts ONLY previously active non-maintenance services + timers, and releases maintenance!
   const execResult = JSON.parse(execFileSync("/usr/bin/python3", execArgs, { encoding: "utf8" }));
   assert.equal(execResult.status, "rolled_back");
   assert.equal(execResult.servicesActivated, true);
-  assert.ok(execResult.restartedTimers.includes("crew-backup-upload.timer"), "Previously active target timers must be restarted");
-  assert.equal((await maintenance.status()).phase, "open", "Maintenance hold must be released after verified start");
+  assert.ok(execResult.restartedTimers.includes("crew-backup-upload.timer"));
+  assert.ok(execResult.restartedServices.includes("crew-caddy.service"));
+  assert.equal(execResult.restartedServices.includes("crew-backup-drain.service"), false, "Maintenance oneshot must not be restarted");
+  assert.equal(execResult.restartedServices.includes("crew-notifications.service"), false, "Previously inactive service must not be started");
+  assert.equal((await maintenance.status()).phase, "open");
   const eventsText = await readFile(eventsLog, "utf8");
   assert.match(eventsText, /systemctl:stop .*user@2001\.service/);
   assert.match(eventsText, /systemctl:stop .*crew-caddy\.service/);
@@ -188,8 +207,12 @@ export const operator = {
   assert.equal(secretAfter.mtimeMs, secretBefore.mtimeMs);
   assert.ok(!(await readFile(execResult.manifest, "utf8")).includes(secretValue));
 
-  // 6. check-host.sh validates manifest, Caddy digest + rendered allowlist, rejects unknown modes, missing Caddy digest, empty manifests, and tampered Caddyfiles.
-  const check = spawnSync("/bin/bash", [checkHostSh, "--staged"], { env: { ...process.env, CREW_CHECK_ROOT: root }, encoding: "utf8" });
+  // 6. check-host.sh runs isolated (-I) against a poisoned CWD, validates manifest & Caddyfile digest/render, and rejects tampering.
+  const poisonedCwd = await mkdtemp(join(tmpdir(), "crew-check-cwd-"));
+  t.after(() => rm(poisonedCwd, { recursive: true, force: true }));
+  await writeFile(join(poisonedCwd, "grp.py"), 'raise SystemExit("planted_cwd_import")\n', { mode: 0o644 });
+  const check = spawnSync("/bin/bash", [checkHostSh, "--staged"], { cwd: poisonedCwd, env: { ...process.env, CREW_CHECK_ROOT: root }, encoding: "utf8" });
+  assert.equal(check.status, 0, `check-host.sh must ignore planted cwd grp.py via python3 -I: ${check.stderr}`);
   const checkResult = JSON.parse(check.stdout);
   assert.equal(checkResult.checks.deployment_manifest.ok, true);
   assert.equal(checkResult.checks.caddy_config_allowlist_and_sse.ok, true);

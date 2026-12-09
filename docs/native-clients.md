@@ -132,10 +132,12 @@ rollback, Caddy `/v1/*` allowlisting, and host verification are specified in
 Automated verification includes:
 
 - `npm run test:jobs:followup` (`tests/proof/job-followup.mts`) verifies
-  PR watch polling, real Temporal `codingWatch` timer-driven polls,
+  PR watch polling, real Temporal `codingWatch` `TIMER_FIRED`-driven polls,
   self-comment/stale-head/pending-check exclusion, polled comment edits bound
   into one coalesced cycle, 3/24h repair budget wait/reset, Pause/Resume, and
-  owner merge cancellation + notifications.
+  owner merge cancellation of a queued repair cycle + notifications (running
+  repair cancellation ownership is additionally covered by
+  `tests/service/job-watch.test.ts`).
 - `npm run test:backup:restore` (`tests/proof/backup-restore.mts`) verifies
   controlled restore device/invitation invalidation, post-RPO GitHub quarantine
   review, unrelated-job admission while quarantined, owner Stop resolution, and

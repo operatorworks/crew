@@ -112,14 +112,14 @@ export class JobExecutions {
       await this.operations.quiesce(db, { ownerId: value.ownerId, jobId: value.jobId, generation: prior.generation, termination: prior.state.termination });
       return { kind: "releasing", execution: prior } as const;
     }
+    if ((await db.query<{ q: boolean }>("SELECT birbcrew_ts.job_restore_quarantined($1) AS q", [value.jobId])).rows[0]?.q)
+      return { kind: "parked" } as const;
     if (prior?.state.kind === "active") {
       await this.operations.currentGeneration(db, { ...value, generation: prior.generation }); await this.assigned(db, prior);
       return { kind: "existing", execution: prior } as const;
     }
     if (job.desired !== "running" || ["waiting_owner", "watching_pr", "merged", "closed_unmerged"].includes(job.work) ||
         ["interrupted", "stopped", "recovery_required"].includes(job.execution.kind)) return { kind: "parked" } as const;
-    if ((await db.query<{ q: boolean }>("SELECT birbcrew_ts.job_restore_quarantined($1) AS q", [value.jobId])).rows[0]?.q)
-      return { kind: "parked" } as const;
     const { rows: [slot] } = await db.query(`SELECT slot FROM birbcrew_ts.job_execution_slots WHERE job_id IS NULL AND termination_proven ORDER BY slot FOR UPDATE SKIP LOCKED LIMIT 1`);
     if (!slot) return { kind: "waiting_capacity" } as const;
     const workerId = randomUUID(), adoptionId = randomUUID();

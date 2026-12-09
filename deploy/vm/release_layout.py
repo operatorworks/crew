@@ -12,12 +12,73 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from service_inventory import service_roles, rendered_inventory, stopped_units
 
-REQUIRED_RUNTIME_BINARIES = ('node', 'gh', 'caddy', 'age', 'rootlesskit', 'docker')
+NATIVE_HELPER_BINARIES = (
+    'member-launch',
+    'job-workspace',
+    'job-runtime-launch',
+    'job-network-guard',
+    'job-worker-lock',
+    'job-peer-credentials',
+    'job-broker-launch',
+    'job-broker-service-launch',
+    'job-git-push-guard',
+    'job-git-credential',
+)
 
 
 def file_digest(path: Path) -> str:
     with path.open('rb') as stream:
         return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def expected_runtime_binaries(release: Path) -> list[str]:
+    """Exact full set of pinned tool and native helper binaries expected in /opt/crew/runtime/<commit>/bin."""
+    pins = json.loads((release / 'deploy/vm/pins.json').read_text())
+    names: set[str] = set(NATIVE_HELPER_BINARIES)
+    for tool in pins.get('tools', {}).values():
+        archives = tool.get('archives', {})
+        if not archives:
+            continue
+        first_arch = next(iter(archives.values()))
+        for cmd_name in first_arch.get('commands', {}):
+            if cmd_name != 'npm':
+                names.add(cmd_name)
+    return sorted(names)
+
+
+def validate_managed_relative_path(relative: object) -> str:
+    """Validate that a managedFiles key is a normalized root-relative path with no traversal."""
+    if not isinstance(relative, str) or not relative or '\x00' in relative or relative.startswith('/'):
+        raise ValueError('Managed file path must be a normalized relative path')
+    parts = relative.split('/')
+    if any(part in {'', '.', '..'} for part in parts):
+        raise ValueError('Managed file path cannot contain empty, dot, or parent segments')
+    normalized = '/'.join(parts)
+    if normalized != relative:
+        raise ValueError('Managed file path must be normalized')
+    return normalized
+
+
+def ensure_protected_directory(root: Path, relative: str | Path, *, create: bool = True) -> Path:
+    """Walk every path component beneath root without following symlinks and verify owner/mode."""
+    current = root
+    rel_path = Path(relative)
+    if rel_path.is_absolute():
+        raise ValueError('Managed installation directory must be relative to root')
+    for component in rel_path.parts:
+        if component in {'', '.', '..'}:
+            raise ValueError('Managed installation directory contains unsafe component')
+        current = current / component
+        if current.is_symlink():
+            raise ValueError('Managed installation directories cannot be symbolic links')
+        if create:
+            current.mkdir(exist_ok=True, mode=0o755)
+        if not current.exists():
+            return current
+        info = current.lstat()
+        if not current.is_dir() or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+            raise ValueError('Managed installation directories require protected ownership')
+    return current
 
 
 def release_records(directory: Path) -> dict:
@@ -69,6 +130,7 @@ def render_managed_files(templates: Path, release_path: Path, runtime_path: Path
     managed: dict[str, str] = {}
 
     def put(relative: str, content: bytes, mode: int = 0o644) -> None:
+        validate_managed_relative_path(relative)
         planned[relative] = (content, mode)
         managed[relative] = hashlib.sha256(content).hexdigest()
 
@@ -125,7 +187,7 @@ include <tunables/global>
 
 
 def validate_deployment_manifest(data: object) -> dict:
-    """Validate deployment.json structure and require commit/release/runtime agreement."""
+    """Validate deployment.json structure, managed-file path containment, and commit/release/runtime agreement."""
     if not isinstance(data, dict) or data.get('version') != 1:
         raise ValueError('Invalid deployment manifest version')
     commit = data.get('applicationCommit')
@@ -150,6 +212,10 @@ def validate_deployment_manifest(data: object) -> dict:
     managed = data.get('managedFiles')
     if not isinstance(managed, dict) or not managed:
         raise ValueError('Deployment manifest is missing managedFiles')
+    for rel, digest_hex in managed.items():
+        validate_managed_relative_path(rel)
+        if not isinstance(digest_hex, str) or not re.fullmatch(r'[a-f0-9]{64}', digest_hex):
+            raise ValueError('Deployment manifest contains invalid managedFiles digest')
     return data
 
 

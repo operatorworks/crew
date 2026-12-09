@@ -23,13 +23,27 @@ import uuid
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from release_layout import (
-    REQUIRED_RUNTIME_BINARIES,
+    ensure_protected_directory,
+    expected_runtime_binaries,
     file_digest as digest,
     release_records,
     render_managed_files,
     validate_deployment_manifest,
+    validate_managed_relative_path,
 )
 from service_inventory import installed_inventory, stopped_units
+
+SYSTEM_BIN_DIRS = {Path('/bin').resolve(), Path('/usr/bin').resolve(), Path('/sbin').resolve(), Path('/usr/sbin').resolve()}
+
+
+class RollbackExecutionError(RuntimeError):
+    """Structured error carrying rollback resume metadata once a record exists."""
+
+    def __init__(self, message: str, *, rollback_id: str | None = None, hold_id: str | None = None, manifest: str | None = None):
+        super().__init__(message)
+        self.rollback_id = rollback_id
+        self.hold_id = hold_id
+        self.manifest = manifest
 
 
 def release_schemas(release: Path) -> list[int]:
@@ -64,14 +78,14 @@ def verify_immutable_release(release: Path, runtime: Path, commit: str) -> dict:
         raise ValueError('Target release marker does not match requested commit')
     if marker.get('tree') != release_records(release):
         raise ValueError('Target immutable release failed integrity verification')
-    for required_bin in REQUIRED_RUNTIME_BINARIES:
+    for required_bin in expected_runtime_binaries(release):
         candidate = runtime / required_bin
         if candidate.is_symlink() or not candidate.is_file() or (candidate.stat().st_mode & 0o777) != 0o555:
             raise ValueError(f'Target runtime binary {required_bin} is missing or has invalid permissions')
     return marker
 
 
-def query_applied_schemas(psql: Path, database_url: str) -> list[int]:
+def query_applied_schemas_psql(psql: Path, database_url: str) -> list[int]:
     parsed = urlparse(database_url)
     if parsed.scheme not in {'postgres', 'postgresql'}:
         raise ValueError('Database URL must use postgres:// or postgresql://')
@@ -131,7 +145,6 @@ def check_compatibility(current_release: Path, target_release: Path, applied_sch
 
 
 def write_atomic(destination: Path, content: bytes, mode: int = 0o644) -> str:
-    destination.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
     if destination.is_symlink():
         raise ValueError('Managed installation file cannot be a symbolic link')
     with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as output:
@@ -155,16 +168,20 @@ def sync_dir(path: Path) -> None:
         os.close(fd)
 
 
-def inventory_services_and_timers(inventory: dict, managed_files: dict[str, str]) -> tuple[list[str], list[str]]:
+def inventory_services_and_timers(inventory: dict, managed_files: dict[str, str]) -> tuple[list[str], list[str], set[str]]:
     services: list[str] = []
     for unit in ['crew-caddy.service', *stopped_units(inventory)]:
         if unit not in services:
             services.append(unit)
+    maintenance_units = {
+        name for name, meta in inventory.get('roles', {}).get('services', {}).items()
+        if meta.get('role') == 'maintenance'
+    }
     timers = sorted(
         Path(rel).name for rel in managed_files
         if rel.startswith('etc/systemd/system/') and rel.endswith('.timer')
     )
-    return services, timers
+    return services, timers, maintenance_units
 
 
 def render_target_plan(root: Path, deployment: dict, target_commit: str) -> tuple[dict[str, tuple[bytes, int]], dict, dict]:
@@ -176,6 +193,7 @@ def render_target_plan(root: Path, deployment: dict, target_commit: str) -> tupl
     verify_immutable_release(release, runtime, target_commit)
     gh_bytes = (runtime / 'gh').read_bytes()
     gh_target_digest = hashlib.sha256(gh_bytes).hexdigest()
+    ensure_protected_directory(root, 'usr/bin', create=False)
     gh_dst = root / 'usr/bin/gh'
     if gh_dst.exists():
         if gh_dst.is_symlink() or not gh_dst.is_file():
@@ -208,20 +226,42 @@ def render_target_plan(root: Path, deployment: dict, target_commit: str) -> tupl
 
 def switch_staged_units(root: Path, deployment: dict, target_commit: str) -> tuple[dict, dict, list[str]]:
     planned, next_manifest, target_inventory = render_target_plan(root, deployment, target_commit)
-    for relative, (content, mode) in planned.items():
-        write_atomic(root / relative, content, mode)
-    # Remove managed files that existed only in the newer current release after
-    # confirming their on-disk bytes still match the recorded digest.
-    removed_orphans: list[str] = []
+    # Preflight EVERY target parent directory and orphan parent directory for
+    # containment and no-symlink ownership BEFORE mutating a single byte on disk.
     previous_managed = deployment.get('managedFiles', {})
+    for relative in planned:
+        rel = validate_managed_relative_path(relative)
+        parent = Path(rel).parent
+        if parent != Path('.'):
+            ensure_protected_directory(root, parent, create=False)
+        dest = root / rel
+        if dest.is_symlink():
+            raise ValueError('Managed installation file cannot be a symbolic link')
+    orphan_candidates: list[tuple[str, str]] = []
     for relative, recorded_digest in sorted(previous_managed.items()):
-        if relative in next_manifest['managedFiles']:
+        rel = validate_managed_relative_path(relative)
+        if rel in next_manifest['managedFiles']:
             continue
-        orphan = root / relative
+        parent = Path(rel).parent
+        if parent != Path('.'):
+            ensure_protected_directory(root, parent, create=False)
+        orphan_candidates.append((rel, recorded_digest))
+
+    for relative, (content, mode) in planned.items():
+        parent = Path(relative).parent
+        if parent != Path('.'):
+            ensure_protected_directory(root, parent, create=True)
+        write_atomic(root / relative, content, mode)
+
+    removed_orphans: list[str] = []
+    for rel, recorded_digest in orphan_candidates:
+        orphan = root / rel
         if orphan.exists() and not orphan.is_symlink() and orphan.is_file():
             if digest(orphan) == recorded_digest:
                 orphan.unlink()
-                removed_orphans.append(relative)
+                removed_orphans.append(rel)
+
+    ensure_protected_directory(root, 'var/lib/crew', create=True)
     write_atomic(root / 'var/lib/crew/deployment.json', (json.dumps(next_manifest, sort_keys=True, indent=2) + '\n').encode())
     sync_dir(root / 'var/lib/crew')
     return next_manifest, target_inventory, removed_orphans
@@ -235,28 +275,55 @@ def run_recovery_cli(node: Path, release: Path, command: str, operator_module: P
     return json.loads(result.stdout)
 
 
-def load_or_create_rollback_record(root: Path, rollback_id: str, deployment: dict, target_commit: str,
-                                   compat: dict, mode: str, active_timers: list[str] | None = None) -> tuple[Path, dict, bool]:
-    """Load an existing matching rollback record (including post-cutover resume) or create one."""
-    manifest_dir = root / 'var/lib/crew/rollback' / rollback_id
+def query_applied_schemas_operator(node: Path, release: Path, operator_module: Path) -> list[int]:
+    payload = run_recovery_cli(node, release, 'schema-versions', operator_module)
+    versions = payload.get('versions')
+    if not isinstance(versions, list) or not all(isinstance(v, int) for v in versions):
+        raise ValueError('Operator CLI returned invalid schema versions')
+    return sorted(versions)
+
+
+def write_rollback_record(manifest_path: Path, record: dict) -> None:
+    write_atomic(manifest_path, (json.dumps(record, sort_keys=True, indent=2) + '\n').encode(), 0o600)
+    sync_dir(manifest_path.parent)
+
+
+def load_existing_rollback_record(root: Path, rollback_id: str, deployment: dict, target_commit: str, mode: str) -> tuple[Path, dict] | None:
+    manifest_path = root / 'var/lib/crew/rollback' / rollback_id / 'manifest.json'
+    if not manifest_path.exists():
+        return None
+    if manifest_path.is_symlink() or not manifest_path.is_file():
+        raise ValueError('Existing rollback manifest is invalid')
+    existing = json.loads(manifest_path.read_text())
+    from_commit = existing.get('fromCommit')
+    published_target = (deployment['applicationCommit'] == target_commit and existing.get('toCommit') == target_commit)
+    same_source = (deployment['applicationCommit'] == from_commit and existing.get('toCommit') == target_commit)
+    valid_phase = existing.get('phase') in {'prepared', 'cutover_started', 'cutover_published', 'completed'}
+    if (existing.get('rollbackId') != rollback_id
+            or existing.get('installationId') != deployment['installationId']
+            or existing.get('mode') != mode
+            or not isinstance(from_commit, str)
+            or not re.fullmatch(r'[a-f0-9]{40}', from_commit)
+            or not (same_source or published_target)
+            or (mode == 'execute' and not valid_phase)):
+        raise ValueError('Existing rollback ID belongs to a different operation')
+    return manifest_path, existing
+
+
+def create_rollback_record(root: Path, rollback_id: str, deployment: dict, target_commit: str, compat: dict, mode: str,
+                           *, stop_services: list[str] | None = None, source_timers: list[str] | None = None,
+                           active_services: list[str] | None = None, active_timers: list[str] | None = None) -> tuple[Path, dict]:
+    ensure_protected_directory(root, 'var/lib/crew', create=True)
+    rollback_base = root / 'var/lib/crew/rollback'
+    if rollback_base.is_symlink():
+        raise ValueError('Rollback record directory cannot be a symbolic link')
+    rollback_base.mkdir(exist_ok=True, mode=0o700)
+    manifest_dir = rollback_base / rollback_id
+    if manifest_dir.is_symlink():
+        raise ValueError('Rollback manifest directory cannot be a symbolic link')
+    manifest_dir.mkdir(exist_ok=True, mode=0o700)
     manifest_path = manifest_dir / 'manifest.json'
-    if manifest_path.exists():
-        if manifest_path.is_symlink() or not manifest_path.is_file():
-            raise ValueError('Existing rollback manifest is invalid')
-        existing = json.loads(manifest_path.read_text())
-        published_target = (deployment['applicationCommit'] == target_commit and existing.get('toCommit') == target_commit)
-        same_source = (deployment['applicationCommit'] == existing.get('fromCommit') and existing.get('toCommit') == target_commit)
-        if (existing.get('rollbackId') != rollback_id
-                or existing.get('installationId') != deployment['installationId']
-                or existing.get('mode') != mode
-                or not isinstance(existing.get('fromCommit'), str)
-                or not re.fullmatch(r'[a-f0-9]{40}', existing['fromCommit'])
-                or not (same_source or published_target)):
-            raise ValueError('Existing rollback ID belongs to a different operation')
-        return manifest_path, existing, published_target
-    manifest_dir.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    manifest_dir.mkdir(mode=0o700, exist_ok=True)
-    record = {
+    record: dict = {
         'version': 1,
         'rollbackId': rollback_id,
         'installationId': deployment['installationId'],
@@ -269,11 +336,14 @@ def load_or_create_rollback_record(root: Path, rollback_id: str, deployment: dic
         'mode': mode,
     }
     if mode == 'execute':
+        record['phase'] = 'prepared'
         record['maintenanceHoldId'] = str(uuid.uuid4())
+        record['sourceStopServices'] = list(stop_services or [])
+        record['sourceTimers'] = list(source_timers or [])
+        record['activeServicesBeforeStop'] = list(active_services or [])
         record['activeTimersBeforeStop'] = list(active_timers or [])
-    write_atomic(manifest_path, (json.dumps(record, sort_keys=True, indent=2) + '\n').encode(), 0o600)
-    sync_dir(manifest_dir)
-    return manifest_path, record, False
+    write_rollback_record(manifest_path, record)
+    return manifest_path, record
 
 
 def main() -> None:
@@ -285,8 +355,8 @@ def main() -> None:
         cmd.add_argument('--target-commit', required=True)
         if name in ('check', 'stage'):
             cmd.add_argument('--applied-schemas', help='Comma-separated applied SQL schema versions (offline/staged checks only)')
-        cmd.add_argument('--database-url-file', type=Path, help='Owner-only file containing the PostgreSQL connection string for live schema inspection')
-        cmd.add_argument('--psql', type=Path, default=Path('/usr/bin/psql'))
+            cmd.add_argument('--database-url-file', type=Path, help='Owner-only file containing the PostgreSQL connection string for live schema inspection')
+            cmd.add_argument('--psql', type=Path, default=Path('/usr/bin/psql'))
         if name in ('stage', 'execute'):
             cmd.add_argument('--rollback-id', type=uuid.UUID, default=None)
         if name == 'execute':
@@ -294,6 +364,7 @@ def main() -> None:
             cmd.add_argument('--systemctl', type=Path, default=Path('/usr/bin/systemctl'))
             cmd.add_argument('--apparmor-parser', type=Path, default=Path('/usr/sbin/apparmor_parser'))
             cmd.add_argument('--units', help='Optional superset of authoritative inventory units to stop')
+            cmd.add_argument('--test-root-override', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args()
     if not re.fullmatch(r'[a-f0-9]{40}', args.target_commit):
         parser.error('--target-commit must be a full 40-hex commit SHA')
@@ -303,9 +374,12 @@ def main() -> None:
     if args.command == 'stage' and root == Path('/'):
         print(json.dumps({'status': 'refused', 'reason': 'stage_requires_offline_root'}))
         sys.exit(2)
-    if args.command == 'execute' and root != Path('/') and args.systemctl == Path('/usr/bin/systemctl'):
-        print(json.dumps({'status': 'refused', 'reason': 'execute_requires_host_root'}))
-        sys.exit(2)
+    if args.command == 'execute' and root != Path('/'):
+        systemctl_dir = args.systemctl.resolve().parent
+        apparmor_dir = args.apparmor_parser.resolve().parent
+        if not args.test_root_override or systemctl_dir in SYSTEM_BIN_DIRS or apparmor_dir in SYSTEM_BIN_DIRS:
+            print(json.dumps({'status': 'refused', 'reason': 'execute_requires_host_root'}))
+            sys.exit(2)
 
     lock_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
@@ -320,55 +394,58 @@ def main() -> None:
         target_runtime = root / 'opt/crew/runtime' / args.target_commit / 'bin'
         verify_immutable_release(target_release, target_runtime, args.target_commit)
 
-        def read_live_schemas() -> list[int]:
-            if args.database_url_file is not None:
-                return query_applied_schemas(args.psql, read_private_database_url(args.database_url_file))
-            if os.environ.get('BIRBCREW_DATABASE_URL'):
-                return query_applied_schemas(args.psql, os.environ['BIRBCREW_DATABASE_URL'])
-            raise ValueError('Live rollback requires --database-url-file or BIRBCREW_DATABASE_URL')
-
-        if args.command in ('check', 'stage') and args.applied_schemas is not None:
-            applied = [int(item.strip()) for item in args.applied_schemas.split(',') if item.strip()]
-        else:
-            applied = read_live_schemas()
-
-        compat = check_compatibility(current_release, target_release, applied)
-        if args.command == 'check':
-            print(json.dumps({'status': 'compatible' if compat['compatible'] else 'refused', 'fromCommit': from_commit, 'toCommit': args.target_commit, **compat}))
+        if args.command in ('check', 'stage'):
+            if args.applied_schemas is not None:
+                applied = [int(item.strip()) for item in args.applied_schemas.split(',') if item.strip()]
+            elif args.database_url_file is not None:
+                applied = query_applied_schemas_psql(args.psql, read_private_database_url(args.database_url_file))
+            elif os.environ.get('BIRBCREW_DATABASE_URL'):
+                applied = query_applied_schemas_psql(args.psql, os.environ['BIRBCREW_DATABASE_URL'])
+            else:
+                raise ValueError('Live check/stage requires --database-url-file, BIRBCREW_DATABASE_URL, or --applied-schemas')
+            compat = check_compatibility(current_release, target_release, applied)
+            if args.command == 'check':
+                print(json.dumps({'status': 'compatible' if compat['compatible'] else 'refused',
+                    'fromCommit': from_commit, 'toCommit': args.target_commit, **compat}))
+                if not compat['compatible']:
+                    sys.exit(2)
+                return
             if not compat['compatible']:
+                print(json.dumps({'status': 'refused', 'fromCommit': from_commit, 'toCommit': args.target_commit, **compat}))
                 sys.exit(2)
-            return
-        if not compat['compatible']:
-            print(json.dumps({'status': 'refused', 'fromCommit': from_commit, 'toCommit': args.target_commit, **compat}))
-            sys.exit(2)
-
-        rollback_id = str(args.rollback_id or uuid.uuid4())
-        if args.command == 'stage':
-            manifest_path, _, _ = load_or_create_rollback_record(root, rollback_id, deployment, args.target_commit, compat, 'stage')
+            rollback_id = str(args.rollback_id or uuid.uuid4())
+            existing = load_existing_rollback_record(root, rollback_id, deployment, args.target_commit, 'stage')
+            if existing is None:
+                manifest_path, _ = create_rollback_record(root, rollback_id, deployment, args.target_commit, compat, 'stage')
+            else:
+                manifest_path, _ = existing
             next_deployment, _, removed = switch_staged_units(root, deployment, args.target_commit)
             print(json.dumps({'status': 'staged', 'rollbackId': rollback_id, 'manifest': str(manifest_path),
                 'fromCommit': from_commit, 'toCommit': next_deployment['applicationCommit'],
                 'removedOrphans': removed, 'servicesActivated': False}))
             return
 
-        # Live host rollback: verify installed inventory, record active timers,
-        # support clean resume if cutover already published the target manifest.
-        source_inventory = installed_inventory(deployment, root=root)
-        required_services, source_timers = inventory_services_and_timers(source_inventory, deployment['managedFiles'])
-        active_timers_now = [
-            timer for timer in source_timers
-            if subprocess.run([str(args.systemctl), 'is-active', '--quiet', timer], timeout=15).returncode == 0
-        ]
-        manifest_path, record, resumed_after_cutover = load_or_create_rollback_record(
-            root, rollback_id, deployment, args.target_commit, compat, 'execute', active_timers=active_timers_now,
-        )
-        hold_id = record['maintenanceHoldId']
-        original_from_commit = record['fromCommit']
-        operator_release = root / 'opt/crew/releases' / original_from_commit
-        operator_node = root / 'opt/crew/runtime' / original_from_commit / 'bin/node'
-        removed: list[str] = []
-
-        if not resumed_after_cutover:
+        # Live host execute: load any existing rollback record BEFORE inspecting
+        # mutable on-disk inventory so retries recover cleanly even after a crash
+        # between writing service-inventory.json and publishing deployment.json.
+        rollback_id = str(args.rollback_id or uuid.uuid4())
+        existing = load_existing_rollback_record(root, rollback_id, deployment, args.target_commit, 'execute')
+        if existing is not None:
+            manifest_path, record = existing
+            original_from_commit = record['fromCommit']
+            operator_release = root / 'opt/crew/releases' / original_from_commit
+            operator_node = root / 'opt/crew/runtime' / original_from_commit / 'bin/node'
+        else:
+            original_from_commit = from_commit
+            operator_release = current_release
+            operator_node = root / deployment['runtime'].lstrip('/') / 'node'
+            applied = query_applied_schemas_operator(operator_node, operator_release, args.operator_module)
+            compat = check_compatibility(operator_release, target_release, applied)
+            if not compat['compatible']:
+                print(json.dumps({'status': 'refused', 'fromCommit': original_from_commit, 'toCommit': args.target_commit, **compat}))
+                sys.exit(2)
+            source_inventory = installed_inventory(deployment, root=root)
+            required_services, source_timers, maintenance_units = inventory_services_and_timers(source_inventory, deployment['managedFiles'])
             if args.units:
                 requested = [u.strip() for u in args.units.split(',') if u.strip()]
                 missing = [u for u in required_services if u not in requested]
@@ -377,57 +454,111 @@ def main() -> None:
                 stop_services = requested
             else:
                 stop_services = required_services
-            stop_all = [*source_timers, *stop_services]
+            active_services_now = [
+                svc for svc in required_services
+                if svc not in maintenance_units
+                and subprocess.run([str(args.systemctl), 'is-active', '--quiet', svc], timeout=15).returncode == 0
+            ]
+            active_timers_now = [
+                timer for timer in source_timers
+                if subprocess.run([str(args.systemctl), 'is-active', '--quiet', timer], timeout=15).returncode == 0
+            ]
+            manifest_path, record = create_rollback_record(
+                root, rollback_id, deployment, args.target_commit, compat, 'execute',
+                stop_services=stop_services, source_timers=source_timers,
+                active_services=active_services_now, active_timers=active_timers_now,
+            )
 
-            run_recovery_cli(operator_node, operator_release, 'maintenance-begin', args.operator_module, hold_id, 'rollback')
-            subprocess.run([str(args.systemctl), 'stop', *stop_all], check=True, timeout=180)
-            for unit in stop_all:
-                active = subprocess.check_output([str(args.systemctl), 'show', unit, '--property=ActiveState', '--value'], text=True).strip()
-                if active not in {'inactive', 'failed'}:
-                    raise RuntimeError(f'Writer unit {unit} did not stop before rollback cutover (state={active})')
+        hold_id = record['maintenanceHoldId']
+        removed: list[str] = []
+        try:
+            if record['phase'] == 'prepared':
+                stop_all = [*record['sourceTimers'], *record['sourceStopServices']]
+                run_recovery_cli(operator_node, operator_release, 'maintenance-begin', args.operator_module, hold_id, 'rollback')
+                subprocess.run([str(args.systemctl), 'stop', *stop_all], check=True, timeout=180)
+                for unit in stop_all:
+                    active = subprocess.check_output(
+                        [str(args.systemctl), 'show', unit, '--property=ActiveState', '--value'], text=True,
+                    ).strip()
+                    if active not in {'inactive', 'failed'}:
+                        raise RuntimeError(f'Writer unit {unit} did not stop before rollback cutover (state={active})')
 
-            # Re-verify live applied schemas AFTER all writers stopped before mutating managed files.
-            post_stop_compat = check_compatibility(current_release, target_release, read_live_schemas())
-            if not post_stop_compat['compatible']:
-                print(json.dumps({'status': 'refused', 'fromCommit': original_from_commit, 'toCommit': args.target_commit, **post_stop_compat}))
-                sys.exit(2)
+                # Re-verify live applied schemas on the SAME operator database AFTER all writers stopped.
+                post_stop_applied = query_applied_schemas_operator(operator_node, operator_release, args.operator_module)
+                post_stop_compat = check_compatibility(operator_release, target_release, post_stop_applied)
+                if not post_stop_compat['compatible']:
+                    print(json.dumps({
+                        'status': 'held_refused_after_stop',
+                        'rollbackId': rollback_id,
+                        'maintenanceHoldId': hold_id,
+                        'manifest': str(manifest_path),
+                        'fromCommit': original_from_commit,
+                        'toCommit': args.target_commit,
+                        **post_stop_compat,
+                    }))
+                    sys.exit(2)
 
-            next_deployment, target_inventory, removed = switch_staged_units(root, deployment, args.target_commit)
-        else:
-            next_deployment = deployment
-            target_inventory = installed_inventory(next_deployment, root=root)
+                record['phase'] = 'cutover_started'
+                write_rollback_record(manifest_path, record)
 
-        apparmor_profile = root / 'etc/apparmor.d/crew-rootlesskit'
-        if args.apparmor_parser.is_file() and apparmor_profile.is_file():
-            subprocess.run([str(args.apparmor_parser), '-r', str(apparmor_profile)], check=True, timeout=60)
-        subprocess.run([str(args.systemctl), 'daemon-reload'], check=True, timeout=60)
+            if record['phase'] == 'cutover_started':
+                next_deployment, target_inventory, removed = switch_staged_units(root, deployment, args.target_commit)
+                record['phase'] = 'cutover_published'
+                write_rollback_record(manifest_path, record)
+            else:
+                next_deployment = deployment
+                target_inventory = installed_inventory(next_deployment, root=root)
 
-        target_services, target_timers = inventory_services_and_timers(target_inventory, next_deployment['managedFiles'])
-        start_services = list(reversed(target_services))
-        timers_to_restart = [t for t in record.get('activeTimersBeforeStop', []) if t in target_timers]
-        start_units = [*start_services, *timers_to_restart]
-        subprocess.run([str(args.systemctl), 'start', *start_units], check=True, timeout=180)
-        deadline = time.monotonic() + 30.0
-        while True:
-            inactive = []
-            for unit in start_units:
-                res = subprocess.run([str(args.systemctl), 'is-active', '--quiet', unit], timeout=15)
-                if res.returncode != 0:
-                    inactive.append(unit)
-            if not inactive:
-                break
-            if time.monotonic() >= deadline:
-                raise RuntimeError(f'Target units did not become active after rollback: {", ".join(inactive)}')
-            time.sleep(0.5)
+            apparmor_profile = root / 'etc/apparmor.d/crew-rootlesskit'
+            if args.apparmor_parser.is_file() and apparmor_profile.is_file():
+                subprocess.run([str(args.apparmor_parser), '-r', str(apparmor_profile)], check=True, timeout=60)
+            subprocess.run([str(args.systemctl), 'daemon-reload'], check=True, timeout=60)
 
-        next_deployment['servicesActivated'] = True
-        write_atomic(root / 'var/lib/crew/deployment.json', (json.dumps(next_deployment, sort_keys=True, indent=2) + '\n').encode())
-        sync_dir(root / 'var/lib/crew')
-        run_recovery_cli(operator_node, operator_release, 'maintenance-release', args.operator_module, hold_id)
-        print(json.dumps({'status': 'rolled_back', 'rollbackId': rollback_id, 'manifest': str(manifest_path),
-            'fromCommit': original_from_commit, 'toCommit': next_deployment['applicationCommit'],
-            'maintenanceHoldId': hold_id, 'removedOrphans': removed,
-            'restartedTimers': timers_to_restart, 'servicesActivated': True}))
+            target_services, target_timers, target_maintenance = inventory_services_and_timers(target_inventory, next_deployment['managedFiles'])
+            active_service_set = set(record.get('activeServicesBeforeStop', []))
+            start_services = [
+                unit for unit in reversed(target_services)
+                if unit in active_service_set and unit not in target_maintenance
+            ]
+            timers_to_restart = [t for t in record.get('activeTimersBeforeStop', []) if t in target_timers]
+            start_units = [*start_services, *timers_to_restart]
+            if start_units:
+                subprocess.run([str(args.systemctl), 'start', *start_units], check=True, timeout=180)
+                deadline = time.monotonic() + 30.0
+                while True:
+                    inactive = [
+                        unit for unit in start_units
+                        if subprocess.run([str(args.systemctl), 'is-active', '--quiet', unit], timeout=15).returncode != 0
+                    ]
+                    if not inactive:
+                        break
+                    if time.monotonic() >= deadline:
+                        raise RuntimeError(f'Target units did not become active after rollback: {", ".join(inactive)}')
+                    time.sleep(0.5)
+
+            next_deployment['servicesActivated'] = True
+            ensure_protected_directory(root, 'var/lib/crew', create=True)
+            write_atomic(root / 'var/lib/crew/deployment.json', (json.dumps(next_deployment, sort_keys=True, indent=2) + '\n').encode())
+            sync_dir(root / 'var/lib/crew')
+            run_recovery_cli(operator_node, operator_release, 'maintenance-release', args.operator_module, hold_id)
+            record['phase'] = 'completed'
+            write_rollback_record(manifest_path, record)
+            print(json.dumps({
+                'status': 'rolled_back',
+                'rollbackId': rollback_id,
+                'manifest': str(manifest_path),
+                'fromCommit': original_from_commit,
+                'toCommit': next_deployment['applicationCommit'],
+                'maintenanceHoldId': hold_id,
+                'removedOrphans': removed,
+                'restartedServices': start_services,
+                'restartedTimers': timers_to_restart,
+                'servicesActivated': True,
+            }))
+        except SystemExit:
+            raise
+        except Exception as exc:
+            raise RollbackExecutionError(str(exc), rollback_id=rollback_id, hold_id=hold_id, manifest=str(manifest_path)) from exc
     finally:
         os.close(lock_fd)
 
@@ -437,6 +568,15 @@ if __name__ == '__main__':
         main()
     except SystemExit:
         raise
+    except RollbackExecutionError as error:
+        print(json.dumps({
+            'status': 'failed',
+            'rollbackId': error.rollback_id,
+            'maintenanceHoldId': error.hold_id,
+            'manifest': error.manifest,
+            'message': str(error)[:256],
+        }), file=sys.stderr)
+        sys.exit(1)
     except Exception as error:
         print(json.dumps({'status': 'failed', 'message': str(error)[:256]}), file=sys.stderr)
         sys.exit(1)

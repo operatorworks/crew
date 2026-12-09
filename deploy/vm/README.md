@@ -210,19 +210,31 @@ deadline. Caddy listens publicly; the gateway listens on loopback port 8080.
   delegation.
 - `deploy/vm/rollback.sh` (wrapper around `deploy/vm/rollback.py`) supports
   `check`, offline `stage` (refuses `--root /`), and live `execute` (requires
-  live database schema inspection; refuses `--applied-schemas`) for rolling back
-  to an existing immutable release under `/opt/crew/releases/<commit>`. It
-  verifies `.release.json` and required runtime binaries, checks live applied
+  `--root /` and queries live applied schemas directly through `--operator-module`;
+  refuses `--applied-schemas`) for rolling back to an existing immutable release
+  under `/opt/crew/releases/<commit>`. It verifies `.release.json` and the full
+  pinned runtime + native helper binary inventory, checks live applied
   `birbcrew_ts.schema_versions` against the target release's
   `src/service/sql/*.sql` migrations and Temporal pin compatibility, and refuses
   rollback with exit code `2` (`incompatible_schema_versions`, directing an
   isolated matched backup restore instead) whenever a newer irreversible schema
-  migration has been applied. `execute` acquires a `rollback` maintenance hold,
+  migration has been applied. Run `execute` with an explicit pre-recorded
+  `--rollback-id <uuid>` (for example,
+  `deploy/vm/rollback.sh execute --root / --target-commit <sha> --rollback-id <uuid> --operator-module /etc/crew/restore-operator.mjs`).
+  `execute` acquires a `rollback` maintenance hold, records active non-maintenance
+  services and timers in `/var/lib/crew/rollback/<rollback-id>/manifest.json`,
   stops the authoritative writer set from `service-inventory.json` (including
   `user@2001.service`, `crew-caddy.service`, and timers), re-verifies live
-  schemas, renders managed units to memory before writing and removing verified
-  orphans, reloads AppArmor, starts units and waits for active readiness, then
-  releases the hold. `check`, `stage`, and stubbed `execute` are covered by
+  schemas on the same operator database (exiting `2` with
+  `held_refused_after_stop`, `rollbackId`, and `maintenanceHoldId` if a late
+  migration landed), preflights managed paths, renders managed units to memory
+  before writing and removing verified orphans, reloads AppArmor, restarts only
+  previously active non-maintenance target services and timers and waits for
+  active readiness, then releases the hold. If `execute` is interrupted mid-cutover
+  or during post-cutover activation, inspect `rollbackId` from the failure JSON
+  stderr or `/var/lib/crew/rollback/<id>/manifest.json` and re-run `execute` with
+  that exact `--rollback-id` to resume safely and release the original hold.
+  `check`, `stage`, and stubbed `execute` are covered by
   `tests/service/vm-rollback.test.ts`; the schema-refusal `check` gate is also
   exercised in `tests/proof/backup-restore.mts`.
 - `deploy/vm/backup.sh` and `deploy/vm/restore.sh` provide operator wrappers

@@ -5,9 +5,7 @@
   "scope": "base_commit_live_publication_watch_and_inventory",
   "githubApiVersion": "2026-03-10",
   "repository": "redacted-owner/crew-val-20261209-bacb7383",
-  "repositorySha256": "c209427029c65c5924a5e440c6a27391e0bc24729265768b96f2d8072340b712",
   "repositoryArchivedAfterRun": true,
-  "principalIdSha256": "e013158268fb3f5c0137a1e1650b603d9e9b898c6821c56d9022fd18c27b0855",
   "checks": {
     "realIssueRead": true,
     "realScopedCredentialAndPushGuard": true,

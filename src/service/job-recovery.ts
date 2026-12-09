@@ -251,26 +251,36 @@ export class JobRecovery {
       await db.query("UPDATE birbcrew_ts.job_restore_quarantines SET resolved_at=clock_timestamp(),resolution_command_id=$2 WHERE quarantine_id=$1 AND resolved_at IS NULL AND superseded_at IS NULL",
         [quarantine.record.quarantineId, commandId]);
       // Evaluate recoverable local work first using the same eligibility rules as
-      // open() (prior target first, then oldest operation, then oldest segment,
-      // including abandoned segments), then check any other unsettled work.
+      // open() (prior target first, then oldest holding operation, then oldest
+      // unsettled/abandoned segment), skipping operations already superseded by
+      // a linked successor, then check any other unreleased execution or reserved op.
       const priorOpId = quarantine.priorExecution.kind === "recovery_required" ? quarantine.priorExecution.operationId : null;
       const { rows: [localTarget] } = await db.query<{ id: string }>(`SELECT id FROM (
           SELECT operation_id AS id, CASE WHEN operation_id=$3 THEN 0 ELSE 1 END AS prio, created_at
-            FROM birbcrew_ts.job_operations WHERE owner_id=$1 AND job_id=$2 AND state->>'kind' IN ('dispatched','uncertain')
+            FROM birbcrew_ts.job_operations
+            WHERE owner_id=$1 AND job_id=$2 AND state->>'kind' IN ('dispatched','uncertain') AND linked_successor_id IS NULL
           UNION ALL
           SELECT segment_id AS id, CASE WHEN segment_id=$3 THEN 0 ELSE 2 END AS prio, created_at
-            FROM birbcrew_ts.job_model_segments WHERE owner_id=$1 AND job_id=$2 AND state->>'kind' IN ('reserved','started','abandoned')
+            FROM birbcrew_ts.job_model_segments
+            WHERE owner_id=$1 AND job_id=$2 AND state->>'kind' IN ('reserved','started','abandoned')
         ) targets ORDER BY prio, created_at, id LIMIT 1`, [key.ownerId, key.jobId, priorOpId]);
       if (localTarget) {
         nextExecution = { kind: "recovery_required", operationId: operationIdSchema.parse(localTarget.id) };
         reopenLocalRecovery = true;
       } else {
-        const { rowCount: remainingExecution } = await db.query(`SELECT 1 FROM birbcrew_ts.job_executions WHERE job_id=$1 AND state->>'kind'<>'released'
-          UNION ALL SELECT 1 FROM birbcrew_ts.job_operations WHERE job_id=$1 AND state->>'kind'='reserved' LIMIT 1`, [key.jobId]);
-        if (!remainingExecution) {
+        const { rows: [remaining] } = await db.query<{ generation: string | number; op_id: string }>(`SELECT generation, op_id FROM (
+            SELECT 0 AS prio, generation, COALESCE(owner_operation_id, $2) AS op_id
+              FROM birbcrew_ts.job_executions WHERE job_id=$1 AND state->>'kind'<>'released'
+            UNION ALL
+            SELECT 1 AS prio, generation, operation_id AS op_id
+              FROM birbcrew_ts.job_operations WHERE job_id=$1 AND state->>'kind'='reserved'
+          ) active ORDER BY prio, generation DESC LIMIT 1`, [key.jobId, quarantine.record.quarantineId]);
+        if (!remaining) {
           nextExecution = { kind: "stopped" };
+        } else if (quarantine.priorExecution.kind !== "recovery_required" && quarantine.priorExecution.kind !== "stopped") {
+          nextExecution = quarantine.priorExecution;
         } else {
-          nextExecution = quarantine.priorExecution.kind === "recovery_required" ? { kind: "stopped" } : quarantine.priorExecution;
+          nextExecution = { kind: "stopping", operationId: operationIdSchema.parse(remaining.op_id), generation: Number(remaining.generation) };
         }
       }
     }

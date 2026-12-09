@@ -16,7 +16,10 @@ import { reconcileRecoveryGitHub } from "./recovery-github.ts";
 import { RecoveryRefusedError } from "./recovery-fence.ts";
 
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
-const perJobIssueByteLimit = 8 * 1024 ** 2;
+// Conservative compact-JSON limit leaving headroom for PostgreSQL jsonb::text
+// whitespace expansion under the 8 MiB SQL CHECK on job_restore_quarantines.
+const perJobIssueByteLimit = 6 * 1024 ** 2;
+const reviewReceiptByteLimit = 4 * 1024 ** 2;
 const binding = z.object({ jobId: recoveryUuid, repository: githubRepositorySchema });
 const receipt = z.strictObject({
   acceptanceKey: z.string().min(1).max(100),
@@ -79,9 +82,10 @@ function analyzeInventory(value: z.infer<typeof receipt>, currentBindings: z.inf
   for (const repo of value.repositories) {
     const repoName = githubRepositoryName(repo.repository);
     const repoBoundJobs = currentBindings.filter(item => githubRepositoryName(item.repository) === repoName).map(item => item.jobId);
+    const repoBoundSet = new Set(repoBoundJobs);
     for (const issue of repo.issues) {
       const qualified: QuarantinedIssue = { ...issue, repository: repo.repository };
-      const matchedJobs = issue.jobIds.filter(id => captured.has(id));
+      const matchedJobs = issue.jobIds.filter(id => captured.has(id) && repoBoundSet.has(id));
       if (matchedJobs.length > 0) {
         for (const jobId of matchedJobs) {
           const list = byJob.get(jobId) ?? [];
@@ -112,15 +116,27 @@ function analyzeInventory(value: z.infer<typeof receipt>, currentBindings: z.inf
   return { quarantinedJobs, quarantined, unmatched: unmatched.toSorted(compareIssue) };
 }
 
-function analysisFitsReviewBounds(analysis: ReturnType<typeof analyzeInventory>) {
-  return analysis.unmatched.length <= recoveryGitHubMaxAcknowledgedIssues &&
-    analysis.quarantined.every(item => Buffer.byteLength(JSON.stringify(item.issues)) <= perJobIssueByteLimit);
+function analysisFitsReviewBounds(latest: z.infer<typeof receipt>, analysis: ReturnType<typeof analyzeInventory>) {
+  if (analysis.unmatched.length > recoveryGitHubMaxAcknowledgedIssues) return false;
+  if (!analysis.quarantined.every(item =>
+    item.issues.length <= recoveryGitHubMaxAcknowledgedIssues &&
+    Buffer.byteLength(JSON.stringify(item.issues)) <= perJobIssueByteLimit
+  )) return false;
+  const candidate = {
+    acceptanceKey: latest.acceptanceKey,
+    bindingDigest: latest.bindingDigest,
+    inventoryDigest: canonicalDigest(latest),
+    quarantinedJobs: analysis.quarantinedJobs,
+    acknowledgedUnmatchedIssues: analysis.unmatched,
+    scope: "quarantine_affected_jobs_only" as const,
+  };
+  return Buffer.byteLength(JSON.stringify(candidate)) <= reviewReceiptByteLimit;
 }
 
 function matchReview(latest: z.infer<typeof receipt>, currentBindings: z.infer<typeof binding>[], captured: Map<string, string>,
   supplied: { quarantinedJobs: string[]; acknowledgedUnmatchedIssues: QuarantinedIssue[] }) {
   const analysis = analyzeInventory(latest, currentBindings, captured);
-  if (!analysisFitsReviewBounds(analysis)) return null;
+  if (!analysisFitsReviewBounds(latest, analysis)) return null;
   const suppliedJobs = [...supplied.quarantinedJobs].sort();
   const suppliedUnmatched = [...supplied.acknowledgedUnmatchedIssues].toSorted(compareIssue);
   if (canonicalDigest(suppliedJobs) !== canonicalDigest(analysis.quarantinedJobs) ||
@@ -149,7 +165,7 @@ export async function recordRecoveryGitHubInventory(pool: Pool, acceptanceKey: s
   // Verify computed quarantine/acknowledgment bounds BEFORE persisting so a
   // recorded inventory can always be explicitly reviewed and activated.
   const analysis = analyzeInventory(value, before, await capturedJobs(pool));
-  if (!analysisFitsReviewBounds(analysis)) return refuse();
+  if (!analysisFitsReviewBounds(value, analysis)) return refuse();
   const changed = await pool.query(`UPDATE birbcrew_ts.recovery_runs r SET github_inventories=github_inventories||jsonb_build_array($2::jsonb)
     FROM birbcrew_ts.recovery_control c WHERE c.singleton AND c.phase='restored' AND c.generation=r.generation AND c.accepted_restore_key=$1
     RETURNING r.generation`, [acceptanceKey, JSON.stringify(value)]);
@@ -167,7 +183,7 @@ export async function recordRecoveryGitHubInventory(pool: Pool, acceptanceKey: s
 export async function recordRecoveryGitHubReview(pool: Pool, acceptanceKey: string, input: unknown) {
   const parsed = recoveryGitHubReviewInput.parse(input);
   const currentBindings = await bindings(pool);
-  const { rows: [row] } = await pool.query(`SELECT r.github_inventories->-1 AS receipt FROM birbcrew_ts.recovery_runs r
+  const { rows: [row] } = await pool.query(`SELECT r.github_inventories->-1 AS receipt,r.github_reviews->-1 AS last_review FROM birbcrew_ts.recovery_runs r
     JOIN birbcrew_ts.recovery_control c ON c.generation=r.generation WHERE c.singleton AND c.phase='restored' AND c.accepted_restore_key=$1`, [acceptanceKey]);
   if (!row?.receipt) return refuse();
   const latest = receipt.parse(row.receipt);
@@ -186,7 +202,17 @@ export async function recordRecoveryGitHubReview(pool: Pool, acceptanceKey: stri
     acknowledgedUnmatchedIssues: matched.suppliedUnmatched,
     scope: "quarantine_affected_jobs_only",
   });
-  if (Buffer.byteLength(JSON.stringify(value)) > 4 * 1024 ** 2) return refuseReview();
+  if (Buffer.byteLength(JSON.stringify(value)) > reviewReceiptByteLimit) return refuseReview();
+  const valueDigest = canonicalDigest(value);
+  if (row.last_review && canonicalDigest(reviewReceipt.parse(row.last_review)) === valueDigest) {
+    return {
+      status: "reviewed" as const,
+      inventoryDigest: latestDigest,
+      reviewDigest: valueDigest,
+      quarantinedJobs: matched.suppliedJobs,
+      acknowledgedUnmatchedIssues: matched.suppliedUnmatched.length,
+    };
+  }
   const changed = await pool.query(`UPDATE birbcrew_ts.recovery_runs r SET github_reviews=github_reviews||jsonb_build_array($2::jsonb)
     FROM birbcrew_ts.recovery_control c WHERE c.singleton AND c.phase='restored' AND c.generation=r.generation AND c.accepted_restore_key=$1
     RETURNING r.generation`, [acceptanceKey, JSON.stringify(value)]);
@@ -194,7 +220,7 @@ export async function recordRecoveryGitHubReview(pool: Pool, acceptanceKey: stri
   return {
     status: "reviewed" as const,
     inventoryDigest: latestDigest,
-    reviewDigest: canonicalDigest(value),
+    reviewDigest: valueDigest,
     quarantinedJobs: matched.suppliedJobs,
     acknowledgedUnmatchedIssues: matched.suppliedUnmatched.length,
   };

@@ -6,6 +6,19 @@ export const repoRoot = resolve(import.meta.dirname, "../..");
 export const rollbackPy = join(repoRoot, "deploy/vm/rollback.py");
 export const checkHostSh = join(repoRoot, "deploy/vm/check-host.sh");
 
+const nativeHelperBinaries = [
+  "member-launch",
+  "job-workspace",
+  "job-runtime-launch",
+  "job-network-guard",
+  "job-worker-lock",
+  "job-peer-credentials",
+  "job-broker-launch",
+  "job-broker-service-launch",
+  "job-git-push-guard",
+  "job-git-credential",
+];
+
 /** Build a staged immutable release tree + runtime directory matching install.py's
  * `.release.json` format so rollback and restore proofs share one fixture builder. */
 export async function buildFakeRelease(
@@ -13,7 +26,7 @@ export async function buildFakeRelease(
   commit: string,
   schemas: number[],
   temporalVersion = "1.32.2",
-  opts?: { dropNode?: boolean; wireRealRecoveryCli?: boolean },
+  opts?: { dropBinary?: string; wireRealRecoveryCli?: boolean },
 ) {
   const release = join(root, "opt/crew/releases", commit);
   const runtime = join(root, "opt/crew/runtime", commit, "bin");
@@ -56,8 +69,16 @@ export async function buildFakeRelease(
     }
   }
 
-  for (const bin of ["node", "gh", "caddy", "age", "rootlesskit", "docker"]) {
-    if (bin === "node" && opts?.dropNode) continue;
+  const pinsData = JSON.parse(await readFile(join(release, "deploy/vm/pins.json"), "utf8"));
+  const runtimeBins = new Set<string>(nativeHelperBinaries);
+  for (const tool of Object.values(pinsData.tools) as Array<{ archives: Record<string, { commands: Record<string, string> }> }>) {
+    const firstArch = Object.values(tool.archives)[0];
+    for (const cmdName of Object.keys(firstArch.commands)) {
+      if (cmdName !== "npm") runtimeBins.add(cmdName);
+    }
+  }
+  for (const bin of [...runtimeBins].sort()) {
+    if (bin === opts?.dropBinary) continue;
     if (bin === "node" && opts?.wireRealRecoveryCli) {
       await writeFile(join(runtime, bin), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} "$@"\n`, { mode: 0o555 });
     } else {
