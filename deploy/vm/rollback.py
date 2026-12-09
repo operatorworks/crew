@@ -50,15 +50,15 @@ from service_inventory import installed_inventory, stopped_units
 SYSTEM_BIN_DIRS = {Path('/bin').resolve(), Path('/usr/bin').resolve(), Path('/sbin').resolve(), Path('/usr/sbin').resolve()}
 NON_RESTARTABLE_ROLES = {'maintenance', 'operator'}
 ALLOWED_PG_QUERY_PARAMS = {'host', 'port', 'user', 'dbname', 'sslmode'}
-# Single phase table governing commit binding, abortability, and execute resumability.
+# Single phase table governing commit binding, abortability, and execute dispatch.
 PHASE_META = {
-    'prepared': {'commit': 'from', 'abortable': True, 'executable': True},
-    'abort_restarted': {'commit': 'from', 'abortable': True, 'executable': False},
-    'aborted': {'commit': 'from', 'abortable': False, 'executable': False},
-    'cutover_started': {'commit': 'either', 'abortable': False, 'executable': True},
-    'cutover_published': {'commit': 'to', 'abortable': False, 'executable': True},
-    'services_activated': {'commit': 'to', 'abortable': False, 'executable': True},
-    'completed': {'commit': 'to', 'abortable': False, 'executable': False},
+    'prepared': {'commit': 'from', 'abortable': True, 'execute_step': 'cutover'},
+    'abort_restarted': {'commit': 'from', 'abortable': True, 'execute_step': None},
+    'aborted': {'commit': 'from', 'abortable': False, 'execute_step': None},
+    'cutover_started': {'commit': 'either', 'abortable': False, 'execute_step': 'cutover'},
+    'cutover_published': {'commit': 'to', 'abortable': False, 'execute_step': 'activate'},
+    'services_activated': {'commit': 'to', 'abortable': False, 'execute_step': 'finalize'},
+    'completed': {'commit': 'to', 'abortable': False, 'execute_step': None},
 }
 
 
@@ -874,6 +874,66 @@ def activate_target(
     return start_services, timers_to_restart
 
 
+def run_abort(root: Path, deployment: dict, args: argparse.Namespace) -> None:
+    """Abort an abortable execute rollback, restoring source units only when this rollback took host ownership."""
+    rollback_id = str(args.rollback_id)
+    existing = load_existing_rollback_record(root, rollback_id, deployment, None, 'execute')
+    if existing is None:
+        raise ValueError('Rollback manifest does not exist')
+    manifest_path, record = existing
+    if record['phase'] == 'aborted':
+        print(json.dumps({'status': 'already_aborted', 'rollbackId': rollback_id, 'manifest': str(manifest_path)}))
+        return
+    if not PHASE_META[record['phase']]['abortable']:
+        raise ValueError(f'Cannot abort rollback after cutover started (phase={record["phase"]})')
+    operator_release, operator_node = operator_paths(root, record['fromCommit'], record.get('sourceNodeSha256') or deployment['tools'].get('node'))
+    start_units = [*reversed(record.get('activeServicesBeforeStop', [])), *record.get('activeTimersBeforeStop', [])]
+    resumed_from_abort_restarted = (record['phase'] == 'abort_restarted')
+    if record['phase'] == 'prepared':
+        active_owner = _read_owner_marker(root, ACTIVE_REL, 'Rollback ownership marker')
+        inhibit_owner = _read_owner_marker(root, INHIBIT_REL, 'Rollback inhibit marker')
+        if (active_owner is not None and active_owner != rollback_id) or (inhibit_owner is not None and inhibit_owner != rollback_id):
+            raise ValueError('Cannot abort while another rollback owns host markers')
+        current_hold = hold_state(operator_node, operator_release, args.operator_module, record)
+        if active_owner is None and inhibit_owner is None and current_hold != 'ours':
+            # Preflight failed before this rollback reserved host ownership,
+            # acquired a hold, or stopped any service; never replay stale starts.
+            record['restartedUnits'] = []
+            record['phase'] = 'aborted'
+            write_rollback_record(manifest_path, record)
+            print(json.dumps({
+                'status': 'aborted',
+                'rollbackId': rollback_id,
+                'manifest': str(manifest_path),
+                'restartedUnits': [],
+            }))
+            return
+        if current_hold == 'foreign':
+            raise ValueError('Cannot abort while another maintenance hold owns the installation')
+        release_startup_inhibit(root, args.systemctl, manifest_path, record, rollback_id)
+        start_and_verify_units(args.systemctl, start_units)
+        record['phase'] = 'abort_restarted'
+        record['restartedUnits'] = start_units
+        write_rollback_record(manifest_path, record)
+    reconcile_hold_release(
+        operator_node, operator_release, args.operator_module, record,
+        before_release=(lambda: (
+            release_startup_inhibit(root, args.systemctl, manifest_path, record, rollback_id),
+            start_and_verify_units(args.systemctl, record.get('restartedUnits', start_units)),
+        )) if resumed_from_abort_restarted else None,
+    )
+    release_startup_inhibit(root, args.systemctl, manifest_path, record, rollback_id)
+    clear_rollback_active(root, rollback_id)
+    record['phase'] = 'aborted'
+    write_rollback_record(manifest_path, record)
+    print(json.dumps({
+        'status': 'aborted',
+        'rollbackId': rollback_id,
+        'manifest': str(manifest_path),
+        'restartedUnits': record.get('restartedUnits', start_units),
+    }))
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='command', required=True)
@@ -928,61 +988,7 @@ def main() -> None:
         current_release = root / deployment['release'].lstrip('/')
 
         if args.command == 'abort':
-            rollback_id = str(args.rollback_id)
-            existing = load_existing_rollback_record(root, rollback_id, deployment, None, 'execute')
-            if existing is None:
-                raise ValueError('Rollback manifest does not exist')
-            manifest_path, record = existing
-            if record['phase'] == 'aborted':
-                print(json.dumps({'status': 'already_aborted', 'rollbackId': rollback_id, 'manifest': str(manifest_path)}))
-                return
-            if not PHASE_META[record['phase']]['abortable']:
-                raise ValueError(f'Cannot abort rollback after cutover started (phase={record["phase"]})')
-            operator_release, operator_node = operator_paths(root, record['fromCommit'], record.get('sourceNodeSha256') or deployment['tools'].get('node'))
-            start_units = [*reversed(record.get('activeServicesBeforeStop', [])), *record.get('activeTimersBeforeStop', [])]
-            if record['phase'] == 'prepared':
-                active_owner = _read_owner_marker(root, ACTIVE_REL, 'Rollback ownership marker')
-                inhibit_owner = _read_owner_marker(root, INHIBIT_REL, 'Rollback inhibit marker')
-                if (active_owner is not None and active_owner != rollback_id) or (inhibit_owner is not None and inhibit_owner != rollback_id):
-                    raise ValueError('Cannot abort while another rollback owns host markers')
-                current_hold = hold_state(operator_node, operator_release, args.operator_module, record)
-                if active_owner is None and inhibit_owner is None and current_hold != 'ours':
-                    # Preflight failed before this rollback reserved host ownership,
-                    # acquired a hold, or stopped any service; never replay stale starts.
-                    record['restartedUnits'] = []
-                    record['phase'] = 'aborted'
-                    write_rollback_record(manifest_path, record)
-                    print(json.dumps({
-                        'status': 'aborted',
-                        'rollbackId': rollback_id,
-                        'manifest': str(manifest_path),
-                        'restartedUnits': [],
-                    }))
-                    return
-                if current_hold == 'foreign':
-                    raise ValueError('Cannot abort while another maintenance hold owns the installation')
-                release_startup_inhibit(root, args.systemctl, manifest_path, record, rollback_id)
-                start_and_verify_units(args.systemctl, start_units)
-                record['phase'] = 'abort_restarted'
-                record['restartedUnits'] = start_units
-                write_rollback_record(manifest_path, record)
-            reconcile_hold_release(
-                operator_node, operator_release, args.operator_module, record,
-                before_release=lambda: (
-                    release_startup_inhibit(root, args.systemctl, manifest_path, record, rollback_id),
-                    start_and_verify_units(args.systemctl, record.get('restartedUnits', start_units)),
-                ),
-            )
-            release_startup_inhibit(root, args.systemctl, manifest_path, record, rollback_id)
-            clear_rollback_active(root, rollback_id)
-            record['phase'] = 'aborted'
-            write_rollback_record(manifest_path, record)
-            print(json.dumps({
-                'status': 'aborted',
-                'rollbackId': rollback_id,
-                'manifest': str(manifest_path),
-                'restartedUnits': record.get('restartedUnits', start_units),
-            }))
+            run_abort(root, deployment, args)
             return
 
         target_release_abs, target_runtime_abs = release_paths(args.target_commit)
@@ -1051,6 +1057,10 @@ def main() -> None:
         existing = load_existing_rollback_record(root, rollback_id, deployment, args.target_commit, 'execute')
         if existing is not None:
             manifest_path, record = existing
+            if expected_instance_id is not None and record.get('instanceId') is not None and record.get('instanceId') != expected_instance_id:
+                raise ValueError(f'Explicit --expected-instance-id ({expected_instance_id}) conflicts with saved rollback instance ({record.get("instanceId")})')
+            if expected_system_identifier is not None and record.get('systemIdentifier') is not None and record.get('systemIdentifier') != expected_system_identifier:
+                raise ValueError(f'Explicit expected systemIdentifier ({expected_system_identifier}) conflicts with saved rollback cluster ({record.get("systemIdentifier")})')
             original_from_commit = record['fromCommit']
             source_node_sha = record.get('sourceNodeSha256') or (deployment['tools'].get('node') if from_commit == original_from_commit else None)
             operator_release, operator_node = operator_paths(root, original_from_commit, source_node_sha)
@@ -1088,17 +1098,19 @@ def main() -> None:
                 timer = companion_timer(unit)
                 if timer and timer not in source_timers and timer not in extra_companion_timers:
                     extra_companion_timers.append(timer)
-            # Resolve every explicitly listed extra timer to its triggered service
-            # so a timer pointing at a differently named service cannot leave an
-            # already-triggered writer running during cutover.
-            for timer in explicit_extra_timers:
-                timer_props = show_unit_properties(args.systemctl, timer, 'Unit')
+            all_tracked_timers = [*source_timers, *extra_companion_timers]
+            # Resolve every loaded tracked timer (including inferred companion
+            # timers) to its triggered service so a timer targeting a differently
+            # named service cannot leave an active writer running during cutover.
+            for timer in all_tracked_timers:
+                timer_props = show_unit_properties(args.systemctl, timer, 'LoadState', 'Unit')
+                if timer_props.get('LoadState') == 'not-found':
+                    continue
                 triggered = timer_props.get('Unit', '') or f'{timer[:-6]}.service'
                 if re.fullmatch(r'[A-Za-z0-9@._-]+\.service', triggered) and triggered not in stop_services:
                     stop_services.append(triggered)
                     if triggered not in required_services and triggered not in explicit_extra_units:
                         explicit_extra_units.append(triggered)
-            all_tracked_timers = [*source_timers, *extra_companion_timers]
             active_services_now, active_timers_now = snapshot_active_units(
                 args.systemctl, stop_services, non_restartable, all_tracked_timers,
             )
@@ -1125,14 +1137,16 @@ def main() -> None:
                 'runtimeQualified': bool(deployment.get('runtimeQualified', False)),
             }))
             return
-        if not PHASE_META[record['phase']]['executable']:
+        step = PHASE_META[record['phase']]['execute_step']
+        if step is None:
             raise ValueError('Cannot execute an aborting or aborted rollback ID; finish abort or choose a fresh --rollback-id')
 
         removed: list[str] = []
         start_services: list[str] = []
         timers_to_restart: list[str] = []
+        resumed_from_activated = (step == 'finalize')
         try:
-            if record['phase'] in {'prepared', 'cutover_started'}:
+            if step == 'cutover':
                 verify_runtime_binaries(target_release, target_runtime, args.target_commit)
                 source_managed = record.get('sourceManagedFiles') or deployment['managedFiles']
                 planned, next_deployment, target_inventory = render_target_plan(
@@ -1176,7 +1190,7 @@ def main() -> None:
                     root, args.systemctl, args.apparmor_parser, operator_node, operator_release,
                     args.operator_module, manifest_path, record, rollback_id, next_deployment, target_inventory,
                 )
-            elif record['phase'] == 'cutover_published':
+            elif step == 'activate':
                 next_deployment = deployment
                 verify_runtime_binaries(target_release, target_runtime, args.target_commit, expected_tools=next_deployment['tools'])
                 target_inventory = installed_inventory(next_deployment, root=root)
@@ -1184,25 +1198,21 @@ def main() -> None:
                     root, args.systemctl, args.apparmor_parser, operator_node, operator_release,
                     args.operator_module, manifest_path, record, rollback_id, next_deployment, target_inventory,
                 )
-            elif record['phase'] == 'services_activated':
-                next_deployment = deployment
             else:
-                raise ValueError(f'Unsupported rollback execute phase: {record["phase"]}')
+                next_deployment = deployment
 
-            if record['phase'] != 'services_activated':
-                raise ValueError(f'Cannot complete rollback from unexpected phase: {record["phase"]}')
-
-            # When resuming services_activated while this rollback STILL owns the
-            # maintenance hold (e.g. after a reboot before hold release), reconcile
-            # the recorded restart set before releasing the hold so disabled-at-boot
-            # services are guaranteed active. If the hold was already released (e.g.
-            # open or owned by a newer backup hold), do not touch systemd.
+            # When resuming from a persisted `services_activated` checkpoint while
+            # this rollback STILL owns the maintenance hold (e.g. after a reboot
+            # before hold release), reconcile the recorded restart set before
+            # releasing the hold so disabled-at-boot services are guaranteed active.
+            # On a clean first run that just verified startup in activate_target,
+            # skip redundant systemctl starts and release the hold directly.
             reconcile_hold_release(
                 operator_node, operator_release, args.operator_module, record,
-                before_release=lambda: (
+                before_release=(lambda: (
                     release_startup_inhibit(root, args.systemctl, manifest_path, record, rollback_id),
                     start_and_verify_units(args.systemctl, [*record.get('restartedServices', []), *record.get('restartedTimers', [])]),
-                ),
+                )) if resumed_from_activated else None,
             )
             clear_rollback_active(root, rollback_id)
             record['phase'] = 'completed'

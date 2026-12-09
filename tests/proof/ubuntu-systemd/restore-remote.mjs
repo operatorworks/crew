@@ -9,15 +9,30 @@ import {join} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {promisify} from 'node:util';
 
-const base='/opt/crew-owned-proof',deployment=JSON.parse(await readFile('/var/lib/crew/deployment.json','utf8'));
-const load=path=>import(pathToFileURL(join(deployment.release,path)).href);
-const {JobGitHub,githubApiVersion}=await load('src/service/job-github.ts');
-const {canonicalDigest}=await load('src/service/canonical-json.ts');
+const base='/opt/crew-owned-proof';
 const repository={host:'github.com',owner:'fixture',name:'repository'},principal={id:1,login:'fixture'};
 const facts={id:2,full_name:'fixture/repository',html_url:'https://github.com/fixture/repository',default_branch:'main'};
 const token='owned_remote_recovery_fixture_no_live_access';
-const mode=process.argv[2],selection=process.argv[3];
 const run=promisify(execFile),self=fileURLToPath(import.meta.url);
+
+export async function runOwnedClient({runtime,port,certificate,action,plan}){
+ const owned=base+'/remote-client-'+randomUUID();await mkdir(owned,{mode:0o700});await chown(owned,2007,2007);
+ const request=join(owned,'request.json');
+ await writeFile(request,JSON.stringify({directory:owned,port,certificate,action,plan}),{mode:0o600});
+ await chown(request,2007,2007);await chmod(request,0o600);
+ try{
+  const result=await run('/usr/sbin/runuser',['--user','crew-git-command','--',runtime+'/node',self,'client',request],
+   {env:{PATH:'/usr/bin:/bin',HOME:owned,LANG:'C.UTF-8'},encoding:'utf8',timeout:60000,maxBuffer:1024*1024});
+  return JSON.parse(result.stdout);
+ }finally{await rm(owned,{recursive:true,force:true});}
+}
+
+if(process.argv[1]===self){
+const deployment=JSON.parse(await readFile('/var/lib/crew/deployment.json','utf8'));
+const load=path=>import(pathToFileURL(join(deployment.release,path)).href);
+const {JobGitHub,githubApiVersion}=await load('src/service/job-github.ts');
+const {canonicalDigest}=await load('src/service/canonical-json.ts');
+const mode=process.argv[2],selection=process.argv[3];
 
 if(mode==='client'){
  assert.equal(process.getuid(),2007);
@@ -77,15 +92,9 @@ if(mode==='client'){
    state.pulls.push(pull);send(pull,201);
   })().catch(()=>{failures.push('invalid_request');if(!response.headersSent)response.writeHead(500);response.end();});});
   await new Promise(resolve=>listener.listen(0,'127.0.0.1',resolve));const address=listener.address();assert(address&&typeof address!=='string');
-  return {port:address.port,certificate:pem,seen,failures,async client(action,plan){
-   const owned=base+'/remote-client-'+randomUUID();await mkdir(owned,{mode:0o700});await chown(owned,2007,2007);
-   const request=join(owned,'request.json');await writeFile(request,JSON.stringify({directory:owned,port:address.port,certificate:pem,action,plan}),{mode:0o600});await chown(request,2007,2007);
-   try{
-    const result=await run('/usr/sbin/runuser',['--user','crew-git-command','--',deployment.runtime+'/node',self,'client',request],
-     {env:{PATH:'/usr/bin:/bin',HOME:owned,LANG:'C.UTF-8'},encoding:'utf8',timeout:60000,maxBuffer:1024*1024});
-    return JSON.parse(result.stdout);
-   }finally{await rm(owned,{recursive:true,force:true});}
-  },async close(){listener.closeAllConnections();await new Promise(resolve=>listener.close(resolve));await rm(directory,{recursive:true,force:true});}};
+  return {port:address.port,certificate:pem,seen,failures,
+   client:(action,plan)=>runOwnedClient({runtime:deployment.runtime,port:address.port,certificate:pem,action,plan}),
+   async close(){listener.closeAllConnections();await new Promise(resolve=>listener.close(resolve));await rm(directory,{recursive:true,force:true});}};
  }
  const {default:pg}=await load('node_modules/pg/lib/index.js');
  const pool=new pg.Pool({host:'/run/postgresql',user:'root',database:transfer.postgres.application});
@@ -141,34 +150,19 @@ if(mode==='client'){
     const operatorFile=join(cliDir,'operator.mjs');
     const cliPath=join(deployment.release,'src/service/recovery-cli.ts');
     await writeFile(planFile,JSON.stringify([{repository,repositoryId:2,principalId:1,jobs:[]}]),{mode:0o600});
-    await writeFile(operatorFile,`import {execFile} from 'node:child_process';
-import {randomUUID} from 'node:crypto';
-import {chmod,chown,mkdir,rm,writeFile} from 'node:fs/promises';
-import {join} from 'node:path';
+    await writeFile(operatorFile,`import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {promisify} from 'node:util';
-const run=promisify(execFile);
 const release=${JSON.stringify(deployment.release)},runtime=${JSON.stringify(deployment.runtime)};
 const load=p=>import(pathToFileURL(join(release,p)).href);
 const {default:pg}=await load('node_modules/pg/lib/index.js');
 const {InstallationRecovery}=await load('src/service/recovery.ts');
 const {FileRecoveryFence}=await load('src/service/recovery-fence.ts');
+const {runOwnedClient}=await import(pathToFileURL(${JSON.stringify(self)}).href);
 const pool=new pg.Pool({host:'/run/postgresql',user:'root',database:${JSON.stringify(transfer.postgres.application)}});
 export const operator={
  recovery:new InstallationRecovery(pool,new FileRecoveryFence('/recovery-authority/fence')),
  hooks:{reconcile:async()=>{}},
- async inspectGitHub(){
-  const owned=${JSON.stringify(base)}+'/remote-client-'+randomUUID();
-  await mkdir(owned,{mode:0o700});await chown(owned,2007,2007);
-  const req=join(owned,'request.json');
-  await writeFile(req,JSON.stringify({directory:owned,port:${api.port},certificate:${JSON.stringify(api.certificate)},action:'inventory'}),{mode:0o600});
-  await chown(req,2007,2007);await chmod(req,0o600);
-  try{
-   const result=await run('/usr/sbin/runuser',['--user','crew-git-command','--',runtime+'/node',${JSON.stringify(self)},'client',req],
-    {env:{PATH:'/usr/bin:/bin',HOME:owned,LANG:'C.UTF-8'},encoding:'utf8',timeout:60000,maxBuffer:1024*1024});
-   return JSON.parse(result.stdout);
-  }finally{await rm(owned,{recursive:true,force:true});}
- },
+ inspectGitHub:()=>runOwnedClient({runtime,port:${api.port},certificate:${JSON.stringify(api.certificate)},action:'inventory'}),
  close:()=>pool.end(),
 };
 `,{mode:0o600});
@@ -253,4 +247,5 @@ export const operator={
    }finally{await rm(cliDir,{recursive:true,force:true});await api.close();}
   }else throw new Error('Unknown owned remote proof mode');
  }finally{await pool.end();}
+}
 }

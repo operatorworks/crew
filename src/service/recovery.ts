@@ -55,6 +55,10 @@ const restoredAuditId=`greatest(coalesce(pg_sequence_last_value(pg_get_serial_se
  * conversation before its grant (grants.ts). Memories need no such order: until this transaction
  * commits, any other write meets the barrier and fails, so a delete holding an entry's row lock
  * rolls back and releases it. */
+export function restoreFencedWatchDigest(kind:"claim"|"read",acceptanceKey:string,readId:string) {
+ return createHash('sha256').update(`restore-fenced-watch-${kind}:${acceptanceKey}:${readId}`).digest('hex');
+}
+
 async function settleRestoredState(db:PoolClient,activate:()=>Promise<boolean>,restoration:{acceptanceKey:string;targetInstance:string;github:RestoredGitHubActivation}) {
  await db.query(`SELECT 1 FROM birbcrew_ts.conversations WHERE conversation_id IN
   (SELECT conversation_id FROM birbcrew_ts.tool_grants WHERE revoked_at IS NULL) ORDER BY conversation_id FOR UPDATE`);
@@ -70,18 +74,23 @@ async function settleRestoredState(db:PoolClient,activate:()=>Promise<boolean>,r
  // fenced-instance claims so clean watches can resume on the fresh broker.
  await db.query("UPDATE birbcrew_ts.job_watches SET active_read_id=NULL WHERE active_read_id IS NOT NULL");
  await db.query("UPDATE birbcrew_ts.job_watch_reads SET state='discarded',completed_at=clock_timestamp() WHERE state='reserved'");
- const {rows:fencedClaims}=await db.query<{read_id:string}>(`SELECT read_id FROM birbcrew_ts.job_watch_read_claims
-  WHERE retired_at IS NULL AND instance_id<>$1 ORDER BY read_id FOR UPDATE`,[restoration.targetInstance]);
- for(const claim of fencedClaims){
-  const digest=createHash('sha256').update(`restore-fenced-watch-claim:${restoration.acceptanceKey}:${claim.read_id}`).digest('hex');
-  await db.query("UPDATE birbcrew_ts.job_watch_read_claims SET retired_at=clock_timestamp(),certificate_digest=$2 WHERE read_id=$1",[claim.read_id,digest]);
- }
- const {rows:preRestoreReads}=await db.query<{read_id:string;retirement_digest:string|null}>(`SELECT read_id,retirement_digest FROM birbcrew_ts.job_watch_reads
-  WHERE state IN ('applied','discarded') ORDER BY read_id FOR UPDATE`);
- for(const read of preRestoreReads){
-  const digest=read.retirement_digest??createHash('sha256').update(`restore-fenced-watch-read:${restoration.acceptanceKey}:${read.read_id}`).digest('hex');
-  await db.query("UPDATE birbcrew_ts.job_watch_reads SET retirement_digest=$2,restore_retired=true WHERE read_id=$1",[read.read_id,digest]);
- }
+ await db.query(
+  `UPDATE birbcrew_ts.job_watch_read_claims
+   SET retired_at=clock_timestamp(),
+       certificate_digest=encode(sha256(convert_to('restore-fenced-watch-claim:' || $1 || ':' || read_id::text, 'UTF8')), 'hex')
+   WHERE retired_at IS NULL AND instance_id<>$2`,
+  [restoration.acceptanceKey,restoration.targetInstance],
+ );
+ await db.query(
+  `UPDATE birbcrew_ts.job_watch_reads
+   SET retirement_digest=COALESCE(
+         retirement_digest,
+         encode(sha256(convert_to('restore-fenced-watch-read:' || $1 || ':' || read_id::text, 'UTF8')), 'hex')
+       ),
+       restore_retired=true
+   WHERE state IN ('applied','discarded') AND (NOT restore_retired OR retirement_digest IS NULL)`,
+  [restoration.acceptanceKey],
+ );
  // Apply reviewed post-RPO remote GitHub quarantines atomically before any
  // consumer starts. Unrelated jobs remain untouched and eligible to resume.
  if(restoration.github.kind==='quarantined'&&restoration.github.quarantined.length){

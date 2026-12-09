@@ -224,6 +224,11 @@ deadline. Caddy listens publicly; the gateway listens on loopback port 8080.
   migration has been applied. Run `execute` with an explicit pre-recorded
   `--rollback-id <uuid>` (for example,
   `deploy/vm/rollback.sh execute --root / --target-commit <sha> --rollback-id <uuid> --operator-module /etc/crew/restore-operator.mjs`).
+  Live `execute` requires a trusted host-side cluster binding: when protected
+  `/etc/crew/backup-capture.json` is absent or does not declare a matching
+  `postgres.systemIdentifier`, pass `--expected-system-identifier <id>` or
+  `--expected-instance-id <uuid>` explicitly so rollback cannot target a
+  different active PostgreSQL cluster for the same installation.
   `execute` records active non-maintenance services and timers in
   `/var/lib/crew/rollback/<rollback-id>/manifest.json`, renders managed units to
   memory and preflights managed paths before stopping any writer, then acquires

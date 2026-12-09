@@ -434,7 +434,20 @@ await assert.rejects(f.verifyOwner(${JSON.stringify(selected.installationId)},${
         const helper=inputs.get('restore-remote.mjs');assert.ok(helper);
         await vm.fs.writeFile('/opt/crew-owned-proof/restore-remote.mjs',helper);
         await vm.fs.writeFile('/opt/crew-owned-proof/post-rpo-remote.json',remoteRecord);
-        const inspected=await vm.exec([deployment.runtime+'/node','/opt/crew-owned-proof/restore-remote.mjs','target',liveTarget.operationId],{signal:AbortSignal.timeout(120000)});
+        const copyPreactivationReceipt=async()=>{
+          try{
+            const raw=await vm.fs.readFile('/opt/crew-owned-proof/restore-remote-preactivation.json');
+            if(raw.length<=65536)await writeFile(join(runDirectory,'restore-remote-preactivation.json'),raw,{mode:0o600});
+          }catch{}
+        };
+        let inspected;
+        try{
+          inspected=await vm.exec([deployment.runtime+'/node','/opt/crew-owned-proof/restore-remote.mjs','target',liveTarget.operationId],{signal:AbortSignal.timeout(120000)});
+        }catch(err){
+          await copyPreactivationReceipt();
+          throw err;
+        }
+        await copyPreactivationReceipt();
         await writeFile(join(runDirectory,'restore-remote.log'),inspected.stdout+'\n'+inspected.stderr,{mode:0o600});assert.equal(inspected.exitCode,0,'Inspect restore-remote.log');
         const schema=z.object({scope:z.literal('owned_controlled_remote_quarantine_and_review'),retainedJobPresent:z.literal(true),postRpoThirdJobAbsent:z.literal(true),
           postRpoOperationIdsAbsent:z.literal(true),sourceActualLocalPush:z.literal(true),sourceActualCliDraftPosts:z.literal(2),actualTargetCredentialUidCliReads:z.literal(true),

@@ -211,9 +211,19 @@ def _assert_protected_entry(path: Path, expected_uid: int, label: str, *, expect
         raise ValueError(f'{label} has unprotected ownership or permissions')
 
 
-def verify_release_tree(release: Path, commit: str) -> dict:
+def assert_runtime_binary(path: Path, owner_uid: int, label: str) -> str:
+    """Verify a runtime executable is a non-symlink regular file owned by owner_uid with exact mode 0o555, returning its SHA-256."""
+    if path.is_symlink() or not path.is_file():
+        raise ValueError(f'{label} is missing or invalid')
+    info = path.stat()
+    if (info.st_mode & 0o7777) != 0o555 or info.st_uid != owner_uid:
+        raise ValueError(f'{label} has invalid permissions or ownership')
+    return file_digest(path)
+
+
+def verify_release_tree(release: Path, commit: str, *, owner_uid: int | None = None) -> dict:
     """Single `.release.json` integrity and ownership verifier shared by install.py, rollback.py, and check_host.py."""
-    expected_uid = os.geteuid()
+    expected_uid = os.geteuid() if owner_uid is None else owner_uid
     _assert_protected_entry(release.parent, expected_uid, 'Immutable releases parent directory', expect_dir=True)
     _assert_protected_entry(release, expected_uid, 'Target immutable release directory', expect_dir=True)
     marker_path = release / '.release.json'
@@ -226,9 +236,9 @@ def verify_release_tree(release: Path, commit: str) -> dict:
     return marker
 
 
-def verify_runtime_binaries(release: Path, runtime: Path, commit: str, expected_tools: dict[str, str] | None = None) -> None:
+def verify_runtime_binaries(release: Path, runtime: Path, commit: str, expected_tools: dict[str, str] | None = None, *, owner_uid: int | None = None) -> None:
     """Single runtime binary verifier shared by rollback.py and check_host.py."""
-    expected_uid = os.geteuid()
+    expected_uid = os.geteuid() if owner_uid is None else owner_uid
     _assert_protected_entry(runtime.parent, expected_uid, 'Target runtime parent directory', expect_dir=True)
     _assert_protected_entry(runtime, expected_uid, 'Target immutable runtime directory', expect_dir=True)
     expected_bins = expected_runtime_binaries(release)
@@ -246,13 +256,7 @@ def verify_runtime_binaries(release: Path, runtime: Path, commit: str, expected_
     if expected_tools is not None and sorted(expected_tools.keys()) != expected_bins:
         raise ValueError('Deployment manifest tools inventory does not match target runtime')
     for required_bin in expected_bins:
-        candidate = runtime / required_bin
-        if candidate.is_symlink() or not candidate.is_file():
-            raise ValueError(f'Target runtime binary {required_bin} is missing or invalid')
-        info = candidate.stat()
-        if (info.st_mode & 0o7777) != 0o555 or info.st_uid != expected_uid:
-            raise ValueError(f'Target runtime binary {required_bin} has invalid permissions or ownership')
-        actual_sha = file_digest(candidate)
+        actual_sha = assert_runtime_binary(runtime / required_bin, expected_uid, f'Target runtime binary {required_bin}')
         if actual_sha != recorded_bins[required_bin]:
             raise ValueError(f'Target runtime binary {required_bin} failed integrity verification')
         if expected_tools is not None and actual_sha != expected_tools[required_bin]:
@@ -332,14 +336,11 @@ def attest_legacy_runtime(release: Path, runtime: Path, commit: str, tools_prefi
     if sorted(sources.keys()) != expected_bins:
         raise ValueError('Attestation source binary set does not match release pins')
     for name in expected_bins:
-        candidate = runtime / name
         src = sources[name]
-        if candidate.is_symlink() or not candidate.is_file() or src.is_symlink() or not src.is_file():
-            raise ValueError(f'Runtime binary {name} or its verified source is missing')
-        info = candidate.stat()
-        if (info.st_mode & 0o7777) != 0o555 or info.st_uid != expected_uid:
-            raise ValueError(f'Runtime binary {name} has invalid permissions or ownership')
-        if file_digest(candidate) != file_digest(src):
+        if src.is_symlink() or not src.is_file():
+            raise ValueError(f'Runtime binary {name} verified source is missing')
+        actual_sha = assert_runtime_binary(runtime / name, expected_uid, f'Runtime binary {name}')
+        if actual_sha != file_digest(src):
             raise ValueError(f'Runtime binary {name} does not match pinned/release source')
     return write_runtime_marker(runtime, release, commit)
 
@@ -544,17 +545,11 @@ def validate_deployment_manifest(data: object) -> dict:
 def verify_release_node(root: Path, commit: str, expected_node_sha: str | None) -> Path:
     """Verify the pinned Node runtime binary for a commit matches expected ownership, mode 0555, and SHA-256."""
     _, runtime_abs = release_paths(commit)
-    runtime_dir = root / runtime_abs.relative_to('/')
-    node_bin = runtime_dir / 'node'
-    owner_uid = expected_owner_uid(root)
-    if node_bin.is_symlink() or not node_bin.is_file():
-        raise ValueError('Runtime node binary is missing or invalid')
-    info = node_bin.stat()
-    if (info.st_mode & 0o7777) != 0o555 or info.st_uid != owner_uid:
-        raise ValueError('Runtime node binary has invalid permissions or ownership')
+    node_bin = root / runtime_abs.relative_to('/') / 'node'
+    actual_sha = assert_runtime_binary(node_bin, expected_owner_uid(root), 'Runtime node binary')
     if not isinstance(expected_node_sha, str) or not re.fullmatch(r'[a-f0-9]{64}', expected_node_sha):
         raise ValueError('Expected runtime node digest is missing or invalid')
-    if file_digest(node_bin) != expected_node_sha:
+    if actual_sha != expected_node_sha:
         raise ValueError('Runtime node binary failed integrity verification')
     return node_bin
 

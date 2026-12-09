@@ -20,6 +20,7 @@ import {
   recoveryGitHubSharedRepositories,
   recoveryGitHubStoredJsonBytes,
   recoveryUuid,
+  sharedIssuePreview,
   sharedRepositoryIssues,
   type RecoveryGitHubQuarantinedIssue,
 } from "./recovery-github-contract.ts";
@@ -132,12 +133,9 @@ function analyzeInventory(value: z.infer<typeof receipt>, currentBindings: z.inf
   const sortedUnmatched = unmatched.toSorted(compareRecoveryGitHubIssue);
   const sharedPreviewByRepo = new Map<string, SharedRepoIssuePreview>();
   for (const repo of value.repositories) {
-    const matching = sharedRepositoryIssues(sortedUnmatched, [repo.repository]);
-    if (matching.length > 0) {
-      sharedPreviewByRepo.set(githubRepositoryName(repo.repository), {
-        count: matching.length,
-        sample: matching.slice(0, 24),
-      });
+    const preview = sharedIssuePreview(sortedUnmatched, [repo.repository]);
+    if (preview.count > 0) {
+      sharedPreviewByRepo.set(githubRepositoryName(repo.repository), preview);
     }
   }
   const quarantinedJobs = [...new Set([...byJob.keys(), ...sharedReposByJob.keys()])].sort();
@@ -165,7 +163,9 @@ type LatestInventoryState =
     currentBindingDigest: string;
     latest: z.infer<typeof receipt>;
     latestDigest: string;
+    captured: Map<string, string>;
     review: z.infer<typeof reviewReceipt> | null;
+    matchedReview: NonNullable<ReturnType<typeof matchReview>> | null;
   };
 
 async function latestInventoryAndReview(pool: Pool, acceptanceKey: string): Promise<LatestInventoryState> {
@@ -199,8 +199,21 @@ async function latestInventoryAndReview(pool: Pool, acceptanceKey: string): Prom
     return { kind: "stale" };
   }
   const latestDigest = canonicalDigest(latest);
-  const review = row.reviewStatus === "reviewed" ? reviewReceipt.parse(row.reviewReceipt) : null;
-  return { kind: "current", currentBindings, currentBindingDigest, latest, latestDigest, review };
+  const captured = await capturedJobs(pool);
+  const parsedReview = row.reviewStatus === "reviewed" ? reviewReceipt.safeParse(row.reviewReceipt) : null;
+  let review: z.infer<typeof reviewReceipt> | null = null;
+  let matchedReview: NonNullable<ReturnType<typeof matchReview>> | null = null;
+  if (parsedReview?.success &&
+      parsedReview.data.acceptanceKey === acceptanceKey &&
+      parsedReview.data.bindingDigest === currentBindingDigest &&
+      parsedReview.data.inventoryDigest === latestDigest) {
+    const matched = matchReview(latest, currentBindings, captured, parsedReview.data);
+    if (matched) {
+      review = parsedReview.data;
+      matchedReview = matched;
+    }
+  }
+  return { kind: "current", currentBindings, currentBindingDigest, latest, latestDigest, captured, review, matchedReview };
 }
 
 function buildReviewArtifacts(latest: z.infer<typeof receipt>, analysis: ReturnType<typeof analyzeInventory>) {
@@ -351,9 +364,9 @@ export async function recordRecoveryGitHubReview(pool: Pool, acceptanceKey: stri
   const state = await latestInventoryAndReview(pool, acceptanceKey);
   if (state.kind === "absent") return refuse();
   if (state.kind === "stale") return refuseReview();
-  const { currentBindings, latest, latestDigest, review: existingReview } = state;
+  const { currentBindings, latest, latestDigest, captured, review: existingReview } = state;
   if (parsed.inventoryDigest !== latestDigest || !inventoryRequiresReview(latest)) return refuseReview();
-  const matched = matchReview(latest, currentBindings, await capturedJobs(pool), parsed);
+  const matched = matchReview(latest, currentBindings, captured, parsed);
   if (!matched) return refuseReview();
   const value = matched.artifacts.stored;
   const valueDigest = canonicalDigest(value);
@@ -376,11 +389,11 @@ export async function recordRecoveryGitHubReview(pool: Pool, acceptanceKey: stri
 export async function inspectRecoveryGitHubInventory(pool: Pool, acceptanceKey: string) {
   const state = await latestInventoryAndReview(pool, acceptanceKey);
   if (state.kind !== "current") return { status: state.kind } as const;
-  const { latest, latestDigest, review } = state;
+  const { latest, latestDigest, matchedReview } = state;
   return {
     status: "current" as const,
     inventoryDigest: latestDigest,
-    reviewed: review !== null && review.inventoryDigest === latestDigest,
+    reviewed: matchedReview !== null,
     receipt: latest,
   };
 }
@@ -392,18 +405,14 @@ export async function requireRecoveryGitHubInventory(pool: Pool, acceptanceKey: 
     return { kind: "clean" };
   }
   if (state.kind === "stale") return refuse();
-  const { currentBindings, currentBindingDigest, latest, latestDigest, review } = state;
+  const { latest, latestDigest, review, matchedReview } = state;
   if (!inventoryRequiresReview(latest)) return { kind: "clean" };
-  if (!review) return refuse();
-  if (review.acceptanceKey !== acceptanceKey || review.bindingDigest !== currentBindingDigest || review.inventoryDigest !== latestDigest)
-    return refuse();
-  const matched = matchReview(latest, currentBindings, await capturedJobs(pool), review);
-  if (!matched) return refuse();
+  if (!review || !matchedReview) return refuse();
   return {
     kind: "quarantined",
     inventoryDigest: latestDigest,
     reviewDigest: canonicalDigest(review),
-    quarantined: matched.analysis.quarantined,
-    sharedPreviewByRepo: matched.analysis.sharedPreviewByRepo,
+    quarantined: matchedReview.analysis.quarantined,
+    sharedPreviewByRepo: matchedReview.analysis.sharedPreviewByRepo,
   };
 }

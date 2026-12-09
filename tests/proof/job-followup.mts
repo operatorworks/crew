@@ -355,6 +355,13 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
     await due("poll");
     await watchController.tick(watchKey);
     assert.equal(dispatches, dispatchesBeforeEditPoll + 1, "Edited comment must be polled before coalesce expires");
+    // Confirm repair admission actually waits for the coalesce window to expire.
+    assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_watch_cycles")).rows[0].n, 0,
+      "Edited poll before coalesce expiry must not admit a repair cycle early");
+    const preCoalesceWatch = await f.store.transaction(db => watches.get(db, watchKey));
+    assert.equal(preCoalesceWatch.activeCycleId, null);
+    assert.ok(preCoalesceWatch.coalesceDueAt && Date.parse(preCoalesceWatch.coalesceDueAt) > Date.now(),
+      "Coalesce deadline must remain in the future before markWatchDue");
     await due("coalesce");
     await watchController.tick(watchKey);
     await watchController.tick(watchKey);

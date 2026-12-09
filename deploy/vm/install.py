@@ -18,6 +18,7 @@ from release_layout import (
     NATIVE_HELPER_BINARIES,
     assert_gh_owned,
     assert_no_active_rollback,
+    assert_runtime_binary,
     build_deployment_manifest,
     copy_file_atomic,
     ensure_protected_directory,
@@ -141,9 +142,8 @@ def main():
         raise ValueError('Installed runtime binary set does not match release pins')
     for name, source in programs.items():
         destination = runtime / name
-        if destination.exists():
-            info = destination.stat()
-            if destination.is_symlink() or file_digest(destination) != file_digest(source) or (info.st_mode & 0o7777) != 0o555 or info.st_uid != os.geteuid():
+        if destination.exists() or destination.is_symlink():
+            if assert_runtime_binary(destination, os.geteuid(), f'Versioned runtime program {name}') != file_digest(source):
                 raise ValueError('A versioned runtime program differs; preserve it for inspection')
         else:
             copy_file_atomic(source, destination, 0o555)

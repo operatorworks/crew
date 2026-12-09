@@ -22,13 +22,14 @@ export class JobStopProofs {
     const key = codingJobKey.parse(input), job = await this.jobs.get(db, key.ownerId, key.jobId, true);
     if (job.desired !== "stopped") return null;
     let targetOperationId: string;
+    let directCommandId: string | null = null;
     if (job.execution.kind === "recovery_required") {
       targetOperationId = job.execution.operationId;
     } else if (job.execution.kind === "stopping") {
       // A resolved restore quarantine with an unreleased execution (including
       // when a reopened local recovery card was subsequently adopted while
-      // desired=stopped) retains its applied Stop consent once no active
-      // quarantine remains.
+      // desired=stopped) retains its applied Stop consent via its immutable
+      // resolution_command_id once no active quarantine remains.
       if (await jobRestoreQuarantined(db, key.jobId)) return null;
       const { rows: [resolved] } = await db.query<{ quarantineId: string; commandId: string }>(`SELECT quarantine_id AS "quarantineId",resolution_command_id AS "commandId"
         FROM birbcrew_ts.job_restore_quarantines
@@ -36,13 +37,19 @@ export class JobStopProofs {
         ORDER BY resolved_at DESC LIMIT 1`, [key.ownerId, key.jobId]);
       if (!resolved) return null;
       targetOperationId = resolved.quarantineId;
+      directCommandId = resolved.commandId;
     } else {
       return null;
     }
-    const { rows: [row] } = await db.query<{ payload: unknown; command_id: string }>(
-      `SELECT payload,command_id FROM birbcrew_ts.job_commands
-       WHERE owner_id=$1 AND command_id=birbcrew_ts.job_retained_stop_command($1,$2,$3)`,
-      [key.ownerId, key.jobId, targetOperationId]);
+    const { rows: [row] } = directCommandId
+      ? await db.query<{ payload: unknown; command_id: string }>(
+        `SELECT payload,command_id FROM birbcrew_ts.job_commands
+         WHERE owner_id=$1 AND job_id=$2 AND command_id=$3 AND receipt->'outcome'->>'kind'='applied'`,
+        [key.ownerId, key.jobId, directCommandId])
+      : await db.query<{ payload: unknown; command_id: string }>(
+        `SELECT payload,command_id FROM birbcrew_ts.job_commands
+         WHERE owner_id=$1 AND command_id=birbcrew_ts.job_retained_stop_command($1,$2,$3)`,
+        [key.ownerId, key.jobId, targetOperationId]);
     if (!row) return null;
     const action = jobActionSchema.parse(row.payload);
     if (action.kind !== "resolveRecovery" || action.disposition !== "retain_uncertainty_and_stop" || action.operationId !== targetOperationId) throw new OperationRefused("operation_conflict");
@@ -60,7 +67,7 @@ export class JobStopProofs {
        WHERE q.owner_id=$1 AND q.job_id=$2
          AND (q.resolved_at IS NOT NULL OR q.superseded_at IS NOT NULL)
          AND (
-           birbcrew_ts.job_retained_stop_command($1,$2,q.quarantine_id)=$3
+           q.resolution_command_id=$3
            OR (
              q.prior_execution->>'kind'='recovery_required'
              AND birbcrew_ts.job_retained_stop_command($1,$2,(q.prior_execution->>'operationId')::uuid)=$3

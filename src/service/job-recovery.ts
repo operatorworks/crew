@@ -23,9 +23,10 @@ import { JobPublicationConsent } from "./job-publication-consent.ts";
 import {
   compareRecoveryGitHubIssue,
   recoveryDigest,
+  recoveryGitHubCardSampleLimit,
   recoveryGitHubQuarantinedIssues,
   recoveryGitHubSharedRepositories,
-  sharedRepositoryIssues,
+  sharedIssuePreview,
   type RecoveryGitHubQuarantinedIssue,
 } from "./recovery-github-contract.ts";
 import type { SharedRepoIssuePreview } from "./recovery-github-store.ts";
@@ -85,16 +86,16 @@ async function resolveQuarantineCardSummary(
          WHERE acceptance_key=$1 AND inventory_digest=$2 AND review_digest=$3 AND status='reviewed'
          ORDER BY review_id DESC LIMIT 1`,
         [record.acceptanceKey, record.inventoryDigest, record.reviewDigest]);
-      const shared = sharedRepositoryIssues(
+      const preview = sharedIssuePreview(
         recoveryGitHubQuarantinedIssues.parse(codingJson.read(reviewRow?.unmatched ?? [])),
         record.sharedRepositories,
       );
-      sharedCount = shared.length;
-      sampleIssues.push(...shared.slice(0, 24));
+      sharedCount = preview.count;
+      sampleIssues.push(...preview.sample);
     }
   }
   const totalCount = record.issues.length + sharedCount;
-  const attemptHandles = sampleIssues.toSorted(compareRecoveryGitHubIssue).slice(0, 24).map(item =>
+  const attemptHandles = sampleIssues.toSorted(compareRecoveryGitHubIssue).slice(0, recoveryGitHubCardSampleLimit).map(item =>
     truncateUtf8(`${item.repository.owner}/${item.repository.name}:${item.kind}:${item.identity}:${item.reason}`, 256));
   return { totalCount, attemptHandles };
 }

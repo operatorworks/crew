@@ -15,7 +15,7 @@ export async function buildFakeRelease(
   commit: string,
   schemas: number[],
   temporalVersion = "1.32.2",
-  opts?: { dropBinary?: string; wireRealRecoveryCli?: boolean },
+  opts?: { wireRealRecoveryCli?: boolean },
 ) {
   const release = join(root, "opt/crew/releases", commit);
   const runtime = join(root, "opt/crew/runtime", commit, "bin");
@@ -60,7 +60,6 @@ export async function buildFakeRelease(
   const runtimeBins: string[] = JSON.parse(execFileSync("/usr/bin/python3", ["-I", releaseLayoutPy, "--runtime-binaries", release], { encoding: "utf8" }));
   const nativeHelpers = new Set<string>(JSON.parse(execFileSync("/usr/bin/python3", ["-I", releaseLayoutPy, "--native-helpers"], { encoding: "utf8" })));
   for (const bin of runtimeBins) {
-    if (bin === opts?.dropBinary) continue;
     const content = bin === "node" && opts?.wireRealRecoveryCli
       ? `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} "$@"\n`
       : `#!/bin/sh\necho ${bin}-${commit}\n`;
@@ -73,23 +72,21 @@ export async function buildFakeRelease(
   }
 
   execFileSync("/usr/bin/python3", ["-I", releaseLayoutPy, "--write-release-marker", release, commit], { encoding: "utf8" });
-  if (!opts?.dropBinary) {
-    execFileSync("/usr/bin/python3", ["-I", releaseLayoutPy, "--write-runtime-marker", runtime, release, commit], { encoding: "utf8" });
-  }
+  execFileSync("/usr/bin/python3", ["-I", releaseLayoutPy, "--write-runtime-marker", runtime, release, commit], { encoding: "utf8" });
 }
 
 /** Write a schema-valid minimal deployment.json manifest pointing at a staged release. */
 export async function writeFakeDeployment(
   root: string,
   commit: string,
-  opts?: { installationId?: string; hostname?: string; ghBytes?: Buffer },
+  opts?: { installationId?: string; ghBytes?: Buffer },
 ) {
   await mkdir(join(root, "var/lib/crew"), { recursive: true, mode: 0o755 });
   const ghDigest = opts?.ghBytes ? createHash("sha256").update(opts.ghBytes).digest("hex") : "0".repeat(64);
   const manifest = {
     version: 1,
     installationId: opts?.installationId ?? randomUUID(),
-    hostname: opts?.hostname ?? "crew.example.com",
+    hostname: "crew.example.com",
     applicationCommit: commit,
     lockfileSha256: "1".repeat(64),
     release: `/opt/crew/releases/${commit}`,

@@ -498,6 +498,41 @@ export class JobController {
       return this.tick(key, context);
     });
   }
+  private async continueQuarantineStop(
+    key: CodingJobKey,
+    current: Awaited<ReturnType<JobController["read"]>>,
+    worker: Parameters<Parameters<typeof withJobModelWorker>[2]>[0],
+  ) {
+    if (current.job.desired !== "stopped" || current.job.execution.kind !== "stopping" || !current.execution) return null;
+    const consent = await this.store.transaction(db => new JobStopProofs().consent(db, key));
+    if (!consent) return null;
+    // If this `stopping` execution was entered by adopting a verified local
+    // completion after a quarantine Stop, settle that adopted completion first
+    // while still skipping unrelated unacknowledged Source completions.
+    const stoppingOpId = current.job.execution.operationId;
+    const adoptedUnsettled = await this.store.transaction(async db => {
+      const { rowCount } = await db.query(
+        `SELECT 1 FROM birbcrew_ts.job_operations op
+         WHERE op.owner_id=$1 AND op.job_id=$2 AND op.generation=$3 AND op.operation_id=$4
+           AND op.state->>'kind'='completed' AND op.delivered_at IS NOT NULL
+           AND NOT birbcrew_ts.job_result_settled(op)
+           AND EXISTS (
+             SELECT 1 FROM birbcrew_ts.job_commands cmd
+             WHERE cmd.owner_id=$1 AND cmd.job_id=$2
+               AND cmd.payload->>'kind'='resolveRecovery'
+               AND cmd.payload->>'disposition'='adopt_verified_result'
+               AND cmd.payload->>'operationId'=$4::text
+               AND cmd.receipt->'outcome'->>'kind'='applied'
+           )`,
+        [key.ownerId, key.jobId, current.execution!.generation, stoppingOpId]);
+      return (rowCount ?? 0) > 0;
+    });
+    if (adoptedUnsettled) {
+      await this.relay.releaseResult({ ...key, generation: current.execution.generation, operationId: stoppingOpId });
+    }
+    await this.stopRecoveredExecution(key, current.execution, worker, { desiredStopped: true });
+    return this.finish(key);
+  }
   async tick(input: unknown, context: ExecutionContext): Promise<JobTickResult> {
     const key = codingJobKey.parse(input), base = await lstat(this.config.directory);
     if (!base.isDirectory() || base.uid !== process.getuid?.() || (base.mode & 0o7777) !== 0o700 || await realpath(this.config.directory) !== this.config.directory) throw new OperationRefused("recovery_required");
@@ -508,38 +543,7 @@ export class JobController {
       if (saved.job.desired === "stopped" && saved.job.execution.kind === "stopped" && (!saved.execution || saved.execution.state.kind === "released")) {
         return this.finish(key);
       }
-      const continueQuarantineStop = async (current: Awaited<ReturnType<JobController["read"]>>) => {
-        if (current.job.desired !== "stopped" || current.job.execution.kind !== "stopping" || !current.execution) return null;
-        const consent = await this.store.transaction(db => new JobStopProofs().consent(db, key));
-        if (!consent) return null;
-        // If this `stopping` execution was entered by adopting a verified local
-        // completion after a quarantine Stop, settle that adopted completion first
-        // while still skipping unrelated unacknowledged Source completions.
-        const stoppingOpId = current.job.execution.operationId;
-        const adoptedUnsettled = await this.store.transaction(async db => {
-          const { rowCount } = await db.query(
-            `SELECT 1 FROM birbcrew_ts.job_operations op
-             WHERE op.owner_id=$1 AND op.job_id=$2 AND op.generation=$3 AND op.operation_id=$4
-               AND op.state->>'kind'='completed' AND op.delivered_at IS NOT NULL
-               AND NOT birbcrew_ts.job_result_settled(op)
-               AND EXISTS (
-                 SELECT 1 FROM birbcrew_ts.job_commands cmd
-                 WHERE cmd.owner_id=$1 AND cmd.job_id=$2
-                   AND cmd.payload->>'kind'='resolveRecovery'
-                   AND cmd.payload->>'disposition'='adopt_verified_result'
-                   AND cmd.payload->>'operationId'=$4::text
-                   AND cmd.receipt->'outcome'->>'kind'='applied'
-               )`,
-            [key.ownerId, key.jobId, current.execution!.generation, stoppingOpId]);
-          return (rowCount ?? 0) > 0;
-        });
-        if (adoptedUnsettled) {
-          await this.relay.releaseResult({ ...key, generation: current.execution.generation, operationId: stoppingOpId });
-        }
-        await this.stopRecoveredExecution(key, current.execution, worker, { desiredStopped: true });
-        return this.finish(key);
-      };
-      const stoppedEarly = await continueQuarantineStop(saved);
+      const stoppedEarly = await this.continueQuarantineStop(key, saved, worker);
       if (stoppedEarly) return stoppedEarly;
       const activelyQuarantined = saved.job.execution.kind === "recovery_required" && await this.store.transaction(db => jobRestoreQuarantined(db, key.jobId));
       if (!activelyQuarantined && saved.execution && (saved.execution.origin.kind === "model" || saved.execution.origin.kind==="watch_repair" || saved.execution.state.kind === "released")) {
@@ -588,11 +592,9 @@ export class JobController {
         await this.store.transaction(db => this.recovery.open(db, key));
         await this.apply(key); saved = await this.read(key);
         if (saved.job.execution.kind !== "recovery_required") {
-          if (!operation) {
-            if (saved.job.execution.kind === "stopped") return this.finish(key);
-            const stoppedAfterResolve = await continueQuarantineStop(saved);
-            if (stoppedAfterResolve) return stoppedAfterResolve;
-          }
+          const stoppedAfterResolve = await this.continueQuarantineStop(key, saved, worker);
+          if (stoppedAfterResolve) return stoppedAfterResolve;
+          if (!operation && saved.job.execution.kind === "stopped") return this.finish(key);
           if (!saved.execution || !operation) throw new OperationRefused("recovery_required");
           const resolved=await this.store.transaction(db=>this.operations.get(db,{ownerId:key.ownerId,operationId}));
           if(resolved.state.kind==="completed")await this.relay.releaseResult({ ...key, generation: operation.generation, operationId });

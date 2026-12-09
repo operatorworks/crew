@@ -5,12 +5,11 @@ import { operationIdSchema, recoveryCardSchema } from "@birbcrew/client/contract
 import { nativeDatabase, enrolled } from "./native-fixtures.ts";
 import { controlledRestore } from "./recovery-acceptance-fixture.ts";
 import { ownedGitHubFixture, type Reply } from "./job-github-fixture.ts";
-import { controllerFixture, createCleanRunnableJob } from "./job-controller-fixtures.ts";
+import { admitQuarantineStop, bindJobToRepository, controllerFixture, createCleanRunnableJob } from "./job-controller-fixtures.ts";
 import { cleanupFixture } from "./job-recovery-cleanup-fixtures.ts";
 import { controlledCleanup } from "./job-effects-fixture.ts";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { JobPublication } from "../../src/service/job-publication.ts";
-import { JobCommands } from "../../src/service/job-commands.ts";
 import { JobExecutions } from "../../src/service/job-executions.ts";
 import { JobRecovery } from "../../src/service/job-recovery.ts";
 import { JobRecoveryScopes } from "../../src/service/job-recovery-scopes.ts";
@@ -18,7 +17,7 @@ import { githubCompactPullFor } from "../../src/service/job-github-contract.ts";
 import { runtimeDispatch, runtimeWorkspaceAttempt } from "../../src/service/job-runtime-contract.ts";
 import { workspaceToolKind } from "@birbcrew/client/contract";
 
-const repository={host:"github.com",owner:"owned-fixture",name:"repository"},principal={id:1,login:"owned-fixture"};
+const repository={host:"github.com" as const,owner:"owned-fixture",name:"repository"},principal={id:1,login:"owned-fixture"};
 const facts={id:2,full_name:"owned-fixture/repository",html_url:"https://github.com/owned-fixture/repository",default_branch:"main"};
 test("durable post-RPO quarantine survives retry and prevents actual Core/fence activation",async t=>{
   const db=await nativeDatabase(t),f=await controlledRestore(t,db.pool);
@@ -59,12 +58,8 @@ test("durable post-RPO quarantine survives retry and prevents actual Core/fence 
 });
 
 test("a bound restored job requires complete repository coverage before activation",async t=>{
-  const db=await controllerFixture(t),publication=new JobPublication();await db.controller().tick(db.key,db.context);
-  const commandId=randomUUID();
-  await db.auth.within(db.actor.header,(connection,actor)=>db.jobs.admit(connection,actor,db.key.jobId,
-    {commandId,action:{kind:"message",text:"Inspect https://github.com/owned-fixture/repository/issues/1"}}));
-  await db.store.transaction(connection=>new JobCommands().applyMessage(connection,{...db.key,commandId}));
-  assert.equal((await db.store.transaction(connection=>publication.prepareRepository(connection,{...db.key,repository,transport:"ssh"}))).kind,"bound");
+  const db=await controllerFixture(t);await db.controller().tick(db.key,db.context);
+  await bindJobToRepository(db,db.key.jobId,repository,"Inspect https://github.com/owned-fixture/repository/issues/1");
   const f=await controlledRestore(t,db.pool);await f.accept();const history=await f.historyBinding();
   await f.recovery.bindRestoredHistory(history,async()=>history.observations);
   await assert.rejects(f.recovery.resume(f.hooks,f.manifest),/missing or quarantined/);
@@ -80,13 +75,9 @@ test("a bound restored job requires complete repository coverage before activati
 });
 
 test("explicit operator review quarantines affected jobs, preserves unrelated jobs, and supports owner Stop resolution",async t=>{
-  const db=await controllerFixture(t),publication=new JobPublication();await db.controller().tick(db.key,db.context);
+  const db=await controllerFixture(t);await db.controller().tick(db.key,db.context);
   const affectedJobId=db.key.jobId;
-  const bindCmd=randomUUID();
-  await db.auth.within(db.actor.header,(connection,actor)=>db.jobs.admit(connection,actor,affectedJobId,
-    {commandId:bindCmd,action:{kind:"message",text:"Inspect https://github.com/owned-fixture/repository/issues/1"}}));
-  await db.store.transaction(connection=>new JobCommands().applyMessage(connection,{...db.key,commandId:bindCmd}));
-  assert.equal((await db.store.transaction(connection=>publication.prepareRepository(connection,{...db.key,repository,transport:"ssh"}))).kind,"bound");
+  await bindJobToRepository(db,affectedJobId,repository,"Inspect https://github.com/owned-fixture/repository/issues/1");
   // Create a second unrelated clean job for the same owner/agent.
   const unrelatedJobId = await createCleanRunnableJob(db);
 
@@ -183,12 +174,7 @@ test("explicit operator review quarantines affected jobs, preserves unrelated jo
 
   // Re-paired owner resolves the quarantine card with retain_uncertainty_and_stop; job settles to stopped.
   const repairedOwner=await enrolled(db.auth,db.key.ownerId);
-  const resolveCmd=randomUUID();
-  await db.auth.within(repairedOwner.header,(c,actor)=>db.jobs.admit(c,actor,affectedJobId,{
-    commandId:resolveCmd,
-    action:{kind:"resolveRecovery",disposition:"retain_uncertainty_and_stop",acknowledgePossibleDuplication:false,
-      cardId:card.cardId,version:card.version,operationId:card.operationId,evidenceDigest:card.evidenceDigest,jobRevision:card.jobRevision},
-  }));
+  const resolveCmd=await admitQuarantineStop(db,repairedOwner.header,affectedJobId,card);
   const resolvedReceipt=await db.store.transaction(c=>new JobRecovery().resolve(c,{ownerId:db.key.ownerId,jobId:affectedJobId,commandId:resolveCmd}));
   assert.equal(resolvedReceipt.outcome.kind,"applied");
   const stoppedJob=await db.store.transaction(c=>db.jobs.get(c,db.key.ownerId,affectedJobId));
@@ -201,11 +187,7 @@ test("second restore supersedes unresolved quarantine and resolving quarantine r
   const db = await controllerFixture(t);
   await db.controller().tick(db.key, db.context);
   const jobId = db.key.jobId;
-  const cmd = randomUUID();
-  await db.auth.within(db.actor.header, (c, actor) => db.jobs.admit(c, actor, jobId,
-    { commandId: cmd, action: { kind: "message", text: "Check https://github.com/owned-fixture/repository/issues/11" } }));
-  await db.store.transaction(c => new JobCommands().applyMessage(c, { ownerId: db.key.ownerId, jobId, commandId: cmd }));
-  assert.equal((await db.store.transaction(c => new JobPublication().prepareRepository(c, { ownerId: db.key.ownerId, jobId, repository, transport: "ssh" }))).kind, "bound");
+  await bindJobToRepository(db, jobId, repository, "Check https://github.com/owned-fixture/repository/issues/11");
 
   // Seed an uncertain local model segment on this job so it already has a local recovery card.
   const localSegId = randomUUID();
@@ -262,12 +244,7 @@ test("second restore supersedes unresolved quarantine and resolving quarantine r
   const { rows: [qCardRow] } = await db.pool.query("SELECT body FROM birbcrew_ts.job_cards WHERE job_id=$1 AND closed_at IS NULL AND body->>'kind'='recovery'", [jobId]);
   const qCard = recoveryCardSchema.parse(qCardRow.body);
   assert.equal(qCard.operationId, qAll[1].quarantine_id);
-  const resolveCmd = randomUUID();
-  await db.auth.within(owner.header, (c, actor) => db.jobs.admit(c, actor, jobId, {
-    commandId: resolveCmd,
-    action: { kind: "resolveRecovery", disposition: "retain_uncertainty_and_stop", acknowledgePossibleDuplication: false,
-      cardId: qCard.cardId, version: qCard.version, operationId: qCard.operationId, evidenceDigest: qCard.evidenceDigest, jobRevision: qCard.jobRevision },
-  }));
+  const resolveCmd = await admitQuarantineStop(db, owner.header, jobId, qCard);
   const receipt = await db.store.transaction(c => new JobRecovery().resolve(c, { ownerId: db.key.ownerId, jobId, commandId: resolveCmd }));
   assert.equal(receipt.outcome.kind, "applied");
   const afterJob = await db.store.transaction(c => db.jobs.get(c, db.key.ownerId, jobId));
@@ -282,11 +259,7 @@ test("conflicting cross-repo ref stays unmatched without quarantining clean job,
   const db = await controllerFixture(t);
   await db.controller().tick(db.key, db.context);
   const jobA = db.key.jobId;
-  const cmdA = randomUUID();
-  await db.auth.within(db.actor.header, (c, actor) => db.jobs.admit(c, actor, jobA,
-    { commandId: cmdA, action: { kind: "message", text: "Check https://github.com/owned-fixture/repository/issues/21" } }));
-  await db.store.transaction(c => new JobCommands().applyMessage(c, { ownerId: db.key.ownerId, jobId: jobA, commandId: cmdA }));
-  assert.equal((await db.store.transaction(c => new JobPublication().prepareRepository(c, { ownerId: db.key.ownerId, jobId: jobA, repository, transport: "ssh" }))).kind, "bound");
+  await bindJobToRepository(db, jobA, repository, "Check https://github.com/owned-fixture/repository/issues/21");
 
   const repoB = { host: "github.com" as const, owner: "owned-fixture", name: "other-repo" };
   const factsB = { id: 3, full_name: "owned-fixture/other-repo", html_url: "https://github.com/owned-fixture/other-repo", default_branch: "main" };
@@ -354,12 +327,7 @@ test("conflicting cross-repo ref stays unmatched without quarantining clean job,
   const owner = await enrolled(db.auth, db.key.ownerId);
   const { rows: [cardRow] } = await db.pool.query("SELECT body FROM birbcrew_ts.job_cards WHERE job_id=$1 AND closed_at IS NULL AND body->>'kind'='recovery'", [jobA]);
   const card = recoveryCardSchema.parse(cardRow.body);
-  const stopCmd = randomUUID();
-  await db.auth.within(owner.header, (c, actor) => db.jobs.admit(c, actor, jobA, {
-    commandId: stopCmd,
-    action: { kind: "resolveRecovery", disposition: "retain_uncertainty_and_stop", acknowledgePossibleDuplication: false,
-      cardId: card.cardId, version: card.version, operationId: card.operationId, evidenceDigest: card.evidenceDigest, jobRevision: card.jobRevision },
-  }));
+  const stopCmd = await admitQuarantineStop(db, owner.header, jobA, card);
   assert.equal((await db.store.transaction(c => new JobRecovery().resolve(c, { ownerId: db.key.ownerId, jobId: jobA, commandId: stopCmd }))).outcome.kind, "applied");
   const afterA = await db.store.transaction(c => db.jobs.get(c, db.key.ownerId, jobA));
   assert.equal(afterA.desired, "stopped");
@@ -386,11 +354,7 @@ test("multi-issue quarantine with supplementary emoji across 256-byte handle bou
   const db = await controllerFixture(t);
   await db.controller().tick(db.key, db.context);
   const jobId = db.key.jobId;
-  const cmd = randomUUID();
-  await db.auth.within(db.actor.header, (c, actor) => db.jobs.admit(c, actor, jobId,
-    { commandId: cmd, action: { kind: "message", text: "Check https://github.com/owned-fixture/repository/issues/31" } }));
-  await db.store.transaction(c => new JobCommands().applyMessage(c, { ownerId: db.key.ownerId, jobId, commandId: cmd }));
-  assert.equal((await db.store.transaction(c => new JobPublication().prepareRepository(c, { ownerId: db.key.ownerId, jobId, repository, transport: "ssh" }))).kind, "bound");
+  await bindJobToRepository(db, jobId, repository, "Check https://github.com/owned-fixture/repository/issues/31");
 
   const restore = await controlledRestore(t, db.pool);
   await restore.accept();
@@ -536,12 +500,7 @@ test("quarantine Stop cancels unstarted owner-linked children when reopening a l
   const freshOwner = await enrolled(f.auth, f.key.ownerId);
   const { rows: [qCardRow] } = await f.pool.query("SELECT body FROM birbcrew_ts.job_cards WHERE job_id=$1 AND closed_at IS NULL AND body->>'kind'='recovery'", [f.key.jobId]);
   const qCard = recoveryCardSchema.parse(qCardRow.body);
-  const stopQCmd = randomUUID();
-  await f.auth.within(freshOwner.header, (c, actor) => f.jobs.admit(c, actor, f.key.jobId, {
-    commandId: stopQCmd,
-    action: { kind: "resolveRecovery", disposition: "retain_uncertainty_and_stop", acknowledgePossibleDuplication: false,
-      cardId: qCard.cardId, version: qCard.version, operationId: qCard.operationId, evidenceDigest: qCard.evidenceDigest, jobRevision: qCard.jobRevision },
-  }));
+  const stopQCmd = await admitQuarantineStop(f, freshOwner.header, f.key.jobId, qCard);
   await f.store.transaction(c => new JobRecovery().resolve(c, { ...f.key, commandId: stopQCmd }));
 
   // Reopened local recovery card points at f.operationId, AND the generation-free authorized child was already cancelled & delivered!
@@ -601,12 +560,7 @@ test("quarantine Stop cancels unstarted owner-linked children when reopening a l
   const owner2 = await enrolled(db2.auth, db2.key.ownerId);
   const { rows: [q2Row] } = await db2.pool.query("SELECT body FROM birbcrew_ts.job_cards WHERE job_id=$1 AND closed_at IS NULL AND body->>'kind'='recovery'", [job2Id]);
   const q2Card = recoveryCardSchema.parse(q2Row.body);
-  const stop2Cmd = randomUUID();
-  await db2.auth.within(owner2.header, (c, actor) => db2.jobs.admit(c, actor, job2Id, {
-    commandId: stop2Cmd,
-    action: { kind: "resolveRecovery", disposition: "retain_uncertainty_and_stop", acknowledgePossibleDuplication: false,
-      cardId: q2Card.cardId, version: q2Card.version, operationId: q2Card.operationId, evidenceDigest: q2Card.evidenceDigest, jobRevision: q2Card.jobRevision },
-  }));
+  const stop2Cmd = await admitQuarantineStop(db2, owner2.header, job2Id, q2Card);
   // Commit quarantine Stop BEFORE running controller.tick() (simulating a retry tick!).
   await db2.store.transaction(c => new JobRecovery().resolve(c, { ...db2.key, commandId: stop2Cmd }));
   assert.equal((await db2.store.transaction(c => db2.jobs.get(c, db2.key.ownerId, job2Id))).execution.kind, "stopping");

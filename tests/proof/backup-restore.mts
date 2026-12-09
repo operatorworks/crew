@@ -1,15 +1,14 @@
 import assert from "node:assert/strict";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
 import { recoveryCardSchema } from "@birbcrew/client/contract";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { codingJson } from "../../src/service/coding-json.ts";
 import { githubCompactPullFor } from "../../src/service/job-github-contract.ts";
-import { JobCommands } from "../../src/service/job-commands.ts";
 import { JobExecutions } from "../../src/service/job-executions.ts";
-import { JobPublication } from "../../src/service/job-publication.ts";
 import { sha256 } from "../../src/service/device-auth.ts";
-import { controllerFixture, createCleanRunnableJob } from "../service/job-controller-fixtures.ts";
+import { restoreFencedWatchDigest } from "../../src/service/recovery.ts";
+import { admitQuarantineStop, bindJobToRepository, controllerFixture, createCleanRunnableJob } from "../service/job-controller-fixtures.ts";
 import { seedOpenWatchWithQueuedCycle } from "../service/job-watch-fixture.ts";
 import { enrolled } from "../service/native-fixtures.ts";
 import { controlledRestore } from "../service/recovery-acceptance-fixture.ts";
@@ -26,20 +25,14 @@ test("local restore drill covers revoked devices, post-RPO GitHub quarantine, un
 
   // 1. Bind job 1 to a GitHub repository; create job 2 as an unrelated clean job.
   const repository = { host: "github.com" as const, owner: "owned-fixture", name: "repository" };
-  const bindCmd = randomUUID();
-  await f.auth.within(f.actor.header, (db, actor) => f.jobs.admit(db, actor, f.key.jobId,
-    { commandId: bindCmd, action: { kind: "message", text: "Fix https://github.com/owned-fixture/repository/issues/7" } }));
-  await f.store.transaction(db => new JobCommands().applyMessage(db, { ...f.key, commandId: bindCmd }));
-  const bound = await f.store.transaction(db => new JobPublication().prepareRepository(db, { ...f.key, repository, transport: "ssh" }));
-  assert.equal(bound.kind, "bound");
-  if (bound.kind !== "bound") assert.fail();
+  const binding = await bindJobToRepository(f, f.key.jobId, repository, "Fix https://github.com/owned-fixture/repository/issues/7");
 
   // Seed an active PR watch, queued repair cycle, and prior open recovery card
   // on job 1 before capture so restore activation proves read retirement and cleanup by exact ID.
   // (Prior-instance job_watch_read_claims fencing with a full acknowledged publication
   // is exercised separately in tests/service/job-watch-controller.test.ts.)
   const { watchId: priorWatchId, readId: priorReadId, cycleId: priorCycleId, registration, headSha: priorSha } = await seedOpenWatchWithQueuedCycle(f.pool, {
-    ownerId: f.key.ownerId, jobId: f.key.jobId, repository, authorizationDigest: bound.binding.scopeDigest,
+    ownerId: f.key.ownerId, jobId: f.key.jobId, repository, authorizationDigest: binding.scopeDigest,
   });
   const priorCardId = randomUUID(), priorOpId = randomUUID();
   await f.store.transaction(async db => {
@@ -152,7 +145,7 @@ test("local restore drill covers revoked devices, post-RPO GitHub quarantine, un
   assert.equal(retiredRead.restore_retired, true, "Restore activation must mark pre-restore watch read as restore_retired");
   assert.equal(
     retiredRead.retirement_digest,
-    createHash("sha256").update(`restore-fenced-watch-read:${acceptedCtrl.accepted_restore_key}:${priorReadId}`).digest("hex"),
+    restoreFencedWatchDigest("read", acceptedCtrl.accepted_restore_key, priorReadId),
     "Retired pre-restore watch read must carry deterministic retirement_digest",
   );
   const { rows: [expiredCard] } = await f.pool.query<{ closed_at: Date | null }>(
@@ -178,12 +171,7 @@ test("local restore drill covers revoked devices, post-RPO GitHub quarantine, un
   const card = recoveryCardSchema.parse(cardRows[0].body);
   assert.equal(card.operationId, quarantinedJob.execution.operationId);
   assert.deepEqual(card.dispositions, ["retain_uncertainty_and_stop"]);
-  const resolveCmd = randomUUID();
-  await f.auth.within(freshOwner.header, (db, actor) => f.jobs.admit(db, actor, f.key.jobId, {
-    commandId: resolveCmd,
-    action: { kind: "resolveRecovery", disposition: "retain_uncertainty_and_stop", acknowledgePossibleDuplication: false,
-      cardId: card.cardId, version: card.version, operationId: card.operationId, evidenceDigest: card.evidenceDigest, jobRevision: card.jobRevision },
-  }));
+  const resolveCmd = await admitQuarantineStop(f, freshOwner.header, f.key.jobId, card);
   await f.controller().tick(f.key, f.context);
   assert.equal((await f.store.transaction(db => f.jobs.receipt(db, f.key.ownerId, f.key.jobId, resolveCmd))).outcome.kind, "applied");
   assert.equal((await f.store.transaction(db => f.jobs.get(db, f.key.ownerId, f.key.jobId))).execution.kind, "stopped");

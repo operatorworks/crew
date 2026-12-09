@@ -73,19 +73,20 @@ def probe_live_caddy(hostname: str) -> dict:
 
 def verify_manifest_on_disk(root: Path, deployment: dict) -> tuple[bool, str | dict]:
     """Verify .release.json tree, lockfileSha256, and complete runtime binary/helper integrity."""
+    owner_uid = expected_owner_uid(root)
     rel_dir = root / deployment['release'].lstrip('/')
     rt_dir = root / deployment['runtime'].lstrip('/')
     lockfile = rel_dir / 'package-lock.json'
     if rel_dir.is_symlink() or not rel_dir.is_dir() or rt_dir.is_symlink() or not rt_dir.is_dir():
         return False, 'release_or_runtime_missing'
     try:
-        verify_release_tree(rel_dir, deployment['applicationCommit'])
+        verify_release_tree(rel_dir, deployment['applicationCommit'], owner_uid=owner_uid)
     except Exception:
         return False, 'release_tree_mismatch'
     if lockfile.is_symlink() or not lockfile.is_file() or file_digest(lockfile) != deployment['lockfileSha256']:
         return False, 'lockfile_digest_mismatch'
     try:
-        verify_runtime_binaries(rel_dir, rt_dir, deployment['applicationCommit'], expected_tools=deployment['tools'])
+        verify_runtime_binaries(rel_dir, rt_dir, deployment['applicationCommit'], expected_tools=deployment['tools'], owner_uid=owner_uid)
     except Exception as exc:
         return False, str(exc)
     return True, {'commit': deployment['applicationCommit'], 'installationId': deployment['installationId']}
@@ -146,12 +147,20 @@ def main() -> None:
             and (caddy_st.st_mode & 0o7777) == 0o644
         )
         actual_bytes = caddyfile.read_bytes()
+        actual_text = actual_bytes.decode('utf-8', errors='replace')
         actual_digest = hashlib.sha256(actual_bytes).hexdigest()
         expected_bytes = render_caddyfile(deployment['hostname'])
         digest_ok = (actual_digest == expected_caddy_digest)
         rendered_ok = (actual_bytes == expected_bytes)
-        record('caddy_config_allowlist_and_sse', perms_ok and digest_ok and rendered_ok,
-               {'renderedMatched': rendered_ok, 'digestMatched': digest_ok, 'permissionsMatched': perms_ok})
+        # Independently verify required allowlist, SSE immediate-flush, and
+        # admin-off directives so a renderer regression cannot silently pass.
+        active_lines = [line.strip() for line in actual_text.splitlines() if line.strip() and not line.lstrip().startswith('#')]
+        directives_ok = all(
+            req in active_lines
+            for req in ('admin off', 'handle /v1/* {', 'reverse_proxy 127.0.0.1:8080 {', 'flush_interval -1', 'respond 404')
+        )
+        record('caddy_config_allowlist_and_sse', perms_ok and digest_ok and rendered_ok and directives_ok,
+               {'renderedMatched': rendered_ok, 'digestMatched': digest_ok, 'permissionsMatched': perms_ok, 'directivesMatched': directives_ok})
     else:
         record('caddy_config_allowlist_and_sse', False, 'missing_or_unrecorded')
 

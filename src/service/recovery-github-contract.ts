@@ -73,6 +73,8 @@ export function compareRecoveryGitHubIssue(left: RecoveryGitHubQuarantinedIssue,
     compareCodeUnits(left.jobIds.join(","), right.jobIds.join(","));
 }
 
+export const recoveryGitHubCardSampleLimit = 24;
+
 /** Single attribution rule for unattributed repo-wide issues (jobIds: []) that
  * quarantine every captured job bound to any of the given repositories. */
 export function sharedRepositoryIssues(
@@ -81,4 +83,14 @@ export function sharedRepositoryIssues(
 ) {
   const names = new Set(repositories.map(repo => `${repo.owner}/${repo.name}`.toLowerCase()));
   return unmatched.filter(issue => issue.jobIds.length === 0 && names.has(`${issue.repository.owner}/${issue.repository.name}`.toLowerCase()));
+}
+
+/** Single shared-issue count + bounded sample projection used by both activation
+ * precomputation and reopened quarantine cards. */
+export function sharedIssuePreview(
+  unmatched: readonly RecoveryGitHubQuarantinedIssue[],
+  repositories: readonly z.infer<typeof githubRepositorySchema>[],
+) {
+  const matching = sharedRepositoryIssues(unmatched, repositories).toSorted(compareRecoveryGitHubIssue);
+  return { count: matching.length, sample: matching.slice(0, recoveryGitHubCardSampleLimit) };
 }

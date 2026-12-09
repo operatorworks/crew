@@ -556,7 +556,9 @@ export class JobOperations {
     return this.read(db,value.ownerId,value.operationId);
   }
   /** An immutable, fully acknowledged result remains readable after adoption.
-   * Semantic readbacks still require their separate physical reader cleanup. */
+   * Restored Source-required v3/v4 semantic readback acknowledgments finalize
+   * directly from SQL because the Source reader was fenced; current-instance
+   * semantic readbacks still require their separate physical reader cleanup. */
   async finalizedResult(db: PoolClient, input: unknown) {
     const value = scope.extend({ operationId: uuid }).parse(input), saved = await this.read(db, value.ownerId, value.operationId);
     if (saved.jobId !== value.jobId || saved.generation !== value.generation) throw new OperationRefused("operation_conflict");
