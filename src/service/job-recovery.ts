@@ -30,15 +30,17 @@ const restoreQuarantineRow = z.strictObject({
   issues: z.array(recoveryGitHubQuarantinedIssue).min(1).max(recoveryGitHubMaxAcknowledgedIssues),
 });
 const jobExecutionSchema = jobSchema.shape.execution;
+const jobWorkSchema = jobSchema.shape.work;
 async function restoreQuarantine(db: PoolClient, key: { ownerId: string; jobId: string }, quarantineId: string) {
   const { rows: [row] } = await db.query(`SELECT quarantine_id AS "quarantineId",owner_id AS "ownerId",job_id AS "jobId",
     acceptance_key AS "acceptanceKey",inventory_digest AS "inventoryDigest",review_digest AS "reviewDigest",issues,
-    prior_execution AS "priorExecution",resolved_at AS "resolvedAt",superseded_at AS "supersededAt"
+    prior_work AS "priorWork",prior_execution AS "priorExecution",resolved_at AS "resolvedAt",superseded_at AS "supersededAt"
     FROM birbcrew_ts.job_restore_quarantines WHERE owner_id=$1 AND job_id=$2 AND quarantine_id=$3`, [key.ownerId, key.jobId, quarantineId]);
   if (!row) return null;
-  const { resolvedAt, supersededAt, priorExecution, ...fields } = row;
+  const { resolvedAt, supersededAt, priorWork, priorExecution, ...fields } = row;
   return {
     record: restoreQuarantineRow.parse({ ...fields, issues: codingJson.read(fields.issues) }),
+    priorWork: jobWorkSchema.parse(priorWork),
     priorExecution: jobExecutionSchema.parse(codingJson.read(priorExecution)),
     resolvedAt: resolvedAt as Date | null,
     supersededAt: supersededAt as Date | null,
@@ -65,24 +67,32 @@ async function executionAfterQuarantine(
   db: PoolClient,
   key: { ownerId: string; jobId: string },
   quarantine: NonNullable<Awaited<ReturnType<typeof restoreQuarantine>>>,
-): Promise<{ nextExecution: Job["execution"]; reopenLocalRecovery: boolean }> {
+): Promise<{ nextWork: Job["work"]; nextExecution: Job["execution"]; reopenLocalRecovery: boolean }> {
+  const nextWork: Job["work"] = quarantine.priorWork === "merged" || quarantine.priorWork === "closed_unmerged"
+    ? quarantine.priorWork : "blocked";
   const priorOpId = quarantine.priorExecution.kind === "recovery_required" ? quarantine.priorExecution.operationId : null;
   const localTarget = await recoverableLocalOperationId(db, key, priorOpId);
   if (localTarget) {
-    return { nextExecution: { kind: "recovery_required", operationId: operationIdSchema.parse(localTarget) }, reopenLocalRecovery: true };
+    return { nextWork, nextExecution: { kind: "recovery_required", operationId: operationIdSchema.parse(localTarget) }, reopenLocalRecovery: true };
   }
   const { rows: [remaining] } = await db.query<{ generation: string | number; op_id: string }>(`SELECT generation, op_id FROM (
-      SELECT 0 AS prio, generation, COALESCE(owner_operation_id, $2) AS op_id
-        FROM birbcrew_ts.job_executions WHERE job_id=$1 AND state->>'kind'<>'released'
+      SELECT 0 AS prio, e.generation,
+        COALESCE(
+          e.owner_operation_id,
+          (SELECT s.segment_id FROM birbcrew_ts.job_model_segments s WHERE s.job_id=e.job_id AND s.generation=e.generation ORDER BY s.created_at DESC LIMIT 1),
+          $2
+        ) AS op_id
+        FROM birbcrew_ts.job_executions e WHERE e.job_id=$1 AND e.state->>'kind'<>'released'
       UNION ALL
       SELECT 1 AS prio, generation, operation_id AS op_id
         FROM birbcrew_ts.job_operations WHERE job_id=$1 AND state->>'kind'='reserved'
     ) active ORDER BY prio, generation DESC LIMIT 1`, [key.jobId, quarantine.record.quarantineId]);
-  if (!remaining) return { nextExecution: { kind: "stopped" }, reopenLocalRecovery: false };
+  if (!remaining) return { nextWork, nextExecution: { kind: "stopped" }, reopenLocalRecovery: false };
   if (quarantine.priorExecution.kind !== "recovery_required" && quarantine.priorExecution.kind !== "stopped") {
-    return { nextExecution: quarantine.priorExecution, reopenLocalRecovery: false };
+    return { nextWork, nextExecution: quarantine.priorExecution, reopenLocalRecovery: false };
   }
   return {
+    nextWork,
     nextExecution: { kind: "stopping", operationId: operationIdSchema.parse(remaining.op_id), generation: Number(remaining.generation) },
     reopenLocalRecovery: false,
   };
@@ -288,20 +298,46 @@ export class JobRecovery {
     // checkpoint, slot, and recovery execution state intact. For a remote
     // restore quarantine with no active execution or uncertain local work,
     // settle directly to stopped without touching remote GitHub objects.
+    let nextWork: Job["work"] = "blocked";
     let nextExecution: Job["execution"] = job.execution;
     let reopenLocalRecovery = false;
     if (quarantine) {
       await db.query("UPDATE birbcrew_ts.job_restore_quarantines SET resolved_at=clock_timestamp(),resolution_command_id=$2 WHERE quarantine_id=$1 AND resolved_at IS NULL AND superseded_at IS NULL",
         [quarantine.record.quarantineId, commandId]);
-      ({ nextExecution, reopenLocalRecovery } = await executionAfterQuarantine(db, key, quarantine));
+      ({ nextWork, nextExecution, reopenLocalRecovery } = await executionAfterQuarantine(db, key, quarantine));
     }
-    await this.jobs.transition(db, key.ownerId, key.jobId, { desired: "stopped", work: "blocked", execution: nextExecution });
+    await this.jobs.transition(db, key.ownerId, key.jobId, { desired: "stopped", work: nextWork, execution: nextExecution });
     await db.query("UPDATE birbcrew_ts.job_cards SET closed_at=clock_timestamp() WHERE owner_id=$1 AND job_id=$2 AND card_id=$3", [key.ownerId, key.jobId, card.cardId]);
     const event = await this.jobs.append(db, key.ownerId, key.jobId, "owner", { kind: "card_closed", cardId: card.cardId, version: card.version, resolution: "stopped" });
     await db.query(`UPDATE birbcrew_ts.job_commands SET receipt=jsonb_set(receipt,'{outcome}',$3::jsonb) WHERE owner_id=$1 AND job_id=$2
       AND command_id<>$4 AND receipt->'outcome'->>'kind'='admitted'`, [key.ownerId, key.jobId, codingJson.stringify({ kind: "rejected", reason: "Superseded by recovery Stop" }), commandId]);
     const next = commandReceiptSchema.parse({ ...receipt, outcome: { kind: "applied", eventSequence: event.sequence } });
     await db.query("UPDATE birbcrew_ts.job_commands SET receipt=$3 WHERE owner_id=$1 AND command_id=$2", [key.ownerId, commandId, codingJson.stringify(next)]);
+    if (quarantine && nextExecution.kind === "stopped") {
+      // Cancel any generation-free authorized owner-linked child operations and
+      // settle pending owner interaction cards before leaving the job stopped.
+      const operations = new JobOperations(), linkedResults = new JobLinkedResults();
+      const { rows: unstartedLinked } = await db.query<{ operation_id: string; kind: string }>(
+        `SELECT operation_id, state->>'kind' AS kind FROM birbcrew_ts.job_operations
+         WHERE owner_id=$1 AND job_id=$2 AND origin_kind='owner_linked' AND generation IS NULL
+           AND (state->>'kind'='authorized' OR (state->>'kind'='cancelled_unstarted' AND delivered_at IS NULL))
+         ORDER BY created_at`, [key.ownerId, key.jobId]);
+      for (const linked of unstartedLinked) {
+        if (linked.kind === "authorized") {
+          await operations.cancelLinked(db, { ...key, operationId: linked.operation_id, commandId });
+        }
+        await linkedResults.deliver(db, { ...key, operationId: linked.operation_id });
+      }
+      const { rows: [episode] } = await db.query("SELECT checkpoint FROM birbcrew_ts.job_episodes WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3",
+        [key.ownerId, key.jobId, job.activeEpisode]);
+      let checkpoint = episode?.checkpoint ? parseCodingCheckpoint(codingJson.read(episode.checkpoint)) : null;
+      checkpoint = await closeOwnerInteractions(db, key, checkpoint, "stop");
+      if (checkpoint && !checkpoint.pending?.slots.some(slot => slot.kind === "proposed")) checkpoint = readyCodingCheckpoint(checkpoint);
+      if (checkpoint) {
+        await db.query("UPDATE birbcrew_ts.job_episodes SET checkpoint=$4 WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3",
+          [key.ownerId, key.jobId, job.activeEpisode, codingJson.stringify(checkpoint)]);
+      }
+    }
     if (reopenLocalRecovery) await this.open(db, key);
     return next;
   }

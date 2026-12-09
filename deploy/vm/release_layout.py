@@ -240,8 +240,17 @@ def build_deployment_manifest(installation_id: str, hostname: str, commit: str, 
     }
 
 
+def write_runtime_marker(runtime: Path, release: Path, commit: str) -> dict:
+    """Record SHA-256 digests of every expected runtime binary in `.runtime.json`."""
+    binaries = {name: file_digest(runtime / name) for name in expected_runtime_binaries(release)}
+    marker = {'version': 1, 'commit': commit, 'binaries': binaries}
+    write_atomic(runtime / '.runtime.json', (json.dumps(marker, sort_keys=True, indent=2) + '\n').encode())
+    sync_dir(runtime)
+    return marker
+
+
 def validate_deployment_manifest(data: object) -> dict:
-    """Validate deployment.json structure, managed-file path containment, and commit/release/runtime agreement."""
+    """Validate deployment.json structure, managed-file path containment, tool/lockfile digests, and commit/release/runtime agreement."""
     if not isinstance(data, dict) or data.get('version') != 1:
         raise ValueError('Invalid deployment manifest version')
     commit = data.get('applicationCommit')
@@ -255,6 +264,15 @@ def validate_deployment_manifest(data: object) -> dict:
     except ValueError as exc:
         raise ValueError('Invalid installationId in deployment manifest') from exc
     validate_hostname(data.get('hostname'))
+    lockfile_sha = data.get('lockfileSha256')
+    if not isinstance(lockfile_sha, str) or not re.fullmatch(r'[a-f0-9]{64}', lockfile_sha):
+        raise ValueError('Invalid lockfileSha256 in deployment manifest')
+    tools = data.get('tools')
+    if not isinstance(tools, dict) or not tools:
+        raise ValueError('Deployment manifest is missing tools')
+    for tool_name, tool_digest in tools.items():
+        if not isinstance(tool_name, str) or not tool_name or '/' in tool_name or not isinstance(tool_digest, str) or not re.fullmatch(r'[a-f0-9]{64}', tool_digest):
+            raise ValueError('Deployment manifest contains invalid tools entry')
     expected_release = f'/opt/crew/releases/{commit}'
     expected_runtime = f'/opt/crew/runtime/{commit}/bin'
     if data.get('release') != expected_release or data.get('runtime') != expected_runtime:
@@ -294,5 +312,7 @@ if __name__ == '__main__':
         commit = sys.argv[3]
         marker = {'version': 1, 'commit': commit, 'tree': release_records(release_dir)}
         write_atomic(release_dir / '.release.json', (json.dumps(marker, sort_keys=True, indent=2) + '\n').encode())
+    elif len(sys.argv) == 5 and sys.argv[1] == '--write-runtime-marker':
+        write_runtime_marker(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4])
     else:
-        raise SystemExit('Usage: release_layout.py {--print-paths DEPLOYMENT_JSON|--runtime-binaries RELEASE|--write-release-marker RELEASE COMMIT}')
+        raise SystemExit('Usage: release_layout.py {--print-paths DEPLOYMENT_JSON|--runtime-binaries RELEASE|--write-release-marker RELEASE COMMIT|--write-runtime-marker RUNTIME RELEASE COMMIT}')

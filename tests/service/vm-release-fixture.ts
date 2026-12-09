@@ -67,6 +67,9 @@ export async function buildFakeRelease(
   }
 
   execFileSync("/usr/bin/python3", ["-I", releaseLayoutPy, "--write-release-marker", release, commit], { encoding: "utf8" });
+  if (!opts?.dropBinary) {
+    execFileSync("/usr/bin/python3", ["-I", releaseLayoutPy, "--write-runtime-marker", runtime, release, commit], { encoding: "utf8" });
+  }
 }
 
 /** Write a schema-valid minimal deployment.json manifest pointing at a staged release. */
@@ -82,8 +85,10 @@ export async function writeFakeDeployment(
     installationId: opts?.installationId ?? randomUUID(),
     hostname: opts?.hostname ?? "crew.example.com",
     applicationCommit: commit,
+    lockfileSha256: "1".repeat(64),
     release: `/opt/crew/releases/${commit}`,
     runtime: `/opt/crew/runtime/${commit}/bin`,
+    tools: { node: "2".repeat(64), age: "3".repeat(64), gh: ghDigest },
     managedFiles: { "usr/bin/gh": ghDigest },
     servicesActivated: true,
     runtimeQualified: true,

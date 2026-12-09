@@ -16,11 +16,14 @@ import {
 import { reconcileRecoveryGitHub } from "./recovery-github.ts";
 import { RecoveryRefusedError } from "./recovery-fence.ts";
 
-// Conservative compact-JSON limit leaving headroom for PostgreSQL jsonb::text
-// whitespace expansion under the 8 MiB SQL CHECK on job_restore_quarantines.
+// Conservative compact-JSON limits: perJobIssueByteLimit leaves headroom for
+// PostgreSQL jsonb::text whitespace expansion under the 8 MiB SQL CHECK on
+// job_restore_quarantines; reviewReceiptByteLimit matches readReferencePrivateJson's
+// 1 MiB private file limit so every emitted requiredReview can be submitted via CLI.
 const perJobIssueByteLimit = 6 * 1024 ** 2;
 const inventoryReceiptByteLimit = 4 * 1024 ** 2;
-const reviewReceiptByteLimit = 4 * 1024 ** 2;
+const reviewReceiptByteLimit = 1024 ** 2;
+const maxQuarantinedJobs = 1024;
 const binding = z.object({ jobId: recoveryUuid, repository: githubRepositorySchema });
 const receipt = z.strictObject({
   acceptanceKey: z.string().min(1).max(100),
@@ -125,7 +128,7 @@ function analyzeInventory(value: z.infer<typeof receipt>, currentBindings: z.inf
 }
 
 function analysisFitsReviewBounds(latest: z.infer<typeof receipt>, analysis: ReturnType<typeof analyzeInventory>) {
-  if (analysis.unmatched.length > recoveryGitHubMaxAcknowledgedIssues) return false;
+  if (analysis.quarantinedJobs.length > maxQuarantinedJobs || analysis.unmatched.length > recoveryGitHubMaxAcknowledgedIssues) return false;
   if (!analysis.quarantined.every(item =>
     item.issues.length <= recoveryGitHubMaxAcknowledgedIssues &&
     Buffer.byteLength(JSON.stringify(item.issues)) <= perJobIssueByteLimit
@@ -200,7 +203,10 @@ export async function recordRecoveryGitHubInventory(pool: Pool, acceptanceKey: s
 export async function recordRecoveryGitHubReview(pool: Pool, acceptanceKey: string, input: unknown) {
   const parsed = recoveryGitHubReviewInput.parse(input);
   const currentBindings = await bindings(pool);
-  const { rows: [row] } = await pool.query(`SELECT r.github_inventories->-1 AS receipt,r.github_reviews->-1 AS last_review FROM birbcrew_ts.recovery_runs r
+  const { rows: [row] } = await pool.query(`SELECT r.generation,r.github_inventories->-1 AS receipt,
+    (SELECT rev.receipt FROM birbcrew_ts.recovery_github_reviews rev
+     WHERE rev.generation=r.generation AND rev.acceptance_key=$1 ORDER BY rev.review_id DESC LIMIT 1) AS last_review
+    FROM birbcrew_ts.recovery_runs r
     JOIN birbcrew_ts.recovery_control c ON c.generation=r.generation WHERE c.singleton AND c.phase='restored' AND c.accepted_restore_key=$1`, [acceptanceKey]);
   if (!row?.receipt) return refuse();
   const latest = receipt.parse(row.receipt);
@@ -229,16 +235,20 @@ export async function recordRecoveryGitHubReview(pool: Pool, acceptanceKey: stri
     acknowledgedUnmatchedIssues: matched.suppliedUnmatched.length,
   };
   if (row.last_review && canonicalDigest(reviewReceipt.parse(row.last_review)) === valueDigest) return result;
-  const changed = await pool.query(`UPDATE birbcrew_ts.recovery_runs r SET github_reviews=github_reviews||jsonb_build_array($2::jsonb)
-    FROM birbcrew_ts.recovery_control c WHERE c.singleton AND c.phase='restored' AND c.generation=r.generation AND c.accepted_restore_key=$1
-    RETURNING r.generation`, [acceptanceKey, JSON.stringify(value)]);
+  const changed = await pool.query(`INSERT INTO birbcrew_ts.recovery_github_reviews(generation,acceptance_key,inventory_digest,review_digest,receipt)
+    SELECT c.generation,$1,$2,$3,$4::jsonb FROM birbcrew_ts.recovery_control c
+    WHERE c.singleton AND c.phase='restored' AND c.accepted_restore_key=$1 RETURNING review_id`,
+    [acceptanceKey, latestDigest, valueDigest, JSON.stringify(value)]);
   if (changed.rowCount !== 1) return refuseReview();
   return result;
 }
 
 export async function requireRecoveryGitHubInventory(pool: Pool, acceptanceKey: string): Promise<RestoredGitHubActivation> {
   const current = await bindings(pool);
-  const { rows: [row] } = await pool.query(`SELECT r.github_inventories->-1 AS receipt,r.github_reviews->-1 AS review FROM birbcrew_ts.recovery_runs r
+  const { rows: [row] } = await pool.query(`SELECT r.github_inventories->-1 AS receipt,
+    (SELECT rev.receipt FROM birbcrew_ts.recovery_github_reviews rev
+     WHERE rev.generation=r.generation AND rev.acceptance_key=$1 ORDER BY rev.review_id DESC LIMIT 1) AS review
+    FROM birbcrew_ts.recovery_runs r
     JOIN birbcrew_ts.recovery_control c ON c.generation=r.generation WHERE c.singleton AND c.phase='restored' AND c.accepted_restore_key=$1`, [acceptanceKey]);
   if (!row?.receipt) {
     if (current.length) return refuse();

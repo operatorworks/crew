@@ -2,10 +2,12 @@
 """Non-destructive Crew reference VM host verification."""
 import grp
 import hashlib
+import http.client
 import json
 import os
 from pathlib import Path
 import pwd
+import ssl
 import stat
 import subprocess
 import sys
@@ -43,17 +45,8 @@ def main() -> None:
     else:
         record('deployment_manifest', False, 'missing')
 
-    # 2. Kernel Landlock, cgroup v2, and AppArmor
-    lsm_path = Path('/sys/kernel/security/lsm')
-    lsm = lsm_path.read_text().strip() if lsm_path.is_file() else ''
-    record('kernel_landlock', 'landlock' in lsm.split(','), {'lsm': lsm})
-    cgroup_controllers = Path('/sys/fs/cgroup/cgroup.controllers')
-    record('kernel_cgroup_v2', cgroup_controllers.is_file())
-    apparmor_enabled = Path('/sys/module/apparmor/parameters/enabled')
-    record('kernel_apparmor', apparmor_enabled.is_file() and apparmor_enabled.read_text().strip() == 'Y')
-
-    # 3. Managed Caddyfile check: require exact recorded manifest digest, exact match to render_caddyfile(hostname),
-    #    and in --live mode confirm crew-caddy.service is active.
+    # 2. Managed Caddyfile check: require exact recorded manifest digest, exact match to render_caddyfile(hostname),
+    #    and in --live mode confirm crew-caddy.service is active and rejects non-/v1/* routes with 404.
     caddyfile = root / 'etc/crew/public/Caddyfile'
     expected_caddy_digest = deployment.get('managedFiles', {}).get('etc/crew/public/Caddyfile') if deployment else None
     if caddyfile.is_file() and not caddyfile.is_symlink() and deployment and isinstance(expected_caddy_digest, str):
@@ -63,14 +56,34 @@ def main() -> None:
         digest_ok = (actual_digest == expected_caddy_digest)
         rendered_ok = (actual_bytes == expected_bytes)
         service_active = True
+        live_404_ok = True
         if mode == '--live':
             service_active = subprocess.run(['/usr/bin/systemctl', 'is-active', '--quiet', 'crew-caddy.service'], timeout=15).returncode == 0
-        record('caddy_config_allowlist_and_sse', digest_ok and rendered_ok and service_active,
-               {'renderedMatched': rendered_ok, 'digestMatched': digest_ok, **({'serviceActive': service_active} if mode == '--live' else {})})
+            live_404_ok = False
+            if service_active:
+                try:
+                    ctx = ssl.create_default_context()
+                    ctx.check_hostname = False
+                    ctx.verify_mode = ssl.CERT_NONE
+                    conn = http.client.HTTPSConnection('127.0.0.1', 443, timeout=5, context=ctx)
+                    # Override SNI via server_hostname so Caddy selects the hostname vhost on loopback.
+                    import socket
+                    raw_sock = socket.create_connection(('127.0.0.1', 443), timeout=5)
+                    conn.sock = ctx.wrap_socket(raw_sock, server_hostname=deployment['hostname'])
+                    conn.request('GET', '/', headers={'Host': deployment['hostname']})
+                    resp = conn.getresponse()
+                    resp.read(64)
+                    live_404_ok = (resp.status == 404)
+                    conn.close()
+                except Exception:
+                    live_404_ok = False
+        record('caddy_config_allowlist_and_sse', digest_ok and rendered_ok and service_active and live_404_ok,
+               {'renderedMatched': rendered_ok, 'digestMatched': digest_ok,
+                **({'serviceActive': service_active, 'nonV1Route404': live_404_ok} if mode == '--live' else {})})
     else:
         record('caddy_config_allowlist_and_sse', False, 'missing_or_unrecorded')
 
-    # 4. Managed /usr/bin/gh digest verification (always recorded even if deployment is invalid)
+    # 3. Managed /usr/bin/gh digest verification (always recorded even if deployment is invalid)
     gh_path = root / 'usr/bin/gh'
     expected_gh = deployment.get('managedFiles', {}).get('usr/bin/gh') if deployment else None
     if gh_path.is_file() and not gh_path.is_symlink() and expected_gh:
@@ -80,8 +93,15 @@ def main() -> None:
     else:
         record('pinned_gh_binary', False)
 
-    # 5. Live host checks (skipped in --staged mode)
+    # 4. Live host checks (skipped in --staged mode so offline root checks are kernel-independent)
     if mode == '--live':
+        lsm_path = Path('/sys/kernel/security/lsm')
+        lsm = lsm_path.read_text().strip() if lsm_path.is_file() else ''
+        record('kernel_landlock', 'landlock' in lsm.split(','), {'lsm': lsm})
+        cgroup_controllers = Path('/sys/fs/cgroup/cgroup.controllers')
+        record('kernel_cgroup_v2', cgroup_controllers.is_file())
+        apparmor_enabled = Path('/sys/module/apparmor/parameters/enabled')
+        record('kernel_apparmor', apparmor_enabled.is_file() and apparmor_enabled.read_text().strip() == 'Y')
         acct = subprocess.run(['/usr/bin/python3', '-I', str(SCRIPT_DIR / 'accounts.py'), '--root', str(root)], capture_output=True, text=True)
         record('dedicated_accounts', acct.returncode == 0)
 

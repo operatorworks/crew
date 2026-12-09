@@ -125,12 +125,15 @@ test("explicit operator review quarantines affected jobs, preserves unrelated jo
   try{
     await conn.query(`CREATE ROLE ${role}`);
     await conn.query(`GRANT USAGE ON SCHEMA birbcrew_ts TO ${role}`);
-    await conn.query(`GRANT SELECT,UPDATE ON birbcrew_ts.recovery_runs TO ${role}`);
+    await conn.query(`GRANT SELECT,INSERT ON birbcrew_ts.recovery_github_reviews TO ${role}`);
+    await conn.query(`GRANT USAGE,SELECT ON SEQUENCE birbcrew_ts.recovery_github_reviews_review_id_seq TO ${role}`);
     await conn.query(`SET SESSION AUTHORIZATION ${role}`);
-    await assert.rejects(conn.query("UPDATE birbcrew_ts.recovery_runs SET github_reviews=github_reviews||jsonb_build_array('{}'::jsonb)"),{code:"42501"});
+    await assert.rejects(conn.query(`INSERT INTO birbcrew_ts.recovery_github_reviews(generation,acceptance_key,inventory_digest,review_digest,receipt)
+      SELECT generation,accepted_restore_key,repeat('a',64),repeat('b',64),'{}'::jsonb FROM birbcrew_ts.recovery_control WHERE singleton`),{code:"42501"});
   }finally{
     await conn.query("RESET SESSION AUTHORIZATION");
-    await conn.query(`REVOKE ALL ON birbcrew_ts.recovery_runs FROM ${role}`);
+    await conn.query(`REVOKE ALL ON SEQUENCE birbcrew_ts.recovery_github_reviews_review_id_seq FROM ${role}`);
+    await conn.query(`REVOKE ALL ON birbcrew_ts.recovery_github_reviews FROM ${role}`);
     await conn.query(`REVOKE USAGE ON SCHEMA birbcrew_ts FROM ${role}`);
     await conn.query(`DROP ROLE ${role}`);conn.release();
   }
@@ -344,9 +347,9 @@ test("conflicting cross-repo ref stays unmatched without quarantining clean job,
   const rev2 = await restore.recovery.reviewRestoredGitHub(reviewInput);
   assert.equal(rev1.reviewDigest, rev2.reviewDigest);
   const { rows: [runRow] } = await db.pool.query<{ n: number }>(
-    `SELECT jsonb_array_length(r.github_reviews)::int AS n FROM birbcrew_ts.recovery_runs r
-     JOIN birbcrew_ts.recovery_control c ON c.generation=r.generation WHERE c.singleton`);
-  assert.equal(runRow.n, 1, "Exact review retry must be idempotent and not append duplicate github_reviews entries");
+    `SELECT count(*)::int AS n FROM birbcrew_ts.recovery_github_reviews rev
+     JOIN birbcrew_ts.recovery_control c ON c.generation=rev.generation AND c.accepted_restore_key=rev.acceptance_key WHERE c.singleton`);
+  assert.equal(runRow.n, 1, "Exact review retry must be idempotent and not append duplicate recovery_github_reviews rows");
 
   await restore.recovery.resume(restore.hooks, restore.manifest);
   // Clean jobB stays unquarantined and eligible!

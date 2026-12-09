@@ -26,6 +26,7 @@ from release_layout import (
     sync_dir,
     validate_hostname,
     write_atomic,
+    write_runtime_marker,
 )
 
 
@@ -129,6 +130,7 @@ def main():
         else:
             shutil.copyfile(source, destination)
             destination.chmod(0o555)
+    write_runtime_marker(runtime, release, args.commit)
     templates = release / 'deploy/vm'
 
     def write(relative, content, mode=0o644):

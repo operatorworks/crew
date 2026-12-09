@@ -336,14 +336,21 @@ before activating the external fence or SQL timeline.
 ## Explicit quarantine review and owner resolution
 
 When `inventory-github` reports `status: "quarantined"` (post-recovery-point
-unknown branches/PRs or missing expected remote objects), its JSON stdout
-includes `requiredReview` containing the exact `inventoryDigest`,
-`quarantinedJobs`, and `acknowledgedUnmatchedIssues` computed by the service.
-Inspect the remote objects (and optionally the persisted inventory receipt
-under `birbcrew_ts.recovery_runs.github_inventories->-1`), verify every
-implicated job and unmatched remote object, and write the inspected
-`requiredReview` object to a Root-owned mode-0600 file
-`/etc/crew/remote-review.json`:
+unknown branches/PRs or missing expected remote objects), standard output
+remains a non-sensitive summary (`status`, `repositories`, `inventoryDigest`).
+Pass an optional private Root-owned output path as the final argument to
+`inventory-github` to write the exact `requiredReview` draft atomically with
+mode `0600`:
+
+```sh
+node /opt/crew/releases/COMMIT/src/service/recovery-cli.ts \
+  inventory-github /etc/crew/restore-operator.mjs \
+  /etc/crew/remote-inventory-plan.json /etc/crew/remote-review.json
+```
+
+Inspect the remote objects and `/etc/crew/remote-review.json` (which contains
+the exact `inventoryDigest`, `quarantinedJobs`, and `acknowledgedUnmatchedIssues`
+computed by the service):
 
 ```json
 {
@@ -375,8 +382,10 @@ node /opt/crew/releases/COMMIT/src/service/recovery-cli.ts \
   review-github /etc/crew/restore-operator.mjs /etc/crew/remote-review.json
 ```
 
-Only `rolsuper` may append a review entry to `github_reviews`, and any newer
-`github_inventories` receipt invalidates prior reviews.
+Only `rolsuper` may insert an immutable review row into
+`birbcrew_ts.recovery_github_reviews`, and any newer `github_inventories`
+receipt with a different content digest invalidates prior reviews (identical
+re-observations reuse the matching review digest).
 
 When `resume` activates a reviewed quarantined restore:
 - Each implicated captured job receives an immutable `job_restore_quarantines`

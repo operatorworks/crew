@@ -98,6 +98,8 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
   let dispatches = 0;
   let retirements = 0;
   let timerDrivenOpenPolls = 0;
+  let waitingTicks = 0;
+  let lastDispatchedWaitingTick = 0;
   let openPollsBeforeMerge: number | null = null;
   const broker = {
     async watchStatus(input: unknown) {
@@ -113,6 +115,8 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
       }
       const returned = currentCollection;
       if (openPollsBeforeMerge !== null && openPollsBeforeMerge > 0 && returned.feeds.pull.state === "open") {
+        assert.ok(waitingTicks > lastDispatchedWaitingTick, "Each counted open-PR poll must follow a waiting timer tick");
+        lastDispatchedWaitingTick = waitingTicks;
         timerDrivenOpenPolls++;
         openPollsBeforeMerge--;
       }
@@ -262,13 +266,11 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
   assert.ok(resetCycleId);
 
   // 5. Start real Temporal codingWatch workflow on OPEN PR with nonzero pollIntervalMs,
-  // verify real Temporal TIMER_FIRED events drive subsequent open-PR polls before
+  // verify real Temporal TIMER_FIRED events drive EVERY counted open-PR poll before
   // owner merge terminates the watch and cancels the queued repair cycle!
   currentCollection = jobWatchCollection.parse({ ...currentCollection, pollIntervalMs: 500 });
   openPollsBeforeMerge = 2;
-  await f.pool.query("UPDATE birbcrew_ts.job_watches SET next_poll_at=clock_timestamp()+interval '250 milliseconds' WHERE watch_id=$1", [f.key.watchId]);
 
-  let waitingTicks = 0;
   const watchWorker = await Worker.create({
     connection: native, namespace: "default", taskQueue: jobWatchQueue,
     workflowsPath: fileURLToPath(new URL("../../src/service/job-watch-workflow.ts", import.meta.url)),
@@ -295,6 +297,10 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
     await runningWorker;
   });
 
+  // Set next_poll_at AFTER Worker.create/run with ample headroom so cold workflow
+  // startup ALWAYS hits a `waiting` tick first (shortened to 250ms by runWatchTick)
+  // and schedules a real Temporal timer before the very first open-PR poll!
+  await f.pool.query("UPDATE birbcrew_ts.job_watches SET next_poll_at=clock_timestamp()+interval '5 seconds' WHERE watch_id=$1", [f.key.watchId]);
   await f.store.transaction(db => f.jobs.wake(db, f.key.ownerId, f.key.jobId));
   const reconciler = new JobWatchReconciler(f.store, temporalJobWatchWake(client));
   assert.equal((await reconciler.flush()).acknowledged, 1);
