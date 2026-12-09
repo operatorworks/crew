@@ -547,19 +547,21 @@ export class JobController {
         const completed = await this.store.transaction(db => db.query<{ operation_id: string }>(`SELECT operation_id FROM birbcrew_ts.job_operations
           WHERE owner_id=$1 AND job_id=$2 AND generation=$3 AND state->>'kind'='completed' AND delivered_at IS NOT NULL AND NOT birbcrew_ts.job_result_settled(job_operations)`,
         [key.ownerId, key.jobId, generation]));
+        let settled = 0;
         for (const row of completed.rows) {
           try {
             await this.relay.releaseResult({ ...key, generation, operationId: row.operation_id });
+            settled++;
           } catch (error) {
             if (saved.job.execution.kind === "recovery_required" && error instanceof OperationRefused && error.code === "recovery_required") {
               // Keep source_held pre-restore completions pending without blocking
-              // owner recovery resolution on a reopened local card.
+              // owner recovery resolution or Stop confirmation on a reopened local card.
               continue;
             }
             throw error;
           }
         }
-        if (completed.rows.length && saved.execution.state.kind === "released") return this.finish(key);
+        if (settled > 0 && saved.execution.state.kind === "released") return this.finish(key);
       }
       if((!saved.execution || saved.execution.state.kind==="released") && !await this.store.transaction(maintenanceAdmissionOpen)){
         await this.apply(key);

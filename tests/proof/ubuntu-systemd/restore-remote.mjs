@@ -185,6 +185,12 @@ export const operator={
     assert.equal(statusSummary.reviewed,false);
     assert.equal(statusSummary.receiptWritten,true);
     assert.equal(statusSummary.inventoryDigest,invSummary.inventoryDigest);
+    const statusStat=await lstat(statusFile);
+    assert.equal(statusStat.isFile(),true);
+    assert.equal(statusStat.isSymbolicLink(),false);
+    assert.equal(statusStat.uid,0);
+    assert.equal(statusStat.mode&0o7777,0o600);
+    const statusReceipt=JSON.parse(await readFile(statusFile,'utf8'));
     await assert.rejects(
      runCli('resume',operatorFile,rawDir),
      err=>err&&typeof err.stderr==='string'&&/missing or quarantined/.test(err.stderr),
@@ -192,6 +198,7 @@ export const operator={
     assert.equal((await recovery.status()).control.phase,'restored');
     assert.equal((await new FileRecoveryFence('/recovery-authority/fence').observeOwnership(manifest.installation)).phase,'restored');
     const persisted=(await pool.query('SELECT github_inventories->-1 AS receipt FROM birbcrew_ts.recovery_runs WHERE generation=$1',[manifest.generation])).rows[0].receipt;
+    assert.deepEqual(statusReceipt,persisted);
     assert.equal(persisted.repositories[0].issues.length,4);assert.equal(canonicalDigest(state),before);
     assert.deepEqual(api.failures,[]);assert(api.seen.length>0&&api.seen.every(value=>value.method==='GET'));
     // Exercise explicit operator GitHub review and activation via the installed
@@ -212,6 +219,12 @@ export const operator={
     const unrelatedBefore=(await pool.query('SELECT state FROM birbcrew_ts.coding_jobs WHERE job_id=$1',[unrelatedJob.jobId])).rows[0].state;
     const review=await runCli('review-github',operatorFile,reviewDraftFile);
     assert.equal(review.status,'reviewed');
+    // Persist pre-activation verification receipt before irreversible activation
+    // so any failure after resume preserves diagnostic evidence (re-running this
+    // stage after activation requires a fresh target VM).
+    await writeFile(base+'/restore-remote-preactivation.json',JSON.stringify({
+     inventoryDigest:invSummary.inventoryDigest,reviewDigest:review.reviewDigest,
+     durableQuarantineIssues:4,coreAndFenceActivationRefused:true,remoteRecordDigest:before}),{mode:0o600,flag:'wx',flush:true});
     const resumeSummary=await runCli('resume',operatorFile,rawDir);
     assert.equal(resumeSummary.status,'active');
     assert.equal((await recovery.status()).control.phase,'active');

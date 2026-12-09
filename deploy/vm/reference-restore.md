@@ -364,7 +364,11 @@ to standard output:
 
 When `status` is `"absent"` or `"stale"`, run a fresh complete `inventory-github`
 before reviewing or submitting (stale pre-failure or binding-mismatched receipts
-are refused by `review-github` and `resume`). When `status` is `"current"`,
+are refused by `review-github` and `resume`). When `status` is `"current"` and
+`issueCount` is `0` (`inventory-github` reported `status: "recorded"` and wrote
+no review draft), proceed directly to `resume` — `review-github` is only for
+quarantined inventories and refuses clean inventories with zero issues. When
+`status` is `"current"` and `issueCount` is greater than `0`,
 `/etc/crew/remote-inventory-current.json` lists each repository's observed
 `issues` (`kind`, `identity`, `reason`, and candidate `jobIds`, with `jobIds: []`
 for unattributed objects — rather than listing clean matched branches/PRs).

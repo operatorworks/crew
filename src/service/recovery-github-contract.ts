@@ -9,6 +9,7 @@ export const recoveryGitHubReference = z.object({ ref: z.string().startsWith("re
 export const recoveryGitHubMarker = z.strictObject({ jobId: recoveryUuid, operationId: recoveryUuid });
 export const recoveryGitHubPull = z.strictObject({ pull: githubCompactPull,
   marker: recoveryGitHubMarker.nullable(), mentionsOwnership: z.boolean() });
+export const recoveryGitHubObservationIdentity = z.object({ repository: githubRepositoryFacts, principal: githubPrincipal });
 export const recoveryGitHubObservation = z.strictObject({ repository: githubRepositoryFacts, principal: githubPrincipal,
   branches: z.array(recoveryGitHubReference).max(6400), pulls: z.array(recoveryGitHubPull).max(6400) });
 
@@ -40,6 +41,10 @@ export type RecoveryGitHubQuarantinedIssue = z.infer<typeof recoveryGitHubQuaran
 
 export const recoveryGitHubMaxQuarantinedJobs = 1024;
 export const recoveryGitHubMaxAcknowledgedIssues = 12800;
+// Upper bound for a single repository's reconciled issues (6400 branches + 6400
+// pulls + up to 1024 captured jobs with 1 branch and 100 pulls each); overall
+// persistence remains bounded by recoveryGitHubStoredJsonBytes.
+export const recoveryGitHubMaxRepoIssues = 12800 + 1024 * 101;
 // Conservative compact-JSON limit leaving headroom under the 8 MiB SQL CHECKs
 // in 151-recovery-github-review.sql and matching private review/plan file reads.
 export const recoveryGitHubStoredJsonBytes = 6 * 1024 ** 2;

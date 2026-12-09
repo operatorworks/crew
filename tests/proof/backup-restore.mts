@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
 import { recoveryCardSchema } from "@birbcrew/client/contract";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
@@ -35,8 +35,10 @@ test("local restore drill covers revoked devices, post-RPO GitHub quarantine, un
   if (bound.kind !== "bound") assert.fail();
 
   // Seed an active PR watch, queued repair cycle, and prior open recovery card
-  // on job 1 before capture so restore activation proves cleanup by exact ID.
-  const { watchId: priorWatchId, cycleId: priorCycleId, registration, headSha: priorSha } = await seedOpenWatchWithQueuedCycle(f.pool, {
+  // on job 1 before capture so restore activation proves read retirement and cleanup by exact ID.
+  // (Prior-instance job_watch_read_claims fencing with a full acknowledged publication
+  // is exercised separately in tests/service/job-watch-controller.test.ts.)
+  const { watchId: priorWatchId, readId: priorReadId, cycleId: priorCycleId, registration, headSha: priorSha } = await seedOpenWatchWithQueuedCycle(f.pool, {
     ownerId: f.key.ownerId, jobId: f.key.jobId, repository, authorizationDigest: bound.binding.scopeDigest,
   });
   const priorCardId = randomUUID(), priorOpId = randomUUID();
@@ -124,6 +126,8 @@ test("local restore drill covers revoked devices, post-RPO GitHub quarantine, un
   ]);
   const reviewed = await restore.recovery.reviewRestoredGitHub(inv.requiredReview);
   assert.equal(reviewed.status, "reviewed");
+  const { rows: [acceptedCtrl] } = await f.pool.query<{ accepted_restore_key: string }>(
+    "SELECT accepted_restore_key FROM birbcrew_ts.recovery_control WHERE singleton");
   await restore.recovery.resume(restore.hooks, restore.manifest);
 
   // 6. Verify all captured devices/invitations invalidated; re-pair fresh owner device.
@@ -143,6 +147,14 @@ test("local restore drill covers revoked devices, post-RPO GitHub quarantine, un
   const { rows: [cancelledCycle] } = await f.pool.query<{ state: string }>(
     "SELECT state FROM birbcrew_ts.job_watch_cycles WHERE cycle_id=$1", [priorCycleId]);
   assert.equal(cancelledCycle.state, "cancelled", "Quarantine activation must cancel pre-capture queued watch cycle");
+  const { rows: [retiredRead] } = await f.pool.query<{ restore_retired: boolean; retirement_digest: string | null }>(
+    "SELECT restore_retired, retirement_digest FROM birbcrew_ts.job_watch_reads WHERE read_id=$1", [priorReadId]);
+  assert.equal(retiredRead.restore_retired, true, "Restore activation must mark pre-restore watch read as restore_retired");
+  assert.equal(
+    retiredRead.retirement_digest,
+    createHash("sha256").update(`restore-fenced-watch-read:${acceptedCtrl.accepted_restore_key}:${priorReadId}`).digest("hex"),
+    "Retired pre-restore watch read must carry deterministic retirement_digest",
+  );
   const { rows: [expiredCard] } = await f.pool.query<{ closed_at: Date | null }>(
     "SELECT closed_at FROM birbcrew_ts.job_cards WHERE card_id=$1", [priorCardId]);
   assert.ok(expiredCard?.closed_at, "Quarantine activation must close prior open recovery card");

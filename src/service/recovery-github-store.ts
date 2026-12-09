@@ -8,9 +8,11 @@ import {
   recoveryDigest,
   recoveryGitHubPlan,
   recoveryGitHubObservation,
+  recoveryGitHubObservationIdentity,
   recoveryGitHubIssue,
   recoveryGitHubMaxAcknowledgedIssues,
   recoveryGitHubMaxQuarantinedJobs,
+  recoveryGitHubMaxRepoIssues,
   recoveryGitHubMaxRepositories,
   recoveryGitHubPrivateFileBytes,
   recoveryGitHubQuarantinedIssues,
@@ -35,7 +37,7 @@ const receipt = z.strictObject({
     scope: z.literal("observation_only"),
     expectedDigest: recoveryDigest,
     observationDigest: recoveryDigest,
-    issues: z.array(recoveryGitHubIssue).max(recoveryGitHubMaxAcknowledgedIssues),
+    issues: z.array(recoveryGitHubIssue).max(recoveryGitHubMaxRepoIssues),
   }).refine(repo => (repo.kind === "matched") === (repo.issues.length === 0))).min(1).max(recoveryGitHubMaxRepositories),
 });
 const reviewReceipt = z.strictObject({
@@ -298,24 +300,29 @@ export async function recordRecoveryGitHubInventory(pool: Pool, acceptanceKey: s
   const boundRepoSet = new Set(before.map(item => githubRepositoryName(item.repository)));
   const repositories = [];
   for (const expected of plan) {
-    const observation = recoveryGitHubObservation.parse(await inspect(expected.repository));
-    // Once an unbound repository's repository + principal identity is verified
-    // by GitHub observation, durably record it in an invalidated marker BEFORE
-    // validating refs/pulls so a duplicate-ref failure or later failure cannot
-    // let a retry omit this already-verified repository.
+    const rawObservation = await inspect(expected.repository);
+    // Validate and persist an unbound repository's repository + principal
+    // identity BEFORE parsing refs/pulls so a malformed ref or pull cannot let
+    // a retry omit an already-verified repository where post-RPO work may exist.
     const repoName = githubRepositoryName(expected.repository);
-    const identityVerified = observation.repository.id === expected.repositoryId
-      && observation.repository.full_name.toLowerCase() === repoName
-      && observation.principal.id === expected.principalId;
-    if (identityVerified && !boundRepoSet.has(repoName) && !priorRepoSet.has(repoName)) {
-      await recordInvalidationMarker(pool, acceptanceKey, [expected.repository]);
-      priorRepoSet.add(repoName);
+    const identityCheck = recoveryGitHubObservationIdentity.safeParse(rawObservation);
+    if (identityCheck.success) {
+      const identityVerified = identityCheck.data.repository.id === expected.repositoryId
+        && identityCheck.data.repository.full_name.toLowerCase() === repoName
+        && identityCheck.data.principal.id === expected.principalId;
+      if (identityVerified && !boundRepoSet.has(repoName) && !priorRepoSet.has(repoName)) {
+        await recordInvalidationMarker(pool, acceptanceKey, [expected.repository]);
+        priorRepoSet.add(repoName);
+      }
     }
+    const observation = recoveryGitHubObservation.parse(rawObservation);
     const reconciled = reconcileRecoveryGitHub(expected, observation);
     repositories.push(reconciled);
   }
   if (canonicalDigest(await bindings(pool)) !== canonicalDigest(before)) return refuse();
-  const value = receipt.parse({ acceptanceKey, planDigest: canonicalDigest(plan), bindingDigest: canonicalDigest(before), repositories });
+  const parsedReceipt = receipt.safeParse({ acceptanceKey, planDigest: canonicalDigest(plan), bindingDigest: canonicalDigest(before), repositories });
+  if (!parsedReceipt.success) return refuse();
+  const value = parsedReceipt.data;
   if (Buffer.byteLength(JSON.stringify(value)) > recoveryGitHubStoredJsonBytes) return refuse();
   // Verify computed quarantine/acknowledgment bounds BEFORE persisting so a
   // recorded inventory can always be explicitly reviewed and activated.

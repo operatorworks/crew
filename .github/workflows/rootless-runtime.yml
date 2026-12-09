@@ -38,6 +38,7 @@ on:
       - 'tests/service/vm-release-fixture.ts'
       - 'deploy/vm/**'
       - 'src/service/recovery.ts'
+      - 'src/service/recovery-acceptance-contract.ts'
       - 'src/service/recovery-fence.ts'
       - 'src/service/recovery-cli.ts'
       - 'scripts/test-apple-core'

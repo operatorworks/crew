@@ -38,6 +38,7 @@ from release_layout import (
     validate_deployment_manifest,
     validate_managed_destination,
     validate_managed_relative_path,
+    verify_release_node,
     verify_release_tree,
     verify_runtime_binaries,
     write_atomic,
@@ -250,10 +251,28 @@ def preflight_cutover_paths(root: Path, planned: dict, next_manifest: dict, sour
     return orphan_candidates
 
 
+def _cutover_write_priority(relative: str) -> tuple[int, str]:
+    """Write systemd drop-in conditions (including rollback-inhibit.conf) BEFORE unit files."""
+    if relative.startswith('etc/systemd/system/') and '.d/' in relative:
+        return (0, relative)
+    if relative.startswith('etc/systemd/system/'):
+        return (2, relative)
+    return (1, relative)
+
+
 def switch_staged_units(root: Path, planned: dict[str, tuple[bytes, int]], next_manifest: dict,
                         orphan_candidates: list[tuple[str, str]]) -> list[str]:
     dirs_to_sync: set[Path] = set()
-    for relative, (content, mode) in planned.items():
+    ordered = sorted(planned.items(), key=lambda item: _cutover_write_priority(item[0]))
+    dropin_dirs: set[Path] = set()
+    flushed_dropins = False
+    for relative, (content, mode) in ordered:
+        priority = _cutover_write_priority(relative)[0]
+        if priority >= 2 and not flushed_dropins:
+            for directory in sorted(dropin_dirs, key=lambda p: len(p.parts), reverse=True):
+                if directory.is_dir() and not directory.is_symlink():
+                    sync_dir(directory)
+            flushed_dropins = True
         parent = Path(relative).parent
         if parent != Path('.'):
             cur = root
@@ -261,8 +280,13 @@ def switch_staged_units(root: Path, planned: dict[str, tuple[bytes, int]], next_
                 nxt = cur / component
                 if not nxt.exists():
                     dirs_to_sync.add(cur)
+                    if priority == 0:
+                        dropin_dirs.add(cur)
                 cur = nxt
-        dirs_to_sync.add(write_managed_file(root, relative, content, mode))
+        written_parent = write_managed_file(root, relative, content, mode)
+        dirs_to_sync.add(written_parent)
+        if priority == 0:
+            dropin_dirs.add(written_parent)
 
     removed_orphans: list[str] = []
     for rel, recorded_digest in orphan_candidates:
@@ -281,10 +305,13 @@ def switch_staged_units(root: Path, planned: dict[str, tuple[bytes, int]], next_
     return removed_orphans
 
 
-def operator_paths(root: Path, commit: str) -> tuple[Path, Path]:
-    """Resolve the release directory and runtime node path for an installed commit under root."""
-    rel_abs, rt_abs = release_paths(commit)
-    return root / rel_abs.relative_to('/'), root / rt_abs.relative_to('/') / 'node'
+def operator_paths(root: Path, commit: str, expected_node_sha: str | None = None) -> tuple[Path, Path]:
+    """Resolve and verify the source release tree and runtime node binary for an installed commit under root."""
+    rel_abs, _ = release_paths(commit)
+    operator_release = root / rel_abs.relative_to('/')
+    verify_release_tree(operator_release, commit)
+    operator_node = verify_release_node(root, commit, expected_node_sha)
+    return operator_release, operator_node
 
 
 def _rollback_base(root: Path) -> Path:
@@ -516,7 +543,7 @@ def create_stage_record(root: Path, rollback_id: str, deployment: dict, target_c
 
 
 def create_execute_record(root: Path, rollback_id: str, deployment: dict, target_commit: str, compat: dict,
-                          *, stop_services: list[str], extra_units: list[str], source_timers: list[str],
+                          *, stop_services: list[str], non_restartable: set[str], extra_units: list[str], source_timers: list[str],
                           extra_timers: list[str], active_services: list[str], active_timers: list[str],
                           instance_id: str | None = None, system_identifier: str | None = None) -> tuple[Path, dict]:
     if not stop_services:
@@ -526,9 +553,11 @@ def create_execute_record(root: Path, rollback_id: str, deployment: dict, target
         **_base_rollback_record(rollback_id, deployment, target_commit, compat, 'execute'),
         'phase': 'prepared',
         'maintenanceHoldId': str(uuid.uuid4()),
+        'sourceNodeSha256': deployment['tools']['node'],
         'instanceId': instance_id,
         'systemIdentifier': system_identifier,
         'sourceStopServices': list(stop_services),
+        'sourceNonRestartable': sorted(non_restartable),
         'extraUnits': list(extra_units),
         'extraInhibitDropins': [],
         'sourceTimers': list(source_timers),
@@ -639,8 +668,41 @@ def show_unit_properties(systemctl: Path, unit: str, *properties: str) -> dict[s
     return parsed
 
 
-def verify_unit_stopped_clean(root: Path, systemctl: Path, unit: str) -> None:
-    """Verify unit is inactive/failed with zero remaining main PID, tasks, or live cgroup processes."""
+def _verify_cgroup_empty(unit: str, cgroup: str) -> None:
+    if not cgroup.startswith('/') or '..' in cgroup.split('/'):
+        raise RuntimeError(f'Writer unit {unit} reported invalid ControlGroup ({cgroup})')
+    cg_dir = Path('/sys/fs/cgroup') / cgroup.lstrip('/')
+    # Prefer cgroup.events (populated 0/1) because it reflects the entire
+    # delegated subtree, not just processes in the parent cgroup itself.
+    events_path = cg_dir / 'cgroup.events'
+    try:
+        events_text = events_path.read_text()
+    except FileNotFoundError:
+        events_text = None
+    except OSError as exc:
+        raise RuntimeError(f'Unable to verify empty cgroup subtree for stopped writer {unit}: {exc}') from exc
+    if events_text is not None:
+        populated = None
+        for line in events_text.splitlines():
+            parts = line.split()
+            if len(parts) == 2 and parts[0] == 'populated':
+                populated = parts[1]
+                break
+        if populated != '0':
+            raise RuntimeError(f'Writer unit {unit} still has live processes in cgroup subtree {cgroup} (populated={populated})')
+    procs = cg_dir / 'cgroup.procs'
+    try:
+        pids = [line.strip() for line in procs.read_text().splitlines() if line.strip()]
+    except FileNotFoundError:
+        pids = []
+    except OSError as exc:
+        raise RuntimeError(f'Unable to verify empty cgroup for stopped writer {unit}: {exc}') from exc
+    if pids:
+        raise RuntimeError(f'Writer unit {unit} still has {len(pids)} live process(es) in cgroup {cgroup}')
+
+
+def verify_unit_stopped_clean(root: Path, systemctl: Path, unit: str, *, pre_stop_cgroup: str = '') -> None:
+    """Verify unit is inactive/failed with zero remaining main PID, tasks, or live cgroup subtree processes."""
     props = show_unit_properties(systemctl, unit, 'ActiveState', 'MainPID', 'TasksCurrent', 'ControlGroup')
     active = props.get('ActiveState', '')
     if active not in {'inactive', 'failed'}:
@@ -652,19 +714,23 @@ def verify_unit_stopped_clean(root: Path, systemctl: Path, unit: str) -> None:
     if tasks not in {'', '0', '[not set]', 'infinity'}:
         if not tasks.isdigit() or int(tasks) != 0:
             raise RuntimeError(f'Writer unit {unit} still has live tasks ({tasks}) after stop')
-    cgroup = props.get('ControlGroup', '')
-    if root == Path('/') and cgroup:
-        if not cgroup.startswith('/') or '..' in cgroup.split('/'):
-            raise RuntimeError(f'Writer unit {unit} reported invalid ControlGroup ({cgroup})')
-        procs = Path('/sys/fs/cgroup') / cgroup.lstrip('/') / 'cgroup.procs'
-        try:
-            pids = [line.strip() for line in procs.read_text().splitlines() if line.strip()]
-        except FileNotFoundError:
-            pids = []
-        except OSError as exc:
-            raise RuntimeError(f'Unable to verify empty cgroup for stopped writer {unit}: {exc}') from exc
-        if pids:
-            raise RuntimeError(f'Writer unit {unit} still has {len(pids)} live process(es) in cgroup {cgroup}')
+    if root == Path('/'):
+        cgroups = {cg for cg in (pre_stop_cgroup, props.get('ControlGroup', '')) if cg}
+        for cgroup in sorted(cgroups):
+            _verify_cgroup_empty(unit, cgroup)
+
+
+def snapshot_active_units(systemctl: Path, stop_services: list[str], non_restartable: set[str], tracked_timers: list[str]) -> tuple[list[str], list[str]]:
+    active_services = [
+        svc for svc in stop_services
+        if svc not in non_restartable
+        and subprocess.run([str(systemctl), 'is-active', '--quiet', svc], timeout=15).returncode == 0
+    ]
+    active_timers = [
+        timer for timer in tracked_timers
+        if subprocess.run([str(systemctl), 'is-active', '--quiet', timer], timeout=15).returncode == 0
+    ]
+    return active_services, active_timers
 
 
 def stop_and_verify_writers(root: Path, systemctl: Path, operator_node: Path, operator_release: Path,
@@ -688,17 +754,19 @@ def stop_and_verify_writers(root: Path, systemctl: Path, operator_node: Path, op
     if install_extra_unit_inhibits(root, manifest_path, record, rollback_id):
         subprocess.run([str(systemctl), 'daemon-reload'], check=True, timeout=60)
     to_stop: list[str] = []
+    pre_stop_cgroups: dict[str, str] = {}
     for unit in stop_all:
-        props = show_unit_properties(systemctl, unit, 'LoadState', 'ActiveState')
+        props = show_unit_properties(systemctl, unit, 'LoadState', 'ActiveState', 'ControlGroup')
         load_state = props.get('LoadState', '')
         active_state = props.get('ActiveState', '')
         if load_state == 'not-found' and active_state == 'inactive':
             continue
         to_stop.append(unit)
+        pre_stop_cgroups[unit] = props.get('ControlGroup', '')
     if to_stop:
         subprocess.run([str(systemctl), 'stop', *to_stop], check=True, timeout=180)
     for unit in to_stop:
-        verify_unit_stopped_clean(root, systemctl, unit)
+        verify_unit_stopped_clean(root, systemctl, unit, pre_stop_cgroup=pre_stop_cgroups.get(unit, ''))
 
     post_stop_applied, _, _ = query_applied_schemas_operator(
         operator_node, operator_release, operator_module, record['installationId'],
@@ -783,9 +851,14 @@ def activate_target(
         and (unit in active_service_set or (bool(active_service_set) and unit not in source_service_set))
     ] + extra_active_services
     extra_timer_set = set(record.get('extraTimers', []))
+    active_timer_set = set(record.get('activeTimersBeforeStop', []))
+    source_timer_set = set(record.get('sourceTimers', []))
     timers_to_restart = [
+        t for t in target_timers
+        if t in active_timer_set or (bool(active_timer_set) and t not in source_timer_set)
+    ] + [
         t for t in record.get('activeTimersBeforeStop', [])
-        if t in target_timers or (t in extra_timer_set and t not in retired_source_units)
+        if t not in target_timers and t in extra_timer_set and t not in retired_source_units
     ]
     start_units = [*start_services, *timers_to_restart]
     start_and_verify_units(systemctl, start_units)
@@ -865,7 +938,7 @@ def main() -> None:
                 return
             if not PHASE_META[record['phase']]['abortable']:
                 raise ValueError(f'Cannot abort rollback after cutover started (phase={record["phase"]})')
-            operator_release, operator_node = operator_paths(root, record['fromCommit'])
+            operator_release, operator_node = operator_paths(root, record['fromCommit'], record.get('sourceNodeSha256') or deployment['tools'].get('node'))
             start_units = [*reversed(record.get('activeServicesBeforeStop', [])), *record.get('activeTimersBeforeStop', [])]
             if record['phase'] == 'prepared':
                 active_owner = _read_owner_marker(root, ACTIVE_REL, 'Rollback ownership marker')
@@ -932,7 +1005,7 @@ def main() -> None:
                     raise ValueError('--applied-schemas is only permitted for offline/staged roots; live check requires --operator-module, --database-url-file, or BIRBCREW_DATABASE_URL')
                 applied = [int(item.strip()) for item in args.applied_schemas.split(',') if item.strip()]
             elif args.operator_module is not None:
-                operator_release, operator_node = operator_paths(root, from_commit)
+                operator_release, operator_node = operator_paths(root, from_commit, deployment['tools'].get('node'))
                 applied, _, _ = query_applied_schemas_operator(
                     operator_node, operator_release, args.operator_module, deployment['installationId'],
                     expected_instance_id=expected_instance_id,
@@ -971,15 +1044,19 @@ def main() -> None:
                 'removedOrphans': removed, 'servicesActivated': False}))
             return
 
+        if root == Path('/') and expected_system_identifier is None and expected_instance_id is None:
+            raise ValueError('Live rollback execute requires a host cluster binding (/etc/crew/backup-capture.json systemIdentifier, --expected-system-identifier, or --expected-instance-id)')
+
         rollback_id = str(args.rollback_id or uuid.uuid4())
         existing = load_existing_rollback_record(root, rollback_id, deployment, args.target_commit, 'execute')
         if existing is not None:
             manifest_path, record = existing
             original_from_commit = record['fromCommit']
-            operator_release, operator_node = operator_paths(root, original_from_commit)
+            source_node_sha = record.get('sourceNodeSha256') or (deployment['tools'].get('node') if from_commit == original_from_commit else None)
+            operator_release, operator_node = operator_paths(root, original_from_commit, source_node_sha)
         else:
             original_from_commit = from_commit
-            operator_release, operator_node = operator_paths(root, original_from_commit)
+            operator_release, operator_node = operator_paths(root, original_from_commit, deployment['tools'].get('node'))
             applied, observed_instance_id, observed_system_id = query_applied_schemas_operator(
                 operator_node, operator_release, args.operator_module, deployment['installationId'],
                 expected_instance_id=expected_instance_id,
@@ -1011,19 +1088,23 @@ def main() -> None:
                 timer = companion_timer(unit)
                 if timer and timer not in source_timers and timer not in extra_companion_timers:
                     extra_companion_timers.append(timer)
+            # Resolve every explicitly listed extra timer to its triggered service
+            # so a timer pointing at a differently named service cannot leave an
+            # already-triggered writer running during cutover.
+            for timer in explicit_extra_timers:
+                timer_props = show_unit_properties(args.systemctl, timer, 'Unit')
+                triggered = timer_props.get('Unit', '') or f'{timer[:-6]}.service'
+                if re.fullmatch(r'[A-Za-z0-9@._-]+\.service', triggered) and triggered not in stop_services:
+                    stop_services.append(triggered)
+                    if triggered not in required_services and triggered not in explicit_extra_units:
+                        explicit_extra_units.append(triggered)
             all_tracked_timers = [*source_timers, *extra_companion_timers]
-            active_services_now = [
-                svc for svc in stop_services
-                if svc not in non_restartable
-                and subprocess.run([str(args.systemctl), 'is-active', '--quiet', svc], timeout=15).returncode == 0
-            ]
-            active_timers_now = [
-                timer for timer in all_tracked_timers
-                if subprocess.run([str(args.systemctl), 'is-active', '--quiet', timer], timeout=15).returncode == 0
-            ]
+            active_services_now, active_timers_now = snapshot_active_units(
+                args.systemctl, stop_services, non_restartable, all_tracked_timers,
+            )
             manifest_path, record = create_execute_record(
                 root, rollback_id, deployment, args.target_commit, compat,
-                stop_services=stop_services, extra_units=explicit_extra_units, source_timers=source_timers,
+                stop_services=stop_services, non_restartable=non_restartable, extra_units=explicit_extra_units, source_timers=source_timers,
                 extra_timers=extra_companion_timers, active_services=active_services_now, active_timers=active_timers_now,
                 instance_id=observed_instance_id, system_identifier=observed_system_id,
             )
@@ -1060,6 +1141,21 @@ def main() -> None:
                 # Run read-only path and orphan-drift preflight ONCE BEFORE stopping
                 # writers or advancing phase out of `prepared`.
                 orphan_candidates = preflight_cutover_paths(root, planned, next_deployment, source_managed)
+                # While still unowned in `prepared` (e.g. retrying after an earlier
+                # preflight refusal), refresh the active-unit snapshot right before
+                # stopping writers so services started in the meantime are preserved.
+                if record['phase'] == 'prepared' and _read_owner_marker(root, ACTIVE_REL, 'Rollback ownership marker') is None:
+                    refreshed_services, refreshed_timers = snapshot_active_units(
+                        args.systemctl,
+                        record['sourceStopServices'],
+                        set(record.get('sourceNonRestartable', [])),
+                        [*record['sourceTimers'], *record.get('extraTimers', [])],
+                    )
+                    if (refreshed_services != record.get('activeServicesBeforeStop')
+                            or refreshed_timers != record.get('activeTimersBeforeStop')):
+                        record['activeServicesBeforeStop'] = refreshed_services
+                        record['activeTimersBeforeStop'] = refreshed_timers
+                        write_rollback_record(manifest_path, record)
                 extra_target_units: list[str] = []
                 if record['phase'] == 'cutover_started':
                     t_svcs, t_timers, _ = inventory_services_and_timers(target_inventory, next_deployment['managedFiles'])

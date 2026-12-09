@@ -328,13 +328,16 @@ export class JobRecovery {
     const prior = rows[0] && recoveryCardSchema.parse(rows[0].body);
     if (prior && (prior.cardId !== rows[0].card_id || prior.version !== rows[0].version || prior.operationId !== operationId)) throw new OperationRefused("operation_conflict");
     if (prior?.evidenceDigest === evidenceDigest && prior.jobRevision === job.revision) return prior;
+    const terminalWork = job.work === "merged" || job.work === "closed_unmerged";
     let attemptHandles: string[], partialEffect: string, verifiedResult = false;
     let linkedScope: Awaited<ReturnType<JobRecoveryResults["evidence"]>>["scope"] = null;
     if (target.kind === "operation") {
       const { saved, evidence } = target;
-      verifiedResult = evidence.adoptable; linkedScope=job.desired==="stopped" ? null : evidence.scope; attemptHandles = [saved.backend === "runtime" ? "crew-attempt-" + saved.attemptId : `${saved.backend}:${saved.attemptId}`];
+      verifiedResult = !terminalWork && evidence.adoptable;
+      linkedScope = (job.desired === "stopped" || terminalWork) ? null : evidence.scope;
+      attemptHandles = [saved.backend === "runtime" ? "crew-attempt-" + saved.attemptId : `${saved.backend}:${saved.attemptId}`];
       partialEffect = "The operation outcome is unknown. It may have changed files or affected external services. No retry is authorized.";
-      if (evidence.result) partialEffect = (evidence.adoptable ? "The execution backend verified this exact operation's result and that its work has stopped. Adopting records the result without repeating the operation." :
+      if (evidence.result) partialEffect = (verifiedResult ? "The execution backend verified this exact operation's result and that its work has stopped. Adopting records the result without repeating the operation." :
         "The retained result needs further recovery reconciliation before it can be adopted.") + " Escaped result preview:\n" + JSON.stringify(Array.from(recoveryResultFacts(evidence.result).result.text).slice(0, 800).join(""));
     } else if (target.kind === "quarantine") {
       const { quarantine } = target;

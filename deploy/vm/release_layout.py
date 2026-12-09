@@ -541,6 +541,24 @@ def validate_deployment_manifest(data: object) -> dict:
     return data
 
 
+def verify_release_node(root: Path, commit: str, expected_node_sha: str | None) -> Path:
+    """Verify the pinned Node runtime binary for a commit matches expected ownership, mode 0555, and SHA-256."""
+    _, runtime_abs = release_paths(commit)
+    runtime_dir = root / runtime_abs.relative_to('/')
+    node_bin = runtime_dir / 'node'
+    owner_uid = expected_owner_uid(root)
+    if node_bin.is_symlink() or not node_bin.is_file():
+        raise ValueError('Runtime node binary is missing or invalid')
+    info = node_bin.stat()
+    if (info.st_mode & 0o7777) != 0o555 or info.st_uid != owner_uid:
+        raise ValueError('Runtime node binary has invalid permissions or ownership')
+    if not isinstance(expected_node_sha, str) or not re.fullmatch(r'[a-f0-9]{64}', expected_node_sha):
+        raise ValueError('Expected runtime node digest is missing or invalid')
+    if file_digest(node_bin) != expected_node_sha:
+        raise ValueError('Runtime node binary failed integrity verification')
+    return node_bin
+
+
 def load_deployment_paths(deployment_path: Path, root: Path = Path('/')) -> tuple[str, str]:
     if deployment_path.is_symlink() or not deployment_path.is_file():
         raise ValueError('Crew deployment manifest is missing')
@@ -549,6 +567,7 @@ def load_deployment_paths(deployment_path: Path, root: Path = Path('/')) -> tupl
     rt_dir = root / manifest['runtime'].lstrip('/')
     if rel_dir.is_symlink() or not rel_dir.is_dir() or rt_dir.is_symlink() or not rt_dir.is_dir():
         raise ValueError('Crew release or runtime directory is missing')
+    verify_release_node(root, manifest['applicationCommit'], manifest['tools'].get('node'))
     return manifest['release'], manifest['runtime']
 
 

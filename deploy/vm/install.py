@@ -26,6 +26,7 @@ from release_layout import (
     release_paths,
     render_managed_files,
     validate_hostname,
+    validate_managed_destination,
     verify_release_tree,
     write_deployment_manifest,
     write_managed_file,
@@ -164,6 +165,11 @@ def main():
     ]
     if stale_units:
         raise ValueError(f'Previous deployment has removed systemd unit(s) still present on disk: {", ".join(stale_units)}')
+    # Read-only preflight of every planned managed destination before writing
+    # any file so mode/owner drift on a late file (e.g. Caddyfile) never leaves
+    # partially updated units under the previous deployment.json.
+    for relative, (content, mode) in planned.items():
+        validate_managed_destination(root, relative, content, mode, create_parents=False)
     for relative, (content, mode) in planned.items():
         write_managed_file(root, relative, content, mode)
     manifest = build_deployment_manifest(

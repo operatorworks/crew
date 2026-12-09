@@ -14,7 +14,6 @@ import { brokerRegistryIdentity } from "../../src/service/job-broker-process-con
 import { brokerWatchClaim, brokerWatchTarget } from "../../src/service/job-watch-broker-contract.ts";
 import { jobWatchCollection } from "../../src/service/job-github-watch-contract.ts";
 import { JobCommands } from "../../src/service/job-commands.ts";
-import { JobEpisodes } from "../../src/service/job-episodes.ts";
 import { JobNotifications } from "../../src/service/job-notifications.ts";
 import { JobPhysicalStarts } from "../../src/service/job-physical-start.ts";
 import { JobWatch } from "../../src/service/job-watch.ts";
@@ -72,7 +71,6 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
 
     const watches = new JobWatch();
     const commands = new JobCommands();
-    const episodes = new JobEpisodes();
     const starts = new JobPhysicalStarts(f.pool);
     const jobKey = { ownerId: watch.ownerId, jobId: watch.jobId };
     const watchKey = { ...jobKey, watchId: watch.watchId };
@@ -125,15 +123,12 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
     const tickContext = { signal: new AbortController().signal, heartbeat() {} };
     selectPlainResponse();
     await repairController.tick(jobKey, tickContext);
-    assert.deepEqual(
-      await f.store.transaction(db => episodes.prepareWatch(db, { ...jobKey, publicationOperationId: watch.registration.publication.producer.operationId })),
-      { kind: "preparing" },
-    );
     selectPlainResponse();
     await repairController.tick(jobKey, tickContext);
     await f.store.transaction(async db => {
       const job = await f.jobs.get(db, jobKey.ownerId, jobKey.jobId, true);
-      await f.jobs.transition(db, jobKey.ownerId, jobKey.jobId, { desired: job.desired, execution: { kind: "idle" }, work: "watching_pr" });
+      assert.equal(job.work, "watching_pr", "Publication handoff via JobController must settle work to watching_pr");
+      assert.equal(job.execution.kind, "idle", "Publication handoff via JobController must settle execution to idle");
       await db.query(`INSERT INTO birbcrew_ts.model_readiness(profile_id,descriptor)
         SELECT profile,$2::jsonb FROM birbcrew_ts.coding_jobs WHERE job_id=$1
         ON CONFLICT(profile_id) DO UPDATE SET descriptor=excluded.descriptor,checked_at=clock_timestamp()`,

@@ -76,10 +76,10 @@ async function settleRestoredState(db:PoolClient,activate:()=>Promise<boolean>,r
   const digest=createHash('sha256').update(`restore-fenced-watch-claim:${restoration.acceptanceKey}:${claim.read_id}`).digest('hex');
   await db.query("UPDATE birbcrew_ts.job_watch_read_claims SET retired_at=clock_timestamp(),certificate_digest=$2 WHERE read_id=$1",[claim.read_id,digest]);
  }
- const {rows:unretiredReads}=await db.query<{read_id:string}>(`SELECT read_id FROM birbcrew_ts.job_watch_reads
-  WHERE state IN ('applied','discarded') AND retirement_digest IS NULL ORDER BY read_id FOR UPDATE`);
- for(const read of unretiredReads){
-  const digest=createHash('sha256').update(`restore-fenced-watch-read:${restoration.acceptanceKey}:${read.read_id}`).digest('hex');
+ const {rows:preRestoreReads}=await db.query<{read_id:string;retirement_digest:string|null}>(`SELECT read_id,retirement_digest FROM birbcrew_ts.job_watch_reads
+  WHERE state IN ('applied','discarded') ORDER BY read_id FOR UPDATE`);
+ for(const read of preRestoreReads){
+  const digest=read.retirement_digest??createHash('sha256').update(`restore-fenced-watch-read:${restoration.acceptanceKey}:${read.read_id}`).digest('hex');
   await db.query("UPDATE birbcrew_ts.job_watch_reads SET retirement_digest=$2,restore_retired=true WHERE read_id=$1",[read.read_id,digest]);
  }
  // Apply reviewed post-RPO remote GitHub quarantines atomically before any
