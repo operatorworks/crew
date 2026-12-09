@@ -9,6 +9,7 @@ import {
   recoveryGitHubObservation,
   recoveryGitHubIssue,
   recoveryGitHubMaxAcknowledgedIssues,
+  recoveryGitHubMaxQuarantinedJobs,
   recoveryGitHubQuarantinedIssue,
   recoveryGitHubReviewInput,
   recoveryUuid,
@@ -16,16 +17,13 @@ import {
 import { reconcileRecoveryGitHub } from "./recovery-github.ts";
 import { RecoveryRefusedError } from "./recovery-fence.ts";
 
-// Conservative compact-JSON limits: perJobIssueByteLimit leaves headroom for
-// PostgreSQL jsonb::text whitespace expansion under the 8 MiB SQL CHECK on
-// job_restore_quarantines; reviewDraftByteLimit matches readReferencePrivateJson's
-// 1 MiB private file limit; reviewReceiptByteLimit leaves headroom under the
-// 2 MiB SQL CHECK on recovery_github_reviews.receipt.
+// Conservative compact-JSON limits mirrored against SQL CHECK bounds in
+// 151-recovery-github-review.sql (8 MiB / 12800 issues on job_restore_quarantines;
+// 2 MiB on recovery_github_reviews.receipt) and readReferencePrivateJson (1 MiB).
 const perJobIssueByteLimit = 6 * 1024 ** 2;
 const inventoryReceiptByteLimit = 4 * 1024 ** 2;
 const reviewDraftByteLimit = 1024 ** 2;
 const reviewReceiptByteLimit = 1536 * 1024;
-const maxQuarantinedJobs = 1024;
 const binding = z.object({ jobId: recoveryUuid, repository: githubRepositorySchema });
 const receipt = z.strictObject({
   acceptanceKey: z.string().min(1).max(100),
@@ -44,7 +42,7 @@ const reviewReceipt = z.strictObject({
   acceptanceKey: z.string().min(1).max(100),
   bindingDigest: recoveryDigest,
   inventoryDigest: recoveryDigest,
-  quarantinedJobs: z.array(recoveryUuid).max(1024),
+  quarantinedJobs: z.array(recoveryUuid).max(recoveryGitHubMaxQuarantinedJobs),
   acknowledgedUnmatchedIssues: z.array(recoveryGitHubQuarantinedIssue).max(recoveryGitHubMaxAcknowledgedIssues),
   scope: z.literal("quarantine_affected_jobs_only"),
 });
@@ -184,7 +182,7 @@ async function latestInventoryAndReview(pool: Pool, acceptanceKey: string): Prom
 }
 
 function buildReviewArtifacts(latest: z.infer<typeof receipt>, analysis: ReturnType<typeof analyzeInventory>) {
-  if (analysis.quarantinedJobs.length > maxQuarantinedJobs || analysis.unmatched.length > recoveryGitHubMaxAcknowledgedIssues) return null;
+  if (analysis.quarantinedJobs.length > recoveryGitHubMaxQuarantinedJobs || analysis.unmatched.length > recoveryGitHubMaxAcknowledgedIssues) return null;
   if (!analysis.quarantined.every(item =>
     item.issues.length <= recoveryGitHubMaxAcknowledgedIssues &&
     Buffer.byteLength(JSON.stringify(item.issues)) <= perJobIssueByteLimit
@@ -221,6 +219,22 @@ function matchReview(latest: z.infer<typeof receipt>, currentBindings: z.infer<t
     return null;
   }
   return { analysis, artifacts };
+}
+
+async function recordInvalidationMarker(
+  pool: Pool,
+  acceptanceKey: string,
+  repositories?: z.infer<typeof githubRepositorySchema>[],
+) {
+  await pool.query(
+    `INSERT INTO birbcrew_ts.recovery_github_reviews(generation,acceptance_key,status,inventory_digest,review_digest,receipt)
+     SELECT c.generation,$1,'invalidated',NULL,NULL,
+       jsonb_build_object('acceptanceKey',$1::text,'inventoryCountBefore',jsonb_array_length(r.github_inventories))
+         || CASE WHEN $2::jsonb IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('repositories',$2::jsonb) END
+     FROM birbcrew_ts.recovery_control c JOIN birbcrew_ts.recovery_runs r ON r.generation=c.generation
+     WHERE c.singleton AND c.phase='restored' AND c.accepted_restore_key=$1`,
+    [acceptanceKey, repositories ? JSON.stringify(repositories) : null],
+  );
 }
 
 /** Called under InstallationRecovery's controller lock. The operator supplies
@@ -260,11 +274,7 @@ export async function recordRecoveryGitHubInventory(pool: Pool, acceptanceKey: s
   // Fail-closed: durably record that an inventory attempt started BEFORE
   // inspecting GitHub (without locking in unverified repository names yet, so a
   // misspelled extra repository can be corrected on retry).
-  await pool.query(`INSERT INTO birbcrew_ts.recovery_github_reviews(generation,acceptance_key,status,inventory_digest,review_digest,receipt)
-    SELECT c.generation,$1,'invalidated',NULL,NULL,
-      jsonb_build_object('acceptanceKey',$1::text,'inventoryCountBefore',jsonb_array_length(r.github_inventories))
-    FROM birbcrew_ts.recovery_control c JOIN birbcrew_ts.recovery_runs r ON r.generation=c.generation
-    WHERE c.singleton AND c.phase='restored' AND c.accepted_restore_key=$1`, [acceptanceKey]);
+  await recordInvalidationMarker(pool, acceptanceKey);
   const priorRepoSet = new Set(priorRepos);
   const boundRepoSet = new Set(before.map(item => githubRepositoryName(item.repository)));
   const repositories = [];
@@ -276,12 +286,7 @@ export async function recordRecoveryGitHubInventory(pool: Pool, acceptanceKey: s
     // the loop cannot let a retry omit this already-verified repository.
     const repoName = githubRepositoryName(expected.repository);
     if (!boundRepoSet.has(repoName) && !priorRepoSet.has(repoName)) {
-      await pool.query(`INSERT INTO birbcrew_ts.recovery_github_reviews(generation,acceptance_key,status,inventory_digest,review_digest,receipt)
-        SELECT c.generation,$1,'invalidated',NULL,NULL,
-          jsonb_build_object('acceptanceKey',$1::text,'inventoryCountBefore',jsonb_array_length(r.github_inventories),'repositories',$2::jsonb)
-        FROM birbcrew_ts.recovery_control c JOIN birbcrew_ts.recovery_runs r ON r.generation=c.generation
-        WHERE c.singleton AND c.phase='restored' AND c.accepted_restore_key=$1`,
-        [acceptanceKey, JSON.stringify([expected.repository])]);
+      await recordInvalidationMarker(pool, acceptanceKey, [expected.repository]);
       priorRepoSet.add(repoName);
     }
   }

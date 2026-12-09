@@ -96,6 +96,9 @@ def main() -> None:
         sys.exit(2)
     mode = sys.argv[1] if len(sys.argv) == 2 else '--live'
     root = Path(os.environ.get('CREW_CHECK_ROOT', '/')).resolve()
+    if mode == '--live' and root != Path('/'):
+        print('{"ok":false,"error":"--live requires root / (CREW_CHECK_ROOT is only permitted with --staged)"}', file=sys.stderr)
+        sys.exit(2)
 
     checks = {}
     failures = []
@@ -182,21 +185,24 @@ def main() -> None:
 
         safe_probe('caddy_live_allowlist_and_gateway', live_caddy_probe)
 
-        exec_uid: int | None = None
-        exec_account: str | None = None
-        exec_unit: str | None = None
-
-        def inventory_probe():
-            nonlocal exec_uid, exec_account, exec_unit
-            if not deployment:
-                return False, 'deployment_missing'
-            inv = installed_inventory(deployment, root=root)
-            exec_uid = int(inv['execution']['uid'])
-            exec_account = str(inv['execution']['account'])
-            exec_unit = str(inv['execution']['systemUnit'])
-            return True, {'executionAccount': exec_account, 'executionUid': exec_uid, 'executionUnit': exec_unit}
-
-        safe_probe('service_inventory', inventory_probe)
+        exec_info: dict | None = None
+        if not deployment:
+            record('service_inventory', False, 'deployment_missing')
+        else:
+            try:
+                inv = installed_inventory(deployment, root=root)
+                exec_info = {
+                    'uid': int(inv['execution']['uid']),
+                    'account': str(inv['execution']['account']),
+                    'unit': str(inv['execution']['systemUnit']),
+                }
+                record('service_inventory', True, {
+                    'executionAccount': exec_info['account'],
+                    'executionUid': exec_info['uid'],
+                    'executionUnit': exec_info['unit'],
+                })
+            except Exception as exc:
+                record('service_inventory', False, type(exc).__name__)
 
         safe_probe('kernel_landlock', lambda: (
             'landlock' in (lsm := Path('/sys/kernel/security/lsm').read_text().strip()).split(','),
@@ -223,11 +229,13 @@ def main() -> None:
         safe_probe('dedicated_accounts', dedicated_accounts_probe)
 
         # Check rootless Docker under inventory-declared execution UID and worker socket denial
-        if exec_uid is None or exec_account is None:
+        if exec_info is None:
             record('rootless_docker_socket', False, 'inventory_unavailable')
             record('worker_denied_docker_socket', False, 'inventory_unavailable')
             record('rootless_docker_cgroup_and_rootless', False, 'inventory_unavailable')
         else:
+            exec_uid = exec_info['uid']
+            exec_account = exec_info['account']
             sock_path = f'/run/user/{exec_uid}/docker.sock'
             sock = Path(sock_path)
             if sock.exists():
@@ -296,8 +304,8 @@ def main() -> None:
         safe_probe('internal_ports_loopback_only', ports_probe)
 
         # Recursively verify /etc/crew and private file ownership and modes (excluding /etc/crew/public)
-        def private_config_probe():
-            if exec_account is None:
+        def private_config_probe(info: dict | None):
+            if info is None:
                 return False, 'inventory_unavailable'
             etc_crew = root / 'etc/crew'
             bad_files = []
@@ -306,7 +314,7 @@ def main() -> None:
             except KeyError:
                 worker_uid = None
             try:
-                exec_gid = grp.getgrnam(exec_account).gr_gid
+                exec_gid = grp.getgrnam(info['account']).gr_gid
             except KeyError:
                 exec_gid = None
             if etc_crew.is_symlink():
@@ -349,18 +357,18 @@ def main() -> None:
                 bad_files.append('.:missing')
             return len(bad_files) == 0, {'violations': bad_files}
 
-        safe_probe('private_config_permissions', private_config_probe)
+        safe_probe('private_config_permissions', lambda: private_config_probe(exec_info))
 
-        def delegation_probe():
-            if exec_unit is None:
+        def delegation_probe(info: dict | None):
+            if info is None:
                 return False, 'inventory_unavailable'
-            deleg = subprocess.run(['/usr/bin/systemctl', 'show', exec_unit, '--property=DelegateControllers', '--value'],
+            deleg = subprocess.run(['/usr/bin/systemctl', 'show', info['unit'], '--property=DelegateControllers', '--value'],
                                    capture_output=True, text=True, timeout=15)
             controllers = set(deleg.stdout.split()) if deleg.returncode == 0 else set()
             required = set(DELEGATED_CONTROLLERS)
             return required.issubset(controllers), {'controllers': sorted(controllers), 'required': sorted(required)}
 
-        safe_probe('execution_cgroup_delegation', delegation_probe)
+        safe_probe('execution_cgroup_delegation', lambda: delegation_probe(exec_info))
 
     output = {'ok': len(failures) == 0, 'mode': mode, 'failures': failures, 'checks': checks}
     print(json.dumps(output, sort_keys=True))

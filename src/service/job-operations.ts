@@ -537,8 +537,9 @@ export class JobOperations {
     const {rows:[command]}=await db.query("SELECT payload,receipt FROM birbcrew_ts.job_commands WHERE owner_id=$1 AND job_id=$2 AND command_id=$3",[value.ownerId,value.jobId,value.commandId]);
     const action=jobActionSchema.parse(command?.payload),receipt=commandReceiptSchema.parse(command?.receipt);
     const {rows:[row]}=await db.query("SELECT state FROM birbcrew_ts.coding_jobs WHERE owner_id=$1 AND job_id=$2",[value.ownerId,value.jobId]);
-    const stopAuthorized = action.kind === "stop" || (action.kind === "resolveRecovery" && action.disposition === "retain_uncertainty_and_stop");
-    if(saved.state.kind!=="authorized" || !stopAuthorized || !["admitted","applied"].includes(receipt.outcome.kind) ||
+    const stopAuthorized = (action.kind === "stop" && ["admitted","applied"].includes(receipt.outcome.kind)) ||
+      (action.kind === "resolveRecovery" && action.disposition === "retain_uncertainty_and_stop" && receipt.outcome.kind === "applied");
+    if(saved.state.kind!=="authorized" || !stopAuthorized ||
       receipt.payloadDigest!==canonicalDigest(action) || jobSchema.parse(row.state).desired!=="stopped")throw new OperationRefused("operation_conflict");
     await db.query("UPDATE birbcrew_ts.job_operations SET state=$2 WHERE operation_id=$1",[saved.operationId,JSON.stringify({kind:"cancelled_unstarted",reason:"owner_stop",commandId:value.commandId,cancelledAt:new Date().toISOString()})]);
     const cancelled=await this.read(db,value.ownerId,value.operationId);

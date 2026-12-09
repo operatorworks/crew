@@ -68,6 +68,24 @@ def write_atomic(destination: Path, content: bytes, mode: int = 0o644) -> str:
     return hashlib.sha256(content).hexdigest()
 
 
+def copy_file_atomic(source: Path, destination: Path, mode: int = 0o555) -> None:
+    """Stream-copy a regular file to a sibling temp file, fsync, chmod, and replace atomically."""
+    if destination.is_symlink():
+        raise ValueError('Managed installation file cannot be a symbolic link')
+    with source.open('rb') as src, tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as output:
+        temporary = Path(output.name)
+        try:
+            while chunk := src.read(1024 * 1024):
+                output.write(chunk)
+            output.flush()
+            os.fsync(output.fileno())
+            temporary.chmod(mode)
+            temporary.replace(destination)
+        finally:
+            temporary.unlink(missing_ok=True)
+    sync_dir(destination.parent)
+
+
 def sync_dir(path: Path) -> None:
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
@@ -220,12 +238,13 @@ def verify_runtime_binaries(release: Path, runtime: Path, commit: str, expected_
                 raise ValueError(f'Target native helper {required_bin} is missing or differs from immutable release tree')
 
 
-def release_records(directory: Path) -> dict:
-    """Canonical tree inventory recorded in `.release.json` by install.py and verified by rollback.py."""
+def release_records(directory: Path, exclude: tuple[str, ...] = ('.release.json',)) -> dict:
+    """Canonical tree inventory shared by install.py, install-tools.py, rollback.py, and check_host.py."""
+    excluded = set(exclude)
     result = {}
     for path in sorted(directory.rglob('*')):
         name = path.relative_to(directory).as_posix()
-        if name == '.release.json':
+        if name in excluded:
             continue
         if path.is_symlink():
             result[name] = {'link': os.readlink(path)}

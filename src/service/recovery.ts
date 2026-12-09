@@ -224,6 +224,11 @@ export class InstallationRecovery {
   const latest=(await this.pool.query<{generation:string;completedAt:Date;sha256:string}>(`SELECT generation,completed_at AS "completedAt",manifest_sha256 AS sha256 FROM birbcrew_ts.recovery_runs WHERE completed_at IS NOT NULL ORDER BY completed_at DESC LIMIT 1`)).rows[0]??null;
   return {control,latest};
  }
+ async schemaVersions() {
+  const {control}=await this.status();
+  const {rows}=await this.pool.query<{version:number}>('SELECT version FROM birbcrew_ts.schema_versions ORDER BY version');
+  return {installationId:control.installation,versions:rows.map(row=>Number(row.version))};
+ }
  private async initializeFenceImpl() {const {control:c}=await this.status();if(c.phase!=='active') throw new Error('Initialize only an active installation');await this.fence.initialize(c.installation,c.instance);}
  /** Durable write barrier is established BEFORE teardown. Running requests cannot
   * write completion after it. Their unchanged started/pending/uncertain records

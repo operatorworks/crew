@@ -8,9 +8,9 @@ import { githubCompactPullFor } from "../../src/service/job-github-contract.ts";
 import { JobCommands } from "../../src/service/job-commands.ts";
 import { JobExecutions } from "../../src/service/job-executions.ts";
 import { JobPublication } from "../../src/service/job-publication.ts";
-import { jobWatchRegistration } from "../../src/service/job-watch-contract.ts";
 import { sha256 } from "../../src/service/device-auth.ts";
-import { controllerFixture } from "../service/job-controller-fixtures.ts";
+import { controllerFixture, createCleanRunnableJob } from "../service/job-controller-fixtures.ts";
+import { seedOpenWatchWithQueuedCycle } from "../service/job-watch-fixture.ts";
 import { enrolled } from "../service/native-fixtures.ts";
 import { controlledRestore } from "../service/recovery-acceptance-fixture.ts";
 
@@ -36,29 +36,12 @@ test("local restore drill covers revoked devices, post-RPO GitHub quarantine, un
 
   // Seed an active PR watch, queued repair cycle, and prior open recovery card
   // on job 1 before capture so restore activation proves cleanup by exact ID.
-  const priorWatchId = randomUUID(), priorCycleId = randomUUID(), priorReadId = randomUUID(), priorCardId = randomUUID(), priorOpId = randomUUID();
-  const registration = jobWatchRegistration.parse({
-    ...f.key, bindingRevision: 1, authorizationDigest: bound.binding.scopeDigest,
-    binding: { repository, jobId: f.key.jobId, head: `codex/crew-${f.key.jobId}`, base: "main", registration: { id: 4321, number: 17, nodeId: "PR_prior", repositoryId: 2 } },
-    publication: {
-      producer: { ...f.key, generation: 1, backend: "broker", operationId: randomUUID(), attemptId: randomUUID(), inputDigest: "1".repeat(64), preparedDigest: "2".repeat(64) },
-      completionDigest: "3".repeat(64), retirementDigest: "4".repeat(64), planDigest: "5".repeat(64),
-      identity: { id: 4321, number: 17, nodeId: "PR_prior", repositoryId: 2 },
-    },
+  const { watchId: priorWatchId, cycleId: priorCycleId, registration } = await seedOpenWatchWithQueuedCycle(f.pool, {
+    ownerId: f.key.ownerId, jobId: f.key.jobId, repository, authorizationDigest: bound.binding.scopeDigest,
   });
+  const priorCardId = randomUUID(), priorOpId = randomUUID();
   await f.store.transaction(async db => {
     const job1 = await f.jobs.get(db, f.key.ownerId, f.key.jobId, true);
-    await db.query(`INSERT INTO birbcrew_ts.job_watches(owner_id,job_id,watch_id,binding_revision,registration,registration_digest,head_sha)
-      VALUES($1,$2,$3,1,$4,$5,$6)`,
-      [f.key.ownerId, f.key.jobId, priorWatchId, codingJson.stringify(registration), canonicalDigest(registration), "a".repeat(40)]);
-    const req = { binding: registration.binding, cacheDigest: canonicalDigest({ bindingDigest: canonicalDigest(registration.binding), updatedThrough: null, pages: [] }) };
-    await db.query(`INSERT INTO birbcrew_ts.job_watch_reads(watch_id,read_id,sequence,purpose,state,request,request_digest,completed_at,head_sha,remote_lifecycle)
-      VALUES($1,$2,1,'repair_dispatch','applied',$3,$4,clock_timestamp(),$5,'open')`,
-      [priorWatchId, priorReadId, codingJson.stringify(req), canonicalDigest(req), "a".repeat(40)]);
-    await db.query(`INSERT INTO birbcrew_ts.job_watch_cycles(watch_id,cycle_id,cause_kind,cause_key,read_id,head_sha,state)
-      VALUES($1,$2,'observation',$3,$4,$5,'queued')`,
-      [priorWatchId, priorCycleId, `observation:${priorReadId}`, priorReadId, "a".repeat(40)]);
-    await db.query("UPDATE birbcrew_ts.job_watches SET active_cycle_id=$2 WHERE watch_id=$1", [priorWatchId, priorCycleId]);
     const priorCard = recoveryCardSchema.parse({
       kind: "recovery", cardId: priorCardId, version: 1, jobRevision: job1.revision,
       operationId: priorOpId, evidenceDigest: "9".repeat(64), attemptHandles: ["prior-attempt"],
@@ -70,16 +53,7 @@ test("local restore drill covers revoked devices, post-RPO GitHub quarantine, un
       [f.key.ownerId, f.key.jobId, priorCard.cardId, codingJson.stringify(priorCard)]);
   });
 
-  const unrelatedJobId = randomUUID(), unrelatedCmd = randomUUID();
-  const { rows: [member] } = await f.pool.query("SELECT member_id FROM birbcrew_ts.coding_jobs WHERE job_id=$1", [f.key.jobId]);
-  await f.auth.within(f.actor.header, (db, actor) => f.jobs.create(db, actor, member.member_id,
-    { jobId: unrelatedJobId, commandId: unrelatedCmd, title: "Unrelated local job", text: "Work locally" }));
-  await f.store.transaction(async db => {
-    await new JobCommands().initialize(db, { ownerId: f.key.ownerId, jobId: unrelatedJobId }, { api: "fixture", provider: "fixture", id: "fixture" });
-    await new JobCommands().applyMessage(db, { ownerId: f.key.ownerId, jobId: unrelatedJobId, commandId: unrelatedCmd });
-    const clean = await f.jobs.get(db, f.key.ownerId, unrelatedJobId, true);
-    await f.jobs.transition(db, f.key.ownerId, unrelatedJobId, { desired: "running", work: "implementing", execution: clean.execution });
-  });
+  const unrelatedJobId = await createCleanRunnableJob(f, { title: "Unrelated local job", text: "Work locally" });
 
   // 2. Create a pending device invitation before restore.
   const unusedInvite = await f.store.transaction(db => f.auth.invitation(db, f.key.ownerId));

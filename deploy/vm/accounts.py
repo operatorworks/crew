@@ -69,18 +69,15 @@ def inspect(root, users, groups, memberships, *, require_present=False):
             raise ValueError('A reserved service UID belongs to another account')
         permitted = {desired['gid']} | {groups[group] for user, group in memberships if user == name}
         if name in existing_users:
-            if root == Path('/'):
-                actual = set(os.getgrouplist(name, desired['gid']))
-            else:
-                actual = {desired['gid']} | {value['gid'] for value in existing_groups.values() if name in value['members']}
-            if actual - permitted:
-                raise ValueError('A service identity has unrelated supplementary privileges')
-            if require_present and actual != permitted:
-                raise ValueError('The installed service identity differs from its required privileges')
+            actual = set(os.getgrouplist(name, desired['gid'])) if root == Path('/') else (
+                {desired['gid']} | {value['gid'] for value in existing_groups.values() if name in value['members']}
+            )
         else:
             actual = {value['gid'] for value in existing_groups.values() if name in value['members']}
-            if actual - permitted:
-                raise ValueError('A service identity has unrelated supplementary privileges')
+        if actual - permitted:
+            raise ValueError('A service identity has unrelated supplementary privileges')
+        if require_present and actual != permitted:
+            raise ValueError('The installed service identity differs from its required privileges')
     for name, identifier in groups.items():
         if name not in existing_groups:
             if require_present:

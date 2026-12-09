@@ -6,7 +6,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import sys
 import tarfile
@@ -21,13 +20,14 @@ from release_layout import (
     ROLLBACK_INHIBIT_REL,
     assert_gh_owned,
     build_deployment_manifest,
+    copy_file_atomic,
     ensure_protected_directory,
     expected_runtime_binaries,
     file_digest,
     release_paths,
-    release_records,
     render_managed_files,
     validate_hostname,
+    verify_release_tree,
     write_deployment_manifest,
     write_managed_file,
     write_release_marker,
@@ -88,9 +88,7 @@ def main():
     if release.is_symlink():
         raise ValueError('Immutable release directories cannot be symbolic links')
     if release.exists():
-        marker = json.loads((release / '.release.json').read_text())
-        if marker['commit'] != args.commit or marker['tree'] != release_records(release):
-            raise ValueError('Existing immutable release differs; preserve it for inspection')
+        verify_release_tree(release, args.commit)
         commit_pins_bytes = (release / 'deploy/vm/pins.json').read_bytes()
     else:
         commit_pins_bytes = subprocess.check_output(
@@ -150,8 +148,7 @@ def main():
             if destination.is_symlink() or file_digest(destination) != file_digest(source) or destination.stat().st_mode & 0o777 != 0o555:
                 raise ValueError('A versioned runtime program differs; preserve it for inspection')
         else:
-            shutil.copyfile(source, destination)
-            destination.chmod(0o555)
+            copy_file_atomic(source, destination, 0o555)
     write_runtime_marker(runtime, release, args.commit)
     templates = release / 'deploy/vm'
 

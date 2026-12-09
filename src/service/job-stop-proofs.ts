@@ -26,14 +26,19 @@ export class JobStopProofs {
       targetOperationId = job.execution.operationId;
     } else if (job.execution.kind === "stopping") {
       // A resolved restore quarantine with an unreleased execution transitions
-      // to `stopping`; honor its applied Stop consent while still requiring
-      // zero active quarantine and the normal termination/release proofs.
+      // to `stopping`; honor its applied Stop consent only when no active
+      // quarantine exists and this quarantine Stop is the latest applied
+      // recovery resolution (not superseded by a subsequent local adoption).
       if (await jobRestoreQuarantined(db, key.jobId)) return null;
       const { rows: [resolved] } = await db.query<{ quarantineId: string; commandId: string }>(`SELECT quarantine_id AS "quarantineId",resolution_command_id AS "commandId"
         FROM birbcrew_ts.job_restore_quarantines
         WHERE owner_id=$1 AND job_id=$2 AND resolved_at IS NOT NULL AND superseded_at IS NULL
         ORDER BY resolved_at DESC LIMIT 1`, [key.ownerId, key.jobId]);
       if (!resolved) return null;
+      const { rows: [latestResolve] } = await db.query<{ command_id: string }>(`SELECT command_id FROM birbcrew_ts.job_commands
+        WHERE owner_id=$1 AND job_id=$2 AND payload->>'kind'='resolveRecovery' AND receipt->'outcome'->>'kind'='applied'
+        ORDER BY admission_sequence DESC LIMIT 1`, [key.ownerId, key.jobId]);
+      if (!latestResolve || latestResolve.command_id !== resolved.commandId) return null;
       targetOperationId = resolved.quarantineId;
     } else {
       return null;
@@ -55,19 +60,15 @@ export class JobStopProofs {
     if (!currentCommandId) return false;
     if (saved.commandId === currentCommandId) return true;
     const { rowCount } = await db.query(
-      `SELECT 1 FROM birbcrew_ts.job_commands cmd
-       WHERE cmd.owner_id=$1 AND cmd.job_id=$2 AND cmd.command_id=$3
-         AND cmd.payload->>'kind'='resolveRecovery'
-         AND cmd.payload->>'disposition'='retain_uncertainty_and_stop'
-         AND cmd.receipt->'outcome'->>'kind'='applied'
-         AND EXISTS (
-           SELECT 1 FROM birbcrew_ts.job_restore_quarantines q
-           WHERE q.owner_id=$1 AND q.job_id=$2
-             AND (q.resolved_at IS NOT NULL OR q.superseded_at IS NOT NULL)
-             AND (
-               cmd.payload->>'operationId'=q.quarantine_id::text
-               OR (q.prior_execution->>'kind'='recovery_required' AND cmd.payload->>'operationId'=q.prior_execution->>'operationId')
-             )
+      `SELECT 1 FROM birbcrew_ts.job_restore_quarantines q
+       WHERE q.owner_id=$1 AND q.job_id=$2
+         AND (q.resolved_at IS NOT NULL OR q.superseded_at IS NOT NULL)
+         AND (
+           birbcrew_ts.job_retained_stop_command($1,$2,q.quarantine_id)=$3
+           OR (
+             q.prior_execution->>'kind'='recovery_required'
+             AND birbcrew_ts.job_retained_stop_command($1,$2,(q.prior_execution->>'operationId')::uuid)=$3
+           )
          )
        LIMIT 1`, [key.ownerId, key.jobId, saved.commandId]);
     return (rowCount ?? 0) > 0;

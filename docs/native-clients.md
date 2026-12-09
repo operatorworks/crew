@@ -170,9 +170,8 @@ Authorized real-infrastructure validation receipts recorded on 2026-12-09 (redac
   [live-digitalocean-deployment-2026-12-09.json](evidence/live-digitalocean-deployment-2026-12-09.json).
 
 Remaining non-hardware qualification work outside the bounded automated suites:
-- Re-running the three-VM QEMU Ubuntu `--remote-quarantine` variant on a KVM host
-  to qualify this branch's extended `review-github` and activation path (see
-  [tests/proof/ubuntu-systemd/README.md](../tests/proof/ubuntu-systemd/README.md#post-backup-remote-quarantine-variant)).
+- Three-VM QEMU Ubuntu `--remote-quarantine` qualification status is tracked in
+  [tests/proof/ubuntu-systemd/README.md](../tests/proof/ubuntu-systemd/README.md#post-backup-remote-quarantine-variant).
 - Exercising live GitHub operator `review-github` and target activation against
   a disposable repository on this branch's HEAD (the 2026-12-09 GitHub receipt
   covers base commit `1a595fa`).

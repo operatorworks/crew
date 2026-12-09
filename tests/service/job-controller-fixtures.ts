@@ -7,7 +7,29 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { TestContext } from "node:test";
 import { runtimeAdoption, runtimeProgress } from "../../src/service/job-runtime-state.ts";
+import { JobCommands } from "../../src/service/job-commands.ts";
 import { modelFixture } from "./job-model-fixtures.ts";
+
+/** Create a second clean runnable job for the same owner/agent as an existing
+ * controllerFixture so restore/quarantine tests share one admission precondition. */
+export async function createCleanRunnableJob(
+  f: Awaited<ReturnType<typeof controllerFixture>>,
+  opts: { title?: string; text?: string } = {},
+) {
+  const jobId = randomUUID(), commandId = randomUUID();
+  const { rows: [member] } = await f.pool.query<{ member_id: string }>(
+    "SELECT member_id FROM birbcrew_ts.coding_jobs WHERE job_id=$1", [f.key.jobId]);
+  await f.auth.within(f.actor.header, (db, actor) => f.jobs.create(db, actor, member.member_id, {
+    jobId, commandId, title: opts.title ?? "Unrelated clean job", text: opts.text ?? "Continue local work",
+  }));
+  await f.store.transaction(async db => {
+    await new JobCommands().initialize(db, { ownerId: f.key.ownerId, jobId }, { api: "fixture", provider: "fixture", id: "fixture" });
+    await new JobCommands().applyMessage(db, { ownerId: f.key.ownerId, jobId, commandId });
+    const clean = await f.jobs.get(db, f.key.ownerId, jobId, true);
+    await f.jobs.transition(db, f.key.ownerId, jobId, { desired: "running", work: "implementing", execution: clean.execution });
+  });
+  return jobId;
+}
 
 export async function controllerFixture(t: TestContext, tools?: Parameters<typeof modelFixture>[1], publish?: Parameters<typeof modelFixture>[2]) {
   const f = await modelFixture(t, tools, publish), directory = await mkdtemp(join(tmpdir(), "crew-job-controller-"));

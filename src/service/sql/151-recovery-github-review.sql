@@ -174,3 +174,26 @@ LANGUAGE sql STABLE SET search_path=pg_catalog,birbcrew_ts,pg_temp AS $$
     AND receipt->'outcome'->>'kind'='applied'
   ORDER BY admission_sequence DESC LIMIT 1;
 $$;
+
+-- Allow an applied retain_uncertainty_and_stop recovery resolution (as well as
+-- a direct owner stop command) to cancel unstarted generation-free owner-linked
+-- operations while the job is stopped.
+CREATE OR REPLACE FUNCTION birbcrew_ts.check_job_queued_stop() RETURNS trigger
+LANGUAGE plpgsql SET search_path=pg_catalog,birbcrew_ts,pg_temp AS $$
+BEGIN
+  IF OLD.state->>'kind'='cancelled_unstarted' AND NEW.state IS DISTINCT FROM OLD.state THEN
+    RAISE EXCEPTION 'immutable queued cancellation' USING ERRCODE='23514';
+  END IF;
+  IF NEW.state->>'kind'='cancelled_unstarted' AND NEW.state IS DISTINCT FROM OLD.state AND NOT EXISTS(
+    SELECT 1 FROM birbcrew_ts.job_commands c JOIN birbcrew_ts.coding_jobs j ON j.owner_id=c.owner_id AND j.job_id=c.job_id
+    WHERE c.owner_id=NEW.owner_id AND c.job_id=NEW.job_id AND c.command_id=(NEW.state->>'commandId')::uuid
+      AND (
+        (c.payload->>'kind'='stop' AND c.receipt->'outcome'->>'kind' IN ('admitted','applied'))
+        OR (c.payload->>'kind'='resolveRecovery' AND c.payload->>'disposition'='retain_uncertainty_and_stop' AND c.receipt->'outcome'->>'kind'='applied')
+      )
+      AND j.state->>'desired'='stopped'
+      AND OLD.state->>'kind'='authorized' AND OLD.origin_kind='owner_linked' AND OLD.generation IS NULL AND NEW.generation IS NULL) THEN
+    RAISE EXCEPTION 'queued cancellation requires the authenticated Stop before first dispatch' USING ERRCODE='23514';
+  END IF;
+  RETURN NEW;
+END $$;

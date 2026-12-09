@@ -231,8 +231,11 @@ deadline. Caddy listens publicly; the gateway listens on loopback port 8080.
   `deploy/vm/rollback.sh abort --root / --rollback-id <uuid> --operator-module /etc/crew/restore-operator.mjs`
   to clear the inhibit, restart the source units, and release the hold),
   preflights managed paths, renders managed units to memory
-  before writing and removing verified orphans, reloads AppArmor, restarts only
-  previously active non-maintenance target services and timers and waits for
+  before writing and removing verified orphans, reloads AppArmor, restarts
+  previously active non-maintenance target services and timers — plus any
+  restartable target-only service absent from the source release when source
+  services were active, and any previously active explicit `--units` extra units
+  not retired during cutover — and waits for
   active readiness, then releases the hold. If `execute` is interrupted mid-cutover
   or during post-cutover activation, inspect `rollbackId` from the failure JSON
   stderr or `/var/lib/crew/rollback/<id>/manifest.json` and re-run `execute` with

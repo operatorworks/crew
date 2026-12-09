@@ -48,6 +48,7 @@ NON_RESTARTABLE_ROLES = {'maintenance', 'operator'}
 ALLOWED_PG_QUERY_PARAMS = {'host', 'port', 'user', 'dbname', 'sslmode'}
 PHASE_COMMIT = {
     'prepared': 'from',
+    'abort_restarted': 'from',
     'aborted': 'from',
     'cutover_started': 'either',
     'cutover_published': 'to',
@@ -93,7 +94,7 @@ def release_temporal_version(release: Path) -> str:
     return str(pins['tools']['temporal']['version'])
 
 
-def query_applied_schemas_psql(psql: Path, database_url: str) -> list[int]:
+def query_applied_schemas_psql(psql: Path, database_url: str, expected_installation_id: str) -> list[int]:
     parsed = urlparse(database_url)
     if parsed.scheme not in {'postgres', 'postgresql'}:
         raise ValueError('Database URL must use postgres:// or postgresql://')
@@ -122,11 +123,18 @@ def query_applied_schemas_psql(psql: Path, database_url: str) -> list[int]:
     sslmode = query_params.get('sslmode', [None])[0]
     if sslmode:
         env['PGSSLMODE'] = sslmode
+    sql = (
+        "SELECT json_build_object("
+        "'installationId',(SELECT installation_id FROM birbcrew_ts.recovery_control WHERE singleton),"
+        "'versions',COALESCE((SELECT json_agg(version ORDER BY version) FROM birbcrew_ts.schema_versions),'[]'::json)"
+        ")::text"
+    )
     result = subprocess.run(
-        [str(psql), '-X', '-At', '-c', 'SELECT version FROM birbcrew_ts.schema_versions ORDER BY version'],
+        [str(psql), '-X', '-At', '-c', sql],
         env=env, check=True, capture_output=True, text=True, timeout=30,
     )
-    return [int(line.strip()) for line in result.stdout.splitlines() if line.strip()]
+    payload = json.loads(result.stdout.strip())
+    return parse_verified_schema_versions(payload, expected_installation_id)
 
 
 def read_private_database_url(path: Path) -> str:
@@ -313,8 +321,9 @@ def set_rollback_active(root: Path, rollback_id: str) -> None:
 
 
 def set_rollback_inhibit(root: Path, rollback_id: str) -> None:
-    """Persist durable reboot-safe startup inhibit guard AFTER confirming the maintenance hold."""
-    _set_owner_marker(root, ACTIVE_REL, rollback_id, 'Rollback ownership marker')
+    """Persist durable reboot-safe startup inhibit guard AFTER confirming ACTIVE_REL and the maintenance hold."""
+    if _read_owner_marker(root, ACTIVE_REL, 'Rollback ownership marker') != rollback_id:
+        raise ValueError('Rollback inhibit requires active rollback ownership marker')
     _set_owner_marker(root, INHIBIT_REL, rollback_id, 'Rollback inhibit marker')
 
 
@@ -343,13 +352,18 @@ def verify_operator_installation(payload: dict, expected_installation_id: str) -
         raise ValueError(f'Operator database installationId ({actual}) does not match host deployment ({expected_installation_id})')
 
 
-def query_applied_schemas_operator(node: Path, release: Path, operator_module: Path, expected_installation_id: str) -> list[int]:
-    payload = run_recovery_cli(node, release, 'schema-versions', operator_module)
+def parse_verified_schema_versions(payload: dict, expected_installation_id: str) -> list[int]:
+    """Bind queried schema versions to the exact deployed installationId."""
     verify_operator_installation(payload, expected_installation_id)
     versions = payload.get('versions')
     if not isinstance(versions, list) or not all(isinstance(v, int) for v in versions):
-        raise ValueError('Operator CLI returned invalid schema versions')
+        raise ValueError('Schema version query returned invalid schema versions')
     return sorted(versions)
+
+
+def query_applied_schemas_operator(node: Path, release: Path, operator_module: Path, expected_installation_id: str) -> list[int]:
+    payload = run_recovery_cli(node, release, 'schema-versions', operator_module)
+    return parse_verified_schema_versions(payload, expected_installation_id)
 
 
 def write_rollback_record(manifest_path: Path, record: dict) -> None:
@@ -533,6 +547,7 @@ def main() -> None:
             cmd.add_argument('--target-commit', required=True)
         if name in ('check', 'stage'):
             cmd.add_argument('--applied-schemas', help='Comma-separated applied SQL schema versions (offline/staged checks only)')
+            cmd.add_argument('--operator-module', type=Path, help='Operator recovery module for live installation-bound schema inspection')
             cmd.add_argument('--database-url-file', type=Path, help='Owner-only file containing the PostgreSQL connection string for live schema inspection')
             cmd.add_argument('--psql', type=Path, default=Path('/usr/bin/psql'))
         if name in ('stage', 'execute'):
@@ -579,16 +594,21 @@ def main() -> None:
             if record['phase'] == 'aborted':
                 print(json.dumps({'status': 'already_aborted', 'rollbackId': rollback_id, 'manifest': str(manifest_path)}))
                 return
-            if record['phase'] != 'prepared':
+            if record['phase'] not in {'prepared', 'abort_restarted'}:
                 raise ValueError(f'Cannot abort rollback after cutover started (phase={record["phase"]})')
             operator_release, operator_node = operator_paths(root, record['fromCommit'])
-            status = run_recovery_cli(operator_node, operator_release, 'maintenance-status', args.operator_module)
-            verify_operator_installation(status, record['installationId'])
-            if status.get('phase') == 'held' and status.get('holdId') != record['maintenanceHoldId']:
-                raise ValueError('Cannot abort while another maintenance hold owns the installation')
-            clear_rollback_inhibit(root, rollback_id)
             start_units = [*reversed(record.get('activeServicesBeforeStop', [])), *record.get('activeTimersBeforeStop', [])]
-            start_and_verify_units(args.systemctl, start_units)
+            if record['phase'] == 'prepared':
+                status = run_recovery_cli(operator_node, operator_release, 'maintenance-status', args.operator_module)
+                verify_operator_installation(status, record['installationId'])
+                if status.get('phase') == 'held' and status.get('holdId') != record['maintenanceHoldId']:
+                    raise ValueError('Cannot abort while another maintenance hold owns the installation')
+                clear_rollback_inhibit(root, rollback_id)
+                start_and_verify_units(args.systemctl, start_units)
+                record['phase'] = 'abort_restarted'
+                record['restartedUnits'] = start_units
+                write_rollback_record(manifest_path, record)
+            clear_rollback_inhibit(root, rollback_id)
             reconcile_hold_release(operator_node, operator_release, args.operator_module, record['maintenanceHoldId'], record['installationId'])
             clear_rollback_active(root, rollback_id)
             record['phase'] = 'aborted'
@@ -597,7 +617,7 @@ def main() -> None:
                 'status': 'aborted',
                 'rollbackId': rollback_id,
                 'manifest': str(manifest_path),
-                'restartedUnits': start_units,
+                'restartedUnits': record.get('restartedUnits', start_units),
             }))
             return
 
@@ -611,14 +631,17 @@ def main() -> None:
         if args.command in ('check', 'stage'):
             if args.applied_schemas is not None:
                 if root == Path('/'):
-                    raise ValueError('--applied-schemas is only permitted for offline/staged roots; live check requires --database-url-file or BIRBCREW_DATABASE_URL')
+                    raise ValueError('--applied-schemas is only permitted for offline/staged roots; live check requires --operator-module, --database-url-file, or BIRBCREW_DATABASE_URL')
                 applied = [int(item.strip()) for item in args.applied_schemas.split(',') if item.strip()]
+            elif args.operator_module is not None:
+                operator_release, operator_node = operator_paths(root, from_commit)
+                applied = query_applied_schemas_operator(operator_node, operator_release, args.operator_module, deployment['installationId'])
             elif args.database_url_file is not None:
-                applied = query_applied_schemas_psql(args.psql, read_private_database_url(args.database_url_file))
+                applied = query_applied_schemas_psql(args.psql, read_private_database_url(args.database_url_file), deployment['installationId'])
             elif os.environ.get('BIRBCREW_DATABASE_URL'):
-                applied = query_applied_schemas_psql(args.psql, os.environ['BIRBCREW_DATABASE_URL'])
+                applied = query_applied_schemas_psql(args.psql, os.environ['BIRBCREW_DATABASE_URL'], deployment['installationId'])
             else:
-                raise ValueError('Live check/stage requires --database-url-file, BIRBCREW_DATABASE_URL, or --applied-schemas')
+                raise ValueError('Live check/stage requires --operator-module, --database-url-file, BIRBCREW_DATABASE_URL, or --applied-schemas')
             compat = check_compatibility(current_release, target_release, applied)
             if not compat['compatible']:
                 raise RollbackRefused({'status': 'refused', 'fromCommit': from_commit, 'toCommit': args.target_commit, **compat})
@@ -698,8 +721,8 @@ def main() -> None:
                 'runtimeQualified': bool(deployment.get('runtimeQualified', False)),
             }))
             return
-        if record['phase'] == 'aborted':
-            raise ValueError('Cannot execute an already-aborted rollback ID; choose a fresh --rollback-id')
+        if record['phase'] in {'aborted', 'abort_restarted'}:
+            raise ValueError('Cannot execute an aborting or aborted rollback ID; finish abort or choose a fresh --rollback-id')
 
         removed: list[str] = []
         start_services: list[str] = []
@@ -734,10 +757,11 @@ def main() -> None:
                 next_deployment = deployment
                 verify_runtime_binaries(target_release, target_runtime, args.target_commit, expected_tools=next_deployment['tools'])
                 target_inventory = installed_inventory(next_deployment, root=root)
-            else:
-                # PHASE_COMMIT guarantees the only remaining non-terminal phase is services_activated.
+            elif record['phase'] == 'services_activated':
                 next_deployment = deployment
                 target_inventory = None
+            else:
+                raise ValueError(f'Unsupported rollback execute phase: {record["phase"]}')
 
             if record['phase'] == 'cutover_published':
                 apparmor_profile = root / 'etc/apparmor.d/crew-rootlesskit'
@@ -754,9 +778,16 @@ def main() -> None:
                 source_service_set = set(record.get('sourceStopServices', []))
                 target_service_set = set(target_services)
                 explicit_extra_set = set(record.get('extraUnits', []))
+                retired_source_units = {
+                    Path(rel).name for rel in (record.get('sourceManagedFiles') or {})
+                    if rel.startswith('etc/systemd/system/') and rel not in next_deployment['managedFiles']
+                }
                 extra_active_services = [
                     u for u in record.get('activeServicesBeforeStop', [])
-                    if u in explicit_extra_set and u not in target_service_set and u not in target_non_restartable
+                    if u in explicit_extra_set
+                    and u not in target_service_set
+                    and u not in target_non_restartable
+                    and u not in retired_source_units
                 ]
                 # Restart target services that were active before stop, plus any
                 # restartable target-only service absent from the source release
@@ -778,6 +809,9 @@ def main() -> None:
                 record['restartedTimers'] = timers_to_restart
                 record['servicesActivated'] = activated
                 write_rollback_record(manifest_path, record)
+
+            if record['phase'] != 'services_activated':
+                raise ValueError(f'Cannot complete rollback from unexpected phase: {record["phase"]}')
 
             # Reconcile hold release idempotently (safe even if a crash occurred
             # after maintenance-release committed and a backup hold later opened).

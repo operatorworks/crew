@@ -505,6 +505,15 @@ export class JobController {
     return withJobModelWorker({ ...this.config, directory, jobId: key.jobId }, this.store, async worker => {
       let saved = await this.read(key);
       let profile: PiProfile | undefined;
+      const continueQuarantineStop = async (current: Awaited<ReturnType<JobController["read"]>>) => {
+        if (current.job.desired !== "stopped" || current.job.execution.kind !== "stopping" || !current.execution) return null;
+        const consent = await this.store.transaction(db => new JobStopProofs().consent(db, key));
+        if (!consent) return null;
+        await this.stopRecoveredExecution(key, current.execution, worker, { desiredStopped: true });
+        return this.finish(key);
+      };
+      const stoppedEarly = await continueQuarantineStop(saved);
+      if (stoppedEarly) return stoppedEarly;
       const activelyQuarantined = saved.job.execution.kind === "recovery_required" && await this.store.transaction(db => jobRestoreQuarantined(db, key.jobId));
       if (!activelyQuarantined && saved.execution && (saved.execution.origin.kind === "model" || saved.execution.origin.kind==="watch_repair" || saved.execution.state.kind === "released")) {
         const generation = saved.execution.generation;
@@ -541,10 +550,8 @@ export class JobController {
         if (saved.job.execution.kind !== "recovery_required") {
           if (!operation) {
             if (saved.job.execution.kind === "stopped") return this.finish(key);
-            if (saved.job.execution.kind === "stopping" && saved.execution) {
-              await this.stopRecoveredExecution(key, saved.execution, worker, { desiredStopped: true });
-              return this.finish(key);
-            }
+            const stoppedAfterResolve = await continueQuarantineStop(saved);
+            if (stoppedAfterResolve) return stoppedAfterResolve;
           }
           if (!saved.execution || !operation) throw new OperationRefused("recovery_required");
           const resolved=await this.store.transaction(db=>this.operations.get(db,{ownerId:key.ownerId,operationId}));
@@ -576,13 +583,6 @@ export class JobController {
           catch { console.error(JSON.stringify({ event: "coding_job_publication_read_pending", jobId: key.jobId })); }
         }
         return this.result(key);
-      }
-      if (saved.job.desired === "stopped" && saved.job.execution.kind === "stopping" && saved.execution) {
-        const consent = await this.store.transaction(db => new JobStopProofs().consent(db, key));
-        if (consent) {
-          await this.stopRecoveredExecution(key, saved.execution, worker, { desiredStopped: true });
-          return this.finish(key);
-        }
       }
       const owner=await this.ownerOperation(key);
       if(owner)return this.runOwner(key,owner,worker,context);

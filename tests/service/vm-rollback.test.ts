@@ -32,7 +32,8 @@ test("rollback enforces schema/runtime/root/path gates, mid-cutover resume, acti
   await buildFakeRelease(root, compatiblePrior, liveSchemas, "1.32.2", { wireRealRecoveryCli: true });
   await buildFakeRelease(root, incompatiblePrior, liveSchemas.slice(0, -1), "1.32.2");
   await buildFakeRelease(root, temporalMismatchPrior, liveSchemas, "1.31.0");
-  await buildFakeRelease(root, missingHelperPrior, liveSchemas, "1.32.2", { dropBinary: "job-runtime-launch" });
+  await buildFakeRelease(root, missingHelperPrior, liveSchemas, "1.32.2");
+  await rm(join(root, "opt/crew/runtime", missingHelperPrior, "bin/job-runtime-launch"));
 
   // Stage synthetic secret files that rollback must never modify.
   const secretPath = join(root, "etc/crew/go.json");
@@ -73,6 +74,7 @@ test("rollback enforces schema/runtime/root/path gates, mid-cutover resume, acti
   assert.equal(JSON.parse(refusedTemporal.stdout).reason, "incompatible_temporal_version");
   const refusedMissingHelper = spawnSync("/usr/bin/python3", [rollbackPy, "check", "--root", root, "--target-commit", missingHelperPrior, "--applied-schemas", liveSchemas.join(",")], { encoding: "utf8" });
   assert.equal(refusedMissingHelper.status, 1);
+  assert.match(refusedMissingHelper.stderr, /job-runtime-launch/, "Missing-helper check must fail on the actual binary check after .runtime.json validation");
   const tamperedPrior = "6".repeat(40);
   await buildFakeRelease(root, tamperedPrior, liveSchemas, "1.32.2");
   const tamperedBin = join(root, "opt/crew/runtime", tamperedPrior, "bin/temporal-server");
@@ -251,6 +253,52 @@ export const operator = {
   assert.equal(replayed.status, "already_rolled_back");
   assert.equal(await readFile(eventsLog, "utf8"), eventsBeforeReplay, "Completed rollback retry must not restart services or touch systemd");
 
+  // 5e2. Abort recovery after abort_restarted crash with a newer backup hold active
+  // completes cleanly without disturbing the newer backup hold and clears the rollback active marker!
+  const abortRollbackId = randomUUID();
+  const abortArgs = [rollbackPy, "execute", "--root", root, "--target-commit", currentCommit,
+    "--rollback-id", abortRollbackId, "--operator-module", operatorMod,
+    "--systemctl", systemctlStub, "--apparmor-parser", apparmorStub, "--test-root-override"];
+  const abortFailStop = spawnSync("/usr/bin/python3", abortArgs, { env: { ...process.env, FAIL_STOP: "1" }, encoding: "utf8" });
+  assert.equal(abortFailStop.status, 1);
+  const abortManifestPath = join(root, "var/lib/crew/rollback", abortRollbackId, "manifest.json");
+  const abortRec = JSON.parse(await readFile(abortManifestPath, "utf8"));
+  await maintenance.release(abortRec.maintenanceHoldId);
+  const concurrentBackupHold = randomUUID();
+  await maintenance.begin({ holdId: concurrentBackupHold, purpose: "backup" });
+  abortRec.phase = "abort_restarted";
+  await writeFile(abortManifestPath, JSON.stringify(abortRec, null, 2) + "\n", { mode: 0o600 });
+  await rm(join(root, "var/lib/crew/rollback/inhibit"), { force: true });
+  const abortOut = JSON.parse(execFileSync("/usr/bin/python3", [rollbackPy, "abort", "--root", root,
+    "--rollback-id", abortRollbackId, "--operator-module", operatorMod,
+    "--systemctl", systemctlStub, "--apparmor-parser", apparmorStub, "--test-root-override"], { encoding: "utf8" }));
+  assert.equal(abortOut.status, "aborted");
+  assert.equal((await maintenance.status()).holdId, concurrentBackupHold, "Resuming abort_restarted must not disturb a newer backup hold");
+  await assert.rejects(stat(join(root, "var/lib/crew/rollback/active")), "Abort must clear the rollback active marker");
+  await maintenance.release(concurrentBackupHold);
+
+  // 5e3. Explicit --units containing an active source-only managed orphan unit that is
+  // retired during cutover MUST NOT be included in restartedServices!
+  const orphanUnitRollbackId = randomUUID();
+  const retiredOrphanRel = "etc/systemd/system/crew-retired-extra.service";
+  const retiredOrphanBytes = Buffer.from("[Unit]\nDescription=Retired source-only extra unit\n");
+  await writeFile(join(root, retiredOrphanRel), retiredOrphanBytes, { mode: 0o644 });
+  const depForOrphanExtra = JSON.parse(await readFile(join(root, "var/lib/crew/deployment.json"), "utf8"));
+  depForOrphanExtra.managedFiles[retiredOrphanRel] = createHash("sha256").update(retiredOrphanBytes).digest("hex");
+  await writeFile(join(root, "var/lib/crew/deployment.json"), JSON.stringify(depForOrphanExtra, null, 2) + "\n", { mode: 0o644 });
+  const sourceInvUnits = JSON.parse(await readFile(join(root, "etc/crew/public/service-inventory.json"), "utf8"));
+  const reqUnits = ["crew-caddy.service", ...sourceInvUnits.services.map((s: { unit: string }) => s.unit), sourceInvUnits.execution.systemUnit, "crew-retired-extra.service"];
+  const orphanExecOut = JSON.parse(execFileSync("/usr/bin/python3", [
+    rollbackPy, "execute", "--root", root, "--target-commit", compatiblePrior,
+    "--rollback-id", orphanUnitRollbackId, "--operator-module", operatorMod,
+    "--systemctl", systemctlStub, "--apparmor-parser", apparmorStub, "--test-root-override",
+    "--units", [...new Set(reqUnits)].join(","),
+  ], { encoding: "utf8" }));
+  assert.equal(orphanExecOut.status, "rolled_back");
+  assert.equal(orphanExecOut.restartedServices.includes("crew-retired-extra.service"), false,
+    "Retired source-only managed unit passed via --units must NOT be restarted after cutover");
+  await assert.rejects(stat(join(root, retiredOrphanRel)));
+
   // 5f. Replaying a completed A->B rollbackId after restaging A MUST be refused (strict phase-to-commit binding)!
   const depNow = JSON.parse(await readFile(join(root, "var/lib/crew/deployment.json"), "utf8"));
   const restagedA = { ...depNow, applicationCommit: currentCommit, release: `/opt/crew/releases/${currentCommit}`, runtime: `/opt/crew/runtime/${currentCommit}/bin` };
@@ -275,6 +323,10 @@ export const operator = {
   assert.equal(checkResult.checks.caddy_config_allowlist_and_sse.ok, true);
   assert.equal(checkResult.checks.pinned_gh_binary.ok, true);
   assert.equal(spawnSync("/bin/bash", [checkHostSh, "--lve"], { env: { ...process.env, CREW_CHECK_ROOT: root }, encoding: "utf8" }).status, 2);
+  // --live MUST refuse a non-/ CREW_CHECK_ROOT so staged files can never mix with the running host.
+  const liveWithStagedRoot = spawnSync("/bin/bash", [checkHostSh, "--live"], { env: { ...process.env, CREW_CHECK_ROOT: root }, encoding: "utf8" });
+  assert.equal(liveWithStagedRoot.status, 2);
+  assert.match(liveWithStagedRoot.stderr, /--live requires root/);
 
   // Stripping execute bits from /usr/bin/gh MUST fail pinned_gh_binary even when bytes match!
   const stagedGh = join(root, "usr/bin/gh");

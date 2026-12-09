@@ -1,16 +1,20 @@
 #!/usr/bin/env python3
 """Install reviewed public tool archives into immutable version directories."""
 import argparse
-import hashlib
 import json
 import os
 from pathlib import Path
 import platform
 import shutil
+import sys
 import tarfile
 import tempfile
 from urllib.parse import urlsplit
 from urllib.request import urlopen
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from release_layout import file_digest, release_records
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--prefix', type=Path, required=True)
@@ -28,26 +32,8 @@ args.prefix.mkdir(parents=True, exist_ok=True)
 args.cache.mkdir(parents=True, exist_ok=True)
 
 
-def digest(path):
-    with path.open('rb') as stream:
-        return hashlib.file_digest(stream, 'sha256').hexdigest()
-
-
 def tree(root):
-    records = {}
-    for path in sorted(root.rglob('*')):
-        name = path.relative_to(root).as_posix()
-        if name == '.pin.json':
-            continue
-        if path.is_symlink():
-            records[name] = {'link': os.readlink(path)}
-        elif path.is_file():
-            records[name] = {'sha256': digest(path), 'mode': path.stat().st_mode & 0o777}
-        elif path.is_dir():
-            records[name] = {'directoryMode': path.stat().st_mode & 0o777}
-        else:
-            raise RuntimeError('Unexpected installed tool entry')
-    return records
+    return release_records(root, exclude=('.pin.json',))
 
 
 for name in args.tool or pins['tools']:
@@ -72,12 +58,12 @@ for name in args.tool or pins['tools']:
                         shutil.copyfileobj(response, output)
                     output.flush()
                     os.fsync(output.fileno())
-                    if digest(temporary) != artifact['sha256']:
+                    if file_digest(temporary) != artifact['sha256']:
                         raise SystemExit('Downloaded tool archive failed its pinned checksum')
                     temporary.replace(archive)
                 finally:
                     temporary.unlink(missing_ok=True)
-        if archive.is_symlink() or not archive.is_file() or digest(archive) != artifact['sha256']:
+        if archive.is_symlink() or not archive.is_file() or file_digest(archive) != artifact['sha256']:
             raise SystemExit('Cached tool archive failed its pinned checksum')
         with tempfile.TemporaryDirectory(dir=args.prefix, prefix='.install-') as directory:
             staging = Path(directory) / 'payload'

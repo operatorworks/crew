@@ -110,7 +110,7 @@ export class JobWatch {
       SELECT 1 FROM birbcrew_ts.job_watch_reads r JOIN birbcrew_ts.job_watch_read_claims claim ON claim.read_id=r.read_id
       WHERE r.watch_id=$1 AND r.purpose='repair_dispatch' AND r.state='applied' AND r.head_sha=$3
         AND r.completed_at>=clock_timestamp()-interval '60 seconds' AND claim.retired_at IS NOT NULL
-        AND claim.instance_id=(SELECT instance_id FROM birbcrew_ts.recovery_control WHERE singleton)) AS fresh`,
+        AND birbcrew_ts.job_watch_read_current_instance(r.read_id)) AS fresh`,
       [watch.watchId,cycle.deadline,cycle.headSha,watch.errorCount,watch.nextPollAt]);
     if(fresh.expired)return {kind:"expired" as const};
     if(!fresh.fresh){
@@ -289,7 +289,7 @@ export class JobWatch {
       WHERE r.watch_id=$1 AND r.publication_operation_id=$2 AND r.purpose='publication' AND r.state='applied'
         AND r.remote_lifecycle='open' AND r.head_sha=$3 AND r.completed_at>=operation.created_at
         AND r.completed_at>=clock_timestamp()-interval '60 seconds' AND claim.retired_at IS NOT NULL
-        AND claim.instance_id=(SELECT instance_id FROM birbcrew_ts.recovery_control WHERE singleton)) AS fresh`,
+        AND birbcrew_ts.job_watch_read_current_instance(r.read_id)) AS fresh`,
       [watch.watchId,value.operationId,cycle.headSha]);
     if(observation.fresh)return {kind:"ready" as const};
     if(watch.activeReadId===null && watch.errorCount>0 && Date.parse(watch.nextPollAt)>now.getTime())return {kind:"waiting_read" as const};
