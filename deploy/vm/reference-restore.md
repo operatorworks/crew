@@ -316,7 +316,8 @@ directories and records only a summary on standard output:
 
 ```sh
 /opt/crew/runtime/COMMIT/bin/node /opt/crew/releases/COMMIT/src/service/recovery-cli.ts \
-  inventory-github /etc/crew/restore-operator.mjs /etc/crew/remote-inventory-plan.json
+  inventory-github /etc/crew/restore-operator.mjs \
+  /etc/crew/remote-inventory-plan.json /etc/crew/remote-review.json
 ```
 
 The plan is an array of `recoveryGitHubExpected` records: repository,
@@ -373,12 +374,16 @@ quarantined inventories and refuses clean inventories with zero issues. When
 `issues` (`kind`, `identity`, `reason`, and candidate `jobIds`, with `jobIds: []`
 for unattributed objects — rather than listing clean matched branches/PRs).
 Compare those observed repository issues against `/etc/crew/remote-review.json`
-(which contains the exact `inventoryDigest`, `quarantinedJobs`, and
+(if `/etc/crew/remote-review.json` is missing or stale — for example if an
+earlier `inventory-github` run omitted the draft output path or failed while
+writing it — rerun the complete `inventory-github` command with that output path
+and re-inspect the new current receipt before submitting). The draft file
+contains the exact `inventoryDigest`, `quarantinedJobs`, and
 `acknowledgedUnmatchedIssues` computed by the service; for any unattributed
 issue with `jobIds: []`, the service resolves affected jobs from
 `birbcrew_ts.job_repository_bindings`, quarantining every captured job bound to
 that repository in `quarantinedJobs` alongside acknowledging the unattributed
-issue in `acknowledgedUnmatchedIssues`):
+issue in `acknowledgedUnmatchedIssues`:
 
 ```json
 {

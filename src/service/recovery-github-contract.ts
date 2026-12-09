@@ -85,12 +85,14 @@ export function sharedRepositoryIssues(
   return unmatched.filter(issue => issue.jobIds.length === 0 && names.has(`${issue.repository.owner}/${issue.repository.name}`.toLowerCase()));
 }
 
+export type SharedRepoIssuePreview = { count: number; sample: RecoveryGitHubQuarantinedIssue[] };
+
 /** Single shared-issue count + bounded sample projection used by both activation
  * precomputation and reopened quarantine cards. */
 export function sharedIssuePreview(
   unmatched: readonly RecoveryGitHubQuarantinedIssue[],
   repositories: readonly z.infer<typeof githubRepositorySchema>[],
-) {
+): SharedRepoIssuePreview {
   const matching = sharedRepositoryIssues(unmatched, repositories).toSorted(compareRecoveryGitHubIssue);
   return { count: matching.length, sample: matching.slice(0, recoveryGitHubCardSampleLimit) };
 }

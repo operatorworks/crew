@@ -23,7 +23,10 @@ import uuid
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from release_layout import (
+    CADDY_HTTPS_PORT,
     CADDY_SERVICE_UNIT,
+    GATEWAY_PORT,
+    GATEWAY_SERVICE_UNIT,
     ROLLBACK_ACTIVE_REL as ACTIVE_REL,
     ROLLBACK_INHIBIT_DROPIN,
     ROLLBACK_INHIBIT_REL as INHIBIT_REL,
@@ -498,6 +501,16 @@ def load_existing_rollback_record(root: Path, rollback_id: str, deployment: dict
     stop_services = existing.get('sourceStopServices')
     if not isinstance(stop_services, list) or not stop_services:
         raise ValueError('Existing execute rollback record is missing sourceStopServices')
+    for list_key in ('sourceNonRestartable', 'sourceTimers', 'extraUnits', 'extraTimers', 'extraInhibitDropins',
+                     'activeServicesBeforeStop', 'activeTimersBeforeStop'):
+        if not isinstance(existing.get(list_key), list):
+            raise ValueError(f'Existing execute rollback record is missing {list_key}')
+    if not isinstance(existing.get('sourceManagedFiles'), dict) or not existing['sourceManagedFiles']:
+        raise ValueError('Existing execute rollback record is missing sourceManagedFiles')
+    if not isinstance(existing.get('sourceNodeSha256'), str) or not re.fullmatch(r'[a-f0-9]{64}', existing['sourceNodeSha256']):
+        raise ValueError('Existing execute rollback record is missing sourceNodeSha256')
+    if not isinstance(existing.get('maintenanceHoldId'), str) or not existing['maintenanceHoldId']:
+        raise ValueError('Existing execute rollback record is missing maintenanceHoldId')
     meta = PHASE_META.get(phase)
     if meta is None:
         raise ValueError(f'Unknown rollback phase in manifest: {phase}')
@@ -788,29 +801,22 @@ def stop_and_verify_writers(root: Path, systemctl: Path, operator_node: Path, op
         })
 
 
-def verify_published_managed_files(root: Path, deployment: dict) -> None:
-    """Verify every managed file recorded in deployment.json matches on disk before resuming activation."""
-    owner_uid = expected_owner_uid(root)
-    for relative, expected_digest in sorted(deployment.get('managedFiles', {}).items()):
-        rel = validate_managed_relative_path(relative)
-        parent = Path(rel).parent
-        if parent != Path('.'):
-            ensure_protected_directory(root, parent, create=False, owner_uid=owner_uid)
-        target = root / rel
-        if target.is_symlink() or not target.is_file():
-            raise ValueError(f'Published managed file is missing or invalid: {rel}')
-        info = target.stat()
-        if info.st_uid != owner_uid or (info.st_mode & 0o022):
-            raise ValueError(f'Published managed file has unprotected ownership or permissions: {rel}')
-        if file_digest(target) != expected_digest:
-            raise ValueError(f'Published managed file drifted from target deployment manifest: {rel}')
+def verify_published_managed_files(root: Path, deployment: dict, target_commit: str, target_release: Path, target_runtime: Path, source_managed: dict[str, str]) -> None:
+    """Verify every managed file recorded in deployment.json matches rendered bytes, exact mode, owner, and digest before resuming activation."""
+    planned, expected_deployment, _ = render_target_plan(root, deployment, target_commit, target_release, target_runtime, source_managed)
+    if deployment.get('managedFiles') != expected_deployment['managedFiles']:
+        raise ValueError('Published deployment manifest managedFiles differs from target release plan')
+    for relative, (content, mode) in planned.items():
+        _, needs_write = validate_managed_destination(root, relative, content, mode, create_parents=False)
+        if needs_write:
+            raise ValueError(f'Published managed file drifted from target deployment manifest: {relative}')
 
 
 def verify_ingress_readiness(root: Path, systemctl: Path, start_units: list[str]) -> None:
     """On a live host, confirm restarted gateway/ingress listeners accept TCP connections before releasing maintenance."""
     if root != Path('/'):
         return
-    checks = [(unit, port) for unit, port in (('crew-gateway.service', 8080), (CADDY_SERVICE_UNIT, 443)) if unit in start_units]
+    checks = [(unit, port) for unit, port in ((GATEWAY_SERVICE_UNIT, GATEWAY_PORT), (CADDY_SERVICE_UNIT, CADDY_HTTPS_PORT)) if unit in start_units]
     if not checks:
         return
     deadline = time.monotonic() + 15.0
@@ -830,6 +836,12 @@ def verify_ingress_readiness(root: Path, systemctl: Path, start_units: list[str]
         if time.monotonic() >= deadline:
             raise RuntimeError(f'Restarted ingress/gateway listeners did not become ready: {", ".join(unready)}')
         time.sleep(0.5)
+
+
+def start_and_verify_target_units(root: Path, systemctl: Path, start_units: list[str]) -> None:
+    """Start target units, wait for systemd active state, and verify live ingress/gateway listeners."""
+    start_and_verify_units(systemctl, start_units)
+    verify_ingress_readiness(root, systemctl, start_units)
 
 
 def start_and_verify_units(systemctl: Path, start_units: list[str]) -> None:
@@ -909,8 +921,7 @@ def activate_target(
         if t not in target_timers and t in extra_timer_set and t not in retired_source_units
     ]
     start_units = [*start_services, *timers_to_restart]
-    start_and_verify_units(systemctl, start_units)
-    verify_ingress_readiness(root, systemctl, start_units)
+    start_and_verify_target_units(root, systemctl, start_units)
 
     activated = bool(start_units)
     next_deployment['servicesActivated'] = activated
@@ -935,7 +946,7 @@ def run_abort(root: Path, deployment: dict, args: argparse.Namespace) -> None:
         return
     if not PHASE_META[record['phase']]['abortable']:
         raise ValueError(f'Cannot abort rollback after cutover started (phase={record["phase"]})')
-    operator_release, operator_node = operator_paths(root, record['fromCommit'], record.get('sourceNodeSha256') or deployment['tools'].get('node'))
+    operator_release, operator_node = operator_paths(root, record['fromCommit'], record['sourceNodeSha256'])
     start_units = [*reversed(record.get('activeServicesBeforeStop', [])), *record.get('activeTimersBeforeStop', [])]
     resumed_from_abort_restarted = (record['phase'] == 'abort_restarted')
     if record['phase'] == 'prepared':
@@ -1109,8 +1120,7 @@ def main() -> None:
             if expected_system_identifier is not None and record.get('systemIdentifier') is not None and record.get('systemIdentifier') != expected_system_identifier:
                 raise ValueError(f'Explicit expected systemIdentifier ({expected_system_identifier}) conflicts with saved rollback cluster ({record.get("systemIdentifier")})')
             original_from_commit = record['fromCommit']
-            source_node_sha = record.get('sourceNodeSha256') or (deployment['tools'].get('node') if from_commit == original_from_commit else None)
-            operator_release, operator_node = operator_paths(root, original_from_commit, source_node_sha)
+            operator_release, operator_node = operator_paths(root, original_from_commit, record['sourceNodeSha256'])
         else:
             original_from_commit = from_commit
             operator_release, operator_node = operator_paths(root, original_from_commit, deployment['tools'].get('node'))
@@ -1200,7 +1210,7 @@ def main() -> None:
         try:
             if step == 'cutover':
                 verify_runtime_binaries(target_release, target_runtime, args.target_commit)
-                source_managed = record.get('sourceManagedFiles') or deployment['managedFiles']
+                source_managed = record['sourceManagedFiles']
                 planned, next_deployment, target_inventory = render_target_plan(
                     root, deployment, args.target_commit, target_release, target_runtime, source_managed,
                 )
@@ -1245,7 +1255,7 @@ def main() -> None:
             elif step == 'activate':
                 next_deployment = deployment
                 verify_runtime_binaries(target_release, target_runtime, args.target_commit, expected_tools=next_deployment['tools'])
-                verify_published_managed_files(root, next_deployment)
+                verify_published_managed_files(root, next_deployment, args.target_commit, target_release, target_runtime, record['sourceManagedFiles'])
                 target_inventory = installed_inventory(next_deployment, root=root)
                 start_services, timers_to_restart = activate_target(
                     root, args.systemctl, args.apparmor_parser, operator_node, operator_release,
@@ -1264,7 +1274,7 @@ def main() -> None:
                 operator_node, operator_release, args.operator_module, record,
                 before_release=(lambda: (
                     release_startup_inhibit(root, args.systemctl, manifest_path, record, rollback_id),
-                    start_and_verify_units(args.systemctl, [*record.get('restartedServices', []), *record.get('restartedTimers', [])]),
+                    start_and_verify_target_units(root, args.systemctl, [*record.get('restartedServices', []), *record.get('restartedTimers', [])]),
                 )) if resumed_from_activated else None,
             )
             clear_rollback_active(root, rollback_id)

@@ -24,6 +24,7 @@ from release_layout import (
     ensure_protected_directory,
     expected_runtime_binaries,
     file_digest,
+    read_deployment_manifest,
     release_paths,
     render_managed_files,
     validate_hostname,
@@ -70,13 +71,9 @@ def main():
                      'etc/crew/public', 'usr/lib/sysusers.d', 'usr/lib/tmpfiles.d'):
         directory(relative)
     public = root / 'var/lib/crew/deployment.json'
-    previous = {}
-    if public.is_symlink():
-        raise ValueError('The deployment record cannot be a symbolic link')
-    if public.exists():
-        previous = json.loads(public.read_text())
-        if previous['installationId'] != str(args.installation_id) or previous['hostname'] != args.hostname:
-            raise ValueError('An installation identity or hostname cannot be replaced by an update')
+    previous = read_deployment_manifest(root) if (public.exists() or public.is_symlink()) else {}
+    if previous and (previous['installationId'] != str(args.installation_id) or previous['hostname'] != args.hostname):
+        raise ValueError('An installation identity or hostname cannot be replaced by an update')
     # Verify every downloaded tool against the REVIEWED COMMIT's pins.json
     # (never the launcher checkout's pins) before using or recording its path.
     directory('var/cache/crew/tools')
@@ -119,7 +116,7 @@ def main():
             build_home.mkdir(mode=0o700)
             environment = {'PATH': str(node.parent) + ':/usr/bin:/bin', 'HOME': str(build_home),
                 'LANG': 'C.UTF-8', 'npm_config_cache': str(root / 'var/cache/crew/npm')}
-            npm = node.parent.parent / 'lib/node_modules/npm/bin/npm-cli.js'
+            npm = Path(commands['npm'])
             # Logs belong only to this private build directory. Shared output
             # contains version receipts, never package/provider diagnostics.
             logs = directory('var/lib/crew/install-logs')

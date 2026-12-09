@@ -141,9 +141,10 @@ if(mode==='client'){
    assert.equal((await pool.query('SELECT count(*)::int AS n FROM birbcrew_ts.coding_jobs WHERE job_id=$1',[state.retainedJob])).rows[0].n,1);
    for(const id of state.operationIds)assert.equal((await pool.query('SELECT count(*)::int AS n FROM birbcrew_ts.job_operations WHERE operation_id=$1',[id])).rows[0].n,0);
    const api=await server(state,true);
-   const cliDir=base+'/remote-cli-'+randomUUID();
-   await mkdir(cliDir,{mode:0o700});
    try{
+    const cliDir=base+'/remote-cli-'+randomUUID();
+    await mkdir(cliDir,{mode:0o700});
+    try{
     const planFile=join(cliDir,'plan.json');
     const reviewDraftFile=join(cliDir,'review-draft.json');
     const statusFile=join(cliDir,'inventory-status.json');
@@ -216,9 +217,9 @@ export const operator={
     // Persist pre-activation verification receipt before irreversible activation
     // so any failure after resume preserves diagnostic evidence (re-running this
     // stage after activation requires a fresh target VM).
+    const preactivationFields={durableQuarantineIssues:4,coreAndFenceActivationRefused:true,remoteRecordDigest:before};
     await writeFile(base+'/restore-remote-preactivation.json',JSON.stringify({
-     inventoryDigest:invSummary.inventoryDigest,reviewDigest:review.reviewDigest,
-     durableQuarantineIssues:4,coreAndFenceActivationRefused:true,remoteRecordDigest:before}),{mode:0o600,flag:'wx',flush:true});
+     inventoryDigest:invSummary.inventoryDigest,reviewDigest:review.reviewDigest,...preactivationFields}),{mode:0o600,flag:'wx',flush:true});
     const resumeSummary=await runCli('resume',operatorFile,rawDir);
     assert.equal(resumeSummary.status,'active');
     assert.equal((await recovery.status()).control.phase,'active');
@@ -240,11 +241,12 @@ export const operator={
     const inhibit=JSON.parse(await readFile('/var/lib/crew/backup-capture/inhibit','utf8'));assert.equal(inhibit.operationId,selection);
     await writeFile(base+'/restore-remote-evidence.json',JSON.stringify({scope:'owned_controlled_remote_quarantine_and_review',
      retainedJobPresent:true,postRpoThirdJobAbsent:true,postRpoOperationIdsAbsent:true,sourceActualLocalPush:true,sourceActualCliDraftPosts:2,
-     actualTargetCredentialUidCliReads:true,durableQuarantineIssues:4,coreAndFenceActivationRefused:true,
+     actualTargetCredentialUidCliReads:true,...preactivationFields,
      explicitOperatorReviewActivated:true,affectedJobQuarantined:true,unrelatedJobPreserved:true,
-     restoreInhibitRetained:true,targetRemoteWrites:0,remoteObservationUnchanged:true,remoteRecordDigest:before}),{mode:0o600,flag:'wx',flush:true});
+     restoreInhibitRetained:true,targetRemoteWrites:0,remoteObservationUnchanged:true}),{mode:0o600,flag:'wx',flush:true});
     console.log(JSON.stringify({remoteQuarantine:true,explicitReviewActivated:true,targetRemoteWrites:0}));
-   }finally{await rm(cliDir,{recursive:true,force:true});await api.close();}
+    }finally{await rm(cliDir,{recursive:true,force:true});}
+   }finally{await api.close();}
   }else throw new Error('Unknown owned remote proof mode');
  }finally{await pool.end();}
 }

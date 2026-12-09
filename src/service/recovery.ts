@@ -47,6 +47,10 @@ const auditEpochBits=44n;
 // overran its range.
 const restoredAuditId=`greatest(coalesce(pg_sequence_last_value(pg_get_serial_sequence('birbcrew_ts.audit_events','event_id')::regclass),0),
   (SELECT coalesce(max(event_id),0) FROM birbcrew_ts.audit_events))`;
+export function restoreFencedWatchDigest(kind:"claim"|"read",acceptanceKey:string,readId:string) {
+ return createHash('sha256').update(`restore-fenced-watch-${kind}:${acceptanceKey}:${readId}`).digest('hex');
+}
+
 /** A restore can bring back grants revoked after its recovery point, and member memories deleted
  * after it, text and all. So a restored installation revokes every standing grant and suspends
  * every active memory as it resumes. It runs in the activation's transaction: the write barrier
@@ -55,10 +59,6 @@ const restoredAuditId=`greatest(coalesce(pg_sequence_last_value(pg_get_serial_se
  * conversation before its grant (grants.ts). Memories need no such order: until this transaction
  * commits, any other write meets the barrier and fails, so a delete holding an entry's row lock
  * rolls back and releases it. */
-export function restoreFencedWatchDigest(kind:"claim"|"read",acceptanceKey:string,readId:string) {
- return createHash('sha256').update(`restore-fenced-watch-${kind}:${acceptanceKey}:${readId}`).digest('hex');
-}
-
 async function settleRestoredState(db:PoolClient,activate:()=>Promise<boolean>,restoration:{acceptanceKey:string;targetInstance:string;github:RestoredGitHubActivation}) {
  await db.query(`SELECT 1 FROM birbcrew_ts.conversations WHERE conversation_id IN
   (SELECT conversation_id FROM birbcrew_ts.tool_grants WHERE revoked_at IS NULL) ORDER BY conversation_id FOR UPDATE`);

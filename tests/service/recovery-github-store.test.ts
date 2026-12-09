@@ -5,7 +5,7 @@ import { operationIdSchema, recoveryCardSchema } from "@birbcrew/client/contract
 import { nativeDatabase, enrolled } from "./native-fixtures.ts";
 import { controlledRestore } from "./recovery-acceptance-fixture.ts";
 import { ownedGitHubFixture, type Reply } from "./job-github-fixture.ts";
-import { admitQuarantineStop, bindJobToRepository, controllerFixture, createCleanRunnableJob } from "./job-controller-fixtures.ts";
+import { admitQuarantineStop, bindJobToRepository, controllerFixture, createCleanJob } from "./job-controller-fixtures.ts";
 import { cleanupFixture } from "./job-recovery-cleanup-fixtures.ts";
 import { controlledCleanup } from "./job-effects-fixture.ts";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
@@ -79,7 +79,7 @@ test("explicit operator review quarantines affected jobs, preserves unrelated jo
   const affectedJobId=db.key.jobId;
   await bindJobToRepository(db,affectedJobId,repository,"Inspect https://github.com/owned-fixture/repository/issues/1");
   // Create a second unrelated clean job for the same owner/agent.
-  const unrelatedJobId = await createCleanRunnableJob(db);
+  const unrelatedJobId = await createCleanJob(db);
 
   const f=await controlledRestore(t,db.pool);await f.accept();const history=await f.historyBinding();
   await f.recovery.bindRestoredHistory(history,async()=>history.observations);
@@ -263,7 +263,7 @@ test("conflicting cross-repo ref stays unmatched without quarantining clean job,
 
   const repoB = { host: "github.com" as const, owner: "owned-fixture", name: "other-repo" };
   const factsB = { id: 3, full_name: "owned-fixture/other-repo", html_url: "https://github.com/owned-fixture/other-repo", default_branch: "main" };
-  const jobB = await createCleanRunnableJob(db, {
+  const jobB = await createCleanJob(db, {
     title: "Clean repo B job",
     text: "Check https://github.com/owned-fixture/other-repo/issues/22",
     runnable: false,

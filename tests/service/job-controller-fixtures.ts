@@ -56,7 +56,7 @@ export async function admitQuarantineStop(
 
 /** Create a second clean job for the same owner/agent as an existing
  * controllerFixture so restore/quarantine tests share one admission precondition. */
-export async function createCleanRunnableJob(
+export async function createCleanJob(
   f: Awaited<ReturnType<typeof controllerFixture>>,
   opts: { title?: string; text?: string; runnable?: boolean } = {},
 ) {

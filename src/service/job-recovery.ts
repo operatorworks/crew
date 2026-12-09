@@ -28,8 +28,8 @@ import {
   recoveryGitHubSharedRepositories,
   sharedIssuePreview,
   type RecoveryGitHubQuarantinedIssue,
+  type SharedRepoIssuePreview,
 } from "./recovery-github-contract.ts";
-import type { SharedRepoIssuePreview } from "./recovery-github-store.ts";
 
 const restoreQuarantineRow = z.strictObject({
   quarantineId: z.uuid(),
@@ -86,8 +86,9 @@ async function resolveQuarantineCardSummary(
          WHERE acceptance_key=$1 AND inventory_digest=$2 AND review_digest=$3 AND status='reviewed'
          ORDER BY review_id DESC LIMIT 1`,
         [record.acceptanceKey, record.inventoryDigest, record.reviewDigest]);
+      if (!reviewRow) throw new OperationRefused("recovery_required");
       const preview = sharedIssuePreview(
-        recoveryGitHubQuarantinedIssues.parse(codingJson.read(reviewRow?.unmatched ?? [])),
+        recoveryGitHubQuarantinedIssues.parse(codingJson.read(reviewRow.unmatched ?? [])),
         record.sharedRepositories,
       );
       sharedCount = preview.count;
@@ -458,7 +459,7 @@ export class JobRecovery {
     // checkpoint, slot, and recovery execution state intact. For a remote
     // restore quarantine with no active execution or uncertain local work,
     // settle directly to stopped without touching remote GitHub objects.
-    let nextWork: Job["work"] = "blocked";
+    let nextWork: Job["work"] = job.work === "merged" || job.work === "closed_unmerged" ? job.work : "blocked";
     let nextExecution: Job["execution"] = job.execution;
     if (quarantine) {
       await db.query("UPDATE birbcrew_ts.job_restore_quarantines SET resolved_at=clock_timestamp(),resolution_command_id=$2 WHERE quarantine_id=$1 AND resolved_at IS NULL AND superseded_at IS NULL",

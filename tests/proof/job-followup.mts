@@ -544,6 +544,9 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
         },
       },
     });
+    const preMergeInbox = await f.auth.within(f.actor.header, (db, actor) => new JobNotifications().inbox(db, actor, {}));
+    const preMergeTerminalIds = new Set(preMergeInbox.items.filter(item => item.kind === "terminal").map(item => item.notificationId));
+
     const ownedWatchWorker = startOwnedWorker(watchWorker, "codingWatch worker");
 
     await f.store.transaction(db => f.jobs.wake(db, jobKey.ownerId, jobKey.jobId));
@@ -574,7 +577,10 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
     assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_execution_slots WHERE job_id IS NOT NULL")).rows[0].n, 0);
     const inbox = await f.auth.within(f.actor.header, (db, actor) => new JobNotifications().inbox(db, actor, {}));
     assert.ok(inbox.items.some(item => item.kind === "repair_budget"), "Budget exhaustion must enqueue a repair_budget inbox notification");
-    assert.ok(inbox.items.some(item => item.kind === "terminal"));
+    assert.ok(
+      inbox.items.some(item => item.kind === "terminal" && item.jobId === jobKey.jobId && !preMergeTerminalIds.has(item.notificationId)),
+      "Merge must enqueue a new terminal inbox notification for the watched job",
+    );
   }, { metadataBody: "PR follow-up proof", minimalWatch: true });
   assert.equal(exercised, true);
 });

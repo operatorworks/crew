@@ -20,6 +20,7 @@ sys.path.insert(0, str(SCRIPT_DIR))
 from release_layout import (
     CADDY_SERVICE_UNIT,
     DELEGATED_CONTROLLERS,
+    GATEWAY_PORT,
     expected_owner_uid,
     file_digest,
     read_deployment_manifest,
@@ -157,7 +158,7 @@ def main() -> None:
         active_lines = [line.strip() for line in actual_text.splitlines() if line.strip() and not line.lstrip().startswith('#')]
         directives_ok = all(
             req in active_lines
-            for req in ('admin off', 'handle /v1/* {', 'reverse_proxy 127.0.0.1:8080 {', 'flush_interval -1', 'respond 404')
+            for req in ('admin off', 'handle /v1/* {', f'reverse_proxy 127.0.0.1:{GATEWAY_PORT} {{', 'flush_interval -1', 'respond 404')
         )
         record('caddy_config_allowlist_and_sse', perms_ok and digest_ok and rendered_ok and directives_ok,
                {'renderedMatched': rendered_ok, 'digestMatched': digest_ok, 'permissionsMatched': perms_ok, 'directivesMatched': directives_ok})

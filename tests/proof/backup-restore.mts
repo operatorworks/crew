@@ -8,7 +8,7 @@ import { githubCompactPullFor } from "../../src/service/job-github-contract.ts";
 import { JobExecutions } from "../../src/service/job-executions.ts";
 import { sha256 } from "../../src/service/device-auth.ts";
 import { restoreFencedWatchDigest } from "../../src/service/recovery.ts";
-import { admitQuarantineStop, bindJobToRepository, controllerFixture, createCleanRunnableJob } from "../service/job-controller-fixtures.ts";
+import { admitQuarantineStop, bindJobToRepository, controllerFixture, createCleanJob } from "../service/job-controller-fixtures.ts";
 import { seedOpenWatchWithQueuedCycle } from "../service/job-watch-fixture.ts";
 import { enrolled } from "../service/native-fixtures.ts";
 import { controlledRestore } from "../service/recovery-acceptance-fixture.ts";
@@ -48,7 +48,7 @@ test("local restore drill covers revoked devices, post-RPO GitHub quarantine, un
       [f.key.ownerId, f.key.jobId, priorCard.cardId, codingJson.stringify(priorCard)]);
   });
 
-  const unrelatedJobId = await createCleanRunnableJob(f, { title: "Unrelated local job", text: "Work locally" });
+  const unrelatedJobId = await createCleanJob(f, { title: "Unrelated local job", text: "Work locally" });
 
   // 2. Create a pending device invitation before restore.
   const unusedInvite = await f.store.transaction(db => f.auth.invitation(db, f.key.ownerId));

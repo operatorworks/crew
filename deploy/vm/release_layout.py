@@ -31,6 +31,9 @@ ROLLBACK_INHIBIT_REL = 'var/lib/crew/rollback/inhibit'
 ROLLBACK_ACTIVE_REL = 'var/lib/crew/rollback/active'
 ROLLBACK_INHIBIT_DROPIN = f'[Unit]\nConditionPathExists=!/{ROLLBACK_INHIBIT_REL}\n'.encode()
 CADDY_SERVICE_UNIT = 'crew-caddy.service'
+CADDY_HTTPS_PORT = 443
+GATEWAY_SERVICE_UNIT = 'crew-gateway.service'
+GATEWAY_PORT = 8080
 
 
 def release_paths(commit: str) -> tuple[Path, Path]:
@@ -395,7 +398,7 @@ def render_caddyfile(hostname: str) -> bytes:
 }}
 {hostname} {{
     handle /v1/* {{
-        reverse_proxy 127.0.0.1:8080 {{
+        reverse_proxy 127.0.0.1:{GATEWAY_PORT} {{
             flush_interval -1
             transport http {{
                 dial_timeout 5s
