@@ -509,6 +509,30 @@ export class JobController {
         if (current.job.desired !== "stopped" || current.job.execution.kind !== "stopping" || !current.execution) return null;
         const consent = await this.store.transaction(db => new JobStopProofs().consent(db, key));
         if (!consent) return null;
+        // If this `stopping` execution was entered by adopting a verified local
+        // completion after a quarantine Stop, settle that adopted completion first
+        // while still skipping unrelated unacknowledged Source completions.
+        const stoppingOpId = current.job.execution.operationId;
+        const adoptedUnsettled = await this.store.transaction(async db => {
+          const { rowCount } = await db.query(
+            `SELECT 1 FROM birbcrew_ts.job_operations op
+             WHERE op.owner_id=$1 AND op.job_id=$2 AND op.generation=$3 AND op.operation_id=$4
+               AND op.state->>'kind'='completed' AND op.delivered_at IS NOT NULL
+               AND NOT birbcrew_ts.job_result_settled(op)
+               AND EXISTS (
+                 SELECT 1 FROM birbcrew_ts.job_commands cmd
+                 WHERE cmd.owner_id=$1 AND cmd.job_id=$2
+                   AND cmd.payload->>'kind'='resolveRecovery'
+                   AND cmd.payload->>'disposition'='adopt_verified_result'
+                   AND cmd.payload->>'operationId'=$4::text
+                   AND cmd.receipt->'outcome'->>'kind'='applied'
+               )`,
+            [key.ownerId, key.jobId, current.execution!.generation, stoppingOpId]);
+          return (rowCount ?? 0) > 0;
+        });
+        if (adoptedUnsettled) {
+          await this.relay.releaseResult({ ...key, generation: current.execution.generation, operationId: stoppingOpId });
+        }
         await this.stopRecoveredExecution(key, current.execution, worker, { desiredStopped: true });
         return this.finish(key);
       };

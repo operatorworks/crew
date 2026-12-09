@@ -50,6 +50,8 @@ function family(finding: JobWatchFeedback) {
  * calls a model. The supervised read boundary supplies completed collections. */
 export class JobWatch {
   private readonly jobs = new JobStore();
+  private readonly policy: { initialPollMs: number; maximumPollMs: number };
+  constructor(policy: { initialPollMs: number; maximumPollMs: number } = jobWatchPolicy) { this.policy = policy; }
   private async lock(db: PoolClient, input: unknown) {
     const key = jobWatchKey.parse(input), job = await this.jobs.get(db, key.ownerId, key.jobId, true);
     const { rows: [row] } = await db.query<Record<string, unknown>>(`SELECT ${watchColumns} FROM birbcrew_ts.job_watches
@@ -367,7 +369,7 @@ export class JobWatch {
     [watch.watchId,pull.head.sha,codingJson.stringify({head:pull.head.sha})]);
     const feedsDigest = canonicalDigest(collection.feeds), unchanged = watch.observationDigest === feedsDigest ? Math.min(watch.unchangedCount+1,16) : 0;
     const jitter = Number.parseInt(canonicalDigest({watch:watch.watchId,sequence:read.sequence}).slice(0,8),16)%6000;
-    const delay = Math.max(collection.pollIntervalMs, Math.min(jobWatchPolicy.maximumPollMs,jobWatchPolicy.initialPollMs*2**Math.min(unchanged,6)))+jitter;
+    const delay = Math.max(collection.pollIntervalMs, Math.min(this.policy.maximumPollMs,this.policy.initialPollMs*2**Math.min(unchanged,6)))+jitter;
     await db.query(`UPDATE birbcrew_ts.job_watch_reads SET state='applied',observation_digest=$2,head_sha=$3,remote_lifecycle=$4,
       completed_at=clock_timestamp() WHERE read_id=$1`,[readId,observationDigest,pull.head.sha,lifecycle]);
     await db.query(`UPDATE birbcrew_ts.job_watches SET lifecycle=$2,head_sha=$3,cache=$4,observation_digest=$5,active_read_id=NULL,
@@ -394,7 +396,7 @@ export class JobWatch {
     }
     if(read.state!=="reserved" || watch.activeReadId!==readId)throw conflict();
     await db.query("UPDATE birbcrew_ts.job_watch_reads SET state='discarded',observation_digest=$2,completed_at=clock_timestamp() WHERE read_id=$1",[readId,failureDigest]);
-    const count=Math.min(watch.errorCount+1,1000),delay=Math.max(retryAfterMs,Math.min(jobWatchPolicy.maximumPollMs,jobWatchPolicy.initialPollMs*2**Math.min(count,6)));
+    const count=Math.min(watch.errorCount+1,1000),delay=Math.max(retryAfterMs,Math.min(this.policy.maximumPollMs,this.policy.initialPollMs*2**Math.min(count,6)));
     await db.query(`UPDATE birbcrew_ts.job_watches SET active_read_id=NULL,error_count=$2,last_error=$3,last_error_at=clock_timestamp(),next_poll_at=$4
       WHERE watch_id=$1`,[watch.watchId,count,reason,new Date(now.getTime()+delay)]);
     if(count===3 && watch.lifecycle==="open" && job.desired!=="stopped"){

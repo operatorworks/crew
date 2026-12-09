@@ -66,17 +66,10 @@ function truncateUtf8(text: string, maxBytes: number): string {
  * been settled by an applied retain_uncertainty_and_stop command, preferring a
  * displaced operation ID when still eligible. */
 async function recoverableLocalOperationId(db: PoolClient, key: { ownerId: string; jobId: string }, preferredId: string | null = null): Promise<string | null> {
-  const { rows: [row] } = await db.query<{ id: string }>(`SELECT id FROM (
-      SELECT operation_id AS id, CASE WHEN operation_id=$3 THEN 0 ELSE 1 END AS prio, created_at
-        FROM birbcrew_ts.job_operations
-        WHERE owner_id=$1 AND job_id=$2 AND state->>'kind' IN ('dispatched','uncertain') AND linked_successor_id IS NULL
-      UNION ALL
-      SELECT segment_id AS id, CASE WHEN segment_id=$3 THEN 0 ELSE 2 END AS prio, created_at
-        FROM birbcrew_ts.job_model_segments
-        WHERE owner_id=$1 AND job_id=$2 AND state->>'kind' IN ('reserved','started','abandoned')
-    ) targets
-    WHERE birbcrew_ts.job_retained_stop_command($1,$2,targets.id) IS NULL
-    ORDER BY prio, created_at, id LIMIT 1`, [key.ownerId, key.jobId, preferredId]);
+  const { rows: [row] } = await db.query<{ id: string }>(
+    `SELECT id FROM birbcrew_ts.job_unsettled_local_targets($1,$2)
+     ORDER BY CASE WHEN id=$3 THEN 0 ELSE prio END, created_at, id LIMIT 1`,
+    [key.ownerId, key.jobId, preferredId]);
   return row?.id ?? null;
 }
 
@@ -144,7 +137,13 @@ async function loadRecoveryTarget(db: PoolClient, key: { ownerId: string; jobId:
   return { kind: "segment", open: true, saved, evidenceDigest: canonicalDigest(saved) };
 }
 
-async function settleStoppedCheckpoint(db: PoolClient, key: { ownerId: string; jobId: string }, activeEpisode: string, existing?: ReturnType<typeof parseCodingCheckpoint> | null, settleProposed = false) {
+async function settleStoppedCheckpoint(
+  db: PoolClient,
+  key: { ownerId: string; jobId: string },
+  activeEpisode: string,
+  existing?: ReturnType<typeof parseCodingCheckpoint> | null,
+  cancelProposed: "restore_quarantine" | "stopped" | null = null,
+) {
   let checkpoint = existing;
   if (checkpoint === undefined) {
     const { rows: [episode] } = await db.query("SELECT checkpoint FROM birbcrew_ts.job_episodes WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3",
@@ -152,13 +151,16 @@ async function settleStoppedCheckpoint(db: PoolClient, key: { ownerId: string; j
     checkpoint = episode?.checkpoint ? parseCodingCheckpoint(codingJson.read(episode.checkpoint)) : null;
   }
   checkpoint = await closeOwnerInteractions(db, key, checkpoint, "stop");
-  if (settleProposed && checkpoint?.pending) {
+  if (cancelProposed !== null && checkpoint?.pending) {
+    const text = cancelProposed === "restore_quarantine"
+      ? "Cancelled by restore quarantine stop."
+      : "Job stopped before tool execution.";
     for (const slot of checkpoint.pending.slots) {
       if (slot.kind !== "proposed") continue;
       checkpoint = settleCodingTool(checkpoint, {
         role: "toolResult", toolCallId: slot.nativeCallId, toolName: slot.toolName,
         timestamp: Date.now(), isError: true,
-        content: [{ type: "text", text: "Cancelled by restore quarantine stop." }],
+        content: [{ type: "text", text }],
       });
     }
   }
@@ -200,7 +202,7 @@ export class JobRecovery {
       const operation=await operations.get(db,{ownerId:key.ownerId,operationId:job.execution.operationId});
       if(operation.origin.kind==="owner_linked")checkpoint=(await new JobLinkedResults().deliver(db,{...key,operationId:operation.operationId})).checkpoint;
     }
-    await settleStoppedCheckpoint(db, key, job.activeEpisode, checkpoint, job.execution.kind === "stopping");
+    await settleStoppedCheckpoint(db, key, job.activeEpisode, checkpoint, job.execution.kind === "stopping" ? "stopped" : null);
   }
   /** Atomically apply one reviewed post-RPO GitHub quarantine during restore
    * activation, preserving prior work/execution metadata across supersession. */
@@ -244,24 +246,19 @@ export class JobRecovery {
     const proofs = new JobStopProofs(), commandId = await proofs.consent(db, key), saved = await proofs.get(db, scope);
     if (!commandId || (saved && !(await proofs.proofMatchesConsent(db, key, saved, commandId)))) throw new OperationRefused("recovery_required");
     if (!saved) {
-      // A model-only failure may already have completed scoped cleanup before
-      // the owner chooses Stop. A released claim proves both prior boundaries;
-      // it cannot stand in for a missing proof while any unsettled effect stays
-      // unknown (matching recoverableLocalOperationId's settledness criteria).
+      // A model-only failure or pre-capture releasing execution may have no
+      // stop proof; permit confirmation only when no unsettled local target or
+      // reserved operation remains.
       const { rowCount } = await db.query(
-        `SELECT 1 FROM birbcrew_ts.job_operations
-           WHERE owner_id=$1 AND job_id=$2
-             AND (state->>'kind' IN ('reserved','dispatched')
-                  OR (state->>'kind'='uncertain' AND linked_successor_id IS NULL
-                      AND birbcrew_ts.job_retained_stop_command($1,$2,operation_id) IS NULL))
+        `SELECT 1 FROM birbcrew_ts.job_unsettled_local_targets($1,$2)
          UNION ALL
-         SELECT 1 FROM birbcrew_ts.job_model_segments
-           WHERE owner_id=$1 AND job_id=$2 AND state->>'kind' IN ('reserved','started')
-             AND birbcrew_ts.job_retained_stop_command($1,$2,segment_id) IS NULL
+         SELECT 1 FROM birbcrew_ts.job_operations
+           WHERE owner_id=$1 AND job_id=$2 AND state->>'kind'='reserved'
          LIMIT 1`,
         [key.ownerId, key.jobId]);
       if (rowCount) throw new OperationRefused("recovery_required");
     }
+    await settleStoppedCheckpoint(db, key, job.activeEpisode);
     return this.jobs.transition(db, key.ownerId, key.jobId, { desired: "stopped", work: job.work, execution: { kind: "stopped" } });
   }
   async open(db: PoolClient, input: unknown) {
@@ -436,7 +433,7 @@ export class JobRecovery {
         await linkedResults.deliver(db, { ...key, operationId: linked.operation_id });
       }
       if (nextExecution.kind === "stopped") {
-        await settleStoppedCheckpoint(db, key, job.activeEpisode, undefined, true);
+        await settleStoppedCheckpoint(db, key, job.activeEpisode, undefined, "restore_quarantine");
       }
     }
     if (quarantine && nextExecution.kind === "recovery_required") await this.open(db, key);

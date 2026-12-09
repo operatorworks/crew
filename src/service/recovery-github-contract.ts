@@ -38,6 +38,7 @@ export const recoveryGitHubQuarantinedIssue = recoveryGitHubIssue.extend({
 
 export const recoveryGitHubMaxQuarantinedJobs = 1024;
 export const recoveryGitHubMaxAcknowledgedIssues = 12800;
+export const recoveryGitHubPrivateFileBytes = 6 * 1024 ** 2;
 export const recoveryGitHubReviewInput = z.strictObject({
   inventoryDigest: recoveryDigest,
   quarantinedJobs: z.array(recoveryUuid).max(recoveryGitHubMaxQuarantinedJobs).refine(ids => new Set(ids).size === ids.length),

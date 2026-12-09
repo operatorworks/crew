@@ -45,8 +45,8 @@ CREATE TABLE birbcrew_ts.recovery_github_reviews (
   generation uuid NOT NULL REFERENCES birbcrew_ts.recovery_runs(generation),
   acceptance_key text NOT NULL CHECK(octet_length(acceptance_key) BETWEEN 1 AND 100),
   status text NOT NULL DEFAULT 'reviewed' CHECK(status IN ('reviewed','invalidated')),
-  inventory_digest text CHECK((status='invalidated' AND inventory_digest IS NULL) OR (status='reviewed' AND inventory_digest ~ '^[a-f0-9]{64}$')),
-  review_digest text CHECK((status='invalidated' AND review_digest IS NULL) OR (status='reviewed' AND review_digest ~ '^[a-f0-9]{64}$')),
+  inventory_digest text CHECK((status='invalidated' AND inventory_digest IS NULL) OR (status='reviewed' AND inventory_digest IS NOT NULL AND inventory_digest ~ '^[a-f0-9]{64}$')),
+  review_digest text CHECK((status='invalidated' AND review_digest IS NULL) OR (status='reviewed' AND review_digest IS NOT NULL AND review_digest ~ '^[a-f0-9]{64}$')),
   receipt jsonb NOT NULL CHECK(jsonb_typeof(receipt)='object' AND octet_length(receipt::text)<=8388608),
   created_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
@@ -173,6 +173,27 @@ LANGUAGE sql STABLE SET search_path=pg_catalog,birbcrew_ts,pg_temp AS $$
     AND payload->>'operationId'=target_operation_id::text
     AND receipt->'outcome'->>'kind'='applied'
   ORDER BY admission_sequence DESC LIMIT 1;
+$$;
+
+-- Shared lookup for unsettled local operations (dispatched/uncertain without a
+-- linked successor) and model segments (reserved/started/abandoned) that have
+-- not been settled by an applied retain_uncertainty_and_stop command.
+CREATE FUNCTION birbcrew_ts.job_unsettled_local_targets(
+  target_owner_id text, target_job_id uuid
+) RETURNS TABLE(id uuid, prio int, created_at timestamptz)
+LANGUAGE sql STABLE SET search_path=pg_catalog,birbcrew_ts,pg_temp AS $$
+  SELECT targets.id, targets.prio, targets.created_at FROM (
+    SELECT operation_id AS id, 1 AS prio, created_at
+      FROM birbcrew_ts.job_operations
+      WHERE owner_id=target_owner_id AND job_id=target_job_id
+        AND state->>'kind' IN ('dispatched','uncertain') AND linked_successor_id IS NULL
+    UNION ALL
+    SELECT segment_id AS id, 2 AS prio, created_at
+      FROM birbcrew_ts.job_model_segments
+      WHERE owner_id=target_owner_id AND job_id=target_job_id
+        AND state->>'kind' IN ('reserved','started','abandoned')
+  ) targets
+  WHERE birbcrew_ts.job_retained_stop_command(target_owner_id, target_job_id, targets.id) IS NULL;
 $$;
 
 -- Allow an applied retain_uncertainty_and_stop recovery resolution (as well as

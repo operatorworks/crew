@@ -425,13 +425,21 @@ test("multi-issue quarantine with supplementary emoji across 256-byte handle bou
     }],
   };
 
+  assert.deepEqual(await restore.recovery.inspectRestoredGitHubInventory(), { status: "absent" });
   const inv1 = await restore.recovery.inventoryRestoredGitHub(plan, async () => observed);
   assert.equal(inv1.status, "quarantined");
   assert.ok(inv1.requiredReview);
+  const statusUnreviewed = await restore.recovery.inspectRestoredGitHubInventory();
+  assert.equal(statusUnreviewed.status, "current");
+  assert.equal(statusUnreviewed.reviewed, false);
   await restore.recovery.reviewRestoredGitHub(inv1.requiredReview);
+  const statusReviewed = await restore.recovery.inspectRestoredGitHubInventory();
+  assert.equal(statusReviewed.status, "current");
+  assert.equal(statusReviewed.reviewed, true);
 
   // A subsequent failed re-inventory MUST durably invalidate the prior accepted review!
   await assert.rejects(restore.recovery.inventoryRestoredGitHub(plan, async () => { throw new Error("network_failure"); }), /network_failure/);
+  assert.deepEqual(await restore.recovery.inspectRestoredGitHubInventory(), { status: "stale" });
   await assert.rejects(restore.recovery.resume(restore.hooks, restore.manifest), /missing or quarantined/,
     "Failed re-inventory must invalidate earlier review so resume cannot activate stale approval");
 

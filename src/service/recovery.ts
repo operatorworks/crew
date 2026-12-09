@@ -15,7 +15,7 @@ import { fenceObservation } from './recovery-fence.ts';
 import { brokerPrivateRegistry } from './job-broker-history-contract.ts';
 import { runtimeRegistry } from './job-runtime-contract.ts';
 import { restoredHistorySelector } from './job-restored-history-contract.ts';
-import { recordRecoveryGitHubInventory, recordRecoveryGitHubReview, requireRecoveryGitHubInventory, type RestoredGitHubActivation } from './recovery-github-store.ts';
+import { inspectRecoveryGitHubInventory, recordRecoveryGitHubInventory, recordRecoveryGitHubReview, requireRecoveryGitHubInventory, type RestoredGitHubActivation } from './recovery-github-store.ts';
 import type { recoveryGitHubPlan } from './recovery-github-contract.ts';
 import { JobRecovery } from './job-recovery.ts';
 export { RecoveryRefusedError } from './recovery-fence.ts';
@@ -166,6 +166,15 @@ export class InstallationRecovery {
    return recordRecoveryGitHubInventory(this.pool,current.key,input,inspect);
   });
  }
+ async inspectRestoredGitHubInventory() {
+  return this.operation(async()=>{
+   await this.requireAcceptanceOperator();
+   const current=await this.currentAcceptance();
+   if(!current||(await this.status()).control.phase!=='restored')
+    throw new RecoveryRefusedError('Keep the restore held; no restored acceptance is active.');
+   return inspectRecoveryGitHubInventory(this.pool,current.key);
+  });
+ }
  async reviewRestoredGitHub(input:unknown) {
   return this.operation(async()=>{
    await this.requireAcceptanceOperator();
@@ -224,19 +233,22 @@ export class InstallationRecovery {
   const latest=(await this.pool.query<{generation:string;completedAt:Date;sha256:string}>(`SELECT generation,completed_at AS "completedAt",manifest_sha256 AS sha256 FROM birbcrew_ts.recovery_runs WHERE completed_at IS NOT NULL ORDER BY completed_at DESC LIMIT 1`)).rows[0]??null;
   return {control,latest};
  }
- async schemaVersions() {
+ async identity() {
   const {control}=await this.status();
-  const [{rows},{rows:[sys]}]=await Promise.all([
-   this.pool.query<{version:number}>('SELECT version FROM birbcrew_ts.schema_versions ORDER BY version'),
-   this.pool.query<{system_identifier:string}>('SELECT system_identifier::text AS system_identifier FROM pg_control_system()'),
-  ]);
+  const {rows:[sys]}=await this.pool.query<{system_identifier:string}>('SELECT system_identifier::text AS system_identifier FROM pg_control_system()');
   return {
    installationId:control.installation,
    instanceId:control.instance,
    recoveryPhase:control.phase,
    systemIdentifier:sys?.system_identifier??null,
-   versions:rows.map(row=>Number(row.version)),
   };
+ }
+ async schemaVersions() {
+  const [identity,{rows}]=await Promise.all([
+   this.identity(),
+   this.pool.query<{version:number}>('SELECT version FROM birbcrew_ts.schema_versions ORDER BY version'),
+  ]);
+  return {...identity,versions:rows.map(row=>Number(row.version))};
  }
  private async initializeFenceImpl() {const {control:c}=await this.status();if(c.phase!=='active') throw new Error('Initialize only an active installation');await this.fence.initialize(c.installation,c.instance);}
  /** Durable write barrier is established BEFORE teardown. Running requests cannot

@@ -18,6 +18,7 @@ import { JobEpisodes } from "../../src/service/job-episodes.ts";
 import { JobNotifications } from "../../src/service/job-notifications.ts";
 import { JobPhysicalStarts } from "../../src/service/job-physical-start.ts";
 import { JobWatch } from "../../src/service/job-watch.ts";
+import { jobWatchPolicy } from "../../src/service/job-watch-contract.ts";
 import { JobWatchController } from "../../src/service/job-watch-controller.ts";
 import { JobWatchReconciler, temporalJobWatchWake } from "../../src/service/job-watch-reconciliation.ts";
 import { JobReconciler, temporalJobWake } from "../../src/service/job-reconciliation.ts";
@@ -457,14 +458,15 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
     const resetCycleId = (await f.store.transaction(db => watches.get(db, watchKey))).activeCycleId!;
     assert.ok(resetCycleId);
 
-    // 5. Start real Temporal codingWatch workflow on OPEN PR with one generous
-    // fixture-configured pollIntervalMs (1200ms), return controller.tick unchanged,
-    // and verify directly from Temporal workflow history that EVERY counted open-PR
-    // poll activity was scheduled after a real TIMER_FIRED event.
+    // 5. Start real Temporal codingWatch workflow on OPEN PR with a fixture-configured
+    // short poll policy (1200ms), return JobWatchController.tick UNMODIFIED, and verify
+    // directly from Temporal workflow history that EVERY counted open-PR poll activity
+    // was scheduled after a real TIMER_FIRED event.
     const proofPollIntervalMs = 1200;
+    const timedWatches = new JobWatch({ ...jobWatchPolicy, initialPollMs: proofPollIntervalMs, maximumPollMs: proofPollIntervalMs });
+    const timedWatchController = new JobWatchController(f.store, broker, timedWatches);
     currentCollection = jobWatchCollection.parse({ ...currentCollection, pollIntervalMs: proofPollIntervalMs });
     let openPollsRemaining = 2;
-    let firstActivityInitialized = false;
     const countedOpenPollActivityIds: string[] = [];
     onDispatch = (collection) => {
       if (openPollsRemaining === 0 && collection.feeds.pull.state === "open") {
@@ -481,34 +483,20 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
       return collection;
     };
 
+    // Place the initial poll deadline 2.5s ahead so Temporal schedules a real
+    // timer before the first counted open-PR poll, even under cold-start jitter.
+    await f.pool.query(
+      "UPDATE birbcrew_ts.job_watches SET next_poll_at=clock_timestamp()+interval '2500 milliseconds' WHERE watch_id=$1",
+      [watch.watchId]);
     let waitingTicks = 0;
-    const deferPoll = () => f.pool.query(
-      "UPDATE birbcrew_ts.job_watches SET next_poll_at=clock_timestamp()+($2::int * interval '1 millisecond') WHERE watch_id=$1",
-      [watch.watchId, proofPollIntervalMs]);
     const watchWorker = await Worker.create({
       connection: native, namespace: "default", taskQueue: jobWatchQueue,
       workflowsPath: fileURLToPath(new URL("../../src/service/job-watch-workflow.ts", import.meta.url)),
       maxConcurrentActivityTaskExecutions: 2,
       activities: {
         runWatchTick: async (input: unknown) => {
-          if (!firstActivityInitialized) {
-            firstActivityInitialized = true;
-            await deferPoll();
-            const currentWatch = await f.store.transaction(db => watches.get(db, watchKey));
-            waitingTicks++;
-            return { kind: "waiting" as const, revision: currentWatch.readSequence, delayMs: proofPollIntervalMs };
-          }
-          const result = await watchController.tick(input);
-          if (result.kind === "waiting") {
-            waitingTicks++;
-            // jobWatchPolicy.initialPollMs is 30s+; compress only the multi-second
-            // policy backoff to proofPollIntervalMs (1200ms) so real Temporal timers
-            // fire reliably with generous scheduling headroom inside the test timeout.
-            if (result.delayMs > proofPollIntervalMs) {
-              await deferPoll();
-              return { ...result, delayMs: proofPollIntervalMs };
-            }
-          }
+          const result = await timedWatchController.tick(input);
+          if (result.kind === "waiting") waitingTicks++;
           return result;
         },
       },

@@ -36,7 +36,7 @@ test("local restore drill covers revoked devices, post-RPO GitHub quarantine, un
 
   // Seed an active PR watch, queued repair cycle, and prior open recovery card
   // on job 1 before capture so restore activation proves cleanup by exact ID.
-  const { watchId: priorWatchId, cycleId: priorCycleId, registration } = await seedOpenWatchWithQueuedCycle(f.pool, {
+  const { watchId: priorWatchId, cycleId: priorCycleId, registration, headSha: priorSha } = await seedOpenWatchWithQueuedCycle(f.pool, {
     ownerId: f.key.ownerId, jobId: f.key.jobId, repository, authorizationDigest: bound.binding.scopeDigest,
   });
   const priorCardId = randomUUID(), priorOpId = randomUUID();
@@ -65,17 +65,18 @@ test("local restore drill covers revoked devices, post-RPO GitHub quarantine, un
   await restore.recovery.bindRestoredHistory(history, async () => history.observations);
 
   // 4. Simulate post-backup GitHub push + extra draft PR for job 1 (alongside
-  // its already-captured PR 17 from the pre-capture watch) and a lost post-RPO job.
-  const lostJobId = randomUUID(), priorSha = "a".repeat(40), postRpoSha = "d".repeat(40), stamp = "2026-12-08T12:00:00Z";
+  // its already-captured PR derived directly from the seeded watch) and a lost post-RPO job.
+  const lostJobId = randomUUID(), postRpoSha = "d".repeat(40), stamp = "2026-12-08T12:00:00Z";
+  const seededPull = registration.binding.registration;
   const principal = { id: 1, login: "owned-fixture" };
-  const facts = { id: 2, full_name: "owned-fixture/repository", html_url: "https://github.com/owned-fixture/repository", default_branch: "main" };
+  const facts = { id: seededPull.repositoryId, full_name: "owned-fixture/repository", html_url: "https://github.com/owned-fixture/repository", default_branch: "main" };
   const capturedPull = githubCompactPullFor({
-    id: 4321, number: 17, node_id: "PR_prior", state: "open", draft: true, title: "Captured pre-backup draft", body: "", user: principal,
+    id: seededPull.id, number: seededPull.number, node_id: seededPull.nodeId, state: "open", draft: true, title: "Captured pre-backup draft", body: "", user: principal,
     head: { ref: `codex/crew-${f.key.jobId}`, sha: priorSha, repo: facts }, base: { ref: "main", sha: "b".repeat(40), repo: facts },
-    html_url: `${facts.html_url}/pull/17`, created_at: stamp, updated_at: stamp, merged_at: null,
+    html_url: `${facts.html_url}/pull/${seededPull.number}`, created_at: stamp, updated_at: stamp, merged_at: null,
   });
   const plan = [{
-    repository, repositoryId: 2, principalId: 1,
+    repository, repositoryId: seededPull.repositoryId, principalId: 1,
     jobs: [{
       jobId: f.key.jobId, branch: `codex/crew-${f.key.jobId}`, commit: priorSha,
       pulls: [{

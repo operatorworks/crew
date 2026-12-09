@@ -416,6 +416,19 @@ await assert.rejects(f.verifyOwner(${JSON.stringify(selected.installationId)},${
       const reachable=await source.vm.exec(['/usr/bin/cat','/proc/sys/kernel/random/boot_id']);assert.equal(reachable.exitCode,0);
       const held=await vm.exec(['/usr/lib/postgresql/16/bin/psql','-X','-At','--dbname=crew_capture_live','--command=SELECT phase FROM birbcrew_ts.recovery_control']);
       assert.equal(held.exitCode,0);assert.equal(held.stdout.trim(),'restored');
+      const assertTargetClosed = async (message: string) => {
+        const probe = [
+          "import importlib.util, json",
+          "from pathlib import Path",
+          "d = json.loads(Path('/var/lib/crew/deployment.json').read_text())",
+          "s = importlib.util.spec_from_file_location('owned_closed', Path(d['release']) / 'deploy/vm/restore-databases.py')",
+          "m = importlib.util.module_from_spec(s)",
+          "s.loader.exec_module(m)",
+          "m.closed_target(d['installationId'])",
+        ].join("\n");
+        const closed = await vm.exec(['/usr/bin/python3', '-c', probe]);
+        assert.equal(closed.exitCode, 0, message);
+      };
       if(remoteQuarantine){
         assert.ok(remoteRecord);
         const helper=inputs.get('restore-remote.mjs');assert.ok(helper);
@@ -435,10 +448,7 @@ await assert.rejects(f.verifyOwner(${JSON.stringify(selected.installationId)},${
         const original=z.object({originalRemoteRefsAndPullsPreserved:z.literal(true),recordDigest:z.string()}).parse(JSON.parse(verified.stdout));
         assert.equal(original.recordDigest,observed.remoteRecordDigest);
         assert.deepEqual(await source.vm.fs.readFile('/opt/crew-owned-proof/post-rpo-remote.json'),remoteRecord);
-        const closed=await vm.exec(['/usr/bin/python3','-c',`import importlib.util,json
-from pathlib import Path
-d=json.loads(Path('/var/lib/crew/deployment.json').read_text());s=importlib.util.spec_from_file_location('owned_remote_closed',Path(d['release'])/'deploy/vm/restore-databases.py');m=importlib.util.module_from_spec(s);s.loader.exec_module(m);m.closed_target(d['installationId'])`]);
-        assert.equal(closed.exitCode,0,'Remote quarantine must retain consumer closure');
+        await assertTargetClosed('Remote quarantine must retain consumer closure');
         remoteQuarantineResult={...observed,originalSourceRemoteObjectsPreserved:true};
       }else{
         for(const name of ['restored-auth-fixture.json','post-rpo-device-revocation.json'])
@@ -447,10 +457,7 @@ d=json.loads(Path('/var/lib/crew/deployment.json').read_text());s=importlib.util
           {signal:AbortSignal.timeout(120000)});
         await writeFile(join(runDirectory,'restore-auth.log'),auth.stdout+'\n'+auth.stderr,{mode:0o600});assert.equal(auth.exitCode,0,'Inspect restore-auth.log');
         restoredCredentials=restoredAuthEvidence.parse(JSON.parse((await vm.fs.readFile('/opt/crew-owned-proof/restore-auth-evidence.json')).toString('utf8')));
-        const closed=await vm.exec(['/usr/bin/python3','-c',`import importlib.util,json
-  from pathlib import Path
-  d=json.loads(Path('/var/lib/crew/deployment.json').read_text());s=importlib.util.spec_from_file_location('owned_closed',Path(d['release'])/'deploy/vm/restore-databases.py');m=importlib.util.module_from_spec(s);s.loader.exec_module(m);m.closed_target(d['installationId'])`]);
-        assert.equal(closed.exitCode,0,'Consumers must remain closed after SQL activation');
+        await assertTargetClosed('Consumers must remain closed after SQL activation');
         const started=await vm.exec([deployment.runtime+'/node',deployment.release+'/tests/proof/ubuntu-systemd/restore-services.mjs','start'],
           {signal:AbortSignal.timeout(360000)});
         await writeFile(join(runDirectory,'restore-services-start.log'),started.stdout+'\n'+started.stderr,{mode:0o600});

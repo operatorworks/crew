@@ -28,6 +28,7 @@ NATIVE_HELPER_BINARIES = (
 DELEGATED_CONTROLLERS = ('cpu', 'cpuset', 'io', 'memory', 'pids')
 ROLLBACK_INHIBIT_REL = 'var/lib/crew/rollback/inhibit'
 ROLLBACK_ACTIVE_REL = 'var/lib/crew/rollback/active'
+ROLLBACK_INHIBIT_DROPIN = f'[Unit]\nConditionPathExists=!/{ROLLBACK_INHIBIT_REL}\n'.encode()
 CADDY_SERVICE_UNIT = 'crew-caddy.service'
 
 
@@ -333,7 +334,6 @@ def render_managed_files(templates: Path, release_path: Path, runtime_path: Path
     exec_unit = inventory['execution']['systemUnit']
     capture_backend_conditions = (b'[Unit]\nConditionPathExists=|!/var/lib/crew/backup-capture/inhibit\n'
                                   b'ConditionPathExists=|/run/crew-backup-capture/hold.env\n')
-    rollback_inhibit = f'[Unit]\nConditionPathExists=!/{ROLLBACK_INHIBIT_REL}\n'.encode()
     for name, role in roles['services'].items():
         if role['workspace']:
             put('etc/systemd/system/' + name + '.d/workspace-filesystem.conf',
@@ -343,7 +343,7 @@ def render_managed_files(templates: Path, release_path: Path, runtime_path: Path
                 capture_backend_conditions if role['role'] in {'backend', 'temporal', 'execution', 'storage'}
                 else b'[Unit]\nConditionPathExists=!/var/lib/crew/backup-capture/inhibit\n')
         if role['role'] != 'storage':
-            put('etc/systemd/system/' + name + '.d/rollback-inhibit.conf', rollback_inhibit)
+            put('etc/systemd/system/' + name + '.d/rollback-inhibit.conf', ROLLBACK_INHIBIT_DROPIN)
         if role['role'] == 'storage':
             put('etc/systemd/system/' + name + '.d/consumer-order.conf',
                 ('[Unit]\nBefore=' + ' '.join(stopped_units(inventory)) + '\n').encode())
@@ -355,7 +355,7 @@ def render_managed_files(templates: Path, release_path: Path, runtime_path: Path
         (templates / 'crew-docker.user-unit').read_text().replace('/opt/crew/runtime/bin', str(runtime_path)).encode())
     put(f'etc/systemd/system/{exec_unit}.d/crew-delegate.conf',
         capture_backend_conditions + f'[Service]\nDelegate={" ".join(DELEGATED_CONTROLLERS)}\n'.encode())
-    put(f'etc/systemd/system/{exec_unit}.d/rollback-inhibit.conf', rollback_inhibit)
+    put(f'etc/systemd/system/{exec_unit}.d/rollback-inhibit.conf', ROLLBACK_INHIBIT_DROPIN)
     put('etc/crew/public/service-inventory.json', (json.dumps(inventory, sort_keys=True, indent=2) + '\n').encode())
     put('etc/apparmor.d/crew-rootlesskit', f'''abi <abi/4.0>,
 include <tunables/global>

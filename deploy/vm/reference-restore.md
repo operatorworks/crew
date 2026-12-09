@@ -349,36 +349,24 @@ node /opt/crew/releases/COMMIT/src/service/recovery-cli.ts \
   /etc/crew/remote-inventory-plan.json /etc/crew/remote-review.json
 ```
 
-Inspect the latest non-invalidated inventory receipt for the current acceptance
-(which lists each repository's observed `issues` — `kind`, `identity`, `reason`,
-and candidate `jobIds`, with `jobIds: []` for unattributed objects — rather than
-listing clean matched branches/PRs) directly as the operator role via a private
-read-only SQL query:
+Inspect the current non-stale inventory receipt for this acceptance (using the
+exact same `latestInventoryAndReview` staleness, invalidation-marker, and
+`bindingDigest` checks enforced by `review-github` and `resume`) via the
+operator CLI, writing the full receipt to a Root-owned mode-0600 private path
+while printing only a non-sensitive summary to standard output:
 
 ```sh
-psql "$BIRBCREW_OPERATOR_DATABASE_URL" -Atc \
-  "SELECT CASE
-     WHEN latest_rev.status='invalidated'
-       AND jsonb_array_length(r.github_inventories) <= (latest_rev.receipt->>'inventoryCountBefore')::int
-     THEN jsonb_build_object('stale', true)
-     ELSE r.github_inventories->-1
-   END
-   FROM birbcrew_ts.recovery_runs r
-   JOIN birbcrew_ts.recovery_control c ON c.generation=r.generation
-   LEFT JOIN LATERAL (
-     SELECT status, receipt FROM birbcrew_ts.recovery_github_reviews
-     WHERE generation=r.generation AND acceptance_key=c.accepted_restore_key
-     ORDER BY review_id DESC LIMIT 1
-   ) latest_rev ON true
-   WHERE c.singleton AND c.phase='restored'
-     AND jsonb_array_length(r.github_inventories) > 0
-     AND (r.github_inventories->-1)->>'acceptanceKey'=c.accepted_restore_key"
+node /opt/crew/releases/COMMIT/src/service/recovery-cli.ts \
+  inventory-github-status /etc/crew/restore-operator.mjs \
+  /etc/crew/remote-inventory-current.json
 ```
 
-If this query returns `{"stale":true}` or empty output (or if repository bindings
-changed since the receipt was written), run a fresh complete `inventory-github`
+When `status` is `"absent"` or `"stale"`, run a fresh complete `inventory-github`
 before reviewing or submitting (stale pre-failure or binding-mismatched receipts
-are refused by `review-github` and `resume`).
+are refused by `review-github` and `resume`). When `status` is `"current"`,
+`/etc/crew/remote-inventory-current.json` lists each repository's observed
+`issues` (`kind`, `identity`, `reason`, and candidate `jobIds`, with `jobIds: []`
+for unattributed objects — rather than listing clean matched branches/PRs).
 Compare those observed repository issues against `/etc/crew/remote-review.json`
 (which contains the exact `inventoryDigest`, `quarantinedJobs`, and
 `acknowledgedUnmatchedIssues` computed by the service; for any unattributed

@@ -15,10 +15,10 @@ type Broker=Pick<JobBrokerClient,"watchDispatch"|"watchStatus"|"watchRetire"|"wa
 /** Every tick reconciles the saved read and its cleanup before reserving more
  * work. Waiting is a workflow timer; it holds no coding activity or model slot. */
 export class JobWatchController {
-  private readonly watches=new JobWatch();
+  private readonly watches:JobWatch;
   private readonly store:Store;
   private readonly broker:Broker;
-  constructor(store:Store,broker:Broker){this.store=store;this.broker=broker;}
+  constructor(store:Store,broker:Broker,watches=new JobWatch()){this.store=store;this.broker=broker;this.watches=watches;}
   async tick(input:unknown):Promise<JobWatchTickResult>{
     const key=jobWatchKey.parse(input),schedule=await this.store.transaction(db=>this.watches.schedule(db,key));
     const waiting=async(delayMs:number):Promise<JobWatchTickResult>=>({kind:"waiting",
@@ -56,7 +56,7 @@ export class JobWatchController {
         result=await this.broker.watchDispatch(target);
       }
       if(result.kind==="pending")return waiting(1000);
-      await completeWatchRead({store:this.store,broker:this.broker,target,result});
+      await completeWatchRead({store:this.store,broker:this.broker,target,result,watches:this.watches});
       return waiting(250);
     }catch(error){
       if(error instanceof BrokerClientRefused && error.code==="broker_busy")return waiting(1000);

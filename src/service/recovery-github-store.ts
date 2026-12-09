@@ -10,6 +10,7 @@ import {
   recoveryGitHubIssue,
   recoveryGitHubMaxAcknowledgedIssues,
   recoveryGitHubMaxQuarantinedJobs,
+  recoveryGitHubPrivateFileBytes,
   recoveryGitHubQuarantinedIssue,
   recoveryGitHubReviewInput,
   recoveryUuid,
@@ -20,10 +21,9 @@ import { RecoveryRefusedError } from "./recovery-fence.ts";
 // Conservative compact-JSON limits mirrored against SQL CHECK bounds in
 // 151-recovery-github-review.sql (8 MiB / 12800 issues on job_restore_quarantines,
 // 8 MiB per inventory element, and 8 MiB on recovery_github_reviews.receipt) and
-// the 6 MiB private review/plan file limit passed to readReferencePrivateJson.
+// recoveryGitHubPrivateFileBytes (6 MiB) for private review/plan JSON files.
 const perJobIssueByteLimit = 6 * 1024 ** 2;
 const inventoryReceiptByteLimit = 6 * 1024 ** 2;
-const reviewDraftByteLimit = 6 * 1024 ** 2;
 const reviewReceiptByteLimit = 6 * 1024 ** 2;
 const binding = z.object({ jobId: recoveryUuid, repository: githubRepositorySchema });
 const receipt = z.strictObject({
@@ -201,9 +201,9 @@ function buildReviewArtifacts(latest: z.infer<typeof receipt>, analysis: ReturnT
     scope: "quarantine_affected_jobs_only",
   });
   // Apply each storage boundary to the exact representation it receives:
-  // draft+newline for readReferencePrivateJson (6 MiB) and stored JSON for
-  // recovery_github_reviews.receipt (8 MiB SQL CHECK with headroom).
-  if (Buffer.byteLength(JSON.stringify(draft) + "\n") > reviewDraftByteLimit) return null;
+  // draft+newline for readReferencePrivateJson (recoveryGitHubPrivateFileBytes)
+  // and stored JSON for recovery_github_reviews.receipt (8 MiB SQL CHECK with headroom).
+  if (Buffer.byteLength(JSON.stringify(draft) + "\n") > recoveryGitHubPrivateFileBytes) return null;
   if (Buffer.byteLength(JSON.stringify(stored)) > reviewReceiptByteLimit) return null;
   return { draft, stored };
 }
@@ -346,6 +346,18 @@ export async function recordRecoveryGitHubReview(pool: Pool, acceptanceKey: stri
     [acceptanceKey, latestDigest, valueDigest, JSON.stringify(value)]);
   if (changed.rowCount !== 1) return refuseReview();
   return result;
+}
+
+export async function inspectRecoveryGitHubInventory(pool: Pool, acceptanceKey: string) {
+  const state = await latestInventoryAndReview(pool, acceptanceKey);
+  if (state.kind !== "current") return { status: state.kind } as const;
+  const { latest, latestDigest, review } = state;
+  return {
+    status: "current" as const,
+    inventoryDigest: latestDigest,
+    reviewed: review !== null && review.inventoryDigest === latestDigest,
+    receipt: latest,
+  };
 }
 
 export async function requireRecoveryGitHubInventory(pool: Pool, acceptanceKey: string): Promise<RestoredGitHubActivation> {

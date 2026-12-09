@@ -24,6 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from release_layout import (
     CADDY_SERVICE_UNIT,
     ROLLBACK_ACTIVE_REL as ACTIVE_REL,
+    ROLLBACK_INHIBIT_DROPIN,
     ROLLBACK_INHIBIT_REL as INHIBIT_REL,
     assert_gh_owned,
     build_deployment_manifest,
@@ -46,15 +47,21 @@ from service_inventory import installed_inventory, stopped_units
 SYSTEM_BIN_DIRS = {Path('/bin').resolve(), Path('/usr/bin').resolve(), Path('/sbin').resolve(), Path('/usr/sbin').resolve()}
 NON_RESTARTABLE_ROLES = {'maintenance', 'operator'}
 ALLOWED_PG_QUERY_PARAMS = {'host', 'port', 'user', 'dbname', 'sslmode'}
-PHASE_COMMIT = {
-    'prepared': 'from',
-    'abort_restarted': 'from',
-    'aborted': 'from',
-    'cutover_started': 'either',
-    'cutover_published': 'to',
-    'services_activated': 'to',
-    'completed': 'to',
+# Single phase table governing commit binding, abortability, and execute resumability.
+PHASE_META = {
+    'prepared': {'commit': 'from', 'abortable': True, 'executable': True},
+    'abort_restarted': {'commit': 'from', 'abortable': True, 'executable': False},
+    'aborted': {'commit': 'from', 'abortable': False, 'executable': False},
+    'cutover_started': {'commit': 'either', 'abortable': False, 'executable': True},
+    'cutover_published': {'commit': 'to', 'abortable': False, 'executable': True},
+    'services_activated': {'commit': 'to', 'abortable': False, 'executable': True},
+    'completed': {'commit': 'to', 'abortable': False, 'executable': False},
 }
+
+
+def companion_timer(unit: str) -> str | None:
+    """Derive the systemd companion timer name for a .service unit."""
+    return f'{unit[:-8]}.timer' if unit.endswith('.service') else None
 
 
 class RollbackExecutionError(RuntimeError):
@@ -94,7 +101,7 @@ def release_temporal_version(release: Path) -> str:
     return str(pins['tools']['temporal']['version'])
 
 
-def query_applied_schemas_psql(psql: Path, database_url: str, expected_installation_id: str) -> list[int]:
+def query_applied_schemas_psql(psql: Path, database_url: str) -> dict:
     parsed = urlparse(database_url)
     if parsed.scheme not in {'postgres', 'postgresql'}:
         raise ValueError('Database URL must use postgres:// or postgresql://')
@@ -191,7 +198,8 @@ def inventory_services_and_timers(inventory: dict, managed_files: dict[str, str]
         role = item.get('role')
         if not isinstance(unit, str) or not isinstance(role, str):
             continue
-        is_timer_triggered = unit.endswith('.service') and f'{unit[:-8]}.timer' in timer_set
+        timer_name = companion_timer(unit)
+        is_timer_triggered = timer_name is not None and timer_name in timer_set
         if role in NON_RESTARTABLE_ROLES or (role == 'auxiliary' and is_timer_triggered):
             non_restartable.add(unit)
             if unit not in services:
@@ -461,14 +469,14 @@ def load_existing_rollback_record(root: Path, rollback_id: str, deployment: dict
     stop_services = existing.get('sourceStopServices')
     if not isinstance(stop_services, list) or not stop_services:
         raise ValueError('Existing execute rollback record is missing sourceStopServices')
-    binding = PHASE_COMMIT.get(phase)
-    if binding is None:
+    meta = PHASE_META.get(phase)
+    if meta is None:
         raise ValueError(f'Unknown rollback phase in manifest: {phase}')
     allowed_commits = {
         'from': {from_commit},
         'to': {to_commit},
         'either': {from_commit, to_commit},
-    }[binding]
+    }[meta['commit']]
     if current_commit not in allowed_commits:
         raise ValueError('Existing rollback phase does not match installed deployment commit')
     return manifest_path, existing
@@ -509,7 +517,7 @@ def create_stage_record(root: Path, rollback_id: str, deployment: dict, target_c
 
 def create_execute_record(root: Path, rollback_id: str, deployment: dict, target_commit: str, compat: dict,
                           *, stop_services: list[str], extra_units: list[str], source_timers: list[str],
-                          active_services: list[str], active_timers: list[str],
+                          extra_timers: list[str], active_services: list[str], active_timers: list[str],
                           instance_id: str | None = None, system_identifier: str | None = None) -> tuple[Path, dict]:
     if not stop_services:
         raise ValueError('Rollback execute record requires a non-empty sourceStopServices list')
@@ -524,6 +532,7 @@ def create_execute_record(root: Path, rollback_id: str, deployment: dict, target
         'extraUnits': list(extra_units),
         'extraInhibitDropins': [],
         'sourceTimers': list(source_timers),
+        'extraTimers': list(extra_timers),
         'activeServicesBeforeStop': list(active_services),
         'activeTimersBeforeStop': list(active_timers),
         'sourceManagedFiles': dict(deployment['managedFiles']),
@@ -532,29 +541,25 @@ def create_execute_record(root: Path, rollback_id: str, deployment: dict, target
     return manifest_path, record
 
 
-EXTRA_INHIBIT_CONTENT = b'[Unit]\nConditionPathExists=!/var/lib/crew/rollback/inhibit\n'
-
-
-def install_extra_unit_inhibits(root: Path, manifest_path: Path, record: dict) -> bool:
-    """Install temporary startup-inhibit drop-ins for explicit --units extra services lacking release-managed inhibits."""
+def install_extra_unit_inhibits(root: Path, manifest_path: Path, record: dict) -> list[str]:
+    """Persist planned drop-in paths before writing and reconcile every temporary startup-inhibit drop-in."""
     source_managed = record.get('sourceManagedFiles') or {}
-    dropins = list(record.get('extraInhibitDropins', []))
-    added = False
+    planned = list(record.get('extraInhibitDropins', []))
     for unit in record.get('extraUnits', []):
         if not unit.endswith('.service'):
             continue
         if f'etc/systemd/system/{unit}.d/rollback-inhibit.conf' in source_managed:
             continue
         rel = f'etc/systemd/system/{unit}.d/99-crew-rollback-inhibit.conf'
-        parent = write_managed_file(root, rel, EXTRA_INHIBIT_CONTENT, 0o644)
-        sync_dir(parent)
-        if rel not in dropins:
-            dropins.append(rel)
-            added = True
-    if added:
-        record['extraInhibitDropins'] = dropins
+        if rel not in planned:
+            planned.append(rel)
+    if planned != record.get('extraInhibitDropins', []):
+        record['extraInhibitDropins'] = planned
         write_rollback_record(manifest_path, record)
-    return added
+    for rel in planned:
+        parent = write_managed_file(root, rel, ROLLBACK_INHIBIT_DROPIN, 0o644)
+        sync_dir(parent)
+    return planned
 
 
 def remove_extra_unit_inhibits(root: Path, manifest_path: Path, record: dict) -> bool:
@@ -578,31 +583,62 @@ def remove_extra_unit_inhibits(root: Path, manifest_path: Path, record: dict) ->
     return removed_any
 
 
+def release_startup_inhibit(root: Path, systemctl: Path, manifest_path: Path, record: dict, rollback_id: str, *, force_reload: bool = False) -> None:
+    """Remove extra inhibit drop-ins, reload systemd while inhibit is still active when needed, then clear inhibit."""
+    removed_extra = remove_extra_unit_inhibits(root, manifest_path, record)
+    if force_reload or removed_extra:
+        subprocess.run([str(systemctl), 'daemon-reload'], check=True, timeout=60)
+    clear_rollback_inhibit(root, rollback_id)
+
+
+def hold_state(operator_node: Path, operator_release: Path, operator_module: Path, record: dict) -> str:
+    """Verify operator DB identity and classify the maintenance hold as 'ours', 'foreign', or 'open'."""
+    status = run_recovery_cli(operator_node, operator_release, 'maintenance-status', operator_module)
+    verify_operator_installation(
+        status,
+        record['installationId'],
+        expected_instance_id=record.get('instanceId'),
+        expected_system_identifier=record.get('systemIdentifier'),
+    )
+    if status.get('phase') != 'held':
+        return 'open'
+    return 'ours' if status.get('holdId') == record['maintenanceHoldId'] else 'foreign'
+
+
+def reconcile_hold_release(
+    operator_node: Path,
+    operator_release: Path,
+    operator_module: Path,
+    record: dict,
+    *,
+    before_release=None,
+) -> str:
+    """Release this rollback's hold only if it still owns the DB hold, optionally running a pre-release hook first."""
+    state = hold_state(operator_node, operator_release, operator_module, record)
+    if state == 'ours':
+        if before_release is not None:
+            before_release()
+        run_recovery_cli(operator_node, operator_release, 'maintenance-release', operator_module, record['maintenanceHoldId'])
+    return state
+
+
 def stop_and_verify_writers(root: Path, systemctl: Path, operator_node: Path, operator_release: Path,
                             operator_module: Path, target_release: Path, rollback_id: str,
                             hold_id: str, manifest_path: Path, record: dict,
                             extra_units: list[str] | None = None) -> None:
     """Acquire/confirm maintenance hold, publish reboot inhibit, stop all writers, and re-verify live schemas."""
     stop_all: list[str] = []
-    companion_timers = [
-        f'{u[:-8]}.timer' for u in record.get('extraUnits', [])
-        if u.endswith('.service')
-    ]
-    for unit in [*record['sourceTimers'], *companion_timers, *record['sourceStopServices'], *(extra_units or [])]:
+    for unit in [*record['sourceTimers'], *record.get('extraTimers', []), *record['sourceStopServices'], *(extra_units or [])]:
         if unit not in stop_all:
             stop_all.append(unit)
     # Verify operator database identity (installation + active instance/cluster)
     # and reserve durable host ownership BEFORE attempting maintenance-begin.
-    status_before = run_recovery_cli(operator_node, operator_release, 'maintenance-status', operator_module)
-    verify_operator_installation(
-        status_before,
-        record['installationId'],
-        expected_instance_id=record.get('instanceId'),
-        expected_system_identifier=record.get('systemIdentifier'),
-    )
+    hold_state(operator_node, operator_release, operator_module, record)
     set_rollback_active(root, rollback_id)
     run_recovery_cli(operator_node, operator_release, 'maintenance-begin', operator_module, hold_id, 'rollback')
     set_rollback_inhibit(root, rollback_id)
+    # Always reload systemd before stopping writers whenever temporary extra
+    # drop-ins exist so a prior failed daemon-reload is never skipped on retry.
     if install_extra_unit_inhibits(root, manifest_path, record):
         subprocess.run([str(systemctl), 'daemon-reload'], check=True, timeout=60)
     to_stop: list[str] = []
@@ -657,29 +693,6 @@ def start_and_verify_units(systemctl: Path, start_units: list[str]) -> None:
         if time.monotonic() >= deadline:
             raise RuntimeError(f'Units did not become active after start: {", ".join(inactive)}')
         time.sleep(0.5)
-
-
-def reconcile_hold_release(
-    operator_node: Path,
-    operator_release: Path,
-    operator_module: Path,
-    hold_id: str,
-    expected_installation_id: str,
-    *,
-    expected_instance_id: str | None = None,
-    expected_system_identifier: str | None = None,
-) -> dict:
-    """Release hold_id only if the operator DB matches installation/instance/cluster and hold_id is still active."""
-    status = run_recovery_cli(operator_node, operator_release, 'maintenance-status', operator_module)
-    verify_operator_installation(
-        status,
-        expected_installation_id,
-        expected_instance_id=expected_instance_id,
-        expected_system_identifier=expected_system_identifier,
-    )
-    if status.get('phase') == 'held' and status.get('holdId') == hold_id:
-        run_recovery_cli(operator_node, operator_release, 'maintenance-release', operator_module, hold_id)
-    return status
 
 
 def main() -> None:
@@ -741,35 +754,26 @@ def main() -> None:
             if record['phase'] == 'aborted':
                 print(json.dumps({'status': 'already_aborted', 'rollbackId': rollback_id, 'manifest': str(manifest_path)}))
                 return
-            if record['phase'] not in {'prepared', 'abort_restarted'}:
+            if not PHASE_META[record['phase']]['abortable']:
                 raise ValueError(f'Cannot abort rollback after cutover started (phase={record["phase"]})')
             operator_release, operator_node = operator_paths(root, record['fromCommit'])
             start_units = [*reversed(record.get('activeServicesBeforeStop', [])), *record.get('activeTimersBeforeStop', [])]
             if record['phase'] == 'prepared':
-                status = run_recovery_cli(operator_node, operator_release, 'maintenance-status', args.operator_module)
-                verify_operator_installation(
-                    status,
-                    record['installationId'],
-                    expected_instance_id=record.get('instanceId'),
-                    expected_system_identifier=record.get('systemIdentifier'),
-                )
-                if status.get('phase') == 'held' and status.get('holdId') != record['maintenanceHoldId']:
+                if hold_state(operator_node, operator_release, args.operator_module, record) == 'foreign':
                     raise ValueError('Cannot abort while another maintenance hold owns the installation')
-                if remove_extra_unit_inhibits(root, manifest_path, record):
-                    subprocess.run([str(args.systemctl), 'daemon-reload'], check=True, timeout=60)
-                clear_rollback_inhibit(root, rollback_id)
+                release_startup_inhibit(root, args.systemctl, manifest_path, record, rollback_id)
                 start_and_verify_units(args.systemctl, start_units)
                 record['phase'] = 'abort_restarted'
                 record['restartedUnits'] = start_units
                 write_rollback_record(manifest_path, record)
-            if remove_extra_unit_inhibits(root, manifest_path, record):
-                subprocess.run([str(args.systemctl), 'daemon-reload'], check=True, timeout=60)
-            clear_rollback_inhibit(root, rollback_id)
             reconcile_hold_release(
-                operator_node, operator_release, args.operator_module, record['maintenanceHoldId'], record['installationId'],
-                expected_instance_id=record.get('instanceId'),
-                expected_system_identifier=record.get('systemIdentifier'),
+                operator_node, operator_release, args.operator_module, record,
+                before_release=lambda: (
+                    release_startup_inhibit(root, args.systemctl, manifest_path, record, rollback_id),
+                    start_and_verify_units(args.systemctl, record.get('restartedUnits', start_units)),
+                ),
             )
+            release_startup_inhibit(root, args.systemctl, manifest_path, record, rollback_id)
             clear_rollback_active(root, rollback_id)
             record['phase'] = 'aborted'
             write_rollback_record(manifest_path, record)
@@ -803,22 +807,16 @@ def main() -> None:
                     expected_instance_id=expected_instance_id,
                     expected_system_identifier=expected_system_identifier,
                 )
-            elif args.database_url_file is not None:
-                psql_payload = query_applied_schemas_psql(args.psql, read_private_database_url(args.database_url_file), deployment['installationId'])
-                applied, _, _ = parse_verified_schema_versions(
-                    psql_payload, deployment['installationId'],
-                    expected_instance_id=expected_instance_id,
-                    expected_system_identifier=expected_system_identifier,
-                )
-            elif os.environ.get('BIRBCREW_DATABASE_URL'):
-                psql_payload = query_applied_schemas_psql(args.psql, os.environ['BIRBCREW_DATABASE_URL'], deployment['installationId'])
-                applied, _, _ = parse_verified_schema_versions(
-                    psql_payload, deployment['installationId'],
-                    expected_instance_id=expected_instance_id,
-                    expected_system_identifier=expected_system_identifier,
-                )
             else:
-                raise ValueError('Live check/stage requires --operator-module, --database-url-file, BIRBCREW_DATABASE_URL, or --applied-schemas')
+                db_url = read_private_database_url(args.database_url_file) if args.database_url_file is not None else os.environ.get('BIRBCREW_DATABASE_URL')
+                if not db_url:
+                    raise ValueError('Live check/stage requires --operator-module, --database-url-file, BIRBCREW_DATABASE_URL, or --applied-schemas')
+                psql_payload = query_applied_schemas_psql(args.psql, db_url)
+                applied, _, _ = parse_verified_schema_versions(
+                    psql_payload, deployment['installationId'],
+                    expected_instance_id=expected_instance_id,
+                    expected_system_identifier=expected_system_identifier,
+                )
             compat = check_compatibility(current_release, target_release, applied)
             if not compat['compatible']:
                 raise RollbackRefused({'status': 'refused', 'fromCommit': from_commit, 'toCommit': args.target_commit, **compat})
@@ -869,15 +867,18 @@ def main() -> None:
                 missing = [u for u in required_services if u not in requested]
                 if missing:
                     raise ValueError(f'Requested --units omits required inventory writers: {", ".join(missing)}')
-                stop_services = requested
-                explicit_extra_units = [u for u in requested if u not in required_services]
+                stop_services = [u for u in requested if not u.endswith('.timer')]
+                explicit_extra_units = [u for u in stop_services if u not in required_services]
+                explicit_extra_timers = [u for u in requested if u.endswith('.timer') and u not in source_timers]
             else:
                 stop_services = required_services
                 explicit_extra_units = []
-            extra_companion_timers = [
-                f'{u[:-8]}.timer' for u in explicit_extra_units
-                if u.endswith('.service') and f'{u[:-8]}.timer' not in source_timers
-            ]
+                explicit_extra_timers = []
+            extra_companion_timers = list(explicit_extra_timers)
+            for unit in explicit_extra_units:
+                timer = companion_timer(unit)
+                if timer and timer not in source_timers and timer not in extra_companion_timers:
+                    extra_companion_timers.append(timer)
             all_tracked_timers = [*source_timers, *extra_companion_timers]
             active_services_now = [
                 svc for svc in stop_services
@@ -890,8 +891,8 @@ def main() -> None:
             ]
             manifest_path, record = create_execute_record(
                 root, rollback_id, deployment, args.target_commit, compat,
-                stop_services=stop_services, extra_units=explicit_extra_units, source_timers=all_tracked_timers,
-                active_services=active_services_now, active_timers=active_timers_now,
+                stop_services=stop_services, extra_units=explicit_extra_units, source_timers=source_timers,
+                extra_timers=extra_companion_timers, active_services=active_services_now, active_timers=active_timers_now,
                 instance_id=observed_instance_id, system_identifier=observed_system_id,
             )
 
@@ -911,7 +912,7 @@ def main() -> None:
                 'runtimeQualified': bool(deployment.get('runtimeQualified', False)),
             }))
             return
-        if record['phase'] in {'aborted', 'abort_restarted'}:
+        if not PHASE_META[record['phase']]['executable']:
             raise ValueError('Cannot execute an aborting or aborted rollback ID; finish abort or choose a fresh --rollback-id')
 
         removed: list[str] = []
@@ -959,9 +960,7 @@ def main() -> None:
                     subprocess.run([str(args.apparmor_parser), '-r', str(apparmor_profile)], check=True, timeout=60)
                 # Reload systemd units WHILE the reboot-safe inhibit still blocks
                 # service startup; clear inhibit only right before starting targets.
-                remove_extra_unit_inhibits(root, manifest_path, record)
-                subprocess.run([str(args.systemctl), 'daemon-reload'], check=True, timeout=60)
-                clear_rollback_inhibit(root, rollback_id)
+                release_startup_inhibit(root, args.systemctl, manifest_path, record, rollback_id, force_reload=True)
 
                 assert target_inventory is not None
                 target_services, target_timers, target_non_restartable = inventory_services_and_timers(target_inventory, next_deployment['managedFiles'])
@@ -988,7 +987,11 @@ def main() -> None:
                     if unit not in target_non_restartable
                     and (unit in active_service_set or (bool(active_service_set) and unit not in source_service_set))
                 ] + extra_active_services
-                timers_to_restart = [t for t in record.get('activeTimersBeforeStop', []) if t in target_timers]
+                extra_timer_set = set(record.get('extraTimers', []))
+                timers_to_restart = [
+                    t for t in record.get('activeTimersBeforeStop', [])
+                    if t in target_timers or (t in extra_timer_set and t not in retired_source_units)
+                ]
                 start_units = [*start_services, *timers_to_restart]
                 start_and_verify_units(args.systemctl, start_units)
 
@@ -1009,20 +1012,13 @@ def main() -> None:
             # the recorded restart set before releasing the hold so disabled-at-boot
             # services are guaranteed active. If the hold was already released (e.g.
             # open or owned by a newer backup hold), do not touch systemd.
-            status_before_release = run_recovery_cli(operator_node, operator_release, 'maintenance-status', args.operator_module)
-            verify_operator_installation(
-                status_before_release,
-                record['installationId'],
-                expected_instance_id=record.get('instanceId'),
-                expected_system_identifier=record.get('systemIdentifier'),
+            reconcile_hold_release(
+                operator_node, operator_release, args.operator_module, record,
+                before_release=lambda: (
+                    release_startup_inhibit(root, args.systemctl, manifest_path, record, rollback_id),
+                    start_and_verify_units(args.systemctl, [*record.get('restartedServices', []), *record.get('restartedTimers', [])]),
+                ),
             )
-            if status_before_release.get('phase') == 'held' and status_before_release.get('holdId') == hold_id:
-                if remove_extra_unit_inhibits(root, manifest_path, record):
-                    subprocess.run([str(args.systemctl), 'daemon-reload'], check=True, timeout=60)
-                clear_rollback_inhibit(root, rollback_id)
-                recorded_start_units = [*record.get('restartedServices', []), *record.get('restartedTimers', [])]
-                start_and_verify_units(args.systemctl, recorded_start_units)
-                run_recovery_cli(operator_node, operator_release, 'maintenance-release', args.operator_module, hold_id)
             clear_rollback_active(root, rollback_id)
             record['phase'] = 'completed'
             write_rollback_record(manifest_path, record)
