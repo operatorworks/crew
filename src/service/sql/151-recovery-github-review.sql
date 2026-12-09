@@ -47,6 +47,14 @@ CREATE TABLE birbcrew_ts.job_restore_quarantines (
 CREATE UNIQUE INDEX job_restore_quarantines_active ON birbcrew_ts.job_restore_quarantines(job_id)
   WHERE resolved_at IS NULL AND superseded_at IS NULL;
 
+CREATE FUNCTION birbcrew_ts.job_restore_quarantined(target_job_id uuid) RETURNS boolean
+LANGUAGE sql STABLE SET search_path=pg_catalog,birbcrew_ts,pg_temp AS $$
+  SELECT EXISTS(
+    SELECT 1 FROM birbcrew_ts.job_restore_quarantines
+    WHERE job_id=target_job_id AND resolved_at IS NULL AND superseded_at IS NULL
+  );
+$$;
+
 CREATE FUNCTION birbcrew_ts.guard_job_restore_quarantine() RETURNS trigger
 LANGUAGE plpgsql SET search_path=pg_catalog,birbcrew_ts,pg_temp AS $$
 BEGIN

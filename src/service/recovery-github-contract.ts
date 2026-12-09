@@ -3,10 +3,10 @@ import { githubRepositorySchema, githubBranchSchema } from "@birbcrew/client/con
 import { githubCompactPull, githubPrincipal, githubRepositoryFacts } from "./job-github-contract.ts";
 
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
-const uuid = z.uuid().overwrite(value => value.toLowerCase());
+export const recoveryUuid = z.uuid().overwrite(value => value.toLowerCase());
 export const recoveryGitHubReference = z.object({ ref: z.string().startsWith("refs/heads/codex/crew-").max(512),
   object: z.object({ type: z.literal("commit"), sha: z.string().regex(/^[a-f0-9]{40}$/) }) });
-export const recoveryGitHubMarker = z.strictObject({ jobId: z.uuid(), operationId: z.uuid() });
+export const recoveryGitHubMarker = z.strictObject({ jobId: recoveryUuid, operationId: recoveryUuid });
 export const recoveryGitHubPull = z.strictObject({ pull: githubCompactPull,
   marker: recoveryGitHubMarker.nullable(), mentionsOwnership: z.boolean() });
 export const recoveryGitHubObservation = z.strictObject({ repository: githubRepositoryFacts, principal: githubPrincipal,
@@ -16,9 +16,9 @@ export const recoveryGitHubObservation = z.strictObject({ repository: githubRepo
  * write. Missing SQL operations do not imply that a remote effect is absent. */
 export const recoveryGitHubExpected = z.strictObject({ repository: githubRepositorySchema,
   repositoryId: z.int().positive().max(Number.MAX_SAFE_INTEGER), principalId: z.int().positive().max(Number.MAX_SAFE_INTEGER),
-  jobs: z.array(z.strictObject({ jobId: z.uuid(), branch: githubBranchSchema,
+  jobs: z.array(z.strictObject({ jobId: recoveryUuid, branch: githubBranchSchema,
     commit: z.string().regex(/^[a-f0-9]{40}$/).nullable(),
-    pulls: z.array(z.strictObject({ id: z.int().positive(), number: z.int().positive(), operationId: z.uuid(), contentDigest: digest })).max(100) }))
+    pulls: z.array(z.strictObject({ id: z.int().positive(), number: z.int().positive(), operationId: recoveryUuid, contentDigest: digest })).max(100) }))
     .max(1024).refine(jobs => new Set(jobs.map(job => job.jobId)).size === jobs.length)
     .refine(jobs => jobs.every(job => job.branch === `codex/crew-${job.jobId}`)) });
 
@@ -29,15 +29,16 @@ export const recoveryGitHubIssue = z.strictObject({
   kind: z.enum(["branch", "pull"]),
   identity: z.string().min(1).max(512),
   reason: z.enum(["unknown_or_changed", "missing"]),
-  jobIds: z.array(uuid).max(4),
+  jobIds: z.array(recoveryUuid).max(4),
 });
 
 export const recoveryGitHubQuarantinedIssue = recoveryGitHubIssue.extend({
   repository: githubRepositorySchema,
 });
 
+export const recoveryGitHubMaxAcknowledgedIssues = 12800;
 export const recoveryGitHubReviewInput = z.strictObject({
   inventoryDigest: digest,
-  quarantinedJobs: z.array(uuid).max(1024).refine(ids => new Set(ids).size === ids.length),
-  acknowledgedUnmatchedIssues: z.array(recoveryGitHubQuarantinedIssue).max(12800),
+  quarantinedJobs: z.array(recoveryUuid).max(1024).refine(ids => new Set(ids).size === ids.length),
+  acknowledgedUnmatchedIssues: z.array(recoveryGitHubQuarantinedIssue).max(recoveryGitHubMaxAcknowledgedIssues),
 });

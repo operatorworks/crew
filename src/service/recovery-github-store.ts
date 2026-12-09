@@ -3,13 +3,21 @@ import type { Pool, PoolClient } from "pg";
 import { githubRepositorySchema } from "@birbcrew/client/contract";
 import { canonicalDigest } from "./canonical-json.ts";
 import { githubRepositoryName } from "./job-github-contract.ts";
-import { recoveryGitHubPlan, recoveryGitHubObservation, recoveryGitHubIssue, recoveryGitHubQuarantinedIssue, recoveryGitHubReviewInput } from "./recovery-github-contract.ts";
+import {
+  recoveryGitHubPlan,
+  recoveryGitHubObservation,
+  recoveryGitHubIssue,
+  recoveryGitHubMaxAcknowledgedIssues,
+  recoveryGitHubQuarantinedIssue,
+  recoveryGitHubReviewInput,
+  recoveryUuid,
+} from "./recovery-github-contract.ts";
 import { reconcileRecoveryGitHub } from "./recovery-github.ts";
 import { RecoveryRefusedError } from "./recovery-fence.ts";
 
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
-const uuid = z.uuid().overwrite(value => value.toLowerCase());
-const binding = z.object({ jobId: uuid, repository: githubRepositorySchema });
+const perJobIssueByteLimit = 8 * 1024 ** 2;
+const binding = z.object({ jobId: recoveryUuid, repository: githubRepositorySchema });
 const receipt = z.strictObject({
   acceptanceKey: z.string().min(1).max(100),
   planDigest: digest,
@@ -20,15 +28,15 @@ const receipt = z.strictObject({
     scope: z.literal("observation_only"),
     expectedDigest: digest,
     observationDigest: digest,
-    issues: z.array(recoveryGitHubIssue).max(12800),
+    issues: z.array(recoveryGitHubIssue).max(recoveryGitHubMaxAcknowledgedIssues),
   })).min(1).max(32),
 });
 const reviewReceipt = z.strictObject({
   acceptanceKey: z.string().min(1).max(100),
   bindingDigest: digest,
   inventoryDigest: digest,
-  quarantinedJobs: z.array(uuid).max(1024),
-  acknowledgedUnmatchedIssues: z.array(recoveryGitHubQuarantinedIssue).max(12800),
+  quarantinedJobs: z.array(recoveryUuid).max(1024),
+  acknowledgedUnmatchedIssues: z.array(recoveryGitHubQuarantinedIssue).max(recoveryGitHubMaxAcknowledgedIssues),
   scope: z.literal("quarantine_affected_jobs_only"),
 });
 const refuse = (): never => { throw new RecoveryRefusedError("Keep the restore held; remote GitHub inventory is missing or quarantined."); };
@@ -41,11 +49,9 @@ export type RestoredGitHubQuarantine = {
   ownerId: string;
   issues: QuarantinedIssue[];
 };
-export type RestoredGitHubActivation = {
-  inventoryDigest: string | null;
-  reviewDigest: string | null;
-  quarantined: RestoredGitHubQuarantine[];
-};
+export type RestoredGitHubActivation =
+  | { kind: "clean"; inventoryDigest: string | null }
+  | { kind: "quarantined"; inventoryDigest: string; reviewDigest: string; quarantined: RestoredGitHubQuarantine[] };
 
 function compareIssue(left: QuarantinedIssue, right: QuarantinedIssue) {
   return githubRepositoryName(left.repository).localeCompare(githubRepositoryName(right.repository)) ||
@@ -106,6 +112,24 @@ function analyzeInventory(value: z.infer<typeof receipt>, currentBindings: z.inf
   return { quarantinedJobs, quarantined, unmatched: unmatched.toSorted(compareIssue) };
 }
 
+function analysisFitsReviewBounds(analysis: ReturnType<typeof analyzeInventory>) {
+  return analysis.unmatched.length <= recoveryGitHubMaxAcknowledgedIssues &&
+    analysis.quarantined.every(item => Buffer.byteLength(JSON.stringify(item.issues)) <= perJobIssueByteLimit);
+}
+
+function matchReview(latest: z.infer<typeof receipt>, currentBindings: z.infer<typeof binding>[], captured: Map<string, string>,
+  supplied: { quarantinedJobs: string[]; acknowledgedUnmatchedIssues: QuarantinedIssue[] }) {
+  const analysis = analyzeInventory(latest, currentBindings, captured);
+  if (!analysisFitsReviewBounds(analysis)) return null;
+  const suppliedJobs = [...supplied.quarantinedJobs].sort();
+  const suppliedUnmatched = [...supplied.acknowledgedUnmatchedIssues].toSorted(compareIssue);
+  if (canonicalDigest(suppliedJobs) !== canonicalDigest(analysis.quarantinedJobs) ||
+      canonicalDigest(suppliedUnmatched) !== canonicalDigest(analysis.unmatched)) {
+    return null;
+  }
+  return { analysis, suppliedJobs, suppliedUnmatched };
+}
+
 /** Called under InstallationRecovery's controller lock. The operator supplies
  * authenticated capture evidence and delegates reads to its credential process.
  * No application service receives that credential or may write this receipt. */
@@ -114,7 +138,7 @@ export async function recordRecoveryGitHubInventory(pool: Pool, acceptanceKey: s
   const plan = recoveryGitHubPlan.parse(input), before = await bindings(pool);
   for (const expected of plan) {
     const ids = before.filter(value => githubRepositoryName(value.repository) === githubRepositoryName(expected.repository)).map(value => value.jobId).sort();
-    if (canonicalDigest(ids) !== canonicalDigest(expected.jobs.map(value => value.jobId.toLowerCase()).sort())) return refuse();
+    if (canonicalDigest(ids) !== canonicalDigest(expected.jobs.map(value => value.jobId).sort())) return refuse();
   }
   if (before.some(value => !plan.some(expected => githubRepositoryName(value.repository) === githubRepositoryName(expected.repository)))) return refuse();
   const repositories = [];
@@ -122,6 +146,10 @@ export async function recordRecoveryGitHubInventory(pool: Pool, acceptanceKey: s
   if (canonicalDigest(await bindings(pool)) !== canonicalDigest(before)) return refuse();
   const value = receipt.parse({ acceptanceKey, planDigest: canonicalDigest(plan), bindingDigest: canonicalDigest(before), repositories });
   if (Buffer.byteLength(JSON.stringify(value)) > 4 * 1024 ** 2) return refuse();
+  // Verify computed quarantine/acknowledgment bounds BEFORE persisting so a
+  // recorded inventory can always be explicitly reviewed and activated.
+  const analysis = analyzeInventory(value, before, await capturedJobs(pool));
+  if (!analysisFitsReviewBounds(analysis)) return refuse();
   const changed = await pool.query(`UPDATE birbcrew_ts.recovery_runs r SET github_inventories=github_inventories||jsonb_build_array($2::jsonb)
     FROM birbcrew_ts.recovery_control c WHERE c.singleton AND c.phase='restored' AND c.generation=r.generation AND c.accepted_restore_key=$1
     RETURNING r.generation`, [acceptanceKey, JSON.stringify(value)]);
@@ -148,22 +176,14 @@ export async function recordRecoveryGitHubReview(pool: Pool, acceptanceKey: stri
     return refuseReview();
   if (!latest.repositories.some(repo => repo.kind === "quarantined" || repo.issues.length > 0))
     return refuseReview();
-  const captured = await capturedJobs(pool);
-  const analysis = analyzeInventory(latest, currentBindings, captured);
-  if (analysis.quarantined.some(item => Buffer.byteLength(JSON.stringify(item.issues)) > 8 * 1024 ** 2))
-    return refuseReview();
-  const suppliedJobs = [...parsed.quarantinedJobs].sort();
-  const suppliedUnmatched = [...parsed.acknowledgedUnmatchedIssues].toSorted(compareIssue);
-  if (canonicalDigest(suppliedJobs) !== canonicalDigest(analysis.quarantinedJobs) ||
-      canonicalDigest(suppliedUnmatched) !== canonicalDigest(analysis.unmatched)) {
-    return refuseReview();
-  }
+  const matched = matchReview(latest, currentBindings, await capturedJobs(pool), parsed);
+  if (!matched) return refuseReview();
   const value = reviewReceipt.parse({
     acceptanceKey,
     bindingDigest: latest.bindingDigest,
     inventoryDigest: latestDigest,
-    quarantinedJobs: suppliedJobs,
-    acknowledgedUnmatchedIssues: suppliedUnmatched,
+    quarantinedJobs: matched.suppliedJobs,
+    acknowledgedUnmatchedIssues: matched.suppliedUnmatched,
     scope: "quarantine_affected_jobs_only",
   });
   if (Buffer.byteLength(JSON.stringify(value)) > 4 * 1024 ** 2) return refuseReview();
@@ -175,8 +195,8 @@ export async function recordRecoveryGitHubReview(pool: Pool, acceptanceKey: stri
     status: "reviewed" as const,
     inventoryDigest: latestDigest,
     reviewDigest: canonicalDigest(value),
-    quarantinedJobs: suppliedJobs,
-    acknowledgedUnmatchedIssues: suppliedUnmatched.length,
+    quarantinedJobs: matched.suppliedJobs,
+    acknowledgedUnmatchedIssues: matched.suppliedUnmatched.length,
   };
 }
 
@@ -186,29 +206,24 @@ export async function requireRecoveryGitHubInventory(pool: Pool, acceptanceKey: 
     JOIN birbcrew_ts.recovery_control c ON c.generation=r.generation WHERE c.singleton AND c.phase='restored' AND c.accepted_restore_key=$1`, [acceptanceKey]);
   if (!row?.receipt) {
     if (current.length) return refuse();
-    return { inventoryDigest: null, reviewDigest: null, quarantined: [] };
+    return { kind: "clean", inventoryDigest: null };
   }
   const value = receipt.parse(row.receipt);
   const currentBindingDigest = canonicalDigest(current);
   if (value.acceptanceKey !== acceptanceKey || value.bindingDigest !== currentBindingDigest) return refuse();
   const latestDigest = canonicalDigest(value);
   const hasQuarantine = value.repositories.some(repository => repository.kind !== "matched" || repository.issues.length > 0);
-  if (!hasQuarantine) return { inventoryDigest: latestDigest, reviewDigest: null, quarantined: [] };
+  if (!hasQuarantine) return { kind: "clean", inventoryDigest: latestDigest };
   if (!row.review) return refuse();
   const review = reviewReceipt.parse(row.review);
   if (review.acceptanceKey !== acceptanceKey || review.bindingDigest !== currentBindingDigest || review.inventoryDigest !== latestDigest)
     return refuse();
-  const captured = await capturedJobs(pool);
-  const analysis = analyzeInventory(value, current, captured);
-  if (analysis.quarantined.some(item => Buffer.byteLength(JSON.stringify(item.issues)) > 8 * 1024 ** 2))
-    return refuse();
-  if (canonicalDigest([...review.quarantinedJobs].sort()) !== canonicalDigest(analysis.quarantinedJobs) ||
-      canonicalDigest([...review.acknowledgedUnmatchedIssues].toSorted(compareIssue)) !== canonicalDigest(analysis.unmatched)) {
-    return refuse();
-  }
+  const matched = matchReview(value, current, await capturedJobs(pool), review);
+  if (!matched) return refuse();
   return {
+    kind: "quarantined",
     inventoryDigest: latestDigest,
     reviewDigest: canonicalDigest(review),
-    quarantined: analysis.quarantined,
+    quarantined: matched.analysis.quarantined,
   };
 }

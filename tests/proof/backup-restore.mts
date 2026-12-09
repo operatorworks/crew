@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import test from "node:test";
 import { recoveryCardSchema } from "@birbcrew/client/contract";
 import { githubCompactPullFor } from "../../src/service/job-github-contract.ts";
@@ -17,6 +17,7 @@ import { sha256 } from "../../src/service/device-auth.ts";
 import { controllerFixture } from "../service/job-controller-fixtures.ts";
 import { enrolled } from "../service/native-fixtures.ts";
 import { controlledRestore } from "../service/recovery-acceptance-fixture.ts";
+import { buildFakeRelease, rollbackPy } from "../service/vm-release-fixture.ts";
 
 /** End-to-end local restore proof covering device/invitation invalidation,
  * post-RPO GitHub review & quarantine, unrelated-job admission while quarantined,
@@ -130,26 +131,14 @@ test("local restore drill covers revoked devices, post-RPO GitHub quarantine, un
   const stagingRoot = join(workDir, "rollback-root");
   const cur = "1".repeat(40), old = "2".repeat(40);
   await mkdir(join(stagingRoot, "var/lib/crew"), { recursive: true, mode: 0o755 });
-  for (const [commit, schemas] of [[cur, applied], [old, applied.slice(0, -1)]] as const) {
-    const rel = join(stagingRoot, "opt/crew/releases", commit);
-    const bin = join(stagingRoot, "opt/crew/runtime", commit, "bin");
-    await mkdir(join(rel, "src/service/sql"), { recursive: true, mode: 0o755 });
-    await mkdir(join(rel, "deploy/vm"), { recursive: true, mode: 0o755 });
-    await mkdir(bin, { recursive: true, mode: 0o755 });
-    for (const b of ["node", "gh", "caddy", "age", "rootlesskit", "docker"]) {
-      await writeFile(join(bin, b), "#!/bin/sh\nexit 0\n", { mode: 0o555 });
-    }
-    const pins = JSON.parse(await readFile(resolve(import.meta.dirname, "../../deploy/vm/pins.json"), "utf8"));
-    await writeFile(join(rel, "deploy/vm/pins.json"), JSON.stringify(pins), { mode: 0o644 });
-    for (const v of schemas) await writeFile(join(rel, "src/service/sql", `${String(v).padStart(3, "0")}-m.sql`), "--\n", { mode: 0o644 });
-    const treeScript = `import hashlib,json,os\nfrom pathlib import Path\nr=Path(${JSON.stringify(rel)})\nt={}\nfor p in sorted(r.rglob('*')):\n n=p.relative_to(r).as_posix()\n if n=='.release.json': continue\n if p.is_file(): t[n]={'sha256':hashlib.file_digest(p.open('rb'),'sha256').hexdigest(),'mode':p.stat().st_mode&0o777}\n elif p.is_dir(): t[n]={'directoryMode':p.stat().st_mode&0o777}\n(r/'.release.json').write_text(json.dumps({'version':1,'commit':${JSON.stringify(commit)},'tree':t}))\n`;
-    execFileSync("/usr/bin/python3", ["-c", treeScript]);
-  }
+  await buildFakeRelease(stagingRoot, cur, applied);
+  await buildFakeRelease(stagingRoot, old, applied.slice(0, -1));
   await writeFile(join(stagingRoot, "var/lib/crew/deployment.json"), JSON.stringify({
     version: 1, installationId: randomUUID(), hostname: "crew.example.com",
     applicationCommit: cur, release: `/opt/crew/releases/${cur}`, runtime: `/opt/crew/runtime/${cur}/bin`,
+    managedFiles: { "usr/bin/gh": "0".repeat(64) },
   }), { mode: 0o644 });
-  const check = spawnSync("/usr/bin/python3", [resolve(import.meta.dirname, "../../deploy/vm/rollback.py"), "check",
+  const check = spawnSync("/usr/bin/python3", [rollbackPy, "check",
     "--root", stagingRoot, "--target-commit", old, "--applied-schemas", applied.join(",")], { encoding: "utf8" });
   assert.equal(check.status, 2);
   assert.equal(JSON.parse(check.stdout).reason, "incompatible_schema_versions");

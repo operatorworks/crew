@@ -118,7 +118,7 @@ export class JobExecutions {
     }
     if (job.desired !== "running" || ["waiting_owner", "watching_pr", "merged", "closed_unmerged"].includes(job.work) ||
         ["interrupted", "stopped", "recovery_required"].includes(job.execution.kind)) return { kind: "parked" } as const;
-    if ((await db.query("SELECT 1 FROM birbcrew_ts.job_restore_quarantines WHERE job_id=$1 AND resolved_at IS NULL AND superseded_at IS NULL LIMIT 1", [value.jobId])).rowCount)
+    if ((await db.query<{ q: boolean }>("SELECT birbcrew_ts.job_restore_quarantined($1) AS q", [value.jobId])).rows[0]?.q)
       return { kind: "parked" } as const;
     const { rows: [slot] } = await db.query(`SELECT slot FROM birbcrew_ts.job_execution_slots WHERE job_id IS NULL AND termination_proven ORDER BY slot FOR UPDATE SKIP LOCKED LIMIT 1`);
     if (!slot) return { kind: "waiting_capacity" } as const;

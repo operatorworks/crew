@@ -1,21 +1,20 @@
 import { z } from "zod";
 import { canonicalDigest } from "./canonical-json.ts";
 import { githubRepositoryName } from "./job-github-contract.ts";
-import { recoveryGitHubExpected, recoveryGitHubObservation, type recoveryGitHubIssue } from "./recovery-github-contract.ts";
+import { recoveryGitHubExpected, recoveryGitHubObservation, recoveryUuid, type recoveryGitHubIssue } from "./recovery-github-contract.ts";
 import { RecoveryRefusedError } from "./recovery-fence.ts";
 
 const branchPrefix = "codex/crew-";
 const refPrefix = `refs/heads/${branchPrefix}`;
-const uuid = z.uuid().overwrite(value => value.toLowerCase());
 function branchJobId(refOrBranch: string) {
   const suffix = refOrBranch.startsWith(refPrefix) ? refOrBranch.slice(refPrefix.length) :
     refOrBranch.startsWith(branchPrefix) ? refOrBranch.slice(branchPrefix.length) : null;
   if (!suffix) return null;
-  const parsed = uuid.safeParse(suffix);
+  const parsed = recoveryUuid.safeParse(suffix);
   return parsed.success ? parsed.data : null;
 }
 function sortedIds(values: Array<string | null | undefined>) {
-  return [...new Set(values.filter((value): value is string => Boolean(value)).map(value => value.toLowerCase()))].sort();
+  return [...new Set(values.filter((value): value is string => Boolean(value)))].sort();
 }
 
 /** Compare authenticated captured evidence with a fresh complete inventory.
@@ -26,7 +25,7 @@ export function reconcileRecoveryGitHub(expectedInput: unknown, observedInput: u
   const name = githubRepositoryName(expected.repository);
   if (observed.repository.id !== expected.repositoryId || observed.repository.full_name.toLowerCase() !== name ||
       observed.principal.id !== expected.principalId) throw new RecoveryRefusedError("Keep the restore held; GitHub identity changed.");
-  const jobs = new Map(expected.jobs.map(job => [job.jobId.toLowerCase(), job]));
+  const jobs = new Map(expected.jobs.map(job => [job.jobId, job]));
   const issues: Array<z.infer<typeof recoveryGitHubIssue>> = [];
   const seenBranches = new Set<string>(), seenPulls = new Set<number>();
   for (const branch of observed.branches) {
@@ -41,9 +40,9 @@ export function reconcileRecoveryGitHub(expectedInput: unknown, observedInput: u
     const { pull, marker } = value;
     if (seenPulls.has(pull.id)) throw new RecoveryRefusedError("Keep the restore held; duplicate GitHub pull request.");
     seenPulls.add(pull.id);
-    const markerJobId = marker ? marker.jobId.toLowerCase() : null;
+    const markerJobId = marker ? marker.jobId : null;
     const headJobId = branchJobId(pull.head.ref);
-    const expectedPullOwners = expected.jobs.filter(knownJob => knownJob.pulls.some(known => known.id === pull.id || known.number === pull.number)).map(knownJob => knownJob.jobId.toLowerCase());
+    const expectedPullOwners = expected.jobs.filter(knownJob => knownJob.pulls.some(known => known.id === pull.id || known.number === pull.number)).map(knownJob => knownJob.jobId);
     const job = markerJobId ? jobs.get(markerJobId) : undefined;
     const captured = job?.pulls.find(known => known.id === pull.id && known.number === pull.number);
     if (!job || !captured || !marker || captured.operationId !== marker.operationId || pull.head.ref !== job.branch ||
@@ -52,7 +51,7 @@ export function reconcileRecoveryGitHub(expectedInput: unknown, observedInput: u
       issues.push({ kind: "pull", identity: String(pull.number), reason: "unknown_or_changed", jobIds: sortedIds([markerJobId, headJobId, ...expectedPullOwners]) });
   }
   for (const job of expected.jobs) {
-    const id = job.jobId.toLowerCase();
+    const id = job.jobId;
     if (job.commit !== null && !seenBranches.has(`refs/heads/${job.branch}`))
       issues.push({ kind: "branch", identity: `refs/heads/${job.branch}`, reason: "missing", jobIds: [id] });
     for (const pull of job.pulls) if (!seenPulls.has(pull.id))

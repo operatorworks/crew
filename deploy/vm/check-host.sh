@@ -19,7 +19,6 @@ import json
 import os
 from pathlib import Path
 import pwd
-import re
 import stat
 import subprocess
 import sys
@@ -27,6 +26,10 @@ import sys
 root = Path(sys.argv[1]).resolve()
 mode = sys.argv[2]
 script_dir = Path(sys.argv[3]).resolve()
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(script_dir))
+from release_layout import render_caddyfile, validate_deployment_manifest
+
 checks = {}
 failures = []
 
@@ -35,29 +38,15 @@ def record(name, ok, detail=None):
     if not ok:
         failures.append(name)
 
-# 1. Deployment manifest schema validation and secret-free public files
+# 1. Deployment manifest schema + commit/release/runtime agreement via shared validator
 deployment_path = root / 'var/lib/crew/deployment.json'
 deployment = None
 if deployment_path.is_file() and not deployment_path.is_symlink():
     try:
-        parsed = json.loads(deployment_path.read_text())
-        valid = (
-            isinstance(parsed, dict)
-            and parsed.get('version') == 1
-            and isinstance(parsed.get('installationId'), str) and len(parsed['installationId']) >= 32
-            and isinstance(parsed.get('hostname'), str) and '.' in parsed['hostname']
-            and isinstance(parsed.get('applicationCommit'), str) and bool(re.fullmatch(r'[a-f0-9]{40}', parsed['applicationCommit']))
-            and isinstance(parsed.get('release'), str) and parsed['release'].startswith('/opt/crew/releases/')
-            and isinstance(parsed.get('runtime'), str) and parsed['runtime'].startswith('/opt/crew/runtime/')
-            and isinstance(parsed.get('managedFiles'), dict) and len(parsed['managedFiles']) > 0
-        )
-        if valid:
-            deployment = parsed
-            record('deployment_manifest', True, {'commit': deployment['applicationCommit'], 'installationId': deployment['installationId']})
-        else:
-            record('deployment_manifest', False, 'invalid_schema')
+        deployment = validate_deployment_manifest(json.loads(deployment_path.read_text()))
+        record('deployment_manifest', True, {'commit': deployment['applicationCommit'], 'installationId': deployment['installationId']})
     except Exception:
-        record('deployment_manifest', False, 'unreadable')
+        record('deployment_manifest', False, 'invalid_schema')
 else:
     record('deployment_manifest', False, 'missing')
 
@@ -70,26 +59,19 @@ record('kernel_cgroup_v2', cgroup_controllers.is_file())
 apparmor_enabled = Path('/sys/module/apparmor/parameters/enabled')
 record('kernel_apparmor', apparmor_enabled.is_file() and apparmor_enabled.read_text().strip() == 'Y')
 
-# 3. Managed Caddyfile checks (/v1/* allowlist, respond 404 fallback, admin off, SSE flush_interval -1, digest match)
+# 3. Managed Caddyfile check: require exact recorded manifest digest AND exact match to render_caddyfile(hostname)
 caddyfile = root / 'etc/crew/public/Caddyfile'
-if caddyfile.is_file() and not caddyfile.is_symlink():
-    raw_text = caddyfile.read_text()
-    non_comment = '\n'.join(line for line in raw_text.splitlines() if not line.lstrip().startswith('#'))
-    structural_ok = (
-        'admin off' in non_comment
-        and 'handle /v1/*' in non_comment
-        and 'reverse_proxy 127.0.0.1:8080' in non_comment
-        and 'flush_interval -1' in non_comment
-        and 'respond 404' in non_comment
-    )
-    expected_caddy = deployment.get('managedFiles', {}).get('etc/crew/public/Caddyfile') if deployment else None
-    digest_ok = True
-    if expected_caddy:
-        digest_ok = hashlib.file_digest(caddyfile.open('rb'), 'sha256').hexdigest() == expected_caddy
-    record('caddy_config_allowlist_and_sse', structural_ok and digest_ok,
-           {'structural': structural_ok, 'digestMatched': digest_ok})
+expected_caddy_digest = deployment.get('managedFiles', {}).get('etc/crew/public/Caddyfile') if deployment else None
+if caddyfile.is_file() and not caddyfile.is_symlink() and deployment and isinstance(expected_caddy_digest, str):
+    actual_bytes = caddyfile.read_bytes()
+    actual_digest = hashlib.sha256(actual_bytes).hexdigest()
+    expected_bytes = render_caddyfile(deployment['hostname'])
+    digest_ok = (actual_digest == expected_caddy_digest)
+    rendered_ok = (actual_bytes == expected_bytes)
+    record('caddy_config_allowlist_and_sse', digest_ok and rendered_ok,
+           {'renderedMatched': rendered_ok, 'digestMatched': digest_ok})
 else:
-    record('caddy_config_allowlist_and_sse', False, 'missing')
+    record('caddy_config_allowlist_and_sse', False, 'missing_or_unrecorded')
 
 # 4. Managed /usr/bin/gh digest verification (always recorded even if deployment is invalid)
 gh_path = root / 'usr/bin/gh'
@@ -184,7 +166,6 @@ if mode == '--live':
                     bad_files.append(f'{rel}:owner')
                     continue
                 if stat.S_ISREG(st.st_mode) and (st.st_mode & 0o070):
-                    # Only root:crew-execution mode 0640 runtime config is allowed group read.
                     if not (st.st_uid == 0 and exec_gid is not None and st.st_gid == exec_gid and (st.st_mode & 0o777) == 0o640 and rel == 'runtime.json'):
                         bad_files.append(f'{rel}:group')
     record('private_config_permissions', len(bad_files) == 0, {'violations': bad_files})

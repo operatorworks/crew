@@ -62,12 +62,16 @@ def stopped_units(inventory):
         if entry['role'] in {'application', 'backend', 'temporal', 'maintenance'}] + [inventory['execution']['systemUnit']]
 
 
-def installed_inventory(deployment):
-    path = Path('/etc/crew/public/service-inventory.json')
-    for entry in [*reversed(path.parents), path]:
-        info = entry.lstat()
-        if info.st_uid != 0 or info.st_mode & 0o022 or stat.S_ISLNK(info.st_mode):
-            raise ValueError('Service inventory requires protected Root ownership')
+def installed_inventory(deployment, root=Path('/')):
+    root = Path(root).resolve()
+    path = root / 'etc/crew/public/service-inventory.json'
+    expected_uid = 0 if root == Path('/') else os.geteuid()
+    current = root
+    for part in ('etc', 'crew', 'public', 'service-inventory.json'):
+        current = current / part
+        info = current.lstat()
+        if info.st_uid != expected_uid or info.st_mode & 0o022 or stat.S_ISLNK(info.st_mode):
+            raise ValueError('Service inventory requires protected ownership')
     info = path.stat()
     if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > 65536:
         raise ValueError('Invalid service inventory file')

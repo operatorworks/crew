@@ -221,7 +221,7 @@ export class JobWatch {
   }
   async register(db: PoolClient, input: unknown) {
     const key = codingJobKey.parse(input);
-    if ((await db.query("SELECT 1 FROM birbcrew_ts.job_restore_quarantines WHERE job_id=$1 AND resolved_at IS NULL AND superseded_at IS NULL LIMIT 1", [key.jobId])).rowCount) return null;
+    if ((await db.query<{ q: boolean }>("SELECT birbcrew_ts.job_restore_quarantined($1) AS q", [key.jobId])).rows[0]?.q) return null;
     const { rows: [row] } = await db.query<{ registration: unknown }>("SELECT birbcrew_ts.job_watch_registration($1,$2) AS registration", [key.ownerId, key.jobId]);
     if (row.registration === null) return null;
     const registration = jobWatchRegistration.parse(row.registration), registrationDigest = canonicalDigest(registration);
@@ -289,7 +289,8 @@ export class JobWatch {
       JOIN birbcrew_ts.job_operations operation ON operation.operation_id=r.publication_operation_id
       WHERE r.watch_id=$1 AND r.publication_operation_id=$2 AND r.purpose='publication' AND r.state='applied'
         AND r.remote_lifecycle='open' AND r.head_sha=$3 AND r.completed_at>=operation.created_at
-        AND r.completed_at>=clock_timestamp()-interval '60 seconds' AND claim.retired_at IS NOT NULL) AS fresh`,
+        AND r.completed_at>=clock_timestamp()-interval '60 seconds' AND claim.retired_at IS NOT NULL
+        AND claim.instance_id=(SELECT instance_id FROM birbcrew_ts.recovery_control WHERE singleton)) AS fresh`,
       [watch.watchId,value.operationId,cycle.headSha]);
     if(observation.fresh)return {kind:"ready" as const};
     if(watch.activeReadId===null && watch.errorCount>0 && Date.parse(watch.nextPollAt)>now.getTime())return {kind:"waiting_read" as const};
@@ -297,6 +298,16 @@ export class JobWatch {
     if(reserved.kind!=="reserved")return {kind:"ready" as const};
     await this.wake(db,watch);
     return {kind:"waiting_read" as const};
+  }
+  async stopForRestoreQuarantine(db: PoolClient, input: unknown) {
+    const key = codingJobKey.parse(input);
+    await db.query(`UPDATE birbcrew_ts.job_watch_findings SET active_cycle_id=NULL WHERE watch_id IN
+      (SELECT watch_id FROM birbcrew_ts.job_watches WHERE owner_id=$1 AND job_id=$2) AND active_cycle_id IS NOT NULL`, [key.ownerId, key.jobId]);
+    await db.query(`UPDATE birbcrew_ts.job_watch_cycles SET state='cancelled',finished_at=COALESCE(finished_at,clock_timestamp())
+      WHERE watch_id IN (SELECT watch_id FROM birbcrew_ts.job_watches WHERE owner_id=$1 AND job_id=$2) AND state IN ('queued','running','cancel_requested')`, [key.ownerId, key.jobId]);
+    await db.query(`UPDATE birbcrew_ts.job_watches SET lifecycle=CASE WHEN lifecycle='open' THEN 'stopped' ELSE lifecycle END,
+      active_read_id=NULL,active_cycle_id=NULL,coalesce_due_at=NULL,retry_due_at=NULL,budget_reset_at=NULL,owner_batch_command_id=NULL
+      WHERE owner_id=$1 AND job_id=$2`, [key.ownerId, key.jobId]);
   }
   private async cancelCycles(db: PoolClient, watch: JobWatchRecord) {
     await db.query(`UPDATE birbcrew_ts.job_watch_cycles SET state=CASE WHEN state='queued' THEN 'cancelled' ELSE 'cancel_requested' END,
@@ -407,7 +418,7 @@ export class JobWatch {
       j.state->>'desired'='running' AND j.state->'execution'->>'kind' NOT IN ('paused','interrupted','stopped','recovery_required')
       AND (NOT $3 OR j.state->>'work'='watching_pr') AND j.state->>'work' NOT IN ('merged','closed_unmerged','waiting_owner')
       AND NOT birbcrew_ts.job_has_holding_operation(j.job_id)
-      AND NOT EXISTS(SELECT 1 FROM birbcrew_ts.job_restore_quarantines q WHERE q.job_id=j.job_id AND q.resolved_at IS NULL AND q.superseded_at IS NULL)
+      AND NOT birbcrew_ts.job_restore_quarantined(j.job_id)
       AND EXISTS(SELECT 1 FROM birbcrew_ts.recovery_control WHERE singleton AND phase='active')
       AND EXISTS(SELECT 1 FROM birbcrew_ts.model_readiness m WHERE m.profile_id=j.profile AND m.checked_at>=clock_timestamp()-interval '15 minutes' AND m.descriptor->>'readiness'='ready')
       AND NOT EXISTS(SELECT 1 FROM birbcrew_ts.job_commands c WHERE c.job_id=j.job_id AND c.receipt->'outcome'->>'kind'='admitted')

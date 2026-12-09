@@ -20,6 +20,7 @@ import type { recoveryGitHubPlan } from './recovery-github-contract.ts';
 import { cardIdSchema, operationIdSchema } from '@birbcrew/client/contract';
 import { JobStore } from './job-store.ts';
 import { JobRecovery } from './job-recovery.ts';
+import { JobWatch } from './job-watch.ts';
 export { RecoveryRefusedError } from './recovery-fence.ts';
 
 const id=z.uuid();
@@ -86,9 +87,8 @@ async function settleRestoredState(db:PoolClient,activate:()=>Promise<boolean>,r
  }
  // Apply reviewed post-RPO remote GitHub quarantines atomically before any
  // consumer starts. Unrelated jobs remain untouched and eligible to resume.
- if(restoration.github.quarantined.length){
-  if(!restoration.github.inventoryDigest||!restoration.github.reviewDigest)throw new RecoveryRefusedError('Keep the restore held; remote GitHub review digest is missing.');
-  const jobs=new JobStore(),jobRecovery=new JobRecovery();
+ if(restoration.github.kind==='quarantined'&&restoration.github.quarantined.length){
+  const jobs=new JobStore(),jobRecovery=new JobRecovery(),jobWatch=new JobWatch();
   for(const item of restoration.github.quarantined){
    const quarantineId=operationIdSchema.parse(randomUUID());
    const job=await jobs.get(db,item.ownerId,item.jobId,true);
@@ -100,12 +100,7 @@ async function settleRestoredState(db:PoolClient,activate:()=>Promise<boolean>,r
    await db.query(`INSERT INTO birbcrew_ts.job_restore_quarantines(quarantine_id,owner_id,job_id,acceptance_key,inventory_digest,review_digest,issues,prior_execution)
     VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb)`,
     [quarantineId,item.ownerId,item.jobId,restoration.acceptanceKey,restoration.github.inventoryDigest,restoration.github.reviewDigest,JSON.stringify(item.issues),JSON.stringify(priorExecution)]);
-   await db.query(`UPDATE birbcrew_ts.job_watch_findings SET active_cycle_id=NULL WHERE watch_id IN
-    (SELECT watch_id FROM birbcrew_ts.job_watches WHERE owner_id=$1 AND job_id=$2) AND active_cycle_id IS NOT NULL`,[item.ownerId,item.jobId]);
-   await db.query(`UPDATE birbcrew_ts.job_watch_cycles SET state='cancelled',finished_at=COALESCE(finished_at,clock_timestamp())
-    WHERE watch_id IN (SELECT watch_id FROM birbcrew_ts.job_watches WHERE owner_id=$1 AND job_id=$2) AND state IN ('queued','running','cancel_requested')`,[item.ownerId,item.jobId]);
-   await db.query(`UPDATE birbcrew_ts.job_watches SET lifecycle=CASE WHEN lifecycle='open' THEN 'stopped' ELSE lifecycle END,
-    active_read_id=NULL,active_cycle_id=NULL,coalesce_due_at=NULL,retry_due_at=NULL,budget_reset_at=NULL WHERE owner_id=$1 AND job_id=$2`,[item.ownerId,item.jobId]);
+   await jobWatch.stopForRestoreQuarantine(db,{ownerId:item.ownerId,jobId:item.jobId});
    const {rows:openCards}=await db.query<{card_id:string;version:number}>(`UPDATE birbcrew_ts.job_cards SET closed_at=clock_timestamp()
     WHERE owner_id=$1 AND job_id=$2 AND closed_at IS NULL AND body->>'kind'='recovery' RETURNING card_id,version`,[item.ownerId,item.jobId]);
    for(const card of openCards)await jobs.append(db,item.ownerId,item.jobId,'system',{kind:'card_closed',cardId:cardIdSchema.parse(card.card_id),version:card.version,resolution:'expired'});
@@ -424,8 +419,7 @@ export class InstallationRecovery {
    await db.query('BEGIN');
    await db.query("SET LOCAL lock_timeout='10s'");
    const activate=async()=>Boolean((await db.query(`UPDATE birbcrew_ts.recovery_control SET phase='active',generation=NULL WHERE singleton AND instance_id=$1 AND generation=$2`,[c.instance,c.generation])).rowCount);
-   if(c.phase==='restored'){
-    if(!restoration)throw new RecoveryRefusedError('Keep the restore held; accepted restore is missing.');
+   if(restoration){
     await settleRestoredState(db,activate,restoration);
    } else await activate();
    await db.query('COMMIT');

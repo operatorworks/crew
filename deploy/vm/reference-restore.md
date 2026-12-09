@@ -336,22 +336,53 @@ before activating the external fence or SQL timeline.
 ## Explicit quarantine review and owner resolution
 
 When `inventory-github` reports post-recovery-point unknown branches/PRs or
-missing expected remote objects, the operator may explicitly acknowledge and
-quarantine those findings instead of keeping the entire installation held
-indefinitely:
+missing expected remote objects, the operator may inspect the latest private
+inventory receipt directly from PostgreSQL (as `root`/`postgres`) and build an
+explicit review JSON acknowledging every affected captured job and unmatched
+remote object:
+
+```sh
+psql -X -At -d crew -c "SELECT r.github_inventories->-1 FROM birbcrew_ts.recovery_runs r JOIN birbcrew_ts.recovery_control c ON c.generation=r.generation WHERE c.singleton AND c.phase='restored'"
+```
+
+Combine `inventoryDigest` (printed by `inventory-github`), every captured
+`jobId` implicated by any issue in `repositories[*].issues` (including every
+captured job bound to that repository whenever an issue has `jobIds: []`), and
+every issue matching no captured job (as well as any `jobIds: []` issue) into a
+Root-owned mode-0600 file `/etc/crew/remote-review.json`:
+
+```json
+{
+  "inventoryDigest": "<64-hex digest printed by inventory-github>",
+  "quarantinedJobs": ["11111111-1111-4111-8111-111111111111"],
+  "acknowledgedUnmatchedIssues": [
+    {
+      "repository": {"host": "github.com", "owner": "acme", "name": "widget"},
+      "kind": "branch",
+      "identity": "refs/heads/codex/crew-22222222-2222-4222-8222-222222222222",
+      "reason": "unknown_or_changed",
+      "jobIds": ["22222222-2222-4222-8222-222222222222"]
+    },
+    {
+      "repository": {"host": "github.com", "owner": "acme", "name": "widget"},
+      "kind": "pull",
+      "identity": "42",
+      "reason": "unknown_or_changed",
+      "jobIds": []
+    }
+  ]
+}
+```
+
+Submit the review with:
 
 ```sh
 node /opt/crew/releases/COMMIT/src/service/recovery-cli.ts \
   review-github /etc/crew/restore-operator.mjs /etc/crew/remote-review.json
 ```
 
-The review JSON binds the exact latest `inventoryDigest`, every implicated
-captured job (`quarantinedJobs`), and every unmatched remote issue
-(`acknowledgedUnmatchedIssues`, such as jobs created after the recovery point
-whose records never existed in restored SQL). If an issue cannot be attributed
-to specific job UUIDs, every captured job bound to that repository is
-quarantined. Only `rolsuper` may append a review entry to `github_reviews`, and
-any newer `github_inventories` receipt invalidates prior reviews.
+Only `rolsuper` may append a review entry to `github_reviews`, and any newer
+`github_inventories` receipt invalidates prior reviews.
 
 When `resume` activates a reviewed quarantined restore:
 - Each implicated captured job receives an immutable `job_restore_quarantines`

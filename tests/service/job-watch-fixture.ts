@@ -51,8 +51,8 @@ export async function watchFixture(t:TestContext) {
     const result=await f.store.transaction(db=>watch.reserveRead(db,{...watchKey,purpose}));assert.equal(result.kind,"reserved");if(result.kind!=="reserved")assert.fail();
     await f.store.transaction(db=>watch.recordRead(db,{...watchKey,readId:result.read.readId,collection:value}));return result.read;
   }
-  async function due(kind:"coalesce"|"retry"|"budget_reset"="coalesce") {
-    const columns={coalesce:"coalesce_due_at",retry:"retry_due_at",budget_reset:"budget_reset_at"};
+  async function due(kind:"coalesce"|"retry"|"budget_reset"|"poll"="coalesce") {
+    const columns={coalesce:"coalesce_due_at",retry:"retry_due_at",budget_reset:"budget_reset_at",poll:"next_poll_at"};
     await f.pool.query(`UPDATE birbcrew_ts.job_watches SET ${columns[kind]}=clock_timestamp()-interval '1 second' WHERE watch_id=$1`,[watchId]);
   }
   async function control(kind:"pause"|"resume"|"stop") {

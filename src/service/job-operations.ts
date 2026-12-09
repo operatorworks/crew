@@ -565,16 +565,33 @@ export class JobOperations {
       if (!row.finalized) return { kind: "source_held" as const };
       return { kind: "source_finalized" as const, finalization: jobSourceFinalization.parse(row.source_finalization) };
     }
-    const settled = await this.acknowledgedResult(db, value, row.source_required === true);
-    if (settled) return settled;
+    if (row.source_required === true) {
+      const semantic = await this.sourceAcknowledged(db, value);
+      if (semantic) return semantic;
+    }
+    const observation = await this.acknowledgedResult(db, value);
+    if (observation) return { kind: "physically_retired" as const, observation };
     return row.source_required === true ? { kind: "source_held" as const } : { kind: "physical_pending" as const };
   }
-  private async acknowledgedResult(db: PoolClient, input: unknown, restoredSource = false) {
+  private async sourceAcknowledged(db: PoolClient, input: unknown) {
     const value = scope.extend({ operationId: uuid }).parse(input);
     const saved = await this.read(db, value.ownerId, value.operationId);
     const refuse = () => new OperationRefused("operation_conflict");
     if (saved.jobId !== value.jobId || saved.generation !== value.generation) throw refuse();
-    if (saved.state.kind !== "completed" || "version" in saved.state && saved.state.version !== 2 && !restoredSource) return null;
+    if (saved.state.kind !== "completed" || !("version" in saved.state) || saved.state.version === 2) return null;
+    const { rows: [row] } = await db.query("SELECT runtime_result_receipt,effect_result_receipt FROM birbcrew_ts.job_operations WHERE owner_id=$1 AND operation_id=$2", [value.ownerId, value.operationId]);
+    if (!row.effect_result_receipt) return null;
+    if (row.runtime_result_receipt) throw refuse();
+    const receipt = effectRetirement.parse(codingJson.read(row.effect_result_receipt));
+    if (receipt.version === 2 || !retirementMatchesCompletion(effectCompletion.parse(saved.state), receipt)) throw refuse();
+    return { kind: "source_acknowledged" as const, retirement: receipt };
+  }
+  private async acknowledgedResult(db: PoolClient, input: unknown) {
+    const value = scope.extend({ operationId: uuid }).parse(input);
+    const saved = await this.read(db, value.ownerId, value.operationId);
+    const refuse = () => new OperationRefused("operation_conflict");
+    if (saved.jobId !== value.jobId || saved.generation !== value.generation) throw refuse();
+    if (saved.state.kind !== "completed" || "version" in saved.state && saved.state.version !== 2) return null;
     const { rows: [row] } = await db.query("SELECT runtime_result_receipt,effect_result_receipt FROM birbcrew_ts.job_operations WHERE owner_id=$1 AND operation_id=$2", [value.ownerId, value.operationId]);
     if (!row.runtime_result_receipt && !row.effect_result_receipt) return null;
     if (row.runtime_result_receipt && row.effect_result_receipt) throw refuse();
@@ -586,16 +603,12 @@ export class JobOperations {
       observed = effectsObservation.parse({ backend: "runtime", attempt: receipt });
     } else {
       const receipt = effectRetirement.parse(codingJson.read(row.effect_result_receipt));
-      if (!retirementMatchesCompletion(effectCompletion.parse(saved.state), receipt)) throw refuse();
-      if (receipt.version !== 2) {
-        if (!restoredSource) return null;
-        return { kind: "source_acknowledged" as const, retirement: receipt };
-      }
+      if (receipt.version !== 2 || !retirementMatchesCompletion(effectCompletion.parse(saved.state), receipt)) throw refuse();
       observed = effectsObservation.parse({ backend: receipt.retired.backend, attempt: receipt.retired.receipt });
     }
     if (!effectsObservationMatches(operationEffectAcknowledgment(saved), observed) ||
         observed.backend === "runtime" && observed.attempt.toolKind !== saved.kind) throw refuse();
-    return { kind: "physically_retired" as const, observation: observed };
+    return observed;
   }
   async acknowledgeResult(db: PoolClient, input: unknown) {
     const value = z.strictObject({ ownerId, observation: runtimeWorkspaceAttempt }).parse(input), observed = value.observation;

@@ -16,29 +16,7 @@ import uuid
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from service_inventory import service_roles, rendered_inventory, stopped_units
-
-
-def digest(path):
-    with path.open('rb') as stream:
-        return hashlib.file_digest(stream, 'sha256').hexdigest()
-
-
-def records(directory):
-    result = {}
-    for path in sorted(directory.rglob('*')):
-        name = path.relative_to(directory).as_posix()
-        if name == '.release.json':
-            continue
-        if path.is_symlink():
-            result[name] = {'link': os.readlink(path)}
-        elif path.is_file():
-            result[name] = {'sha256': digest(path), 'mode': path.stat().st_mode & 0o777}
-        elif path.is_dir():
-            result[name] = {'directoryMode': path.stat().st_mode & 0o777}
-        else:
-            raise ValueError('Unexpected release entry')
-    return result
+from release_layout import file_digest as digest, release_records as records, render_managed_files
 
 
 def main():
@@ -180,72 +158,11 @@ def main():
     if github.is_symlink() or github.exists() and (
             not github.is_file() or previous.get('managedFiles', {}).get('usr/bin/gh') != digest(github)):
         raise ValueError('The GitHub executable path is not owned by this installation')
-    write('usr/bin/gh', (runtime / 'gh').read_bytes(), 0o555)
-    broker_pins = json.loads((templates / 'pins.json').read_text())
-    write('etc/crew/public/broker-tools.json', (json.dumps({
-        'systemPackages': broker_pins['systemPackages'],
-        'githubCliVersion': broker_pins['tools']['github']['version']}, sort_keys=True) + '\n').encode())
-
-    roles, _ = service_roles(templates)
-    for template in sorted([*templates.glob('*.service'), *templates.glob('*.timer')]):
-        content = template.read_text().replace('/opt/crew/current', str(release_path)).replace('/opt/crew/runtime/bin', str(runtime_path))
-        write('etc/systemd/system/' + template.name, content.encode())
-    inventory = rendered_inventory(templates, str(args.installation_id), managed)
-    capture_backend_conditions = (b'[Unit]\nConditionPathExists=|!/var/lib/crew/backup-capture/inhibit\n'
-                                  b'ConditionPathExists=|/run/crew-backup-capture/hold.env\n')
-    for name, role in roles['services'].items():
-        if role['workspace']:
-            write('etc/systemd/system/' + name + '.d/workspace-filesystem.conf',
-                b'[Unit]\nRequires=crew-workspace-filesystem.service\nAfter=crew-workspace-filesystem.service\n')
-        if role['role'] not in {'auxiliary', 'operator', 'maintenance'}:
-            write('etc/systemd/system/' + name + '.d/capture-inhibit.conf',
-                capture_backend_conditions if role['role'] in {'backend', 'temporal', 'execution', 'storage'}
-                else b'[Unit]\nConditionPathExists=!/var/lib/crew/backup-capture/inhibit\n')
-        if role['role'] == 'storage':
-            write('etc/systemd/system/' + name + '.d/consumer-order.conf',
-                ('[Unit]\nBefore=' + ' '.join(stopped_units(inventory)) + '\n').encode())
-    write('usr/lib/sysusers.d/crew.conf', (templates / 'crew-accounts.conf').read_bytes())
-    write('usr/lib/tmpfiles.d/crew.conf', (templates / 'crew-directories.conf').read_bytes())
-    write('usr/lib/tmpfiles.d/crew-broker-scopes.conf', (templates / 'crew-broker-scopes.conf').read_bytes())
-    write('etc/systemd/user/crew-docker.service',
-        (templates / 'crew-docker.user-unit').read_text().replace('/opt/crew/runtime/bin', str(runtime_path)).encode())
-    write('etc/systemd/system/user@2001.service.d/crew-delegate.conf',
-        capture_backend_conditions + b'[Service]\nDelegate=cpu cpuset io memory pids\n')
-    write('etc/crew/public/service-inventory.json', (json.dumps(inventory, sort_keys=True, indent=2) + '\n').encode())
-    write('etc/apparmor.d/crew-rootlesskit', f'''abi <abi/4.0>,
-include <tunables/global>
-"{runtime_path}/rootlesskit" flags=(unconfined) {{
-  userns,
-}}
-'''.encode())
-    write('etc/crew/public/docker.json', (json.dumps({
-        'hosts': ['unix:///run/user/2001/docker.sock'],
-        'data-root': '/var/lib/crew/execution/docker',
-        'exec-root': '/run/user/2001/docker-exec',
-        'exec-opts': ['native.cgroupdriver=systemd'],
-        'features': {'containerd-snapshotter': False},
-        'log-driver': 'local', 'log-opts': {'max-size': '10m', 'max-file': '3'},
-        'live-restore': False}, sort_keys=True) + '\n').encode())
-    # Public, non-secret Caddy configuration. Immediate flushing preserves SSE;
-    # no short response timeout terminates an otherwise healthy event stream.
-    caddy = f'''{{
-    admin off
-}}
-{args.hostname} {{
-    handle /v1/* {{
-        reverse_proxy 127.0.0.1:8080 {{
-            flush_interval -1
-            transport http {{
-                dial_timeout 5s
-            }}
-        }}
-    }}
-    handle {{
-        respond 404
-    }}
-}}
-'''
-    write('etc/crew/public/Caddyfile', caddy.encode())
+    planned, _, _ = render_managed_files(
+        templates, release_path, runtime_path, str(args.installation_id), args.hostname, (runtime / 'gh').read_bytes()
+    )
+    for relative, (content, mode) in planned.items():
+        write(relative, content, mode)
     manifest = {'version': 1, 'installationId': str(args.installation_id), 'hostname': args.hostname,
         'applicationCommit': args.commit, 'lockfileSha256': digest(release / 'package-lock.json'),
         'release': str(release_path), 'runtime': str(runtime_path),

@@ -129,9 +129,9 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
   const controller = new JobWatchController(f.store, broker);
 
   // 1. Unchanged polls + expired coalesce cause zero actionable findings, cycles, segments, or slots.
-  await f.pool.query("UPDATE birbcrew_ts.job_watches SET next_poll_at=clock_timestamp()-interval '1 second' WHERE watch_id=$1", [f.key.watchId]);
+  await f.due("poll");
   await controller.tick(f.key);
-  await f.pool.query("UPDATE birbcrew_ts.job_watches SET next_poll_at=clock_timestamp()-interval '1 second' WHERE watch_id=$1", [f.key.watchId]);
+  await f.due("poll");
   await controller.tick(f.key);
   await f.due("coalesce");
   await controller.tick(f.key);
@@ -187,7 +187,7 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
       }],
     },
   });
-  await f.pool.query("UPDATE birbcrew_ts.job_watches SET next_poll_at=clock_timestamp()-interval '1 second' WHERE watch_id=$1", [f.key.watchId]);
+  await f.due("poll");
   await controller.tick(f.key);
 
   // Edit comment 12 BEFORE coalesce expires and force a real poll to observe the edit -> coalesced into ONE cycle with edited content.
@@ -200,7 +200,7 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
     },
   });
   const dispatchesBeforeEditPoll = dispatches;
-  await f.pool.query("UPDATE birbcrew_ts.job_watches SET next_poll_at=clock_timestamp()-interval '1 second' WHERE watch_id=$1", [f.key.watchId]);
+  await f.due("poll");
   await controller.tick(f.key);
   assert.equal(dispatches, dispatchesBeforeEditPoll + 1, "Edited comment must be polled before coalesce expires");
   await f.due("coalesce");
@@ -209,21 +209,24 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
   // Duplicate tick / restarted controller produces no second cycle.
   await new JobWatchController(f.store, broker).tick(f.key);
   assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_watch_cycles")).rows[0].n, 1);
-  const { rows: findings } = await f.pool.query<{ feed: string; classification: string; source: unknown }>(
-    "SELECT feed,classification,source FROM birbcrew_ts.job_watch_findings WHERE classification IN ('feedback','failed_ci') ORDER BY feed");
-  assert.ok(findings.some(r => r.feed === "review"));
-  assert.ok(findings.some(r => r.feed === "inline"));
-  assert.ok(findings.some(r => r.feed === "conversation"));
-  assert.ok(findings.some(r => r.feed === "check"));
-  assert.ok(findings.some(r => r.feed === "status"));
-  assert.ok(findings.some(r => r.feed === "conversation" && JSON.stringify(r.source).includes("edited with detail")),
-    "Coalesced cycle findings must record the edited version of comment 12");
-  assert.equal(findings.some(r => JSON.stringify(r.source).includes("Agent status update") || JSON.stringify(r.source).includes("Stale CI")), false,
-    "Excluded self-comment and stale-head check must stay excluded after actionable feeds arrive");
-
-  // 3. Complete cycle 1 (timed_out keeps findings pending), then exhaust 3/24h rolling budget.
   const firstCycleId = (await f.store.transaction(db => f.watch.get(db, f.key))).activeCycleId!;
   assert.ok(firstCycleId);
+  const { rows: cycleFindings } = await f.pool.query<{ feed: string; classification: string; source: unknown }>(
+    `SELECT f.feed,f.classification,f.source FROM birbcrew_ts.job_watch_cycle_findings m
+     JOIN birbcrew_ts.job_watch_findings f ON f.watch_id=m.watch_id AND f.key_digest=m.key_digest
+     WHERE m.watch_id=$1 AND m.cycle_id=$2 ORDER BY f.feed`, [f.key.watchId, firstCycleId]);
+  assert.ok(cycleFindings.some(r => r.feed === "review"));
+  assert.ok(cycleFindings.some(r => r.feed === "inline"));
+  assert.ok(cycleFindings.some(r => r.feed === "conversation"));
+  assert.ok(cycleFindings.some(r => r.feed === "check"));
+  assert.ok(cycleFindings.some(r => r.feed === "status"));
+  const convSources = cycleFindings.filter(r => r.feed === "conversation").map(r => JSON.stringify(r.source));
+  assert.ok(convSources.some(s => s.includes("edited with detail")), "Queued repair cycle must bind the edited version of comment 12");
+  assert.equal(convSources.some(s => !s.includes("edited with detail")), false, "Superseded original comment text must not be queued in the cycle");
+  assert.equal(cycleFindings.some(r => JSON.stringify(r.source).includes("Agent status update") || JSON.stringify(r.source).includes("Stale CI")), false,
+    "Excluded self-comment and stale-head check must stay excluded from queued repair cycle");
+
+  // 3. Complete cycle 1 (timed_out keeps findings pending), then exhaust 3/24h rolling budget.
   await f.store.transaction(db => f.watch.finish(db, { ...f.key, cycleId: firstCycleId, completion: { outcome: "timed_out" } }));
   for (let i = 0; i < 2; i++) {
     await f.due("retry");
@@ -271,10 +274,13 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
       runWatchTick: async (input: unknown) => {
         const result = await controller.tick(input);
         if (result.kind === "waiting") {
-          // Keep timer interval tight (300ms) so the real Temporal workflow
-          // timer drives the next poll without external wake signals.
-          await f.pool.query("UPDATE birbcrew_ts.job_watches SET next_poll_at=clock_timestamp()+interval '300 milliseconds' WHERE watch_id=$1", [f.key.watchId]);
-          return { ...result, delayMs: Math.min(result.delayMs, 300) };
+          // Only shorten the stored deadline when >300ms away so the SQL deadline
+          // never moves past the returned wake timer.
+          if (result.delayMs > 300) {
+            await f.pool.query("UPDATE birbcrew_ts.job_watches SET next_poll_at=clock_timestamp()+interval '300 milliseconds' WHERE watch_id=$1", [f.key.watchId]);
+            return { ...result, delayMs: 300 };
+          }
+          return result;
         }
         return result;
       },

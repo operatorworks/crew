@@ -124,38 +124,29 @@ entitlement. See the coding-service guide for normal worker configuration.
 
 ## Validation and remaining hardware-bound work
 
-Explicit remote-restore GitHub reconciliation (`reviewRestoredGitHub` /
-`recovery-cli.ts review-github`), durable `job_restore_quarantines`, owner
-`retain_uncertainty_and_stop` resolution, unrelated-job resumption, fenced
-Source watch claim/read retirement, acknowledged Source v2/v3/v4 readback
-replay, schema-gated rollback (`deploy/vm/rollback.py` / `rollback.sh`), Caddy
-`/v1/*` route allowlisting, and host verification (`deploy/vm/check-host.sh`)
-are implemented and covered by SQL, Temporal, and end-to-end proofs:
+Remote-restore quarantine review, durable per-job quarantines, Source watch
+retirement, and Source readback replay are specified in
+[reference-restore.md](../deploy/vm/reference-restore.md#explicit-quarantine-review-and-owner-resolution);
+rollback, Caddy `/v1/*` allowlisting, and host verification are specified in
+[deploy/vm/README.md](../deploy/vm/README.md#host-verification-rollback-and-operator-wrappers).
+Automated verification includes:
 
-- `npm run test:jobs:followup` (`tests/proof/job-followup.mts`) verifies the
-  end-to-end PR watch and automatic follow-up repair lifecycle with real
-  PostgreSQL, real Temporal `codingWatch` workflow timers driving subsequent
-  polls, unchanged zero-inference polls, all five feedback feeds plus polled
-  comment edits, self-comment/stale-head/pending-check exclusion, coalescing,
-  idempotency, 3/24h budget wait and reset, Pause/Resume, and owner merge
-  settling queued repair to `cancelled` + notifications.
+- `npm run test:jobs:followup` (`tests/proof/job-followup.mts`) verifies
+  PR watch polling, real Temporal `codingWatch` timer-driven polls,
+  self-comment/stale-head/pending-check exclusion, polled comment edits bound
+  into one coalesced cycle, 3/24h repair budget wait/reset, Pause/Resume, and
+  owner merge cancellation + notifications.
 - `npm run test:backup:restore` (`tests/proof/backup-restore.mts`) verifies
   controlled restore device/invitation invalidation, post-RPO GitHub quarantine
-  review, unrelated-job execution slot acquisition while a quarantine remains
-  unresolved, owner Stop resolution, and rollback schema-downgrade `check`
-  refusal. (Workspace file byte/inode preservation across kernel reboots is
-  covered by the Gondolin cold-workspace proof and Ubuntu VM drill.)
+  review, unrelated-job admission while quarantined, owner Stop resolution, and
+  rollback schema-downgrade `check` refusal.
 - `tests/service/vm-rollback.test.ts` verifies rollback `check`, offline
-  `stage`, stubbed `execute` (maintenance hold, authoritative stop set
-  including `user@2001.service`, AppArmor reload, orphan cleanup, active
-  readiness wait, and hold release), secret preservation, and `check-host.sh`
-  negative/positive validation.
-- The `--remote-quarantine` Ubuntu drill variant (`tests/proof/ubuntu-systemd/README.md#post-backup-remote-quarantine-variant`)
-  has been extended (implemented and typechecked, not yet re-run in a full
-  3-VM QEMU qualification on this branch) to also exercise explicit
-  `reviewRestoredGitHub`, durable `job_restore_quarantines` verification,
-  activation with the implicated captured job quarantined and the unrelated
-  paused job preserved, zero target remote writes, and unchanged Source refs/PRs.
+  `stage`, stubbed `execute` (shipped `recovery-cli.ts` maintenance hold,
+  inventory stop set including `user@2001.service`, AppArmor reload and
+  post-cutover resume, orphan cleanup, active timer restart, and hold release),
+  secret preservation, and `check-host.sh` checks.
+- See the [remote quarantine variant](../tests/proof/ubuntu-systemd/README.md#post-backup-remote-quarantine-variant)
+  for the Ubuntu three-VM drill scope and current qualification status.
 
 The opt-in [Go coding proof](live-go-coding.md) uses the production SDK and relay
 with actual confined tools in an owned VM. Its default skip, literal profile

@@ -33,11 +33,8 @@ on:
       - 'tests/proof/job-followup.mts'
       - 'tests/proof/backup-restore.mts'
       - 'tests/service/vm-rollback.test.ts'
-      - 'deploy/vm/rollback.py'
-      - 'deploy/vm/rollback.sh'
-      - 'deploy/vm/service_inventory.py'
-      - 'deploy/vm/check-host.sh'
-      - 'deploy/vm/install.py'
+      - 'tests/service/vm-release-fixture.ts'
+      - 'deploy/vm/**'
       - 'src/service/recovery-cli.ts'
       - 'scripts/test-apple-core'
       - 'apps/apple/CrewKit/Tests/CrewCoreTests/LongJobHistoryTests.swift'
@@ -70,7 +67,6 @@ on:
       - 'native/job-git-credential.c'
       - 'tests/proof/broker-scope*'
       - 'scripts/build-native'
-      - 'deploy/vm/crew-workspace-allocator.service'
       - '.github/workflows/rootless-runtime.yml'
   workflow_dispatch:
 concurrency:

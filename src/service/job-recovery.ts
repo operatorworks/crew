@@ -250,35 +250,25 @@ export class JobRecovery {
     if (quarantine) {
       await db.query("UPDATE birbcrew_ts.job_restore_quarantines SET resolved_at=clock_timestamp(),resolution_command_id=$2 WHERE quarantine_id=$1 AND resolved_at IS NULL AND superseded_at IS NULL",
         [quarantine.record.quarantineId, commandId]);
-      const { rowCount: remaining } = await db.query(`SELECT 1 FROM birbcrew_ts.job_executions WHERE job_id=$1 AND state->>'kind'<>'released'
-        UNION ALL SELECT 1 FROM birbcrew_ts.job_operations WHERE job_id=$1 AND state->>'kind' IN ('reserved','dispatched','uncertain')
-        UNION ALL SELECT 1 FROM birbcrew_ts.job_model_segments WHERE job_id=$1 AND state->>'kind' IN ('reserved','started') LIMIT 1`, [key.jobId]);
-      if (!remaining) {
-        nextExecution = { kind: "stopped" };
+      // Evaluate recoverable local work first using the same eligibility rules as
+      // open() (prior target first, then oldest operation, then oldest segment,
+      // including abandoned segments), then check any other unsettled work.
+      const priorOpId = quarantine.priorExecution.kind === "recovery_required" ? quarantine.priorExecution.operationId : null;
+      const { rows: [localTarget] } = await db.query<{ id: string }>(`SELECT id FROM (
+          SELECT operation_id AS id, CASE WHEN operation_id=$3 THEN 0 ELSE 1 END AS prio, created_at
+            FROM birbcrew_ts.job_operations WHERE owner_id=$1 AND job_id=$2 AND state->>'kind' IN ('dispatched','uncertain')
+          UNION ALL
+          SELECT segment_id AS id, CASE WHEN segment_id=$3 THEN 0 ELSE 2 END AS prio, created_at
+            FROM birbcrew_ts.job_model_segments WHERE owner_id=$1 AND job_id=$2 AND state->>'kind' IN ('reserved','started','abandoned')
+        ) targets ORDER BY prio, created_at, id LIMIT 1`, [key.ownerId, key.jobId, priorOpId]);
+      if (localTarget) {
+        nextExecution = { kind: "recovery_required", operationId: operationIdSchema.parse(localTarget.id) };
+        reopenLocalRecovery = true;
       } else {
-        // Restore the displaced local uncertain operation/segment so the owner
-        // retains a live recovery path instead of pointing at a resolved quarantine.
-        const priorOpId = quarantine.priorExecution.kind === "recovery_required" ? quarantine.priorExecution.operationId : null;
-        let localRecoveryId: string | null = null;
-        if (priorOpId) {
-          const { rowCount: priorValid } = await db.query(`SELECT 1 FROM birbcrew_ts.job_operations WHERE owner_id=$1 AND job_id=$2 AND operation_id=$3 AND state->>'kind' IN ('dispatched','uncertain')
-            UNION ALL SELECT 1 FROM birbcrew_ts.job_model_segments WHERE owner_id=$1 AND job_id=$2 AND segment_id=$3 AND state->>'kind' IN ('reserved','started','abandoned') LIMIT 1`,
-            [key.ownerId, key.jobId, priorOpId]);
-          if (priorValid) localRecoveryId = priorOpId;
-        }
-        if (!localRecoveryId) {
-          const { rows: [localOp] } = await db.query<{ id: string }>(`SELECT operation_id AS id FROM birbcrew_ts.job_operations
-            WHERE owner_id=$1 AND job_id=$2 AND state->>'kind' IN ('dispatched','uncertain') ORDER BY created_at,operation_id LIMIT 1`, [key.ownerId, key.jobId]);
-          if (localOp) localRecoveryId = localOp.id;
-        }
-        if (!localRecoveryId) {
-          const { rows: [localSeg] } = await db.query<{ id: string }>(`SELECT segment_id AS id FROM birbcrew_ts.job_model_segments
-            WHERE owner_id=$1 AND job_id=$2 AND state->>'kind' IN ('reserved','started','abandoned') ORDER BY created_at,segment_id LIMIT 1`, [key.ownerId, key.jobId]);
-          if (localSeg) localRecoveryId = localSeg.id;
-        }
-        if (localRecoveryId) {
-          nextExecution = { kind: "recovery_required", operationId: operationIdSchema.parse(localRecoveryId) };
-          reopenLocalRecovery = true;
+        const { rowCount: remainingExecution } = await db.query(`SELECT 1 FROM birbcrew_ts.job_executions WHERE job_id=$1 AND state->>'kind'<>'released'
+          UNION ALL SELECT 1 FROM birbcrew_ts.job_operations WHERE job_id=$1 AND state->>'kind'='reserved' LIMIT 1`, [key.jobId]);
+        if (!remainingExecution) {
+          nextExecution = { kind: "stopped" };
         } else {
           nextExecution = quarantine.priorExecution.kind === "recovery_required" ? { kind: "stopped" } : quarantine.priorExecution;
         }
