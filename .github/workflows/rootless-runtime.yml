@@ -1,0 +1,310 @@
+name: Rootless runtime prerequisites (fixture only)
+on:
+  push:
+    paths:
+      - 'scripts/probe-rootless-ci'
+      - 'tests/proof/rootless-runtime/**'
+      - 'tests/proof/rootless-egress/**'
+      - 'tests/proof/rootless-quota/**'
+      - 'tests/proof/coding-tools/**'
+      - 'packaging/coding-tools/**'
+      - 'packaging/coding-egress/**'
+      - 'scripts/stage-zod'
+      - 'scripts/stage-checkout-worker.mjs'
+      - 'package-lock.json'
+      - 'packages/client/src/**'
+      - 'src/service/webhook-target.ts'
+      - 'src/service/job-*.ts'
+      - 'src/service/installation-maintenance*.ts'
+      - 'src/service/recovery-admission.ts'
+      - 'src/service/device-api.ts'
+      - 'src/service/model-catalog.ts'
+      - 'src/service/live-profiles.ts'
+      - 'src/service/go-models.ts'
+      - 'src/service/worker.ts'
+      - 'src/service/coding-*.ts'
+      - 'src/service/unix-peer.ts'
+      - 'src/service/pi-launch.ts'
+      - 'src/service/sql/**'
+      - 'src/service/pi-coding*.ts'
+      - 'tests/service/job-*.ts'
+      - 'tests/service/installation-maintenance.test.ts'
+      - 'tests/proof/job-history.mts'
+      - 'tests/proof/job-followup.mts'
+      - 'tests/proof/backup-restore.mts'
+      - 'tests/proof/delegation-control-fixture.mts'
+      - 'tests/service/recovery-acceptance-fixture.ts'
+      - 'tests/service/vm-rollback.test.ts'
+      - 'tests/service/vm-release-fixture.ts'
+      - 'deploy/vm/**'
+      - 'src/service/recovery.ts'
+      - 'src/service/recovery-acceptance-contract.ts'
+      - 'src/service/recovery-fence.ts'
+      - 'src/service/recovery-cli.ts'
+      - 'scripts/test-apple-core'
+      - 'apps/apple/CrewKit/Tests/CrewCoreTests/LongJobHistoryTests.swift'
+      - 'package.json'
+      - 'tests/service/recovery.test.ts'
+      - 'src/service/recovery-github*.ts'
+      - 'tests/service/recovery-github.test.ts'
+      - 'tests/service/recovery-github-store.test.ts'
+      - 'tests/service/native-fixtures.ts'
+      - 'tests/fixtures/job-runtime-state.mts'
+      - 'tests/service/model-catalog.test.ts'
+      - 'tests/service/providers.test.ts'
+      - 'scripts/install-temporal-cli'
+      - 'tests/service/pi-coding.test.ts'
+      - 'tests/service/pi-coding-references.test.ts'
+      - 'tests/fixtures/job-worker-lock.mts'
+      - 'tests/fixtures/job-model-worker.mts'
+      - 'tests/proof/job-runtime/**'
+      - 'src/service/coding-json.ts'
+      - 'tests/service/coding-json.test.ts'
+      - 'src/service/canonical-json.ts'
+      - 'native/job-workspace.c'
+      - 'native/job-runtime-launch.c'
+      - 'native/job-network-guard.c'
+      - 'native/job-worker-lock.c'
+      - 'native/job-peer-credentials.c'
+      - 'tests/service/unix-peer.test.ts'
+      - 'native/job-broker-launch.c'
+      - 'native/job-git-push-guard.c'
+      - 'native/job-git-credential.c'
+      - 'tests/proof/broker-scope*'
+      - 'scripts/build-native'
+      - '.github/workflows/rootless-runtime.yml'
+  workflow_dispatch:
+concurrency:
+  group: rootless-prerequisites-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+permissions:
+  contents: read
+jobs:
+  long-job-history:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      BIRBCREW_TEST_DATABASE_URL: postgres://postgres:fixture-only@127.0.0.1:54321/postgres
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24.22.3
+      - name: Prepare the pinned native worker and disposable database
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run build:client
+          scripts/build-native
+          scripts/install-temporal-cli .proof/bin
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends postgresql-16
+          sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin \
+            CREW_EPHEMERAL_ROOTLESS_PROBE=1 GITHUB_ACTIONS=true \
+            RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" ImageOS="$ImageOS" \
+            /bin/bash "$GITHUB_WORKSPACE/tests/proof/job-runtime/postgres.sh" start
+      - name: Verify 301 actual coding turns and replay their wire data in Swift
+        env:
+          BIRBCREW_JOB_HISTORY_EVIDENCE_DIR: ${{ runner.temp }}/crew-job-history
+        run: |
+          mkdir -p "$BIRBCREW_JOB_HISTORY_EVIDENCE_DIR"
+          npm run test:jobs:history 2>&1 | tee "$BIRBCREW_JOB_HISTORY_EVIDENCE_DIR/proof.log"
+          BIRBCREW_JOB_HISTORY_WIRE="$BIRBCREW_JOB_HISTORY_EVIDENCE_DIR/wire.json" \
+            scripts/test-apple-core 2>&1 | tee "$BIRBCREW_JOB_HISTORY_EVIDENCE_DIR/swift.log"
+      - name: Stop the owned disposable database
+        if: always()
+        run: |
+          sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin \
+            CREW_EPHEMERAL_ROOTLESS_PROBE=1 GITHUB_ACTIONS=true \
+            RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" ImageOS="$ImageOS" RUNNER_TEMP="$RUNNER_TEMP" \
+            /bin/bash "$GITHUB_WORKSPACE/tests/proof/job-runtime/postgres.sh" stop
+      - name: Save long-chat and Swift wire evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: job-history-${{ github.run_id }}
+          path: ${{ runner.temp }}/crew-job-history/
+  native-journal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24.22.3
+      - name: Prepare the pinned native worker and SQL dependencies
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run build:client
+          scripts/build-native
+          npm run typecheck
+      - name: Install database and publication fixture tools on the owned runner
+        run: |
+          test "$GITHUB_ACTIONS" = true
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$ImageOS" = ubuntu24
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends postgresql-16 gh openssl openssh-server
+      - name: Start a separate owned fixture database
+        run: |
+          sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin \
+            CREW_EPHEMERAL_ROOTLESS_PROBE=1 GITHUB_ACTIONS=true \
+            RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" ImageOS="$ImageOS" \
+            /bin/bash "$GITHUB_WORKSPACE/tests/proof/job-runtime/postgres.sh" start
+      - name: Verify shared execution admission and tool delivery in PostgreSQL
+        env:
+          BIRBCREW_TEST_DATABASE_URL: postgres://postgres:fixture-only@127.0.0.1:54321/postgres
+          BIRBCREW_PG_BIN: /usr/lib/postgresql/16/bin
+        run: |
+          scripts/install-temporal-cli .proof/bin
+          /usr/bin/gh --version
+          node --test tests/service/job-effect-contract.test.ts tests/service/installation-maintenance.test.ts tests/service/installation-maintenance-watches.test.ts tests/service/job-broker-history.test.ts tests/service/job-broker-history-lookup.test.ts tests/service/job-restored-history.test.ts tests/service/recovery-acceptance.test.ts tests/service/job-source-results.test.ts tests/service/job-broker-original-removal.test.ts tests/service/job-push-readback.test.ts tests/service/job-checkout-import.test.ts tests/service/job-checkout-install.test.ts tests/service/job-effects.test.ts tests/service/job-candidate-client.test.ts tests/service/job-broker-api.test.ts tests/service/job-broker-dispatch.test.ts tests/service/job-broker-wire.test.ts tests/service/job-broker-state.test.ts tests/service/job-git-network.test.ts tests/service/job-physical-start.test.ts tests/service/job-github.test.ts tests/service/recovery-github.test.ts tests/service/recovery-github-store.test.ts tests/service/job-github-watch.test.ts tests/service/job-watch.test.ts tests/service/job-watch-owner-batches.test.ts tests/service/job-watch-status.test.ts tests/service/device-push.test.ts tests/service/job-notifications.test.ts tests/service/job-watch-controller.test.ts tests/service/job-watch-reconciliation.test.ts tests/service/job-watch-start.test.ts tests/service/job-watch-execution.test.ts tests/service/job-github-publication-sql.test.ts tests/service/job-publication-metadata.test.ts tests/service/job-broker-boundary.test.ts tests/service/job-broker-sources.test.ts tests/service/job-broker-objects.test.ts tests/service/job-git-tree-paths.test.ts tests/service/job-workflow-configuration.test.ts tests/service/job-candidate-lifecycle.test.ts tests/service/job-candidates.test.ts tests/service/job-candidate-tree.test.ts tests/service/job-candidate-materialization.test.ts tests/service/job-qualification-files.test.ts tests/service/job-runtime-qualification.test.ts tests/service/job-runtime-checkout.test.ts tests/service/job-git-objects.test.ts tests/service/job-publication.test.ts tests/service/job-publication-read.test.ts tests/service/job-publication-fetch.test.ts tests/service/job-publication-checkout.test.ts tests/service/job-repository-provenance.test.ts tests/service/job-owner-evidence.test.ts tests/service/job-tools.test.ts tests/service/coding-json.test.ts tests/service/job-api.test.ts tests/service/job-observer.test.ts tests/service/job-observation.test.ts tests/service/job-model-observation.test.ts tests/service/job-tool-observation.test.ts tests/service/job-native-results.test.ts tests/service/job-coding-capacity.test.ts tests/service/job-context-budget.test.ts tests/service/job-answer-context.test.ts tests/service/pi-coding-summary.test.ts tests/service/job-summary-worker.test.ts tests/service/job-episode-budget.test.ts tests/service/job-episodes.test.ts tests/service/job-episode-controller.test.ts tests/service/job-episode-automatic.test.ts tests/service/job-tool-progress-protocol.test.ts tests/service/job-tool-progress.test.ts tests/service/job-linked-operations.test.ts tests/service/job-recovery-scopes.test.ts tests/service/job-recovery-cleanups.test.ts tests/service/job-operation-origins.test.ts tests/service/job-recovery-results.test.ts tests/service/job-stop-proofs.test.ts tests/service/providers.test.ts tests/service/job-profiles.test.ts tests/service/model-catalog.test.ts tests/service/job-recovery.test.ts tests/service/job-reconciliation.test.ts tests/service/job-activities.test.ts tests/service/job-questions.test.ts tests/service/job-boundaries.test.ts tests/service/job-commands.test.ts tests/service/job-steering.test.ts tests/service/job-model-worker.test.ts tests/service/job-model-segments.test.ts tests/service/job-executions.test.ts tests/service/job-operations.test.ts tests/service/job-tool-relay.test.ts tests/service/coding-service.test.ts
+          node --test --test-name-pattern='real archive preserves occupied coding' tests/service/recovery.test.ts
+      - name: Verify durable coding workflows with the pinned Temporal server and confined Pi
+        env:
+          BIRBCREW_TEST_DATABASE_URL: postgres://postgres:fixture-only@127.0.0.1:54321/postgres
+        run: |
+          node --test tests/service/job-workflow.test.ts tests/service/job-watch-workflow.test.ts tests/service/vm-rollback.test.ts tests/proof/job-followup.mts tests/proof/backup-restore.mts
+      - name: Stop the owned fixture database and preserve its diagnostics
+        if: always()
+        run: |
+          sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin \
+            CREW_EPHEMERAL_ROOTLESS_PROBE=1 GITHUB_ACTIONS=true \
+            RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" ImageOS="$ImageOS" \
+            RUNNER_TEMP="$RUNNER_TEMP" \
+            /bin/bash "$GITHUB_WORKSPACE/tests/proof/job-runtime/postgres.sh" stop
+      - name: Save SQL fixture diagnostics
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-journal-${{ github.run_id }}
+          path: ${{ runner.temp }}/crew-workspace-allocator/fixture-postgres/
+  rootless-prerequisites:
+    needs: native-journal
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        runtime-scenario: [baseline, retained-stop]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24.22.3
+      - name: Prepare the pinned Pi and SQL fixture dependencies
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm run build:client
+          scripts/build-native
+          scripts/install-temporal-cli .proof/bin
+          npm run typecheck
+          node --test tests/service/unix-peer.test.ts
+          node --test tests/service/job-service-http.test.ts tests/service/job-git-credential.test.ts tests/service/job-broker-credentials.test.ts tests/service/job-git-push-guard.test.ts tests/service/job-broker-launch.test.ts tests/service/job-worker-lock.test.ts tests/service/job-runtime-state.test.ts tests/service/job-runtime-configuration.test.ts tests/service/job-runtime-api.test.ts tests/service/job-runtime-checkout.test.ts tests/service/job-tool-inspector.test.ts tests/service/job-workspace-snapshot.test.ts tests/service/job-workspace-allocation.test.ts
+          node --test tests/service/pi-coding.test.ts tests/service/pi-coding-references.test.ts
+      - name: Provision only the owned ephemeral fixture VM and probe prerequisites
+        shell: bash
+        run: |
+          sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin \
+            CREW_EPHEMERAL_ROOTLESS_PROBE=1 GITHUB_ACTIONS=true \
+            RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" ImageOS="$ImageOS" \
+            ImageVersion="$ImageVersion" RUNNER_TEMP="$RUNNER_TEMP" \
+            /bin/bash "$GITHUB_WORKSPACE/scripts/probe-rootless-ci"
+      - name: Attempt adverse limits, isolation and process termination
+        run: |
+          sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin \
+            CREW_EPHEMERAL_ROOTLESS_PROBE=1 GITHUB_ACTIONS=true \
+            RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" ImageOS="$ImageOS" \
+            RUNNER_TEMP="$RUNNER_TEMP" GITHUB_RUN_ID="$GITHUB_RUN_ID" \
+            /bin/bash "$GITHUB_WORKSPACE/tests/proof/rootless-runtime/probe.sh"
+      - name: Attempt public-only proxy egress and actual bypasses
+        run: |
+          sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin \
+            CREW_EPHEMERAL_ROOTLESS_PROBE=1 GITHUB_ACTIONS=true \
+            RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" ImageOS="$ImageOS" \
+            RUNNER_TEMP="$RUNNER_TEMP" GITHUB_RUN_ID="$GITHUB_RUN_ID" \
+            GITHUB_WORKSPACE="$GITHUB_WORKSPACE" \
+            /bin/bash "$GITHUB_WORKSPACE/tests/proof/rootless-egress/probe.sh"
+      - name: Attempt isolated coding container tools
+        run: |
+          sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin \
+            CREW_EPHEMERAL_ROOTLESS_PROBE=1 GITHUB_ACTIONS=true \
+            RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" ImageOS="$ImageOS" \
+            RUNNER_TEMP="$RUNNER_TEMP" GITHUB_WORKSPACE="$GITHUB_WORKSPACE" \
+            /bin/bash "$GITHUB_WORKSPACE/tests/proof/coding-tools/probe.sh"
+      - name: Install quota tools only on the owned ephemeral fixture VM
+        run: |
+          test "$GITHUB_ACTIONS" = true
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$ImageOS" = ubuntu24
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends e2fsprogs quota util-linux postgresql-16 tcpdump gh openssl openssh-server
+      - name: Start a separate local database outside the coding runtime
+        run: |
+          sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin \
+            CREW_EPHEMERAL_ROOTLESS_PROBE=1 GITHUB_ACTIONS=true \
+            RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" ImageOS="$ImageOS" \
+            /bin/bash "$GITHUB_WORKSPACE/tests/proof/job-runtime/postgres.sh" start
+      - name: Attempt persistent project quota enforcement
+        env:
+          CREW_RELAY_DATABASE_URL: postgres://postgres:fixture-only@127.0.0.1:54321/postgres
+          CREW_RUNTIME_SCENARIO: ${{ matrix.runtime-scenario }}
+        run: |
+          sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin \
+            CREW_EPHEMERAL_ROOTLESS_PROBE=1 GITHUB_ACTIONS=true \
+            RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" ImageOS="$ImageOS" \
+            RUNNER_TEMP="$RUNNER_TEMP" GITHUB_RUN_ID="$GITHUB_RUN_ID" \
+            GITHUB_WORKSPACE="$GITHUB_WORKSPACE" \
+            CREW_RELAY_DATABASE_URL="$CREW_RELAY_DATABASE_URL" \
+            CREW_RUNTIME_SCENARIO="$CREW_RUNTIME_SCENARIO" \
+            /bin/bash "$GITHUB_WORKSPACE/tests/proof/rootless-quota/probe.sh"
+          jq -e --arg scenario "$CREW_RUNTIME_SCENARIO" '.scenario==$scenario' \
+            "$RUNNER_TEMP/crew-workspace-allocator/coding-runtime/result.json"
+      - name: Read bounded prerequisite result
+        run: cat "$RUNNER_TEMP/crew-rootless-prerequisites/result.json"
+      - name: Stop the owned fixture database and preserve its diagnostics
+        if: always()
+        run: |
+          sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin \
+            CREW_EPHEMERAL_ROOTLESS_PROBE=1 GITHUB_ACTIONS=true \
+            RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" ImageOS="$ImageOS" \
+            RUNNER_TEMP="$RUNNER_TEMP" \
+            /bin/bash "$GITHUB_WORKSPACE/tests/proof/job-runtime/postgres.sh" stop
+      - name: Preserve daemon diagnostics before teardown
+        if: always()
+        run: |
+          if id crew-rootless-probe >/dev/null 2>&1; then
+            result_dir="$RUNNER_TEMP/crew-rootless-prerequisites"
+            mkdir -p "$result_dir"
+            execution_uid=$(id -u crew-rootless-probe)
+            sudo journalctl --no-pager --lines=250 "_UID=$execution_uid" | sudo tee "$result_dir/execution-account-journal.log" >/dev/null
+            sudo systemctl status --no-pager "user@$execution_uid.service" | sudo tee "$result_dir/user-manager-status.log" >/dev/null || true
+            sudo cp /home/crew-rootless-probe/.config/systemd/user/docker.service "$result_dir/docker-service.txt" || true
+          fi
+      - name: Stop the isolated execution account
+        if: always()
+        run: |
+          if id crew-rootless-probe >/dev/null 2>&1; then
+            sudo loginctl terminate-user crew-rootless-probe
+            sudo loginctl disable-linger crew-rootless-probe
+          fi
+      - name: Save prerequisite evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: rootless-prerequisites-${{ github.run_id }}-${{ matrix.runtime-scenario }}
+          path: |
+            ${{ runner.temp }}/crew-rootless-prerequisites/
+            ${{ runner.temp }}/crew-rootless-adverse/
+            ${{ runner.temp }}/crew-rootless-egress/
+            ${{ runner.temp }}/crew-rootless-quota/
+            ${{ runner.temp }}/crew-coding-tools/
+            ${{ runner.temp }}/crew-workspace-allocator/

@@ -20,10 +20,62 @@ import { expiryActivity, memberActivities } from "./activities.ts";
 import { memberTaskQueue, activityQueue } from "./queues.ts";
 import { ownerAdmissionActivity, MemberStore } from "./store.ts";
 import { temporalConnectionOptions, type TemporalSettings } from "./temporal-config.ts";
+import { JobReconciler, startJobReconciliation, temporalJobWake } from "./job-reconciliation.ts";
+import { codingJobQueue, type CodingJobActivities } from "./job-workflow-protocol.ts";
+import { jobWatchQueue } from "./job-watch-workflow-protocol.ts";
+import type { JobWatchController } from "./job-watch-controller.ts";
+import { JobWatchReconciler,temporalJobWatchWake } from "./job-watch-reconciliation.ts";
 
 async function touch(path: string) {
   const file = await open(path, "a");
   try { const now = new Date(); await file.utimes(now, now); } finally { await file.close(); }
+}
+
+/** Coding jobs have their own queue and activities. Ordinary member workflows
+ * retain their existing workers and their own native checkpoint contract. */
+export async function runCodingWorker({ store, temporal, activities, watch, heartbeat, signal }: {
+  store: MemberStore; temporal: TemporalSettings; activities: CodingJobActivities; watch:Pick<JobWatchController,"tick">; heartbeat?: string; signal?:AbortSignal;
+}) {
+  if(signal?.aborted)return;
+  const connection = await NativeConnection.connect(await temporalConnectionOptions(temporal));
+  let clientConnection: Connection | undefined, worker: Worker | undefined,watchWorker:Worker|undefined;
+  let reconciler: ReturnType<typeof startJobReconciliation> | undefined, beats: ReturnType<typeof setInterval> | undefined;
+  let watchReconciler:ReturnType<typeof startJobReconciliation>|undefined;
+  let running: Promise<void> | undefined;
+  let abort: (()=>void)|undefined;
+  const runs:Promise<void>[]=[];
+  try {
+    clientConnection = await Connection.connect(await temporalConnectionOptions(temporal));
+    worker = await Worker.create({ connection, namespace: temporal.namespace, taskQueue: codingJobQueue, activities,
+      workflowsPath: fileURLToPath(new URL("./job-workflow.ts", import.meta.url)), maxConcurrentActivityTaskExecutions: 4 });
+    watchWorker=await Worker.create({connection,namespace:temporal.namespace,taskQueue:jobWatchQueue,
+      activities:{runWatchTick:(input:unknown)=>watch.tick(input)},workflowsPath:fileURLToPath(new URL("./job-watch-workflow.ts",import.meta.url)),maxConcurrentActivityTaskExecutions:4});
+    const codingRun=worker.run(),watchRun=watchWorker.run();void codingRun.catch(()=>{});void watchRun.catch(()=>{});
+    runs.push(codingRun,watchRun);
+    running=Promise.race([codingRun,watchRun]);void running.catch(()=>{});
+    const client=new Client({connection:clientConnection,namespace:temporal.namespace});
+    reconciler = startJobReconciliation(new JobReconciler(store, temporalJobWake(client)));
+    watchReconciler=startJobReconciliation(new JobWatchReconciler(store,temporalJobWatchWake(client)));
+    if (heartbeat !== undefined) beats = setInterval(() => {
+      if (worker?.getState() === "RUNNING" && watchWorker?.getState()==="RUNNING" && reconciler?.healthy() && watchReconciler?.healthy()) void touch(heartbeat).catch(() => {
+        console.error(JSON.stringify({ event: "coding_worker_heartbeat_failed" }));
+      });
+    }, 5_000);
+    if(signal){
+      const stopped=new Promise<void>(resolve=>{abort=()=>resolve();signal.addEventListener("abort",abort,{once:true});if(signal.aborted)resolve();});
+      await Promise.race([running,stopped]);
+    }else await running;
+  } finally {
+    if(signal && abort)signal.removeEventListener("abort",abort);
+    clearInterval(beats);
+    try {
+      if (worker?.getState() === "RUNNING") worker.shutdown();
+      if(watchWorker?.getState()==="RUNNING")watchWorker.shutdown();
+      await Promise.all([reconciler?.stop(),watchReconciler?.stop()]);
+      const settled=await Promise.allSettled(runs);const failed=settled.find(result=>result.status==="rejected");
+      if(failed?.status==="rejected")throw failed.reason;
+    } finally { try { await clientConnection?.close(); } finally { await connection.close(); } }
+  }
 }
 
 /** The activities the member task queue serves beside the conversation workflows. */

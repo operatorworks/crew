@@ -3,7 +3,14 @@ import { z } from "zod";
 import { RunAgentInputSchema } from "@ag-ui/core/schemas";
 import {
   routes,
-  observerPath,
+  jobSchema,jobSnapshotSchema,jobEventSchema,jobCardSchema,jobMessageSchema,jobToolSchema,jobArtifactSchema,
+  jobWatchRepairSchema,jobWatchStatusSchema,
+  commandReceiptSchema,createJobSchema,jobCommandSchema,recoveryCardSchema,recoveryResolutionSchema,
+  codingToolRequest,linkedScopeOfferSchema,
+  publicationRecoveryReviewSchema,publicationRecoveryTestSchema,publicationRecoveryWorkflowSchema,publicationRecoveryWorkflowDecisionSchema,
+  qualifiedModelSchema,deviceSchema,pairDeviceSchema,revokedDeviceSchema,
+  jobNotificationSchema,notificationInboxSchema,markNotificationsReadSchema,
+  observerPath, jobObserverPath,
   errorSchema,
   jsonValueSchema,
   instructionsSummarySchema,
@@ -30,6 +37,16 @@ const content = (value) => {
   return { "application/json": { schema: { $ref: reference(entry.id) } } };
 };
 for (const [id, value] of Object.entries({
+  Job:jobSchema, JobSnapshot:jobSnapshotSchema, JobEvent:jobEventSchema, JobCard:jobCardSchema,
+  JobWatchRepair:jobWatchRepairSchema, JobWatchStatus:jobWatchStatusSchema,
+  JobMessage:jobMessageSchema, JobTool:jobToolSchema, JobArtifact:jobArtifactSchema,
+  CommandReceipt:commandReceiptSchema, CreateJob:createJobSchema, JobCommand:jobCommandSchema,
+  RecoveryCard:recoveryCardSchema, RecoveryResolution:recoveryResolutionSchema,
+  CodingToolRequest:codingToolRequest, LinkedScopeOffer:linkedScopeOfferSchema,
+  PublicationRecoveryReview:publicationRecoveryReviewSchema, PublicationRecoveryTest:publicationRecoveryTestSchema,
+  PublicationRecoveryWorkflow:publicationRecoveryWorkflowSchema, PublicationRecoveryWorkflowDecision:publicationRecoveryWorkflowDecisionSchema,
+  QualifiedModel:qualifiedModelSchema, Device:deviceSchema, PairDevice:pairDeviceSchema, RevokedDevice:revokedDeviceSchema,
+  JobNotification:jobNotificationSchema, NotificationInbox:notificationInboxSchema, MarkNotificationsRead:markNotificationsReadSchema,
   ConversationContentTombstone: routes.eraseConversationContent.response,
   ConversationClosure: routes.closeConversation.response,
   CloseConversation: routes.closeConversation.body,
@@ -71,11 +88,16 @@ for (const [id, value] of Object.entries({
   Decide: routes.decide.body,
 }))
   registry.add(value, { id });
+for (const [name, route] of Object.entries(routes)) {
+  for (const field of ["body", "response"]) {
+    if (route[field] && !registry.has(route[field])) registry.add(route[field], { id: name + "_" + field });
+  }
+}
 const observationInput = RunAgentInputSchema.extend({
-  messages: z.tuple([]),
-  tools: z.tuple([]),
-  context: z.tuple([]),
-  resume: z.tuple([]).optional(),
+  messages: z.array(z.never()).length(0),
+  tools: z.array(z.never()).length(0),
+  context: z.array(z.never()).length(0),
+  resume: z.array(z.never()).length(0).optional(),
   state: z.strictObject({}).nullable().optional(),
   forwardedProps: z.strictObject({}).nullable().optional(),
 });
@@ -97,7 +119,7 @@ const errorResponses = {
 };
 const errors = (command, gone) =>
   Object.fromEntries(
-    [400, 401, 404, 405, 409, ...(gone ? [410] : []), 413, 500, 503].map((status) => [
+    [400, 401, 404, 405, 409, ...(gone ? [410] : []), 413, 429, 500, 503].map((status) => [
       status,
       {
         $ref: `#/components/responses/${status < 500 ? "Error" : command ? "CommandUnavailable" : "Unavailable"}`,
@@ -130,6 +152,19 @@ for (const [operationId, route] of Object.entries(routes)) {
       ),
     },
   };
+  const nativeStatus = {
+    pairDevice:"implemented",createPairing:"implemented",listDevices:"implemented",revokeDevice:"implemented",listModels:"implemented",
+    createJob:"contract-only",listJobs:"contract-only",job:"contract-only",jobCommand:"contract-only",jobCommandStatus:"contract-only",
+    jobHistory:"contract-only",jobArtifact:"contract-only",registerPush:"contract-only",unregisterPush:"contract-only",
+  };
+  if (nativeStatus[operationId]) operation["x-native-implementation"] = nativeStatus[operationId];
+  if (route.public) operation.security = [];
+  if (operationId === "createPairing") {
+    operation.description = "Create one random invitation. This operation is not idempotent. If its reply is lost, the secret cannot be recovered because only its digest is retained. Do not retry automatically. An explicit new request creates another invitation and uses another slot until the ten-minute expiry.";
+    for (const status of [500,503]) operation.responses[status] = {
+      description: "Creation outcome unknown. An invitation may have been created, but its secret cannot be recovered. Do not retry automatically; an explicit new invitation consumes another outstanding slot until expiry.", content: content(errorSchema),
+    };
+  }
   if (route.body)
     operation.requestBody = { required: true, content: content(route.body) };
   if (route.unknownOutcomeErrors) {
@@ -213,6 +248,14 @@ paths[observerPath] = {
     },
   },
 };
+paths[jobObserverPath] = structuredClone(paths[observerPath]);
+paths[jobObserverPath].post.operationId = "observeJob";
+paths[jobObserverPath].post.description = "Read-only official AG-UI observation. threadId must equal jobId. Submit empty messages/tools/context/resume and empty or null state/forwardedProps. Last-Event-ID carries the last received job event sequence; the server sends a canonical snapshot at watermark S then committed events after S. An expired cursor returns 410/CURSOR_EXPIRED; reconnect without a cursor for a fresh snapshot. This endpoint never submits work.";
+paths[jobObserverPath].post["x-native-implementation"] = "contract-only";
+paths[jobObserverPath].post.parameters = [
+  ...parameters(jobObserverPath),
+  { name: "Last-Event-ID", in: "header", required: false, schema: { type: "string", pattern: "^[0-9]+$" } },
+];
 // The wire contract describes values received by the parser, before the SDK strips additive fields.
 const { schemas } = z.toJSONSchema(registry, { io: "input", uri: reference });
 const schemaDefinitions = Object.fromEntries(

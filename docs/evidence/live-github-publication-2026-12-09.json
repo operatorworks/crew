@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "recordedAt": "2026-12-09T03:37:14.840Z",
+  "sourceCommit": "1a595fa391c290375dec7d655e35632ce88f0088",
+  "scope": "base_commit_live_publication_watch_and_inventory",
+  "githubApiVersion": "2026-03-10",
+  "repository": "redacted-owner/crew-val-20261209-bacb7383",
+  "repositoryArchivedAfterRun": true,
+  "checks": {
+    "realIssueRead": true,
+    "realScopedCredentialAndPushGuard": true,
+    "realDraftPullPublishedWithMarker": true,
+    "realMarkedReplyPublished": true,
+    "realSixFeedWatchCollection": true,
+    "realRecoveryInventoryMatched": true,
+    "realRecoveryInventoryQuarantinedPostRpo": true,
+    "realOwnerMergeObservedByWatch": true
+  },
+  "feedsObservedBeforeMerge": {
+    "reviews": 0,
+    "inline": 0,
+    "conversation": 1,
+    "checks": 0,
+    "statuses": 0
+  },
+  "mergedAt": "2026-12-09T03:37:12Z"
+}

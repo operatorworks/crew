@@ -1,0 +1,30 @@
+name: Reference infrastructure (fixture only)
+on:
+  pull_request:
+    paths: ['infra/digitalocean/**', '.github/workflows/infrastructure.yml']
+  push:
+    paths: ['infra/digitalocean/**', '.github/workflows/infrastructure.yml']
+permissions:
+  contents: read
+jobs:
+  terraform:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: infra/digitalocean
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd
+        with:
+          terraform_version: 1.17.3
+          terraform_wrapper: false
+      - run: terraform fmt -check -recursive
+      - run: terraform init -backend=false -input=false -lockfile=readonly
+      - run: terraform validate
+      - name: Mock-provider checks without a cloud account
+        env:
+          DIGITALOCEAN_TOKEN: CREW_FIXTURE_SECRET_SENTINEL_DO
+          SPACES_ACCESS_KEY_ID: CREW_FIXTURE_SECRET_SENTINEL_SPACES_ID
+          SPACES_SECRET_ACCESS_KEY: CREW_FIXTURE_SECRET_SENTINEL_SPACES_SECRET
+        run: python3 verify.py

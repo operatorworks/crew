@@ -109,7 +109,7 @@ test("spawn takes optional instructions under memory's text rules, and a replay 
   assert.deepEqual(await g.api("/v1/members", { ...body, requestId: body.requestId.toUpperCase() }), spawned);
   assert.deepEqual(await g.api("/members", body), spawned, "the unversioned spawn route takes them too");
   for (const changed of [{ ...body, instructions: role + " " }, { ...body, instructions: undefined }]) {
-    assert.deepEqual((await g.api("/v1/members", changed)).body, { error: "conflict" }, JSON.stringify(changed.instructions));
+    assert.deepEqual((await g.api("/v1/members", changed)).body, { error: "command_conflict" }, JSON.stringify(changed.instructions));
   }
   // A replay after the member has a conversation writes nothing, so the insert trigger never sees it.
   await open({ ownerId: g.ownerId, memberId });
@@ -124,7 +124,7 @@ test("spawn takes optional instructions under memory's text rules, and a replay 
   const plainBody = { requestId: randomUUID(), engine: "codex", profile };
   const plain = await g.api("/v1/members", plainBody);
   assert.deepEqual(plain.body, { ownerId: g.ownerId, memberId: plain.body.memberId, engine: "codex", profile, subagents: { mode: "legacy", targets: [] } });
-  assert.deepEqual((await g.api("/v1/members", { ...plainBody, instructions: "late" })).body, { error: "conflict" });
+  assert.deepEqual((await g.api("/v1/members", { ...plainBody, instructions: "late" })).body, { error: "command_conflict" });
   assert.deepEqual(await g.api("/v1/members", plainBody), plain);
 
   const fresh = (instructions: unknown) => ({ requestId: randomUUID(), engine: "pi", profile, instructions });

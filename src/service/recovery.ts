@@ -9,6 +9,15 @@ import { appendAudit } from './audit.ts';
 import { changeDelegationControl, controlState } from './delegation-control.ts';
 import { settleRestoredToolCalls } from './tool-calls.ts';
 import { settleRestoredWebhooks } from './webhooks.ts';
+import { canonicalDigest } from './canonical-json.ts';
+import { acceptedRestore, acceptedRestoreFloors, acceptedRestoreHistory, acceptedRestoreKey, acceptedRestoreTransfer } from './recovery-acceptance-contract.ts';
+import { fenceObservation } from './recovery-fence.ts';
+import { brokerPrivateRegistry } from './job-broker-history-contract.ts';
+import { runtimeRegistry } from './job-runtime-contract.ts';
+import { restoredHistorySelector } from './job-restored-history-contract.ts';
+import { inspectRecoveryGitHubInventory, recordRecoveryGitHubInventory, recordRecoveryGitHubReview, requireRecoveryGitHubInventory, type RecoveryGitHubIdentityCallback, type RestoredGitHubActivation } from './recovery-github-store.ts';
+import type { recoveryGitHubPlan } from './recovery-github-contract.ts';
+import { JobRecovery } from './job-recovery.ts';
 export { RecoveryRefusedError } from './recovery-fence.ts';
 
 const id=z.uuid();
@@ -38,6 +47,10 @@ const auditEpochBits=44n;
 // overran its range.
 const restoredAuditId=`greatest(coalesce(pg_sequence_last_value(pg_get_serial_sequence('birbcrew_ts.audit_events','event_id')::regclass),0),
   (SELECT coalesce(max(event_id),0) FROM birbcrew_ts.audit_events))`;
+export function restoreFencedWatchDigest(kind:"claim"|"read",acceptanceKey:string,readId:string) {
+ return createHash('sha256').update(`restore-fenced-watch-${kind}:${acceptanceKey}:${readId}`).digest('hex');
+}
+
 /** A restore can bring back grants revoked after its recovery point, and member memories deleted
  * after it, text and all. So a restored installation revokes every standing grant and suspends
  * every active memory as it resumes. It runs in the activation's transaction: the write barrier
@@ -46,10 +59,51 @@ const restoredAuditId=`greatest(coalesce(pg_sequence_last_value(pg_get_serial_se
  * conversation before its grant (grants.ts). Memories need no such order: until this transaction
  * commits, any other write meets the barrier and fails, so a delete holding an entry's row lock
  * rolls back and releases it. */
-async function settleRestoredState(db:PoolClient,activate:()=>Promise<boolean>) {
+async function settleRestoredState(db:PoolClient,activate:()=>Promise<boolean>,restoration:{acceptanceKey:string;targetInstance:string;github:RestoredGitHubActivation}) {
  await db.query(`SELECT 1 FROM birbcrew_ts.conversations WHERE conversation_id IN
   (SELECT conversation_id FROM birbcrew_ts.tool_grants WHERE revoked_at IS NULL) ORDER BY conversation_id FOR UPDATE`);
  if(!await activate()) return;
+ // A backup must never resurrect a device or invitation revoked after capture.
+ await db.query("UPDATE birbcrew_ts.devices SET revoked_at=coalesce(revoked_at,clock_timestamp())");
+ await db.query("UPDATE birbcrew_ts.device_push_registrations SET active=false,token=NULL,disabled_at=coalesce(disabled_at,clock_timestamp())");
+ await db.query("UPDATE birbcrew_ts.job_notification_deliveries SET status='cancelled',token=NULL,lease_id=NULL,lease_until=NULL WHERE status IN ('pending','sending')");
+ await db.query("UPDATE birbcrew_ts.job_notification_attempts SET outcome='cancelled' WHERE outcome IS NULL");
+ await db.query("DELETE FROM birbcrew_ts.device_pairings");
+ // Watch reads are read-only and Source is already physically fenced before
+ // activation. Discard any in-flight pre-restore reservation and retire prior
+ // fenced-instance claims so clean watches can resume on the fresh broker.
+ await db.query("UPDATE birbcrew_ts.job_watches SET active_read_id=NULL WHERE active_read_id IS NOT NULL");
+ await db.query("UPDATE birbcrew_ts.job_watch_reads SET state='discarded',completed_at=clock_timestamp() WHERE state='reserved'");
+ await db.query(
+  `UPDATE birbcrew_ts.job_watch_read_claims
+   SET retired_at=clock_timestamp(),
+       certificate_digest=encode(sha256(convert_to('restore-fenced-watch-claim:' || $1 || ':' || read_id::text, 'UTF8')), 'hex')
+   WHERE retired_at IS NULL AND instance_id<>$2`,
+  [restoration.acceptanceKey,restoration.targetInstance],
+ );
+ await db.query(
+  `UPDATE birbcrew_ts.job_watch_reads
+   SET retirement_digest=COALESCE(
+         retirement_digest,
+         encode(sha256(convert_to('restore-fenced-watch-read:' || $1 || ':' || read_id::text, 'UTF8')), 'hex')
+       ),
+       restore_retired=true
+   WHERE state IN ('applied','discarded') AND (NOT restore_retired OR retirement_digest IS NULL)`,
+  [restoration.acceptanceKey],
+ );
+ // Apply reviewed post-RPO remote GitHub quarantines atomically before any
+ // consumer starts. Unrelated jobs remain untouched and eligible to resume.
+ if(restoration.github.kind==='quarantined'&&restoration.github.quarantined.length){
+  const jobRecovery=new JobRecovery();
+  for(const item of restoration.github.quarantined){
+   await jobRecovery.quarantineForRestore(db,{
+    ownerId:item.ownerId,jobId:item.jobId,acceptanceKey:restoration.acceptanceKey,
+    inventoryDigest:restoration.github.inventoryDigest,reviewDigest:restoration.github.reviewDigest,
+    issues:item.issues,sharedRepositories:item.sharedRepositories,
+    sharedPreviewByRepo:restoration.github.sharedPreviewByRepo,
+   });
+  }
+ }
  await changeDelegationControl(db,{commandId:randomUUID(),expectedRevision:(await controlState(db)).revision,scope:{kind:'global'},
   enabled:false,actor:'recovery',reason:'restored installation activation'});
  await db.query("UPDATE birbcrew_ts.profiles SET child_target_active='{}' WHERE child_target_seal->>'mode'='named'");
@@ -112,6 +166,65 @@ export class InstallationRecovery {
  async freeze(generation?:string) {return this.operation(()=>this.freezeImpl(generation));}
  async capture(directory:string,pins:RecoveryPins,hooks:RecoveryHooks) {return this.operation(()=>this.captureImpl(directory,pins,hooks));}
  async acceptRestore(directory:string,pins:RecoveryPins,targetInstance:string,currentSourceInstance?:string) {return this.operation(()=>this.acceptRestoreImpl(directory,pins,targetInstance,currentSourceInstance));}
+ async acceptedRestore() {return this.currentAcceptance();}
+ async inventoryRestoredGitHub(input:unknown,inspect:(repository:z.infer<typeof recoveryGitHubPlan>[number]['repository'],onIdentityVerified?:RecoveryGitHubIdentityCallback)=>Promise<unknown>) {
+  return this.operation(async()=>{
+   await this.requireAcceptanceOperator();
+   const current=await this.currentAcceptance();
+   if(!current||current.record.history.kind!=='bound'||(await this.status()).control.phase!=='restored')
+    throw new RecoveryRefusedError('Keep the restore held; bind captured history before remote inventory.');
+   return recordRecoveryGitHubInventory(this.pool,current.key,input,inspect);
+  });
+ }
+ async inspectRestoredGitHubInventory() {
+  return this.operation(async()=>{
+   await this.requireAcceptanceOperator();
+   const current=await this.currentAcceptance();
+   if(!current||(await this.status()).control.phase!=='restored')
+    throw new RecoveryRefusedError('Keep the restore held; no restored acceptance is active.');
+   return inspectRecoveryGitHubInventory(this.pool,current.key);
+  });
+ }
+ async reviewRestoredGitHub(input:unknown) {
+  return this.operation(async()=>{
+   await this.requireAcceptanceOperator();
+   const current=await this.currentAcceptance();
+   if(!current||current.record.history.kind!=='bound'||(await this.status()).control.phase!=='restored')
+    throw new RecoveryRefusedError('Keep the restore held; bind captured history before reviewing remote inventory.');
+   return recordRecoveryGitHubReview(this.pool,current.key,input);
+  });
+ }
+ async bindRestoredHistory(input:{key:string;binding:z.infer<typeof acceptedRestoreHistory>},
+  inspect:()=>Promise<{broker:unknown;runtime:unknown;selector:unknown}>) {
+  return this.operation(async()=>{
+   await this.requireAcceptanceOperator();
+   const current=await this.currentAcceptance(),binding=acceptedRestoreHistory.parse(input.binding);
+   if(!current||current.key!==input.key)throw new RecoveryRefusedError('The accepted restore differs from the installed history');
+   if(current.record.history.kind==='bound'){
+    if(canonicalDigest(current.record.history.binding)!==canonicalDigest(binding))throw new RecoveryRefusedError('Installed history is already bound differently');
+    return current.record;
+   }
+   const {control}=await this.status();
+   if(control.phase!=='restored'||control.generation!==current.record.transfer.generation)throw new RecoveryRefusedError('Bind installed history while the accepted target is held');
+   const observations=await inspect(),broker=brokerPrivateRegistry.parse(observations.broker),runtime=runtimeRegistry.parse(observations.runtime);
+   const expected=binding.imported,sqlFloors=(await this.pool.query('SELECT birbcrew_ts.recovery_sql_authority_floors() AS floors')).rows[0].floors;
+   if(canonicalDigest(expected.floors)!==canonicalDigest(sqlFloors)||canonicalDigest(restoredHistorySelector.parse(observations.selector))!==canonicalDigest(binding.selector))
+    throw new RecoveryRefusedError('Installed history differs from its SQL floors or protected selector');
+   const closed=expected.floors.map(floor=>({...floor,phase:'quiesced'}));
+   const jobs=(value:typeof broker.jobs|typeof runtime.jobs)=>value.toSorted((left,right)=>left.jobId.localeCompare(right.jobId));
+   if(!broker.restoredFrom||!runtime.restoredFrom||canonicalDigest(broker.restoredFrom)!==canonicalDigest(expected)||
+    canonicalDigest(runtime.restoredFrom)!==canonicalDigest(expected)||broker.attempts.length||broker.retiring.length||
+    runtime.attempts.length||runtime.linkedOperations.length||runtime.network!==null||
+    canonicalDigest(jobs(broker.jobs))!==canonicalDigest(closed)||canonicalDigest(jobs(runtime.jobs))!==canonicalDigest(closed))
+    throw new RecoveryRefusedError('Installed journals do not contain the exact closed import');
+   const bound=acceptedRestore.parse({...current.record,history:{kind:'bound',binding}});
+   const changed=await this.pool.query(`UPDATE birbcrew_ts.recovery_runs SET accepted_restores=jsonb_set(accepted_restores,ARRAY[$2::text],$3::jsonb)
+    WHERE generation=$1 AND accepted_restores->$2=$4::jsonb RETURNING generation`,
+    [current.record.transfer.generation,input.key,JSON.stringify(bound),JSON.stringify(current.record)]);
+   if(changed.rowCount!==1)throw new RecoveryRefusedError('Accepted history changed before binding');
+   return bound;
+  });
+ }
  async resume(hooks:Pick<RecoveryHooks,'reconcile'>,manifest:RecoveryManifest|null=null) {return this.operation(()=>this.resumeImpl(hooks,manifest));}
  private async quiesce(hooks:Pick<RecoveryHooks,'quiesce'>) {
   await hooks.quiesce();
@@ -129,6 +242,23 @@ export class InstallationRecovery {
   if(!control) throw new Error('Recovery schema missing');
   const latest=(await this.pool.query<{generation:string;completedAt:Date;sha256:string}>(`SELECT generation,completed_at AS "completedAt",manifest_sha256 AS sha256 FROM birbcrew_ts.recovery_runs WHERE completed_at IS NOT NULL ORDER BY completed_at DESC LIMIT 1`)).rows[0]??null;
   return {control,latest};
+ }
+ async identity() {
+  const {control}=await this.status();
+  const {rows:[sys]}=await this.pool.query<{system_identifier:string}>('SELECT system_identifier::text AS system_identifier FROM pg_control_system()');
+  return {
+   installationId:control.installation,
+   instanceId:control.instance,
+   recoveryPhase:control.phase,
+   systemIdentifier:sys?.system_identifier??null,
+  };
+ }
+ async schemaVersions() {
+  const [identity,{rows}]=await Promise.all([
+   this.identity(),
+   this.pool.query<{version:number}>('SELECT version FROM birbcrew_ts.schema_versions ORDER BY version'),
+  ]);
+  return {...identity,versions:rows.map(row=>Number(row.version))};
  }
  private async initializeFenceImpl() {const {control:c}=await this.status();if(c.phase!=='active') throw new Error('Initialize only an active installation');await this.fence.initialize(c.installation,c.instance);}
  /** Durable write barrier is established BEFORE teardown. Running requests cannot
@@ -152,7 +282,7 @@ export class InstallationRecovery {
   return actual;
  }
  private async inventory() {
-  const tables=(await this.pool.query<{tablename:string}>(`SELECT tablename FROM pg_tables WHERE schemaname='birbcrew_ts' AND tablename NOT IN ('recovery_control','recovery_runs') ORDER BY tablename`)).rows;
+  const tables=(await this.pool.query<{tablename:string}>(`SELECT tablename FROM pg_tables WHERE schemaname='birbcrew_ts' AND tablename NOT IN ('recovery_control','recovery_runs','recovery_github_reviews') ORDER BY tablename`)).rows;
   const counts:Record<string,number>={};
   for(const {tablename} of tables) {
    if(!/^[a-z_]+$/.test(tablename)) throw new Error('Unexpected table identifier');
@@ -165,7 +295,10 @@ export class InstallationRecovery {
  private async captureImpl(directory:string,pins:RecoveryPins,hooks:RecoveryHooks) {
   const generation=await this.freezeImpl();
   const {control:c}=await this.status();
-  if((await this.pool.query("SELECT 1 FROM birbcrew_ts.recovery_runs WHERE generation=$1 AND completed_at IS NOT NULL",[generation])).rowCount) throw new Error("Generation already captured; resume then begin a new generation");
+  const run=(await this.pool.query<{createdAt:Date;completedAt:Date|null}>(`SELECT created_at AS "createdAt",completed_at AS "completedAt"
+    FROM birbcrew_ts.recovery_runs WHERE generation=$1`,[generation])).rows[0];
+  if(!run)throw new Error('Frozen recovery run is missing');
+  if(run.completedAt) throw new Error("Generation already captured; resume then begin a new generation");
   await this.quiesce(hooks);
   await this.fence.verify(c.installation,c.instance,generation);
   const inventory=await this.inventory();
@@ -179,7 +312,7 @@ export class InstallationRecovery {
    const file=await open(path,'r');try{await file.sync();}finally{await file.close();}
    artifacts.push({...asset,bytes:stat.size,sha256:await sha(path)});
   }
-  const manifest=recoveryManifest.parse({format:'birbcrew-recovery-v1',generation,installation:c.installation,sourceInstance:c.instance,createdAt:new Date().toISOString(),...pins,schemaVersions,artifacts,inventory,pendingPolicy:'hold-until-reconciled'});
+  const manifest=recoveryManifest.parse({format:'birbcrew-recovery-v1',generation,installation:c.installation,sourceInstance:c.instance,createdAt:run.createdAt.toISOString(),...pins,schemaVersions,artifacts,inventory,pendingPolicy:'hold-until-reconciled'});
   await this.fence.verify(c.installation,c.instance,generation);
   const {control:after}=await this.status();
   if(after.phase!=='frozen'||after.generation!==generation) throw new Error('Snapshot boundary changed');
@@ -198,6 +331,7 @@ export class InstallationRecovery {
  /** Call ONLY after operator restores all verified artifacts into an isolated,
   * stopped target. No native path/index rewrite: same logical container mount. */
  private async acceptRestoreImpl(directory:string,pins:RecoveryPins,targetInstance:string,currentSourceInstance?:string) {
+  await this.requireAcceptanceOperator();
   id.parse(targetInstance);
   const manifest=await readRecoveryManifest(directory);
   // Artifact provenance is not necessarily the current live owner. A retained A
@@ -205,6 +339,19 @@ export class InstallationRecovery {
   const sourceInstance=id.parse(currentSourceInstance??manifest.sourceInstance);
   if(sourceInstance===targetInstance) throw new Error("Restore needs a new instance identity");
   if(pins.applicationCommit!==manifest.applicationCommit||pins.lockfileSha256!==manifest.lockfileSha256||pins.logicalNativeRoot!==manifest.logicalNativeRoot||pins.temporal.mode!==manifest.temporal.mode||pins.temporal.serverVersion!==manifest.temporal.serverVersion||pins.temporal.persistenceFormat!==manifest.temporal.persistenceFormat) throw new Error('Recovery version/configuration mismatch');
+  const manifestSha256=await sha(join(directory,'manifest.json')),accepted=await this.currentAcceptance();
+  if(accepted){
+   const previous=accepted.record.transfer,{control}=await this.status();
+   if(previous.generation===manifest.generation&&previous.manifestSha256===manifestSha256&&previous.targetInstance===targetInstance){
+    if(previous.transferredFromInstance!==sourceInstance)throw new RecoveryRefusedError('Accepted transfer source differs from this retry');
+    const live=fenceObservation.parse(await this.fence.observeOwnership(previous.installationId));
+    if(live.instance!==previous.targetInstance||live.epoch!==previous.epoch||
+      !(control.phase==='restored'&&live.phase==='restored'&&live.generation===manifest.generation||control.phase==='active'&&live.phase==='active'&&
+        (live.generation===null||live.generation===manifest.generation)))
+      throw new RecoveryRefusedError('Accepted restore no longer matches live ownership');
+    return {generation:manifest.generation,instance:targetInstance,phase:control.phase,acceptanceKey:accepted.key,epoch:previous.epoch};
+   }
+  }
   const {control:c}=await this.status();
   const schemas=(await this.pool.query<{version:number}>('SELECT version FROM birbcrew_ts.schema_versions ORDER BY version')).rows.map(x=>x.version);
   if(JSON.stringify(schemas)!==JSON.stringify(manifest.schemaVersions)||c.installation!==manifest.installation||c.generation!==manifest.generation||c.phase==='active'||targetInstance===manifest.sourceInstance||!(c.instance===manifest.sourceInstance||c.instance===targetInstance)) throw new Error('Restored database does not match generation');
@@ -212,14 +359,42 @@ export class InstallationRecovery {
   // preserve the manifest digest in the operator's independent backup catalog.
   const restoredInventory=await this.inventory();
   if(JSON.stringify(restoredInventory)!==JSON.stringify(manifest.inventory)) throw new Error("Restored inventory does not match generation");
+  if((await this.pool.query('SELECT 1 FROM birbcrew_ts.recovery_runs WHERE generation=$1',[manifest.generation])).rowCount!==1)
+   throw new RecoveryRefusedError('The restored capture record is missing');
+  const sqlFloors=acceptedRestoreFloors.parse((await this.pool.query('SELECT birbcrew_ts.recovery_sql_authority_floors() AS floors')).rows[0].floors);
   // Every refusal that can be decided from the restored database comes before the transfer,
   // which fences out the source for good.
   const {restored,minimumEpoch}=await this.restoredAuditIdentity();
   if(minimumEpoch>=fenceEpochLimit) throw new RecoveryRefusedError(`The restored audit identity has drawn event ID ${restored}, so this restore needs audit identity epoch ${minimumEpoch}, past the last, ${fenceEpochLimit-1}. Nothing was transferred: authority stays with the held source, which can resume.`);
   const epoch=await this.fence.transfer(c.installation,sourceInstance,targetInstance,manifest.generation,minimumEpoch);
   await this.advanceAuditIdentity(epoch,minimumEpoch,targetInstance);
-  await this.pool.query(`UPDATE birbcrew_ts.recovery_control SET instance_id=$1,phase='restored' WHERE singleton`,[targetInstance]);
-  return {generation:manifest.generation,instance:targetInstance,phase:'restored' as const};
+  const transfer=acceptedRestoreTransfer.parse({version:1,installationId:c.installation,generation:manifest.generation,manifestSha256,
+   artifactSourceInstance:manifest.sourceInstance,transferredFromInstance:sourceInstance,targetInstance,epoch,inventoryDigest:canonicalDigest(restoredInventory),sqlFloors});
+  const record=acceptedRestore.parse({transfer,history:{kind:'unbound'}}),key=acceptedRestoreKey(transfer),db=await this.pool.connect();
+  try{
+   await db.query('BEGIN');
+   const changed=await db.query(`UPDATE birbcrew_ts.recovery_runs SET accepted_restores=accepted_restores || jsonb_build_object($2::text,$3::jsonb)
+    WHERE generation=$1 RETURNING generation`,[manifest.generation,key,JSON.stringify(record)]);
+   if(changed.rowCount!==1)throw new RecoveryRefusedError('The restored capture record changed');
+   await db.query(`UPDATE birbcrew_ts.recovery_control SET instance_id=$1,phase='restored',accepted_restore_key=$2 WHERE singleton`,[targetInstance,key]);
+   await db.query('COMMIT');
+  }catch(error){await db.query('ROLLBACK');throw error;}finally{db.release();}
+  return {generation:manifest.generation,instance:targetInstance,phase:'restored' as const,acceptanceKey:key,epoch};
+ }
+ private async requireAcceptanceOperator(){
+  const {rows:[identity]}=await this.pool.query("SELECT rolsuper FROM pg_roles WHERE rolname=session_user");
+  if(!identity?.rolsuper)throw new RecoveryRefusedError('Restore acceptance requires the trusted operator database connection');
+ }
+ private async currentAcceptance(){
+  const {rows}=await this.pool.query(`SELECT c.accepted_restore_key AS key,c.installation_id,c.instance_id,
+   r.accepted_restores->c.accepted_restore_key AS record FROM birbcrew_ts.recovery_control c
+   LEFT JOIN birbcrew_ts.recovery_runs r ON r.accepted_restores ? c.accepted_restore_key WHERE c.singleton`);
+  if(rows.length!==1)throw new RecoveryRefusedError('Accepted restore identity is ambiguous');
+  const row=rows[0];if(row.key===null)return null;
+  const record=acceptedRestore.parse(row.record);
+  if(acceptedRestoreKey(record.transfer)!==row.key||record.transfer.installationId!==row.installation_id||record.transfer.targetInstance!==row.instance_id)
+   throw new RecoveryRefusedError('Accepted restore identity differs from current control');
+  return {key:z.string().parse(row.key),record};
  }
  /** The lowest epoch whose range lies above every audit ID the restored identity drew. The
   * held database draws none (its write barrier refuses an audit insert before the identity
@@ -253,13 +428,22 @@ export class InstallationRecovery {
   if(c.phase==='restored'&&(!manifest||manifest.generation!==c.generation||manifest.installation!==c.installation)) throw new Error('Restored instance requires its manifest');
   await this.fence.verifyActivation(c.installation,c.instance,c.generation);
   await hooks.reconcile(manifest);
+  let restoration:{acceptanceKey:string;targetInstance:string;github:RestoredGitHubActivation}|undefined;
+  if(c.phase==='restored'){
+   const current=await this.currentAcceptance();
+   if(!current)throw new RecoveryRefusedError('Keep the restore held; accepted restore is missing.');
+   const github=await requireRecoveryGitHubInventory(this.pool,current.key);
+   restoration={acceptanceKey:current.key,targetInstance:c.instance,github};
+  }
   await this.fence.activate(c.installation,c.instance,c.generation);
   const db=await this.pool.connect();
   try {
    await db.query('BEGIN');
    await db.query("SET LOCAL lock_timeout='10s'");
    const activate=async()=>Boolean((await db.query(`UPDATE birbcrew_ts.recovery_control SET phase='active',generation=NULL WHERE singleton AND instance_id=$1 AND generation=$2`,[c.instance,c.generation])).rowCount);
-   if(c.phase==='restored') await settleRestoredState(db,activate); else await activate();
+   if(restoration){
+    await settleRestoredState(db,activate,restoration);
+   } else await activate();
    await db.query('COMMIT');
   } catch(e) {await db.query('ROLLBACK');throw e;} finally {db.release();}
  }

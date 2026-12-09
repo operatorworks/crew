@@ -1,0 +1,18 @@
+[Unit]
+Description=Crew reserved workspace filesystem
+RequiresMountsFor=/srv/crew-data
+After=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+UMask=0077
+ExecStart=/usr/bin/python3 /opt/crew/current/deploy/vm/workspace-filesystem.py mount --plan /etc/crew/public/workspace-filesystem.json --apply
+ExecStop=/usr/bin/python3 /opt/crew/current/deploy/vm/workspace-filesystem.py unmount --plan /etc/crew/public/workspace-filesystem.json --apply
+TimeoutStartSec=3min
+TimeoutStopSec=3min
+NoNewPrivileges=true
+RestrictAddressFamilies=AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

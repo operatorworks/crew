@@ -1,3 +1,5 @@
+import { createDeviceGateway } from "./device-api.ts";
+import { NativeApiError } from "./device-auth.ts";
 import { ConversationContentOutput } from "./content-output.ts";
 import { approvalDetailIdentitySchema, routes } from "@birbcrew/client/contract";
 import { readDecisionRecord, readOwnerApprovalDetail } from "./approvals.ts";
@@ -219,8 +221,9 @@ function queryOf(url: URL, names: readonly string[]) {
  * observer. It defaults to BIRBCREW_OBSERVER_FANOUT so the kill switch also reaches gateways that suites build
  * in process; an invalid value throws ObserverSettingsError. `fanoutBounds` are for tests. */
 export function createGateway(store: MemberStore, members: MemberClient, owners: Record<string, string>,
-  { clock = () => new Date(), webhookTargets = defaultTargetPolicy, fanout = observerFanout(process.env), fanoutBounds, contentOutput }:
-    { contentOutput?: ConversationContentOutput; clock?: Clock; webhookTargets?: TargetPolicy; fanout?: boolean; fanoutBounds?: Partial<FanoutBounds> } = {}) {
+  { deviceAuthentication = false, clock = () => new Date(), webhookTargets = defaultTargetPolicy, fanout = observerFanout(process.env), fanoutBounds, contentOutput }:
+    { deviceAuthentication?: boolean; contentOutput?: ConversationContentOutput; clock?: Clock; webhookTargets?: TargetPolicy; fanout?: boolean; fanoutBounds?: Partial<FanoutBounds> } = {}) {
+  if (deviceAuthentication) return createDeviceGateway(store);
   const hubs = fanout ? new ObserverHubs(store.pool, fanoutBounds) : undefined;
   const output = contentOutput ?? new ConversationContentOutput(store.pool);
   const integration = new IntegrationApi(store, members);
@@ -510,6 +513,7 @@ export function createGateway(store: MemberStore, members: MemberClient, owners:
       if (error instanceof z.ZodError) return json(response, 400, { error: "invalid_input" });
       if (error instanceof CapabilityCeilingError) return json(response, 400, { error: error.message });
       if (error instanceof MemberStoreError) return json(response, error.code === "not_found" ? 404 : error.code === "conversation_erased" ? 410 : (error.code === "content_erasure_pending" || error.code === "content_output_busy") ? 503 : 409, { error: error.code });
+      if (error instanceof NativeApiError) return json(response,error.status,{error:error.code});
       if (error instanceof WorkflowUpdateFailedError) return json(response, 409, { error: "update_rejected" });
       if (error instanceof AuditUnsettledError) return json(response, 503, { error: "audit_unsettled" }, { "Retry-After": "1" });
       // No reason: which names resolve to private addresses is not the caller's to learn.
@@ -548,7 +552,25 @@ const configSchema = z.strictObject({ tokenHashes: credentials, port: z.number()
 async function main() {
   const file = process.argv[2], database = process.env.BIRBCREW_DATABASE_URL;
   if (!file || !database) throw new Error("Set BIRBCREW_DATABASE_URL and supply the gateway configuration file");
-  const config = configSchema.parse(JSON.parse(await readFile(file, "utf8")));
+  const raw: unknown = JSON.parse(await readFile(file,"utf8"));
+  const devices = z.strictObject({mode:z.literal("devices"),port:z.int().min(0).max(65535)}).safeParse(raw);
+  if (devices.success) {
+    const pool = new Pool({connectionString:database});
+    try {
+      const store = new MemberStore(pool);
+      await store.migrate();
+      const server = createDeviceGateway(store);
+      const stop = () => { server.close(); server.closeAllConnections(); };
+      process.once("SIGINT",stop); process.once("SIGTERM",stop);
+      try {
+        server.listen(devices.data.port,"127.0.0.1");
+        await once(server,"listening");
+        await once(server,"close");await server.stopped();
+      } finally { process.off("SIGINT",stop); process.off("SIGTERM",stop); }
+    } finally { await pool.end(); }
+    return;
+  }
+  const config = configSchema.parse(raw);
   const temporal = temporalSettings(process.env);
   const fanout = observerFanout(process.env);
   const pool = new Pool({ connectionString: database });

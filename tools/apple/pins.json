@@ -1,0 +1,7 @@
+{
+  "generatorRepository": "https://github.com/apple/swift-openapi-generator.git",
+  "generatorCommit": "39d49cf22abab58a07f02bb76808b5d2839b294a",
+  "generatorVersion": "1.13.1",
+  "swiftVersion": "6.2",
+  "linuxToolchainImage": "swift@sha256:6dd90eb2359663a2cde8f03e9951f488b23134b3b8fce20e9dcb6cada75dd803"
+}

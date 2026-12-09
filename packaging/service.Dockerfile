@@ -24,7 +24,8 @@ RUN npm ci --include=dev --no-audit --no-fund \
     && npm run build:client \
     && npm prune --omit=dev --no-audit --no-fund
 COPY scripts/build-native scripts/
-COPY native/member-launch.c native/
+COPY native native/
+COPY packaging/coding-tools/quota-guard.h packaging/coding-tools/
 RUN scripts/build-native
 COPY src/service src/service
 
@@ -42,8 +43,10 @@ COPY --from=build /app/package.json /app/package.json
 COPY --from=build /app/node_modules /app/node_modules
 COPY --from=build /app/packages/client/package.json /app/packages/client/LICENSE /app/packages/client/
 COPY --from=build /app/packages/client/dist /app/packages/client/dist
-# Source resolves the launcher at <repo>/.proof/bin/member-launch relative to src/service.
+# Service modules resolve these helpers relative to src/service.
 COPY --from=build /app/.proof/bin/member-launch /app/.proof/bin/member-launch
+COPY --from=build /app/.proof/bin/job-worker-lock /app/.proof/bin/job-worker-lock
+COPY --from=build /app/.proof/bin/job-peer-credentials /app/.proof/bin/job-peer-credentials
 COPY --from=build /app/src/service /app/src/service
 ENV HOME=/tmp BIRBCREW_STATE_DIR=/var/lib/birbcrew/native
 WORKDIR /app

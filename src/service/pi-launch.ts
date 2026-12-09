@@ -12,6 +12,7 @@ import type { PiProfile } from "./pi.ts";
 import { removePrivate } from "./private-directory.ts";
 import { replyBytes } from "./pi-state.ts";
 import { toolPreviewReporter } from "./tool-preview.ts";
+import { codingResponseTokens, requireCodingInput,codingInputBudget,type codingContextEvidence } from "./pi-coding-context.ts";
 
 const source = fileURLToPath(new URL("../..", import.meta.url)).replace(/\/$/, "");
 const launcher = join(source, ".proof/bin/member-launch");
@@ -47,6 +48,10 @@ export interface PiHost {
   /** Present only for trusted turns: the registered tools run here, with the call the model sent. */
   dispatch?: (call: ToolCall, signal: AbortSignal) => Promise<{ text: string; isError: boolean }>;
   onToolDelivered?: (call: z.infer<typeof toolCallRef>) => void | Promise<void>;
+  /** Runs in the spawning turn, before the worker receives any model context.
+   * Return synchronously: durable process identity must precede first input. */
+  onWorkerStarted?: (pid: number) => undefined;
+  onCodingInput?: (budget:z.infer<typeof codingContextEvidence>)=>Promise<void>;
 }
 
 export interface Delivered { toolCallId: string; toolName: string; text: string; isError: boolean }
@@ -151,11 +156,11 @@ function supervise(directory: string, command: PiCommand, host: PiHost) {
       try { process.kill(target, "SIGKILL"); }
       catch (error) { if (!(error instanceof Error && "code" in error && error.code === "ESRCH")) record(error); }
     };
-    // A worker in its own group is killed with the group, which lives while any process in it does.
+    // A reaped worker's PID and process-group ID can be reused.
     const stop = () => {
-      if (!child.pid) return;
+      if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
       if (!profile.invocationGroup) kill(-child.pid);
-      else if (child.exitCode === null && child.signalCode === null) kill(child.pid);
+      else kill(child.pid);
     };
     // After a failure nothing the worker sent is acted on, and every request made for it is cancelled.
     const fail = (error: unknown) => { record(error); stop(); };
@@ -200,9 +205,24 @@ function supervise(directory: string, command: PiCommand, host: PiHost) {
       let settled = false;
       const sent = new Map<number, number>();
       try {
+        if (command.kind === "coding" || command.kind === "coding_summary") {
+          requireCodingInput(context, profile.model);
+          await host.onCodingInput?.(codingInputBudget(context,profile.model).budget);
+        }
         const extension = await (hooks ??= providerHooks(profile));
         const events = profile.modelRuntime.streamSimple(profile.model, context, {
           ...options, maxRetries: 0, identity: identity(), ...extension.options, signal: AbortSignal.any([working(), controller.signal]),
+          ...(command.kind === "coding" || command.kind === "coding_summary" ? { maxTokens: Math.min(codingResponseTokens, profile.model.maxTokens),
+            async onPayload(payload: unknown) {
+              const projected = await extension.options.onPayload?.(payload) ?? payload;
+              try {
+                requireCodingInput(projected, profile.model, "payload");
+                await host.onCodingInput?.(codingInputBudget(projected,profile.model,"payload").budget);
+              }
+              catch (error) { fail(error); throw error; }
+              return projected;
+            },
+          } : {}),
         });
         for await (const event of events) {
           publish(event, sent);
@@ -274,7 +294,6 @@ function supervise(directory: string, command: PiCommand, host: PiHost) {
     });
     child.once("exit", () => {
       exited.abort();
-      if (!profile.invocationGroup) stop();
       // Settle even if something still holds the channel open.
       const grace = setTimeout(() => { fail(new Error("Pi worker left its channel open")); channel?.destroy(); }, 5_000);
       grace.unref();
@@ -298,7 +317,10 @@ function supervise(directory: string, command: PiCommand, host: PiHost) {
       }
     });
     signal.addEventListener("abort", stop, { once: true });
-    post({ ...command, model });
+    try {
+      if (child.pid !== undefined) host.onWorkerStarted?.(child.pid);
+      if (!halted.signal.aborted) post({ ...command, model });
+    } catch (error) { fail(error); }
     if (signal.aborted) stop();
   });
 }

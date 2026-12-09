@@ -1,13 +1,15 @@
+import { qualifiedGoDescriptor, type GoModelId } from "./go-models.ts";
 import { createHash } from "node:crypto";
 import { readCodexSubscription } from "./codex-subscription.ts";
 import { codexSubscriptionHome, credential, goEndpoint, goModel, readLiveProfiles, userAgent } from "./accounts.ts";
 import { createProvider, InMemoryCredentialStore, InMemoryModelsStore, type StreamOptions } from "@earendil-works/pi-ai";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy";
-import { OPENCODE_GO_MODELS } from "@earendil-works/pi-ai/providers/opencode-go.models";
 import { withOpenCodeSessionHeader } from "@earendil-works/pi-ai/providers/opencode-headers";
 import { ModelRuntime, type ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { z } from "zod";
 import type { MemberProfile } from "./profiles.ts";
+import { readGoCatalog } from "./model-catalog.ts";
+import { codingResponseTokens } from "./pi-coding-context.ts";
 
 const profileVariants = {
   crew: {delegateTask:true,protectedTool:"record_work_item"},
@@ -21,15 +23,15 @@ function codexProfileLabel(model: string) {
     `model-${createHash("sha256").update(model).digest("hex")}`;
 }
 
-const modelsResponse = z.object({ data: z.array(z.object({ id: z.string() })) });
-
-async function configureGo(key: string, transport: typeof fetch) {
-  const model = OPENCODE_GO_MODELS[goModel];
+export async function configureGo(key: string, transport: typeof fetch, selectedModel: GoModelId = goModel, stableSession?: string) {
+  const goModel = selectedModel;
+  const { model } = qualifiedGoDescriptor(goModel);
   if (model.provider !== "opencode-go" || model.api !== "openai-completions" ||
       model.id !== goModel || model.baseUrl !== goEndpoint) throw new Error("Pi's Go model route changed");
 
   const guardedFetch: typeof fetch = async (input, init) => {
     const req = new Request(input, init);
+    if (stableSession) req.headers.set("x-opencode-session", stableSession);
     if (req.url !== goEndpoint + "/chat/completions" || req.method !== "POST") {
       throw new Error("Unexpected OpenCode Go request destination");
     }
@@ -38,6 +40,9 @@ async function configureGo(key: string, transport: typeof fetch) {
         !req.headers.get("x-opencode-session")) throw new Error("Missing BirbCrew request identity");
     const body = await req.text();
     if (JSON.parse(body).model !== goModel) throw new Error("Unexpected OpenCode Go model");
+    const budget = z.object({ max_tokens: z.int().positive().max(codingResponseTokens).optional(),
+      max_completion_tokens: z.int().positive().max(codingResponseTokens).optional() }).parse(JSON.parse(body));
+    if (budget.max_tokens === undefined && budget.max_completion_tokens === undefined) throw new Error("Missing OpenCode Go output-token budget");
     const headers = new Headers();
     for (const name of ["authorization", "content-type", "accept", "user-agent", "x-opencode-session"]) {
       const value = req.headers.get(name);
@@ -47,7 +52,7 @@ async function configureGo(key: string, transport: typeof fetch) {
   };
   const api = withOpenCodeSessionHeader(openAICompletionsApi());
   const options = (opts?: StreamOptions) => ({
-    ...opts, apiKey: key, fetch: guardedFetch, maxRetries: 0, maxTokens: 1200,
+    ...opts, apiKey: key, fetch: guardedFetch, maxRetries: 0, maxTokens: codingResponseTokens,
   });
   const modelRuntime = await ModelRuntime.create({
     credentials: new InMemoryCredentialStore(), modelsStore: new InMemoryModelsStore(),
@@ -64,13 +69,13 @@ async function configureGo(key: string, transport: typeof fetch) {
   }));
 
   async function prepare() {
-    const response = await transport(goEndpoint + "/models", {
-      headers: { Authorization: "Bearer " + key, "User-Agent": userAgent },
-      redirect: "error", signal: AbortSignal.timeout(20_000),
-    });
-    if (response.status !== 200 || !modelsResponse.parse(await response.json()).data.some(({ id }) => id === goModel)) {
-      throw new Error("Go preflight did not confirm the approved model");
-    }
+    try {
+      const response = await transport(goEndpoint + "/models", {
+        headers: { Authorization: "Bearer " + key, "User-Agent": userAgent },
+        redirect: "error", signal: AbortSignal.timeout(20_000),
+      });
+      if (!(await readGoCatalog(response)).data.some(({ id }) => id === goModel)) throw new Error();
+    } catch { throw new Error("Go preflight did not confirm the approved model"); }
     let confirmed = false;
     let mismatch = false;
     const extension: ExtensionFactory = (pi) => {

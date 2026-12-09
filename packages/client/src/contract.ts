@@ -1,4 +1,15 @@
 import { z } from "zod";
+import { utf8Text, jobRoutes } from "./jobs.ts";
+import { deviceRoutes } from "./devices.ts";
+import { modelRoutes } from "./models.ts";
+import { notificationRoutes } from "./notifications.ts";
+export * from "./jobs.ts";
+export * from "./coding-tools.ts";
+export * from "./devices.ts";
+export * from "./models.ts";
+export * from "./notifications.ts";
+export * from "./publication.ts";
+export * from "./publication-recovery.ts";
 
 /** Shared validation source for the portable client and the Crew server. */
 export const engineSchema = z.enum(["pi", "claude", "codex", "cursor", "opencode"]);
@@ -92,6 +103,7 @@ export const approvalDeadlineSeconds = z
   .min(approvalDeadline.minimumSeconds)
   .max(approvalDeadline.maximumSeconds);
 export const createMemberSchema = z.strictObject({
+  displayName: utf8Text(200).min(1).optional(),
   requestId: uuid,
   engine: engineSchema,
   profile: boundedText(128),
@@ -455,6 +467,7 @@ export const memberSubagentsSchema = z.strictObject({
   })),
 });
 export const memberSchema = z.object({
+  displayName: utf8Text(200).min(1).optional(),
   memberId: z.uuid(),
   engine: engineSchema,
   profile: z.string(),
@@ -615,6 +628,7 @@ export type Capabilities = z.infer<typeof capabilitiesSchema>;
 export type Health = z.infer<typeof healthSchema>;
 
 export const routes = {
+  ...jobRoutes, ...deviceRoutes, ...modelRoutes, ...notificationRoutes,
   capabilities: {
     method: "GET",
     path: "/v1/capabilities",

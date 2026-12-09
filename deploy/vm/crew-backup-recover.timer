@@ -1,0 +1,11 @@
+[Unit]
+Description=Crew backup recover retry
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=1h
+RandomizedDelaySec=5min
+Unit=crew-backup-recover.service
+
+[Install]
+WantedBy=timers.target

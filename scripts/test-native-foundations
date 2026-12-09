@@ -1,0 +1,22 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")/.."
+export PATH="$PWD/.proof/bin:$PATH"
+name="crew-native-test-$(date +%s)-$$"
+image='postgres@sha256:ef257d85f76e48da1c64832459b59fcaba1a4dac97bf5d7450c77753542eee94'
+docker run --rm -d --name "$name" -e POSTGRES_PASSWORD=fixture-only -p 127.0.0.1::5432 "$image" >/dev/null
+trap 'docker rm -f "$name" >/dev/null' EXIT HUP INT TERM
+attempt=0
+until docker exec "$name" pg_isready -U postgres >/dev/null 2>&1; do
+  attempt=$((attempt+1))
+  if [ "$attempt" -ge 30 ]; then echo 'Disposable PostgreSQL did not become ready' >&2; exit 1; fi
+  sleep 1
+done
+port=$(docker port "$name" 5432/tcp | sed 's/.*://')
+export BIRBCREW_RECOVERY_POSTGRES_CONTAINER="$name"
+export BIRBCREW_RECOVERY_POSTGRES_PORT=5432
+export BIRBCREW_TEST_DATABASE_URL="postgres://postgres:fixture-only@127.0.0.1:$port/postgres"
+if [ "$#" -eq 0 ]; then
+  set -- tests/service/device-auth.test.ts tests/service/job-commands.test.ts tests/service/model-catalog.test.ts
+fi
+node --test --test-concurrency=1 "$@"

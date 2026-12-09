@@ -2,8 +2,10 @@
 set -eu
 cd "$(dirname "$0")/.."
 mkdir -p .proof/bin
-binary=$(mktemp .proof/bin/member-launch.XXXXXX)
-trap 'rm -f "$binary"' EXIT
-cc -std=c11 -O2 -Wall -Wextra -Werror -Wl,-z,relro,-z,now native/member-launch.c -o "$binary"
-chmod 755 "$binary"
-mv -f "$binary" .proof/bin/member-launch
+for program in member-launch job-workspace job-runtime-launch job-network-guard job-worker-lock job-peer-credentials job-broker-launch job-broker-service-launch job-git-push-guard job-git-credential; do
+  binary=$(mktemp ".proof/bin/$program.XXXXXX")
+  trap 'rm -f "$binary"' EXIT
+  cc -std=c11 -O2 -Wall -Wextra -Werror -Wl,-z,relro,-z,now "native/$program.c" -o "$binary"
+  chmod 755 "$binary"
+  mv -f "$binary" ".proof/bin/$program"
+done

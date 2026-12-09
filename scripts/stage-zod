@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+[[ $# == 1 && $1 == /* && ! -e $1 ]] || { printf 'Provide a new absolute destination for the pinned schema package.\n' >&2;exit 1; }
+crew_destination=$1
+crew_repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+crew_archive=$(mktemp -d)
+trap 'rm -rf -- "$crew_archive"' EXIT
+crew_package_url=$(python3 - "$crew_repo/package-lock.json" <<'PY'
+import json,sys
+print(json.load(open(sys.argv[1]))['packages']['node_modules/zod']['resolved'])
+PY
+)
+[[ $crew_package_url =~ ^https://registry\.npmjs\.org/zod/-/zod-[0-9.]+\.tgz$ ]] || { printf 'Unexpected schema package source.\n' >&2;exit 1; }
+curl --disable --fail --silent --show-error --max-time 30 --max-filesize 16777216 "$crew_package_url" -o "$crew_archive/zod.tgz"
+python3 - "$crew_repo/package-lock.json" "$crew_archive/zod.tgz" "$crew_destination" <<'PY'
+import base64,hashlib,json,os,pathlib,sys,tarfile
+locked=json.load(open(sys.argv[1]))['packages']['node_modules/zod']
+archive=pathlib.Path(sys.argv[2]);destination=pathlib.Path(sys.argv[3])
+assert locked['integrity']=='sha512-'+base64.b64encode(hashlib.sha512(archive.read_bytes()).digest()).decode()
+with tarfile.open(archive) as package:
+ members=package.getmembers();assert len(members)<10000 and sum(item.size for item in members)<32*1024*1024
+ names=set()
+ for item in members:
+  parts=pathlib.PurePosixPath(item.name).parts
+  assert parts[0]=='package' and '..'not in parts and not item.name.startswith('/') and (item.isfile()or item.isdir())
+  item.name='/'.join(parts[1:]);assert item.name not in names;names.add(item.name)
+ destination.mkdir(mode=0o755)
+ package.extractall(destination,members=[item for item in members if item.name],filter='data')
+assert json.loads((destination/'package.json').read_text())['version']==locked['version']
+for parent,directories,files in os.walk(destination):
+ os.chmod(parent,0o755)
+ for name in files:os.chmod(pathlib.Path(parent)/name,0o644)
+print(json.dumps({'pinnedPackage':'zod','version':locked['version'],'integrityVerified':True}))
+PY

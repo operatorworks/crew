@@ -1,0 +1,11 @@
+[Unit]
+Description=Retry Crew encrypted backup uploads
+
+[Timer]
+OnBootSec=10min
+OnUnitInactiveSec=1h
+RandomizedDelaySec=5min
+Unit=crew-backup-upload.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,18 @@
+[Unit]
+Description=Owned external recovery authority filesystem
+ConditionKernelCommandLine=sandboxfs.mount=/recovery-authority
+After=systemd-udev-trigger.service
+Before=sandboxd.service
+
+[Service]
+Type=simple
+ExecStartPre=/usr/bin/udevadm settle --timeout=10
+ExecStartPre=/usr/sbin/modprobe fuse
+ExecStartPre=/usr/bin/mkdir -p /recovery-authority
+ExecStart=/usr/bin/sandboxfs --mount /recovery-authority --rpc-path /dev/virtio-ports/virtio-fs --binds-file /run/sandboxfs.binds
+ExecStartPost=/usr/bin/python3 /opt/crew-owned-proof/shared-authority.py
+TimeoutStartSec=20
+KillMode=control-group
+
+[Install]
+WantedBy=multi-user.target

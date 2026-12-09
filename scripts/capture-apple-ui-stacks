@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $(uname -s) != Darwin || $# != 2 || ! $1 =~ ^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$ ]]; then
+  printf '%s\n' 'Usage on macOS: capture-apple-ui-stacks <owned-simulator-uuid> <output-directory>' >&2
+  exit 2
+fi
+crew_sample_destination=$1
+crew_sample_output=$2
+mkdir -p "$crew_sample_output"
+crew_sample_count=0
+crew_sample_deadline=$((SECONDS + 2400))
+printf 'Started simulator=%s\n' "$crew_sample_destination" >> "$crew_sample_output/sampler.log"
+trap 'printf "Stopped samples=%s\n" "$crew_sample_count" >> "$crew_sample_output/sampler.log"; exit 0' INT TERM
+
+while (( SECONDS < crew_sample_deadline && crew_sample_count < 60 )); do
+  crew_sample_services=$(/usr/bin/xcrun simctl spawn "$crew_sample_destination" launchctl list 2>"$crew_sample_output/launchctl.err" || true)
+  crew_sample_pids=$(printf '%s\n' "$crew_sample_services" | /usr/bin/awk '$1 ~ /^[0-9]+$/ && $3 ~ /UIKitApplication:com[.]birbcrew[.]CrewIOS\[/ {print $1}')
+  for crew_sample_pid in $crew_sample_pids; do
+    crew_sample_executable=$(/bin/ps -p "$crew_sample_pid" -o comm= 2>/dev/null || true)
+    [[ ${crew_sample_executable##*/} == CrewIOS ]] || continue
+    crew_sample_count=$((crew_sample_count + 1))
+    crew_sample_file=$(printf '%s/%03d-pid-%s.txt' "$crew_sample_output" "$crew_sample_count" "$crew_sample_pid")
+    printf '%s simulator=%s pid=%s executable=%s\n' "$(date -u +%FT%TZ)" "$crew_sample_destination" "$crew_sample_pid" "$crew_sample_executable" >> "$crew_sample_output/sampler.log"
+    /usr/bin/sample "$crew_sample_pid" 2 -file "$crew_sample_file" >> "$crew_sample_output/sampler.log" 2>&1 || true
+  done
+  sleep 15
+done
+printf 'Finished samples=%s\n' "$crew_sample_count" >> "$crew_sample_output/sampler.log"

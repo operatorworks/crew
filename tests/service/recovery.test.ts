@@ -1,3 +1,28 @@
+import { releaseInputFixture } from "./job-execution-fixtures.ts";
+import { controlledCleanup } from "./job-effects-fixture.ts";
+import { JobCommands } from "../../src/service/job-commands.ts";
+import { JobPublication } from "../../src/service/job-publication.ts";
+import { DeviceAuth } from "../../src/service/device-auth.ts";
+import { enrolled } from "./native-fixtures.ts";
+import { JobStore } from "../../src/service/job-store.ts";
+import { JobNotificationDelivery } from "../../src/service/job-notification-delivery.ts";
+import { JobExecutions } from "../../src/service/job-executions.ts";
+import { JobModelSegments } from "../../src/service/job-model-segments.ts";
+import { JobOperations } from "../../src/service/job-operations.ts";
+import { effectCompletion, effectRetirement } from "../../src/service/job-effect-contract.ts";
+import { JobPhysicalStarts } from "../../src/service/job-physical-start.ts";
+import { physicalStartRequest, physicalStartTarget } from "../../src/service/job-physical-start-contract.ts";
+import { JobRecovery } from "../../src/service/job-recovery.ts";
+import { JobStopProofs } from "../../src/service/job-stop-proofs.ts";
+import { JobRecoveryResults } from "../../src/service/job-recovery-results.ts";
+import { recoveryCleanupArtifact, cleanupRuntimeAttempts } from "../../src/service/job-recovery-cleanups.ts";
+import { JobToolProgress } from "../../src/service/job-tool-progress.ts";
+import { codingJson } from "../../src/service/coding-json.ts";
+import { episodeContext } from "../../src/service/job-episode-state.ts";
+import { canonicalDigest } from "../../src/service/canonical-json.ts";
+import { commandProgressFrame } from "../../src/service/job-tool-progress-protocol.ts";
+import { operationIdSchema } from "@birbcrew/client/contract";
+import { parseCodingCheckpoint } from "../../src/service/pi-coding-state.ts";
 import { testDatabaseName } from "./database-fixtures.ts";
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
@@ -8,6 +33,7 @@ import {after,test,type TestContext} from 'node:test';
 import {Pool} from 'pg';
 import {MemberStore} from '../../src/service/store.ts';
 import {InstallationRecovery,readRecoveryManifest,RecoveryRefusedError,type RecoveryPins,type RecoveryHooks} from '../../src/service/recovery.ts';
+import {InstallationMaintenance,maintenanceAdmissionOpen} from '../../src/service/installation-maintenance.ts';
 import {FileRecoveryFence,fenceEpochLimit} from '../../src/service/recovery-fence.ts';
 import {auditQuerySchema,readAudit} from '../../src/service/audit.ts';
 import type {MemberClient} from '../../src/service/client.ts';
@@ -68,6 +94,23 @@ async function setup(context:TestContext) {
 }
 type Fixture=Awaited<ReturnType<typeof setup>>;
 
+test('maintenance remains a separate durable admission hold across capture and source resume',async context=>{
+ const t=await setup(context),maintenance=new InstallationMaintenance(t.pool),holdId=randomUUID();
+ await maintenance.begin({holdId,purpose:'backup'});
+ assert.equal((await t.recovery.status()).control.phase,'active');
+ await t.store.spawn({ownerId:'owner',requestId:randomUUID(),engine:'pi',profile:'fixture'});
+ await t.recovery.capture(t.bundle,pins,t.hooks);
+ const manifest=await readRecoveryManifest(t.bundle);
+ assert.equal(manifest.inventory.installation_maintenance,1);
+ assert.equal(manifest.inventory.installation_maintenance_identities,1);
+ await assert.rejects(maintenance.release(holdId),/active recovery timeline/);
+ await t.recovery.resume(t.hooks);
+ assert.equal((await t.recovery.status()).control.phase,'active');
+ assert.equal(await maintenanceAdmissionOpen(t.pool),false);
+ await maintenance.release(holdId);
+ assert.equal(await maintenanceAdmissionOpen(t.pool),true);
+});
+
 test('freeze blocks every domain writer including TRUNCATE, survives reconnect, and interrupted capture stays held',async context=>{
  const t=await setup(context);
  const c=await t.store.spawn({ownerId:'owner',requestId:randomUUID(),engine:'pi',profile:'fixture'});
@@ -93,8 +136,13 @@ test('freeze waits for an already admitted writer before claiming a stable bound
 
 test('capture produces checksummed generation and rejects tampering or an unfenced new table',async context=>{
  const t=await setup(context);
+ const generation=await t.recovery.freeze();
+ const frozenAt=(await t.pool.query<{createdAt:Date}>('SELECT created_at AS "createdAt" FROM birbcrew_ts.recovery_runs WHERE generation=$1',[generation])).rows[0].createdAt;
+ // Make the boundary observably earlier than artifact completion.
+ await new Promise(resolve=>setTimeout(resolve,30));
  const receipt=await t.recovery.capture(t.bundle,pins,t.hooks);
  const manifest=await readRecoveryManifest(t.bundle);
+ assert.equal(manifest.createdAt,frozenAt.toISOString());
  assert.equal(manifest.generation,receipt.generation);assert.equal((await t.recovery.status()).latest?.sha256,receipt.sha256);
  assert.equal(JSON.stringify(manifest).includes('private fixture'),false);
  await writeFile(join(t.bundle,manifest.artifacts[0].file),'tampered');
@@ -133,7 +181,11 @@ test('restore rejects version mismatch and leaves matching restore held until ex
 async function postgresTool(tool:string,args:string[],input?:Buffer) {
  const container=process.env.BIRBCREW_RECOVERY_POSTGRES_CONTAINER;
  const command=container?'docker':join(process.env.BIRBCREW_PG_BIN??'/usr/bin',tool);
- const callArgs=container?['exec','-i',container,tool,...args]:args;
+ const containerArgs=args.map(arg=>{
+  if(!container||!process.env.BIRBCREW_RECOVERY_POSTGRES_PORT||!/^postgres(?:ql)?:\/\//.test(arg)) return arg;
+  const connection=new URL(arg);connection.hostname='127.0.0.1';connection.port=process.env.BIRBCREW_RECOVERY_POSTGRES_PORT;return connection.toString();
+ });
+ const callArgs=container?['exec','-i',container,tool,...containerArgs]:args;
  return new Promise<Buffer>((resolve,reject)=>{
   const child=import('node:child_process').then(({spawn})=>{
    const proc=spawn(command,callArgs,{stdio:['pipe','pipe','pipe']});const chunks:Buffer[]=[];let error='';
@@ -151,7 +203,18 @@ async function restoreBundle(t:Fixture,bundle=t.bundle) {
 
 test('real PostgreSQL archive restores mappings, checkpoint, committed replay and observation to isolated database; pending remains held',async context=>{
  const t=await setup(context);
+ const device=await enrolled(new DeviceAuth(t.store),'owner');
+ const auth=new DeviceAuth(t.store);
+ await auth.within(device.header,(db,actor)=>auth.registerPush(db,actor,{token:'ab'.repeat(32),topic:'com.birbcrew.CrewIOS',environment:'sandbox'}));
  const member=await t.store.spawn({ownerId:'owner',requestId:randomUUID(),engine:'pi',profile:'fixture'});
+ const notificationJob=randomUUID(),jobs=new JobStore();
+ await auth.within(device.header,(db,actor)=>jobs.create(db,actor,member.memberId,{jobId:notificationJob,commandId:randomUUID(),title:'Notification restore',text:'Synthetic archive job'}));
+ await t.store.transaction(async db=>{
+  await jobs.transition(db,'owner',notificationJob,{desired:'running',execution:{kind:'idle'},work:'implementing'});
+  await jobs.transition(db,'owner',notificationJob,{desired:'running',execution:{kind:'idle'},work:'blocked'});
+ });
+ const delivery=new JobNotificationDelivery(t.store,{send:async()=>{throw new Error('Archive fixture must not send');}});
+ await delivery.fanout();const pendingPush=await delivery.claim();assert.ok(pendingPush);
  const key={ownerId:'owner',conversationId:randomUUID()};await t.store.openConversation({...key,memberId:member.memberId});
  const request={...key,requestId:randomUUID(),text:'remember fixture'};
  const turn=await t.store.beginTurn(request);assert.equal(turn.kind,'start');
@@ -188,11 +251,202 @@ test('real PostgreSQL archive restores mappings, checkpoint, committed replay an
  const manifest=await readRecoveryManifest(relocated);
  assert.equal(manifest.inventory.audit_events,audit.length);
  await recovery.resume(t.hooks,manifest);
+ assert.equal(await new DeviceAuth(store).validForStream(device.header),false,'restore never reactivates a captured bearer');
+ const push=(await restored.query('SELECT active,token,generation::int FROM birbcrew_ts.device_push_registrations WHERE device_id=$1',[device.deviceId])).rows[0];
+ assert.deepEqual(push,{active:false,token:null,generation:1},'restore erases captured APNs tokens and preserves their generation tombstones');
+ assert.deepEqual((await restored.query('SELECT status,token,lease_id FROM birbcrew_ts.job_notification_deliveries')).rows,[{status:'cancelled',token:null,lease_id:null}]);
+ assert.deepEqual((await restored.query('SELECT outcome FROM birbcrew_ts.job_notification_attempts')).rows,[{outcome:'cancelled'}]);
+ assert.equal((await restored.query('SELECT count(*)::int AS n FROM birbcrew_ts.job_notifications')).rows[0].n,1,'durable in-app unread evidence survives restore');
+ assert.equal((await t.pool.query('SELECT active FROM birbcrew_ts.device_push_registrations WHERE device_id=$1',[device.deviceId])).rows[0].active,true,'restoring the copy does not alter the held source registration');
+ assert.equal((await restored.query('SELECT count(*)::int AS n FROM birbcrew_ts.device_pairings')).rows[0].n,0);
  await store.spawn({ownerId:'owner',requestId:randomUUID(),engine:'pi',profile:'fixture'});
  const {rows:[next]}=await restored.query("SELECT max(event_id)::text AS id FROM birbcrew_ts.audit_events WHERE event_type='member.spawned'");
  assert.ok(BigInt(next.id)>BigInt(audit.at(-1)!.event_id),'restored identity continues after the restored rows');
  assert.deepEqual(await store.beginTurn(request),{kind:'replay',reply:'recorded'});
  assert.equal((await restored.query('SELECT phase FROM birbcrew_ts.turns WHERE request_id=$1',[pending.requestId])).rows[0].phase,'started');
+});
+
+test('real archive preserves occupied coding slots and worker identities while restored execution remains held',async context=>{
+ const t=await setup(context), auth=new DeviceAuth(t.store), actor=await enrolled(auth);
+ const member=await t.store.spawn({ownerId:actor.ownerId,requestId:randomUUID(),engine:'pi',profile:'fixture.v1'});
+ const jobs=new JobStore(), executions=new JobExecutions(), models=new JobModelSegments();
+ const startReceipts: Awaited<ReturnType<JobPhysicalStarts['claim']>>[]=[];
+ for(let i=0;i<2;i++){
+  const jobId=randomUUID(),commandId=randomUUID();
+  await auth.within(actor.header,(db,device)=>jobs.create(db,device,member.memberId,{jobId,commandId,title:'Occupied slot',text:'Preserve this claim for acme/widget'}));
+  const claimed=await t.store.transaction(db=>executions.acquire(db,{ownerId:actor.ownerId,jobId}));
+  assert.equal(claimed.kind,'acquired');if(claimed.kind!=='acquired')throw new Error('Missing execution');
+  const job=await t.store.transaction(db=>jobs.get(db,actor.ownerId,jobId));
+  const checkpoint=await t.store.transaction(async db=>{
+   const commands=new JobCommands(),key={ownerId:actor.ownerId,jobId};
+   await commands.initialize(db,key,{api:'fixture',provider:'fixture',id:'fixture'});
+   await commands.applyMessage(db,{...key,commandId});
+   const binding=await new JobPublication().prepareRepository(db,{...key,repository:{host:'github.com',owner:'acme',name:'widget'},transport:'ssh'});
+   assert.equal(binding.kind,'bound');
+   const {rows:[episode]}=await db.query('SELECT checkpoint FROM birbcrew_ts.job_episodes WHERE episode_id=$1',[job.activeEpisode]);
+   return parseCodingCheckpoint(codingJson.read(episode.checkpoint));
+  });
+  await t.store.transaction(async db=>{
+   await db.query('UPDATE birbcrew_ts.job_episodes SET checkpoint=$2 WHERE episode_id=$1',[job.activeEpisode,JSON.stringify(checkpoint)]);
+   const fixedContext=episodeContext.parse({version:1,instructions:'Archive exact context \u0000 e\u0301 🪶',
+    policy:{model:checkpoint.model,contextWindow:1000000,maxTokens:1200,maxRequestBytes:null},jobSnapshotDigest:'a'.repeat(64),sdkVersion:'controlled-archive-fixture'});
+   await db.query('INSERT INTO birbcrew_ts.job_context_snapshots(owner_id,job_id,snapshot_id,body) VALUES($1,$2,$3,$4)',
+    [actor.ownerId,jobId,canonicalDigest(fixedContext),JSON.stringify(fixedContext)]);
+   if(i===0) {
+    const saved=await models.reserve(db,{ownerId:actor.ownerId,jobId,generation:claimed.execution.generation,workerId:claimed.execution.workerId,episodeId:job.activeEpisode});
+    const target={ownerId:actor.ownerId,jobId,generation:claimed.execution.generation,workerId:claimed.execution.workerId,segmentId:saved.segmentId};
+    await models.claimStart(db,target);
+    await models.recordText(db,{...target,text:'Durable incomplete e\u0301 reply'});
+   }
+   // Seed native-card bindings for archive/freeze coverage, independently of a
+   // live question journey (which the job-questions suite exercises with Pi).
+   const cardId=randomUUID(),nativeCallId=`archive-question-${i}`;
+   const card={kind:'question',cardId,version:1,operationId:randomUUID(),nativeCallId,createdAt:new Date().toISOString(),expiresAt:null,question:'Preserve this binding'};
+   await db.query('INSERT INTO birbcrew_ts.job_cards(owner_id,job_id,card_id,version,body,episode_id,native_call_id) VALUES($1,$2,$3,1,$4,$5,$6)',
+    [actor.ownerId,jobId,cardId,JSON.stringify(card),job.activeEpisode,nativeCallId]);
+  });
+  if(i===1){
+   const operations=new JobOperations(), recovery=new JobRecovery(), proofs=new JobStopProofs();
+   const key={ownerId:actor.ownerId,jobId}, scope={...key,generation:claimed.execution.generation,workerId:claimed.execution.workerId};
+   const recordStart=async(operation:Awaited<ReturnType<JobOperations['reserve']>>)=>{
+    const {rows:[control]}=await t.pool.query('SELECT installation_id AS "installationId",instance_id AS "instanceId" FROM birbcrew_ts.recovery_control WHERE singleton');
+    // A real committed SQL grant only, with no corresponding process launch.
+    startReceipts.push(await new JobPhysicalStarts(t.pool).claim({...key,generation:scope.generation,operationId:operation.operationId,
+     attemptId:operation.attemptId,backend:operation.backend,inputDigest:operation.inputDigest,preparedDigest:operation.preparedDigest,
+     ...control,nonce:canonicalDigest({operationId:operation.operationId,fixture:'archive-first-start'})}));
+   };
+   // A completed, undelivered SQL fixture result must retain its exact Native
+   // representation and full public artifact through backup and freeze.
+   const completed=await t.store.transaction(db=>operations.reserve(db,{...key,generation:scope.generation,episodeId:job.activeEpisode,
+    nativeCallId:'archive-completed-read',kind:'read',input:{kind:'read',path:'archive.txt'},firstStart:'sql_nonce_v1'}));
+   const completedTarget={...key,generation:scope.generation,operationId:completed.operationId,attemptId:completed.attemptId};
+   await t.store.transaction(db=>operations.claimStart(db,{...completedTarget,firstStart:'sql_nonce_v1'}));
+   await recordStart(completed);
+   const legacyResult={text:'\u0000'.repeat(32768),isError:false};
+   const legacyExit={containerId:'c'.repeat(64),finishedAt:new Date().toISOString(),exitCode:0,noDescendants:true,evidenceDigest:'e'.repeat(64)};
+   await t.store.transaction(db=>operations.complete(db,{...completedTarget,result:legacyResult,exit:legacyExit}));
+   await t.store.transaction(db=>operations.acknowledgeResult(db,{ownerId:key.ownerId,observation:{jobId,generation:scope.generation,
+    operationId:completed.operationId,attemptId:completed.attemptId,inputDigest:completed.inputDigest,toolKind:completed.kind,
+    containerName:`crew-attempt-${completed.attemptId}`,phase:{kind:'retired',resultDigest:canonicalDigest(legacyResult),exit:legacyExit}}}));
+   const versioned=await t.store.transaction(db=>operations.reserve(db,{...key,generation:scope.generation,episodeId:job.activeEpisode,
+    nativeCallId:'archive-versioned-read',kind:'read',input:{kind:'read',path:'versioned.txt'}}));
+   const versionedTarget={...key,generation:scope.generation,operationId:versioned.operationId,attemptId:versioned.attemptId};
+   await t.store.transaction(db=>operations.claimStart(db,versionedTarget));
+   const versionedExit={containerId:'f'.repeat(64),finishedAt:new Date().toISOString(),exitCode:0,noDescendants:true,evidenceDigest:'d'.repeat(64)};
+   const versionedResult={text:'Versioned archive \u0000 e\u0301',isError:false};
+   const versionedCompletion=effectCompletion.parse({kind:'completed',version:2,result:versionedResult,
+    target:{...versionedTarget,backend:versioned.backend,inputDigest:versioned.inputDigest,preparedDigest:versioned.preparedDigest},
+    evidence:{backend:'runtime',exit:versionedExit}});
+   await t.store.transaction(db=>operations.completeEvidence(db,versionedCompletion));
+   const acknowledgment=effectRetirement.parse({version:2,target:versionedCompletion.target,resultDigest:canonicalDigest(versionedResult),completionDigest:canonicalDigest(versionedCompletion),
+    retired:{backend:'runtime',receipt:{jobId,generation:scope.generation,
+    operationId:versioned.operationId,attemptId:versioned.attemptId,inputDigest:versioned.inputDigest,toolKind:versioned.kind,
+    containerName:`crew-attempt-${versioned.attemptId}`,phase:{kind:'retired',resultDigest:canonicalDigest(versionedResult),exit:versionedExit}}}});
+   await t.store.transaction(db=>operations.acknowledgeEffectResult(db,{ownerId:key.ownerId,observation:acknowledgment}));
+   const operation=await t.store.transaction(db=>operations.reserve(db,{...key,generation:scope.generation,episodeId:job.activeEpisode,
+    nativeCallId:'archive-unknown-command',kind:'command',input:{kind:'command',command:'printf archive-only',purpose:'test'},firstStart:'sql_nonce_v1'}));
+   const target={...key,generation:scope.generation,operationId:operation.operationId,attemptId:operation.attemptId};
+   await t.store.transaction(db=>operations.claimStart(db,{...target,firstStart:'sql_nonce_v1'}));
+   await recordStart(operation);
+   await t.store.transaction(db=>new JobToolProgress().record(db,{ownerId:key.ownerId,observation:{kind:'available',toolKind:'command',
+    jobId,generation:scope.generation,operationId:operation.operationId,attemptId:operation.attemptId,inputDigest:operation.inputDigest,
+    frame:{version:1,kind:'command_progress',stdout:{text:'Archive partial \u0000 e\u0301',totalBytes:21,truncated:false},stderr:{text:'',totalBytes:0,truncated:false}}}}));
+   await t.store.transaction(db=>operations.markUncertain(db,{...target,reason:'lost_reply'}));
+   await t.store.transaction(db=>jobs.transition(db,key.ownerId,key.jobId,{desired:'running',work:'blocked',execution:{kind:'recovery_required',operationId:operationIdSchema.parse(operation.operationId)}}));
+   await t.store.transaction(db=>new JobRecoveryResults().record(db,{...key,observation:{jobId,generation:scope.generation,
+    operationId:operation.operationId,attemptId:operation.attemptId,inputDigest:operation.inputDigest,toolKind:operation.kind,
+    containerName:`crew-attempt-${operation.attemptId}`,phase:{kind:'completed',result:{text:'Controlled archive evidence\u0000exact',isError:false},
+     exit:{containerId:'a'.repeat(64),finishedAt:new Date().toISOString(),exitCode:0,noDescendants:true,evidenceDigest:'b'.repeat(64)}}}}));
+   const card=await t.store.transaction(db=>recovery.open(db,key));assert.ok(card);
+   const decision=randomUUID();
+   await auth.within(actor.header,(db,device)=>jobs.admit(db,device,jobId,{commandId:decision,action:{kind:'resolveRecovery',disposition:'retain_uncertainty_and_stop',
+    acknowledgePossibleDuplication:false,cardId:card.cardId,version:card.version,operationId:card.operationId,evidenceDigest:card.evidenceDigest,jobRevision:card.jobRevision}}));
+   await t.store.transaction(db=>recovery.resolve(db,{...key,commandId:decision}));
+   // SQL archive fixture only: no process starts and the acknowledgment is
+   // controlled. The privileged runtime journey qualifies physical evidence.
+   const observed=await t.store.transaction(db=>new JobRecoveryResults().get(db,operation));assert.ok(observed);
+   const installationId=randomUUID(), effects=controlledCleanup({installationId,...scope,adoptionId:claimed.execution.adoptionId,attempts:[observed],kind:'terminated'});
+   await t.store.transaction(db=>proofs.record(db,{...scope,commandId:decision,installationId,noDescendants:true,effects}));
+   await t.store.transaction(db=>recovery.settleStoppedGeneration(db,scope));
+   await t.store.transaction(db=>executions.prepareRelease(db,{...scope,
+    termination:{workerId:scope.workerId,terminatedAt:new Date().toISOString(),evidenceDigest:'d'.repeat(64)},
+    cleanup:{installationId,effects}}));
+   // Preserve an existing-format artifact alongside the newly written complete
+   // cleanup. Neither restore nor decoding may rewrite its original body/hash.
+   const legacy=recoveryCleanupArtifact.parse({kind:'recovery_cleanup_attempts',...scope,installationId,attempts:[observed]});
+   await t.pool.query('INSERT INTO birbcrew_ts.job_artifacts(owner_id,job_id,artifact_id,body) VALUES($1,$2,$3,$4)',
+    [key.ownerId,key.jobId,randomUUID(),codingJson.stringify(legacy)]);
+  }
+ }
+ const sourceUrl=new URL(url!);sourceUrl.pathname='/'+t.name;
+ await t.recovery.capture(t.bundle,pins,{...t.hooks,snapshot:async directory=>{
+  const artifacts=await t.hooks.snapshot(directory);
+  await writeFile(join(directory,'application-postgres.fixture'),await postgresTool('pg_dump',['--dbname',sourceUrl.toString(),'--format=custom','--no-owner']));return artifacts;
+ }});
+ const restored=await restoreBundle(t), recovery=new InstallationRecovery(restored,t.fence), store=new MemberStore(restored);
+ await recovery.acceptRestore(t.bundle,pins,randomUUID());
+ for(const table of ['job_executions','job_execution_slots','job_execution_authority','job_model_segments','job_model_streams','job_tool_streams','job_cards','job_stop_proofs','job_operations','job_native_results','job_recovery_results','job_recovery_cleanups','job_artifacts','job_context_snapshots','job_repository_bindings','job_operation_catalog']){
+  const order=table==='job_operation_catalog'?'kind':table==='job_repository_bindings'?'job_id,revision':table==='job_execution_slots'?'slot':table==='job_cards'?'job_id,card_id':table==='job_operations'||table==='job_native_results'?'job_id,operation_id':table==='job_artifacts'?'job_id,artifact_id':'job_id';
+  const query=`SELECT * FROM birbcrew_ts.${table} ORDER BY ${order}`;
+  assert.deepEqual((await restored.query(query)).rows,(await t.pool.query(query)).rows);
+ }
+ assert.equal((await restored.query('SELECT count(*)::int AS n FROM birbcrew_ts.job_repository_bindings')).rows[0].n,2);
+ assert.equal((await restored.query('SELECT count(*)::int AS n FROM birbcrew_ts.job_operations WHERE physical_start_nonce IS NOT NULL')).rows[0].n,2);
+ assert.equal((await restored.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_operations WHERE state->'version'='2'::jsonb AND effect_result_receipt IS NOT NULL AND runtime_result_receipt IS NULL")).rows[0].n,1);
+ assert.equal((await restored.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_operations WHERE NOT(state ? 'version') AND runtime_result_receipt IS NOT NULL AND effect_result_receipt IS NULL")).rows[0].n,1);
+ for(const saved of startReceipts){
+  const starts=new JobPhysicalStarts(restored);
+  assert.deepEqual(await starts.inspect(physicalStartTarget.strip().parse(saved.receipt)),{kind:'spent',receipt:saved.receipt});
+  assert.deepEqual(await starts.claim(physicalStartRequest.strip().parse(saved.receipt)),{kind:'spent',receipt:saved.receipt});
+ }
+ const publicStarts=await restored.query(`SELECT p.proname FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace,
+  LATERAL aclexplode(COALESCE(p.proacl,acldefault('f',p.proowner))) acl WHERE n.nspname='birbcrew_ts'
+  AND p.proname IN ('job_physical_start_receipt','inspect_job_physical_start','claim_job_physical_start') AND acl.grantee=0 AND acl.privilege_type='EXECUTE'`);
+ assert.equal(publicStarts.rowCount,0);
+ await assert.rejects(restored.query('INSERT INTO birbcrew_ts.job_repository_bindings SELECT * FROM birbcrew_ts.job_repository_bindings'),{code:'55000'});
+ for(const table of ['job_watch_resolution_requests','job_watch_resolution_sources']){
+  await assert.rejects(restored.query(`DELETE FROM birbcrew_ts.${table}`),{code:'55000'});
+  await assert.rejects(restored.query(`TRUNCATE birbcrew_ts.${table}`),{code:'55000'});
+ }
+ const rows=(await restored.query('SELECT owner_id AS "ownerId",job_id AS "jobId",generation::float8 AS generation,worker_id AS "workerId" FROM birbcrew_ts.job_executions')).rows;
+ assert.equal(rows.length,2);
+ const model=(await restored.query('SELECT owner_id AS "ownerId",job_id AS "jobId",generation::float8 AS generation,worker_id AS "workerId",segment_id AS "segmentId" FROM birbcrew_ts.job_model_segments LIMIT 1')).rows[0];
+ await assert.rejects(store.transaction(db=>executions.heartbeat(db,{ownerId:model.ownerId,jobId:model.jobId,generation:model.generation,workerId:model.workerId})),{code:'55000'});
+ await assert.rejects(store.transaction(db=>models.claimStart(db,model)),{code:'55000'});
+ await assert.rejects(store.transaction(db=>models.recordText(db,{...model,text:'Durable incomplete e\u0301 reply extended'})),{code:'55000'});
+ await assert.rejects(restored.query('DELETE FROM birbcrew_ts.job_model_streams'),{code:'55000'});
+ await assert.rejects(restored.query('DELETE FROM birbcrew_ts.job_tool_streams'),{code:'55000'});
+ await assert.rejects(restored.query('DELETE FROM birbcrew_ts.job_native_results'),{code:'55000'});
+ await assert.rejects(restored.query('TRUNCATE birbcrew_ts.job_native_results'),{code:'55000'});
+ const native=(await restored.query('SELECT owner_id,operation_id,message_json FROM birbcrew_ts.job_native_results')).rows[0];
+ assert.ok(Buffer.byteLength(native.message_json)<=4096);
+ assert.equal(JSON.parse(native.message_json).content[0].text.includes('tool_result_reference'),true);
+ const restoredResult=await store.transaction(db=>new JobOperations().get(db,{ownerId:native.owner_id,operationId:native.operation_id}));
+ assert.equal(restoredResult.state.kind,'completed');
+ if(restoredResult.state.kind!=='completed')throw new Error('Missing restored completed result');
+ assert.equal(restoredResult.state.result.text,'\u0000'.repeat(32768));
+ const stream=(await restored.query('SELECT phase,progress FROM birbcrew_ts.job_tool_streams')).rows[0];
+ assert.equal(stream.phase,'abandoned');
+ assert.equal(commandProgressFrame.parse(codingJson.read(stream.progress)).stdout.text,'Archive partial \u0000 e\u0301');
+ assert.equal((await restored.query('SELECT text FROM birbcrew_ts.job_model_streams')).rows[0].text,'Durable incomplete e\u0301 reply');
+ await assert.rejects(restored.query("UPDATE birbcrew_ts.job_cards SET closed_at=clock_timestamp()"),{code:'55000'});
+ await assert.rejects(restored.query("UPDATE birbcrew_ts.job_stop_proofs SET record=record"),{code:'55000'});
+ await assert.rejects(restored.query("DELETE FROM birbcrew_ts.job_recovery_results"),{code:'55000'});
+ assert.equal((await restored.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_recovery_results")).rows[0].n,1);
+ const cleanupBodies=(await restored.query("SELECT body FROM birbcrew_ts.job_artifacts WHERE body->>'kind' IN ('recovery_cleanup_attempts','recovery_cleanup_effects') ORDER BY body->>'kind'")).rows
+  .map(row=>recoveryCleanupArtifact.parse(codingJson.read(row.body)));
+ assert.deepEqual(cleanupBodies.map(body=>body.kind),['recovery_cleanup_attempts','recovery_cleanup_effects']);
+ assert.deepEqual(cleanupRuntimeAttempts(cleanupBodies[0]),cleanupRuntimeAttempts(cleanupBodies[1]));
+ const retained=cleanupRuntimeAttempts(cleanupBodies[1])[0];assert.equal(retained.phase.kind,'completed');
+ if(retained.phase.kind==='completed')assert.equal(retained.phase.result.text,'Controlled archive evidence\u0000exact');
+ assert.equal((await restored.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_stop_proofs")).rows[0].n,1);
+ assert.equal((await restored.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_operations WHERE state->>'kind'='uncertain'")).rows[0].n,1);
+ const releasing=(await restored.query(`SELECT owner_id AS "ownerId",job_id AS "jobId",generation::float8 AS generation,worker_id AS "workerId",state->'termination' AS termination
+  FROM birbcrew_ts.job_executions WHERE state->>'kind'='releasing'`)).rows[0];
+ assert.ok(releasing);
+ await assert.rejects(store.transaction(async db=>executions.release(db,await releaseInputFixture(db,executions,releasing))),{code:'55000'});
+ assert.equal((await restored.query('SELECT count(*)::int AS n FROM birbcrew_ts.job_execution_slots WHERE job_id IS NOT NULL AND NOT termination_proven')).rows[0].n,2);
+ assert.equal((await recovery.status()).control.phase,'restored');
 });
 
 test('capture accepts the routine tables, and a firing claimed at capture is re-driven after restore with its stored identity',async context=>{

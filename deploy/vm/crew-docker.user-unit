@@ -1,0 +1,30 @@
+[Unit]
+Description=Crew execution account rootless Docker
+ConditionUser=crew-execution
+After=network-online.target
+
+[Service]
+Type=notify
+NotifyAccess=all
+Environment=PATH=/opt/crew/runtime/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=HOME=/var/lib/crew/execution
+Environment=XDG_RUNTIME_DIR=/run/user/2001
+Environment=XDG_CONFIG_HOME=/var/lib/crew/execution/.config
+Environment=XDG_DATA_HOME=/var/lib/crew/execution/.local/share
+Environment=XDG_CACHE_HOME=/var/lib/crew/execution/.cache
+Environment=DOCKERD_ROOTLESS_ROOTLESSKIT_NET=slirp4netns
+Environment=DOCKERD_ROOTLESS_ROOTLESSKIT_DISABLE_HOST_LOOPBACK=true
+ExecStart=/opt/crew/runtime/bin/dockerd-rootless.sh --config-file=/etc/crew/public/docker.json
+Restart=on-failure
+RestartSec=5
+TimeoutStartSec=90
+TimeoutStopSec=90
+KillMode=mixed
+Delegate=yes
+LimitNOFILE=1048576
+LimitNPROC=infinity
+TasksMax=infinity
+UMask=0077
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  printf '%s\n' 'Usage: scripts/verify-apple macos | ios --destination <simulator-uuid>' >&2
+  exit 2
+}
+
+[[ $# -ge 1 ]] || usage
+platform=$1
+shift
+destination=''
+case "$platform" in
+  macos)
+    [[ $# -eq 0 ]] || usage
+    scheme=CrewMac
+    selected_destination='platform=macOS'
+    signing=(CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=-)
+    ;;
+  ios)
+    [[ $# -eq 2 && $1 == --destination ]] || usage
+    destination=$2
+    [[ $destination =~ ^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$ ]] || usage
+    scheme=CrewIOS
+    selected_destination="platform=iOS Simulator,id=$destination"
+    signing=(CODE_SIGNING_ALLOWED=NO)
+    ;;
+  *) usage ;;
+esac
+
+if [[ $(uname -s) != Darwin ]]; then
+  printf '%s\n' 'Apple app verification requires macOS with Xcode 26.2; no Xcode build ran.' >&2
+  exit 1
+fi
+for tool in xcodebuild xcodegen xcrun; do
+  command -v "$tool" >/dev/null || { printf 'Missing required Apple tool: %s\n' "$tool" >&2; exit 1; }
+done
+xcode_version=$(xcodebuild -version)
+if [[ ${xcode_version%%$'\n'*} != 'Xcode 26.2' ]]; then
+  printf '%s\n' 'Select Xcode 26.2 using DEVELOPER_DIR before running this verifier.' >&2
+  exit 1
+fi
+swift_version=$(xcrun swift --version)
+if [[ ! $swift_version =~ Swift\ version\ 6\.2([.[:space:]]|$) ]]; then
+  printf '%s\n' 'The selected Xcode must provide Swift 6.2.' >&2
+  exit 1
+fi
+
+repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+apple_root="$repo_root/apps/apple"
+[[ -f "$apple_root/CrewKit/Package.resolved" ]] || { printf '%s\n' 'CrewKit/Package.resolved is required.' >&2; exit 1; }
+derived_data="$repo_root/.proof/apple/$platform"
+mkdir -p "$derived_data"
+printf '%s\n' "$xcode_version" "$swift_version"
+source_sha=$(git -C "$repo_root" rev-parse HEAD)
+source_status=$(git -C "$repo_root" status --porcelain)
+printf '%s\n' "$source_sha" > "$derived_data/source-sha.txt"
+shasum -a 256 "$repo_root/packages/client/openapi.json" "$repo_root/tools/apple/generated-files.json" "$apple_root/CrewKit/Package.resolved" > "$derived_data/input-digests.txt"
+python3 "$repo_root/scripts/generate-apple-client" --check-inputs
+xcrun swift test --package-path "$apple_root/CrewKit" --disable-automatic-resolution
+(
+  cd "$apple_root"
+  xcodegen generate --spec project.yml
+)
+fixture_entitlements=''
+restore_fixture_entitlements() {
+  if [[ -n $fixture_entitlements ]]; then
+    cp "$fixture_entitlements" "$apple_root/.generated/CrewMac.entitlements"
+    fixture_entitlements=''
+  fi
+}
+trap restore_fixture_entitlements EXIT
+if [[ $platform == macos ]]; then
+  # Ad hoc fixture signing has no Apple provisioning profile. Keep the normal
+  # generated entitlement intact for subsequent profile-managed builds.
+  fixture_entitlements="$derived_data/CrewMac.profile-entitlements.plist"
+  cp "$apple_root/.generated/CrewMac.entitlements" "$fixture_entitlements"
+  python3 "$repo_root/tools/apple/fixture_entitlements.py" "$fixture_entitlements" "$apple_root/.generated/CrewMac.entitlements"
+  shasum -a 256 "$fixture_entitlements" "$apple_root/.generated/CrewMac.entitlements" > "$derived_data/fixture-signing-inputs.txt"
+fi
+project_lock="$apple_root/Crew.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
+mkdir -p "$(dirname "$project_lock")"
+cp "$apple_root/CrewKit/Package.resolved" "$project_lock"
+xcrun swift "$repo_root/tools/apple/check-package-pins.swift" "$apple_root/CrewKit/Package.resolved" "$project_lock"
+# All remote packages are exact root revision requirements. Resolve Xcode workspace
+# metadata, then reject any revision/URL drift before building or testing.
+xcodebuild -resolvePackageDependencies -project "$apple_root/Crew.xcodeproj" -scheme "$scheme" -clonedSourcePackagesDirPath "$derived_data/SourcePackages"
+xcrun swift "$repo_root/tools/apple/check-package-pins.swift" "$apple_root/CrewKit/Package.resolved" "$project_lock"
+xcodebuild -project "$apple_root/Crew.xcodeproj" -scheme "$scheme" \
+  -destination "$selected_destination" -destination-timeout 60 \
+  -derivedDataPath "$derived_data" -clonedSourcePackagesDirPath "$derived_data/SourcePackages" \
+  -disableAutomaticPackageResolution -onlyUsePackageVersionsFromResolvedFile \
+  -parallel-testing-enabled NO "${signing[@]}" test
+restore_fixture_entitlements
+trap - EXIT
+
+xcrun swift "$repo_root/tools/apple/check-package-pins.swift" "$apple_root/CrewKit/Package.resolved" "$project_lock"
+if [[ -n $source_status || -n $(git -C "$repo_root" status --porcelain) || $(git -C "$repo_root" rev-parse HEAD) != "$source_sha" ]]; then
+  printf '%s\n' 'Apple tests ran, but the source was not a stable clean commit. Rerun from the intended commit before claiming qualification.' >&2
+  exit 1
+fi
+printf '%s\n' "Apple verification passed for $scheme at $source_sha"

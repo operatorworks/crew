@@ -107,6 +107,45 @@ raw provider/DB errors. The operator owns scheduling, missed-backup alert delive
 retention, off-host replication, encryption and RPO/RTO. A local successful capture
 is not proof that an off-host copy exists.
 
+## Private job authority import
+
+`src/service/job-authority-import.ts` imports closed generation floors into fresh
+broker/runtime journals. The Root recovery operator must first authenticate the
+capture, establish source fencing, restore SQL in its held state, and verify the
+source/SQL generation and adoption IDs. The importer receives no database or
+publication credentials. It does not perform those operator checks, reconcile
+unknown outcomes, copy historical receipts, or activate the installation.
+
+The operator issues protected Root-owned task files without world permissions.
+A broker task contains `version: 1`, `backend: "broker"`, `state` with the target
+broker identity and directory, and `restoration`. A runtime task uses `backend:
+"runtime"`, the declared `executionUid`, and `state` with its directory,
+installation ID, target policy digest and `protocolVersion: 4`. The shared
+`restoration` schema in `job-authority-import-contract.ts` binds the authenticated
+manifest digest/generation, target epoch, source/target broker identities and
+runtime policies, and unique `{jobId, generation, adoptionId}` floors.
+
+Invoke the entrypoint through the installed `job-broker-service-launch` as Root,
+or `job-runtime-launch` as the execution account, using the same argument layout
+as their normal service entrypoints. Both launchers pass `--config TASK_FILE` and
+retain the actual directory flock across exec. The task's directory must match
+that lock. A wrong identity/account refuses before seeding a journal. Existing
+unknown state is preserved. An exact retry verifies the stored import without
+rewriting it; a stale import cannot reset or rewrite newer work as a restart
+side effect. Ordinary service startup remains a separate step.
+
+Imported authority is quiesced and carries no launch handles or copied read/
+publication grants. Original receipt bytes and source policy identities remain
+historical facts. Import does not clear SQL recovery holds. The allocator's
+retained floor and source history must also be verified before activating the
+target; these private entrypoints are one component of that coordinated path.
+
+The owned Ubuntu harness exercises both native launchers under Root and UID
+2001 in two simultaneous kernels, including exact retry, successor adoption and
+rejection of a stale import without changing newer journal bytes. Its authority
+inputs are synthetic metadata; this check does not qualify SQL/Temporal restore,
+source fencing or historical outcome resolution.
+
 ## Stable boundary and failure recovery
 
 The authority distinguishes `preparing` from `held`: a crash before database

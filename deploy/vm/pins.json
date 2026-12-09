@@ -1,0 +1,168 @@
+{
+  "version": 1,
+  "tools": {
+    "node": {
+      "version": "24.22.3",
+      "archives": {
+        "amd64": {
+          "url": "https://nodejs.org/dist/v24.22.3/node-v24.22.3-linux-x64.tar.xz",
+          "sha256": "4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb",
+          "commands": {
+            "node": "node-v24.22.3-linux-x64/bin/node",
+            "npm": "node-v24.22.3-linux-x64/bin/npm"
+          }
+        },
+        "arm64": {
+          "url": "https://nodejs.org/dist/v24.22.3/node-v24.22.3-linux-arm64.tar.xz",
+          "sha256": "6e51a2ada00f0011cc266f65d98922b403d7ad88f809ca2aa615a5fe1ce6e86c",
+          "commands": {
+            "node": "node-v24.22.3-linux-arm64/bin/node",
+            "npm": "node-v24.22.3-linux-arm64/bin/npm"
+          }
+        }
+      }
+    },
+    "temporal": {
+      "version": "1.32.2",
+      "archives": {
+        "amd64": {
+          "url": "https://github.com/temporalio/temporal/releases/download/v1.32.2/temporal_1.32.2_linux_amd64.tar.gz",
+          "sha256": "6260f110b6853d2d7f8daa31793d1fac44096077e3b058dc3482de6ac50bc543",
+          "commands": {
+            "temporal-server": "temporal-server",
+            "temporal-sql-tool": "temporal-sql-tool"
+          }
+        },
+        "arm64": {
+          "url": "https://github.com/temporalio/temporal/releases/download/v1.32.2/temporal_1.32.2_linux_arm64.tar.gz",
+          "sha256": "1ab69870cc9f12bdc8c98fa169904cf2b2909258d5026c3088843d8e0613228f",
+          "commands": {
+            "temporal-server": "temporal-server",
+            "temporal-sql-tool": "temporal-sql-tool"
+          }
+        }
+      }
+    },
+    "caddy": {
+      "version": "2.11.9",
+      "archives": {
+        "amd64": {
+          "url": "https://github.com/caddyserver/caddy/releases/download/v2.11.9/caddy_2.11.9_linux_amd64.tar.gz",
+          "sha256": "5b8cb7faf8726a2028ad96a66e54e6e81e8f361bc6175e5d22bbd997cc5177fb",
+          "commands": {
+            "caddy": "caddy"
+          }
+        },
+        "arm64": {
+          "url": "https://github.com/caddyserver/caddy/releases/download/v2.11.9/caddy_2.11.9_linux_arm64.tar.gz",
+          "sha256": "5e377cff994fc9362a6fcf695c53f226cfca3a3ef85bd3a3687cf252d6310165",
+          "commands": {
+            "caddy": "caddy"
+          }
+        }
+      }
+    },
+    "age": {
+      "version": "1.4.0",
+      "archives": {
+        "amd64": {
+          "url": "https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-linux-amd64.tar.gz",
+          "sha256": "63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd",
+          "commands": {
+            "age": "age/age",
+            "age-keygen": "age/age-keygen"
+          }
+        },
+        "arm64": {
+          "url": "https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-linux-arm64.tar.gz",
+          "sha256": "2d6f8a8c3eb30f365103993601a71fce71e57eeccf6a4c43c42192f899eab436",
+          "commands": {
+            "age": "age/age",
+            "age-keygen": "age/age-keygen"
+          }
+        }
+      }
+    },
+    "docker": {
+      "version": "29.10.1",
+      "archives": {
+        "amd64": {
+          "url": "https://download.docker.com/linux/static/stable/x86_64/docker-29.10.1.tgz",
+          "sha256": "061642059fa7f2ed9b2f04a327a951cff4249585cf04b2661c2a6539197c9962",
+          "commands": {
+            "docker": "docker/docker",
+            "dockerd": "docker/dockerd",
+            "containerd": "docker/containerd",
+            "containerd-shim-runc-v2": "docker/containerd-shim-runc-v2",
+            "ctr": "docker/ctr",
+            "docker-init": "docker/docker-init",
+            "docker-proxy": "docker/docker-proxy",
+            "runc": "docker/runc"
+          }
+        },
+        "arm64": {
+          "url": "https://download.docker.com/linux/static/stable/aarch64/docker-29.10.1.tgz",
+          "sha256": "a38c8a9ef6d17bce07499bfd3a3688542274769dc3b4f75c06ea2705fe65053e",
+          "commands": {
+            "docker": "docker/docker",
+            "dockerd": "docker/dockerd",
+            "containerd": "docker/containerd",
+            "containerd-shim-runc-v2": "docker/containerd-shim-runc-v2",
+            "ctr": "docker/ctr",
+            "docker-init": "docker/docker-init",
+            "docker-proxy": "docker/docker-proxy",
+            "runc": "docker/runc"
+          }
+        }
+      }
+    },
+    "docker-rootless": {
+      "version": "29.10.1",
+      "archives": {
+        "amd64": {
+          "url": "https://download.docker.com/linux/static/stable/x86_64/docker-rootless-extras-29.10.1.tgz",
+          "sha256": "11eb5fa9a88e5971e71713aa277dbd916b7d368c6625844cacffa1c42b8df60c",
+          "commands": {
+            "dockerd-rootless.sh": "docker-rootless-extras/dockerd-rootless.sh",
+            "dockerd-rootless-setuptool.sh": "docker-rootless-extras/dockerd-rootless-setuptool.sh",
+            "rootlesskit": "docker-rootless-extras/rootlesskit"
+          }
+        },
+        "arm64": {
+          "url": "https://download.docker.com/linux/static/stable/aarch64/docker-rootless-extras-29.10.1.tgz",
+          "sha256": "9b677eb3bb0ce21c4e6aae3e44678309250f1aa6fbc95f66a94de7b88b04e45b",
+          "commands": {
+            "dockerd-rootless.sh": "docker-rootless-extras/dockerd-rootless.sh",
+            "dockerd-rootless-setuptool.sh": "docker-rootless-extras/dockerd-rootless-setuptool.sh",
+            "rootlesskit": "docker-rootless-extras/rootlesskit"
+          }
+        }
+      }
+    },
+    "github": {
+      "version": "2.106.0",
+      "archives": {
+        "amd64": {
+          "url": "https://github.com/cli/cli/releases/download/v2.106.0/gh_2.106.0_linux_amd64.tar.gz",
+          "sha256": "a476449fa9625413c54a3734eded62e9e480e49f421ff08e7f3b3879c059a033",
+          "commands": {
+            "gh": "gh_2.106.0_linux_amd64/bin/gh"
+          },
+          "bytes": 15101741
+        },
+        "arm64": {
+          "url": "https://github.com/cli/cli/releases/download/v2.106.0/gh_2.106.0_linux_arm64.tar.gz",
+          "sha256": "5e8a0c51e1a8345f36bd0b8bb88604b6a5388df16f3ab3e3b9b6d794fa223a67",
+          "commands": {
+            "gh": "gh_2.106.0_linux_arm64/bin/gh"
+          },
+          "bytes": 13734973
+        }
+      }
+    }
+  },
+  "systemPackages": {
+    "git": "1:2.43.0-1ubuntu7.5",
+    "openssh-client": "1:9.6p1-3ubuntu13.20"
+  }
+}

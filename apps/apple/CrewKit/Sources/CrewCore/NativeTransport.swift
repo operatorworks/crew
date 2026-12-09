@@ -1,0 +1,107 @@
+import Foundation
+import HTTPTypes
+import OpenAPIRuntime
+
+/// Authentication and resource policy around the official generated client transport.
+struct NativeTransport: ClientTransport {
+    let endpoint: CrewEndpoint
+    let session: CredentialSession
+    let underlying: any ClientTransport
+    var exactRequestBody: Data?
+    var requiredDeviceID: String?
+    private static let success: [String: Int] = [
+        "createJob": 202, "listJobs": 200, "job": 200, "jobCommand": 202,
+        "jobCommandStatus": 200, "jobHistory": 200, "jobArtifact": 200,
+        "pairDevice": 201, "createPairing": 201, "listDevices": 200,
+        "revokeDevice": 200, "registerPush": 200, "unregisterPush": 200,
+        "listModels": 200, "createMember": 201, "listMembers": 200,
+        "notificationInbox": 200, "markNotificationsRead": 200,
+    ]
+
+    func send(_ original: HTTPRequest, body: HTTPBody?, baseURL: URL, operationID: String) async throws -> (HTTPResponse, HTTPBody?) {
+        guard endpoint.identity == session.endpoint.identity, let success = Self.success[operationID],
+              try CrewEndpoint(baseURL.absoluteString, allowLoopbackFixture: endpoint.allowsLoopbackFixture).identity == endpoint.identity,
+              let path = original.path, path.hasPrefix("/v1/"), !path.hasPrefix("//") else { throw CrewFailure.invalidInput }
+        try Task.checkCancellation()
+        var request = original
+        let requestData: Data?
+        if let body {
+            let encoded: Data
+            do { encoded = try await Data(collecting: body, upTo: 1_048_576) }
+            catch {
+                if Task.isCancelled { throw CancellationError() }
+                throw CrewFailure.invalidInput
+            }
+            let canonical = try CanonicalCommandJSON.normalize(encoded)
+            if let exactRequestBody {
+                guard canonical == exactRequestBody else { throw CrewFailure.conflict }
+            }
+            requestData = exactRequestBody ?? canonical
+        } else {
+            guard exactRequestBody == nil else { throw CrewFailure.invalidInput }
+            requestData = nil
+        }
+        request.headerFields[.contentLength] = requestData.map { String($0.count) }
+        let authorization: DeviceAuthorization?
+        if operationID == "pairDevice" { authorization = nil; request.headerFields[.authorization] = nil }
+        else {
+            let value = try await session.authorization(); authorization = value
+            if let requiredDeviceID, value.deviceID != requiredDeviceID { throw CrewFailure.conflict }
+            request.headerFields[.authorization] = "Bearer " + value.bearer
+        }
+        let (response, responseBody): (HTTPResponse, HTTPBody?)
+        do {
+            (response, responseBody) = try await underlying.send(request, body: requestData.map { HTTPBody($0) }, baseURL: endpoint.url, operationID: operationID)
+        } catch is CancellationError { throw CancellationError() }
+        catch let failure as CrewFailure { throw failure }
+        catch {
+            if Task.isCancelled { throw CancellationError() }
+            throw CrewFailure.unavailable
+        }
+        if response.status.code == 401 {
+            if let authorization, !(await session.invalidate(ifCurrent: authorization)) { throw CrewFailure.conflict }
+            throw CrewFailure.unauthenticated
+        }
+        guard response.status.code == success else {
+            switch response.status.code {
+            case 400, 405, 413: throw CrewFailure.invalidInput
+            case 404: throw CrewFailure.notFound
+            case 409: throw CrewFailure.conflict
+            case 410: throw CrewFailure.cursorExpired
+            case 429: throw CrewFailure.capacity
+            default: throw CrewFailure.unavailable
+            }
+        }
+        guard response.headerFields[.contentType]?.split(separator: ";").first?.trimmingCharacters(in: .whitespaces).lowercased() == "application/json",
+              let responseBody else { throw CrewFailure.invalidResponse }
+        let limit = operationID == "jobHistory" ? 40 * 1024 * 1024 : 8 * 1024 * 1024
+        let data: Data
+        do { data = try await Data(collecting: responseBody, upTo: limit) }
+        catch is CancellationError { throw CancellationError() }
+        catch {
+            if Task.isCancelled { throw CancellationError() }
+            throw CrewFailure.invalidResponse
+        }
+        try Task.checkCancellation()
+        try NativeWire.validateResponse(data, operationID: operationID)
+        // Codable cannot distinguish omitted from explicit null in required nullable fields.
+        if operationID == "job" {
+            let segments = path.split(separator: "?")[0].split(separator: "/")
+            guard segments.count == 3 else { throw CrewFailure.invalidResponse }
+            _ = try NativeWire.snapshot(data, jobID: String(segments[2]))
+        }
+        return (response, HTTPBody(data))
+    }
+}
+
+struct CrewDateTranscoder: DateTranscoder {
+    func encode(_ date: Date) throws -> String {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter.string(from: date)
+    }
+    func decode(_ string: String) throws -> Date {
+        let data = try JSONEncoder().encode(string)
+        return try CrewJSON.decoder().decode(Date.self, from: data)
+    }
+}

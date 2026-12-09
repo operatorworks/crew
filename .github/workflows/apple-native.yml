@@ -1,0 +1,144 @@
+name: Apple native clients
+on:
+  push:
+    paths:
+      - 'apps/apple/**'
+      - 'tools/apple/**'
+      - 'scripts/verify-apple'
+      - 'scripts/capture-apple-ui-stacks'
+      - 'scripts/generate-apple-client'
+      - 'packages/client/openapi.json'
+      - 'packages/client/src/**'
+      - 'tests/fixtures/jobs/**'
+      - '.github/workflows/apple-native.yml'
+  pull_request:
+    paths:
+      - 'apps/apple/**'
+      - 'tools/apple/**'
+      - 'scripts/verify-apple'
+      - 'scripts/capture-apple-ui-stacks'
+      - 'scripts/generate-apple-client'
+      - 'packages/client/openapi.json'
+      - 'packages/client/src/**'
+      - 'tests/fixtures/jobs/**'
+      - '.github/workflows/apple-native.yml'
+  workflow_dispatch:
+defaults:
+  run:
+    shell: bash
+permissions:
+  contents: read
+concurrency:
+  group: apple-native-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+jobs:
+  generated-contract:
+    name: Regenerate the pinned Swift API client
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Verify generator inputs and actual output
+        run: |
+          mkdir -p .proof/apple
+          scripts/generate-apple-client --check-inputs
+          scripts/generate-apple-client --check 2>&1 | tee .proof/apple/generation.log
+          test -z "$(git status --porcelain)"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: apple-generated-contract-${{ github.run_id }}
+          path: .proof/apple/generation.log
+  native:
+    needs: generated-contract
+    name: Xcode 26.2 (${{ matrix.destination }})
+    runs-on: macos-26
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - destination: macos
+            device_type: ''
+          - destination: iphone
+            device_type: 'iPhone 17'
+          - destination: ipad
+            device_type: 'iPad (A16)'
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
+      CREW_CI_DESTINATION: ${{ matrix.destination }}
+      CREW_CI_DEVICE_TYPE: ${{ matrix.device_type }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Install pinned XcodeGen
+        run: |
+          mkdir -p .proof/bin .proof/apple
+          curl --retry 3 -fsSL https://github.com/yonaskolb/XcodeGen/releases/download/2.44.1/xcodegen.zip -o .proof/xcodegen.zip
+          echo 'a2e905fb68446e9bb4008cdfe2e13e3f176d0cbcca828b71770f8e53fca91b73  .proof/xcodegen.zip' | shasum -a 256 -c -
+          unzip -q .proof/xcodegen.zip -d .proof
+          echo "$PWD/.proof/xcodegen/bin" >> "$GITHUB_PATH"
+          xcodebuild -version
+          xcrun swift --version
+          echo "ImageVersion=$ImageVersion" > .proof/apple/runner-image.txt
+      - name: Create an owned simulator at the pinned runtime
+        if: matrix.destination != 'macos'
+        run: |
+          xcrun simctl list devicetypes -j > .proof/apple/simulator-types.json
+          xcrun simctl list runtimes -j > .proof/apple/simulator-runtimes.json
+          type_id=$(jq -er --arg name "$CREW_CI_DEVICE_TYPE" '.devicetypes | map(select(.name == $name)) | if length == 1 then .[0].identifier else error("Pinned simulator type unavailable") end' .proof/apple/simulator-types.json)
+          runtime_id=com.apple.CoreSimulator.SimRuntime.iOS-26-2
+          jq -e --arg id "$runtime_id" '.runtimes | any(.identifier == $id and .isAvailable)' .proof/apple/simulator-runtimes.json
+          device=$(xcrun simctl create "Crew-CI-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$CREW_CI_DESTINATION" "$type_id" "$runtime_id")
+          [[ $device =~ ^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$ ]]
+          echo "CREW_CREATED_SIMULATOR_ID=$device" >> "$GITHUB_ENV"
+          xcrun simctl boot "$device"
+          xcrun simctl bootstatus "$device" -b
+      - name: Verify native package and app
+        run: |
+          if [[ $CREW_CI_DESTINATION == macos ]]; then
+            scripts/verify-apple macos 2>&1 | tee .proof/apple/verification.log
+          else
+            if [[ $CREW_CI_DESTINATION == ipad ]]; then
+              scripts/capture-apple-ui-stacks "$CREW_CREATED_SIMULATOR_ID" .proof/apple/thread-samples &
+              crew_sampler_pid=$!
+              trap 'kill "$crew_sampler_pid" 2>/dev/null || true; wait "$crew_sampler_pid" 2>/dev/null || true' EXIT
+            fi
+            scripts/verify-apple ios --destination "$CREW_CREATED_SIMULATOR_ID" 2>&1 | tee .proof/apple/verification.log
+          fi
+      - name: Export UI screenshots
+        if: always()
+        run: |
+          for result in .proof/apple/*/Logs/Test/*.xcresult; do
+            [[ -d $result ]] || continue
+            result_name=$(basename "$result" .xcresult)
+            xcrun xcresulttool export attachments --path "$result" --output-path ".proof/apple/ui-attachments/$result_name"
+          done
+      - name: Delete only this job's simulator
+        if: always() && matrix.destination != 'macos'
+        run: |
+          if [[ -n ${CREW_CREATED_SIMULATOR_ID:-} ]]; then
+            xcrun simctl shutdown "$CREW_CREATED_SIMULATOR_ID" || true
+            xcrun simctl delete "$CREW_CREATED_SIMULATOR_ID"
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: apple-${{ matrix.destination }}-${{ github.run_id }}
+          path: |
+            .proof/apple/verification.log
+            .proof/apple/ui-attachments/
+            .proof/apple/thread-samples/
+            .proof/apple/runner-image.txt
+            .proof/apple/simulator-types.json
+            .proof/apple/simulator-runtimes.json
+            .proof/apple/**/source-sha.txt
+            .proof/apple/**/input-digests.txt
+            .proof/apple/**/Logs/Test/*.xcresult

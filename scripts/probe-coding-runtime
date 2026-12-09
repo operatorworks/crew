@@ -1,0 +1,19 @@
+#!/bin/sh
+# Prerequisite probe only. Passing these checks does not qualify runtime isolation or egress.
+set -eu
+cd "$(dirname "$0")/.."
+failed=0
+security=$(docker info --format '{{json .SecurityOptions}}')
+case "$security" in
+  *rootless*) echo 'Rootless Docker: present' ;;
+  *) echo 'Rootless Docker: unavailable (rootful daemon cannot qualify coding jobs)'; failed=1 ;;
+esac
+for program in rootlesskit newuidmap newgidmap; do
+  if command -v "$program" >/dev/null 2>&1; then echo "$program: present"; else echo "$program: unavailable"; failed=1; fi
+done
+if unshare -Ur true; then echo 'User namespaces: available'; else echo 'User namespaces: unavailable'; failed=1; fi
+if [ "$failed" -ne 0 ]; then
+  echo 'BLOCKED: configure a dedicated rootless execution account, then run actual resource, confinement, egress and process-cleanup proofs.'
+  exit 1
+fi
+echo 'Prerequisites present. Actual runtime qualification is still required before dispatch.'

@@ -233,7 +233,7 @@ test("a spawn attaches packs in order, a replay must repeat them, and packs shar
   assert.deepEqual(await g.api("/v1/members", { ...body, instructionPacks: body.instructionPacks.map(id => id.toUpperCase()) }), spawned);
   assert.deepEqual(await g.api("/members", body), spawned, "the unversioned spawn route takes them too");
   for (const instructionPacks of [[a.packId, b.packId], [b.packId], [b.packId, a.packId, (await g.pack("third")).packId], undefined]) {
-    assert.deepEqual((await g.api("/v1/members", { ...body, instructionPacks })).body, { error: "conflict" }, JSON.stringify(instructionPacks));
+    assert.deepEqual((await g.api("/v1/members", { ...body, instructionPacks })).body, { error: "command_conflict" }, JSON.stringify(instructionPacks));
   }
   // A replay after the member has a conversation writes nothing, so the insert trigger never sees it.
   await open({ ownerId: g.ownerId, memberId });
@@ -242,7 +242,7 @@ test("a spawn attaches packs in order, a replay must repeat them, and packs shar
   const plainBody = { requestId: randomUUID(), engine: "codex", profile };
   const plain = await g.api("/v1/members", plainBody);
   assert.deepEqual(plain.body, { ownerId: g.ownerId, memberId: plain.body.memberId, engine: "codex", profile, subagents: { mode: "legacy", targets: [] } });
-  assert.deepEqual((await g.api("/v1/members", { ...plainBody, instructionPacks: [a.packId] })).body, { error: "conflict" });
+  assert.deepEqual((await g.api("/v1/members", { ...plainBody, instructionPacks: [a.packId] })).body, { error: "command_conflict" });
   // A spawn with packs racing one without, under one requestId: one member, and the loser conflicts.
   const raced = { requestId: randomUUID(), engine: "pi", profile };
   const outcomes = await Promise.all([g.api("/v1/members", { ...raced, instructionPacks: [a.packId] }), g.api("/v1/members", raced)]);

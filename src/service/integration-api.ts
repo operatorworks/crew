@@ -225,8 +225,8 @@ export class IntegrationApi {
   async listMembers(ownerId: string, query: unknown) {
     const { limit, after } = memberListQuery.parse(query);
     const { rows } = await this.store.pool.query<{ memberId: string; engine: Engine; profile: string; instructions: InstructionsSummary | null;
-      instructionPacks: string[] | null; consent: unknown; seal: unknown; active: string[] | null; stored: unknown; policyProfile: string | null; policyBytes: unknown }>(
-      `SELECT m.member_id AS "memberId",m.engine,m.profile,m.child_target_consent AS consent,p.child_target_seal AS seal,p.child_target_active AS active,
+      displayName:string|null; instructionPacks: string[] | null; consent: unknown; seal: unknown; active: string[] | null; stored: unknown; policyProfile: string | null; policyBytes: unknown }>(
+      `SELECT (SELECT display_name FROM birbcrew_ts.agent_metadata a WHERE a.owner_id=m.owner_id AND a.member_id=m.member_id) AS "displayName",m.member_id AS "memberId",m.engine,m.profile,m.child_target_consent AS consent,p.child_target_seal AS seal,p.child_target_active AS active,
          CASE WHEN i.member_id IS NOT NULL THEN ${instructionsSummarySql} END AS instructions,
          (SELECT array_agg(a.pack_id::text ORDER BY a.position) FROM birbcrew_ts.member_instruction_packs a
            WHERE a.owner_id=m.owner_id AND a.member_id=m.member_id) AS "instructionPacks",
@@ -239,9 +239,9 @@ export class IntegrationApi {
     const { items, next } = page("member", rows, limit, row => row.memberId);
     // Never the text: only GET /v1/members/{memberId}/instructions returns it. Pack IDs, in order.
     // `capabilities` only for a member that has some, so a member without any reads as before.
-    const members = items.map(({ instructions, instructionPacks, consent, seal, active, stored, policyProfile, policyBytes, ...member }) => {
+    const members = items.map(({ displayName, instructions, instructionPacks, consent, seal, active, stored, policyProfile, policyBytes, ...member }) => {
       const capabilities = storedCapabilities(stored);
-      return { ...member, ...(isTextEngine(member.engine) ? { requestTextBytes: effectiveRequestTextBytes(policyProfile === null ? undefined : {request_text_bytes: policyBytes}) } : {}), subagents: memberSubagents(member.engine, consent, seal, active), ...(instructions ? { instructions } : {}),
+      return { ...member, ...(displayName !== null ? {displayName} : {}), ...(isTextEngine(member.engine) ? { requestTextBytes: effectiveRequestTextBytes(policyProfile === null ? undefined : {request_text_bytes: policyBytes}) } : {}), subagents: memberSubagents(member.engine, consent, seal, active), ...(instructions ? { instructions } : {}),
         ...(instructionPacks ? { instructionPacks } : {}), ...(capabilities ? { capabilities } : {}) };
     });
     return { apiVersion: "1" as const, members, next };

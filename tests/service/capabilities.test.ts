@@ -16,7 +16,7 @@ import { registerProfiles } from "../../src/service/deployment.ts";
 import { createGateway } from "../../src/service/gateway.ts";
 import { canonicalHost, hostMatches, hostPatternSchema } from "../../src/service/hosts.ts";
 import { withNativeAdmission } from "../../src/service/native-admission.ts";
-import { migrateThrough } from "./database-fixtures.ts";
+import { migrateThrough,spawnHistoricalMember } from "./database-fixtures.ts";
 import type { MemberProfile } from "../../src/service/profiles.ts";
 import { createProxyProfile, usesRelayCredential } from "../../src/service/proxy-profiles.ts";
 import { InstallationRecovery, readRecoveryManifest, type RecoveryHooks, type RecoveryPins } from "../../src/service/recovery.ts";
@@ -264,11 +264,11 @@ test("an owner picks a set within the ceiling at spawn; it is reported, audited 
   assert.deepEqual(await g.api("/v1/members", { requestId, engine: "pi", profile: bounded, capabilities: respelled }), spawned);
   for (const other of [undefined, { version: 1 }, { version: 1, workspace: { files: "write" } }, { ...asked, webFetch: { hosts: ["docs.example.com"] } }]) {
     assert.deepEqual(await g.api("/v1/members", { requestId, engine: "pi", profile: bounded, ...(other && { capabilities: other }) }),
-      { status: 409, body: { error: "conflict" } }, JSON.stringify(other));
+      { status: 409, body: { error: "command_conflict" } }, JSON.stringify(other));
   }
   // A retry is judged as a retry: one that differs is a conflict even when what it asks for would be refused as a new request.
   for (const differing of [{ profile: plain, capabilities: asked }, { profile: bounded, capabilities: { ...ceiling, webSearch: {} } }, { profile: plain }]) {
-    assert.deepEqual(await g.api("/v1/members", { requestId, engine: "pi", ...differing }), { status: 409, body: { error: "conflict" } }, JSON.stringify(differing));
+    assert.deepEqual(await g.api("/v1/members", { requestId, engine: "pi", ...differing }), { status: 409, body: { error: "command_conflict" } }, JSON.stringify(differing));
   }
   // Three spawns of one request race with three different sets: one member, holding the winner's set.
   const racing = randomUUID();
@@ -305,7 +305,7 @@ test("an owner picks a set within the ceiling at spawn; it is reported, audited 
   const contested = randomUUID();
   const [above, within] = await Promise.allSettled([{ version: 1, webSearch: {} }, readSet].map(capabilities =>
     store.spawn({ ownerId: g.ownerId, requestId: contested, engine: "pi", profile: bounded, capabilities: capabilities as CapabilityInput })));
-  assert.ok(above.status === "rejected" && (above.reason instanceof CapabilityCeilingError || above.reason.code === "conflict"), String(above.status));
+  assert.ok(above.status === "rejected" && (above.reason instanceof CapabilityCeilingError || above.reason.code === "command_conflict"), String(above.status));
   assert.ok(within.status === "fulfilled");
   assert.deepEqual((await g.rows("member_capabilities")).filter(row => row.member_id === within.value.memberId).map(row => row.capabilities), [readSet]);
   assert.equal((await g.rows("audit_events")).filter(row => row.member_id === within.value.memberId).length, 1);
@@ -374,7 +374,7 @@ test("a set is written with the member's instructions and packs: a retry must re
   assert.deepEqual(await g.api("/v1/members", whole), spawned, "a retry that repeats all three reads the member back");
   for (const [left, differing] of Object.entries({ capabilities: { ...whole, capabilities: undefined }, instructions: { ...whole, instructions: undefined },
     instructionPacks: { ...whole, instructionPacks: undefined }, set: { ...whole, capabilities: { version: 1, workspace: { files: "write" } } } })) {
-    assert.deepEqual(await g.api("/v1/members", differing), { status: 409, body: { error: "conflict" } }, left);
+    assert.deepEqual(await g.api("/v1/members", differing), { status: 409, body: { error: "command_conflict" } }, left);
   }
   const listed = (await g.api("/v1/members")).body.members.find((member: { memberId: string }) => member.memberId === memberId);
   assert.deepEqual([listed.capabilities, listed.instructionPacks, listed.instructions], [capabilities, [pack.body.packId], spawned.body.instructions]);
@@ -580,7 +580,8 @@ test("migration 40 upgrades a v39 database without rewriting a table or waiting 
   await upgraded.query("INSERT INTO birbcrew_ts.profiles (name,engine,account_digest,protected_tool) VALUES ($1,'pi',$2,'record_work_item')",
     [plain, createHash("sha256").update("fixture-account").digest()]);
   const spawn = { ownerId, requestId: randomUUID(), engine: "pi" as const, profile: plain };
-  const member = await current.spawn(spawn);
+  const historical = await spawnHistoricalMember(current,spawn);
+  const member = {ownerId,memberId:historical.memberId,engine:spawn.engine,profile:plain,subagents:{mode:"legacy",targets:[]}};
   await upgraded.query("INSERT INTO birbcrew_ts.conversations (owner_id,member_id,conversation_id) VALUES ($1,$2,$3)", [ownerId, member.memberId, conversationId]);
   const running = { ownerId, conversationId, requestId: randomUUID(), text: "running at upgrade" };
   await upgraded.query(`INSERT INTO birbcrew_ts.request_admissions (conversation_id,request_id,prompt_digest,initiator_kind)
@@ -625,12 +626,14 @@ test("migration 40 upgrades a v39 database without rewriting a table or waiting 
   const { rows: constraints } = await upgraded.query(`SELECT conname AS name, convalidated AS validated FROM pg_constraint
     WHERE conname IN ('profiles_capabilities_check','member_capabilities_check') ORDER BY 1`);
   assert.deepEqual(constraints, [{ name: "member_capabilities_check", validated: true }, { name: "profiles_capabilities_check", validated: false }]);
+  // Complete current migrations after the historical lock assertions, before current spawn reads receipts.
+  await current.migrate();
   // The old registration has no ceiling, and the old member replays as it was spawned.
   assert.deepEqual((await upgraded.query("SELECT capabilities,protected_tool FROM birbcrew_ts.profiles")).rows, [{ capabilities: null, protected_tool: "record_work_item" }]);
   assert.deepEqual(await current.spawn(spawn), member);
   assert.deepEqual(Object.keys(member), ["ownerId", "memberId", "engine", "profile", "subagents"]);
   await assert.rejects(current.spawn({ ...spawn, requestId: randomUUID(), capabilities: { version: 1, workspace: { files: "read" } } }), CapabilityCeilingError);
-  await assert.rejects(current.spawn({ ...spawn, capabilities: { version: 1, workspace: { files: "read" } } }), { code: "conflict" });
+  await assert.rejects(current.spawn({ ...spawn, capabilities: { version: 1, workspace: { files: "read" } } }), { code: "command_conflict" });
   // The worker's registration of the old profile, which names no capabilities, still matches;
   // the same name cannot be given a ceiling afterwards.
   const directory = await mkdtemp(join(tmpdir(), "birb-capabilities-"));

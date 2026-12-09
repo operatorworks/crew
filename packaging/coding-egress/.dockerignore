@@ -1,0 +1,10 @@
+*
+!Dockerfile
+!job-egress-proxy.ts
+!job-egress-contract.ts
+!job-egress-policy.ts
+!webhook-target.ts
+!job-egress-health.mjs
+!package.json
+!zod/
+!zod/**

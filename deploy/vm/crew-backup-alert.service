@@ -1,0 +1,9 @@
+[Unit]
+Description=Crew local backup attention alert
+
+[Service]
+Type=oneshot
+User=crew-backup
+Group=crew-backup
+ExecStart=/usr/bin/logger --priority daemon.err --tag crew-backup "Crew backup needs attention; inspect local capture and upload status."
+NoNewPrivileges=true

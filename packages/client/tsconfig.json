@@ -1,7 +1,7 @@
 {
   "compilerOptions": {
     "target": "ES2022", "module": "NodeNext", "strict": true, "skipLibCheck": true,
-    "declaration": true, "outDir": "dist", "rootDir": "src", "types": [],
+    "declaration": true, "rewriteRelativeImportExtensions": true, "outDir": "dist", "rootDir": "src", "types": [],
     "lib": ["ES2022", "ESNext.String", "DOM", "DOM.Iterable"]
   },
   "include": ["src/**/*.ts"]

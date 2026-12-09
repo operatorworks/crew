@@ -1,0 +1,54 @@
+{
+  "originHash" : "cec46574c38726e41e25ae4610fbc9790b6d50678fd44da9fe4f79e1419dde07",
+  "pins" : [
+    {
+      "identity" : "ag-ui-swift",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/mattsp1290/ag-ui-swift.git",
+      "state" : {
+        "revision" : "9412aab2549e06e165ada85fe6346b9b6e5a0f2b"
+      }
+    },
+    {
+      "identity" : "swift-collections",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/apple/swift-collections",
+      "state" : {
+        "revision" : "98ef3c98609a1e31b7e157b5b619579001a789d6"
+      }
+    },
+    {
+      "identity" : "swift-foundation",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/mattsp1290/swift-foundation.git",
+      "state" : {
+        "revision" : "768e8eacf1cb530cab83a54894755ea6f639b0f0"
+      }
+    },
+    {
+      "identity" : "swift-http-types",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/apple/swift-http-types",
+      "state" : {
+        "revision" : "bff4b6903cdc99dda49649dd52f46c11cfd3ed50"
+      }
+    },
+    {
+      "identity" : "swift-openapi-runtime",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/apple/swift-openapi-runtime.git",
+      "state" : {
+        "revision" : "62595194f7d5951ef32129b15c0790ef24886867"
+      }
+    },
+    {
+      "identity" : "swift-openapi-urlsession",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/apple/swift-openapi-urlsession.git",
+      "state" : {
+        "revision" : "08796d36c99ad2318929bfa1d1e40f82194b65cc"
+      }
+    }
+  ],
+  "version" : 3
+}
