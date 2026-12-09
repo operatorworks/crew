@@ -63,9 +63,17 @@ export class BrokerSupervision {
   inventory() { return this.calls.run(null, () => this.captureCoverage()); }
   protected async watchCoverage():Promise<Array<z.infer<typeof brokerWatchCoverageEntry>>>{return [];}
   protected async captureCoverage() {
-    const { state, processes } = this.options, watchReads = await this.watchCoverage();
-    const { registry, scopes } = await state.observePhysicalInventory(() => processes.inventory());
-    if(canonicalDigest(watchReads)!==canonicalDigest(await this.watchCoverage()))throw hold();
+    const { state, processes } = this.options;
+    for(let scan=0;scan<2;scan++){
+      const watchReads=await this.watchCoverage();
+      const {registry,scopes}=await state.observePhysicalInventory(() => processes.inventory());
+      if(canonicalDigest(watchReads)===canonicalDigest(await this.watchCoverage()))
+        return this.comparePhysicalScopes(registry,scopes,watchReads);
+    }
+    throw hold();
+  }
+  private comparePhysicalScopes(registry:Awaited<ReturnType<BrokerState["observePhysicalInventory"]>>["registry"],
+    scopes:Awaited<ReturnType<BrokerProcesses["inventory"]>>,watchReads:Awaited<ReturnType<BrokerSupervision["watchCoverage"]>>) {
     const owned = brokerOwnedPhysicalScopes(registry);
     const orphanedScopes = scopes.filter(scope => !owned.some(record => record.attemptId === scope.attemptId) && !watchReads.some(read=>read.target.readId===scope.attemptId));
     const changedScopes = scopes.filter(scope => {

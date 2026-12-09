@@ -88,8 +88,10 @@ test("a bound restored job requires complete repository coverage before activati
   await assert.rejects(f.recovery.resume(f.hooks,f.manifest,inspect),/remote resolution/);
   assert.equal((await f.fence.observeOwnership(f.manifest.installation)).phase,"restored");
   appeared=false;
+  await assert.rejects(f.recovery.resume(f.hooks,f.manifest,inspect),/remote resolution/);
+  assert.equal((await f.recovery.inventoryRestoredGitHub(plan,inspect)).status,"recorded");
   await f.recovery.resume(f.hooks,f.manifest,inspect);assert.equal((await f.recovery.status()).control.phase,"active");
-  assert.equal(reads,3);
+  assert.equal(reads,4);
   assert.equal((await f.fence.observeOwnership(f.manifest.installation)).phase,"active");
-  await assert.rejects(f.recovery.inventoryRestoredGitHub(plan,inspect));
+  await assert.rejects(f.recovery.inventoryRestoredGitHub(plan,inspect),/held/);
 });

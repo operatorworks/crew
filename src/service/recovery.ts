@@ -372,7 +372,6 @@ export class InstallationRecovery {
    stoppedJobIds=await this.fence.retainStoppedJobs(c.installation,c.instance,c.generation,
     [...new Set([...rows.map(row=>row.job_id),...(remoteResolution.kind==='resolved'?remoteResolution.resolution.stoppedJobIds:[])])]);
   }
-  await this.fence.activate(c.installation,c.instance,c.generation);
   const db=await this.pool.connect();
   try {
    await db.query('BEGIN');
@@ -384,6 +383,7 @@ export class InstallationRecovery {
     return changed;
    };
    if(c.phase==='restored') await settleRestoredState(db,activate); else await activate();
+   await this.fence.activate(c.installation,c.instance,c.generation);
    await db.query('COMMIT');
   } catch(e) {await db.query('ROLLBACK');throw e;} finally {db.release();}
  }

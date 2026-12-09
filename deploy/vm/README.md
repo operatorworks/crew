@@ -192,6 +192,24 @@ allocator configs remain root-only; the runtime config must be root-owned,
 group `crew-execution`, mode 0640, as required by its existing loader. Private
 credentials are not packaged in the release or generated deployment record.
 
+Create the application database under the PostgreSQL operator. Create a
+dedicated service login without administrative attributes, ownership, or
+membership in an owning role. With application units stopped, run the following
+as the operator through its private database connection. Repeat it after
+installing a release with schema changes.
+
+```sh
+/opt/crew/runtime/COMMIT/bin/node \
+  /opt/crew/releases/COMMIT/deploy/vm/application-database.mts SERVICE_ROLE
+```
+
+Set `BIRBCREW_DATABASE_URL` to the operator connection for that command and to
+the service login in the service environment files. Provisioning migrates the
+schema and grants service permissions. Service startup verifies that the schema
+is current and that the login cannot change the database's guards or protected
+metadata. Move any application-owned schema objects to the operator before
+provisioning an older installation.
+
 Caddy receives public hostname/proxy configuration. Its admin API is disabled;
 configuration changes use a planned service restart. Certificate issuance and
 renewal use its own data directory and normal public ACME. The proxy flushes

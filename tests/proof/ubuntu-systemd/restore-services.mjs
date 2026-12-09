@@ -108,7 +108,7 @@ try{
   await json('/etc/crew/public/source-workload.json',{selected:transfer.jobs},0o644);
   await mkdir('/etc/systemd/system/crew-coding.service.d',{mode:0o755,recursive:true});
   await writeFile('/etc/systemd/system/crew-coding.service.d/owned-restored-workload.conf',
-   '[Service]\nRestart=no\nExecStart=\nExecStart='+runtime+'/node '+release+'/tests/proof/ubuntu-systemd/source-workload.mjs worker\n',{mode:0o644,flag:'wx'});
+   '[Service]\nExecStart=\nExecStart='+runtime+'/node '+release+'/tests/proof/ubuntu-systemd/source-workload.mjs worker\n',{mode:0o644,flag:'wx'});
   await json(base+'/restored-services-configured.json',{registryId:registry.stateId,allocatorPolicyDigest:registry.policyDigest,
    targetInstance:broker.instanceId,actualImages:images,independentCredentials:true});
   await seeds();console.log(JSON.stringify({realRestoredServiceConfiguration:true,consumersHeld:true}));
@@ -122,12 +122,22 @@ try{
   const coding=JSON.parse(await readFile('/etc/crew/coding.json','utf8'));
   assert.equal(accepted.record.transfer.targetInstance,broker.instanceId);
   assert.equal(coding.broker.identity.policyDigest,jobBrokerPolicyDigest(broker));
-  const inhibit=JSON.parse(await readFile('/var/lib/crew/backup-capture/inhibit','utf8'));assert.equal(inhibit.operationId,prepared.operationId);
+  const inhibitPath='/var/lib/crew/backup-capture/inhibit',released=operation+'/inhibit.released';
+  const exists=async path=>lstat(path).catch(error=>{if(error.code==='ENOENT')return null;throw error;});
+  const inhibit=await exists(inhibitPath);
   // Retain the exact inhibit as a private operator receipt, exclusively. Global
   // admission remains held while the actual backend units are brought up.
-  await link('/var/lib/crew/backup-capture/inhibit',operation+'/inhibit.released');
+  if(!await exists(released)){
+    assert(inhibit);
+    assert.equal(JSON.parse(await readFile(inhibitPath,'utf8')).operationId,prepared.operationId);
+    await link(inhibitPath,released);
+  }
+  const receipt=await lstat(released);
+  assert(receipt.isFile()&&receipt.uid===0&&(receipt.mode&0o7777)===0o600);
+  assert.equal(JSON.parse(await readFile(released,'utf8')).operationId,prepared.operationId);
+  if(inhibit)assert(inhibit.dev===receipt.dev&&inhibit.ino===receipt.ino);
   const directory=await open(operation,'r');try{await directory.sync();}finally{await directory.close();}
-  await unlink('/var/lib/crew/backup-capture/inhibit');
+  if(inhibit)await unlink(inhibitPath);
   const parent=await open('/var/lib/crew/backup-capture','r');try{await parent.sync();}finally{await parent.close();}
   await command('/usr/bin/systemctl',['daemon-reload']);
   await command('/usr/bin/systemctl',['start','crew-workspace-filesystem.service']);

@@ -254,7 +254,7 @@ export class JobGitHub {
     let replyCount=0;
     for(const pull of candidates){
       const replies=[];
-      if(pull.user.id===principal.id && pull.head.repo?.id===repository.id && pull.head.ref.startsWith("codex/crew-")){
+      if(pull.head.repo?.id===repository.id && pull.head.ref.startsWith("codex/crew-")){
         const path=`/issues/${pull.number}/comments`;
         const comments=await this.pages(`/repos/${name}${path}?per_page=100&page=1`,githubConversationComment,
           `/repositories/${repository.id}${path}`);

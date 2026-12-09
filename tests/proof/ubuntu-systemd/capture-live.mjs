@@ -19,7 +19,7 @@ for (const name of ['tools', 'proxy']) assert.match(images[name], /^sha256:[a-f0
 const release = deployment.release, runtime = deployment.runtime;
 const module = path => import(pathToFileURL(join(release, path)).href);
 const { default: pg } = await module('node_modules/pg/lib/index.js');
-const { MemberStore } = await module('src/service/store.ts');
+const { provisionApplicationDatabase } = await module('deploy/vm/application-database.mts');
 const { InstallationRecovery } = await module('src/service/recovery.ts');
 const { z } = await module('node_modules/zod/index.js');
 const { InstallationMaintenance } = await module('src/service/installation-maintenance.ts');
@@ -53,15 +53,12 @@ const database = 'crew_capture_live', appUser = 'crew_live_app', password = rand
 const admin = new pg.Pool({ host: '/run/postgresql', user: 'root', database: 'postgres' });
 try {
   await admin.query(`CREATE ROLE crew_live_app LOGIN PASSWORD '${password}'`);
-  await admin.query('CREATE DATABASE crew_capture_live OWNER crew_live_app');
+  await admin.query('CREATE DATABASE crew_capture_live');
 } finally { await admin.end(); }
 const pool = new pg.Pool({ host: '/run/postgresql', user: 'root', database,
   application_name: `crew-reference-capture:${process.pid}`, max: 12, statement_timeout: 15000 });
 try {
-  // Normal service startup migrates as the application role. Keep the same
-  // ownership here; granting tables alone leaves its private helpers unusable.
-  const application = new pg.Pool({ host: '127.0.0.1', user: appUser, password, database });
-  try { await new MemberStore(application).migrate(); } finally { await application.end(); }
+  await provisionApplicationDatabase(pool,appUser);
   const { rows: [identity] } = await pool.query('UPDATE birbcrew_ts.recovery_control SET installation_id=$1 RETURNING instance_id AS "instanceId"', [deployment.installationId]);
   const databaseUrl = `postgres://${appUser}:${password}@127.0.0.1:5432/${database}`;
   const plan = JSON.parse(await readFile('/etc/crew/public/workspace-filesystem.json', 'utf8'));
@@ -250,7 +247,7 @@ try {
   if (active) {
     await chmod(base + '/source-workload.mjs', 0o644);
     await command(runtime + '/node', [base + '/source-workload.mjs', 'prepare', active.remoteQuarantine ? 'remote' : 'local']);
-    const dropin = '[Service]\nRestart=no\nExecStart=\nExecStart=' + runtime + '/node ' + base + '/source-workload.mjs worker\n';
+    const dropin = '[Service]\nExecStart=\nExecStart=' + runtime + '/node ' + base + '/source-workload.mjs worker\n';
     await mkdir('/etc/systemd/system/crew-coding.service.d', { recursive: true, mode: 0o755 });
     await writeFile('/etc/systemd/system/crew-coding.service.d/owned-source-workload.conf', dropin, { mode: 0o644 });
     await writeFile('/etc/crew/public/source-workload-dropin.conf', dropin, { mode: 0o644 });

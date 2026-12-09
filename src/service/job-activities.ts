@@ -485,6 +485,10 @@ export class JobController {
       if((!saved.execution || saved.execution.state.kind==="released") && await this.store.transaction(db=>this.watches.currentCycle(db,key))){
         await this.finish(key);saved=await this.read(key);
       }
+      if (saved.job.desired === "stopped") {
+        if (await this.store.transaction(db => this.commands.settleRestoreStop(db, key))) return this.result(key);
+        saved=await this.read(key);
+      }
       if (saved.job.execution.kind === "recovery_required") {
         const operationId = saved.job.execution.operationId;
         const operation = await this.store.transaction(async db => {
@@ -555,9 +559,6 @@ export class JobController {
           try { await this.publicationReads.step(operation); }
           catch { console.error(JSON.stringify({ event: "coding_job_publication_read_pending", jobId: key.jobId })); }
         }
-        return this.result(key);
-      }
-      if (saved.job.desired === "stopped" && await this.store.transaction(db => this.commands.settleRestoreStop(db, key))) {
         return this.result(key);
       }
       const owner=await this.ownerOperation(key);

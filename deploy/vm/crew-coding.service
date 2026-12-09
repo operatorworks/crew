@@ -11,6 +11,7 @@ Group=crew-worker
 SupplementaryGroups=crew-runtime-api crew-broker-api
 WorkingDirectory=/opt/crew/current
 EnvironmentFile=/etc/crew/coding.env
+Environment=BIRBCREW_PROVISIONED_DATABASE=1
 LoadCredential=coding.json:/etc/crew/coding.json
 ExecStart=/opt/crew/runtime/bin/node src/service/coding-worker.ts ${CREDENTIALS_DIRECTORY}/coding.json
 UMask=0077

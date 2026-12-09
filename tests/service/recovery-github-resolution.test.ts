@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
+import { Pool } from "pg";
 import { controllerFixture } from "./job-controller-fixtures.ts";
 import { controlledRestore } from "./recovery-acceptance-fixture.ts";
 import { enrolled } from "./native-fixtures.ts";
@@ -10,6 +11,9 @@ import type { recoveryGitHubObservation } from "../../src/service/recovery-githu
 import type { z } from "zod";
 import { JobCommands } from "../../src/service/job-commands.ts";
 import { parseCodingCheckpoint } from "../../src/service/pi-coding-state.ts";
+import { DeviceAuth } from "../../src/service/device-auth.ts";
+import { MemberStore } from "../../src/service/store.ts";
+import { provisionApplicationDatabase } from "../../deploy/vm/application-database.mts";
 
 const repository={host:"github.com",owner:"owned-fixture",name:"repository"};
 async function fixture(t:Parameters<typeof controllerFixture>[0], options: {
@@ -47,7 +51,7 @@ async function fixture(t:Parameters<typeof controllerFixture>[0], options: {
     const facts=observed.repository, operationId=randomUUID(), timestamp="2026-12-08T00:00:00Z";
     observed.pulls.push({marker:{jobId:untouched,operationId},mentionsOwnership:true,replies:[],pull:githubCompactPullFor({
       id:3,number:42,node_id:"owned-test",state:"open",draft:true,title:"Foreign pull",
-      body:`<!-- crew-job:${untouched} crew-operation:${operationId} -->`,user:{id:999,login:"someone-else"},
+      body:`<!-- crew-job:${untouched} crew-operation:${operationId} -->`,user:observed.principal,
       head:{ref:`codex/crew-${forgedLost}`,sha:"a".repeat(40),repo:{...facts,id:99}},
       base:{ref:"main",sha:"a".repeat(40),repo:facts},html_url:facts.html_url+"/pull/42",
       created_at:timestamp,updated_at:timestamp,merged_at:null,
@@ -124,6 +128,9 @@ test("activation failure rolls back stopped intent and lost-ID reservations toge
     CREATE TRIGGER owned_activation_failure BEFORE UPDATE ON birbcrew_ts.coding_jobs FOR EACH ROW EXECUTE FUNCTION birbcrew_ts.owned_activation_failure()`);
   await assert.rejects(f.recovery.resume(f.hooks,f.manifest,f.inspect),{code:"23514"});
   assert.equal((await f.recovery.status()).control.phase,"restored");assert.equal((await f.job()).desired,"running");
+  const fence=await f.fence.observeOwnership(f.manifest.installation);
+  assert.equal(fence.phase,"restored");
+  assert.deepEqual(await f.fence.retainStoppedJobs(fence.installation,fence.instance,f.manifest.generation,[]),[f.key.jobId,f.lost].sort());
   assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.recovery_reserved_jobs")).rows[0].n,0);
   await f.pool.query("DROP TRIGGER owned_activation_failure ON birbcrew_ts.coding_jobs");
   await f.recovery.resume(f.hooks,f.manifest,f.inspect);assert.equal((await f.job()).desired,"stopped");
@@ -161,6 +168,33 @@ test("application SQL cannot append a resolution or reserve identities while hel
     await db.query("RESET SESSION AUTHORIZATION");
     await db.query(`REVOKE ALL ON birbcrew_ts.recovery_reserved_jobs,birbcrew_ts.recovery_github_reviews FROM ${role}`);
     await db.query(`REVOKE USAGE ON SCHEMA birbcrew_ts FROM ${role}`);await db.query(`DROP ROLE ${role}`);db.release();
+  }
+});
+
+test("the provisioned reference login can enroll devices and cannot remove the SQL recovery guards",async t=>{
+  const f=await controllerFixture(t);
+  const role="crew_test_"+randomUUID().replaceAll("-",""),password=randomUUID().replaceAll("-","");
+  const url=new URL(String(f.pool.options.connectionString));
+  url.username=role;url.password=password;
+  await f.pool.query(`CREATE ROLE ${role} LOGIN PASSWORD '${password}'`);
+  const app=new Pool({connectionString:url.toString()});
+  const prior=process.env.BIRBCREW_PROVISIONED_DATABASE;
+  try{
+    await provisionApplicationDatabase(f.pool,role);
+    process.env.BIRBCREW_PROVISIONED_DATABASE="1";
+    const store=new MemberStore(app), auth=new DeviceAuth(store);
+    await store.migrate();
+    await store.transaction(db=>auth.invitation(db,"operator-owned-test"));
+    for(const statement of [
+      "ALTER TABLE birbcrew_ts.recovery_github_reviews DISABLE TRIGGER recovery_write_barrier",
+      "ALTER TABLE birbcrew_ts.recovery_reserved_jobs DISABLE TRIGGER recovery_reserved_jobs_protection",
+      "ALTER TABLE birbcrew_ts.coding_jobs DISABLE TRIGGER recovery_reserved_job",
+      "UPDATE birbcrew_ts.recovery_control SET phase='active'",
+    ])await assert.rejects(app.query(statement),{code:"42501"});
+  }finally{
+    if(prior===undefined)delete process.env.BIRBCREW_PROVISIONED_DATABASE;else process.env.BIRBCREW_PROVISIONED_DATABASE=prior;
+    await app.end();
+    await f.pool.query(`DROP OWNED BY ${role}; DROP ROLE ${role}`);
   }
 });
 

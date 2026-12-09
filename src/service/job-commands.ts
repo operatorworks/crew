@@ -160,6 +160,12 @@ export class JobCommands {
     if(proposals.length && (await db.query(`SELECT 1 FROM birbcrew_ts.job_operations
       WHERE job_id=$1 AND episode_id=$2 AND native_call_id=ANY($3::text[]) LIMIT 1`,
     [key.jobId,job.activeEpisode,proposals.map(slot=>slot.nativeCallId)])).rowCount) return false;
+    let closed = await closeOwnerInteractions(db, key, original, "stop");
+    if(closed){
+      for(const slot of proposals)closed=settleCodingTool(closed,{role:"toolResult",toolCallId:slot.nativeCallId,
+        toolName:slot.toolName,timestamp:Date.now(),content:[{type:"text",text:"Installation recovery stopped the job before this request ran."}],isError:true});
+      if(closed!==original)await this.saveCheckpoint(db,key,readyCodingCheckpoint(closed));
+    }
     const { rows: queued } = await db.query<{operation_id: string}>(`SELECT operation_id FROM birbcrew_ts.job_operations
       WHERE owner_id=$1 AND job_id=$2 AND origin_kind='owner_linked' AND generation IS NULL AND state->>'kind'='authorized'
       ORDER BY created_at,operation_id`, [key.ownerId, key.jobId]);
@@ -167,14 +173,6 @@ export class JobCommands {
       const target = { ...key, operationId: row.operation_id };
       await new JobOperations().cancelLinked(db, { ...target, inventoryDigest: reservation.inventory_digest });
       await new JobLinkedResults().deliver(db, target);
-    }
-    // Linked result delivery can advance the checkpoint in this transaction.
-    const current = queued.length ? await this.checkpoint(db,key,job.activeEpisode) : original;
-    let closed = await closeOwnerInteractions(db, key, current, "stop");
-    if(closed){
-      for(const slot of proposals)closed=settleCodingTool(closed,{role:"toolResult",toolCallId:slot.nativeCallId,
-        toolName:slot.toolName,timestamp:Date.now(),content:[{type:"text",text:"Installation recovery stopped the job before this request ran."}],isError:true});
-      if(closed!==current)await this.saveCheckpoint(db,key,readyCodingCheckpoint(closed));
     }
     await this.jobs.transition(db, key.ownerId, key.jobId, { desired: "stopped", work: job.work, execution: { kind: "stopped" } });
     await db.query(`UPDATE birbcrew_ts.job_commands SET receipt=jsonb_set(receipt,'{outcome}',$3::jsonb)

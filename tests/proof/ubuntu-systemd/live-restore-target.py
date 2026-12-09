@@ -73,7 +73,7 @@ command('systemctl', 'stop', 'user@2001.service')
 request = {'version': 1, 'operationId': str(uuid.uuid4()), 'bundleDirectory': str(base / 'restore-bundle'),
     'verificationKey': str(base / 'verification.pem'), 'identity': str(base / 'identity'), 'manifestSha256': source['manifestSha256'],
     'postgres': {**{key: source['postgres'][key] for key in ('socketDirectory', 'port', 'binaryDirectory')}, 'systemIdentifier': identity},
-    'owners': {'application': 'crew_live_app', 'temporal': 'crew_temporal'}, 'workspacePlan': str(plan_path), 'historyRoots': ['broker', 'runtime'],
+    'owners': {'application': 'root', 'temporal': 'crew_temporal'}, 'workspacePlan': str(plan_path), 'historyRoots': ['broker', 'runtime'],
     'limits': {**source['limits'], 'workspaceBytes': source['workspace']['bytes'], 'sqlBytes': 64 * 1024**2, 'reserveBytes': 64 * 1024**2}}
 request_path = base / 'restore-request.json'; request_path.write_text(json.dumps(request)); request_path.chmod(0o600)
 result = restore.prepare(request_path)

@@ -10,7 +10,8 @@ import { RecoveryRefusedError } from "./recovery-fence.ts";
 const binding = z.object({jobId:z.uuid(),repository:githubRepositorySchema});
 const issue = z.strictObject({kind:z.enum(["branch","pull","reply"]),identity:z.string().max(512),reason:z.enum(["unknown_or_changed","missing"])});
 export const recoveryGitHubInventoryReceipt = z.strictObject({acceptanceKey:z.string().min(1).max(100),planDigest:z.string().regex(/^[a-f0-9]{64}$/),
-  bindingDigest:z.string().regex(/^[a-f0-9]{64}$/),repositories:z.array(z.strictObject({repository:githubRepositorySchema,
+  bindingDigest:z.string().regex(/^[a-f0-9]{64}$/),invalidated:z.literal(true).optional(),
+  repositories:z.array(z.strictObject({repository:githubRepositorySchema,
     kind:z.enum(["matched","quarantined"]),scope:z.literal("observation_only"),expectedDigest:z.string().regex(/^[a-f0-9]{64}$/),
     observationDigest:z.string().regex(/^[a-f0-9]{64}$/),issues:z.array(issue).max(12800),
     issueCount:z.int().nonnegative().optional()})).max(32)});
@@ -30,7 +31,9 @@ export async function latestRecoveryGitHubReview(db:Pool|PoolClient,acceptanceKe
 
 export async function appendRecoveryGitHubReview(db:Pool,acceptanceKey:string,kind:"inventory"|"resolution",receipt:unknown) {
   const body=JSON.stringify(receipt);
-  if(Buffer.byteLength(body)>4*1024**2)return refuse();
+  // An observation can contain 6,400 refs and 6,400 pulls for each of 32 repositories.
+  const maximumMiB=kind==="resolution"?20:4;
+  if(Buffer.byteLength(body)>maximumMiB*1024**2)return refuse();
   const changed=await db.query<{revision:string}>(`INSERT INTO birbcrew_ts.recovery_github_reviews(generation,acceptance_key,kind,receipt)
     SELECT generation,$1,$2,$3::jsonb FROM birbcrew_ts.recovery_control WHERE singleton AND phase='restored' AND accepted_restore_key=$1
     RETURNING revision::text`,[acceptanceKey,kind,body]);

@@ -16,7 +16,7 @@ const refuse = ():never=>{throw new RecoveryRefusedError("Keep the restore held;
 
 async function reviewedJobs(pool:Pool|PoolClient,acceptanceKey:string,input:z.infer<typeof recoveryGitHubResolutionRequest>,inspect:Inspector) {
   const {value:inventory,inventoryDigest}=await currentRecoveryGitHubInventory(pool,acceptanceKey);
-  if(inventoryDigest!==input.inventoryDigest || canonicalDigest(input.plan)!==inventory.planDigest)return refuse();
+  if(inventory.invalidated || inventoryDigest!==input.inventoryDigest || canonicalDigest(input.plan)!==inventory.planDigest)return refuse();
   const jobs=new Set<string>();
   const candidates=new Set<string>();
   for(const expected of input.plan){
@@ -29,7 +29,8 @@ async function reviewedJobs(pool:Pool|PoolClient,acceptanceKey:string,input:z.in
     const pullJobs=new Map(expected.jobs.flatMap(job=>job.pulls.map(pull=>[pull.number,job.jobId] as const)));
     for(const value of observed.pulls){
       const {pull}=value;
-      if(pull.user.id!==expected.principalId || pull.base.repo?.id!==expected.repositoryId || pull.head.repo?.id!==expected.repositoryId)continue;
+      if((pull.user.id!==expected.principalId && !value.replies.length) ||
+        pull.base.repo?.id!==expected.repositoryId || pull.head.repo?.id!==expected.repositoryId)continue;
       const jobId=branchJobs.get(pull.head.ref);
       if(jobId && !pullJobs.has(pull.number))pullJobs.set(pull.number,jobId);
       const lost=/^codex\/crew-(.+)$/.exec(pull.head.ref);
@@ -71,10 +72,14 @@ export async function resolveRecoveryGitHub(pool:Pool,acceptanceKey:string,input
  * operator decision; the SQL transaction rechecks the exact receipt on activation. */
 export async function requireResolvedRecoveryGitHub(pool:Pool,acceptanceKey:string,inspect?:Inspector) {
   const {value:inventory,inventoryDigest}=await currentRecoveryGitHubInventory(pool,acceptanceKey);
+  if(inventory.invalidated)return refuse();
   for(const saved of inventory.repositories){
     if(!inspect)return refuse();
     const observed=recoveryGitHubObservation.parse(await inspect(saved.repository));
-    if(canonicalDigest(observed)!==saved.observationDigest)return refuse();
+    if(canonicalDigest(observed)!==saved.observationDigest){
+      await appendRecoveryGitHubReview(pool,acceptanceKey,"inventory",{...inventory,invalidated:true});
+      return refuse();
+    }
   }
   if(inventory.repositories.every(value=>value.kind==="matched"&&!value.issues.length)){
     return {kind:"matched" as const,inventoryDigest};

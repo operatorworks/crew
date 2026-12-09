@@ -496,7 +496,6 @@ test('SIGKILL after external activation before database activation is safely ret
  await assert.rejects(exec(process.execPath,[new URL('./recovery-crash-child.ts',import.meta.url).pathname,u.toString(),join(t.directory,'external-fence'),t.bundle]),e=>{assert.equal((e as {signal?:string}).signal,'SIGKILL');return true;});
  assert.equal((await t.recovery.status()).control.phase,'restored');
  const fresh=new InstallationRecovery(t.pool,new FileRecoveryFence(join(t.directory,'external-fence')));
- await reviewNoRemoteFixture(fresh);
  await fresh.resume(t.hooks,await readRecoveryManifest(t.bundle));
  assert.equal((await fresh.status()).control.phase,'active');
 });

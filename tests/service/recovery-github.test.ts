@@ -94,13 +94,13 @@ test("an owned post-capture reply quarantines even if the branch and pull are un
   const comment={id:11,node_id:"IC_11",body:`PRIVATE_REPLY\n\n<!-- crew-job:${jobId} crew-operation:${commentOperation} -->`,
     user:principal,issue_url:"https://api.github.com/repos/owned-fixture/repository/issues/1",html_url:saved.html_url+"#issuecomment-11",
     created_at:stamp,updated_at:stamp};
-  let advanced=false, edited=false;
+  let advanced=false, edited=false, collaborator=false;
   const f=await ownedGitHubFixture(t,(request):Reply=>{
     const url=new URL(request.path,"https://api.github.com"),path=url.pathname;
     if(path==="/user")return {status:200,body:principal};
     if(path==="/repos/owned-fixture/repository")return {status:200,body:facts};
     if(path.includes("/matching-refs/"))return {status:200,body:[{ref:`refs/heads/codex/crew-${jobId}`,object:{type:"commit",sha}}]};
-    if(path.endsWith("/pulls"))return {status:200,body:[saved]};
+    if(path.endsWith("/pulls"))return {status:200,body:[collaborator?{...saved,user:{id:5,login:"collaborator"}}:saved]};
     assert.equal(path,"/repos/owned-fixture/repository/issues/1/comments");
     const copied={...comment,id:12,node_id:"IC_12",html_url:saved.html_url+"#issuecomment-12",user:{id:4,login:"another-user"}};
     if(!advanced)return {status:200,body:[copied]};
@@ -126,5 +126,9 @@ test("an owned post-capture reply quarantines even if the branch and pull are un
   const withoutMarker=await f.api.recoveryInventory(repository);
   assert.equal(withoutMarker.pulls[0].replies[0].marker,null);
   assert.deepEqual(reconcileRecoveryGitHub(plan,withoutMarker).issues,[{kind:"reply",identity:"1/11",reason:"unknown_or_changed"}]);
+  collaborator=true;
+  const collaboratorPull=await f.api.recoveryInventory(repository);
+  assert.equal(collaboratorPull.pulls[0].pull.user.login,"collaborator");
+  assert.deepEqual(reconcileRecoveryGitHub(plan,collaboratorPull).issues.map(issue=>issue.kind),["pull","reply"]);
   assert.ok(f.received.every(request=>request.method==="GET"));await f.assertClean();
 });

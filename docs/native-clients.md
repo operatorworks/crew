@@ -163,13 +163,19 @@ linked from the proof guide.
 The designated private GitHub fixture passed live issue read, exact-head draft
 publication and readback, and refusal to publish the same draft twice. The
 workspace edit, test and branch push for that check ran from the disposable
-checkout. The controlled repair journey exercises the automated controller.
+checkout. A subsequent live read quarantined an owned reply absent from the
+capture evidence. The controlled repair journey exercises the automated
+controller.
 
 The DigitalOcean sandbox used two Ubuntu 24.04 Droplets with independent
 volumes and public DNS names. Release `09936673` installed twice on each host.
 An external HTTPS client validated both certificates, saw the HTTP-to-HTTPS
 redirect, and received a 401 for an unauthenticated job request. Both gateways
-listened only on loopback. Physical-device HTTPS, signed-device APNs and the
+listened only on loopback. The source paired two test identities and revoked
+one while the other retained access. Both hosts verified rootless container
+limits and denied worker access to the daemon socket. An application database
+backup restored the device records onto the other host while both gateways
+were stopped. Physical-device HTTPS, signed-device APNs and the complete
 coordinated second-Droplet restore remain release checks.
 
 Authentication and permission changes require human review before merge, as

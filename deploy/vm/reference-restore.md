@@ -48,6 +48,8 @@ request and staging files must be Root-owned, mode 0600, below protected private
 directories. Give each restore operation its own private working directory.
 Provision PostgreSQL roles and credentials separately; backups contain no role
 passwords. Local peer authentication must map Root to the `root` database role.
+Set `owners.application` to the operator role. Create the dedicated service login
+before import so the retained PostgreSQL grants restore to that login.
 Use the pinned PostgreSQL binaries with the captured major version.
 
 ```json
@@ -396,6 +398,9 @@ remote observations, captured evidence, repository coverage or SQL bindings
 refuse activation. Refresh inventory and review a new decision when observations
 change. Decisions append to protected metadata; a later inventory cannot silently
 reuse an older decision.
+If activation observes a change, the recorded inventory becomes stale even if
+the remote objects later return to their previous values. Run inventory again
+before retrying activation.
 
 The inventory receipt keeps the first 64 discrepancies for each repository and
 records the total. Resolution uses the complete fresh observation. Treat all
