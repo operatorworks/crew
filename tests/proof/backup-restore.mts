@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -18,21 +18,18 @@ import { controllerFixture } from "../service/job-controller-fixtures.ts";
 import { enrolled } from "../service/native-fixtures.ts";
 import { controlledRestore } from "../service/recovery-acceptance-fixture.ts";
 
-/** End-to-end local backup, restore, device invalidation, post-RPO GitHub
- * review/quarantine, unrelated-job resumption, and rollback compatibility proof. */
-test("local backup-restore drill covers unpublished edits, revoked devices, post-RPO GitHub quarantine, and rollback refusal", async t => {
+/** End-to-end local restore proof covering device/invitation invalidation,
+ * post-RPO GitHub review & quarantine, unrelated-job admission while quarantined,
+ * owner Stop resolution, and rollback schema-downgrade refusal.
+ * (Workspace file byte/inode preservation across kernel reboots is verified
+ * separately by the Gondolin cold-workspace proof and Ubuntu VM drill.) */
+test("local restore drill covers revoked devices, post-RPO GitHub quarantine, unrelated-job admission, owner Stop, and rollback refusal", async t => {
   const f = await controllerFixture(t);
   await f.controller().tick(f.key, f.context);
   const workDir = await mkdtemp(join(tmpdir(), "crew-backup-restore-proof-"));
   t.after(() => rm(workDir, { recursive: true, force: true }));
 
-  // 1. Preserve an unpublished local workspace file byte-for-byte.
-  const unpublishedFile = join(workDir, "unpublished-edit.txt");
-  const unpublishedBytes = Buffer.from(`unpublished-local-change-${randomUUID()}\n`);
-  await writeFile(unpublishedFile, unpublishedBytes, { mode: 0o600 });
-  const unpublishedSha = createHash("sha256").update(unpublishedBytes).digest("hex");
-
-  // 2. Bind job 1 to a GitHub repository; create job 2 as an unrelated clean job.
+  // 1. Bind job 1 to a GitHub repository; create job 2 as an unrelated clean job.
   const repository = { host: "github.com" as const, owner: "owned-fixture", name: "repository" };
   const bindCmd = randomUUID();
   await f.auth.within(f.actor.header, (db, actor) => f.jobs.admit(db, actor, f.key.jobId,
@@ -51,20 +48,20 @@ test("local backup-restore drill covers unpublished edits, revoked devices, post
     await f.jobs.transition(db, f.key.ownerId, unrelatedJobId, { desired: "running", work: "implementing", execution: clean.execution });
   });
 
-  // 3. Create a pending device invitation and record maintenance hold/release cycle.
+  // 2. Create a pending device invitation and exercise maintenance hold/release.
   const maintenance = new InstallationMaintenance(f.pool);
   const holdId = randomUUID();
   assert.equal((await maintenance.begin({ holdId, purpose: "backup" })).phase, "held");
   assert.equal((await maintenance.release(holdId)).phase, "open");
   const unusedInvite = await f.store.transaction(db => f.auth.invitation(db, f.key.ownerId));
 
-  // 4. Perform controlled restore with fence enforcement (active source refusal -> accept -> bind history).
+  // 3. Perform controlled restore (accept -> bind history).
   const restore = await controlledRestore(t, f.pool);
   await restore.accept();
   const history = await restore.historyBinding();
   await restore.recovery.bindRestoredHistory(history, async () => history.observations);
 
-  // 5. Simulate post-backup GitHub push + draft PR for job 1 and a lost post-RPO job.
+  // 4. Simulate post-backup GitHub push + draft PR for job 1 and a lost post-RPO job.
   const lostJobId = randomUUID(), sha = "a".repeat(40), stamp = "2026-12-08T12:00:00Z";
   const principal = { id: 1, login: "owned-fixture" };
   const facts = { id: 2, full_name: "owned-fixture/repository", html_url: "https://github.com/owned-fixture/repository", default_branch: "main" };
@@ -87,7 +84,7 @@ test("local backup-restore drill covers unpublished edits, revoked devices, post
   assert.equal(inv.status, "quarantined");
   await assert.rejects(restore.recovery.resume(restore.hooks, restore.manifest), /missing or quarantined/);
 
-  // 6. Explicitly review remote quarantine and activate restored installation.
+  // 5. Explicitly review remote quarantine and activate restored installation.
   const reviewed = await restore.recovery.reviewRestoredGitHub({
     inventoryDigest: inv.inventoryDigest,
     quarantinedJobs: [f.key.jobId],
@@ -96,7 +93,7 @@ test("local backup-restore drill covers unpublished edits, revoked devices, post
   assert.equal(reviewed.status, "reviewed");
   await restore.recovery.resume(restore.hooks, restore.manifest);
 
-  // 7. Verify all captured devices/invitations invalidated; re-pair fresh owner device.
+  // 6. Verify all captured devices/invitations invalidated; re-pair fresh owner device.
   assert.equal(await f.auth.validForStream(f.actor.header), false);
   await assert.rejects(f.auth.redeem({
     invitation: unusedInvite.invitation, deviceId: randomUUID(),
@@ -104,12 +101,19 @@ test("local backup-restore drill covers unpublished edits, revoked devices, post
   }, "proof"), { status: 401, code: "invalid_invitation" });
   const freshOwner = await enrolled(f.auth, f.key.ownerId);
 
-  // 8. Verify quarantined job is held with owner recovery card, unrelated job can acquire execution, and unpublished bytes survived.
+  // 7. Verify quarantined job is held AND unrelated job acquires execution WHILE quarantine is STILL unresolved!
   const quarantinedJob = await f.store.transaction(db => f.jobs.get(db, f.key.ownerId, f.key.jobId));
   assert.equal(quarantinedJob.work, "blocked");
   assert.equal(quarantinedJob.execution.kind, "recovery_required");
-  const { rows: [cardRow] } = await f.pool.query("SELECT body FROM birbcrew_ts.job_cards WHERE job_id=$1 AND closed_at IS NULL", [f.key.jobId]);
-  const card = recoveryCardSchema.parse(cardRow.body);
+  assert.deepEqual(await f.store.transaction(db => new JobExecutions().acquire(db, { ownerId: f.key.ownerId, jobId: f.key.jobId })), { kind: "parked" });
+  assert.equal((await f.store.transaction(db => new JobExecutions().acquire(db, { ownerId: f.key.ownerId, jobId: unrelatedJobId }))).kind, "acquired",
+    "Unrelated clean job must acquire a slot even while another job's restore quarantine is unresolved");
+
+  // 8. Verify exact recovery card for the quarantine and resolve via owner Stop.
+  const { rows: cardRows } = await f.pool.query("SELECT body FROM birbcrew_ts.job_cards WHERE job_id=$1 AND closed_at IS NULL AND body->>'kind'='recovery'", [f.key.jobId]);
+  assert.equal(cardRows.length, 1);
+  const card = recoveryCardSchema.parse(cardRows[0].body);
+  assert.equal(card.operationId, quarantinedJob.execution.operationId);
   assert.deepEqual(card.dispositions, ["retain_uncertainty_and_stop"]);
   const resolveCmd = randomUUID();
   await f.auth.within(freshOwner.header, (db, actor) => f.jobs.admit(db, actor, f.key.jobId, {
@@ -119,10 +123,8 @@ test("local backup-restore drill covers unpublished edits, revoked devices, post
   }));
   assert.equal((await f.store.transaction(db => new JobRecovery().resolve(db, { ownerId: f.key.ownerId, jobId: f.key.jobId, commandId: resolveCmd }))).outcome.kind, "applied");
   assert.equal((await f.store.transaction(db => f.jobs.get(db, f.key.ownerId, f.key.jobId))).execution.kind, "stopped");
-  assert.equal((await f.store.transaction(db => new JobExecutions().acquire(db, { ownerId: f.key.ownerId, jobId: unrelatedJobId }))).kind, "acquired");
-  assert.equal(createHash("sha256").update(await readFile(unpublishedFile)).digest("hex"), unpublishedSha);
 
-  // 9. Verify rollback compatibility gate refuses an older release missing the latest applied schema.
+  // 9. Verify rollback compatibility check refuses an older release missing the latest applied schema.
   const { rows: appliedRows } = await f.pool.query<{ version: number }>("SELECT version FROM birbcrew_ts.schema_versions ORDER BY version");
   const applied = appliedRows.map(r => r.version);
   const stagingRoot = join(workDir, "rollback-root");
@@ -134,6 +136,9 @@ test("local backup-restore drill covers unpublished edits, revoked devices, post
     await mkdir(join(rel, "src/service/sql"), { recursive: true, mode: 0o755 });
     await mkdir(join(rel, "deploy/vm"), { recursive: true, mode: 0o755 });
     await mkdir(bin, { recursive: true, mode: 0o755 });
+    for (const b of ["node", "gh", "caddy", "age", "rootlesskit", "docker"]) {
+      await writeFile(join(bin, b), "#!/bin/sh\nexit 0\n", { mode: 0o555 });
+    }
     const pins = JSON.parse(await readFile(resolve(import.meta.dirname, "../../deploy/vm/pins.json"), "utf8"));
     await writeFile(join(rel, "deploy/vm/pins.json"), JSON.stringify(pins), { mode: 0o644 });
     for (const v of schemas) await writeFile(join(rel, "src/service/sql", `${String(v).padStart(3, "0")}-m.sql`), "--\n", { mode: 0o644 });

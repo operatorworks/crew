@@ -158,9 +158,16 @@ if(mode==='client'){
     assert.equal((await new FileRecoveryFence('/recovery-authority/fence').observeOwnership(manifest.installation)).phase,'active');
     const affectedState=(await pool.query('SELECT state FROM birbcrew_ts.coding_jobs WHERE job_id=$1',[state.retainedJob])).rows[0].state;
     assert.equal(affectedState.work,'blocked');assert.equal(affectedState.execution.kind,'recovery_required');
+    const {rows:affectedQuarantines}=await pool.query('SELECT quarantine_id,inventory_digest,review_digest,resolved_at,superseded_at FROM birbcrew_ts.job_restore_quarantines WHERE job_id=$1',[state.retainedJob]);
+    assert.equal(affectedQuarantines.length,1);
+    assert.equal(affectedQuarantines[0].quarantine_id,affectedState.execution.operationId);
+    assert.equal(affectedQuarantines[0].inventory_digest,receipt.inventoryDigest);
+    assert.equal(affectedQuarantines[0].review_digest,review.reviewDigest);
+    assert.equal(affectedQuarantines[0].resolved_at,null);assert.equal(affectedQuarantines[0].superseded_at,null);
     const unrelatedJob=transfer.jobs.find(job=>job.jobId!==state.retainedJob);assert(unrelatedJob);
     const unrelatedState=(await pool.query('SELECT state FROM birbcrew_ts.coding_jobs WHERE job_id=$1',[unrelatedJob.jobId])).rows[0].state;
     assert.equal(unrelatedState.desired,unrelatedJob.kind);assert.notEqual(unrelatedState.execution.kind,'recovery_required');
+    assert.equal((await pool.query('SELECT count(*)::int AS n FROM birbcrew_ts.job_restore_quarantines WHERE job_id=$1',[unrelatedJob.jobId])).rows[0].n,0);
     assert.equal(canonicalDigest(state),before);assert(api.seen.every(value=>value.method==='GET'));
     const inhibit=JSON.parse(await readFile('/var/lib/crew/backup-capture/inhibit','utf8'));assert.equal(inhibit.operationId,selection);
     await writeFile(base+'/restore-remote-evidence.json',JSON.stringify({scope:'owned_controlled_remote_quarantine_and_review',

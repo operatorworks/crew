@@ -109,7 +109,8 @@ export class JobWatch {
       ($4::int=0 OR $5::timestamptz<=clock_timestamp()) AS "readDue",EXISTS(
       SELECT 1 FROM birbcrew_ts.job_watch_reads r JOIN birbcrew_ts.job_watch_read_claims claim ON claim.read_id=r.read_id
       WHERE r.watch_id=$1 AND r.purpose='repair_dispatch' AND r.state='applied' AND r.head_sha=$3
-        AND r.completed_at>=clock_timestamp()-interval '60 seconds' AND claim.retired_at IS NOT NULL) AS fresh`,
+        AND r.completed_at>=clock_timestamp()-interval '60 seconds' AND claim.retired_at IS NOT NULL
+        AND claim.instance_id=(SELECT instance_id FROM birbcrew_ts.recovery_control WHERE singleton)) AS fresh`,
       [watch.watchId,cycle.deadline,cycle.headSha,watch.errorCount,watch.nextPollAt]);
     if(fresh.expired)return {kind:"expired" as const};
     if(!fresh.fresh){
@@ -205,6 +206,8 @@ export class JobWatch {
     const {key}=await this.lock(db,input);
     const {rows:[row]}=await db.query<{readId:string}>(`SELECT r.read_id AS "readId" FROM birbcrew_ts.job_watch_reads r
       WHERE r.watch_id=$1 AND r.purpose='repair_dispatch' AND r.state='applied' AND r.retirement_digest IS NOT NULL
+        AND NOT EXISTS(SELECT 1 FROM birbcrew_ts.job_watch_read_claims claim WHERE claim.read_id=r.read_id
+          AND claim.instance_id<>(SELECT instance_id FROM birbcrew_ts.recovery_control WHERE singleton))
         AND NOT EXISTS(SELECT 1 FROM birbcrew_ts.job_watch_cycles c WHERE c.watch_id=r.watch_id AND c.read_id=r.read_id)
       ORDER BY r.sequence DESC LIMIT 1`,[key.watchId]);
     return row?this.admit(db,{...key,readId:row.readId}):{kind:"fresh_read_required" as const};
@@ -218,7 +221,7 @@ export class JobWatch {
   }
   async register(db: PoolClient, input: unknown) {
     const key = codingJobKey.parse(input);
-    if ((await db.query("SELECT 1 FROM birbcrew_ts.job_restore_quarantines WHERE job_id=$1 AND resolved_at IS NULL LIMIT 1", [key.jobId])).rowCount) return null;
+    if ((await db.query("SELECT 1 FROM birbcrew_ts.job_restore_quarantines WHERE job_id=$1 AND resolved_at IS NULL AND superseded_at IS NULL LIMIT 1", [key.jobId])).rowCount) return null;
     const { rows: [row] } = await db.query<{ registration: unknown }>("SELECT birbcrew_ts.job_watch_registration($1,$2) AS registration", [key.ownerId, key.jobId]);
     if (row.registration === null) return null;
     const registration = jobWatchRegistration.parse(row.registration), registrationDigest = canonicalDigest(registration);
@@ -404,7 +407,7 @@ export class JobWatch {
       j.state->>'desired'='running' AND j.state->'execution'->>'kind' NOT IN ('paused','interrupted','stopped','recovery_required')
       AND (NOT $3 OR j.state->>'work'='watching_pr') AND j.state->>'work' NOT IN ('merged','closed_unmerged','waiting_owner')
       AND NOT birbcrew_ts.job_has_holding_operation(j.job_id)
-      AND NOT EXISTS(SELECT 1 FROM birbcrew_ts.job_restore_quarantines q WHERE q.job_id=j.job_id AND q.resolved_at IS NULL)
+      AND NOT EXISTS(SELECT 1 FROM birbcrew_ts.job_restore_quarantines q WHERE q.job_id=j.job_id AND q.resolved_at IS NULL AND q.superseded_at IS NULL)
       AND EXISTS(SELECT 1 FROM birbcrew_ts.recovery_control WHERE singleton AND phase='active')
       AND EXISTS(SELECT 1 FROM birbcrew_ts.model_readiness m WHERE m.profile_id=j.profile AND m.checked_at>=clock_timestamp()-interval '15 minutes' AND m.descriptor->>'readiness'='ready')
       AND NOT EXISTS(SELECT 1 FROM birbcrew_ts.job_commands c WHERE c.job_id=j.job_id AND c.receipt->'outcome'->>'kind'='admitted')

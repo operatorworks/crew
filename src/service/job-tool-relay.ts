@@ -131,7 +131,8 @@ export class JobToolRelay {
     const value = target.parse(input);
     const cached = await this.store.transaction(db => this.journal.finalizedResult(db, value));
     switch (cached.kind) {
-      case "source_finalized": return cached;
+      case "source_finalized":
+      case "source_acknowledged": return cached;
       case "physically_retired": return cached.observation;
       case "source_held": throw new OperationRefused("recovery_required");
       case "physical_pending": break;

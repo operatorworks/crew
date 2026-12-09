@@ -209,16 +209,22 @@ deadline. Caddy listens publicly; the gateway listens on loopback port 8080.
   `8080`), private `/etc/crew` file modes, and `user@2001.service` cgroup
   delegation.
 - `deploy/vm/rollback.sh` (wrapper around `deploy/vm/rollback.py`) supports
-  `check`, `stage`, and `execute` for rolling back to an existing immutable
-  release under `/opt/crew/releases/<commit>`. It verifies `.release.json`,
-  checks live applied `birbcrew_ts.schema_versions` against the target release's
+  `check`, offline `stage` (refuses `--root /`), and live `execute` (requires
+  live database schema inspection; refuses `--applied-schemas`) for rolling back
+  to an existing immutable release under `/opt/crew/releases/<commit>`. It
+  verifies `.release.json` and required runtime binaries, checks live applied
+  `birbcrew_ts.schema_versions` against the target release's
   `src/service/sql/*.sql` migrations and Temporal pin compatibility, and refuses
   rollback with exit code `2` (`incompatible_schema_versions`, directing an
   isolated matched backup restore instead) whenever a newer irreversible schema
   migration has been applied. `execute` acquires a `rollback` maintenance hold,
-  stops all writers before switching units, restarts services, and releases the
-  hold. Covered by `tests/service/vm-rollback.test.ts` and
-  `tests/proof/backup-restore.mts`.
+  stops the authoritative writer set from `service-inventory.json` (including
+  `user@2001.service`, `crew-caddy.service`, and timers), re-verifies live
+  schemas, renders managed units to memory before writing and removing verified
+  orphans, reloads AppArmor, starts units and waits for active readiness, then
+  releases the hold. `check`, `stage`, and stubbed `execute` are covered by
+  `tests/service/vm-rollback.test.ts`; the schema-refusal `check` gate is also
+  exercised in `tests/proof/backup-restore.mts`.
 - `deploy/vm/backup.sh` and `deploy/vm/restore.sh` provide operator wrappers
   around `reference-capture-cli.ts`, `restore-target.py`, and `recovery-cli.ts`.
 

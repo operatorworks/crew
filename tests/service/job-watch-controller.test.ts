@@ -112,15 +112,22 @@ test("installation restore retires fenced Source watch claims and resumes pollin
     exercised=true;
     const watches=new JobWatch(),starts=new JobPhysicalStarts(f.pool);
     const watchKey={ownerId:watch.ownerId,jobId:watch.jobId,watchId:watch.watchId};
+    const {rows:[control]}=await f.pool.query<{installation_id:string;instance_id:string}>("SELECT installation_id,instance_id FROM birbcrew_ts.recovery_control WHERE singleton");
+    const sourceIdentity=brokerRegistryIdentity.parse({installationId:control.installation_id,instanceId:control.instance_id,policyDigest:"1".repeat(64)});
+    // First seed a pre-restore applied repair_dispatch Source read awaiting retirement;
+    // after restore it must NOT satisfy Target repair admission without a fresh read.
     await f.pool.query("UPDATE birbcrew_ts.job_watches SET next_poll_at=clock_timestamp()-interval '1 second' WHERE watch_id=$1",[watch.watchId]);
+    const priorRepair=await f.store.transaction(db=>watches.reserveRead(db,{...watchKey,purpose:"repair_dispatch"}));
+    assert.equal(priorRepair.kind,"reserved");if(priorRepair.kind!=="reserved")assert.fail();
+    const priorTarget=brokerWatchTarget.parse({...watchKey,readId:priorRepair.read.readId,sequence:priorRepair.read.sequence,
+      requestDigest:priorRepair.read.requestDigest,registrationDigest:canonicalDigest(watch.registration)});
+    const priorClaim=brokerWatchClaim.parse({version:1,target:priorTarget,identity:sourceIdentity,slot:1,epoch:1,nonce:"a".repeat(64),handleDigest:"b".repeat(64)});
+    assert.equal((await starts.claimWatchRead(priorClaim)).kind,"claimed");
+    await f.pool.query("UPDATE birbcrew_ts.job_watch_reads SET state='applied',completed_at=clock_timestamp() WHERE read_id=$1",[priorRepair.read.readId]);
+    await f.pool.query("UPDATE birbcrew_ts.job_watches SET active_read_id=NULL,next_poll_at=clock_timestamp()-interval '1 second' WHERE watch_id=$1",[watch.watchId]);
+
     const reserved=await f.store.transaction(db=>watches.reserveRead(db,{...watchKey,purpose:"poll"}));
     assert.equal(reserved.kind,"reserved");if(reserved.kind!=="reserved")assert.fail();
-    const {rows:[control]}=await f.pool.query<{installation_id:string;instance_id:string}>("SELECT installation_id,instance_id FROM birbcrew_ts.recovery_control WHERE singleton");
-    const target=brokerWatchTarget.parse({...watchKey,readId:reserved.read.readId,sequence:reserved.read.sequence,
-      requestDigest:reserved.read.requestDigest,registrationDigest:canonicalDigest(watch.registration)});
-    const sourceIdentity=brokerRegistryIdentity.parse({installationId:control.installation_id,instanceId:control.instance_id,policyDigest:"1".repeat(64)});
-    const claim=brokerWatchClaim.parse({version:1,target,identity:sourceIdentity,slot:0,epoch:1,nonce:"2".repeat(64),handleDigest:"3".repeat(64)});
-    assert.equal((await starts.claimWatchRead(claim)).kind,"claimed");
 
     const restore=await controlledRestore(t,f.pool);await restore.accept();
     const history=await restore.historyBinding();await restore.recovery.bindRestoredHistory(history,async()=>history.observations);
@@ -132,12 +139,14 @@ test("installation restore retires fenced Source watch claims and resumes pollin
     }));
     await restore.recovery.resume(restore.hooks,restore.manifest);
 
-    // Source's reserved read was discarded and its fenced claim + read retirement digests were recorded.
+    // Source's reserved read was discarded and its fenced Source claim + read retirement digests were recorded.
     const {rows:[readRow]}=await f.pool.query("SELECT state,retirement_digest FROM birbcrew_ts.job_watch_reads WHERE read_id=$1",[reserved.read.readId]);
     assert.equal(readRow.state,"discarded");assert.match(readRow.retirement_digest,/^[a-f0-9]{64}$/);
-    const {rows:[claimRow]}=await f.pool.query("SELECT retired_at,certificate_digest FROM birbcrew_ts.job_watch_read_claims WHERE read_id=$1",[reserved.read.readId]);
+    const {rows:[claimRow]}=await f.pool.query("SELECT retired_at,certificate_digest FROM birbcrew_ts.job_watch_read_claims WHERE read_id=$1",[priorRepair.read.readId]);
     assert.ok(claimRow.retired_at);assert.match(claimRow.certificate_digest,/^[a-f0-9]{64}$/);
     assert.deepEqual(await f.store.transaction(db=>watches.retirementTargets(db,watchKey)),[]);
+    // Pre-restore Source repair_dispatch read must NOT admit a Target repair cycle.
+    assert.deepEqual(await f.store.transaction(db=>watches.admitLatestRead(db,watchKey)),{kind:"fresh_read_required"});
 
     // Target's fresh broker can now reserve and claim a new watch read on the new target instance.
     await f.pool.query("UPDATE birbcrew_ts.job_watches SET next_poll_at=clock_timestamp()-interval '1 second' WHERE watch_id=$1",[watch.watchId]);

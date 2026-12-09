@@ -31,15 +31,21 @@ CREATE TABLE birbcrew_ts.job_restore_quarantines (
   acceptance_key text NOT NULL CHECK(octet_length(acceptance_key) BETWEEN 1 AND 100),
   inventory_digest text NOT NULL CHECK(inventory_digest ~ '^[a-f0-9]{64}$'),
   review_digest text NOT NULL CHECK(review_digest ~ '^[a-f0-9]{64}$'),
-  issues jsonb NOT NULL CHECK(jsonb_typeof(issues)='array' AND jsonb_array_length(issues) BETWEEN 1 AND 12800 AND octet_length(issues::text)<=2097152),
+  issues jsonb NOT NULL CHECK(jsonb_typeof(issues)='array' AND jsonb_array_length(issues) BETWEEN 1 AND 12800 AND octet_length(issues::text)<=8388608),
+  prior_execution jsonb NOT NULL,
   created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
   resolved_at timestamptz,
   resolution_command_id uuid,
+  superseded_at timestamptz,
+  superseded_by_acceptance_key text CHECK(superseded_by_acceptance_key IS NULL OR octet_length(superseded_by_acceptance_key) BETWEEN 1 AND 100),
   FOREIGN KEY(owner_id,job_id) REFERENCES birbcrew_ts.coding_jobs(owner_id,job_id),
   FOREIGN KEY(owner_id,resolution_command_id) REFERENCES birbcrew_ts.job_commands(owner_id,command_id),
-  CHECK((resolved_at IS NULL)=(resolution_command_id IS NULL))
+  CHECK((resolved_at IS NULL)=(resolution_command_id IS NULL)),
+  CHECK((superseded_at IS NULL)=(superseded_by_acceptance_key IS NULL)),
+  CHECK(NOT (resolved_at IS NOT NULL AND superseded_at IS NOT NULL))
 );
-CREATE UNIQUE INDEX job_restore_quarantines_active ON birbcrew_ts.job_restore_quarantines(job_id) WHERE resolved_at IS NULL;
+CREATE UNIQUE INDEX job_restore_quarantines_active ON birbcrew_ts.job_restore_quarantines(job_id)
+  WHERE resolved_at IS NULL AND superseded_at IS NULL;
 
 CREATE FUNCTION birbcrew_ts.guard_job_restore_quarantine() RETURNS trigger
 LANGUAGE plpgsql SET search_path=pg_catalog,birbcrew_ts,pg_temp AS $$
@@ -48,14 +54,17 @@ BEGIN
     RAISE EXCEPTION 'Restore quarantine history is immutable' USING ERRCODE='23514';
   END IF;
   IF TG_OP='INSERT' THEN
-    IF NEW.resolved_at IS NOT NULL OR NEW.resolution_command_id IS NOT NULL THEN
-      RAISE EXCEPTION 'Restore quarantine cannot start resolved' USING ERRCODE='23514';
+    IF NEW.resolved_at IS NOT NULL OR NEW.resolution_command_id IS NOT NULL
+      OR NEW.superseded_at IS NOT NULL OR NEW.superseded_by_acceptance_key IS NOT NULL THEN
+      RAISE EXCEPTION 'Restore quarantine cannot start resolved or superseded' USING ERRCODE='23514';
     END IF;
     RETURN NEW;
   END IF;
-  IF ROW(NEW.quarantine_id,NEW.owner_id,NEW.job_id,NEW.acceptance_key,NEW.inventory_digest,NEW.review_digest,NEW.issues,NEW.created_at)
-    IS DISTINCT FROM ROW(OLD.quarantine_id,OLD.owner_id,OLD.job_id,OLD.acceptance_key,OLD.inventory_digest,OLD.review_digest,OLD.issues,OLD.created_at)
-    OR (OLD.resolved_at IS NOT NULL AND ROW(NEW.resolved_at,NEW.resolution_command_id) IS DISTINCT FROM ROW(OLD.resolved_at,OLD.resolution_command_id)) THEN
+  IF ROW(NEW.quarantine_id,NEW.owner_id,NEW.job_id,NEW.acceptance_key,NEW.inventory_digest,NEW.review_digest,NEW.issues,NEW.prior_execution,NEW.created_at)
+    IS DISTINCT FROM ROW(OLD.quarantine_id,OLD.owner_id,OLD.job_id,OLD.acceptance_key,OLD.inventory_digest,OLD.review_digest,OLD.issues,OLD.prior_execution,OLD.created_at)
+    OR ((OLD.resolved_at IS NOT NULL OR OLD.superseded_at IS NOT NULL)
+      AND ROW(NEW.resolved_at,NEW.resolution_command_id,NEW.superseded_at,NEW.superseded_by_acceptance_key)
+        IS DISTINCT FROM ROW(OLD.resolved_at,OLD.resolution_command_id,OLD.superseded_at,OLD.superseded_by_acceptance_key)) THEN
     RAISE EXCEPTION 'Restore quarantine evidence is immutable' USING ERRCODE='23514';
   END IF;
   RETURN NEW;

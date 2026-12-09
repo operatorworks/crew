@@ -16,12 +16,15 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from urllib.parse import parse_qs, unquote, urlparse
 import uuid
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from service_inventory import service_roles, rendered_inventory, stopped_units
+
+REQUIRED_RUNTIME_BINARIES = ('node', 'gh', 'caddy', 'age', 'rootlesskit', 'docker')
 
 
 def digest(path: Path) -> str:
@@ -74,6 +77,10 @@ def verify_immutable_release(release: Path, runtime: Path, commit: str) -> dict:
             raise ValueError('Unexpected entry inside immutable release')
     if marker.get('tree') != actual:
         raise ValueError('Target immutable release failed integrity verification')
+    for required_bin in REQUIRED_RUNTIME_BINARIES:
+        candidate = runtime / required_bin
+        if candidate.is_symlink() or not candidate.is_file() or (candidate.stat().st_mode & 0o777) != 0o555:
+            raise ValueError(f'Target runtime binary {required_bin} is missing or has invalid permissions')
     return marker
 
 
@@ -161,63 +168,96 @@ def sync_dir(path: Path) -> None:
         os.close(fd)
 
 
-def switch_staged_units(root: Path, deployment: dict, target_commit: str) -> dict:
+def authoritative_stop_units(root: Path, current_release: Path, deployment: dict) -> tuple[list[str], list[str]]:
+    """Derive the authoritative writer/ingress stop set and timers from installed inventory."""
+    inv_path = root / 'etc/crew/public/service-inventory.json'
+    if inv_path.is_file() and not inv_path.is_symlink():
+        inventory = json.loads(inv_path.read_text())
+    else:
+        templates = current_release / 'deploy/vm'
+        managed_stub = {}
+        for template in sorted([*templates.glob('*.service'), *templates.glob('*.timer')]):
+            managed_stub['etc/systemd/system/' + template.name] = hashlib.sha256(template.read_bytes()).hexdigest()
+        inventory = rendered_inventory(templates, deployment['installationId'], managed_stub)
+    stop_services: list[str] = []
+    for unit in ['crew-caddy.service', *stopped_units(inventory)]:
+        if unit not in stop_services:
+            stop_services.append(unit)
+    timers = sorted(
+        Path(rel).name for rel in deployment.get('managedFiles', {})
+        if rel.startswith('etc/systemd/system/') and rel.endswith('.timer')
+    )
+    for timer in sorted(p.name for p in (current_release / 'deploy/vm').glob('*.timer')):
+        if timer not in timers:
+            timers.append(timer)
+    return stop_services, timers
+
+
+def render_target_plan(root: Path, deployment: dict, target_commit: str) -> tuple[dict[str, tuple[bytes, int]], dict]:
+    """Render every managed file in memory before mutating disk so partial failures never wedge the host."""
     release_path = Path('/opt/crew/releases') / target_commit
     runtime_path = Path('/opt/crew/runtime') / target_commit / 'bin'
     release = root / release_path.relative_to('/')
     runtime = root / runtime_path.relative_to('/')
     verify_immutable_release(release, runtime, target_commit)
     templates = release / 'deploy/vm'
-    managed = {}
+    planned: dict[str, tuple[bytes, int]] = {}
+    managed_digests: dict[str, str] = {}
 
-    def put(relative: str, content: bytes, mode: int = 0o644) -> None:
-        managed[relative] = write_atomic(root / relative, content, mode)
+    def stage_file(relative: str, content: bytes, mode: int = 0o644) -> None:
+        planned[relative] = (content, mode)
+        managed_digests[relative] = hashlib.sha256(content).hexdigest()
 
-    # Refresh managed /usr/bin/gh only if already owned by this installation.
+    gh_bytes = (runtime / 'gh').read_bytes()
+    gh_target_digest = hashlib.sha256(gh_bytes).hexdigest()
     gh_dst = root / 'usr/bin/gh'
-    gh_src = runtime / 'gh'
     if gh_dst.exists():
-        if gh_dst.is_symlink() or deployment.get('managedFiles', {}).get('usr/bin/gh') != digest(gh_dst):
+        if gh_dst.is_symlink() or not gh_dst.is_file():
+            raise ValueError('Existing /usr/bin/gh is not an owned regular file')
+        existing_gh = digest(gh_dst)
+        allowed_gh = {deployment.get('managedFiles', {}).get('usr/bin/gh'), gh_target_digest}
+        if existing_gh not in allowed_gh:
             raise ValueError('Existing /usr/bin/gh is not owned by this installation')
-    put('usr/bin/gh', gh_src.read_bytes(), 0o555)
+    stage_file('usr/bin/gh', gh_bytes, 0o555)
+
     broker_pins = json.loads((templates / 'pins.json').read_text())
-    put('etc/crew/public/broker-tools.json', (json.dumps({
+    stage_file('etc/crew/public/broker-tools.json', (json.dumps({
         'systemPackages': broker_pins['systemPackages'],
         'githubCliVersion': broker_pins['tools']['github']['version']}, sort_keys=True) + '\n').encode())
 
     roles, _ = service_roles(templates)
     for template in sorted([*templates.glob('*.service'), *templates.glob('*.timer')]):
         content = template.read_text().replace('/opt/crew/current', str(release_path)).replace('/opt/crew/runtime/bin', str(runtime_path))
-        put('etc/systemd/system/' + template.name, content.encode())
-    inventory = rendered_inventory(templates, deployment['installationId'], managed)
+        stage_file('etc/systemd/system/' + template.name, content.encode())
+    inventory = rendered_inventory(templates, deployment['installationId'], managed_digests)
     capture_backend_conditions = (b'[Unit]\nConditionPathExists=|!/var/lib/crew/backup-capture/inhibit\n'
                                   b'ConditionPathExists=|/run/crew-backup-capture/hold.env\n')
     for name, role in roles['services'].items():
         if role['workspace']:
-            put('etc/systemd/system/' + name + '.d/workspace-filesystem.conf',
+            stage_file('etc/systemd/system/' + name + '.d/workspace-filesystem.conf',
                 b'[Unit]\nRequires=crew-workspace-filesystem.service\nAfter=crew-workspace-filesystem.service\n')
         if role['role'] not in {'auxiliary', 'operator', 'maintenance'}:
-            put('etc/systemd/system/' + name + '.d/capture-inhibit.conf',
+            stage_file('etc/systemd/system/' + name + '.d/capture-inhibit.conf',
                 capture_backend_conditions if role['role'] in {'backend', 'temporal', 'execution', 'storage'}
                 else b'[Unit]\nConditionPathExists=!/var/lib/crew/backup-capture/inhibit\n')
         if role['role'] == 'storage':
-            put('etc/systemd/system/' + name + '.d/consumer-order.conf',
+            stage_file('etc/systemd/system/' + name + '.d/consumer-order.conf',
                 ('[Unit]\nBefore=' + ' '.join(stopped_units(inventory)) + '\n').encode())
-    put('usr/lib/sysusers.d/crew.conf', (templates / 'crew-accounts.conf').read_bytes())
-    put('usr/lib/tmpfiles.d/crew.conf', (templates / 'crew-directories.conf').read_bytes())
-    put('usr/lib/tmpfiles.d/crew-broker-scopes.conf', (templates / 'crew-broker-scopes.conf').read_bytes())
-    put('etc/systemd/user/crew-docker.service',
+    stage_file('usr/lib/sysusers.d/crew.conf', (templates / 'crew-accounts.conf').read_bytes())
+    stage_file('usr/lib/tmpfiles.d/crew.conf', (templates / 'crew-directories.conf').read_bytes())
+    stage_file('usr/lib/tmpfiles.d/crew-broker-scopes.conf', (templates / 'crew-broker-scopes.conf').read_bytes())
+    stage_file('etc/systemd/user/crew-docker.service',
         (templates / 'crew-docker.user-unit').read_text().replace('/opt/crew/runtime/bin', str(runtime_path)).encode())
-    put('etc/systemd/system/user@2001.service.d/crew-delegate.conf',
+    stage_file('etc/systemd/system/user@2001.service.d/crew-delegate.conf',
         capture_backend_conditions + b'[Service]\nDelegate=cpu cpuset io memory pids\n')
-    put('etc/crew/public/service-inventory.json', (json.dumps(inventory, sort_keys=True, indent=2) + '\n').encode())
-    put('etc/apparmor.d/crew-rootlesskit', f'''abi <abi/4.0>,
+    stage_file('etc/crew/public/service-inventory.json', (json.dumps(inventory, sort_keys=True, indent=2) + '\n').encode())
+    stage_file('etc/apparmor.d/crew-rootlesskit', f'''abi <abi/4.0>,
 include <tunables/global>
 "{runtime_path}/rootlesskit" flags=(unconfined) {{
   userns,
 }}
 '''.encode())
-    put('etc/crew/public/docker.json', (json.dumps({
+    stage_file('etc/crew/public/docker.json', (json.dumps({
         'hosts': ['unix:///run/user/2001/docker.sock'],
         'data-root': '/var/lib/crew/execution/docker',
         'exec-root': '/run/user/2001/docker-exec',
@@ -242,7 +282,8 @@ include <tunables/global>
     }}
 }}
 '''
-    put('etc/crew/public/Caddyfile', caddy.encode())
+    stage_file('etc/crew/public/Caddyfile', caddy.encode())
+
     tools = {}
     for entry in sorted(runtime.iterdir()):
         if entry.is_file() and not entry.is_symlink():
@@ -256,13 +297,32 @@ include <tunables/global>
         'release': str(release_path),
         'runtime': str(runtime_path),
         'tools': tools,
-        'managedFiles': managed,
+        'managedFiles': managed_digests,
         'servicesActivated': False,
         'runtimeQualified': False,
     }
+    return planned, next_manifest
+
+
+def switch_staged_units(root: Path, deployment: dict, target_commit: str) -> tuple[dict, list[str]]:
+    planned, next_manifest = render_target_plan(root, deployment, target_commit)
+    for relative, (content, mode) in planned.items():
+        write_atomic(root / relative, content, mode)
+    # Remove managed files that existed only in the newer current release after
+    # confirming their on-disk bytes still match the recorded digest.
+    removed_orphans: list[str] = []
+    previous_managed = deployment.get('managedFiles', {})
+    for relative, recorded_digest in sorted(previous_managed.items()):
+        if relative in next_manifest['managedFiles']:
+            continue
+        orphan = root / relative
+        if orphan.exists() and not orphan.is_symlink() and orphan.is_file():
+            if digest(orphan) == recorded_digest:
+                orphan.unlink()
+                removed_orphans.append(relative)
     write_atomic(root / 'var/lib/crew/deployment.json', (json.dumps(next_manifest, sort_keys=True, indent=2) + '\n').encode())
     sync_dir(root / 'var/lib/crew')
-    return next_manifest
+    return next_manifest, removed_orphans
 
 
 def run_recovery_cli(node: Path, release: Path, operator_module: Path, *cli_args: str) -> dict:
@@ -273,6 +333,42 @@ def run_recovery_cli(node: Path, release: Path, operator_module: Path, *cli_args
     return json.loads(result.stdout)
 
 
+def load_or_create_rollback_record(root: Path, rollback_id: str, deployment: dict, target_commit: str,
+                                   compat: dict, mode: str) -> tuple[Path, dict]:
+    manifest_dir = root / 'var/lib/crew/rollback' / rollback_id
+    manifest_path = manifest_dir / 'manifest.json'
+    if manifest_path.exists():
+        if manifest_path.is_symlink() or not manifest_path.is_file():
+            raise ValueError('Existing rollback manifest is invalid')
+        existing = json.loads(manifest_path.read_text())
+        if (existing.get('rollbackId') != rollback_id
+                or existing.get('installationId') != deployment['installationId']
+                or existing.get('fromCommit') != deployment['applicationCommit']
+                or existing.get('toCommit') != target_commit
+                or existing.get('mode') != mode):
+            raise ValueError('Existing rollback ID belongs to a different operation')
+        return manifest_path, existing
+    manifest_dir.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    manifest_dir.mkdir(mode=0o700, exist_ok=True)
+    record = {
+        'version': 1,
+        'rollbackId': rollback_id,
+        'installationId': deployment['installationId'],
+        'hostname': deployment['hostname'],
+        'fromCommit': deployment['applicationCommit'],
+        'toCommit': target_commit,
+        'appliedSchemas': compat['appliedSchemas'],
+        'targetSchemas': compat['targetSchemas'],
+        'operatorAccessPreserved': True,
+        'mode': mode,
+    }
+    if mode == 'execute':
+        record['maintenanceHoldId'] = str(uuid.uuid4())
+    write_atomic(manifest_path, (json.dumps(record, sort_keys=True, indent=2) + '\n').encode(), 0o600)
+    sync_dir(manifest_dir)
+    return manifest_path, record
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='command', required=True)
@@ -280,20 +376,30 @@ def main() -> None:
         cmd = sub.add_parser(name)
         cmd.add_argument('--root', required=True, type=Path)
         cmd.add_argument('--target-commit', required=True)
-        cmd.add_argument('--applied-schemas', help='Comma-separated applied SQL schema versions (for offline/staged checks)')
+        if name in ('check', 'stage'):
+            cmd.add_argument('--applied-schemas', help='Comma-separated applied SQL schema versions (offline/staged checks only)')
         cmd.add_argument('--database-url-file', type=Path, help='Owner-only file containing the PostgreSQL connection string for live schema inspection')
         cmd.add_argument('--psql', type=Path, default=Path('/usr/bin/psql'))
         if name in ('stage', 'execute'):
             cmd.add_argument('--rollback-id', type=uuid.UUID, default=None)
         if name == 'execute':
             cmd.add_argument('--operator-module', required=True, type=Path)
-            cmd.add_argument('--units', default='crew-caddy.service,crew-coding.service,crew-gateway.service,crew-notifications.service,crew-broker.service,crew-runtime.service,crew-workspace-allocator.service,crew-temporal.service')
+            cmd.add_argument('--systemctl', type=Path, default=Path('/usr/bin/systemctl'))
+            cmd.add_argument('--apparmor-parser', type=Path, default=Path('/usr/sbin/apparmor_parser'))
+            cmd.add_argument('--units', help='Optional superset of authoritative inventory units to stop/start')
     args = parser.parse_args()
     if not re.fullmatch(r'[a-f0-9]{40}', args.target_commit):
         parser.error('--target-commit must be a full 40-hex commit SHA')
     root = args.root.absolute()
     if root.resolve() != root or root.stat().st_uid != os.geteuid() or (root.stat().st_mode & 0o022):
         raise SystemExit(json.dumps({'status': 'refused', 'reason': 'unprotected_root'}))
+    if args.command == 'stage' and root == Path('/'):
+        print(json.dumps({'status': 'refused', 'reason': 'stage_requires_offline_root'}))
+        sys.exit(2)
+    if args.command == 'execute' and root != Path('/') and args.systemctl == Path('/usr/bin/systemctl'):
+        print(json.dumps({'status': 'refused', 'reason': 'execute_requires_host_root'}))
+        sys.exit(2)
+
     lock_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -306,14 +412,19 @@ def main() -> None:
         target_release = root / 'opt/crew/releases' / args.target_commit
         target_runtime = root / 'opt/crew/runtime' / args.target_commit / 'bin'
         verify_immutable_release(target_release, target_runtime, args.target_commit)
-        if args.applied_schemas is not None:
+
+        def read_live_schemas() -> list[int]:
+            if args.database_url_file is not None:
+                return query_applied_schemas(args.psql, read_private_database_url(args.database_url_file))
+            if os.environ.get('BIRBCREW_DATABASE_URL'):
+                return query_applied_schemas(args.psql, os.environ['BIRBCREW_DATABASE_URL'])
+            raise ValueError('Live rollback requires --database-url-file or BIRBCREW_DATABASE_URL')
+
+        if args.command in ('check', 'stage') and args.applied_schemas is not None:
             applied = [int(item.strip()) for item in args.applied_schemas.split(',') if item.strip()]
-        elif args.database_url_file is not None:
-            applied = query_applied_schemas(args.psql, read_private_database_url(args.database_url_file))
-        elif os.environ.get('BIRBCREW_DATABASE_URL'):
-            applied = query_applied_schemas(args.psql, os.environ['BIRBCREW_DATABASE_URL'])
         else:
-            raise ValueError('Provide --applied-schemas, --database-url-file, or BIRBCREW_DATABASE_URL')
+            applied = read_live_schemas()
+
         compat = check_compatibility(current_release, target_release, applied)
         if args.command == 'check':
             print(json.dumps({'status': 'compatible' if compat['compatible'] else 'refused', 'fromCommit': from_commit, 'toCommit': args.target_commit, **compat}))
@@ -323,48 +434,73 @@ def main() -> None:
         if not compat['compatible']:
             print(json.dumps({'status': 'refused', 'fromCommit': from_commit, 'toCommit': args.target_commit, **compat}))
             sys.exit(2)
+
         rollback_id = str(args.rollback_id or uuid.uuid4())
-        hold_id = str(uuid.uuid4())
-        manifest_dir = root / 'var/lib/crew/rollback' / rollback_id
-        manifest_dir.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        manifest_dir.mkdir(mode=0o700, exist_ok=False)
-        record = {
-            'version': 1,
-            'rollbackId': rollback_id,
-            'installationId': deployment['installationId'],
-            'hostname': deployment['hostname'],
-            'fromCommit': from_commit,
-            'toCommit': args.target_commit,
-            'maintenanceHoldId': hold_id,
-            'appliedSchemas': compat['appliedSchemas'],
-            'targetSchemas': compat['targetSchemas'],
-            'operatorAccessPreserved': True,
-            'mode': args.command,
-        }
-        write_atomic(manifest_dir / 'manifest.json', (json.dumps(record, sort_keys=True, indent=2) + '\n').encode(), 0o600)
-        sync_dir(manifest_dir)
+        manifest_path, record = load_or_create_rollback_record(root, rollback_id, deployment, args.target_commit, compat, args.command)
         if args.command == 'stage':
-            next_deployment = switch_staged_units(root, deployment, args.target_commit)
-            print(json.dumps({'status': 'staged', 'rollbackId': rollback_id, 'manifest': str(manifest_dir / 'manifest.json'),
-                'fromCommit': from_commit, 'toCommit': next_deployment['applicationCommit'], 'servicesActivated': False}))
+            next_deployment, removed = switch_staged_units(root, deployment, args.target_commit)
+            print(json.dumps({'status': 'staged', 'rollbackId': rollback_id, 'manifest': str(manifest_path),
+                'fromCommit': from_commit, 'toCommit': next_deployment['applicationCommit'],
+                'removedOrphans': removed, 'servicesActivated': False}))
             return
-        # Live host rollback: hold admission, stop all writers before switching,
-        # switch immutable units, start services, and release only after readiness.
+
+        # Live host rollback: derive authoritative stop set, hold admission,
+        # stop all writers/timers, re-check live schemas, switch files & load
+        # AppArmor, start services, verify active readiness, then release hold.
+        hold_id = record['maintenanceHoldId']
+        required_services, required_timers = authoritative_stop_units(root, current_release, deployment)
+        if args.units:
+            requested = [u.strip() for u in args.units.split(',') if u.strip()]
+            missing = [u for u in required_services if u not in requested]
+            if missing:
+                raise ValueError(f'Requested --units omits required inventory writers: {", ".join(missing)}')
+            stop_services = requested
+        else:
+            stop_services = required_services
+        stop_all = [*required_timers, *stop_services]
+
         current_node = root / deployment['runtime'].lstrip('/') / 'node'
-        units = [u.strip() for u in args.units.split(',') if u.strip()]
         run_recovery_cli(current_node, current_release, args.operator_module, 'maintenance-begin', hold_id, 'rollback')
-        subprocess.run(['/usr/bin/systemctl', 'stop', *units], check=True, timeout=180)
-        for unit in units:
-            active = subprocess.check_output(['/usr/bin/systemctl', 'show', unit, '--property=ActiveState', '--value'], text=True).strip()
+        subprocess.run([str(args.systemctl), 'stop', *stop_all], check=True, timeout=180)
+        for unit in stop_all:
+            active = subprocess.check_output([str(args.systemctl), 'show', unit, '--property=ActiveState', '--value'], text=True).strip()
             if active not in {'inactive', 'failed'}:
-                raise RuntimeError(f'Writer unit {unit} did not stop before rollback cutover')
-        next_deployment = switch_staged_units(root, deployment, args.target_commit)
-        subprocess.run(['/usr/bin/systemctl', 'daemon-reload'], check=True, timeout=60)
-        subprocess.run(['/usr/bin/systemctl', 'start', *reversed(units)], check=True, timeout=180)
-        target_node = root / next_deployment['runtime'].lstrip('/') / 'node'
-        run_recovery_cli(target_node, target_release, args.operator_module, 'maintenance-release', hold_id)
-        print(json.dumps({'status': 'rolled_back', 'rollbackId': rollback_id, 'manifest': str(manifest_dir / 'manifest.json'),
-            'fromCommit': from_commit, 'toCommit': next_deployment['applicationCommit'], 'maintenanceHoldId': hold_id}))
+                raise RuntimeError(f'Writer unit {unit} did not stop before rollback cutover (state={active})')
+
+        # Re-verify live applied schemas AFTER all writers stopped before mutating managed files.
+        post_stop_compat = check_compatibility(current_release, target_release, read_live_schemas())
+        if not post_stop_compat['compatible']:
+            print(json.dumps({'status': 'refused', 'fromCommit': from_commit, 'toCommit': args.target_commit, **post_stop_compat}))
+            sys.exit(2)
+
+        next_deployment, removed = switch_staged_units(root, deployment, args.target_commit)
+        apparmor_profile = root / 'etc/apparmor.d/crew-rootlesskit'
+        if args.apparmor_parser.is_file() and apparmor_profile.is_file():
+            subprocess.run([str(args.apparmor_parser), '-r', str(apparmor_profile)], check=True, timeout=60)
+        subprocess.run([str(args.systemctl), 'daemon-reload'], check=True, timeout=60)
+        start_units = list(reversed(stop_services))
+        subprocess.run([str(args.systemctl), 'start', *start_units], check=True, timeout=180)
+        deadline = time.monotonic() + 30.0
+        while True:
+            inactive = []
+            for unit in start_units:
+                res = subprocess.run([str(args.systemctl), 'is-active', '--quiet', unit], timeout=15)
+                if res.returncode != 0:
+                    inactive.append(unit)
+            if not inactive:
+                break
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f'Target units did not become active after rollback: {", ".join(inactive)}')
+            time.sleep(0.5)
+
+        next_deployment['servicesActivated'] = True
+        write_atomic(root / 'var/lib/crew/deployment.json', (json.dumps(next_deployment, sort_keys=True, indent=2) + '\n').encode())
+        sync_dir(root / 'var/lib/crew')
+        # Use the same verified CLI matching the operator module's InstallationRecovery class.
+        run_recovery_cli(current_node, current_release, args.operator_module, 'maintenance-release', hold_id)
+        print(json.dumps({'status': 'rolled_back', 'rollbackId': rollback_id, 'manifest': str(manifest_path),
+            'fromCommit': from_commit, 'toCommit': next_deployment['applicationCommit'],
+            'maintenanceHoldId': hold_id, 'removedOrphans': removed, 'servicesActivated': True}))
     finally:
         os.close(lock_fd)
 

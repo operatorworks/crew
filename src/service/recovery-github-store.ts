@@ -150,6 +150,8 @@ export async function recordRecoveryGitHubReview(pool: Pool, acceptanceKey: stri
     return refuseReview();
   const captured = await capturedJobs(pool);
   const analysis = analyzeInventory(latest, currentBindings, captured);
+  if (analysis.quarantined.some(item => Buffer.byteLength(JSON.stringify(item.issues)) > 8 * 1024 ** 2))
+    return refuseReview();
   const suppliedJobs = [...parsed.quarantinedJobs].sort();
   const suppliedUnmatched = [...parsed.acknowledgedUnmatchedIssues].toSorted(compareIssue);
   if (canonicalDigest(suppliedJobs) !== canonicalDigest(analysis.quarantinedJobs) ||
@@ -198,6 +200,8 @@ export async function requireRecoveryGitHubInventory(pool: Pool, acceptanceKey: 
     return refuse();
   const captured = await capturedJobs(pool);
   const analysis = analyzeInventory(value, current, captured);
+  if (analysis.quarantined.some(item => Buffer.byteLength(JSON.stringify(item.issues)) > 8 * 1024 ** 2))
+    return refuse();
   if (canonicalDigest([...review.quarantinedJobs].sort()) !== canonicalDigest(analysis.quarantinedJobs) ||
       canonicalDigest([...review.acknowledgedUnmatchedIssues].toSorted(compareIssue)) !== canonicalDigest(analysis.unmatched)) {
     return refuse();

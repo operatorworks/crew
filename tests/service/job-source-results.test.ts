@@ -190,13 +190,14 @@ test("bare evidence from a capture stays held until a fresh original-history obs
 
 test("acknowledged Source publication results including semantic readbacks finalize from SQL after restore without old backends", async t => {
   let exercised = false;
-  await qualifyNativeCheckout(t, checkoutScenarios[0], undefined, async ({ f, watch }) => {
+  await qualifyNativeCheckout(t, checkoutScenarios[1], undefined, async ({ f, watch }) => {
     exercised = true;
-    const { rows: acked } = await f.pool.query<{ operation_id: string; generation: string; version: string | null }>(
-      `SELECT operation_id,generation::text AS generation,state->>'version' AS version FROM birbcrew_ts.job_operations
+    const { rows: acked } = await f.pool.query<{ operation_id: string; generation: string; version: string | null; backend: string }>(
+      `SELECT operation_id,generation::text AS generation,state->>'version' AS version,backend FROM birbcrew_ts.job_operations
        WHERE owner_id=$1 AND job_id=$2 AND state->>'kind'='completed' AND (runtime_result_receipt IS NOT NULL OR effect_result_receipt IS NOT NULL)
        ORDER BY created_at,operation_id`, [watch.ownerId, watch.jobId]);
     assert.ok(acked.length >= 2, "Expected acknowledged checkout/commit/push/PR operations");
+    assert.ok(acked.some(op => op.version === "4"), `Expected acknowledged semantic v4 metadata readback row, saw versions=${acked.map(o => o.version).join(",")}`);
     const restore = await controlledRestore(t, f.pool); await restore.accept();
     const installed = await restore.historyBinding();
     await restore.recovery.bindRestoredHistory(installed, async () => installed.observations);
@@ -213,7 +214,7 @@ test("acknowledged Source publication results including semantic readbacks final
     for (const op of acked) {
       const target = { ownerId: watch.ownerId, jobId: watch.jobId, generation: Number(op.generation), operationId: op.operation_id };
       const finalized = await f.store.transaction(db => new JobOperations().finalizedResult(db, target));
-      assert.equal(finalized.kind, "physically_retired");
+      assert.equal(finalized.kind, op.version === "3" || op.version === "4" ? "source_acknowledged" : "physically_retired");
       await relay.releaseResult(target);
     }
     assert.equal(backendCalls, 0);

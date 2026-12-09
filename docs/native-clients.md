@@ -134,21 +134,28 @@ are implemented and covered by SQL, Temporal, and end-to-end proofs:
 
 - `npm run test:jobs:followup` (`tests/proof/job-followup.mts`) verifies the
   end-to-end PR watch and automatic follow-up repair lifecycle with real
-  PostgreSQL, real Temporal `codingWatch` workflow timers, unchanged
-  zero-inference polls, all five feedback feeds plus comment edits,
-  self-comment/stale-head exclusion, coalescing, idempotency, 3/24h budget wait
-  and reset, Pause/Resume, and owner merge cancellation + notifications.
+  PostgreSQL, real Temporal `codingWatch` workflow timers driving subsequent
+  polls, unchanged zero-inference polls, all five feedback feeds plus polled
+  comment edits, self-comment/stale-head/pending-check exclusion, coalescing,
+  idempotency, 3/24h budget wait and reset, Pause/Resume, and owner merge
+  settling queued repair to `cancelled` + notifications.
 - `npm run test:backup:restore` (`tests/proof/backup-restore.mts`) verifies
-  unpublished file preservation, device/invitation invalidation, post-RPO
-  GitHub quarantine review and owner Stop resolution, unrelated job execution
-  slot acquisition, and rollback refusal on incompatible applied schemas.
-- `tests/service/vm-rollback.test.ts` verifies schema/Temporal compatibility
-  checks, secret preservation, managed Caddy/Docker config updates, and staged
-  host checks.
+  controlled restore device/invitation invalidation, post-RPO GitHub quarantine
+  review, unrelated-job execution slot acquisition while a quarantine remains
+  unresolved, owner Stop resolution, and rollback schema-downgrade `check`
+  refusal. (Workspace file byte/inode preservation across kernel reboots is
+  covered by the Gondolin cold-workspace proof and Ubuntu VM drill.)
+- `tests/service/vm-rollback.test.ts` verifies rollback `check`, offline
+  `stage`, stubbed `execute` (maintenance hold, authoritative stop set
+  including `user@2001.service`, AppArmor reload, orphan cleanup, active
+  readiness wait, and hold release), secret preservation, and `check-host.sh`
+  negative/positive validation.
 - The `--remote-quarantine` Ubuntu drill variant (`tests/proof/ubuntu-systemd/README.md#post-backup-remote-quarantine-variant`)
-  now also exercises explicit `reviewRestoredGitHub`, activation with the
-  implicated captured job quarantined and the unrelated paused job preserved,
-  zero target remote writes, and unchanged Source refs/PRs.
+  has been extended (implemented and typechecked, not yet re-run in a full
+  3-VM QEMU qualification on this branch) to also exercise explicit
+  `reviewRestoredGitHub`, durable `job_restore_quarantines` verification,
+  activation with the implicated captured job quarantined and the unrelated
+  paused job preserved, zero target remote writes, and unchanged Source refs/PRs.
 
 The opt-in [Go coding proof](live-go-coding.md) uses the production SDK and relay
 with actual confined tools in an owned VM. Its default skip, literal profile
@@ -158,16 +165,19 @@ The explicitly authorized 2026-12-08 live run also passed with five model
 requests and a confirmed local edit/test/diff result; its redacted receipt is
 linked from the proof guide.
 
-Authorized real-infrastructure validation receipts recorded on 2026-12-09:
-- Real GitHub publication, six-feed watch collection, matched and post-RPO
-  quarantined recovery inventory, and owner merge observation against a
-  disposable private repository (archived after run):
+Authorized real-infrastructure validation receipts recorded on 2026-12-09 (redacted):
+- Base-commit (`1a595fa`) live GitHub publication, six-feed watch collection,
+  matched and post-RPO quarantined recovery inventory, and owner merge
+  observation against a disposable private repository (archived after run;
+  does not exercise this branch's operator `review-github` or target activation):
   [live-github-publication-2026-12-09.json](evidence/live-github-publication-2026-12-09.json).
-- Real DigitalOcean two-Droplet deployment, repeat idempotent install,
-  accounts/rootless Docker, public ACME HTTPS + Caddy `/v1/*` allowlist +
-  device pairing, `check-host.sh --live`, encrypted `age`+Ed25519 backup, and
-  second-Droplet restore with old-token rejection and fresh owner re-pairing
-  (all ephemeral cloud resources destroyed after run):
+- Commit `5652e44` live DigitalOcean two-Droplet deployment, repeat idempotent
+  install, accounts/rootless Docker, public ACME HTTPS + Caddy `/v1/*`
+  allowlist + device pairing, `check-host.sh --live`, encrypted `age`+Ed25519
+  backup pack/authenticate/unpack, old-token rejection, and fresh owner
+  re-pairing (all ephemeral cloud resources destroyed after run; does not
+  exercise full `restore-target.py` history binding or post-`5652e44` script
+  hardening):
   [live-digitalocean-deployment-2026-12-09.json](evidence/live-digitalocean-deployment-2026-12-09.json).
 
 Physical Apple hardware checks — macOS `scripts/verify-apple macos`, iOS

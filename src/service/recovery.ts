@@ -92,9 +92,14 @@ async function settleRestoredState(db:PoolClient,activate:()=>Promise<boolean>,r
   for(const item of restoration.github.quarantined){
    const quarantineId=operationIdSchema.parse(randomUUID());
    const job=await jobs.get(db,item.ownerId,item.jobId,true);
-   await db.query(`INSERT INTO birbcrew_ts.job_restore_quarantines(quarantine_id,owner_id,job_id,acceptance_key,inventory_digest,review_digest,issues)
-    VALUES($1,$2,$3,$4,$5,$6,$7::jsonb)`,
-    [quarantineId,item.ownerId,item.jobId,restoration.acceptanceKey,restoration.github.inventoryDigest,restoration.github.reviewDigest,JSON.stringify(item.issues)]);
+   const {rows:[existing]}=await db.query<{quarantine_id:string;prior_execution:unknown}>(`UPDATE birbcrew_ts.job_restore_quarantines
+    SET superseded_at=clock_timestamp(),superseded_by_acceptance_key=$2
+    WHERE owner_id=$1 AND job_id=$3 AND resolved_at IS NULL AND superseded_at IS NULL
+    RETURNING quarantine_id,prior_execution`,[item.ownerId,restoration.acceptanceKey,item.jobId]);
+   const priorExecution=existing?existing.prior_execution:job.execution;
+   await db.query(`INSERT INTO birbcrew_ts.job_restore_quarantines(quarantine_id,owner_id,job_id,acceptance_key,inventory_digest,review_digest,issues,prior_execution)
+    VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb)`,
+    [quarantineId,item.ownerId,item.jobId,restoration.acceptanceKey,restoration.github.inventoryDigest,restoration.github.reviewDigest,JSON.stringify(item.issues),JSON.stringify(priorExecution)]);
    await db.query(`UPDATE birbcrew_ts.job_watch_findings SET active_cycle_id=NULL WHERE watch_id IN
     (SELECT watch_id FROM birbcrew_ts.job_watches WHERE owner_id=$1 AND job_id=$2) AND active_cycle_id IS NOT NULL`,[item.ownerId,item.jobId]);
    await db.query(`UPDATE birbcrew_ts.job_watch_cycles SET state='cancelled',finished_at=COALESCE(finished_at,clock_timestamp())

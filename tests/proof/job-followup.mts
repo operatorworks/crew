@@ -21,7 +21,8 @@ import { ownedProcess, temporalDevServer } from "./delegation-control-fixture.mt
  * Covers unchanged zero-inference polls, all feedback feeds, edited comments,
  * self-comment/stale-head exclusion, coalescing, duplicate/restart idempotency,
  * Pause/Resume, rolling 3/24h repair budget with blocked notification and reset,
- * and owner merge terminating watch + active repair with a completion notification. */
+ * real Temporal timer-driven polling, and owner merge terminating watch + active
+ * repair with a completion notification. */
 test("end-to-end PR watch and automatic follow-up lifecycle through merge", { timeout: 180_000 }, async t => {
   const cleanup: Array<() => Promise<unknown>> = [];
   t.after(async () => {
@@ -56,7 +57,7 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
   const ts1 = "2026-12-08T01:00:00Z";
   const ts2 = "2026-12-08T01:05:00Z";
 
-  // Start with a completely clean PR (no actionable feedback) -> unchanged polls cause zero model/repair work.
+  // Start with a clean PR containing ONLY non-actionable items (self-comment, stale-head failure, pending check).
   let currentCollection = jobWatchCollection.parse({
     ...f.collection,
     feeds: {
@@ -64,7 +65,6 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
       reviews: [],
       inline: [],
       conversation: [
-        // Agent's own marked comment must be ignored as self-comment.
         {
           id: 901, node_id: "IC_901", user: { id: 1, login: "agent" },
           body: `Agent status update\n\n<!-- crew-job:${f.key.jobId} crew-operation:${randomUUID()} -->`,
@@ -74,7 +74,6 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
         },
       ],
       checks: [
-        // Obsolete-head failure must not trigger repair.
         {
           id: 902, name: "Stale CI", head_sha: staleHead,
           url: `https://api.github.com/repos/${name}/check-runs/902`,
@@ -83,7 +82,6 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
           started_at: ts1, completed_at: ts1,
           output: { title: "Old commit failed", summary: "Stale head", text: null },
         },
-        // Pending check on current head must not trigger repair.
         {
           id: 903, name: "Pending CI", head_sha: head,
           url: `https://api.github.com/repos/${name}/check-runs/903`,
@@ -99,12 +97,25 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
 
   let dispatches = 0;
   let retirements = 0;
+  let timerDrivenOpenPolls = 0;
+  let exposeMergeAfterOpenPoll = false;
   const broker = {
     async watchStatus(input: unknown) {
       return { kind: "settled" as const, target: brokerWatchTarget.parse(input), observation: { kind: "complete" as const, collection: currentCollection } };
     },
     async watchDispatch(input: unknown) {
       dispatches++;
+      if (exposeMergeAfterOpenPoll && currentCollection.feeds.pull.state === "open") {
+        timerDrivenOpenPolls++;
+        if (timerDrivenOpenPolls >= 2) {
+          // After proving a real Temporal timer fired a subsequent poll on an
+          // open PR, transition the remote PR to merged for the next poll.
+          currentCollection = jobWatchCollection.parse({
+            ...currentCollection,
+            feeds: { ...currentCollection.feeds, pull: { ...currentCollection.feeds.pull, state: "closed", merged_at: ts2 } },
+          });
+        }
+      }
       return { kind: "settled" as const, target: brokerWatchTarget.parse(input), observation: { kind: "complete" as const, collection: currentCollection } };
     },
     async watchRetire(input: unknown) {
@@ -117,13 +128,17 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
   };
   const controller = new JobWatchController(f.store, broker);
 
-  // 1. Unchanged polls cause zero repair cycles, zero model segments, and zero execution slots.
+  // 1. Unchanged polls + expired coalesce cause zero actionable findings, cycles, segments, or slots.
   await f.pool.query("UPDATE birbcrew_ts.job_watches SET next_poll_at=clock_timestamp()-interval '1 second' WHERE watch_id=$1", [f.key.watchId]);
   await controller.tick(f.key);
   await f.pool.query("UPDATE birbcrew_ts.job_watches SET next_poll_at=clock_timestamp()-interval '1 second' WHERE watch_id=$1", [f.key.watchId]);
   await controller.tick(f.key);
-  assert.equal(dispatches, 2);
-  assert.equal(retirements, 2);
+  await f.due("coalesce");
+  await controller.tick(f.key);
+  assert.equal(dispatches, 3);
+  assert.equal(retirements, 3);
+  assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_watch_findings WHERE classification IN ('feedback','failed_ci')")).rows[0].n, 0,
+    "Self-comment (901), stale-head check (902), and pending check (903) must never become actionable findings");
   assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_watch_cycles")).rows[0].n, 0);
   assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_model_segments")).rows[0].n, 0);
   assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_execution_slots WHERE job_id IS NOT NULL")).rows[0].n, 0);
@@ -175,7 +190,7 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
   await f.pool.query("UPDATE birbcrew_ts.job_watches SET next_poll_at=clock_timestamp()-interval '1 second' WHERE watch_id=$1", [f.key.watchId]);
   await controller.tick(f.key);
 
-  // Edit the conversation comment before coalesce expires -> new digest recorded, coalesced into ONE cycle.
+  // Edit comment 12 BEFORE coalesce expires and force a real poll to observe the edit -> coalesced into ONE cycle with edited content.
   currentCollection = jobWatchCollection.parse({
     ...currentCollection,
     feeds: {
@@ -184,18 +199,27 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
         comment.id === 12 ? { ...comment, body: "Also add regression test (edited with detail)", updated_at: ts2 } : comment),
     },
   });
+  const dispatchesBeforeEditPoll = dispatches;
+  await f.pool.query("UPDATE birbcrew_ts.job_watches SET next_poll_at=clock_timestamp()-interval '1 second' WHERE watch_id=$1", [f.key.watchId]);
+  await controller.tick(f.key);
+  assert.equal(dispatches, dispatchesBeforeEditPoll + 1, "Edited comment must be polled before coalesce expires");
   await f.due("coalesce");
   await controller.tick(f.key);
   await controller.tick(f.key);
   // Duplicate tick / restarted controller produces no second cycle.
   await new JobWatchController(f.store, broker).tick(f.key);
   assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_watch_cycles")).rows[0].n, 1);
-  const { rows: findings } = await f.pool.query("SELECT feed,classification,resolution FROM birbcrew_ts.job_watch_findings WHERE classification IN ('feedback','failed_ci') ORDER BY feed");
+  const { rows: findings } = await f.pool.query<{ feed: string; classification: string; source: unknown }>(
+    "SELECT feed,classification,source FROM birbcrew_ts.job_watch_findings WHERE classification IN ('feedback','failed_ci') ORDER BY feed");
   assert.ok(findings.some(r => r.feed === "review"));
   assert.ok(findings.some(r => r.feed === "inline"));
   assert.ok(findings.some(r => r.feed === "conversation"));
   assert.ok(findings.some(r => r.feed === "check"));
   assert.ok(findings.some(r => r.feed === "status"));
+  assert.ok(findings.some(r => r.feed === "conversation" && JSON.stringify(r.source).includes("edited with detail")),
+    "Coalesced cycle findings must record the edited version of comment 12");
+  assert.equal(findings.some(r => JSON.stringify(r.source).includes("Agent status update") || JSON.stringify(r.source).includes("Stale CI")), false,
+    "Excluded self-comment and stale-head check must stay excluded after actionable feeds arrive");
 
   // 3. Complete cycle 1 (timed_out keeps findings pending), then exhaust 3/24h rolling budget.
   const firstCycleId = (await f.store.transaction(db => f.watch.get(db, f.key))).activeCycleId!;
@@ -234,21 +258,27 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
   const resetCycleId = (await f.store.transaction(db => f.watch.get(db, f.key))).activeCycleId!;
   assert.ok(resetCycleId);
 
-  // 5. Run real Temporal codingWatch workflow and inject owner merge racing the admitted repair!
-  currentCollection = jobWatchCollection.parse({
-    ...currentCollection,
-    feeds: {
-      ...currentCollection.feeds,
-      pull: { ...currentCollection.feeds.pull, state: "closed", merged_at: ts2 },
-    },
-  });
-  await f.pool.query("UPDATE birbcrew_ts.job_watches SET next_poll_at=clock_timestamp()-interval '1 second' WHERE watch_id=$1", [f.key.watchId]);
+  // 5. Start real Temporal codingWatch workflow on OPEN PR, verify timer-driven
+  // subsequent polling fires before owner merge terminates watch + queued repair!
+  exposeMergeAfterOpenPoll = true;
+  await f.pool.query("UPDATE birbcrew_ts.job_watches SET next_poll_at=clock_timestamp()+interval '300 milliseconds' WHERE watch_id=$1", [f.key.watchId]);
 
   const watchWorker = await Worker.create({
     connection: native, namespace: "default", taskQueue: jobWatchQueue,
     workflowsPath: fileURLToPath(new URL("../../src/service/job-watch-workflow.ts", import.meta.url)),
     maxConcurrentActivityTaskExecutions: 2,
-    activities: { runWatchTick: (input: unknown) => controller.tick(input) },
+    activities: {
+      runWatchTick: async (input: unknown) => {
+        const result = await controller.tick(input);
+        if (result.kind === "waiting") {
+          // Keep timer interval tight (300ms) so the real Temporal workflow
+          // timer drives the next poll without external wake signals.
+          await f.pool.query("UPDATE birbcrew_ts.job_watches SET next_poll_at=clock_timestamp()+interval '300 milliseconds' WHERE watch_id=$1", [f.key.watchId]);
+          return { ...result, delayMs: Math.min(result.delayMs, 300) };
+        }
+        return result;
+      },
+    },
   });
   const runningWorker = watchWorker.run(); void runningWorker.catch(() => {});
   cleanup.push(async () => {
@@ -261,13 +291,14 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
   assert.equal((await reconciler.flush()).acknowledged, 1);
   await client.workflow.getHandle(jobWatchWorkflowId(f.key.watchId)).result();
 
-  // Verify terminal merged state, cancelled active repair, and durable notifications!
+  assert.ok(timerDrivenOpenPolls >= 2, `Expected real Temporal timer to drive >=2 open-PR polls before merge, saw ${timerDrivenOpenPolls}`);
   const finalJob = await f.store.transaction(db => f.jobs.get(db, f.key.ownerId, f.key.jobId));
   assert.equal(finalJob.work, "merged");
   const finalWatch = await f.store.transaction(db => f.watch.get(db, f.key));
   assert.equal(finalWatch.lifecycle, "merged");
   const cancelledCycle = await f.store.transaction(db => f.watch.cycle(db, { ...f.key, cycleId: resetCycleId }));
-  assert.ok(["cancelled", "cancel_requested"].includes(cancelledCycle.state));
+  assert.equal(cancelledCycle.state, "cancelled", "Queued repair cycle must settle to cancelled upon merge");
+  assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_execution_slots WHERE job_id IS NOT NULL")).rows[0].n, 0);
   const inbox = await f.auth.within(f.actor.header, (db, actor) => new JobNotifications().inbox(db, actor, {}));
   assert.ok(inbox.items.some(item => item.kind === "repair_budget" || item.kind === "blocked"));
   assert.ok(inbox.items.some(item => item.kind === "terminal"));

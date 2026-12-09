@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
-import { recoveryCardSchema } from "@birbcrew/client/contract";
+import { operationIdSchema, recoveryCardSchema } from "@birbcrew/client/contract";
 import { nativeDatabase, enrolled } from "./native-fixtures.ts";
 import { controlledRestore } from "./recovery-acceptance-fixture.ts";
 import { ownedGitHubFixture, type Reply } from "./job-github-fixture.ts";
@@ -165,6 +165,7 @@ test("explicit operator review quarantines affected jobs, preserves unrelated jo
   const card=recoveryCardSchema.parse(cardRow.body);
   assert.equal(card.terminationProven,false);
   assert.deepEqual(card.dispositions,["retain_uncertainty_and_stop"]);
+  assert.deepEqual(card.linkedScope,{kind:"unavailable",reason:"runtime_ineligible"});
   assert.equal(card.operationId,affected.execution.operationId);
 
   // Unrelated clean job remains untouched and eligible for execution.
@@ -192,4 +193,78 @@ test("explicit operator review quarantines affected jobs, preserves unrelated jo
   assert.equal(stoppedJob.desired,"stopped");assert.equal(stoppedJob.work,"blocked");assert.equal(stoppedJob.execution.kind,"stopped");
   const {rows:[qRow]}=await db.pool.query("SELECT resolved_at,resolution_command_id FROM birbcrew_ts.job_restore_quarantines WHERE quarantine_id=$1",[card.operationId]);
   assert.ok(qRow.resolved_at);assert.equal(qRow.resolution_command_id,resolveCmd);
+});
+
+test("second restore supersedes unresolved quarantine and resolving quarantine restores displaced local recovery card", async t => {
+  const db = await controllerFixture(t);
+  await db.controller().tick(db.key, db.context);
+  const jobId = db.key.jobId;
+  const cmd = randomUUID();
+  await db.auth.within(db.actor.header, (c, actor) => db.jobs.admit(c, actor, jobId,
+    { commandId: cmd, action: { kind: "message", text: "Check https://github.com/owned-fixture/repository/issues/11" } }));
+  await db.store.transaction(c => new JobCommands().applyMessage(c, { ownerId: db.key.ownerId, jobId, commandId: cmd }));
+  assert.equal((await db.store.transaction(c => new JobPublication().prepareRepository(c, { ownerId: db.key.ownerId, jobId, repository, transport: "ssh" }))).kind, "bound");
+
+  // Seed an uncertain local model segment on this job so it already has a local recovery card.
+  const localSegId = randomUUID();
+  const { rows: [jobRow] } = await db.pool.query("SELECT active_episode_id FROM birbcrew_ts.coding_jobs WHERE job_id=$1", [jobId]);
+  const exec = await db.store.transaction(c => new JobExecutions().acquire(c, { ownerId: db.key.ownerId, jobId }));
+  assert.equal(exec.kind, "acquired");
+  const { rows: [execRow] } = await db.pool.query("SELECT worker_id,generation FROM birbcrew_ts.job_executions WHERE job_id=$1 AND state->>'kind'<>'released' LIMIT 1", [jobId]);
+  await db.pool.query(`INSERT INTO birbcrew_ts.job_model_segments(segment_id,owner_id,job_id,episode_id,generation,worker_id,session_id,input_digest,model_digest,purpose,state)
+    VALUES($1,$2,$3,$4,$5,$6,$7,repeat('f',64),repeat('e',64),'{"kind":"coding"}'::jsonb,'{"kind":"started"}'::jsonb)`,
+    [localSegId, db.key.ownerId, jobId, jobRow.active_episode_id, execRow.generation, execRow.worker_id, randomUUID()]);
+  await db.store.transaction(async c => {
+    const j = await db.jobs.get(c, db.key.ownerId, jobId, true);
+    await db.jobs.transition(c, db.key.ownerId, jobId, { desired: j.desired, work: "blocked", execution: { kind: "recovery_required", operationId: operationIdSchema.parse(localSegId) } });
+    await new JobRecovery().open(c, { ownerId: db.key.ownerId, jobId });
+  });
+
+  const plan = [{ repository, repositoryId: 2, principalId: 1, jobs: [{ jobId, branch: `codex/crew-${jobId}`, commit: null, pulls: [] }] }];
+  const observed = { repository: facts, principal, branches: [{ ref: `refs/heads/codex/crew-${jobId}`, object: { type: "commit" as const, sha: "d".repeat(40) } }], pulls: [] };
+
+  // First restore + review + activation -> creates first quarantine (unresolved).
+  const first = await controlledRestore(t, db.pool);
+  await first.accept();
+  const h1 = await first.historyBinding();
+  await first.recovery.bindRestoredHistory(h1, async () => h1.observations);
+  const inv1 = await first.recovery.inventoryRestoredGitHub(plan, async () => observed);
+  await first.recovery.reviewRestoredGitHub({ inventoryDigest: inv1.inventoryDigest, quarantinedJobs: [jobId], acknowledgedUnmatchedIssues: [] });
+  await first.recovery.resume(first.hooks, first.manifest);
+  const { rows: [q1] } = await db.pool.query<{ quarantine_id: string }>("SELECT quarantine_id FROM birbcrew_ts.job_restore_quarantines WHERE job_id=$1 AND resolved_at IS NULL AND superseded_at IS NULL", [jobId]);
+  assert.ok(q1);
+
+  // Second restore while q1 is still unresolved -> supersedes q1 cleanly without 23505!
+  const second = await controlledRestore(t, db.pool);
+  await second.accept();
+  const h2 = await second.historyBinding();
+  await second.recovery.bindRestoredHistory(h2, async () => h2.observations);
+  const inv2 = await second.recovery.inventoryRestoredGitHub(plan, async () => observed);
+  await second.recovery.reviewRestoredGitHub({ inventoryDigest: inv2.inventoryDigest, quarantinedJobs: [jobId], acknowledgedUnmatchedIssues: [] });
+  await second.recovery.resume(second.hooks, second.manifest);
+
+  const { rows: qAll } = await db.pool.query<{ quarantine_id: string; superseded_at: Date | null }>("SELECT quarantine_id,superseded_at FROM birbcrew_ts.job_restore_quarantines WHERE job_id=$1 ORDER BY created_at", [jobId]);
+  assert.equal(qAll.length, 2);
+  assert.ok(qAll[0].superseded_at, "First unresolved quarantine must be marked superseded");
+  assert.equal(qAll[1].superseded_at, null);
+
+  // Owner resolves the active second quarantine -> displaced local recovery card is restored!
+  const owner = await enrolled(db.auth, db.key.ownerId);
+  const { rows: [qCardRow] } = await db.pool.query("SELECT body FROM birbcrew_ts.job_cards WHERE job_id=$1 AND closed_at IS NULL AND body->>'kind'='recovery'", [jobId]);
+  const qCard = recoveryCardSchema.parse(qCardRow.body);
+  assert.equal(qCard.operationId, qAll[1].quarantine_id);
+  const resolveCmd = randomUUID();
+  await db.auth.within(owner.header, (c, actor) => db.jobs.admit(c, actor, jobId, {
+    commandId: resolveCmd,
+    action: { kind: "resolveRecovery", disposition: "retain_uncertainty_and_stop", acknowledgePossibleDuplication: false,
+      cardId: qCard.cardId, version: qCard.version, operationId: qCard.operationId, evidenceDigest: qCard.evidenceDigest, jobRevision: qCard.jobRevision },
+  }));
+  const receipt = await db.store.transaction(c => new JobRecovery().resolve(c, { ownerId: db.key.ownerId, jobId, commandId: resolveCmd }));
+  assert.equal(receipt.outcome.kind, "applied");
+  const afterJob = await db.store.transaction(c => db.jobs.get(c, db.key.ownerId, jobId));
+  assert.equal(afterJob.execution.kind, "recovery_required");
+  assert.equal(afterJob.execution.operationId, localSegId, "Must restore displaced local recovery operationId");
+  const { rows: [localCardRow] } = await db.pool.query("SELECT body FROM birbcrew_ts.job_cards WHERE job_id=$1 AND closed_at IS NULL AND body->>'kind'='recovery'", [jobId]);
+  assert.ok(localCardRow, "Displaced local recovery card must be re-opened");
+  assert.equal(recoveryCardSchema.parse(localCardRow.body).operationId, localSegId);
 });

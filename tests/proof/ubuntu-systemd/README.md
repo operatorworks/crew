@@ -166,18 +166,19 @@ backup and transfers those records separately to the fresh target's owned
 read-only HTTPS fixture. Restored SQL has neither publication operation ID and
 has no third job. The target inventories this approved repository through the actual non-root CLI
 transport, persists four quarantine findings, and refuses Core and
-external-fence activation before operator review. It then exercises explicit
-operator `reviewRestoredGitHub`, activates the target with the implicated
-captured job placed in `recovery_required` quarantine while preserving the
-unrelated paused job, and confirms zero target remote writes. The host verifies
-that Source's actual Git refs and original PR records remain unchanged after
-target inspection and activation.
+external-fence activation before operator review. The updated variant script
+also implements explicit operator `reviewRestoredGitHub`, verifies the durable
+`job_restore_quarantines` linkage for the implicated job while confirming the
+unrelated paused job has no quarantine row, activates the target, and confirms
+zero target remote writes with unchanged Source refs and PR records (implemented
+and typechecked; full 3-VM QEMU qualification of the extended review/activation
+step has not yet been re-run on this branch).
 
-This variant exercises unknown post-backup remote observations and explicit
-operator quarantine review against a controlled loopback HTTPS fixture; live
-GitHub publication and reconciliation against a real disposable repository are
-validated separately (see `docs/native-clients.md`). Use each run's exact source
-hashes, scope and passing final record when reporting qualification.
+This variant targets unknown post-backup remote observations and explicit
+operator quarantine review against a controlled loopback HTTPS fixture; base-commit
+live GitHub publication, watch collection, and inventory validation are recorded
+separately (see `docs/native-clients.md`). Use each run's exact source hashes,
+scope and passing final record when reporting qualification.
 
 ## Image details
 

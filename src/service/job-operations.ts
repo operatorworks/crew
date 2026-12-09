@@ -565,8 +565,8 @@ export class JobOperations {
       if (!row.finalized) return { kind: "source_held" as const };
       return { kind: "source_finalized" as const, finalization: jobSourceFinalization.parse(row.source_finalization) };
     }
-    const observation = await this.acknowledgedResult(db, value, row.source_required === true);
-    if (observation) return { kind: "physically_retired" as const, observation };
+    const settled = await this.acknowledgedResult(db, value, row.source_required === true);
+    if (settled) return settled;
     return row.source_required === true ? { kind: "source_held" as const } : { kind: "physical_pending" as const };
   }
   private async acknowledgedResult(db: PoolClient, input: unknown, restoredSource = false) {
@@ -587,11 +587,15 @@ export class JobOperations {
     } else {
       const receipt = effectRetirement.parse(codingJson.read(row.effect_result_receipt));
       if (!retirementMatchesCompletion(effectCompletion.parse(saved.state), receipt)) throw refuse();
+      if (receipt.version !== 2) {
+        if (!restoredSource) return null;
+        return { kind: "source_acknowledged" as const, retirement: receipt };
+      }
       observed = effectsObservation.parse({ backend: receipt.retired.backend, attempt: receipt.retired.receipt });
     }
     if (!effectsObservationMatches(operationEffectAcknowledgment(saved), observed) ||
         observed.backend === "runtime" && observed.attempt.toolKind !== saved.kind) throw refuse();
-    return observed;
+    return { kind: "physically_retired" as const, observation: observed };
   }
   async acknowledgeResult(db: PoolClient, input: unknown) {
     const value = z.strictObject({ ownerId, observation: runtimeWorkspaceAttempt }).parse(input), observed = value.observation;
