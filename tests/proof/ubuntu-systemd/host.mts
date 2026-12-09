@@ -423,9 +423,11 @@ await assert.rejects(f.verifyOwner(${JSON.stringify(selected.installationId)},${
         await vm.fs.writeFile('/opt/crew-owned-proof/post-rpo-remote.json',remoteRecord);
         const inspected=await vm.exec([deployment.runtime+'/node','/opt/crew-owned-proof/restore-remote.mjs','target',liveTarget.operationId],{signal:AbortSignal.timeout(120000)});
         await writeFile(join(runDirectory,'restore-remote.log'),inspected.stdout+'\n'+inspected.stderr,{mode:0o600});assert.equal(inspected.exitCode,0,'Inspect restore-remote.log');
-        const schema=z.object({scope:z.literal('owned_controlled_remote_quarantine'),retainedJobPresent:z.literal(true),postRpoThirdJobAbsent:z.literal(true),
+        const schema=z.object({scope:z.literal('owned_controlled_remote_quarantine_and_review'),retainedJobPresent:z.literal(true),postRpoThirdJobAbsent:z.literal(true),
           postRpoOperationIdsAbsent:z.literal(true),sourceActualLocalPush:z.literal(true),sourceActualCliDraftPosts:z.literal(2),actualTargetCredentialUidCliReads:z.literal(true),
-          durableQuarantineIssues:z.literal(4),coreAndFenceActivationRefused:z.literal(true),restoreInhibitRetained:z.literal(true),targetRemoteWrites:z.literal(0),
+          durableQuarantineIssues:z.literal(4),coreAndFenceActivationRefused:z.literal(true),
+          explicitOperatorReviewActivated:z.literal(true),affectedJobQuarantined:z.literal(true),unrelatedJobPreserved:z.literal(true),
+          restoreInhibitRetained:z.literal(true),targetRemoteWrites:z.literal(0),
           remoteObservationUnchanged:z.literal(true),remoteRecordDigest:z.string().regex(/^[a-f0-9]{64}$/)});
         const observed=schema.parse(JSON.parse((await vm.fs.readFile('/opt/crew-owned-proof/restore-remote-evidence.json')).toString('utf8')));
         const verified=await source.vm.exec([deployment.runtime+'/node','/opt/crew-owned-proof/restore-remote.mjs','verify-source',liveGeneration??''],{signal:AbortSignal.timeout(30000)});

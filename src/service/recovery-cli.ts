@@ -15,7 +15,7 @@ export interface RecoveryOperator {
 const [command,modulePath,...args]=process.argv.slice(2);
 let operator:RecoveryOperator|undefined;
 try {
- if(!modulePath||!['initialize-fence','hold-for-restore','capture','verify','accept-restore','bind-restored-history','inventory-github','resume','status','maintenance-begin','maintenance-release','maintenance-status'].includes(command)) throw new Error('usage');
+ if(!modulePath||!['initialize-fence','hold-for-restore','capture','verify','accept-restore','bind-restored-history','inventory-github','review-github','resume','status','maintenance-begin','maintenance-release','maintenance-status'].includes(command)) throw new Error('usage');
  operator=(await import(pathToFileURL(resolve(modulePath)).href)).operator;
  if(!operator||!(operator.recovery instanceof InstallationRecovery)) throw new Error('operator');
  let receipt:unknown;
@@ -31,6 +31,8 @@ try {
  case 'bind-restored-history': if(args.length!==1) throw new Error('usage');receipt=await bindReferenceRestoredHistory(operator.recovery,args[0]);break;
  case 'inventory-github': if(args.length!==1||!operator.inspectGitHub)throw new Error('usage');
   receipt=await operator.recovery.inventoryRestoredGitHub(await readReferencePrivateJson(resolve(args[0])),operator.inspectGitHub);break;
+ case 'review-github': if(args.length!==1)throw new Error('usage');
+  receipt=await operator.recovery.reviewRestoredGitHub(await readReferencePrivateJson(resolve(args[0])));break;
  case 'resume': if(args.length>1) throw new Error('usage');await operator.recovery.resume(operator.hooks,args[0]?await readRecoveryManifest(resolve(args[0])):null);receipt={status:'active'};break;
  case 'status': {
   const status=await operator.recovery.status();const maxAgeHours=Number(args[0]);

@@ -565,16 +565,16 @@ export class JobOperations {
       if (!row.finalized) return { kind: "source_held" as const };
       return { kind: "source_finalized" as const, finalization: jobSourceFinalization.parse(row.source_finalization) };
     }
-    const observation = await this.acknowledgedResult(db, value);
+    const observation = await this.acknowledgedResult(db, value, row.source_required === true);
     if (observation) return { kind: "physically_retired" as const, observation };
     return row.source_required === true ? { kind: "source_held" as const } : { kind: "physical_pending" as const };
   }
-  private async acknowledgedResult(db: PoolClient, input: unknown) {
+  private async acknowledgedResult(db: PoolClient, input: unknown, restoredSource = false) {
     const value = scope.extend({ operationId: uuid }).parse(input);
     const saved = await this.read(db, value.ownerId, value.operationId);
     const refuse = () => new OperationRefused("operation_conflict");
     if (saved.jobId !== value.jobId || saved.generation !== value.generation) throw refuse();
-    if (saved.state.kind !== "completed" || "version" in saved.state && saved.state.version !== 2) return null;
+    if (saved.state.kind !== "completed" || "version" in saved.state && saved.state.version !== 2 && !restoredSource) return null;
     const { rows: [row] } = await db.query("SELECT runtime_result_receipt,effect_result_receipt FROM birbcrew_ts.job_operations WHERE owner_id=$1 AND operation_id=$2", [value.ownerId, value.operationId]);
     if (!row.runtime_result_receipt && !row.effect_result_receipt) return null;
     if (row.runtime_result_receipt && row.effect_result_receipt) throw refuse();

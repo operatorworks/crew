@@ -232,11 +232,16 @@ include <tunables/global>
     admin off
 }}
 {args.hostname} {{
-    reverse_proxy 127.0.0.1:8080 {{
-        flush_interval -1
-        transport http {{
-            dial_timeout 5s
+    handle /v1/* {{
+        reverse_proxy 127.0.0.1:8080 {{
+            flush_interval -1
+            transport http {{
+                dial_timeout 5s
+            }}
         }}
+    }}
+    handle {{
+        respond 404
     }}
 }}
 '''

@@ -28,7 +28,12 @@ sentinels = {
 }
 env.update(sentinels)
 with tempfile.TemporaryDirectory(prefix='crew-infra-fixture-') as directory:
-    root = Path(directory)
+    stage = Path(directory)
+    root = stage / 'infra/digitalocean'
+    pins_src = source.parent.parent / 'deploy/vm/pins.json'
+    pins_dst = stage / 'deploy/vm/pins.json'
+    pins_dst.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(pins_src, pins_dst)
     # Exclude any operator tfvars, local state, plans or backend metadata.
     for name in ('versions.tf', 'variables.tf', 'main.tf', 'outputs.tf', '.terraform.lock.hcl', 'tests/installation.tftest.hcl'):
         destination = root / name

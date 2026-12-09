@@ -3,6 +3,7 @@ import { githubRepositorySchema, githubBranchSchema } from "@birbcrew/client/con
 import { githubCompactPull, githubPrincipal, githubRepositoryFacts } from "./job-github-contract.ts";
 
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
+const uuid = z.uuid().overwrite(value => value.toLowerCase());
 export const recoveryGitHubReference = z.object({ ref: z.string().startsWith("refs/heads/codex/crew-").max(512),
   object: z.object({ type: z.literal("commit"), sha: z.string().regex(/^[a-f0-9]{40}$/) }) });
 export const recoveryGitHubMarker = z.strictObject({ jobId: z.uuid(), operationId: z.uuid() });
@@ -23,3 +24,20 @@ export const recoveryGitHubExpected = z.strictObject({ repository: githubReposit
 
 export const recoveryGitHubPlan = z.array(recoveryGitHubExpected).min(1).max(32)
   .refine(repositories => new Set(repositories.map(value => `${value.repository.owner}/${value.repository.name}`)).size === repositories.length);
+
+export const recoveryGitHubIssue = z.strictObject({
+  kind: z.enum(["branch", "pull"]),
+  identity: z.string().min(1).max(512),
+  reason: z.enum(["unknown_or_changed", "missing"]),
+  jobIds: z.array(uuid).max(4),
+});
+
+export const recoveryGitHubQuarantinedIssue = recoveryGitHubIssue.extend({
+  repository: githubRepositorySchema,
+});
+
+export const recoveryGitHubReviewInput = z.strictObject({
+  inventoryDigest: digest,
+  quarantinedJobs: z.array(uuid).max(1024).refine(ids => new Set(ids).size === ids.length),
+  acknowledgedUnmatchedIssues: z.array(recoveryGitHubQuarantinedIssue).max(12800),
+});

@@ -140,12 +140,35 @@ if(mode==='client'){
     const persisted=(await pool.query('SELECT github_inventories->-1 AS receipt FROM birbcrew_ts.recovery_runs WHERE generation=$1',[manifest.generation])).rows[0].receipt;
     assert.equal(persisted.repositories[0].issues.length,4);assert.equal(canonicalDigest(state),before);
     assert.deepEqual(api.failures,[]);assert(api.seen.length>0&&api.seen.every(value=>value.method==='GET'));
+    // Exercise explicit operator GitHub review and activation: quarantine only
+    // the affected captured job while preserving the unrelated paused job and
+    // leaving all remote refs/PRs untouched.
+    const unmatched=persisted.repositories[0].issues
+      .filter(item=>item.jobIds.includes(state.lostJob))
+      .map(item=>({...item,repository}));
+    assert.equal(unmatched.length,2);
+    const review=await recovery.reviewRestoredGitHub({
+      inventoryDigest:receipt.inventoryDigest,
+      quarantinedJobs:[state.retainedJob],
+      acknowledgedUnmatchedIssues:unmatched,
+    });
+    assert.equal(review.status,'reviewed');
+    await recovery.resume({reconcile:async()=>{}},manifest);
+    assert.equal((await recovery.status()).control.phase,'active');
+    assert.equal((await new FileRecoveryFence('/recovery-authority/fence').observeOwnership(manifest.installation)).phase,'active');
+    const affectedState=(await pool.query('SELECT state FROM birbcrew_ts.coding_jobs WHERE job_id=$1',[state.retainedJob])).rows[0].state;
+    assert.equal(affectedState.work,'blocked');assert.equal(affectedState.execution.kind,'recovery_required');
+    const unrelatedJob=transfer.jobs.find(job=>job.jobId!==state.retainedJob);assert(unrelatedJob);
+    const unrelatedState=(await pool.query('SELECT state FROM birbcrew_ts.coding_jobs WHERE job_id=$1',[unrelatedJob.jobId])).rows[0].state;
+    assert.equal(unrelatedState.desired,unrelatedJob.kind);assert.notEqual(unrelatedState.execution.kind,'recovery_required');
+    assert.equal(canonicalDigest(state),before);assert(api.seen.every(value=>value.method==='GET'));
     const inhibit=JSON.parse(await readFile('/var/lib/crew/backup-capture/inhibit','utf8'));assert.equal(inhibit.operationId,selection);
-    await writeFile(base+'/restore-remote-evidence.json',JSON.stringify({scope:'owned_controlled_remote_quarantine',
+    await writeFile(base+'/restore-remote-evidence.json',JSON.stringify({scope:'owned_controlled_remote_quarantine_and_review',
      retainedJobPresent:true,postRpoThirdJobAbsent:true,postRpoOperationIdsAbsent:true,sourceActualLocalPush:true,sourceActualCliDraftPosts:2,
-     actualTargetCredentialUidCliReads:true,durableQuarantineIssues:4,coreAndFenceActivationRefused:true,restoreInhibitRetained:true,
-     targetRemoteWrites:0,remoteObservationUnchanged:true,remoteRecordDigest:before}),{mode:0o600,flag:'wx',flush:true});
-    console.log(JSON.stringify({remoteQuarantine:true,targetHeld:true,targetRemoteWrites:0}));
+     actualTargetCredentialUidCliReads:true,durableQuarantineIssues:4,coreAndFenceActivationRefused:true,
+     explicitOperatorReviewActivated:true,affectedJobQuarantined:true,unrelatedJobPreserved:true,
+     restoreInhibitRetained:true,targetRemoteWrites:0,remoteObservationUnchanged:true,remoteRecordDigest:before}),{mode:0o600,flag:'wx',flush:true});
+    console.log(JSON.stringify({remoteQuarantine:true,explicitReviewActivated:true,targetRemoteWrites:0}));
    }finally{await api.close();}
   }else throw new Error('Unknown owned remote proof mode');
  }finally{await pool.end();}

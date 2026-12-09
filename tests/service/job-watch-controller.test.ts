@@ -5,6 +5,12 @@ import { JobWatchController } from "../../src/service/job-watch-controller.ts";
 import { BrokerClientRefused } from "../../src/service/job-broker-client.ts";
 import { brokerWatchTarget } from "../../src/service/job-watch-broker-contract.ts";
 import { JobWatch } from "../../src/service/job-watch.ts";
+import { JobPhysicalStarts } from "../../src/service/job-physical-start.ts";
+import { brokerRegistryIdentity } from "../../src/service/job-broker-process-contract.ts";
+import { brokerWatchClaim } from "../../src/service/job-watch-broker-contract.ts";
+import { canonicalDigest } from "../../src/service/canonical-json.ts";
+import { controlledRestore } from "./recovery-acceptance-fixture.ts";
+import { qualifyNativeCheckout, checkoutScenarios } from "./job-publication-checkout-fixture.ts";
 import { watchFixture } from "./job-watch-fixture.ts";
 import type { z } from "zod";
 
@@ -98,4 +104,53 @@ test("authenticated owner steering wakes a parked watch and makes coding work el
   const wake=await f.pool.query("SELECT revision FROM birbcrew_ts.job_watch_wakeups WHERE watch_id=$1",[f.key.watchId]);assert.equal(wake.rowCount,1);
   await f.store.transaction(db=>f.commands.applyMessage(db,{ownerId:f.key.ownerId,jobId:f.key.jobId,commandId}));
   assert.equal((await f.store.transaction(db=>f.jobs.get(db,f.key.ownerId,f.key.jobId))).work,"implementing");
+});
+
+test("installation restore retires fenced Source watch claims and resumes polling on the fresh broker",async t=>{
+  let exercised=false;
+  await qualifyNativeCheckout(t,checkoutScenarios[0],undefined,async({f,watch})=>{
+    exercised=true;
+    const watches=new JobWatch(),starts=new JobPhysicalStarts(f.pool);
+    const watchKey={ownerId:watch.ownerId,jobId:watch.jobId,watchId:watch.watchId};
+    await f.pool.query("UPDATE birbcrew_ts.job_watches SET next_poll_at=clock_timestamp()-interval '1 second' WHERE watch_id=$1",[watch.watchId]);
+    const reserved=await f.store.transaction(db=>watches.reserveRead(db,{...watchKey,purpose:"poll"}));
+    assert.equal(reserved.kind,"reserved");if(reserved.kind!=="reserved")assert.fail();
+    const {rows:[control]}=await f.pool.query<{installation_id:string;instance_id:string}>("SELECT installation_id,instance_id FROM birbcrew_ts.recovery_control WHERE singleton");
+    const target=brokerWatchTarget.parse({...watchKey,readId:reserved.read.readId,sequence:reserved.read.sequence,
+      requestDigest:reserved.read.requestDigest,registrationDigest:canonicalDigest(watch.registration)});
+    const sourceIdentity=brokerRegistryIdentity.parse({installationId:control.installation_id,instanceId:control.instance_id,policyDigest:"1".repeat(64)});
+    const claim=brokerWatchClaim.parse({version:1,target,identity:sourceIdentity,slot:0,epoch:1,nonce:"2".repeat(64),handleDigest:"3".repeat(64)});
+    assert.equal((await starts.claimWatchRead(claim)).kind,"claimed");
+
+    const restore=await controlledRestore(t,f.pool);await restore.accept();
+    const history=await restore.historyBinding();await restore.recovery.bindRestoredHistory(history,async()=>history.observations);
+    const repository=watch.registration.binding.repository;
+    const plan=[{repository,repositoryId:99,principalId:123,jobs:[{jobId:watch.jobId,branch:`codex/crew-${watch.jobId}`,commit:null,pulls:[]}]}];
+    await restore.recovery.inventoryRestoredGitHub(plan,async()=>({
+      repository:{id:99,full_name:"Acme/Widget",html_url:"https://github.com/Acme/Widget",default_branch:"main"},
+      principal:{id:123,login:"fixture-principal"},branches:[],pulls:[],
+    }));
+    await restore.recovery.resume(restore.hooks,restore.manifest);
+
+    // Source's reserved read was discarded and its fenced claim + read retirement digests were recorded.
+    const {rows:[readRow]}=await f.pool.query("SELECT state,retirement_digest FROM birbcrew_ts.job_watch_reads WHERE read_id=$1",[reserved.read.readId]);
+    assert.equal(readRow.state,"discarded");assert.match(readRow.retirement_digest,/^[a-f0-9]{64}$/);
+    const {rows:[claimRow]}=await f.pool.query("SELECT retired_at,certificate_digest FROM birbcrew_ts.job_watch_read_claims WHERE read_id=$1",[reserved.read.readId]);
+    assert.ok(claimRow.retired_at);assert.match(claimRow.certificate_digest,/^[a-f0-9]{64}$/);
+    assert.deepEqual(await f.store.transaction(db=>watches.retirementTargets(db,watchKey)),[]);
+
+    // Target's fresh broker can now reserve and claim a new watch read on the new target instance.
+    await f.pool.query("UPDATE birbcrew_ts.job_watches SET next_poll_at=clock_timestamp()-interval '1 second' WHERE watch_id=$1",[watch.watchId]);
+    const nextReserved=await f.store.transaction(db=>watches.reserveRead(db,{...watchKey,purpose:"poll"}));
+    assert.equal(nextReserved.kind,"reserved");if(nextReserved.kind!=="reserved")assert.fail();
+    const {rows:[targetCtrl]}=await f.pool.query<{installation_id:string;instance_id:string}>("SELECT installation_id,instance_id FROM birbcrew_ts.recovery_control WHERE singleton");
+    assert.notEqual(targetCtrl.instance_id,control.instance_id);
+    const freshTarget=brokerWatchTarget.parse({...watchKey,readId:nextReserved.read.readId,sequence:nextReserved.read.sequence,
+      requestDigest:nextReserved.read.requestDigest,registrationDigest:canonicalDigest(watch.registration)});
+    const decision=await starts.claimWatchRead(brokerWatchClaim.parse({version:1,target:freshTarget,
+      identity:{installationId:targetCtrl.installation_id,instanceId:targetCtrl.instance_id,policyDigest:"4".repeat(64)},
+      slot:0,epoch:1,nonce:"5".repeat(64),handleDigest:"6".repeat(64)}));
+    assert.equal(decision.kind,"claimed");
+  },{metadataBody:"Owned restore watch retirement fixture",minimalWatch:true});
+  assert.equal(exercised,true);
 });

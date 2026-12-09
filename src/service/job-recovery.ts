@@ -3,7 +3,7 @@ import { codingJson } from "./coding-json.ts";
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { z } from "zod";
-import { commandReceiptSchema, jobActionSchema, recoveryCardSchema } from "@birbcrew/client/contract";
+import { commandReceiptSchema, jobActionSchema, recoveryCardSchema, type Job } from "@birbcrew/client/contract";
 import { canonicalDigest } from "./canonical-json.ts";
 import { JobStore } from "./job-store.ts";
 import { JobOperations, OperationRefused, type JobOperation } from "./job-operations.ts";
@@ -18,6 +18,25 @@ import { closeOwnerInteractions } from "./job-owner-interactions.ts";
 import { recoveryResultFacts, JobRecoveryResults } from "./job-recovery-results.ts";
 import { JobLinkedResults } from "./job-linked-results.ts";
 import { JobPublicationConsent } from "./job-publication-consent.ts";
+import { recoveryGitHubQuarantinedIssue } from "./recovery-github-contract.ts";
+
+const restoreQuarantineRow = z.strictObject({
+  quarantineId: z.uuid(),
+  ownerId: z.string().min(1).max(256),
+  jobId: z.uuid(),
+  acceptanceKey: z.string().min(1).max(100),
+  inventoryDigest: z.string().regex(/^[a-f0-9]{64}$/),
+  reviewDigest: z.string().regex(/^[a-f0-9]{64}$/),
+  issues: z.array(recoveryGitHubQuarantinedIssue).min(1).max(12800),
+});
+async function restoreQuarantine(db: PoolClient, key: { ownerId: string; jobId: string }, quarantineId: string) {
+  const { rows: [row] } = await db.query(`SELECT quarantine_id AS "quarantineId",owner_id AS "ownerId",job_id AS "jobId",
+    acceptance_key AS "acceptanceKey",inventory_digest AS "inventoryDigest",review_digest AS "reviewDigest",issues,resolved_at AS "resolvedAt"
+    FROM birbcrew_ts.job_restore_quarantines WHERE owner_id=$1 AND job_id=$2 AND quarantine_id=$3`, [key.ownerId, key.jobId, quarantineId]);
+  if (!row) return null;
+  const { resolvedAt, ...fields } = row;
+  return { record: restoreQuarantineRow.parse({ ...fields, issues: codingJson.read(fields.issues) }), resolvedAt: resolvedAt as Date | null };
+}
 
 const executionScope = codingJobKey.extend({ generation: z.int().positive().max(Number.MAX_SAFE_INTEGER), workerId: z.uuid() });
 
@@ -80,6 +99,7 @@ export class JobRecovery {
       AND receipt->'outcome'->>'kind'='applied' LIMIT 1`, [key.ownerId, key.jobId, operationId]);
     if (retained && job.desired === "stopped") return null;
     const { rows: [operation] } = await db.query("SELECT operation_id FROM birbcrew_ts.job_operations WHERE owner_id=$1 AND job_id=$2 AND operation_id=$3", [key.ownerId, key.jobId, operationId]);
+    const quarantine = operation ? null : await restoreQuarantine(db, key, operationId);
     let evidenceDigest: string, attemptHandles: string[], partialEffect: string, verifiedResult = false;
     let linkedScope: Awaited<ReturnType<JobRecoveryResults["evidence"]>>["scope"] = null;
     if (operation) {
@@ -90,6 +110,12 @@ export class JobRecovery {
       partialEffect = "The operation outcome is unknown. It may have changed files or affected external services. No retry is authorized.";
       if (evidence.result) partialEffect = (evidence.adoptable ? "The execution backend verified this exact operation's result and that its work has stopped. Adopting records the result without repeating the operation." :
         "The retained result needs further recovery reconciliation before it can be adopted.") + " Escaped result preview:\n" + JSON.stringify(Array.from(recoveryResultFacts(evidence.result).result.text).slice(0, 800).join(""));
+    } else if (quarantine) {
+      if (quarantine.resolvedAt !== null) return null;
+      evidenceDigest = canonicalDigest(quarantine.record);
+      attemptHandles = quarantine.record.issues.slice(0, 24).map(item =>
+        `${item.repository.owner}/${item.repository.name}:${item.kind}:${item.identity}:${item.reason}`.slice(0, 256));
+      partialEffect = `Post-backup remote GitHub work (${quarantine.record.issues.length} observation${quarantine.record.issues.length === 1 ? "" : "s"}) was detected during installation restore. Remote branches and pull requests were preserved unchanged. Stop this job to retain uncertainty without modifying remote work.`;
     } else {
       const saved = await new JobModelSegments().get(db, { ownerId: key.ownerId, segmentId: operationId });
       if (saved.jobId !== key.jobId || !["reserved", "started", "abandoned"].includes(saved.state.kind)) throw new OperationRefused("operation_conflict");
@@ -152,9 +178,12 @@ export class JobRecovery {
     if (job.execution.kind !== "recovery_required" || job.execution.operationId !== action.operationId || card.operationId !== action.operationId ||
         card.version !== action.version || card.evidenceDigest !== action.evidenceDigest || card.jobRevision !== action.jobRevision || job.revision !== action.jobRevision) return reject("Recovery evidence or job revision changed");
     const { rowCount } = await db.query("SELECT 1 FROM birbcrew_ts.job_operations WHERE owner_id=$1 AND job_id=$2 AND operation_id=$3", [key.ownerId, key.jobId, action.operationId]);
+    const quarantine = rowCount ? null : await restoreQuarantine(db, key, action.operationId);
     const current = rowCount ? await new JobOperations().get(db, { ownerId: key.ownerId, operationId: action.operationId }) :
+      quarantine ? quarantine.record :
       await new JobModelSegments().get(db, { ownerId: key.ownerId, segmentId: action.operationId });
     const evidence = rowCount ? await new JobRecoveryResults().evidence(db, await new JobOperations().get(db, { ownerId: key.ownerId, operationId: action.operationId })) : null;
+    if (quarantine && quarantine.resolvedAt !== null) return reject("Recovery card closed or not found");
     if (current.jobId !== key.jobId || (evidence?.digest ?? canonicalDigest(current)) !== card.evidenceDigest) return reject("Recovery evidence changed");
     if(action.disposition==="authorize_linked_operation" || action.disposition==="authorize_new_publication") {
       const scope=evidence?.scope;
@@ -205,9 +234,20 @@ export class JobRecovery {
       return next;
     }
     if (action.disposition !== "retain_uncertainty_and_stop" || !card.dispositions.includes(action.disposition)) return reject("Disposition requires verified termination and result evidence");
-    // This records consent, not termination. Keep the uncertain journal entry,
-    // checkpoint, slot, and recovery execution state intact.
-    await this.jobs.transition(db, key.ownerId, key.jobId, { desired: "stopped", work: "blocked", execution: job.execution });
+    // This records consent, not termination. Keep any uncertain journal entry,
+    // checkpoint, slot, and recovery execution state intact. For a remote
+    // restore quarantine with no active execution or uncertain local work,
+    // settle directly to stopped without touching remote GitHub objects.
+    let nextExecution: Job["execution"] = job.execution;
+    if (quarantine) {
+      await db.query("UPDATE birbcrew_ts.job_restore_quarantines SET resolved_at=clock_timestamp(),resolution_command_id=$2 WHERE quarantine_id=$1 AND resolved_at IS NULL",
+        [quarantine.record.quarantineId, commandId]);
+      const { rowCount: remaining } = await db.query(`SELECT 1 FROM birbcrew_ts.job_executions WHERE job_id=$1 AND state->>'kind'<>'released'
+        UNION ALL SELECT 1 FROM birbcrew_ts.job_operations WHERE job_id=$1 AND state->>'kind' IN ('reserved','dispatched','uncertain')
+        UNION ALL SELECT 1 FROM birbcrew_ts.job_model_segments WHERE job_id=$1 AND state->>'kind' IN ('reserved','started') LIMIT 1`, [key.jobId]);
+      if (!remaining) nextExecution = { kind: "stopped" };
+    }
+    await this.jobs.transition(db, key.ownerId, key.jobId, { desired: "stopped", work: "blocked", execution: nextExecution });
     await db.query("UPDATE birbcrew_ts.job_cards SET closed_at=clock_timestamp() WHERE owner_id=$1 AND job_id=$2 AND card_id=$3", [key.ownerId, key.jobId, card.cardId]);
     const event = await this.jobs.append(db, key.ownerId, key.jobId, "owner", { kind: "card_closed", cardId: card.cardId, version: card.version, resolution: "stopped" });
     await db.query(`UPDATE birbcrew_ts.job_commands SET receipt=jsonb_set(receipt,'{outcome}',$3::jsonb) WHERE owner_id=$1 AND job_id=$2

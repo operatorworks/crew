@@ -15,8 +15,11 @@ import { fenceObservation } from './recovery-fence.ts';
 import { brokerPrivateRegistry } from './job-broker-history-contract.ts';
 import { runtimeRegistry } from './job-runtime-contract.ts';
 import { restoredHistorySelector } from './job-restored-history-contract.ts';
-import { recordRecoveryGitHubInventory, requireRecoveryGitHubInventory } from './recovery-github-store.ts';
+import { recordRecoveryGitHubInventory, recordRecoveryGitHubReview, requireRecoveryGitHubInventory, type RestoredGitHubActivation } from './recovery-github-store.ts';
 import type { recoveryGitHubPlan } from './recovery-github-contract.ts';
+import { cardIdSchema, operationIdSchema } from '@birbcrew/client/contract';
+import { JobStore } from './job-store.ts';
+import { JobRecovery } from './job-recovery.ts';
 export { RecoveryRefusedError } from './recovery-fence.ts';
 
 const id=z.uuid();
@@ -54,7 +57,7 @@ const restoredAuditId=`greatest(coalesce(pg_sequence_last_value(pg_get_serial_se
  * conversation before its grant (grants.ts). Memories need no such order: until this transaction
  * commits, any other write meets the barrier and fails, so a delete holding an entry's row lock
  * rolls back and releases it. */
-async function settleRestoredState(db:PoolClient,activate:()=>Promise<boolean>) {
+async function settleRestoredState(db:PoolClient,activate:()=>Promise<boolean>,restoration:{acceptanceKey:string;targetInstance:string;github:RestoredGitHubActivation}) {
  await db.query(`SELECT 1 FROM birbcrew_ts.conversations WHERE conversation_id IN
   (SELECT conversation_id FROM birbcrew_ts.tool_grants WHERE revoked_at IS NULL) ORDER BY conversation_id FOR UPDATE`);
  if(!await activate()) return;
@@ -64,6 +67,47 @@ async function settleRestoredState(db:PoolClient,activate:()=>Promise<boolean>) 
  await db.query("UPDATE birbcrew_ts.job_notification_deliveries SET status='cancelled',token=NULL,lease_id=NULL,lease_until=NULL WHERE status IN ('pending','sending')");
  await db.query("UPDATE birbcrew_ts.job_notification_attempts SET outcome='cancelled' WHERE outcome IS NULL");
  await db.query("DELETE FROM birbcrew_ts.device_pairings");
+ // Watch reads are read-only and Source is already physically fenced before
+ // activation. Discard any in-flight pre-restore reservation and retire prior
+ // fenced-instance claims so clean watches can resume on the fresh broker.
+ await db.query("UPDATE birbcrew_ts.job_watches SET active_read_id=NULL WHERE active_read_id IS NOT NULL");
+ await db.query("UPDATE birbcrew_ts.job_watch_reads SET state='discarded',completed_at=clock_timestamp() WHERE state='reserved'");
+ const {rows:fencedClaims}=await db.query<{read_id:string}>(`SELECT read_id FROM birbcrew_ts.job_watch_read_claims
+  WHERE retired_at IS NULL AND instance_id<>$1 ORDER BY read_id FOR UPDATE`,[restoration.targetInstance]);
+ for(const claim of fencedClaims){
+  const digest=createHash('sha256').update(`restore-fenced-watch-claim:${restoration.acceptanceKey}:${claim.read_id}`).digest('hex');
+  await db.query("UPDATE birbcrew_ts.job_watch_read_claims SET retired_at=clock_timestamp(),certificate_digest=$2 WHERE read_id=$1",[claim.read_id,digest]);
+ }
+ const {rows:unretiredReads}=await db.query<{read_id:string}>(`SELECT read_id FROM birbcrew_ts.job_watch_reads
+  WHERE state IN ('applied','discarded') AND retirement_digest IS NULL ORDER BY read_id FOR UPDATE`);
+ for(const read of unretiredReads){
+  const digest=createHash('sha256').update(`restore-fenced-watch-read:${restoration.acceptanceKey}:${read.read_id}`).digest('hex');
+  await db.query("UPDATE birbcrew_ts.job_watch_reads SET retirement_digest=$2 WHERE read_id=$1",[read.read_id,digest]);
+ }
+ // Apply reviewed post-RPO remote GitHub quarantines atomically before any
+ // consumer starts. Unrelated jobs remain untouched and eligible to resume.
+ if(restoration.github.quarantined.length){
+  if(!restoration.github.inventoryDigest||!restoration.github.reviewDigest)throw new RecoveryRefusedError('Keep the restore held; remote GitHub review digest is missing.');
+  const jobs=new JobStore(),jobRecovery=new JobRecovery();
+  for(const item of restoration.github.quarantined){
+   const quarantineId=operationIdSchema.parse(randomUUID());
+   const job=await jobs.get(db,item.ownerId,item.jobId,true);
+   await db.query(`INSERT INTO birbcrew_ts.job_restore_quarantines(quarantine_id,owner_id,job_id,acceptance_key,inventory_digest,review_digest,issues)
+    VALUES($1,$2,$3,$4,$5,$6,$7::jsonb)`,
+    [quarantineId,item.ownerId,item.jobId,restoration.acceptanceKey,restoration.github.inventoryDigest,restoration.github.reviewDigest,JSON.stringify(item.issues)]);
+   await db.query(`UPDATE birbcrew_ts.job_watch_findings SET active_cycle_id=NULL WHERE watch_id IN
+    (SELECT watch_id FROM birbcrew_ts.job_watches WHERE owner_id=$1 AND job_id=$2) AND active_cycle_id IS NOT NULL`,[item.ownerId,item.jobId]);
+   await db.query(`UPDATE birbcrew_ts.job_watch_cycles SET state='cancelled',finished_at=COALESCE(finished_at,clock_timestamp())
+    WHERE watch_id IN (SELECT watch_id FROM birbcrew_ts.job_watches WHERE owner_id=$1 AND job_id=$2) AND state IN ('queued','running','cancel_requested')`,[item.ownerId,item.jobId]);
+   await db.query(`UPDATE birbcrew_ts.job_watches SET lifecycle=CASE WHEN lifecycle='open' THEN 'stopped' ELSE lifecycle END,
+    active_read_id=NULL,active_cycle_id=NULL,coalesce_due_at=NULL,retry_due_at=NULL,budget_reset_at=NULL WHERE owner_id=$1 AND job_id=$2`,[item.ownerId,item.jobId]);
+   const {rows:openCards}=await db.query<{card_id:string;version:number}>(`UPDATE birbcrew_ts.job_cards SET closed_at=clock_timestamp()
+    WHERE owner_id=$1 AND job_id=$2 AND closed_at IS NULL AND body->>'kind'='recovery' RETURNING card_id,version`,[item.ownerId,item.jobId]);
+   for(const card of openCards)await jobs.append(db,item.ownerId,item.jobId,'system',{kind:'card_closed',cardId:cardIdSchema.parse(card.card_id),version:card.version,resolution:'expired'});
+   await jobs.transition(db,item.ownerId,item.jobId,{desired:job.desired,work:'blocked',execution:{kind:'recovery_required',operationId:quarantineId}});
+   await jobRecovery.open(db,{ownerId:item.ownerId,jobId:item.jobId});
+  }
+ }
  await changeDelegationControl(db,{commandId:randomUUID(),expectedRevision:(await controlState(db)).revision,scope:{kind:'global'},
   enabled:false,actor:'recovery',reason:'restored installation activation'});
  await db.query("UPDATE birbcrew_ts.profiles SET child_target_active='{}' WHERE child_target_seal->>'mode'='named'");
@@ -134,6 +178,15 @@ export class InstallationRecovery {
    if(!current||current.record.history.kind!=='bound'||(await this.status()).control.phase!=='restored')
     throw new RecoveryRefusedError('Keep the restore held; bind captured history before remote inventory.');
    return recordRecoveryGitHubInventory(this.pool,current.key,input,inspect);
+  });
+ }
+ async reviewRestoredGitHub(input:unknown) {
+  return this.operation(async()=>{
+   await this.requireAcceptanceOperator();
+   const current=await this.currentAcceptance();
+   if(!current||current.record.history.kind!=='bound'||(await this.status()).control.phase!=='restored')
+    throw new RecoveryRefusedError('Keep the restore held; bind captured history before reviewing remote inventory.');
+   return recordRecoveryGitHubReview(this.pool,current.key,input);
   });
  }
  async bindRestoredHistory(input:{key:string;binding:z.infer<typeof acceptedRestoreHistory>},
@@ -353,10 +406,12 @@ export class InstallationRecovery {
   if(c.phase==='restored'&&(!manifest||manifest.generation!==c.generation||manifest.installation!==c.installation)) throw new Error('Restored instance requires its manifest');
   await this.fence.verifyActivation(c.installation,c.instance,c.generation);
   await hooks.reconcile(manifest);
+  let restoration:{acceptanceKey:string;targetInstance:string;github:RestoredGitHubActivation}|undefined;
   if(c.phase==='restored'){
    const current=await this.currentAcceptance();
    if(!current)throw new RecoveryRefusedError('Keep the restore held; accepted restore is missing.');
-   await requireRecoveryGitHubInventory(this.pool,current.key);
+   const github=await requireRecoveryGitHubInventory(this.pool,current.key);
+   restoration={acceptanceKey:current.key,targetInstance:c.instance,github};
   }
   await this.fence.activate(c.installation,c.instance,c.generation);
   const db=await this.pool.connect();
@@ -364,7 +419,10 @@ export class InstallationRecovery {
    await db.query('BEGIN');
    await db.query("SET LOCAL lock_timeout='10s'");
    const activate=async()=>Boolean((await db.query(`UPDATE birbcrew_ts.recovery_control SET phase='active',generation=NULL WHERE singleton AND instance_id=$1 AND generation=$2`,[c.instance,c.generation])).rowCount);
-   if(c.phase==='restored') await settleRestoredState(db,activate); else await activate();
+   if(c.phase==='restored'){
+    if(!restoration)throw new RecoveryRefusedError('Keep the restore held; accepted restore is missing.');
+    await settleRestoredState(db,activate,restoration);
+   } else await activate();
    await db.query('COMMIT');
   } catch(e) {await db.query('ROLLBACK');throw e;} finally {db.release();}
  }
