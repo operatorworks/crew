@@ -82,6 +82,7 @@ physicalStartConsumers.add(canonical(join(root, 'tests/service/job-push-read-cla
 physicalStartConsumers.add(canonical(join(root, 'tests/service/job-publication-metadata-fixture.ts')));
 physicalStartConsumers.add(canonical(join(root, 'tests/service/job-metadata-readback-sql-fixture.ts')));
 physicalStartConsumers.add(canonical(join(root, 'tests/proof/broker-qualified-history.mts')));
+physicalStartConsumers.add(canonical(join(root, 'tests/proof/job-followup.mts')));
 const brokerPublicationScopeModule = canonical(join(root, 'src/service/job-broker-publication-scopes.ts'));
 const brokerPublicationScopeConsumers = new Set(['src/service/job-broker.ts'].map(path => canonical(join(root, path))));
 brokerPublicationScopeConsumers.add(brokerStateModule);

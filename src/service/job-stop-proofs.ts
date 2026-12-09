@@ -3,7 +3,7 @@ import { z } from "zod";
 import { jobActionSchema } from "@birbcrew/client/contract";
 import { canonicalDigest } from "./canonical-json.ts";
 import { codingJobKey } from "./job-workflow-protocol.ts";
-import { JobStore } from "./job-store.ts";
+import { JobStore, jobRestoreQuarantined } from "./job-store.ts";
 import { OperationRefused } from "./job-operations.ts";
 import { effectsCleanup } from "./job-effects-contract.ts";
 import { recoveryCleanupPreparation } from "./job-recovery-cleanups.ts";
@@ -20,13 +20,30 @@ export class JobStopProofs {
   private readonly jobs = new JobStore();
   async consent(db: PoolClient, input: unknown) {
     const key = codingJobKey.parse(input), job = await this.jobs.get(db, key.ownerId, key.jobId, true);
-    if (job.desired !== "stopped" || job.execution.kind !== "recovery_required") return null;
+    if (job.desired !== "stopped") return null;
+    let targetOperationId: string;
+    if (job.execution.kind === "recovery_required") {
+      targetOperationId = job.execution.operationId;
+    } else if (job.execution.kind === "stopping") {
+      // A resolved restore quarantine with an unreleased execution transitions
+      // to `stopping`; honor its applied Stop consent while still requiring
+      // zero active quarantine and the normal termination/release proofs.
+      if (await jobRestoreQuarantined(db, key.jobId)) return null;
+      const { rows: [resolved] } = await db.query<{ quarantineId: string; commandId: string }>(`SELECT quarantine_id AS "quarantineId",resolution_command_id AS "commandId"
+        FROM birbcrew_ts.job_restore_quarantines
+        WHERE owner_id=$1 AND job_id=$2 AND resolved_at IS NOT NULL AND superseded_at IS NULL
+        ORDER BY resolved_at DESC LIMIT 1`, [key.ownerId, key.jobId]);
+      if (!resolved) return null;
+      targetOperationId = resolved.quarantineId;
+    } else {
+      return null;
+    }
     const { rows: [row] } = await db.query(`SELECT payload,command_id FROM birbcrew_ts.job_commands WHERE owner_id=$1 AND job_id=$2
       AND payload->>'kind'='resolveRecovery' AND payload->>'disposition'='retain_uncertainty_and_stop'
-      AND payload->>'operationId'=$3 AND receipt->'outcome'->>'kind'='applied' ORDER BY admission_sequence DESC LIMIT 1`, [key.ownerId, key.jobId, job.execution.operationId]);
+      AND payload->>'operationId'=$3 AND receipt->'outcome'->>'kind'='applied' ORDER BY admission_sequence DESC LIMIT 1`, [key.ownerId, key.jobId, targetOperationId]);
     if (!row) return null;
     const action = jobActionSchema.parse(row.payload);
-    if (action.kind !== "resolveRecovery" || action.disposition !== "retain_uncertainty_and_stop" || action.operationId !== job.execution.operationId) throw new OperationRefused("operation_conflict");
+    if (action.kind !== "resolveRecovery" || action.disposition !== "retain_uncertainty_and_stop" || action.operationId !== targetOperationId) throw new OperationRefused("operation_conflict");
     return z.uuid().parse(row.command_id);
   }
   async get(db: PoolClient, input: unknown) {

@@ -1,5 +1,45 @@
 -- Explicit operator review of quarantined post-backup GitHub observations and
 -- durable per-job quarantine holds applied atomically on restore activation.
+
+-- Enforce the 8 MiB size bound per appended inventory rather than cumulatively
+-- across the append-only history so repeated re-inventories cannot wedge a held restore.
+DO $$
+DECLARE constraint_name text;
+BEGIN
+  FOR constraint_name IN
+    SELECT con.conname
+    FROM pg_constraint con
+    JOIN pg_class rel ON rel.oid=con.conrelid
+    JOIN pg_namespace ns ON ns.oid=rel.relnamespace
+    WHERE ns.nspname='birbcrew_ts' AND rel.relname='recovery_runs' AND con.contype='c'
+      AND pg_get_constraintdef(con.oid) LIKE '%github_inventories%'
+  LOOP
+    EXECUTE format('ALTER TABLE birbcrew_ts.recovery_runs DROP CONSTRAINT %I', constraint_name);
+  END LOOP;
+END $$;
+ALTER TABLE birbcrew_ts.recovery_runs
+  ADD CONSTRAINT recovery_runs_github_inventories_array CHECK(jsonb_typeof(github_inventories)='array');
+
+CREATE OR REPLACE FUNCTION birbcrew_ts.protect_recovery_github_inventory() RETURNS trigger
+LANGUAGE plpgsql SET search_path=pg_catalog,birbcrew_ts,pg_temp AS $$
+DECLARE control birbcrew_ts.recovery_control;
+BEGIN
+  IF TG_OP='UPDATE' AND NEW.github_inventories=OLD.github_inventories THEN RETURN NEW; END IF;
+  IF TG_OP='INSERT' AND NEW.github_inventories='[]'::jsonb THEN RETURN NEW; END IF;
+  IF NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname=session_user AND rolsuper) THEN
+    RAISE EXCEPTION 'Remote recovery inventory requires the operator session' USING ERRCODE='42501';
+  END IF;
+  SELECT * INTO STRICT control FROM birbcrew_ts.recovery_control WHERE singleton FOR UPDATE;
+  IF TG_OP<>'UPDATE' OR control.phase<>'restored' OR control.generation IS DISTINCT FROM NEW.generation
+    OR jsonb_array_length(NEW.github_inventories)<>jsonb_array_length(OLD.github_inventories)+1
+    OR NEW.github_inventories-(jsonb_array_length(NEW.github_inventories)-1)<>OLD.github_inventories
+    OR NEW.github_inventories->-1->>'acceptanceKey' IS DISTINCT FROM control.accepted_restore_key
+    OR octet_length((NEW.github_inventories->-1)::text)>8388608 THEN
+    RAISE EXCEPTION 'Remote recovery inventory requires an append on its held target' USING ERRCODE='23514';
+  END IF;
+  RETURN NEW;
+END $$;
+
 CREATE TABLE birbcrew_ts.recovery_github_reviews (
   review_id bigserial PRIMARY KEY,
   generation uuid NOT NULL REFERENCES birbcrew_ts.recovery_runs(generation),

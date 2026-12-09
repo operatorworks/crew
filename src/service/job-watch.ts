@@ -5,7 +5,7 @@ import { z } from "zod";
 import { githubRepositorySchema,jobCardSchema } from "@birbcrew/client/contract";
 import { canonicalDigest } from "./canonical-json.ts";
 import { codingJson } from "./coding-json.ts";
-import { JobStore } from "./job-store.ts";
+import { JobStore, jobRestoreQuarantined } from "./job-store.ts";
 import { enqueueJobNotification } from "./job-notifications.ts";
 import { OperationRefused } from "./job-operations.ts";
 import { codingJobKey } from "./job-workflow-protocol.ts";
@@ -221,7 +221,7 @@ export class JobWatch {
   }
   async register(db: PoolClient, input: unknown) {
     const key = codingJobKey.parse(input);
-    if ((await db.query<{ q: boolean }>("SELECT birbcrew_ts.job_restore_quarantined($1) AS q", [key.jobId])).rows[0]?.q) return null;
+    if (await jobRestoreQuarantined(db, key.jobId)) return null;
     const { rows: [row] } = await db.query<{ registration: unknown }>("SELECT birbcrew_ts.job_watch_registration($1,$2) AS registration", [key.ownerId, key.jobId]);
     if (row.registration === null) return null;
     const registration = jobWatchRegistration.parse(row.registration), registrationDigest = canonicalDigest(registration);
@@ -443,6 +443,11 @@ export class JobWatch {
     const read = await this.read(db,{...key,readId});
     if(read.state!=="applied" || read.purpose!=="repair_dispatch" || read.completedAt===null || Date.parse(read.completedAt)<Date.parse(cause.at) ||
       read.headSha!==watch.headSha || read.remoteLifecycle!=="open" || read.sequence!==watch.readSequence || watch.activeReadId!==null)return {kind:"fresh_read_required"} as const;
+    const { rowCount: foreignClaim } = await db.query(
+      `SELECT 1 FROM birbcrew_ts.job_watch_read_claims claim
+       WHERE claim.read_id=$1 AND claim.instance_id<>(SELECT instance_id FROM birbcrew_ts.recovery_control WHERE singleton)
+       LIMIT 1`, [readId]);
+    if (foreignClaim) return { kind: "fresh_read_required" } as const;
     const {rows:findings} = await db.query<{key_digest:string}>(`SELECT key_digest FROM birbcrew_ts.job_watch_findings
       WHERE watch_id=$1 AND resolution='pending' AND active_cycle_id IS NULL AND classification IN ('feedback','failed_ci') LIMIT 1`,[watch.watchId]);
     if(!findings.length && !owner){

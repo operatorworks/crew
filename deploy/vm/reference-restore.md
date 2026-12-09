@@ -337,10 +337,11 @@ before activating the external fence or SQL timeline.
 
 When `inventory-github` reports `status: "quarantined"` (post-recovery-point
 unknown branches/PRs or missing expected remote objects), standard output
-remains a non-sensitive summary (`status`, `repositories`, `inventoryDigest`).
+remains a non-sensitive summary (`status`, `repositories`, `inventoryDigest`,
+plus `reviewDraftWritten: true` when the optional output path is used).
 Pass an optional private Root-owned output path as the final argument to
 `inventory-github` to write the exact `requiredReview` draft atomically with
-mode `0600`:
+mode `0600` (no draft file is written when `status` is `"recorded"`):
 
 ```sh
 node /opt/crew/releases/COMMIT/src/service/recovery-cli.ts \
@@ -386,9 +387,10 @@ node /opt/crew/releases/COMMIT/src/service/recovery-cli.ts \
 ```
 
 Only `rolsuper` may insert an immutable review row into
-`birbcrew_ts.recovery_github_reviews`, and any newer `github_inventories`
-receipt with a different content digest invalidates prior reviews (identical
-re-observations reuse the matching review digest).
+`birbcrew_ts.recovery_github_reviews`. Starting any new `inventory-github`
+attempt durably invalidates prior approval, so a quarantined re-inventory must
+be reviewed and submitted again before `resume` even when the resulting
+inventory digest is unchanged.
 
 When `resume` activates a reviewed quarantined restore:
 - Each implicated captured job receives an immutable `job_restore_quarantines`

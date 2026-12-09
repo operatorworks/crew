@@ -295,11 +295,16 @@ export const operator = {
   const missingCaddyDigest = JSON.parse(spawnSync("/bin/bash", [checkHostSh, "--staged"], { env: { ...process.env, CREW_CHECK_ROOT: root }, encoding: "utf8" }).stdout);
   assert.equal(missingCaddyDigest.checks.caddy_config_allowlist_and_sse.ok, false);
 
-  // Comment-only Caddyfile must fail check-host even if substrings appear in comments.
-  await writeFile(join(root, "etc/crew/public/Caddyfile"),
-    "# admin off handle /v1/* reverse_proxy 127.0.0.1:8080 flush_interval -1 respond 404\ncrew.example.com {\n  reverse_proxy 127.0.0.1:8080\n}\n", { mode: 0o644 });
+  // Comment-only Caddyfile must fail check-host on rendered comparison even when its digest is recorded in deployment.json.
+  const commentOnlyCaddy = "# admin off handle /v1/* reverse_proxy 127.0.0.1:8080 flush_interval -1 respond 404\ncrew.example.com {\n  reverse_proxy 127.0.0.1:8080\n}\n";
+  await writeFile(join(root, "etc/crew/public/Caddyfile"), commentOnlyCaddy, { mode: 0o644 });
+  const depCommentCaddy = JSON.parse(JSON.stringify(depNow));
+  depCommentCaddy.managedFiles["etc/crew/public/Caddyfile"] = createHash("sha256").update(commentOnlyCaddy).digest("hex");
+  await writeFile(join(root, "var/lib/crew/deployment.json"), JSON.stringify(depCommentCaddy, null, 2) + "\n", { mode: 0o644 });
   const badCaddy = JSON.parse(spawnSync("/bin/bash", [checkHostSh, "--staged"], { env: { ...process.env, CREW_CHECK_ROOT: root }, encoding: "utf8" }).stdout);
   assert.equal(badCaddy.checks.caddy_config_allowlist_and_sse.ok, false);
+  assert.equal(badCaddy.checks.caddy_config_allowlist_and_sse.detail.digestMatched, true);
+  assert.equal(badCaddy.checks.caddy_config_allowlist_and_sse.detail.renderedMatched, false);
 
   // Empty JSON deployment manifest must fail both deployment_manifest AND pinned_gh_binary.
   await writeFile(join(root, "var/lib/crew/deployment.json"), "{}\n", { mode: 0o644 });

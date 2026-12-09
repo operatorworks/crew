@@ -182,3 +182,8 @@ export class JobStore {
     return next;
   }
 }
+
+export async function jobRestoreQuarantined(db: PoolClient, jobId: string): Promise<boolean> {
+  const { rows: [row] } = await db.query<{ q: boolean }>("SELECT birbcrew_ts.job_restore_quarantined($1) AS q", [jobId]);
+  return row?.q === true;
+}

@@ -275,8 +275,7 @@ include <tunables/global>
 
 
 def build_deployment_manifest(installation_id: str, hostname: str, commit: str, release: Path, runtime: Path,
-                              managed_digests: dict[str, str], *, services_activated: bool = False,
-                              runtime_qualified: bool = False) -> dict:
+                              managed_digests: dict[str, str]) -> dict:
     """Single deployment.json builder shared by install.py and rollback.py."""
     release_path, runtime_path = release_paths(commit)
     tools = {name: file_digest(runtime / name) for name in expected_runtime_binaries(release)}
@@ -290,9 +289,17 @@ def build_deployment_manifest(installation_id: str, hostname: str, commit: str, 
         'runtime': str(runtime_path),
         'tools': tools,
         'managedFiles': dict(managed_digests),
-        'servicesActivated': services_activated,
-        'runtimeQualified': runtime_qualified,
+        'servicesActivated': False,
+        'runtimeQualified': False,
     }
+
+
+def write_deployment_manifest(root: Path, manifest: dict) -> None:
+    """Validate and atomically persist var/lib/crew/deployment.json with parent directory fsync."""
+    validated = validate_deployment_manifest(manifest)
+    ensure_protected_directory(root, 'var/lib/crew', create=True)
+    write_atomic(root / 'var/lib/crew/deployment.json', (json.dumps(validated, sort_keys=True, indent=2) + '\n').encode())
+    sync_dir(root / 'var/lib/crew')
 
 
 def validate_deployment_manifest(data: object) -> dict:
@@ -350,9 +357,11 @@ if __name__ == '__main__':
             raise SystemExit(str(exc))
     elif len(sys.argv) == 3 and sys.argv[1] == '--runtime-binaries':
         print(json.dumps(expected_runtime_binaries(Path(sys.argv[2]))))
+    elif len(sys.argv) == 2 and sys.argv[1] == '--native-helpers':
+        print(json.dumps(list(NATIVE_HELPER_BINARIES)))
     elif len(sys.argv) == 4 and sys.argv[1] == '--write-release-marker':
         write_release_marker(Path(sys.argv[2]), sys.argv[3])
     elif len(sys.argv) == 5 and sys.argv[1] == '--write-runtime-marker':
         write_runtime_marker(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4])
     else:
-        raise SystemExit('Usage: release_layout.py {--print-paths DEPLOYMENT_JSON|--runtime-binaries RELEASE|--write-release-marker RELEASE COMMIT|--write-runtime-marker RUNTIME RELEASE COMMIT}')
+        raise SystemExit('Usage: release_layout.py {--print-paths DEPLOYMENT_JSON|--runtime-binaries RELEASE|--native-helpers|--write-release-marker RELEASE COMMIT|--write-runtime-marker RUNTIME RELEASE COMMIT}')

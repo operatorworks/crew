@@ -4,7 +4,7 @@ import { codingJson } from "./coding-json.ts";
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { z } from "zod";
-import { JobStore } from "./job-store.ts";
+import { JobStore, jobRestoreQuarantined } from "./job-store.ts";
 import { JobOperations, OperationRefused } from "./job-operations.ts";
 import { recoveryCleanupEvidence, recoveryCleanupPreparation, recoveryCleanupArtifact, prepareRecoveryCleanup, finalizeRecoveryCleanup } from "./job-recovery-cleanups.ts";
 import { effectsCleanup } from "./job-effects-contract.ts";
@@ -112,7 +112,7 @@ export class JobExecutions {
       await this.operations.quiesce(db, { ownerId: value.ownerId, jobId: value.jobId, generation: prior.generation, termination: prior.state.termination });
       return { kind: "releasing", execution: prior } as const;
     }
-    if ((await db.query<{ q: boolean }>("SELECT birbcrew_ts.job_restore_quarantined($1) AS q", [value.jobId])).rows[0]?.q)
+    if (await jobRestoreQuarantined(db, value.jobId))
       return { kind: "parked" } as const;
     if (prior?.state.kind === "active") {
       await this.operations.currentGeneration(db, { ...value, generation: prior.generation }); await this.assigned(db, prior);

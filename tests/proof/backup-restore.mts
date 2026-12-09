@@ -1,13 +1,8 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import test from "node:test";
 import { recoveryCardSchema } from "@birbcrew/client/contract";
 import { githubCompactPullFor } from "../../src/service/job-github-contract.ts";
-import { InstallationMaintenance } from "../../src/service/installation-maintenance.ts";
 import { JobCommands } from "../../src/service/job-commands.ts";
 import { JobExecutions } from "../../src/service/job-executions.ts";
 import { JobPublication } from "../../src/service/job-publication.ts";
@@ -16,18 +11,16 @@ import { sha256 } from "../../src/service/device-auth.ts";
 import { controllerFixture } from "../service/job-controller-fixtures.ts";
 import { enrolled } from "../service/native-fixtures.ts";
 import { controlledRestore } from "../service/recovery-acceptance-fixture.ts";
-import { buildFakeRelease, rollbackPy, writeFakeDeployment } from "../service/vm-release-fixture.ts";
 
 /** End-to-end local restore proof covering device/invitation invalidation,
  * post-RPO GitHub review & quarantine, unrelated-job admission while quarantined,
- * owner Stop resolution, and rollback schema-downgrade refusal.
+ * and owner Stop resolution.
  * (Workspace file byte/inode preservation across kernel reboots is verified
- * separately by the Gondolin cold-workspace proof and Ubuntu VM drill.) */
-test("local restore drill covers revoked devices, post-RPO GitHub quarantine, unrelated-job admission, owner Stop, and rollback refusal", async t => {
+ * separately by the Gondolin cold-workspace proof and Ubuntu VM drill;
+ * rollback schema-downgrade checks are owned by tests/service/vm-rollback.test.ts.) */
+test("local restore drill covers revoked devices, post-RPO GitHub quarantine, unrelated-job admission, and owner Stop", async t => {
   const f = await controllerFixture(t);
   await f.controller().tick(f.key, f.context);
-  const workDir = await mkdtemp(join(tmpdir(), "crew-backup-restore-proof-"));
-  t.after(() => rm(workDir, { recursive: true, force: true }));
 
   // 1. Bind job 1 to a GitHub repository; create job 2 as an unrelated clean job.
   const repository = { host: "github.com" as const, owner: "owned-fixture", name: "repository" };
@@ -48,11 +41,7 @@ test("local restore drill covers revoked devices, post-RPO GitHub quarantine, un
     await f.jobs.transition(db, f.key.ownerId, unrelatedJobId, { desired: "running", work: "implementing", execution: clean.execution });
   });
 
-  // 2. Create a pending device invitation and exercise maintenance hold/release.
-  const maintenance = new InstallationMaintenance(f.pool);
-  const holdId = randomUUID();
-  assert.equal((await maintenance.begin({ holdId, purpose: "backup" })).phase, "held");
-  assert.equal((await maintenance.release(holdId)).phase, "open");
+  // 2. Create a pending device invitation before restore.
   const unusedInvite = await f.store.transaction(db => f.auth.invitation(db, f.key.ownerId));
 
   // 3. Perform controlled restore (accept -> bind history).
@@ -131,17 +120,4 @@ test("local restore drill covers revoked devices, post-RPO GitHub quarantine, un
   assert.equal(resolvedQ.resolution_command_id, resolveCmd);
   assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_cards WHERE job_id=$1 AND closed_at IS NULL AND body->>'kind'='recovery'", [f.key.jobId])).rows[0].n, 0,
     "Recovery card must be closed after owner Stop");
-
-  // 9. Verify rollback compatibility check refuses an older release missing the latest applied schema.
-  const { rows: appliedRows } = await f.pool.query<{ version: number }>("SELECT version FROM birbcrew_ts.schema_versions ORDER BY version");
-  const applied = appliedRows.map(r => r.version);
-  const stagingRoot = join(workDir, "rollback-root");
-  const cur = "1".repeat(40), old = "2".repeat(40);
-  await buildFakeRelease(stagingRoot, cur, applied);
-  await buildFakeRelease(stagingRoot, old, applied.slice(0, -1));
-  await writeFakeDeployment(stagingRoot, cur);
-  const check = spawnSync("/usr/bin/python3", [rollbackPy, "check",
-    "--root", stagingRoot, "--target-commit", old, "--applied-schemas", applied.join(",")], { encoding: "utf8" });
-  assert.equal(check.status, 2);
-  assert.equal(JSON.parse(check.stdout).reason, "incompatible_schema_versions");
 });

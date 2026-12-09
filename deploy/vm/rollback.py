@@ -34,6 +34,7 @@ from release_layout import (
     validate_deployment_manifest,
     validate_managed_relative_path,
     write_atomic,
+    write_deployment_manifest,
     write_managed_file,
 )
 from service_inventory import installed_inventory, stopped_units
@@ -42,6 +43,14 @@ SYSTEM_BIN_DIRS = {Path('/bin').resolve(), Path('/usr/bin').resolve(), Path('/sb
 NON_RESTARTABLE_ROLES = {'maintenance', 'operator'}
 ALLOWED_PG_QUERY_PARAMS = {'host', 'port', 'user', 'dbname', 'sslmode'}
 INHIBIT_REL = 'var/lib/crew/rollback/inhibit'
+PHASE_COMMIT = {
+    'prepared': 'from',
+    'aborted': 'from',
+    'cutover_started': 'either',
+    'cutover_published': 'to',
+    'services_activated': 'to',
+    'completed': 'to',
+}
 
 
 class RollbackExecutionError(RuntimeError):
@@ -239,11 +248,15 @@ def render_target_plan(root: Path, deployment: dict, target_commit: str, target_
 
 
 def switch_staged_units(root: Path, deployment: dict, target_commit: str, target_release: Path, target_runtime: Path,
-                        previous_managed: dict[str, str] | None = None) -> tuple[dict, dict, list[str]]:
+                        previous_managed: dict[str, str] | None = None,
+                        rendered: tuple[dict, dict, dict] | None = None) -> tuple[dict, dict, list[str]]:
     source_managed = previous_managed if previous_managed is not None else deployment.get('managedFiles', {})
-    planned, next_manifest, target_inventory = render_target_plan(
-        root, deployment, target_commit, target_release, target_runtime, source_managed,
-    )
+    if rendered is not None:
+        planned, next_manifest, target_inventory = rendered
+    else:
+        planned, next_manifest, target_inventory = render_target_plan(
+            root, deployment, target_commit, target_release, target_runtime, source_managed,
+        )
     # Preflight EVERY target parent directory and source-only orphan BEFORE
     # mutating disk; refuse cutover if a source-only systemd unit has local drift.
     for relative in planned:
@@ -295,29 +308,56 @@ def switch_staged_units(root: Path, deployment: dict, target_commit: str, target
         if directory.is_dir() and not directory.is_symlink():
             sync_dir(directory)
 
-    ensure_protected_directory(root, 'var/lib/crew', create=True)
-    write_atomic(root / 'var/lib/crew/deployment.json', (json.dumps(next_manifest, sort_keys=True, indent=2) + '\n').encode())
-    sync_dir(root / 'var/lib/crew')
+    write_deployment_manifest(root, next_manifest)
     return next_manifest, target_inventory, removed_orphans
 
 
-def set_rollback_inhibit(root: Path, rollback_id: str) -> None:
-    """Persist durable reboot-safe startup inhibit guard before stopping writers."""
+def operator_paths(root: Path, commit: str) -> tuple[Path, Path]:
+    """Resolve the release directory and runtime node path for an installed commit under root."""
+    rel_abs, rt_abs = release_paths(commit)
+    return root / rel_abs.relative_to('/'), root / rt_abs.relative_to('/') / 'node'
+
+
+def _rollback_base(root: Path) -> Path:
     ensure_protected_directory(root, 'var/lib/crew', create=True)
     rollback_base = root / 'var/lib/crew/rollback'
     if rollback_base.is_symlink():
         raise ValueError('Rollback record directory cannot be a symbolic link')
     rollback_base.mkdir(exist_ok=True, mode=0o700)
+    return rollback_base
+
+
+def read_rollback_inhibit(root: Path) -> str | None:
+    inhibit = root / INHIBIT_REL
+    if inhibit.is_symlink():
+        raise ValueError('Rollback inhibit marker cannot be a symbolic link')
+    if not inhibit.exists():
+        return None
+    if not inhibit.is_file():
+        raise ValueError('Rollback inhibit marker is not a regular file')
+    return inhibit.read_text().strip()
+
+
+def set_rollback_inhibit(root: Path, rollback_id: str) -> None:
+    """Persist durable reboot-safe startup inhibit guard owned by rollback_id."""
+    existing_owner = read_rollback_inhibit(root)
+    if existing_owner is not None and existing_owner != rollback_id:
+        raise ValueError(f'Rollback inhibit is already owned by another rollback ({existing_owner})')
+    rollback_base = _rollback_base(root)
     write_atomic(root / INHIBIT_REL, (rollback_id + '\n').encode(), 0o600)
     sync_dir(rollback_base)
     sync_dir(root / 'var/lib/crew')
 
 
-def clear_rollback_inhibit(root: Path) -> None:
+def clear_rollback_inhibit(root: Path, rollback_id: str) -> None:
+    existing_owner = read_rollback_inhibit(root)
+    if existing_owner is None:
+        return
+    if existing_owner != rollback_id:
+        raise ValueError(f'Rollback inhibit is owned by another rollback ({existing_owner})')
     inhibit = root / INHIBIT_REL
-    if inhibit.exists() and not inhibit.is_symlink():
-        inhibit.unlink()
-        sync_dir(inhibit.parent)
+    inhibit.unlink()
+    sync_dir(inhibit.parent)
 
 
 def run_recovery_cli(node: Path, release: Path, command: str, operator_module: Path, *cli_args: str) -> dict:
@@ -366,29 +406,27 @@ def load_existing_rollback_record(root: Path, rollback_id: str, deployment: dict
     stop_services = existing.get('sourceStopServices')
     if not isinstance(stop_services, list) or not stop_services:
         raise ValueError('Existing execute rollback record is missing sourceStopServices')
-    if phase in {'prepared', 'aborted'}:
-        commit_ok = (current_commit == from_commit)
-    elif phase == 'cutover_started':
-        commit_ok = current_commit in {from_commit, to_commit}
-    elif phase in {'cutover_published', 'services_activated', 'completed'}:
-        commit_ok = (current_commit == to_commit)
-    else:
-        commit_ok = False
-    if not commit_ok:
+    binding = PHASE_COMMIT.get(phase)
+    if binding is None:
+        raise ValueError(f'Unknown rollback phase in manifest: {phase}')
+    allowed_commits = {
+        'from': {from_commit},
+        'to': {to_commit},
+        'either': {from_commit, to_commit},
+    }[binding]
+    if current_commit not in allowed_commits:
         raise ValueError('Existing rollback phase does not match installed deployment commit')
     return manifest_path, existing
 
 
 def _init_rollback_dir(root: Path, rollback_id: str) -> Path:
-    ensure_protected_directory(root, 'var/lib/crew', create=True)
-    rollback_base = root / 'var/lib/crew/rollback'
-    if rollback_base.is_symlink():
-        raise ValueError('Rollback record directory cannot be a symbolic link')
-    rollback_base.mkdir(exist_ok=True, mode=0o700)
+    rollback_base = _rollback_base(root)
     manifest_dir = rollback_base / rollback_id
     if manifest_dir.is_symlink():
         raise ValueError('Rollback manifest directory cannot be a symbolic link')
     manifest_dir.mkdir(exist_ok=True, mode=0o700)
+    sync_dir(rollback_base)
+    sync_dir(root / 'var/lib/crew')
     return manifest_dir / 'manifest.json'
 
 
@@ -411,13 +449,11 @@ def create_stage_record(root: Path, rollback_id: str, deployment: dict, target_c
     manifest_path = _init_rollback_dir(root, rollback_id)
     record = _base_rollback_record(rollback_id, deployment, target_commit, compat, 'stage')
     write_rollback_record(manifest_path, record)
-    sync_dir(root / 'var/lib/crew/rollback')
-    sync_dir(root / 'var/lib/crew')
     return manifest_path, record
 
 
 def create_execute_record(root: Path, rollback_id: str, deployment: dict, target_commit: str, compat: dict,
-                          *, stop_services: list[str], source_timers: list[str],
+                          *, stop_services: list[str], extra_units: list[str], source_timers: list[str],
                           active_services: list[str], active_timers: list[str]) -> tuple[Path, dict]:
     if not stop_services:
         raise ValueError('Rollback execute record requires a non-empty sourceStopServices list')
@@ -427,27 +463,29 @@ def create_execute_record(root: Path, rollback_id: str, deployment: dict, target
         'phase': 'prepared',
         'maintenanceHoldId': str(uuid.uuid4()),
         'sourceStopServices': list(stop_services),
+        'extraUnits': list(extra_units),
         'sourceTimers': list(source_timers),
         'activeServicesBeforeStop': list(active_services),
         'activeTimersBeforeStop': list(active_timers),
         'sourceManagedFiles': dict(deployment['managedFiles']),
     }
     write_rollback_record(manifest_path, record)
-    sync_dir(root / 'var/lib/crew/rollback')
-    sync_dir(root / 'var/lib/crew')
     return manifest_path, record
 
 
-def stop_and_verify_writers(systemctl: Path, operator_node: Path, operator_release: Path,
+def stop_and_verify_writers(root: Path, systemctl: Path, operator_node: Path, operator_release: Path,
                             operator_module: Path, target_release: Path, rollback_id: str,
                             hold_id: str, manifest_path: Path, record: dict,
                             extra_units: list[str] | None = None) -> None:
-    """Acquire/confirm maintenance hold, stop all recorded (plus target-union) timers/writers, and re-verify live schemas."""
+    """Acquire/confirm maintenance hold, publish reboot inhibit, stop all writers, and re-verify live schemas."""
     stop_all: list[str] = []
     for unit in [*record['sourceTimers'], *record['sourceStopServices'], *(extra_units or [])]:
         if unit not in stop_all:
             stop_all.append(unit)
+    # Acquire or confirm the rollback hold BEFORE publishing the host reboot
+    # inhibit so a competing rollback rejected by the DB cannot touch inhibit.
     run_recovery_cli(operator_node, operator_release, 'maintenance-begin', operator_module, hold_id, 'rollback')
+    set_rollback_inhibit(root, rollback_id)
     to_stop: list[str] = []
     for unit in stop_all:
         props = subprocess.check_output(
@@ -566,10 +604,11 @@ def main() -> None:
                 return
             if record['phase'] != 'prepared':
                 raise ValueError(f'Cannot abort rollback after cutover started (phase={record["phase"]})')
-            orig_release_abs, orig_runtime_abs = release_paths(record['fromCommit'])
-            operator_release = root / orig_release_abs.relative_to('/')
-            operator_node = root / orig_runtime_abs.relative_to('/') / 'node'
-            clear_rollback_inhibit(root)
+            operator_release, operator_node = operator_paths(root, record['fromCommit'])
+            status = run_recovery_cli(operator_node, operator_release, 'maintenance-status', args.operator_module)
+            if status.get('phase') == 'held' and status.get('holdId') != record['maintenanceHoldId']:
+                raise ValueError('Cannot abort while another maintenance hold owns the installation')
+            clear_rollback_inhibit(root, rollback_id)
             start_units = [*reversed(record.get('activeServicesBeforeStop', [])), *record.get('activeTimersBeforeStop', [])]
             start_and_verify_units(args.systemctl, start_units)
             reconcile_hold_release(operator_node, operator_release, args.operator_module, record['maintenanceHoldId'])
@@ -628,13 +667,10 @@ def main() -> None:
         if existing is not None:
             manifest_path, record = existing
             original_from_commit = record['fromCommit']
-            orig_release_abs, orig_runtime_abs = release_paths(original_from_commit)
-            operator_release = root / orig_release_abs.relative_to('/')
-            operator_node = root / orig_runtime_abs.relative_to('/') / 'node'
+            operator_release, operator_node = operator_paths(root, original_from_commit)
         else:
             original_from_commit = from_commit
-            operator_release = current_release
-            operator_node = root / deployment['runtime'].lstrip('/') / 'node'
+            operator_release, operator_node = operator_paths(root, original_from_commit)
             applied = query_applied_schemas_operator(operator_node, operator_release, args.operator_module)
             compat = check_compatibility(operator_release, target_release, applied)
             if not compat['compatible']:
@@ -649,8 +685,10 @@ def main() -> None:
                 if missing:
                     raise ValueError(f'Requested --units omits required inventory writers: {", ".join(missing)}')
                 stop_services = requested
+                explicit_extra_units = [u for u in requested if u not in required_services]
             else:
                 stop_services = required_services
+                explicit_extra_units = []
             active_services_now = [
                 svc for svc in stop_services
                 if svc not in non_restartable
@@ -662,7 +700,7 @@ def main() -> None:
             ]
             manifest_path, record = create_execute_record(
                 root, rollback_id, deployment, args.target_commit, compat,
-                stop_services=stop_services, source_timers=source_timers,
+                stop_services=stop_services, extra_units=explicit_extra_units, source_timers=source_timers,
                 active_services=active_services_now, active_timers=active_timers_now,
             )
 
@@ -691,18 +729,17 @@ def main() -> None:
         try:
             if record['phase'] in {'prepared', 'cutover_started'}:
                 verify_runtime_binaries(target_release, target_runtime, args.target_commit)
-                # Persist durable reboot-safe inhibit guard BEFORE stopping writers.
-                set_rollback_inhibit(root, rollback_id)
+                source_managed = record.get('sourceManagedFiles') or deployment['managedFiles']
+                target_rendered = render_target_plan(
+                    root, deployment, args.target_commit, target_release, target_runtime, source_managed,
+                )
                 extra_target_units: list[str] = []
                 if record['phase'] == 'cutover_started':
-                    _, target_preview_manifest, target_preview_inv = render_target_plan(
-                        root, deployment, args.target_commit, target_release, target_runtime,
-                        record.get('sourceManagedFiles') or deployment['managedFiles'],
-                    )
+                    _, target_preview_manifest, target_preview_inv = target_rendered
                     t_svcs, t_timers, _ = inventory_services_and_timers(target_preview_inv, target_preview_manifest['managedFiles'])
                     extra_target_units = [*t_timers, *t_svcs]
                 stop_and_verify_writers(
-                    args.systemctl, operator_node, operator_release, args.operator_module,
+                    root, args.systemctl, operator_node, operator_release, args.operator_module,
                     target_release, rollback_id, hold_id, manifest_path, record,
                     extra_units=extra_target_units,
                 )
@@ -712,33 +749,33 @@ def main() -> None:
 
                 next_deployment, target_inventory, removed = switch_staged_units(
                     root, deployment, args.target_commit, target_release, target_runtime,
-                    previous_managed=record.get('sourceManagedFiles'),
+                    previous_managed=source_managed, rendered=target_rendered,
                 )
                 record['phase'] = 'cutover_published'
                 write_rollback_record(manifest_path, record)
             elif record['phase'] == 'cutover_published':
                 next_deployment = deployment
                 target_inventory = installed_inventory(next_deployment, root=root)
-            elif record['phase'] == 'services_activated':
+            else:
+                # PHASE_COMMIT guarantees the only remaining non-terminal phase is services_activated.
                 next_deployment = deployment
                 target_inventory = None
-            else:
-                raise RuntimeError(f'Unexpected rollback phase: {record["phase"]}')
 
             if record['phase'] == 'cutover_published':
                 apparmor_profile = root / 'etc/apparmor.d/crew-rootlesskit'
                 if args.apparmor_parser.is_file() and apparmor_profile.is_file():
                     subprocess.run([str(args.apparmor_parser), '-r', str(apparmor_profile)], check=True, timeout=60)
-                clear_rollback_inhibit(root)
+                clear_rollback_inhibit(root, rollback_id)
                 subprocess.run([str(args.systemctl), 'daemon-reload'], check=True, timeout=60)
 
                 assert target_inventory is not None
                 target_services, target_timers, target_non_restartable = inventory_services_and_timers(target_inventory, next_deployment['managedFiles'])
                 active_service_set = set(record.get('activeServicesBeforeStop', []))
                 target_service_set = set(target_services)
+                explicit_extra_set = set(record.get('extraUnits', []))
                 extra_active_services = [
                     u for u in record.get('activeServicesBeforeStop', [])
-                    if u not in target_service_set and u not in target_non_restartable
+                    if u in explicit_extra_set and u not in target_service_set and u not in target_non_restartable
                 ]
                 start_services = [
                     unit for unit in reversed(target_services)
@@ -750,9 +787,7 @@ def main() -> None:
 
                 activated = bool(start_units)
                 next_deployment['servicesActivated'] = activated
-                ensure_protected_directory(root, 'var/lib/crew', create=True)
-                write_atomic(root / 'var/lib/crew/deployment.json', (json.dumps(next_deployment, sort_keys=True, indent=2) + '\n').encode())
-                sync_dir(root / 'var/lib/crew')
+                write_deployment_manifest(root, next_deployment)
                 record['phase'] = 'services_activated'
                 record['restartedServices'] = start_services
                 record['restartedTimers'] = timers_to_restart

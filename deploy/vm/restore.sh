@@ -9,8 +9,17 @@
 set -Eeuo pipefail
 ACTION="${1:-}"
 shift || true
-DEPLOYMENT="${CREW_DEPLOYMENT_FILE:-/var/lib/crew/deployment.json}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+case "$ACTION" in
+  prepare|bind-history)
+    # restore-target.py always reads the canonical /var/lib/crew/deployment.json;
+    # resolve its release path from the same canonical manifest.
+    DEPLOYMENT="/var/lib/crew/deployment.json"
+    ;;
+  *)
+    DEPLOYMENT="${CREW_DEPLOYMENT_FILE:-/var/lib/crew/deployment.json}"
+    ;;
+esac
 read -r RELEASE RUNTIME < <(/usr/bin/python3 -I "$SCRIPT_DIR/release_layout.py" --print-paths "$DEPLOYMENT")
 case "$ACTION" in
   prepare)

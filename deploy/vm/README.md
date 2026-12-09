@@ -227,16 +227,18 @@ deadline. Caddy listens publicly; the gateway listens on loopback port 8080.
   `user@2001.service`, `crew-caddy.service`, and timers), re-verifies live
   schemas on the same operator database (exiting `2` with
   `held_refused_after_stop`, `rollbackId`, and `maintenanceHoldId` if a late
-  migration landed), preflights managed paths, renders managed units to memory
+  migration landed — recover a `prepared` record from that refusal by running
+  `deploy/vm/rollback.sh abort --root / --rollback-id <uuid> --operator-module /etc/crew/restore-operator.mjs`
+  to clear the inhibit, restart the source units, and release the hold),
+  preflights managed paths, renders managed units to memory
   before writing and removing verified orphans, reloads AppArmor, restarts only
   previously active non-maintenance target services and timers and waits for
   active readiness, then releases the hold. If `execute` is interrupted mid-cutover
   or during post-cutover activation, inspect `rollbackId` from the failure JSON
   stderr or `/var/lib/crew/rollback/<id>/manifest.json` and re-run `execute` with
   that exact `--rollback-id` to resume safely and release the original hold.
-  `check`, `stage`, and stubbed `execute` are covered by
-  `tests/service/vm-rollback.test.ts`; the schema-refusal `check` gate is also
-  exercised in `tests/proof/backup-restore.mts`.
+  `check`, `stage`, `execute`, and `abort` are covered by
+  `tests/service/vm-rollback.test.ts`.
 - `deploy/vm/backup.sh` and `deploy/vm/restore.sh` provide operator wrappers
   around `reference-capture-cli.ts`, `restore-target.py`, and `recovery-cli.ts`.
 

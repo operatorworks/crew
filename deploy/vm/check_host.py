@@ -158,17 +158,21 @@ def main() -> None:
 
         safe_probe('caddy_live_allowlist_and_gateway', live_caddy_probe)
 
-        exec_uid = 2001
-        exec_account = 'crew-execution'
-        exec_unit = 'user@2001.service'
-        if deployment:
-            try:
-                inv = installed_inventory(deployment, root=root)
-                exec_uid = int(inv['execution']['uid'])
-                exec_account = str(inv['execution']['account'])
-                exec_unit = str(inv['execution']['systemUnit'])
-            except Exception:
-                pass
+        exec_uid: int | None = None
+        exec_account: str | None = None
+        exec_unit: str | None = None
+
+        def inventory_probe():
+            nonlocal exec_uid, exec_account, exec_unit
+            if not deployment:
+                return False, 'deployment_missing'
+            inv = installed_inventory(deployment, root=root)
+            exec_uid = int(inv['execution']['uid'])
+            exec_account = str(inv['execution']['account'])
+            exec_unit = str(inv['execution']['systemUnit'])
+            return True, {'executionAccount': exec_account, 'executionUid': exec_uid, 'executionUnit': exec_unit}
+
+        safe_probe('service_inventory', inventory_probe)
 
         safe_probe('kernel_landlock', lambda: (
             'landlock' in (lsm := Path('/sys/kernel/security/lsm').read_text().strip()).split(','),
@@ -181,50 +185,55 @@ def main() -> None:
             None,
         ))
         safe_probe('dedicated_accounts', lambda: (
-            subprocess.run(['/usr/bin/python3', '-I', str(SCRIPT_DIR / 'accounts.py'), '--root', str(root)],
+            subprocess.run(['/usr/bin/python3', '-I', str(SCRIPT_DIR / 'accounts.py'), '--root', str(root), '--verify-installed'],
                            capture_output=True, text=True, timeout=30).returncode == 0,
             None,
         ))
 
-        # Check rootless Docker under execution UID and worker socket denial
-        sock_path = f'/run/user/{exec_uid}/docker.sock'
-        sock = Path(sock_path)
-        if sock.exists():
-            safe_probe('rootless_docker_socket', lambda: (
-                stat.S_ISSOCK((st := sock.stat()).st_mode) and st.st_uid == exec_uid and (st.st_mode & 0o007) == 0,
-                None,
-            ))
-            safe_probe('worker_denied_docker_socket', lambda: (
-                subprocess.run(
-                    ['/usr/sbin/runuser', '--user', 'crew-worker', '--', '/usr/bin/python3', '-I', '-c',
-                     f'import socket,sys\ns=socket.socket(socket.AF_UNIX)\ntry:\n s.connect({sock_path!r});sys.exit(2)\nexcept PermissionError:\n sys.exit(0)'],
-                    capture_output=True, text=True, timeout=15,
-                ).returncode == 0,
-                None,
-            ))
-
-            def docker_info_probe():
-                if not deployment:
-                    return False, 'deployment_missing'
-                info = subprocess.run(
-                    ['/usr/sbin/runuser', '--user', exec_account, '--', deployment['runtime'] + '/docker',
-                     '-H', f'unix://{sock_path}', 'info', '--format', '{{json .}}'],
-                    capture_output=True, text=True, timeout=30,
-                )
-                if info.returncode != 0:
-                    return False, 'docker_info_failed'
-                parsed = json.loads(info.stdout)
-                sec = parsed.get('SecurityOptions', [])
-                ok = (any('rootless' in s for s in sec)
-                      and parsed.get('CgroupDriver') == 'systemd'
-                      and str(parsed.get('CgroupVersion')) == '2')
-                return ok, {'cgroupDriver': parsed.get('CgroupDriver'), 'cgroupVersion': parsed.get('CgroupVersion')}
-
-            safe_probe('rootless_docker_cgroup_and_rootless', docker_info_probe)
+        # Check rootless Docker under inventory-declared execution UID and worker socket denial
+        if exec_uid is None or exec_account is None:
+            record('rootless_docker_socket', False, 'inventory_unavailable')
+            record('worker_denied_docker_socket', False, 'inventory_unavailable')
+            record('rootless_docker_cgroup_and_rootless', False, 'inventory_unavailable')
         else:
-            record('rootless_docker_socket', False, 'socket_missing')
-            record('worker_denied_docker_socket', False, 'socket_missing')
-            record('rootless_docker_cgroup_and_rootless', False, 'socket_missing')
+            sock_path = f'/run/user/{exec_uid}/docker.sock'
+            sock = Path(sock_path)
+            if sock.exists():
+                safe_probe('rootless_docker_socket', lambda: (
+                    stat.S_ISSOCK((st := sock.stat()).st_mode) and st.st_uid == exec_uid and (st.st_mode & 0o007) == 0,
+                    None,
+                ))
+                safe_probe('worker_denied_docker_socket', lambda: (
+                    subprocess.run(
+                        ['/usr/sbin/runuser', '--user', 'crew-worker', '--', '/usr/bin/python3', '-I', '-c',
+                         f'import socket,sys\ns=socket.socket(socket.AF_UNIX)\ntry:\n s.connect({sock_path!r});sys.exit(2)\nexcept PermissionError:\n sys.exit(0)'],
+                        capture_output=True, text=True, timeout=15,
+                    ).returncode == 0,
+                    None,
+                ))
+
+                def docker_info_probe():
+                    if not deployment:
+                        return False, 'deployment_missing'
+                    info = subprocess.run(
+                        ['/usr/sbin/runuser', '--user', exec_account, '--', deployment['runtime'] + '/docker',
+                         '-H', f'unix://{sock_path}', 'info', '--format', '{{json .}}'],
+                        capture_output=True, text=True, timeout=30,
+                    )
+                    if info.returncode != 0:
+                        return False, 'docker_info_failed'
+                    parsed = json.loads(info.stdout)
+                    sec = parsed.get('SecurityOptions', [])
+                    ok = (any('rootless' in s for s in sec)
+                          and parsed.get('CgroupDriver') == 'systemd'
+                          and str(parsed.get('CgroupVersion')) == '2')
+                    return ok, {'cgroupDriver': parsed.get('CgroupDriver'), 'cgroupVersion': parsed.get('CgroupVersion')}
+
+                safe_probe('rootless_docker_cgroup_and_rootless', docker_info_probe)
+            else:
+                record('rootless_docker_socket', False, 'socket_missing')
+                record('worker_denied_docker_socket', False, 'socket_missing')
+                record('rootless_docker_cgroup_and_rootless', False, 'socket_missing')
 
         # Fail on ANY non-loopback TCP listener outside explicitly public ports (22, 80, 443)
         # so PostgreSQL (5432), Gateway (8080), and all Temporal service/membership ports stay loopback-only.
@@ -251,6 +260,8 @@ def main() -> None:
 
         # Recursively verify /etc/crew and private file ownership and modes (excluding /etc/crew/public)
         def private_config_probe():
+            if exec_account is None:
+                return False, 'inventory_unavailable'
             etc_crew = root / 'etc/crew'
             bad_files = []
             try:
@@ -301,6 +312,8 @@ def main() -> None:
         safe_probe('private_config_permissions', private_config_probe)
 
         def delegation_probe():
+            if exec_unit is None:
+                return False, 'inventory_unavailable'
             deleg = subprocess.run(['/usr/bin/systemctl', 'show', exec_unit, '--property=DelegateControllers', '--value'],
                                    capture_output=True, text=True, timeout=15)
             controllers = set(deleg.stdout.split()) if deleg.returncode == 0 else set()

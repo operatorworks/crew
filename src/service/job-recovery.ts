@@ -5,7 +5,7 @@ import type { PoolClient } from "pg";
 import { z } from "zod";
 import { cardIdSchema, commandReceiptSchema, jobActionSchema, jobSchema, operationIdSchema, recoveryCardSchema, type Job } from "@birbcrew/client/contract";
 import { canonicalDigest } from "./canonical-json.ts";
-import { JobStore } from "./job-store.ts";
+import { JobStore, jobRestoreQuarantined } from "./job-store.ts";
 import { JobOperations, OperationRefused, type JobOperation } from "./job-operations.ts";
 import { JobModelSegments } from "./job-model-segments.ts";
 import { JobWatch } from "./job-watch.ts";
@@ -61,10 +61,10 @@ function truncateUtf8(text: string, maxBytes: number): string {
   return out;
 }
 
-/** Shared selection rule for an unsettled local holding operation (dispatched or
- * uncertain without a linked successor) or unsettled/abandoned model segment,
- * preferring a displaced operation ID when still eligible. */
-export async function recoverableLocalOperationId(db: PoolClient, key: { ownerId: string; jobId: string }, preferredId: string | null = null): Promise<string | null> {
+/** Select an unsettled local holding operation (dispatched or uncertain without
+ * a linked successor) or unsettled/abandoned model segment, preferring a
+ * displaced operation ID when still eligible. */
+async function recoverableLocalOperationId(db: PoolClient, key: { ownerId: string; jobId: string }, preferredId: string | null = null): Promise<string | null> {
   const { rows: [row] } = await db.query<{ id: string }>(`SELECT id FROM (
       SELECT operation_id AS id, CASE WHEN operation_id=$3 THEN 0 ELSE 1 END AS prio, created_at
         FROM birbcrew_ts.job_operations
@@ -134,7 +134,8 @@ async function loadRecoveryTarget(db: PoolClient, key: { ownerId: string; jobId:
     };
   }
   const saved = await new JobModelSegments().get(db, { ownerId: key.ownerId, segmentId: operationId });
-  if (strictState && (saved.jobId !== key.jobId || !["reserved", "started", "abandoned"].includes(saved.state.kind))) {
+  if (saved.jobId !== key.jobId) throw new OperationRefused("operation_conflict");
+  if (strictState && !["reserved", "started", "abandoned"].includes(saved.state.kind)) {
     throw new OperationRefused("operation_conflict");
   }
   return { kind: "segment", open: true, saved, evidenceDigest: canonicalDigest(saved) };
@@ -222,7 +223,7 @@ export class JobRecovery {
   async confirmStop(db: PoolClient, input: unknown) {
     const scope = executionScope.parse(input), key = { ownerId: scope.ownerId, jobId: scope.jobId };
     const job = await this.jobs.get(db, key.ownerId, key.jobId, true), execution = await new JobExecutions().get(db, key);
-    if ((await db.query<{ q: boolean }>("SELECT birbcrew_ts.job_restore_quarantined($1) AS q", [key.jobId])).rows[0]?.q) {
+    if (await jobRestoreQuarantined(db, key.jobId)) {
       throw new OperationRefused("recovery_required");
     }
     if (!execution || execution.generation !== scope.generation || execution.workerId !== scope.workerId || execution.state.kind !== "released") throw new OperationRefused("recovery_required");
@@ -325,8 +326,7 @@ export class JobRecovery {
         card.version !== action.version || card.evidenceDigest !== action.evidenceDigest || card.jobRevision !== action.jobRevision || job.revision !== action.jobRevision) return reject("Recovery evidence or job revision changed");
     const target = await loadRecoveryTarget(db, key, action.operationId, false);
     if (!target.open) return reject("Recovery card closed or not found");
-    const targetJobId = target.kind === "quarantine" ? target.quarantine.record.jobId : target.saved.jobId;
-    if (targetJobId !== key.jobId || target.evidenceDigest !== card.evidenceDigest) return reject("Recovery evidence changed");
+    if (target.evidenceDigest !== card.evidenceDigest) return reject("Recovery evidence changed");
     const quarantine = target.kind === "quarantine" ? target.quarantine : null;
     const evidence = target.kind === "operation" ? target.evidence : null;
     if(action.disposition==="authorize_linked_operation" || action.disposition==="authorize_new_publication") {

@@ -26,6 +26,7 @@ from release_layout import (
     render_managed_files,
     sync_dir,
     validate_hostname,
+    write_deployment_manifest,
     write_managed_file,
     write_release_marker,
     write_runtime_marker,
@@ -150,8 +151,7 @@ def main():
     manifest = build_deployment_manifest(
         str(args.installation_id), args.hostname, args.commit, release, runtime, managed_digests,
     )
-    write_managed_file(root, 'var/lib/crew/deployment.json', (json.dumps(manifest, sort_keys=True, indent=2) + '\n').encode())
-    sync_dir(root / 'var/lib/crew')
+    write_deployment_manifest(root, manifest)
     print(json.dumps({'applicationCommit': args.commit, 'servicesActivated': False, 'runtimeQualified': False}))
 
 

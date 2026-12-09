@@ -6,6 +6,7 @@ import { nativeDatabase, enrolled } from "./native-fixtures.ts";
 import { controlledRestore } from "./recovery-acceptance-fixture.ts";
 import { ownedGitHubFixture, type Reply } from "./job-github-fixture.ts";
 import { controllerFixture } from "./job-controller-fixtures.ts";
+import { controlledCleanup } from "./job-effects-fixture.ts";
 import { JobPublication } from "../../src/service/job-publication.ts";
 import { JobCommands } from "../../src/service/job-commands.ts";
 import { JobExecutions } from "../../src/service/job-executions.ts";
@@ -350,8 +351,9 @@ test("conflicting cross-repo ref stays unmatched without quarantining clean job,
   assert.equal(rev1.reviewDigest, rev2.reviewDigest);
   const { rows: [runRow] } = await db.pool.query<{ n: number }>(
     `SELECT count(*)::int AS n FROM birbcrew_ts.recovery_github_reviews rev
-     JOIN birbcrew_ts.recovery_control c ON c.generation=rev.generation AND c.accepted_restore_key=rev.acceptance_key WHERE c.singleton`);
-  assert.equal(runRow.n, 1, "Exact review retry must be idempotent and not append duplicate recovery_github_reviews rows");
+     JOIN birbcrew_ts.recovery_control c ON c.generation=rev.generation AND c.accepted_restore_key=rev.acceptance_key
+     WHERE c.singleton AND rev.status='reviewed'`);
+  assert.equal(runRow.n, 1, "Exact review retry must be idempotent and not append duplicate reviewed rows");
 
   await restore.recovery.resume(restore.hooks, restore.manifest);
   // Clean jobB stays unquarantined and eligible!
@@ -371,6 +373,22 @@ test("conflicting cross-repo ref stays unmatched without quarantining clean job,
   const afterA = await db.store.transaction(c => db.jobs.get(c, db.key.ownerId, jobA));
   assert.equal(afterA.desired, "stopped");
   assert.equal(afterA.execution.kind, "stopping", "Must keep non-terminal stopping state while an execution row remains unreleased");
+
+  // Once the remaining execution is released, confirmStop must honor the resolved
+  // quarantine's Stop consent and transition the job cleanly to stopped.
+  const activeExec = await db.store.transaction(c => new JobExecutions().get(c, { ownerId: db.key.ownerId, jobId: jobA }));
+  assert.ok(activeExec);
+  const { rows: [ctrl] } = await db.pool.query<{ installationId: string }>(
+    `SELECT installation_id AS "installationId" FROM birbcrew_ts.recovery_control WHERE singleton`);
+  const execScope = { ownerId: db.key.ownerId, jobId: jobA, generation: activeExec.generation, workerId: activeExec.workerId };
+  const termination = { ...db.proof, workerId: activeExec.workerId };
+  await db.store.transaction(c => new JobExecutions().prepareRelease(c, { ...execScope, termination }));
+  await db.store.transaction(c => new JobExecutions().release(c, {
+    ...execScope, termination, installationId: ctrl.installationId,
+    effects: controlledCleanup({ installationId: ctrl.installationId, jobId: jobA, generation: activeExec.generation, adoptionId: activeExec.adoptionId }),
+  }));
+  const confirmed = await db.store.transaction(c => new JobRecovery().confirmStop(c, execScope));
+  assert.equal(confirmed.execution.kind, "stopped", "confirmStop must settle stopping->stopped after releasing execution under resolved quarantine");
 });
 
 test("multi-issue quarantine with supplementary emoji across 256-byte handle boundary activates cleanly, failed re-inventory invalidates prior review, and confirmStop refuses active quarantine", async t => {
@@ -440,4 +458,27 @@ test("multi-issue quarantine with supplementary emoji across 256-byte handle bou
     db.store.transaction(c => new JobRecovery().confirmStop(c, { ownerId: db.key.ownerId, jobId, generation: 1, workerId: randomUUID() })),
     /recovery_required/,
   );
+
+  // On a restore with zero captured repository bindings, a failed first
+  // inventory attempt must still block activation until a fresh inventory succeeds.
+  const zeroBoundDb = await nativeDatabase(t);
+  const zeroRestore = await controlledRestore(t, zeroBoundDb.pool);
+  await zeroRestore.accept();
+  const zh = await zeroRestore.historyBinding();
+  await zeroRestore.recovery.bindRestoredHistory(zh, async () => zh.observations);
+  const zeroPlan = [{ repository, repositoryId: 2, principalId: 1, jobs: [] }];
+  await assert.rejects(
+    zeroRestore.recovery.inventoryRestoredGitHub(zeroPlan, async () => { throw new Error("first_attempt_failed"); }),
+    /first_attempt_failed/,
+  );
+  await assert.rejects(
+    zeroRestore.recovery.resume(zeroRestore.hooks, zeroRestore.manifest),
+    /missing or quarantined/,
+    "Failed first inventory attempt on a 0-bound-repo restore must block resume until a fresh inventory succeeds",
+  );
+  const cleanZeroInv = await zeroRestore.recovery.inventoryRestoredGitHub(zeroPlan, async () => ({
+    repository: facts, principal, branches: [], pulls: [],
+  }));
+  assert.equal(cleanZeroInv.status, "recorded");
+  await zeroRestore.recovery.resume(zeroRestore.hooks, zeroRestore.manifest);
 });

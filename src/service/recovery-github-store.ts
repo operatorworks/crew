@@ -18,11 +18,13 @@ import { RecoveryRefusedError } from "./recovery-fence.ts";
 
 // Conservative compact-JSON limits: perJobIssueByteLimit leaves headroom for
 // PostgreSQL jsonb::text whitespace expansion under the 8 MiB SQL CHECK on
-// job_restore_quarantines; reviewReceiptByteLimit matches readReferencePrivateJson's
-// 1 MiB private file limit so every emitted requiredReview can be submitted via CLI.
+// job_restore_quarantines; reviewDraftByteLimit matches readReferencePrivateJson's
+// 1 MiB private file limit; reviewReceiptByteLimit leaves headroom under the
+// 2 MiB SQL CHECK on recovery_github_reviews.receipt.
 const perJobIssueByteLimit = 6 * 1024 ** 2;
 const inventoryReceiptByteLimit = 4 * 1024 ** 2;
-const reviewReceiptByteLimit = 1024 ** 2;
+const reviewDraftByteLimit = 1024 ** 2;
+const reviewReceiptByteLimit = 1536 * 1024;
 const maxQuarantinedJobs = 1024;
 const binding = z.object({ jobId: recoveryUuid, repository: githubRepositorySchema });
 const receipt = z.strictObject({
@@ -45,6 +47,10 @@ const reviewReceipt = z.strictObject({
   quarantinedJobs: z.array(recoveryUuid).max(1024),
   acknowledgedUnmatchedIssues: z.array(recoveryGitHubQuarantinedIssue).max(recoveryGitHubMaxAcknowledgedIssues),
   scope: z.literal("quarantine_affected_jobs_only"),
+});
+const invalidationReceipt = z.strictObject({
+  acceptanceKey: z.string().min(1).max(100),
+  inventoryCountBefore: z.int().nonnegative(),
 });
 const refuse = (): never => { throw new RecoveryRefusedError("Keep the restore held; remote GitHub inventory is missing or quarantined."); };
 const refuseReview = (): never => { throw new RecoveryRefusedError("Keep the restore held; explicit remote GitHub review does not match the latest inventory."); };
@@ -128,10 +134,22 @@ function analyzeInventory(value: z.infer<typeof receipt>, currentBindings: z.inf
 }
 
 function inventoryRequiresReview(value: z.infer<typeof receipt>) {
-  return value.repositories.some(repo => repo.kind === "quarantined" || repo.issues.length > 0);
+  return value.repositories.some(repo => repo.issues.length > 0);
 }
 
-async function latestInventoryAndReview(pool: Pool, acceptanceKey: string) {
+type LatestInventoryState =
+  | { kind: "absent"; currentBindings: z.infer<typeof binding>[] }
+  | { kind: "stale" }
+  | {
+    kind: "current";
+    currentBindings: z.infer<typeof binding>[];
+    currentBindingDigest: string;
+    latest: z.infer<typeof receipt>;
+    latestDigest: string;
+    review: z.infer<typeof reviewReceipt> | null;
+  };
+
+async function latestInventoryAndReview(pool: Pool, acceptanceKey: string): Promise<LatestInventoryState> {
   const currentBindings = await bindings(pool);
   const { rows: [row] } = await pool.query<{
     receipt: unknown; inventoryCount: number; reviewStatus: string | null; reviewReceipt: unknown;
@@ -146,50 +164,62 @@ async function latestInventoryAndReview(pool: Pool, acceptanceKey: string) {
       WHERE rev.generation=r.generation AND rev.acceptance_key=$1 ORDER BY rev.review_id DESC LIMIT 1
     ) latest_rev ON true
     WHERE c.singleton AND c.phase='restored' AND c.accepted_restore_key=$1`, [acceptanceKey]);
-  const review = row?.reviewStatus === "reviewed" ? row.reviewReceipt : null;
-  const invalidatedAtCount = row?.reviewStatus === "invalidated" && typeof (row.reviewReceipt as { inventoryCountBefore?: unknown })?.inventoryCountBefore === "number"
-    ? (row.reviewReceipt as { inventoryCountBefore: number }).inventoryCountBefore
-    : null;
-  return { currentBindings, row, review, invalidatedAtCount };
+  if (!row) return { kind: "absent", currentBindings };
+  if (row.reviewStatus === "invalidated") {
+    const marker = invalidationReceipt.parse(row.reviewReceipt);
+    if (marker.acceptanceKey !== acceptanceKey || row.inventoryCount <= marker.inventoryCountBefore) {
+      return { kind: "stale" };
+    }
+  }
+  if (!row.receipt) return { kind: "absent", currentBindings };
+  const latest = receipt.parse(row.receipt);
+  const currentBindingDigest = canonicalDigest(currentBindings);
+  if (latest.acceptanceKey !== acceptanceKey || latest.bindingDigest !== currentBindingDigest) {
+    return { kind: "stale" };
+  }
+  const latestDigest = canonicalDigest(latest);
+  const review = row.reviewStatus === "reviewed" ? reviewReceipt.parse(row.reviewReceipt) : null;
+  return { kind: "current", currentBindings, currentBindingDigest, latest, latestDigest, review };
 }
 
-function analysisFitsReviewBounds(latest: z.infer<typeof receipt>, analysis: ReturnType<typeof analyzeInventory>) {
-  if (analysis.quarantinedJobs.length > maxQuarantinedJobs || analysis.unmatched.length > recoveryGitHubMaxAcknowledgedIssues) return false;
+function buildReviewArtifacts(latest: z.infer<typeof receipt>, analysis: ReturnType<typeof analyzeInventory>) {
+  if (analysis.quarantinedJobs.length > maxQuarantinedJobs || analysis.unmatched.length > recoveryGitHubMaxAcknowledgedIssues) return null;
   if (!analysis.quarantined.every(item =>
     item.issues.length <= recoveryGitHubMaxAcknowledgedIssues &&
     Buffer.byteLength(JSON.stringify(item.issues)) <= perJobIssueByteLimit
-  )) return false;
+  )) return null;
   const inventoryDigest = canonicalDigest(latest);
-  const candidate = {
-    acceptanceKey: latest.acceptanceKey,
-    bindingDigest: latest.bindingDigest,
-    inventoryDigest,
-    quarantinedJobs: analysis.quarantinedJobs,
-    acknowledgedUnmatchedIssues: analysis.unmatched,
-    scope: "quarantine_affected_jobs_only" as const,
-  };
   const draft = {
     inventoryDigest,
     quarantinedJobs: analysis.quarantinedJobs,
     acknowledgedUnmatchedIssues: analysis.unmatched,
   };
-  // Measure both the stored DB receipt and the exact compact JSON+newline
-  // bytes written by `recovery-cli.ts inventory-github` for readReferencePrivateJson.
-  return Buffer.byteLength(JSON.stringify(candidate)) <= reviewReceiptByteLimit &&
-    Buffer.byteLength(JSON.stringify(draft) + "\n") <= reviewReceiptByteLimit;
+  const stored = reviewReceipt.parse({
+    ...draft,
+    acceptanceKey: latest.acceptanceKey,
+    bindingDigest: latest.bindingDigest,
+    scope: "quarantine_affected_jobs_only",
+  });
+  // Apply each storage boundary to the exact representation it receives:
+  // draft+newline for readReferencePrivateJson (1 MiB) and stored JSON for
+  // recovery_github_reviews.receipt (2 MiB SQL CHECK with headroom).
+  if (Buffer.byteLength(JSON.stringify(draft) + "\n") > reviewDraftByteLimit) return null;
+  if (Buffer.byteLength(JSON.stringify(stored)) > reviewReceiptByteLimit) return null;
+  return { draft, stored };
 }
 
 function matchReview(latest: z.infer<typeof receipt>, currentBindings: z.infer<typeof binding>[], captured: Map<string, string>,
   supplied: { quarantinedJobs: string[]; acknowledgedUnmatchedIssues: QuarantinedIssue[] }) {
   const analysis = analyzeInventory(latest, currentBindings, captured);
-  if (!analysisFitsReviewBounds(latest, analysis)) return null;
+  const artifacts = buildReviewArtifacts(latest, analysis);
+  if (!artifacts) return null;
   const suppliedJobs = [...supplied.quarantinedJobs].sort();
   const suppliedUnmatched = [...supplied.acknowledgedUnmatchedIssues].toSorted(compareIssue);
   if (canonicalDigest(suppliedJobs) !== canonicalDigest(analysis.quarantinedJobs) ||
       canonicalDigest(suppliedUnmatched) !== canonicalDigest(analysis.unmatched)) {
     return null;
   }
-  return { analysis, suppliedJobs, suppliedUnmatched };
+  return { analysis, artifacts };
 }
 
 /** Called under InstallationRecovery's controller lock. The operator supplies
@@ -203,15 +233,15 @@ export async function recordRecoveryGitHubInventory(pool: Pool, acceptanceKey: s
     if (canonicalDigest(ids) !== canonicalDigest(expected.jobs.map(value => value.jobId).sort())) return refuse();
   }
   if (before.some(value => !plan.some(expected => githubRepositoryName(value.repository) === githubRepositoryName(expected.repository)))) return refuse();
-  // Fail-closed: durably record that a new inventory attempt started BEFORE
-  // inspecting GitHub so an interrupted, refused, or oversized re-inventory
-  // can never leave a prior inventory or earlier review usable for activation.
+  // Fail-closed: durably record that an inventory attempt started BEFORE
+  // inspecting GitHub (including the first attempt on a 0-bound-repo restore)
+  // so an interrupted, refused, or oversized inventory blocks activation until
+  // a fresh complete inventory succeeds.
   await pool.query(`INSERT INTO birbcrew_ts.recovery_github_reviews(generation,acceptance_key,status,inventory_digest,review_digest,receipt)
     SELECT c.generation,$1,'invalidated',NULL,NULL,
       jsonb_build_object('acceptanceKey',$1::text,'inventoryCountBefore',jsonb_array_length(r.github_inventories))
     FROM birbcrew_ts.recovery_control c JOIN birbcrew_ts.recovery_runs r ON r.generation=c.generation
-    WHERE c.singleton AND c.phase='restored' AND c.accepted_restore_key=$1
-      AND jsonb_array_length(r.github_inventories)>0`, [acceptanceKey]);
+    WHERE c.singleton AND c.phase='restored' AND c.accepted_restore_key=$1`, [acceptanceKey]);
   const repositories = [];
   for (const expected of plan) repositories.push(reconcileRecoveryGitHub(expected, recoveryGitHubObservation.parse(await inspect(expected.repository))));
   if (canonicalDigest(await bindings(pool)) !== canonicalDigest(before)) return refuse();
@@ -220,7 +250,8 @@ export async function recordRecoveryGitHubInventory(pool: Pool, acceptanceKey: s
   // Verify computed quarantine/acknowledgment bounds BEFORE persisting so a
   // recorded inventory can always be explicitly reviewed and activated.
   const analysis = analyzeInventory(value, before, await capturedJobs(pool));
-  if (!analysisFitsReviewBounds(value, analysis)) return refuse();
+  const artifacts = buildReviewArtifacts(value, analysis);
+  if (!artifacts) return refuse();
   const changed = await pool.query(`UPDATE birbcrew_ts.recovery_runs r SET github_inventories=github_inventories||jsonb_build_array($2::jsonb)
     FROM birbcrew_ts.recovery_control c WHERE c.singleton AND c.phase='restored' AND c.generation=r.generation AND c.accepted_restore_key=$1
     RETURNING r.generation`, [acceptanceKey, JSON.stringify(value)]);
@@ -231,13 +262,7 @@ export async function recordRecoveryGitHubInventory(pool: Pool, acceptanceKey: s
     status: quarantined ? "quarantined" as const : "recorded" as const,
     repositories: repositories.length,
     inventoryDigest,
-    ...(quarantined ? {
-      requiredReview: {
-        inventoryDigest,
-        quarantinedJobs: analysis.quarantinedJobs,
-        acknowledgedUnmatchedIssues: analysis.unmatched,
-      },
-    } : {}),
+    ...(quarantined ? { requiredReview: artifacts.draft } : {}),
   };
 }
 
@@ -246,34 +271,23 @@ export async function recordRecoveryGitHubInventory(pool: Pool, acceptanceKey: s
  * acknowledges every lost/unmatched remote object without touching remote state. */
 export async function recordRecoveryGitHubReview(pool: Pool, acceptanceKey: string, input: unknown) {
   const parsed = recoveryGitHubReviewInput.parse(input);
-  const { currentBindings, row, review: existingReview, invalidatedAtCount } = await latestInventoryAndReview(pool, acceptanceKey);
-  if (!row?.receipt) return refuse();
-  if (invalidatedAtCount !== null && row.inventoryCount <= invalidatedAtCount) return refuseReview();
-  const latest = receipt.parse(row.receipt);
-  const latestDigest = canonicalDigest(latest);
-  if (latest.acceptanceKey !== acceptanceKey || latest.bindingDigest !== canonicalDigest(currentBindings) || parsed.inventoryDigest !== latestDigest)
-    return refuseReview();
-  if (!inventoryRequiresReview(latest)) return refuseReview();
+  const state = await latestInventoryAndReview(pool, acceptanceKey);
+  if (state.kind === "absent") return refuse();
+  if (state.kind === "stale") return refuseReview();
+  const { currentBindings, latest, latestDigest, review: existingReview } = state;
+  if (parsed.inventoryDigest !== latestDigest || !inventoryRequiresReview(latest)) return refuseReview();
   const matched = matchReview(latest, currentBindings, await capturedJobs(pool), parsed);
   if (!matched) return refuseReview();
-  const value = reviewReceipt.parse({
-    acceptanceKey,
-    bindingDigest: latest.bindingDigest,
-    inventoryDigest: latestDigest,
-    quarantinedJobs: matched.suppliedJobs,
-    acknowledgedUnmatchedIssues: matched.suppliedUnmatched,
-    scope: "quarantine_affected_jobs_only",
-  });
-  if (Buffer.byteLength(JSON.stringify(value)) > reviewReceiptByteLimit) return refuseReview();
+  const value = matched.artifacts.stored;
   const valueDigest = canonicalDigest(value);
   const result = {
     status: "reviewed" as const,
     inventoryDigest: latestDigest,
     reviewDigest: valueDigest,
-    quarantinedJobs: matched.suppliedJobs,
-    acknowledgedUnmatchedIssues: matched.suppliedUnmatched.length,
+    quarantinedJobs: value.quarantinedJobs,
+    acknowledgedUnmatchedIssues: value.acknowledgedUnmatchedIssues.length,
   };
-  if (existingReview && canonicalDigest(reviewReceipt.parse(existingReview)) === valueDigest) return result;
+  if (existingReview && canonicalDigest(existingReview) === valueDigest) return result;
   const changed = await pool.query(`INSERT INTO birbcrew_ts.recovery_github_reviews(generation,acceptance_key,inventory_digest,review_digest,receipt)
     SELECT c.generation,$1,$2,$3,$4::jsonb FROM birbcrew_ts.recovery_control c
     WHERE c.singleton AND c.phase='restored' AND c.accepted_restore_key=$1 RETURNING review_id`,
@@ -283,22 +297,18 @@ export async function recordRecoveryGitHubReview(pool: Pool, acceptanceKey: stri
 }
 
 export async function requireRecoveryGitHubInventory(pool: Pool, acceptanceKey: string): Promise<RestoredGitHubActivation> {
-  const { currentBindings: current, row, review: latestReview, invalidatedAtCount } = await latestInventoryAndReview(pool, acceptanceKey);
-  if (!row?.receipt) {
-    if (current.length) return refuse();
+  const state = await latestInventoryAndReview(pool, acceptanceKey);
+  if (state.kind === "absent") {
+    if (state.currentBindings.length) return refuse();
     return { kind: "clean" };
   }
-  if (invalidatedAtCount !== null && row.inventoryCount <= invalidatedAtCount) return refuse();
-  const value = receipt.parse(row.receipt);
-  const currentBindingDigest = canonicalDigest(current);
-  if (value.acceptanceKey !== acceptanceKey || value.bindingDigest !== currentBindingDigest) return refuse();
-  const latestDigest = canonicalDigest(value);
-  if (!inventoryRequiresReview(value)) return { kind: "clean" };
-  if (!latestReview) return refuse();
-  const review = reviewReceipt.parse(latestReview);
+  if (state.kind === "stale") return refuse();
+  const { currentBindings, currentBindingDigest, latest, latestDigest, review } = state;
+  if (!inventoryRequiresReview(latest)) return { kind: "clean" };
+  if (!review) return refuse();
   if (review.acceptanceKey !== acceptanceKey || review.bindingDigest !== currentBindingDigest || review.inventoryDigest !== latestDigest)
     return refuse();
-  const matched = matchReview(value, current, await capturedJobs(pool), review);
+  const matched = matchReview(latest, currentBindings, await capturedJobs(pool), review);
   if (!matched) return refuse();
   return {
     kind: "quarantined",
