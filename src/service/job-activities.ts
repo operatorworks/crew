@@ -505,6 +505,9 @@ export class JobController {
     return withJobModelWorker({ ...this.config, directory, jobId: key.jobId }, this.store, async worker => {
       let saved = await this.read(key);
       let profile: PiProfile | undefined;
+      if (saved.job.desired === "stopped" && saved.job.execution.kind === "stopped" && (!saved.execution || saved.execution.state.kind === "released")) {
+        return this.finish(key);
+      }
       const continueQuarantineStop = async (current: Awaited<ReturnType<JobController["read"]>>) => {
         if (current.job.desired !== "stopped" || current.job.execution.kind !== "stopping" || !current.execution) return null;
         const consent = await this.store.transaction(db => new JobStopProofs().consent(db, key));

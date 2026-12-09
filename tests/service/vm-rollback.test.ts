@@ -146,10 +146,13 @@ with open(log, "a") as f:
 if args and args[0] == "show":
     active = "active" if os.environ.get("FAIL_STOP") == "1" else "inactive"
     if "--property=LoadState" in args:
-        print("loaded")
-        print(active)
+        print("LoadState=loaded")
+        print(f"ActiveState={active}")
     else:
-        print(active)
+        print(f"ActiveState={active}")
+        print("MainPID=0")
+        print("TasksCurrent=0")
+        print("ControlGroup=")
 elif args and args[0] == "is-active":
     unit = args[-1]
     if unit == "crew-notifications.service":
@@ -356,6 +359,14 @@ export const operator = {
   const liveWithStagedRoot = spawnSync("/bin/bash", [checkHostSh, "--live"], { env: { ...process.env, CREW_CHECK_ROOT: root }, encoding: "utf8" });
   assert.equal(liveWithStagedRoot.status, 2);
   assert.match(liveWithStagedRoot.stderr, /--live requires root/);
+
+  // Group-writable Caddyfile (0o664) MUST fail caddy_config_allowlist_and_sse even when bytes match!
+  const stagedCaddy = join(root, "etc/crew/public/Caddyfile");
+  await chmod(stagedCaddy, 0o664);
+  const groupWriteCaddy = JSON.parse(spawnSync("/bin/bash", [checkHostSh, "--staged"], { env: { ...process.env, CREW_CHECK_ROOT: root }, encoding: "utf8" }).stdout);
+  assert.equal(groupWriteCaddy.checks.caddy_config_allowlist_and_sse.ok, false);
+  assert.equal(groupWriteCaddy.checks.caddy_config_allowlist_and_sse.detail.permissionsMatched, false);
+  await chmod(stagedCaddy, 0o644);
 
   // Stripping execute bits OR setting setuid bit (0o4555) on /usr/bin/gh MUST fail pinned_gh_binary!
   const stagedGh = join(root, "usr/bin/gh");

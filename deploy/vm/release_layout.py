@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import sys
 import tempfile
@@ -197,29 +198,44 @@ def assert_gh_owned(root: Path, allowed_digests: set[str | None]) -> None:
             raise ValueError('The GitHub executable path is not owned by this installation')
 
 
+def _assert_protected_entry(path: Path, expected_uid: int, label: str, *, expect_dir: bool = False) -> None:
+    if path.is_symlink():
+        raise ValueError(f'{label} cannot be a symbolic link')
+    if expect_dir:
+        if not path.is_dir():
+            raise ValueError(f'{label} must be a directory')
+    elif not path.is_file():
+        raise ValueError(f'{label} must be a regular file')
+    info = path.lstat()
+    if info.st_uid != expected_uid or (info.st_mode & 0o022):
+        raise ValueError(f'{label} has unprotected ownership or permissions')
+
+
 def verify_release_tree(release: Path, commit: str) -> dict:
-    """Single `.release.json` integrity verifier shared by rollback.py and check_host.py."""
-    if release.is_symlink() or not release.is_dir():
-        raise ValueError('Target immutable release directory does not exist')
+    """Single `.release.json` integrity and ownership verifier shared by install.py, rollback.py, and check_host.py."""
+    expected_uid = os.geteuid()
+    _assert_protected_entry(release.parent, expected_uid, 'Immutable releases parent directory', expect_dir=True)
+    _assert_protected_entry(release, expected_uid, 'Target immutable release directory', expect_dir=True)
     marker_path = release / '.release.json'
-    if marker_path.is_symlink() or not marker_path.is_file():
-        raise ValueError('Target release integrity marker is missing')
+    _assert_protected_entry(marker_path, expected_uid, 'Target release integrity marker', expect_dir=False)
     marker = json.loads(marker_path.read_text())
     if marker.get('version') != 1 or marker.get('commit') != commit:
         raise ValueError('Target release marker does not match requested commit')
-    if marker.get('tree') != release_records(release):
+    if marker.get('tree') != release_records(release, require_owner_uid=expected_uid):
         raise ValueError('Target immutable release failed integrity verification')
     return marker
 
 
 def verify_runtime_binaries(release: Path, runtime: Path, commit: str, expected_tools: dict[str, str] | None = None) -> None:
     """Single runtime binary verifier shared by rollback.py and check_host.py."""
-    if runtime.is_symlink() or not runtime.is_dir():
-        raise ValueError('Target immutable runtime directory does not exist')
+    expected_uid = os.geteuid()
+    _assert_protected_entry(runtime.parent, expected_uid, 'Target runtime parent directory', expect_dir=True)
+    _assert_protected_entry(runtime, expected_uid, 'Target immutable runtime directory', expect_dir=True)
     expected_bins = expected_runtime_binaries(release)
     runtime_marker_path = runtime / '.runtime.json'
     if runtime_marker_path.is_symlink() or not runtime_marker_path.is_file():
-        raise ValueError('Target runtime integrity marker (.runtime.json) is missing; verify/re-stage the runtime first')
+        raise ValueError('Target runtime integrity marker (.runtime.json) is missing; run rollback.sh attest-runtime to verify and attest the legacy runtime')
+    _assert_protected_entry(runtime_marker_path, expected_uid, 'Target runtime integrity marker', expect_dir=False)
     runtime_marker = json.loads(runtime_marker_path.read_text())
     recorded_bins = runtime_marker.get('binaries')
     if (runtime_marker.get('version') != 1
@@ -234,7 +250,7 @@ def verify_runtime_binaries(release: Path, runtime: Path, commit: str, expected_
         if candidate.is_symlink() or not candidate.is_file():
             raise ValueError(f'Target runtime binary {required_bin} is missing or invalid')
         info = candidate.stat()
-        if (info.st_mode & 0o7777) != 0o555 or info.st_uid != os.geteuid():
+        if (info.st_mode & 0o7777) != 0o555 or info.st_uid != expected_uid:
             raise ValueError(f'Target runtime binary {required_bin} has invalid permissions or ownership')
         actual_sha = file_digest(candidate)
         if actual_sha != recorded_bins[required_bin]:
@@ -247,7 +263,55 @@ def verify_runtime_binaries(release: Path, runtime: Path, commit: str, expected_
                 raise ValueError(f'Target native helper {required_bin} is missing or differs from immutable release tree')
 
 
-def release_records(directory: Path, exclude: tuple[str, ...] = ('.release.json',)) -> dict:
+def attest_legacy_runtime(release: Path, runtime: Path, commit: str, tools_prefix: Path) -> dict:
+    """Verify a markerless pre-branch runtime against the verified release helpers and `.pin.json`-verified tools, then write `.runtime.json`."""
+    expected_uid = os.geteuid()
+    verify_release_tree(release, commit)
+    _assert_protected_entry(runtime.parent, expected_uid, 'Target runtime parent directory', expect_dir=True)
+    _assert_protected_entry(runtime, expected_uid, 'Target immutable runtime directory', expect_dir=True)
+    marker_path = runtime / '.runtime.json'
+    if marker_path.is_symlink():
+        raise ValueError('Target runtime integrity marker cannot be a symbolic link')
+    if marker_path.exists():
+        verify_runtime_binaries(release, runtime, commit)
+        return json.loads(marker_path.read_text())
+    machine = {'x86_64': 'amd64', 'aarch64': 'arm64'}.get(platform.machine())
+    if platform.system() != 'Linux' or machine is None:
+        raise ValueError('Runtime attestation supports Linux x64 and ARM64')
+    pins = json.loads((release / 'deploy/vm/pins.json').read_text())
+    sources: dict[str, Path] = {}
+    for helper in NATIVE_HELPER_BINARIES:
+        sources[helper] = release / '.proof/bin' / helper
+    for tool_name, tool in pins.get('tools', {}).items():
+        artifact = tool['archives'][machine]
+        tool_dir = tools_prefix / f'{tool_name}-{tool["version"]}-{machine}'
+        _assert_protected_entry(tool_dir, expected_uid, f'Pinned tool directory {tool_name}', expect_dir=True)
+        pin_marker_path = tool_dir / '.pin.json'
+        _assert_protected_entry(pin_marker_path, expected_uid, f'Pinned tool marker {tool_name}', expect_dir=False)
+        pin_marker = json.loads(pin_marker_path.read_text())
+        if (pin_marker.get('archiveSha256') != artifact['sha256']
+                or pin_marker.get('tree') != release_records(tool_dir, exclude=('.pin.json',), require_owner_uid=expected_uid)):
+            raise ValueError(f'Pinned tool directory {tool_name} failed integrity verification')
+        for cmd, rel in artifact.get('commands', {}).items():
+            if cmd != 'npm':
+                sources[cmd] = tool_dir / rel
+    expected_bins = expected_runtime_binaries(release)
+    if sorted(sources.keys()) != expected_bins:
+        raise ValueError('Attestation source binary set does not match release pins')
+    for name in expected_bins:
+        candidate = runtime / name
+        src = sources[name]
+        if candidate.is_symlink() or not candidate.is_file() or src.is_symlink() or not src.is_file():
+            raise ValueError(f'Runtime binary {name} or its verified source is missing')
+        info = candidate.stat()
+        if (info.st_mode & 0o7777) != 0o555 or info.st_uid != expected_uid:
+            raise ValueError(f'Runtime binary {name} has invalid permissions or ownership')
+        if file_digest(candidate) != file_digest(src):
+            raise ValueError(f'Runtime binary {name} does not match pinned/release source')
+    return write_runtime_marker(runtime, release, commit)
+
+
+def release_records(directory: Path, exclude: tuple[str, ...] = ('.release.json',), *, require_owner_uid: int | None = None) -> dict:
     """Canonical tree inventory shared by install.py, install-tools.py, rollback.py, and check_host.py."""
     excluded = set(exclude)
     result = {}
@@ -258,9 +322,15 @@ def release_records(directory: Path, exclude: tuple[str, ...] = ('.release.json'
         if path.is_symlink():
             result[name] = {'link': os.readlink(path)}
         elif path.is_file():
-            result[name] = {'sha256': file_digest(path), 'mode': path.stat().st_mode & 0o777}
+            info = path.lstat()
+            if require_owner_uid is not None and (info.st_uid != require_owner_uid or (info.st_mode & 0o022)):
+                raise ValueError(f'Unprotected release file ownership or permissions: {name}')
+            result[name] = {'sha256': file_digest(path), 'mode': info.st_mode & 0o777}
         elif path.is_dir():
-            result[name] = {'directoryMode': path.stat().st_mode & 0o777}
+            info = path.lstat()
+            if require_owner_uid is not None and (info.st_uid != require_owner_uid or (info.st_mode & 0o022)):
+                raise ValueError(f'Unprotected release directory ownership or permissions: {name}')
+            result[name] = {'directoryMode': info.st_mode & 0o777}
         else:
             raise ValueError('Unexpected release entry')
     return result

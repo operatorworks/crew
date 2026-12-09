@@ -90,7 +90,7 @@ async function settleRestoredState(db:PoolClient,activate:()=>Promise<boolean>,r
    await jobRecovery.quarantineForRestore(db,{
     ownerId:item.ownerId,jobId:item.jobId,acceptanceKey:restoration.acceptanceKey,
     inventoryDigest:restoration.github.inventoryDigest,reviewDigest:restoration.github.reviewDigest,
-    issues:item.issues,
+    issues:item.issues,sharedRepositories:item.sharedRepositories,
    });
   }
  }

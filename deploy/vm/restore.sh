@@ -3,7 +3,8 @@
 # Usage:
 #   restore.sh prepare --request /etc/crew/restore-request.json
 #   restore.sh bind-history --request /etc/crew/restore-request.json --operator /etc/crew/restore-operator.mjs
-#   restore.sh inventory-github /etc/crew/restore-operator.mjs /etc/crew/remote-inventory-plan.json
+#   restore.sh inventory-github /etc/crew/restore-operator.mjs /etc/crew/remote-inventory-plan.json [/etc/crew/remote-review.json]
+#   restore.sh inventory-github-status /etc/crew/restore-operator.mjs [/etc/crew/remote-inventory-current.json]
 #   restore.sh review-github /etc/crew/restore-operator.mjs /etc/crew/remote-review.json
 #   restore.sh resume /etc/crew/restore-operator.mjs /var/lib/crew/restore/<op>/raw
 set -Eeuo pipefail
@@ -28,11 +29,11 @@ case "$ACTION" in
   bind-history)
     exec /usr/bin/python3 -I "$RELEASE/deploy/vm/restore-target.py" --bind-history "$@"
     ;;
-  inventory-github|review-github|resume|status|accept-restore)
+  inventory-github|inventory-github-status|review-github|resume|status|accept-restore)
     exec "$RUNTIME/node" "$RELEASE/src/service/recovery-cli.ts" "$ACTION" "$@"
     ;;
   *)
-    echo '{"status":"failed","message":"Usage: restore.sh {prepare|bind-history|accept-restore|inventory-github|review-github|resume|status} ..."}' >&2
+    echo '{"status":"failed","message":"Usage: restore.sh {prepare|bind-history|accept-restore|inventory-github|inventory-github-status|review-github|resume|status} ..."}' >&2
     exit 2
     ;;
 esac

@@ -105,6 +105,15 @@ test("local restore drill covers revoked devices, post-RPO GitHub quarantine, un
     ],
   }));
   assert.equal(inv.status, "quarantined");
+  const inspected = await restore.recovery.inspectRestoredGitHubInventory();
+  assert.equal(inspected.status, "current");
+  assert.equal(inspected.reviewed, false);
+  const persistedIssues = inspected.receipt.repositories[0].issues;
+  assert.deepEqual(persistedIssues, [
+    { kind: "branch", identity: `refs/heads/codex/crew-${f.key.jobId}`, reason: "unknown_or_changed", jobIds: [f.key.jobId] },
+    { kind: "branch", identity: `refs/heads/codex/crew-${lostJobId}`, reason: "unknown_or_changed", jobIds: [lostJobId] },
+    { kind: "pull", identity: "1", reason: "unknown_or_changed", jobIds: [f.key.jobId] },
+  ], "Inventory receipt must record exact changed branch, lost branch, and extra post-RPO PR without flagging matching captured PR");
   await assert.rejects(restore.recovery.resume(restore.hooks, restore.manifest), /missing or quarantined/);
 
   // 5. Explicitly review remote quarantine using the requiredReview computed by inventory and activate.

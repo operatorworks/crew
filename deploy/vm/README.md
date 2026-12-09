@@ -209,7 +209,10 @@ deadline. Caddy listens publicly; the gateway listens on loopback port 8080.
   `8080`), private `/etc/crew` file modes, and `user@2001.service` cgroup
   delegation.
 - `deploy/vm/rollback.sh` (wrapper around `deploy/vm/rollback.py`) supports
-  `check`, offline `stage` (refuses `--root /`), and live `execute` (requires
+  `check`, `attest-runtime` (verifying a pre-branch markerless runtime against
+  its `.release.json`-verified helpers and `.pin.json`-verified tool trees before
+  writing `.runtime.json`), offline `stage` (refuses `--root /` and active
+  rollback markers), and live `execute` (requires
   `--root /` and queries live applied schemas directly through `--operator-module`;
   refuses `--applied-schemas`) for rolling back to an existing immutable release
   under `/opt/crew/releases/<commit>`. It verifies `.release.json` and the full

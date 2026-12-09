@@ -130,17 +130,27 @@ def main() -> None:
     else:
         record('deployment_manifest', False, 'missing')
 
-    # 2. On-disk managed Caddyfile check (separate from live routing probe)
+    # 2. On-disk managed Caddyfile check (bytes, digest, exact mode 0o644, protected parent/owner)
     caddyfile = root / 'etc/crew/public/Caddyfile'
     expected_caddy_digest = deployment.get('managedFiles', {}).get('etc/crew/public/Caddyfile') if deployment else None
+    expected_owner_uid = 0 if root == Path('/') else os.geteuid()
     if caddyfile.is_file() and not caddyfile.is_symlink() and deployment and isinstance(expected_caddy_digest, str):
+        caddy_st = caddyfile.stat()
+        parent_st = caddyfile.parent.lstat()
+        perms_ok = (
+            not caddyfile.parent.is_symlink()
+            and parent_st.st_uid == expected_owner_uid
+            and (parent_st.st_mode & 0o022) == 0
+            and caddy_st.st_uid == expected_owner_uid
+            and (caddy_st.st_mode & 0o7777) == 0o644
+        )
         actual_bytes = caddyfile.read_bytes()
         actual_digest = hashlib.sha256(actual_bytes).hexdigest()
         expected_bytes = render_caddyfile(deployment['hostname'])
         digest_ok = (actual_digest == expected_caddy_digest)
         rendered_ok = (actual_bytes == expected_bytes)
-        record('caddy_config_allowlist_and_sse', digest_ok and rendered_ok,
-               {'renderedMatched': rendered_ok, 'digestMatched': digest_ok})
+        record('caddy_config_allowlist_and_sse', perms_ok and digest_ok and rendered_ok,
+               {'renderedMatched': rendered_ok, 'digestMatched': digest_ok, 'permissionsMatched': perms_ok})
     else:
         record('caddy_config_allowlist_and_sse', False, 'missing_or_unrecorded')
 

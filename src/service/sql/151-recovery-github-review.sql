@@ -85,7 +85,8 @@ CREATE TABLE birbcrew_ts.job_restore_quarantines (
   acceptance_key text NOT NULL CHECK(octet_length(acceptance_key) BETWEEN 1 AND 100),
   inventory_digest text NOT NULL CHECK(inventory_digest ~ '^[a-f0-9]{64}$'),
   review_digest text NOT NULL CHECK(review_digest ~ '^[a-f0-9]{64}$'),
-  issues jsonb NOT NULL CHECK(jsonb_typeof(issues)='array' AND jsonb_array_length(issues) BETWEEN 1 AND 12800 AND octet_length(issues::text)<=8388608),
+  issues jsonb NOT NULL CHECK(jsonb_typeof(issues)='array' AND jsonb_array_length(issues) <= 12800 AND octet_length(issues::text)<=8388608),
+  shared_repositories jsonb NOT NULL DEFAULT '[]'::jsonb CHECK(jsonb_typeof(shared_repositories)='array' AND jsonb_array_length(shared_repositories) <= 32 AND octet_length(shared_repositories::text)<=16384),
   prior_work text NOT NULL CHECK(prior_work IN ('implementing','waiting_owner','watching_pr','merged','closed_unmerged','blocked')),
   prior_execution jsonb NOT NULL,
   created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
@@ -95,6 +96,7 @@ CREATE TABLE birbcrew_ts.job_restore_quarantines (
   superseded_by_acceptance_key text CHECK(superseded_by_acceptance_key IS NULL OR octet_length(superseded_by_acceptance_key) BETWEEN 1 AND 100),
   FOREIGN KEY(owner_id,job_id) REFERENCES birbcrew_ts.coding_jobs(owner_id,job_id),
   FOREIGN KEY(owner_id,resolution_command_id) REFERENCES birbcrew_ts.job_commands(owner_id,command_id),
+  CHECK(jsonb_array_length(issues) >= 1 OR jsonb_array_length(shared_repositories) >= 1),
   CHECK((resolved_at IS NULL)=(resolution_command_id IS NULL)),
   CHECK((superseded_at IS NULL)=(superseded_by_acceptance_key IS NULL)),
   CHECK(NOT (resolved_at IS NOT NULL AND superseded_at IS NOT NULL))
@@ -123,8 +125,8 @@ BEGIN
     END IF;
     RETURN NEW;
   END IF;
-  IF ROW(NEW.quarantine_id,NEW.owner_id,NEW.job_id,NEW.acceptance_key,NEW.inventory_digest,NEW.review_digest,NEW.issues,NEW.prior_work,NEW.prior_execution,NEW.created_at)
-    IS DISTINCT FROM ROW(OLD.quarantine_id,OLD.owner_id,OLD.job_id,OLD.acceptance_key,OLD.inventory_digest,OLD.review_digest,OLD.issues,OLD.prior_work,OLD.prior_execution,OLD.created_at)
+  IF ROW(NEW.quarantine_id,NEW.owner_id,NEW.job_id,NEW.acceptance_key,NEW.inventory_digest,NEW.review_digest,NEW.issues,NEW.shared_repositories,NEW.prior_work,NEW.prior_execution,NEW.created_at)
+    IS DISTINCT FROM ROW(OLD.quarantine_id,OLD.owner_id,OLD.job_id,OLD.acceptance_key,OLD.inventory_digest,OLD.review_digest,OLD.issues,OLD.shared_repositories,OLD.prior_work,OLD.prior_execution,OLD.created_at)
     OR ((OLD.resolved_at IS NOT NULL OR OLD.superseded_at IS NOT NULL)
       AND ROW(NEW.resolved_at,NEW.resolution_command_id,NEW.superseded_at,NEW.superseded_by_acceptance_key)
         IS DISTINCT FROM ROW(OLD.resolved_at,OLD.resolution_command_id,OLD.superseded_at,OLD.superseded_by_acceptance_key)) THEN
@@ -176,10 +178,11 @@ LANGUAGE sql STABLE SET search_path=pg_catalog,birbcrew_ts,pg_temp AS $$
 $$;
 
 -- Shared lookup for unsettled local operations (dispatched/uncertain without a
--- linked successor) and model segments (reserved/started/abandoned) that have
--- not been settled by an applied retain_uncertainty_and_stop command.
+-- linked successor) and active model segments (reserved/started, plus an
+-- explicitly displaced abandoned segment when preferred_id is supplied) that
+-- have not been settled by an applied retain_uncertainty_and_stop command.
 CREATE FUNCTION birbcrew_ts.job_unsettled_local_targets(
-  target_owner_id text, target_job_id uuid
+  target_owner_id text, target_job_id uuid, preferred_id uuid DEFAULT NULL
 ) RETURNS TABLE(id uuid, prio int, created_at timestamptz)
 LANGUAGE sql STABLE SET search_path=pg_catalog,birbcrew_ts,pg_temp AS $$
   SELECT targets.id, targets.prio, targets.created_at FROM (
@@ -191,7 +194,8 @@ LANGUAGE sql STABLE SET search_path=pg_catalog,birbcrew_ts,pg_temp AS $$
     SELECT segment_id AS id, 2 AS prio, created_at
       FROM birbcrew_ts.job_model_segments
       WHERE owner_id=target_owner_id AND job_id=target_job_id
-        AND state->>'kind' IN ('reserved','started','abandoned')
+        AND (state->>'kind' IN ('reserved','started')
+             OR (state->>'kind'='abandoned' AND segment_id=preferred_id))
   ) targets
   WHERE birbcrew_ts.job_retained_stop_command(target_owner_id, target_job_id, targets.id) IS NULL;
 $$;

@@ -376,6 +376,9 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
           const result = await repairController.tick(input, tickContext);
           const current = await f.store.transaction(db => watches.cycle(db, { ...watchKey, cycleId: firstCycleId }));
           if (current.state === "completed") cycle1Settled.resolve();
+          else if (current.state !== "queued" && current.state !== "running") {
+            cycle1Settled.reject(new Error(`Cycle 1 ended in unexpected state: ${current.state}`));
+          }
           return result;
         },
       },
@@ -442,6 +445,10 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
     const budgeted = await f.store.transaction(db => watches.get(db, watchKey));
     assert.equal(budgeted.mode, "budget_wait");
     assert.equal(budgeted.activeCycleId, null);
+    assert.ok(budgeted.budgetResetAt, "Budget wait must record a computed budgetResetAt deadline");
+    const resetDeltaMs = Date.parse(budgeted.budgetResetAt) - Date.now();
+    assert.ok(resetDeltaMs > 23.5 * 3600_000 && resetDeltaMs <= 24.5 * 3600_000,
+      `Expected ~24h rolling budgetResetAt, got ${(resetDeltaMs / 3600_000).toFixed(2)}h`);
     assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_watch_notifications WHERE kind='budget_wait'")).rows[0].n, 1);
 
     // 4. Advance rolling window > 24h; Pause prevents automatic dispatch while Resume restores eligibility.
@@ -483,11 +490,11 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
       return collection;
     };
 
-    // Place the initial poll deadline 2.5s ahead so Temporal schedules a real
-    // timer before the first counted open-PR poll, even under cold-start jitter.
-    await f.pool.query(
-      "UPDATE birbcrew_ts.job_watches SET next_poll_at=clock_timestamp()+interval '2500 milliseconds' WHERE watch_id=$1",
-      [watch.watchId]);
+    // Set the initial future deadline when the first watch activity starts
+    // (immediately before calling timedWatchController.tick) so worker startup
+    // latency cannot consume the timer window while still returning the real
+    // controller result unmodified.
+    let firstActivityDeadlineSet = false;
     let waitingTicks = 0;
     const watchWorker = await Worker.create({
       connection: native, namespace: "default", taskQueue: jobWatchQueue,
@@ -495,6 +502,12 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
       maxConcurrentActivityTaskExecutions: 2,
       activities: {
         runWatchTick: async (input: unknown) => {
+          if (!firstActivityDeadlineSet) {
+            firstActivityDeadlineSet = true;
+            await f.pool.query(
+              "UPDATE birbcrew_ts.job_watches SET next_poll_at=clock_timestamp()+($2::int * interval '1 millisecond') WHERE watch_id=$1",
+              [watch.watchId, proofPollIntervalMs]);
+          }
           const result = await timedWatchController.tick(input);
           if (result.kind === "waiting") waitingTicks++;
           return result;

@@ -315,7 +315,7 @@ installed CLI then reads a Root-owned mode-0600 plan below protected Root-owned
 directories and records only a summary on standard output:
 
 ```sh
-node /opt/crew/releases/COMMIT/src/service/recovery-cli.ts \
+/opt/crew/runtime/COMMIT/bin/node /opt/crew/releases/COMMIT/src/service/recovery-cli.ts \
   inventory-github /etc/crew/restore-operator.mjs /etc/crew/remote-inventory-plan.json
 ```
 
@@ -344,7 +344,7 @@ Pass an optional private Root-owned output path as the final argument to
 mode `0600` (no draft file is written when `status` is `"recorded"`):
 
 ```sh
-node /opt/crew/releases/COMMIT/src/service/recovery-cli.ts \
+/opt/crew/runtime/COMMIT/bin/node /opt/crew/releases/COMMIT/src/service/recovery-cli.ts \
   inventory-github /etc/crew/restore-operator.mjs \
   /etc/crew/remote-inventory-plan.json /etc/crew/remote-review.json
 ```
@@ -356,7 +356,7 @@ operator CLI, writing the full receipt to a Root-owned mode-0600 private path
 while printing only a non-sensitive summary to standard output:
 
 ```sh
-node /opt/crew/releases/COMMIT/src/service/recovery-cli.ts \
+/opt/crew/runtime/COMMIT/bin/node /opt/crew/releases/COMMIT/src/service/recovery-cli.ts \
   inventory-github-status /etc/crew/restore-operator.mjs \
   /etc/crew/remote-inventory-current.json
 ```
@@ -401,7 +401,7 @@ issue in `acknowledgedUnmatchedIssues`):
 Submit the review with:
 
 ```sh
-node /opt/crew/releases/COMMIT/src/service/recovery-cli.ts \
+/opt/crew/runtime/COMMIT/bin/node /opt/crew/releases/COMMIT/src/service/recovery-cli.ts \
   review-github /etc/crew/restore-operator.mjs /etc/crew/remote-review.json
 ```
 

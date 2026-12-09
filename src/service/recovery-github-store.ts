@@ -61,6 +61,7 @@ export type RestoredGitHubQuarantine = {
   jobId: string;
   ownerId: string;
   issues: QuarantinedIssue[];
+  sharedRepositories: z.infer<typeof githubRepositorySchema>[];
 };
 export type RestoredGitHubActivation =
   | { kind: "clean" }
@@ -88,6 +89,7 @@ async function capturedJobs(db: Queryable) {
 
 function analyzeInventory(value: z.infer<typeof receipt>, currentBindings: z.infer<typeof binding>[], captured: Map<string, string>) {
   const byJob = new Map<string, QuarantinedIssue[]>();
+  const sharedReposByJob = new Map<string, Map<string, z.infer<typeof githubRepositorySchema>>>();
   const unmatched: QuarantinedIssue[] = [];
   const boundRepoByJob = new Map(currentBindings.map(item => [item.jobId, githubRepositoryName(item.repository)]));
   for (const repo of value.repositories) {
@@ -111,12 +113,15 @@ function analyzeInventory(value: z.infer<typeof receipt>, currentBindings: z.inf
         }
       } else if (issue.jobIds.length === 0 && repoBoundJobs.length > 0) {
         // An unattributed remote PR/ref in a repository with bound jobs must
-        // quarantine every bound job in that repository rather than guessing.
+        // quarantine every bound job in that repository. Store the issue list
+        // once in recovery_github_reviews.receipt.acknowledgedUnmatchedIssues
+        // and reference the repository from each bound job to avoid O(jobs*issues)
+        // write amplification on activation.
         for (const jobId of repoBoundJobs) {
           if (!captured.has(jobId)) continue;
-          const list = byJob.get(jobId) ?? [];
-          list.push(qualified);
-          byJob.set(jobId, list);
+          const repos = sharedReposByJob.get(jobId) ?? new Map<string, z.infer<typeof githubRepositorySchema>>();
+          repos.set(repoName, repo.repository);
+          sharedReposByJob.set(jobId, repos);
         }
         unmatched.push(qualified);
       } else {
@@ -124,11 +129,14 @@ function analyzeInventory(value: z.infer<typeof receipt>, currentBindings: z.inf
       }
     }
   }
-  const quarantinedJobs = [...byJob.keys()].sort();
+  const quarantinedJobs = [...new Set([...byJob.keys(), ...sharedReposByJob.keys()])].sort();
   const quarantined: RestoredGitHubQuarantine[] = quarantinedJobs.map(jobId => ({
     jobId,
     ownerId: captured.get(jobId)!,
     issues: (byJob.get(jobId) ?? []).toSorted(compareIssue),
+    sharedRepositories: [...(sharedReposByJob.get(jobId)?.entries() ?? [])]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([, repo]) => repo),
   }));
   return { quarantinedJobs, quarantined, unmatched: unmatched.toSorted(compareIssue) };
 }
@@ -172,7 +180,9 @@ async function latestInventoryAndReview(pool: Pool, acceptanceKey: string): Prom
     }
   }
   if (!row.receipt) return { kind: "absent", currentBindings };
-  const latest = receipt.parse(row.receipt);
+  const parsedReceipt = receipt.safeParse(row.receipt);
+  if (!parsedReceipt.success) return { kind: "stale" };
+  const latest = parsedReceipt.data;
   const currentBindingDigest = canonicalDigest(currentBindings);
   if (latest.acceptanceKey !== acceptanceKey || latest.bindingDigest !== currentBindingDigest) {
     return { kind: "stale" };

@@ -3,7 +3,8 @@ import { codingJson } from "./coding-json.ts";
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import { z } from "zod";
-import { cardIdSchema, commandReceiptSchema, jobActionSchema, jobSchema, operationIdSchema, recoveryCardSchema, type Job } from "@birbcrew/client/contract";
+import { cardIdSchema, commandReceiptSchema, githubRepositorySchema, jobActionSchema, jobSchema, operationIdSchema, recoveryCardSchema, type Job } from "@birbcrew/client/contract";
+import { githubRepositoryName } from "./job-github-contract.ts";
 import { canonicalDigest } from "./canonical-json.ts";
 import { JobStore, jobRestoreQuarantined } from "./job-store.ts";
 import { JobOperations, OperationRefused, type JobOperation } from "./job-operations.ts";
@@ -35,12 +36,33 @@ const jobWorkSchema = jobSchema.shape.work;
 async function restoreQuarantine(db: PoolClient, key: { ownerId: string; jobId: string }, quarantineId: string) {
   const { rows: [row] } = await db.query(`SELECT quarantine_id AS "quarantineId",owner_id AS "ownerId",job_id AS "jobId",
     acceptance_key AS "acceptanceKey",inventory_digest AS "inventoryDigest",review_digest AS "reviewDigest",issues,
-    prior_work AS "priorWork",prior_execution AS "priorExecution",resolved_at AS "resolvedAt",superseded_at AS "supersededAt"
+    shared_repositories AS "sharedRepositories",prior_work AS "priorWork",prior_execution AS "priorExecution",
+    resolved_at AS "resolvedAt",superseded_at AS "supersededAt"
     FROM birbcrew_ts.job_restore_quarantines WHERE owner_id=$1 AND job_id=$2 AND quarantine_id=$3`, [key.ownerId, key.jobId, quarantineId]);
   if (!row) return null;
-  const { resolvedAt, supersededAt, priorWork, priorExecution, ...fields } = row;
+  const { resolvedAt, supersededAt, priorWork, priorExecution, sharedRepositories: rawShared, ...fields } = row;
+  const directIssues = z.array(recoveryGitHubQuarantinedIssue).max(recoveryGitHubMaxAcknowledgedIssues).parse(codingJson.read(fields.issues));
+  const sharedRepos = z.array(githubRepositorySchema).max(32).parse(codingJson.read(rawShared ?? []));
+  let allIssues = directIssues;
+  if (sharedRepos.length > 0) {
+    const repoNames = new Set(sharedRepos.map(githubRepositoryName));
+    const { rows: [reviewRow] } = await db.query<{ unmatched: unknown }>(
+      `SELECT receipt->'acknowledgedUnmatchedIssues' AS unmatched FROM birbcrew_ts.recovery_github_reviews
+       WHERE acceptance_key=$1 AND inventory_digest=$2 AND review_digest=$3 AND status='reviewed'
+       ORDER BY review_id DESC LIMIT 1`,
+      [fields.acceptanceKey, fields.inventoryDigest, fields.reviewDigest]);
+    const sharedIssues = z.array(recoveryGitHubQuarantinedIssue).max(recoveryGitHubMaxAcknowledgedIssues)
+      .parse(codingJson.read(reviewRow?.unmatched ?? []))
+      .filter(issue => issue.jobIds.length === 0 && repoNames.has(githubRepositoryName(issue.repository)));
+    allIssues = [...directIssues, ...sharedIssues].toSorted((left, right) =>
+      githubRepositoryName(left.repository).localeCompare(githubRepositoryName(right.repository)) ||
+      left.kind.localeCompare(right.kind) ||
+      left.identity.localeCompare(right.identity) ||
+      left.reason.localeCompare(right.reason) ||
+      canonicalDigest(left.jobIds).localeCompare(canonicalDigest(right.jobIds)));
+  }
   return {
-    record: restoreQuarantineRow.parse({ ...fields, issues: codingJson.read(fields.issues) }),
+    record: restoreQuarantineRow.parse({ ...fields, issues: allIssues }),
     priorWork: jobWorkSchema.parse(priorWork),
     priorExecution: jobExecutionSchema.parse(codingJson.read(priorExecution)),
     resolvedAt: resolvedAt as Date | null,
@@ -67,7 +89,7 @@ function truncateUtf8(text: string, maxBytes: number): string {
  * displaced operation ID when still eligible. */
 async function recoverableLocalOperationId(db: PoolClient, key: { ownerId: string; jobId: string }, preferredId: string | null = null): Promise<string | null> {
   const { rows: [row] } = await db.query<{ id: string }>(
-    `SELECT id FROM birbcrew_ts.job_unsettled_local_targets($1,$2)
+    `SELECT id FROM birbcrew_ts.job_unsettled_local_targets($1,$2,$3)
      ORDER BY CASE WHEN id=$3 THEN 0 ELSE prio END, created_at, id LIMIT 1`,
     [key.ownerId, key.jobId, preferredId]);
   return row?.id ?? null;
@@ -209,6 +231,7 @@ export class JobRecovery {
   async quarantineForRestore(db: PoolClient, input: {
     ownerId: string; jobId: string; acceptanceKey: string; inventoryDigest: string; reviewDigest: string;
     issues: z.infer<typeof recoveryGitHubQuarantinedIssue>[];
+    sharedRepositories?: z.infer<typeof githubRepositorySchema>[];
   }) {
     const quarantineId = operationIdSchema.parse(randomUUID());
     const job = await this.jobs.get(db, input.ownerId, input.jobId, true);
@@ -218,14 +241,13 @@ export class JobRecovery {
       RETURNING prior_work,prior_execution`, [input.ownerId, input.acceptanceKey, input.jobId]);
     const priorWork = jobWorkSchema.parse(existing ? existing.prior_work : job.work);
     const priorExecution = jobExecutionSchema.parse(existing ? codingJson.read(existing.prior_execution) : job.execution);
-    const record = restoreQuarantineRow.parse({
-      quarantineId, ownerId: input.ownerId, jobId: input.jobId, acceptanceKey: input.acceptanceKey,
-      inventoryDigest: input.inventoryDigest, reviewDigest: input.reviewDigest, issues: input.issues,
-    });
-    await db.query(`INSERT INTO birbcrew_ts.job_restore_quarantines(quarantine_id,owner_id,job_id,acceptance_key,inventory_digest,review_digest,issues,prior_work,prior_execution)
-      VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9::jsonb)`,
-      [record.quarantineId, record.ownerId, record.jobId, record.acceptanceKey, record.inventoryDigest, record.reviewDigest,
-        JSON.stringify(record.issues), priorWork, JSON.stringify(priorExecution)]);
+    const directIssues = z.array(recoveryGitHubQuarantinedIssue).max(recoveryGitHubMaxAcknowledgedIssues).parse(input.issues);
+    const sharedRepos = z.array(githubRepositorySchema).max(32).parse(input.sharedRepositories ?? []);
+    if (directIssues.length === 0 && sharedRepos.length === 0) throw new OperationRefused("operation_conflict");
+    await db.query(`INSERT INTO birbcrew_ts.job_restore_quarantines(quarantine_id,owner_id,job_id,acceptance_key,inventory_digest,review_digest,issues,shared_repositories,prior_work,prior_execution)
+      VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,$9,$10::jsonb)`,
+      [quarantineId, input.ownerId, input.jobId, input.acceptanceKey, input.inventoryDigest, input.reviewDigest,
+        JSON.stringify(directIssues), JSON.stringify(sharedRepos), priorWork, JSON.stringify(priorExecution)]);
     await new JobWatch().stopFencedForRestore(db, { ownerId: input.ownerId, jobId: input.jobId });
     const { rows: openCards } = await db.query<{ card_id: string; version: number }>(`UPDATE birbcrew_ts.job_cards SET closed_at=clock_timestamp()
       WHERE owner_id=$1 AND job_id=$2 AND closed_at IS NULL AND body->>'kind'='recovery' RETURNING card_id,version`, [input.ownerId, input.jobId]);
