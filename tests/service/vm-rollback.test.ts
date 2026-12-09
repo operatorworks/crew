@@ -79,6 +79,17 @@ test("rollback enforces schema/runtime/root/path gates, mid-cutover resume, acti
   const refusedTampered = spawnSync("/usr/bin/python3", [rollbackPy, "check", "--root", root, "--target-commit", tamperedPrior, "--applied-schemas", liveSchemas.join(",")], { encoding: "utf8" });
   assert.equal(refusedTampered.status, 1);
 
+  // Legacy pre-branch target lacking .runtime.json still passes when binaries & native helpers are intact,
+  // and an incompatible legacy target still exits 2 (incompatible_schema_versions).
+  const legacyPrior = "5".repeat(40);
+  await buildFakeRelease(root, legacyPrior, liveSchemas, "1.32.2");
+  await rm(join(root, "opt/crew/runtime", legacyPrior, "bin/.runtime.json"));
+  assert.equal(spawnSync("/usr/bin/python3", [rollbackPy, "check", "--root", root, "--target-commit", legacyPrior, "--applied-schemas", liveSchemas.join(",")], { encoding: "utf8" }).status, 0);
+  const legacyIncompat = "4".repeat(40);
+  await buildFakeRelease(root, legacyIncompat, liveSchemas.slice(0, -1), "1.32.2");
+  await rm(join(root, "opt/crew/runtime", legacyIncompat, "bin/.runtime.json"));
+  assert.equal(spawnSync("/usr/bin/python3", [rollbackPy, "check", "--root", root, "--target-commit", legacyIncompat, "--applied-schemas", liveSchemas.join(",")], { encoding: "utf8" }).status, 2);
+
   // 3. Refuses out-of-root managedFiles entries, world-readable --database-url-file, --applied-schemas on execute, and alternate-root execute without test override.
   const outsideSentinel = join(tmpdir(), `crew-rollback-sentinel-${randomUUID()}`);
   const sentinelBytes = Buffer.from("do-not-delete\n");
@@ -218,13 +229,27 @@ export const operator = {
   assert.match(eventsText, /systemctl:start .*crew-backup-upload\.timer/);
   assert.match(eventsText, /systemctl:is-active --quiet /);
 
-  // 5d. Retrying execute after completion is an idempotent no-op (no extra systemctl start or maintenance-release)!
+  // 5d. Simulate crash after maintenance-release committed while phase is 'services_activated' AND a new backup hold opened!
+  // Retrying the original rollbackId must complete cleanly WITHOUT touching systemd or the newer backup hold.
+  const backupHoldId = randomUUID();
+  await maintenance.begin({ holdId: backupHoldId, purpose: "backup" });
+  const postActRecord = JSON.parse(await readFile(manifestPath, "utf8"));
+  postActRecord.phase = "services_activated";
+  await writeFile(manifestPath, JSON.stringify(postActRecord, null, 2) + "\n", { mode: 0o600 });
+  const eventsBeforeServicesActRetry = eventsText;
+  const resumedPostRelease = JSON.parse(execFileSync("/usr/bin/python3", execArgs, { encoding: "utf8" }));
+  assert.equal(resumedPostRelease.status, "rolled_back");
+  assert.equal(await readFile(eventsLog, "utf8"), eventsBeforeServicesActRetry, "services_activated resume must not replay systemd commands");
+  assert.equal((await maintenance.status()).holdId, backupHoldId, "Must not disturb a newer backup hold");
+  await maintenance.release(backupHoldId);
+
+  // 5e. Retrying execute after completion is an idempotent no-op (no extra systemctl start or maintenance-release)!
   const eventsBeforeReplay = eventsText;
   const replayed = JSON.parse(execFileSync("/usr/bin/python3", execArgs, { encoding: "utf8" }));
   assert.equal(replayed.status, "already_rolled_back");
   assert.equal(await readFile(eventsLog, "utf8"), eventsBeforeReplay, "Completed rollback retry must not restart services or touch systemd");
 
-  // 5e. Replaying a completed A->B rollbackId after restaging A MUST be refused (strict phase-to-commit binding)!
+  // 5f. Replaying a completed A->B rollbackId after restaging A MUST be refused (strict phase-to-commit binding)!
   const depNow = JSON.parse(await readFile(join(root, "var/lib/crew/deployment.json"), "utf8"));
   const restagedA = { ...depNow, applicationCommit: currentCommit, release: `/opt/crew/releases/${currentCommit}`, runtime: `/opt/crew/runtime/${currentCommit}/bin` };
   await writeFile(join(root, "var/lib/crew/deployment.json"), JSON.stringify(restagedA, null, 2) + "\n", { mode: 0o644 });
@@ -248,6 +273,13 @@ export const operator = {
   assert.equal(checkResult.checks.caddy_config_allowlist_and_sse.ok, true);
   assert.equal(checkResult.checks.pinned_gh_binary.ok, true);
   assert.equal(spawnSync("/bin/bash", [checkHostSh, "--lve"], { env: { ...process.env, CREW_CHECK_ROOT: root }, encoding: "utf8" }).status, 2);
+
+  // Removing a runtime binary or mutating package-lock.json MUST fail deployment_manifest in check-host.sh --staged!
+  const targetLock = join(root, "opt/crew/releases", compatiblePrior, "package-lock.json");
+  const origLock = await readFile(targetLock);
+  await writeFile(targetLock, '{"tampered":true}\n', { mode: 0o644 });
+  assert.equal(JSON.parse(spawnSync("/bin/bash", [checkHostSh, "--staged"], { env: { ...process.env, CREW_CHECK_ROOT: root }, encoding: "utf8" }).stdout).checks.deployment_manifest.ok, false);
+  await writeFile(targetLock, origLock, { mode: 0o644 });
 
   // Manifest missing lockfileSha256 or tools MUST fail deployment_manifest!
   const depMissingTools = JSON.parse(await readFile(join(root, "var/lib/crew/deployment.json"), "utf8"));

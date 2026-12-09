@@ -232,6 +232,7 @@ def render_managed_files(templates: Path, release_path: Path, runtime_path: Path
     exec_unit = inventory['execution']['systemUnit']
     capture_backend_conditions = (b'[Unit]\nConditionPathExists=|!/var/lib/crew/backup-capture/inhibit\n'
                                   b'ConditionPathExists=|/run/crew-backup-capture/hold.env\n')
+    rollback_inhibit = b'[Unit]\nConditionPathExists=!/var/lib/crew/rollback/inhibit\n'
     for name, role in roles['services'].items():
         if role['workspace']:
             put('etc/systemd/system/' + name + '.d/workspace-filesystem.conf',
@@ -240,6 +241,8 @@ def render_managed_files(templates: Path, release_path: Path, runtime_path: Path
             put('etc/systemd/system/' + name + '.d/capture-inhibit.conf',
                 capture_backend_conditions if role['role'] in {'backend', 'temporal', 'execution', 'storage'}
                 else b'[Unit]\nConditionPathExists=!/var/lib/crew/backup-capture/inhibit\n')
+        if role['role'] != 'storage':
+            put('etc/systemd/system/' + name + '.d/rollback-inhibit.conf', rollback_inhibit)
         if role['role'] == 'storage':
             put('etc/systemd/system/' + name + '.d/consumer-order.conf',
                 ('[Unit]\nBefore=' + ' '.join(stopped_units(inventory)) + '\n').encode())
@@ -251,6 +254,7 @@ def render_managed_files(templates: Path, release_path: Path, runtime_path: Path
         (templates / 'crew-docker.user-unit').read_text().replace('/opt/crew/runtime/bin', str(runtime_path)).encode())
     put(f'etc/systemd/system/{exec_unit}.d/crew-delegate.conf',
         capture_backend_conditions + b'[Service]\nDelegate=cpu cpuset io memory pids\n')
+    put(f'etc/systemd/system/{exec_unit}.d/rollback-inhibit.conf', rollback_inhibit)
     put('etc/crew/public/service-inventory.json', (json.dumps(inventory, sort_keys=True, indent=2) + '\n').encode())
     put('etc/apparmor.d/crew-rootlesskit', f'''abi <abi/4.0>,
 include <tunables/global>

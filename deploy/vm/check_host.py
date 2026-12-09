@@ -16,8 +16,15 @@ import sys
 sys.dont_write_bytecode = True
 SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPT_DIR))
-from release_layout import file_digest, render_caddyfile, validate_deployment_manifest
+from release_layout import (
+    expected_runtime_binaries,
+    file_digest,
+    render_caddyfile,
+    validate_deployment_manifest,
+)
 from service_inventory import installed_inventory
+
+PUBLIC_ALLOWED_TCP_PORTS = {'22', '80', '443'}
 
 
 class LoopbackSNIHTTPSConnection(http.client.HTTPSConnection):
@@ -28,20 +35,22 @@ class LoopbackSNIHTTPSConnection(http.client.HTTPSConnection):
         self.sock = self._context.wrap_socket(raw, server_hostname=self.host)
 
 
-def probe_live_caddy(hostname: str) -> tuple[bool, bool]:
-    """Read-only loopback HTTPS probes proving Caddy serves 404 outside /v1/* and reaches gateway on /v1/devices."""
+def probe_live_caddy(hostname: str) -> dict:
+    """Read-only loopback HTTPS probes distinguishing Caddy's 404 from upstream proxy and checking gateway /v1/devices."""
     ctx = ssl.create_default_context()
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
-    non_v1_404 = False
+    non_v1_caddy_404 = False
     v1_gateway_401 = False
     try:
         conn = LoopbackSNIHTTPSConnection(hostname, 443, timeout=5, context=ctx)
         try:
             conn.request('GET', '/', headers={'Host': hostname})
             resp = conn.getresponse()
-            resp.read(64)
-            non_v1_404 = (resp.status == 404)
+            body = resp.read(64)
+            server_hdr = (resp.getheader('Server') or '').lower()
+            # Caddy's `respond 404` emits empty body + Server: Caddy (not an Express/JSON upstream 404).
+            non_v1_caddy_404 = (resp.status == 404 and 'caddy' in server_hdr and body == b'')
         finally:
             conn.close()
         conn2 = LoopbackSNIHTTPSConnection(hostname, 443, timeout=5, context=ctx)
@@ -54,7 +63,27 @@ def probe_live_caddy(hostname: str) -> tuple[bool, bool]:
             conn2.close()
     except Exception:
         pass
-    return non_v1_404, v1_gateway_401
+    return {'nonV1Caddy404': non_v1_caddy_404, 'v1GatewayReached401': v1_gateway_401}
+
+
+def verify_manifest_on_disk(root: Path, deployment: dict) -> tuple[bool, str | dict]:
+    """Verify lockfileSha256 and complete expected runtime binary hashes match on-disk files."""
+    rel_dir = root / deployment['release'].lstrip('/')
+    rt_dir = root / deployment['runtime'].lstrip('/')
+    lockfile = rel_dir / 'package-lock.json'
+    if rel_dir.is_symlink() or not rel_dir.is_dir() or rt_dir.is_symlink() or not rt_dir.is_dir():
+        return False, 'release_or_runtime_missing'
+    if lockfile.is_symlink() or not lockfile.is_file() or file_digest(lockfile) != deployment['lockfileSha256']:
+        return False, 'lockfile_digest_mismatch'
+    expected_bins = expected_runtime_binaries(rel_dir)
+    tools = deployment['tools']
+    if sorted(tools.keys()) != expected_bins:
+        return False, 'tools_inventory_mismatch'
+    for name in expected_bins:
+        bin_path = rt_dir / name
+        if bin_path.is_symlink() or not bin_path.is_file() or file_digest(bin_path) != tools[name]:
+            return False, f'runtime_binary_mismatch:{name}'
+    return True, {'commit': deployment['applicationCommit'], 'installationId': deployment['installationId']}
 
 
 def main() -> None:
@@ -72,19 +101,27 @@ def main() -> None:
         if not ok:
             failures.append(name)
 
-    # 1. Deployment manifest schema + commit/release/runtime/lockfile/tools agreement
+    def safe_probe(name, fn):
+        try:
+            ok, detail = fn()
+            record(name, ok, detail)
+        except Exception as exc:
+            record(name, False, type(exc).__name__)
+
+    # 1. Deployment manifest schema + on-disk lockfile/runtime binary verification
     deployment_path = root / 'var/lib/crew/deployment.json'
     deployment = None
     if deployment_path.is_file() and not deployment_path.is_symlink():
         try:
             deployment = validate_deployment_manifest(json.loads(deployment_path.read_text()))
-            record('deployment_manifest', True, {'commit': deployment['applicationCommit'], 'installationId': deployment['installationId']})
+            ok_disk, detail = verify_manifest_on_disk(root, deployment)
+            record('deployment_manifest', ok_disk, detail)
         except Exception:
             record('deployment_manifest', False, 'invalid_schema')
     else:
         record('deployment_manifest', False, 'missing')
 
-    # 2. Managed Caddyfile check + live routing/gateway reachability probes
+    # 2. On-disk managed Caddyfile check (separate from live routing probe)
     caddyfile = root / 'etc/crew/public/Caddyfile'
     expected_caddy_digest = deployment.get('managedFiles', {}).get('etc/crew/public/Caddyfile') if deployment else None
     if caddyfile.is_file() and not caddyfile.is_symlink() and deployment and isinstance(expected_caddy_digest, str):
@@ -93,28 +130,34 @@ def main() -> None:
         expected_bytes = render_caddyfile(deployment['hostname'])
         digest_ok = (actual_digest == expected_caddy_digest)
         rendered_ok = (actual_bytes == expected_bytes)
-        service_active = True
-        non_v1_404 = True
-        v1_gateway_401 = True
-        if mode == '--live':
-            service_active = subprocess.run(['/usr/bin/systemctl', 'is-active', '--quiet', 'crew-caddy.service'], timeout=15).returncode == 0
-            non_v1_404, v1_gateway_401 = probe_live_caddy(deployment['hostname']) if service_active else (False, False)
-        record('caddy_config_allowlist_and_sse', digest_ok and rendered_ok and service_active and non_v1_404 and v1_gateway_401,
-               {'renderedMatched': rendered_ok, 'digestMatched': digest_ok,
-                **({'serviceActive': service_active, 'nonV1Route404': non_v1_404, 'v1GatewayReached401': v1_gateway_401} if mode == '--live' else {})})
+        record('caddy_config_allowlist_and_sse', digest_ok and rendered_ok,
+               {'renderedMatched': rendered_ok, 'digestMatched': digest_ok})
     else:
         record('caddy_config_allowlist_and_sse', False, 'missing_or_unrecorded')
 
-    # 3. Managed /usr/bin/gh digest verification
+    # 3. Managed /usr/bin/gh digest verification + cross-check against runtime/gh
     gh_path = root / 'usr/bin/gh'
     expected_gh = deployment.get('managedFiles', {}).get('usr/bin/gh') if deployment else None
-    if gh_path.is_file() and not gh_path.is_symlink() and expected_gh:
-        record('pinned_gh_binary', file_digest(gh_path) == expected_gh)
+    runtime_gh_digest = deployment.get('tools', {}).get('gh') if deployment else None
+    if gh_path.is_file() and not gh_path.is_symlink() and expected_gh and runtime_gh_digest:
+        actual_gh = file_digest(gh_path)
+        record('pinned_gh_binary', actual_gh == expected_gh and actual_gh == runtime_gh_digest)
     else:
         record('pinned_gh_binary', False)
 
     # 4. Live host checks (skipped in --staged mode so offline root checks are kernel-independent)
     if mode == '--live':
+        def live_caddy_probe():
+            if not deployment:
+                return False, 'deployment_missing'
+            active = subprocess.run(['/usr/bin/systemctl', 'is-active', '--quiet', 'crew-caddy.service'], timeout=15).returncode == 0
+            if not active:
+                return False, {'serviceActive': False}
+            probed = probe_live_caddy(deployment['hostname'])
+            return probed['nonV1Caddy404'] and probed['v1GatewayReached401'], {'serviceActive': True, **probed}
+
+        safe_probe('caddy_live_allowlist_and_gateway', live_caddy_probe)
+
         exec_uid = 2001
         exec_account = 'crew-execution'
         exec_unit = 'user@2001.service'
@@ -127,118 +170,143 @@ def main() -> None:
             except Exception:
                 pass
 
-        lsm_path = Path('/sys/kernel/security/lsm')
-        lsm = lsm_path.read_text().strip() if lsm_path.is_file() else ''
-        record('kernel_landlock', 'landlock' in lsm.split(','), {'lsm': lsm})
-        cgroup_controllers = Path('/sys/fs/cgroup/cgroup.controllers')
-        record('kernel_cgroup_v2', cgroup_controllers.is_file())
-        apparmor_enabled = Path('/sys/module/apparmor/parameters/enabled')
-        record('kernel_apparmor', apparmor_enabled.is_file() and apparmor_enabled.read_text().strip() == 'Y')
-
-        acct = subprocess.run(['/usr/bin/python3', '-I', str(SCRIPT_DIR / 'accounts.py'), '--root', str(root)], capture_output=True, text=True)
-        record('dedicated_accounts', acct.returncode == 0)
+        safe_probe('kernel_landlock', lambda: (
+            'landlock' in (lsm := Path('/sys/kernel/security/lsm').read_text().strip()).split(','),
+            {'lsm': lsm},
+        ))
+        safe_probe('kernel_cgroup_v2', lambda: (Path('/sys/fs/cgroup/cgroup.controllers').is_file(), None))
+        safe_probe('kernel_apparmor', lambda: (
+            Path('/sys/module/apparmor/parameters/enabled').is_file()
+            and Path('/sys/module/apparmor/parameters/enabled').read_text().strip() == 'Y',
+            None,
+        ))
+        safe_probe('dedicated_accounts', lambda: (
+            subprocess.run(['/usr/bin/python3', '-I', str(SCRIPT_DIR / 'accounts.py'), '--root', str(root)],
+                           capture_output=True, text=True, timeout=30).returncode == 0,
+            None,
+        ))
 
         # Check rootless Docker under execution UID and worker socket denial
         sock_path = f'/run/user/{exec_uid}/docker.sock'
         sock = Path(sock_path)
         if sock.exists():
-            st = sock.stat()
-            record('rootless_docker_socket', stat.S_ISSOCK(st.st_mode) and st.st_uid == exec_uid and (st.st_mode & 0o007) == 0)
-            worker_denied = subprocess.run(
-                ['/usr/sbin/runuser', '--user', 'crew-worker', '--', '/usr/bin/python3', '-I', '-c',
-                 f'import socket,sys\ns=socket.socket(socket.AF_UNIX)\ntry:\n s.connect({sock_path!r});sys.exit(2)\nexcept PermissionError:\n sys.exit(0)'],
-                capture_output=True, text=True, timeout=15,
-            )
-            record('worker_denied_docker_socket', worker_denied.returncode == 0)
-            info = subprocess.run(
-                ['/usr/sbin/runuser', '--user', exec_account, '--', deployment['runtime'] + '/docker',
-                 '-H', f'unix://{sock_path}', 'info', '--format', '{{json .}}'],
-                capture_output=True, text=True, timeout=30,
-            ) if deployment else None
-            if info and info.returncode == 0:
+            safe_probe('rootless_docker_socket', lambda: (
+                stat.S_ISSOCK((st := sock.stat()).st_mode) and st.st_uid == exec_uid and (st.st_mode & 0o007) == 0,
+                None,
+            ))
+            safe_probe('worker_denied_docker_socket', lambda: (
+                subprocess.run(
+                    ['/usr/sbin/runuser', '--user', 'crew-worker', '--', '/usr/bin/python3', '-I', '-c',
+                     f'import socket,sys\ns=socket.socket(socket.AF_UNIX)\ntry:\n s.connect({sock_path!r});sys.exit(2)\nexcept PermissionError:\n sys.exit(0)'],
+                    capture_output=True, text=True, timeout=15,
+                ).returncode == 0,
+                None,
+            ))
+
+            def docker_info_probe():
+                if not deployment:
+                    return False, 'deployment_missing'
+                info = subprocess.run(
+                    ['/usr/sbin/runuser', '--user', exec_account, '--', deployment['runtime'] + '/docker',
+                     '-H', f'unix://{sock_path}', 'info', '--format', '{{json .}}'],
+                    capture_output=True, text=True, timeout=30,
+                )
+                if info.returncode != 0:
+                    return False, 'docker_info_failed'
                 parsed = json.loads(info.stdout)
                 sec = parsed.get('SecurityOptions', [])
-                record('rootless_docker_cgroup_and_rootless',
-                       any('rootless' in s for s in sec) and parsed.get('CgroupDriver') == 'systemd' and str(parsed.get('CgroupVersion')) == '2',
-                       {'cgroupDriver': parsed.get('CgroupDriver'), 'cgroupVersion': parsed.get('CgroupVersion')})
-            else:
-                record('rootless_docker_cgroup_and_rootless', False, 'docker_info_failed')
+                ok = (any('rootless' in s for s in sec)
+                      and parsed.get('CgroupDriver') == 'systemd'
+                      and str(parsed.get('CgroupVersion')) == '2')
+                return ok, {'cgroupDriver': parsed.get('CgroupDriver'), 'cgroupVersion': parsed.get('CgroupVersion')}
+
+            safe_probe('rootless_docker_cgroup_and_rootless', docker_info_probe)
         else:
             record('rootless_docker_socket', False, 'socket_missing')
             record('worker_denied_docker_socket', False, 'socket_missing')
             record('rootless_docker_cgroup_and_rootless', False, 'socket_missing')
 
-        # Verify PostgreSQL (5432), Temporal (7233), and Gateway (8080) are NOT bound on wildcard/public interfaces
-        ss = subprocess.run(['/usr/bin/ss', '-H', '-lnt'], capture_output=True, text=True, timeout=15)
-        if ss.returncode == 0:
+        # Fail on ANY non-loopback TCP listener outside explicitly public ports (22, 80, 443)
+        # so PostgreSQL (5432), Gateway (8080), and all Temporal service/membership ports stay loopback-only.
+        def ports_probe():
+            ss = subprocess.run(['/usr/bin/ss', '-H', '-lnt'], capture_output=True, text=True, timeout=15)
+            if ss.returncode != 0:
+                return False, 'ss_unavailable'
             public_exposed = []
             for line in ss.stdout.splitlines():
                 parts = line.split()
                 if len(parts) < 4:
                     continue
                 local = parts[3]
-                for port in ('5432', '7233', '8080'):
-                    if local.endswith(':' + port):
-                        host = local[:-(len(port) + 1)]
-                        if host not in {'127.0.0.1', '[::1]', '::1'}:
-                            public_exposed.append(local)
-            record('internal_ports_loopback_only', len(public_exposed) == 0, {'exposed': public_exposed})
-        else:
-            record('internal_ports_loopback_only', False, 'ss_unavailable')
+                if ':' not in local:
+                    continue
+                host, port = local.rsplit(':', 1)
+                if port in PUBLIC_ALLOWED_TCP_PORTS:
+                    continue
+                if host not in {'127.0.0.1', '[::1]', '::1'}:
+                    public_exposed.append(local)
+            return len(public_exposed) == 0, {'exposed': public_exposed}
+
+        safe_probe('internal_ports_loopback_only', ports_probe)
 
         # Recursively verify /etc/crew and private file ownership and modes (excluding /etc/crew/public)
-        etc_crew = root / 'etc/crew'
-        bad_files = []
-        try:
-            worker_uid = pwd.getpwnam('crew-worker').pw_uid
-        except KeyError:
-            worker_uid = None
-        try:
-            exec_gid = grp.getgrnam(exec_account).gr_gid
-        except KeyError:
-            exec_gid = None
-        if etc_crew.is_symlink():
-            bad_files.append('.:symlink')
-        elif etc_crew.is_dir():
-            root_st = etc_crew.lstat()
-            if root_st.st_uid != 0:
-                bad_files.append('.:owner')
-            if root_st.st_mode & 0o022:
-                bad_files.append('.:writable')
-            for dirpath, dirnames, filenames in os.walk(etc_crew, followlinks=False):
-                current_dir = Path(dirpath)
-                if current_dir == etc_crew:
-                    dirnames[:] = [d for d in dirnames if d != 'public']
-                for name in [*dirnames, *filenames]:
-                    entry = current_dir / name
-                    rel = entry.relative_to(etc_crew).as_posix()
-                    st = entry.lstat()
-                    if stat.S_ISLNK(st.st_mode):
-                        bad_files.append(f'{rel}:symlink')
-                        continue
-                    if st.st_mode & 0o007:
-                        bad_files.append(f'{rel}:world')
-                        continue
-                    in_worker_dir = rel == 'worker' or rel.startswith('worker/')
-                    allowed_uid = (st.st_uid == 0) or (in_worker_dir and worker_uid is not None and st.st_uid == worker_uid)
-                    if not allowed_uid:
-                        bad_files.append(f'{rel}:owner')
-                        continue
-                    if stat.S_ISDIR(st.st_mode) and (st.st_mode & 0o022):
-                        bad_files.append(f'{rel}:dir_writable')
-                        continue
-                    if stat.S_ISREG(st.st_mode) and (st.st_mode & 0o070):
-                        if not (st.st_uid == 0 and exec_gid is not None and st.st_gid == exec_gid and (st.st_mode & 0o777) == 0o640 and rel == 'runtime.json'):
-                            bad_files.append(f'{rel}:group')
-        else:
-            bad_files.append('.:missing')
-        record('private_config_permissions', len(bad_files) == 0, {'violations': bad_files})
+        def private_config_probe():
+            etc_crew = root / 'etc/crew'
+            bad_files = []
+            try:
+                worker_uid = pwd.getpwnam('crew-worker').pw_uid
+            except KeyError:
+                worker_uid = None
+            try:
+                exec_gid = grp.getgrnam(exec_account).gr_gid
+            except KeyError:
+                exec_gid = None
+            if etc_crew.is_symlink():
+                bad_files.append('.:symlink')
+            elif etc_crew.is_dir():
+                root_st = etc_crew.lstat()
+                if root_st.st_uid != 0:
+                    bad_files.append('.:owner')
+                if root_st.st_mode & 0o022:
+                    bad_files.append('.:writable')
+                for dirpath, dirnames, filenames in os.walk(etc_crew, followlinks=False):
+                    current_dir = Path(dirpath)
+                    if current_dir == etc_crew:
+                        dirnames[:] = [d for d in dirnames if d != 'public']
+                    for name in [*dirnames, *filenames]:
+                        entry = current_dir / name
+                        rel = entry.relative_to(etc_crew).as_posix()
+                        st = entry.lstat()
+                        if stat.S_ISLNK(st.st_mode):
+                            bad_files.append(f'{rel}:symlink')
+                            continue
+                        if st.st_mode & 0o007:
+                            bad_files.append(f'{rel}:world')
+                            continue
+                        in_worker_dir = rel == 'worker' or rel.startswith('worker/')
+                        allowed_uid = (st.st_uid == 0) or (in_worker_dir and worker_uid is not None and st.st_uid == worker_uid)
+                        if not allowed_uid:
+                            bad_files.append(f'{rel}:owner')
+                            continue
+                        if stat.S_ISDIR(st.st_mode) and (st.st_mode & 0o022):
+                            bad_files.append(f'{rel}:dir_writable')
+                            continue
+                        if stat.S_ISREG(st.st_mode) and (st.st_mode & 0o070):
+                            if not (st.st_uid == 0 and exec_gid is not None and st.st_gid == exec_gid and (st.st_mode & 0o777) == 0o640 and rel == 'runtime.json'):
+                                bad_files.append(f'{rel}:group')
+            else:
+                bad_files.append('.:missing')
+            return len(bad_files) == 0, {'violations': bad_files}
 
-        # Verify systemd cgroup delegation on execution user manager unit
-        deleg = subprocess.run(['/usr/bin/systemctl', 'show', exec_unit, '--property=DelegateControllers', '--value'],
-                               capture_output=True, text=True, timeout=15)
-        controllers = set(deleg.stdout.split()) if deleg.returncode == 0 else set()
-        record('execution_cgroup_delegation', {'cpu', 'memory', 'pids'}.issubset(controllers), {'controllers': sorted(controllers)})
+        safe_probe('private_config_permissions', private_config_probe)
+
+        def delegation_probe():
+            deleg = subprocess.run(['/usr/bin/systemctl', 'show', exec_unit, '--property=DelegateControllers', '--value'],
+                                   capture_output=True, text=True, timeout=15)
+            controllers = set(deleg.stdout.split()) if deleg.returncode == 0 else set()
+            return {'cpu', 'memory', 'pids'}.issubset(controllers), {'controllers': sorted(controllers)}
+
+        safe_probe('execution_cgroup_delegation', delegation_probe)
 
     output = {'ok': len(failures) == 0, 'mode': mode, 'failures': failures, 'checks': checks}
     print(json.dumps(output, sort_keys=True))

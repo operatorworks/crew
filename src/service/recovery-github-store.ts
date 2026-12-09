@@ -133,12 +133,24 @@ function inventoryRequiresReview(value: z.infer<typeof receipt>) {
 
 async function latestInventoryAndReview(pool: Pool, acceptanceKey: string) {
   const currentBindings = await bindings(pool);
-  const { rows: [row] } = await pool.query(`SELECT r.github_inventories->-1 AS receipt,
-    (SELECT rev.receipt FROM birbcrew_ts.recovery_github_reviews rev
-     WHERE rev.generation=r.generation AND rev.acceptance_key=$1 ORDER BY rev.review_id DESC LIMIT 1) AS review
+  const { rows: [row] } = await pool.query<{
+    receipt: unknown; inventoryCount: number; reviewStatus: string | null; reviewReceipt: unknown;
+  }>(`SELECT r.github_inventories->-1 AS receipt,
+    jsonb_array_length(r.github_inventories)::int AS "inventoryCount",
+    latest_rev.status AS "reviewStatus",
+    latest_rev.receipt AS "reviewReceipt"
     FROM birbcrew_ts.recovery_runs r
-    JOIN birbcrew_ts.recovery_control c ON c.generation=r.generation WHERE c.singleton AND c.phase='restored' AND c.accepted_restore_key=$1`, [acceptanceKey]);
-  return { currentBindings, row };
+    JOIN birbcrew_ts.recovery_control c ON c.generation=r.generation
+    LEFT JOIN LATERAL (
+      SELECT rev.status,rev.receipt FROM birbcrew_ts.recovery_github_reviews rev
+      WHERE rev.generation=r.generation AND rev.acceptance_key=$1 ORDER BY rev.review_id DESC LIMIT 1
+    ) latest_rev ON true
+    WHERE c.singleton AND c.phase='restored' AND c.accepted_restore_key=$1`, [acceptanceKey]);
+  const review = row?.reviewStatus === "reviewed" ? row.reviewReceipt : null;
+  const invalidatedAtCount = row?.reviewStatus === "invalidated" && typeof (row.reviewReceipt as { inventoryCountBefore?: unknown })?.inventoryCountBefore === "number"
+    ? (row.reviewReceipt as { inventoryCountBefore: number }).inventoryCountBefore
+    : null;
+  return { currentBindings, row, review, invalidatedAtCount };
 }
 
 function analysisFitsReviewBounds(latest: z.infer<typeof receipt>, analysis: ReturnType<typeof analyzeInventory>) {
@@ -191,6 +203,15 @@ export async function recordRecoveryGitHubInventory(pool: Pool, acceptanceKey: s
     if (canonicalDigest(ids) !== canonicalDigest(expected.jobs.map(value => value.jobId).sort())) return refuse();
   }
   if (before.some(value => !plan.some(expected => githubRepositoryName(value.repository) === githubRepositoryName(expected.repository)))) return refuse();
+  // Fail-closed: durably record that a new inventory attempt started BEFORE
+  // inspecting GitHub so an interrupted, refused, or oversized re-inventory
+  // can never leave a prior inventory or earlier review usable for activation.
+  await pool.query(`INSERT INTO birbcrew_ts.recovery_github_reviews(generation,acceptance_key,status,inventory_digest,review_digest,receipt)
+    SELECT c.generation,$1,'invalidated',NULL,NULL,
+      jsonb_build_object('acceptanceKey',$1::text,'inventoryCountBefore',jsonb_array_length(r.github_inventories))
+    FROM birbcrew_ts.recovery_control c JOIN birbcrew_ts.recovery_runs r ON r.generation=c.generation
+    WHERE c.singleton AND c.phase='restored' AND c.accepted_restore_key=$1
+      AND jsonb_array_length(r.github_inventories)>0`, [acceptanceKey]);
   const repositories = [];
   for (const expected of plan) repositories.push(reconcileRecoveryGitHub(expected, recoveryGitHubObservation.parse(await inspect(expected.repository))));
   if (canonicalDigest(await bindings(pool)) !== canonicalDigest(before)) return refuse();
@@ -225,8 +246,9 @@ export async function recordRecoveryGitHubInventory(pool: Pool, acceptanceKey: s
  * acknowledges every lost/unmatched remote object without touching remote state. */
 export async function recordRecoveryGitHubReview(pool: Pool, acceptanceKey: string, input: unknown) {
   const parsed = recoveryGitHubReviewInput.parse(input);
-  const { currentBindings, row } = await latestInventoryAndReview(pool, acceptanceKey);
+  const { currentBindings, row, review: existingReview, invalidatedAtCount } = await latestInventoryAndReview(pool, acceptanceKey);
   if (!row?.receipt) return refuse();
+  if (invalidatedAtCount !== null && row.inventoryCount <= invalidatedAtCount) return refuseReview();
   const latest = receipt.parse(row.receipt);
   const latestDigest = canonicalDigest(latest);
   if (latest.acceptanceKey !== acceptanceKey || latest.bindingDigest !== canonicalDigest(currentBindings) || parsed.inventoryDigest !== latestDigest)
@@ -251,7 +273,7 @@ export async function recordRecoveryGitHubReview(pool: Pool, acceptanceKey: stri
     quarantinedJobs: matched.suppliedJobs,
     acknowledgedUnmatchedIssues: matched.suppliedUnmatched.length,
   };
-  if (row.review && canonicalDigest(reviewReceipt.parse(row.review)) === valueDigest) return result;
+  if (existingReview && canonicalDigest(reviewReceipt.parse(existingReview)) === valueDigest) return result;
   const changed = await pool.query(`INSERT INTO birbcrew_ts.recovery_github_reviews(generation,acceptance_key,inventory_digest,review_digest,receipt)
     SELECT c.generation,$1,$2,$3,$4::jsonb FROM birbcrew_ts.recovery_control c
     WHERE c.singleton AND c.phase='restored' AND c.accepted_restore_key=$1 RETURNING review_id`,
@@ -261,18 +283,19 @@ export async function recordRecoveryGitHubReview(pool: Pool, acceptanceKey: stri
 }
 
 export async function requireRecoveryGitHubInventory(pool: Pool, acceptanceKey: string): Promise<RestoredGitHubActivation> {
-  const { currentBindings: current, row } = await latestInventoryAndReview(pool, acceptanceKey);
+  const { currentBindings: current, row, review: latestReview, invalidatedAtCount } = await latestInventoryAndReview(pool, acceptanceKey);
   if (!row?.receipt) {
     if (current.length) return refuse();
     return { kind: "clean" };
   }
+  if (invalidatedAtCount !== null && row.inventoryCount <= invalidatedAtCount) return refuse();
   const value = receipt.parse(row.receipt);
   const currentBindingDigest = canonicalDigest(current);
   if (value.acceptanceKey !== acceptanceKey || value.bindingDigest !== currentBindingDigest) return refuse();
   const latestDigest = canonicalDigest(value);
   if (!inventoryRequiresReview(value)) return { kind: "clean" };
-  if (!row.review) return refuse();
-  const review = reviewReceipt.parse(row.review);
+  if (!latestReview) return refuse();
+  const review = reviewReceipt.parse(latestReview);
   if (review.acceptanceKey !== acceptanceKey || review.bindingDigest !== currentBindingDigest || review.inventoryDigest !== latestDigest)
     return refuse();
   const matched = matchReview(value, current, await capturedJobs(pool), review);

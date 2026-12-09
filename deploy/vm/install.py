@@ -135,10 +135,12 @@ def main():
     templates = release / 'deploy/vm'
 
     # JobGitHub uses a fixed executable path inside the credential process.
-    # Own that path explicitly, without replacing an unrelated system CLI.
+    # Own that path explicitly, allowing retry after an interrupted upgrade
+    # that already wrote this release's verified gh binary.
     github = root / 'usr/bin/gh'
-    if github.is_symlink() or github.exists() and (
-            not github.is_file() or previous.get('managedFiles', {}).get('usr/bin/gh') != digest(github)):
+    target_gh_digest = digest(runtime / 'gh')
+    allowed_gh = {previous.get('managedFiles', {}).get('usr/bin/gh'), target_gh_digest}
+    if github.is_symlink() or github.exists() and (not github.is_file() or digest(github) not in allowed_gh):
         raise ValueError('The GitHub executable path is not owned by this installation')
     planned, managed_digests, _ = render_managed_files(
         templates, release_path, runtime_path, str(args.installation_id), args.hostname, (runtime / 'gh').read_bytes()

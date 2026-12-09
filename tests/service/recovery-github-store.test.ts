@@ -372,3 +372,72 @@ test("conflicting cross-repo ref stays unmatched without quarantining clean job,
   assert.equal(afterA.desired, "stopped");
   assert.equal(afterA.execution.kind, "stopping", "Must keep non-terminal stopping state while an execution row remains unreleased");
 });
+
+test("multi-issue quarantine with supplementary emoji across 256-byte handle boundary activates cleanly, failed re-inventory invalidates prior review, and confirmStop refuses active quarantine", async t => {
+  const db = await controllerFixture(t);
+  await db.controller().tick(db.key, db.context);
+  const jobId = db.key.jobId;
+  const cmd = randomUUID();
+  await db.auth.within(db.actor.header, (c, actor) => db.jobs.admit(c, actor, jobId,
+    { commandId: cmd, action: { kind: "message", text: "Check https://github.com/owned-fixture/repository/issues/31" } }));
+  await db.store.transaction(c => new JobCommands().applyMessage(c, { ownerId: db.key.ownerId, jobId, commandId: cmd }));
+  assert.equal((await db.store.transaction(c => new JobPublication().prepareRepository(c, { ownerId: db.key.ownerId, jobId, repository, transport: "ssh" }))).kind, "bound");
+
+  const restore = await controlledRestore(t, db.pool);
+  await restore.accept();
+  const h = await restore.historyBinding();
+  await restore.recovery.bindRestoredHistory(h, async () => h.observations);
+
+  // Build an unattributed branch ref whose formatted attemptHandle puts a 4-byte
+  // supplementary Unicode emoji (🚀) straddling the 256-byte preview boundary!
+  // Prefix: "owned-fixture/repository:branch:refs/heads/codex/crew-" (54 ASCII bytes)
+  const emojiRef = `refs/heads/codex/crew-${"x".repeat(200)}🚀tail`;
+  const stamp = "2026-12-08T00:00:00Z";
+  const plan = [{ repository, repositoryId: 2, principalId: 1, jobs: [{ jobId, branch: `codex/crew-${jobId}`, commit: null, pulls: [] }] }];
+  const observed = {
+    repository: facts, principal,
+    branches: [
+      { ref: `refs/heads/codex/crew-${jobId}`, object: { type: "commit" as const, sha: "a".repeat(40) } },
+      { ref: emojiRef, object: { type: "commit" as const, sha: "b".repeat(40) } },
+    ],
+    pulls: [{
+      pull: githubCompactPullFor({
+        id: 202, number: 2, node_id: "PR_2", state: "open", draft: true, title: "Multi-issue PR", body: "", user: principal,
+        head: { ref: `codex/crew-${jobId}`, sha: "a".repeat(40), repo: facts },
+        base: { ref: "main", sha: "c".repeat(40), repo: facts },
+        html_url: `${facts.html_url}/pull/2`, created_at: stamp, updated_at: stamp, merged_at: null,
+      }),
+      marker: { jobId, operationId: randomUUID() }, mentionsOwnership: true,
+    }],
+  };
+
+  const inv1 = await restore.recovery.inventoryRestoredGitHub(plan, async () => observed);
+  assert.equal(inv1.status, "quarantined");
+  assert.ok(inv1.requiredReview);
+  await restore.recovery.reviewRestoredGitHub(inv1.requiredReview);
+
+  // A subsequent failed re-inventory MUST durably invalidate the prior accepted review!
+  await assert.rejects(restore.recovery.inventoryRestoredGitHub(plan, async () => { throw new Error("network_failure"); }), /network_failure/);
+  await assert.rejects(restore.recovery.resume(restore.hooks, restore.manifest), /missing or quarantined/,
+    "Failed re-inventory must invalidate earlier review so resume cannot activate stale approval");
+
+  // Re-run inventory cleanly, review, and activate with 3 issues including the emoji handle!
+  const inv2 = await restore.recovery.inventoryRestoredGitHub(plan, async () => observed);
+  assert.equal(inv2.status, "quarantined");
+  assert.ok(inv2.requiredReview);
+  await restore.recovery.reviewRestoredGitHub(inv2.requiredReview);
+  await restore.recovery.resume(restore.hooks, restore.manifest);
+
+  const { rows: [cardRow] } = await db.pool.query("SELECT body FROM birbcrew_ts.job_cards WHERE job_id=$1 AND closed_at IS NULL AND body->>'kind'='recovery'", [jobId]);
+  const card = recoveryCardSchema.parse(cardRow.body);
+  assert.equal(card.attemptHandles.length, 3, "Multi-issue quarantine card must carry all 3 issue handles");
+  for (const handle of card.attemptHandles) {
+    assert.ok(Buffer.byteLength(handle, "utf8") <= 256, `Handle exceeded 256 UTF-8 bytes: ${Buffer.byteLength(handle, "utf8")}`);
+  }
+
+  // confirmStop must refuse to overwrite an active quarantine's recovery_required state.
+  await assert.rejects(
+    db.store.transaction(c => new JobRecovery().confirmStop(c, { ownerId: db.key.ownerId, jobId, generation: 1, workerId: randomUUID() })),
+    /recovery_required/,
+  );
+});

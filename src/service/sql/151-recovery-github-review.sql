@@ -4,8 +4,9 @@ CREATE TABLE birbcrew_ts.recovery_github_reviews (
   review_id bigserial PRIMARY KEY,
   generation uuid NOT NULL REFERENCES birbcrew_ts.recovery_runs(generation),
   acceptance_key text NOT NULL CHECK(octet_length(acceptance_key) BETWEEN 1 AND 100),
-  inventory_digest text NOT NULL CHECK(inventory_digest ~ '^[a-f0-9]{64}$'),
-  review_digest text NOT NULL CHECK(review_digest ~ '^[a-f0-9]{64}$'),
+  status text NOT NULL DEFAULT 'reviewed' CHECK(status IN ('reviewed','invalidated')),
+  inventory_digest text CHECK((status='invalidated' AND inventory_digest IS NULL) OR (status='reviewed' AND inventory_digest ~ '^[a-f0-9]{64}$')),
+  review_digest text CHECK((status='invalidated' AND review_digest IS NULL) OR (status='reviewed' AND review_digest ~ '^[a-f0-9]{64}$')),
   receipt jsonb NOT NULL CHECK(jsonb_typeof(receipt)='object' AND octet_length(receipt::text)<=2097152),
   created_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
@@ -25,7 +26,7 @@ BEGIN
   IF control.phase<>'restored' OR control.generation IS DISTINCT FROM NEW.generation
     OR NEW.acceptance_key IS DISTINCT FROM control.accepted_restore_key
     OR NEW.receipt->>'acceptanceKey' IS DISTINCT FROM control.accepted_restore_key
-    OR NEW.receipt->>'inventoryDigest' IS DISTINCT FROM NEW.inventory_digest THEN
+    OR (NEW.status='reviewed' AND NEW.receipt->>'inventoryDigest' IS DISTINCT FROM NEW.inventory_digest) THEN
     RAISE EXCEPTION 'Remote recovery review requires an insert on its held target' USING ERRCODE='23514';
   END IF;
   RETURN NEW;

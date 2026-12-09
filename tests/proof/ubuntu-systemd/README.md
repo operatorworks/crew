@@ -171,8 +171,8 @@ also implements explicit operator `reviewRestoredGitHub`, verifies the durable
 `job_restore_quarantines` linkage for the implicated job while confirming the
 unrelated paused job has no quarantine row, activates the target, and confirms
 zero target remote writes with unchanged Source refs and PR records (implemented
-and typechecked; full 3-VM QEMU qualification of the extended review/activation
-step has not yet been re-run on this branch).
+and syntax-checked with `node --check`; full 3-VM QEMU qualification of the
+extended review/activation step has not yet been re-run on this branch).
 
 This variant targets unknown post-backup remote observations and explicit
 operator quarantine review against a controlled loopback HTTPS fixture; base-commit

@@ -48,6 +48,19 @@ async function restoreQuarantine(db: PoolClient, key: { ownerId: string; jobId: 
   };
 }
 
+/** Truncate text to at most maxBytes UTF-8 bytes without ever splitting a Unicode
+ * code point (preventing lone UTF-16 surrogates in PostgreSQL JSONB). */
+function truncateUtf8(text: string, maxBytes: number): string {
+  let out = "", bytes = 0;
+  for (const ch of text) {
+    const chBytes = Buffer.byteLength(ch, "utf8");
+    if (bytes + chBytes > maxBytes) break;
+    out += ch;
+    bytes += chBytes;
+  }
+  return out;
+}
+
 /** Shared selection rule for an unsettled local holding operation (dispatched or
  * uncertain without a linked successor) or unsettled/abandoned model segment,
  * preferring a displaced operation ID when still eligible. */
@@ -209,6 +222,9 @@ export class JobRecovery {
   async confirmStop(db: PoolClient, input: unknown) {
     const scope = executionScope.parse(input), key = { ownerId: scope.ownerId, jobId: scope.jobId };
     const job = await this.jobs.get(db, key.ownerId, key.jobId, true), execution = await new JobExecutions().get(db, key);
+    if ((await db.query<{ q: boolean }>("SELECT birbcrew_ts.job_restore_quarantined($1) AS q", [key.jobId])).rows[0]?.q) {
+      throw new OperationRefused("recovery_required");
+    }
     if (!execution || execution.generation !== scope.generation || execution.workerId !== scope.workerId || execution.state.kind !== "released") throw new OperationRefused("recovery_required");
     if (job.desired === "stopped" && job.execution.kind === "stopped") return job;
     const proofs = new JobStopProofs(), commandId = await proofs.consent(db, key), saved = await proofs.get(db, scope);
@@ -245,7 +261,7 @@ export class JobRecovery {
     } else if (target.kind === "quarantine") {
       const { quarantine } = target;
       attemptHandles = quarantine.record.issues.slice(0, 24).map(item =>
-        `${item.repository.owner}/${item.repository.name}:${item.kind}:${item.identity}:${item.reason}`.slice(0, 256));
+        truncateUtf8(`${item.repository.owner}/${item.repository.name}:${item.kind}:${item.identity}:${item.reason}`, 256));
       partialEffect = `Post-backup remote GitHub work (${quarantine.record.issues.length} observation${quarantine.record.issues.length === 1 ? "" : "s"}) was detected during installation restore. Remote branches and pull requests were preserved unchanged. Stop this job to retain uncertainty without modifying remote work.`;
     } else {
       const { saved } = target;
