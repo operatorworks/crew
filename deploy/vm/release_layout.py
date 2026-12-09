@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Shared immutable release tree, managed-file rendering, and deployment manifest validation."""
+"""Shared immutable release tree, host-mutation primitives, managed-file rendering, and deployment manifest validation."""
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import sys
+import tempfile
 import uuid
 
 sys.dont_write_bytecode = True
@@ -29,6 +30,39 @@ NATIVE_HELPER_BINARIES = (
 def file_digest(path: Path) -> str:
     with path.open('rb') as stream:
         return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def validate_hostname(hostname: object) -> str:
+    """Single hostname validation rule shared by install.py, rollback.py, check_host.py, and wrappers."""
+    if (not isinstance(hostname, str)
+            or not re.fullmatch(r'(?=.{1,253}$)[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?', hostname)
+            or '.' not in hostname or '..' in hostname):
+        raise ValueError('A public operator-controlled hostname is required')
+    return hostname
+
+
+def write_atomic(destination: Path, content: bytes, mode: int = 0o644) -> str:
+    if destination.is_symlink():
+        raise ValueError('Managed installation file cannot be a symbolic link')
+    with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as output:
+        temporary = Path(output.name)
+        try:
+            output.write(content)
+            output.flush()
+            os.fsync(output.fileno())
+            temporary.chmod(mode)
+            temporary.replace(destination)
+        finally:
+            temporary.unlink(missing_ok=True)
+    return hashlib.sha256(content).hexdigest()
+
+
+def sync_dir(path: Path) -> None:
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 
 def expected_runtime_binaries(release: Path) -> list[str]:
@@ -186,6 +220,26 @@ include <tunables/global>
     return planned, managed, inventory
 
 
+def build_deployment_manifest(installation_id: str, hostname: str, commit: str, release: Path, runtime: Path,
+                              managed_digests: dict[str, str], *, services_activated: bool = False,
+                              runtime_qualified: bool = False) -> dict:
+    """Single deployment.json builder shared by install.py and rollback.py."""
+    tools = {name: file_digest(runtime / name) for name in expected_runtime_binaries(release)}
+    return {
+        'version': 1,
+        'installationId': installation_id,
+        'hostname': validate_hostname(hostname),
+        'applicationCommit': commit,
+        'lockfileSha256': file_digest(release / 'package-lock.json'),
+        'release': f'/opt/crew/releases/{commit}',
+        'runtime': f'/opt/crew/runtime/{commit}/bin',
+        'tools': tools,
+        'managedFiles': dict(managed_digests),
+        'servicesActivated': services_activated,
+        'runtimeQualified': runtime_qualified,
+    }
+
+
 def validate_deployment_manifest(data: object) -> dict:
     """Validate deployment.json structure, managed-file path containment, and commit/release/runtime agreement."""
     if not isinstance(data, dict) or data.get('version') != 1:
@@ -200,11 +254,7 @@ def validate_deployment_manifest(data: object) -> dict:
         uuid.UUID(install_id)
     except ValueError as exc:
         raise ValueError('Invalid installationId in deployment manifest') from exc
-    hostname = data.get('hostname')
-    if (not isinstance(hostname, str)
-            or not re.fullmatch(r'(?=.{1,253}$)[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?', hostname)
-            or '.' not in hostname or '..' in hostname):
-        raise ValueError('Invalid hostname in deployment manifest')
+    validate_hostname(data.get('hostname'))
     expected_release = f'/opt/crew/releases/{commit}'
     expected_runtime = f'/opt/crew/runtime/{commit}/bin'
     if data.get('release') != expected_release or data.get('runtime') != expected_runtime:
@@ -237,5 +287,12 @@ if __name__ == '__main__':
             print(release, runtime)
         except Exception as exc:
             raise SystemExit(str(exc))
+    elif len(sys.argv) == 3 and sys.argv[1] == '--runtime-binaries':
+        print(json.dumps(expected_runtime_binaries(Path(sys.argv[2]))))
+    elif len(sys.argv) == 4 and sys.argv[1] == '--write-release-marker':
+        release_dir = Path(sys.argv[2])
+        commit = sys.argv[3]
+        marker = {'version': 1, 'commit': commit, 'tree': release_records(release_dir)}
+        write_atomic(release_dir / '.release.json', (json.dumps(marker, sort_keys=True, indent=2) + '\n').encode())
     else:
-        raise SystemExit('Usage: release_layout.py --print-paths DEPLOYMENT_JSON')
+        raise SystemExit('Usage: release_layout.py {--print-paths DEPLOYMENT_JSON|--runtime-binaries RELEASE|--write-release-marker RELEASE COMMIT}')

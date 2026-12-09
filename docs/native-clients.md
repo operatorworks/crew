@@ -129,7 +129,7 @@ retirement, and Source readback replay are specified in
 [reference-restore.md](../deploy/vm/reference-restore.md#explicit-quarantine-review-and-owner-resolution);
 rollback, Caddy `/v1/*` allowlisting, and host verification are specified in
 [deploy/vm/README.md](../deploy/vm/README.md#host-verification-rollback-and-operator-wrappers).
-Automated verification includes:
+Automated verification entrypoints:
 
 - `npm run test:jobs:followup` (`tests/proof/job-followup.mts`) verifies
   PR watch polling, real Temporal `codingWatch` `TIMER_FIRED`-driven polls,
@@ -138,17 +138,11 @@ Automated verification includes:
   owner merge cancellation of a queued repair cycle + notifications (running
   repair cancellation ownership is additionally covered by
   `tests/service/job-watch.test.ts`).
-- `npm run test:backup:restore` (`tests/proof/backup-restore.mts`) verifies
-  controlled restore device/invitation invalidation, post-RPO GitHub quarantine
-  review, unrelated-job admission while quarantined, owner Stop resolution, and
-  rollback schema-downgrade `check` refusal.
-- `tests/service/vm-rollback.test.ts` verifies rollback `check`, offline
-  `stage`, stubbed `execute` (shipped `recovery-cli.ts` maintenance hold,
-  inventory stop set including `user@2001.service`, AppArmor reload and
-  post-cutover resume, orphan cleanup, active timer restart, and hold release),
-  secret preservation, and `check-host.sh` checks.
-- See the [remote quarantine variant](../tests/proof/ubuntu-systemd/README.md#post-backup-remote-quarantine-variant)
-  for the Ubuntu three-VM drill scope and current qualification status.
+- `npm run test:backup:restore` (`tests/proof/backup-restore.mts`) and the
+  restore/rollback test suites are documented in
+  [deploy/vm/reference-restore.md](../deploy/vm/reference-restore.md#explicit-quarantine-review-and-owner-resolution),
+  [deploy/vm/README.md](../deploy/vm/README.md#host-verification-rollback-and-operator-wrappers),
+  and the [Ubuntu remote-quarantine variant](../tests/proof/ubuntu-systemd/README.md#post-backup-remote-quarantine-variant).
 
 The opt-in [Go coding proof](live-go-coding.md) uses the production SDK and relay
 with actual confined tools in an owned VM. Its default skip, literal profile

@@ -21,8 +21,8 @@ import { ownedProcess, temporalDevServer } from "./delegation-control-fixture.mt
  * Covers unchanged zero-inference polls, all feedback feeds, edited comments,
  * self-comment/stale-head exclusion, coalescing, duplicate/restart idempotency,
  * Pause/Resume, rolling 3/24h repair budget with blocked notification and reset,
- * real Temporal timer-driven polling, and owner merge terminating watch + active
- * repair with a completion notification. */
+ * real Temporal timer-driven polling, and owner merge terminating the watch and
+ * cancelling a queued repair cycle with a completion notification. */
 test("end-to-end PR watch and automatic follow-up lifecycle through merge", { timeout: 180_000 }, async t => {
   const cleanup: Array<() => Promise<unknown>> = [];
   t.after(async () => {
@@ -98,28 +98,23 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
   let dispatches = 0;
   let retirements = 0;
   let timerDrivenOpenPolls = 0;
-  let exposeMergeAfterOpenPoll = false;
-  let nextPollMerged = false;
+  let openPollsBeforeMerge: number | null = null;
   const broker = {
     async watchStatus(input: unknown) {
       return { kind: "settled" as const, target: brokerWatchTarget.parse(input), observation: { kind: "complete" as const, collection: currentCollection } };
     },
     async watchDispatch(input: unknown) {
       dispatches++;
-      if (nextPollMerged && currentCollection.feeds.pull.state === "open") {
+      if (openPollsBeforeMerge === 0 && currentCollection.feeds.pull.state === "open") {
         currentCollection = jobWatchCollection.parse({
           ...currentCollection,
           feeds: { ...currentCollection.feeds, pull: { ...currentCollection.feeds.pull, state: "closed", merged_at: ts2 } },
         });
       }
       const returned = currentCollection;
-      if (exposeMergeAfterOpenPoll && returned.feeds.pull.state === "open") {
+      if (openPollsBeforeMerge !== null && openPollsBeforeMerge > 0 && returned.feeds.pull.state === "open") {
         timerDrivenOpenPolls++;
-        if (timerDrivenOpenPolls >= 2) {
-          // After returning two open-PR polls driven by Temporal timers, expose
-          // the merged PR on the following timer-driven poll.
-          nextPollMerged = true;
-        }
+        openPollsBeforeMerge--;
       }
       return { kind: "settled" as const, target: brokerWatchTarget.parse(input), observation: { kind: "complete" as const, collection: returned } };
     },
@@ -270,7 +265,7 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
   // verify real Temporal TIMER_FIRED events drive subsequent open-PR polls before
   // owner merge terminates the watch and cancels the queued repair cycle!
   currentCollection = jobWatchCollection.parse({ ...currentCollection, pollIntervalMs: 500 });
-  exposeMergeAfterOpenPoll = true;
+  openPollsBeforeMerge = 2;
   await f.pool.query("UPDATE birbcrew_ts.job_watches SET next_poll_at=clock_timestamp()+interval '250 milliseconds' WHERE watch_id=$1", [f.key.watchId]);
 
   let waitingTicks = 0;
@@ -289,7 +284,6 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
             await f.pool.query("UPDATE birbcrew_ts.job_watches SET next_poll_at=clock_timestamp()+interval '250 milliseconds' WHERE watch_id=$1", [f.key.watchId]);
             return { ...result, delayMs: 250 };
           }
-          return result;
         }
         return result;
       },

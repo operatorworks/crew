@@ -140,20 +140,16 @@ if(mode==='client'){
     const persisted=(await pool.query('SELECT github_inventories->-1 AS receipt FROM birbcrew_ts.recovery_runs WHERE generation=$1',[manifest.generation])).rows[0].receipt;
     assert.equal(persisted.repositories[0].issues.length,4);assert.equal(canonicalDigest(state),before);
     assert.deepEqual(api.failures,[]);assert(api.seen.length>0&&api.seen.every(value=>value.method==='GET'));
-    // Exercise explicit operator GitHub review and activation: quarantine only
-    // the affected captured job while preserving the unrelated paused job and
+    // Exercise explicit operator GitHub review and activation using the exact
+    // requiredReview computed by inventoryRestoredGitHub: quarantine only the
+    // affected captured job while preserving the unrelated paused job and
     // leaving all remote refs/PRs untouched.
-    const unmatched=persisted.repositories[0].issues
-      .filter(item=>item.jobIds.includes(state.lostJob))
-      .map(item=>({...item,repository}));
-    assert.equal(unmatched.length,2);
+    assert.ok(receipt.requiredReview);
+    assert.deepEqual(receipt.requiredReview.quarantinedJobs,[state.retainedJob]);
+    assert.equal(receipt.requiredReview.acknowledgedUnmatchedIssues.length,2);
     const unrelatedJob=transfer.jobs.find(job=>job.jobId!==state.retainedJob);assert(unrelatedJob);
     const unrelatedBefore=(await pool.query('SELECT state FROM birbcrew_ts.coding_jobs WHERE job_id=$1',[unrelatedJob.jobId])).rows[0].state;
-    const review=await recovery.reviewRestoredGitHub({
-      inventoryDigest:receipt.inventoryDigest,
-      quarantinedJobs:[state.retainedJob],
-      acknowledgedUnmatchedIssues:unmatched,
-    });
+    const review=await recovery.reviewRestoredGitHub(receipt.requiredReview);
     assert.equal(review.status,'reviewed');
     await recovery.resume({reconcile:async()=>{}},manifest);
     assert.equal((await recovery.status()).control.phase,'active');

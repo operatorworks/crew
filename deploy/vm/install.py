@@ -18,10 +18,14 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from release_layout import (
     NATIVE_HELPER_BINARIES,
+    build_deployment_manifest,
     ensure_protected_directory,
     file_digest as digest,
     release_records as records,
     render_managed_files,
+    sync_dir,
+    validate_hostname,
+    write_atomic,
 )
 
 
@@ -36,9 +40,10 @@ def main():
     args = parser.parse_args()
     if not re.fullmatch(r'[a-f0-9]{40}', args.commit):
         parser.error('--commit must be a full commit SHA')
-    if (not re.fullmatch(r'(?=.{1,253}$)[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?', args.hostname)
-            or '.' not in args.hostname or '..' in args.hostname):
-        parser.error('A public operator-controlled hostname is required')
+    try:
+        validate_hostname(args.hostname)
+    except ValueError as exc:
+        parser.error(str(exc))
     root = args.root.absolute()
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     if (root.resolve() != root or root.stat().st_uid != os.geteuid() or root.stat().st_mode & 0o022
@@ -125,7 +130,6 @@ def main():
             shutil.copyfile(source, destination)
             destination.chmod(0o555)
     templates = release / 'deploy/vm'
-    managed = {}
 
     def write(relative, content, mode=0o644):
         destination = root / relative
@@ -133,19 +137,9 @@ def main():
         if destination.is_symlink():
             raise ValueError('A managed installation file cannot be a symbolic link')
         if not destination.exists() or destination.read_bytes() != content:
-            with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as output:
-                temporary = Path(output.name)
-                try:
-                    output.write(content)
-                    output.flush()
-                    os.fsync(output.fileno())
-                    temporary.chmod(mode)
-                    temporary.replace(destination)
-                finally:
-                    temporary.unlink(missing_ok=True)
+            write_atomic(destination, content, mode)
         elif destination.stat().st_mode & 0o777 != mode:
             raise ValueError('A managed installation file has unexpected permissions')
-        managed[relative] = hashlib.sha256(content).hexdigest()
 
     # JobGitHub uses a fixed executable path inside the credential process.
     # Own that path explicitly, without replacing an unrelated system CLI.
@@ -153,17 +147,16 @@ def main():
     if github.is_symlink() or github.exists() and (
             not github.is_file() or previous.get('managedFiles', {}).get('usr/bin/gh') != digest(github)):
         raise ValueError('The GitHub executable path is not owned by this installation')
-    planned, _, _ = render_managed_files(
+    planned, managed_digests, _ = render_managed_files(
         templates, release_path, runtime_path, str(args.installation_id), args.hostname, (runtime / 'gh').read_bytes()
     )
     for relative, (content, mode) in planned.items():
         write(relative, content, mode)
-    manifest = {'version': 1, 'installationId': str(args.installation_id), 'hostname': args.hostname,
-        'applicationCommit': args.commit, 'lockfileSha256': digest(release / 'package-lock.json'),
-        'release': str(release_path), 'runtime': str(runtime_path),
-        'tools': {name: digest(runtime / name) for name in programs}, 'managedFiles': managed,
-        'servicesActivated': False, 'runtimeQualified': False}
+    manifest = build_deployment_manifest(
+        str(args.installation_id), args.hostname, args.commit, release, runtime, managed_digests,
+    )
     write('var/lib/crew/deployment.json', (json.dumps(manifest, sort_keys=True, indent=2) + '\n').encode())
+    sync_dir(root / 'var/lib/crew')
     print(json.dumps({'applicationCommit': args.commit, 'servicesActivated': False, 'runtimeQualified': False}))
 
 

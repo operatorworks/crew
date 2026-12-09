@@ -7,7 +7,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { InstallationMaintenance } from "../../src/service/installation-maintenance.ts";
 import { nativeDatabase } from "./native-fixtures.ts";
-import { buildFakeRelease, checkHostSh, repoRoot, rollbackPy } from "./vm-release-fixture.ts";
+import { buildFakeRelease, checkHostSh, repoRoot, rollbackPy, writeFakeDeployment } from "./vm-release-fixture.ts";
 
 test("rollback enforces schema/runtime/root/path gates, mid-cutover resume, active-only restart, operator-pool schema check, and isolated check-host", async t => {
   const db = await nativeDatabase(t);
@@ -43,15 +43,7 @@ test("rollback enforces schema/runtime/root/path gates, mid-cutover resume, acti
   const ghBytes = await readFile(join(root, "opt/crew/runtime", currentCommit, "bin/gh"));
   await writeFile(join(root, "usr/bin/gh"), ghBytes, { mode: 0o555 });
   const installationId = randomUUID();
-  const seedDeployment = {
-    version: 1, installationId, hostname: "crew.example.com",
-    applicationCommit: currentCommit,
-    release: `/opt/crew/releases/${currentCommit}`,
-    runtime: `/opt/crew/runtime/${currentCommit}/bin`,
-    managedFiles: { "usr/bin/gh": createHash("sha256").update(ghBytes).digest("hex") },
-    servicesActivated: true, runtimeQualified: true,
-  };
-  await writeFile(join(root, "var/lib/crew/deployment.json"), JSON.stringify(seedDeployment, null, 2) + "\n", { mode: 0o644 });
+  const seedDeployment = await writeFakeDeployment(root, currentCommit, { installationId, ghBytes });
   execFileSync("/usr/bin/python3", [rollbackPy, "stage", "--root", root, "--target-commit", currentCommit, "--applied-schemas", liveSchemas.join(",")], { encoding: "utf8" });
 
   // Add an orphan unit file owned by currentCommit that compatiblePrior lacks.
@@ -200,6 +192,12 @@ export const operator = {
   assert.match(eventsText, /systemctl:daemon-reload/);
   assert.match(eventsText, /systemctl:start .*crew-backup-upload\.timer/);
   assert.match(eventsText, /systemctl:is-active --quiet /);
+
+  // 5d. Retrying execute after completion is an idempotent no-op (no extra systemctl start or maintenance-release)!
+  const eventsBeforeReplay = eventsText;
+  const replayed = JSON.parse(execFileSync("/usr/bin/python3", execArgs, { encoding: "utf8" }));
+  assert.equal(replayed.status, "already_rolled_back");
+  assert.equal(await readFile(eventsLog, "utf8"), eventsBeforeReplay, "Completed rollback retry must not restart services or touch systemd");
 
   // Private credential untouched and absent from manifest/deployment.
   const secretAfter = await stat(secretPath);

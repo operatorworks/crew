@@ -299,7 +299,10 @@ export class JobWatch {
     await this.wake(db,watch);
     return {kind:"waiting_read" as const};
   }
-  async stopForRestoreQuarantine(db: PoolClient, input: unknown) {
+  /** Pre-activation restore quarantine teardown: requires Source workers to be
+   * externally fenced before activation, so running cycles settle directly to
+   * cancelled without waiting for a Source worker cancellation round-trip. */
+  async stopFencedForRestore(db: PoolClient, input: unknown) {
     const key = codingJobKey.parse(input);
     await db.query(`UPDATE birbcrew_ts.job_watch_findings SET active_cycle_id=NULL WHERE watch_id IN
       (SELECT watch_id FROM birbcrew_ts.job_watches WHERE owner_id=$1 AND job_id=$2) AND active_cycle_id IS NOT NULL`, [key.ownerId, key.jobId]);

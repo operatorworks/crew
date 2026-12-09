@@ -4,6 +4,7 @@ import { githubRepositorySchema } from "@birbcrew/client/contract";
 import { canonicalDigest } from "./canonical-json.ts";
 import { githubRepositoryName } from "./job-github-contract.ts";
 import {
+  recoveryDigest,
   recoveryGitHubPlan,
   recoveryGitHubObservation,
   recoveryGitHubIssue,
@@ -15,29 +16,29 @@ import {
 import { reconcileRecoveryGitHub } from "./recovery-github.ts";
 import { RecoveryRefusedError } from "./recovery-fence.ts";
 
-const digest = z.string().regex(/^[a-f0-9]{64}$/);
 // Conservative compact-JSON limit leaving headroom for PostgreSQL jsonb::text
 // whitespace expansion under the 8 MiB SQL CHECK on job_restore_quarantines.
 const perJobIssueByteLimit = 6 * 1024 ** 2;
+const inventoryReceiptByteLimit = 4 * 1024 ** 2;
 const reviewReceiptByteLimit = 4 * 1024 ** 2;
 const binding = z.object({ jobId: recoveryUuid, repository: githubRepositorySchema });
 const receipt = z.strictObject({
   acceptanceKey: z.string().min(1).max(100),
-  planDigest: digest,
-  bindingDigest: digest,
+  planDigest: recoveryDigest,
+  bindingDigest: recoveryDigest,
   repositories: z.array(z.strictObject({
     repository: githubRepositorySchema,
     kind: z.enum(["matched", "quarantined"]),
     scope: z.literal("observation_only"),
-    expectedDigest: digest,
-    observationDigest: digest,
+    expectedDigest: recoveryDigest,
+    observationDigest: recoveryDigest,
     issues: z.array(recoveryGitHubIssue).max(recoveryGitHubMaxAcknowledgedIssues),
   })).min(1).max(32),
 });
 const reviewReceipt = z.strictObject({
   acceptanceKey: z.string().min(1).max(100),
-  bindingDigest: digest,
-  inventoryDigest: digest,
+  bindingDigest: recoveryDigest,
+  inventoryDigest: recoveryDigest,
   quarantinedJobs: z.array(recoveryUuid).max(1024),
   acknowledgedUnmatchedIssues: z.array(recoveryGitHubQuarantinedIssue).max(recoveryGitHubMaxAcknowledgedIssues),
   scope: z.literal("quarantine_affected_jobs_only"),
@@ -53,7 +54,7 @@ export type RestoredGitHubQuarantine = {
   issues: QuarantinedIssue[];
 };
 export type RestoredGitHubActivation =
-  | { kind: "clean"; inventoryDigest: string | null }
+  | { kind: "clean" }
   | { kind: "quarantined"; inventoryDigest: string; reviewDigest: string; quarantined: RestoredGitHubQuarantine[] };
 
 function compareIssue(left: QuarantinedIssue, right: QuarantinedIssue) {
@@ -79,13 +80,20 @@ async function capturedJobs(db: Queryable) {
 function analyzeInventory(value: z.infer<typeof receipt>, currentBindings: z.infer<typeof binding>[], captured: Map<string, string>) {
   const byJob = new Map<string, QuarantinedIssue[]>();
   const unmatched: QuarantinedIssue[] = [];
+  const boundRepoByJob = new Map(currentBindings.map(item => [item.jobId, githubRepositoryName(item.repository)]));
   for (const repo of value.repositories) {
     const repoName = githubRepositoryName(repo.repository);
     const repoBoundJobs = currentBindings.filter(item => githubRepositoryName(item.repository) === repoName).map(item => item.jobId);
-    const repoBoundSet = new Set(repoBoundJobs);
     for (const issue of repo.issues) {
       const qualified: QuarantinedIssue = { ...issue, repository: repo.repository };
-      const matchedJobs = issue.jobIds.filter(id => captured.has(id) && repoBoundSet.has(id));
+      // Match captured jobs bound to this repository or unbound at capture time
+      // (a captured job may have bound this repository and pushed post-RPO),
+      // while never attributing a ref to a job bound to a different repository.
+      const matchedJobs = issue.jobIds.filter(id => {
+        if (!captured.has(id)) return false;
+        const boundRepo = boundRepoByJob.get(id);
+        return boundRepo === undefined || boundRepo === repoName;
+      });
       if (matchedJobs.length > 0) {
         for (const jobId of matchedJobs) {
           const list = byJob.get(jobId) ?? [];
@@ -161,7 +169,7 @@ export async function recordRecoveryGitHubInventory(pool: Pool, acceptanceKey: s
   for (const expected of plan) repositories.push(reconcileRecoveryGitHub(expected, recoveryGitHubObservation.parse(await inspect(expected.repository))));
   if (canonicalDigest(await bindings(pool)) !== canonicalDigest(before)) return refuse();
   const value = receipt.parse({ acceptanceKey, planDigest: canonicalDigest(plan), bindingDigest: canonicalDigest(before), repositories });
-  if (Buffer.byteLength(JSON.stringify(value)) > 4 * 1024 ** 2) return refuse();
+  if (Buffer.byteLength(JSON.stringify(value)) > inventoryReceiptByteLimit) return refuse();
   // Verify computed quarantine/acknowledgment bounds BEFORE persisting so a
   // recorded inventory can always be explicitly reviewed and activated.
   const analysis = analyzeInventory(value, before, await capturedJobs(pool));
@@ -170,10 +178,19 @@ export async function recordRecoveryGitHubInventory(pool: Pool, acceptanceKey: s
     FROM birbcrew_ts.recovery_control c WHERE c.singleton AND c.phase='restored' AND c.generation=r.generation AND c.accepted_restore_key=$1
     RETURNING r.generation`, [acceptanceKey, JSON.stringify(value)]);
   if (changed.rowCount !== 1) return refuse();
+  const inventoryDigest = canonicalDigest(value);
+  const quarantined = repositories.some(repo => repo.kind === "quarantined");
   return {
-    status: repositories.some(repo => repo.kind === "quarantined") ? "quarantined" as const : "recorded" as const,
+    status: quarantined ? "quarantined" as const : "recorded" as const,
     repositories: repositories.length,
-    inventoryDigest: canonicalDigest(value),
+    inventoryDigest,
+    ...(quarantined ? {
+      requiredReview: {
+        inventoryDigest,
+        quarantinedJobs: analysis.quarantinedJobs,
+        acknowledgedUnmatchedIssues: analysis.unmatched,
+      },
+    } : {}),
   };
 }
 
@@ -204,26 +221,19 @@ export async function recordRecoveryGitHubReview(pool: Pool, acceptanceKey: stri
   });
   if (Buffer.byteLength(JSON.stringify(value)) > reviewReceiptByteLimit) return refuseReview();
   const valueDigest = canonicalDigest(value);
-  if (row.last_review && canonicalDigest(reviewReceipt.parse(row.last_review)) === valueDigest) {
-    return {
-      status: "reviewed" as const,
-      inventoryDigest: latestDigest,
-      reviewDigest: valueDigest,
-      quarantinedJobs: matched.suppliedJobs,
-      acknowledgedUnmatchedIssues: matched.suppliedUnmatched.length,
-    };
-  }
-  const changed = await pool.query(`UPDATE birbcrew_ts.recovery_runs r SET github_reviews=github_reviews||jsonb_build_array($2::jsonb)
-    FROM birbcrew_ts.recovery_control c WHERE c.singleton AND c.phase='restored' AND c.generation=r.generation AND c.accepted_restore_key=$1
-    RETURNING r.generation`, [acceptanceKey, JSON.stringify(value)]);
-  if (changed.rowCount !== 1) return refuseReview();
-  return {
+  const result = {
     status: "reviewed" as const,
     inventoryDigest: latestDigest,
     reviewDigest: valueDigest,
     quarantinedJobs: matched.suppliedJobs,
     acknowledgedUnmatchedIssues: matched.suppliedUnmatched.length,
   };
+  if (row.last_review && canonicalDigest(reviewReceipt.parse(row.last_review)) === valueDigest) return result;
+  const changed = await pool.query(`UPDATE birbcrew_ts.recovery_runs r SET github_reviews=github_reviews||jsonb_build_array($2::jsonb)
+    FROM birbcrew_ts.recovery_control c WHERE c.singleton AND c.phase='restored' AND c.generation=r.generation AND c.accepted_restore_key=$1
+    RETURNING r.generation`, [acceptanceKey, JSON.stringify(value)]);
+  if (changed.rowCount !== 1) return refuseReview();
+  return result;
 }
 
 export async function requireRecoveryGitHubInventory(pool: Pool, acceptanceKey: string): Promise<RestoredGitHubActivation> {
@@ -232,14 +242,14 @@ export async function requireRecoveryGitHubInventory(pool: Pool, acceptanceKey: 
     JOIN birbcrew_ts.recovery_control c ON c.generation=r.generation WHERE c.singleton AND c.phase='restored' AND c.accepted_restore_key=$1`, [acceptanceKey]);
   if (!row?.receipt) {
     if (current.length) return refuse();
-    return { kind: "clean", inventoryDigest: null };
+    return { kind: "clean" };
   }
   const value = receipt.parse(row.receipt);
   const currentBindingDigest = canonicalDigest(current);
   if (value.acceptanceKey !== acceptanceKey || value.bindingDigest !== currentBindingDigest) return refuse();
   const latestDigest = canonicalDigest(value);
   const hasQuarantine = value.repositories.some(repository => repository.kind !== "matched" || repository.issues.length > 0);
-  if (!hasQuarantine) return { kind: "clean", inventoryDigest: latestDigest };
+  if (!hasQuarantine) return { kind: "clean" };
   if (!row.review) return refuse();
   const review = reviewReceipt.parse(row.review);
   if (review.acceptanceKey !== acceptanceKey || review.bindingDigest !== currentBindingDigest || review.inventoryDigest !== latestDigest)

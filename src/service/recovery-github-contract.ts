@@ -2,7 +2,7 @@ import { z } from "zod";
 import { githubRepositorySchema, githubBranchSchema } from "@birbcrew/client/contract";
 import { githubCompactPull, githubPrincipal, githubRepositoryFacts } from "./job-github-contract.ts";
 
-const digest = z.string().regex(/^[a-f0-9]{64}$/);
+export const recoveryDigest = z.string().regex(/^[a-f0-9]{64}$/);
 export const recoveryUuid = z.uuid().overwrite(value => value.toLowerCase());
 export const recoveryGitHubReference = z.object({ ref: z.string().startsWith("refs/heads/codex/crew-").max(512),
   object: z.object({ type: z.literal("commit"), sha: z.string().regex(/^[a-f0-9]{40}$/) }) });
@@ -18,7 +18,7 @@ export const recoveryGitHubExpected = z.strictObject({ repository: githubReposit
   repositoryId: z.int().positive().max(Number.MAX_SAFE_INTEGER), principalId: z.int().positive().max(Number.MAX_SAFE_INTEGER),
   jobs: z.array(z.strictObject({ jobId: recoveryUuid, branch: githubBranchSchema,
     commit: z.string().regex(/^[a-f0-9]{40}$/).nullable(),
-    pulls: z.array(z.strictObject({ id: z.int().positive(), number: z.int().positive(), operationId: recoveryUuid, contentDigest: digest })).max(100) }))
+    pulls: z.array(z.strictObject({ id: z.int().positive(), number: z.int().positive(), operationId: recoveryUuid, contentDigest: recoveryDigest })).max(100) }))
     .max(1024).refine(jobs => new Set(jobs.map(job => job.jobId)).size === jobs.length)
     .refine(jobs => jobs.every(job => job.branch === `codex/crew-${job.jobId}`)) });
 
@@ -38,7 +38,7 @@ export const recoveryGitHubQuarantinedIssue = recoveryGitHubIssue.extend({
 
 export const recoveryGitHubMaxAcknowledgedIssues = 12800;
 export const recoveryGitHubReviewInput = z.strictObject({
-  inventoryDigest: digest,
+  inventoryDigest: recoveryDigest,
   quarantinedJobs: z.array(recoveryUuid).max(1024).refine(ids => new Set(ids).size === ids.length),
   acknowledgedUnmatchedIssues: z.array(recoveryGitHubQuarantinedIssue).max(recoveryGitHubMaxAcknowledgedIssues),
 });

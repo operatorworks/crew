@@ -558,57 +558,42 @@ export class JobOperations {
   async finalizedResult(db: PoolClient, input: unknown) {
     const value = scope.extend({ operationId: uuid }).parse(input), saved = await this.read(db, value.ownerId, value.operationId);
     if (saved.jobId !== value.jobId || saved.generation !== value.generation) throw new OperationRefused("operation_conflict");
-    const { rows: [row] } = await db.query(`SELECT r.source_evidence,r.source_finalization,birbcrew_ts.job_source_finalized(o) AS finalized,
+    const { rows: [row] } = await db.query(`SELECT o.runtime_result_receipt,o.effect_result_receipt,
+      r.source_evidence,r.source_finalization,birbcrew_ts.job_source_finalized(o) AS finalized,
       birbcrew_ts.job_result_requires_source(o) AS source_required
       FROM birbcrew_ts.job_operations o LEFT JOIN birbcrew_ts.job_recovery_results r USING(operation_id) WHERE o.operation_id=$1`, [saved.operationId]);
     if (row?.source_evidence !== null && row?.source_evidence !== undefined) {
       if (!row.finalized) return { kind: "source_held" as const };
       return { kind: "source_finalized" as const, finalization: jobSourceFinalization.parse(row.source_finalization) };
     }
-    if (row.source_required === true) {
-      const semantic = await this.sourceAcknowledged(db, value);
-      if (semantic) return semantic;
-    }
-    const observation = await this.acknowledgedResult(db, value);
-    if (observation) return { kind: "physically_retired" as const, observation };
+    const acknowledged = this.classifyAcknowledged(saved, row.runtime_result_receipt, row.effect_result_receipt, row.source_required === true);
+    if (acknowledged) return acknowledged;
     return row.source_required === true ? { kind: "source_held" as const } : { kind: "physical_pending" as const };
   }
-  private async sourceAcknowledged(db: PoolClient, input: unknown) {
-    const value = scope.extend({ operationId: uuid }).parse(input);
-    const saved = await this.read(db, value.ownerId, value.operationId);
+  private classifyAcknowledged(saved: JobOperation, runtimeReceipt: unknown, effectReceipt: unknown, sourceRequired: boolean) {
     const refuse = () => new OperationRefused("operation_conflict");
-    if (saved.jobId !== value.jobId || saved.generation !== value.generation) throw refuse();
-    if (saved.state.kind !== "completed" || !("version" in saved.state) || saved.state.version === 2) return null;
-    const { rows: [row] } = await db.query("SELECT runtime_result_receipt,effect_result_receipt FROM birbcrew_ts.job_operations WHERE owner_id=$1 AND operation_id=$2", [value.ownerId, value.operationId]);
-    if (!row.effect_result_receipt) return null;
-    if (row.runtime_result_receipt) throw refuse();
-    const receipt = effectRetirement.parse(codingJson.read(row.effect_result_receipt));
-    if (receipt.version === 2 || !retirementMatchesCompletion(effectCompletion.parse(saved.state), receipt)) throw refuse();
-    return { kind: "source_acknowledged" as const, retirement: receipt };
-  }
-  private async acknowledgedResult(db: PoolClient, input: unknown) {
-    const value = scope.extend({ operationId: uuid }).parse(input);
-    const saved = await this.read(db, value.ownerId, value.operationId);
-    const refuse = () => new OperationRefused("operation_conflict");
-    if (saved.jobId !== value.jobId || saved.generation !== value.generation) throw refuse();
-    if (saved.state.kind !== "completed" || "version" in saved.state && saved.state.version !== 2) return null;
-    const { rows: [row] } = await db.query("SELECT runtime_result_receipt,effect_result_receipt FROM birbcrew_ts.job_operations WHERE owner_id=$1 AND operation_id=$2", [value.ownerId, value.operationId]);
-    if (!row.runtime_result_receipt && !row.effect_result_receipt) return null;
-    if (row.runtime_result_receipt && row.effect_result_receipt) throw refuse();
+    if (saved.state.kind !== "completed" || (!runtimeReceipt && !effectReceipt)) return null;
+    if (runtimeReceipt && effectReceipt) throw refuse();
+    if ("version" in saved.state && saved.state.version !== 2) {
+      if (!sourceRequired || !effectReceipt) return null;
+      const receipt = effectRetirement.parse(codingJson.read(effectReceipt));
+      if (receipt.version === 2 || !retirementMatchesCompletion(effectCompletion.parse(saved.state), receipt)) throw refuse();
+      return { kind: "source_acknowledged" as const, retirement: receipt };
+    }
     let observed: z.infer<typeof effectsObservation>;
-    if (row.runtime_result_receipt) {
-      const receipt = runtimeWorkspaceAttempt.parse(row.runtime_result_receipt), exit = completionContainerExit(saved.state);
+    if (runtimeReceipt) {
+      const receipt = runtimeWorkspaceAttempt.parse(runtimeReceipt), exit = completionContainerExit(saved.state);
       if (receipt.phase.kind !== "retired" || receipt.containerName !== `crew-attempt-${saved.attemptId}` ||
           !exit || canonicalDigest(receipt.phase.exit) !== canonicalDigest(exit)) throw refuse();
       observed = effectsObservation.parse({ backend: "runtime", attempt: receipt });
     } else {
-      const receipt = effectRetirement.parse(codingJson.read(row.effect_result_receipt));
+      const receipt = effectRetirement.parse(codingJson.read(effectReceipt));
       if (receipt.version !== 2 || !retirementMatchesCompletion(effectCompletion.parse(saved.state), receipt)) throw refuse();
       observed = effectsObservation.parse({ backend: receipt.retired.backend, attempt: receipt.retired.receipt });
     }
     if (!effectsObservationMatches(operationEffectAcknowledgment(saved), observed) ||
         observed.backend === "runtime" && observed.attempt.toolKind !== saved.kind) throw refuse();
-    return observed;
+    return { kind: "physically_retired" as const, observation: observed };
   }
   async acknowledgeResult(db: PoolClient, input: unknown) {
     const value = z.strictObject({ ownerId, observation: runtimeWorkspaceAttempt }).parse(input), observed = value.observation;

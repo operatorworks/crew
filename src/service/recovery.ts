@@ -100,7 +100,7 @@ async function settleRestoredState(db:PoolClient,activate:()=>Promise<boolean>,r
    await db.query(`INSERT INTO birbcrew_ts.job_restore_quarantines(quarantine_id,owner_id,job_id,acceptance_key,inventory_digest,review_digest,issues,prior_execution)
     VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb)`,
     [quarantineId,item.ownerId,item.jobId,restoration.acceptanceKey,restoration.github.inventoryDigest,restoration.github.reviewDigest,JSON.stringify(item.issues),JSON.stringify(priorExecution)]);
-   await jobWatch.stopForRestoreQuarantine(db,{ownerId:item.ownerId,jobId:item.jobId});
+   await jobWatch.stopFencedForRestore(db,{ownerId:item.ownerId,jobId:item.jobId});
    const {rows:openCards}=await db.query<{card_id:string;version:number}>(`UPDATE birbcrew_ts.job_cards SET closed_at=clock_timestamp()
     WHERE owner_id=$1 AND job_id=$2 AND closed_at IS NULL AND body->>'kind'='recovery' RETURNING card_id,version`,[item.ownerId,item.jobId]);
    for(const card of openCards)await jobs.append(db,item.ownerId,item.jobId,'system',{kind:'card_closed',cardId:cardIdSchema.parse(card.card_id),version:card.version,resolution:'expired'});

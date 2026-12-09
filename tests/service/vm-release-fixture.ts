@@ -1,26 +1,15 @@
-import { createHash } from "node:crypto";
-import { chmod, copyFile, lstat, mkdir, readdir, readFile, readlink, stat, symlink, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { chmod, copyFile, mkdir, readdir, readFile, stat, symlink, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
 export const repoRoot = resolve(import.meta.dirname, "../..");
 export const rollbackPy = join(repoRoot, "deploy/vm/rollback.py");
 export const checkHostSh = join(repoRoot, "deploy/vm/check-host.sh");
+const releaseLayoutPy = join(repoRoot, "deploy/vm/release_layout.py");
 
-const nativeHelperBinaries = [
-  "member-launch",
-  "job-workspace",
-  "job-runtime-launch",
-  "job-network-guard",
-  "job-worker-lock",
-  "job-peer-credentials",
-  "job-broker-launch",
-  "job-broker-service-launch",
-  "job-git-push-guard",
-  "job-git-credential",
-];
-
-/** Build a staged immutable release tree + runtime directory matching install.py's
- * `.release.json` format so rollback and restore proofs share one fixture builder. */
+/** Build a staged immutable release tree + runtime directory using deploy/vm/release_layout.py
+ * as the single source of truth for expected runtime binaries and `.release.json` records. */
 export async function buildFakeRelease(
   root: string,
   commit: string,
@@ -58,8 +47,6 @@ export async function buildFakeRelease(
   }
 
   if (opts?.wireRealRecoveryCli) {
-    // Link node_modules + packages + real src/service/*.ts so rollback execute
-    // invokes the shipped src/service/recovery-cli.ts against real InstallationRecovery.
     await symlink(join(repoRoot, "node_modules"), join(release, "node_modules"));
     await symlink(join(repoRoot, "packages"), join(release, "packages"));
     const serviceSrc = join(repoRoot, "src/service");
@@ -69,15 +56,8 @@ export async function buildFakeRelease(
     }
   }
 
-  const pinsData = JSON.parse(await readFile(join(release, "deploy/vm/pins.json"), "utf8"));
-  const runtimeBins = new Set<string>(nativeHelperBinaries);
-  for (const tool of Object.values(pinsData.tools) as Array<{ archives: Record<string, { commands: Record<string, string> }> }>) {
-    const firstArch = Object.values(tool.archives)[0];
-    for (const cmdName of Object.keys(firstArch.commands)) {
-      if (cmdName !== "npm") runtimeBins.add(cmdName);
-    }
-  }
-  for (const bin of [...runtimeBins].sort()) {
+  const runtimeBins: string[] = JSON.parse(execFileSync("/usr/bin/python3", ["-I", releaseLayoutPy, "--runtime-binaries", release], { encoding: "utf8" }));
+  for (const bin of runtimeBins) {
     if (bin === opts?.dropBinary) continue;
     if (bin === "node" && opts?.wireRealRecoveryCli) {
       await writeFile(join(runtime, bin), `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} "$@"\n`, { mode: 0o555 });
@@ -86,25 +66,28 @@ export async function buildFakeRelease(
     }
   }
 
-  // Write exact .release.json integrity marker matching release_layout.release_records().
-  const tree: Record<string, unknown> = {};
-  async function walk(dir: string, rel = "") {
-    for (const name of (await readdir(dir)).sort()) {
-      if (rel === "" && name === ".release.json") continue;
-      const full = join(dir, name);
-      const nextRel = rel ? `${rel}/${name}` : name;
-      const info = await lstat(full);
-      if (info.isSymbolicLink()) {
-        tree[nextRel] = { link: await readlink(full) };
-      } else if (info.isDirectory()) {
-        tree[nextRel] = { directoryMode: info.mode & 0o777 };
-        await walk(full, nextRel);
-      } else {
-        const bytes = await readFile(full);
-        tree[nextRel] = { sha256: createHash("sha256").update(bytes).digest("hex"), mode: info.mode & 0o777 };
-      }
-    }
-  }
-  await walk(release);
-  await writeFile(join(release, ".release.json"), JSON.stringify({ version: 1, commit, tree }, null, 2) + "\n", { mode: 0o644 });
+  execFileSync("/usr/bin/python3", ["-I", releaseLayoutPy, "--write-release-marker", release, commit], { encoding: "utf8" });
+}
+
+/** Write a schema-valid minimal deployment.json manifest pointing at a staged release. */
+export async function writeFakeDeployment(
+  root: string,
+  commit: string,
+  opts?: { installationId?: string; hostname?: string; ghBytes?: Buffer },
+) {
+  await mkdir(join(root, "var/lib/crew"), { recursive: true, mode: 0o755 });
+  const ghDigest = opts?.ghBytes ? createHash("sha256").update(opts.ghBytes).digest("hex") : "0".repeat(64);
+  const manifest = {
+    version: 1,
+    installationId: opts?.installationId ?? randomUUID(),
+    hostname: opts?.hostname ?? "crew.example.com",
+    applicationCommit: commit,
+    release: `/opt/crew/releases/${commit}`,
+    runtime: `/opt/crew/runtime/${commit}/bin`,
+    managedFiles: { "usr/bin/gh": ghDigest },
+    servicesActivated: true,
+    runtimeQualified: true,
+  };
+  await writeFile(join(root, "var/lib/crew/deployment.json"), JSON.stringify(manifest, null, 2) + "\n", { mode: 0o644 });
+  return manifest;
 }

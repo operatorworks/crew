@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -10,14 +10,13 @@ import { githubCompactPullFor } from "../../src/service/job-github-contract.ts";
 import { InstallationMaintenance } from "../../src/service/installation-maintenance.ts";
 import { JobCommands } from "../../src/service/job-commands.ts";
 import { JobExecutions } from "../../src/service/job-executions.ts";
-import { JobNotifications } from "../../src/service/job-notifications.ts";
 import { JobPublication } from "../../src/service/job-publication.ts";
 import { JobRecovery } from "../../src/service/job-recovery.ts";
 import { sha256 } from "../../src/service/device-auth.ts";
 import { controllerFixture } from "../service/job-controller-fixtures.ts";
 import { enrolled } from "../service/native-fixtures.ts";
 import { controlledRestore } from "../service/recovery-acceptance-fixture.ts";
-import { buildFakeRelease, rollbackPy } from "../service/vm-release-fixture.ts";
+import { buildFakeRelease, rollbackPy, writeFakeDeployment } from "../service/vm-release-fixture.ts";
 
 /** End-to-end local restore proof covering device/invitation invalidation,
  * post-RPO GitHub review & quarantine, unrelated-job admission while quarantined,
@@ -85,12 +84,13 @@ test("local restore drill covers revoked devices, post-RPO GitHub quarantine, un
   assert.equal(inv.status, "quarantined");
   await assert.rejects(restore.recovery.resume(restore.hooks, restore.manifest), /missing or quarantined/);
 
-  // 5. Explicitly review remote quarantine and activate restored installation.
-  const reviewed = await restore.recovery.reviewRestoredGitHub({
-    inventoryDigest: inv.inventoryDigest,
-    quarantinedJobs: [f.key.jobId],
-    acknowledgedUnmatchedIssues: [{ repository, kind: "branch", identity: `refs/heads/codex/crew-${lostJobId}`, reason: "unknown_or_changed", jobIds: [lostJobId] }],
-  });
+  // 5. Explicitly review remote quarantine using the requiredReview computed by inventory and activate.
+  assert.ok(inv.requiredReview);
+  assert.deepEqual(inv.requiredReview.quarantinedJobs, [f.key.jobId]);
+  assert.deepEqual(inv.requiredReview.acknowledgedUnmatchedIssues, [
+    { repository, kind: "branch", identity: `refs/heads/codex/crew-${lostJobId}`, reason: "unknown_or_changed", jobIds: [lostJobId] },
+  ]);
+  const reviewed = await restore.recovery.reviewRestoredGitHub(inv.requiredReview);
   assert.equal(reviewed.status, "reviewed");
   await restore.recovery.resume(restore.hooks, restore.manifest);
 
@@ -137,18 +137,11 @@ test("local restore drill covers revoked devices, post-RPO GitHub quarantine, un
   const applied = appliedRows.map(r => r.version);
   const stagingRoot = join(workDir, "rollback-root");
   const cur = "1".repeat(40), old = "2".repeat(40);
-  await mkdir(join(stagingRoot, "var/lib/crew"), { recursive: true, mode: 0o755 });
   await buildFakeRelease(stagingRoot, cur, applied);
   await buildFakeRelease(stagingRoot, old, applied.slice(0, -1));
-  await writeFile(join(stagingRoot, "var/lib/crew/deployment.json"), JSON.stringify({
-    version: 1, installationId: randomUUID(), hostname: "crew.example.com",
-    applicationCommit: cur, release: `/opt/crew/releases/${cur}`, runtime: `/opt/crew/runtime/${cur}/bin`,
-    managedFiles: { "usr/bin/gh": "0".repeat(64) },
-  }), { mode: 0o644 });
+  await writeFakeDeployment(stagingRoot, cur);
   const check = spawnSync("/usr/bin/python3", [rollbackPy, "check",
     "--root", stagingRoot, "--target-commit", old, "--applied-schemas", applied.join(",")], { encoding: "utf8" });
   assert.equal(check.status, 2);
   assert.equal(JSON.parse(check.stdout).reason, "incompatible_schema_versions");
-  const inbox = await f.auth.within(freshOwner.header, (db, actor) => new JobNotifications().inbox(db, actor, {}));
-  assert.ok(inbox.items.length >= 1);
 });

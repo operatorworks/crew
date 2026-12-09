@@ -335,25 +335,19 @@ before activating the external fence or SQL timeline.
 
 ## Explicit quarantine review and owner resolution
 
-When `inventory-github` reports post-recovery-point unknown branches/PRs or
-missing expected remote objects, the operator may inspect the latest private
-inventory receipt directly from PostgreSQL (as `root`/`postgres`) and build an
-explicit review JSON acknowledging every affected captured job and unmatched
-remote object:
-
-```sh
-psql -X -At -d crew -c "SELECT r.github_inventories->-1 FROM birbcrew_ts.recovery_runs r JOIN birbcrew_ts.recovery_control c ON c.generation=r.generation WHERE c.singleton AND c.phase='restored'"
-```
-
-Combine `inventoryDigest` (printed by `inventory-github`), every captured
-`jobId` implicated by any issue in `repositories[*].issues` (including every
-captured job bound to that repository whenever an issue has `jobIds: []`), and
-every issue matching no captured job (as well as any `jobIds: []` issue) into a
-Root-owned mode-0600 file `/etc/crew/remote-review.json`:
+When `inventory-github` reports `status: "quarantined"` (post-recovery-point
+unknown branches/PRs or missing expected remote objects), its JSON stdout
+includes `requiredReview` containing the exact `inventoryDigest`,
+`quarantinedJobs`, and `acknowledgedUnmatchedIssues` computed by the service.
+Inspect the remote objects (and optionally the persisted inventory receipt
+under `birbcrew_ts.recovery_runs.github_inventories->-1`), verify every
+implicated job and unmatched remote object, and write the inspected
+`requiredReview` object to a Root-owned mode-0600 file
+`/etc/crew/remote-review.json`:
 
 ```json
 {
-  "inventoryDigest": "<64-hex digest printed by inventory-github>",
+  "inventoryDigest": "<64-hex digest from inventory-github requiredReview>",
   "quarantinedJobs": ["11111111-1111-4111-8111-111111111111"],
   "acknowledgedUnmatchedIssues": [
     {

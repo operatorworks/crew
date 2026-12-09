@@ -15,7 +15,6 @@ import re
 import stat
 import subprocess
 import sys
-import tempfile
 import time
 from urllib.parse import parse_qs, unquote, urlparse
 import uuid
@@ -23,13 +22,16 @@ import uuid
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from release_layout import (
+    build_deployment_manifest,
     ensure_protected_directory,
     expected_runtime_binaries,
     file_digest as digest,
     release_records,
     render_managed_files,
+    sync_dir,
     validate_deployment_manifest,
     validate_managed_relative_path,
+    write_atomic,
 )
 from service_inventory import installed_inventory, stopped_units
 
@@ -144,30 +146,6 @@ def check_compatibility(current_release: Path, target_release: Path, applied_sch
     return result
 
 
-def write_atomic(destination: Path, content: bytes, mode: int = 0o644) -> str:
-    if destination.is_symlink():
-        raise ValueError('Managed installation file cannot be a symbolic link')
-    with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as output:
-        temporary = Path(output.name)
-        try:
-            output.write(content)
-            output.flush()
-            os.fsync(output.fileno())
-            temporary.chmod(mode)
-            temporary.replace(destination)
-        finally:
-            temporary.unlink(missing_ok=True)
-    return hashlib.sha256(content).hexdigest()
-
-
-def sync_dir(path: Path) -> None:
-    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-
-
 def inventory_services_and_timers(inventory: dict, managed_files: dict[str, str]) -> tuple[list[str], list[str], set[str]]:
     services: list[str] = []
     for unit in ['crew-caddy.service', *stopped_units(inventory)]:
@@ -184,14 +162,11 @@ def inventory_services_and_timers(inventory: dict, managed_files: dict[str, str]
     return services, timers, maintenance_units
 
 
-def render_target_plan(root: Path, deployment: dict, target_commit: str) -> tuple[dict[str, tuple[bytes, int]], dict, dict]:
+def render_target_plan(root: Path, deployment: dict, target_commit: str, target_release: Path, target_runtime: Path) -> tuple[dict[str, tuple[bytes, int]], dict, dict]:
     """Render every managed file in memory via release_layout before mutating disk."""
     release_path = Path('/opt/crew/releases') / target_commit
     runtime_path = Path('/opt/crew/runtime') / target_commit / 'bin'
-    release = root / release_path.relative_to('/')
-    runtime = root / runtime_path.relative_to('/')
-    verify_immutable_release(release, runtime, target_commit)
-    gh_bytes = (runtime / 'gh').read_bytes()
+    gh_bytes = (target_runtime / 'gh').read_bytes()
     gh_target_digest = hashlib.sha256(gh_bytes).hexdigest()
     ensure_protected_directory(root, 'usr/bin', create=False)
     gh_dst = root / 'usr/bin/gh'
@@ -204,28 +179,18 @@ def render_target_plan(root: Path, deployment: dict, target_commit: str) -> tupl
             raise ValueError('Existing /usr/bin/gh is not owned by this installation')
 
     planned, managed_digests, target_inventory = render_managed_files(
-        release / 'deploy/vm', release_path, runtime_path,
+        target_release / 'deploy/vm', release_path, runtime_path,
         deployment['installationId'], deployment['hostname'], gh_bytes,
     )
-    tools = {entry.name: digest(entry) for entry in sorted(runtime.iterdir()) if entry.is_file() and not entry.is_symlink()}
-    next_manifest = {
-        'version': 1,
-        'installationId': deployment['installationId'],
-        'hostname': deployment['hostname'],
-        'applicationCommit': target_commit,
-        'lockfileSha256': digest(release / 'package-lock.json'),
-        'release': str(release_path),
-        'runtime': str(runtime_path),
-        'tools': tools,
-        'managedFiles': managed_digests,
-        'servicesActivated': False,
-        'runtimeQualified': False,
-    }
+    next_manifest = build_deployment_manifest(
+        deployment['installationId'], deployment['hostname'], target_commit,
+        target_release, target_runtime, managed_digests,
+    )
     return planned, next_manifest, target_inventory
 
 
-def switch_staged_units(root: Path, deployment: dict, target_commit: str) -> tuple[dict, dict, list[str]]:
-    planned, next_manifest, target_inventory = render_target_plan(root, deployment, target_commit)
+def switch_staged_units(root: Path, deployment: dict, target_commit: str, target_release: Path, target_runtime: Path) -> tuple[dict, dict, list[str]]:
+    planned, next_manifest, target_inventory = render_target_plan(root, deployment, target_commit, target_release, target_runtime)
     # Preflight EVERY target parent directory and orphan parent directory for
     # containment and no-symlink ownership BEFORE mutating a single byte on disk.
     previous_managed = deployment.get('managedFiles', {})
@@ -419,7 +384,7 @@ def main() -> None:
                 manifest_path, _ = create_rollback_record(root, rollback_id, deployment, args.target_commit, compat, 'stage')
             else:
                 manifest_path, _ = existing
-            next_deployment, _, removed = switch_staged_units(root, deployment, args.target_commit)
+            next_deployment, _, removed = switch_staged_units(root, deployment, args.target_commit, target_release, target_runtime)
             print(json.dumps({'status': 'staged', 'rollbackId': rollback_id, 'manifest': str(manifest_path),
                 'fromCommit': from_commit, 'toCommit': next_deployment['applicationCommit'],
                 'removedOrphans': removed, 'servicesActivated': False}))
@@ -470,6 +435,20 @@ def main() -> None:
             )
 
         hold_id = record['maintenanceHoldId']
+        if record['phase'] == 'completed':
+            print(json.dumps({
+                'status': 'already_rolled_back',
+                'rollbackId': rollback_id,
+                'manifest': str(manifest_path),
+                'fromCommit': original_from_commit,
+                'toCommit': deployment['applicationCommit'],
+                'maintenanceHoldId': hold_id,
+                'removedOrphans': [],
+                'restartedServices': [],
+                'restartedTimers': [],
+                'servicesActivated': bool(deployment.get('servicesActivated', False)),
+            }))
+            return
         removed: list[str] = []
         try:
             if record['phase'] == 'prepared':
@@ -502,12 +481,16 @@ def main() -> None:
                 write_rollback_record(manifest_path, record)
 
             if record['phase'] == 'cutover_started':
-                next_deployment, target_inventory, removed = switch_staged_units(root, deployment, args.target_commit)
+                next_deployment, target_inventory, removed = switch_staged_units(
+                    root, deployment, args.target_commit, target_release, target_runtime,
+                )
                 record['phase'] = 'cutover_published'
                 write_rollback_record(manifest_path, record)
-            else:
+            elif record['phase'] == 'cutover_published':
                 next_deployment = deployment
                 target_inventory = installed_inventory(next_deployment, root=root)
+            else:
+                raise RuntimeError(f'Unexpected rollback phase: {record["phase"]}')
 
             apparmor_profile = root / 'etc/apparmor.d/crew-rootlesskit'
             if args.apparmor_parser.is_file() and apparmor_profile.is_file():

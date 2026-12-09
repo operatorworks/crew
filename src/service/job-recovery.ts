@@ -18,16 +18,16 @@ import { closeOwnerInteractions } from "./job-owner-interactions.ts";
 import { recoveryResultFacts, JobRecoveryResults } from "./job-recovery-results.ts";
 import { JobLinkedResults } from "./job-linked-results.ts";
 import { JobPublicationConsent } from "./job-publication-consent.ts";
-import { recoveryGitHubQuarantinedIssue } from "./recovery-github-contract.ts";
+import { recoveryDigest, recoveryGitHubMaxAcknowledgedIssues, recoveryGitHubQuarantinedIssue } from "./recovery-github-contract.ts";
 
 const restoreQuarantineRow = z.strictObject({
   quarantineId: z.uuid(),
   ownerId: z.string().min(1).max(256),
   jobId: z.uuid(),
   acceptanceKey: z.string().min(1).max(100),
-  inventoryDigest: z.string().regex(/^[a-f0-9]{64}$/),
-  reviewDigest: z.string().regex(/^[a-f0-9]{64}$/),
-  issues: z.array(recoveryGitHubQuarantinedIssue).min(1).max(12800),
+  inventoryDigest: recoveryDigest,
+  reviewDigest: recoveryDigest,
+  issues: z.array(recoveryGitHubQuarantinedIssue).min(1).max(recoveryGitHubMaxAcknowledgedIssues),
 });
 const jobExecutionSchema = jobSchema.shape.execution;
 async function restoreQuarantine(db: PoolClient, key: { ownerId: string; jobId: string }, quarantineId: string) {
@@ -42,6 +42,49 @@ async function restoreQuarantine(db: PoolClient, key: { ownerId: string; jobId: 
     priorExecution: jobExecutionSchema.parse(codingJson.read(priorExecution)),
     resolvedAt: resolvedAt as Date | null,
     supersededAt: supersededAt as Date | null,
+  };
+}
+
+/** Shared selection rule for an unsettled local holding operation (dispatched or
+ * uncertain without a linked successor) or unsettled/abandoned model segment,
+ * preferring a displaced operation ID when still eligible. */
+export async function recoverableLocalOperationId(db: PoolClient, key: { ownerId: string; jobId: string }, preferredId: string | null = null): Promise<string | null> {
+  const { rows: [row] } = await db.query<{ id: string }>(`SELECT id FROM (
+      SELECT operation_id AS id, CASE WHEN operation_id=$3 THEN 0 ELSE 1 END AS prio, created_at
+        FROM birbcrew_ts.job_operations
+        WHERE owner_id=$1 AND job_id=$2 AND state->>'kind' IN ('dispatched','uncertain') AND linked_successor_id IS NULL
+      UNION ALL
+      SELECT segment_id AS id, CASE WHEN segment_id=$3 THEN 0 ELSE 2 END AS prio, created_at
+        FROM birbcrew_ts.job_model_segments
+        WHERE owner_id=$1 AND job_id=$2 AND state->>'kind' IN ('reserved','started','abandoned')
+    ) targets ORDER BY prio, created_at, id LIMIT 1`, [key.ownerId, key.jobId, preferredId]);
+  return row?.id ?? null;
+}
+
+async function executionAfterQuarantine(
+  db: PoolClient,
+  key: { ownerId: string; jobId: string },
+  quarantine: NonNullable<Awaited<ReturnType<typeof restoreQuarantine>>>,
+): Promise<{ nextExecution: Job["execution"]; reopenLocalRecovery: boolean }> {
+  const priorOpId = quarantine.priorExecution.kind === "recovery_required" ? quarantine.priorExecution.operationId : null;
+  const localTarget = await recoverableLocalOperationId(db, key, priorOpId);
+  if (localTarget) {
+    return { nextExecution: { kind: "recovery_required", operationId: operationIdSchema.parse(localTarget) }, reopenLocalRecovery: true };
+  }
+  const { rows: [remaining] } = await db.query<{ generation: string | number; op_id: string }>(`SELECT generation, op_id FROM (
+      SELECT 0 AS prio, generation, COALESCE(owner_operation_id, $2) AS op_id
+        FROM birbcrew_ts.job_executions WHERE job_id=$1 AND state->>'kind'<>'released'
+      UNION ALL
+      SELECT 1 AS prio, generation, operation_id AS op_id
+        FROM birbcrew_ts.job_operations WHERE job_id=$1 AND state->>'kind'='reserved'
+    ) active ORDER BY prio, generation DESC LIMIT 1`, [key.jobId, quarantine.record.quarantineId]);
+  if (!remaining) return { nextExecution: { kind: "stopped" }, reopenLocalRecovery: false };
+  if (quarantine.priorExecution.kind !== "recovery_required" && quarantine.priorExecution.kind !== "stopped") {
+    return { nextExecution: quarantine.priorExecution, reopenLocalRecovery: false };
+  }
+  return {
+    nextExecution: { kind: "stopping", operationId: operationIdSchema.parse(remaining.op_id), generation: Number(remaining.generation) },
+    reopenLocalRecovery: false,
   };
 }
 
@@ -250,39 +293,7 @@ export class JobRecovery {
     if (quarantine) {
       await db.query("UPDATE birbcrew_ts.job_restore_quarantines SET resolved_at=clock_timestamp(),resolution_command_id=$2 WHERE quarantine_id=$1 AND resolved_at IS NULL AND superseded_at IS NULL",
         [quarantine.record.quarantineId, commandId]);
-      // Evaluate recoverable local work first using the same eligibility rules as
-      // open() (prior target first, then oldest holding operation, then oldest
-      // unsettled/abandoned segment), skipping operations already superseded by
-      // a linked successor, then check any other unreleased execution or reserved op.
-      const priorOpId = quarantine.priorExecution.kind === "recovery_required" ? quarantine.priorExecution.operationId : null;
-      const { rows: [localTarget] } = await db.query<{ id: string }>(`SELECT id FROM (
-          SELECT operation_id AS id, CASE WHEN operation_id=$3 THEN 0 ELSE 1 END AS prio, created_at
-            FROM birbcrew_ts.job_operations
-            WHERE owner_id=$1 AND job_id=$2 AND state->>'kind' IN ('dispatched','uncertain') AND linked_successor_id IS NULL
-          UNION ALL
-          SELECT segment_id AS id, CASE WHEN segment_id=$3 THEN 0 ELSE 2 END AS prio, created_at
-            FROM birbcrew_ts.job_model_segments
-            WHERE owner_id=$1 AND job_id=$2 AND state->>'kind' IN ('reserved','started','abandoned')
-        ) targets ORDER BY prio, created_at, id LIMIT 1`, [key.ownerId, key.jobId, priorOpId]);
-      if (localTarget) {
-        nextExecution = { kind: "recovery_required", operationId: operationIdSchema.parse(localTarget.id) };
-        reopenLocalRecovery = true;
-      } else {
-        const { rows: [remaining] } = await db.query<{ generation: string | number; op_id: string }>(`SELECT generation, op_id FROM (
-            SELECT 0 AS prio, generation, COALESCE(owner_operation_id, $2) AS op_id
-              FROM birbcrew_ts.job_executions WHERE job_id=$1 AND state->>'kind'<>'released'
-            UNION ALL
-            SELECT 1 AS prio, generation, operation_id AS op_id
-              FROM birbcrew_ts.job_operations WHERE job_id=$1 AND state->>'kind'='reserved'
-          ) active ORDER BY prio, generation DESC LIMIT 1`, [key.jobId, quarantine.record.quarantineId]);
-        if (!remaining) {
-          nextExecution = { kind: "stopped" };
-        } else if (quarantine.priorExecution.kind !== "recovery_required" && quarantine.priorExecution.kind !== "stopped") {
-          nextExecution = quarantine.priorExecution;
-        } else {
-          nextExecution = { kind: "stopping", operationId: operationIdSchema.parse(remaining.op_id), generation: Number(remaining.generation) };
-        }
-      }
+      ({ nextExecution, reopenLocalRecovery } = await executionAfterQuarantine(db, key, quarantine));
     }
     await this.jobs.transition(db, key.ownerId, key.jobId, { desired: "stopped", work: "blocked", execution: nextExecution });
     await db.query("UPDATE birbcrew_ts.job_cards SET closed_at=clock_timestamp() WHERE owner_id=$1 AND job_id=$2 AND card_id=$3", [key.ownerId, key.jobId, card.cardId]);
