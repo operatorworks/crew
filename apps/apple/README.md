@@ -34,6 +34,16 @@ On a Mac with the selected Swift 6.2 toolchain:
 scripts/test-apple-core
 ```
 
+The macOS package run uses Python 3 to start two temporary loopback receivers for the real URLSession checks. It verifies redirect refusal, disconnects before headers and during response streaming, and the authenticated SSE reconnect after an expired cursor. The fixture records only whether the synthetic Authorization header matched.
+
+On a test host permitted to use Apple's data-protection Keychain, opt in to the isolated vault check:
+
+```sh
+CREW_TEST_DATA_PROTECTION_KEYCHAIN=1 xcrun swift test --package-path apps/apple/CrewKit --disable-automatic-resolution --filter liveKeychain
+```
+
+The vault check uses a new service name and synthetic credential and cleans up that service's test record.
+
 This uses the package's exact committed dependency lock. Do not run root `npm ci` on a Mac. The root package targets Linux. For app and UI verification, run `scripts/verify-apple macos` or `scripts/verify-apple ios --destination <simulator-uuid>` with Xcode 26.2 and XcodeGen 2.44.1. The CI workflow creates its own iPhone and iPad simulators at iOS 26.2. Physical-device notification evidence remains a separate outstanding gate.
 
 On Linux, the same command builds/tests the portable core in the pinned Swift 6.2.3 toolchain container. Add `--offline` after caching its image and Swift package dependencies. The published AGUIClient and AgentViews dependencies are conditional Apple products; Linux tests exercise generated request/response handling, injected transport bounds, and AGUICore. AgentPresentation builds as a pinned dependency. The tests do not exercise Apple networking, Keychain, or SwiftUI.

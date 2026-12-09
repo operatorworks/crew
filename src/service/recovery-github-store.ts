@@ -8,7 +8,7 @@ import { reconcileRecoveryGitHub } from "./recovery-github.ts";
 import { RecoveryRefusedError } from "./recovery-fence.ts";
 
 const binding = z.object({jobId:z.uuid(),repository:githubRepositorySchema});
-const issue = z.strictObject({kind:z.enum(["branch","pull"]),identity:z.string().max(512),reason:z.enum(["unknown_or_changed","missing"])});
+const issue = z.strictObject({kind:z.enum(["branch","pull","reply"]),identity:z.string().max(512),reason:z.enum(["unknown_or_changed","missing"])});
 export const recoveryGitHubInventoryReceipt = z.strictObject({acceptanceKey:z.string().min(1).max(100),planDigest:z.string().regex(/^[a-f0-9]{64}$/),
   bindingDigest:z.string().regex(/^[a-f0-9]{64}$/),repositories:z.array(z.strictObject({repository:githubRepositorySchema,
     kind:z.enum(["matched","quarantined"]),scope:z.literal("observation_only"),expectedDigest:z.string().regex(/^[a-f0-9]{64}$/),
@@ -50,7 +50,8 @@ export async function recordRecoveryGitHubInventory(pool:Pool,acceptanceKey:stri
   if(canonicalDigest(await bindings(pool))!==canonicalDigest(before))return refuse();
   const value=recoveryGitHubInventoryReceipt.parse({acceptanceKey,planDigest:canonicalDigest(plan),bindingDigest:canonicalDigest(before),repositories});
   if(Buffer.byteLength(JSON.stringify(value))>4*1024**2)return refuse();
-  const changed=await pool.query(`UPDATE birbcrew_ts.recovery_runs r SET github_inventories=github_inventories||jsonb_build_array($2::jsonb)
+  const changed=await pool.query(`UPDATE birbcrew_ts.recovery_runs r SET github_inventories=CASE
+    WHEN github_inventories->-1=$2::jsonb THEN github_inventories ELSE github_inventories||jsonb_build_array($2::jsonb) END
     FROM birbcrew_ts.recovery_control c WHERE c.singleton AND c.phase='restored' AND c.generation=r.generation AND c.accepted_restore_key=$1
     RETURNING r.generation`,[acceptanceKey,JSON.stringify(value)]);
   if(changed.rowCount!==1)return refuse();
@@ -64,9 +65,4 @@ export async function currentRecoveryGitHubInventory(pool:Pool|PoolClient,accept
   const value=recoveryGitHubInventoryReceipt.parse(row.receipt);
   if(value.acceptanceKey!==acceptanceKey||value.bindingDigest!==canonicalDigest(await bindings(pool)))return refuse();
   return value;
-}
-
-export async function requireRecoveryGitHubInventory(pool:Pool|PoolClient,acceptanceKey:string) {
-  const value=await currentRecoveryGitHubInventory(pool,acceptanceKey);
-  if(value.repositories.some(repository=>repository.kind!=="matched"||repository.issues.length))return refuse();
 }

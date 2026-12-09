@@ -126,6 +126,29 @@ export class JobCommands {
     if(saved.payload.kind==="message")await new JobWatch().queueOwnerBatch(db,value);
     return applied;
   }
+  /** A restored remote-retention reservation is authenticated operator intent.
+   * It can complete at a settled boundary, while unresolved effects still
+   * require their ordinary recovery or physical cleanup. */
+  async settleRestoreStop(db: PoolClient, input: unknown) {
+    const key = scope.parse(input);
+    const job = await this.jobs.get(db, key.ownerId, key.jobId, true);
+    if (job.desired !== "stopped" || job.execution.kind === "recovery_required" || job.execution.kind === "stopped") return false;
+    const { rowCount } = await db.query(`SELECT 1 FROM birbcrew_ts.recovery_reserved_jobs reserved WHERE reserved.job_id=$1
+      AND NOT birbcrew_ts.job_has_holding_operation($1)
+      AND NOT EXISTS(SELECT 1 FROM birbcrew_ts.job_executions WHERE job_id=$1 AND state->>'kind'<>'released')
+      AND NOT EXISTS(SELECT 1 FROM birbcrew_ts.job_model_segments WHERE job_id=$1 AND state->>'kind' IN ('reserved','started'))
+      AND NOT EXISTS(SELECT 1 FROM birbcrew_ts.job_commands WHERE job_id=$1 AND payload->>'kind'='stop' AND receipt->'outcome'->>'kind'='admitted')`, [key.jobId]);
+    if (!rowCount) return false;
+    const original = await this.checkpoint(db, key, job.activeEpisode);
+    const closed = await closeOwnerInteractions(db, key, original, "stop");
+    if (closed && closed !== original) await this.saveCheckpoint(db, key, closed);
+    await this.jobs.transition(db, key.ownerId, key.jobId, { desired: "stopped", work: job.work, execution: { kind: "stopped" } });
+    await db.query(`UPDATE birbcrew_ts.job_commands SET receipt=jsonb_set(receipt,'{outcome}',$3::jsonb)
+      WHERE owner_id=$1 AND job_id=$2 AND receipt->'outcome'->>'kind'='admitted'`,
+    [key.ownerId, key.jobId, codingJson.stringify({ kind: "rejected", reason: "Job stopped during installation recovery" })]);
+    return true;
+  }
+
   async applyControl(db: PoolClient, input: unknown) {
     const value = target.parse(input), saved = await this.current(db, value);
     if (saved.receipt.outcome.kind !== "admitted") return saved.receipt;

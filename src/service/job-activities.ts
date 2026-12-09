@@ -557,6 +557,9 @@ export class JobController {
         }
         return this.result(key);
       }
+      if (saved.job.desired === "stopped" && await this.store.transaction(db => this.commands.settleRestoreStop(db, key))) {
+        return this.result(key);
+      }
       const owner=await this.ownerOperation(key);
       if(owner)return this.runOwner(key,owner,worker,context);
       if(await this.store.transaction(db=>this.watches.pendingOwnerBatch(db,key))){
@@ -565,6 +568,7 @@ export class JobController {
       }
       if ((await this.store.transaction(db => this.episodes.state(db, key))).kind !== "open") return this.runEpisode(key, worker, context);
       if (!saved.execution || saved.execution.state.kind === "released") {
+        if (saved.job.execution.kind === "stopped") return this.result(key);
         if (!saved.checkpoint && !saved.pending.some(command => command.payload.kind === "stop")) {
           profile = await this.resolveProfile(key, saved.snapshot);
           const model = { api: profile.model.api, provider: profile.model.provider, id: profile.model.id };

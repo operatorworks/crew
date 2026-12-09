@@ -608,8 +608,7 @@ export class JobWatch {
         AND result.operation_id=path.operation_id AND result.linked_successor_id IS NULL
       CROSS JOIN LATERAL birbcrew_ts.job_watch_owner_boundary(c.cycle_id) owner
       WHERE c.watch_id=$1 AND c.state='recovery_required' AND c.recovered_result_operation_id IS NULL
-        AND result.state->>'kind'='completed' AND result.delivered_at IS NOT NULL
-        AND birbcrew_ts.job_result_acknowledged(result.runtime_result_receipt,result.effect_result_receipt)
+        AND birbcrew_ts.job_result_settled(result)
         AND EXISTS(SELECT 1 FROM birbcrew_ts.job_commands command WHERE command.owner_id=$2 AND command.job_id=$3
           AND command.payload->>'kind'='resolveRecovery' AND command.receipt->'outcome'->>'kind'='applied'
           AND ((command.payload->>'disposition'='adopt_verified_result' AND command.payload->>'operationId'=result.operation_id::text)

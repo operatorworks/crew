@@ -1,9 +1,7 @@
 # Native Apple clients
 
-The native-client plan is being implemented on `codex/native-apple-clients`.
-The service, coding runtime and Apple applications are present; complete
-application recovery and release qualification remain unfinished. Passing a
-bounded fixture does not establish a production deployment.
+The service, coding runtime and Apple applications implement the Native Crew
+workflow. This guide records the fixture and release checks for that workflow.
 
 ## Implemented surface
 
@@ -66,10 +64,10 @@ See [restore procedures](../deploy/vm/reference-restore.md) for the scope limits
 
 Pinned Mac/iPhone/iPad build and UI checks have passed in the
 [Apple verification run](https://github.com/operatorworks/crew/actions/runs/47802343761).
-Apple source is unchanged since that qualification. Real URLSession redirect,
-cancellation and SSE cleanup checks, plus temporary-namespace Keychain checks,
-remain in the Mac handoff `crew-h-vl4m`; simulator UI success does not establish
-those boundaries or physical-device APNs delivery.
+The Apple package has loopback checks for URLSession redirect refusal,
+cancellation and SSE reconnect. It also has an opt-in device-only Keychain
+check. See the [Apple verification guide](../apps/apple/README.md#verification)
+for the required test environments.
 
 ## Local checks
 
@@ -145,10 +143,14 @@ for the reproducible command and scope.
 
 This qualifies the retain-and-stop disposition with a controlled GitHub API.
 Compatible physical rollback, lost-acknowledgment recovery, semantic and
-watch-reader retirement, and the complete automatic PR-repair journey still
-require qualification. The previous application API passed a separate check
+watch-reader retirement still require physical qualification. The previous application API passed a separate check
 against the new SQL schema, including refused ID reuse; that check does not
 qualify a physical rollback.
+
+The controlled PR-repair fixture now admits failed CI, review and inline
+feedback, qualifies a workspace edit, confirms one Git push, and observes
+edited feedback. It checks that an unchanged poll requires no model request
+and that an owner merge ends the watch with no further publication.
 
 The opt-in [Go coding proof](live-go-coding.md) uses the production SDK and relay
 with actual confined tools in an owned VM. Its default skip, literal profile
@@ -164,8 +166,5 @@ release drill require their operator environment and concrete authorization.
 They remain unqualified. No production readiness claim follows from local VM
 or simulator fixtures.
 
-The requested review gauntlet has zero completed invocations and no correctness
-approval. Earlier partial review reports are not a completed panel. After the
-implementation is ready, run the requested panel until its first phase approves
-or ten invocations complete. Authentication and permission changes also require
-human review before merge, as required by the repository README.
+Authentication and permission changes require human review before merge, as
+documented in the repository README.

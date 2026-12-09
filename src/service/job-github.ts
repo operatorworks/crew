@@ -14,7 +14,7 @@ import { githubPublicationReadPlan, githubPublicationObservation, githubPublicat
 import { githubRepositorySchema, githubBranchSchema as githubBranch } from "@birbcrew/client/contract";
 import { recoveryGitHubObservation, recoveryGitHubReference, recoveryGitHubMarker } from "./recovery-github-contract.ts";
 import { draftPullPlan, conversationCommentPlan, githubPrincipal, githubIssue, githubPull, githubConversationComment,
-  githubNetworkFailure, githubRepositoryName, githubPullBinding, githubRepositoryFacts, githubPublicationBody, githubCompactPullFor, githubCompactCommentFor, reconcileDraftPull, reconcileConversationComment } from "./job-github-contract.ts";
+  githubNetworkFailure, githubRepositoryName, githubPullBinding, githubCommentBinding, githubRepositoryFacts, githubPublicationBody, githubCompactPullFor, githubCompactCommentFor, reconcileDraftPull, reconcileConversationComment } from "./job-github-contract.ts";
 
 export const githubApiVersion = "2026-03-10";
 const maximumResponseBytes = 8 * 1024 ** 2, maximumRequestBytes = 512 * 1024, maximumPages = 64;
@@ -243,11 +243,28 @@ export class JobGitHub {
     const all = await this.pages(`/repos/${name}/pulls?state=all&sort=created&direction=asc&per_page=100&page=1`,githubPull);
     if (new Set(all.map(pull => pull.id)).size !== all.length || new Set(all.map(pull => pull.number)).size !== all.length ||
         all.some(pull => !githubPullBinding(pull,selected) || pull.base.repo?.id !== repository.id)) throw conflict();
-    const pulls = all.filter(pull => pull.head.ref.startsWith("codex/crew-") || pull.body?.includes("crew-job:")).map(pull => {
-      const matches = [...(pull.body ?? "").matchAll(/<!-- crew-job:([a-f0-9-]+) crew-operation:([a-f0-9-]+) -->/g)];
-      const candidate = matches.length === 1 ? recoveryGitHubMarker.safeParse({jobId:matches[0][1],operationId:matches[0][2]}) : null;
-      return {pull:githubCompactPullFor(pull),marker:candidate?.success ? candidate.data : null,mentionsOwnership:Boolean(pull.body?.includes("crew-job:"))};
-    });
+    const candidates=all.filter(pull => pull.head.ref.startsWith("codex/crew-") || pull.body?.includes("crew-job:"));
+    const markerFor=(body:string)=>{
+      const matches=[...body.matchAll(/<!-- crew-job:([a-f0-9-]+) crew-operation:([a-f0-9-]+) -->/g)];
+      const parsed=matches.length===1?recoveryGitHubMarker.safeParse({jobId:matches[0][1],operationId:matches[0][2]}):null;
+      return parsed?.success?parsed.data:null;
+    };
+    const pulls=[];
+    let replyCount=0;
+    for(const pull of candidates){
+      const replies=[];
+      if(pull.user.id===principal.id && pull.head.repo?.id===repository.id && pull.head.ref.startsWith("codex/crew-")){
+        const comments=await this.comments({repository:selected,number:pull.number});
+        if(new Set(comments.map(value=>value.id)).size!==comments.length ||
+          comments.some(value=>!githubCommentBinding(value,selected,pull.number)))throw conflict();
+        for(const comment of comments){
+          if(comment.user.id!==principal.id || !comment.body.includes("crew-job:"))continue;
+          if(++replyCount>6400)throw new GitHubBrokerRefused("github_read_limit");
+          replies.push({id:comment.id,marker:markerFor(comment.body),contentDigest:canonicalDigest(githubCompactCommentFor(comment))});
+        }
+      }
+      pulls.push({pull:githubCompactPullFor(pull),marker:markerFor(pull.body??""),mentionsOwnership:Boolean(pull.body?.includes("crew-job:")),replies});
+    }
     return recoveryGitHubObservation.parse({repository,principal,branches,pulls});
   }
   async readPublication(input: unknown) {

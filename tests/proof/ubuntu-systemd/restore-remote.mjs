@@ -57,6 +57,7 @@ if(mode==='client'){
      const ref='refs/heads/'+url.pathname.slice('/repos/fixture/repository/git/ref/heads/'.length);
      const value=state.refs.find(value=>value.ref===ref);assert(value);return send(value);
     }
+    if(/^\/repos\/fixture\/repository\/issues\/\d+\/comments$/.test(url.pathname))return send([]);
     if(url.pathname==='/repos/fixture/repository/pulls'){
      assert.equal(url.searchParams.get('state'),'all');assert.equal(url.searchParams.get('page'),'1');
      const selected=url.searchParams.get('head');

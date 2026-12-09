@@ -204,6 +204,15 @@ test("watch launch authority commits once, preserves spent claims, and requires 
         inline:[],conversation:[],checks:[],statuses:[]}});
     if(interaction==="resolution" || interaction==="repair")collection.feeds.reviews.push({...collection.feeds.reviews[0],id:11,
       html_url:`https://github.com/${name}/pull/${registered.number}#pullrequestreview-11`,body:"Please explain the separate design decision."});
+    if(interaction==="repair"){
+      const review=collection.feeds.reviews[0],user=review.user;
+      collection.feeds.inline.push({id:20,pull_request_review_id:10,user,body:"Cover the error at this call site.",
+        path:"tracked.txt",line:1,commit_id:head,original_commit_id:head,created_at:timestamp,updated_at:timestamp,
+        html_url:`https://github.com/${name}/pull/${registered.number}#discussion_r20`,pull_request_url:review.pull_request_url});
+      collection.feeds.checks.push({id:40,name:"CI",head_sha:head,url:`https://api.github.com/repos/${name}/check-runs/40`,
+        html_url:`https://github.com/${name}/pull/${registered.number}/checks`,app:{id:50},status:"completed",conclusion:"failure",
+        started_at:timestamp,completed_at:timestamp,output:{title:"Failed",summary:"Regression test failed",text:null}});
+    }
     async function observe(slotEpoch:number){
       const value=await reserve(slotEpoch);assert.equal((await starts.claimWatchRead(value)).kind,"claimed");
       await f.store.transaction(db=>watches.recordRead(db,{...key,readId:value.target.readId,collection}));
@@ -222,6 +231,12 @@ test("watch launch authority commits once, preserves spent claims, and requires 
     const dispatch=await observe(4),admission=await f.store.transaction(db=>watches.admit(db,{...key,readId:dispatch.target.readId}));
     assert.equal(admission.kind,"cycle");if(admission.kind!=="cycle")assert.fail();
     const cycleId=admission.cycle.cycleId;
+    if(interaction==="repair"){
+      const {rows:admitted}=await f.pool.query(`SELECT f.feed,f.classification FROM birbcrew_ts.job_watch_cycle_findings c
+        JOIN birbcrew_ts.job_watch_findings f USING(watch_id,key_digest) WHERE c.cycle_id=$1 ORDER BY f.feed,f.external_id`,[cycleId]);
+      assert.deepEqual(admitted,[{feed:"check",classification:"failed_ci"},{feed:"inline",classification:"feedback"},
+        {feed:"review",classification:"feedback"},{feed:"review",classification:"feedback"}]);
+    }
     const begun=await f.store.transaction(db=>watches.beginCycle(db,{ownerId:key.ownerId,jobId:key.jobId}));assert.equal(begun.kind,"cycle");
     if(interaction==="summary_auto" || interaction==="summary_auto_stale"){
       const predecessor=(await f.store.transaction(db=>f.jobs.get(db,key.ownerId,key.jobId))).activeEpisode;
@@ -500,7 +515,7 @@ test("watch launch authority commits once, preserves spent claims, and requires 
       });
       assert.equal(committed.source.treeDigest,candidate.treeDigest);
       retainedRepairFacts+=` Local qualified commit ID: ${committed.operationId}.`;
-      const {rows:findings}=await f.pool.query<{key_digest:string}>("SELECT key_digest FROM birbcrew_ts.job_watch_findings WHERE watch_id=$1 AND resolution='pending' ORDER BY external_id",[watch.watchId]);
+      const {rows:findings}=await f.pool.query<{key_digest:string}>("SELECT key_digest FROM birbcrew_ts.job_watch_findings WHERE watch_id=$1 AND feed='review' AND resolution='pending' ORDER BY external_id",[watch.watchId]);
       assert.equal(findings.length,2);
       const resolution=watchResolutionRequest.parse({kind:"record_feedback_resolution",publication:{kind:"commit",commitId:committed.operationId,findings:[
         {keyDigest:findings[0].key_digest,explanation:"The selected qualified commit repairs this finding.",paths:["tracked.txt"]},
@@ -529,7 +544,7 @@ test("watch launch authority commits once, preserves spent claims, and requires 
       const currentEpisode=(await f.store.transaction(db=>f.jobs.get(db,key.ownerId,key.jobId))).activeEpisode;
       const resolver=new JobWatchResolutions(),record={...jobKey,generation:execution.generation,episodeId:currentEpisode,nativeCallId:"repair-resolve",action:"record"};
       await f.store.transaction(db=>resolver.record(db,record));
-      const {rows:resolved}=await f.pool.query("SELECT resolution,evidence FROM birbcrew_ts.job_watch_findings WHERE watch_id=$1 ORDER BY external_id",[watch.watchId]);
+      const {rows:resolved}=await f.pool.query("SELECT resolution,evidence FROM birbcrew_ts.job_watch_findings WHERE watch_id=$1 AND feed='review' ORDER BY external_id",[watch.watchId]);
       assert.deepEqual(resolved.map(finding=>finding.resolution),["addressed","pending"]);
       assert.equal(resolved[0].evidence.publicationOperationId,pushed.operationId);
       const {rows:[retained]}=await f.pool.query("SELECT source FROM birbcrew_ts.job_watch_resolution_sources WHERE operation_id=$1",[pushed.operationId]);
@@ -563,7 +578,7 @@ test("watch launch authority commits once, preserves spent claims, and requires 
       assert.equal(followup.kind,"acquired");if(followup.kind!=="acquired")assert.fail();execution=followup.execution;
       active={...jobKey,generation:execution.generation,workerId:execution.workerId};await prepareRepairScope();
       const {rows:currentFindings}=await f.pool.query<{key_digest:string}>(`SELECT key_digest FROM birbcrew_ts.job_watch_findings
-        WHERE watch_id=$1 AND head_sha=$2 AND resolution='pending' ORDER BY external_id`,[watch.watchId,committed.source.commit.hex]);
+        WHERE watch_id=$1 AND head_sha=$2 AND feed='review' AND resolution='pending' ORDER BY external_id`,[watch.watchId,committed.source.commit.hex]);
       assert.equal(currentFindings.length,3);
       const currentClaim=watchResolutionRequest.parse({kind:"record_feedback_resolution",publication:{kind:"commit",commitId:committed.operationId,
         findings:currentFindings.map(finding=>({keyDigest:finding.key_digest,paths:["tracked.txt"],explanation:"Explicitly compare this finding with the retained qualified repair."}))}});
@@ -573,10 +588,31 @@ test("watch launch authority commits once, preserves spent claims, and requires 
         return f.store.transaction(db=>resolver.record(db,{...jobKey,generation:execution.generation,episodeId:proposed.episodeId,nativeCallId:"repair-resolve-current-head",action:"record"}));
       });
       const {rows:afterHead}=await f.pool.query(`SELECT resolution,evidence FROM birbcrew_ts.job_watch_findings
-        WHERE watch_id=$1 AND head_sha=$2 ORDER BY external_id`,[watch.watchId,committed.source.commit.hex]);
+        WHERE watch_id=$1 AND head_sha=$2 AND feed='review' ORDER BY external_id`,[watch.watchId,committed.source.commit.hex]);
       assert.deepEqual(afterHead.map(finding=>finding.resolution),["pending","addressed","pending"]);
       assert.equal(afterHead[1].evidence.publicationOperationId,pushed.operationId);
       await releaseWatchedExecution();
+      await controller.tick(jobKey,tickContext);
+      const beforeIdle=f.requests();
+      const cycles=async()=>(await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_watch_cycles WHERE watch_id=$1",[watch.watchId])).rows[0].n;
+      const beforeCycles=await cycles();
+      const unchanged=await observe(++readSequence);
+      assert.ok((await f.store.transaction(db=>watches.get(db,key))).unchangedCount>0);
+      await controller.tick(jobKey,tickContext);
+      assert.equal(f.requests(),beforeIdle);
+      assert.equal(await cycles(),beforeCycles);
+      collection.feeds.pull.state="closed";
+      collection.feeds.pull.merged_at="2026-12-06T00:05:00Z";
+      await observe(++readSequence);
+      const ended=await f.store.transaction(db=>watches.schedule(db,key));
+      assert.equal(ended.terminal,true);
+      assert.equal(ended.watch.lifecycle,"merged");
+      assert.equal((await f.store.transaction(db=>watches.admit(db,{...key,readId:unchanged.target.readId}))).kind,"held");
+      assert.equal((await controller.tick(jobKey,tickContext)).kind,"terminal");
+      assert.equal((await f.store.transaction(db=>f.jobs.get(db,key.ownerId,key.jobId))).work,"merged");
+      assert.equal(f.requests(),beforeIdle);
+      assert.equal(await cycles(),beforeCycles);
+      assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_operations WHERE watch_cycle_id IS NOT NULL AND kind='push_commit' AND state->>'kind'='completed'")).rows[0].n,1);
       return;
     }
     // Logical accounting probes use the unused cycle and roll back together.
@@ -678,7 +714,7 @@ test("watch launch authority commits once, preserves spent claims, and requires 
         }),error=>error===rollback);
       }
       await controller.tick(jobKey,tickContext);assert.equal(f.requests(),beforeRecord+1);
-      const {rows:resolved}=await f.pool.query("SELECT resolution,evidence FROM birbcrew_ts.job_watch_findings WHERE watch_id=$1 ORDER BY external_id",[watch.watchId]);
+      const {rows:resolved}=await f.pool.query("SELECT resolution,evidence FROM birbcrew_ts.job_watch_findings WHERE watch_id=$1 AND feed='review' ORDER BY external_id",[watch.watchId]);
       assert.deepEqual(resolved.map(finding=>finding.resolution),["addressed","pending"]);
       assert.equal(resolved[0].evidence.publicationOperationId,reply.operationId);
       const {rows:requests}=await f.pool.query("SELECT * FROM birbcrew_ts.job_watch_resolution_requests WHERE watch_id=$1",[watch.watchId]);

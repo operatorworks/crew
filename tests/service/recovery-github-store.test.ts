@@ -43,12 +43,12 @@ test("durable post-RPO quarantine survives retry and prevents actual Core/fence 
   await assert.rejects(db.pool.query("UPDATE birbcrew_ts.recovery_runs SET github_inventories='[]'"),{code:"23514"});
   assert.deepEqual((await db.pool.query("SELECT github_inventories FROM birbcrew_ts.recovery_runs WHERE generation=$1",[f.manifest.generation])).rows[0].github_inventories,before);
   await f.recovery.inventoryRestoredGitHub(plan,value=>fixture.api.recoveryInventory(value));
-  assert.equal((await db.pool.query("SELECT jsonb_array_length(github_inventories) AS n FROM birbcrew_ts.recovery_runs WHERE generation=$1",[f.manifest.generation])).rows[0].n,2);
+  assert.equal((await db.pool.query("SELECT jsonb_array_length(github_inventories) AS n FROM birbcrew_ts.recovery_runs WHERE generation=$1",[f.manifest.generation])).rows[0].n,1);
   await assert.rejects(f.recovery.resume(f.hooks,f.manifest),/missing or quarantined/);
   const neverInspect=async()=>{throw new Error("Changed scope must fail before another inspection");};
   await assert.rejects(f.recovery.inventoryRestoredGitHub([],neverInspect),/missing or quarantined/);
   await assert.rejects(f.recovery.inventoryRestoredGitHub([{...plan[0],repositoryId:999}],neverInspect),/missing or quarantined/);
-  assert.equal((await db.pool.query("SELECT jsonb_array_length(github_inventories) AS n FROM birbcrew_ts.recovery_runs WHERE generation=$1",[f.manifest.generation])).rows[0].n,2);
+  assert.equal((await db.pool.query("SELECT jsonb_array_length(github_inventories) AS n FROM birbcrew_ts.recovery_runs WHERE generation=$1",[f.manifest.generation])).rows[0].n,1);
   const role="remote_inventory_"+randomUUID().replaceAll("-",""),connection=await db.pool.connect();
   try{
     await connection.query(`CREATE ROLE ${role}`);
@@ -75,13 +75,20 @@ test("a bound restored job requires complete repository coverage before activati
   const f=await controlledRestore(t,db.pool);await f.accept();const history=await f.historyBinding();
   await f.recovery.bindRestoredHistory(history,async()=>history.observations);
   await assert.rejects(f.recovery.resume(f.hooks,f.manifest),/missing or quarantined/);
-  let reads=0;
-  const inspect=async()=>{reads++;return {repository:facts,principal,branches:[],pulls:[]};};
+  let reads=0, appeared=false;
+  const lateBranch={ref:`refs/heads/codex/crew-${randomUUID()}`,object:{type:"commit",sha:"a".repeat(40)}};
+  const inspect=async()=>{reads++;return {repository:facts,principal,branches:appeared?[lateBranch]:[],pulls:[]};};
   const expected={repository,repositoryId:2,principalId:1,jobs:[]};
   await assert.rejects(f.recovery.inventoryRestoredGitHub([expected],inspect),/missing or quarantined/);assert.equal(reads,0);
   const plan=[{...expected,jobs:[{jobId:db.key.jobId,branch:`codex/crew-${db.key.jobId}`,commit:null,pulls:[]}]}];
   assert.equal((await f.recovery.inventoryRestoredGitHub(plan,inspect)).status,"recorded");assert.equal(reads,1);
-  await f.recovery.resume(f.hooks,f.manifest);assert.equal((await f.recovery.status()).control.phase,"active");
+  await assert.rejects(f.recovery.resume(f.hooks,f.manifest),/remote resolution/);
+  appeared=true;
+  await assert.rejects(f.recovery.resume(f.hooks,f.manifest,inspect),/remote resolution/);
+  assert.equal((await f.fence.observeOwnership(f.manifest.installation)).phase,"restored");
+  appeared=false;
+  await f.recovery.resume(f.hooks,f.manifest,inspect);assert.equal((await f.recovery.status()).control.phase,"active");
+  assert.equal(reads,3);
   assert.equal((await f.fence.observeOwnership(f.manifest.installation)).phase,"active");
   await assert.rejects(f.recovery.inventoryRestoredGitHub(plan,inspect));
 });

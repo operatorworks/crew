@@ -264,13 +264,13 @@ export class InstallationRecovery {
  }
  /** Call ONLY after operator restores all verified artifacts into an isolated,
   * stopped target. No native path/index rewrite: same logical container mount. */
- private async acceptRestoreImpl(directory:string,pins:RecoveryPins,targetInstance:string,currentSourceInstance?:string) {
+ private async acceptRestoreImpl(directory:string,pins:RecoveryPins,requestedTarget:string,currentSourceInstance?:string) {
   await this.requireAcceptanceOperator();
-  id.parse(targetInstance);
+  const targetInstance=id.parse(requestedTarget).toLowerCase();
   const manifest=await readRecoveryManifest(directory);
   // Artifact provenance is not necessarily the current live owner. A retained A
   // backup may be restored after A→B only after B has been held for this generation.
-  const sourceInstance=id.parse(currentSourceInstance??manifest.sourceInstance);
+  const sourceInstance=id.parse(currentSourceInstance??manifest.sourceInstance).toLowerCase();
   if(sourceInstance===targetInstance) throw new Error("Restore needs a new instance identity");
   if(pins.applicationCommit!==manifest.applicationCommit||pins.lockfileSha256!==manifest.lockfileSha256||pins.logicalNativeRoot!==manifest.logicalNativeRoot||pins.temporal.mode!==manifest.temporal.mode||pins.temporal.serverVersion!==manifest.temporal.serverVersion||pins.temporal.persistenceFormat!==manifest.temporal.persistenceFormat) throw new Error('Recovery version/configuration mismatch');
   const manifestSha256=await sha(join(directory,'manifest.json')),accepted=await this.currentAcceptance();
@@ -371,9 +371,9 @@ export class InstallationRecovery {
    await db.query('BEGIN');
    await db.query("SET LOCAL lock_timeout='10s'");
    const activate=async()=>{
-    if(accepted)await settleRecoveryGitHubResolution(db,accepted.key,remoteResolution);
+    if(accepted&&remoteResolution)await settleRecoveryGitHubResolution(db,accepted.key,remoteResolution);
     const changed=Boolean((await db.query(`UPDATE birbcrew_ts.recovery_control SET phase='active',generation=NULL WHERE singleton AND instance_id=$1 AND generation=$2`,[c.instance,c.generation])).rowCount);
-    if(changed&&remoteResolution)await stopRecoveryGitHubJobs(db,remoteResolution.stoppedJobIds);
+    if(changed&&remoteResolution?.kind==="resolved")await stopRecoveryGitHubJobs(db,remoteResolution.resolution.stoppedJobIds);
     return changed;
    };
    if(c.phase==='restored') await settleRestoredState(db,activate); else await activate();

@@ -30,6 +30,7 @@ test("recovery inventories post-RPO pushes and PRs, including lost jobs, without
     if(request.path==="/repos/owned-fixture/repository/git/matching-refs/heads/codex/crew-")return {status:200,
       body:(advanced?[jobId,lostJobId]:[jobId]).map(id=>({ref:`refs/heads/codex/crew-${id}`,object:{type:"commit",sha:advanced?target:base}}))};
     const url=new URL(request.path,"https://api.github.com");
+    if(url.pathname.endsWith("/comments"))return {status:200,body:[]};
     assert.equal(url.pathname,"/repos/owned-fixture/repository/pulls");
     assert.equal(url.searchParams.get("state"),"all");assert.equal(url.searchParams.has("head"),false);assert.equal(url.searchParams.has("base"),false);
     if(!advanced)return {status:200,body:[]};
@@ -84,4 +85,38 @@ for(const mode of ["redirect","duplicate","pagination","foreign"] as const)test(
   });
   await assert.rejects(fixture.api.recoveryInventory(repository));
   assert.ok(fixture.received.every(request=>request.method==="GET"));await fixture.assertClean();
+});
+
+
+test("an owned post-capture reply quarantines even if the branch and pull are unchanged",async t=>{
+  const jobId=randomUUID(),sha="a".repeat(40),operationId=randomUUID(),commentOperation=randomUUID();
+  const saved={...pull(jobId,sha,1),body:`<!-- crew-job:${jobId} crew-operation:${operationId} -->`};
+  const comment={id:11,node_id:"IC_11",body:`PRIVATE_REPLY\n\n<!-- crew-job:${jobId} crew-operation:${commentOperation} -->`,
+    user:principal,issue_url:"https://api.github.com/repos/owned-fixture/repository/issues/1",html_url:saved.html_url+"#issuecomment-11",
+    created_at:stamp,updated_at:stamp};
+  let advanced=false;
+  const f=await ownedGitHubFixture(t,(request):Reply=>{
+    const path=new URL(request.path,"https://api.github.com").pathname;
+    if(path==="/user")return {status:200,body:principal};
+    if(path==="/repos/owned-fixture/repository")return {status:200,body:facts};
+    if(path.includes("/matching-refs/"))return {status:200,body:[{ref:`refs/heads/codex/crew-${jobId}`,object:{type:"commit",sha}}]};
+    if(path.endsWith("/pulls"))return {status:200,body:[saved]};
+    assert.equal(path,"/repos/owned-fixture/repository/issues/1/comments");
+    const copied={...comment,id:12,node_id:"IC_12",html_url:saved.html_url+"#issuecomment-12",user:{id:4,login:"another-user"}};
+    return {status:200,body:advanced?[comment,copied]:[copied]};
+  });
+  const initial=await f.api.recoveryInventory(repository);
+  const plan={repository,repositoryId:2,principalId:1,jobs:[{jobId,branch:`codex/crew-${jobId}`,commit:sha,
+    pulls:[{id:saved.id,number:1,operationId,contentDigest:canonicalDigest(initial.pulls[0].pull)}]}]};
+  assert.equal(reconcileRecoveryGitHub(plan,initial).kind,"matched");
+  advanced=true;
+  const next=await f.api.recoveryInventory(repository);
+  assert.ok(!JSON.stringify(next).includes("PRIVATE_REPLY"));
+  assert.deepEqual(reconcileRecoveryGitHub(plan,next).issues,[{kind:"reply",identity:"1/11",reason:"unknown_or_changed"}]);
+  assert.equal(next.pulls[0].replies.length,1);
+  const known={id:comment.id,operationId:commentOperation,contentDigest:next.pulls[0].replies[0].contentDigest};
+  const reviewed={...plan,jobs:[{...plan.jobs[0],pulls:[{...plan.jobs[0].pulls[0],replies:[known]}]}]};
+  assert.equal(reconcileRecoveryGitHub(reviewed,next).kind,"matched");
+  assert.deepEqual(reconcileRecoveryGitHub(reviewed,initial).issues,[{kind:"reply",identity:"1/11",reason:"missing"}]);
+  assert.ok(f.received.every(request=>request.method==="GET"));await f.assertClean();
 });

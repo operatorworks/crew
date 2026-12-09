@@ -296,6 +296,9 @@ def restore_workspace(root, stage, layout, plan_path):
                         require(source.read(1) == b'' and hashed.hexdigest() == image['sha256'])
                     stream.flush(); os.fsync(stream.fileno()); info = os.fstat(stream.fileno())
                     require(info.st_size == image['bytes'] and info.st_blocks * 512 >= info.st_size)
+                    # The receipt can survive loss of the temporary filename
+                    # unless the directory entry is durable first.
+                    sync(volume)
                     immutable(copy_record, {'temporary': str(temporary), 'device': info.st_dev, 'inode': info.st_ino})
                 finally:
                     if not copy_record.exists(): temporary.unlink(missing_ok=True)

@@ -281,7 +281,7 @@ The trusted credential process can call `JobGitHub.recoveryInventory(repository)
 to read the complete `codex/crew-` branch prefix and every page of open and closed
 PRs in that repository. It uses the existing fixed GitHub CLI/HTTPS transport,
 refuses redirects, foreign pagination, duplicates and incomplete bounded scans,
-and retains content digests instead of PR titles or bodies. The read recipes
+and retains content digests for PRs and Crew-authored replies. The read recipes
 follow GitHub's [matching-reference API](https://docs.github.com/en/rest/git/refs#list-matching-references)
 and [all-state PR listing](https://docs.github.com/en/rest/pulls/pulls#list-pull-requests).
 The method is absent from model tools and broker IPC. Keep its results in the
@@ -322,7 +322,8 @@ node /opt/crew/releases/COMMIT/src/service/recovery-cli.ts \
 The plan is an array of `recoveryGitHubExpected` records: repository,
 repositoryId, principalId, and jobs. Each job names its jobId, deterministic
 branch, captured commit or null, and captured PR IDs/numbers, operation IDs and
-compact-content digests. Preserve the authenticated capture evidence used to
+compact-content digests. Include captured replies under each PR's `replies`
+list with their comment IDs, operation IDs and compact-comment digests. Preserve the authenticated capture evidence used to
 construct these records. Never populate the expected state from newer remote
 observations merely to obtain a match.
 
@@ -343,9 +344,9 @@ Dropping a quarantined repository or rewriting expected facts is not resolution.
 Receipts append to private operator recovery metadata and bind the accepted
 target, complete current SQL binding set, expected evidence and observation
 digests. An ordinary application SQL session cannot append a receipt. A lost
-reply may repeat the read and append another receipt; it cannot erase earlier
-quarantine. Resume refuses missing coverage or the latest quarantined receipt
-before activating the external fence or SQL timeline. The target remains held
+reply may repeat the read. An identical retry reuses the latest receipt.
+Resume checks fresh observations for every repository and refuses missing
+coverage or quarantine before activating the external fence or SQL timeline. The target remains held
 for operator/owner resolution; inventory alone never resolves unknown work or
 changes owner Pause/Stop intent.
 
@@ -360,11 +361,12 @@ qualification.
 The supported operator disposition is `retain_remote_stop_jobs`. It preserves
 remote refs and pull requests, SQL operation receipts, uncertainty, checkpoints
 and Source history. It authorizes no remote write, replay, merge or deletion.
-Every captured job in a quarantined repository is stopped. Job IDs found in its
-current owned branch names, PR markers or deterministic PR head names are also
-stopped or permanently reserved if absent from restored SQL. Jobs in unaffected
-repositories retain their desired state. An affected owner-paused job becomes
-stopped only through this explicit decision.
+The decision records Stop intent for captured jobs bound to a quarantined
+repository. A job reaches stopped execution at a settled boundary. Uncertain
+effects remain recoverable. IDs absent from the restored database are reserved
+when found in the repository's own Crew refs or in a matching PR from Crew's
+publication principal. Jobs outside the reviewed bindings keep their desired
+state.
 
 Review the private `github_inventories` receipt in the accepted generation's
 `recovery_runs` row and retain its `inventoryDigest` from `inventory-github`.

@@ -5,10 +5,13 @@ import { controllerFixture } from "./job-controller-fixtures.ts";
 import { controlledRestore } from "./recovery-acceptance-fixture.ts";
 import { enrolled } from "./native-fixtures.ts";
 import { JobPublication } from "../../src/service/job-publication.ts";
+import { githubCompactPullFor } from "../../src/service/job-github-contract.ts";
+import type { recoveryGitHubObservation } from "../../src/service/recovery-github-contract.ts";
+import type { z } from "zod";
 import { JobCommands } from "../../src/service/job-commands.ts";
 
 const repository={host:"github.com",owner:"owned-fixture",name:"repository"};
-async function fixture(t:Parameters<typeof controllerFixture>[0]) {
+async function fixture(t:Parameters<typeof controllerFixture>[0], options: {forged?: boolean} = {}) {
   const db=await controllerFixture(t);await db.controller().tick(db.key,db.context);
   const commandId=randomUUID();
   await db.auth.within(db.actor.header,(connection,actor)=>db.jobs.admit(connection,actor,db.key.jobId,
@@ -19,15 +22,28 @@ async function fixture(t:Parameters<typeof controllerFixture>[0]) {
   await db.auth.within(db.actor.header,(connection,actor)=>db.jobs.create(connection,actor,member,
     {commandId:randomUUID(),jobId:untouched,title:"Unaffected",text:"Stay local"}));
   const lost=randomUUID(),plan=[{repository,repositoryId:2,principalId:1,jobs:[{jobId:db.key.jobId,branch:`codex/crew-${db.key.jobId}`,commit:null,pulls:[]}]}];
-  const observed={repository:{id:2,full_name:"owned-fixture/repository",html_url:"https://github.com/owned-fixture/repository",default_branch:"main"},
+  const observed:z.infer<typeof recoveryGitHubObservation>={repository:{id:2,full_name:"owned-fixture/repository",html_url:"https://github.com/owned-fixture/repository",default_branch:"main"},
     principal:{id:1,login:"owned-fixture"},branches:[{ref:`refs/heads/codex/crew-${lost}`,object:{type:"commit",sha:"a".repeat(40)}}],pulls:[]};
+  const forgedLost=randomUUID();
+  if(options.forged){
+    // The same-repository ref must never stop an existing job without a matching binding.
+    observed.branches.push({ref:`refs/heads/codex/crew-${untouched}`,object:{type:"commit",sha:"a".repeat(40)}});
+    const facts=observed.repository, operationId=randomUUID(), timestamp="2026-12-08T00:00:00Z";
+    observed.pulls.push({marker:{jobId:untouched,operationId},mentionsOwnership:true,replies:[],pull:githubCompactPullFor({
+      id:3,number:42,node_id:"owned-test",state:"open",draft:true,title:"Foreign pull",
+      body:`<!-- crew-job:${untouched} crew-operation:${operationId} -->`,user:{id:999,login:"someone-else"},
+      head:{ref:`codex/crew-${forgedLost}`,sha:"a".repeat(40),repo:{...facts,id:99}},
+      base:{ref:"main",sha:"a".repeat(40),repo:facts},html_url:facts.html_url+"/pull/42",
+      created_at:timestamp,updated_at:timestamp,merged_at:null,
+    })});
+  }
   let reads=0;
   const inspect=async()=>{reads++;return observed;};
   const f=await controlledRestore(t,db.pool);await f.accept();const history=await f.historyBinding();
   await f.recovery.bindRestoredHistory(history,async()=>history.observations);
   const inventory=await f.recovery.inventoryRestoredGitHub(plan,inspect);
   const request={disposition:"retain_remote_stop_jobs",inventoryDigest:inventory.inventoryDigest,plan};
-  return {...db,...f,untouched,lost,member,observed,inspect,request,reads:()=>reads};
+  return {...db,...f,untouched,lost,forgedLost,member,observed,inspect,request,reads:()=>reads};
 }
 
 test("explicit retention stops affected jobs, reserves lost IDs and preserves checkpoints and unrelated intent",async t=>{
@@ -39,7 +55,10 @@ test("explicit retention stops affected jobs, reserves lost IDs and preserves ch
   await assert.rejects(f.recovery.resume(f.hooks,f.manifest),/remote resolution/);
   assert.equal((await f.fence.observeOwnership(f.manifest.installation)).phase,"restored");
   await f.recovery.resume(f.hooks,f.manifest,f.inspect);
-  assert.equal((await f.job()).desired,"stopped");assert.deepEqual(await f.readCheckpoint(),before);
+  assert.equal((await f.job()).desired,"stopped");
+  assert.equal((await f.job()).execution.kind,"stopped");
+  assert.equal((await f.controller().tick(f.key,f.context)).kind,"terminal");
+  assert.deepEqual(await f.readCheckpoint(),before);
   assert.deepEqual(await f.store.transaction(db=>f.jobs.get(db,f.key.ownerId,f.untouched)),local);
   assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.recovery_reserved_jobs")).rows[0].n,2);
   const actor=await enrolled(f.auth,f.key.ownerId);
@@ -97,4 +116,14 @@ test("application SQL cannot append a resolution or reserve identities while hel
     await db.query(`REVOKE ALL ON birbcrew_ts.recovery_reserved_jobs,birbcrew_ts.recovery_runs FROM ${role}`);
     await db.query(`REVOKE USAGE ON SCHEMA birbcrew_ts FROM ${role}`);await db.query(`DROP ROLE ${role}`);db.release();
   }
+});
+
+test("repository inventory cannot stop an unbound job or reserve a fork's claimed job ID",async t=>{
+  const f=await fixture(t,{forged:true});
+  const receipt=await f.recovery.resolveRestoredGitHub(f.request,f.inspect);
+  assert.deepEqual(receipt.stoppedJobIds,[f.key.jobId,f.lost].sort());
+  await f.recovery.resume(f.hooks,f.manifest,f.inspect);
+  assert.equal((await f.store.transaction(db=>f.jobs.get(db,f.key.ownerId,f.untouched))).desired,"running");
+  assert.equal((await f.pool.query("SELECT 1 FROM birbcrew_ts.recovery_reserved_jobs WHERE job_id=ANY($1::uuid[])",
+    [[f.forgedLost,f.untouched]])).rowCount,0);
 });

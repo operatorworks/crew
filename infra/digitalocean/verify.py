@@ -18,7 +18,8 @@ version = json.loads(subprocess.check_output([binary, 'version', '-json']))
 if version['terraform_version'] != '1.17.3':
     parser.error('Use the pinned Terraform 1.17.3')
 
-source = Path(__file__).resolve().parent
+repository = Path(__file__).resolve().parents[2]
+module = Path('infra/digitalocean')
 env = {key: value for key, value in os.environ.items()
        if not key.startswith(('TF_VAR_', 'TF_CLI_ARGS')) and key not in ('TF_DATA_DIR', 'TF_WORKSPACE')}
 sentinels = {
@@ -28,12 +29,17 @@ sentinels = {
 }
 env.update(sentinels)
 with tempfile.TemporaryDirectory(prefix='crew-infra-fixture-') as directory:
-    root = Path(directory)
-    # Exclude any operator tfvars, local state, plans or backend metadata.
-    for name in ('versions.tf', 'variables.tf', 'main.tf', 'outputs.tf', '.terraform.lock.hcl', 'tests/installation.tftest.hcl'):
-        destination = root / name
+    fixture = Path(directory)
+    root = fixture / module
+    # Preserve the module's relative path to its package pins. Copy only
+    # checked-in inputs; the fixture has no local operator config or state.
+    inputs = [module / name for name in ('versions.tf', 'variables.tf', 'main.tf', 'outputs.tf',
+        '.terraform.lock.hcl', 'tests/installation.tftest.hcl')]
+    inputs.append(Path('deploy/vm/pins.json'))
+    for path in inputs:
+        destination = fixture / path
         destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source / name, destination)
+        shutil.copyfile(repository / path, destination)
     subprocess.run([binary, 'init', '-backend=false', '-input=false', '-lockfile=readonly'], cwd=root, env=env,
                    check=True, stdout=subprocess.DEVNULL)
     result = subprocess.run([binary, 'test', '-json', '-verbose'], cwd=root, env=env,
