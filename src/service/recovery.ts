@@ -281,7 +281,7 @@ export class InstallationRecovery {
     if(previous.transferredFromInstance!==sourceInstance)throw new RecoveryRefusedError('Accepted transfer source differs from this retry');
     const live=fenceObservation.parse(await this.fence.observeOwnership(previous.installationId));
     if(live.instance!==previous.targetInstance||live.epoch!==previous.epoch||
-      !(control.phase==='restored'&&live.phase==='restored'&&live.generation===manifest.generation||control.phase==='active'&&live.phase==='active'&&
+      !(control.phase==='restored'&&['restored','active'].includes(live.phase)&&live.generation===manifest.generation||control.phase==='active'&&live.phase==='active'&&
         (live.generation===null||live.generation===manifest.generation)))
       throw new RecoveryRefusedError('Accepted restore no longer matches live ownership');
     return {generation:manifest.generation,instance:targetInstance,phase:control.phase,acceptanceKey:accepted.key,epoch:previous.epoch};

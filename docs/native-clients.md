@@ -63,7 +63,7 @@ retain their bytes and inodes. The original kernel remains reachable with its ol
 See [restore procedures](../deploy/vm/reference-restore.md) for the scope limits.
 
 Pinned Mac/iPhone/iPad build and UI checks have passed in the
-[Apple verification run](https://github.com/operatorworks/crew/actions/runs/47802343761).
+[Apple verification run](https://github.com/operatorworks/crew/actions/runs/48201972177).
 The Apple package has loopback checks for URLSession redirect refusal,
 cancellation and SSE reconnect. The device-only Keychain check requires a
 separate opt-in run on an entitled test host. See the
@@ -135,6 +135,11 @@ ID reuse, while the unrelated running job resumed once. Original remote refs,
 PR records, acknowledged results, selected Source history and unpublished
 workspace bytes/inodes survived. All three guests were reaped.
 
+Release `b3fe7a2` passed the reference-VM retain-and-stop drill again. The
+source was physically fenced, the target refused activation until the
+operator resolved quarantine, and the isolated target resumed the one
+reconciled job. The target issued zero GitHub writes.
+
 The affected job was owner-paused at capture; the explicit operator decision
 changed it to stopped. Captured device and push credentials were invalidated,
 and a fresh owner paired through the actual loopback gateway. Public ingress
@@ -142,11 +147,10 @@ and notification delivery stayed closed. See the
 [resolution variant](../tests/proof/ubuntu-systemd/README.md#explicit-remote-retention-and-resumption)
 for the reproducible command and scope.
 
-This qualifies the retain-and-stop disposition with a controlled GitHub API.
-Compatible physical rollback, lost-acknowledgment recovery, semantic and
-watch-reader retirement still require physical qualification. The previous application API passed a separate check
-against the new SQL schema, including refused ID reuse; that check does not
-qualify a physical rollback.
+The owned broker-watch drill also passed with password-authenticated
+PostgreSQL, process interruption and private watch-reader retirement.
+Compatible physical rollback, lost-acknowledgment recovery and semantic
+rollback still need their dedicated release checks.
 
 The controlled PR-repair fixture now admits failed CI, review and inline
 feedback, qualifies a workspace edit, confirms one Git push, and observes

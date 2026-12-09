@@ -1,26 +1,20 @@
 import { Pool } from "pg";
 import { z } from "zod";
 import { MemberStore } from "../../src/service/store.ts";
+import { referenceApplicationRoleIsSafe } from "../../src/service/reference-database-role.ts";
 
 /** Provision a dedicated service login against a database owned by its operator. */
 export async function provisionApplicationDatabase(pool: Pool, applicationRole: string) {
   const role=z.string().regex(/^[a-z_][a-z0-9_]{0,62}$/).parse(applicationRole);
-  const {rows:[permission]}=await pool.query<{safe:boolean}>(`SELECT EXISTS(SELECT 1 FROM pg_roles
-      WHERE rolname=session_user AND rolsuper)
-    AND EXISTS(SELECT 1 FROM pg_roles WHERE rolname=$1 AND rolcanlogin
-      AND NOT(rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication OR rolbypassrls))
-    AND NOT pg_has_role($1,(SELECT datdba FROM pg_database WHERE datname=current_database()),'MEMBER')
-    AND NOT EXISTS(SELECT 1 FROM pg_namespace WHERE nspname='birbcrew_ts'
-      AND (pg_has_role($1,nspowner,'MEMBER') OR has_schema_privilege($1,oid,'CREATE')))
-    AND NOT EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-      WHERE n.nspname='birbcrew_ts' AND pg_has_role($1,c.relowner,'MEMBER'))
-    AND NOT EXISTS(SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
-      WHERE n.nspname='birbcrew_ts' AND pg_has_role($1,p.proowner,'MEMBER')) AS safe`,[role]);
-  if(!permission.safe)throw new Error("Use a dedicated unprivileged login and an operator-owned database");
   const store=new MemberStore(pool);
+  const {rows:[operator]}=await pool.query<{rolsuper:boolean}>("SELECT rolsuper FROM pg_roles WHERE rolname=session_user");
+  if(!operator.rolsuper||!await referenceApplicationRoleIsSafe(pool,role))
+    throw new Error("Use a dedicated unprivileged login and an operator-owned database");
   await store.migrate();
   await store.transaction(async db=>{
-    await db.query(`GRANT USAGE ON SCHEMA birbcrew_ts TO "${role}";
+    const {rows:[database]}=await db.query<{identifier:string}>("SELECT quote_ident(current_database()) AS identifier");
+    await db.query(`GRANT CONNECT ON DATABASE ${database.identifier} TO "${role}";
+      GRANT USAGE ON SCHEMA birbcrew_ts TO "${role}";
       GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA birbcrew_ts TO "${role}";
       GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA birbcrew_ts TO "${role}";
       GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA birbcrew_ts TO "${role}";

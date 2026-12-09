@@ -145,6 +145,16 @@ test("activation failure rolls back stopped intent and lost-ID reservations toge
   await f.recovery.resume(f.hooks,f.manifest,f.inspect);assert.equal((await f.job()).desired,"stopped");
 });
 
+test("a changed observation during resolution invalidates an earlier decision",async t=>{
+  const f=await fixture(t);
+  await f.recovery.resolveRestoredGitHub(f.request,f.inspect);
+  f.observed.branches[0].object.sha="b".repeat(40);
+  await assert.rejects(f.recovery.resolveRestoredGitHub(f.request,f.inspect),/remote resolution/);
+  f.observed.branches[0].object.sha="a".repeat(40);
+  await assert.rejects(f.recovery.resume(f.hooks,f.manifest,f.inspect),/remote resolution/);
+  assert.equal((await f.fence.observeOwnership(f.manifest.installation)).phase,"restored");
+});
+
 test("a retained stop settles a captured proposal that had no operation",async t=>{
   const f=await fixture(t,{withProposal:true,withStop:true});
   await f.recovery.resolveRestoredGitHub(f.request,f.inspect);
@@ -187,20 +197,29 @@ test("application SQL cannot append a resolution or reserve identities while hel
 test("the provisioned reference login can enroll devices and cannot remove the SQL recovery guards",async t=>{
   const f=await controllerFixture(t);
   const role="crew_test_"+randomUUID().replaceAll("-",""),password=randomUUID().replaceAll("-","");
+  const parent=role+"_parent";
   const url=new URL(String(f.pool.options.connectionString));
   url.username=role;url.password=password;
-  await f.pool.query(`CREATE ROLE ${role} LOGIN PASSWORD '${password}'`);
+  await f.pool.query(`CREATE ROLE ${role} LOGIN NOINHERIT PASSWORD '${password}'; CREATE ROLE ${parent} BYPASSRLS`);
   const app=new Pool({connectionString:url.toString()});
   const prior=process.env.BIRBCREW_PROVISIONED_DATABASE;
   try{
+    const {rows:[database]}=await f.pool.query<{name:string}>("SELECT quote_ident(current_database()) AS name");
+    await f.pool.query(`REVOKE CONNECT ON DATABASE ${database.name} FROM PUBLIC`);
     await f.pool.query(`GRANT CREATE ON SCHEMA birbcrew_ts TO ${role}`);
     await assert.rejects(provisionApplicationDatabase(f.pool,role),/operator-owned database/);
     await f.pool.query(`REVOKE CREATE ON SCHEMA birbcrew_ts FROM ${role}`);
+    await f.pool.query(`GRANT ${parent} TO ${role}`);
+    await assert.rejects(provisionApplicationDatabase(f.pool,role),/operator-owned database/);
+    await f.pool.query(`REVOKE ${parent} FROM ${role}`);
     await provisionApplicationDatabase(f.pool,role);
     process.env.BIRBCREW_PROVISIONED_DATABASE="1";
     const store=new MemberStore(app), auth=new DeviceAuth(store);
     await store.migrate();
     await store.transaction(db=>auth.invitation(db,"operator-owned-test"));
+    await f.pool.query(`GRANT ${parent} TO ${role}`);
+    await assert.rejects(store.migrate(),/requires operator provisioning/);
+    await f.pool.query(`REVOKE ${parent} FROM ${role}`);
     for(const statement of [
       "ALTER TABLE birbcrew_ts.recovery_github_reviews DISABLE TRIGGER recovery_write_barrier",
       "ALTER TABLE birbcrew_ts.recovery_reserved_jobs DISABLE TRIGGER recovery_reserved_jobs_protection",
@@ -210,7 +229,7 @@ test("the provisioned reference login can enroll devices and cannot remove the S
   }finally{
     if(prior===undefined)delete process.env.BIRBCREW_PROVISIONED_DATABASE;else process.env.BIRBCREW_PROVISIONED_DATABASE=prior;
     await app.end();
-    await f.pool.query(`DROP OWNED BY ${role}; DROP ROLE ${role}`);
+    await f.pool.query(`DROP OWNED BY ${role}; DROP ROLE ${role},${parent}`);
   }
 });
 

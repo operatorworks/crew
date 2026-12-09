@@ -3,7 +3,8 @@ import type { Pool, PoolClient } from "pg";
 import { canonicalDigest } from "./canonical-json.ts";
 import { githubRepositoryName } from "./job-github-contract.ts";
 import { recoveryGitHubObservation, recoveryGitHubResolutionRequest } from "./recovery-github-contract.ts";
-import { appendRecoveryGitHubReview, currentRecoveryGitHubInventory, latestRecoveryGitHubReview, summarizeRecoveryGitHubIssues } from "./recovery-github-store.ts";
+import { appendRecoveryGitHubReview, currentRecoveryGitHubInventory, latestRecoveryGitHubReview, summarizeRecoveryGitHubIssues,
+  type recoveryGitHubInventoryReceipt } from "./recovery-github-store.ts";
 import { reconcileRecoveryGitHub } from "./recovery-github.ts";
 import { RecoveryRefusedError } from "./recovery-fence.ts";
 import { JobStore } from "./job-store.ts";
@@ -14,7 +15,12 @@ const resolution = recoveryGitHubResolutionRequest.omit({plan:true}).extend({acc
   stoppedJobIds:z.array(z.uuid()).max(500000)}).strip();
 const refuse = ():never=>{throw new RecoveryRefusedError("Keep the restore held; remote resolution is missing or quarantined, stale or changed.");};
 
-async function reviewedJobs(pool:Pool|PoolClient,acceptanceKey:string,input:z.infer<typeof recoveryGitHubResolutionRequest>,inspect:Inspector) {
+async function invalidateInventory(pool:Pool,acceptanceKey:string,inventory:z.infer<typeof recoveryGitHubInventoryReceipt>) {
+  await appendRecoveryGitHubReview(pool,acceptanceKey,"inventory",{...inventory,invalidated:true});
+  return refuse();
+}
+
+async function reviewedJobs(pool:Pool,acceptanceKey:string,input:z.infer<typeof recoveryGitHubResolutionRequest>,inspect:Inspector) {
   const {value:inventory,inventoryDigest}=await currentRecoveryGitHubInventory(pool,acceptanceKey);
   if(inventory.invalidated || inventoryDigest!==input.inventoryDigest || canonicalDigest(input.plan)!==inventory.planDigest)return refuse();
   const jobs=new Set<string>();
@@ -22,8 +28,10 @@ async function reviewedJobs(pool:Pool|PoolClient,acceptanceKey:string,input:z.in
   for(const expected of input.plan){
     const original=inventory.repositories.find(value=>githubRepositoryName(value.repository)===githubRepositoryName(expected.repository));
     const observed=recoveryGitHubObservation.parse(await inspect(expected.repository));
+    if(!original || canonicalDigest(observed)!==original.observationDigest)return invalidateInventory(pool,acceptanceKey,inventory);
     const fresh=reconcileRecoveryGitHub(expected,observed);
-    if(!original || canonicalDigest(original)!==canonicalDigest(summarizeRecoveryGitHubIssues(fresh)))return refuse();
+    if(canonicalDigest(original)!==canonicalDigest(summarizeRecoveryGitHubIssues(fresh)))
+      return invalidateInventory(pool,acceptanceKey,inventory);
     if(fresh.kind!=="quarantined")continue;
     const branchJobs=new Map(expected.jobs.map(job=>[job.branch,job.jobId]));
     const pullJobs=new Map(expected.jobs.flatMap(job=>job.pulls.map(pull=>[pull.number,job.jobId] as const)));
@@ -83,10 +91,7 @@ export async function requireResolvedRecoveryGitHub(pool:Pool,acceptanceKey:stri
   for(const saved of inventory.repositories){
     if(!inspect)return refuse();
     const observed=recoveryGitHubObservation.parse(await inspect(saved.repository));
-    if(canonicalDigest(observed)!==saved.observationDigest){
-      await appendRecoveryGitHubReview(pool,acceptanceKey,"inventory",{...inventory,invalidated:true});
-      return refuse();
-    }
+    if(canonicalDigest(observed)!==saved.observationDigest)return invalidateInventory(pool,acceptanceKey,inventory);
   }
   return approved?{kind:"resolved" as const,inventoryDigest,resolution:approved}:{kind:"matched" as const,inventoryDigest};
 }

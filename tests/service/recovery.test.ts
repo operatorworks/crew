@@ -491,11 +491,12 @@ test('capture accepts the routine tables, and a firing claimed at capture is re-
 test('SIGKILL after external activation before database activation is safely retryable on restored instance',async context=>{
  const t=await setup(context);
  await t.recovery.capture(t.bundle,pins,t.hooks);
- await t.recovery.acceptRestore(t.bundle,pins,randomUUID());
+ const target=randomUUID(), accepted=await t.recovery.acceptRestore(t.bundle,pins,target);
  const u=new URL(url!);u.pathname='/'+t.name;
  await assert.rejects(exec(process.execPath,[new URL('./recovery-crash-child.ts',import.meta.url).pathname,u.toString(),join(t.directory,'external-fence'),t.bundle]),e=>{assert.equal((e as {signal?:string}).signal,'SIGKILL');return true;});
  assert.equal((await t.recovery.status()).control.phase,'restored');
  const fresh=new InstallationRecovery(t.pool,new FileRecoveryFence(join(t.directory,'external-fence')));
+ assert.deepEqual(await fresh.acceptRestore(t.bundle,pins,target),accepted);
  await fresh.resume(t.hooks,await readRecoveryManifest(t.bundle));
  assert.equal((await fresh.status()).control.phase,'active');
 });
