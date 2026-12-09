@@ -387,10 +387,11 @@ node /opt/crew/releases/COMMIT/src/service/recovery-cli.ts \
 ```
 
 Only `rolsuper` may insert an immutable review row into
-`birbcrew_ts.recovery_github_reviews`. Starting any new `inventory-github`
-attempt durably invalidates prior approval, so a quarantined re-inventory must
-be reviewed and submitted again before `resume` even when the resulting
-inventory digest is unchanged.
+`birbcrew_ts.recovery_github_reviews`. After `inventory-github` validates the
+plan and repository bindings, immediately before remote GitHub inspection, it
+durably invalidates prior approval, so a quarantined re-inventory must be
+reviewed and submitted again before `resume` even when the resulting inventory
+digest is unchanged (a rejected invalid plan leaves prior approval in force).
 
 When `resume` activates a reviewed quarantined restore:
 - Each implicated captured job receives an immutable `job_restore_quarantines`

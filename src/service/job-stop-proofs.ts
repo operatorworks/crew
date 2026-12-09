@@ -46,6 +46,21 @@ export class JobStopProofs {
     if (action.kind !== "resolveRecovery" || action.disposition !== "retain_uncertainty_and_stop" || action.operationId !== targetOperationId) throw new OperationRefused("operation_conflict");
     return z.uuid().parse(row.command_id);
   }
+  /** Accept a previously recorded Stop proof for this exact job/generation/worker
+   * when current Stop consent exists and either matches the proof directly or the
+   * proof was recorded under an earlier resolved/superseded quarantine Stop for the same job. */
+  async proofMatchesConsent(db: PoolClient, key: { ownerId: string; jobId: string }, saved: JobStopProof, currentCommandId: string | null) {
+    if (!currentCommandId) return false;
+    if (saved.commandId === currentCommandId) return true;
+    const { rowCount } = await db.query(
+      `SELECT 1 FROM birbcrew_ts.job_restore_quarantines q
+       JOIN birbcrew_ts.job_commands cmd ON cmd.owner_id=q.owner_id AND cmd.job_id=q.job_id AND cmd.command_id=q.resolution_command_id
+       WHERE q.owner_id=$1 AND q.job_id=$2 AND q.resolution_command_id=$3
+         AND cmd.payload->>'kind'='resolveRecovery' AND cmd.payload->>'disposition'='retain_uncertainty_and_stop'
+         AND cmd.payload->>'operationId'=q.quarantine_id::text AND cmd.receipt->'outcome'->>'kind'='applied'
+       LIMIT 1`, [key.ownerId, key.jobId, saved.commandId]);
+    return (rowCount ?? 0) > 0;
+  }
   async get(db: PoolClient, input: unknown) {
     const value = scope.parse(input); await this.jobs.get(db, value.ownerId, value.jobId);
     const { rows: [row] } = await db.query("SELECT record FROM birbcrew_ts.job_stop_proofs WHERE owner_id=$1 AND job_id=$2 AND generation=$3 AND worker_id=$4", [value.ownerId, value.jobId, value.generation, value.workerId]);

@@ -503,6 +503,28 @@ export class JobController {
         await this.store.transaction(db => this.recovery.open(db, key));
         await this.apply(key); saved = await this.read(key);
         if (saved.job.execution.kind !== "recovery_required") {
+          if (!operation) {
+            if (saved.job.execution.kind === "stopped") return this.finish(key);
+            if (saved.job.execution.kind === "stopping" && saved.execution) {
+              const claim = saved.execution, scope = { ...key, generation: claim.generation, workerId: claim.workerId };
+              try {
+                const proofs = new JobStopProofs(), commandId = await this.store.transaction(db => proofs.consent(db, key));
+                const existingProof = await this.store.transaction(db => proofs.get(db, scope));
+                if (claim.state.kind === "active") {
+                  const effects = await this.terminateExecution(claim);
+                  if (commandId) {
+                    if (!existingProof) await this.store.transaction(db => proofs.record(db, { ...scope, commandId, installationId: this.config.installationId, noDescendants: true, effects }));
+                    await this.store.transaction(db => this.recovery.settleStoppedGeneration(db, scope));
+                  }
+                }
+                if (commandId) {
+                  if (claim.state.kind !== "released") await worker.release(scope, this.effects);
+                  await this.store.transaction(db => this.recovery.confirmStop(db, scope));
+                }
+              } catch { console.error(JSON.stringify({ event: "coding_job_recovery_termination_pending", jobId: key.jobId })); }
+              return this.finish(key);
+            }
+          }
           if (!saved.execution || !operation) throw new OperationRefused("recovery_required");
           const resolved=await this.store.transaction(db=>this.operations.get(db,{ownerId:key.ownerId,operationId}));
           if(resolved.state.kind==="completed")await this.relay.releaseResult({ ...key, generation: operation.generation, operationId });

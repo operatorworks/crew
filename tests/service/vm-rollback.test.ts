@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -79,12 +79,12 @@ test("rollback enforces schema/runtime/root/path gates, mid-cutover resume, acti
   const refusedTampered = spawnSync("/usr/bin/python3", [rollbackPy, "check", "--root", root, "--target-commit", tamperedPrior, "--applied-schemas", liveSchemas.join(",")], { encoding: "utf8" });
   assert.equal(refusedTampered.status, 1);
 
-  // Legacy pre-branch target lacking .runtime.json still passes when binaries & native helpers are intact,
-  // and an incompatible legacy target still exits 2 (incompatible_schema_versions).
+  // A target lacking .runtime.json fails closed (exit 1) after compatibility check,
+  // while an incompatible legacy target still exits 2 (incompatible_schema_versions).
   const legacyPrior = "5".repeat(40);
   await buildFakeRelease(root, legacyPrior, liveSchemas, "1.32.2");
   await rm(join(root, "opt/crew/runtime", legacyPrior, "bin/.runtime.json"));
-  assert.equal(spawnSync("/usr/bin/python3", [rollbackPy, "check", "--root", root, "--target-commit", legacyPrior, "--applied-schemas", liveSchemas.join(",")], { encoding: "utf8" }).status, 0);
+  assert.equal(spawnSync("/usr/bin/python3", [rollbackPy, "check", "--root", root, "--target-commit", legacyPrior, "--applied-schemas", liveSchemas.join(",")], { encoding: "utf8" }).status, 1);
   const legacyIncompat = "4".repeat(40);
   await buildFakeRelease(root, legacyIncompat, liveSchemas.slice(0, -1), "1.32.2");
   await rm(join(root, "opt/crew/runtime", legacyIncompat, "bin/.runtime.json"));
@@ -273,6 +273,12 @@ export const operator = {
   assert.equal(checkResult.checks.caddy_config_allowlist_and_sse.ok, true);
   assert.equal(checkResult.checks.pinned_gh_binary.ok, true);
   assert.equal(spawnSync("/bin/bash", [checkHostSh, "--lve"], { env: { ...process.env, CREW_CHECK_ROOT: root }, encoding: "utf8" }).status, 2);
+
+  // Stripping execute bits from /usr/bin/gh MUST fail pinned_gh_binary even when bytes match!
+  const stagedGh = join(root, "usr/bin/gh");
+  await chmod(stagedGh, 0o644);
+  assert.equal(JSON.parse(spawnSync("/bin/bash", [checkHostSh, "--staged"], { env: { ...process.env, CREW_CHECK_ROOT: root }, encoding: "utf8" }).stdout).checks.pinned_gh_binary.ok, false);
+  await chmod(stagedGh, 0o755);
 
   // Removing a runtime binary or mutating package-lock.json MUST fail deployment_manifest in check-host.sh --staged!
   const targetLock = join(root, "opt/crew/releases", compatiblePrior, "package-lock.json");

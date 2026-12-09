@@ -19,6 +19,8 @@ import { JobPhysicalStarts } from "../../src/service/job-physical-start.ts";
 import { JobWatch } from "../../src/service/job-watch.ts";
 import { JobWatchController } from "../../src/service/job-watch-controller.ts";
 import { JobWatchReconciler, temporalJobWatchWake } from "../../src/service/job-watch-reconciliation.ts";
+import { JobReconciler, temporalJobWake } from "../../src/service/job-reconciliation.ts";
+import { codingJobQueue } from "../../src/service/job-workflow-protocol.ts";
 import { jobWatchQueue, jobWatchWorkflowId } from "../../src/service/job-watch-workflow-protocol.ts";
 import { runtimeAdoption, runtimeProgress } from "../../src/service/job-runtime-state.ts";
 import { controlledCleanup, controlledJobController } from "../service/job-effects-fixture.ts";
@@ -255,6 +257,10 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
     assert.equal((await f.pool.query<{ n: number }>("SELECT count(*)::int AS n FROM birbcrew_ts.job_model_segments")).rows[0].n, segmentsBeforePolls);
     assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_execution_slots WHERE job_id IS NOT NULL")).rows[0].n, 0);
 
+    // Clear any setup wakeups before step 2 so step 3 proves that admitting
+    // firstCycleId itself generates the durable job_wakeups row that drives repair.
+    await f.pool.query("DELETE FROM birbcrew_ts.job_wakeups");
+
     // 2. Inject all five actionable feeds (review body, inline comment, issue comment, failed check run, failed commit status).
     currentCollection = jobWatchCollection.parse({
       ...currentCollection,
@@ -338,11 +344,35 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
     assert.equal(cycleFindings.some(r => JSON.stringify(r.source).includes("Agent status update") || JSON.stringify(r.source).includes("Stale CI")), false,
       "Excluded self-comment and stale-head check must stay excluded from queued repair cycle");
 
-    // 3. Drive cycle 1 through the real repair worker (JobController) with a
-    // controlled model and verify execution, token reservation, release, and settlement.
+    // 3. Drive cycle 1 through the normal durable job_wakeups -> JobReconciler ->
+    // Temporal codingJob workflow -> runJobTick -> JobController path (zero manual
+    // coding wake and zero direct repairController.tick call) with a controlled model.
     const requestsBeforeRepair = f.requests();
     selectPlainResponse();
-    await repairController.tick(jobKey, tickContext);
+    const cycle1Settled = Promise.withResolvers<void>();
+    const jobWorker = await Worker.create({
+      connection: native, namespace: "default", taskQueue: codingJobQueue,
+      workflowsPath: fileURLToPath(new URL("../../src/service/job-workflow.ts", import.meta.url)),
+      maxConcurrentActivityTaskExecutions: 2,
+      activities: {
+        runJobTick: async (input: unknown) => {
+          const result = await repairController.tick(input, tickContext);
+          const current = await f.store.transaction(db => watches.cycle(db, { ...watchKey, cycleId: firstCycleId }));
+          if (current.state === "completed") cycle1Settled.resolve();
+          return result;
+        },
+      },
+    });
+    const runningJobWorker = jobWorker.run(); void runningJobWorker.catch(() => {});
+    try {
+      const jobReconciler = new JobReconciler(f.store, temporalJobWake(client));
+      assert.equal((await jobReconciler.flush()).acknowledged, 1,
+        "Admitting firstCycleId must enqueue one coding job wakeup flushed by JobReconciler");
+      await cycle1Settled.promise;
+    } finally {
+      if (jobWorker.getState() === "RUNNING") jobWorker.shutdown();
+      await runningJobWorker;
+    }
     assert.equal(f.requests(), requestsBeforeRepair + 1, "Queued repair cycle must execute through the real repair worker model");
     const executedCycle = await f.store.transaction(db => watches.cycle(db, { ...watchKey, cycleId: firstCycleId }));
     assert.equal(executedCycle.state, "completed", "Cycle 1 must settle to completed via the repair worker");

@@ -25,6 +25,8 @@ NATIVE_HELPER_BINARIES = (
     'job-git-push-guard',
     'job-git-credential',
 )
+DELEGATED_CONTROLLERS = ('cpu', 'cpuset', 'io', 'memory', 'pids')
+ROLLBACK_INHIBIT_REL = 'var/lib/crew/rollback/inhibit'
 
 
 def release_paths(commit: str) -> tuple[Path, Path]:
@@ -253,7 +255,7 @@ def render_managed_files(templates: Path, release_path: Path, runtime_path: Path
     put('etc/systemd/user/crew-docker.service',
         (templates / 'crew-docker.user-unit').read_text().replace('/opt/crew/runtime/bin', str(runtime_path)).encode())
     put(f'etc/systemd/system/{exec_unit}.d/crew-delegate.conf',
-        capture_backend_conditions + b'[Service]\nDelegate=cpu cpuset io memory pids\n')
+        capture_backend_conditions + f'[Service]\nDelegate={" ".join(DELEGATED_CONTROLLERS)}\n'.encode())
     put(f'etc/systemd/system/{exec_unit}.d/rollback-inhibit.conf', rollback_inhibit)
     put('etc/crew/public/service-inventory.json', (json.dumps(inventory, sort_keys=True, indent=2) + '\n').encode())
     put('etc/apparmor.d/crew-rootlesskit', f'''abi <abi/4.0>,

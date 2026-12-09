@@ -2,11 +2,14 @@ import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
 import test from "node:test";
 import { recoveryCardSchema } from "@birbcrew/client/contract";
+import { canonicalDigest } from "../../src/service/canonical-json.ts";
+import { codingJson } from "../../src/service/coding-json.ts";
 import { githubCompactPullFor } from "../../src/service/job-github-contract.ts";
 import { JobCommands } from "../../src/service/job-commands.ts";
 import { JobExecutions } from "../../src/service/job-executions.ts";
 import { JobPublication } from "../../src/service/job-publication.ts";
 import { JobRecovery } from "../../src/service/job-recovery.ts";
+import { jobWatchRegistration } from "../../src/service/job-watch-contract.ts";
 import { sha256 } from "../../src/service/device-auth.ts";
 import { controllerFixture } from "../service/job-controller-fixtures.ts";
 import { enrolled } from "../service/native-fixtures.ts";
@@ -28,7 +31,45 @@ test("local restore drill covers revoked devices, post-RPO GitHub quarantine, un
   await f.auth.within(f.actor.header, (db, actor) => f.jobs.admit(db, actor, f.key.jobId,
     { commandId: bindCmd, action: { kind: "message", text: "Fix https://github.com/owned-fixture/repository/issues/7" } }));
   await f.store.transaction(db => new JobCommands().applyMessage(db, { ...f.key, commandId: bindCmd }));
-  assert.equal((await f.store.transaction(db => new JobPublication().prepareRepository(db, { ...f.key, repository, transport: "ssh" }))).kind, "bound");
+  const bound = await f.store.transaction(db => new JobPublication().prepareRepository(db, { ...f.key, repository, transport: "ssh" }));
+  assert.equal(bound.kind, "bound");
+  if (bound.kind !== "bound") assert.fail();
+
+  // Seed an active PR watch, queued repair cycle, and prior open recovery card
+  // on job 1 before capture so restore activation proves cleanup by exact ID.
+  const priorWatchId = randomUUID(), priorCycleId = randomUUID(), priorReadId = randomUUID(), priorCardId = randomUUID(), priorOpId = randomUUID();
+  const registration = jobWatchRegistration.parse({
+    ...f.key, bindingRevision: 1, authorizationDigest: bound.binding.scopeDigest,
+    binding: { repository, jobId: f.key.jobId, head: `codex/crew-${f.key.jobId}`, base: "main", registration: { id: 4321, number: 17, nodeId: "PR_prior", repositoryId: 2 } },
+    publication: {
+      producer: { ...f.key, generation: 1, backend: "broker", operationId: randomUUID(), attemptId: randomUUID(), inputDigest: "1".repeat(64), preparedDigest: "2".repeat(64) },
+      completionDigest: "3".repeat(64), retirementDigest: "4".repeat(64), planDigest: "5".repeat(64),
+      identity: { id: 4321, number: 17, nodeId: "PR_prior", repositoryId: 2 },
+    },
+  });
+  await f.store.transaction(async db => {
+    const job1 = await f.jobs.get(db, f.key.ownerId, f.key.jobId, true);
+    await db.query(`INSERT INTO birbcrew_ts.job_watches(owner_id,job_id,watch_id,binding_revision,registration,registration_digest,head_sha)
+      VALUES($1,$2,$3,1,$4,$5,$6)`,
+      [f.key.ownerId, f.key.jobId, priorWatchId, codingJson.stringify(registration), canonicalDigest(registration), "a".repeat(40)]);
+    const req = { binding: registration.binding, cacheDigest: canonicalDigest({ bindingDigest: canonicalDigest(registration.binding), updatedThrough: null, pages: [] }) };
+    await db.query(`INSERT INTO birbcrew_ts.job_watch_reads(watch_id,read_id,sequence,purpose,state,request,request_digest,completed_at,head_sha,remote_lifecycle)
+      VALUES($1,$2,1,'repair_dispatch','applied',$3,$4,clock_timestamp(),$5,'open')`,
+      [priorWatchId, priorReadId, codingJson.stringify(req), canonicalDigest(req), "a".repeat(40)]);
+    await db.query(`INSERT INTO birbcrew_ts.job_watch_cycles(watch_id,cycle_id,cause_kind,cause_key,read_id,head_sha,state)
+      VALUES($1,$2,'observation',$3,$4,$5,'queued')`,
+      [priorWatchId, priorCycleId, `observation:${priorReadId}`, priorReadId, "a".repeat(40)]);
+    await db.query("UPDATE birbcrew_ts.job_watches SET active_cycle_id=$2 WHERE watch_id=$1", [priorWatchId, priorCycleId]);
+    const priorCard = recoveryCardSchema.parse({
+      kind: "recovery", cardId: priorCardId, version: 1, jobRevision: job1.revision,
+      operationId: priorOpId, evidenceDigest: "9".repeat(64), attemptHandles: ["prior-attempt"],
+      partialEffect: "Prior open recovery card before restore.",
+      linkedScope: { kind: "unavailable", reason: "runtime_ineligible" },
+      terminationProven: false, dispositions: ["retain_uncertainty_and_stop"],
+    });
+    await db.query(`INSERT INTO birbcrew_ts.job_cards(owner_id,job_id,card_id,version,body) VALUES($1,$2,$3,1,$4)`,
+      [f.key.ownerId, f.key.jobId, priorCard.cardId, codingJson.stringify(priorCard)]);
+  });
 
   const unrelatedJobId = randomUUID(), unrelatedCmd = randomUUID();
   const { rows: [member] } = await f.pool.query("SELECT member_id FROM birbcrew_ts.coding_jobs WHERE job_id=$1", [f.key.jobId]);
@@ -91,7 +132,24 @@ test("local restore drill covers revoked devices, post-RPO GitHub quarantine, un
   }, "proof"), { status: 401, code: "invalid_invitation" });
   const freshOwner = await enrolled(f.auth, f.key.ownerId);
 
-  // 7. Verify quarantined job is held AND unrelated job acquires execution WHILE quarantine is STILL unresolved!
+  // 7. Verify quarantined job stopped its pre-capture watch/cycle, expired its
+  // prior recovery card, is held, AND unrelated job acquires execution WHILE quarantine is STILL unresolved!
+  const { rows: [stoppedWatch] } = await f.pool.query<{ lifecycle: string; active_cycle_id: string | null }>(
+    "SELECT lifecycle, active_cycle_id FROM birbcrew_ts.job_watches WHERE watch_id=$1", [priorWatchId]);
+  assert.equal(stoppedWatch.lifecycle, "stopped", "Quarantine activation must stop pre-capture active watch");
+  assert.equal(stoppedWatch.active_cycle_id, null, "Quarantine activation must clear active_cycle_id on stopped watch");
+  const { rows: [cancelledCycle] } = await f.pool.query<{ state: string }>(
+    "SELECT state FROM birbcrew_ts.job_watch_cycles WHERE cycle_id=$1", [priorCycleId]);
+  assert.equal(cancelledCycle.state, "cancelled", "Quarantine activation must cancel pre-capture queued watch cycle");
+  const { rows: [expiredCard] } = await f.pool.query<{ closed_at: Date | null }>(
+    "SELECT closed_at FROM birbcrew_ts.job_cards WHERE card_id=$1", [priorCardId]);
+  assert.ok(expiredCard?.closed_at, "Quarantine activation must close prior open recovery card");
+  const { rows: expiredEvents } = await f.pool.query<{ event: { payload: { kind: string; cardId?: string; resolution?: string } } }>(
+    "SELECT event FROM birbcrew_ts.job_events WHERE job_id=$1 AND event->'payload'->>'kind'='card_closed' AND event->'payload'->>'cardId'=$2",
+    [f.key.jobId, priorCardId]);
+  assert.equal(expiredEvents.length, 1);
+  assert.equal(expiredEvents[0].event.payload.resolution, "expired");
+
   const quarantinedJob = await f.store.transaction(db => f.jobs.get(db, f.key.ownerId, f.key.jobId));
   assert.equal(quarantinedJob.work, "blocked");
   assert.equal(quarantinedJob.execution.kind, "recovery_required");

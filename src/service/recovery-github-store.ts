@@ -233,6 +233,20 @@ export async function recordRecoveryGitHubInventory(pool: Pool, acceptanceKey: s
     if (canonicalDigest(ids) !== canonicalDigest(expected.jobs.map(value => value.jobId).sort())) return refuse();
   }
   if (before.some(value => !plan.some(expected => githubRepositoryName(value.repository) === githubRepositoryName(expected.repository)))) return refuse();
+  // Also require any replacement inventory for this acceptance to cover every
+  // repository previously inventoried so an operator cannot drop an unbound
+  // repository where an earlier inventory observed post-backup work.
+  const { rows: [priorReposRow] } = await pool.query<{ repos: unknown }>(
+    `SELECT COALESCE(jsonb_agg(DISTINCT repo->'repository'), '[]'::jsonb) AS repos
+     FROM birbcrew_ts.recovery_runs r
+     JOIN birbcrew_ts.recovery_control c ON c.generation=r.generation
+     CROSS JOIN LATERAL jsonb_array_elements(r.github_inventories) AS inv
+     CROSS JOIN LATERAL jsonb_array_elements(inv->'repositories') AS repo
+     WHERE c.singleton AND c.phase='restored' AND c.accepted_restore_key=$1
+       AND inv->>'acceptanceKey'=$1`, [acceptanceKey]);
+  const priorRepos = z.array(githubRepositorySchema).parse(priorReposRow?.repos ?? []).map(githubRepositoryName);
+  const planRepos = new Set(plan.map(expected => githubRepositoryName(expected.repository)));
+  if (priorRepos.some(repoName => !planRepos.has(repoName))) return refuse();
   // Fail-closed: durably record that an inventory attempt started BEFORE
   // inspecting GitHub (including the first attempt on a 0-bound-repo restore)
   // so an interrupted, refused, or oversized inventory blocks activation until

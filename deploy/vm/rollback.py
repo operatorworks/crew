@@ -23,6 +23,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from release_layout import (
     NATIVE_HELPER_BINARIES,
+    ROLLBACK_INHIBIT_REL as INHIBIT_REL,
     build_deployment_manifest,
     ensure_protected_directory,
     expected_runtime_binaries,
@@ -42,7 +43,6 @@ from service_inventory import installed_inventory, stopped_units
 SYSTEM_BIN_DIRS = {Path('/bin').resolve(), Path('/usr/bin').resolve(), Path('/sbin').resolve(), Path('/usr/sbin').resolve()}
 NON_RESTARTABLE_ROLES = {'maintenance', 'operator'}
 ALLOWED_PG_QUERY_PARAMS = {'host', 'port', 'user', 'dbname', 'sslmode'}
-INHIBIT_REL = 'var/lib/crew/rollback/inhibit'
 PHASE_COMMIT = {
     'prepared': 'from',
     'aborted': 'from',
@@ -96,29 +96,31 @@ def verify_release_tree(release: Path, commit: str) -> dict:
     return marker
 
 
-def verify_runtime_binaries(release: Path, runtime: Path, commit: str) -> None:
+def verify_runtime_binaries(release: Path, runtime: Path, commit: str, expected_tools: dict[str, str] | None = None) -> None:
     if runtime.is_symlink() or not runtime.is_dir():
         raise ValueError('Target immutable runtime directory does not exist')
     expected_bins = expected_runtime_binaries(release)
     runtime_marker_path = runtime / '.runtime.json'
-    recorded_bins: dict[str, str] | None = None
-    if runtime_marker_path.exists():
-        if runtime_marker_path.is_symlink() or not runtime_marker_path.is_file():
-            raise ValueError('Target runtime integrity marker is invalid')
-        runtime_marker = json.loads(runtime_marker_path.read_text())
-        recorded_bins = runtime_marker.get('binaries')
-        if (runtime_marker.get('version') != 1
-                or runtime_marker.get('commit') != commit
-                or not isinstance(recorded_bins, dict)
-                or sorted(recorded_bins.keys()) != expected_bins):
-            raise ValueError('Target runtime integrity marker does not match expected runtime inventory')
+    if runtime_marker_path.is_symlink() or not runtime_marker_path.is_file():
+        raise ValueError('Target runtime integrity marker (.runtime.json) is missing; verify/re-stage the runtime before rollback')
+    runtime_marker = json.loads(runtime_marker_path.read_text())
+    recorded_bins = runtime_marker.get('binaries')
+    if (runtime_marker.get('version') != 1
+            or runtime_marker.get('commit') != commit
+            or not isinstance(recorded_bins, dict)
+            or sorted(recorded_bins.keys()) != expected_bins):
+        raise ValueError('Target runtime integrity marker does not match expected runtime inventory')
+    if expected_tools is not None and sorted(expected_tools.keys()) != expected_bins:
+        raise ValueError('Deployment manifest tools inventory does not match target runtime')
     for required_bin in expected_bins:
         candidate = runtime / required_bin
         if candidate.is_symlink() or not candidate.is_file() or (candidate.stat().st_mode & 0o777) != 0o555:
             raise ValueError(f'Target runtime binary {required_bin} is missing or has invalid permissions')
         actual_sha = digest(candidate)
-        if recorded_bins is not None and actual_sha != recorded_bins[required_bin]:
+        if actual_sha != recorded_bins[required_bin]:
             raise ValueError(f'Target runtime binary {required_bin} failed integrity verification')
+        if expected_tools is not None and actual_sha != expected_tools[required_bin]:
+            raise ValueError(f'Target runtime binary {required_bin} differs from published deployment manifest')
         if required_bin in NATIVE_HELPER_BINARIES:
             release_helper = release / '.proof/bin' / required_bin
             if release_helper.is_symlink() or not release_helper.is_file() or digest(release_helper) != actual_sha:
@@ -247,18 +249,8 @@ def render_target_plan(root: Path, deployment: dict, target_commit: str, target_
     return planned, next_manifest, target_inventory
 
 
-def switch_staged_units(root: Path, deployment: dict, target_commit: str, target_release: Path, target_runtime: Path,
-                        previous_managed: dict[str, str] | None = None,
-                        rendered: tuple[dict, dict, dict] | None = None) -> tuple[dict, dict, list[str]]:
-    source_managed = previous_managed if previous_managed is not None else deployment.get('managedFiles', {})
-    if rendered is not None:
-        planned, next_manifest, target_inventory = rendered
-    else:
-        planned, next_manifest, target_inventory = render_target_plan(
-            root, deployment, target_commit, target_release, target_runtime, source_managed,
-        )
-    # Preflight EVERY target parent directory and source-only orphan BEFORE
-    # mutating disk; refuse cutover if a source-only systemd unit has local drift.
+def preflight_cutover_paths(root: Path, planned: dict, next_manifest: dict, source_managed: dict[str, str]) -> list[tuple[str, str]]:
+    """Read-only preflight of every target parent directory and source-only orphan BEFORE stopping writers or mutating disk."""
     for relative in planned:
         rel = validate_managed_relative_path(relative)
         parent = Path(rel).parent
@@ -282,6 +274,20 @@ def switch_staged_units(root: Path, deployment: dict, target_commit: str, target
             if rel.startswith('etc/systemd/'):
                 raise ValueError(f'Source-only managed unit has local drift and cannot be retired safely: {rel}')
         orphan_candidates.append((rel, recorded_digest))
+    return orphan_candidates
+
+
+def switch_staged_units(root: Path, deployment: dict, target_commit: str, target_release: Path, target_runtime: Path,
+                        previous_managed: dict[str, str] | None = None,
+                        rendered: tuple[dict, dict, dict] | None = None) -> tuple[dict, dict, list[str]]:
+    source_managed = previous_managed if previous_managed is not None else deployment.get('managedFiles', {})
+    if rendered is not None:
+        planned, next_manifest, target_inventory = rendered
+    else:
+        planned, next_manifest, target_inventory = render_target_plan(
+            root, deployment, target_commit, target_release, target_runtime, source_managed,
+        )
+    orphan_candidates = preflight_cutover_paths(root, planned, next_manifest, source_managed)
 
     dirs_to_sync: set[Path] = set()
     for relative, (content, mode) in planned.items():
@@ -631,6 +637,8 @@ def main() -> None:
 
         if args.command in ('check', 'stage'):
             if args.applied_schemas is not None:
+                if root == Path('/'):
+                    raise ValueError('--applied-schemas is only permitted for offline/staged roots; live check requires --database-url-file or BIRBCREW_DATABASE_URL')
                 applied = [int(item.strip()) for item in args.applied_schemas.split(',') if item.strip()]
             elif args.database_url_file is not None:
                 applied = query_applied_schemas_psql(args.psql, read_private_database_url(args.database_url_file))
@@ -733,6 +741,9 @@ def main() -> None:
                 target_rendered = render_target_plan(
                     root, deployment, args.target_commit, target_release, target_runtime, source_managed,
                 )
+                # Run read-only path and orphan-drift preflight BEFORE stopping
+                # writers or advancing phase out of `prepared`.
+                preflight_cutover_paths(root, target_rendered[0], target_rendered[1], source_managed)
                 extra_target_units: list[str] = []
                 if record['phase'] == 'cutover_started':
                     _, target_preview_manifest, target_preview_inv = target_rendered
@@ -755,6 +766,7 @@ def main() -> None:
                 write_rollback_record(manifest_path, record)
             elif record['phase'] == 'cutover_published':
                 next_deployment = deployment
+                verify_runtime_binaries(target_release, target_runtime, args.target_commit, expected_tools=next_deployment['tools'])
                 target_inventory = installed_inventory(next_deployment, root=root)
             else:
                 # PHASE_COMMIT guarantees the only remaining non-terminal phase is services_activated.
@@ -765,8 +777,10 @@ def main() -> None:
                 apparmor_profile = root / 'etc/apparmor.d/crew-rootlesskit'
                 if args.apparmor_parser.is_file() and apparmor_profile.is_file():
                     subprocess.run([str(args.apparmor_parser), '-r', str(apparmor_profile)], check=True, timeout=60)
-                clear_rollback_inhibit(root, rollback_id)
+                # Reload systemd units WHILE the reboot-safe inhibit still blocks
+                # service startup; clear inhibit only right before starting targets.
                 subprocess.run([str(args.systemctl), 'daemon-reload'], check=True, timeout=60)
+                clear_rollback_inhibit(root, rollback_id)
 
                 assert target_inventory is not None
                 target_services, target_timers, target_non_restartable = inventory_services_and_timers(target_inventory, next_deployment['managedFiles'])
