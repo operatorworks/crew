@@ -12,12 +12,15 @@ import tempfile
 from urllib.parse import urlsplit
 from urllib.request import urlopen
 
-pins = json.loads((Path(__file__).with_name('pins.json')).read_text())
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--prefix', type=Path, required=True)
 parser.add_argument('--cache', type=Path, required=True)
-parser.add_argument('--tool', action='append', choices=sorted(pins['tools']))
+parser.add_argument('--pins', type=Path, default=Path(__file__).with_name('pins.json'))
+parser.add_argument('--tool', action='append')
 args = parser.parse_args()
+pins = json.loads(args.pins.read_text())
+if args.tool and any(name not in pins['tools'] for name in args.tool):
+    parser.error('Unknown tool requested against pins.json')
 machine = {'x86_64': 'amd64', 'aarch64': 'arm64'}.get(platform.machine())
 if platform.system() != 'Linux' or machine is None:
     parser.error('The VM tool bundle supports Linux x64 and ARM64')

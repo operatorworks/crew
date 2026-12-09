@@ -79,13 +79,9 @@ def main():
         previous = json.loads(public.read_text())
         if previous['installationId'] != str(args.installation_id) or previous['hostname'] != args.hostname:
             raise ValueError('An installation identity or hostname cannot be replaced by an update')
-    # Verify every downloaded tool before using it or recording its path.
+    # Verify every downloaded tool against the REVIEWED COMMIT's pins.json
+    # (never the launcher checkout's pins) before using or recording its path.
     directory('var/cache/crew/tools')
-    installed = subprocess.run(['/usr/bin/python3', str(Path(__file__).with_name('install-tools.py')),
-        '--prefix', str(args.tools.resolve()), '--cache', str(root / 'var/cache/crew/tools')],
-        check=True, capture_output=True, text=True)
-    commands = dict(line.split('=', 1) for line in installed.stdout.splitlines())
-    node = Path(commands['node'])
     release_path, runtime_path = release_paths(args.commit)
     release = root / release_path.relative_to('/')
     directory('opt/crew/releases')
@@ -95,7 +91,25 @@ def main():
         marker = json.loads((release / '.release.json').read_text())
         if marker['commit'] != args.commit or marker['tree'] != release_records(release):
             raise ValueError('Existing immutable release differs; preserve it for inspection')
+        commit_pins_bytes = (release / 'deploy/vm/pins.json').read_bytes()
     else:
+        commit_pins_bytes = subprocess.check_output(
+            ['git', '-C', str(args.source), 'show', f'{args.commit}:deploy/vm/pins.json'],
+            stderr=subprocess.DEVNULL,
+        )
+    with tempfile.NamedTemporaryFile(dir=root / 'var/cache/crew/tools', prefix='pins-', suffix='.json', delete=False) as pins_tmp:
+        pins_tmp.write(commit_pins_bytes)
+        pins_tmp_path = Path(pins_tmp.name)
+    try:
+        installed = subprocess.run(['/usr/bin/python3', str(Path(__file__).with_name('install-tools.py')),
+            '--prefix', str(args.tools.resolve()), '--cache', str(root / 'var/cache/crew/tools'),
+            '--pins', str(pins_tmp_path)],
+            check=True, capture_output=True, text=True)
+    finally:
+        pins_tmp_path.unlink(missing_ok=True)
+    commands = dict(line.split('=', 1) for line in installed.stdout.splitlines())
+    node = Path(commands['node'])
+    if not release.exists():
         with tempfile.TemporaryDirectory(dir=release.parent, prefix='.release-') as temporary:
             staging = Path(temporary) / 'source'
             staging.mkdir(mode=0o755)
@@ -148,6 +162,14 @@ def main():
     planned, managed_digests, _ = render_managed_files(
         templates, release_path, runtime_path, str(args.installation_id), args.hostname, (runtime / 'gh').read_bytes()
     )
+    # Refuse silently dropping a previously managed systemd unit that still
+    # exists on disk so an active retired writer can never escape tracking.
+    stale_units = [
+        rel for rel in sorted(previous.get('managedFiles', {}))
+        if rel.startswith('etc/systemd/') and rel not in managed_digests and ((root / rel).exists() or (root / rel).is_symlink())
+    ]
+    if stale_units:
+        raise ValueError(f'Previous deployment has removed systemd unit(s) still present on disk: {", ".join(stale_units)}')
     for relative, (content, mode) in planned.items():
         write_managed_file(root, relative, content, mode)
     manifest = build_deployment_manifest(

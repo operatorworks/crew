@@ -349,17 +349,24 @@ node /opt/crew/releases/COMMIT/src/service/recovery-cli.ts \
   /etc/crew/remote-inventory-plan.json /etc/crew/remote-review.json
 ```
 
-Inspect the latest persisted inventory receipt (which lists every repository's
-observed branch/PR identities, reasons, and matched `jobIds` for the current
-acceptance) directly as the operator role via a private read-only SQL query:
+Inspect the latest persisted inventory receipt for the current acceptance
+(which lists every repository's observed branch/PR identities, reasons, and
+matched `jobIds`) directly as the operator role via a private read-only SQL
+query:
 
 ```sh
 psql "$BIRBCREW_OPERATOR_DATABASE_URL" -Atc \
-  "SELECT r.github_inventories->-1 FROM birbcrew_ts.recovery_runs r
+  "SELECT inv FROM birbcrew_ts.recovery_runs r
    JOIN birbcrew_ts.recovery_control c ON c.generation=r.generation
-   WHERE c.singleton AND c.phase='restored'"
+   CROSS JOIN LATERAL jsonb_array_elements(r.github_inventories) WITH ORDINALITY AS e(inv, ord)
+   WHERE c.singleton AND c.phase='restored'
+     AND inv->>'acceptanceKey'=c.accepted_restore_key
+   ORDER BY e.ord DESC LIMIT 1"
 ```
 
+If an inventory attempt for this acceptance failed or was interrupted, run a
+fresh complete `inventory-github` before reviewing or submitting any displayed
+receipt (stale pre-failure receipts are refused by `review-github` and `resume`).
 Compare those observed repository issues against `/etc/crew/remote-review.json`
 (which contains the exact `inventoryDigest`, `quarantinedJobs`, and
 `acknowledgedUnmatchedIssues` computed by the service; whenever an observed
@@ -421,11 +428,16 @@ When `resume` activates a reviewed quarantined restore:
 
 During `settleRestoredState`, pre-restore `reserved` watch reads are discarded,
 unretired prior-instance watch read claims (`instance_id <> targetInstance`) are
-fenced with deterministic `certificate_digest` and `retirement_digest` values so
-the target can start fresh watch reads on its new instance, and already
-acknowledged Source semantic readbacks (`effect_result_receipt` v2/v3/v4)
-finalize directly from SQL without calling the target broker to retire Source's
-old physical probe.
+fenced with deterministic `certificate_digest` values, and unretired pre-restore
+watch reads are marked `restore_retired = true` with deterministic
+`retirement_digest` values so the target can start fresh watch reads on its new
+instance without re-admitting pre-restore reads.
+
+Separately, after activation, already acknowledged Source semantic readbacks
+(`effect_result_receipt` v2/v3/v4) finalize directly from SQL on the
+job-operations reconciliation path (`JobOperations.complete` / `JobToolRelay`
+readback finalization) without calling the target broker to retire Source's old
+physical probe.
 
 Real SQL, CLI, and end-to-end tests (`tests/service/recovery-github-store.test.ts`,
 `tests/service/job-watch-controller.test.ts`, `tests/service/job-source-results.test.ts`,

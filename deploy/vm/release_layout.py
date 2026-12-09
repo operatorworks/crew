@@ -173,6 +173,21 @@ def assert_gh_owned(root: Path, allowed_digests: set[str | None]) -> None:
         raise ValueError('The GitHub executable path is not owned by this installation')
 
 
+def verify_release_tree(release: Path, commit: str) -> dict:
+    """Single `.release.json` integrity verifier shared by rollback.py and check_host.py."""
+    if release.is_symlink() or not release.is_dir():
+        raise ValueError('Target immutable release directory does not exist')
+    marker_path = release / '.release.json'
+    if marker_path.is_symlink() or not marker_path.is_file():
+        raise ValueError('Target release integrity marker is missing')
+    marker = json.loads(marker_path.read_text())
+    if marker.get('version') != 1 or marker.get('commit') != commit:
+        raise ValueError('Target release marker does not match requested commit')
+    if marker.get('tree') != release_records(release):
+        raise ValueError('Target immutable release failed integrity verification')
+    return marker
+
+
 def verify_runtime_binaries(release: Path, runtime: Path, commit: str, expected_tools: dict[str, str] | None = None) -> None:
     """Single runtime binary verifier shared by rollback.py and check_host.py."""
     if runtime.is_symlink() or not runtime.is_dir():

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomBytes, randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,6 +8,7 @@ import test from "node:test";
 import { Context as ActivityContext } from "@temporalio/activity";
 import { Client, Connection } from "@temporalio/client";
 import { NativeConnection, Worker } from "@temporalio/worker";
+import { workspaceToolRequests } from "@birbcrew/client/contract";
 import { canonicalDigest } from "../../src/service/canonical-json.ts";
 import { brokerRegistryIdentity } from "../../src/service/job-broker-process-contract.ts";
 import { brokerWatchClaim, brokerWatchTarget } from "../../src/service/job-watch-broker-contract.ts";
@@ -27,6 +28,7 @@ import { controlledCleanup, controlledJobController } from "../service/job-effec
 import { localEpisodeCapture } from "../service/job-episode-fixtures.ts";
 import { checkoutScenarios, qualifyNativeCheckout } from "../service/job-publication-checkout-fixture.ts";
 import { markWatchDue, type WatchDueKind } from "../service/job-watch-fixture.ts";
+import { watchWorkspaceFixture } from "../service/job-watch-workspace-fixture.ts";
 import { ownedProcess, temporalDevServer } from "./delegation-control-fixture.mts";
 
 /** End-to-end PR watch and automatic follow-up repair lifecycle proof using real
@@ -40,7 +42,7 @@ import { ownedProcess, temporalDevServer } from "./delegation-control-fixture.mt
  * queued repair cycle with a terminal notification. */
 test("end-to-end PR watch and automatic follow-up lifecycle through merge", { timeout: 180_000 }, async t => {
   let exercised = false;
-  await qualifyNativeCheckout(t, checkoutScenarios[0], undefined, async ({ f, watch, scope, selectPlainResponse }) => {
+  await qualifyNativeCheckout(t, checkoutScenarios[0], undefined, async ({ f, watch, scope, repair, selectPlainResponse }) => {
     exercised = true;
     const cleanup: Array<() => Promise<unknown>> = [];
     t.after(async () => {
@@ -90,8 +92,12 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
 
     const controllerDirectory = await mkdtemp(join(tmpdir(), "crew-followup-controller-"));
     cleanup.push(() => rm(controllerDirectory, { recursive: true, force: true }));
+    const repairCommand = "printf 'fixed null handling\\n' > app.txt";
+    const watchedWorkspace = watchWorkspaceFixture({
+      f, installationId: identity.installationId, root: repair.root, command: repairCommand,
+    });
     const captureRuntime = await localEpisodeCapture(t, watch.jobId, identity.installationId);
-    const unexpected = async (): Promise<never> => { throw new Error("No external repository effect authorized in follow-up proof"); };
+    const unexpected = async (): Promise<never> => { throw new Error("No unexpected external effect authorized in follow-up proof"); };
     const repairController = controlledJobController(
       { directory: controllerDirectory, helper: resolve(".proof/bin/job-worker-lock"), installationId: identity.installationId },
       {
@@ -100,12 +106,16 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
         runtime: {
           async adopt(input) { return runtimeAdoption.parse(input).previousGeneration + 1; },
           async quiesce() {},
-          async terminate() { return []; },
+          terminate: () => watchedWorkspace.runtime.terminate(),
           async progress() { return runtimeProgress.parse({ kind: "unavailable" }); },
           captureWorkspace: captureRuntime,
-          dispatch: unexpected,
-          status: unexpected,
-          acknowledge: unexpected,
+          dispatch: async input => {
+            const out = await watchedWorkspace.runtime.dispatch(input);
+            selectPlainResponse();
+            return out;
+          },
+          status: input => watchedWorkspace.runtime.status(input),
+          acknowledge: input => watchedWorkspace.runtime.acknowledge(input),
           inspectLinkedScope: unexpected,
           authorizeLinkedOperation: unexpected,
         },
@@ -338,10 +348,14 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
 
     // 3. Drive cycle 1 through the normal durable job_wakeups -> JobReconciler ->
     // Temporal codingJob workflow -> runJobTick -> JobController path (zero manual
-    // coding wake and zero direct repairController.tick call) with a controlled model,
-    // capturing the exact model request context to verify the edited feedback arrives.
+    // coding wake and zero direct repairController.tick call) with a controlled model
+    // that proposes one deterministic workspace command via repair.propose and completes
+    // after observing its real file edit.
     const requestsBeforeRepair = f.requests();
-    selectPlainResponse();
+    const repairRequest = workspaceToolRequests.command.parse({
+      kind: "command", cwd: ".", command: repairCommand, purpose: "other", timeoutMs: 5000,
+    });
+    repair.propose([{ id: "followup-repair-cmd", request: repairRequest }]);
     const capturedContexts: string[] = [];
     const originalStreamSimple = f.profile.modelRuntime.streamSimple;
     f.profile.modelRuntime.streamSimple = (modelArg, ctxArg, optsArg) => {
@@ -387,17 +401,21 @@ test("end-to-end PR watch and automatic follow-up lifecycle through merge", { ti
       f.profile.modelRuntime.streamSimple = originalStreamSimple;
       await shutdownJobWorker();
     }
-    assert.equal(f.requests(), requestsBeforeRepair + 1, "Queued repair cycle must execute through the real repair worker model");
-    assert.equal(capturedContexts.length, 1, "Expected exactly one model request during cycle 1");
+    assert.equal(capturedContexts.length, 2, "Expected tool-proposal request followed by completion request in cycle 1");
+    assert.equal(f.requests(), requestsBeforeRepair + 2, "Both repair turns must execute through the controlled provider");
     assert.ok(capturedContexts[0].includes("edited with detail"),
       "Repair model request context must include the coalesced edited PR feedback");
+    assert.equal(watchedWorkspace.dispatches, 1, "Repair cycle must dispatch the proposed workspace edit command once");
+    assert.equal(await readFile(join(repair.root, "workspace/app.txt"), "utf8"), "fixed null handling\n",
+      "Repair tool execution must apply the deterministic workspace edit");
     const executedCycle = await f.store.transaction(db => watches.cycle(db, { ...watchKey, cycleId: firstCycleId }));
     assert.equal(executedCycle.state, "completed", "Cycle 1 must settle to completed via the repair worker");
+    assert.ok(executedCycle.reservedTools >= 1, "Cycle 1 must record workspace tool budget reservation");
     assert.ok(executedCycle.reservedTokens > 0, "Cycle 1 must record model token budget reservation");
     const { rows: execRows } = await f.pool.query<{ kind: string }>(
       "SELECT state->>'kind' AS kind FROM birbcrew_ts.job_executions WHERE job_id=$1 AND watch_cycle_id=$2",
       [jobKey.jobId, firstCycleId]);
-    assert.deepEqual(execRows.map(r => r.kind), ["released"]);
+    assert.deepEqual(execRows.map(r => r.kind), ["released", "released"]);
     assert.equal((await f.store.transaction(db => f.jobs.get(db, jobKey.ownerId, jobKey.jobId))).work, "watching_pr");
     assert.equal((await f.pool.query("SELECT count(*)::int AS n FROM birbcrew_ts.job_execution_slots WHERE job_id IS NOT NULL")).rows[0].n, 0);
 

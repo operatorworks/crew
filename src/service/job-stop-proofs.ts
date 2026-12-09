@@ -49,7 +49,8 @@ export class JobStopProofs {
   }
   /** Accept a previously recorded Stop proof for this exact job/generation/worker
    * when current Stop consent exists and either matches the proof directly or the
-   * proof was recorded under any applied local-recovery or quarantine Stop for the same job. */
+   * proof was recorded under a resolved/superseded quarantine Stop (or the prior
+   * local recovery target displaced by that quarantine) for the same job. */
   async proofMatchesConsent(db: PoolClient, key: { ownerId: string; jobId: string }, saved: JobStopProof, currentCommandId: string | null) {
     if (!currentCommandId) return false;
     if (saved.commandId === currentCommandId) return true;
@@ -59,6 +60,15 @@ export class JobStopProofs {
          AND cmd.payload->>'kind'='resolveRecovery'
          AND cmd.payload->>'disposition'='retain_uncertainty_and_stop'
          AND cmd.receipt->'outcome'->>'kind'='applied'
+         AND EXISTS (
+           SELECT 1 FROM birbcrew_ts.job_restore_quarantines q
+           WHERE q.owner_id=$1 AND q.job_id=$2
+             AND (q.resolved_at IS NOT NULL OR q.superseded_at IS NOT NULL)
+             AND (
+               cmd.payload->>'operationId'=q.quarantine_id::text
+               OR (q.prior_execution->>'kind'='recovery_required' AND cmd.payload->>'operationId'=q.prior_execution->>'operationId')
+             )
+         )
        LIMIT 1`, [key.ownerId, key.jobId, saved.commandId]);
     return (rowCount ?? 0) > 0;
   }

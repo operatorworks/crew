@@ -42,7 +42,9 @@ test("rollback enforces schema/runtime/root/path gates, mid-cutover resume, acti
 
   const ghBytes = await readFile(join(root, "opt/crew/runtime", currentCommit, "bin/gh"));
   await writeFile(join(root, "usr/bin/gh"), ghBytes, { mode: 0o555 });
-  const installationId = randomUUID();
+  const { rows: [ctrl] } = await db.pool.query<{ installation_id: string }>(
+    "SELECT installation_id FROM birbcrew_ts.recovery_control WHERE singleton");
+  const installationId = ctrl.installation_id;
   const seedDeployment = await writeFakeDeployment(root, currentCommit, { installationId, ghBytes });
   execFileSync("/usr/bin/python3", [rollbackPy, "stage", "--root", root, "--target-commit", currentCommit, "--applied-schemas", liveSchemas.join(",")], { encoding: "utf8" });
 

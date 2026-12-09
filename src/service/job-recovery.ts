@@ -408,9 +408,9 @@ export class JobRecovery {
       AND command_id<>$4 AND receipt->'outcome'->>'kind'='admitted'`, [key.ownerId, key.jobId, codingJson.stringify({ kind: "rejected", reason: "Superseded by recovery Stop" }), commandId]);
     const next = commandReceiptSchema.parse({ ...receipt, outcome: { kind: "applied", eventSequence: event.sequence } });
     await db.query("UPDATE birbcrew_ts.job_commands SET receipt=$3 WHERE owner_id=$1 AND command_id=$2", [key.ownerId, commandId, codingJson.stringify(next)]);
-    if (quarantine && nextExecution.kind === "stopped") {
-      // Cancel any generation-free authorized owner-linked child operations and
-      // settle pending owner interaction cards before leaving the job stopped.
+    if (quarantine && (nextExecution.kind === "stopped" || nextExecution.kind === "stopping")) {
+      // Cancel any generation-free authorized owner-linked child operations so
+      // neither immediate stopped nor stopping settlement leaves live child auths.
       const operations = new JobOperations(), linkedResults = new JobLinkedResults();
       const { rows: unstartedLinked } = await db.query<{ operation_id: string; kind: string }>(
         `SELECT operation_id, state->>'kind' AS kind FROM birbcrew_ts.job_operations
@@ -423,7 +423,9 @@ export class JobRecovery {
         }
         await linkedResults.deliver(db, { ...key, operationId: linked.operation_id });
       }
-      await settleStoppedCheckpoint(db, key, job.activeEpisode, undefined, true);
+      if (nextExecution.kind === "stopped") {
+        await settleStoppedCheckpoint(db, key, job.activeEpisode, undefined, true);
+      }
     }
     if (quarantine && nextExecution.kind === "recovery_required") await this.open(db, key);
     return next;

@@ -4,7 +4,7 @@ The implemented native-client stack covers the service, coding runtime, Apple
 applications, shared contract/OpenAPI generation, remote-restore quarantine
 reconciliation, rollback coordinator, and host verification described below.
 Passing a bounded fixture does not establish every production boundary; see
-exact validation receipts and remaining hardware-bound scope below.
+exact validation receipts and remaining qualification work below.
 
 ## Implemented surface
 
@@ -122,7 +122,7 @@ uses `CREW_GO_ACCOUNT`, comma-separated `CREW_GO_MODELS`, and the private
 `OPENCODE_GO_API_KEY_FILE`. A successful catalog read does not prove inference
 entitlement. See the coding-service guide for normal worker configuration.
 
-## Validation and remaining hardware-bound work
+## Validation status and remaining work
 
 Remote-restore quarantine review, durable per-job quarantines, Source watch
 retirement, and Source readback replay are specified in
@@ -168,6 +168,16 @@ Authorized real-infrastructure validation receipts recorded on 2026-12-09 (redac
   exercise full `restore-target.py` history binding or post-`5652e44` script
   hardening):
   [live-digitalocean-deployment-2026-12-09.json](evidence/live-digitalocean-deployment-2026-12-09.json).
+
+Remaining non-hardware qualification work outside the bounded automated suites:
+- Re-running the three-VM QEMU Ubuntu `--remote-quarantine` variant on a KVM host
+  to qualify this branch's extended `review-github` and activation path (see
+  [tests/proof/ubuntu-systemd/README.md](../tests/proof/ubuntu-systemd/README.md#post-backup-remote-quarantine-variant)).
+- Exercising live GitHub operator `review-github` and target activation against
+  a disposable repository on this branch's HEAD (the 2026-12-09 GitHub receipt
+  covers base commit `1a595fa`).
+- Running full live `restore-target.py` history binding and post-`5652e44` VM
+  script hardening on fresh cloud VMs.
 
 Physical Apple hardware checks — macOS `scripts/verify-apple macos`, iOS
 simulator/device `scripts/verify-apple ios`, signed physical-device APNs

@@ -23,6 +23,7 @@ from release_layout import (
     file_digest,
     render_caddyfile,
     validate_deployment_manifest,
+    verify_release_tree,
     verify_runtime_binaries,
 )
 from service_inventory import installed_inventory
@@ -70,12 +71,16 @@ def probe_live_caddy(hostname: str) -> dict:
 
 
 def verify_manifest_on_disk(root: Path, deployment: dict) -> tuple[bool, str | dict]:
-    """Verify lockfileSha256 and complete runtime binary/helper integrity via release_layout.verify_runtime_binaries."""
+    """Verify .release.json tree, lockfileSha256, and complete runtime binary/helper integrity."""
     rel_dir = root / deployment['release'].lstrip('/')
     rt_dir = root / deployment['runtime'].lstrip('/')
     lockfile = rel_dir / 'package-lock.json'
     if rel_dir.is_symlink() or not rel_dir.is_dir() or rt_dir.is_symlink() or not rt_dir.is_dir():
         return False, 'release_or_runtime_missing'
+    try:
+        verify_release_tree(rel_dir, deployment['applicationCommit'])
+    except Exception:
+        return False, 'release_tree_mismatch'
     if lockfile.is_symlink() or not lockfile.is_file() or file_digest(lockfile) != deployment['lockfileSha256']:
         return False, 'lockfile_digest_mismatch'
     try:
@@ -203,11 +208,19 @@ def main() -> None:
             and Path('/sys/module/apparmor/parameters/enabled').read_text().strip() == 'Y',
             None,
         ))
-        safe_probe('dedicated_accounts', lambda: (
-            subprocess.run(['/usr/bin/python3', '-I', str(SCRIPT_DIR / 'accounts.py'), '--root', str(root), '--verify-installed'],
-                           capture_output=True, text=True, timeout=30).returncode == 0,
-            None,
-        ))
+        def dedicated_accounts_probe():
+            if not deployment:
+                return False, 'deployment_missing'
+            sysusers = root / 'usr/lib/sysusers.d/crew.conf'
+            expected_sysusers = deployment.get('managedFiles', {}).get('usr/lib/sysusers.d/crew.conf')
+            if (not expected_sysusers or sysusers.is_symlink() or not sysusers.is_file()
+                    or file_digest(sysusers) != expected_sysusers):
+                return False, 'sysusers_digest_mismatch'
+            res = subprocess.run(['/usr/bin/python3', '-I', str(SCRIPT_DIR / 'accounts.py'), '--root', str(root), '--verify-installed'],
+                                 capture_output=True, text=True, timeout=30)
+            return res.returncode == 0, None
+
+        safe_probe('dedicated_accounts', dedicated_accounts_probe)
 
         # Check rootless Docker under inventory-declared execution UID and worker socket denial
         if exec_uid is None or exec_account is None:

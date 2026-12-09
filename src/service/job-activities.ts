@@ -18,7 +18,7 @@ import type { PiProfile } from "./pi.ts";
 import { effectsCoverageActive } from "./job-effects-contract.ts";
 import type { JobEffects } from "./job-effects.ts";
 import type { JobRuntimeClient } from "./job-runtime-client.ts";
-import { JobStore } from "./job-store.ts";
+import { JobStore, jobRestoreQuarantined } from "./job-store.ts";
 import type { JobExecution } from "./job-executions.ts";
 import { JobLinkedResults } from "./job-linked-results.ts";
 import { JobExecutions,jobExecutionAdoption } from "./job-executions.ts";
@@ -133,7 +133,7 @@ export class JobController {
       return { kind: "waiting", revision, delayMs: 10_000 };
     }
     if (!saved.execution || saved.execution.state.kind === "released") {
-      if (saved.job.execution.kind === "stopped" || ["merged", "closed_unmerged"].includes(saved.job.work)) return { kind: "terminal", revision };
+      if (saved.job.execution.kind === "stopped" || (["merged", "closed_unmerged"].includes(saved.job.work) && saved.job.execution.kind !== "stopping")) return { kind: "terminal", revision };
       const checkpoint = saved.checkpoint;
       if ((await this.store.transaction(db => db.query(`SELECT 1 FROM birbcrew_ts.job_episodes WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3 AND rollover->>'kind'<>'open'
         UNION ALL SELECT 1 FROM birbcrew_ts.job_model_segments WHERE owner_id=$1 AND job_id=$2 AND episode_id=$3 AND purpose->>'kind'='episode_summary' LIMIT 1`,
@@ -159,7 +159,7 @@ export class JobController {
       const recovered=watch?await this.watches.settleRecovered(db,{...key,watchId:watch.watchId}):null;
       const {rows:[failed]}=await db.query("SELECT birbcrew_ts.job_publication_failed_ancestor($1,$2) AS operation_id",[key.ownerId,key.jobId]);
       const unknown=settled.kind==="recovery_required"?settled.operationId:failed?.operation_id;
-      if(unknown && job.desired!=="stopped") {
+      if(unknown && job.desired!=="stopped" && !(await jobRestoreQuarantined(db, key.jobId))) {
         if(job.execution.kind!=="recovery_required" || job.execution.operationId!==unknown)
           await this.jobs.transition(db,key.ownerId,key.jobId,{desired:job.desired,work:"blocked",execution:{kind:"recovery_required",operationId:operationIdSchema.parse(unknown)}});
       } else {
@@ -505,7 +505,8 @@ export class JobController {
     return withJobModelWorker({ ...this.config, directory, jobId: key.jobId }, this.store, async worker => {
       let saved = await this.read(key);
       let profile: PiProfile | undefined;
-      if (saved.execution && (saved.execution.origin.kind === "model" || saved.execution.origin.kind==="watch_repair" || saved.execution.state.kind === "released")) {
+      const activelyQuarantined = saved.job.execution.kind === "recovery_required" && await this.store.transaction(db => jobRestoreQuarantined(db, key.jobId));
+      if (!activelyQuarantined && saved.execution && (saved.execution.origin.kind === "model" || saved.execution.origin.kind==="watch_repair" || saved.execution.state.kind === "released")) {
         const generation = saved.execution.generation;
         const completed = await this.store.transaction(db => db.query<{ operation_id: string }>(`SELECT operation_id FROM birbcrew_ts.job_operations
           WHERE owner_id=$1 AND job_id=$2 AND generation=$3 AND state->>'kind'='completed' AND delivered_at IS NOT NULL AND NOT birbcrew_ts.job_result_settled(job_operations)`,

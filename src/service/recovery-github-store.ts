@@ -257,18 +257,34 @@ export async function recordRecoveryGitHubInventory(pool: Pool, acceptanceKey: s
   const priorRepos = z.array(githubRepositorySchema).parse(priorReposRow?.repos ?? []).map(githubRepositoryName);
   const planRepos = new Set(plan.map(expected => githubRepositoryName(expected.repository)));
   if (priorRepos.some(repoName => !planRepos.has(repoName))) return refuse();
-  // Fail-closed: durably record that an inventory attempt started (along with
-  // its repository scope) BEFORE inspecting GitHub so an interrupted, refused,
-  // or oversized inventory blocks activation and preserves repository coverage
-  // until a fresh complete inventory succeeds.
+  // Fail-closed: durably record that an inventory attempt started BEFORE
+  // inspecting GitHub (without locking in unverified repository names yet, so a
+  // misspelled extra repository can be corrected on retry).
   await pool.query(`INSERT INTO birbcrew_ts.recovery_github_reviews(generation,acceptance_key,status,inventory_digest,review_digest,receipt)
     SELECT c.generation,$1,'invalidated',NULL,NULL,
-      jsonb_build_object('acceptanceKey',$1::text,'inventoryCountBefore',jsonb_array_length(r.github_inventories),'repositories',$2::jsonb)
+      jsonb_build_object('acceptanceKey',$1::text,'inventoryCountBefore',jsonb_array_length(r.github_inventories))
     FROM birbcrew_ts.recovery_control c JOIN birbcrew_ts.recovery_runs r ON r.generation=c.generation
-    WHERE c.singleton AND c.phase='restored' AND c.accepted_restore_key=$1`,
-    [acceptanceKey, JSON.stringify(plan.map(expected => expected.repository))]);
+    WHERE c.singleton AND c.phase='restored' AND c.accepted_restore_key=$1`, [acceptanceKey]);
+  const priorRepoSet = new Set(priorRepos);
+  const boundRepoSet = new Set(before.map(item => githubRepositoryName(item.repository)));
   const repositories = [];
-  for (const expected of plan) repositories.push(reconcileRecoveryGitHub(expected, recoveryGitHubObservation.parse(await inspect(expected.repository))));
+  for (const expected of plan) {
+    const reconciled = reconcileRecoveryGitHub(expected, recoveryGitHubObservation.parse(await inspect(expected.repository)));
+    repositories.push(reconciled);
+    // Once an unbound repository's identity is confirmed by GitHub inspection,
+    // durably record it in an invalidated marker so a partial failure later in
+    // the loop cannot let a retry omit this already-verified repository.
+    const repoName = githubRepositoryName(expected.repository);
+    if (!boundRepoSet.has(repoName) && !priorRepoSet.has(repoName)) {
+      await pool.query(`INSERT INTO birbcrew_ts.recovery_github_reviews(generation,acceptance_key,status,inventory_digest,review_digest,receipt)
+        SELECT c.generation,$1,'invalidated',NULL,NULL,
+          jsonb_build_object('acceptanceKey',$1::text,'inventoryCountBefore',jsonb_array_length(r.github_inventories),'repositories',$2::jsonb)
+        FROM birbcrew_ts.recovery_control c JOIN birbcrew_ts.recovery_runs r ON r.generation=c.generation
+        WHERE c.singleton AND c.phase='restored' AND c.accepted_restore_key=$1`,
+        [acceptanceKey, JSON.stringify([expected.repository])]);
+      priorRepoSet.add(repoName);
+    }
+  }
   if (canonicalDigest(await bindings(pool)) !== canonicalDigest(before)) return refuse();
   const value = receipt.parse({ acceptanceKey, planDigest: canonicalDigest(plan), bindingDigest: canonicalDigest(before), repositories });
   if (Buffer.byteLength(JSON.stringify(value)) > inventoryReceiptByteLimit) return refuse();

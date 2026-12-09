@@ -30,12 +30,12 @@ from release_layout import (
     ensure_protected_directory,
     file_digest,
     release_paths,
-    release_records,
     render_managed_files,
     sync_dir,
     validate_deployment_manifest,
     validate_managed_destination,
     validate_managed_relative_path,
+    verify_release_tree,
     verify_runtime_binaries,
     write_atomic,
     write_deployment_manifest,
@@ -91,20 +91,6 @@ def release_schemas(release: Path) -> list[int]:
 def release_temporal_version(release: Path) -> str:
     pins = json.loads((release / 'deploy/vm/pins.json').read_text())
     return str(pins['tools']['temporal']['version'])
-
-
-def verify_release_tree(release: Path, commit: str) -> dict:
-    if release.is_symlink() or not release.is_dir():
-        raise ValueError('Target immutable release directory does not exist')
-    marker_path = release / '.release.json'
-    if marker_path.is_symlink() or not marker_path.is_file():
-        raise ValueError('Target release integrity marker is missing')
-    marker = json.loads(marker_path.read_text())
-    if marker.get('version') != 1 or marker.get('commit') != commit:
-        raise ValueError('Target release marker does not match requested commit')
-    if marker.get('tree') != release_records(release):
-        raise ValueError('Target immutable release failed integrity verification')
-    return marker
 
 
 def query_applied_schemas_psql(psql: Path, database_url: str) -> list[int]:
@@ -321,8 +307,13 @@ def _clear_owner_marker(root: Path, rel: str, rollback_id: str, label: str) -> N
     sync_dir(marker.parent)
 
 
+def set_rollback_active(root: Path, rollback_id: str) -> None:
+    """Persist durable installer-blocking rollback ownership marker BEFORE attempting maintenance-begin."""
+    _set_owner_marker(root, ACTIVE_REL, rollback_id, 'Rollback ownership marker')
+
+
 def set_rollback_inhibit(root: Path, rollback_id: str) -> None:
-    """Persist durable rollback ownership and reboot-safe startup inhibit guards."""
+    """Persist durable reboot-safe startup inhibit guard AFTER confirming the maintenance hold."""
     _set_owner_marker(root, ACTIVE_REL, rollback_id, 'Rollback ownership marker')
     _set_owner_marker(root, INHIBIT_REL, rollback_id, 'Rollback inhibit marker')
 
@@ -345,8 +336,16 @@ def run_recovery_cli(node: Path, release: Path, command: str, operator_module: P
     return json.loads(result.stdout)
 
 
-def query_applied_schemas_operator(node: Path, release: Path, operator_module: Path) -> list[int]:
+def verify_operator_installation(payload: dict, expected_installation_id: str) -> None:
+    """Ensure the operator database pool belongs to the exact installed installationId."""
+    actual = payload.get('installationId')
+    if actual != expected_installation_id:
+        raise ValueError(f'Operator database installationId ({actual}) does not match host deployment ({expected_installation_id})')
+
+
+def query_applied_schemas_operator(node: Path, release: Path, operator_module: Path, expected_installation_id: str) -> list[int]:
     payload = run_recovery_cli(node, release, 'schema-versions', operator_module)
+    verify_operator_installation(payload, expected_installation_id)
     versions = payload.get('versions')
     if not isinstance(versions, list) or not all(isinstance(v, int) for v in versions):
         raise ValueError('Operator CLI returned invalid schema versions')
@@ -459,8 +458,11 @@ def stop_and_verify_writers(root: Path, systemctl: Path, operator_node: Path, op
     for unit in [*record['sourceTimers'], *record['sourceStopServices'], *(extra_units or [])]:
         if unit not in stop_all:
             stop_all.append(unit)
-    # Acquire or confirm the rollback hold BEFORE publishing the host reboot
-    # inhibit so a competing rollback rejected by the DB cannot touch inhibit.
+    # Verify operator database identity and reserve durable host ownership BEFORE
+    # attempting maintenance-begin so an uncertain/interrupted hold blocks install.py.
+    status_before = run_recovery_cli(operator_node, operator_release, 'maintenance-status', operator_module)
+    verify_operator_installation(status_before, record['installationId'])
+    set_rollback_active(root, rollback_id)
     run_recovery_cli(operator_node, operator_release, 'maintenance-begin', operator_module, hold_id, 'rollback')
     set_rollback_inhibit(root, rollback_id)
     to_stop: list[str] = []
@@ -482,7 +484,7 @@ def stop_and_verify_writers(root: Path, systemctl: Path, operator_node: Path, op
         if active not in {'inactive', 'failed'}:
             raise RuntimeError(f'Writer unit {unit} did not stop before rollback cutover (state={active})')
 
-    post_stop_applied = query_applied_schemas_operator(operator_node, operator_release, operator_module)
+    post_stop_applied = query_applied_schemas_operator(operator_node, operator_release, operator_module, record['installationId'])
     post_stop_compat = check_compatibility(operator_release, target_release, post_stop_applied)
     if not post_stop_compat['compatible']:
         raise RollbackRefused({
@@ -513,9 +515,10 @@ def start_and_verify_units(systemctl: Path, start_units: list[str]) -> None:
         time.sleep(0.5)
 
 
-def reconcile_hold_release(operator_node: Path, operator_release: Path, operator_module: Path, hold_id: str) -> None:
-    """Release hold_id only if it is still the active maintenance hold; tolerate an already-released hold."""
+def reconcile_hold_release(operator_node: Path, operator_release: Path, operator_module: Path, hold_id: str, expected_installation_id: str) -> None:
+    """Release hold_id only if the operator DB matches installationId and hold_id is still active."""
     status = run_recovery_cli(operator_node, operator_release, 'maintenance-status', operator_module)
+    verify_operator_installation(status, expected_installation_id)
     if status.get('phase') == 'held' and status.get('holdId') == hold_id:
         run_recovery_cli(operator_node, operator_release, 'maintenance-release', operator_module, hold_id)
 
@@ -580,12 +583,13 @@ def main() -> None:
                 raise ValueError(f'Cannot abort rollback after cutover started (phase={record["phase"]})')
             operator_release, operator_node = operator_paths(root, record['fromCommit'])
             status = run_recovery_cli(operator_node, operator_release, 'maintenance-status', args.operator_module)
+            verify_operator_installation(status, record['installationId'])
             if status.get('phase') == 'held' and status.get('holdId') != record['maintenanceHoldId']:
                 raise ValueError('Cannot abort while another maintenance hold owns the installation')
             clear_rollback_inhibit(root, rollback_id)
             start_units = [*reversed(record.get('activeServicesBeforeStop', [])), *record.get('activeTimersBeforeStop', [])]
             start_and_verify_units(args.systemctl, start_units)
-            reconcile_hold_release(operator_node, operator_release, args.operator_module, record['maintenanceHoldId'])
+            reconcile_hold_release(operator_node, operator_release, args.operator_module, record['maintenanceHoldId'], record['installationId'])
             clear_rollback_active(root, rollback_id)
             record['phase'] = 'aborted'
             write_rollback_record(manifest_path, record)
@@ -646,7 +650,7 @@ def main() -> None:
         else:
             original_from_commit = from_commit
             operator_release, operator_node = operator_paths(root, original_from_commit)
-            applied = query_applied_schemas_operator(operator_node, operator_release, args.operator_module)
+            applied = query_applied_schemas_operator(operator_node, operator_release, args.operator_module, deployment['installationId'])
             compat = check_compatibility(operator_release, target_release, applied)
             if not compat['compatible']:
                 raise RollbackRefused({'status': 'refused', 'fromCommit': original_from_commit, 'toCommit': args.target_commit, **compat})
@@ -747,15 +751,20 @@ def main() -> None:
                 assert target_inventory is not None
                 target_services, target_timers, target_non_restartable = inventory_services_and_timers(target_inventory, next_deployment['managedFiles'])
                 active_service_set = set(record.get('activeServicesBeforeStop', []))
+                source_service_set = set(record.get('sourceStopServices', []))
                 target_service_set = set(target_services)
                 explicit_extra_set = set(record.get('extraUnits', []))
                 extra_active_services = [
                     u for u in record.get('activeServicesBeforeStop', [])
                     if u in explicit_extra_set and u not in target_service_set and u not in target_non_restartable
                 ]
+                # Restart target services that were active before stop, plus any
+                # restartable target-only service absent from the source release
+                # when services were running before rollback.
                 start_services = [
                     unit for unit in reversed(target_services)
-                    if unit in active_service_set and unit not in target_non_restartable
+                    if unit not in target_non_restartable
+                    and (unit in active_service_set or (bool(active_service_set) and unit not in source_service_set))
                 ] + extra_active_services
                 timers_to_restart = [t for t in record.get('activeTimersBeforeStop', []) if t in target_timers]
                 start_units = [*start_services, *timers_to_restart]
@@ -772,7 +781,7 @@ def main() -> None:
 
             # Reconcile hold release idempotently (safe even if a crash occurred
             # after maintenance-release committed and a backup hold later opened).
-            reconcile_hold_release(operator_node, operator_release, args.operator_module, hold_id)
+            reconcile_hold_release(operator_node, operator_release, args.operator_module, hold_id, record['installationId'])
             clear_rollback_active(root, rollback_id)
             record['phase'] = 'completed'
             write_rollback_record(manifest_path, record)

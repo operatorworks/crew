@@ -8,7 +8,6 @@ import { githubCompactPullFor } from "../../src/service/job-github-contract.ts";
 import { JobCommands } from "../../src/service/job-commands.ts";
 import { JobExecutions } from "../../src/service/job-executions.ts";
 import { JobPublication } from "../../src/service/job-publication.ts";
-import { JobRecovery } from "../../src/service/job-recovery.ts";
 import { jobWatchRegistration } from "../../src/service/job-watch-contract.ts";
 import { sha256 } from "../../src/service/device-auth.ts";
 import { controllerFixture } from "../service/job-controller-fixtures.ts";
@@ -176,7 +175,8 @@ test("local restore drill covers revoked devices, post-RPO GitHub quarantine, un
   assert.equal((await f.store.transaction(db => new JobExecutions().acquire(db, { ownerId: f.key.ownerId, jobId: unrelatedJobId }))).kind, "acquired",
     "Unrelated clean job must acquire a slot even while another job's restore quarantine is unresolved");
 
-  // 8. Verify exact recovery card for the quarantine and resolve via owner Stop.
+  // 8. Verify exact recovery card for the quarantine and resolve via owner Stop
+  // routed through the real JobController command-processing entry point.
   const { rows: cardRows } = await f.pool.query("SELECT body FROM birbcrew_ts.job_cards WHERE job_id=$1 AND closed_at IS NULL AND body->>'kind'='recovery'", [f.key.jobId]);
   assert.equal(cardRows.length, 1);
   const card = recoveryCardSchema.parse(cardRows[0].body);
@@ -188,7 +188,8 @@ test("local restore drill covers revoked devices, post-RPO GitHub quarantine, un
     action: { kind: "resolveRecovery", disposition: "retain_uncertainty_and_stop", acknowledgePossibleDuplication: false,
       cardId: card.cardId, version: card.version, operationId: card.operationId, evidenceDigest: card.evidenceDigest, jobRevision: card.jobRevision },
   }));
-  assert.equal((await f.store.transaction(db => new JobRecovery().resolve(db, { ownerId: f.key.ownerId, jobId: f.key.jobId, commandId: resolveCmd }))).outcome.kind, "applied");
+  await f.controller().tick(f.key, f.context);
+  assert.equal((await f.store.transaction(db => f.jobs.receipt(db, f.key.ownerId, f.key.jobId, resolveCmd))).outcome.kind, "applied");
   assert.equal((await f.store.transaction(db => f.jobs.get(db, f.key.ownerId, f.key.jobId))).execution.kind, "stopped");
   const { rows: [resolvedQ] } = await f.pool.query<{ resolved_at: Date | null; superseded_at: Date | null; resolution_command_id: string | null }>(
     "SELECT resolved_at,superseded_at,resolution_command_id FROM birbcrew_ts.job_restore_quarantines WHERE quarantine_id=$1", [card.operationId]);
