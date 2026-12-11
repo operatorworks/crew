@@ -6,6 +6,8 @@ Terraform is pinned to 1.17.3 and the DigitalOcean provider to 2.109.0. The comm
 
 The initial `s-4vcpu-8gb` size and 100-GiB volume are unbenchmarked defaults. This module does not establish nested virtualization, kernel isolation support, two-job capacity, or deployment readiness. A mock-provider plan is not an account-backed plan. Cloud apply and real host qualification require separate operator execution.
 
+The [Go Pulumi implementation](../digitalocean-pulumi/README.md) supports the same installation. Choose one IaC owner per installation.
+
 ## Validate locally
 
 ```sh

@@ -1,8 +1,9 @@
 # Reference VM runtime tools
 
 This directory supplies the reference VM's versioned tool installer and persistent
-Temporal configuration. Infrastructure is in `infra/digitalocean/`. Cloud apply,
-account creation, filesystem provisioning, service activation and credentials are
+Temporal configuration. Choose [Terraform](../../infra/digitalocean/README.md) or
+[Go Pulumi](../../infra/digitalocean-pulumi/README.md) to own the infrastructure.
+Cloud apply, account creation, filesystem provisioning, service activation and credentials are
 separate operator deployment steps; downloading tools does not activate services.
 
 Run `install-tools.py --prefix /opt/crew/tools --cache /var/cache/crew/tools` on the
@@ -568,7 +569,7 @@ The separately installed root-only `/etc/crew/backup-upload.json` has this shape
 ```
 
 `/etc/crew/spaces.json` contains only `accessKeyId` and `secretAccessKey`, installed
-privately outside Terraform and the application release. Systemd delivers it
+privately outside Terraform state, Pulumi state and the application release. Systemd delivers it
 only to `crew-backup`. The capture process must publish encrypted directories as
 root:crew-backup mode 0750 and the two encrypted/signed files as mode 0640;
 plaintext capture directories and the signing key remain root-only. The upload
