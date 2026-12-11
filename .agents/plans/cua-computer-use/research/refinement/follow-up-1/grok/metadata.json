@@ -1,0 +1,23 @@
+{
+  "seat": "grok",
+  "requested_model": "grok-4.7-high",
+  "status": "complete",
+  "started_at": "2026-12-10T19:18:59.661422+00:00",
+  "prompt_sha256": "1be868987cd3a7eef4aa7042d678ee01ab9b29d380086390fc27677d0ddd61b6",
+  "reported_model": "Grok 4.7 256K High",
+  "command": [
+    "/home/punk1290/.local/share/cursor-agent/versions/2026.12.04-3564be9/cursor-agent",
+    "--print",
+    "--trust",
+    "--mode",
+    "ask",
+    "--output-format",
+    "stream-json",
+    "--model",
+    "grok-4.7-high",
+    "<prompt>"
+  ],
+  "exit_code": 0,
+  "usage_models": [],
+  "duration_seconds": 529.89
+}

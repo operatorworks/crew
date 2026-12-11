@@ -1,0 +1,16 @@
+{
+  "status": "candidate-unreviewed",
+  "packet_sha256": "30cdd6dddf9e0c4799cb6fd05e4523e4b70dcc3eb160f547b5bc8a11f1afe3dc",
+  "plan_files": {
+    "00-overview.md": "e025273db122836fa19baa8a8a7a93f42e48eec89fe84005e578cf2ab50c1417",
+    "01-qualify-cua-and-retire-deskhand.md": "c00cee193fddee3ea6820d1a399c56c7a0c8f03c6910f10014a13983c637e50a",
+    "02-computer-contracts-and-host-connection.md": "b4e1ea78346f7ca1560d161ae55d35ae382e44329e93b3c1afbec90d617ca9bb",
+    "03-durable-actions-and-control.md": "91c3ffe3ace005774513defdebce0fa8373afebeee0bd85a229cf1a69e27c3c6",
+    "04-model-observation-and-history.md": "28aa860c8557cdd475cba63355ecd5f6ab5b713240baec2f050fc3119b39a12c",
+    "05-native-computer-experience.md": "2baba34933d16b6cdeae5cddc8bbe4e75939dbf9a4675073d02cce31d706a091",
+    "06-platform-proof-and-delivery.md": "371cab71fb32a1e8697878784a86a0876acf778369c0b7f483c7b7ef79f083d7",
+    "07-execution-handoff.md": "b744541c9ce8f922ee8bc470220f6d5411f5667ce27a1b13fee37f77c9ec03dc"
+  },
+  "latest_reviewed_packet_sha256": "1be868987cd3a7eef4aa7042d678ee01ab9b29d380086390fc27677d0ddd61b6",
+  "notes": "Includes complete final technical plan and curated evidence; neutralizes provider paragraph only. No generation has used this packet."
+}

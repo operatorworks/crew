@@ -1,0 +1,14 @@
+{
+  "packet_sha256": "5cf12190658314f381526f39882c8da6c54e85ff6bd57d95a19f3e92e9bc67b4",
+  "plan_files": {
+    "00-overview.md": "fe1736354deecc097595fbcf8942ed5918c076f0bba80cf6f7acf07c1dc3ea50",
+    "01-qualify-cua-and-retire-deskhand.md": "79905f6c5e0fcff62f8c4246b35162793564d8876ba2ecdd44d9c202bcb8ed87",
+    "02-computer-contracts-and-host-connection.md": "5e037fbc45ab7750e81b70fa848814e998b28bbb8a0cbb66821ff78c9e6e4b8e",
+    "03-durable-actions-and-control.md": "3703c7b15c7ed369ef4df2b5c811149c54bffab5700f17b15b9941997e501fc1",
+    "04-model-observation-and-history.md": "7c0a5898472eb3dfce2f0d10c8d381064070d85c8c8b73601f63be3fa11ec89e",
+    "05-native-computer-experience.md": "57568d51e3ea5627131f0196dcea2d314d89817d2a90783956b6c4e2f31ba090",
+    "06-platform-proof-and-delivery.md": "e23a5a9bc5854ec4f424cfbafee2d260fbcbb08aa7182a877ce563bef7d9dbba",
+    "07-execution-handoff.md": "74bde2b3ca9bad6a42fe54cb7ee6064c96870720ca810fab50ae37ca2ec8fa4f"
+  },
+  "notes": "Panel identities omitted from packet overview only; all technical plan text included. Post-review local changes recorded separately."
+}

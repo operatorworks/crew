@@ -1,0 +1,9 @@
+{
+  "application_context": {
+    "has_active_users": false,
+    "backward_compatibility_required": false,
+    "feature_flags": "not-appropriate",
+    "confirmed_at": "2026-12-10T18:52:38.479743Z",
+    "confirmation_digest": "2992426af4b3ab48f9e12e99baf1306b1815318f8e219f6e49dc666a4f270d49"
+  }
+}

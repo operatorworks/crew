@@ -1,0 +1,14 @@
+{
+  "packet_sha256": "1be868987cd3a7eef4aa7042d678ee01ab9b29d380086390fc27677d0ddd61b6",
+  "plan_files": {
+    "00-overview.md": "debe80aa984d2ba4405549899734723da2f0caa60747e6e1a9a2bb842eb6fe9b",
+    "01-qualify-cua-and-retire-deskhand.md": "2267a18230b666cc9e9e65272afe8e342716293faf6e89c049211b8f09fdd320",
+    "02-computer-contracts-and-host-connection.md": "25db26d144e0123d8f070866411501ec49438bc91f9464a90fa5bfc62ed9a20c",
+    "03-durable-actions-and-control.md": "f9e4907d61b4d1bc68d930616e08766fbe251bc4301fbc31b46a67c00e526e9b",
+    "04-model-observation-and-history.md": "3fe5ce79869299ba6bab14f69d3d182885ee44f663a2df920b2900c1164b247b",
+    "05-native-computer-experience.md": "deba5ceac3206fd8f033873973e1694ba5ec31843a1b5491aa5b6ac9036546e9",
+    "06-platform-proof-and-delivery.md": "371cab71fb32a1e8697878784a86a0876acf778369c0b7f483c7b7ef79f083d7",
+    "07-execution-handoff.md": "74bde2b3ca9bad6a42fe54cb7ee6064c96870720ca810fab50ae37ca2ec8fa4f"
+  },
+  "notes": "Complete revised technical plan; provider paragraph neutralized. Evidence curated around corrected boundaries; initial raw evidence remains preserved. Post-review local corrections must be recorded."
+}

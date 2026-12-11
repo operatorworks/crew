@@ -1,0 +1,65 @@
+[
+  {
+    "seat": "opus",
+    "requested_model": "opus",
+    "status": "failed",
+    "started_at": "2026-12-10T19:18:59.659942+00:00",
+    "prompt_sha256": "1be868987cd3a7eef4aa7042d678ee01ab9b29d380086390fc27677d0ddd61b6",
+    "reported_model": null,
+    "error": "opus: CLI/auth preflight exited 1; check CLI version, sandbox network/credential access, then local login (no API keys)",
+    "duration_seconds": 0.13
+  },
+  {
+    "seat": "sol",
+    "requested_model": "gpt-6.1-sol",
+    "status": "complete",
+    "started_at": "2026-12-10T19:18:59.660425+00:00",
+    "prompt_sha256": "1be868987cd3a7eef4aa7042d678ee01ab9b29d380086390fc27677d0ddd61b6",
+    "reported_model": null,
+    "command": [
+      "/home/punk1290/.local/bin/codex",
+      "--ask-for-approval",
+      "never",
+      "exec",
+      "--ignore-user-config",
+      "--skip-git-repo-check",
+      "--ephemeral",
+      "--sandbox",
+      "read-only",
+      "--model",
+      "gpt-6.1-sol",
+      "-c",
+      "model_reasoning_effort=\"high\"",
+      "--json",
+      "--output-last-message",
+      "/tmp/plan-sol-pqke1fc1/response.md",
+      "-"
+    ],
+    "exit_code": 0,
+    "usage_models": [],
+    "duration_seconds": 114.01
+  },
+  {
+    "seat": "grok",
+    "requested_model": "grok-4.7-high",
+    "status": "complete",
+    "started_at": "2026-12-10T19:18:59.661422+00:00",
+    "prompt_sha256": "1be868987cd3a7eef4aa7042d678ee01ab9b29d380086390fc27677d0ddd61b6",
+    "reported_model": "Grok 4.7 256K High",
+    "command": [
+      "/home/punk1290/.local/share/cursor-agent/versions/2026.12.04-3564be9/cursor-agent",
+      "--print",
+      "--trust",
+      "--mode",
+      "ask",
+      "--output-format",
+      "stream-json",
+      "--model",
+      "grok-4.7-high",
+      "<prompt>"
+    ],
+    "exit_code": 0,
+    "usage_models": [],
+    "duration_seconds": 529.89
+  }
+]

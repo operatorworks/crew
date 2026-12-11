@@ -1,0 +1,10 @@
+{
+  "seat": "opus",
+  "requested_model": "opus",
+  "status": "failed",
+  "started_at": "2026-12-10T19:02:47.968157+00:00",
+  "prompt_sha256": "5cf12190658314f381526f39882c8da6c54e85ff6bd57d95a19f3e92e9bc67b4",
+  "reported_model": null,
+  "error": "opus: CLI/auth preflight exited 1; check CLI version, sandbox network/credential access, then local login (no API keys)",
+  "duration_seconds": 0.13
+}

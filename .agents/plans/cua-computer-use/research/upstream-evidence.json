@@ -1,0 +1,30 @@
+{
+  "research_date": "2026-12-10",
+  "upstream_head": "acd3a21c5f9fbae8faa8d363f0f90dc5ebe07ad7",
+  "candidate_release": "cua-driver-rs-v0.73.7",
+  "release_commit": "fb3fb6b9a05ac64c9a3775e226814aab2718a0c9",
+  "npm_package": "@trycua/cua-driver",
+  "version": "0.73.7",
+  "integrity": "sha512-Cds3HWguDxumvdHn2ac1KN7vY1ADCGZ8ao6WwqLu3boMiwphNI3HN92lj5lgnhNNC5G5ZQK1hWu+s9FsRm+9Rg==",
+  "native_packages": {
+    "@trycua/cua-driver-darwin-x64": "0.73.7",
+    "@trycua/cua-driver-darwin-arm64": "0.73.7",
+    "@trycua/cua-driver-linux-x64-gnu": "0.73.7",
+    "@trycua/cua-driver-win32-x64-msvc": "0.73.7",
+    "@trycua/cua-driver-linux-arm64-gnu": "0.73.7",
+    "@trycua/cua-driver-win32-arm64-msvc": "0.73.7"
+  },
+  "manifest_version": "0.9.0",
+  "experimental": true,
+  "source_file_hashes": {
+    "release__libs__cua-driver__rust__Skills__cua-driver__EMBEDDING.md": "2e601a02b0a6a6f09ebb7366299fb59be609216f42443d4be97ccbb9ff3470a0",
+    "release__libs__cua-driver__contract__manifest.json": "a3ab4c71566bf953aff8dc2c48540b479890800488bc2432233dbc1d44869d85",
+    "release__libs__cua-driver__typescript__package.json": "a9522b7457e1a6f31417791294576567cb9a20467b53fb054f02765a8d061e9c",
+    "release__libs__cua-driver__README.md": "caebabf8e47de6fdbeebcf8e0b1eddcf22c28595e6fd70b55a36adb143a5370f",
+    "release__libs__cua-driver__typescript__README.md": "2c05dd0afad3e022c68a309b0fd71cdf5092f5b7ba6afec5f6c0a918b8ab4e93",
+    "release__libs__cua-driver__docs__action-support.md": "969da37834b3d6f2284eccee4f5998328ec6bc0804477ea370ea0c5d167cf8b0",
+    "release__libs__cua-driver__docs__linux-desktop-validation.md": "14c98a6700b8cf2b0edd6a5422ef63c8a71484d2a742f503baba417a0087b1a1"
+  },
+  "runtime_probe": "not run; no desktop/driver provisioned",
+  "correction": "tests/service/pi-coding-context.test.ts does not exist. Use tests/service/pi-coding.test.ts and add a new computer-model fixture suite. Proposal packet has this minor test-path error; do not execute it as an existing target."
+}

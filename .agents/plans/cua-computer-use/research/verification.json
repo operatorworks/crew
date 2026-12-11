@@ -1,0 +1,51 @@
+{
+  "status": "passed",
+  "numbered_documents": 8,
+  "local_links": 24,
+  "context_digest": "valid",
+  "tracked_source": "unchanged",
+  "panel": {
+    "proposals": {
+      "pass-1": {
+        "grok": "complete",
+        "opus": "failed",
+        "sol": "complete"
+      }
+    },
+    "refinement": {
+      "follow-up-1": {
+        "grok": "complete",
+        "opus": "failed",
+        "sol": "complete"
+      },
+      "pass-1": {
+        "grok": "complete",
+        "opus": "failed",
+        "sol": "complete"
+      }
+    }
+  },
+  "changed_since_review_snapshots": {
+    "refinement": [
+      "00-overview.md",
+      "01-qualify-cua-and-retire-deskhand.md",
+      "02-computer-contracts-and-host-connection.md",
+      "03-durable-actions-and-control.md",
+      "04-model-observation-and-history.md",
+      "05-native-computer-experience.md",
+      "06-platform-proof-and-delivery.md",
+      "07-execution-handoff.md"
+    ],
+    "followup": [
+      "00-overview.md",
+      "01-qualify-cua-and-retire-deskhand.md",
+      "02-computer-contracts-and-host-connection.md",
+      "03-durable-actions-and-control.md",
+      "04-model-observation-and-history.md",
+      "05-native-computer-experience.md",
+      "07-execution-handoff.md"
+    ],
+    "final-candidate": []
+  },
+  "application_runtime_tests": "not run"
+}

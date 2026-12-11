@@ -1,0 +1,21 @@
+{
+  "commit": "9d6aea13f42ec101a850b5037344e893c977b6c0",
+  "initial_status": "clean (verified before creating this directory)",
+  "applicable_AGENTS": [],
+  "inventory": [],
+  "relevant_tracked_sha256": {
+    "package.json": "997ae9b7e50fb91e22d6c511d57118a5d8000ae4a583a3694be5448b67a65a62",
+    "package-lock.json": "9345ea0ebf67ca9d7271f0e10e713a5d21d30594ea0828f569d3899e91facf53",
+    "src/service/job-operations.ts": "bdc496160873c9d5aaecc337459eb75f01a54db7712161fbd20566c2ab6cb527",
+    "src/service/job-tool-relay.ts": "272724a0462349a85d88e73c4f84e8907a704bb0e6dca894c8954b2c0ba34707",
+    "src/service/job-tool-catalog.ts": "2aca19ce456855e9faaeb50465431209638b86b4a7cb44f81c05542bafc4232b",
+    "src/service/job-operation-contract.ts": "39df3dd5a178300ac8efb41e701f7461a64c7b86b64cfdceb20e524fccf76d42",
+    "src/service/pi-coding-state.ts": "d029267aa828c21f01e633720403fc278c430086969b00d999d73f163f26b702",
+    "src/service/pi-coding-context.ts": "e494215c63c1e77ea93ae51ad68d3d412d22eb140dbdb1b91df9090076502ddf",
+    "src/service/job-native-results.ts": "976f8762e8a5df08466f5de56db424294e548ef8a154490d93086836eb199746",
+    "apps/apple/README.md": "585c39224d8bea9474eaadbe322aa4d517dd88bc0a727304d800ad65c62c9093",
+    "apps/apple/CrewKit/Sources/CrewCore/JobScreenModel.swift": "e7f8346b98e2af42507d3bd8ae82c6b98a93225933a25369d07b6aa2ccf2a71f",
+    "apps/apple/CrewKit/Sources/CrewViews/CrewJobView.swift": "5455311fea879c22577b59c2ffab7ebefd1215fd92f87a9a72c4f547fbfcd421",
+    "scripts/check-deskhand-boundary-imports.mjs": "d324b7c2e977fb2e3691bf5c9cbde69aba45fad46a45305e31d384c4ed254f9d"
+  }
+}

@@ -1,0 +1,31 @@
+# Qualify the desktop boundary
+
+Work package WP1. Prerequisite: complete the planning panel and mark the overview Ready. This document specifies future implementation work.
+
+## Resolve platform and package facts first
+
+Use Cua Driver for computer input and observation. Keep the current server, PostgreSQL, Temporal, model workers and repository runtime on Linux. Run a small Crew computer-host process beside the desktop on Linux or macOS. The Mac may be the machine running CrewMac or another enrolled Mac. iPhone and iPad observe and control an enrolled host, and do not become computer hosts. Supporting Mac computer hosts does not require porting /proc, Landlock, Gondolin, the Git broker or the Linux root npm package.
+
+Create a standalone package at `packages/computer-host/` (new, existing parent `packages/`). Give it its own package lock and Node 24.22.3 build, with os linux and darwin. Keep root package os linux. The host package must not import server confinement modules. Pin `@trycua/cua-driver` to 0.73.7 and all resolved native artifacts through its lock. Record release tag `cua-driver-rs-v0.73.7`, commit `fb3fb6b9a05ac64c9a3775e226814aab2718a0c9`, manifest 0.9.0 and checksums in `vendor/cua-driver/pin.json` (new, parent `vendor/`). Copy only the contract portion used, with license and provenance. Do not vendor the whole upstream implementation.
+
+Before committing downstream interfaces, add `scripts/probe-computer-host` (new) and run it on one Linux X11 desktop and one logged-in Mac. Discover an exact window, observe it, type a unique value into a disposable local fixture, submit it, and verify the fixture's independent state endpoint. Record actual tool names/typed inputs, image format, refusal codes, session shutdown, transport identity and permissions. Probe state after a deliberately dropped reply; never repeat a mutation to learn whether it happened. Confirm the SDK `connect` route and daemon binary/native package versions agree.
+
+Use installed `CuaDriver.app` and its supported daemon on Mac. Accessibility and Screen Recording belong to that app. The host connects to it through the supported SDK socket route. Do not spawn an unbundled daemon from a system LaunchDaemon or rely on CrewMac's sandbox grants. A future embedded driver requires its own signing and direct-parent attribution work and is excluded. On Linux run from the logged-in graphical user's session, with its display, session bus and accessibility access.
+
+Initial qualified baseline: Linux X11 with an accessible fixture app, and macOS 13+ as permitted by the exact driver artifact, subject to the probe recording the actual minimum. CrewMac itself retains its existing app deployment target. Qualify Linux x64 and arm64 native packaging; qualify Mac arm64 and x64 driver packaging where actual target hardware exists, otherwise label that architecture unqualified. Wayland is not a single supported platform. Report Sway, GNOME, KDE and other session capabilities separately. Add Sway to the advertised matrix only after the same Crew proof passes there. Unsupported sessions remain visible with a precise reason. macOS guests require a Mac host if added later; no macOS-on-Linux claim.
+
+Cua Driver and base SDK are MIT. This design consumes Driver only. It does not require Cua Spaces, cua-spacesd, Lume, FSL streaming clients, a Cua account or Cua relay. Do not install perception/OCR plugins as an undeclared dependency.
+
+## Remove the unused predecessor
+
+Delete `src/service/deskhand/`, `vendor/deskhand/`, its corpus tests under `tests/service/deskhand-results/`, `tests/service/deskhand-contract.test.ts`, `tests/service/deskhand-results.types.ts`, and Deskhand-only vendor/generation/check scripts after verifying all references. Remove the `test:deskhand` script and replace `.github/workflows/deskhand-contract.yml` with a computer contract workflow (new file under the same parent).
+
+Rename `scripts/check-deskhand-boundary-imports.mjs` to `scripts/check-service-boundary-imports.mjs` (new name). Remove ONLY its Deskhand-specific allowlists and rules. Keep every broker/runtime/physical-start boundary it currently enforces. Update package.json typecheck and relevant proof references to the new name. Preserve historical decision records as history. Correct active docs that advertise the old draft. No Deskhand compatibility adapter, dual backend selector or feature flag.
+
+## Prove the package boundary
+
+Future commands: `npm ci --prefix packages/computer-host`, `npm run typecheck --prefix packages/computer-host` and `npm test --prefix packages/computer-host` (new scripts). `scripts/probe-computer-host --platform linux-x11` and `scripts/probe-computer-host --platform macos` are new commands whose implementation must reject the wrong OS/session. Existing `npm run build:client`, `npm run typecheck`, and `npm test` still pass on Linux. Extend the renamed boundary checker to reject `@trycua/cua-driver` imports under `src/service/`, reject server confinement imports from `packages/computer-host/`, and reject a root driver dependency. Add negative specimens proving each rule fails on a real forbidden import. The host adapter is the only authored production code that may import Driver. Probe and record the normalized physical desktop-session identity used for the local writer lock and server exclusivity.
+
+Acceptance also requires `npm ci` from the committed root lock in a clean Linux checkout and reproduction of the locked Pi catalog: glm-5.3 text-only; glm-5.3-flash text+image with its exact model image limits. Record descriptor/catalog hashes; planning node_modules is corroboration only. Record stable input-domain identity separately from volatile OS session/display/Driver tokens. Evidence identifies exact source/package/daemon versions, OS/session/architecture, independent fixture value, denied permission behavior, and shutdown behavior. A transport response alone does not pass. If 0.73.7 fails a required contract, stop WP2 host adapter work and record a verified same-owner release correction. Do not invent methods from upstream main or silently substitute deprecated packages.
+
+Risk: driver API is experimental. This is an implementation qualification gate against an available pin, not a request for upstream work. No upstream request or external write is required.
