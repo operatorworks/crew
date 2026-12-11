@@ -1,0 +1,35 @@
+{
+  "seat": "grok",
+  "requested_model": "grok-4.7",
+  "status": "complete",
+  "started_at": "2026-12-11T03:58:17.789152+00:00",
+  "prompt_sha256": "8063ee9a0ee5246fd3b6577a61ab2b9fb907e375a2a1bca4abaf6f538e12b62c",
+  "reported_model": "grok-4.7",
+  "command": [
+    "/home/box/.local/bin/grok",
+    "--prompt-file",
+    "/tmp/plan-grok-8s4dfark/request.txt",
+    "--output-format",
+    "json",
+    "--model",
+    "grok-4.7",
+    "--reasoning-effort",
+    "high",
+    "--tools",
+    "",
+    "--deny",
+    "MCPTool",
+    "--permission-mode",
+    "dontAsk",
+    "--sandbox",
+    "enabled",
+    "--no-subagents",
+    "--no-memory",
+    "--disable-web-search"
+  ],
+  "exit_code": 0,
+  "usage_models": [
+    "grok-4.7"
+  ],
+  "duration_seconds": 377.42
+}

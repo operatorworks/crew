@@ -99,7 +99,7 @@ physical-device checks.
 ## Enrollment and deployment
 
 Install credentials through private operator configuration, outside source,
-images, Terraform state and cloud-init. The gateway does not load Go, GitHub or
+images, Terraform state, Pulumi state and cloud-init. The gateway does not load Go, GitHub or
 APNs credentials. See [VM installation](../deploy/vm/README.md) for service
 accounts, pinned tools, ingress, credential placement and encrypted backups.
 
