@@ -362,25 +362,41 @@ func TestDropletID(t *testing.T) {
 	})
 }
 
+func TestVMPinsIgnoreSiblingKeys(t *testing.T) {
+	root := fixturePins(t, `{"systemPackages":{"git":"canonical"},"SystemPackages":{"git":"sibling"}}`)
+	m, _ := requiredFixture(t, fixtureRun{config: publicConfig(t, fixtureConfig), root: root, dropletID: fixtureDropletID})
+	text := m.registrations[resources["digitalocean_droplet.crew"].key()].args.Inputs["userData"].StringValue()
+	got := bootstrapShape(t, text)["packages"].([]any)
+	if !reflect.DeepEqual(got[len(got)-1], []any{"git", "canonical"}) {
+		t.Fatalf("VM package tuple = %v", got[len(got)-1])
+	}
+}
+
 func TestInvalidVMPins(t *testing.T) {
 	for _, contents := range []string{"", "{", "{}", `{"systemPackages":null}`, `{"systemPackages":{"git":null}}`, `{"systemPackages":{"git":1}}`} {
 		t.Run(contents, func(t *testing.T) {
-			root := t.TempDir()
-			projectRoot := filepath.Join(root, "infra", project)
-			pinsDir := filepath.Join(root, "deploy", "vm")
-			for _, dir := range []string{projectRoot, pinsDir} {
-				if err := os.MkdirAll(dir, 0700); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if contents != "" {
-				if err := os.WriteFile(filepath.Join(pinsDir, "pins.json"), []byte(contents), 0600); err != nil {
-					t.Fatal(err)
-				}
-			}
-			assertNoRegistrations(t, fixtureRun{config: publicConfig(t, fixtureConfig), root: projectRoot}, "VM")
+			root := fixturePins(t, contents)
+			assertNoRegistrations(t, fixtureRun{config: publicConfig(t, fixtureConfig), root: root}, "VM")
 		})
 	}
+}
+
+func fixturePins(t *testing.T, contents string) string {
+	t.Helper()
+	root := t.TempDir()
+	projectRoot := filepath.Join(root, "infra", project)
+	pinsDir := filepath.Join(root, "deploy", "vm")
+	for _, dir := range []string{projectRoot, pinsDir} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if contents != "" {
+		if err := os.WriteFile(filepath.Join(pinsDir, "pins.json"), []byte(contents), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return projectRoot
 }
 
 func assertNoRegistrations(t *testing.T, f fixtureRun, diagnostic string) error {

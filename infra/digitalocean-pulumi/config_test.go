@@ -24,9 +24,10 @@ func TestConfigOverrides(t *testing.T) {
 	fields["name"] = true
 	fields["size"] = json.Number("1e3")
 	fields["image_id"] = "9007199254740993"
+	fields["backup_bucket"] = "9007199254740993"
 	fields["volume_gib"] = "1.25e2"
 	fields["dns_zone"] = nil
-	fields["operator_cidrs"] = []string{"2001:db8::1/0128", "192.0.2.19/024", "::ffff:010.000.000.001/0128", "010.000.000.001/24", "192.0.2.19/024"}
+	fields["operator_cidrs"] = []string{"2001:db8::1/0128", "192.0.2.19/024", "::00ffff:010.000.000.001/0128", "010.000.000.001/24", "192.0.2.19/024", "02001:db8::/32", "0:0:0:0:0:0:0:00001/128"}
 	m, outputs := requiredFixture(t, fixtureRun{config: publicConfig(t, fields), dropletID: fixtureDropletID})
 	assertExports(t, outputs, "crew.example.com")
 	droplet := m.registrations[resources["digitalocean_droplet.crew"].key()].args.Inputs
@@ -37,13 +38,17 @@ func TestConfigOverrides(t *testing.T) {
 	if volume["size"].NumberValue() != 125 {
 		t.Fatal("integral exponent volume override lost before registration")
 	}
+	bucket := m.registrations[resources["digitalocean_spaces_bucket.backups"].key()].args.Inputs
+	if bucket["name"].StringValue() != "9007199254740993" {
+		t.Fatal("quoted numeric bucket name lost precision before registration")
+	}
 	firewall := m.registrations[resources["digitalocean_firewall.crew"].key()].args.Inputs
 	raw := firewall["inboundRules"].ArrayValue()[0].ObjectValue()["sourceAddresses"].ArrayValue()
 	var got []string
 	for _, address := range raw {
 		got = append(got, address.StringValue())
 	}
-	if !slices.Equal(got, []string{"010.000.000.001/24", "192.0.2.19/024", "2001:db8::1/0128", "::ffff:010.000.000.001/0128"}) {
+	if !slices.Equal(got, []string{"010.000.000.001/24", "02001:db8::/32", "0:0:0:0:0:0:0:00001/128", "192.0.2.19/024", "2001:db8::1/0128", "::00ffff:010.000.000.001/0128"}) {
 		t.Fatalf("operator CIDRs changed: %v", got)
 	}
 	if len(m.registrations) != 8 {
@@ -121,6 +126,7 @@ func TestConfigRejectsBeforeRegistration(t *testing.T) {
 		{"operator_cidrs", []string{"192.0.2.0/+24"}, "operator_cidrs"},
 		{"operator_cidrs", []string{"192.0.2.0/-24"}, "operator_cidrs"},
 		{"operator_cidrs", []string{"::/129"}, "operator_cidrs"},
+		{"operator_cidrs", []string{"10000::/128"}, "operator_cidrs"},
 		{"operator_cidrs", []string{"::ffff:256.0.0.1/128"}, "operator_cidrs"},
 		{"operator_cidrs", []any{nil}, "operator_cidrs"},
 		{"size", nil, "size"},
@@ -133,6 +139,7 @@ func TestConfigRejectsBeforeRegistration(t *testing.T) {
 		{"volume_gib", "9223372036854775808", "represented exactly"},
 		{"spaces_region", "nyc", "spaces_region"},
 		{"backup_bucket", "-crew", "backup_bucket"},
+		{"backup_bucket", json.Number("9007199254740992"), "quote numeric text"},
 		{"dns_zone", "", "dns_zone"},
 		{"dns_zone", "example.org", "dns_zone"},
 		{"dns_zone", "ew.example.com", "dns_zone"},

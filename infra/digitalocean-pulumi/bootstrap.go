@@ -40,15 +40,17 @@ func renderBootstrap(root string, s settings) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("read VM pins: %w", err)
 	}
-	var pins struct {
-		SystemPackages map[string]*string `json:"systemPackages"`
+	var manifest map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &manifest); err != nil {
+		return "", fmt.Errorf("VM pins must contain a systemPackages object of string versions")
 	}
-	if err := json.Unmarshal(raw, &pins); err != nil || pins.SystemPackages == nil {
+	var pins map[string]*string
+	if err := json.Unmarshal(manifest["systemPackages"], &pins); err != nil || pins == nil {
 		return "", fmt.Errorf("VM pins must contain a systemPackages object of string versions")
 	}
 	packages := []any{"ca-certificates", "curl", "gnupg", "unzip", "jq"}
-	for _, name := range slices.Sorted(maps.Keys(pins.SystemPackages)) {
-		version := pins.SystemPackages[name]
+	for _, name := range slices.Sorted(maps.Keys(pins)) {
+		version := pins[name]
 		if version == nil {
 			return "", fmt.Errorf("VM systemPackages versions must be strings")
 		}

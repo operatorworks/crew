@@ -21,25 +21,30 @@ Use Go 1.26.6, Pulumi CLI v3.274.0 and DigitalOcean plugin v4.86.0. The pinned
 Go SDKs are Pulumi v3.274.0 and DigitalOcean v4.86.0. Work from this directory
 in a checkout that includes the shared `deploy/vm/pins.json`.
 
-Create an owner-only passphrase file outside the repository and store its
-passphrase using your usual private credential process. Initialize a stack on
-the explicit file backend and keep its settings file outside source control.
+Create owner-only directories for the backend and private configuration.
 
 ```sh
 umask 077
-install -d -m 700 "$HOME/.local/state/crew-pulumi"
-chmod 600 "$HOME/.local/state/crew-pulumi/passphrase"
-export PULUMI_BACKEND_URL="file://$HOME/.local/state/crew-pulumi"
-export PULUMI_CONFIG_PASSPHRASE_FILE="$HOME/.local/state/crew-pulumi/passphrase"
-pulumi plugin install resource digitalocean v4.86.0
-pulumi stack init crew --secrets-provider passphrase
+install -d -m 700 "$HOME/.local/state/crew-pulumi" "$HOME/.config/crew-pulumi"
 ```
 
-Move the generated `Pulumi.crew.yaml` to an owner-only settings directory and
-keep its secrets-provider metadata. Add the configuration below and point the
-preview at that file. Keep state and saved plans private. Passphrase encryption
-covers secret-marked values. Retain protected state backups and the passphrase
-for recovery.
+Use your private credential process to write the passphrase to
+`$HOME/.config/crew-pulumi/passphrase` before initializing the stack.
+
+```sh
+chmod 600 "$HOME/.config/crew-pulumi/passphrase"
+unset PULUMI_CONFIG_PASSPHRASE
+export PULUMI_BACKEND_URL="file://$HOME/.local/state/crew-pulumi"
+export PULUMI_CONFIG_PASSPHRASE_FILE="$HOME/.config/crew-pulumi/passphrase"
+pulumi plugin install resource digitalocean v4.86.0
+pulumi stack init crew --secrets-provider passphrase
+mv Pulumi.crew.yaml "$HOME/.config/crew-pulumi/Pulumi.crew.yaml"
+```
+
+Add the installation settings below to the private file and keep its
+secrets-provider metadata. Keep state and saved plans private. Passphrase
+encryption covers secret-marked values. Store protected state backups and the
+passphrase separately for recovery.
 
 Supply `DIGITALOCEAN_TOKEN`, `SPACES_ACCESS_KEY_ID` and
 `SPACES_SECRET_ACCESS_KEY` through the operator process environment for the
@@ -49,7 +54,7 @@ values. The program rejects a secret-marked installation object and credential
 keys in the DigitalOcean config namespace.
 
 ```sh
-pulumi preview --stack crew --config-file /private/path/Pulumi.crew.yaml --refresh=false
+pulumi preview --stack crew --config-file "$HOME/.config/crew-pulumi/Pulumi.crew.yaml" --refresh=false
 ```
 
 Review the actual account preview separately from the offline fixtures.
@@ -57,23 +62,26 @@ Provisioning and host qualification require separate operator execution.
 
 ## Installation settings
 
-Use one structured object in the stack settings file. Quote `image_id` and
-`volume_gib` as decimal strings so the CLI carries exact digits. Omit optional
-keys to select defaults. Only `dns_zone` accepts explicit null.
+Use one structured object in the stack settings file. Quote string values and
+supply `image_id` and `volume_gib` as quoted decimal strings. Quoting preserves
+numeric-looking text and exact digits through the CLI. Replace the example
+image ID and SSH key with the operator-reviewed image ID and the full public
+Ed25519 key before previewing. Omit optional keys to select defaults. Only
+`dns_zone` accepts explicit null.
 
 ```yaml
 config:
   crew-digitalocean:installation:
-    name: crew-example
-    region: nyc3
+    name: "crew-example"
+    region: "nyc3"
     image_id: "123456789" # Replace with the reviewed Ubuntu LTS image ID.
-    hostname: crew.example.com
-    ssh_public_key: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEZpeHR1cmVPbmx5Tm9MaXZlQWNjZXNzS2V5 fixture-only
+    hostname: "crew.example.com"
+    ssh_public_key: "<full operator Ed25519 public key>"
     operator_cidrs: ["192.0.2.0/24", "2001:db8::/64"]
-    size: s-4vcpu-8gb
+    size: "s-4vcpu-8gb"
     volume_gib: "100"
-    spaces_region: nyc3
-    backup_bucket: crew-example-backups
+    spaces_region: "nyc3"
+    backup_bucket: "crew-example-backups"
     dns_zone: null
 ```
 
@@ -124,3 +132,25 @@ go test -mod=readonly -count=1 ./...
 
 After Go dependencies are available, these checks need neither a cloud account
 nor Terraform or Pulumi executables.
+
+When reviewing a Terraform source digest change, stage `versions.tf`,
+`variables.tf`, `main.tf`, `outputs.tf`, `.terraform.lock.hcl`,
+`tests/installation.tftest.hcl` and `deploy/vm/pins.json` in a disposable copy
+with the same relative layout. Follow the environment scrub and synthetic
+provider values in [the Terraform fixture verifier](../digitalocean/verify.py).
+In the copy, add `nested_dns` and `apex_dns` plan runs to the mock fixture.
+Use `hostname = "nested.crew.example.com"`, `dns_zone = "example.com"` for the
+nested run and `dns_zone = "crew.example.com"` for the apex run. Keep the
+existing fixture runs and add focused validation cases for any changed inputs.
+With Terraform 1.17.3, generate frames in the copy and point the Go comparison
+at those frames from this directory.
+
+```sh
+# In the disposable Terraform module
+terraform init -backend=false -input=false -lockfile=readonly
+terraform test -json -verbose > /private/path/terraform-fixture.jsonl
+
+# In this Go module
+CREW_TERRAFORM_FIXTURE_FRAMES=/private/path/terraform-fixture.jsonl \
+  go test -mod=readonly -count=1 -run '^TestTerraformFixtureFrames$'
+```

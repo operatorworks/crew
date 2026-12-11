@@ -83,6 +83,9 @@ func decodeSettings(raw string) (settings, error) {
 		}
 		switch spec.kind {
 		case "string":
+			if ambiguousNumericString(field) {
+				return settings{}, fmt.Errorf("%s: quote numeric text to preserve its exact value through Pulumi", spec.key)
+			}
 			value, ok := primitiveString(field)
 			if !ok || value == "" || (spec.pattern != nil && !spec.pattern.MatchString(value)) {
 				return settings{}, invalid
@@ -178,6 +181,16 @@ func primitiveString(raw json.RawMessage) (string, bool) {
 	return converted.AsString(), true
 }
 
+func ambiguousNumericString(raw json.RawMessage) bool {
+	if len(raw) == 0 || (raw[0] != '-' && (raw[0] < '0' || raw[0] > '9')) {
+		return false
+	}
+	// Beyond the safe integer range a JSON number may already be a
+	// rounded neighbor from YAML. Accept the exact spelling as a string.
+	value, err := strconv.ParseFloat(string(raw), 64)
+	return err != nil || value >= 1<<53 || value <= -(1<<53)
+}
+
 var decimal = regexp.MustCompile(`^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$`)
 
 func positiveInteger(raw json.RawMessage) (*big.Int, bool) {
@@ -234,6 +247,20 @@ func validCIDR(cidr string) bool {
 			octets[i] = strconv.FormatUint(n, 10)
 		}
 		addr = head + strings.Join(octets, ".")
+	}
+	// Terraform accepts redundant zeros in IPv6 hextets as well as IPv4
+	// octets. Keep empty groups (compression) and the dotted tail intact.
+	if strings.Contains(addr, ":") {
+		groups := strings.Split(addr, ":")
+		for i, group := range groups {
+			if len(group) > 4 && !strings.Contains(group, ".") {
+				groups[i] = strings.TrimLeft(group, "0")
+				if groups[i] == "" {
+					groups[i] = "0"
+				}
+			}
+		}
+		addr = strings.Join(groups, ":")
 	}
 	_, err := netip.ParsePrefix(addr + "/" + prefix)
 	return err == nil

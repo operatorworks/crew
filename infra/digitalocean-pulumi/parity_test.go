@@ -87,6 +87,21 @@ func TestTerraformContract(t *testing.T) {
 	if manifest.Name != project {
 		t.Errorf("Pulumi.yaml project = %q, want %q", manifest.Name, project)
 	}
+	entries, err := os.ReadDir("../digitalocean")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "#") {
+			continue
+		}
+		if strings.HasSuffix(name, ".tf") || strings.HasSuffix(name, ".tf.json") {
+			if _, reviewed := terraformDigests[name]; !reviewed {
+				t.Errorf("unreviewed Terraform source file %s", name)
+			}
+		}
+	}
 	bodies := map[string]*hclsyntax.Body{}
 	for name, expected := range terraformDigests {
 		body, digest, err := parseTerraform(name, readTestFile(t, filepath.Join("../digitalocean", name)))

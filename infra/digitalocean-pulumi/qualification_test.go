@@ -56,7 +56,7 @@ func TestTerraformFixtureFrames(t *testing.T) {
 	}
 	scanner := bufio.NewScanner(file)
 	scanner.Buffer(make([]byte, 64*1024), 16*1024*1024)
-	seenState, seenBootstrap := false, false
+	seenState := false
 	for scanner.Scan() {
 		var frame terraformFrame
 		if err := json.Unmarshal(scanner.Bytes(), &frame); err != nil {
@@ -78,6 +78,7 @@ func TestTerraformFixtureFrames(t *testing.T) {
 		fields["hostname"], fields["dns_zone"] = mode.host, mode.zone
 		m, _ := requiredFixture(t, fixtureRun{config: publicConfig(t, fields), dropletID: fixtureDropletID})
 		found := map[string]bool{}
+		seenBootstrap := false
 		for _, proposed := range frame.Plan.Resources {
 			address := strings.TrimSuffix(proposed.Address, "[0]")
 			switch address {
@@ -109,15 +110,15 @@ func TestTerraformFixtureFrames(t *testing.T) {
 				found[address] = true
 			}
 		}
-		if len(found) != 2 {
-			t.Errorf("%s: expected two DNS record changes, got %v", frame.Run, found)
+		if len(found) != 2 || !seenBootstrap {
+			t.Errorf("%s: expected two DNS record changes and a cloud-init comparison; got %v and cloud-init=%t", frame.Run, found, seenBootstrap)
 		}
 	}
 	if err := scanner.Err(); err != nil {
 		t.Fatal(err)
 	}
-	if !seenState || !seenBootstrap || len(modes) != 0 {
-		t.Fatalf("missing fixture frames: state=%t, bootstrap=%t, missing DNS modes=%v", seenState, seenBootstrap, slices.Sorted(maps.Keys(modes)))
+	if !seenState || len(modes) != 0 {
+		t.Fatalf("missing fixture frames: state=%t, missing DNS modes=%v", seenState, slices.Sorted(maps.Keys(modes)))
 	}
 }
 
@@ -142,6 +143,7 @@ func assertDNSReference(t *testing.T, address string) {
 func compareTerraformState(t *testing.T, frame terraformFrame) {
 	t.Helper()
 	m, exports := requiredFixture(t, fixtureRun{config: publicConfig(t, fixtureConfig), dropletID: fixtureDropletID})
+	assertGraph(t, m, fixtureConfig["hostname"].(string), "", "")
 	byAddress := map[string]map[string]any{}
 	for _, r := range frame.State.Root.Resources {
 		byAddress[r.Address] = r.Values
@@ -176,11 +178,11 @@ func compareTerraformState(t *testing.T, frame terraformFrame) {
 			case "versioning":
 				want = values["versioning"].([]any)[0]
 			case "inboundRules":
-				got = normalizedRules(got, "portRange", "sourceAddresses")
-				want = normalizedRules(values["inbound_rule"], "port_range", "source_addresses")
+				got = normalizedRules(t, got, "portRange", "sourceAddresses")
+				want = normalizedRules(t, values["inbound_rule"], "port_range", "source_addresses")
 			case "outboundRules":
-				got = normalizedRules(got, "portRange", "destinationAddresses")
-				want = normalizedRules(values["outbound_rule"], "port_range", "destination_addresses")
+				got = normalizedRules(t, got, "portRange", "destinationAddresses")
+				want = normalizedRules(t, values["outbound_rule"], "port_range", "destination_addresses")
 			default:
 				tfKey := fields[key]
 				if tfKey == "" {
@@ -220,16 +222,16 @@ func compareTerraformState(t *testing.T, frame terraformFrame) {
 
 // Rule collections are Terraform sets. Keep the rules and addresses comparable
 // without depending on the mock provider's choice of iteration order.
-func normalizedRules(rules any, portKey, addressKey string) map[string]any {
-	normalized := map[string]any{}
+func normalizedRules(t *testing.T, rules any, portKey, addressKey string) []string {
+	t.Helper()
+	var normalized []string
 	for _, entry := range rules.([]any) {
 		rule := entry.(map[string]any)
-		protocol, _ := rule["protocol"].(string)
-		port, _ := rule[portKey].(string)
 		addresses := append([]any(nil), rule[addressKey].([]any)...)
 		slices.SortFunc(addresses, func(a, b any) int { return strings.Compare(a.(string), b.(string)) })
-		normalized[protocol+"/"+port] = addresses
+		normalized = append(normalized, encodeConfig(t, []any{rule["protocol"], rule[portKey], addresses}))
 	}
+	slices.Sort(normalized)
 	return normalized
 }
 
