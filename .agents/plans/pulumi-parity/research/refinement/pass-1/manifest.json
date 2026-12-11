@@ -1,0 +1,93 @@
+[
+  {
+    "seat": "opus",
+    "requested_model": "opus",
+    "status": "complete",
+    "started_at": "2026-12-11T04:05:20.045315+00:00",
+    "prompt_sha256": "dbe4a20b325f931cf300f0be8802be9aed0c8c81377cc37ce523bfd0c2966630",
+    "reported_model": "claude-opus-5-5",
+    "command": [
+      "/home/box/.local/bin/claude",
+      "--safe-mode",
+      "--print",
+      "--model",
+      "opus",
+      "--effort",
+      "high",
+      "--tools",
+      "",
+      "--no-session-persistence",
+      "--verbose",
+      "--output-format",
+      "json"
+    ],
+    "exit_code": 0,
+    "usage_models": [
+      "claude-opus-5-5"
+    ],
+    "duration_seconds": 229.09
+  },
+  {
+    "seat": "sol",
+    "requested_model": "gpt-6.2-sol",
+    "status": "complete",
+    "started_at": "2026-12-11T04:05:20.045722+00:00",
+    "prompt_sha256": "dbe4a20b325f931cf300f0be8802be9aed0c8c81377cc37ce523bfd0c2966630",
+    "reported_model": null,
+    "command": [
+      "/home/box/.local/bin/codex",
+      "--ask-for-approval",
+      "never",
+      "exec",
+      "--ignore-user-config",
+      "--skip-git-repo-check",
+      "--ephemeral",
+      "--sandbox",
+      "read-only",
+      "--model",
+      "gpt-6.2-sol",
+      "-c",
+      "model_reasoning_effort=\"high\"",
+      "--json",
+      "--output-last-message",
+      "/tmp/plan-sol-hjspuypi/response.md",
+      "-"
+    ],
+    "exit_code": 0,
+    "usage_models": [],
+    "duration_seconds": 127.68
+  },
+  {
+    "seat": "grok",
+    "requested_model": "grok-4.7",
+    "status": "failed",
+    "started_at": "2026-12-11T04:05:20.046055+00:00",
+    "prompt_sha256": "dbe4a20b325f931cf300f0be8802be9aed0c8c81377cc37ce523bfd0c2966630",
+    "reported_model": null,
+    "command": [
+      "/home/box/.local/bin/grok",
+      "--prompt-file",
+      "/tmp/plan-grok-hjhm21w2/request.txt",
+      "--output-format",
+      "json",
+      "--model",
+      "grok-4.7",
+      "--reasoning-effort",
+      "high",
+      "--tools",
+      "",
+      "--deny",
+      "MCPTool",
+      "--permission-mode",
+      "dontAsk",
+      "--sandbox",
+      "enabled",
+      "--no-subagents",
+      "--no-memory",
+      "--disable-web-search"
+    ],
+    "exit_code": 124,
+    "error": "CLI exited 124; inspect per-seat logs",
+    "duration_seconds": 600.88
+  }
+]
