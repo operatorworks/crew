@@ -1,0 +1,94 @@
+{
+  "recorded_at": "2026-12-11T03:48:00Z",
+  "status": "waiting-for-required-planning-and-platform-evidence",
+  "branch": "feat/cua-computer-use",
+  "plan_commit": "e61b7c09935bd49bc2cb26990847a11f3ca5bda7",
+  "issue": "crew-ivhh",
+  "mac_prompt": "crew-p-9oyp",
+  "mac_recipient": "trust-macos",
+  "recipient_confirmation": "pending",
+  "channel": "cua-computer-use",
+  "implementation": "no application source changes; downstream host adapter is gated by WP1 qualification",
+  "review_gauntlet": "not started; requested after completed implementation",
+  "environment": {
+    "os": "Linux aarch64",
+    "node": "24.22.3",
+    "desktop": "isolated Xvfb 1280x800, extracted Openbox, GTK3 fixture, private D-Bus session",
+    "real_xorg_qualified": false,
+    "macos_qualified": false
+  },
+  "driver": {
+    "package": "@trycua/cua-driver",
+    "version": "0.73.7",
+    "release_commit": "fb3fb6b9a05ac64c9a3775e226814aab2718a0c9",
+    "binary_sha256": "78fb9aa5808d9957a5d2fa1f6d65bd490ca1a724806760a71d38c51afd26d680",
+    "binary_checksum_matches_release": true,
+    "sdk_load": "passed",
+    "daemon_version": "cua-driver 0.73.7",
+    "transport": "explicit private Unix socket with CuaDriver.connect"
+  },
+  "checks": [
+    {
+      "case": "observe exact GTK fixture window",
+      "result": "passed",
+      "snapshot": "snapshot-bound element tokens; accessibility tree; image/png 640x240"
+    },
+    {
+      "case": "exact-window keyboard input on Xvfb",
+      "result": "refused",
+      "code": "background_unavailable",
+      "oracle_values": [],
+      "note": "No background-to-foreground retry. Xvfb cannot hot-add required uinput device. TypeTextInput and PressKeyInput do not expose deliveryMode."
+    },
+    {
+      "case": "explicit foreground element click, desktop-target typing and Return",
+      "result": "passed",
+      "oracle_values": [
+        "crew-qualification-0c4f9198-e136-4004-a7d9-6ab381134d46"
+      ],
+      "note": "This deliberately selected a separate foreground journey; it does not qualify exact-window keyboard delivery."
+    },
+    {
+      "case": "drop Return reply after daemon response",
+      "result": "passed",
+      "sdk_result": "Transport error",
+      "oracle_values": [
+        "crew-qualification-67850872-712f-477b-8d41-4f404c1b8f94"
+      ],
+      "mutation_retry_count": 0,
+      "note": "Private Unix socket proxy discarded the response. Probe-level behavior only; Crew journal not implemented."
+    },
+    {
+      "case": "daemon client shutdown admission fence",
+      "result": "unsupported",
+      "observed": "listWindows accepted after awaited shutdown",
+      "static_evidence": "cua-driver-sdk/src/lib.rs:1578-1586 explicitly no-ops for DriverBackend::Daemon",
+      "note": "Cannot use shutdown success as no-further-delivery evidence. Must qualify session closure/drain separately."
+    }
+  ],
+  "unresolved_gates": [
+    "Opus planning proposal and final independent closure missing; local Claude subscription loggedIn=false, authMethod=none",
+    "Trusted Mac recipient confirmation, actual logged-in Mac socket/TCC/fixture/drain proof pending",
+    "Real Linux Xorg input-domain identity and permission/fault/drain qualification pending",
+    "No downstream contract, SQL, host journal, provider, native UI or full-stack proof implemented"
+  ],
+  "private_evidence": ".proof/cua-computer-use/2026-12-11",
+  "scratch_rerun": "cd /tmp/crew-cua-qualification && CREW_PROBE_DROP_REPLY=1 timeout 90 dbus-run-session -- bash session.sh",
+  "evidence_sha256": {
+    "checksums.txt": "c5e8e2bebb04469dd77332163120edaa5b0e3616a7188d3c36e357f2fbc32299",
+    "fixture.py": "1e8a507d1d88f6263f9f9d94c06f23653f594f90ea76c066634d64ac575a00a5",
+    "manifest.json": "a3ab4c71566bf953aff8dc2c48540b479890800488bc2432233dbc1d44869d85",
+    "observation.json": "53aa738832009641c4423346c3f3fdaf444e22db97d4efe6a4992ac35aa1d748",
+    "package-lock.json": "b6decac72766be0158fa1f04af87e412aa0ccddc81421b84b97f6fb09c734dc1",
+    "package.json": "8c619ab27c46f29ab9f560ae44fcc6b9133339c3183d67bb08945159ba9290b4",
+    "probe-dropped-reply-fixed.log": "e223f536d02b01e357c6356f7efe8bb5df98e5336f428d4e785ba2da7d82760d",
+    "probe-foreground-observed.log": "9b7612352c38cb0a4efea841349b69f42bcf5aafaee524eaf29d3c91ff98a813",
+    "probe-foreground.log": "e87ad98ee0e8f2bf16c02cae45903c4471399507316ede6cfc23308e8d8019ec",
+    "probe.log": "343ddbf64254f10698a1ad68e0ea958b45460bc6ba74e257767842a22376dfee",
+    "probe.mjs": "f974bcb68b0856073778170abb7b758c0e4c91e0b5405f2d6e2aa6e4da0c9ac2",
+    "proxy.mjs": "6033c1dee5d49ddf01efa4e7ee7d08c5a8e18e9f0585158dd468deca20b87af3",
+    "sdk-lib.rs": "8007073986653bcefa8e0310a35dc6be706918ff7a000fb14870f9d113f76b17",
+    "session-tools.rs": "f99e4be03eecee16bab3d8511992b4d4bb187457e3664117177895c0cbcf91b9",
+    "session.sh": "d84ebc84f7d777aa5092018ddea1e8428ab783a1162f536bc41212dc2c00e01d"
+  }
+}
