@@ -54,7 +54,10 @@ values. The program rejects a secret-marked installation object and credential
 keys in the DigitalOcean config namespace.
 
 ```sh
-pulumi preview --stack crew --config-file "$HOME/.config/crew-pulumi/Pulumi.crew.yaml" --refresh=false
+env -u PULUMI_CONFIG_PASSPHRASE \
+  PULUMI_BACKEND_URL="file://$HOME/.local/state/crew-pulumi" \
+  PULUMI_CONFIG_PASSPHRASE_FILE="$HOME/.config/crew-pulumi/passphrase" \
+  pulumi preview --stack crew --config-file "$HOME/.config/crew-pulumi/Pulumi.crew.yaml" --refresh=false
 ```
 
 Review the actual account preview separately from the offline fixtures.
@@ -65,8 +68,8 @@ Provisioning and host qualification require separate operator execution.
 Use one structured object in the stack settings file. Quote string values and
 supply `image_id` and `volume_gib` as quoted decimal strings. Quoting preserves
 numeric-looking text and exact digits through the CLI. Replace the example
-image ID and SSH key with the operator-reviewed image ID and the full public
-Ed25519 key before previewing. Omit optional keys to select defaults. Only
+image ID, SSH key and CIDRs with the reviewed image ID, the full public
+Ed25519 key and the source networks you will use for SSH before previewing. Omit optional keys to select defaults. Only
 `dns_zone` accepts explicit null.
 
 ```yaml
@@ -77,7 +80,7 @@ config:
     image_id: "123456789" # Replace with the reviewed Ubuntu LTS image ID.
     hostname: "crew.example.com"
     ssh_public_key: "<full operator Ed25519 public key>"
-    operator_cidrs: ["192.0.2.0/24", "2001:db8::/64"]
+    operator_cidrs: ["<operator source CIDR>"]
     size: "s-4vcpu-8gb"
     volume_gib: "100"
     spaces_region: "nyc3"
@@ -138,17 +141,21 @@ When reviewing a Terraform source digest change, stage `versions.tf`,
 `tests/installation.tftest.hcl` and `deploy/vm/pins.json` in a disposable copy
 with the same relative layout. Follow the environment scrub and synthetic
 provider values in [the Terraform fixture verifier](../digitalocean/verify.py).
-In the copy, add `nested_dns` and `apex_dns` plan runs to the mock fixture.
-Use `hostname = "nested.crew.example.com"`, `dns_zone = "example.com"` for the
-nested run and `dns_zone = "crew.example.com"` for the apex run. Keep the
-existing fixture runs and add focused validation cases for any changed inputs.
+Append [the qualification runs](testdata/qualification.tftest.hcl) to the
+disposable copy of `tests/installation.tftest.hcl`. The supplemental runs cover
+the three DNS modes, cloud-init with DNS disabled, and config edge cases.
+For the explicit null-volume case, copy
+[the negative fixture](testdata/null-volume.tftest.hcl) into the test directory.
+Run it separately with `terraform test -filter=tests/null-volume.tftest.hcl`
+and check that the comparison and floor expressions reject the null input.
+Run the passing suite with `-filter=tests/installation.tftest.hcl`.
 With Terraform 1.17.3, generate frames in the copy and point the Go comparison
 at those frames from this directory.
 
 ```sh
 # In the disposable Terraform module
 terraform init -backend=false -input=false -lockfile=readonly
-terraform test -json -verbose > /private/path/terraform-fixture.jsonl
+terraform test -filter=tests/installation.tftest.hcl -json -verbose > /private/path/terraform-fixture.jsonl
 
 # In this Go module
 CREW_TERRAFORM_FIXTURE_FRAMES=/private/path/terraform-fixture.jsonl \

@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"maps"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/hashicorp/hcl/v2"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
 )
 
@@ -28,7 +30,7 @@ type terraformFrame struct {
 			Resources []terraformResource
 		} `json:"root_module"`
 		Outputs map[string]struct {
-			Value     string
+			Value     any
 			Sensitive bool
 		}
 	} `json:"test_state"`
@@ -50,6 +52,7 @@ func TestTerraformFixtureFrames(t *testing.T) {
 	}
 	defer file.Close()
 	modes := map[string]struct{ host, zone string }{
+		"bootstrap_without_dns":  {"crew.example.com", ""},
 		"only_named_dns_records": {"crew.example.com", "example.com"},
 		"nested_dns":             {"nested.crew.example.com", "example.com"},
 		"apex_dns":               {"crew.example.com", "crew.example.com"},
@@ -75,7 +78,12 @@ func TestTerraformFixtureFrames(t *testing.T) {
 		}
 		delete(modes, frame.Run)
 		fields := maps.Clone(fixtureConfig)
-		fields["hostname"], fields["dns_zone"] = mode.host, mode.zone
+		fields["hostname"] = mode.host
+		wantRecords := 0
+		if mode.zone != "" {
+			fields["dns_zone"] = mode.zone
+			wantRecords = 2
+		}
 		m, _ := requiredFixture(t, fixtureRun{config: publicConfig(t, fields), dropletID: fixtureDropletID})
 		found := map[string]bool{}
 		seenBootstrap := false
@@ -93,7 +101,16 @@ func TestTerraformFixtureFrames(t *testing.T) {
 				compareFixture(t, frame.Run+" cloud-init", bootstrapShape(t, got), bootstrapShape(t, want))
 				seenBootstrap = true
 			case "digitalocean_record.ipv4", "digitalocean_record.ipv6":
-				got := m.registrations[resources[address].key()].args.Inputs.Mappable()
+				if proposed.Address != address+"[0]" || found[address] {
+					t.Errorf("%s: unexpected or repeated Terraform DNS record %s", frame.Run, proposed.Address)
+					continue
+				}
+				registered, exists := m.registrations[resources[address].key()]
+				if !exists {
+					t.Errorf("%s: unexpected Terraform DNS record %s", frame.Run, address)
+					continue
+				}
+				got := registered.args.Inputs.Mappable()
 				wanted := map[string]any{}
 				for _, key := range []string{"domain", "name", "type", "ttl", "value"} {
 					if proposed.Change.AfterUnknown[key] == true {
@@ -108,10 +125,14 @@ func TestTerraformFixtureFrames(t *testing.T) {
 				}
 				compareFixture(t, frame.Run+" "+address, got, wanted)
 				found[address] = true
+			default:
+				if strings.HasPrefix(proposed.Address, "digitalocean_record.") {
+					t.Errorf("%s: unexpected Terraform DNS record %s", frame.Run, proposed.Address)
+				}
 			}
 		}
-		if len(found) != 2 || !seenBootstrap {
-			t.Errorf("%s: expected two DNS record changes and a cloud-init comparison; got %v and cloud-init=%t", frame.Run, found, seenBootstrap)
+		if len(found) != wantRecords || !seenBootstrap {
+			t.Errorf("%s: expected %d DNS record changes and a cloud-init comparison; got %v and cloud-init=%t", frame.Run, wantRecords, found, seenBootstrap)
 		}
 	}
 	if err := scanner.Err(); err != nil {
@@ -135,7 +156,19 @@ func assertDNSReference(t *testing.T, address string) {
 		t.Fatal(err)
 	}
 	expression := declarations(t, body, "resource")[address].Attributes["value"].Expr
-	if got := string(expression.Range().SliceBytes(raw)); got != targets[address] {
+	traversal, diags := hcl.AbsTraversalForExpr(expression)
+	if diags.HasErrors() {
+		t.Fatalf("%s.value must be a resource reference: %s", address, diags)
+	}
+	steps := []string{traversal.RootName()}
+	for _, step := range traversal[1:] {
+		attr, ok := step.(hcl.TraverseAttr)
+		if !ok {
+			t.Fatalf("%s.value has a non-attribute reference step", address)
+		}
+		steps = append(steps, attr.Name)
+	}
+	if got := strings.Join(steps, "."); got != targets[address] {
 		t.Errorf("%s.value = %s, expected %s", address, got, targets[address])
 	}
 }
@@ -153,11 +186,6 @@ func compareTerraformState(t *testing.T, frame terraformFrame) {
 	}
 	// Only compare explicitly owned properties and computed values that feed
 	// consumers. Computed identifiers and endpoint labels are fixture-specific.
-	fields := map[string]string{
-		"publicKey": "public_key", "initialFilesystemType": "initial_filesystem_type",
-		"gracefulShutdown": "graceful_shutdown", "ipAddress": "ip_address",
-		"dropletId": "droplet_id", "dropletIds": "droplet_ids", "forceDestroy": "force_destroy",
-	}
 	for address, values := range byAddress {
 		reg, ok := m.registrations[resources[address].key()]
 		if !ok {
@@ -176,19 +204,26 @@ func compareTerraformState(t *testing.T, frame terraformFrame) {
 				compareFixture(t, address+".volumeId Terraform volume", values["volume_id"], byAddress["digitalocean_volume.data"]["id"])
 				want = fixtureVolumeID
 			case "versioning":
-				want = values["versioning"].([]any)[0]
-			case "inboundRules":
-				got = normalizedRules(t, got, "portRange", "sourceAddresses")
-				want = normalizedRules(t, values["inbound_rule"], "port_range", "source_addresses")
-			case "outboundRules":
-				got = normalizedRules(t, got, "portRange", "destinationAddresses")
-				want = normalizedRules(t, values["outbound_rule"], "port_range", "destination_addresses")
-			default:
-				tfKey := fields[key]
-				if tfKey == "" {
-					tfKey = key
+				blocks, ok := values["versioning"].([]any)
+				if !ok || len(blocks) != 1 {
+					t.Errorf("%s.versioning: expected one Terraform block, got %v", address, values["versioning"])
+					continue
 				}
-				want = values[tfKey]
+				want = blocks[0]
+			case "inboundRules":
+				got = normalizedRules(t, address+".inboundRules", got)
+				want = normalizedRules(t, address+".inbound_rule", values["inbound_rule"])
+			case "outboundRules":
+				got = normalizedRules(t, address+".outboundRules", got)
+				want = normalizedRules(t, address+".outbound_rule", values["outbound_rule"])
+			default:
+				tfKey := terraformKey(key)
+				var found bool
+				want, found = values[tfKey]
+				if !found {
+					t.Errorf("%s.%s: Terraform attribute %s is absent", address, key, tfKey)
+					continue
+				}
 			}
 			compareFixture(t, address+"."+key, got, want)
 		}
@@ -213,23 +248,57 @@ func compareTerraformState(t *testing.T, frame terraformFrame) {
 		t.Fatal("export counts differ")
 	}
 	for key, location := range locations {
-		out := frame.State.Outputs[key]
-		if out.Sensitive || location.tf == nil || out.Value != location.tf || exports[key] != location.goValue {
-			t.Errorf("%s: export differs from the provider or config value for its role", key)
+		out, found := frame.State.Outputs[key]
+		if !found || location.tf == nil {
+			t.Errorf("%s: missing Terraform output or its source value", key)
+			continue
 		}
+		if out.Sensitive {
+			t.Errorf("%s: Terraform output must be public", key)
+		}
+		compareFixture(t, key+" Terraform output", out.Value, location.tf)
+		compareFixture(t, key+" Pulumi output", exports[key], location.goValue)
 	}
 }
 
-// Rule collections are Terraform sets. Keep the rules and addresses comparable
-// without depending on the mock provider's choice of iteration order.
-func normalizedRules(t *testing.T, rules any, portKey, addressKey string) []string {
+var upperCase = regexp.MustCompile(`[A-Z]`)
+
+func terraformKey(key string) string {
+	return strings.ToLower(upperCase.ReplaceAllString(key, "_$0"))
+}
+
+// Rules and their selectors are Terraform sets. Compare the whole rule with
+// sorted selectors, treating provider-added null and empty fields as absent.
+func normalizedRules(t *testing.T, field string, rules any) []string {
 	t.Helper()
+	entries, ok := rules.([]any)
+	if !ok {
+		t.Fatalf("%s: expected a rule list, got %v", field, rules)
+	}
 	var normalized []string
-	for _, entry := range rules.([]any) {
-		rule := entry.(map[string]any)
-		addresses := append([]any(nil), rule[addressKey].([]any)...)
-		slices.SortFunc(addresses, func(a, b any) int { return strings.Compare(a.(string), b.(string)) })
-		normalized = append(normalized, encodeConfig(t, []any{rule["protocol"], rule[portKey], addresses}))
+	for _, entry := range entries {
+		rule, ok := entry.(map[string]any)
+		if !ok {
+			t.Fatalf("%s: expected a rule object, got %v", field, entry)
+		}
+		canonical := map[string]any{}
+		for key, value := range rule {
+			if value == nil {
+				continue
+			}
+			if values, ok := value.([]any); ok {
+				if len(values) == 0 {
+					continue
+				}
+				ordered := slices.Clone(values)
+				slices.SortFunc(ordered, func(a, b any) int {
+					return strings.Compare(encodeConfig(t, a), encodeConfig(t, b))
+				})
+				value = ordered
+			}
+			canonical[terraformKey(key)] = value
+		}
+		normalized = append(normalized, encodeConfig(t, canonical))
 	}
 	slices.Sort(normalized)
 	return normalized
@@ -238,6 +307,6 @@ func normalizedRules(t *testing.T, rules any, portKey, addressKey string) []stri
 func compareFixture(t *testing.T, field string, got, want any) {
 	t.Helper()
 	if encodeConfig(t, got) != encodeConfig(t, want) {
-		t.Errorf("%s: Pulumi %v differs from Terraform %v", field, got, want)
+		t.Errorf("%s: got %v, want %v", field, got, want)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/hashicorp/hcl/v2/ext/typeexpr"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
+	"golang.org/x/mod/modfile"
 	"gopkg.in/yaml.v3"
 )
 
@@ -102,7 +104,6 @@ func TestTerraformContract(t *testing.T) {
 			}
 		}
 	}
-	bodies := map[string]*hclsyntax.Body{}
 	for name, expected := range terraformDigests {
 		body, digest, err := parseTerraform(name, readTestFile(t, filepath.Join("../digitalocean", name)))
 		if err != nil {
@@ -111,12 +112,21 @@ func TestTerraformContract(t *testing.T) {
 		if digest != expected {
 			t.Errorf("Terraform source drift in %s: digest %s, expected %s (review fixture parity before updating)", name, digest, expected)
 		}
-		bodies[name] = body
+		// A digest alone cannot authorize another loadable Terraform file.
+		// Every reviewed file needs a declaration check and fixture staging.
+		switch name {
+		case "versions.tf":
+			checkProviderPair(t, body)
+		case "variables.tf":
+			checkVariableContract(t, body)
+		case "main.tf":
+			checkResourceContract(t, body)
+		case "outputs.tf":
+			checkOutputContract(t, body)
+		default:
+			t.Errorf("Terraform source %s has no declaration or fixture coverage", name)
+		}
 	}
-	checkProviderPair(t, bodies["versions.tf"])
-	checkVariableContract(t, bodies["variables.tf"])
-	checkResourceContract(t, bodies["main.tf"])
-	checkOutputContract(t, bodies["outputs.tf"])
 }
 
 func readTestFile(t *testing.T, path string) []byte {
@@ -135,9 +145,23 @@ func checkProviderPair(t *testing.T, body *hclsyntax.Body) {
 	provider := value(t, providers, "digitalocean", cty.NilVal)
 	if provider.GetAttr("version").AsString() != "= 2.109.0" ||
 		provider.GetAttr("source").AsString() != "digitalocean/digitalocean" ||
-		value(t, terraform, "required_version", cty.NilVal).AsString() != "= 1.17.3" ||
-		!strings.Contains(string(readTestFile(t, "go.mod")), "\tgithub.com/pulumi/pulumi-digitalocean/sdk/v4 v4.86.0\n") {
+		value(t, terraform, "required_version", cty.NilVal).AsString() != "= 1.17.3" {
 		t.Error("reviewed provider pairing changed; confirm the upstream gitlink and requalify")
+	}
+	const module, version = "github.com/pulumi/pulumi-digitalocean/sdk/v4", "v4.86.0"
+	mod, err := modfile.Parse("go.mod", readTestFile(t, "go.mod"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(mod.Require, func(req *modfile.Require) bool {
+		return req.Mod.Path == module && req.Mod.Version == version
+	}) {
+		t.Errorf("go.mod must require the reviewed provider module %s %s", module, version)
+	}
+	for _, replace := range mod.Replace {
+		if replace.Old.Path == module && (replace.Old.Version == "" || replace.Old.Version == version) {
+			t.Errorf("go.mod replaces the reviewed provider module %s", module)
+		}
 	}
 }
 
@@ -163,16 +187,15 @@ func checkVariableContract(t *testing.T, body *hclsyntax.Body) {
 		if diags.HasErrors() {
 			t.Fatal(diags)
 		}
-		expectedTypes := map[string]cty.Type{"string": cty.String, "number": cty.Number, "set(string)": cty.Set(cty.String)}
-		if !sourceType.Equals(expectedTypes[spec.kind]) {
-			t.Errorf("%s source type %s differs from Go kind %q", spec.key, sourceType.FriendlyName(), spec.kind)
+		if !sourceType.Equals(spec.kind) {
+			t.Errorf("%s source type %s differs from Go kind %s", spec.key, sourceType.FriendlyName(), spec.kind.FriendlyName())
 		}
 		fallback := cty.NilVal
 		if spec.fallback != "" {
 			str, ok := primitiveString([]byte(spec.fallback))
 			if spec.fallback == "null" {
 				fallback = cty.NullVal(cty.DynamicPseudoType)
-			} else if spec.kind == "number" && ok {
+			} else if spec.kind.Equals(cty.Number) && ok {
 				fallback = cty.MustParseNumberVal(str)
 			} else if ok {
 				fallback = cty.StringVal(str)

@@ -78,14 +78,11 @@ func TestConfigBoundaryValues(t *testing.T) {
 }
 
 func TestConfigRejectsBeforeRegistration(t *testing.T) {
-	for _, spec := range inputs {
-		if spec.fallback != "" {
-			continue
-		}
-		t.Run("missing "+spec.key, func(t *testing.T) {
+	for _, key := range []string{"name", "region", "image_id", "hostname", "ssh_public_key", "operator_cidrs", "spaces_region", "backup_bucket"} {
+		t.Run("missing "+key, func(t *testing.T) {
 			fields := maps.Clone(fixtureConfig)
-			delete(fields, spec.key)
-			assertNoRegistrations(t, fixtureRun{config: publicConfig(t, fields)}, spec.key)
+			delete(fields, key)
+			assertNoRegistrations(t, fixtureRun{config: publicConfig(t, fields)}, key)
 		})
 	}
 	for _, raw := range []string{"null", "[]", "{", "true"} {
@@ -109,6 +106,7 @@ func TestConfigRejectsBeforeRegistration(t *testing.T) {
 		{"image_id", "-123", "image_id"},
 		{"image_id", "1.01", "image_id"},
 		{"image_id", "0x10", "image_id"},
+		{"image_id", "1e2147483648", "image_id"},
 		{"image_id", json.Number("9007199254740993"), "quoted decimal"},
 		{"image_id", "ubuntu", "image_id"},
 		{"hostname", "EXAMPLE.com", "hostname"},

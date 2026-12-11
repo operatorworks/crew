@@ -274,7 +274,7 @@ func assertGraph(t *testing.T, m *fixtureMonitor, host, zone, relative string) {
 		got := registered.args.Inputs.Mappable()
 		if address == "digitalocean_droplet.crew" {
 			bootstrap, _ := got["userData"].(string)
-			assertBootstrap(t, host, bootstrap)
+			assertBootstrap(t, host, bootstrap, expectedVMPins(t))
 			delete(got, "userData")
 		}
 		if encodeConfig(t, got) != encodeConfig(t, want) {
@@ -305,19 +305,24 @@ func bootstrapShape(t *testing.T, text string) map[string]any {
 	return got
 }
 
-func assertBootstrap(t *testing.T, hostname, text string) {
+func expectedVMPins(t *testing.T) map[string]string {
 	t.Helper()
-	raw, err := os.ReadFile("../../deploy/vm/pins.json")
-	if err != nil {
+	var manifest map[string]json.RawMessage
+	if err := json.Unmarshal(readTestFile(t, "../../deploy/vm/pins.json"), &manifest); err != nil {
 		t.Fatal(err)
 	}
-	var pins struct{ SystemPackages map[string]string }
-	if err := json.Unmarshal(raw, &pins); err != nil {
+	var pins map[string]string
+	if err := json.Unmarshal(manifest["systemPackages"], &pins); err != nil {
 		t.Fatal(err)
 	}
+	return pins
+}
+
+func assertBootstrap(t *testing.T, hostname, text string, pins map[string]string) {
+	t.Helper()
 	packages := []any{"ca-certificates", "curl", "gnupg", "unzip", "jq"}
-	for _, name := range slices.Sorted(maps.Keys(pins.SystemPackages)) {
-		packages = append(packages, []any{name, pins.SystemPackages[name]})
+	for _, name := range slices.Sorted(maps.Keys(pins)) {
+		packages = append(packages, []any{name, pins[name]})
 	}
 	want := map[string]any{
 		"package_update": true, "packages": packages, "ssh_pwauth": false,
@@ -366,10 +371,7 @@ func TestVMPinsIgnoreSiblingKeys(t *testing.T) {
 	root := fixturePins(t, `{"systemPackages":{"git":"canonical"},"SystemPackages":{"git":"sibling"}}`)
 	m, _ := requiredFixture(t, fixtureRun{config: publicConfig(t, fixtureConfig), root: root, dropletID: fixtureDropletID})
 	text := m.registrations[resources["digitalocean_droplet.crew"].key()].args.Inputs["userData"].StringValue()
-	got := bootstrapShape(t, text)["packages"].([]any)
-	if !reflect.DeepEqual(got[len(got)-1], []any{"git", "canonical"}) {
-		t.Fatalf("VM package tuple = %v", got[len(got)-1])
-	}
+	assertBootstrap(t, "crew.example.com", text, map[string]string{"git": "canonical"})
 }
 
 func TestInvalidVMPins(t *testing.T) {
