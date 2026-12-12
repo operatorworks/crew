@@ -145,7 +145,7 @@ jobs:
       - name: Install pinned Beans
         run: |
           asset=bn-linux-x86_64
-          curl --retry 5 --retry-all-errors --retry-delay 2 -fsSL "https://github.com/mattsp1290/beans/releases/download/v0.3.0/$asset" -o ".proof/bin/$asset"
+          curl --retry 5 --retry-all-errors --retry-delay 2 -fsSL "https://github.com/operatorworks/beans/releases/download/v0.3.0/$asset" -o ".proof/bin/$asset"
           echo "186a92639d957706c2a702c687dec6da22e916c0d6700e4e5cbcdce34b6e382e  .proof/bin/$asset" | sha256sum -c -
           install -m 755 ".proof/bin/$asset" .proof/bin/bn
       - name: Qualify text members without provider inference
