@@ -19,7 +19,7 @@ import { HandoffApi } from "../../src/service/handoffs.ts";
 import { MemoryApi } from "../../src/service/memories.ts";
 import type { MemberProfile } from "../../src/service/profiles.ts";
 import { MemberStore } from "../../src/service/store.ts";
-import { migrateThrough, testDatabaseName } from "./database-fixtures.ts";
+import { migrateThrough, testDatabaseName, withHistoricalAdmissionLocks } from "./database-fixtures.ts";
 import { TrustedContextStore } from "../../src/service/trusted-context.ts";
 
 const run = promisify(execFile);
@@ -258,22 +258,6 @@ async function runningTurnAt(t: TestContext, version: number) {
   const launch = { ownerId, conversationId, requestId, text, token: start.token, execution };
   return { upgraded, current, launch };
 }
-/** Hold, on a separate session, the ACCESS SHARE locks on members, profiles and conversations that a
- * running native turn's admission holds from BEGIN until the driver returns. Current admission code
- * cannot run here: the scratch database is only at version 41, and admission now also reads
- * birbcrew_ts.installation_maintenance, which migration 145 creates. */
-async function withAdmissionLocks(upgraded: Pool, run: () => Promise<void>) {
-  const db = await upgraded.connect();
-  try {
-    await db.query("BEGIN");
-    await db.query("LOCK TABLE birbcrew_ts.members, birbcrew_ts.profiles, birbcrew_ts.conversations IN ACCESS SHARE MODE");
-    await run();
-  } finally {
-    await db.query("ROLLBACK");
-    db.release();
-  }
-}
-
 const engineCheck = "SELECT pg_get_constraintdef(oid) AS def FROM pg_constraint WHERE conname='members_engine_check'";
 const applied42 = "SELECT count(*)::integer AS n FROM birbcrew_ts.schema_versions WHERE version=42";
 
@@ -285,7 +269,7 @@ test("migration 042 waits for a running native turn without queueing and applies
   const before = (await upgraded.query(engineCheck)).rows[0].def;
   let migrating: Promise<void> | undefined;
   let migrated = false;
-  await withAdmissionLocks(upgraded, async () => {
+  await withHistoricalAdmissionLocks(upgraded, async () => {
     migrating = current.migrate().then(() => { migrated = true; });
     await delay(1_500);
     assert.equal(migrated, false, "042 waits while a native turn holds its admission");
@@ -307,7 +291,7 @@ test("migration 042 fails closed with 55P03 and applies nothing when a native tu
   assert.equal(source.split("interval '200 seconds'").length, 2, "042 has one deadline");
   // The same SQL with a one-second deadline, so the test need not wait 200 seconds.
   const shortened = source.replace("interval '200 seconds'", "interval '1 second'");
-  await withAdmissionLocks(upgraded, async () => {
+  await withHistoricalAdmissionLocks(upgraded, async () => {
     const db = await upgraded.connect();
     try {
       await db.query("BEGIN");

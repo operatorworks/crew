@@ -1,4 +1,4 @@
-import { migrateThrough, testDatabaseName } from "./database-fixtures.ts";
+import { migrateThrough, testDatabaseName, withHistoricalAdmissionLocks } from "./database-fixtures.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -14,7 +14,6 @@ import { MemberStoreError, ownerInitiator, type Conversation, type Engine, type 
 import { createGateway } from "../../src/service/gateway.ts";
 import { argumentBytes, codexArgument, contextFits, conversationContext, injectedBytesPerConversation, memoryContext,
   MemoryApi, memoryLimits, snapshotMemories } from "../../src/service/memories.ts";
-import { withNativeAdmission } from "../../src/service/native-admission.ts";
 import { MemberStore } from "../../src/service/store.ts";
 
 const url = process.env.BIRBCREW_TEST_DATABASE_URL;
@@ -592,7 +591,7 @@ test("migration 026 completes while a native turn holds its admission", async (t
   assert.equal(start.kind, "start"); if (start.kind !== "start") return;
   await upgraded.query(`INSERT INTO birbcrew_ts.native_launches (conversation_id,request_id,token,workflow_run_id,activity_id,attempt)
     VALUES ($1,$2,$3,$4,$5,1)`, [conversationId, requestId, start.token, execution.workflowRunId, execution.activityId]);
-  await withNativeAdmission(upgraded, { ownerId, conversationId, requestId, text, token: start.token, execution }, AbortSignal.timeout(30_000), async () => {
+  await withHistoricalAdmissionLocks(upgraded, async () => {
     const migrated = await Promise.race([migrateThrough(current, 26).then(() => true), delay(5_000, false)]);
     assert.equal(migrated, true, "migration 026 must not wait for a running native turn");
     await current.appendText({ ownerId, conversationId, requestId, token: start.token }, requestId + "/assistant", 0, "still running");

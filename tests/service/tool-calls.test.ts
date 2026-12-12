@@ -11,8 +11,7 @@ import { ApprovalStore } from "../../src/service/approvals.ts";
 import type { MemberClient } from "../../src/service/client.ts";
 import { ownerInitiator, type TurnRequest } from "../../src/service/domain.ts";
 import { HandoffApi } from "../../src/service/handoffs.ts";
-import { withNativeAdmission } from "../../src/service/native-admission.ts";
-import { migrateThrough } from "./database-fixtures.ts";
+import { migrateThrough, spawnHistoricalMember, withHistoricalAdmissionLocks } from "./database-fixtures.ts";
 import { InstallationRecovery, readRecoveryManifest, type RecoveryHooks, type RecoveryPins } from "../../src/service/recovery.ts";
 import { FileRecoveryFence } from "../../src/service/recovery-fence.ts";
 import { MemberStore } from "../../src/service/store.ts";
@@ -530,8 +529,11 @@ test("migration 41 adds the ledger to a v40 database without touching a table or
   const upgraded = await databaseAt(t, 40);
   const current = new MemberStore(upgraded);
   const ownerId = "owner-" + randomUUID(), conversationId = randomUUID();
-  const { memberId } = await current.spawn({ ownerId, requestId: randomUUID(), engine: "pi", profile: "tool-calls-fixture" });
-  await current.openConversation({ ownerId, memberId, conversationId });
+  // Seeded in SQL: this release's spawn and open read tables later migrations add.
+  const { memberId } = await spawnHistoricalMember(current, { ownerId, requestId: randomUUID(), engine: "pi", profile: "tool-calls-fixture" });
+  await upgraded.query("INSERT INTO birbcrew_ts.conversations (owner_id,member_id,conversation_id) VALUES ($1,$2,$3)", [ownerId, memberId, conversationId]);
+  await upgraded.query(`INSERT INTO birbcrew_ts.audit_events (owner_id,actor_kind,actor_id,initiator_kind,initiator_id,event_type,member_id,conversation_id,payload)
+    VALUES ($1,'owner',$1,'owner',$1,'conversation.opened',$2,$3,'{}')`, [ownerId, memberId, conversationId]);
   const request = { ownerId, conversationId, requestId: randomUUID(), text: "running at upgrade" };
   await current.recordAcceptance(request, ownerInitiator);
   const execution = { workflowRunId: randomUUID(), activityId: "turn", attempt: 1 };
@@ -556,7 +558,7 @@ test("migration 41 adds the ledger to a v40 database without touching a table or
     await db.query("ROLLBACK");
     db.release();
   }
-  await withNativeAdmission(upgraded, { ...request, token: start.token, execution }, AbortSignal.timeout(30_000), async () => {
+  await withHistoricalAdmissionLocks(upgraded, async () => {
     // Through 41: 042 waits for running native turns by design (text-member-contract.test.ts).
     const migrated = await Promise.race([migrateThrough(current, 41).then(() => true), delay(5_000, false)]);
     assert.equal(migrated, true, "migration 41 must not wait for a running native turn");

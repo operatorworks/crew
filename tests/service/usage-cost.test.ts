@@ -1,4 +1,4 @@
-import { migrateThrough } from "./database-fixtures.ts";
+import { migrateThrough, withHistoricalTrustedLeaseLocks } from "./database-fixtures.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -254,7 +254,7 @@ test("migration 035 completes while a trusted-context turn holds its lease", asy
   const owner = await memberBeforeTargets(current, "claude");
   const { trusted, claim } = await trustedStart(current, owner);
   // A trusted native turn reads its request under its lease's transaction for the whole turn.
-  await trusted.admitted(claim, AbortSignal.timeout(30_000), async () => {
+  await withHistoricalTrustedLeaseLocks(upgraded, async () => {
     const migrated = await Promise.race([migrateThrough(current, 35).then(() => true), delay(5_000, false)]);
     assert.equal(migrated, true, "migration 035 must not wait for a running trusted turn");
   });

@@ -1,4 +1,4 @@
-import { migrateThrough, testDatabaseName } from "./database-fixtures.ts";
+import { migrateThrough, testDatabaseName, withHistoricalAdmissionLocks } from "./database-fixtures.ts";
 import assert from "node:assert/strict";
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -18,7 +18,6 @@ import { createGateway } from "../../src/service/gateway.ts";
 import { HandoffApi } from "../../src/service/handoffs.ts";
 import { IntegrationApi } from "../../src/service/integration-api.ts";
 import { MemoryApi } from "../../src/service/memories.ts";
-import { withNativeAdmission } from "../../src/service/native-admission.ts";
 import { InstallationRecovery, readRecoveryManifest, type RecoveryHooks, type RecoveryPins } from "../../src/service/recovery.ts";
 import { FileRecoveryFence } from "../../src/service/recovery-fence.ts";
 import { failReasons, RoutineApi, RoutineDispatcher, skipReasons } from "../../src/service/routines.ts";
@@ -1209,7 +1208,7 @@ test("the webhook migration completes while a native turn holds its admission", 
   assert.equal(start.kind, "start"); if (start.kind !== "start") return;
   await upgraded.query(`INSERT INTO birbcrew_ts.native_launches (conversation_id,request_id,token,workflow_run_id,activity_id,attempt)
     VALUES ($1,$2,$3,$4,$5,1)`, [conversationId, requestId, start.token, execution.workflowRunId, execution.activityId]);
-  await withNativeAdmission(upgraded, { ownerId, conversationId, requestId, text, token: start.token, execution }, AbortSignal.timeout(30_000), async () => {
+  await withHistoricalAdmissionLocks(upgraded, async () => {
     const migrated = await Promise.race([migrateThrough(current, webhookVersion).then(() => true), delay(5_000, false)]);
     assert.equal(migrated, true, "the webhook migration must not wait for a running native turn");
     await current.appendText({ ownerId, conversationId, requestId, token: start.token }, requestId + "/assistant", 0, "still running");

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { Pool } from "pg";
 import { readFile, readdir } from "node:fs/promises";
 import { appendAudit } from "../../src/service/audit.ts";
 import type { Engine } from "../../src/service/domain.ts";
@@ -32,4 +33,43 @@ export async function spawnHistoricalMember(store: MemberStore, input: { ownerId
       payload: { spawnRequestId: input.requestId, engine: input.engine, profile: input.profile } });
     return { ...member, ownerId: input.ownerId };
   });
+}
+
+/** Hold, on a separate session, the table locks a running native turn's admission holds for the
+ * driver's lifetime: ACCESS SHARE on members, conversations, native_launches,
+ * native_stop_requests and recovery_control, and ROW SHARE on turns (native_launches instead for
+ * codex). Historical-schema tests use this instead of withNativeAdmission, because current
+ * admission also reads birbcrew_ts.installation_maintenance, which migration 145 creates. */
+export async function withHistoricalAdmissionLocks(pool: Pool, body: () => Promise<void>, engine: "pi" | "codex" = "pi") {
+  const db = await pool.connect();
+  let broken = false;
+  try {
+    await db.query("BEGIN");
+    await db.query("LOCK TABLE birbcrew_ts.members, birbcrew_ts.conversations, birbcrew_ts.native_stop_requests,"
+      + " birbcrew_ts.recovery_control IN ACCESS SHARE MODE");
+    await db.query(engine === "codex"
+      ? "LOCK TABLE birbcrew_ts.turns IN ACCESS SHARE MODE; LOCK TABLE birbcrew_ts.native_launches IN ROW SHARE MODE"
+      : "LOCK TABLE birbcrew_ts.native_launches IN ACCESS SHARE MODE; LOCK TABLE birbcrew_ts.turns IN ROW SHARE MODE");
+    await body();
+  } finally {
+    try { await db.query("ROLLBACK"); } catch (error) { broken = true; throw error; }
+    finally { db.release(broken); }
+  }
+}
+
+/** Hold, on a separate session, the ACCESS SHARE locks a running trusted-context turn's lease holds
+ * on its request and session tables. trusted.admitted cannot run on a historical schema for the
+ * same reason as withHistoricalAdmissionLocks. */
+export async function withHistoricalTrustedLeaseLocks(pool: Pool, body: () => Promise<void>) {
+  const db = await pool.connect();
+  let broken = false;
+  try {
+    await db.query("BEGIN");
+    await db.query("LOCK TABLE birbcrew_ts.trusted_requests, birbcrew_ts.trusted_sessions, birbcrew_ts.conversations,"
+      + " birbcrew_ts.members, birbcrew_ts.recovery_control IN ACCESS SHARE MODE");
+    await body();
+  } finally {
+    try { await db.query("ROLLBACK"); } catch (error) { broken = true; throw error; }
+    finally { db.release(broken); }
+  }
 }
