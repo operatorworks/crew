@@ -20,6 +20,7 @@ import { MemoryApi } from "../../src/service/memories.ts";
 import type { MemberProfile } from "../../src/service/profiles.ts";
 import { MemberStore } from "../../src/service/store.ts";
 import { migrateThrough, testDatabaseName, withHistoricalAdmissionLocks } from "./database-fixtures.ts";
+import { withNativeAdmission } from "../../src/service/native-admission.ts";
 import { TrustedContextStore } from "../../src/service/trusted-context.ts";
 
 const run = promisify(execFile);
@@ -282,6 +283,37 @@ test("migration 042 waits for a running native turn without queueing and applies
   assert.equal(await Promise.race([migrating!.then(() => true), delay(10_000, false)]), true, "042 applies once the turn ends");
   assert.equal((await upgraded.query(applied42)).rows[0].n, 1);
   assert.match((await upgraded.query(engineCheck)).rows[0].def, /cursor.*opencode/);
+});
+
+const admissionLocks = `SELECT DISTINCT c.relname AS relation, l.mode FROM pg_locks l
+  JOIN pg_class c ON c.oid=l.relation JOIN pg_stat_activity a ON a.pid=l.pid
+  WHERE a.datname=current_database() AND a.pid=$1
+    AND c.relkind='r' AND c.relnamespace='birbcrew_ts'::regnamespace ORDER BY 1,2`;
+
+// The migration 042 tests above stand in for a running native turn with the locks its admission
+// holds. This ties that stand-in to current admission on a fully migrated database: the locks
+// withNativeAdmission holds while its driver runs must be exactly the locks the helper takes.
+test("a running native turn's admission holds the locks the migration 042 tests stand in with", async (t) => {
+  const { upgraded, launch } = await runningTurnAt(t, 999);
+  let admitted: unknown;
+  await withNativeAdmission(upgraded, launch, AbortSignal.timeout(30_000), async (_signal, db) => {
+    const pid = (await db.query<{ pid: number }>("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+    admitted = (await upgraded.query(admissionLocks, [pid])).rows;
+  });
+  let held: unknown;
+  const holder = await upgraded.connect();
+  try {
+    const pid = (await holder.query<{ pid: number }>("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+    // Same statements as withHistoricalAdmissionLocks, on a connection whose pid is known.
+    await holder.query("BEGIN");
+    await holder.query("LOCK TABLE birbcrew_ts.members, birbcrew_ts.conversations, birbcrew_ts.native_stop_requests,"
+      + " birbcrew_ts.recovery_control IN ACCESS SHARE MODE");
+    await holder.query("LOCK TABLE birbcrew_ts.native_launches IN ACCESS SHARE MODE; LOCK TABLE birbcrew_ts.turns IN ROW SHARE MODE");
+    held = (await upgraded.query(admissionLocks, [pid])).rows;
+  } finally { await holder.query("ROLLBACK"); holder.release(); }
+  // Current admission also reads installation_maintenance, which historical schemas before 145 lack.
+  assert.deepEqual(held, (admitted as { relation: string }[]).filter(row => row.relation !== "installation_maintenance"));
+  assert.ok((admitted as { relation: string }[]).some(row => row.relation === "members"), "admission holds a lock on members");
 });
 
 test("migration 042 fails closed with 55P03 and applies nothing when a native turn outlasts its deadline", async (t) => {
