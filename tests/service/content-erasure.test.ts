@@ -817,7 +817,7 @@ test("044 upgrades retained native/text data from 043, is idempotent, and protec
   );
   const missing =
     await upgraded.query(`SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-    WHERE n.nspname='birbcrew_ts' AND c.relkind='r' AND c.relname NOT IN ('schema_versions','recovery_control','recovery_runs')
+    WHERE n.nspname='birbcrew_ts' AND c.relkind='r' AND c.relname NOT IN ('schema_versions','recovery_control','recovery_runs','recovery_github_reviews')
       AND NOT EXISTS(SELECT 1 FROM pg_trigger t WHERE t.tgrelid=c.oid AND t.tgname='recovery_write_barrier')`);
   assert.deepEqual(missing.rows, []);
   const client = await upgraded.connect();

@@ -46,7 +46,7 @@ test("migration 011 preserves existing members, admits native Codex volumes, and
     await Promise.all([store.migrate(), store.migrate()]);
     assert.deepEqual(await store.spawn(old), { ...member, subagents: { mode: "legacy", targets: [] } });
     assert.equal((await pool.query("SELECT volume FROM birbcrew_ts.profiles WHERE engine='claude'")).rows[0].volume, volume);
-    await assert.rejects(store.spawn({ ...old, engine: "codex" }), { code: "conflict" });
+    await assert.rejects(store.spawn({ ...old, engine: "codex" }), { code: "command_conflict" });
     await assert.rejects(insert("codex", null), { code: "23514" });
     await assert.rejects(insert("codex", randomUUID(), true), { code: "23514" });
     await assert.rejects(insert("unknown", null), { code: "23514" });
