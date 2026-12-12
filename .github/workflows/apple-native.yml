@@ -1,6 +1,7 @@
 name: Apple native clients
 on:
   push:
+    branches: [main]
     paths:
       - 'apps/apple/**'
       - 'tools/apple/**'

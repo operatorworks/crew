@@ -1,6 +1,80 @@
 name: Rootless runtime prerequisites (fixture only)
 on:
   push:
+    branches: [main]
+    paths:
+      - 'scripts/probe-rootless-ci'
+      - 'tests/proof/rootless-runtime/**'
+      - 'tests/proof/rootless-egress/**'
+      - 'tests/proof/rootless-quota/**'
+      - 'tests/proof/coding-tools/**'
+      - 'packaging/coding-tools/**'
+      - 'packaging/coding-egress/**'
+      - 'scripts/stage-zod'
+      - 'scripts/stage-checkout-worker.mjs'
+      - 'package-lock.json'
+      - 'packages/client/src/**'
+      - 'src/service/webhook-target.ts'
+      - 'src/service/job-*.ts'
+      - 'src/service/installation-maintenance*.ts'
+      - 'src/service/recovery-admission.ts'
+      - 'src/service/device-api.ts'
+      - 'src/service/model-catalog.ts'
+      - 'src/service/live-profiles.ts'
+      - 'src/service/go-models.ts'
+      - 'src/service/worker.ts'
+      - 'src/service/coding-*.ts'
+      - 'src/service/unix-peer.ts'
+      - 'src/service/pi-launch.ts'
+      - 'src/service/sql/**'
+      - 'src/service/pi-coding*.ts'
+      - 'tests/service/job-*.ts'
+      - 'tests/service/installation-maintenance.test.ts'
+      - 'tests/proof/job-history.mts'
+      - 'tests/proof/job-followup.mts'
+      - 'tests/proof/backup-restore.mts'
+      - 'tests/proof/delegation-control-fixture.mts'
+      - 'tests/service/recovery-acceptance-fixture.ts'
+      - 'tests/service/vm-rollback.test.ts'
+      - 'tests/service/vm-release-fixture.ts'
+      - 'deploy/vm/**'
+      - 'src/service/recovery.ts'
+      - 'src/service/recovery-acceptance-contract.ts'
+      - 'src/service/recovery-fence.ts'
+      - 'src/service/recovery-cli.ts'
+      - 'scripts/test-apple-core'
+      - 'apps/apple/CrewKit/Tests/CrewCoreTests/LongJobHistoryTests.swift'
+      - 'package.json'
+      - 'tests/service/recovery.test.ts'
+      - 'src/service/recovery-github*.ts'
+      - 'tests/service/recovery-github.test.ts'
+      - 'tests/service/recovery-github-store.test.ts'
+      - 'tests/service/native-fixtures.ts'
+      - 'tests/fixtures/job-runtime-state.mts'
+      - 'tests/service/model-catalog.test.ts'
+      - 'tests/service/providers.test.ts'
+      - 'scripts/install-temporal-cli'
+      - 'tests/service/pi-coding.test.ts'
+      - 'tests/service/pi-coding-references.test.ts'
+      - 'tests/fixtures/job-worker-lock.mts'
+      - 'tests/fixtures/job-model-worker.mts'
+      - 'tests/proof/job-runtime/**'
+      - 'src/service/coding-json.ts'
+      - 'tests/service/coding-json.test.ts'
+      - 'src/service/canonical-json.ts'
+      - 'native/job-workspace.c'
+      - 'native/job-runtime-launch.c'
+      - 'native/job-network-guard.c'
+      - 'native/job-worker-lock.c'
+      - 'native/job-peer-credentials.c'
+      - 'tests/service/unix-peer.test.ts'
+      - 'native/job-broker-launch.c'
+      - 'native/job-git-push-guard.c'
+      - 'native/job-git-credential.c'
+      - 'tests/proof/broker-scope*'
+      - 'scripts/build-native'
+      - '.github/workflows/rootless-runtime.yml'
+  pull_request:
     paths:
       - 'scripts/probe-rootless-ci'
       - 'tests/proof/rootless-runtime/**'
@@ -95,6 +169,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 24.22.3
+          cache: npm
       - name: Prepare the pinned native worker and disposable database
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
@@ -138,6 +213,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 24.22.3
+          cache: npm
       - name: Prepare the pinned native worker and SQL dependencies
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
@@ -200,6 +276,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 24.22.3
+          cache: npm
       - name: Prepare the pinned Pi and SQL fixture dependencies
         run: |
           npm ci --ignore-scripts --no-audit --no-fund

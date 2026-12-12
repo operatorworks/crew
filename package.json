@@ -16,6 +16,7 @@
   "scripts": {
     "build": "npm run build:client && scripts/build-native && npm run typecheck",
     "typecheck": "node scripts/check-deskhand-boundary-imports.mjs && tsc --noEmit",
+    "check": "npm run build:client && npm run typecheck && npm run check:openapi && npm run test:deskhand && npm run test:client",
     "test": "node --test tests/fixtures/engines/artifacts.test.ts tests/fixtures/engines/consumer.test.mjs tests/fixtures/engines/codex/qualification.test.ts tests/fixtures/engines/pi/confinement.test.ts tests/fixtures/engines/claude/confinement.test.ts tests/service/temporal-config.test.ts tests/service/gateway-auth.test.ts tests/service/live-go-policy.test.ts tests/service/live-go-skip.test.ts",
     "gateway": "node src/service/gateway.ts",
     "members": "node src/service/cli.ts",
