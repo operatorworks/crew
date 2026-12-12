@@ -3,9 +3,13 @@ on:
   pull_request:
     paths: ['deploy/vm/**', 'tests/proof/persistent-temporal*', 'tests/proof/vm-install.py', 'tests/proof/vm-accounts*', 'tests/proof/vm-rootless*', 'tests/proof/vm-workspace-filesystem.py', 'tests/proof/vm-workspace-command-lock.py', 'tests/proof/backup-crypto.py', 'src/service/backup-upload.ts', 'tests/service/backup-upload.test.ts', 'src/service/job-worker-lock.ts', 'native/job-worker-lock.c', 'src/service/unix-peer.ts', 'native/job-peer-credentials.c', 'tests/service/unix-peer.test.ts', 'package.json', 'package-lock.json', '.github/workflows/vm-deployment.yml']
   push:
+    branches: [main]
     paths: ['deploy/vm/**', 'tests/proof/persistent-temporal*', 'tests/proof/vm-install.py', 'tests/proof/vm-accounts*', 'tests/proof/vm-rootless*', 'tests/proof/vm-workspace-filesystem.py', 'tests/proof/vm-workspace-command-lock.py', 'tests/proof/backup-crypto.py', 'src/service/backup-upload.ts', 'tests/service/backup-upload.test.ts', 'src/service/job-worker-lock.ts', 'native/job-worker-lock.c', 'src/service/unix-peer.ts', 'native/job-peer-credentials.c', 'tests/service/unix-peer.test.ts', 'package.json', 'package-lock.json', '.github/workflows/vm-deployment.yml']
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   persistent-temporal:
     runs-on: ubuntu-24.04
