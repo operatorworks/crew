@@ -74,8 +74,13 @@ nobody_user=$(getent passwd 65534 | cut -d: -f1 || true)
 if [[ -n $nobody_user ]] && command -v runuser >/dev/null; then
   for fixture in "${fixtures[@]}"; do
     cases=$((cases + 1))
+    # Feed the fixture on stdin: an unprivileged user may not be able to read the
+    # checkout.
+    read -r interpreter fixture_path <<<"$fixture"
+    if [[ $interpreter == bash ]]; then stdin_args=(-s); else stdin_args=(-); fi
     out=$(runuser -u "$nobody_user" -- env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin "${base[@]}" \
-      RUNNER_ENVIRONMENT=self-hosted CREW_EPHEMERAL_RUNNER=1 ImageOS=ubuntu24 $fixture 2>&1); status=$?
+      RUNNER_ENVIRONMENT=self-hosted CREW_EPHEMERAL_RUNNER=1 ImageOS=ubuntu24 \
+      "$interpreter" "${stdin_args[@]}" < "$fixture_path" 2>&1); status=$?
     if [[ $status != 0 ]] && grep -q 'requires an owned ephemeral Ubuntu 24.04 CI host' <<<"$out"; then
       printf 'ok    %-6s %-60s %s\n' refuse 'non-root with self-hosted ephemeral ubuntu24' "$fixture"
     else
