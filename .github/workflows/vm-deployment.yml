@@ -102,23 +102,25 @@ jobs:
         run: node --test tests/service/unix-peer.test.ts
       - name: Build and stage the actual release twice with private credential sentinels
         run: python3 tests/proof/vm-install.py --tools "$RUNNER_TEMP/crew-tools" --keep "$RUNNER_TEMP/crew-install-fixture"
+      - name: Check the host-safety guards accept only owned ephemeral CI hosts
+        run: sudo tests/proof/vm-host-guard.sh
       - name: Apply accounts twice only on this owned ephemeral CI host
         run: |
           sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin \
             CREW_EPHEMERAL_VM_INSTALL=1 GITHUB_ACTIONS=true \
-            RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" ImageOS="$ImageOS" RUNNER_TEMP="$RUNNER_TEMP" \
+            RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" CREW_EPHEMERAL_RUNNER="${CREW_EPHEMERAL_RUNNER:-}" ImageOS="$ImageOS" RUNNER_TEMP="$RUNNER_TEMP" \
             /bin/bash tests/proof/vm-accounts-host.sh
       - name: Prepare and reopen reserved workspace storage only on this owned ephemeral CI host
         run: |
           sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin \
             CREW_EPHEMERAL_VM_INSTALL=1 GITHUB_ACTIONS=true \
-            RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" ImageOS="$ImageOS" RUNNER_TEMP="$RUNNER_TEMP" \
+            RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" CREW_EPHEMERAL_RUNNER="${CREW_EPHEMERAL_RUNNER:-}" ImageOS="$ImageOS" RUNNER_TEMP="$RUNNER_TEMP" \
             /usr/bin/python3 tests/proof/vm-workspace-filesystem.py
       - name: Start the staged account-owned daemon twice and inspect actual container limits
         run: |
           sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin \
             CREW_EPHEMERAL_VM_INSTALL=1 GITHUB_ACTIONS=true \
-            RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" ImageOS="$ImageOS" RUNNER_TEMP="$RUNNER_TEMP" \
+            RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" CREW_EPHEMERAL_RUNNER="${CREW_EPHEMERAL_RUNNER:-}" ImageOS="$ImageOS" RUNNER_TEMP="$RUNNER_TEMP" \
             /bin/bash tests/proof/vm-rootless-host.sh
       - name: Qualify a persistent timer across a server restart
         env:
