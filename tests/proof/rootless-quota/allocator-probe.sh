@@ -25,6 +25,9 @@ install -d -m 0755 /opt/crew-relay-proof-source /opt/crew-relay-proof-source/.pr
 for source in package.json src packages node_modules;do cp -a --reflink=auto -- "$GITHUB_WORKSPACE/$source" /opt/crew-relay-proof-source/;done
 cp -a --reflink=auto -- "$GITHUB_WORKSPACE/tests/proof/job-runtime" /opt/crew-relay-proof-source/tests/proof/
 for source in delegation-control-fixture.mts member-service-diagnostics.mts broker-ssh-guest.mts broker-fetch-seed.mts broker-gh-cli.mts;do install -m 0444 "$GITHUB_WORKSPACE/tests/proof/$source" "/opt/crew-relay-proof-source/tests/proof/$source";done
+# broker-gh-cli.mts imports ../../deploy/vm/pins.json; stage it beside the copied proof tree.
+install -d -m 0755 /opt/crew-relay-proof-source/deploy /opt/crew-relay-proof-source/deploy/vm
+install -m 0444 "$GITHUB_WORKSPACE/deploy/vm/pins.json" /opt/crew-relay-proof-source/deploy/vm/pins.json
 install -m 0555 "$GITHUB_WORKSPACE/.proof/bin/member-launch" /opt/crew-relay-proof-source/.proof/bin/member-launch
 install -m 0555 "$GITHUB_WORKSPACE/.proof/bin/job-worker-lock" /opt/crew-relay-proof-source/.proof/bin/job-worker-lock
 install -m 0555 "$GITHUB_WORKSPACE/.proof/bin/job-peer-credentials" /opt/crew-relay-proof-source/.proof/bin/job-peer-credentials
