@@ -43,13 +43,17 @@ export const operator={recovery:new InstallationRecovery(pool,new FileRecoveryFe
     const invoke = (...args: string[]) => command(process.execPath, [cli, args[0], module, ...args.slice(1)], { timeout: 15000, env: { PATH: "/usr/bin:/bin" } });
     const begun = await invoke("maintenance-begin", holdId, "backup");
     assert.deepEqual(JSON.parse(begun.stdout), { phase: "held", holdId, purpose: "backup" });
-    assert.deepEqual(JSON.parse((await invoke("maintenance-status")).stdout), JSON.parse(begun.stdout));
+    // maintenance-status reports the hold together with the installation identity (recovery.identity()).
+    const identity = (await pool.query(`SELECT installation_id AS "installationId", instance_id AS "instanceId", phase AS "recoveryPhase",
+      (SELECT system_identifier::text FROM pg_control_system()) AS "systemIdentifier" FROM birbcrew_ts.recovery_control WHERE singleton`)).rows[0];
+    const held = { ...JSON.parse(begun.stdout), ...identity };
+    assert.deepEqual(JSON.parse((await invoke("maintenance-status")).stdout), held);
     await assert.rejects(invoke("maintenance-release", randomUUID()), (error: unknown) => {
       assert.ok(error instanceof Error && "stderr" in error && typeof error.stderr === "string");
       assert.deepEqual(JSON.parse(error.stderr), { status: "failed", message: "Recovery operation failed; keep the installation held and inspect private operator diagnostics." });
       return true;
     });
-    assert.equal(JSON.parse((await invoke("maintenance-status")).stdout).phase, "held");
+    assert.deepEqual(JSON.parse((await invoke("maintenance-status")).stdout), held);
     assert.equal(JSON.parse((await invoke("maintenance-release", holdId)).stdout).phase, "open");
   } finally { await rm(directory, { recursive: true, force: true }); }
 });

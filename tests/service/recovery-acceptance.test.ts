@@ -47,7 +47,10 @@ test("accepted restore metadata is append-only, capture-distinct and survives ac
   await assert.rejects(f.append({ ...bound, transfer: { ...f.transfer, manifestSha256: "0".repeat(64) } }), { code: "23514" });
   await assert.rejects(f.pool.query("UPDATE birbcrew_ts.recovery_runs SET accepted_restores='{}' WHERE generation=$1", [f.generation]), { code: "23514" });
   await assert.rejects(f.pool.query("DELETE FROM birbcrew_ts.recovery_runs WHERE generation=$1", [f.generation]), { code: "23514" });
-  await assert.rejects(f.pool.query("TRUNCATE birbcrew_ts.recovery_runs"), { code: "23514" });
+  // recovery_github_reviews references recovery_runs, so a plain TRUNCATE is refused by the foreign key (0A000)
+  // before the append-only trigger runs; TRUNCATE ... CASCADE reaches that trigger, which refuses it (23514).
+  await assert.rejects(f.pool.query("TRUNCATE birbcrew_ts.recovery_runs"), { code: "0A000" });
+  await assert.rejects(f.pool.query("TRUNCATE birbcrew_ts.recovery_runs CASCADE"), { code: "23514" });
   await assert.rejects(f.pool.query("DELETE FROM birbcrew_ts.recovery_control"), { code: "23514" });
   await f.pool.query("UPDATE birbcrew_ts.recovery_control SET phase='active',generation=NULL WHERE singleton");
   await f.append(bound); // An exact metadata replay makes no change while active.
