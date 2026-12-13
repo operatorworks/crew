@@ -232,7 +232,7 @@ test("handoffs, child targets, and delegation control reject text engines", asyn
 });
 
 /** A separate database migrated through `version`, with one native turn running; dropped after the test. */
-async function runningTurnAt(t: TestContext, version: number) {
+async function runningTurnAt(t: TestContext, version: number, engine: "pi" | "codex" = "pi") {
   const source = new URL(url!);
   const admin = new Pool({ connectionString: source.href });
   const database = testDatabaseName("text_members_");
@@ -249,7 +249,7 @@ async function runningTurnAt(t: TestContext, version: number) {
   await migrateThrough(current, version);
   const ownerId = "owner-" + randomUUID(), conversationId = randomUUID(), requestId = randomUUID(), text = "running at upgrade";
   const { rows: [{ member_id: memberId }] } = await upgraded.query<{ member_id: string }>(`INSERT INTO birbcrew_ts.members
-    (owner_id,spawn_request_id,engine,profile) VALUES ($1,$2,'pi','fixture') RETURNING member_id`, [ownerId, randomUUID()]);
+    (owner_id,spawn_request_id,engine,profile) VALUES ($1,$2,$3,'fixture') RETURNING member_id`, [ownerId, randomUUID(), engine]);
   await upgraded.query("INSERT INTO birbcrew_ts.conversations (owner_id,member_id,conversation_id) VALUES ($1,$2,$3)", [ownerId, memberId, conversationId]);
   const execution = { workflowRunId: randomUUID(), activityId: "turn", attempt: 1 };
   const start = await current.beginTurn({ ownerId, conversationId, requestId, text }, execution);
@@ -300,20 +300,36 @@ test("a running native turn's admission holds the locks the migration 042 tests 
     const pid = (await db.query<{ pid: number }>("SELECT pg_backend_pid() AS pid")).rows[0].pid;
     admitted = (await upgraded.query(admissionLocks, [pid])).rows;
   });
-  let held: unknown;
-  const holder = await upgraded.connect();
-  try {
-    const pid = (await holder.query<{ pid: number }>("SELECT pg_backend_pid() AS pid")).rows[0].pid;
-    // Same statements as withHistoricalAdmissionLocks, on a connection whose pid is known.
-    await holder.query("BEGIN");
-    await holder.query("LOCK TABLE birbcrew_ts.members, birbcrew_ts.conversations, birbcrew_ts.native_stop_requests,"
-      + " birbcrew_ts.recovery_control IN ACCESS SHARE MODE");
-    await holder.query("LOCK TABLE birbcrew_ts.native_launches IN ACCESS SHARE MODE; LOCK TABLE birbcrew_ts.turns IN ROW SHARE MODE");
-    held = (await upgraded.query(admissionLocks, [pid])).rows;
-  } finally { await holder.query("ROLLBACK"); holder.release(); }
+  // Read the locks of the session the helper itself leaves idle in transaction, so a change to the
+  // helper's LOCK statements shows up here rather than only in a copy of them.
+  const helperLocks = async (engine: "pi" | "codex") => {
+    let rows: unknown;
+    await withHistoricalAdmissionLocks(upgraded, async db => {
+      const pid = (await db.query<{ pid: number }>("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+      rows = (await upgraded.query(admissionLocks, [pid])).rows;
+    }, engine);
+    return rows;
+  };
   // Current admission also reads installation_maintenance, which historical schemas before 145 lack.
-  assert.deepEqual(held, (admitted as { relation: string }[]).filter(row => row.relation !== "installation_maintenance"));
+  const historical = (admitted as { relation: string }[]).filter(row => row.relation !== "installation_maintenance");
+  assert.deepEqual(await helperLocks("pi"), historical);
   assert.ok((admitted as { relation: string }[]).some(row => row.relation === "members"), "admission holds a lock on members");
+
+  // Migration 031 stands in for a running Codex turn, whose admission locks native_launches and turns the other way round.
+  const codex = await runningTurnAt(t, 999, "codex");
+  let codexAdmitted: unknown;
+  await withNativeAdmission(codex.upgraded, codex.launch, AbortSignal.timeout(30_000), async (_signal, db) => {
+    const pid = (await db.query<{ pid: number }>("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+    codexAdmitted = (await codex.upgraded.query(admissionLocks, [pid])).rows;
+  });
+  let codexHeld: unknown;
+  await withHistoricalAdmissionLocks(codex.upgraded, async db => {
+    const pid = (await db.query<{ pid: number }>("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+    codexHeld = (await codex.upgraded.query(admissionLocks, [pid])).rows;
+  }, "codex");
+  assert.deepEqual(codexHeld,
+    (codexAdmitted as { relation: string }[]).filter(row => row.relation !== "installation_maintenance"));
+  assert.notDeepEqual(codexAdmitted, admitted, "codex admission locks native_launches and turns differently from pi");
 });
 
 test("migration 042 fails closed with 55P03 and applies nothing when a native turn outlasts its deadline", async (t) => {

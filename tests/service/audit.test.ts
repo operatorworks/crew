@@ -714,7 +714,7 @@ test("migration 23 records a v21 database's admissions as owner-initiated withou
   await upgraded.query(`INSERT INTO birbcrew_ts.native_launches (conversation_id,request_id,token,workflow_run_id,activity_id,attempt)
     VALUES ($1,$2,$3,$4,$5,1)`, [conversationId, running.requestId, start.token, execution.workflowRunId, execution.activityId]);
   await withHistoricalAdmissionLocks(upgraded, async () => {
-    // The admission transaction is the one left idle in transaction; its stop polling commits each statement.
+    // The stand-in session holding the admission locks is the one left idle in transaction; stop polling commits each statement.
     const { rows } = await upgraded.query(`SELECT DISTINCT c.relname AS relation, l.mode FROM pg_locks l
       JOIN pg_class c ON c.oid=l.relation JOIN pg_stat_activity a ON a.pid=l.pid
       WHERE a.datname=current_database() AND a.state='idle in transaction'
