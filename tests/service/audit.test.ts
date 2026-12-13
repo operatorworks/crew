@@ -1,5 +1,5 @@
 import { publishObservation } from "../../src/service/observation.ts";
-import { migrateThrough, spawnHistoricalMember, testDatabaseName } from "./database-fixtures.ts";
+import { migrateThrough, spawnHistoricalMember, testDatabaseName, withHistoricalAdmissionLocks } from "./database-fixtures.ts";
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -16,7 +16,6 @@ import type { MemberClient } from "../../src/service/client.ts";
 import { initiatorKinds, ownerInitiator, type TurnRequest } from "../../src/service/domain.ts";
 import { createGateway } from "../../src/service/gateway.ts";
 import { IntegrationApi } from "../../src/service/integration-api.ts";
-import { withNativeAdmission } from "../../src/service/native-admission.ts";
 import { RoutineApi, RoutineDispatcher } from "../../src/service/routines.ts";
 import { admittedInitiator, MemberStore } from "../../src/service/store.ts";
 import { recordSegmentUsage } from "../../src/service/usage.ts";
@@ -651,7 +650,7 @@ test("migration 21 upgrades a v20 database with rows while a native turn holds i
   await upgraded.query(`INSERT INTO birbcrew_ts.native_launches (conversation_id,request_id,token,workflow_run_id,activity_id,attempt)
     VALUES ($1,$2,$3,$4,$5,1)`, [conversationId, requestId, start.token, execution.workflowRunId, execution.activityId]);
   const launch = { ownerId, conversationId, requestId, text, token: start.token, execution };
-  await withNativeAdmission(upgraded, launch, AbortSignal.timeout(30_000), async () => {
+  await withHistoricalAdmissionLocks(upgraded, async () => {
     const migrated = await Promise.race([migrateThrough(current, 21).then(() => true), delay(5_000, false)]);
     assert.equal(migrated, true, "migration 21 must not wait for a running native turn");
     // The turn's own conversation writes are not queued behind the upgrade either.
@@ -714,8 +713,8 @@ test("migration 23 records a v21 database's admissions as owner-initiated withou
   assert.equal(start.kind, "start"); if (start.kind !== "start") return;
   await upgraded.query(`INSERT INTO birbcrew_ts.native_launches (conversation_id,request_id,token,workflow_run_id,activity_id,attempt)
     VALUES ($1,$2,$3,$4,$5,1)`, [conversationId, running.requestId, start.token, execution.workflowRunId, execution.activityId]);
-  await withNativeAdmission(upgraded, { ...running, token: start.token, execution }, AbortSignal.timeout(30_000), async () => {
-    // The admission transaction is the one left idle in transaction; its stop polling commits each statement.
+  await withHistoricalAdmissionLocks(upgraded, async () => {
+    // The stand-in session holding the admission locks is the one left idle in transaction; stop polling commits each statement.
     const { rows } = await upgraded.query(`SELECT DISTINCT c.relname AS relation, l.mode FROM pg_locks l
       JOIN pg_class c ON c.oid=l.relation JOIN pg_stat_activity a ON a.pid=l.pid
       WHERE a.datname=current_database() AND a.state='idle in transaction'
@@ -817,7 +816,7 @@ test("migration 24 adds standing grants to a v23 database without rewriting or s
     db.release();
   }
 
-  await withNativeAdmission(upgraded, { ...running, token: start.token, execution }, AbortSignal.timeout(30_000), async () => {
+  await withHistoricalAdmissionLocks(upgraded, async () => {
     const migrated = await Promise.race([migrateThrough(current, 24).then(() => true), delay(5_000, false)]);
     assert.equal(migrated, true, "migration 24 must not wait for a running native turn");
     await current.appendText({ ownerId, conversationId, requestId: running.requestId, token: start.token },
@@ -1394,7 +1393,7 @@ test("migration 30 indexes a version-29 trail without queueing for an open audit
   await upgraded.query(`INSERT INTO birbcrew_ts.native_launches (conversation_id,request_id,token,workflow_run_id,activity_id,attempt)
     VALUES ($1,$2,$3,$4,$5,1)`, [conversationId, requestId, start.token, execution.workflowRunId, execution.activityId]);
   const [opening, second] = [randomUUID(), randomUUID()];
-  await withNativeAdmission(upgraded, { ownerId, conversationId, requestId, text, token: start.token, execution }, AbortSignal.timeout(30_000), async () => {
+  await withHistoricalAdmissionLocks(upgraded, async () => {
     // An open audited write: the migration retries rather than queue, so the write's next append is not held up.
     const holder = await upgraded.connect();
     try {

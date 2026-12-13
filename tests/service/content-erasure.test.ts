@@ -817,9 +817,14 @@ test("044 upgrades retained native/text data from 043, is idempotent, and protec
   );
   const missing =
     await upgraded.query(`SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-    WHERE n.nspname='birbcrew_ts' AND c.relkind='r' AND c.relname NOT IN ('schema_versions','recovery_control','recovery_runs')
+    WHERE n.nspname='birbcrew_ts' AND c.relkind='r' AND c.relname NOT IN ('schema_versions','recovery_control','recovery_runs','recovery_github_reviews')
       AND NOT EXISTS(SELECT 1 FROM pg_trigger t WHERE t.tgrelid=c.oid AND t.tgname='recovery_write_barrier')`);
   assert.deepEqual(missing.rows, []);
+  // recovery_github_reviews is exempt from the barrier because its inserts are valid only in the
+  // restored phase. It must still carry its own guards, and must not carry the barrier.
+  const reviewGuards = await upgraded.query(`SELECT tgname FROM pg_trigger
+    WHERE tgrelid='birbcrew_ts.recovery_github_reviews'::regclass AND NOT tgisinternal ORDER BY tgname`);
+  assert.deepEqual(reviewGuards.rows.map(row => row.tgname), ['recovery_github_review', 'recovery_github_review_no_truncate']);
   const client = await upgraded.connect();
   try {
     await client.query(

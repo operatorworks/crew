@@ -1,4 +1,4 @@
-import { migrateThrough } from "./database-fixtures.ts";
+import { migrateThrough, withHistoricalTrustedLeaseLocks } from "./database-fixtures.ts";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -254,11 +254,39 @@ test("migration 035 completes while a trusted-context turn holds its lease", asy
   const owner = await memberBeforeTargets(current, "claude");
   const { trusted, claim } = await trustedStart(current, owner);
   // A trusted native turn reads its request under its lease's transaction for the whole turn.
-  await trusted.admitted(claim, AbortSignal.timeout(30_000), async () => {
+  await withHistoricalTrustedLeaseLocks(upgraded, async () => {
     const migrated = await Promise.race([migrateThrough(current, 35).then(() => true), delay(5_000, false)]);
     assert.equal(migrated, true, "migration 035 must not wait for a running trusted turn");
   });
   await current.migrate();
   await recordTrustedUsage(upgraded, claim, reported(3, 4));
   assert.equal((await upgraded.query("SELECT count(*)::integer AS n FROM birbcrew_ts.usage_ledger WHERE trusted_request_id IS NOT NULL")).rows[0].n, 1);
+});
+
+// The migration 035 test above stands in for a running trusted-context turn with the locks its lease
+// holds. This ties that stand-in to the current trusted.admitted lease on a fully migrated database.
+test("a running trusted-context turn's lease holds the locks the migration 035 test stands in with", async (t) => {
+  const upgraded = await databaseAt(t);
+  const current = new MemberStore(upgraded);
+  const owner = await memberBeforeTargets(current, "claude");
+  const { trusted, claim } = await trustedStart(current, owner);
+  const locks = `SELECT DISTINCT c.relname AS relation, l.mode FROM pg_locks l
+    JOIN pg_class c ON c.oid=l.relation JOIN pg_stat_activity a ON a.pid=l.pid
+    WHERE a.datname=current_database() AND a.pid=$1
+      AND c.relkind='r' AND c.relnamespace='birbcrew_ts'::regnamespace ORDER BY 1,2`;
+  let leased: { relation: string }[] = [];
+  await trusted.admitted(claim, AbortSignal.timeout(30_000), async () => {
+    // trusted.admitted runs its lease on a dedicated connection.
+    const pid = (await upgraded.query<{ pid: number }>(`SELECT pid FROM pg_stat_activity
+      WHERE application_name='birbcrew-trusted-native-lease' AND datname=current_database()`)).rows[0].pid;
+    leased = (await upgraded.query(locks, [pid])).rows;
+  });
+  let held: unknown;
+  await withHistoricalTrustedLeaseLocks(upgraded, async db => {
+    const pid = (await db.query<{ pid: number }>("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+    held = (await upgraded.query(locks, [pid])).rows;
+  });
+  // The current lease also reads installation_maintenance, which historical schemas before 145 lack.
+  assert.deepEqual(held, leased.filter(row => row.relation !== "installation_maintenance"));
+  assert.ok(leased.some(row => row.relation === "trusted_requests"), "the lease holds a lock on trusted_requests");
 });

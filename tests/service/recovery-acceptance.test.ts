@@ -47,7 +47,12 @@ test("accepted restore metadata is append-only, capture-distinct and survives ac
   await assert.rejects(f.append({ ...bound, transfer: { ...f.transfer, manifestSha256: "0".repeat(64) } }), { code: "23514" });
   await assert.rejects(f.pool.query("UPDATE birbcrew_ts.recovery_runs SET accepted_restores='{}' WHERE generation=$1", [f.generation]), { code: "23514" });
   await assert.rejects(f.pool.query("DELETE FROM birbcrew_ts.recovery_runs WHERE generation=$1", [f.generation]), { code: "23514" });
-  await assert.rejects(f.pool.query("TRUNCATE birbcrew_ts.recovery_runs"), { code: "23514" });
+  // recovery_github_reviews references recovery_runs, so a plain TRUNCATE is refused by the foreign key (0A000)
+  // before any trigger runs. TRUNCATE ... CASCADE also truncates recovery_github_reviews, and with accepted
+  // restore metadata present, recovery_runs' own append-only trigger refuses it first.
+  await assert.rejects(f.pool.query("TRUNCATE birbcrew_ts.recovery_runs"), { code: "0A000" });
+  await assert.rejects(f.pool.query("TRUNCATE birbcrew_ts.recovery_runs CASCADE"),
+    { code: "23514", message: "Accepted restore history cannot be truncated or detached" });
   await assert.rejects(f.pool.query("DELETE FROM birbcrew_ts.recovery_control"), { code: "23514" });
   await f.pool.query("UPDATE birbcrew_ts.recovery_control SET phase='active',generation=NULL WHERE singleton");
   await f.append(bound); // An exact metadata replay makes no change while active.

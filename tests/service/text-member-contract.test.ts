@@ -19,8 +19,8 @@ import { HandoffApi } from "../../src/service/handoffs.ts";
 import { MemoryApi } from "../../src/service/memories.ts";
 import type { MemberProfile } from "../../src/service/profiles.ts";
 import { MemberStore } from "../../src/service/store.ts";
+import { migrateThrough, testDatabaseName, withHistoricalAdmissionLocks } from "./database-fixtures.ts";
 import { withNativeAdmission } from "../../src/service/native-admission.ts";
-import { migrateThrough, testDatabaseName } from "./database-fixtures.ts";
 import { TrustedContextStore } from "../../src/service/trusted-context.ts";
 
 const run = promisify(execFile);
@@ -232,7 +232,7 @@ test("handoffs, child targets, and delegation control reject text engines", asyn
 });
 
 /** A separate database migrated through `version`, with one native turn running; dropped after the test. */
-async function runningTurnAt(t: TestContext, version: number) {
+async function runningTurnAt(t: TestContext, version: number, engine: "pi" | "codex" = "pi") {
   const source = new URL(url!);
   const admin = new Pool({ connectionString: source.href });
   const database = testDatabaseName("text_members_");
@@ -249,7 +249,7 @@ async function runningTurnAt(t: TestContext, version: number) {
   await migrateThrough(current, version);
   const ownerId = "owner-" + randomUUID(), conversationId = randomUUID(), requestId = randomUUID(), text = "running at upgrade";
   const { rows: [{ member_id: memberId }] } = await upgraded.query<{ member_id: string }>(`INSERT INTO birbcrew_ts.members
-    (owner_id,spawn_request_id,engine,profile) VALUES ($1,$2,'pi','fixture') RETURNING member_id`, [ownerId, randomUUID()]);
+    (owner_id,spawn_request_id,engine,profile) VALUES ($1,$2,$3,'fixture') RETURNING member_id`, [ownerId, randomUUID(), engine]);
   await upgraded.query("INSERT INTO birbcrew_ts.conversations (owner_id,member_id,conversation_id) VALUES ($1,$2,$3)", [ownerId, memberId, conversationId]);
   const execution = { workflowRunId: randomUUID(), activityId: "turn", attempt: 1 };
   const start = await current.beginTurn({ ownerId, conversationId, requestId, text }, execution);
@@ -270,7 +270,7 @@ test("migration 042 waits for a running native turn without queueing and applies
   const before = (await upgraded.query(engineCheck)).rows[0].def;
   let migrating: Promise<void> | undefined;
   let migrated = false;
-  await withNativeAdmission(upgraded, launch, AbortSignal.timeout(30_000), async () => {
+  await withHistoricalAdmissionLocks(upgraded, async () => {
     migrating = current.migrate().then(() => { migrated = true; });
     await delay(1_500);
     assert.equal(migrated, false, "042 waits while a native turn holds its admission");
@@ -285,14 +285,61 @@ test("migration 042 waits for a running native turn without queueing and applies
   assert.match((await upgraded.query(engineCheck)).rows[0].def, /cursor.*opencode/);
 });
 
+const admissionLocks = `SELECT DISTINCT c.relname AS relation, l.mode FROM pg_locks l
+  JOIN pg_class c ON c.oid=l.relation JOIN pg_stat_activity a ON a.pid=l.pid
+  WHERE a.datname=current_database() AND a.pid=$1
+    AND c.relkind='r' AND c.relnamespace='birbcrew_ts'::regnamespace ORDER BY 1,2`;
+
+// The migration 042 tests above stand in for a running native turn with the locks its admission
+// holds. This ties that stand-in to current admission on a fully migrated database: the locks
+// withNativeAdmission holds while its driver runs must be exactly the locks the helper takes.
+test("a running native turn's admission holds the locks the migration 042 tests stand in with", async (t) => {
+  const { upgraded, launch } = await runningTurnAt(t, 999);
+  let admitted: unknown;
+  await withNativeAdmission(upgraded, launch, AbortSignal.timeout(30_000), async (_signal, db) => {
+    const pid = (await db.query<{ pid: number }>("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+    admitted = (await upgraded.query(admissionLocks, [pid])).rows;
+  });
+  // Read the locks of the session the helper itself leaves idle in transaction, so a change to the
+  // helper's LOCK statements shows up here rather than only in a copy of them.
+  const helperLocks = async (engine: "pi" | "codex") => {
+    let rows: unknown;
+    await withHistoricalAdmissionLocks(upgraded, async db => {
+      const pid = (await db.query<{ pid: number }>("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+      rows = (await upgraded.query(admissionLocks, [pid])).rows;
+    }, engine);
+    return rows;
+  };
+  // Current admission also reads installation_maintenance, which historical schemas before 145 lack.
+  const historical = (admitted as { relation: string }[]).filter(row => row.relation !== "installation_maintenance");
+  assert.deepEqual(await helperLocks("pi"), historical);
+  assert.ok((admitted as { relation: string }[]).some(row => row.relation === "members"), "admission holds a lock on members");
+
+  // Migration 031 stands in for a running Codex turn, whose admission locks native_launches and turns the other way round.
+  const codex = await runningTurnAt(t, 999, "codex");
+  let codexAdmitted: unknown;
+  await withNativeAdmission(codex.upgraded, codex.launch, AbortSignal.timeout(30_000), async (_signal, db) => {
+    const pid = (await db.query<{ pid: number }>("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+    codexAdmitted = (await codex.upgraded.query(admissionLocks, [pid])).rows;
+  });
+  let codexHeld: unknown;
+  await withHistoricalAdmissionLocks(codex.upgraded, async db => {
+    const pid = (await db.query<{ pid: number }>("SELECT pg_backend_pid() AS pid")).rows[0].pid;
+    codexHeld = (await codex.upgraded.query(admissionLocks, [pid])).rows;
+  }, "codex");
+  assert.deepEqual(codexHeld,
+    (codexAdmitted as { relation: string }[]).filter(row => row.relation !== "installation_maintenance"));
+  assert.notDeepEqual(codexAdmitted, admitted, "codex admission locks native_launches and turns differently from pi");
+});
+
 test("migration 042 fails closed with 55P03 and applies nothing when a native turn outlasts its deadline", async (t) => {
-  const { upgraded, launch } = await runningTurnAt(t, 41);
+  const { upgraded } = await runningTurnAt(t, 41);
   const before = (await upgraded.query(engineCheck)).rows[0].def;
   const source = await readFile(new URL("../../src/service/sql/042-text-members.sql", import.meta.url), "utf8");
   assert.equal(source.split("interval '200 seconds'").length, 2, "042 has one deadline");
   // The same SQL with a one-second deadline, so the test need not wait 200 seconds.
   const shortened = source.replace("interval '200 seconds'", "interval '1 second'");
-  await withNativeAdmission(upgraded, launch, AbortSignal.timeout(30_000), async () => {
+  await withHistoricalAdmissionLocks(upgraded, async () => {
     const db = await upgraded.connect();
     try {
       await db.query("BEGIN");
