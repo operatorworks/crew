@@ -1,0 +1,11 @@
+{
+  "seat": "grok",
+  "requested_model": "grok-4.7",
+  "status": "complete",
+  "prompt_sha256": "0c206b144357818354cd9bd1b7bbc6767fd7c776c24c3092d9436cfe5a0a576f",
+  "reported_model": "grok-4.7",
+  "exit_code": 0,
+  "duration_seconds": 423.36,
+  "original_response_sha256": "09c7d7fb78937b8fde72a7a0a37d7568e70ab33334f4ac94b337dec3d7ea331e",
+  "repository_unchanged": true
+}

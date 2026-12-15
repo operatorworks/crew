@@ -1,0 +1,11 @@
+{
+  "seat": "grok",
+  "requested_model": "grok-4.7",
+  "status": "failed",
+  "prompt_sha256": "725ee25f99d75363e5132a71c3623fe289ca17250b7bd56fb66ce8a1b731542c",
+  "reported_model": null,
+  "exit_code": 124,
+  "error": "CLI exited 124; inspect per-seat logs",
+  "duration_seconds": 601.58,
+  "repository_unchanged": true
+}

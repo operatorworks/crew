@@ -1,0 +1,11 @@
+{
+  "seat": "sol",
+  "requested_model": "gpt-6.1-sol",
+  "status": "complete",
+  "prompt_sha256": "f498d467291da2e7509112ce16d751b64c622564e63ee9e5bcf06c3cd193b307",
+  "reported_model": null,
+  "exit_code": 0,
+  "duration_seconds": 131.66,
+  "repository_unchanged": true,
+  "original_response_sha256": "ec1d45a1ca06277300a8a008a8f487428ff4b5a16018297915d9f6478514d6b2"
+}

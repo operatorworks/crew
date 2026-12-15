@@ -1,0 +1,9 @@
+# Planning validation
+
+Base revision: 260312a0877e60288a7fbb6781dcdb1a3dbf2cd9. Initial worktree clean; only this plan is authorized for the commit. All proposal/refinement/focused-follow-up repository-state checks report unchanged source. Original raw process logs and full before/after inventories remain outside the repository; committed evidence is redacted and hashes original responses.
+
+Actually performed by the lead: read repo/skill/source, verify branch and plan-path containment/no symlinks, verify context digest and review packet hashes, check Markdown links/privacy/whitespace, inspect final source-backed dispositions, and size a maximum-width compact callback example (486 bytes including delivery ID; within current 800-byte pre-envelope and 1,024-byte stored limits). Provider tooling doctor verified subscription login routes and required CLI capabilities; no billing/model substitution. Sol reported five passing existing webhook-target tests during proposal research. Opus reported a disposable successful user-scope probe. Those bounded observations are not fleet, CLI or production qualification.
+
+External lifecycle sources consulted on December 15, 2026: systemd 262 manual pages loginctl, systemd.service and systemd.kill; Apple Developer Library, Creating Launch Daemons and Agents. They establish user-manager linger and login-scoped LaunchAgent behavior. Network/deployment literals and URLs are omitted to honor the request. Exact platform/permission behavior remains subject to the plan's live gates.
+
+Not performed: implementation, service installation, enrollment, intended @spark run, full repository CI, provider session qualification, Mac/Xcode lifecycle/signing checks, push or publication. The authorized plan commit and sibling status handoff are the deliverables.

@@ -1,0 +1,11 @@
+{
+  "seat": "opus",
+  "requested_model": "opus",
+  "status": "complete",
+  "prompt_sha256": "0c206b144357818354cd9bd1b7bbc6767fd7c776c24c3092d9436cfe5a0a576f",
+  "reported_model": "claude-opus-5-5",
+  "exit_code": 0,
+  "duration_seconds": 226.02,
+  "original_response_sha256": "f2e824905f65bf699117701181b6ca7e2deb853a8c78f1006e406e41919b6c80",
+  "repository_unchanged": true
+}
