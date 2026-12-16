@@ -24,7 +24,7 @@ The observation reducer accepts complete official AG-UI `STATE_SNAPSHOT` frames 
 
 The **Updates** inbox remains available when notification permission is denied. Open an update to fetch current job state; use **Mark read** to advance this device's unread position. **Devices and connection → Notifications** enables push or turns it off in Crew. These actions do not change job intent. Closing or backgrounding the app leaves jobs running.
 
-Push delivery needs the server's optional [APNs worker](../../docs/notifications.md) and a signed native build with a matching Apple profile. Debug entitlements and the app's public environment declaration use `development`; Release uses `production`. Build setting `CREW_APNS_ENVIRONMENT` supplies both values. Tokens are requested again at launch and are never cached on disk. Physical-device delivery remains a release gate.
+Push delivery needs the server's optional [APNs worker](../../docs/notifications.md) and a signed native build with a matching Apple profile. Debug entitlements and the app's public environment declaration use `development`; Release uses `production`. Build setting `CREW_APNS_ENVIRONMENT` supplies the app's declared environment (and the `CrewMac` entitlement), while `CREW_APNS_ENTITLEMENT` supplies the `CrewIOS` entitlement; they match in every configuration by default, and only the automatic-signed TestFlight archive step overrides the iOS entitlement before distribution export re-signs the app with the `production` App Store profile. Tokens are requested again at launch and are never cached on disk. Physical-device delivery remains a release gate.
 
 The Mac UI verifier signs its fixture app ad hoc without an Apple profile. It temporarily omits the restricted APNs entitlement, retains App Sandbox and networking, records both entitlement digests, and restores the normal generated file on success or failure. These UI checks qualify the fixture app. Signed push delivery requires separate profile-managed builds.
 
@@ -67,3 +67,45 @@ The app keeps one shared workspace and journal across windows, with per-window s
 Debug previews require an explicit `--crew-fixture <scenario>` launch argument. They use isolated synthetic data and return unavailable mutation responses to exercise unknown-outcome handling. Live connection failures never enable previews. The five UI journeys cover recovery choices, exact scope review and duplication consent, stopped controls, exact draft restoration and lost Stop replies. These fixtures do not qualify server execution, APNs, or physical devices.
 
 A separate recovery operation requires the complete request artifact matching the current card's operation, artifact ID and digest. The app opens the command or file change in a separate review sheet. Duplication consent stays disabled until the owner finishes that review; closing an incomplete review leaves it disabled. The resulting owner command echoes that exact scope; a different artifact or digest fails validation. The original unknown outcome remains unknown.
+
+## TestFlight
+
+Internal iOS/iPadOS TestFlight builds use automatic signing on a Mac with Xcode (26.2 or later) and XcodeGen 2.44.1. Simulator CI and `scripts/verify-apple` remain unsigned (`CODE_SIGNING_ALLOWED: "NO"` in project base settings) and unchanged.
+
+Inspect local signing state on the Mac (read-only) before archiving:
+
+```sh
+scripts/check-apple-signing
+```
+
+Build, verify, and upload with `scripts/testflight-ios`:
+
+```sh
+scripts/testflight-ios compile
+CREW_APPLE_TEAM_ID=<10-char-team-id> scripts/testflight-ios ipa
+CREW_APPLE_TEAM_ID=<10-char-team-id> scripts/testflight-ios upload
+```
+
+Modes:
+
+- `compile`: unsigned Release build for `generic/platform=iOS`. Requires Xcode and XcodeGen 2.44.1, but no Apple account or team ID.
+- `ipa`: signed Release archive and local App Store `.ipa` export from a clean git commit. Verifies bundle ID, version/build, `CrewAPNSEnvironment=production`, `ITSAppUsesNonExemptEncryption=false`, `AppIcon`, iPad orientations, `Assets.car`, `PrivacyInfo.xcprivacy`, `dSYMs`, strict deep code signature, and exported distribution entitlements (`aps-environment=production`, `get-task-allow` disabled, and team/app-ID match). Needs `CREW_APPLE_TEAM_ID`; does not require an App Store Connect app record yet.
+- `upload`: signed Release archive and upload to App Store Connect for internal TestFlight distribution. Requires `CREW_APPLE_TEAM_ID` and an existing App Store Connect app record for `com.birbcrew.CrewIOS`.
+
+Environment variables:
+
+- `CREW_APPLE_TEAM_ID`: 10-character Apple Developer team ID (required for `ipa` and `upload`). Never committed; injected into the script's private working copy of `apps/apple/ExportOptions-TestFlight.plist` under `.proof/apple/testflight/` at run time.
+- `CREW_BUILD_NUMBER`: optional positive numeric build number. Defaults to UTC `YYYYMMDDHHMM`.
+- `CREW_ASC_KEY_FILE`, `CREW_ASC_KEY_ID`, `CREW_ASC_ISSUER_ID`: optional App Store Connect API key credentials (set all three or none). Without them, `xcodebuild` uses the Apple Account signed in to Xcode.
+
+Build Mac rules and prerequisites:
+
+- Run `ipa` and `upload` from a clean commit in a logged-in desktop Terminal session on the Mac with Xcode (plain SSH sessions often have a locked login keychain).
+- Account-only setup (active paid Developer Program team, accepted agreements, explicit `com.birbcrew.CrewIOS` App ID with Push Notifications enabled, App Store Connect app record, internal tester group, and TestFlight install on iOS/iPadOS 26.0+ devices) is documented in [the TestFlight plan](../../.agents/plans/crew-ios-testflight/04-matt-only-steps.md).
+- After resolving Swift packages on the Mac, audit third-party package checkouts and Xcode Organizer's Privacy Report alongside `apps/apple/iOS/PrivacyInfo.xcprivacy`.
+
+Deferred and not qualified by TestFlight builds:
+
+- APNs provider configuration, notification worker deployment, and physical-device push delivery (the `aps-environment` production entitlement is retained, and the Updates inbox works over authenticated REST without push).
+- CI-driven TestFlight signing/upload, fastlane, macOS distribution, and external beta or App Store review.
+- Real-device URLSession streaming and Keychain handoff qualification (`crew-h-vl4m`); a TestFlight install alone does not satisfy those release gates.
