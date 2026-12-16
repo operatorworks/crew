@@ -90,7 +90,7 @@ Modes:
 
 - `compile`: unsigned Release build for `generic/platform=iOS`. Requires Xcode and XcodeGen 2.44.1, but no Apple account or team ID.
 - `ipa`: signed Release archive and local App Store `.ipa` export from a clean git commit. Verifies bundle ID, version/build, `CrewAPNSEnvironment=production`, `ITSAppUsesNonExemptEncryption=false`, `AppIcon`, iPad orientations, `Assets.car`, `PrivacyInfo.xcprivacy`, `dSYMs`, strict deep code signature, and exported distribution entitlements (`aps-environment=production`, `get-task-allow` disabled, and team/app-ID match). Needs `CREW_APPLE_TEAM_ID`; does not require an App Store Connect app record yet.
-- `upload`: signed Release archive, local App Store `.ipa` export and entitlement verification (the same checks as `ipa`), and then upload of that verified archive to App Store Connect for internal TestFlight distribution. Requires `CREW_APPLE_TEAM_ID` and an existing App Store Connect app record for `com.birbcrew.CrewIOS`.
+- `upload`: signed Release archive (built from an immutable `git archive` snapshot of `HEAD`), local App Store `.ipa` export and entitlement verification (the same checks as `ipa`), and then App Store Connect upload from that same archive via `xcodebuild -exportArchive` (`destination: upload`, which works with Xcode's signed-in Apple Account as well as an optional API key; note that `-exportArchive` re-signs during the upload export from the same archive). Requires `CREW_APPLE_TEAM_ID` and an existing App Store Connect app record for `com.birbcrew.CrewIOS`.
 
 Environment variables:
 

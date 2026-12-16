@@ -32,7 +32,7 @@ Read [00](00-overview.md), [03](03-smallest-slice.md), and [08](08-plan-reconcil
 
 ### Phase 3 — Build Mac (M4), needs Matt's account steps
 
-12. After M1–M3: X3 `scripts/testflight-ios ipa`.
+12. After M1–M3 and confirming at least one registered iOS device (M4): X3 `scripts/testflight-ios ipa`.
 13. After M5: check out the intended clean commit, X4 `scripts/testflight-ios upload`.
 14. After M6–M7: X5 install and launch.
 

@@ -29,15 +29,21 @@ case "$mode" in
 esac
 
 [[ $(uname -s) == Darwin ]] || { printf '%s\n' 'TestFlight builds require macOS with Xcode; nothing ran.' >&2; exit 1; }
-for tool in xcodebuild xcodegen xcrun plutil codesign python3 unzip; do
+for tool in xcodebuild xcodegen xcrun plutil codesign python3 unzip tar; do
   command -v "$tool" >/dev/null || { printf 'Missing required tool: %s\n' "$tool" >&2; exit 1; }
 done
 
 xcodegen_version=$(xcodegen --version)
-[[ $xcodegen_version =~ (^|[^0-9.])2\.44\.1([^0-9.]|$) ]] || {
-  printf 'XcodeGen 2.44.1 is required (found: %s).\n' "$xcodegen_version" >&2
-  exit 1
-}
+python3 - "$xcodegen_version" <<'PY'
+import re
+import sys
+
+raw = sys.argv[1].strip()
+m = re.search(r"Version:\s*(\S+)", raw)
+token = m.group(1) if m else (raw.split()[0] if raw.split() else "")
+if token != "2.44.1":
+    sys.exit(f"XcodeGen 2.44.1 is required (found: {raw}).")
+PY
 
 xcode_version=$(xcodebuild -version)
 python3 - "$xcode_version" <<'PY'
@@ -53,7 +59,6 @@ if (major, minor) < (26, 2):
 PY
 
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-apple_root="$repo_root/apps/apple"
 
 require_clean_tree() {
   local expected_sha=${1:-}
@@ -88,35 +93,55 @@ if [[ $mode != compile ]]; then
     exit 1
   }
   if [[ -n ${CREW_ASC_KEY_FILE:-}${CREW_ASC_KEY_ID:-}${CREW_ASC_ISSUER_ID:-} ]]; then
-    [[ -n ${CREW_ASC_KEY_FILE:-} && -n ${CREW_ASC_KEY_ID:-} && -n ${CREW_ASC_ISSUER_ID:-} && -f $CREW_ASC_KEY_FILE && -r $CREW_ASC_KEY_FILE ]] \
-      || { printf '%s\n' 'Set all of CREW_ASC_KEY_FILE (readable file), CREW_ASC_KEY_ID and CREW_ASC_ISSUER_ID, or none.' >&2; exit 1; }
-    resolved_asc_key_file=$(python3 -c 'import os, sys; print(os.path.abspath(sys.argv[1]))' "$CREW_ASC_KEY_FILE")
+    [[ -n ${CREW_ASC_KEY_FILE:-} && -n ${CREW_ASC_KEY_ID:-} && -n ${CREW_ASC_ISSUER_ID:-} ]] \
+      || { printf '%s\n' 'Set all of CREW_ASC_KEY_FILE, CREW_ASC_KEY_ID and CREW_ASC_ISSUER_ID, or none.' >&2; exit 1; }
+    resolved_asc_key_file=$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$CREW_ASC_KEY_FILE")
+    [[ -f $resolved_asc_key_file && -r $resolved_asc_key_file ]] \
+      || { printf '%s\n' 'CREW_ASC_KEY_FILE must resolve to an existing readable file.' >&2; exit 1; }
     auth=(-authenticationKeyPath "$resolved_asc_key_file" -authenticationKeyID "$CREW_ASC_KEY_ID" -authenticationKeyIssuerID "$CREW_ASC_ISSUER_ID")
   fi
 fi
 
 # Run a command while redacting sensitive values (team ID, ASC key identifiers/path,
-# and HOME) from stdout/stderr, preserving exact exit status.
+# HOME, repo_root, shell-escaped variants, certificate names, and signing hashes)
+# from stdout/stderr, preserving exact exit status.
 run_sanitized() {
-  CREW_RESOLVED_ASC_KEY_FILE="$resolved_asc_key_file" python3 - "$@" <<'PY'
+  CREW_RESOLVED_ASC_KEY_FILE="$resolved_asc_key_file" CREW_REPO_ROOT="$repo_root" python3 - "$@" <<'PY'
 import os
+import re
 import subprocess
 import sys
 
 cmd = sys.argv[1:]
 replacements = []
+seen = set()
+
+def add_replacement(val: str, token: str) -> None:
+    if not val or len(val) <= 1:
+        return
+    for variant in (val, val.replace(" ", "\\ ")):
+        if variant not in seen:
+            seen.add(variant)
+            replacements.append((variant, token))
+
 for env_name, placeholder in (
     ("CREW_RESOLVED_ASC_KEY_FILE", "<REDACTED_ASC_KEY_FILE>"),
     ("CREW_ASC_KEY_FILE", "<REDACTED_ASC_KEY_FILE>"),
     ("CREW_ASC_KEY_ID", "<REDACTED_ASC_KEY_ID>"),
     ("CREW_ASC_ISSUER_ID", "<REDACTED_ASC_ISSUER_ID>"),
     ("CREW_APPLE_TEAM_ID", "<REDACTED_TEAM_ID>"),
+    ("CREW_REPO_ROOT", "<REPO>"),
     ("HOME", "~"),
 ):
-    val = os.environ.get(env_name, "")
-    if val and len(val) > 1:
-        replacements.append((val, placeholder))
+    add_replacement(os.environ.get(env_name, ""), placeholder)
+
 replacements.sort(key=lambda pair: -len(pair[0]))
+
+re_identity = re.compile(r'((?:Apple|iPhone)\s+(?:Development|Distribution)):\s+[^"\n]+')
+re_sign_hash = re.compile(r'(--sign\s+)[0-9A-Fa-f]{40}\b')
+re_ident_hash = re.compile(r'\b[0-9A-Fa-f]{40}(\s+"?(?:Apple|iPhone)\s+(?:Development|Distribution))')
+re_profile_uuid = re.compile(r'(Provisioning Profile:\s+"[^"]+"\s+\()[0-9A-Fa-f-]{36}(\))')
+re_users_path = re.compile(r'/Users/(?:[^/\s"\'\\]|\\ )+')
 
 proc = subprocess.Popen(
     cmd,
@@ -129,21 +154,34 @@ assert proc.stdout is not None
 for line in proc.stdout:
     for secret, token in replacements:
         line = line.replace(secret, token)
+    line = re_identity.sub(r'\1: <REDACTED_IDENTITY>', line)
+    line = re_sign_hash.sub(r'\1<REDACTED_CERT_HASH>', line)
+    line = re_ident_hash.sub(r'<REDACTED_CERT_HASH>\1', line)
+    line = re_profile_uuid.sub(r'\1<REDACTED_PROFILE_UUID>\2', line)
+    line = re_users_path.sub('/Users/<REDACTED_USER>', line)
     sys.stdout.write(line)
     sys.stdout.flush()
 sys.exit(proc.wait())
 PY
 }
 
-# All preflight checks passed; allocate output paths without clobbering prior signed runs.
+# All preflight checks passed; allocate isolated per-run directories without
+# clobbering prior signed runs or racing on Crew.xcodeproj.
 work="$repo_root/.proof/apple/testflight"
 mkdir -p "$work"
 if [[ $mode == compile ]]; then
   run_dir="$work/compile"
   mkdir -p "$run_dir"
+  build_root="$repo_root"
 else
   run_dir=$(mktemp -d "$work/${mode}-${build_number}-XXXXXX")
+  build_root="$run_dir/src"
+  mkdir -p "$build_root"
+  # Materialize the exact committed tree so assume-unchanged edits or concurrent
+  # checkout activity cannot enter a signed artifact.
+  git -C "$repo_root" archive "$source_sha" | tar -x -C "$build_root"
 fi
+apple_root="$build_root/apps/apple"
 rel_run_dir="${run_dir#"$repo_root"/}"
 archive="$run_dir/CrewIOS.xcarchive"
 ipa_export_dir="$run_dir/export-ipa"
@@ -157,12 +195,12 @@ upload_export_dir="$run_dir/export-upload"
   printf 'source %s\nbuild %s\nmode %s\nrun_dir %s\n' "$source_sha" "$build_number" "$mode" "$rel_run_dir"
 } | tee "$run_dir/build-info.txt"
 
-python3 "$repo_root/scripts/generate-apple-client" --check-inputs
-(cd "$apple_root" && xcodegen generate --spec project.yml)
+run_sanitized python3 "$build_root/scripts/generate-apple-client" --check-inputs
+(cd "$apple_root" && run_sanitized xcodegen generate --spec project.yml)
 project_lock="$apple_root/Crew.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
 mkdir -p "$(dirname "$project_lock")"
 cp "$apple_root/CrewKit/Package.resolved" "$project_lock"
-xcrun swift "$repo_root/tools/apple/check-package-pins.swift" "$apple_root/CrewKit/Package.resolved" "$project_lock"
+xcrun swift "$build_root/tools/apple/check-package-pins.swift" "$apple_root/CrewKit/Package.resolved" "$project_lock"
 
 common=(
   -project "$apple_root/Crew.xcodeproj"
@@ -176,12 +214,12 @@ run_sanitized xcodebuild -resolvePackageDependencies \
   -project "$apple_root/Crew.xcodeproj" \
   -scheme CrewIOS \
   -clonedSourcePackagesDirPath "$run_dir/SourcePackages"
-xcrun swift "$repo_root/tools/apple/check-package-pins.swift" "$apple_root/CrewKit/Package.resolved" "$project_lock"
+xcrun swift "$build_root/tools/apple/check-package-pins.swift" "$apple_root/CrewKit/Package.resolved" "$project_lock"
 pinned=(-disableAutomaticPackageResolution -onlyUsePackageVersionsFromResolvedFile)
 
 if [[ $mode == compile ]]; then
   run_sanitized xcodebuild "${common[@]}" "${pinned[@]}" CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION="$build_number" build
-  xcrun swift "$repo_root/tools/apple/check-package-pins.swift" "$apple_root/CrewKit/Package.resolved" "$project_lock"
+  xcrun swift "$build_root/tools/apple/check-package-pins.swift" "$apple_root/CrewKit/Package.resolved" "$project_lock"
   printf 'Unsigned Release device build passed at %s\n' "$source_sha"
   exit 0
 fi
@@ -193,8 +231,7 @@ run_sanitized xcodebuild "${common[@]}" "${pinned[@]}" -archivePath "$archive" \
   -allowProvisioningUpdates ${auth[@]+"${auth[@]}"} \
   CODE_SIGNING_ALLOWED=YES CODE_SIGN_STYLE=Automatic DEVELOPMENT_TEAM="$CREW_APPLE_TEAM_ID" \
   CREW_APNS_ENTITLEMENT=development CURRENT_PROJECT_VERSION="$build_number" archive
-xcrun swift "$repo_root/tools/apple/check-package-pins.swift" "$apple_root/CrewKit/Package.resolved" "$project_lock"
-require_clean_tree "$source_sha"
+xcrun swift "$build_root/tools/apple/check-package-pins.swift" "$apple_root/CrewKit/Package.resolved" "$project_lock"
 
 app="$archive/Products/Applications/CrewIOS.app"
 [[ -d $app ]] || { printf '%s\n' 'Archive is missing CrewIOS.app.' >&2; exit 1; }
@@ -241,7 +278,7 @@ if not required_ipad.issubset(ipad_orientations):
     sys.exit("Archive Info.plist is missing required iPad orientations.")
 PY
 
-codesign --verify --deep --strict "$app"
+run_sanitized codesign --verify --deep --strict "$app"
 codesign -d --entitlements - --xml "$app" 2>/dev/null > "$run_dir/archive-entitlements.plist"
 python3 - "$run_dir/archive-entitlements.plist" <<'PY'
 import os
@@ -276,8 +313,9 @@ PY
   plutil -lint "$target" >/dev/null
 }
 
-# Always export and verify the distribution .ipa before any upload so production
-# APNs, disabled debugging, and team/app identity are enforced for both ipa and upload.
+# Export and verify a local App Store .ipa from the archive in both signed modes
+# before any upload, proving the archive + App Store profile produce production
+# APNs, disabled debugging, and the expected team/app identity.
 ipa_options="$run_dir/ExportOptions-ipa.plist"
 write_export_options export "$ipa_options"
 run_sanitized xcodebuild -exportArchive -archivePath "$archive" -exportOptionsPlist "$ipa_options" -exportPath "$ipa_export_dir" \
@@ -288,7 +326,7 @@ ipa="$ipa_export_dir/CrewIOS.ipa"
 rm -rf "$run_dir/ipa" && mkdir -p "$run_dir/ipa" && unzip -q "$ipa" -d "$run_dir/ipa"
 dist_app="$run_dir/ipa/Payload/CrewIOS.app"
 [[ -d $dist_app ]] || { printf '%s\n' 'Exported .ipa is missing Payload/CrewIOS.app.' >&2; exit 1; }
-codesign --verify --deep --strict "$dist_app"
+run_sanitized codesign --verify --deep --strict "$dist_app"
 codesign -d --entitlements - --xml "$dist_app" 2>/dev/null > "$run_dir/ipa-entitlements.plist"
 python3 - "$run_dir/ipa-entitlements.plist" "$dist_app/Info.plist" "$build_number" <<'PY'
 import os
@@ -313,15 +351,19 @@ if ent.get("application-identifier") != expected_app_id:
     sys.exit("Exported app application-identifier does not match CREW_APPLE_TEAM_ID and com.birbcrew.CrewIOS.")
 PY
 
+require_clean_tree "$source_sha"
+
 if [[ $mode == ipa ]]; then
   printf 'Signed App Store .ipa passed checks: build %s at %s (%s)\n' "$build_number" "$source_sha" "$rel_run_dir"
   exit 0
 fi
 
-require_clean_tree "$source_sha"
 upload_options="$run_dir/ExportOptions-upload.plist"
 write_export_options upload "$upload_options"
 run_sanitized xcodebuild -exportArchive -archivePath "$archive" -exportOptionsPlist "$upload_options" -exportPath "$upload_export_dir" \
   -allowProvisioningUpdates ${auth[@]+"${auth[@]}"}
-require_clean_tree "$source_sha"
+
 printf 'Uploaded build %s of %s to App Store Connect (%s)\n' "$build_number" "$source_sha" "$rel_run_dir"
+if [[ -n $(git -C "$repo_root" status --porcelain --untracked-files=all) || $(git -C "$repo_root" rev-parse HEAD) != "$source_sha" ]]; then
+  printf '%s\n' 'NOTE: The caller checkout changed while upload was running, but the uploaded build was archived from the immutable git snapshot of the recorded SHA above.' >&2
+fi
