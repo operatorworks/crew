@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Read-only report of the signing state on this Mac. Changes nothing.
+set -uo pipefail
+
+[[ $(uname -s) == Darwin ]] || { printf '%s\n' 'Run this on the Mac.' >&2; exit 1; }
+
+if [[ -n ${SSH_CONNECTION:-} ]]; then
+  printf '%s\n' 'WARNING: running over SSH. The login keychain is usually locked or absent from the search list here, so zero identities below is not conclusive. Rerun in Terminal on the Mac itself.'
+fi
+
+printf '\n== Xcode ==\n'
+xcodebuild -version || true
+xcrun swift --version 2>&1 | head -n 1 || true
+
+printf '\n== XcodeGen ==\n'
+xcodegen --version 2>&1 || printf '%s\n' 'xcodegen not installed'
+
+printf '\n== Keychain search list ==\n'
+security list-keychains -d user || true
+
+printf '\n== Code signing identities ==\n'
+security find-identity -v -p codesigning || true
+
+printf '\n== Provisioning profiles ==\n'
+for directory in "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles" "$HOME/Library/MobileDevice/Provisioning Profiles"; do
+  count=$(find "$directory" -maxdepth 1 -name '*.mobileprovision' 2>/dev/null | wc -l | tr -d ' ')
+  printf '%s profiles in %s\n' "$count" "${directory/#$HOME/~}"
+done
+
+printf '\n== Xcode accounts (best effort) ==\n'
+if defaults read com.apple.dt.Xcode IDEProvisioningTeams >/dev/null 2>&1; then
+  teams=$(defaults read com.apple.dt.Xcode IDEProvisioningTeams | grep -c 'teamID' || true)
+  printf '%s team entries known to Xcode\n' "$teams"
+else
+  printf '%s\n' 'No team list in Xcode preferences. Confirm in Xcode > Settings > Accounts.'
+fi

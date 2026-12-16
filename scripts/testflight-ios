@@ -1,0 +1,206 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+usage() {
+  cat >&2 <<'EOF'
+Usage: scripts/testflight-ios compile | ipa | upload
+
+  compile  Unsigned Release build for a physical device. Needs no Apple account.
+  ipa      Signed archive and a local App Store .ipa. Needs a team; no app record.
+  upload   Signed archive, uploaded to App Store Connect for TestFlight.
+
+Environment:
+  CREW_APPLE_TEAM_ID   Apple Developer team ID. Required for ipa and upload.
+  CREW_BUILD_NUMBER    Optional. Default: UTC timestamp YYYYMMDDHHMM.
+  CREW_ASC_KEY_FILE, CREW_ASC_KEY_ID, CREW_ASC_ISSUER_ID
+                       Optional App Store Connect API key. Set all three or none.
+                       Without them, xcodebuild uses the account signed in to Xcode.
+EOF
+  exit 2
+}
+
+[[ $# -eq 1 ]] || usage
+mode=$1
+case "$mode" in
+  compile|ipa|upload) ;;
+  *) usage ;;
+esac
+
+[[ $(uname -s) == Darwin ]] || { printf '%s\n' 'TestFlight builds require macOS with Xcode; nothing ran.' >&2; exit 1; }
+for tool in xcodebuild xcodegen xcrun plutil codesign python3 unzip; do
+  command -v "$tool" >/dev/null || { printf 'Missing required tool: %s\n' "$tool" >&2; exit 1; }
+done
+xcodegen_version=$(xcodegen --version)
+[[ $xcodegen_version == *2.44.1* ]] || { printf 'XcodeGen 2.44.1 is required (found: %s).\n' "$xcodegen_version" >&2; exit 1; }
+
+repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+apple_root="$repo_root/apps/apple"
+work="$repo_root/.proof/apple/testflight"
+archive="$work/CrewIOS.xcarchive"
+export_dir="$work/export"
+rm -rf "$archive" "$export_dir"
+mkdir -p "$work"
+
+source_sha=$(git -C "$repo_root" rev-parse HEAD)
+if [[ $mode != compile && -n $(git -C "$repo_root" status --porcelain) ]]; then
+  printf '%s\n' 'Refusing a signed build from a dirty tree. Commit or discard changes first.' >&2
+  exit 1
+fi
+
+build_number=${CREW_BUILD_NUMBER:-$(date -u +%Y%m%d%H%M)}
+[[ $build_number =~ ^[1-9][0-9]*(\.[0-9]+){0,2}$ ]] || { printf '%s\n' 'CREW_BUILD_NUMBER must be a positive numeric version.' >&2; exit 1; }
+
+auth=()
+if [[ -n ${CREW_ASC_KEY_FILE:-}${CREW_ASC_KEY_ID:-}${CREW_ASC_ISSUER_ID:-} ]]; then
+  [[ -n ${CREW_ASC_KEY_FILE:-} && -n ${CREW_ASC_KEY_ID:-} && -n ${CREW_ASC_ISSUER_ID:-} && -f $CREW_ASC_KEY_FILE ]] \
+    || { printf '%s\n' 'Set all of CREW_ASC_KEY_FILE, CREW_ASC_KEY_ID and CREW_ASC_ISSUER_ID, or none.' >&2; exit 1; }
+  auth=(-authenticationKeyPath "$CREW_ASC_KEY_FILE" -authenticationKeyID "$CREW_ASC_KEY_ID" -authenticationKeyIssuerID "$CREW_ASC_ISSUER_ID")
+fi
+
+if [[ $mode != compile ]]; then
+  [[ ${CREW_APPLE_TEAM_ID:-} =~ ^[A-Z0-9]{10}$ ]] || { printf '%s\n' 'Set CREW_APPLE_TEAM_ID to the 10-character team ID.' >&2; exit 1; }
+fi
+
+{
+  xcodebuild -version
+  xcrun swift --version
+  printf 'iphoneos SDK %s\n' "$(xcrun --sdk iphoneos --show-sdk-version)"
+  printf 'xcodegen %s\n' "$xcodegen_version"
+  printf 'source %s\nbuild %s\nmode %s\n' "$source_sha" "$build_number" "$mode"
+} | tee "$work/build-info.txt"
+
+python3 "$repo_root/scripts/generate-apple-client" --check-inputs
+(cd "$apple_root" && xcodegen generate --spec project.yml)
+project_lock="$apple_root/Crew.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
+mkdir -p "$(dirname "$project_lock")"
+cp "$apple_root/CrewKit/Package.resolved" "$project_lock"
+xcrun swift "$repo_root/tools/apple/check-package-pins.swift" "$apple_root/CrewKit/Package.resolved" "$project_lock"
+
+common=(
+  -project "$apple_root/Crew.xcodeproj"
+  -scheme CrewIOS
+  -configuration Release
+  -destination 'generic/platform=iOS'
+  -derivedDataPath "$work/DerivedData"
+  -clonedSourcePackagesDirPath "$work/SourcePackages"
+)
+xcodebuild -resolvePackageDependencies \
+  -project "$apple_root/Crew.xcodeproj" \
+  -scheme CrewIOS \
+  -clonedSourcePackagesDirPath "$work/SourcePackages"
+xcrun swift "$repo_root/tools/apple/check-package-pins.swift" "$apple_root/CrewKit/Package.resolved" "$project_lock"
+pinned=(-disableAutomaticPackageResolution -onlyUsePackageVersionsFromResolvedFile)
+
+if [[ $mode == compile ]]; then
+  xcodebuild "${common[@]}" "${pinned[@]}" CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION="$build_number" build
+  xcrun swift "$repo_root/tools/apple/check-package-pins.swift" "$apple_root/CrewKit/Package.resolved" "$project_lock"
+  printf 'Unsigned Release device build passed at %s\n' "$source_sha"
+  exit 0
+fi
+
+# Archive with the development APNs entitlement that an automatic development
+# profile allows. Distribution export re-signs with the App Store profile,
+# which carries aps-environment = production.
+xcodebuild "${common[@]}" "${pinned[@]}" -archivePath "$archive" \
+  -allowProvisioningUpdates ${auth[@]+"${auth[@]}"} \
+  CODE_SIGNING_ALLOWED=YES CODE_SIGN_STYLE=Automatic DEVELOPMENT_TEAM="$CREW_APPLE_TEAM_ID" \
+  CREW_APNS_ENTITLEMENT=development CURRENT_PROJECT_VERSION="$build_number" archive
+xcrun swift "$repo_root/tools/apple/check-package-pins.swift" "$apple_root/CrewKit/Package.resolved" "$project_lock"
+
+app="$archive/Products/Applications/CrewIOS.app"
+[[ -d $app ]] || { printf '%s\n' 'Archive is missing CrewIOS.app.' >&2; exit 1; }
+[[ -d $archive/dSYMs ]] || { printf '%s\n' 'Archive is missing dSYMs.' >&2; exit 1; }
+[[ -f $app/Assets.car && -f $app/PrivacyInfo.xcprivacy ]] || { printf '%s\n' 'Archive is missing the asset catalog or privacy manifest.' >&2; exit 1; }
+plutil -lint "$app/PrivacyInfo.xcprivacy" >/dev/null
+
+python3 - "$app/Info.plist" "$build_number" <<'PY'
+import plistlib
+import re
+import sys
+
+with open(sys.argv[1], "rb") as f:
+    info = plistlib.load(f)
+
+expected_build = sys.argv[2]
+if info.get("CFBundleIdentifier") != "com.birbcrew.CrewIOS":
+    sys.exit(f"Archive bundle ID mismatch: {info.get('CFBundleIdentifier')!r}")
+if info.get("CFBundleVersion") != expected_build:
+    sys.exit(f"Archive build number mismatch: {info.get('CFBundleVersion')!r} != {expected_build!r}")
+short_version = info.get("CFBundleShortVersionString", "")
+if not isinstance(short_version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", short_version):
+    sys.exit(f"Archive version is not set properly: {short_version!r}")
+if info.get("CrewAPNSEnvironment") != "production":
+    sys.exit(f"Archive must declare the production APNs environment, got {info.get('CrewAPNSEnvironment')!r}")
+if info.get("ITSAppUsesNonExemptEncryption") is not False:
+    sys.exit("Archive Info.plist is missing ITSAppUsesNonExemptEncryption=false.")
+
+icon_name = info.get("CFBundleIconName")
+if icon_name != "AppIcon":
+    nested = (info.get("CFBundleIcons") or {}).get("CFBundlePrimaryIcon") or {}
+    icon_name = nested.get("CFBundleIconName")
+if icon_name != "AppIcon":
+    sys.exit("Archive Info.plist does not declare AppIcon.")
+
+ipad_orientations = set(info.get("UISupportedInterfaceOrientations~ipad") or [])
+required_ipad = {
+    "UIInterfaceOrientationPortrait",
+    "UIInterfaceOrientationPortraitUpsideDown",
+    "UIInterfaceOrientationLandscapeLeft",
+    "UIInterfaceOrientationLandscapeRight",
+}
+if not required_ipad.issubset(ipad_orientations):
+    sys.exit("Archive Info.plist is missing required iPad orientations.")
+PY
+
+codesign --verify --deep --strict "$app"
+
+options="$work/ExportOptions.plist"
+CREW_EXPORT_MODE="$mode" python3 - "$apple_root/ExportOptions-TestFlight.plist" "$options" <<'PY'
+import os
+import plistlib
+import sys
+
+with open(sys.argv[1], "rb") as f:
+    data = plistlib.load(f)
+
+data["teamID"] = os.environ["CREW_APPLE_TEAM_ID"]
+if os.environ["CREW_EXPORT_MODE"] == "ipa":
+    data["destination"] = "export"
+
+with open(sys.argv[2], "wb") as f:
+    plistlib.dump(data, f, fmt=plistlib.FMT_XML)
+PY
+plutil -lint "$options" >/dev/null
+
+xcodebuild -exportArchive -archivePath "$archive" -exportOptionsPlist "$options" -exportPath "$export_dir" \
+  -allowProvisioningUpdates ${auth[@]+"${auth[@]}"}
+
+if [[ $mode == ipa ]]; then
+  ipa="$export_dir/CrewIOS.ipa"
+  [[ -f $ipa ]] || { printf '%s\n' 'Export produced no CrewIOS.ipa.' >&2; exit 1; }
+  rm -rf "$work/ipa" && mkdir -p "$work/ipa" && unzip -q "$ipa" -d "$work/ipa"
+  dist_app="$work/ipa/Payload/CrewIOS.app"
+  [[ -d $dist_app ]] || { printf '%s\n' 'Exported .ipa is missing Payload/CrewIOS.app.' >&2; exit 1; }
+  codesign --verify --deep --strict "$dist_app"
+  codesign -d --entitlements - --xml "$dist_app" 2>/dev/null > "$work/ipa-entitlements.plist"
+  python3 - "$work/ipa-entitlements.plist" <<'PY'
+import os
+import plistlib
+import sys
+
+with open(sys.argv[1], "rb") as f:
+    ent = plistlib.load(f)
+
+if ent.get("aps-environment") != "production":
+    sys.exit(f"Exported app aps-environment is {ent.get('aps-environment')!r}, expected 'production'.")
+if ent.get("get-task-allow") is True:
+    sys.exit("Exported app unexpectedly has get-task-allow enabled.")
+expected_app_id = f"{os.environ['CREW_APPLE_TEAM_ID']}.com.birbcrew.CrewIOS"
+if ent.get("application-identifier") != expected_app_id:
+    sys.exit("Exported app application-identifier does not match CREW_APPLE_TEAM_ID and com.birbcrew.CrewIOS.")
+PY
+  printf 'Signed App Store .ipa passed checks: build %s at %s\n' "$build_number" "$source_sha"
+else
+  printf 'Uploaded build %s of %s to App Store Connect\n' "$build_number" "$source_sha"
+fi
