@@ -36,16 +36,14 @@ If it waits: profile creation or upload fails with an agreement error.
 
 If it waits: X3 and X4 cannot run.
 
-## M4 — Register the bundle ID (optional; X3 does this automatically)
+## M4 — Register the bundle ID and confirm at least one registered iOS device
 
-1. developer.apple.com/account → **Certificates, IDs & Profiles** → **Identifiers** → **+**.
-2. Choose **App IDs** → **App**.
-3. Description: Crew iOS. Bundle ID: **Explicit**, `com.birbcrew.CrewIOS`.
-4. Tick **Push Notifications**. Register.
+1. **Registered iOS device (required before X3 for a newly enrolled team).** Automatic archive signing creates an iOS development provisioning profile, which Apple requires to include at least one registered iOS device. Confirm at least one iPhone or iPad appears under developer.apple.com/account → **Certificates, IDs & Profiles** → **Devices** (or connect the iPhone/iPad once to the build Mac (M4) and trust it in Xcode → **Window** → **Devices and Simulators**).
+2. **Bundle ID (optional; X3 registers it automatically if available).** developer.apple.com/account → **Certificates, IDs & Profiles** → **Identifiers** → **+**, choose **App IDs** → **App**, Description `Crew iOS`, Bundle ID **Explicit** `com.birbcrew.CrewIOS`, tick **Push Notifications**, Register.
 
 If Apple says the identifier is not available, another team owns it. Stop and decide on a replacement bundle ID prefix (see risk R3).
 
-If it waits: nothing, as long as X3 runs before M5.
+If it waits: a missing registered device can stall X3 on a newly enrolled team; bundle ID registration itself is automatic during X3 as long as X3 runs before M5.
 
 ## M5 — Create the app record
 

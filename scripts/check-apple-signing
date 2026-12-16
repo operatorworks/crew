@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # Read-only report of the signing state on this Mac. Changes nothing.
+# Outputs counts and identity types only; avoids printing home paths, team IDs,
+# personal names, or certificate hashes.
 set -uo pipefail
 
 [[ $(uname -s) == Darwin ]] || { printf '%s\n' 'Run this on the Mac.' >&2; exit 1; }
+command -v python3 >/dev/null || { printf '%s\n' 'Missing required tool: python3' >&2; exit 1; }
 
 if [[ -n ${SSH_CONNECTION:-} ]]; then
   printf '%s\n' 'WARNING: running over SSH. The login keychain is usually locked or absent from the search list here, so zero identities below is not conclusive. Rerun in Terminal on the Mac itself.'
@@ -15,16 +18,54 @@ xcrun swift --version 2>&1 | head -n 1 || true
 printf '\n== XcodeGen ==\n'
 xcodegen --version 2>&1 || printf '%s\n' 'xcodegen not installed'
 
-printf '\n== Keychain search list ==\n'
-security list-keychains -d user || true
+printf '\n== Keychain search list (redacted) ==\n'
+keychain_output=$(security list-keychains -d user 2>&1 || true)
+python3 - "$keychain_output" <<'PY'
+import os
+import sys
 
-printf '\n== Code signing identities ==\n'
-security find-identity -v -p codesigning || true
+raw = sys.argv[1]
+home = os.environ.get("HOME", "")
+lines = [line.strip().strip('"') for line in raw.splitlines() if line.strip()]
+print(f"{len(lines)} user keychain(s) configured")
+for path in lines:
+    if home and len(home) > 1 and path.startswith(home):
+        path = "~" + path[len(home):]
+    print(f"  {path}")
+PY
+
+printf '\n== Code signing identities (summary) ==\n'
+identity_output=$(security find-identity -v -p codesigning 2>&1 || true)
+python3 - "$identity_output" <<'PY'
+import re
+import sys
+from collections import Counter
+
+raw = sys.argv[1]
+counts = Counter()
+total = 0
+for line in raw.splitlines():
+    m = re.search(r'"([^"]+)"', line)
+    if not m:
+        continue
+    total += 1
+    label = m.group(1)
+    prefix = label.split(":", 1)[0].strip()
+    if prefix in ("Apple Development", "Apple Distribution", "iPhone Developer", "iPhone Distribution", "Developer ID Application"):
+        counts[prefix] += 1
+    else:
+        counts["Other"] += 1
+
+print(f"{total} valid code signing identit{'y' if total == 1 else 'ies'} found")
+for kind, count in sorted(counts.items()):
+    print(f"  {kind}: {count}")
+PY
 
 printf '\n== Provisioning profiles ==\n'
-for directory in "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles" "$HOME/Library/MobileDevice/Provisioning Profiles"; do
+for rel in "Library/Developer/Xcode/UserData/Provisioning Profiles" "Library/MobileDevice/Provisioning Profiles"; do
+  directory="$HOME/$rel"
   count=$(find "$directory" -maxdepth 1 -name '*.mobileprovision' 2>/dev/null | wc -l | tr -d ' ')
-  printf '%s profiles in %s\n' "$count" "${directory/#$HOME/~}"
+  printf '%s profiles in ~/%s\n' "$count" "$rel"
 done
 
 printf '\n== Xcode accounts (best effort) ==\n'

@@ -90,7 +90,7 @@ Modes:
 
 - `compile`: unsigned Release build for `generic/platform=iOS`. Requires Xcode and XcodeGen 2.44.1, but no Apple account or team ID.
 - `ipa`: signed Release archive and local App Store `.ipa` export from a clean git commit. Verifies bundle ID, version/build, `CrewAPNSEnvironment=production`, `ITSAppUsesNonExemptEncryption=false`, `AppIcon`, iPad orientations, `Assets.car`, `PrivacyInfo.xcprivacy`, `dSYMs`, strict deep code signature, and exported distribution entitlements (`aps-environment=production`, `get-task-allow` disabled, and team/app-ID match). Needs `CREW_APPLE_TEAM_ID`; does not require an App Store Connect app record yet.
-- `upload`: signed Release archive and upload to App Store Connect for internal TestFlight distribution. Requires `CREW_APPLE_TEAM_ID` and an existing App Store Connect app record for `com.birbcrew.CrewIOS`.
+- `upload`: signed Release archive, local App Store `.ipa` export and entitlement verification (the same checks as `ipa`), and then upload of that verified archive to App Store Connect for internal TestFlight distribution. Requires `CREW_APPLE_TEAM_ID` and an existing App Store Connect app record for `com.birbcrew.CrewIOS`.
 
 Environment variables:
 
@@ -100,8 +100,8 @@ Environment variables:
 
 Build Mac rules and prerequisites:
 
-- Run `ipa` and `upload` from a clean commit in a logged-in desktop Terminal session on the Mac with Xcode (plain SSH sessions often have a locked login keychain).
-- Account-only setup (active paid Developer Program team, accepted agreements, explicit `com.birbcrew.CrewIOS` App ID with Push Notifications enabled, App Store Connect app record, internal tester group, and TestFlight install on iOS/iPadOS 26.0+ devices) is documented in [the TestFlight plan](../../.agents/plans/crew-ios-testflight/04-matt-only-steps.md).
+- Run `ipa` and `upload` from a clean commit in a logged-in desktop Terminal session on the Mac with Xcode (plain SSH sessions often have a locked login keychain). Each signed run writes to its own private directory under `.proof/apple/testflight/` and redacts sensitive identifiers from `xcodebuild` output.
+- Account-only setup (active paid Developer Program team, accepted agreements, at least one registered iOS device for automatic development provisioning, explicit `com.birbcrew.CrewIOS` App ID with Push Notifications enabled, App Store Connect app record, internal tester group, and TestFlight install on iOS/iPadOS 26.0+ devices) is documented in [the TestFlight plan](../../.agents/plans/crew-ios-testflight/04-matt-only-steps.md).
 - After resolving Swift packages on the Mac, audit third-party package checkouts and Xcode Organizer's Privacy Report alongside `apps/apple/iOS/PrivacyInfo.xcprivacy`.
 
 Deferred and not qualified by TestFlight builds:

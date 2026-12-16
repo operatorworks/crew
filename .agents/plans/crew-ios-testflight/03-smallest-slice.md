@@ -52,7 +52,7 @@ Acceptance on Linux: PyYAML parses `apps/apple/project.yml` cleanly. Acceptance 
 
 ### S4 — Read-only signing check
 
-Add `scripts/check-apple-signing` (mode 755). Read-only report of Xcode, Swift, XcodeGen, user keychains, code-signing identities, provisioning profile counts (both Xcode 16+ `UserData/Provisioning Profiles` and legacy `MobileDevice/Provisioning Profiles`), and best-effort Xcode team count. Warns if run over SSH. Prints counts and tool versions without dumping secrets or account names.
+Add `scripts/check-apple-signing` (mode 755). Read-only report of Xcode, Swift, XcodeGen, user keychain count/redacted paths, code-signing identity counts by type (suppressing certificate holder names, team IDs, and hashes), provisioning profile counts (both Xcode 16+ `UserData/Provisioning Profiles` and legacy `MobileDevice/Provisioning Profiles`, using `~/` without leaking `$HOME`), and best-effort Xcode team count. Warns if run over SSH.
 
 Acceptance: `bash -n scripts/check-apple-signing` passes on Linux; real output is captured in X1 on the build Mac (M4).
 
@@ -81,14 +81,13 @@ Add `scripts/testflight-ios` (mode 755) supporting three modes:
 
 Key invariants:
 
-- Sets `umask 077` so `.proof/apple/testflight/` stays private.
-- Refuses non-macOS hosts cleanly (`exit 1`).
-- Requires XcodeGen 2.44.1 and runs `scripts/generate-apple-client --check-inputs` plus `tools/apple/check-package-pins.swift` before and after archive.
-- Refuses signed builds (`ipa`, `upload`) from a dirty git working tree.
-- Supports optional App Store Connect API key auth (`CREW_ASC_KEY_FILE`, `CREW_ASC_KEY_ID`, `CREW_ASC_ISSUER_ID`, all three or none) without printing key contents, and uses bash 3.2-safe array expansion `${auth[@]+"${auth[@]}"}`.
-- Archives with automatic signing (`CODE_SIGNING_ALLOWED=YES`, `CODE_SIGN_STYLE=Automatic`, `DEVELOPMENT_TEAM="$CREW_APPLE_TEAM_ID"`), verifies `CFBundleIdentifier`, `CFBundleVersion`, `CFBundleShortVersionString`, `CrewAPNSEnvironment == production`, `AppIcon`, `Assets.car`, `PrivacyInfo.xcprivacy` (`plutil -lint`), `dSYMs`, and `codesign --verify --deep --strict`.
-- Copies `ExportOptions-TestFlight.plist` into `.proof/apple/testflight/ExportOptions.plist`, injects `teamID` from `CREW_APPLE_TEAM_ID`, and sets `destination` to `export` for `ipa` mode.
-- In `ipa` mode, unpacks `CrewIOS.ipa` and verifies `codesign --verify --deep --strict`, `aps-environment == production`, `get-task-allow` not enabled, and `application-identifier == "$CREW_APPLE_TEAM_ID.com.birbcrew.CrewIOS"`.
+- Sets `umask 077` so `.proof/apple/testflight/` stays private, and allocates a fresh private directory per signed run (`mktemp -d`) after all preflight checks pass so rejected retries or `compile` runs never clobber previous signed archives/IPAs.
+- Refuses non-macOS hosts cleanly (`exit 1`), enforces exact XcodeGen 2.44.1 and minimum Xcode 26.2, and runs `scripts/generate-apple-client --check-inputs` plus `tools/apple/check-package-pins.swift` before and after build/archive.
+- Refuses signed builds (`ipa`, `upload`) from a dirty git working tree (`git status --porcelain --untracked-files=all`) and re-verifies clean tree + unchanged `HEAD` before export/upload and before exit.
+- Supports optional App Store Connect API key auth (`CREW_ASC_KEY_FILE`, `CREW_ASC_KEY_ID`, `CREW_ASC_ISSUER_ID`, all three or none, validated only for signed modes, with `CREW_ASC_KEY_FILE` checked readable and resolved to an absolute path), using bash 3.2-safe array expansion `${auth[@]+"${auth[@]}"}`.
+- Redacts `CREW_APPLE_TEAM_ID`, `CREW_ASC_*`, and `$HOME` from `xcodebuild` stdout/stderr while preserving exit codes.
+- Archives with automatic signing (`CODE_SIGNING_ALLOWED=YES`, `CODE_SIGN_STYLE=Automatic`, `DEVELOPMENT_TEAM="$CREW_APPLE_TEAM_ID"`), verifies `CFBundleIdentifier`, `CFBundleVersion`, `CFBundleShortVersionString`, `CrewAPNSEnvironment == production`, `ITSAppUsesNonExemptEncryption == false`, `AppIcon`, all four iPad orientations, `Assets.car`, `PrivacyInfo.xcprivacy` (`plutil -lint`), `dSYMs/CrewIOS.app.dSYM`, strict deep `codesign --verify`, and archived `application-identifier`.
+- Always exports and verifies a local App Store `.ipa` (`codesign --verify --deep --strict`, `aps-environment == production`, `get-task-allow` not enabled, `application-identifier == "$CREW_APPLE_TEAM_ID.com.birbcrew.CrewIOS"`, bundle ID and build number) in **both** `ipa` and `upload` modes before `upload` sends the verified archive to App Store Connect.
 
 Acceptance on Linux: `bash -n scripts/testflight-ios` passes, and running it exits 1 with `"TestFlight builds require macOS with Xcode; nothing ran."`.
 
@@ -134,7 +133,7 @@ scripts/testflight-ios compile 2>&1 | tee .proof/apple/testflight-compile.log
 
 Acceptance: last line is `Unsigned Release device build passed at <sha>`.
 
-### X3 — Signed local IPA (needs M1–M3 from the Matt list)
+### X3 — Signed local IPA (needs M1–M3 and a registered iOS device from M4)
 
 ```sh
 export CREW_APPLE_TEAM_ID=<team-id>
