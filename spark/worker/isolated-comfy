@@ -13,7 +13,7 @@ case "${OP_SPARK_MODEL:-z-image-turbo}" in
   *) exit 64 ;;
 esac
 args=(--unshare-all --die-with-parent --new-session --ro-bind /usr /usr
-  --symlink usr/bin /bin --symlink usr/lib /lib --proc /proc --dev /dev
+  --symlink usr/bin /bin --symlink usr/sbin /sbin --symlink usr/lib /lib --proc /proc --dev /dev
   --ro-bind /sys /sys --ro-bind /etc/ld.so.cache /etc/ld.so.cache
   --tmpfs /tmp --tmpfs /dev/shm --ro-bind "$worker" /worker
   --ro-bind "$OP_SPARK_RUNTIME/comfy" /comfy --ro-bind "$OP_SPARK_RUNTIME/comfy-env" /env
