@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# Read-only report of the signing state on this Mac. Changes nothing.
+# Outputs counts and identity types only; avoids printing home paths, custom
+# keychain paths, team IDs, personal names, or certificate hashes.
+set -uo pipefail
+
+[[ $(uname -s) == Darwin ]] || { printf '%s\n' 'Run this on the Mac.' >&2; exit 1; }
+command -v python3 >/dev/null || { printf '%s\n' 'Missing required tool: python3' >&2; exit 1; }
+
+if [[ -n ${SSH_CONNECTION:-} ]]; then
+  printf '%s\n' 'WARNING: running over SSH. The login keychain is usually locked or absent from the search list here, so zero identities below is not conclusive. Rerun in Terminal on the Mac itself.'
+fi
+
+printf '\n== Xcode ==\n'
+xcodebuild -version || true
+xcrun swift --version 2>&1 | head -n 1 || true
+
+printf '\n== XcodeGen ==\n'
+xcodegen --version 2>&1 || printf '%s\n' 'xcodegen not installed'
+
+printf '\n== Keychain search list (summary) ==\n'
+if keychain_output=$(security list-keychains -d user 2>/dev/null); then
+  python3 - "$keychain_output" <<'PY'
+import sys
+
+lines = [line.strip() for line in sys.argv[1].splitlines() if line.strip()]
+print(f"{len(lines)} user keychain(s) configured")
+PY
+else
+  printf '%s\n' 'Unable to read user keychain list.'
+fi
+
+printf '\n== Code signing identities (summary) ==\n'
+if identity_output=$(security find-identity -v -p codesigning 2>/dev/null); then
+  python3 - "$identity_output" <<'PY'
+import re
+import sys
+from collections import Counter
+
+counts = Counter()
+total = 0
+for line in sys.argv[1].splitlines():
+    m = re.search(r'"([^"]+)"', line)
+    if not m:
+        continue
+    total += 1
+    label = m.group(1)
+    prefix = label.split(":", 1)[0].strip()
+    if prefix in ("Apple Development", "Apple Distribution", "iPhone Developer", "iPhone Distribution", "Developer ID Application"):
+        counts[prefix] += 1
+    else:
+        counts["Other"] += 1
+
+print(f"{total} valid code signing identit{'y' if total == 1 else 'ies'} found")
+for kind, count in sorted(counts.items()):
+    print(f"  {kind}: {count}")
+PY
+else
+  printf '%s\n' 'Unable to query code signing identities.'
+fi
+
+printf '\n== Provisioning profiles ==\n'
+for rel in "Library/Developer/Xcode/UserData/Provisioning Profiles" "Library/MobileDevice/Provisioning Profiles"; do
+  directory="$HOME/$rel"
+  count=$(find "$directory" -maxdepth 1 -name '*.mobileprovision' 2>/dev/null | wc -l | tr -d ' ')
+  printf '%s profiles in ~/%s\n' "$count" "$rel"
+done
+
+printf '\n== Xcode accounts (best effort) ==\n'
+team_entries=''
+for pref_key in IDEProvisioningTeamByIdentifier IDEProvisioningTeams; do
+  if pref_out=$(defaults read com.apple.dt.Xcode "$pref_key" 2>/dev/null); then
+    team_entries=$(printf '%s\n' "$pref_out" | grep -c 'teamID' || true)
+    break
+  fi
+done
+if [[ -n $team_entries ]]; then
+  printf '%s team entries known to Xcode\n' "$team_entries"
+else
+  printf '%s\n' 'No team list in Xcode preferences. Confirm in Xcode > Settings > Accounts.'
+fi
