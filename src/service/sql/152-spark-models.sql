@@ -39,7 +39,7 @@ BEGIN
   FOREACH t IN ARRAY ARRAY['spark_operations','spark_inputs','spark_profiles','spark_pins'] LOOP
     EXECUTE format('CREATE TRIGGER recovery_write_barrier BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON birbcrew_ts.%I
       FOR EACH STATEMENT EXECUTE FUNCTION birbcrew_ts.require_active_installation()',t);
-    EXECUTE format('CREATE TRIGGER maintenance_barrier BEFORE INSERT OR UPDATE OR DELETE ON birbcrew_ts.%I
+    EXECUTE format('CREATE TRIGGER maintenance_barrier BEFORE INSERT ON birbcrew_ts.%I
       FOR EACH STATEMENT EXECUTE FUNCTION birbcrew_ts.require_maintenance_admission()',t);
   END LOOP;
 END $$;
@@ -62,9 +62,9 @@ CREATE TRIGGER recovery_write_barrier BEFORE INSERT OR UPDATE OR DELETE OR TRUNC
   FOR EACH STATEMENT EXECUTE FUNCTION birbcrew_ts.require_active_installation();
 CREATE TRIGGER recovery_write_barrier BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON birbcrew_ts.spark_turns
   FOR EACH STATEMENT EXECUTE FUNCTION birbcrew_ts.require_active_installation();
-CREATE TRIGGER maintenance_barrier BEFORE INSERT OR UPDATE OR DELETE ON birbcrew_ts.spark_chats
+CREATE TRIGGER maintenance_barrier BEFORE INSERT ON birbcrew_ts.spark_chats
   FOR EACH STATEMENT EXECUTE FUNCTION birbcrew_ts.require_maintenance_admission();
-CREATE TRIGGER maintenance_barrier BEFORE INSERT OR UPDATE OR DELETE ON birbcrew_ts.spark_turns
+CREATE TRIGGER maintenance_barrier BEFORE INSERT ON birbcrew_ts.spark_turns
   FOR EACH STATEMENT EXECUTE FUNCTION birbcrew_ts.require_maintenance_admission();
 
 -- The paired-device schema stores owner IDs on devices. Delete retained Spark

@@ -27,6 +27,8 @@ export async function sweepSpark(store:MemberStore) {
 }
 export async function dispatchSpark(store:MemberStore,image:ImageAdapter,llama:ReturnType<typeof openSparkLlama>,signal:AbortSignal) {
   const op=await store.transaction(async db=>{
+    const admission=await db.query("SELECT 1 FROM birbcrew_ts.installation_maintenance WHERE singleton AND phase='open' FOR SHARE");
+    if(!admission.rowCount)return;
     const {rows:[r]}=await db.query(`WITH candidate AS (SELECT worker_id FROM birbcrew_ts.spark_operations
       WHERE ((state IN ('queued','running') AND deadline>now()) OR ack_pending)
       AND (lease_until IS NULL OR lease_until<now()) ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED)
@@ -49,10 +51,15 @@ export async function dispatchSpark(store:MemberStore,image:ImageAdapter,llama:R
   const deadline=op.deadline.getTime()-Date.now();
   if(deadline<=0)return true;
   const bounded=AbortSignal.any([signal,AbortSignal.timeout(deadline)]);
-  // Repeated PUT recovers a lost acceptance through the worker's durable digest receipt.
   const cancelled=isChat && (await store.pool.query("SELECT cancelled FROM birbcrew_ts.spark_turns WHERE owner_id=$1 AND id=$2",[op.owner_id,op.id])).rows[0]?.cancelled;
-  const status=cancelled?await llama.cancel(op.worker_id,bounded):isChat?await llama.submit(op.worker_id,op.request.messages,bounded):await image.submit(op.worker_id,{model:op.model,operation:op.request.operation,prompt:op.request.prompt,
-    size:op.size,steps:op.steps,seed:Number(op.seed),inputs:op.inputs},bounded);
+  // Poll before sending bytes. The worker refuses conflicting digests and never
+  // dispatches an existing UUID again, even after losing its acceptance reply.
+  let status=cancelled?await llama.cancel(op.worker_id,bounded):await adapter.status(op.worker_id,bounded);
+  if(!cancelled && status.kind==="error" && status.error.code==="native-failure"){
+    status=isChat?await llama.submit(op.worker_id,op.request.messages,bounded)
+      :await image.submit(op.worker_id,{model:op.model,operation:op.request.operation,prompt:op.request.prompt,
+        size:op.size,steps:op.steps,seed:Number(op.seed),inputs:op.inputs},bounded);
+  }
   let terminal:string|null=null;
   let bytes:Buffer|null=null;
   let answer:string|null=null;

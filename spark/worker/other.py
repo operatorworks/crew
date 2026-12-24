@@ -1,4 +1,5 @@
 import json
+import re
 from pathlib import Path
 import subprocess
 import time
@@ -41,6 +42,11 @@ def chat(r):
                     with urllib.request.urlopen('http://127.0.0.1:8188/health',timeout=2) as res:
                         if res.status==200:break
                 except OSError:time.sleep(.5)
+            with (STATE/'backend.log').open('rb') as backend:
+                startup=backend.read(2 << 20)
+            offload=re.search(rb'offloaded (\d+)/(\d+) layers to GPU',startup)
+            if not offload or int(offload[1])==0 or offload[1]!=offload[2]:
+                raise RuntimeError('full GPU offload required')
             prompt=post('/apply-template',{'messages':r['messages']})['prompt']
             tokens=post('/tokenize',{'content':prompt,'add_special':True})['tokens']
             if len(tokens)+512>8192:raise ValueError('context overflow')

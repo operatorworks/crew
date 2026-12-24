@@ -63,6 +63,11 @@ async function settleRestoredState(db:PoolClient,activate:()=>Promise<boolean>,r
  await db.query(`SELECT 1 FROM birbcrew_ts.conversations WHERE conversation_id IN
   (SELECT conversation_id FROM birbcrew_ts.tool_grants WHERE revoked_at IS NULL) ORDER BY conversation_id FOR UPDATE`);
  if(!await activate()) return;
+ // The restored snapshot cannot establish the fate of a remote execution.
+ // Preserve completed results and let the new dispatcher qualify its own profiles.
+ await db.query("UPDATE birbcrew_ts.spark_operations SET state='indeterminate',reserved=0,lease=NULL,lease_until=NULL WHERE state IN ('queued','running')");
+ await db.query("UPDATE birbcrew_ts.spark_operations SET ack_pending=false WHERE ack_pending");
+ await db.query("DELETE FROM birbcrew_ts.spark_profiles");
  // A backup must never resurrect a device or invitation revoked after capture.
  await db.query("UPDATE birbcrew_ts.devices SET revoked_at=coalesce(revoked_at,clock_timestamp())");
  await db.query("UPDATE birbcrew_ts.device_push_registrations SET active=false,token=NULL,disabled_at=coalesce(disabled_at,clock_timestamp())");

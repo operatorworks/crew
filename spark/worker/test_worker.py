@@ -54,6 +54,22 @@ class WorkerTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.worker.decode(frame(model,images)[:-1]+b'x')
 
+    def test_restart_preserves_unacknowledged_result_and_fences_ambiguous_child(self):
+        self.worker.ROOT=Path(self.temp.name)
+        self.worker.recover_journal()
+        with self.worker.db() as conn:
+            for state in ('running','accepted','succeeded'):
+                conn.execute("INSERT INTO ops(id,digest,state,deadline,body,result) VALUES(?,X'AB',?,999,X'AB',?)",
+                             (state,state,b'result' if state=='succeeded' else None))
+        abandoned=self.worker.ROOT/'run-abandoned'
+        abandoned.mkdir()
+        self.worker.recover_journal()
+        self.worker.recover_journal()
+        with self.worker.db() as conn:
+            self.assertEqual([tuple(row) for row in conn.execute('SELECT state,body,result FROM ops ORDER BY id')],[
+                ('accepted',bytes.fromhex('ab'),None),('indeterminate',None,None),('succeeded',bytes.fromhex('ab'),b'result')])
+        self.assertFalse(abandoned.exists())
+
     def test_account_socket_serializes_identical_and_conflicting_puts(self):
         import socketserver
         self.worker.ROOT=Path(self.temp.name)

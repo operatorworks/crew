@@ -33,7 +33,8 @@ def graph_for(r):
         for i,source in enumerate(sources,1):
             graph['4']['inputs']['images.image_'+str(i)]=source
         del graph['5']
-        graph['7']['class_type']='EmptyLatentImage'
+        del graph['7']
+        graph['8']['inputs']['latent_image']=['4',2]
         graph['8']['inputs'].update(model=['1',0],negative=['4',1],cfg=4.0,sampler_name='euler')
         return graph
     if model != 'klein-4b':

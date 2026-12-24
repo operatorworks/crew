@@ -92,7 +92,7 @@ def headroom():
 
 
 def execute(row, conn):
-    with open(os.environ['OP_SPARK_GPU_LOCK'], 'a+b') as lease:
+    with open(os.environ['OP_SPARK_GPU_LOCK'], 'r+b') as lease:
         try:
             fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -187,10 +187,10 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def reply(self, status, value):
-        is_png=isinstance(value,bytes)
-        payload=value if is_png else json.dumps(value).encode()
+        is_result=isinstance(value,bytes)
+        payload=value if is_result else json.dumps(value).encode()
         self.send_response(status)
-        self.send_header('Content-Type','image/png' if is_png else 'application/json')
+        self.send_header('Content-Type','application/octet-stream' if is_result else 'application/json')
         self.send_header('Content-Length',str(len(payload)))
         self.end_headers()
         self.wfile.write(payload)
@@ -263,6 +263,15 @@ class Handler(BaseHTTPRequestHandler):
     do_PUT=do_GET=do_POST=dispatch
 
 
+def recover_journal():
+    conn=db()
+    conn.execute(CREATE_JOURNAL)
+    conn.execute("UPDATE ops SET state='indeterminate',body=NULL,terminal=? WHERE state='running'",(time.time(),))
+    conn.close()
+    for old in ROOT.glob('run-*'):
+        shutil.rmtree(old)
+
+
 if __name__=='__main__':
     os.umask(0o077)
     ROOT.mkdir(mode=0o700,parents=True,exist_ok=True)
@@ -277,12 +286,7 @@ if __name__=='__main__':
             manifests[model]=json.loads(manifest.read_text())
             verify(MODEL_ROOT,model,manifests[model])
             verified.add(model)
-    conn=db()
-    conn.execute(CREATE_JOURNAL)
-    conn.execute("UPDATE ops SET state='indeterminate',body=NULL,terminal=? WHERE state='running'",(time.time(),))
-    conn.close()
-    for old in ROOT.glob('run-*'):
-        shutil.rmtree(old)
+    recover_journal()
     sock=ROOT/'worker.sock'
     sock.unlink(missing_ok=True)
     with socketserver.UnixStreamServer(str(sock),Handler) as listener:

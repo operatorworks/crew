@@ -10,7 +10,7 @@ import time
 from urllib.parse import urlencode
 from urllib.request import build_opener, HTTPRedirectHandler, ProxyHandler, Request
 
-from PIL import Image, ImageStat
+from PIL import Image, ImageOps, ImageStat
 import yaml
 
 from components import REGISTRY
@@ -48,6 +48,14 @@ def cuda():
 
 def execute(probe=False):
     request = json.loads((STATE / 'request.json').read_bytes())
+    if request['model']=='qwen-image-21' and request['frames']:
+        # The native node derives the target aspect ratio from its first reference.
+        # Fit that reference into the requested square while preserving its shape.
+        first=STATE/'input'/'source1.png'
+        with Image.open(first, formats=['PNG']) as source:
+            size=request['size']
+            square=ImageOps.pad(source.convert('RGB'), (size, size), color='white')
+        square.save(first, format='PNG')
     graph = graph_for(request)
     paths = {}
     for file, role in REGISTRY[request['model']]['files'].items():
