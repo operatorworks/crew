@@ -28,7 +28,7 @@ Push delivery needs the server's optional [APNs worker](../../docs/notifications
 
 The Mac UI verifier signs its fixture app ad hoc without an Apple profile. It temporarily omits the restricted APNs entitlement, retains App Sandbox and networking, records both entitlement digests, and restores the normal generated file on success or failure. These UI checks qualify the fixture app. Signed push delivery requires separate profile-managed builds.
 
-On a Mac with Swift 6.2 or later selected:
+On a Mac with Swift 6.2.x selected:
 
 ```sh
 scripts/test-apple-core
