@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {recordExecution} from './receipt.mjs';
 import {randomUUID,createHash} from 'node:crypto';
 import {mkdir,writeFile,readFile} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -63,6 +64,7 @@ assert isinstance(ret.value.op,ast.Add if sys.argv[2]=='0' else ast.Sub)
 assert [ret.value.left.id,ret.value.right.id]==[a.arg for a in fn.args.args]
 `,name,String(i)],{input:turn.assistant,encoding:'utf8',timeout:5000});
     assert.equal(parser.status,0,'assistant AST did not match the requested function');
+    await recordExecution({directory:evidence,model,id:body.id,output:sha(turn.assistant),caseId:i?'code-subtract':'code-add',verdict:'ast-confirmed'});
   }
   const transcript=await (await call(url)).json();
   assert.deepEqual(transcript.turns.map(t=>t.user),texts);
@@ -106,6 +108,7 @@ async function imageCase(caseId,prompt,inputIds,verdict){
   const reader=createInterface({input:process.stdin,output:process.stdout});
   try{assert.equal(await reader.question('Enter '+verdict+' to accept: ',{signal:AbortSignal.timeout(120000)}),verdict);}
   finally{reader.close();}
+  await recordExecution({directory:evidence,model,id:requestId,output:digest,caseId,verdict});
   await save(caseId+'.json',JSON.stringify({status,inputIds,caseId,digest,verdict}));
   return png;
 }

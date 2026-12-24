@@ -17,3 +17,17 @@ test("Spark live entry refuses before loading dependencies or creating evidence"
   }
   assert.deepEqual((await readdir(dir)).sort(),["entry.mjs","paired.mjs"]);
 });
+
+test("shareable Spark receipt excludes private fields and rejects a non-digest component",async()=>{
+  // @ts-expect-error Private operator module is JavaScript.
+  const {projectReceipt}=await import("../../spark/live/receipt.mjs");
+  const secret="private-sentinel";
+  const digest="a".repeat(64),revision="b".repeat(40);
+  const row={model:"z-image-turbo",steps:8,size:512,seed:42,worker_id:secret};
+  const measurement={model:row.model,opened:[digest],inputs:[],seconds:1,minimumAvailable:5,
+    before:{MemAvailable:10,SwapFree:2},after:{MemAvailable:10,SwapFree:2},backend:secret};
+  const source={crew:revision,switchboard:revision,runtime:digest,manifest:digest,workflow:digest,origin:secret};
+  const receipt=projectReceipt(row,measurement,source,digest,"red-cup","red-cup-confirmed");
+  assert.ok(!JSON.stringify(receipt).includes(secret));
+  assert.throws(()=>projectReceipt(row,{...measurement,opened:[secret]},source,digest,"red-cup","red-cup-confirmed"));
+});
