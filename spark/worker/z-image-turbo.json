@@ -1,0 +1,29 @@
+[
+  {
+    "model": "z-image-turbo",
+    "role": "encoder",
+    "file": "FooFoo/qwen3-4b-heretic-zimage-v2-merged/qwen3_4b_heretic_zimage_v2.safetensors",
+    "repo": "FooFoo/qwen3-4b-heretic-zimage-v2-merged",
+    "revision": "3acd7e93e3d928a32f77fd8434a477c0de6bd69f",
+    "bytes": 8044982048,
+    "sha256": "7c112599011a0e4290d451745833bb7103c757466dec3daf431a490ed2dfbe80"
+  },
+  {
+    "model": "z-image-turbo",
+    "role": "vae",
+    "file": "Comfy-Org/Z-Image-Turbo/split_files/vae/ae.safetensors",
+    "repo": "Comfy-Org/Z-Image-Turbo",
+    "revision": "6fc90a3b1b653e935a0d175e260736de25b84df5",
+    "bytes": 335304388,
+    "sha256": "afc8e28272cd15db3919bacdb6918ce9c1ed22e96cb12c4d5ed0fba823529e38"
+  },
+  {
+    "model": "z-image-turbo",
+    "role": "transformer",
+    "file": "Comfy-Org/Z-Image-Turbo/split_files/diffusion_models/z_image_turbo_bf16.safetensors",
+    "repo": "Comfy-Org/Z-Image-Turbo",
+    "revision": "6fc90a3b1b653e935a0d175e260736de25b84df5",
+    "bytes": 12309866400,
+    "sha256": "2407613050b809ffdff18a4ac99af83ea6b95443ecebdf80e064a79c825574a6"
+  }
+]

@@ -29,20 +29,34 @@ case "$platform" in
 esac
 
 if [[ $(uname -s) != Darwin ]]; then
-  printf '%s\n' 'Apple app verification requires macOS with Xcode 26.2; no Xcode build ran.' >&2
+  printf '%s\n' 'Apple app verification requires macOS with Xcode 26.2 or later; no Xcode build ran.' >&2
   exit 1
 fi
 for tool in xcodebuild xcodegen xcrun; do
   command -v "$tool" >/dev/null || { printf 'Missing required Apple tool: %s\n' "$tool" >&2; exit 1; }
 done
 xcode_version=$(xcodebuild -version)
-if [[ ${xcode_version%%$'\n'*} != 'Xcode 26.2' ]]; then
-  printf '%s\n' 'Select Xcode 26.2 using DEVELOPER_DIR before running this verifier.' >&2
-  exit 1
-fi
+check_version() {
+  python3 - "$@" <<'PYTHON'
+import re
+import sys
+
+tool, minimum, version = sys.argv[1:]
+if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", version) or (
+    tuple(map(int, version.split("."))) < tuple(map(int, minimum.split(".")))
+):
+    sys.exit(f"{tool} {minimum} or later is required (found: {version}).")
+PYTHON
+}
+
+xcode_line=${xcode_version%%$'\n'*}
+[[ $xcode_line == 'Xcode '* ]] || { printf '%s\n' 'Unable to identify Xcode version.' >&2; exit 1; }
+check_version Xcode 26.2 "${xcode_line#Xcode }"
 swift_version=$(xcrun swift --version)
-if [[ ! $swift_version =~ Swift\ version\ 6\.2([.[:space:]]|$) ]]; then
-  printf '%s\n' 'The selected Xcode must provide Swift 6.2.' >&2
+if [[ $swift_version =~ Swift\ version\ ([^[:space:]]+) ]]; then
+  check_version Swift 6.2 "${BASH_REMATCH[1]}"
+else
+  printf '%s\n' 'Unable to identify Swift version. Swift 6.2 or later is required.' >&2
   exit 1
 fi
 

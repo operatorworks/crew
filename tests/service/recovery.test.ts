@@ -220,6 +220,9 @@ test('real PostgreSQL archive restores mappings, checkpoint, committed replay an
  const turn=await t.store.beginTurn(request);assert.equal(turn.kind,'start');
  await t.store.commitTurn({...key,requestId:request.requestId,token:turn.token,reply:'recorded',checkpoint:{version:1,engine:'pi',state:{fixture:'retained'}}});
  const pending={...key,requestId:randomUUID(),text:'pending fixture'};await t.store.beginTurn(pending);
+ const sparkId=randomUUID();
+ await t.pool.query("INSERT INTO birbcrew_ts.spark_operations(owner_id,id,request_hash,model,state,seed,size,steps) VALUES('owner',$1,'fixture','z-image-turbo','running',42,512,8)",[sparkId]);
+ await t.pool.query("INSERT INTO birbcrew_ts.spark_profiles VALUES('z-image-turbo',ARRAY[512],8,8,now()+interval '1 hour')");
  const sourceUrl=new URL(url!);sourceUrl.pathname='/'+t.name;
  await t.recovery.capture(t.bundle,pins,{...t.hooks,snapshot:async dir=>{
   const artifacts=await t.hooks.snapshot(dir);
@@ -252,6 +255,8 @@ test('real PostgreSQL archive restores mappings, checkpoint, committed replay an
  assert.equal(manifest.inventory.audit_events,audit.length);
  await recovery.resume(t.hooks,manifest);
  assert.equal(await new DeviceAuth(store).validForStream(device.header),false,'restore never reactivates a captured bearer');
+ assert.deepEqual((await restored.query('SELECT state,reserved,ack_pending FROM birbcrew_ts.spark_operations WHERE id=$1',[sparkId])).rows,[{state:'indeterminate',reserved:0,ack_pending:false}]);
+ assert.equal((await restored.query('SELECT model FROM birbcrew_ts.spark_profiles')).rowCount,0);
  const push=(await restored.query('SELECT active,token,generation::int FROM birbcrew_ts.device_push_registrations WHERE device_id=$1',[device.deviceId])).rows[0];
  assert.deepEqual(push,{active:false,token:null,generation:1},'restore erases captured APNs tokens and preserves their generation tombstones');
  assert.deepEqual((await restored.query('SELECT status,token,lease_id FROM birbcrew_ts.job_notification_deliveries')).rows,[{status:'cancelled',token:null,lease_id:null}]);

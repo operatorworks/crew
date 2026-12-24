@@ -11,8 +11,10 @@ settings:
   configs:
     Debug:
       CREW_APNS_ENVIRONMENT: development
+      CREW_APNS_ENTITLEMENT: development
     Release:
       CREW_APNS_ENVIRONMENT: production
+      CREW_APNS_ENTITLEMENT: production
 packages:
   CrewKit:
     path: CrewKit
@@ -52,7 +54,11 @@ targets:
     platform: iOS
     deploymentTarget: "26.0"
     sources:
-      - iOS
+      - path: iOS
+        excludes:
+          - PrivacyInfo.xcprivacy
+      - path: iOS/PrivacyInfo.xcprivacy
+        buildPhase: resources
       - Shared
       - path: ../../tests/fixtures/jobs/native.json
         buildPhase: resources
@@ -60,13 +66,25 @@ targets:
       path: .generated/CrewIOS-Info.plist
       properties:
         CFBundleDisplayName: Crew
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        ITSAppUsesNonExemptEncryption: false
         UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
         NSLocalNetworkUsageDescription: Connect to your Crew server on your network.
         CrewAPNSEnvironment: $(CREW_APNS_ENVIRONMENT)
     entitlements:
       path: .generated/CrewIOS.entitlements
       properties:
-        aps-environment: $(CREW_APNS_ENVIRONMENT)
+        aps-environment: $(CREW_APNS_ENTITLEMENT)
     dependencies:
       - package: CrewKit
         product: CrewCore
@@ -77,6 +95,11 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.birbcrew.CrewIOS
         TARGETED_DEVICE_FAMILY: "1,2"
         SUPPORTS_MACCATALYST: "NO"
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: $(CREW_APPLE_TEAM_ID)
   CrewMacUITests:
     type: bundle.ui-testing
     platform: macOS

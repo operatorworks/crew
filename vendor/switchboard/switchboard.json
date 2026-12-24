@@ -1,12 +1,12 @@
 {
   "name": "@operatorworks/switchboard",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "sourceRepository": "https://github.com/operatorworks/switchboard",
-  "sourceRevision": "55e04a1d255ce4d5acf6302a900f57e0bb718b70",
-  "sourceTree": "4c7455e784f0258faefbbc67d9d6f94c28b9880a",
-  "artifact": "switchboard-55e04a1d255ce4d5acf6302a900f57e0bb718b70.tgz",
-  "sha256": "b473a6eaa3235d37107ce572efc9c9f7a7a0cfaa8958495fa3d01fee86222eee",
-  "integrity": "sha512-DdIYbpHkbMIEXWf1Qg43lzgu6GXYxtUphJCJqdr/fIfwVIKn0hC4zq4r7DK7dFCSMz4RCRXXTBp5dd47LcH8Kg==",
+  "sourceRevision": "1cc0882ae8c8288a712f3d5333c56e847263c461",
+  "sourceTree": "bfef1b0b3c838cbc89c94cdfd3d6e419548866d0",
+  "artifact": "switchboard-1cc0882ae8c8288a712f3d5333c56e847263c461.tgz",
+  "sha256": "028e283aec332873389a98ccdbbeb511226bd8be7b8b81a5debe9adf2068aa66",
+  "integrity": "sha512-YSM2HLpsvzJup+oEbmhbG47cQMO+RO7GJWwGMzzWszvWCJUuh8YgWCT39WNWcqesSNG7hKTKpLqXrUxKBv5P6g==",
   "license": "MIT",
   "notices": [
     "LICENSE",
@@ -14,5 +14,5 @@
     "licenses/codex-APACHE-2.0.txt",
     "licenses/codex-NOTICE.txt"
   ],
-  "builtFrom": "Switchboard merged PR #84; retained Node 24.22.3 / npm 11.19.1 candidate archive"
+  "builtFrom": "Spark worker adapters; retained Node 24.22.3 / npm 11.19.1 archive"
 }

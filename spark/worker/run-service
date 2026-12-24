@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Start only this deployment's user services. The operator supplies private
+# environment files containing service-specific credentials.
+set -euo pipefail
+umask 077
+dir=$(cd "$(dirname "$0")" && pwd)
+name=${OP_SPARK_SERVICE_NAME:-crew-spark}
+[[ "$name" =~ ^[a-zA-Z0-9][a-zA-Z0-9-]{0,48}$ ]]
+case "${1:-}" in
+  worker) command=(/usr/bin/python3 -BS "$dir/supervisor.py");;
+  proxy) command=("$(command -v node)" "$dir/proxy.mjs");;
+  dispatcher) command=("$(command -v node)" "$dir/../../src/service/spark-dispatcher.ts");;
+  *) echo 'Select worker, proxy or dispatcher.' >&2; exit 2;;
+esac
+config=${OP_SPARK_SERVICE_CONFIG:?}
+[[ -f "$config" && ! -L "$config" && -O "$config" && $(stat -c %a "$config") == 600 ]]
+exec systemd-run --user --unit="$name-$1" --property=Type=exec --property=Restart=on-failure \
+  --property=RestartSec=5 --property=KillMode=control-group --property=UMask=0077 \
+  --property="EnvironmentFile=$config" --working-directory="$dir/../.." "${command[@]}"

@@ -12,7 +12,11 @@ public struct CrewRootView: View {
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var sizeClass
     #endif
-    private enum Sheet: String, Identifiable { case settings, agent, job, notifications; var id: String { rawValue } }
+    private enum Sheet: String, Identifiable { case settings, agent, job, notifications
+        #if os(iOS)
+        case images, code
+        #endif
+        var id: String { rawValue } }
     public init(workspace: CrewWorkspace, preferences: UserDefaults = .standard) { self.workspace = workspace; self.preferences = preferences }
     public var body: some View {
         Group {
@@ -27,6 +31,10 @@ public struct CrewRootView: View {
         }
         .sheet(item: $sheet) { item in
             switch item {
+            #if os(iOS)
+            case .code: CrewCodeView(workspace: workspace)
+            case .images: CrewImagesView(workspace: workspace)
+            #endif
             case .settings: CrewSettingsView(workspace: workspace, preferences: preferences)
             case .notifications: CrewNotificationsView(workspace: workspace)
             case .agent: CrewAgentForm(workspace: workspace)
@@ -57,6 +65,10 @@ public struct CrewRootView: View {
     private var sidebar: some View {
         List {
             Section {
+                #if os(iOS)
+                Button("Code conversation", systemImage: "chevron.left.forwardslash.chevron.right") { sheet = .code }
+                Button("Images", systemImage: "photo") { sheet = .images }
+                #endif
                 Button("Updates (\(workspace.notificationInbox?.unreadCount ?? 0) unread)", systemImage: "bell") { sheet = .notifications }
                     .accessibilityIdentifier("notification-inbox")
                 if let notice = workspace.notificationNotice { Text(verbatim: notice).font(.caption).foregroundStyle(.secondary) }

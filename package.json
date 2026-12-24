@@ -16,7 +16,7 @@
   "scripts": {
     "build": "npm run build:client && scripts/build-native && npm run typecheck",
     "typecheck": "node scripts/check-deskhand-boundary-imports.mjs && tsc --noEmit",
-    "check": "npm run build:client && npm run typecheck && npm run check:openapi && npm run test:deskhand && npm run test:client",
+    "check": "npm run build:client && npm run typecheck && npm run check:openapi && npm run test:deskhand && npm run test:client && node --test tests/service/spark-opt-in.test.ts",
     "test": "node --test tests/fixtures/engines/artifacts.test.ts tests/fixtures/engines/consumer.test.mjs tests/fixtures/engines/codex/qualification.test.ts tests/fixtures/engines/pi/confinement.test.ts tests/fixtures/engines/claude/confinement.test.ts tests/service/temporal-config.test.ts tests/service/gateway-auth.test.ts tests/service/live-go-policy.test.ts tests/service/live-go-skip.test.ts",
     "gateway": "node src/service/gateway.ts",
     "members": "node src/service/cli.ts",
@@ -85,7 +85,9 @@
     "test:runtime:publication-cold": "node tests/proof/candidate-allocator-local.mts --publication-cold",
     "test:runtime:broker-state": "node tests/proof/broker-state-local.mts",
     "test:runtime:broker-scope": "node tests/proof/broker-scope-local.mts",
-    "test:live:go": "DD_TRACE_ENABLED=false DD_REMOTE_CONFIGURATION_ENABLED=false DD_INSTRUMENTATION_TELEMETRY_ENABLED=false node tests/proof/live-go-coding.mts"
+    "test:live:go": "DD_TRACE_ENABLED=false DD_REMOTE_CONFIGURATION_ENABLED=false DD_INSTRUMENTATION_TELEMETRY_ENABLED=false node tests/proof/live-go-coding.mts",
+    "spark-dispatcher": "node src/service/spark-dispatcher.ts",
+    "test:spark-live": "node spark/live/entry.mjs"
   },
   "dependencies": {
     "@ag-ui/claude-agent-sdk": "file:vendor/ag-ui/claude-agent-sdk-0.0.8.tgz",
@@ -112,7 +114,7 @@
     "@opentelemetry/otlp-exporter-base": "file:vendor/opentelemetry/opentelemetry-otlp-exporter-base-0.208.0-crew.1.tgz",
     "@opentelemetry/resources": "2.2.0",
     "@opentelemetry/sdk-trace-base": "2.2.0",
-    "@operatorworks/switchboard": "file:vendor/switchboard/switchboard-55e04a1d255ce4d5acf6302a900f57e0bb718b70.tgz",
+    "@operatorworks/switchboard": "file:vendor/switchboard/switchboard-1cc0882ae8c8288a712f3d5333c56e847263c461.tgz",
     "@temporalio/activity": "1.25.0",
     "@temporalio/client": "1.25.0",
     "@temporalio/common": "1.25.0",
@@ -120,6 +122,7 @@
     "@temporalio/workflow": "1.25.0",
     "pg": "8.23.1",
     "rxjs": "7.8.1",
+    "sharp": "0.35.6",
     "yaml": "2.9.0",
     "zod": "4.4.3"
   },

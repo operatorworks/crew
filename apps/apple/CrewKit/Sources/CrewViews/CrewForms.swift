@@ -16,11 +16,11 @@ struct CrewAgentForm: View {
                 Text("Pi").foregroundStyle(.secondary)
                 Picker("Model", selection: $profile) {
                     Text("Choose a model").tag("")
-                    ForEach(workspace.models.filter { $0.readiness == .ready }, id: \.profileId) { model in
+                    ForEach(workspace.models.filter { $0.engine == .pi && $0.readiness == .ready }, id: \.profileId) { model in
                         Text(model.modelId == .glm5_3 ? "GLM 5.3" : "GLM 5.3 Flash").tag(model.profileId)
                     }
                 }
-                if workspace.models.allSatisfy({ $0.readiness != .ready }) { Text("No coding model is ready on this server.").foregroundStyle(.secondary) }
+                if workspace.models.allSatisfy({ $0.engine != .pi || $0.readiness != .ready }) { Text("No coding model is ready on this server.").foregroundStyle(.secondary) }
                 Section("Instructions") {
                     TextEditor(text: $instructions).frame(minHeight: 150).autocorrectionDisabled().accessibilityIdentifier("agent-instructions")
                     Text("Saved with the agent. Each job keeps the instructions it started with.").font(.caption).foregroundStyle(.secondary)
@@ -35,10 +35,10 @@ struct CrewAgentForm: View {
                         let result = await workspace.createAgent(name: name, instructions: instructions, profile: profile)
                         if result != .invalid { dismiss() }
                     } }
-                        .disabled(workspace.busy || name.isEmpty || !workspace.models.contains { $0.profileId == profile && $0.readiness == .ready }).accessibilityIdentifier("confirm-create-agent")
+                        .disabled(workspace.busy || name.isEmpty || !workspace.models.contains { $0.profileId == profile && $0.engine == .pi && $0.readiness == .ready }).accessibilityIdentifier("confirm-create-agent")
                 }
             }
-            .task { profile = workspace.models.first(where: { $0.readiness == .ready })?.profileId ?? "" }
+            .task { profile = workspace.models.first(where: { $0.engine == .pi && $0.readiness == .ready })?.profileId ?? "" }
         }.frame(idealWidth: 520, idealHeight: 600)
     }
 }
@@ -49,7 +49,7 @@ struct CrewJobForm: View {
     @State private var member = ""
     @State private var text = ""
     private var available: [Components.Schemas.Member] {
-        workspace.members.filter { member in member.engine == .pi && workspace.models.contains { $0.profileId == member.profile && $0.readiness == .ready } }
+        workspace.members.filter { member in member.engine == .pi && workspace.models.contains { $0.profileId == member.profile && $0.engine == .pi && $0.readiness == .ready } }
     }
     var body: some View {
         NavigationStack {

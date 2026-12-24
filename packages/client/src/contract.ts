@@ -1,3 +1,5 @@
+import { sparkRoutes, codeRoutes } from "./spark.ts";
+export * from "./spark.ts";
 import { z } from "zod";
 import { utf8Text, jobRoutes } from "./jobs.ts";
 import { deviceRoutes } from "./devices.ts";
@@ -628,7 +630,7 @@ export type Capabilities = z.infer<typeof capabilitiesSchema>;
 export type Health = z.infer<typeof healthSchema>;
 
 export const routes = {
-  ...jobRoutes, ...deviceRoutes, ...modelRoutes, ...notificationRoutes,
+  ...codeRoutes, ...sparkRoutes, ...jobRoutes, ...deviceRoutes, ...modelRoutes, ...notificationRoutes,
   capabilities: {
     method: "GET",
     path: "/v1/capabilities",

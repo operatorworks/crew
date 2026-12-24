@@ -6755,12 +6755,14 @@ extension Components {
             /// - Remark: Generated from `#/components/schemas/QualifiedModel/engine`.
             @frozen public enum EnginePayload: String, Codable, Hashable, Sendable, CaseIterable {
                 case pi = "pi"
+                case llama_cpp = "llama.cpp"
             }
             /// - Remark: Generated from `#/components/schemas/QualifiedModel/engine`.
             public var engine: Components.Schemas.QualifiedModel.EnginePayload
             /// - Remark: Generated from `#/components/schemas/QualifiedModel/provider`.
             @frozen public enum ProviderPayload: String, Codable, Hashable, Sendable, CaseIterable {
                 case opencodeGo = "opencode-go"
+                case sparkLocal = "spark-local"
             }
             /// - Remark: Generated from `#/components/schemas/QualifiedModel/provider`.
             public var provider: Components.Schemas.QualifiedModel.ProviderPayload
@@ -6768,6 +6770,7 @@ extension Components {
             @frozen public enum ModelIdPayload: String, Codable, Hashable, Sendable, CaseIterable {
                 case glm5_3 = "glm-5.3"
                 case glm5_3Flash = "glm-5.3-flash"
+                case qwen4Code = "qwen4-code"
             }
             /// - Remark: Generated from `#/components/schemas/QualifiedModel/modelId`.
             public var modelId: Components.Schemas.QualifiedModel.ModelIdPayload
@@ -7720,6 +7723,746 @@ extension Components {
                     "profile",
                     "instructions",
                     "instructionPacks"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/createCodeConversation_body`.
+        public struct CreateCodeConversationBody: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/createCodeConversation_body/id`.
+            public var id: Swift.String
+            /// - Remark: Generated from `#/components/schemas/createCodeConversation_body/profile`.
+            @frozen public enum ProfilePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case sparkQwen4Code = "spark-qwen4-code"
+            }
+            /// - Remark: Generated from `#/components/schemas/createCodeConversation_body/profile`.
+            public var profile: Components.Schemas.CreateCodeConversationBody.ProfilePayload
+            /// Creates a new `CreateCodeConversationBody`.
+            ///
+            /// - Parameters:
+            ///   - id:
+            ///   - profile:
+            public init(
+                id: Swift.String,
+                profile: Components.Schemas.CreateCodeConversationBody.ProfilePayload
+            ) {
+                self.id = id
+                self.profile = profile
+            }
+            public enum CodingKeys: String, CodingKey {
+                case id
+                case profile
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.id = try container.decode(
+                    Swift.String.self,
+                    forKey: .id
+                )
+                self.profile = try container.decode(
+                    Components.Schemas.CreateCodeConversationBody.ProfilePayload.self,
+                    forKey: .profile
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "id",
+                    "profile"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/createCodeConversation_response`.
+        public struct CreateCodeConversationResponse: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/createCodeConversation_response/id`.
+            public var id: Swift.String
+            /// - Remark: Generated from `#/components/schemas/createCodeConversation_response/profile`.
+            @frozen public enum ProfilePayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case sparkQwen4Code = "spark-qwen4-code"
+            }
+            /// - Remark: Generated from `#/components/schemas/createCodeConversation_response/profile`.
+            public var profile: Components.Schemas.CreateCodeConversationResponse.ProfilePayload
+            /// - Remark: Generated from `#/components/schemas/createCodeConversation_response/version`.
+            public var version: Swift.Int
+            /// - Remark: Generated from `#/components/schemas/createCodeConversation_response/expiresAt`.
+            public var expiresAt: Foundation.Date
+            /// Creates a new `CreateCodeConversationResponse`.
+            ///
+            /// - Parameters:
+            ///   - id:
+            ///   - profile:
+            ///   - version:
+            ///   - expiresAt:
+            public init(
+                id: Swift.String,
+                profile: Components.Schemas.CreateCodeConversationResponse.ProfilePayload,
+                version: Swift.Int,
+                expiresAt: Foundation.Date
+            ) {
+                self.id = id
+                self.profile = profile
+                self.version = version
+                self.expiresAt = expiresAt
+            }
+            public enum CodingKeys: String, CodingKey {
+                case id
+                case profile
+                case version
+                case expiresAt
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.id = try container.decode(
+                    Swift.String.self,
+                    forKey: .id
+                )
+                self.profile = try container.decode(
+                    Components.Schemas.CreateCodeConversationResponse.ProfilePayload.self,
+                    forKey: .profile
+                )
+                self.version = try container.decode(
+                    Swift.Int.self,
+                    forKey: .version
+                )
+                self.expiresAt = try container.decode(
+                    Foundation.Date.self,
+                    forKey: .expiresAt
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "id",
+                    "profile",
+                    "version",
+                    "expiresAt"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/listCodeConversations_response`.
+        public struct ListCodeConversationsResponse: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/listCodeConversations_response/conversations`.
+            public var conversations: [Components.Schemas.CreateCodeConversationResponse]
+            /// Creates a new `ListCodeConversationsResponse`.
+            ///
+            /// - Parameters:
+            ///   - conversations:
+            public init(conversations: [Components.Schemas.CreateCodeConversationResponse]) {
+                self.conversations = conversations
+            }
+            public enum CodingKeys: String, CodingKey {
+                case conversations
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.conversations = try container.decode(
+                    [Components.Schemas.CreateCodeConversationResponse].self,
+                    forKey: .conversations
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "conversations"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/codeConversation_response`.
+        public struct CodeConversationResponse: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/codeConversation_response/conversation`.
+            public var conversation: Components.Schemas.CreateCodeConversationResponse
+            /// - Remark: Generated from `#/components/schemas/codeConversation_response/turns`.
+            public var turns: [Components.Schemas.CreateCodeTurnResponse]
+            /// Creates a new `CodeConversationResponse`.
+            ///
+            /// - Parameters:
+            ///   - conversation:
+            ///   - turns:
+            public init(
+                conversation: Components.Schemas.CreateCodeConversationResponse,
+                turns: [Components.Schemas.CreateCodeTurnResponse]
+            ) {
+                self.conversation = conversation
+                self.turns = turns
+            }
+            public enum CodingKeys: String, CodingKey {
+                case conversation
+                case turns
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.conversation = try container.decode(
+                    Components.Schemas.CreateCodeConversationResponse.self,
+                    forKey: .conversation
+                )
+                self.turns = try container.decode(
+                    [Components.Schemas.CreateCodeTurnResponse].self,
+                    forKey: .turns
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "conversation",
+                    "turns"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/createCodeTurn_body`.
+        public struct CreateCodeTurnBody: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/createCodeTurn_body/id`.
+            public var id: Swift.String
+            /// - Remark: Generated from `#/components/schemas/createCodeTurn_body/version`.
+            public var version: Swift.Int
+            /// - Remark: Generated from `#/components/schemas/createCodeTurn_body/text`.
+            public var text: Swift.String
+            /// Creates a new `CreateCodeTurnBody`.
+            ///
+            /// - Parameters:
+            ///   - id:
+            ///   - version:
+            ///   - text:
+            public init(
+                id: Swift.String,
+                version: Swift.Int,
+                text: Swift.String
+            ) {
+                self.id = id
+                self.version = version
+                self.text = text
+            }
+            public enum CodingKeys: String, CodingKey {
+                case id
+                case version
+                case text
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.id = try container.decode(
+                    Swift.String.self,
+                    forKey: .id
+                )
+                self.version = try container.decode(
+                    Swift.Int.self,
+                    forKey: .version
+                )
+                self.text = try container.decode(
+                    Swift.String.self,
+                    forKey: .text
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "id",
+                    "version",
+                    "text"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/createCodeTurn_response`.
+        public struct CreateCodeTurnResponse: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/createCodeTurn_response/id`.
+            public var id: Swift.String
+            /// - Remark: Generated from `#/components/schemas/createCodeTurn_response/version`.
+            public var version: Swift.Int
+            /// - Remark: Generated from `#/components/schemas/createCodeTurn_response/user`.
+            public var user: Swift.String
+            /// - Remark: Generated from `#/components/schemas/createCodeTurn_response/assistant`.
+            public var assistant: Swift.String?
+            /// - Remark: Generated from `#/components/schemas/createCodeTurn_response/status`.
+            @frozen public enum StatusPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case queued = "queued"
+                case running = "running"
+                case succeeded = "succeeded"
+                case failed = "failed"
+                case cancelled = "cancelled"
+                case indeterminate = "indeterminate"
+                case expired = "expired"
+            }
+            /// - Remark: Generated from `#/components/schemas/createCodeTurn_response/status`.
+            public var status: Components.Schemas.CreateCodeTurnResponse.StatusPayload
+            /// Creates a new `CreateCodeTurnResponse`.
+            ///
+            /// - Parameters:
+            ///   - id:
+            ///   - version:
+            ///   - user:
+            ///   - assistant:
+            ///   - status:
+            public init(
+                id: Swift.String,
+                version: Swift.Int,
+                user: Swift.String,
+                assistant: Swift.String? = nil,
+                status: Components.Schemas.CreateCodeTurnResponse.StatusPayload
+            ) {
+                self.id = id
+                self.version = version
+                self.user = user
+                self.assistant = assistant
+                self.status = status
+            }
+            public enum CodingKeys: String, CodingKey {
+                case id
+                case version
+                case user
+                case assistant
+                case status
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.id = try container.decode(
+                    Swift.String.self,
+                    forKey: .id
+                )
+                self.version = try container.decode(
+                    Swift.Int.self,
+                    forKey: .version
+                )
+                self.user = try container.decode(
+                    Swift.String.self,
+                    forKey: .user
+                )
+                self.assistant = try container.decodeIfPresent(
+                    Swift.String.self,
+                    forKey: .assistant
+                )
+                self.status = try container.decode(
+                    Components.Schemas.CreateCodeTurnResponse.StatusPayload.self,
+                    forKey: .status
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "id",
+                    "version",
+                    "user",
+                    "assistant",
+                    "status"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/cancelCodeTurn_body`.
+        public struct CancelCodeTurnBody: Codable, Hashable, Sendable {
+            /// Creates a new `CancelCodeTurnBody`.
+            public init() {}
+            public init(from decoder: any Swift.Decoder) throws {
+                try decoder.ensureNoAdditionalProperties(knownKeys: [])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/listImageModels_response`.
+        public struct ListImageModelsResponse: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/listImageModels_response/ModelsPayload`.
+            public struct ModelsPayloadPayload: Codable, Hashable, Sendable {
+                /// - Remark: Generated from `#/components/schemas/listImageModels_response/ModelsPayload/model`.
+                @frozen public enum ModelPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case qwenImage21 = "qwen-image-21"
+                    case zImageTurbo = "z-image-turbo"
+                    case flux1Dev = "flux1-dev"
+                    case klein4b = "klein-4b"
+                }
+                /// - Remark: Generated from `#/components/schemas/listImageModels_response/ModelsPayload/model`.
+                public var model: Components.Schemas.ListImageModelsResponse.ModelsPayloadPayload.ModelPayload
+                /// - Remark: Generated from `#/components/schemas/listImageModels_response/ModelsPayload/label`.
+                public var label: Swift.String
+                /// - Remark: Generated from `#/components/schemas/listImageModels_response/ModelsPayload/OperationsPayload`.
+                @frozen public enum OperationsPayloadPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                    case generate = "generate"
+                    case edit = "edit"
+                }
+                /// - Remark: Generated from `#/components/schemas/listImageModels_response/ModelsPayload/operations`.
+                public typealias OperationsPayload = [Components.Schemas.ListImageModelsResponse.ModelsPayloadPayload.OperationsPayloadPayload]
+                /// - Remark: Generated from `#/components/schemas/listImageModels_response/ModelsPayload/operations`.
+                public var operations: Components.Schemas.ListImageModelsResponse.ModelsPayloadPayload.OperationsPayload
+                /// - Remark: Generated from `#/components/schemas/listImageModels_response/ModelsPayload/maxInputs`.
+                public var maxInputs: Swift.Int
+                /// - Remark: Generated from `#/components/schemas/listImageModels_response/ModelsPayload/sizes`.
+                public var sizes: [Swift.Int]
+                /// - Remark: Generated from `#/components/schemas/listImageModels_response/ModelsPayload/ready`.
+                public var ready: Swift.Bool
+                /// Creates a new `ModelsPayloadPayload`.
+                ///
+                /// - Parameters:
+                ///   - model:
+                ///   - label:
+                ///   - operations:
+                ///   - maxInputs:
+                ///   - sizes:
+                ///   - ready:
+                public init(
+                    model: Components.Schemas.ListImageModelsResponse.ModelsPayloadPayload.ModelPayload,
+                    label: Swift.String,
+                    operations: Components.Schemas.ListImageModelsResponse.ModelsPayloadPayload.OperationsPayload,
+                    maxInputs: Swift.Int,
+                    sizes: [Swift.Int],
+                    ready: Swift.Bool
+                ) {
+                    self.model = model
+                    self.label = label
+                    self.operations = operations
+                    self.maxInputs = maxInputs
+                    self.sizes = sizes
+                    self.ready = ready
+                }
+                public enum CodingKeys: String, CodingKey {
+                    case model
+                    case label
+                    case operations
+                    case maxInputs
+                    case sizes
+                    case ready
+                }
+                public init(from decoder: any Swift.Decoder) throws {
+                    let container = try decoder.container(keyedBy: CodingKeys.self)
+                    self.model = try container.decode(
+                        Components.Schemas.ListImageModelsResponse.ModelsPayloadPayload.ModelPayload.self,
+                        forKey: .model
+                    )
+                    self.label = try container.decode(
+                        Swift.String.self,
+                        forKey: .label
+                    )
+                    self.operations = try container.decode(
+                        Components.Schemas.ListImageModelsResponse.ModelsPayloadPayload.OperationsPayload.self,
+                        forKey: .operations
+                    )
+                    self.maxInputs = try container.decode(
+                        Swift.Int.self,
+                        forKey: .maxInputs
+                    )
+                    self.sizes = try container.decode(
+                        [Swift.Int].self,
+                        forKey: .sizes
+                    )
+                    self.ready = try container.decode(
+                        Swift.Bool.self,
+                        forKey: .ready
+                    )
+                    try decoder.ensureNoAdditionalProperties(knownKeys: [
+                        "model",
+                        "label",
+                        "operations",
+                        "maxInputs",
+                        "sizes",
+                        "ready"
+                    ])
+                }
+            }
+            /// - Remark: Generated from `#/components/schemas/listImageModels_response/models`.
+            public typealias ModelsPayload = [Components.Schemas.ListImageModelsResponse.ModelsPayloadPayload]
+            /// - Remark: Generated from `#/components/schemas/listImageModels_response/models`.
+            public var models: Components.Schemas.ListImageModelsResponse.ModelsPayload
+            /// Creates a new `ListImageModelsResponse`.
+            ///
+            /// - Parameters:
+            ///   - models:
+            public init(models: Components.Schemas.ListImageModelsResponse.ModelsPayload) {
+                self.models = models
+            }
+            public enum CodingKeys: String, CodingKey {
+                case models
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.models = try container.decode(
+                    Components.Schemas.ListImageModelsResponse.ModelsPayload.self,
+                    forKey: .models
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "models"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/uploadImage_response`.
+        public struct UploadImageResponse: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/uploadImage_response/id`.
+            public var id: Swift.String
+            /// - Remark: Generated from `#/components/schemas/uploadImage_response/digest`.
+            public var digest: Swift.String
+            /// - Remark: Generated from `#/components/schemas/uploadImage_response/expiresAt`.
+            public var expiresAt: Foundation.Date
+            /// Creates a new `UploadImageResponse`.
+            ///
+            /// - Parameters:
+            ///   - id:
+            ///   - digest:
+            ///   - expiresAt:
+            public init(
+                id: Swift.String,
+                digest: Swift.String,
+                expiresAt: Foundation.Date
+            ) {
+                self.id = id
+                self.digest = digest
+                self.expiresAt = expiresAt
+            }
+            public enum CodingKeys: String, CodingKey {
+                case id
+                case digest
+                case expiresAt
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.id = try container.decode(
+                    Swift.String.self,
+                    forKey: .id
+                )
+                self.digest = try container.decode(
+                    Swift.String.self,
+                    forKey: .digest
+                )
+                self.expiresAt = try container.decode(
+                    Foundation.Date.self,
+                    forKey: .expiresAt
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "id",
+                    "digest",
+                    "expiresAt"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/generateImage_body`.
+        public struct GenerateImageBody: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/generateImage_body/id`.
+            public var id: Swift.String
+            /// - Remark: Generated from `#/components/schemas/generateImage_body/model`.
+            @frozen public enum ModelPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case qwenImage21 = "qwen-image-21"
+                case zImageTurbo = "z-image-turbo"
+                case flux1Dev = "flux1-dev"
+                case klein4b = "klein-4b"
+            }
+            /// - Remark: Generated from `#/components/schemas/generateImage_body/model`.
+            public var model: Components.Schemas.GenerateImageBody.ModelPayload
+            /// - Remark: Generated from `#/components/schemas/generateImage_body/operation`.
+            @frozen public enum OperationPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case generate = "generate"
+                case edit = "edit"
+            }
+            /// - Remark: Generated from `#/components/schemas/generateImage_body/operation`.
+            public var operation: Components.Schemas.GenerateImageBody.OperationPayload
+            /// - Remark: Generated from `#/components/schemas/generateImage_body/prompt`.
+            public var prompt: Swift.String
+            /// - Remark: Generated from `#/components/schemas/generateImage_body/size`.
+            public var size: Swift.Double?
+            /// - Remark: Generated from `#/components/schemas/generateImage_body/steps`.
+            public var steps: Swift.Int?
+            /// - Remark: Generated from `#/components/schemas/generateImage_body/seed`.
+            public var seed: Swift.Int?
+            /// - Remark: Generated from `#/components/schemas/generateImage_body/inputIds`.
+            public var inputIds: [Swift.String]?
+            /// Creates a new `GenerateImageBody`.
+            ///
+            /// - Parameters:
+            ///   - id:
+            ///   - model:
+            ///   - operation:
+            ///   - prompt:
+            ///   - size:
+            ///   - steps:
+            ///   - seed:
+            ///   - inputIds:
+            public init(
+                id: Swift.String,
+                model: Components.Schemas.GenerateImageBody.ModelPayload,
+                operation: Components.Schemas.GenerateImageBody.OperationPayload,
+                prompt: Swift.String,
+                size: Swift.Double? = nil,
+                steps: Swift.Int? = nil,
+                seed: Swift.Int? = nil,
+                inputIds: [Swift.String]? = nil
+            ) {
+                self.id = id
+                self.model = model
+                self.operation = operation
+                self.prompt = prompt
+                self.size = size
+                self.steps = steps
+                self.seed = seed
+                self.inputIds = inputIds
+            }
+            public enum CodingKeys: String, CodingKey {
+                case id
+                case model
+                case operation
+                case prompt
+                case size
+                case steps
+                case seed
+                case inputIds
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.id = try container.decode(
+                    Swift.String.self,
+                    forKey: .id
+                )
+                self.model = try container.decode(
+                    Components.Schemas.GenerateImageBody.ModelPayload.self,
+                    forKey: .model
+                )
+                self.operation = try container.decode(
+                    Components.Schemas.GenerateImageBody.OperationPayload.self,
+                    forKey: .operation
+                )
+                self.prompt = try container.decode(
+                    Swift.String.self,
+                    forKey: .prompt
+                )
+                self.size = try container.decodeIfPresent(
+                    Swift.Double.self,
+                    forKey: .size
+                )
+                self.steps = try container.decodeIfPresent(
+                    Swift.Int.self,
+                    forKey: .steps
+                )
+                self.seed = try container.decodeIfPresent(
+                    Swift.Int.self,
+                    forKey: .seed
+                )
+                self.inputIds = try container.decodeIfPresent(
+                    [Swift.String].self,
+                    forKey: .inputIds
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "id",
+                    "model",
+                    "operation",
+                    "prompt",
+                    "size",
+                    "steps",
+                    "seed",
+                    "inputIds"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/generateImage_response`.
+        public struct GenerateImageResponse: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/generateImage_response/id`.
+            public var id: Swift.String
+            /// - Remark: Generated from `#/components/schemas/generateImage_response/model`.
+            @frozen public enum ModelPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case qwenImage21 = "qwen-image-21"
+                case zImageTurbo = "z-image-turbo"
+                case flux1Dev = "flux1-dev"
+                case klein4b = "klein-4b"
+            }
+            /// - Remark: Generated from `#/components/schemas/generateImage_response/model`.
+            public var model: Components.Schemas.GenerateImageResponse.ModelPayload
+            /// - Remark: Generated from `#/components/schemas/generateImage_response/status`.
+            @frozen public enum StatusPayload: String, Codable, Hashable, Sendable, CaseIterable {
+                case queued = "queued"
+                case running = "running"
+                case succeeded = "succeeded"
+                case failed = "failed"
+                case indeterminate = "indeterminate"
+                case expired = "expired"
+            }
+            /// - Remark: Generated from `#/components/schemas/generateImage_response/status`.
+            public var status: Components.Schemas.GenerateImageResponse.StatusPayload
+            /// - Remark: Generated from `#/components/schemas/generateImage_response/seed`.
+            public var seed: Swift.Int
+            /// - Remark: Generated from `#/components/schemas/generateImage_response/size`.
+            public var size: Swift.Int
+            /// - Remark: Generated from `#/components/schemas/generateImage_response/steps`.
+            public var steps: Swift.Int
+            /// - Remark: Generated from `#/components/schemas/generateImage_response/digest`.
+            public var digest: Swift.String?
+            /// - Remark: Generated from `#/components/schemas/generateImage_response/bytes`.
+            public var bytes: Swift.Int?
+            /// Creates a new `GenerateImageResponse`.
+            ///
+            /// - Parameters:
+            ///   - id:
+            ///   - model:
+            ///   - status:
+            ///   - seed:
+            ///   - size:
+            ///   - steps:
+            ///   - digest:
+            ///   - bytes:
+            public init(
+                id: Swift.String,
+                model: Components.Schemas.GenerateImageResponse.ModelPayload,
+                status: Components.Schemas.GenerateImageResponse.StatusPayload,
+                seed: Swift.Int,
+                size: Swift.Int,
+                steps: Swift.Int,
+                digest: Swift.String? = nil,
+                bytes: Swift.Int? = nil
+            ) {
+                self.id = id
+                self.model = model
+                self.status = status
+                self.seed = seed
+                self.size = size
+                self.steps = steps
+                self.digest = digest
+                self.bytes = bytes
+            }
+            public enum CodingKeys: String, CodingKey {
+                case id
+                case model
+                case status
+                case seed
+                case size
+                case steps
+                case digest
+                case bytes
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.id = try container.decode(
+                    Swift.String.self,
+                    forKey: .id
+                )
+                self.model = try container.decode(
+                    Components.Schemas.GenerateImageResponse.ModelPayload.self,
+                    forKey: .model
+                )
+                self.status = try container.decode(
+                    Components.Schemas.GenerateImageResponse.StatusPayload.self,
+                    forKey: .status
+                )
+                self.seed = try container.decode(
+                    Swift.Int.self,
+                    forKey: .seed
+                )
+                self.size = try container.decode(
+                    Swift.Int.self,
+                    forKey: .size
+                )
+                self.steps = try container.decode(
+                    Swift.Int.self,
+                    forKey: .steps
+                )
+                self.digest = try container.decodeIfPresent(
+                    Swift.String.self,
+                    forKey: .digest
+                )
+                self.bytes = try container.decodeIfPresent(
+                    Swift.Int.self,
+                    forKey: .bytes
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "id",
+                    "model",
+                    "status",
+                    "seed",
+                    "size",
+                    "steps",
+                    "digest",
+                    "bytes"
+                ])
+            }
+        }
+        /// - Remark: Generated from `#/components/schemas/listImages_response`.
+        public struct ListImagesResponse: Codable, Hashable, Sendable {
+            /// - Remark: Generated from `#/components/schemas/listImages_response/generations`.
+            public var generations: [Components.Schemas.GenerateImageResponse]
+            /// Creates a new `ListImagesResponse`.
+            ///
+            /// - Parameters:
+            ///   - generations:
+            public init(generations: [Components.Schemas.GenerateImageResponse]) {
+                self.generations = generations
+            }
+            public enum CodingKeys: String, CodingKey {
+                case generations
+            }
+            public init(from decoder: any Swift.Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                self.generations = try container.decode(
+                    [Components.Schemas.GenerateImageResponse].self,
+                    forKey: .generations
+                )
+                try decoder.ensureNoAdditionalProperties(knownKeys: [
+                    "generations"
                 ])
             }
         }

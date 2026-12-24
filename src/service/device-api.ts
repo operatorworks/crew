@@ -9,6 +9,9 @@ import { readModelCatalog } from "./model-catalog.ts";
 import { JobNotifications } from "./job-notifications.ts";
 import type { MemberStore } from "./store.ts";
 
+import {codeRoute} from "./spark-chats.ts";
+import {uploadImage,imageRoute,content} from "./spark-images.ts";
+
 const empty = z.strictObject({});
 async function readBody(request: IncomingMessage): Promise<unknown> {
   const chunks: Buffer[] = [];
@@ -46,6 +49,15 @@ export function createDeviceGateway(store: MemberStore) {
     const raw=request.url ?? "/",rawPath=raw.split("?",1)[0];
     if(!raw.startsWith("/") || raw.startsWith("//") || rawPath.includes("%") || rawPath.includes("..") || raw.includes("#"))throw new NativeApiError(404,"not_found");
     const url=new URL(raw,"http://device-gateway.invalid"),path=url.pathname;
+    if((path.startsWith("/v1/image-") || path.startsWith("/v1/code-conversations")) && raw!==path)throw new NativeApiError(404,"not_found");
+    if(path==="/v1/image-inputs" && request.method==="POST")return json(response,201,await uploadImage(request,auth));
+    const imageContent=/^\/v1\/image-generations\/([0-9a-f-]{36})\/content$/.exec(path);
+    if(imageContent && request.method==="GET"){
+      const png=await auth.withinSnapshot(request.headers.authorization,(db,actor)=>content(db,actor.ownerId,imageContent[1]));
+      response.setTimeout(10000,()=>response.destroy());
+      response.writeHead(200,{"Content-Type":"image/png","Content-Length":png.length,"Cache-Control":"private, no-store"});
+      response.end(png);return;
+    }
     const input = request.method === "POST" || request.method === "PUT" ? await readBody(request) : undefined;
     const stream=/^\/v1\/jobs\/([0-9A-Fa-f-]{36})\/events$/.exec(path);
     if(stream && request.method==="POST") {
@@ -57,6 +69,8 @@ export function createDeviceGateway(store: MemberStore) {
     }
     const authorized=request.method==="GET" ? auth.withinSnapshot.bind(auth) : auth.within.bind(auth);
     const result = await authorized(request.headers.authorization,async (db,actor) => {
+      const code=await codeRoute(db,actor.ownerId,request.method,path,input);if(code)return code;
+      const image=await imageRoute(db,actor.ownerId,request.method,path,input);if(image)return image;
       const job=await routeJob(db,actor,{method:request.method,url,input});if(job)return job;
       if(path==="/v1/notifications" && request.method==="GET")return {status:200,body:await new JobNotifications().inbox(db,actor,nativeQuery(url,["before","limit"]))};
       if(path==="/v1/members" && request.method==="GET")return {status:200,body:await agents.list(db,actor,nativeQuery(url,["limit","after"]))};
@@ -84,6 +98,7 @@ export function createDeviceGateway(store: MemberStore) {
     void route(request,response).catch(error => {
       if (response.destroyed) return;
       if(response.headersSent){response.end();return;}
+      if (error instanceof NativeApiError && error.status===429) response.setHeader("Retry-After","5");
       if (error instanceof NativeApiError) return json(response,error.status,{error:error.code});
       if (error instanceof z.ZodError) return json(response,400,{error:"invalid_input"});
       return json(response,503,{error:"retry_same_request"});

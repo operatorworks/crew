@@ -43,7 +43,7 @@ export class ModelCatalog {
     await this.store.transaction(async db => {
       // A single catalog writer replaces readiness as one snapshot, removing retired profiles.
       await db.query("SELECT pg_advisory_xact_lock(hashtextextended('go-model-catalog',0))");
-      await db.query("DELETE FROM birbcrew_ts.model_readiness");
+      await db.query("DELETE FROM birbcrew_ts.model_readiness WHERE provider='opencode-go'");
       for (const model of models) await db.query(`INSERT INTO birbcrew_ts.model_readiness(profile_id,descriptor,checked_at)
         VALUES($1,$2,$3)`, [model.profileId,JSON.stringify(model),checkedAt]);
     });

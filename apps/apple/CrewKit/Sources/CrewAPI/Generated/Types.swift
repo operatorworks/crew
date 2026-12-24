@@ -11,6 +11,42 @@ public import struct Foundation.Date
 #endif
 /// A type that performs HTTP operations defined by the OpenAPI document.
 public protocol APIProtocol: Sendable {
+    /// - Remark: HTTP `GET /v1/code-conversations`.
+    /// - Remark: Generated from `#/paths//v1/code-conversations/get(listCodeConversations)`.
+    func listCodeConversations(_ input: Operations.ListCodeConversations.Input) async throws -> Operations.ListCodeConversations.Output
+    /// - Remark: HTTP `POST /v1/code-conversations`.
+    /// - Remark: Generated from `#/paths//v1/code-conversations/post(createCodeConversation)`.
+    func createCodeConversation(_ input: Operations.CreateCodeConversation.Input) async throws -> Operations.CreateCodeConversation.Output
+    /// - Remark: HTTP `GET /v1/code-conversations/{conversationId}`.
+    /// - Remark: Generated from `#/paths//v1/code-conversations/{conversationId}/get(codeConversation)`.
+    func codeConversation(_ input: Operations.CodeConversation.Input) async throws -> Operations.CodeConversation.Output
+    /// - Remark: HTTP `POST /v1/code-conversations/{conversationId}/turns`.
+    /// - Remark: Generated from `#/paths//v1/code-conversations/{conversationId}/turns/post(createCodeTurn)`.
+    func createCodeTurn(_ input: Operations.CreateCodeTurn.Input) async throws -> Operations.CreateCodeTurn.Output
+    /// - Remark: HTTP `GET /v1/code-conversations/{conversationId}/turns/{turnId}`.
+    /// - Remark: Generated from `#/paths//v1/code-conversations/{conversationId}/turns/{turnId}/get(codeTurn)`.
+    func codeTurn(_ input: Operations.CodeTurn.Input) async throws -> Operations.CodeTurn.Output
+    /// - Remark: HTTP `POST /v1/code-conversations/{conversationId}/turns/{turnId}/cancel`.
+    /// - Remark: Generated from `#/paths//v1/code-conversations/{conversationId}/turns/{turnId}/cancel/post(cancelCodeTurn)`.
+    func cancelCodeTurn(_ input: Operations.CancelCodeTurn.Input) async throws -> Operations.CancelCodeTurn.Output
+    /// - Remark: HTTP `GET /v1/image-models`.
+    /// - Remark: Generated from `#/paths//v1/image-models/get(listImageModels)`.
+    func listImageModels(_ input: Operations.ListImageModels.Input) async throws -> Operations.ListImageModels.Output
+    /// - Remark: HTTP `POST /v1/image-inputs`.
+    /// - Remark: Generated from `#/paths//v1/image-inputs/post(uploadImage)`.
+    func uploadImage(_ input: Operations.UploadImage.Input) async throws -> Operations.UploadImage.Output
+    /// - Remark: HTTP `GET /v1/image-generations`.
+    /// - Remark: Generated from `#/paths//v1/image-generations/get(listImages)`.
+    func listImages(_ input: Operations.ListImages.Input) async throws -> Operations.ListImages.Output
+    /// - Remark: HTTP `POST /v1/image-generations`.
+    /// - Remark: Generated from `#/paths//v1/image-generations/post(generateImage)`.
+    func generateImage(_ input: Operations.GenerateImage.Input) async throws -> Operations.GenerateImage.Output
+    /// - Remark: HTTP `GET /v1/image-generations/{generationId}`.
+    /// - Remark: Generated from `#/paths//v1/image-generations/{generationId}/get(imageStatus)`.
+    func imageStatus(_ input: Operations.ImageStatus.Input) async throws -> Operations.ImageStatus.Output
+    /// - Remark: HTTP `GET /v1/image-generations/{generationId}/content`.
+    /// - Remark: Generated from `#/paths//v1/image-generations/{generationId}/content/get(imageContent)`.
+    func imageContent(_ input: Operations.ImageContent.Input) async throws -> Operations.ImageContent.Output
     /// - Remark: HTTP `POST /v1/members/{memberId}/jobs`.
     /// - Remark: Generated from `#/paths//v1/members/{memberId}/jobs/post(createJob)`.
     func createJob(_ input: Operations.CreateJob.Input) async throws -> Operations.CreateJob.Output
@@ -76,6 +112,124 @@ public protocol APIProtocol: Sendable {
 
 /// Convenience overloads for operation inputs.
 extension APIProtocol {
+    /// - Remark: HTTP `GET /v1/code-conversations`.
+    /// - Remark: Generated from `#/paths//v1/code-conversations/get(listCodeConversations)`.
+    public func listCodeConversations(headers: Operations.ListCodeConversations.Input.Headers = .init()) async throws -> Operations.ListCodeConversations.Output {
+        try await listCodeConversations(Operations.ListCodeConversations.Input(headers: headers))
+    }
+    /// - Remark: HTTP `POST /v1/code-conversations`.
+    /// - Remark: Generated from `#/paths//v1/code-conversations/post(createCodeConversation)`.
+    public func createCodeConversation(
+        headers: Operations.CreateCodeConversation.Input.Headers = .init(),
+        body: Operations.CreateCodeConversation.Input.Body
+    ) async throws -> Operations.CreateCodeConversation.Output {
+        try await createCodeConversation(Operations.CreateCodeConversation.Input(
+            headers: headers,
+            body: body
+        ))
+    }
+    /// - Remark: HTTP `GET /v1/code-conversations/{conversationId}`.
+    /// - Remark: Generated from `#/paths//v1/code-conversations/{conversationId}/get(codeConversation)`.
+    public func codeConversation(
+        path: Operations.CodeConversation.Input.Path,
+        headers: Operations.CodeConversation.Input.Headers = .init()
+    ) async throws -> Operations.CodeConversation.Output {
+        try await codeConversation(Operations.CodeConversation.Input(
+            path: path,
+            headers: headers
+        ))
+    }
+    /// - Remark: HTTP `POST /v1/code-conversations/{conversationId}/turns`.
+    /// - Remark: Generated from `#/paths//v1/code-conversations/{conversationId}/turns/post(createCodeTurn)`.
+    public func createCodeTurn(
+        path: Operations.CreateCodeTurn.Input.Path,
+        headers: Operations.CreateCodeTurn.Input.Headers = .init(),
+        body: Operations.CreateCodeTurn.Input.Body
+    ) async throws -> Operations.CreateCodeTurn.Output {
+        try await createCodeTurn(Operations.CreateCodeTurn.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
+    /// - Remark: HTTP `GET /v1/code-conversations/{conversationId}/turns/{turnId}`.
+    /// - Remark: Generated from `#/paths//v1/code-conversations/{conversationId}/turns/{turnId}/get(codeTurn)`.
+    public func codeTurn(
+        path: Operations.CodeTurn.Input.Path,
+        headers: Operations.CodeTurn.Input.Headers = .init()
+    ) async throws -> Operations.CodeTurn.Output {
+        try await codeTurn(Operations.CodeTurn.Input(
+            path: path,
+            headers: headers
+        ))
+    }
+    /// - Remark: HTTP `POST /v1/code-conversations/{conversationId}/turns/{turnId}/cancel`.
+    /// - Remark: Generated from `#/paths//v1/code-conversations/{conversationId}/turns/{turnId}/cancel/post(cancelCodeTurn)`.
+    public func cancelCodeTurn(
+        path: Operations.CancelCodeTurn.Input.Path,
+        headers: Operations.CancelCodeTurn.Input.Headers = .init(),
+        body: Operations.CancelCodeTurn.Input.Body
+    ) async throws -> Operations.CancelCodeTurn.Output {
+        try await cancelCodeTurn(Operations.CancelCodeTurn.Input(
+            path: path,
+            headers: headers,
+            body: body
+        ))
+    }
+    /// - Remark: HTTP `GET /v1/image-models`.
+    /// - Remark: Generated from `#/paths//v1/image-models/get(listImageModels)`.
+    public func listImageModels(headers: Operations.ListImageModels.Input.Headers = .init()) async throws -> Operations.ListImageModels.Output {
+        try await listImageModels(Operations.ListImageModels.Input(headers: headers))
+    }
+    /// - Remark: HTTP `POST /v1/image-inputs`.
+    /// - Remark: Generated from `#/paths//v1/image-inputs/post(uploadImage)`.
+    public func uploadImage(
+        headers: Operations.UploadImage.Input.Headers,
+        body: Operations.UploadImage.Input.Body
+    ) async throws -> Operations.UploadImage.Output {
+        try await uploadImage(Operations.UploadImage.Input(
+            headers: headers,
+            body: body
+        ))
+    }
+    /// - Remark: HTTP `GET /v1/image-generations`.
+    /// - Remark: Generated from `#/paths//v1/image-generations/get(listImages)`.
+    public func listImages(headers: Operations.ListImages.Input.Headers = .init()) async throws -> Operations.ListImages.Output {
+        try await listImages(Operations.ListImages.Input(headers: headers))
+    }
+    /// - Remark: HTTP `POST /v1/image-generations`.
+    /// - Remark: Generated from `#/paths//v1/image-generations/post(generateImage)`.
+    public func generateImage(
+        headers: Operations.GenerateImage.Input.Headers = .init(),
+        body: Operations.GenerateImage.Input.Body
+    ) async throws -> Operations.GenerateImage.Output {
+        try await generateImage(Operations.GenerateImage.Input(
+            headers: headers,
+            body: body
+        ))
+    }
+    /// - Remark: HTTP `GET /v1/image-generations/{generationId}`.
+    /// - Remark: Generated from `#/paths//v1/image-generations/{generationId}/get(imageStatus)`.
+    public func imageStatus(
+        path: Operations.ImageStatus.Input.Path,
+        headers: Operations.ImageStatus.Input.Headers = .init()
+    ) async throws -> Operations.ImageStatus.Output {
+        try await imageStatus(Operations.ImageStatus.Input(
+            path: path,
+            headers: headers
+        ))
+    }
+    /// - Remark: HTTP `GET /v1/image-generations/{generationId}/content`.
+    /// - Remark: Generated from `#/paths//v1/image-generations/{generationId}/content/get(imageContent)`.
+    public func imageContent(
+        path: Operations.ImageContent.Input.Path,
+        headers: Operations.ImageContent.Input.Headers = .init()
+    ) async throws -> Operations.ImageContent.Output {
+        try await imageContent(Operations.ImageContent.Input(
+            path: path,
+            headers: headers
+        ))
+    }
     /// - Remark: HTTP `POST /v1/members/{memberId}/jobs`.
     /// - Remark: Generated from `#/paths//v1/members/{memberId}/jobs/post(createJob)`.
     public func createJob(

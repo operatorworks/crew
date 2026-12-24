@@ -48,7 +48,7 @@ private actor TestHTTP: ClientTransport {
     init(_ handler: @escaping Handler) { self.handler = handler }
     func send(_ request: HTTPRequest, body: HTTPBody?, baseURL: URL, operationID: String) async throws -> (HTTPResponse, HTTPBody?) {
         let data: Data?
-        if let body { data = try await Data(collecting: body, upTo: 1_048_576) } else { data = nil }
+        if let body { data = try await Data(collecting: body, upTo: operationID == "uploadImage" ? 8 * 1024 * 1024 : 1_048_576) } else { data = nil }
         let call = CapturedRequest(operation: operationID, path: request.path, authorization: request.headerFields[.authorization], contentLength: request.headerFields[.contentLength], body: data)
         calls.append(call)
         return try await handler(call)
@@ -556,4 +556,39 @@ private actor StorageGate {
     #expect(await http.calls.isEmpty)
     #expect(await journal.allEntries()[0].phase == .dispatchedUnknown)
     #expect(try await credentials.deviceID() == request.deviceId)
+}
+
+@Test func generatedImageUploadPreservesBinaryAndDeviceAuthorizationAboveJSONLimit() async throws {
+    let fixture = try NativeFixtures.load(), enrollment = try active(fixture)
+    let key = UUID().uuidString.lowercased(), id = UUID().uuidString.lowercased()
+    let png = Data([137,80,78,71,13,10,26,10]) + Data(repeating: 0xff, count: 1_048_577)
+    let http = TestHTTP { call in
+        #expect(call.operation == "uploadImage")
+        #expect(call.path == "/v1/image-inputs")
+        #expect(call.authorization?.hasPrefix("Bearer crewd.") == true)
+        #expect(call.contentLength == String(png.count))
+        #expect(call.body == png)
+        return json(201, try JSONSerialization.data(withJSONObject: ["id": id, "digest": credentialHash,
+            "expiresAt": "2026-12-01T12:00:00.000Z"]))
+    }
+    let rest = NativeREST(session: try session(TestVault(enrollment)), transport: http)
+    #expect(try await rest.uploadImage(png, key: key).id == id)
+}
+
+@Test func contentDownloadRejectsMislabeledAndTruncatedBodiesAndOwnedExpiry() async throws {
+    let fixture = try NativeFixtures.load(), enrollment = try active(fixture)
+    let result = Components.Schemas.GenerateImageResponse(id: UUID().uuidString.lowercased(), model: .zImageTurbo,
+        status: .succeeded, seed: 42, size: 512, steps: 8, digest: credentialHash, bytes: 80)
+    for media in ["image/png", "application/json"] {
+        let rest = NativeREST(session: try session(TestVault(enrollment)), transport: TestHTTP { call in
+            #expect(call.operation == "imageContent")
+            return (.init(status: .ok, headerFields: [.contentType: media, .contentLength: "80"]),
+                    HTTPBody(Data([137,80,78,71,13,10,26,10])))
+        })
+        await #expect(throws: CrewFailure.invalidResponse) { try await rest.imageContent(result) }
+    }
+    let expired = NativeREST(session: try session(TestVault(enrollment)), transport: TestHTTP { _ in
+        json(410, Data("{\"error\":\"expired\"}".utf8))
+    })
+    await #expect(throws: CrewFailure.cursorExpired) { try await expired.imageContent(result) }
 }
