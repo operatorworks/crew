@@ -17,3 +17,11 @@ Keep the paired gateway private during commissioning. Set `OP_SPARK_EVIDENCE` to
 For paired acceptance supply the canonical `OP_SPARK_PAIRED_ORIGIN`, a mode-0600 `OP_SPARK_DEVICE_TOKEN_FILE` and private evidence directory. Run `OP_SPARK_E2E=1 npm run test:spark-live -- --model MODEL`. On the private commissioning host the harness also needs read access to the Crew database (DATABASE_URL), worker journal and manifests (OP_SPARK_STATE), and runner installation (OP_SPARK_RUNTIME). Each successful case writes a private correlation record and a separate allowlisted receipt. The image cases require a reviewer at the terminal. The code case checks two Python syntax trees without executing model output. Keep receipts, images, transcripts, backend logs and credentials private.
 
 Quick fixtures run with `python3 -BS -m unittest test_worker` from `spark/worker` and `scripts/test-native-foundations` from Crew. Neither starts a model.
+
+After a passing paired Turbo run, set OP_SPARK_PRIOR_RECEIPT to its red-cup-receipt.json for a recovery run. Supply a private PostgreSQL credential with permission to create a disposable database, the worker/proxy/dispatcher variables above and NODE_EXTRA_CA_CERTS for the commissioning CA. Use a loopback-valid server certificate. The recovery harness allocates its own ports, database, paired device identities and service processes. Keep the same coordinated GPU window and headroom reservation.
+
+```sh
+OP_SPARK_E2E=1 npm run test:spark-live -- --model z-image-turbo --recovery
+```
+
+This queues two small images, loses the first acceptance acknowledgment, restarts the owned dispatcher, restarts the owned supervisor after durable completion and requires two visual verdicts. It checks serial execution, one execution per worker UUID, repeated reads, cross-owner denial, recovered headroom and durable acknowledgments.

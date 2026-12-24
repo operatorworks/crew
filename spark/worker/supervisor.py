@@ -24,7 +24,7 @@ ROUTE = re.compile(r'/operations/('+UUID+r')(/result|/cancel|/ack)?')
 
 
 CREATE_JOURNAL = """CREATE TABLE IF NOT EXISTS ops(id TEXT PRIMARY KEY,digest BLOB NOT NULL,body BLOB,
-                 state TEXT NOT NULL,result BLOB,deadline REAL NOT NULL,terminal REAL,cancel INTEGER DEFAULT 0,handle TEXT,measurements TEXT,oom INTEGER NOT NULL DEFAULT 0)"""
+                 state TEXT NOT NULL,result BLOB,deadline REAL NOT NULL,terminal REAL,cancel INTEGER DEFAULT 0,handle TEXT,measurements TEXT,oom INTEGER NOT NULL DEFAULT 0,executions INTEGER NOT NULL DEFAULT 0)"""
 
 
 def db():
@@ -108,7 +108,7 @@ def execute(row, conn):
         if expires <= time.time():
             conn.execute("UPDATE ops SET state='expired',body=NULL,terminal=? WHERE id=? AND state='accepted'",(time.time(),row['id']))
             return
-        claimed = conn.execute("UPDATE ops SET state='running' WHERE id=? AND state='accepted'",(row['id'],))
+        claimed = conn.execute("UPDATE ops SET state='running',executions=executions+1 WHERE id=? AND state='accepted'",(row['id'],))
         if not claimed.rowcount:
             return
         state, result = 'failed', None
@@ -147,7 +147,7 @@ def execute(row, conn):
                         tail=backend.read().lower()
                         oom=b'out of memory' in tail or b'outofmemoryerror' in tail
                 after=memory()
-                receipt={'model':params['model'],'seconds':round(time.monotonic()-started,3),
+                receipt={'model':params['model'],'startedMonotonic':started,'finishedMonotonic':time.monotonic(),'seconds':round(time.monotonic()-started,3),
                          'before':baseline,'minimumAvailable':minimum,'after':after,
                          'inputs':[hashlib.sha256(image).hexdigest() for image in images]}
                 conn.execute('UPDATE ops SET measurements=?,oom=? WHERE id=?',(json.dumps(receipt),oom,row['id']))

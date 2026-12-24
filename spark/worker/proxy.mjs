@@ -27,4 +27,4 @@ const server=createServer({
   req.pipe(inner);
 });
 server.requestTimeout=15000;
-server.listen(Number(OP_SPARK_PORT),OP_SPARK_BIND);
+server.listen(Number(OP_SPARK_PORT),OP_SPARK_BIND,()=>process.send?.({port:server.address().port}));

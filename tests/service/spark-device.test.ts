@@ -61,3 +61,41 @@ test("code turns serialize versions, retain cancelled state and reject foreign c
   const cancel=await route(actor.ownerId,"POST",url+"/turns/"+turn.id+"/cancel",{});
   assert.equal((cancel?.body as {status:string}).status,"cancelled");
 });
+
+test("a new dispatcher recovers a lost worker acceptance and retries acknowledgment after durable commit",async t=>{
+  const {store,pool}=await nativeDatabase(t);
+  const {dispatchSpark}=await import("../../src/service/spark-dispatcher.ts");
+  const {sparkImage}=await import("@operatorworks/switchboard/spark/image");
+  const {openSparkLlama}=await import("@operatorworks/switchboard/spark/llama");
+  const options={origin:"https://localhost",ca:Buffer.from("fixture"),cert:Buffer.from("fixture"),key:Buffer.from("fixture")};
+  const signal=new AbortController().signal;
+  const opened=await sparkImage.open(options,signal);
+  assert.equal(opened.kind,"ok");
+  const llama=openSparkLlama(options);
+  t.after(async()=>{await opened.value.close();await llama.close();});
+  const op=randomUUID();
+  await pool.query("INSERT INTO birbcrew_ts.spark_operations(owner_id,id,request_hash,model,request,state,seed,size,steps) VALUES('fixture',$1,'hash','z-image-turbo',$2,'queued',42,512,8)",[op,{operation:"generate",prompt:"cup"}]);
+  const png=await sharp({create:{width:512,height:512,channels:3,background:"red"}}).png().toBuffer();
+  let submitted="",submits=0,acks=0;
+  const adapter:typeof opened.value={...opened.value,
+    async status(id){return submitted===id?{kind:"ok",value:"succeeded"}:{kind:"error",error:{code:"native-failure",message:"unknown"}};},
+    async submit(id){submitted=id;submits++;throw Error("lost acceptance");},
+    async result(id){assert.equal(id,submitted);return {kind:"ok",value:png};},
+    async acknowledge(id){
+      acks++;assert.equal(id,submitted);
+      const stored=(await pool.query("SELECT state,digest FROM birbcrew_ts.spark_operations WHERE id=$1",[op])).rows[0];
+      assert.equal(stored.state,"succeeded");assert.match(stored.digest,/^[a-f0-9]{64}$/);
+      if(acks===1)throw Error("lost acknowledgment");
+      return {kind:"ok",value:"acknowledged"};
+    },
+  };
+  const expireLease=()=>pool.query("UPDATE birbcrew_ts.spark_operations SET lease_until=now()-interval '1 second' WHERE id=$1",[op]);
+  await assert.rejects(dispatchSpark(store,adapter,llama,signal),/lost acceptance/);
+  await expireLease();
+  assert.equal(await dispatchSpark(store,adapter,llama,signal),true);
+  await assert.rejects(dispatchSpark(store,adapter,llama,signal),/lost acknowledgment/);
+  await expireLease();
+  assert.equal(await dispatchSpark(store,adapter,llama,signal),true);
+  assert.equal(await dispatchSpark(store,adapter,llama,signal),false);
+  assert.equal(submits,1);assert.equal(acks,2);
+});

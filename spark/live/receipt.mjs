@@ -41,10 +41,10 @@ export function projectReceipt(row,measurement,source,output,caseId,verdict){
     swapBeforeBytes:measurement.before.SwapFree,swapAfterBytes:measurement.after.SwapFree};
 }
 
-export async function recordExecution({directory,model,id,output,caseId,verdict}){
-  const state=process.env.OP_SPARK_STATE;
-  assert(state && process.env.DATABASE_URL,'private commissioning state and database required for correlation');
-  const pool=new pg.Pool({connectionString:process.env.DATABASE_URL,max:1});
+export async function recordExecution({directory,model,id,output,caseId,verdict,databaseUrl=process.env.DATABASE_URL,stateDirectory=process.env.OP_SPARK_STATE}){
+  const state=stateDirectory;
+  assert(state && databaseUrl,'private commissioning state and database required for correlation');
+  const pool=new pg.Pool({connectionString:databaseUrl,max:1});
   let row;
   try{
     const result=await pool.query("SELECT worker_id,model,size,steps,seed FROM birbcrew_ts.spark_operations WHERE id=$1 AND state='succeeded' AND model=$2",[id,model]);
