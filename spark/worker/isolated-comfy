@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+set -euo pipefail
+: "${OP_MODEL_ROOT:?}" "${OP_SPARK_RUNTIME:?}" "${OP_SPARK_SPOOL:?}"
+worker=$(cd "$(dirname "$0")" && pwd)
+# The namespace sees only runtime libraries, the pinned checkout, model files
+# and the per-execution spool. Its loopback belongs to this invocation.
+case "${OP_SPARK_MODEL:-z-image-turbo}" in
+  z-image-turbo) setdir=03-z-image-turbo-heretic-v2 ;;
+  qwen-image-21) setdir=02-qwen-image-2.1-heretic ;;
+  klein-4b) setdir=05-flux2-klein-4b-heretic ;;
+  flux1-dev) setdir=04-flux.1dev-abliteratedv2 ;;
+  qwen4-code) setdir=01-qwen4-35b-a3b-uncensored-heretic-v3-gguf ;;
+  *) exit 64 ;;
+esac
+args=(--unshare-all --die-with-parent --new-session --ro-bind /usr /usr
+  --symlink usr/bin /bin --symlink usr/lib /lib --proc /proc --dev /dev
+  --ro-bind /sys /sys --ro-bind /etc/ld.so.cache /etc/ld.so.cache
+  --tmpfs /tmp --tmpfs /dev/shm --ro-bind "$worker" /worker
+  --ro-bind "$OP_SPARK_RUNTIME/comfy" /comfy --ro-bind "$OP_SPARK_RUNTIME/comfy-env" /env
+  --ro-bind "$OP_MODEL_ROOT/$setdir" /weights
+  --bind "$OP_SPARK_SPOOL" /state --chdir /state --clearenv
+  --setenv PATH /env/bin:/usr/bin --setenv HOME /state
+  --setenv HF_HUB_OFFLINE 1 --setenv TRANSFORMERS_OFFLINE 1 --setenv PYTHONDONTWRITEBYTECODE 1)
+for device in /dev/nvidia0 /dev/nvidiactl /dev/nvidia-uvm /dev/nvidia-uvm-tools /dev/nvidia-caps; do
+  if [[ -e "$device" ]]; then args+=(--dev-bind "$device" "$device"); fi
+done
+if [[ -d /proc/driver/nvidia ]]; then args+=(--ro-bind /proc/driver/nvidia /proc/driver/nvidia); fi
+script=/worker/comfy.py
+case "${OP_SPARK_MODEL:-z-image-turbo}" in
+  flux1-dev) args+=(--ro-bind "$OP_SPARK_RUNTIME/diffusers-env" /env); script=/worker/other.py ;;
+  qwen4-code) args+=(--ro-bind "$OP_SPARK_RUNTIME/llama-build/bin" /llama --setenv LD_LIBRARY_PATH /llama); script=/worker/other.py ;;
+esac
+if [[ $# == 0 ]]; then
+  exec bwrap "${args[@]}" /env/bin/python /worker/trace.py "$script"
+fi
+[[ $# == 1 && ( $1 == --cuda-probe || $1 == --graph-probe ) && ${OP_SPARK_E2E:-} == 1 ]] || exit 2
+exec bwrap "${args[@]}" /env/bin/python "$script" "$@"

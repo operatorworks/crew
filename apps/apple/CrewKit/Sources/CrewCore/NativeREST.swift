@@ -52,6 +52,80 @@ public actor NativeREST {
             return device
         }
     }
+    public func codeConversations() async throws -> [Components.Schemas.CreateCodeConversationResponse] {
+        try await perform { client in
+            let rows = try await client.listCodeConversations().ok.body.json.conversations
+            guard rows.count <= 16 else { throw CrewFailure.invalidResponse }
+            return rows
+        }
+    }
+    public func createCodeConversation(id: String) async throws -> Components.Schemas.CreateCodeConversationResponse {
+        try await perform(mutation: true) { client in
+            let chat = try await client.createCodeConversation(body: .json(.init(id: id, profile: .sparkQwen4Code))).created.body.json
+            guard chat.id == id else { throw CrewFailure.invalidResponse }
+            return chat
+        }
+    }
+    public func codeConversation(id: String) async throws -> Components.Schemas.CodeConversationResponse {
+        try await perform { client in
+            let transcript = try await client.codeConversation(path: .init(conversationId: id)).ok.body.json
+            guard transcript.conversation.id == id, transcript.turns.count <= 16,
+                  transcript.turns.map(\.version) == Array(1..<(transcript.turns.count + 1)) else { throw CrewFailure.invalidResponse }
+            return transcript
+        }
+    }
+    public func codeTurn(chat: String, body: Components.Schemas.CreateCodeTurnBody) async throws -> Components.Schemas.CreateCodeTurnResponse {
+        try await perform(mutation: true) { client in
+            let turn = try await client.createCodeTurn(path: .init(conversationId: chat), body: .json(body)).accepted.body.json
+            guard turn.id == body.id else { throw CrewFailure.invalidResponse }
+            return turn
+        }
+    }
+    public func cancelCodeTurn(chat: String, turn: String) async throws {
+        _ = try await perform(mutation: true) { client in
+            try await client.cancelCodeTurn(path: .init(conversationId: chat, turnId: turn), body: .json(.init())).ok.body.json
+        }
+    }
+    public func imageModels() async throws -> [Components.Schemas.ListImageModelsResponse.ModelsPayloadPayload] {
+        try await perform { client in
+            let models = try await client.listImageModels(.init()).ok.body.json.models
+            guard models.count <= 4, Set(models.map(\.model)).count == models.count else { throw CrewFailure.invalidResponse }
+            return models
+        }
+    }
+    public func imageGenerations() async throws -> [Components.Schemas.GenerateImageResponse] {
+        try await perform { client in
+            let items = try await client.listImages().ok.body.json.generations
+            guard items.count <= 32 else { throw CrewFailure.invalidResponse }
+            return items
+        }
+    }
+    public func uploadImage(_ data: Data, key: String) async throws -> Components.Schemas.UploadImageResponse {
+        try await perform(mutation: true) { client in
+            let body: Operations.UploadImage.Input.Body = data.starts(with: [137,80,78,71]) ? .png(HTTPBody(data)) : .jpeg(HTTPBody(data))
+            return try await client.uploadImage(headers: .init(idempotencyKey: key), body: body).created.body.json
+        }
+    }
+    public func generateImage(_ body: Components.Schemas.GenerateImageBody) async throws -> Components.Schemas.GenerateImageResponse {
+        try await perform(mutation: true) { client in
+            let result = try await client.generateImage(body: .json(body)).accepted.body.json
+            guard result.id == body.id else { throw CrewFailure.invalidResponse }
+            return result
+        }
+    }
+    public func imageContent(_ result: Components.Schemas.GenerateImageResponse) async throws -> Data {
+        let id = try ContractValidation.identifier(result.id)
+        guard result.status == .succeeded, [512,1024].contains(result.size) else { throw CrewFailure.invalidResponse }
+        return try await perform { client in
+            let body = try await client.imageContent(path: .init(generationId: id)).ok.body.png
+            let png = try await Data(collecting: body, upTo: 8 * 1024 * 1024)
+            func dimension(_ offset: Int) -> Int { png[offset..<offset+4].reduce(0) { $0 * 256 + Int($1) } }
+            guard png.count >= 33, png.count == result.bytes, png[12..<16] == Data("IHDR".utf8),
+                  dimension(16) == result.size, dimension(20) == result.size,
+                  try CommandDigest.sha256(png) == result.digest else { throw CrewFailure.invalidResponse }
+            return png
+        }
+    }
     public func devices() async throws -> [Components.Schemas.Device] {
         try await perform { client in
             let values = try await client.listDevices(.init()).ok.body.json.devices
@@ -84,7 +158,7 @@ public actor NativeREST {
     public func models() async throws -> [Components.Schemas.QualifiedModel] {
         try await perform { client in
             let values = try await client.listModels(.init()).ok.body.json.models
-            guard values.count <= 2, Set(values.map(\.profileId)).count == values.count,
+            guard values.count <= 3, Set(values.map(\.profileId)).count == values.count,
                   Set(values.map(\.modelId)).count == values.count else { throw CrewFailure.invalidResponse }
             for value in values { try ContractValidation.model(value) }
             return values

@@ -17,6 +17,6 @@ export BIRBCREW_RECOVERY_POSTGRES_CONTAINER="$name"
 export BIRBCREW_RECOVERY_POSTGRES_PORT=5432
 export BIRBCREW_TEST_DATABASE_URL="postgres://postgres:fixture-only@127.0.0.1:$port/postgres"
 if [ "$#" -eq 0 ]; then
-  set -- tests/service/device-auth.test.ts tests/service/job-commands.test.ts tests/service/model-catalog.test.ts
+  set -- tests/service/spark-device.test.ts tests/service/device-auth.test.ts tests/service/job-commands.test.ts tests/service/model-catalog.test.ts
 fi
 node --test --test-concurrency=1 "$@"

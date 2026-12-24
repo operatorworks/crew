@@ -24,3 +24,15 @@ filter:
     - createMember
     - listMembers
     - observeJob
+    - listImageModels
+    - uploadImage
+    - generateImage
+    - listImages
+    - imageStatus
+    - imageContent
+    - createCodeConversation
+    - listCodeConversations
+    - codeConversation
+    - createCodeTurn
+    - codeTurn
+    - cancelCodeTurn

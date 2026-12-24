@@ -227,6 +227,10 @@ public enum ContractValidation {
         if let count = value.requestTextBytes, !(16_384...65_536).contains(count) { throw CrewFailure.invalidResponse }
     }
     public static func model(_ value: Components.Schemas.QualifiedModel) throws {
+        guard value.engine == .pi
+            ? value.provider == .opencodeGo && value.modelId != .qwen4Code
+            : value.provider == .sparkLocal && value.modelId == .qwen4Code && value.profileId == "spark-qwen4-code"
+        else { throw CrewFailure.invalidResponse }
         try text(value.profileId, bytes: 128, nonempty: true); try digest(value.descriptorDigest)
     }
     public static func agentCreation(_ value: Components.Schemas.CreateMember) throws {

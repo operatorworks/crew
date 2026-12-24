@@ -1,0 +1,65 @@
+{
+  "qwen4-code": {
+    "directory": "01-qwen4-35b-a3b-uncensored-heretic-v3-gguf",
+    "files": {
+      "OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF/Qwen4-35B-A3B-Uncensored-Heretic-v3-UD-Q4_K_XL-00001-of-00002.gguf": "gguf",
+      "OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v3-GGUF/Qwen4-35B-A3B-Uncensored-Heretic-v3-UD-Q4_K_XL-00002-of-00002.gguf": "gguf"
+    }
+  },
+  "qwen-image-21": {
+    "directory": "02-qwen-image-2.1-heretic",
+    "files": {
+      "pottokao/Qwen-Image-2.1-Text-Encoder-Heretic/qwen3vl_8b_bf16_heretic.safetensors": "encoder",
+      "Comfy-Org/Qwen-Image-2.1/diffusion_models/qwen_image_2.1_bf16.safetensors": "transformer",
+      "Comfy-Org/Qwen-Image-2.1/vae/qwen_image_2.1_vae_bf16.safetensors": "vae"
+    }
+  },
+  "z-image-turbo": {
+    "directory": "03-z-image-turbo-heretic-v2",
+    "files": {
+      "FooFoo/qwen3-4b-heretic-zimage-v2-merged/qwen3_4b_heretic_zimage_v2.safetensors": "encoder",
+      "Comfy-Org/Z-Image-Turbo/split_files/diffusion_models/z_image_turbo_bf16.safetensors": "transformer",
+      "Comfy-Org/Z-Image-Turbo/split_files/vae/ae.safetensors": "vae"
+    }
+  },
+  "flux1-dev": {
+    "directory": "04-flux.1dev-abliteratedv2",
+    "files": {
+      "aoxo/flux.1dev-abliteratedv2/LICENSE.md": "LICENSE.md",
+      "aoxo/flux.1dev-abliteratedv2/README.md": "README.md",
+      "aoxo/flux.1dev-abliteratedv2/config.json": "config.json",
+      "aoxo/flux.1dev-abliteratedv2/model_index.json": "model_index.json",
+      "aoxo/flux.1dev-abliteratedv2/scheduler/scheduler_config.json": "scheduler",
+      "aoxo/flux.1dev-abliteratedv2/text_encoder/config.json": "text_encoder",
+      "aoxo/flux.1dev-abliteratedv2/text_encoder/model.safetensors": "text_encoder",
+      "aoxo/flux.1dev-abliteratedv2/text_encoder_2/config.json": "text_encoder_2",
+      "aoxo/flux.1dev-abliteratedv2/text_encoder_2/model-00001-of-00003.safetensors": "text_encoder_2",
+      "aoxo/flux.1dev-abliteratedv2/text_encoder_2/model-00002-of-00003.safetensors": "text_encoder_2",
+      "aoxo/flux.1dev-abliteratedv2/text_encoder_2/model-00003-of-00003.safetensors": "text_encoder_2",
+      "aoxo/flux.1dev-abliteratedv2/text_encoder_2/model.safetensors.index.json": "text_encoder_2",
+      "aoxo/flux.1dev-abliteratedv2/tokenizer/merges.txt": "tokenizer",
+      "aoxo/flux.1dev-abliteratedv2/tokenizer/special_tokens_map.json": "tokenizer",
+      "aoxo/flux.1dev-abliteratedv2/tokenizer/tokenizer_config.json": "tokenizer",
+      "aoxo/flux.1dev-abliteratedv2/tokenizer/vocab.json": "tokenizer",
+      "aoxo/flux.1dev-abliteratedv2/tokenizer_2/special_tokens_map.json": "tokenizer_2",
+      "aoxo/flux.1dev-abliteratedv2/tokenizer_2/spiece.model": "tokenizer_2",
+      "aoxo/flux.1dev-abliteratedv2/tokenizer_2/tokenizer.json": "tokenizer_2",
+      "aoxo/flux.1dev-abliteratedv2/tokenizer_2/tokenizer_config.json": "tokenizer_2",
+      "aoxo/flux.1dev-abliteratedv2/transformer/config.json": "transformer",
+      "aoxo/flux.1dev-abliteratedv2/transformer/diffusion_pytorch_model-00001-of-00003.safetensors": "transformer",
+      "aoxo/flux.1dev-abliteratedv2/transformer/diffusion_pytorch_model-00002-of-00003.safetensors": "transformer",
+      "aoxo/flux.1dev-abliteratedv2/transformer/diffusion_pytorch_model-00003-of-00003.safetensors": "transformer",
+      "aoxo/flux.1dev-abliteratedv2/transformer/diffusion_pytorch_model.safetensors.index.json": "transformer",
+      "aoxo/flux.1dev-abliteratedv2/vae/config.json": "vae",
+      "aoxo/flux.1dev-abliteratedv2/vae/diffusion_pytorch_model.safetensors": "vae"
+    }
+  },
+  "klein-4b": {
+    "directory": "05-flux2-klein-4b-heretic",
+    "files": {
+      "DreamFast/qwen3-4b-heretic/comfyui/qwen3-4b-heretic.safetensors": "encoder",
+      "Comfy-Org/Flux-2-Klein-4B/split_files/diffusion_models/flux-2-klein-4b.safetensors": "transformer",
+      "Comfy-Org/Flux-2-Klein-4B/split_files/vae/flux2-vae.safetensors": "vae"
+    }
+  }
+}

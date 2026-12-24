@@ -62,6 +62,102 @@ import OpenAPIRuntime
                 secret: @escaping @Sendable () throws -> String = EnrollmentSecret.generate) {
         self.vault = vault; self.directory = directory; self.transport = transport; self.observer = observer; self.hash = hash; self.secret = secret
     }
+    public func sparkConnection() throws -> NativeREST {
+        guard phase == .connected, let rest else { throw CrewFailure.unauthenticated }
+        return rest
+    }
+    private struct PendingTurn: Codable {
+        let chat: String
+        let body: Components.Schemas.CreateCodeTurnBody
+        let expires: Date
+    }
+    private var turnSending = false
+    public func sendCodeTurn(chat: String?, version: Int = 0, text: String = "") async throws -> String? {
+        guard !turnSending, let session else { throw CrewFailure.conflict }
+        turnSending = true
+        defer { turnSending = false }
+        let rest = try sparkConnection(), binding = try await session.authorization()
+        let scope = try hash(Data((server + "|" + binding.bearer).utf8))
+        let file = directory.appendingPathComponent("turn-" + scope + ".json")
+        let pending: PendingTurn
+        if FileManager.default.fileExists(atPath: file.path) {
+            pending = try JSONDecoder().decode(PendingTurn.self, from: Data(contentsOf: file))
+            guard pending.expires > Date() else { try FileManager.default.removeItem(at: file); throw CrewFailure.cursorExpired }
+            guard chat == nil || (chat == pending.chat && text == pending.body.text) else { throw CrewFailure.conflict }
+        } else {
+            guard let chat else { return nil }
+            guard !text.isEmpty, text.utf8.count <= 8192 else { throw CrewFailure.invalidInput }
+            pending = .init(chat: chat, body: .init(id: UUID().uuidString.lowercased(), version: version, text: text), expires: Date().addingTimeInterval(86400))
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let data = try JSONEncoder().encode(pending)
+            #if os(iOS)
+            try data.write(to: file, options: [.atomic, .completeFileProtection])
+            #else
+            try data.write(to: file, options: [.atomic])
+            #endif
+        }
+        try await session.validateBinding(binding)
+        _ = try await rest.codeTurn(chat: pending.chat, body: pending.body)
+        try await session.validateBinding(binding)
+        try FileManager.default.removeItem(at: file)
+        return pending.chat
+    }
+    private struct ImageDraft: Codable {
+        var request: Components.Schemas.GenerateImageBody
+        var images: [Data]
+        var keys: [String]
+        var uploaded: [String]
+        let created: Date
+    }
+    private var imageSending = false
+    public func submitImage(_ request: Components.Schemas.GenerateImageBody?, images: [Data] = []) async throws {
+        guard !imageSending, let session else { throw CrewFailure.conflict }
+        imageSending = true
+        defer { imageSending = false }
+        let rest = try sparkConnection(), expected = generation
+        let binding = try await session.authorization()
+        let scope = try hash(Data((server + "|" + binding.bearer).utf8))
+        let file = directory.appendingPathComponent("image-" + scope + ".json")
+        func save(_ draft: ImageDraft) throws {
+            guard expected == generation else { throw CrewFailure.conflict }
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let bytes = try JSONEncoder().encode(draft)
+            #if os(iOS)
+            try bytes.write(to: file, options: [.atomic, .completeFileProtection])
+            #else
+            try bytes.write(to: file, options: [.atomic])
+            #endif
+        }
+        var draft: ImageDraft
+        if FileManager.default.fileExists(atPath: file.path) {
+            draft = try JSONDecoder().decode(ImageDraft.self, from: Data(contentsOf: file))
+            guard draft.created.addingTimeInterval(3600) > Date() else {
+                try FileManager.default.removeItem(at: file)
+                throw CrewFailure.cursorExpired
+            }
+            guard request == nil || draft.request.id == request?.id else { throw CrewFailure.conflict }
+        } else {
+            guard let request else { return }
+            guard images.count <= 10, images.allSatisfy({ !$0.isEmpty && $0.count <= 8*1024*1024 }),
+                  images.reduce(0, { $0 + $1.count }) <= 32*1024*1024 else { throw CrewFailure.capacity }
+            draft = ImageDraft(request: request, images: images, keys: images.map { _ in UUID().uuidString.lowercased() }, uploaded: [], created: Date())
+            try save(draft)
+        }
+        while draft.uploaded.count < draft.images.count {
+            let index = draft.uploaded.count
+            try await session.validateBinding(binding)
+            let upload = try await rest.uploadImage(draft.images[index], key: draft.keys[index])
+            draft.uploaded.append(upload.id)
+            try save(draft)
+        }
+        draft.request.inputIds = draft.uploaded
+        try save(draft)
+        try await session.validateBinding(binding)
+        _ = try await rest.generateImage(draft.request)
+        guard expected == generation else { throw CrewFailure.conflict }
+        try FileManager.default.removeItem(at: file)
+    }
+
     public func connect(_ address: String) async {
         guard !busy else { return }
         if let endpoint = try? CrewEndpoint(address), endpoint.identity == server, phase == .connected {

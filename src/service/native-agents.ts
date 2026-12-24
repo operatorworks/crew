@@ -19,7 +19,7 @@ export class NativeAgents {
     // unavailable. The store verifies the entire original creation payload.
     if(!replay.rowCount) {
       const selected=(await readModelCatalog(db)).models.find(model=>model.profileId===value.profile);
-      if(!selected || selected.readiness!=="ready")throw new NativeApiError(409,"selected_model_unavailable");
+      if(!selected || selected.engine!=="pi" || selected.readiness!=="ready")throw new NativeApiError(409,"selected_model_unavailable");
     }
     return memberSchema.parse(await this.store.spawnWithin(db,{...value,ownerId:actor.ownerId}));
   }

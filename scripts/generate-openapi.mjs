@@ -167,6 +167,12 @@ for (const [operationId, route] of Object.entries(routes)) {
   }
   if (route.body)
     operation.requestBody = { required: true, content: content(route.body) };
+  const binary = {schema:{type:"string",format:"binary"}};
+  if (operationId === "uploadImage") {
+    operation.requestBody = {required:true,content:{"image/png":binary,"image/jpeg":binary}};
+    operation.parameters.push({in:"header",name:"Idempotency-Key",required:true,schema:{type:"string",format:"uuid"}});
+  }
+  if (operationId === "imageContent") operation.responses[200].content = {"image/png":binary};
   if (route.unknownOutcomeErrors) {
     operation["x-unknown-outcome-errors"] = route.unknownOutcomeErrors;
     for (const status of new Set(route.unknownOutcomeErrors.map((failure) => failure.status))) {

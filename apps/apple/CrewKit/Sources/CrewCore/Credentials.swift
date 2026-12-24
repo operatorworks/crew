@@ -110,6 +110,11 @@ public actor CredentialSession {
         try current(expected)
         return .init(bearer: value.bearer, deviceID: value.deviceID, epoch: expected, sessionID: sessionID)
     }
+    func validateBinding(_ binding: DeviceAuthorization) async throws {
+        let active = try await authorization()
+        guard active.sessionID == binding.sessionID, active.epoch == binding.epoch,
+              active.deviceID == binding.deviceID, active.bearer == binding.bearer else { throw CrewFailure.conflict }
+    }
     @discardableResult func invalidate(ifCurrent authorization: DeviceAuthorization) async -> Bool {
         guard authorization.epoch == epoch, authorization.sessionID == sessionID else { return false }
         await invalidate()

@@ -14,6 +14,10 @@ struct NativeTransport: ClientTransport {
         "jobCommandStatus": 200, "jobHistory": 200, "jobArtifact": 200,
         "pairDevice": 201, "createPairing": 201, "listDevices": 200,
         "revokeDevice": 200, "registerPush": 200, "unregisterPush": 200,
+        "createCodeConversation": 201, "listCodeConversations": 200, "codeConversation": 200,
+        "createCodeTurn": 202, "codeTurn": 200, "cancelCodeTurn": 200,
+        "listImageModels": 200, "uploadImage": 201, "generateImage": 202,
+        "listImages": 200, "imageStatus": 200, "imageContent": 200,
         "listModels": 200, "createMember": 201, "listMembers": 200,
         "notificationInbox": 200, "markNotificationsRead": 200,
     ]
@@ -27,12 +31,16 @@ struct NativeTransport: ClientTransport {
         let requestData: Data?
         if let body {
             let encoded: Data
-            do { encoded = try await Data(collecting: body, upTo: 1_048_576) }
+            do { encoded = try await Data(collecting: body, upTo: operationID == "uploadImage" ? 8 * 1024 * 1024 : 1_048_576) }
             catch {
                 if Task.isCancelled { throw CancellationError() }
                 throw CrewFailure.invalidInput
             }
-            let canonical = try CanonicalCommandJSON.normalize(encoded)
+            let canonical: Data
+            if operationID == "uploadImage" {
+                guard !encoded.isEmpty, ["image/png", "image/jpeg"].contains(request.headerFields[.contentType] ?? "") else { throw CrewFailure.invalidInput }
+                canonical = encoded
+            } else { canonical = try CanonicalCommandJSON.normalize(encoded) }
             if let exactRequestBody {
                 guard canonical == exactRequestBody else { throw CrewFailure.conflict }
             }
@@ -72,9 +80,14 @@ struct NativeTransport: ClientTransport {
             default: throw CrewFailure.unavailable
             }
         }
-        guard response.headerFields[.contentType]?.split(separator: ";").first?.trimmingCharacters(in: .whitespaces).lowercased() == "application/json",
+        if let authorization { try await session.validateBinding(authorization) }
+        let expectedType = operationID == "imageContent" ? "image/png" : "application/json"
+        guard response.headerFields[.contentType]?.split(separator: ";").first?.trimmingCharacters(in: .whitespaces).lowercased() == expectedType,
               let responseBody else { throw CrewFailure.invalidResponse }
         let limit = operationID == "jobHistory" ? 40 * 1024 * 1024 : 8 * 1024 * 1024
+        if let advertised = response.headerFields[.contentLength] {
+            guard let bytes = Int(advertised), bytes >= 0, bytes <= limit else { throw CrewFailure.invalidResponse }
+        }
         let data: Data
         do { data = try await Data(collecting: responseBody, upTo: limit) }
         catch is CancellationError { throw CancellationError() }
@@ -83,7 +96,11 @@ struct NativeTransport: ClientTransport {
             throw CrewFailure.invalidResponse
         }
         try Task.checkCancellation()
-        try NativeWire.validateResponse(data, operationID: operationID)
+        if let authorization { try await session.validateBinding(authorization) }
+        if operationID == "imageContent" {
+            guard data.starts(with: [137,80,78,71,13,10,26,10]),
+                  response.headerFields[.contentLength].map({ Int($0) == data.count }) ?? true else { throw CrewFailure.invalidResponse }
+        } else { try NativeWire.validateResponse(data, operationID: operationID) }
         // Codable cannot distinguish omitted from explicit null in required nullable fields.
         if operationID == "job" {
             let segments = path.split(separator: "?")[0].split(separator: "/")

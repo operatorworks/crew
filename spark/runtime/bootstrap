@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Pinned ARM64 runtime. Reinstall from locally staged wheels after downloading.
+set -euo pipefail
+umask 077
+root=${OP_SPARK_RUNTIME:?}
+here=$(cd "$(dirname "$0")" && pwd)
+mkdir -p "$root/wheels"
+export UV_CACHE_DIR="$root/cache" PIP_CACHE_DIR="$root/pip-cache"
+space=$(df -PB1 "$root" | awk 'END {print $4}')
+inodes=$(df -Pi "$root" | awk 'END {gsub(/%/,"",$5);print $5}')
+((space >= 164 * 1024**3 && inodes <= 95)) || { echo "Runtime disk budget unavailable" >&2; exit 1; }
+checkout() {
+  local path=$1 repository=$2 revision=$3
+  if [[ ! -d "$path/.git" ]]; then
+    git init -q "$path"
+    git -C "$path" fetch --depth 1 "$repository" "$revision"
+    git -C "$path" checkout --detach FETCH_HEAD
+  fi
+  [[ $(git -C "$path" rev-parse HEAD) == "$revision" && -z $(git -C "$path" status --porcelain) ]]
+}
+checkout "$root/comfy" https://github.com/Comfy-Org/ComfyUI.git 25c0ed2844592eb4cf4a49513dd3822c0d4991e5
+checkout "$root/llama" https://github.com/ggml-org/llama.cpp.git d5805a310531ead22814f7be4c148252bb0bcb4b
+for runner in comfy diffusers; do
+  /usr/bin/python3 -m pip download --only-binary=:all: --require-hashes --dest "$root/wheels" \
+    --extra-index-url https://download.pytorch.org/whl/cu130 -r "$here/$runner.lock"
+  [[ -x "$root/$runner-env/bin/python" ]] || uv venv --python /usr/bin/python3 "$root/$runner-env"
+  uv pip sync --no-index --offline --find-links "$root/wheels" --require-hashes \
+    --python "$root/$runner-env/bin/python" "$here/$runner.lock"
+done
+cmake -S "$root/llama" -B "$root/llama-build" -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=121 \
+  -DCMAKE_CUDA_COMPILER=/usr/local/cuda/bin/nvcc -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_CURL=OFF
+cmake --build "$root/llama-build" --target llama-server -j4
