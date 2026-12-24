@@ -28,13 +28,13 @@ Push delivery needs the server's optional [APNs worker](../../docs/notifications
 
 The Mac UI verifier signs its fixture app ad hoc without an Apple profile. It temporarily omits the restricted APNs entitlement, retains App Sandbox and networking, records both entitlement digests, and restores the normal generated file on success or failure. These UI checks qualify the fixture app. Signed push delivery requires separate profile-managed builds.
 
-On a Mac with the selected Swift 6.2 toolchain:
+On a Mac with Swift 6.2 or later selected:
 
 ```sh
 scripts/test-apple-core
 ```
 
-This uses the package's exact committed dependency lock. Do not run root `npm ci` on a Mac. The root package targets Linux. For app and UI verification, run `scripts/verify-apple macos` or `scripts/verify-apple ios --destination <simulator-uuid>` with Xcode 26.2 and XcodeGen 2.44.1. The CI workflow creates its own iPhone and iPad simulators at iOS 26.2. Physical-device notification evidence remains a separate outstanding gate.
+This uses the package's exact committed dependency lock. Do not run root `npm ci` on a Mac. The root package targets Linux. For app and UI verification, run `scripts/verify-apple macos` or `scripts/verify-apple ios --destination <simulator-uuid>` with Xcode 26.2 or later and XcodeGen 2.44.1 or later. The same Xcode and XcodeGen minimums apply to `scripts/testflight-ios`. The CI workflow creates its own iPhone and iPad simulators at iOS 26.2. Physical-device notification evidence remains a separate outstanding gate.
 
 On Linux, the same command builds/tests the portable core in the pinned Swift 6.2.3 toolchain container. Add `--offline` after caching its image and Swift package dependencies. The published AGUIClient and AgentViews dependencies are conditional Apple products; Linux tests exercise generated request/response handling, injected transport bounds, and AGUICore. AgentPresentation builds as a pinned dependency. The tests do not exercise Apple networking, Keychain, or SwiftUI.
 

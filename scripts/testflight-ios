@@ -41,8 +41,8 @@ import sys
 raw = sys.argv[1].strip()
 m = re.search(r"Version:\s*(\S+)", raw)
 token = m.group(1) if m else (raw.split()[0] if raw.split() else "")
-if token != "2.44.1":
-    sys.exit(f"XcodeGen 2.44.1 is required (found: {raw}).")
+if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", token) or tuple(map(int, token.split("."))) < (2, 44, 1):
+    sys.exit(f"XcodeGen 2.44.1 or later is required (found: {raw}).")
 PY
 
 xcode_version=$(xcodebuild -version)
