@@ -33,7 +33,13 @@ def read_request(body, job):
         data = base64.b64decode(encoded, validate=True)
         if len(data) > MAX_RESULT or index >= 10:
             raise ValueError("invalid input")
-        name = f"input-{index}.png"
+        if data.startswith(b"\x89PNG\r\n\x1a\n"):
+            extension = "png"
+        elif data.startswith(b"\xff\xd8\xff"):
+            extension = "jpg"
+        else:
+            raise ValueError("unrecognized input media")
+        name = f"input-{index}.{extension}"
         (job / name).write_bytes(data)
         files.append(name)
     request["inputs"] = files
@@ -46,6 +52,15 @@ class Service:
         self.backend = backend
         self.root = root
         self.catalog = {"version": 1, "complete": False, "models": []}
+        self.verified_at = 0.0
+
+    def snapshot(self):
+        if time.monotonic() - self.verified_at < 30:
+            return self.catalog
+        return {"version": 1, "complete": False, "models": [
+            {"id": model["id"], "label": model["label"], "state": "preparing", "reason": "verifying"}
+            for model in self.catalog["models"]
+        ]}
 
     def inventory(self):
         while True:
@@ -74,6 +89,7 @@ class Service:
                     if len(data) > 262144:
                         raise ValueError("oversized catalog")
                     self.catalog = load_catalog(data)
+                    self.verified_at = time.monotonic()
             except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError):
                 self.catalog = {"version": 1, "complete": False, "models": []}
             time.sleep(15)
@@ -155,7 +171,7 @@ class Handler(BaseHTTPRequestHandler):
         service = self.server.service
         journal = service.journal
         if self.path == "/v1/catalog" and self.command == "GET":
-            return self.reply(200, service.catalog)
+            return self.reply(200, service.snapshot())
         match = ROUTE.fullmatch(self.path)
         if not match:
             return self.reply(404, {})
@@ -177,7 +193,7 @@ class Handler(BaseHTTPRequestHandler):
                 if len(body) != length or hashlib.sha256(body).hexdigest() != self.headers.get("Operation-Digest"):
                     return self.reply(400, {})
                 if journal.status(operation)["state"] == "unknown":
-                    validate_job(body, service.catalog)
+                    validate_job(body, service.snapshot())
                 return self.reply(200, journal.accept(operation, body, expected))
             if self.command == "POST" and action == "/cancel":
                 return self.reply(200, journal.cancel(operation, self.headers.get("Operation-Digest", "")))

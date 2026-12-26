@@ -27,9 +27,10 @@ export async function sanitize(bytes:Buffer,media:string,size?:{width:number;hei
     const meta=await decoder.metadata();
     if(meta.format!==format || (meta.pages??1)!==1 || !meta.width || !meta.height ||
       (size && (meta.width!==size.width || meta.height!==size.height)))throw Error();
-    const png=await decoder.rotate().toColourspace("srgb").png().toBuffer();
-    if(png.length>maxBytes)throw Error();
-    return png;
+    const clean=decoder.rotate().toColourspace("srgb");
+    const output=await (format==="png" ? clean.png() : clean.jpeg()).toBuffer({resolveWithObject:true});
+    if(output.data.length>maxBytes || (size && (output.info.width!==size.width || output.info.height!==size.height)))throw Error();
+    return output.data;
   } catch {throw new NativeApiError(400,"invalid_image");}
 }
 

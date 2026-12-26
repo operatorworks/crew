@@ -58,6 +58,28 @@ struct CrewImagesView: View {
         if sources.isEmpty { return profile?.actions.generate?.dimensions.map { CGSize(width: $0.width, height: $0.height) } ?? [] }
         return profile?.actions.edit?.dimensions.map { CGSize(width: $0.width, height: $0.height) } ?? []
     }
+    private var defaultSize: CGSize? {
+        if sources.isEmpty, let settings = profile?.actions.generate?.defaults {
+            return CGSize(width: settings.width, height: settings.height)
+        }
+        if let settings = profile?.actions.edit?.defaults { return CGSize(width: settings.width, height: settings.height) }
+        return nil
+    }
+    private var settingsValid: Bool {
+        guard let profile, sizes.indices.contains(size) else { return false }
+        let stepBounds: (Int, Int)? = sources.isEmpty
+            ? profile.actions.generate?.steps.map { ($0.min, $0.max) } : profile.actions.edit?.steps.map { ($0.min, $0.max) }
+        let seedBounds: (Int, Int)? = sources.isEmpty
+            ? profile.actions.generate?.seed.map { ($0.min, $0.max) } : profile.actions.edit?.seed.map { ($0.min, $0.max) }
+        func valid(_ text: String, _ bounds: (Int, Int)?) -> Bool {
+            if text.isEmpty { return true }
+            guard let bounds, let value = Int(text) else { return false }
+            return value >= bounds.0 && value <= bounds.1
+        }
+        let promptLimit = sources.isEmpty ? profile.actions.generate?.maxPromptBytes : profile.actions.edit?.maxPromptBytes
+        return valid(steps, stepBounds) && valid(seed, seedBounds) && prompt.utf8.count <= (promptLimit ?? 0)
+            && (sources.isEmpty || sources.count >= (profile.actions.edit?.inputs?.min ?? 1))
+    }
     private var maxInputs: Int { profile?.actions.edit?.inputs?.max ?? 0 }
     var body: some View {
         NavigationStack {
@@ -99,7 +121,7 @@ struct CrewImagesView: View {
                     Button("Retry saved request") { Task { await recover() } }
                 }
                 Button(sources.isEmpty ? "Generate" : "Edit image") { Task { await submit() } }
-                    .disabled(pending || sending || profile?.state != .ready || prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(!settingsValid || pending || sending || profile?.state != .ready || prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 Section("Recent images") {
                     ForEach(recent, id: \.id) { item in
                         Button {
@@ -140,7 +162,9 @@ struct CrewImagesView: View {
             }
             .toolbar { EditButton() }
             .navigationTitle(member.displayName ?? "Images")
-            .onChange(of: sizes) { _, values in if !values.indices.contains(size) { size = 0 } }
+            .onChange(of: sizes) { old, values in
+                if old.isEmpty || !values.indices.contains(size) { size = defaultSize.flatMap { values.firstIndex(of: $0) } ?? 0 }
+            }
             .task(id: selection) {
                 guard !selection.isEmpty else { return }
                 let items = selection

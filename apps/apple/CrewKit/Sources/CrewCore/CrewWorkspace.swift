@@ -123,8 +123,14 @@ import OpenAPIRuntime
         while draft.uploaded.count < draft.images.count {
             let index = draft.uploaded.count
             try await session.validateBinding(binding)
-            let upload = try await rest.uploadImage(draft.images[index], key: draft.keys[index])
-            draft.uploaded.append(upload.id)
+            do {
+                let upload = try await rest.uploadImage(draft.images[index], key: draft.keys[index])
+                draft.uploaded.append(upload.id)
+            } catch let failure as CrewFailure where [.invalidInput, .notFound, .cursorExpired].contains(failure) {
+                draft.pending = false
+                try save(draft)
+                throw failure
+            }
             try save(draft)
         }
         draft.request.inputIds = draft.uploaded

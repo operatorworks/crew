@@ -592,3 +592,19 @@ private actor StorageGate {
     })
     await #expect(throws: CrewFailure.cursorExpired) { try await expired.imageContent(result) }
 }
+
+@Test func imageAdmissionDistinguishesDefiniteRefusalFromUnknownWrite() async throws {
+    let fixture = try NativeFixtures.load(), enrollment = try active(fixture)
+    let member = UUID().uuidString.lowercased()
+    let body = Components.Schemas.GenerateImageBody(id: UUID().uuidString.lowercased(), operation: .generate,
+        prompt: "fixture", settings: .init(width: 96, height: 64), inputIds: [])
+    for (code, data, expected) in [(400, Data(#"{"error":"invalid_settings"}"#.utf8), CrewFailure.invalidInput),
+                                    (503, Data(#"{"error":"retry_same_request"}"#.utf8), CrewFailure.unknownOutcome),
+                                    (400, Data("broken".utf8), CrewFailure.unknownOutcome)] {
+        let rest = NativeREST(session: try session(TestVault(enrollment)), transport: TestHTTP { call in
+            #expect(call.path == "/v1/members/" + member + "/images")
+            return json(code, data)
+        })
+        await #expect(throws: expected) { try await rest.generateImage(member: member, body) }
+    }
+}

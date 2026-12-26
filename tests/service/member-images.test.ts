@@ -119,3 +119,38 @@ test("129th picture evicts only on successful commit and erased owners retain cr
   assert.equal((await pool.query("SELECT FROM birbcrew_ts.image_operations")).rowCount,0);
   assert.equal((await pool.query("SELECT FROM birbcrew_ts.agent_creation_receipts WHERE member_id=$1",[member.memberId])).rowCount,1);
 });
+
+test("success reserves free global bytes owed to another owner's pending picture",async t=>{
+  const {store,pool}=await nativeDatabase(t);
+  const installation=randomUUID(), settings={width:64,height:64}, execution=randomUUID();
+  const digest=hash(Buffer.from("fixture"));
+  await pool.query("INSERT INTO birbcrew_ts.image_sources VALUES('machine',true,'{}',true)");
+  const {rows:[binding]}=await pool.query(`INSERT INTO birbcrew_ts.image_models(source_id,backend_id,model_id,label,state,actions,revision,seen_at)
+    VALUES('machine','fake','fixture','Fixture','ready','{}','1',now()) RETURNING profile`);
+  const owners=["rendering","other","two","three","four","five"];
+  for(const owner of owners){
+    const {rows:[m]}=await pool.query(`INSERT INTO birbcrew_ts.members(owner_id,spawn_request_id,engine,profile)
+      VALUES($1,gen_random_uuid(),'image',$2) RETURNING member_id`,[owner,binding.profile]);
+    if(owner==="other" || owner==="rendering"){
+      await pool.query(`INSERT INTO birbcrew_ts.image_operations(owner_id,member_id,request_id,execution_id,submitted_digest,
+        source_id,backend_id,model_id,revision,action,settings,state,execution_digest,installation,generation,send_intent)
+        VALUES($1,$2,gen_random_uuid(),$3,'fixture','machine','fake','fixture','1','generate',$4,'waiting',$5,$6,1,$7)`,
+        [owner,m.member_id,owner==="rendering"?execution:randomUUID(),settings,digest,installation,owner==="rendering"?new Date():null]);
+    }
+    if(owner!=="other"){
+      // Populate 1 GiB minus the 8 MiB already promised to 'other'. A new result
+      // must evict from 'rendering' before it can consume any of that free space.
+      await pool.query(`INSERT INTO birbcrew_ts.image_operations(owner_id,member_id,request_id,submitted_digest,source_id,backend_id,
+        model_id,revision,action,settings,state,content,digest,reserved,finished_at)
+        SELECT $1,$2,gen_random_uuid(),'old','machine','fake','fixture','1','generate',$3,'succeeded',
+          convert_to(repeat('p',8388608),'UTF8'),'fixture',0,now() FROM generate_series(1,$4::int)`,[owner,m.member_id,settings,owner==="rendering"?27:25]);
+    }
+  }
+  const png=await sharp({create:{...settings,channels:3,background:"green"}}).png().toBuffer();
+  const source={id:"machine",backend:"fake",origin:"https://fixture.invalid",scope:"shared" as const,ca:"",certificate:"",key:"",
+    tls:{ca:Buffer.alloc(0),cert:Buffer.alloc(0),key:Buffer.alloc(0),minVersion:"TLSv1.3" as const,rejectUnauthorized:true}};
+  await dispatch(store,source,async(_s,_m,path)=>path.endsWith("/result")?png:Buffer.from(JSON.stringify({installation,generation:1,id:execution,state:"succeeded",digest})));
+  assert.equal((await pool.query("SELECT count(content)::int AS pictures FROM birbcrew_ts.image_operations WHERE owner_id='rendering'")).rows[0].pictures,27);
+  const bytes=(await pool.query("SELECT sum(octet_length(content))::float8 AS retained,sum(reserved)::float8 AS promised FROM birbcrew_ts.image_operations")).rows[0];
+  assert.ok(bytes.retained+bytes.promised<=1024**3);
+});

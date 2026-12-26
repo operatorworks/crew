@@ -21,17 +21,22 @@ async function finish(db:PoolClient,execution:string,lease:string,state:string,e
   if(!row)return;
   await db.query("DELETE FROM birbcrew_ts.image_pins WHERE owner_id=$1 AND request_id=$2",[row.owner_id,row.request_id]);
   if(!content)return;
-  const {rows:[limits]}=await db.query(`SELECT coalesce(sum(octet_length(content)),0)::float8 AS total,
-    coalesce(sum(octet_length(content)) FILTER(WHERE owner_id=$1),0)::float8 AS owned,
-    count(content) FILTER(WHERE owner_id=$1)::int AS pictures FROM ${table}`,[row.owner_id]);
+  // The other owners' promises may already be backed by their own pictures.
+  // Preserve precisely that reserved capacity when choosing this owner's evictions.
+  const {rows:[limits]}=await db.query(`WITH owners AS (
+    SELECT owner_id,coalesce(sum(octet_length(content)),0) AS stored,sum(reserved) AS promises,count(content) AS pictures
+      FROM ${table} GROUP BY owner_id)
+    SELECT coalesce(sum(greatest(stored,promises)) FILTER(WHERE owner_id<>$1),0)::float8 AS others,
+      max(stored) FILTER(WHERE owner_id=$1)::float8 AS owned,
+      max(pictures) FILTER(WHERE owner_id=$1)::int AS pictures FROM owners`,[row.owner_id]);
   const {rows}=await db.query(`SELECT request_id,octet_length(content) AS bytes FROM ${table} WHERE owner_id=$1
     AND request_id<>$2 AND content IS NOT NULL ORDER BY finished_at,request_id`,[row.owner_id,row.request_id]);
   for(const old of rows){
-    if(limits.total<=1024**3 && limits.owned<=256*1024**2 && limits.pictures<=128)break;
+    if(limits.others+limits.owned<=1024**3 && limits.owned<=256*1024**2 && limits.pictures<=128)break;
     await db.query(`UPDATE ${table} SET content=NULL WHERE owner_id=$1 AND request_id=$2`,[row.owner_id,old.request_id]);
-    limits.total-=old.bytes;limits.owned-=old.bytes;limits.pictures--;
+    limits.owned-=old.bytes;limits.pictures--;
   }
-  if(limits.total>1024**3)throw Error("output reservation lost");
+  if(limits.others+limits.owned>1024**3)throw Error("output reservation lost");
 }
 
 export async function dispatch(store:MemberStore,source:ImageSource,send=exchange) {
@@ -54,18 +59,30 @@ export async function dispatch(store:MemberStore,source:ImageSource,send=exchang
     await finish(db,op.execution_id,op.lease,state,evidence,content);
   });
   const header=(installation:string,generation:number)=>({"Journal-Installation":installation,"Journal-Generation":String(generation)});
-  if(op.backend_id!==source.backend)return settle(op.send_intent?"indeterminate":"failed","backend_changed");
+  // Read the installed journal before attempting acknowledgment. A retired journal
+  // cannot hold a result for this execution, even though our local picture remains valid.
   if(op.ack_pending){
-    const ack=reply.parse(JSON.parse((await send(source,"POST",path+"/ack",header(op.installation,op.generation))).toString()));
-    if(ack.id!==op.execution_id || ack.installation!==op.installation || ack.generation!=op.generation ||
-      ack.state!=="succeeded" || ack.digest!==op.execution_digest)throw Error("acknowledgment not confirmed");
+    const current=reply.parse(JSON.parse((await send(source,"GET",path)).toString()));
+    if(current.id!==op.execution_id)throw Error("incorrect source operation");
+    if(op.backend_id===source.backend && current.installation===op.installation && current.generation==op.generation && current.state!=="unknown"){
+      if(current.digest!==op.execution_digest || current.state!=="succeeded")throw Error("unexpected acknowledgment target");
+      const ack=reply.parse(JSON.parse((await send(source,"POST",path+"/ack",header(op.installation,op.generation))).toString()));
+      if(ack.id!==op.execution_id || ack.installation!==op.installation || ack.generation!=op.generation ||
+        ack.state!=="succeeded" || ack.digest!==op.execution_digest)throw Error("acknowledgment not confirmed");
+    }
     await store.transaction(db=>db.query(`UPDATE ${table} SET ack_pending=false,lease=NULL,lease_until=NULL WHERE execution_id=$1 AND lease=$2`,[op.execution_id,op.lease]));
     return;
   }
+  if(op.backend_id!==source.backend)return settle(op.send_intent?"indeterminate":"failed","backend_changed");
   if(op.deadline.getTime()<Date.now()){
     return settle(op.send_intent?"indeterminate":"failed",op.send_intent?"reconciliation_timeout":"not_started");
   }
-  const status=reply.parse(JSON.parse((await send(source,"GET",path)).toString()));
+  let status:z.infer<typeof reply>;
+  try {status=reply.parse(JSON.parse((await send(source,"GET",path)).toString()));}
+  catch(error){
+    await store.transaction(db=>db.query(`UPDATE ${table} SET lease=NULL WHERE execution_id=$1 AND lease=$2 AND send_intent IS NULL`,[op.execution_id,op.lease]));
+    throw error;
+  }
   if(status.id!==op.execution_id)throw Error("incorrect source operation");
   if(op.installation && (op.installation!==status.installation || op.generation!=status.generation))
     return settle("indeterminate","journal_changed");
@@ -82,7 +99,7 @@ export async function dispatch(store:MemberStore,source:ImageSource,send=exchang
       const {rows:[cur]}=await db.query(`SELECT * FROM ${table} WHERE execution_id=$1 AND lease=$2 AND finished_at IS NULL
         AND NOT cancel_requested AND deadline>clock_timestamp() FOR UPDATE`,[op.execution_id,op.lease]);
       if(!cur)return;
-      const open=await db.query("SELECT FROM birbcrew_ts.installation_maintenance WHERE singleton AND phase='open' FOR SHARE");
+      const open=cur.send_intent ? {rowCount:1} : await db.query("SELECT FROM birbcrew_ts.installation_maintenance WHERE singleton AND phase='open' FOR SHARE");
       if(!open.rowCount)return;
       const {rows:[model]}=await db.query(`SELECT m.* FROM birbcrew_ts.image_models m JOIN birbcrew_ts.image_sources s USING(source_id)
         WHERE m.source_id=$1 AND m.backend_id=$2 AND m.model_id=$3 AND s.configured AND (s.shared OR $4=ANY(s.owner_ids))
@@ -121,7 +138,7 @@ export async function dispatch(store:MemberStore,source:ImageSource,send=exchang
     await store.transaction(db=>db.query(`UPDATE ${table} SET state='running' WHERE execution_id=$1 AND lease=$2
       AND NOT cancel_requested AND finished_at IS NULL`,[op.execution_id,op.lease]));
   }
-  await store.transaction(db=>db.query(`UPDATE ${table} SET lease_until=clock_timestamp()+interval '1 second' WHERE execution_id=$1 AND lease=$2`,[op.execution_id,op.lease]));
+  await store.transaction(db=>db.query(`UPDATE ${table} SET lease=CASE WHEN send_intent IS NULL THEN NULL ELSE lease END,lease_until=clock_timestamp()+interval '1 second' WHERE execution_id=$1 AND lease=$2`,[op.execution_id,op.lease]));
 }
 
 export async function sweepImages(store:MemberStore) {

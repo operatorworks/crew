@@ -72,3 +72,47 @@ class ProtocolTests(unittest.TestCase):
             journal.cancel(second, response["digest"])
             self.assertEqual(journal.accept(second, b"fixture", identity)["state"], "cancelled")
             self.assertIsNone(journal.claim())
+
+    def test_daemon_parent_death_cleans_backend_descendants(self):
+        import os
+        import signal
+        import sys
+        import time
+
+        helper = Path(__file__).resolve().with_name("backend-child.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pidfile = root / "child.pid"
+            parent_program = """
+import os, subprocess, sys, time
+backend = "import subprocess,sys,time; p=subprocess.Popen([sys.executable,'-S','-c','import time;time.sleep(150)']); open(sys.argv[1],'w').write(str(p.pid));time.sleep(150)"
+subprocess.Popen([sys.executable,'-BS',sys.argv[1],str(os.getpid()),sys.executable,'-BS','-c',backend,sys.argv[2]],start_new_session=True)
+time.sleep(150)
+"""
+            parent = subprocess.Popen([sys.executable, "-BS", "-c", parent_program, helper, pidfile])
+            pid = None
+            try:
+                for _ in range(200):
+                    if pidfile.exists() and pidfile.read_text():
+                        pid = int(pidfile.read_text())
+                        break
+                    time.sleep(.025)
+                self.assertIsNotNone(pid)
+                parent.kill()
+                parent.wait(timeout=4)
+                stat = Path(f"/proc/{pid}/stat")
+                for _ in range(100):
+                    if not stat.exists() or stat.read_text().split(") ", 1)[1].startswith("Z"):
+                        break
+                    time.sleep(.025)
+                else:
+                    self.fail("backend descendant survived its daemon")
+            finally:
+                if parent.poll() is None:
+                    parent.kill()
+                    parent.wait()
+                if pid:
+                    try:
+                        os.kill(pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
