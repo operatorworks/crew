@@ -165,6 +165,11 @@ public actor CommandJournal {
         try ContractValidation.text(command.text, bytes: 65_536, nonempty: true)
         return try prepare(commandID: command.commandId, target: .createJob(memberID: ContractValidation.identifier(memberID), jobID: jobID), body: CanonicalCommandJSON.encode(command))
     }
+    public func prepareImageMember(requestID: String, displayName: String, profile: String) throws -> JournalEntry {
+        let body = Components.Schemas.CreateMember(displayName: displayName, requestId: requestID, engine: .image, profile: profile)
+        try ContractValidation.agentCreation(body)
+        return try prepare(commandID: requestID, target: .createAgent, body: CanonicalCommandJSON.encode(body))
+    }
     @discardableResult public func prepareAgent(requestID: String, displayName: String, instructions: String?, model: Components.Schemas.QualifiedModel) throws -> JournalEntry {
         try ContractValidation.model(model)
         guard model.readiness == .ready else { throw CrewFailure.unavailable }

@@ -577,8 +577,8 @@ private actor StorageGate {
 
 @Test func contentDownloadRejectsMislabeledAndTruncatedBodiesAndOwnedExpiry() async throws {
     let fixture = try NativeFixtures.load(), enrollment = try active(fixture)
-    let result = Components.Schemas.GenerateImageResponse(id: UUID().uuidString.lowercased(), model: .zImageTurbo,
-        status: .succeeded, seed: 42, size: 512, steps: 8, digest: credentialHash, bytes: 80)
+    let result = Components.Schemas.GenerateImageResponse(id: UUID().uuidString.lowercased(), memberId: UUID().uuidString.lowercased(),
+        status: .succeeded, settings: .init(width: 96, height: 64, steps: 8, seed: 42), evidence: "result_verified", digest: credentialHash, bytes: 80)
     for media in ["image/png", "application/json"] {
         let rest = NativeREST(session: try session(TestVault(enrollment)), transport: TestHTTP { call in
             #expect(call.operation == "imageContent")
@@ -591,4 +591,20 @@ private actor StorageGate {
         json(410, Data("{\"error\":\"expired\"}".utf8))
     })
     await #expect(throws: CrewFailure.cursorExpired) { try await expired.imageContent(result) }
+}
+
+@Test func imageAdmissionDistinguishesDefiniteRefusalFromUnknownWrite() async throws {
+    let fixture = try NativeFixtures.load(), enrollment = try active(fixture)
+    let member = UUID().uuidString.lowercased()
+    let body = Components.Schemas.GenerateImageBody(id: UUID().uuidString.lowercased(), operation: .generate,
+        prompt: "fixture", settings: .init(width: 96, height: 64), inputIds: [])
+    for (code, data, expected) in [(400, Data(#"{"error":"invalid_settings"}"#.utf8), CrewFailure.invalidInput),
+                                    (503, Data(#"{"error":"retry_same_request"}"#.utf8), CrewFailure.unknownOutcome),
+                                    (400, Data("broken".utf8), CrewFailure.unknownOutcome)] {
+        let rest = NativeREST(session: try session(TestVault(enrollment)), transport: TestHTTP { call in
+            #expect(call.path == "/v1/members/" + member + "/images")
+            return json(code, data)
+        })
+        await #expect(throws: expected) { try await rest.generateImage(member: member, body) }
+    }
 }

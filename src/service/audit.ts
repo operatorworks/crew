@@ -37,7 +37,7 @@ type Actor = (typeof actorKinds)[number];
 export const auditEvents = {
   // capabilityDigest: the digest of the capability set the member was given (capabilities.ts); absent when it has none.
   "member.spawned": { actor: "owner", key: "(member_id) WHERE event_type = 'member.spawned'",
-    payload: z.strictObject({ spawnRequestId: uuid, engine: engineSchema, profile: z.string().min(1), capabilityDigest: sha256.optional() }) },
+    payload: z.strictObject({ spawnRequestId: uuid, engine: z.enum([...engineSchema.options,"image"]), profile: z.string().min(1), capabilityDigest: sha256.optional() }) },
   // routineId: the routine firing that opened it, read from the firing row.
   "conversation.opened": { actor: "owner", key: "(conversation_id) WHERE event_type = 'conversation.opened'",
     payload: z.strictObject({ routineId: uuid.optional() }) },

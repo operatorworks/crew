@@ -1472,3 +1472,30 @@ test("migration 36 preserves old child history without inventing admission facts
   await current.spawn({ ownerId, requestId: randomUUID(), engine: "pi", profile });
   assert.equal((await upgraded.query("SELECT 1 FROM birbcrew_ts.audit_events WHERE owner_id=$1 AND event_type='member.spawned'", [ownerId])).rowCount, 2);
 });
+
+test("migration 153 removes legacy image and code payloads and preserves paired members and audit",async t=>{
+  const pool=await databaseAt(t,152),store=new MemberStore(pool);
+  const member=await store.spawn({ownerId:"fixture",requestId:randomUUID(),engine:"pi",profile:"coding"});
+  const conversation=await store.openConversation({ownerId:"fixture",memberId:member.memberId,conversationId:randomUUID()});
+  const legacy=randomUUID(),chat=randomUUID(),device=randomUUID();
+  await pool.query(`INSERT INTO birbcrew_ts.devices(device_id,owner_id,bearer_digest,name,platform)
+    VALUES($1,'fixture',decode(repeat('aa',32),'hex'),'Fixture','ios')`,[device]);
+  await pool.query(`INSERT INTO birbcrew_ts.device_pairings(invitation_digest,owner_id,expires_at,consumed_at,device_id,redemption_digest,redemption_receipt)
+    VALUES(decode(repeat('bb',32),'hex'),'fixture',now(),now(),$1,repeat('c',64),'{}')`,[device]);
+  await pool.query(`INSERT INTO birbcrew_ts.spark_operations(owner_id,id,request_hash,model,state,seed,size,steps)
+    VALUES('fixture',$1,'hash','qwen4-code','running',0,512,1)`,[legacy]);
+  await pool.query("INSERT INTO birbcrew_ts.spark_chats(owner_id,id,profile) VALUES('fixture',$1,'legacy')",[chat]);
+  await pool.query("INSERT INTO birbcrew_ts.spark_turns(owner_id,chat_id,id,version,user_text) VALUES('fixture',$1,$2,1,'legacy')",[chat,legacy]);
+  await pool.query("INSERT INTO birbcrew_ts.spark_profiles VALUES('legacy',ARRAY[512],1,1,now())");
+  await pool.query("INSERT INTO birbcrew_ts.spark_inputs(owner_id,upload_key,id,media) VALUES('fixture',$1,$2,'image/png')",[randomUUID(),device]);
+  await pool.query("INSERT INTO birbcrew_ts.spark_pins VALUES('fixture',$1,0,$2)",[legacy,device]);
+  await pool.query(`INSERT INTO birbcrew_ts.model_readiness(profile_id,descriptor) VALUES
+    ('hosted','{"provider":"opencode-go"}'),('local','{"provider":"spark-local"}')`);
+  const before=(await pool.query("SELECT * FROM birbcrew_ts.audit_events ORDER BY event_id")).rows;
+  await store.migrate();
+  assert.deepEqual(await store.getConversation({ownerId:conversation.ownerId,conversationId:conversation.conversationId}),conversation);
+  assert.deepEqual((await pool.query("SELECT * FROM birbcrew_ts.audit_events ORDER BY event_id")).rows,before);
+  assert.deepEqual((await pool.query("SELECT profile_id FROM birbcrew_ts.model_readiness")).rows,[{profile_id:"hosted"}]);
+  assert.equal((await pool.query("SELECT device_id FROM birbcrew_ts.device_pairings WHERE device_id=$1",[device])).rowCount,1);
+  assert.equal((await pool.query("SELECT FROM pg_tables WHERE schemaname='birbcrew_ts' AND tablename LIKE 'spark_%'")).rowCount,0);
+});

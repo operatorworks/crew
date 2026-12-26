@@ -1,0 +1,156 @@
+import assert from "node:assert/strict";
+import {randomBytes,randomUUID} from "node:crypto";
+import {once} from "node:events";
+import test from "node:test";
+import sharp from "sharp";
+import {nativeDatabase,enrolled} from "./native-fixtures.ts";
+import {createDeviceGateway} from "../../src/service/device-api.ts";
+import {hash} from "../../src/service/member-images.ts";
+import {dispatch} from "../../src/service/image-dispatcher.ts";
+
+
+test("paired image admission authenticates uploads, preserves retry identity and scopes binary reads",async t=>{
+  const {store,pool,auth}=await nativeDatabase(t);await store.migrate();
+  const a=await enrolled(auth),b=await enrolled(auth),same=await enrolled(auth,a.ownerId);
+  const server=createDeviceGateway(store);server.listen(0,"127.0.0.1");await once(server,"listening");
+  t.after(async()=>{server.closeAllConnections();await new Promise<void>(r=>server.close(()=>r()));});
+  const addr=server.address();assert.ok(addr && typeof addr!=="string");
+  const base="http://127.0.0.1:"+addr.port;
+  const call=(path:string,authorization:string,opts:RequestInit={})=>fetch(base+"/v1/"+path,{...opts,headers:{authorization,...opts.headers}});
+  const png=await sharp(randomBytes(720*720*3),{raw:{width:720,height:720,channels:3}}).png().toBuffer();
+  assert.ok(png.length>1024*1024);
+  const upload=(key:string,token:string,data:Buffer)=>call("image-inputs",token,{method:"POST",headers:{"idempotency-key":key,"content-type":"image/png"},body:new Uint8Array(data)});
+  const key=randomUUID();
+  assert.equal((await upload(key,"",png)).status,401);
+  const first=await upload(key,a.header,png);assert.equal(first.status,201);
+  const receipt=await first.json();
+  assert.deepEqual(await (await upload(key,same.header,png)).json(),receipt);
+  assert.equal((await upload(key,same.header,Buffer.from("changed"))).status,409);
+  await pool.query("INSERT INTO birbcrew_ts.image_sources VALUES('test',true,'{}',true)");
+  const actions={generate:{dimensions:[{width:96,height:64}],defaults:{width:96,height:64},maxPromptBytes:200}};
+  const {rows:[model]}=await pool.query(`INSERT INTO birbcrew_ts.image_models(source_id,backend_id,model_id,label,state,actions,revision,seen_at)
+    VALUES('test','fake','generic','Fixture','ready',$1,'rev',now()) RETURNING profile`,[actions]);
+  const create={engine:"image",displayName:"Pictures",requestId:randomUUID(),profile:model.profile};
+  const post=(path:string,body:unknown,token=a.header)=>call(path,token,{method:"POST",body:JSON.stringify(body)});
+  const created=await post("members",create);assert.equal(created.status,201);
+  const member=(await created.json()).memberId;
+  const second=(await (await post("members",{...create,requestId:randomUUID()})).json()).memberId;
+  const history="members/"+member+"/images",id=randomUUID();
+  const body={id,prompt:"test",operation:"generate",settings:{},inputIds:[]};
+  assert.equal((await post(history,body)).status,202);
+  assert.equal((await post("members/"+second+"/images",body)).status,409);
+  assert.equal((await call(history,b.header)).status,404);
+  const source={id:"test",backend:"fake",origin:"https://fixture.invalid",scope:"shared" as const,ca:"",certificate:"",key:"",
+    tls:{ca:Buffer.alloc(0),cert:Buffer.alloc(0),key:Buffer.alloc(0),minVersion:"TLSv1.3" as const,rejectUnauthorized:true}};
+  let puts=0, digest="";
+  const installation=randomUUID(), picture=await sharp({create:{width:96,height:64,channels:3,background:"red"}}).png().toBuffer();
+  const expire=()=>pool.query("UPDATE birbcrew_ts.image_operations SET lease_until=now()-interval '1 second'");
+  await assert.rejects(dispatch(store,source,async()=>Buffer.from("malformed")));
+  assert.equal((await pool.query("SELECT send_intent FROM birbcrew_ts.image_operations")).rows[0].send_intent,null);
+  await expire();
+  const exchange=async (_source:Parameters<typeof dispatch>[1],method:string,path:string,_headers?:Record<string,string>,bytes?:Buffer)=>{
+    if(path.endsWith("/result"))return picture;
+    if(path.endsWith("/ack"))return Buffer.from("{}");
+    if(method==="PUT"){puts++;digest=hash(bytes!);throw Error("lost response");}
+    return Buffer.from(JSON.stringify({id:path.split("/").at(-1),installation,generation:1,
+      ...(digest?{state:"succeeded",digest}:{state:"unknown"})}));
+  };
+  await assert.rejects(dispatch(store,source,exchange),/lost response/);
+  await expire();await dispatch(store,source,exchange);
+  assert.equal(puts,1);
+  const target=history+"/"+id+"/content";
+  assert.equal((await call(target,a.header)).status,200);
+  assert.equal((await call(target,b.header)).status,404);
+  assert.equal((await call(target,b.header,{method:"DELETE"})).status,404);
+  assert.equal((await call(target,a.header,{method:"DELETE"})).status,200);
+  assert.equal((await call(target,a.header)).status,404);
+  await pool.query("UPDATE birbcrew_ts.image_models SET seen_at=NULL");
+  assert.equal((await post(history,body)).status,202);
+  assert.equal((await post("members",create)).status,201);
+  assert.equal((await post(history,{...body,id:randomUUID()})).status,409);
+  assert.equal((await post("members",{...create,requestId:randomUUID()})).status,409);
+});
+
+test("129th picture evicts only on successful commit and erased owners retain creation evidence",async t=>{
+  const {store,pool,auth}=await nativeDatabase(t);
+  const actor=await enrolled(auth);
+  const {NativeAgents}=await import("../../src/service/native-agents.ts");
+  const {imageRoute,content}=await import("../../src/service/member-images.ts");
+  const agents=new NativeAgents(store);
+  const settings={width:64,height:96};
+  const actions={generate:{defaults:settings,dimensions:[settings],maxPromptBytes:512}};
+  await pool.query("INSERT INTO birbcrew_ts.image_sources VALUES('one',true,'{}',true)");
+  const {rows:[model]}=await pool.query(`INSERT INTO birbcrew_ts.image_models(source_id,backend_id,model_id,label,state,actions,revision,seen_at)
+     VALUES('one','fake','fixture','Artist','ready',$1,'1',now()) RETURNING profile`,[actions]);
+  const request={engine:"image",requestId:randomUUID(),profile:model.profile,displayName:"Sketches"};
+  const member=await auth.within(actor.header,(db,device)=>agents.create(db,device,request));
+  const history="/v1/members/"+member.memberId+"/images";
+  const png=await sharp({create:{...settings,channels:3,background:"green"}}).png().toBuffer();
+  const seeds=Array.from({length:128},()=>randomUUID());
+  await pool.query(`INSERT INTO birbcrew_ts.image_operations(owner_id,member_id,request_id,submitted_digest,source_id,backend_id,model_id,
+    revision,action,settings,state,content,digest,reserved,created_at,finished_at)
+    SELECT $1,$2,id,'old','one','fake','fixture','1','generate',$3,'succeeded',$4,$5,0,
+    now()-interval '5 days'+i*interval '1 second',now()-interval '5 days'+i*interval '1 second'
+    FROM unnest($6::uuid[]) WITH ORDINALITY AS p(id,i)`,[actor.ownerId,member.memberId,settings,png,hash(png),seeds]);
+  const first=()=>store.transaction(db=>content(db,actor.ownerId,member.memberId,seeds[0]));
+  assert.deepEqual(await first(),png);
+  const source={id:"one",backend:"fake",origin:"https://fixture.invalid",scope:"shared" as const,ca:"",certificate:"",key:"",
+    tls:{ca:Buffer.alloc(0),cert:Buffer.alloc(0),key:Buffer.alloc(0),minVersion:"TLSv1.3" as const,rejectUnauthorized:true}};
+  for(const state of ["failed","succeeded"]){
+    const body={id:randomUUID(),operation:"generate",prompt:"sketch",settings:{},inputIds:[]};
+    await store.transaction(db=>imageRoute(db,actor.ownerId,"POST",history,body));
+    assert.deepEqual(await first(),png);
+    let digest="";
+    const installation=randomUUID();
+    const send:NonNullable<Parameters<typeof dispatch>[2]>=async(_source,method,path,_headers,bytes)=>{
+      if(path.endsWith("/result"))return png;
+      if(method==="PUT"){digest=hash(bytes!);return Buffer.from("{}");}
+      return Buffer.from(JSON.stringify({id:path.split("/").at(-1),installation,generation:1,...(digest?{state,digest}:{state:"unknown"})}));
+    };
+    await dispatch(store,source,send);
+    await pool.query("UPDATE birbcrew_ts.image_operations SET lease_until=now() WHERE request_id=$1",[body.id]);
+    await dispatch(store,source,send);
+    if(state==="failed")assert.deepEqual(await first(),png);
+  }
+  await assert.rejects(first());
+  assert.equal((await pool.query("SELECT count(content)::int AS n FROM birbcrew_ts.image_operations")).rows[0].n,128);
+  await pool.query("DELETE FROM birbcrew_ts.device_pairings WHERE owner_id=$1",[actor.ownerId]);
+  await pool.query("DELETE FROM birbcrew_ts.devices WHERE owner_id=$1",[actor.ownerId]);
+  assert.equal((await pool.query("SELECT FROM birbcrew_ts.image_operations")).rowCount,0);
+  assert.equal((await pool.query("SELECT FROM birbcrew_ts.agent_creation_receipts WHERE member_id=$1",[member.memberId])).rowCount,1);
+});
+
+test("success reserves free global bytes owed to another owner's pending picture",async t=>{
+  const {store,pool}=await nativeDatabase(t);
+  const installation=randomUUID(), settings={width:64,height:64}, execution=randomUUID();
+  const digest=hash(Buffer.from("fixture"));
+  await pool.query("INSERT INTO birbcrew_ts.image_sources VALUES('machine',true,'{}',true)");
+  const {rows:[binding]}=await pool.query(`INSERT INTO birbcrew_ts.image_models(source_id,backend_id,model_id,label,state,actions,revision,seen_at)
+    VALUES('machine','fake','fixture','Fixture','ready','{}','1',now()) RETURNING profile`);
+  const owners=["rendering","other","two","three","four","five"];
+  for(const owner of owners){
+    const {rows:[m]}=await pool.query(`INSERT INTO birbcrew_ts.members(owner_id,spawn_request_id,engine,profile)
+      VALUES($1,gen_random_uuid(),'image',$2) RETURNING member_id`,[owner,binding.profile]);
+    if(owner==="other" || owner==="rendering"){
+      await pool.query(`INSERT INTO birbcrew_ts.image_operations(owner_id,member_id,request_id,execution_id,submitted_digest,
+        source_id,backend_id,model_id,revision,action,settings,state,execution_digest,installation,generation,send_intent)
+        VALUES($1,$2,gen_random_uuid(),$3,'fixture','machine','fake','fixture','1','generate',$4,'waiting',$5,$6,1,$7)`,
+        [owner,m.member_id,owner==="rendering"?execution:randomUUID(),settings,digest,installation,owner==="rendering"?new Date():null]);
+    }
+    if(owner!=="other"){
+      // Populate 1 GiB minus the 8 MiB already promised to 'other'. A new result
+      // must evict from 'rendering' before it can consume any of that free space.
+      await pool.query(`INSERT INTO birbcrew_ts.image_operations(owner_id,member_id,request_id,submitted_digest,source_id,backend_id,
+        model_id,revision,action,settings,state,content,digest,reserved,finished_at)
+        SELECT $1,$2,gen_random_uuid(),'old','machine','fake','fixture','1','generate',$3,'succeeded',
+          convert_to(repeat('p',8388608),'UTF8'),'fixture',0,now() FROM generate_series(1,$4::int)`,[owner,m.member_id,settings,owner==="rendering"?27:25]);
+    }
+  }
+  const png=await sharp({create:{...settings,channels:3,background:"green"}}).png().toBuffer();
+  const source={id:"machine",backend:"fake",origin:"https://fixture.invalid",scope:"shared" as const,ca:"",certificate:"",key:"",
+    tls:{ca:Buffer.alloc(0),cert:Buffer.alloc(0),key:Buffer.alloc(0),minVersion:"TLSv1.3" as const,rejectUnauthorized:true}};
+  await dispatch(store,source,async(_s,_m,path)=>path.endsWith("/result")?png:Buffer.from(JSON.stringify({installation,generation:1,id:execution,state:"succeeded",digest})));
+  assert.equal((await pool.query("SELECT count(content)::int AS pictures FROM birbcrew_ts.image_operations WHERE owner_id='rendering'")).rows[0].pictures,27);
+  const bytes=(await pool.query("SELECT sum(octet_length(content))::float8 AS retained,sum(reserved)::float8 AS promised FROM birbcrew_ts.image_operations")).rows[0];
+  assert.ok(bytes.retained+bytes.promised<=1024**3);
+});

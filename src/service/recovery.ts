@@ -65,9 +65,12 @@ async function settleRestoredState(db:PoolClient,activate:()=>Promise<boolean>,r
  if(!await activate()) return;
  // The restored snapshot cannot establish the fate of a remote execution.
  // Preserve completed results and let the new dispatcher qualify its own profiles.
- await db.query("UPDATE birbcrew_ts.spark_operations SET state='indeterminate',reserved=0,lease=NULL,lease_until=NULL WHERE state IN ('queued','running')");
- await db.query("UPDATE birbcrew_ts.spark_operations SET ack_pending=false WHERE ack_pending");
- await db.query("DELETE FROM birbcrew_ts.spark_profiles");
+ await db.query(`UPDATE birbcrew_ts.image_operations SET state='indeterminate',evidence='restored_after_send',
+   reserved=0,finished_at=clock_timestamp(),prompt=NULL WHERE finished_at IS NULL AND send_intent IS NOT NULL`);
+ await db.query("UPDATE birbcrew_ts.image_operations SET lease=NULL,lease_until=NULL WHERE lease IS NOT NULL");
+ await db.query(`DELETE FROM birbcrew_ts.image_pins p USING birbcrew_ts.image_operations o
+   WHERE (p.owner_id,p.request_id)=(o.owner_id,o.request_id) AND o.finished_at IS NOT NULL`);
+ await db.query("UPDATE birbcrew_ts.image_models SET seen_at=NULL");
  // A backup must never resurrect a device or invitation revoked after capture.
  await db.query("UPDATE birbcrew_ts.devices SET revoked_at=coalesce(revoked_at,clock_timestamp())");
  await db.query("UPDATE birbcrew_ts.device_push_registrations SET active=false,token=NULL,disabled_at=coalesce(disabled_at,clock_timestamp())");

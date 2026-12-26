@@ -14,10 +14,8 @@ struct NativeTransport: ClientTransport {
         "jobCommandStatus": 200, "jobHistory": 200, "jobArtifact": 200,
         "pairDevice": 201, "createPairing": 201, "listDevices": 200,
         "revokeDevice": 200, "registerPush": 200, "unregisterPush": 200,
-        "createCodeConversation": 201, "listCodeConversations": 200, "codeConversation": 200,
-        "createCodeTurn": 202, "codeTurn": 200, "cancelCodeTurn": 200,
         "listImageModels": 200, "uploadImage": 201, "generateImage": 202,
-        "listImages": 200, "imageStatus": 200, "imageContent": 200,
+        "listImages": 200, "cancelImage": 200, "deleteImage": 200, "imageStatus": 200, "imageContent": 200,
         "listModels": 200, "createMember": 201, "listMembers": 200,
         "notificationInbox": 200, "markNotificationsRead": 200,
     ]
@@ -71,6 +69,21 @@ struct NativeTransport: ClientTransport {
             throw CrewFailure.unauthenticated
         }
         guard response.status.code == success else {
+            if operationID == "generateImage" || operationID == "uploadImage" {
+                guard let responseBody,
+                      let bytes = try? await Data(collecting: responseBody, upTo: 4096),
+                      let fields = try? JSONDecoder().decode([String: String].self, from: bytes),
+                      let code = fields["error"] else { throw CrewFailure.unknownOutcome }
+                switch (response.status.code, code) {
+                case (429, "capacity"): throw CrewFailure.capacity
+                case (409, "selected_model_unavailable"), (400, "invalid_input"), (400, "invalid_settings"),
+                     (413, "inputs_too_large"), (413, "request_too_large"), (400, "invalid_image"),
+                     (415, "unsupported_media"): throw CrewFailure.invalidInput
+                case (404, "not_found"): throw CrewFailure.notFound
+                case (410, "expired"): throw CrewFailure.cursorExpired
+                default: throw CrewFailure.unknownOutcome
+                }
+            }
             switch response.status.code {
             case 400, 405, 413: throw CrewFailure.invalidInput
             case 404: throw CrewFailure.notFound

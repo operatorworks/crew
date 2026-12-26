@@ -1,0 +1,143 @@
+#!/usr/bin/python3 -BS
+"""Image executable adapter for the isolated inference installation."""
+import fcntl
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import sys
+
+from components import HERE, REGISTRY, validate, verify
+
+STATE = Path(os.environ["OP_SPARK_STATE"])
+ROOT = Path(os.environ["OP_MODEL_ROOT"])
+
+
+def verify_components(model, entries):
+    validate(model, entries)
+    cache_dir = STATE / "component-checks"
+    cache_dir.mkdir(mode=0o700, exist_ok=True)
+    cache = cache_dir / (model + ".json")
+    def fingerprint():
+        # Include directory and file identities; the installed weight tree is read-only to inference.
+        paths = [ROOT, ROOT / REGISTRY[model]["directory"]]
+        for row in entries:
+            component = paths[1] / row["file"]
+            paths.extend([component, *component.parents[:len(Path(row["file"]).parts)-1]])
+        result = []
+        for path in paths:
+            stat = path.lstat()
+            if path.is_symlink():
+                raise ValueError("component symlink")
+            result.append([stat.st_dev, stat.st_ino, stat.st_size, stat.st_ctime_ns, stat.st_mtime_ns])
+        return {"files": result, "manifest": entries}
+    before = fingerprint()
+    try:
+        if json.loads(cache.read_bytes()) == before:
+            return
+    except (FileNotFoundError, ValueError):
+        pass
+    verify(ROOT, model, entries)
+    if before != fingerprint():
+        raise ValueError("component changed during verification")
+    with tempfile.NamedTemporaryFile(mode="w", dir=cache_dir, delete=False) as tmp:
+        json.dump(before, tmp)
+    os.replace(tmp.name, cache)
+
+
+def describe(model):
+    manifest = HERE / "z-image-turbo.json" if model == "z-image-turbo" else STATE / "manifests" / (model + ".json")
+    record = {"id": model, "label": model, "state": "unavailable", "reason": "unqualified"}
+    try:
+        if (STATE / "qualified-images" / (model + ".fault")).exists():
+            return {**record, "reason": "backend_unavailable"}
+        qualification = json.loads((STATE / "qualified-images" / (model + ".json")).read_bytes())
+        entries = json.loads(manifest.read_bytes())
+        if entries != qualification["manifest"]:
+            return record
+        verify_components(model, entries)
+        # Publish only the exact locally exercised generate settings.
+        size = qualification["size"]
+        steps = qualification["steps"]
+        seed = qualification["seed"]
+        if (type(size) is not int or size not in (512, 1024)
+                or type(steps) is not int or not 1 <= steps <= (8 if model == "z-image-turbo" else 100)
+                or type(seed) is not int or not 0 <= seed < 2**32):
+            return record
+        settings = {"width": size, "height": size, "steps": steps, "seed": seed}
+        action = {"defaults": settings, "dimensions": [{"width": size, "height": size}],
+                  "steps": {"min": steps, "max": steps}, "seed": {"min": seed, "max": seed},
+                  "maxPromptBytes": 2048}
+        actions = {"generate": action} if qualification.get("generate", True) else {}
+        count = qualification.get("editInputs")
+        if count is not None:
+            maximum = {"qwen-image-21": 10, "klein-4b": 4}.get(model, 0)
+            if type(count) is not int or not 1 <= count <= maximum:
+                return record
+            actions["edit"] = {**action, "inputs": {"min": count, "max": count, "types": ["image/png"], "maxBytes": 8 << 20}}
+        if not actions:
+            return record
+        return {"id": model, "label": model, "state": "ready", "actions": actions}
+    except (OSError, TypeError, ValueError, KeyError):
+        return record
+
+
+def run():
+    job = Path.cwd()
+    request = json.loads((job / "request.json").read_bytes())
+    model = request["model"]
+    if model not in REGISTRY or model == "qwen4-code":
+        raise ValueError("unknown image model")
+    settings = request["settings"]
+    from resources import headroom, space_ok
+    with open(os.environ["OP_SPARK_GPU_LOCK"], "r+b") as lease:
+        try:
+            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return 75
+        if not headroom() or not space_ok() or (STATE / "admissions-suspended").exists():
+            return 75
+        descriptor = describe(model)
+        if descriptor["state"] != "ready":
+            raise ValueError("model unavailable")
+        action = descriptor["actions"][request["action"]]
+        if settings != action["defaults"] or not 0 < len(request["prompt"].encode()) <= action["maxPromptBytes"]:
+            raise ValueError("settings unavailable")
+        inputs = request["inputs"]
+        if len(inputs) != action.get("inputs", {}).get("min", 0):
+            raise ValueError("unexpected input count")
+        if inputs:
+            (job/"input").mkdir()
+        for i, name in enumerate(inputs):
+            if name != f"input-{i}.png":
+                raise ValueError("unexpected input file")
+            os.link(job/name, job/"input"/f"source{i+1}.png")
+        control = {"model": model, "operation": request["action"], "size": settings["width"],
+                   "prompt": request["prompt"], "steps": settings["steps"], "seed": settings["seed"], "frames": inputs}
+        (job / "request.json").write_text(json.dumps(control))
+        print('{"event":"started"}', flush=True)
+        with (job / "runner.log").open("wb") as log:
+            result = subprocess.run([HERE / "isolated-comfy"], stdout=log, stderr=log,
+                                    env={**os.environ, "OP_SPARK_MODEL": model, "OP_SPARK_SPOOL": str(job)})
+        if result.returncode:
+            for filename in ("runner.log", "backend.log"):
+                path = job / filename
+                if path.exists():
+                    with path.open("rb") as stream:
+                        stream.seek(max(0, path.stat().st_size - 65536))
+                        text = stream.read().lower()
+                    if b"out of memory" in text or b"outofmemoryerror" in text:
+                        (STATE / "qualified-images" / (model + ".fault")).touch(mode=0o600)
+                        break
+        return result.returncode
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["describe"]:
+        print(json.dumps({"version": 1, "complete": True,
+                          "models": [describe(model) for model in REGISTRY if model != "qwen4-code"]}))
+    elif sys.argv[1:] == ["run"]:
+        sys.exit(run())
+    else:
+        sys.exit(2)

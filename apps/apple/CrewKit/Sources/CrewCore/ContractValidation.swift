@@ -227,15 +227,11 @@ public enum ContractValidation {
         if let count = value.requestTextBytes, !(16_384...65_536).contains(count) { throw CrewFailure.invalidResponse }
     }
     public static func model(_ value: Components.Schemas.QualifiedModel) throws {
-        guard value.engine == .pi
-            ? value.provider == .opencodeGo && value.modelId != .qwen4Code
-            : value.provider == .sparkLocal && value.modelId == .qwen4Code && value.profileId == "spark-qwen4-code"
-        else { throw CrewFailure.invalidResponse }
         try text(value.profileId, bytes: 128, nonempty: true); try digest(value.descriptorDigest)
     }
     public static func agentCreation(_ value: Components.Schemas.CreateMember) throws {
         try canonicalIdentifier(value.requestId)
-        guard value.engine == .pi, value.instructionPacks == nil else { throw CrewFailure.invalidInput }
+        guard (value.engine == .pi || (value.engine == .image && value.instructions == nil)), value.instructionPacks == nil else { throw CrewFailure.invalidInput }
         try text(value.profile, bytes: 128, nonempty: true)
         if let name = value.displayName { try text(name, bytes: 200, nonempty: true) }
         if let instructions = value.instructions {
@@ -245,7 +241,7 @@ public enum ContractValidation {
     }
     public static func createdAgent(_ value: Components.Schemas.Member, body: Components.Schemas.CreateMember) throws {
         try member(value)
-        guard value.engine == .pi, value.profile.utf8.elementsEqual(body.profile.utf8),
+        guard value.engine.rawValue == body.engine.rawValue, value.profile.utf8.elementsEqual(body.profile.utf8),
               value.displayName.map({ Data($0.utf8) }) == body.displayName.map({ Data($0.utf8) }) else { throw CrewFailure.invalidResponse }
         if let text = body.instructions {
             guard value.instructions?.bytes == text.utf8.count else { throw CrewFailure.invalidResponse }

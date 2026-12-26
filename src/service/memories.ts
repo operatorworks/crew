@@ -169,7 +169,7 @@ export class MemoryApi {
       };
       const prior = await existing();
       if (prior) return replay(prior);
-      const member = await db.query("SELECT 1 FROM birbcrew_ts.members WHERE owner_id=$1 AND member_id=$2", [ownerId, body.memberId]);
+      const member = await db.query("SELECT 1 FROM birbcrew_ts.members WHERE owner_id=$1 AND member_id=$2 AND engine<>'image'", [ownerId, body.memberId]);
       if (!member.rowCount) throw new MemberStoreError("not_found");
       const { rows: [inserted] } = await db.query<MemoryRow>(`INSERT INTO birbcrew_ts.member_memories
           (owner_id,member_id,create_request_id,body) VALUES ($1,$2,$3,$4)
@@ -190,7 +190,7 @@ export class MemoryApi {
   async list(ownerId: string, input: unknown) {
     const query = listQuery.parse(input);
     const limit = query.limit ?? memoryLimits.pageSize;
-    if (query.memberId && !(await this.store.pool.query("SELECT 1 FROM birbcrew_ts.members WHERE owner_id=$1 AND member_id=$2",
+    if (query.memberId && !(await this.store.pool.query("SELECT 1 FROM birbcrew_ts.members WHERE owner_id=$1 AND member_id=$2 AND engine<>'image'",
       [ownerId, query.memberId])).rowCount) throw new MemberStoreError("not_found");
     const { rows } = await this.store.pool.query<MemoryRow>(`SELECT * FROM birbcrew_ts.member_memories
       WHERE owner_id=$1 AND ($2::uuid IS NULL OR member_id=$2) AND ($3::uuid IS NULL OR memory_id>$3)

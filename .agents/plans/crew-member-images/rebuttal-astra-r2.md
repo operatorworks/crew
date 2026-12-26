@@ -1,0 +1,27 @@
+# Astra’s rebuttal to Opus
+
+I withdraw my outbound-worker proposal for this deployment. I agree with Opus on all five direct questions. I disagree with treating removal of Code conversation as part of the approved image change. The earlier PLAN.md records Sol’s choices. It does not settle that product question.
+
+## Five answers
+
+1. **Connection direction.** Crew should dial an operator-configured source. The dispatcher already loads origin, CA, client certificate and key and opens the adapters this way (`spark-dispatcher.ts:105–107`). The live recovery harness exercises this direction. Outbound enrollment could help an unreachable machine, but there is no such requirement here. Keep catalog and execution semantics independent of transport.
+2. **A busy GPU.** A poll reads the daemon’s bounded catalog from memory. Background inventory checks configuration and cached per-model file verification. Neither takes the inference lock or runs a sample. A verified model stays selectable during a render. Only dispatch competes for capacity. This resolves B3. Actual inference is proved separately by rendering a picture.
+3. **Receipts.** There is no replay requirement beyond the supported retry window. Keep deduplication evidence through all permitted retries and reconciliation, then collect it. A picture can keep its operation metadata longer for history. Sol’s permanent receipts plus a 64-receipt cap make request 65 impossible (B1). The existing sweeper actually collects old operations (`spark-dispatcher.ts:18–25`).
+4. **Real backend.** Retain workflows, manifests, qualification and runtime code under `spark/` in this checkout behind the executable backend contract. Package it separately from Crew’s generic runtime. Verify that it works across that boundary before retiring its old entry point. Deleting it now loses the only real acceptance target (B2).
+5. **Binding.** For one immutable model per image member, an opaque profile referencing a persistent catalog identity suffices. Use a digest of an unambiguous encoding of source, backend and model IDs. Keep identities distinct even if labels collide. A separate relation might support multiple independently mutable bindings later. Today it adds consistency and erasure obligations without serving a required query.
+
+## What the baseline establishes
+
+I checked the checkout at `fc97eefb`. These are source findings. I did not inspect the paired gateway. The requested worker instruction file was absent.
+
+| Evidence | Consequence |
+| --- | --- |
+| `CrewRootView.swift:69–70`, `CrewImagesView.swift:66–89`, `spark-images.ts:92–98,114–115` | The phone offers global Images from a compiled catalog. With the reported empty profiles, it gets no sizes or ready selection. Only tests and the recovery harness insert profiles in the checkout. Starting the dispatcher does not populate them. Steps and Seed have placeholders. The numbers in the screenshot cannot establish their values or meaning. |
+| `spark-images.ts:118–125`, migration 152 and `sweepSpark` | The 16 limit counts reserved operations, shared by the owner, rather than calendar-day usage. With 24-hour content retention it acts like a daily ceiling. The view supplies neither Save nor Share. Adopt bounded oldest-first eviction and explicit export. |
+| `CrewWorkspace.swift:113–158`, `NativeTransport.swift` non-success branch, `NativeREST.swift:28–33,118` | The hour-long draft survives refusal and conflicts with a new ID. HTTP status mapping drops the refusal code, and an unavailable mutation can become unknown. Fix the transport before clearing refused drafts. Remove the second square-size restriction on content reads. |
+| `spark-dispatcher.ts:18,33–37` and device image routes | Claim sets running, deadline sweep marks even queued work indeterminate, and the phone has no cancel route. Persist send intent and reconcile ambiguous sends. Expose running only from execution evidence. |
+| `spark/worker/supervisor.py:97,279–294` | The worker locks the GPU for execution. Startup verifies manifests synchronously before listening. An uncaught invalid manifest or verification failure can prevent every model from serving. Isolate verification per model. |
+| `contract.ts:474–475,523–524`, `audit.ts:39–40`, `store.ts:269`, `domain.ts:35` | Member projection and spawn audit expect a profile. Image members need a member-only engine branch and guards before trait lookup. Retain member identity and audit after final-device erasure. Deleting a mandatory separate binding while retaining the member would violate Sol’s invariant. |
+| Vendored Switchboard manifest, parent revision’s package dependency, `cursor-policy-support.ts:48` | Current archive is 0.1.0. The previous archive starts with 55e04a1d. The Cursor check requires 0.0.0, so a report naming the current adapter version fails that check. This is a source-level incompatibility, not an observed Cursor outage. Restore and test the prior pin after removing dependent imports. |
+
+I agree with validating the actual action and settings after catalog changes, finite queues per member and owner, executable backends, and a separate approval gate for Matt’s paired gateway. I would make source access an explicit installation-wide grant or owner allowlist. Configuring a network peer need not grant every tenant access. Uploads can remain owner-scoped while history and actions belong to a member. The reconciled plan specifies these choices and the limits of our agreement.

@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""CPU-only reference executable for image daemon conformance."""
+import json
+import os
+from pathlib import Path
+import struct
+import sys
+import zlib
+
+DIMENSIONS = [(64, 64), (96, 64), (64, 96)]
+ACTION = {
+    "dimensions": [{"width": w, "height": h} for w, h in DIMENSIONS],
+    "defaults": {"width": 64, "height": 64, "steps": 1, "seed": 0},
+    "steps": {"min": 1, "max": 4},
+    "seed": {"min": 0, "max": 2**32 - 1},
+    "maxPromptBytes": 512,
+}
+
+
+def catalog():
+    edit = {**ACTION, "inputs": {"min": 1, "max": 2, "types": ["image/png"], "maxBytes": 65536}}
+    return {"version": 1, "complete": True, "models": [{
+        "id": "fixture", "label": "Fixture renderer", "state": "ready",
+        "actions": {"generate": ACTION, "edit": edit},
+    }]}
+
+
+def chunk(name, data):
+    checksum = zlib.crc32(name + data)
+    return struct.pack(">I", len(data)) + name + data + struct.pack(">I", checksum)
+
+
+def run():
+    import hashlib
+
+    request = json.loads(Path("request.json").read_bytes())
+    settings = request["settings"]
+    width, height = settings["width"], settings["height"]
+    inputs = request["inputs"]
+    prompt = request["prompt"].encode("utf-8")
+    if (request["model"] != "fixture" or (width, height) not in DIMENSIONS
+            or not 1 <= len(prompt) <= ACTION["maxPromptBytes"]
+            or not 1 <= settings["steps"] <= 4 or not 0 <= settings["seed"] < 2**32
+            or request["action"] not in ("edit", "generate")
+            or (request["action"] == "edit") != bool(inputs) or len(inputs) > 2):
+        raise ValueError("invalid fixture request")
+    color = hashlib.sha256(prompt + struct.pack(">II", settings["seed"], settings["steps"]))
+    for index, name in enumerate(inputs):
+        if name != f"input-{index}.png":
+            raise ValueError("unexpected input filename")
+        with open(name, "rb") as source:
+            data = source.read(65537)
+        if len(data) > 65536 or not data.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise ValueError("invalid fixture input")
+        color.update(hashlib.sha256(data).digest())
+    print('{"event":"started"}', flush=True)
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    pixels = (b"\0" + color.digest()[:3] * width) * height
+    Path("result.png").write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+                                   + chunk(b"IDAT", zlib.compress(pixels)) + chunk(b"IEND", b""))
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    if sys.argv[1:] == ["describe"]:
+        print(json.dumps(catalog()))
+    elif sys.argv[1:] == ["run"]:
+        run()
+    else:
+        sys.exit(2)

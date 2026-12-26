@@ -37,6 +37,7 @@
     "test:jobs:history": "node --test tests/proof/job-history.mts",
     "test:jobs:followup": "node --test tests/proof/job-followup.mts",
     "test:backup:restore": "node --test tests/proof/backup-restore.mts",
+    "test:images": "python3 -BS -m unittest discover -s image-daemon && scripts/test-native-foundations tests/service/member-images.test.ts",
     "test:api": "node --test tests/service/integration-api.test.ts tests/service/decision-receipts.test.ts",
     "test:observers": "node --test tests/service/observer-fanout.test.ts",
     "test:audit": "node --test tests/service/audit.test.ts",
@@ -86,8 +87,8 @@
     "test:runtime:broker-state": "node tests/proof/broker-state-local.mts",
     "test:runtime:broker-scope": "node tests/proof/broker-scope-local.mts",
     "test:live:go": "DD_TRACE_ENABLED=false DD_REMOTE_CONFIGURATION_ENABLED=false DD_INSTRUMENTATION_TELEMETRY_ENABLED=false node tests/proof/live-go-coding.mts",
-    "spark-dispatcher": "node src/service/spark-dispatcher.ts",
-    "test:spark-live": "node spark/live/entry.mjs"
+    "test:spark-live": "node spark/live/entry.mjs",
+    "image-dispatcher": "node src/service/image-dispatcher.ts"
   },
   "dependencies": {
     "@ag-ui/claude-agent-sdk": "file:vendor/ag-ui/claude-agent-sdk-0.0.8.tgz",
@@ -114,7 +115,7 @@
     "@opentelemetry/otlp-exporter-base": "file:vendor/opentelemetry/opentelemetry-otlp-exporter-base-0.208.0-crew.1.tgz",
     "@opentelemetry/resources": "2.2.0",
     "@opentelemetry/sdk-trace-base": "2.2.0",
-    "@operatorworks/switchboard": "file:vendor/switchboard/switchboard-1cc0882ae8c8288a712f3d5333c56e847263c461.tgz",
+    "@operatorworks/switchboard": "file:vendor/switchboard/switchboard-55e04a1d255ce4d5acf6302a900f57e0bb718b70.tgz",
     "@temporalio/activity": "1.25.0",
     "@temporalio/client": "1.25.0",
     "@temporalio/common": "1.25.0",
