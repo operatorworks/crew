@@ -23,11 +23,20 @@ private struct SelectedPhoto: Transferable {
                   let width = values[kCGImagePropertyPixelWidth] as? Int, let height = values[kCGImagePropertyPixelHeight] as? Int,
                   (1...4*1024*1024).contains(width), (1...(4*1024*1024 / width)).contains(height)
             else { throw CrewFailure.invalidInput }
-            if bytes.starts(with: [137,80,78,71,13,10,26,10]) || bytes.starts(with: [255,216,255]) { return SelectedPhoto(bytes: bytes) }
-            guard let converted = UIImage(data: bytes)?.jpegData(compressionQuality: 0.9),
-                  converted.count <= 8*1024*1024 else { throw CrewFailure.invalidInput }
-            return SelectedPhoto(bytes: converted)
+            return SelectedPhoto(bytes: bytes)
         }
+    }
+
+    func prepared(types: [String], maxBytes: Int) throws -> Data {
+        let png = bytes.starts(with: [137,80,78,71,13,10,26,10])
+        let jpeg = bytes.starts(with: [255,216,255])
+        if (png && types.contains("image/png") || jpeg && types.contains("image/jpeg")) && bytes.count <= maxBytes {
+            return bytes
+        }
+        guard let image = UIImage(data: bytes) else { throw CrewFailure.invalidInput }
+        if types.contains("image/png"), let data = image.pngData(), data.count <= maxBytes { return data }
+        if types.contains("image/jpeg"), let data = image.jpegData(compressionQuality: 0.9), data.count <= maxBytes { return data }
+        throw CrewFailure.capacity
     }
 }
 
@@ -54,31 +63,37 @@ struct CrewImagesView: View {
     }
 
     @State private var pending = false
-    private var sizes: [CGSize] {
-        if sources.isEmpty { return profile?.actions.generate?.dimensions.map { CGSize(width: $0.width, height: $0.height) } ?? [] }
-        return profile?.actions.edit?.dimensions.map { CGSize(width: $0.width, height: $0.height) } ?? []
+    private struct ActionControls {
+        let sizes: [CGSize]
+        let defaultSize: CGSize
+        let steps: ClosedRange<Int>?
+        let seed: ClosedRange<Int>?
+        let maxPromptBytes: Int
     }
-    private var defaultSize: CGSize? {
-        if sources.isEmpty, let settings = profile?.actions.generate?.defaults {
-            return CGSize(width: settings.width, height: settings.height)
+    private var controls: ActionControls? {
+        if sources.isEmpty {
+            guard let action = profile?.actions.generate else { return nil }
+            return ActionControls(sizes: action.dimensions.map { CGSize(width: $0.width, height: $0.height) },
+                defaultSize: CGSize(width: action.defaults.width, height: action.defaults.height),
+                steps: action.steps.flatMap { bounds($0.min, $0.max) }, seed: action.seed.flatMap { bounds($0.min, $0.max) },
+                maxPromptBytes: action.maxPromptBytes)
         }
-        if let settings = profile?.actions.edit?.defaults { return CGSize(width: settings.width, height: settings.height) }
-        return nil
+        guard let action = profile?.actions.edit else { return nil }
+        return ActionControls(sizes: action.dimensions.map { CGSize(width: $0.width, height: $0.height) },
+            defaultSize: CGSize(width: action.defaults.width, height: action.defaults.height),
+            steps: action.steps.flatMap { bounds($0.min, $0.max) }, seed: action.seed.flatMap { bounds($0.min, $0.max) },
+            maxPromptBytes: action.maxPromptBytes)
     }
+    private func bounds(_ low: Int, _ high: Int) -> ClosedRange<Int>? { low <= high ? low...high : nil }
+    private var sizes: [CGSize] { controls?.sizes ?? [] }
     private var settingsValid: Bool {
-        guard let profile, sizes.indices.contains(size) else { return false }
-        let stepBounds: (Int, Int)? = sources.isEmpty
-            ? profile.actions.generate?.steps.map { ($0.min, $0.max) } : profile.actions.edit?.steps.map { ($0.min, $0.max) }
-        let seedBounds: (Int, Int)? = sources.isEmpty
-            ? profile.actions.generate?.seed.map { ($0.min, $0.max) } : profile.actions.edit?.seed.map { ($0.min, $0.max) }
-        func valid(_ text: String, _ bounds: (Int, Int)?) -> Bool {
-            if text.isEmpty { return true }
-            guard let bounds, let value = Int(text) else { return false }
-            return value >= bounds.0 && value <= bounds.1
+        guard let controls, sizes.indices.contains(size) else { return false }
+        func valid(_ text: String, _ range: ClosedRange<Int>?) -> Bool {
+            guard let range, !text.isEmpty else { return true }
+            return Int(text).map(range.contains) == true
         }
-        let promptLimit = sources.isEmpty ? profile.actions.generate?.maxPromptBytes : profile.actions.edit?.maxPromptBytes
-        return valid(steps, stepBounds) && valid(seed, seedBounds) && prompt.utf8.count <= (promptLimit ?? 0)
-            && (sources.isEmpty || sources.count >= (profile.actions.edit?.inputs?.min ?? 1))
+        return valid(steps, controls.steps) && valid(seed, controls.seed) && prompt.utf8.count <= controls.maxPromptBytes
+            && (sources.isEmpty || (sources.count >= (profile?.actions.edit?.inputs?.min ?? 1) && sources.count <= maxInputs))
     }
     private var maxInputs: Int { profile?.actions.edit?.inputs?.max ?? 0 }
     var body: some View {
@@ -91,10 +106,10 @@ struct CrewImagesView: View {
                     Picker("Size", selection: $size) {
                         ForEach(sizes.indices, id: \.self) { i in Text("\(Int(sizes[i].width)) × \(Int(sizes[i].height))").tag(i) }
                     }
-                    if (sources.isEmpty ? profile?.actions.generate?.steps != nil : profile?.actions.edit?.steps != nil) {
+                    if controls?.steps != nil {
                         LabeledContent("Steps") { TextField("Default", text: $steps).keyboardType(.numberPad) }
                     }
-                    if (sources.isEmpty ? profile?.actions.generate?.seed != nil : profile?.actions.edit?.seed != nil) {
+                    if controls?.seed != nil {
                         LabeledContent("Seed") { TextField("Default", text: $seed).keyboardType(.numberPad) }
                     }
                 }
@@ -163,15 +178,17 @@ struct CrewImagesView: View {
             .toolbar { EditButton() }
             .navigationTitle(member.displayName ?? "Images")
             .onChange(of: sizes) { old, values in
-                if old.isEmpty || !values.indices.contains(size) { size = defaultSize.flatMap { values.firstIndex(of: $0) } ?? 0 }
+                if old.isEmpty || !values.indices.contains(size) { size = (controls?.defaultSize).flatMap { values.firstIndex(of: $0) } ?? 0 }
             }
             .task(id: selection) {
                 guard !selection.isEmpty else { return }
                 let items = selection
                 do {
                     for item in items {
-                        guard let bytes = try await item.loadTransferable(type: SelectedPhoto.self)?.bytes, bytes.count <= 8*1024*1024,
-                              sources.count < maxInputs,
+                        guard let photo = try await item.loadTransferable(type: SelectedPhoto.self),
+                              let limits = profile?.actions.edit?.inputs else { throw CrewFailure.invalidInput }
+                        let bytes = try photo.prepared(types: limits.types.map(\.rawValue), maxBytes: limits.maxBytes)
+                        guard sources.count < maxInputs,
                               sources.reduce(bytes.count, { $0 + $1.data.count }) <= 32*1024*1024 else { throw CrewFailure.capacity }
                         try Task.checkCancellation()
                         sources.append(.init(data: bytes))
@@ -212,14 +229,12 @@ struct CrewImagesView: View {
     }
 
     private func submit() async {
-        guard !sending, sizes.indices.contains(size),
-              steps.isEmpty || Int(steps).map({ $0 > 0 }) == true,
-              seed.isEmpty || UInt32(seed) != nil else { notice = "Check the steps and seed."; return }
+        guard !sending, settingsValid, let controls else { notice = "Check the steps and seed."; return }
         sending = true
         defer { sending = false }
         do {
             try await workspace.submitImage(member: member.memberId, .init(id: UUID().uuidString.lowercased(),
-                operation: sources.isEmpty ? .generate : .edit, prompt: prompt, settings: .init(width: Int(sizes[size].width), height: Int(sizes[size].height), steps: Int(steps), seed: Int(seed)), inputIds: []), images: sources.map(\.data))
+                operation: sources.isEmpty ? .generate : .edit, prompt: prompt, settings: .init(width: Int(sizes[size].width), height: Int(sizes[size].height), steps: controls.steps == nil ? nil : Int(steps), seed: controls.seed == nil ? nil : Int(seed)), inputIds: []), images: sources.map(\.data))
             notice = "Request accepted."
         } catch {
             if let saved = try? await workspace.savedImageDraft(member: member.memberId) { pending = saved.pending != false }

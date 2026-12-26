@@ -14,7 +14,7 @@ const catalog=z.strictObject({
   version:z.literal(1),complete:z.boolean(),models:z.array(z.strictObject({
     id:sourceId,label:z.string().min(1).max(256).regex(/^[^\p{C}]+$/u),state:z.enum(["ready","preparing","unavailable"]),
     reason:z.enum(["unqualified","verifying","verification_failed","backend_unavailable"]).optional(),
-    actions:z.object({generate:imageActions.shape.generate,edit:imageActions.shape.edit}).optional(),
+    actions:z.object(imageActions.shape).pipe(imageActions).optional(),
   })).max(64),
 });
 export type ImageSource = Awaited<ReturnType<typeof sources>>[number];
@@ -65,21 +65,10 @@ export async function poll(store:MemberStore,source:ImageSource) {
     const snap=catalog.parse(JSON.parse((await exchange(source,"GET","/v1/catalog")).toString()));
     const seen=new Set<string>();
     for(const model of snap.models) {
-      if(seen.has(model.id) || Buffer.byteLength(model.label)>256)throw Error("invalid model identity");
+      if(!model.label.trim() || seen.has(model.id) || Buffer.byteLength(model.label)>256)throw Error("invalid model identity");
       seen.add(model.id);
       const actions=model.actions??{};
       if(model.state==="ready" && !Object.keys(actions).length)throw Error("no ready actions");
-      for(const [name,a] of Object.entries(actions)){
-        const sizes=new Set(a.dimensions.map(d=>d.width+"x"+d.height));
-        if(sizes.size!==a.dimensions.length || a.dimensions.some(d=>d.width*d.height>4194304)
-          || !sizes.has(a.defaults.width+"x"+a.defaults.height) || (name==="edit")!==!!a.inputs
-          || (a.inputs && a.inputs.min>a.inputs.max))throw Error("invalid action");
-        for(const key of ["steps","seed"] as const){
-          const range=a[key],value=a.defaults[key];
-          if(range ? value===undefined || value<range.min || value>range.max || range.max>(key==="steps"?1000:0xffffffff)
-            || range.min<(key==="steps"?1:0) : value!==undefined)throw Error("invalid defaults");
-        }
-      }
       await db.query(`INSERT INTO birbcrew_ts.image_models(source_id,backend_id,model_id,label,state,reason,actions,revision,seen_at)
         VALUES($1,$2,$3,$4,$5,$6,$7,$8,clock_timestamp()) ON CONFLICT(source_id,backend_id,model_id)
         DO UPDATE SET label=excluded.label,state=excluded.state,reason=excluded.reason,actions=excluded.actions,

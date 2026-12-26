@@ -37,6 +37,7 @@
     "test:jobs:history": "node --test tests/proof/job-history.mts",
     "test:jobs:followup": "node --test tests/proof/job-followup.mts",
     "test:backup:restore": "node --test tests/proof/backup-restore.mts",
+    "test:images": "python3 -BS -m unittest discover -s image-daemon && scripts/test-native-foundations tests/service/member-images.test.ts",
     "test:api": "node --test tests/service/integration-api.test.ts tests/service/decision-receipts.test.ts",
     "test:observers": "node --test tests/service/observer-fanout.test.ts",
     "test:audit": "node --test tests/service/audit.test.ts",

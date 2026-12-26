@@ -9,6 +9,8 @@ import { readModelCatalog } from "./model-catalog.ts";
 import { instructionsSummarySql } from "./instructions.ts";
 import { memberSubagents } from "./child-target.ts";
 
+import { availableImageModel } from "./member-images.ts";
+
 export class NativeAgents {
   private readonly store:MemberStore;
   constructor(store:MemberStore) {this.store=store;}
@@ -24,10 +26,7 @@ export class NativeAgents {
       if(!prior) {
         const open=await db.query("SELECT FROM birbcrew_ts.installation_maintenance WHERE singleton AND phase='open' FOR SHARE");
         if(!open.rowCount)throw new NativeApiError(409,"maintenance");
-        const model=await db.query(`SELECT FROM birbcrew_ts.image_models m JOIN birbcrew_ts.image_sources s USING(source_id)
-          WHERE m.profile=$1 AND s.configured AND (s.shared OR $2=ANY(s.owner_ids)) AND m.state='ready'
-            AND m.seen_at>=clock_timestamp()-interval '90 seconds' FOR SHARE OF m,s`,[value.profile,owner]);
-        if(!model.rowCount)throw new NativeApiError(409,"selected_model_unavailable");
+        if(!await availableImageModel(db,owner,value.profile))throw new NativeApiError(409,"selected_model_unavailable");
         const {rows:[created]}=await db.query(`INSERT INTO birbcrew_ts.members(owner_id,spawn_request_id,engine,profile)
           VALUES($1,$2,'image',$3) RETURNING member_id`,[owner,value.requestId,value.profile]);
         memberId=created.member_id;

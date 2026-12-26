@@ -42,7 +42,9 @@ def action_descriptor(value, edit):
         inputs = value["inputs"]
         require(integer(inputs["min"], 1, 10) and integer(inputs["max"], inputs["min"], 10))
         require(integer(inputs["maxBytes"], 1, 8 << 20))
-        require(inputs["types"] and set(inputs["types"]) <= {"image/png", "image/jpeg"})
+        types = inputs["types"]
+        require(isinstance(types, list) and 1 <= len(types) <= 2
+                and all(t in ("image/png", "image/jpeg") for t in types) and len(set(types)) == len(types))
 
 
 def load_catalog(data):

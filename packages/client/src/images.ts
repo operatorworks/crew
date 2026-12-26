@@ -18,8 +18,20 @@ export const imageAction = z.strictObject({
     min: z.number().int().positive(), max: z.number().int().max(10),
     types: z.array(z.enum(["image/png","image/jpeg"])).min(1).max(2), maxBytes: z.number().int().min(1).max(8388608),
   }).optional(),
+}).refine(action => {
+  const sizes = new Set(action.dimensions.map(d => d.width + "x" + d.height));
+  if (sizes.size !== action.dimensions.length || !sizes.has(action.defaults.width + "x" + action.defaults.height)
+      || action.dimensions.some(d => d.width * d.height > 4194304)) return false;
+  if (action.inputs && (action.inputs.min > action.inputs.max || new Set(action.inputs.types).size !== action.inputs.types.length)) return false;
+  return (["steps", "seed"] as const).every(key => {
+    const range = action[key], value = action.defaults[key];
+    if (!range) return value === undefined;
+    return value !== undefined && range.min <= value && value <= range.max
+      && range.min >= (key === "steps" ? 1 : 0) && range.max <= (key === "steps" ? 1000 : 0xffffffff);
+  });
 });
-export const imageActions = z.strictObject({generate: imageAction.optional(), edit: imageAction.optional()});
+export const imageActions = z.strictObject({generate: imageAction.optional(), edit: imageAction.optional()})
+  .refine(actions => !actions.generate?.inputs && (!actions.edit || !!actions.edit.inputs));
 export const imageModel = z.strictObject({
   profile: z.string().regex(/^image-[a-f0-9]{64}$/), label: z.string().min(1).max(256),
   state: z.enum(["ready","preparing","unavailable","offline"]), reason: z.string().nullable(), actions: imageActions,

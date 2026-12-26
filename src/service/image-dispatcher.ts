@@ -4,7 +4,7 @@ import {z} from "zod";
 import {imageActions} from "@birbcrew/client/contract";
 import {MemberStore} from "./store.ts";
 import {exchange,poll,sources,configureSources,type ImageSource} from "./image-source.ts";
-import {hash,sanitize,admission,resolveSettings} from "./member-images.ts";
+import {hash,sanitize,admission,availableImageModel,galleryLimits,lockImageCapacity,resolveSettings} from "./member-images.ts";
 import {canonical} from "./canonical-json.ts";
 
 const reply=z.object({
@@ -32,11 +32,11 @@ async function finish(db:PoolClient,execution:string,lease:string,state:string,e
   const {rows}=await db.query(`SELECT request_id,octet_length(content) AS bytes FROM ${table} WHERE owner_id=$1
     AND request_id<>$2 AND content IS NOT NULL ORDER BY finished_at,request_id`,[row.owner_id,row.request_id]);
   for(const old of rows){
-    if(limits.others+limits.owned<=1024**3 && limits.owned<=256*1024**2 && limits.pictures<=128)break;
+    if(limits.others+limits.owned<=galleryLimits.globalBytes && limits.owned<=galleryLimits.ownerBytes && limits.pictures<=galleryLimits.ownerPictures)break;
     await db.query(`UPDATE ${table} SET content=NULL WHERE owner_id=$1 AND request_id=$2`,[row.owner_id,old.request_id]);
     limits.owned-=old.bytes;limits.pictures--;
   }
-  if(limits.others+limits.owned>1024**3)throw Error("output reservation lost");
+  if(limits.others+limits.owned>galleryLimits.globalBytes)throw Error("output reservation lost");
 }
 
 export async function dispatch(store:MemberStore,source:ImageSource,send=exchange) {
@@ -96,15 +96,13 @@ export async function dispatch(store:MemberStore,source:ImageSource,send=exchang
     }
     const body=await store.transaction(async db=>{
       await admission(db,op.owner_id);
-      const {rows:[cur]}=await db.query(`SELECT * FROM ${table} WHERE execution_id=$1 AND lease=$2 AND finished_at IS NULL
+      const {rows:[cur]}=await db.query(`SELECT *,birbcrew_ts.image_profile(source_id,backend_id,model_id) AS profile
+        FROM ${table} WHERE execution_id=$1 AND lease=$2 AND finished_at IS NULL
         AND NOT cancel_requested AND deadline>clock_timestamp() FOR UPDATE`,[op.execution_id,op.lease]);
       if(!cur)return;
       const open=cur.send_intent ? {rowCount:1} : await db.query("SELECT FROM birbcrew_ts.installation_maintenance WHERE singleton AND phase='open' FOR SHARE");
       if(!open.rowCount)return;
-      const {rows:[model]}=await db.query(`SELECT m.* FROM birbcrew_ts.image_models m JOIN birbcrew_ts.image_sources s USING(source_id)
-        WHERE m.source_id=$1 AND m.backend_id=$2 AND m.model_id=$3 AND s.configured AND (s.shared OR $4=ANY(s.owner_ids))
-        AND m.state='ready' AND m.seen_at>=clock_timestamp()-interval '90 seconds' FOR SHARE OF m,s`,
-        [cur.source_id,cur.backend_id,cur.model_id,cur.owner_id]);
+      const model=await availableImageModel(db,cur.owner_id,cur.profile);
       if(!model)return;
       const {rows}=await db.query(`SELECT i.id,i.content,i.media,i.reserved FROM birbcrew_ts.image_pins p JOIN birbcrew_ts.image_inputs i
         ON (i.owner_id,i.id)=(p.owner_id,p.input_id) WHERE p.owner_id=$1 AND p.request_id=$2 ORDER BY p.position`,[cur.owner_id,cur.request_id]);
@@ -143,7 +141,7 @@ export async function dispatch(store:MemberStore,source:ImageSource,send=exchang
 
 export async function sweepImages(store:MemberStore) {
   await store.transaction(async db=>{
-    await db.query("SELECT pg_advisory_xact_lock(hashtextextended('image-capacity',0))");
+    await lockImageCapacity(db);
     await db.query(`UPDATE ${table} SET state=CASE WHEN send_intent IS NULL THEN 'failed' ELSE 'indeterminate' END,
       evidence=CASE WHEN send_intent IS NULL THEN 'not_started' ELSE 'reconciliation_timeout' END,
       finished_at=clock_timestamp(),reserved=0,lease=NULL,lease_until=NULL,prompt=NULL

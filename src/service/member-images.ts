@@ -3,20 +3,24 @@ import type {IncomingMessage} from "node:http";
 import type {PoolClient} from "pg";
 import sharp from "sharp";
 import {z} from "zod";
-import {imageRequest} from "@birbcrew/client/contract";
-import {imageActions, type imageAction} from "@birbcrew/client/contract";
+import {imageRequest, imageActions, type imageAction} from "@birbcrew/client/contract";
 import {DeviceAuth,NativeApiError} from "./device-auth.ts";
 import {canonicalDigest} from "./canonical-json.ts";
 
 const maxBytes=8*1024*1024;
+export const galleryLimits = {ownerBytes: 256 * 1024**2, ownerPictures: 128, globalBytes: 1024**3};
 const fields='request_id AS id,member_id AS "memberId",state AS status,settings,evidence,digest,octet_length(content) AS bytes';
 export const hash=(bytes:Buffer)=>createHash("sha256").update(bytes).digest("hex");
 const capacity=()=>new NativeApiError(429,"capacity");
 const missing=()=>new NativeApiError(404,"not_found");
 const uuid=z.uuid().refine(s=>s===s.toLowerCase());
 
-export async function admission(db:PoolClient,owner:string) {
+export async function lockImageCapacity(db:PoolClient) {
   await db.query("SELECT pg_advisory_xact_lock(hashtextextended('image-capacity',0))");
+}
+
+export async function admission(db:PoolClient,owner:string) {
+  await lockImageCapacity(db);
   await db.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))",["image-owner:"+owner]);
 }
 
@@ -93,6 +97,12 @@ const historyPath = /^\/v1\/members\/([a-f0-9-]{36})\/images(?:\/([a-f0-9-]{36})
 const ownerScope = "s.configured AND (s.shared OR $1=ANY(s.owner_ids))";
 const fresh = "m.seen_at >= clock_timestamp()-interval '90 seconds'";
 
+export async function availableImageModel(db:PoolClient, owner:string, profile:string) {
+  const {rows:[model]}=await db.query(`SELECT m.* FROM birbcrew_ts.image_models m JOIN birbcrew_ts.image_sources s USING(source_id)
+      WHERE m.profile=$2 AND ${ownerScope} AND ${fresh} AND m.state='ready' FOR SHARE OF m,s`,[owner,profile]);
+  return model;
+}
+
 export function resolveSettings(action:z.infer<typeof imageAction>, input:z.infer<typeof imageRequest>) {
   const settings={...action.defaults,...input.settings};
   const valid = action.dimensions.some(d=>d.width===settings.width && d.height===settings.height)
@@ -126,8 +136,8 @@ async function reserve(db:PoolClient,owner:string,member:string) {
       coalesce(max(promises) FILTER(WHERE owner_id=$1),0)::float8 AS promised,
       EXISTS(SELECT FROM birbcrew_ts.image_operations WHERE member_id=$2 AND finished_at IS NULL) AS busy
     FROM totals`,[owner,member]);
-  if(q.busy || q.pending>=16 || q.owned>=4 || q.promised+maxBytes>256*1024**2 ||
-      q.others+q.promised+maxBytes>1024**3)throw capacity();
+  if(q.busy || q.pending>=16 || q.owned>=4 || q.promised+maxBytes>galleryLimits.ownerBytes ||
+      q.others+q.promised+maxBytes>galleryLimits.globalBytes)throw capacity();
 }
 
 export async function imageRoute(db:PoolClient,owner:string,method:string|undefined,path:string,input:unknown) {
@@ -151,8 +161,7 @@ export async function imageRoute(db:PoolClient,owner:string,method:string|undefi
       if(submitted_digest!==digest)throw new NativeApiError(409,"key_conflict");
       return {status:202,body:result};
     }
-    const {rows:[model]}=await db.query(`SELECT m.* FROM birbcrew_ts.image_models m JOIN birbcrew_ts.image_sources s USING(source_id)
-      WHERE m.profile=$2 AND ${ownerScope} AND ${fresh} AND m.state='ready' FOR SHARE OF m,s`,[owner,binding.profile]);
+    const model=await availableImageModel(db,owner,binding.profile);
     if(!model)throw new NativeApiError(409,"selected_model_unavailable");
     const desc=imageActions.parse(model.actions)[body.operation];
     if(!desc)throw new NativeApiError(400,"invalid_settings");
@@ -184,6 +193,8 @@ export async function imageRoute(db:PoolClient,owner:string,method:string|undefi
     await db.query(`UPDATE ${table} SET cancel_requested=true,
       state=CASE WHEN send_intent IS NULL THEN 'cancelled' ELSE 'cancel_requested' END,
       finished_at=CASE WHEN send_intent IS NULL THEN clock_timestamp() END,
+      lease=CASE WHEN send_intent IS NOT NULL THEN lease END,
+      lease_until=CASE WHEN send_intent IS NOT NULL THEN lease_until END,
       reserved=CASE WHEN send_intent IS NULL THEN 0 ELSE reserved END,
       prompt=CASE WHEN send_intent IS NULL THEN NULL ELSE prompt END
       WHERE ${where} AND finished_at IS NULL`,ids);

@@ -16,6 +16,7 @@ class CatalogTests(unittest.TestCase):
             lambda c: c["models"].append(model),
             lambda c: c["models"][0]["actions"]["generate"]["defaults"].update(width=95),
             lambda c: c["models"][0]["actions"]["edit"]["inputs"].update(min=3),
+            lambda c: c["models"][0]["actions"]["edit"]["inputs"].update(types=["image/png"] * 2),
             lambda c: c["models"][0].update(label="bad\nname"),
         ):
             value = copy.deepcopy(original)
